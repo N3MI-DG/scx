@@ -23,7 +23,7 @@
 )]
 
 use scx_boolean::{BooleanOp, NoItems, boolean};
-use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::{Contacts, ContractError};
 use scx_mass::RelAccuracy;
@@ -265,6 +265,53 @@ fn a_wider_box_union_keeps_the_exit_crossing_across_offsets() {
                 failed.push(format!("d {d}: union {:?}", counts(&u)));
             }
             _ => {}
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The wider A less B (PF3958 fix round): B's wedge would cut a notch in A's face y = 20 under
+/// the resolution, one strip with B's face, so it is filled (a void lump, closed, as a dent is,
+/// PF3875) and named exactly once: one warning, one record, its bound no less than the wedge.
+/// The corner's slivers named on other pieces of the same faces (collapsed) do not stand for
+/// it; the notch was filled unnamed while they did.
+#[test]
+fn a_wider_box_less_the_strip_names_its_notch_once() {
+    let closed = WarningKind::FeatureRemoved {
+        how: Removal::Closed,
+    };
+    let mut failed = Vec::new();
+    for d in [
+        1e-5, 9.99e-6, 9e-6, 7.45e-6, 7.4e-6, 5e-6, 3e-6, 2.5e-6, 1.5e-6,
+    ] {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got = match boolean(&a_box(12.0), &b_box(d), BooleanOp::Subtract, &mut cx) {
+            Ok(got) => got,
+            Err(e) => {
+                failed.push(format!("d {d}: {e:?}"));
+                continue;
+            }
+        };
+        let named = got
+            .report
+            .warnings
+            .iter()
+            .filter(|w| w.kind == closed)
+            .count();
+        let records: Vec<_> = got
+            .body
+            .removed()
+            .iter()
+            .filter(|r| r.how == Removal::Closed)
+            .collect();
+        let bound: f64 = records.iter().map(|r| r.bound).sum();
+        if named != 1 || records.len() != 1 || bound < overlap(d) {
+            failed.push(format!(
+                "d {d}: named {named}, records {records:?}, bound {bound} < {}",
+                overlap(d)
+            ));
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));

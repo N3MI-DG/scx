@@ -13,41 +13,59 @@
 //!
 //! **Read** ([`find`]), from closed forms before anything is built: a plane face `F` with one
 //! loop of four line edges, two opposite of which, `e1` and `e2`, are asked as circular rounds
-//! of one radius `r` (one ask or two asks of that radius), `F` meeting a plane `A` at `e1` and
-//! a plane `B` at `e2`, both edges convex and parallel; `F` narrower than either round's band
-//! on it (`w < r tan(α/2)` at each, `α` the turn between the two faces' outward normals), so
-//! neither round fits the flat; and the round of radius `r` tangent to `A` and `B` lies wholly
-//! behind `F`: its axis at least `r` inside `F`'s plane. `A` and `B` then meet at an angle
-//! (parallel planes hold no such round), along a line parallel to the edges, the virtual
-//! corner. The round's feet, `r cot(θ/2)` from that corner (`θ` the angle between `A` and `B`),
-//! lie on `A` and `B` themselves: the strip of each between its picked edge and the foot line
-//! holds no other edge of the face (each a line), so the round runs on the two side faces and
-//! nowhere else. A rib whose top is the flat and whose drafted walls meet far past the body
-//! (1 degree: the feet 57 mm down, past the walls) answers as before; one whose walls meet
-//! within reach (10 or 30 degrees) is rounded as its pointed twin is. `A` and `B` share no edge
-//! before the flat goes, so its deletion leaves them one, the corner.
+//! (radii `r1`, `r2`, one ask or two) or as equal chord chamfers (setback `d`), `F` meeting a
+//! plane `A` at `e1` and a plane `B` at `e2`, both edges convex and parallel; the two picks'
+//! bands on `F` overlap, so they cannot be cut side by side: `w < r1 tan(α1/2) + r2
+//! tan(α2/2)` (`α` the turn between `F`'s and the side's outward normals), or `w < 2d`. Where
+//! the bands fit, the picks are two blends, answered as before. `A` and `B` meet at an angle
+//! (parallel planes hold no corner: rule B's case), along a line parallel to the edges, the
+//! virtual corner `K`.
+//!
+//! - **Rounds** (rows `PF3962`, `PF4027`, `PF4029`): one round across the corner at the
+//!   larger radius `r` (the owner's 12-14 ruling: the smaller pick is named,
+//!   [`NotHonoured::CornerAtLarger`]). Where the bands overlap, its axis lies at least `r`
+//!   inside `F`'s plane, so the round lies wholly behind `F` and takes it whole: at equal radii
+//!   the two conditions are one (the two rounds' centres and the corner round's meet at the
+//!   width where the bands just meet, `2 r tan(α/2)` at a symmetric flat, `0.83 r` at a 45
+//!   degree flat on a square corner), so the corner round runs up to the width where the two
+//!   rounds meet as one round, and the result goes on smoothly into two rounds past it, with
+//!   no refused width between. The round's feet, `r cot(θ/2)` from `K` (`θ` the angle between
+//!   `A` and `B`), lie on `A` and `B` themselves: the strip of each between its picked edge
+//!   and the foot line holds no other edge of the face (each a line), so the round runs on the
+//!   two side faces and nowhere else. A rib whose top is the flat and whose drafted walls meet
+//!   far past the body (1 degree: the feet 57 mm down, past the walls) answers as before; one
+//!   whose walls meet within reach (10 or 30 degrees) is rounded as its pointed twin is.
+//! - **Chamfers** (row `PF4028`, reading A of the owner's 12-14 ruling): one chamfer across
+//!   the corner, set back `d` from the flat's own edges along `A` and `B` (measured from what
+//!   is there, not from the cut-off corner `K`): the two-distance chamfer of `K`, its setbacks
+//!   `d` plus each edge's distance from `K`. Its feet lie on `A` and `B` (the same strip test).
+//!   The chamfer's plane cuts off the triangle (`K`, feet), which holds the sliver (`K`,
+//!   `e1`, `e2`), so it takes the flat whole at any width where the bands overlap. Past
+//!   `w = 2d` the two chamfers fit and are cut as asked; the two results differ there (one
+//!   plane against two), as the reading asks.
+//!
+//! `A` and `B` share no edge before the flat goes, so its deletion leaves them one, the
+//! corner.
 //!
 //! **Built.** The flat is deleted, `A` and `B` closing to their sharp corner
-//! (`scx_local::delete_faces`, the four-neighbour collapse), and that corner's edge is rounded
-//! at `r` in the asks' place. Because the round's axis lies behind `F` and its feet on `A` and
-//! `B` lie past `e1` and `e2` (the flat separates the corner from the round), the material the
-//! deletion adds (the sliver between `F` and the corner) lies inside what the round takes: the
-//! result is the body less the corner's region, no point outside the body. The asked edges'
-//! intent carries to the round in their place (07 §12 rule 2). The flat is reported gone:
+//! (`scx_local::delete_faces`, the four-neighbour collapse), and that corner's edge is blended
+//! in the asks' place. Because the flat separates the corner from what the blend leaves (the
+//! round's axis behind `F`, its feet on `A` and `B` past `e1` and `e2`; the chamfer's feet past
+//! them), the material the deletion adds (the sliver between `F` and the corner) lies inside
+//! what the blend takes: the result is the body less the corner's region, no point outside the
+//! body. The asked edges' intent carries to the blend in their place (07 §12 rule 2), the
+//! larger round's pick answering. The flat is reported gone:
 //! [`scx_brep::op::WarningKind::FeatureRemoved`] on `F` with [`Removal::Rounded`] and a
 //! record: its area, and bound 0, since the result is exact (the sliver the deletion adds is
-//! taken whole by the round, so nothing moves the volume from the exact one).
+//! taken whole by the blend, so nothing moves the volume from the exact one).
 //!
-//! **Not taken** (the blend answers as before): chamfers (a chamfer's setback is measured from
-//! its edge; across the corner there is no edge of the two picks to measure from, so the
-//! chamfer meant is not one body: a question for the owner), unequal radii (no one corner
-//! radius is meant; the larger-first reading of rule B would round the corner at the larger
-//! and drop the smaller pick, the pin's own unequal build drops one too, and that is a
-//! question for the owner), concave flats, curved faces, a flat with other edges asked, or
-//! turn rules or setbacks on the picks.
+//! **Not taken** (the blend answers as before): a round on one edge and a chamfer on the other,
+//! unequal chamfers, conic chamfers, concave flats, curved faces, a flat with other edges
+//! asked, or turn rules or setbacks on the picks.
 
-use scx_brep::op::{Removal, Removed, Warning, WarningKind};
+use scx_brep::op::{Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId};
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -55,19 +73,37 @@ use scx_surface::blend::Section;
 use crate::corner::BlendOptions;
 use crate::flat::line_of;
 use crate::runout::outward;
-use crate::{BlendAsk, InsertError, Size};
+use crate::{BlendAsk, Chamfer, InsertError, Size};
 
 /// A narrow flat whose two asked edges are one corner ([`find`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct FlatCorner {
     /// The flat.
     pub flat: FaceId,
-    /// Its two asked edges, on `A`'s side and on `B`'s.
+    /// Its two asked edges: the one whose pick the corner's blend answers for (the larger
+    /// round's, row `PF4027`), and the other.
     pub edges: [EdgeId; 2],
-    /// The two faces either side, `A` and `B`.
+    /// The two faces either side, `sides[i]` across the flat's edge `edges[i]`.
     pub sides: [FaceId; 2],
+    /// The corner's blend: its size (a chamfer's setbacks measured from the flat's edges,
+    /// `PF4028`) and section.
+    pub size: Size,
+    /// The corner blend's section.
+    pub section: Section,
+    /// The smaller round's pick, rounded at the larger radius (`PF4027`): its edge and the
+    /// radius asked on it.
+    pub smaller: Option<(EdgeId, f64)>,
     /// The record of the flat's removal: its area, bound 0 (the result is exact).
     pub removed: Removed,
+}
+
+/// What an asked edge of a flat is asked as, where [`find`] reads it.
+#[derive(Debug, Clone, Copy)]
+enum Pick {
+    /// A circular round of this radius.
+    Round(f64),
+    /// A chord chamfer set back this far along both faces.
+    Chamfer(f64),
 }
 
 /// A line edge's point and unit direction, within `tol`.
@@ -91,11 +127,13 @@ fn two_faces(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
     }
 }
 
-/// The radius `e` is asked at, where its ask is a circular round of one radius.
-fn radius_of(asks: &[BlendAsk], e: EdgeId) -> Option<f64> {
+/// What `e` is asked as, where its ask is a circular round of one radius or a chord chamfer
+/// of one setback.
+fn pick_of(asks: &[BlendAsk], e: EdgeId) -> Option<Pick> {
     let ask = asks.iter().find(|a| a.edges.contains(&e))?;
     match (&ask.size, ask.section) {
-        (Size::Radius(r), Section::Circle) => Some(r.mm()),
+        (Size::Radius(r), Section::Circle) => Some(Pick::Round(r.mm())),
+        (Size::Chamfer(Chamfer::Equal(d)), Section::Chord) => Some(Pick::Chamfer(d.mm())),
         _ => None,
     }
 }
@@ -120,14 +158,14 @@ pub(crate) fn find(
     let asked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let turned = |e: EdgeId| opts.edge_turns.iter().any(|t| t.edge == e);
     for &e1 in &asked {
-        let Some(r) = radius_of(asks, e1) else {
+        if pick_of(asks, e1).is_none() {
             continue;
-        };
+        }
         let Some(faces) = two_faces(body, e1) else {
             continue;
         };
         for flat in faces {
-            if let Some(found) = flat_at(body, asks, &asked, flat, e1, r, tol)
+            if let Some(found) = flat_at(body, asks, &asked, flat, e1, tol)
                 && !found.edges.into_iter().any(turned)
             {
                 return Some(found);
@@ -137,14 +175,19 @@ pub(crate) fn find(
     None
 }
 
-/// [`find`] at one flat `flat` of asked edge `e1` (radius `r`).
+/// The side face across `e` from `flat`.
+fn side(body: &Brep, flat: FaceId, e: EdgeId) -> Option<FaceId> {
+    let [x, y] = two_faces(body, e)?;
+    Some(if x == flat { y } else { x })
+}
+
+/// [`find`] at one flat `flat` of asked edge `e1`.
 fn flat_at(
     body: &Brep,
     asks: &[BlendAsk],
     asked: &[EdgeId],
     flat: FaceId,
     e1: EdgeId,
-    r: f64,
     tol: f64,
 ) -> Option<FlatCorner> {
     let face = body.face(flat)?;
@@ -159,19 +202,12 @@ fn flat_at(
     let i = ring.iter().position(|&x| x == e1)?;
     let e2 = *ring.get((i + 2) % 4)?;
     let ends = [*ring.get((i + 1) % 4)?, *ring.get((i + 3) % 4)?];
-    // the flat's other edges are not asked, and the opposite one is, at the same radius
+    // the flat's other edges are not asked, and the opposite one is, as the same kind
     if ends.iter().any(|e| asked.contains(e)) || e2 == e1 {
         return None;
     }
-    let r2 = radius_of(asks, e2)?;
-    if (r2 - r).abs() > tol {
-        return None;
-    }
-    let side = |e: EdgeId| -> Option<FaceId> {
-        let [x, y] = two_faces(body, e)?;
-        Some(if x == flat { y } else { x })
-    };
-    let (sa, sb) = (side(e1)?, side(e2)?);
+    let (p1, p2) = (pick_of(asks, e1)?, pick_of(asks, e2)?);
+    let (sa, sb) = (side(body, flat, e1)?, side(body, flat, e2)?);
     if sa == sb || sa == flat || sb == flat || share_edge(body, sa, sb)? {
         return None;
     }
@@ -189,12 +225,9 @@ fn flat_at(
     if n_a.dot(off) >= -tol || n_b.dot(-off) >= -tol {
         return None;
     }
-    // the flat narrower than either round's band on it
-    if w >= r * half_turn_tan(n_a, n_f) || w >= r * half_turn_tan(n_b, n_f) {
-        return None;
-    }
-    // the corner round's axis, at r inside A and B, and the corner line, each where it
-    // crosses the plane square to the edges at q1 (one 3 x 3 solve by Cramer's rule)
+    // the corner line, where A and B meet, and the line r inside both, each where it crosses
+    // the plane square to the edges at q1 (one 3 x 3 solve by Cramer's rule); A and B
+    // parallel hold no corner
     let den = n_a.dot(n_b.cross(t1));
     if den.abs() <= f64::EPSILON {
         return None;
@@ -204,31 +237,116 @@ fn flat_at(
         Point3::ORIGIN + (n_b.cross(t1) * ha + t1.cross(n_a) * hb + n_a.cross(n_b) * ht) / den
     };
     let (ha, hb) = (n_a.dot(q1 - Point3::ORIGIN), n_b.dot(q2 - Point3::ORIGIN));
-    let x = at(ha - r, hb - r);
-    // wholly behind the flat: the axis at least r inside its plane
-    if n_f.dot(x - q1) > -r - tol {
-        return None;
-    }
-    // the round's feet, at r from its axis on A and on B (r cot(θ/2) from the virtual corner
-    // k), on the two side faces themselves (row PF3962, ruled 12-14)
     let k = at(ha, hb);
-    for (side, e, foot) in [(sa, e1, x + n_a * r), (sb, e2, x + n_b * r)] {
-        if !feet_on(body, side, e, t1, foot - k, foot, tol)? {
-            return None;
+    let blend = match (p1, p2) {
+        (Pick::Round(r1), Pick::Round(r2)) => {
+            // the two rounds' bands on the flat overlap: they cannot be cut side by side
+            // (where they fit, they are two rounds, answered as before). Where they overlap
+            // the corner's round at the larger radius lies wholly behind the flat (its axis
+            // r inside the flat's plane: both hold, or neither, where the bands just meet),
+            // so it takes the flat whole, up to the width where the two rounds meet as one
+            // (rows PF3962, PF4029)
+            if w >= r1 * half_turn_tan(n_a, n_f) + r2 * half_turn_tan(n_b, n_f) {
+                return None;
+            }
+            let r = r1.max(r2);
+            let x = at(ha - r, hb - r);
+            // the axis behind the flat, which the overlap gives; read within tol, which
+            // only rounding moves it by
+            if n_f.dot(x - q1) > -r + tol {
+                return None;
+            }
+            // the round's feet, at r from its axis on A and on B (r cot(θ/2) from the
+            // virtual corner k), on the two side faces themselves (row PF3962, ruled 12-14)
+            for (side, e, foot) in [(sa, e1, x + n_a * r), (sb, e2, x + n_b * r)] {
+                if !feet_on(body, side, e, t1, foot - k, foot, tol)? {
+                    return None;
+                }
+            }
+            Corner::Round { r1, r2 }
         }
-    }
+        (Pick::Chamfer(d1), Pick::Chamfer(d2)) => {
+            // equal chamfers whose bands on the flat overlap (each sets back d along it):
+            // one chamfer across the corner, set back d from the flat's own edges on A and B
+            // (reading A, the owner's 12-14 ruling, row PF4028)
+            if (d1 - d2).abs() > tol || w >= d1 + d2 {
+                return None;
+            }
+            let mut setbacks = [0.0; 2];
+            for (s, (side, e, q)) in setbacks.iter_mut().zip([(sa, e1, q1), (sb, e2, q2)]) {
+                // the edge's distance from the corner, along its side square to the edges
+                let to = q - k;
+                let out = to - t1 * to.dot(t1);
+                let at_edge = out.length();
+                if at_edge <= 0.0 {
+                    return None;
+                }
+                let foot = k + out * ((at_edge + d1) / at_edge);
+                if !feet_on(body, side, e, t1, foot - k, foot, tol)? {
+                    return None;
+                }
+                *s = at_edge + d1;
+            }
+            Corner::Chamfer {
+                first: setbacks[0],
+                second: setbacks[1],
+            }
+        }
+        _ => return None,
+    };
+    let removed = Removed {
+        how: Removal::Rounded,
+        area: w * len1.max(len2),
+        // exact: the sliver between the flat and the corner is inside what the blend
+        // takes, so the volume stands nowhere off the exact one
+        bound: 0.0,
+    };
+    let (edges, sides, size, section, smaller) = match blend {
+        Corner::Round { r1, r2 } if r2 > r1 + tol => (
+            [e2, e1],
+            [sb, sa],
+            Size::Radius(Length::from_mm(r2)),
+            Section::Circle,
+            Some((e1, r1)),
+        ),
+        Corner::Round { r1, r2 } => (
+            [e1, e2],
+            [sa, sb],
+            Size::Radius(Length::from_mm(r1)),
+            Section::Circle,
+            (r1 > r2 + tol).then_some((e2, r2)),
+        ),
+        Corner::Chamfer { first, second } => (
+            [e1, e2],
+            [sa, sb],
+            Size::Chamfer(Chamfer::Distances {
+                first: Length::from_mm(first),
+                second: Length::from_mm(second),
+                along: sa,
+            }),
+            Section::Chord,
+            None,
+        ),
+    };
     Some(FlatCorner {
         flat,
-        edges: [e1, e2],
-        sides: [sa, sb],
-        removed: Removed {
-            how: Removal::Rounded,
-            area: w * len1.max(len2),
-            // exact: the sliver between the flat and the corner is inside what the round
-            // takes, so the volume stands nowhere off the exact one
-            bound: 0.0,
-        },
+        edges,
+        sides,
+        size,
+        section,
+        smaller,
+        removed,
     })
+}
+
+/// The blend [`flat_at`] reads across a corner.
+#[derive(Debug, Clone, Copy)]
+enum Corner {
+    /// Rounds of radius `r1` on the first edge and `r2` on the second.
+    Round { r1: f64, r2: f64 },
+    /// A chamfer set back `first` along the first side, `second` along the second, from the
+    /// corner.
+    Chamfer { first: f64, second: f64 },
 }
 
 /// Whether faces `a` and `b` already share an edge, `None` where a face is missing.
@@ -317,22 +435,33 @@ fn crosses(p: (f64, f64), q: (f64, f64), lo: (f64, f64), hi: (f64, f64)) -> bool
 }
 
 /// The asks with `corner` asked in place of the flat's two edges, and each such ask's place
-/// among `asks`: the ask of `edges[0]` takes `corner`, `edges[1]` goes from its ask, and an
-/// ask left with no edge goes.
+/// among `asks`: the ask of `found.edges[0]` takes `corner` (as its own ask, in front of the
+/// rest of its edges, where the corner's size is not the ask's: a chamfer's setbacks from
+/// the corner), `found.edges[1]` goes from its ask, and an ask left with no edge goes.
 pub(crate) fn asks_on(
     asks: &[BlendAsk],
-    edges: [EdgeId; 2],
+    found: &FlatCorner,
     corner: EdgeId,
 ) -> (Vec<BlendAsk>, Vec<usize>) {
-    let mut out = Vec::with_capacity(asks.len());
-    let mut places = Vec::with_capacity(asks.len());
+    let edges = found.edges;
+    let mut out = Vec::with_capacity(asks.len() + 1);
+    let mut places = Vec::with_capacity(asks.len() + 1);
     for (k, a) in asks.iter().enumerate() {
+        let same = a.size == found.size && a.section == found.section;
+        if !same && a.edges.contains(&edges[0]) {
+            out.push(BlendAsk {
+                edges: vec![corner],
+                size: found.size.clone(),
+                section: found.section,
+            });
+            places.push(k);
+        }
         let picks: Vec<EdgeId> = a
             .edges
             .iter()
             .filter_map(|&e| {
                 if e == edges[0] {
-                    Some(corner)
+                    same.then_some(corner)
                 } else if e == edges[1] {
                     None
                 } else {
@@ -363,14 +492,29 @@ pub(crate) fn corner_edge(body: &Brep, sides: [FaceId; 2]) -> Option<EdgeId> {
     found.next().is_none().then_some(e.id())
 }
 
-/// The warning that `flat` is gone with the round ([`WarningKind::FeatureRemoved`]).
-pub(crate) fn warning(flat: FaceId) -> Warning {
-    Warning {
-        entity: Entity::Face(flat),
+/// The warnings of `found`: the flat gone with the corner's blend
+/// ([`WarningKind::FeatureRemoved`]), and the smaller round's pick rounded at the larger
+/// radius ([`NotHonoured::CornerAtLarger`], row `PF4027`).
+pub(crate) fn warnings(found: &FlatCorner) -> Vec<Warning> {
+    let mut out = vec![Warning {
+        entity: Entity::Face(found.flat),
         kind: WarningKind::FeatureRemoved {
             how: Removal::Rounded,
         },
+    }];
+    if let (Some((edge, asked)), Size::Radius(built)) = (found.smaller, &found.size) {
+        out.push(Warning {
+            entity: Entity::Edge(edge),
+            kind: WarningKind::PickNotHonoured {
+                why: NotHonoured::CornerAtLarger {
+                    by: found.edges[0],
+                    asked: Mm::new(asked),
+                    built: Mm::new(built.mm()),
+                },
+            },
+        });
     }
+    out
 }
 
 /// [`InsertError::FlatCorner`] for the flat's deletion refused.

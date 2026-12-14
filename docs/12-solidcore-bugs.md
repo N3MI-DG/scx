@@ -95,6 +95,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`offset-in-past-profile-no-effect`](#offset-in-past-profile-no-effect): a revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.
 - [`coons-spline-fold-missed-by-grid`](#coons-spline-fold-missed-by-grid): a control-net edit of a shallow dart-shaped plane face builds a folded face; raising its reflex corner gives a negative volume.
 - [`sheet-sweep-drops-leg-along-path`](#sheet-sweep-drops-leg-along-path): an L-shaped chain swept along a straight spline, in a plane a hair off holding the path, comes back as the band of one leg: the other leg, along the path, is dropped with no error.
+- [`d-bar-on-bend-axis-short`](#d-bar-on-bend-axis-short): a bar whose inner edge lies on the axis of the D's half turn is refused, or built about 3 short of the swept set.
 - [`tilted-touch-cut-fails-check`](#tilted-touch-cut-fails-check): a hole tilted a ten-millionth of a radian into a block's side, where untilted it would touch the side along a line, cuts the block into a body that fails solidcore's own check.
 - [`strip-corner-intersect-wrong-volume`](#strip-corner-intersect-wrong-volume): a box intersected with a triangular prism, the box's side a strip 1.5e-5 to 1.8e-5 wide, gives a body 10% too big.
 - [`pins-beside-block-union-turned-frame-wrong`](#pins-beside-block-union-turned-frame-wrong): two touching pins, a block 5e-6 beside one of them and the block they stand in, united, give a negative volume, a refusal or a volume 2.5e-3 off when the scene is turned in space, and fail solidcore's own check unturned.
@@ -258,6 +259,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`wall-fold-largest-overstated`](#wall-fold-largest-overstated): the pin's `WallFolds.largest`, documented as the largest wall that works, is only the wall at which the face's offset folds; walls under it are refused too.
 - [`repeated-pick-refused`](#repeated-pick-refused): a round listed twice in a fillet removal is refused in solidcore and taken as one pick in scx.
+- [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
 
 **Suspected**
 
@@ -2386,6 +2388,19 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - Evidence: research 88, "delete-heal-1 slice 1 as built".
 - Seen: pin ba1011fe0d.
 
+### `equal-crossing-rounds-built-a-and-b`
+
+**Two equal rounds whose bands cross on the face they share build their `A ∩ B`; the pin refuses them.** These are two equal convex rounds on the two parallel edges of one plane face, wider together than the face, their bands overlapping along both edges' whole length. No body exists with one round built after the other: the second ball is as large as the first's cylinder, so it fits neither on the strip left nor inside the cylinder. solidcore refuses the joint ask `TooLarge` (`BandsOverlap`) and names the size that fits. Rule B (row `PF3326`, approved by the owner 12-13) builds the two single rounds' `A ∩ B` instead: each edge rounded alone, the bodies intersected. That is the body less the union of the two corner sections.
+- Input and truth: the 80 x 15 x 20 box, its two end verticals at 7.51 (corpus `4782-fillet-two-end-verticals-past-a-full-round#3`). The case expected a refusal naming 7.5; the closed form of `A ∩ B` is 23515.857399105. The 30 x 2 x 10 wall, both top edges at 1.5 and 1.8 (the pin's `a_round_larger_than_its_faces_is_refused_with_the_size_that_fits`, `pt-bd0da9f55677d1b6`, `pt-390d2b9d8eb655cf`): 571.876557235 and 561.216717781. The 50 x 50 x 20 block's floor and top front edges at 10.5 to 25: scx Boolean `A ∩ B` to 1e-6.
+- solidcore: `TooLarge` at 7.5, 1.0 and 10 respectively (at 21 and 25 on the block, `BlendFailed` 1001).
+- scx: `A ∩ B`, Full-clean; t_fillets `TRUTHS` and t_rig `RETRUTHED` hold these volumes in place of the case's expected refusal. Equal bands that cross over only part of their length (the #871 part's window edge beside the top's side) build together, as before.
+- Evidence: research 88, "PF3326 as built"; scx-blend `short_edge_mitre.rs`. Current pin.
+- Extended 12-14 (owner's rulings; research 88, "PF3326 / PF3953 rule B land as built"):
+  - Every equal pair on the two parallel edges of one plane face, past half its width, builds `A ∩ B`: a crease along the face's middle (a pointed arch on a bar's end). This includes #199's 14 x 6 x 10 bar's four uprights past 3, #1073's post, WR-542's 10-wide end at 6, the 80 x 15 x 20 box's end at 10, the 30 x 2 x 10 wall and the 40 x 4 x 20 rib's top edges. SolidCraft's fit-report tests that expected `TooLarge` naming the half width now expect the closed form `l (w h − U)`, where `U` is the union of the two corner sections (scx-blend `tests/x`, `crossing_corners`).
+  - Equal chord chamfers do the same (row `PF3953`): a sharp ridge where the two chamfer planes meet. The section loses `d² − (2d − w)² / 4`. Examples: the wall at 1.5 gives 540 (`pt-f38950df50bcefe4`, the pin's `a_chamfer_too_large_is_refused_with_the_distance_that_builds`), and the rib at 3 gives 2880. The pin refuses both, `TooLarge` naming the half width.
+  - Only where the two bands' other faces face apart (parallel): where they meet at an angle, one corner round tangent to both is what is meant. The 1e-4 flat across a block's corner, both its edges at 1, keeps main's `Interacts` refusal; building that corner round is row `PF3962`.
+  - Unequal rounds where the smaller has no room beside the larger (the coordinator's 12-14 reading of rule B; research 88, "rule B fix round as built"): the smaller ball, resting on its own other face, must reach the larger round's cylinder from inside, which between parallel faces `H` apart means `2r < H`. Where it can, the larger goes first and the smaller rounds what it leaves (row `PF3281`, the pin's one-after-the-other body). Where it cannot, no one-after-the-other body exists and the pair builds `A ∩ B`. On the wall, 1.5 with 1.2 gives 576.565479046 and 1.5 with 1.5001 gives 571.874853866 (scx-blend `tests/x`, `crossing_corners_unequal`). Main refused both `BandsCross`. The volume jumps at `2r = H` (r = 1 on the wall: 557.39 just below, 579.20 at and past it), a known limit of rule B.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -3444,7 +3459,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the rod lies outside the cone but for a lens a few 1e-9 thick at most, so the union is the cone and the rod, 42 pi + 3 pi (+ 10 pi at length 10), and each difference is the first operand within the lens's volume.
 - solidcore (ba1011fe0d, release probe of `solidcore_ops::boolean`): w 3e-5 and 1e-4, length 3: union volume 42 pi (the rod lost), `check(All)` valid. Length 10: w 3e-5 union `Status(1001)`, cone less rod `EmptyRefuted`, intersection `LoopLeftOpen`, rod less cone built invalid; w 1e-4 union volume 10 pi, invalid. w 3e-6 and 1e-5 are right (union 45 pi or 52 pi, valid). Wider sweep (12-13, PF3410, positions (1.5, 3), (-2, 10), (-1, 9), (0.2, 2)): the union also loses the rod or comes out invalid at 1e-4 and 3e-4 (2 pi, 3 pi, 10 pi or 42 pi left), refuses `NotSolid` / `Status(1001)` at 1e-3 and 3e-3 with the intersection `Status(1001)`; at (-1, 9) w 1e-4 all four refuse `Status(1001)`; some rod-less-cone results at 3e-5..1e-3 are invalid.
 - scx: w 3e-6 (the rest of the crossing under the resolution off the ruling) touches along the ruling, all four right and Full clean (PF3390). w 1e-5 to 1e-4: volumes right in all four; the union and the rod less the cone carry `EdgesWithinCoincidence` findings or undecided entries (PF3390 open). Since PF3410 (12-13): w 1e-5 to 3e-3 either way, all four right; Full clean but for the union's four-fin edge's radial order undecided past 1e-4 (PF3355).
-- Evidence: research 88, "PF3390 (cone-cross-1) as built" and "PF3410 as built".
+- Seam ruling (12-14, PF3430): the same rods on the ruling through (4, 0, 0), the cone face's seam (u = 0), lengths 3, 2 and 1.5 (from 1.5, 0.2, 4), pin 1dd23931a8: every operation right and valid from w 0 to 1e-5 either way; the union at w 1e-4 refuses `Status(1001)` at all three lengths. scx: all four right and Full clean at every w in 0..3e-3 (scx-boolean `tests::tangent::a_rod_turned_about_the_cone_seam_ruling_builds_every_operation`).
+- Evidence: research 88, "PF3390 (cone-cross-1) as built", "PF3410 as built" and "PF3430 as built".
 - Seen: pin ba1011fe0d.
 
 ### `sweep-bend-at-corner-cut-short`
@@ -3455,8 +3471,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the mitred sweep is the half disc of radius 5 over the diameter, the 10 x 3 band under it out to the mitred outer corners and the part of the inner band left between the line's mitres: 30 + 12.5 pi = 69.270 (the swept point set alone, no mitre fill, is already 51.270).
 - solidcore (ba1011fe0d, SolidCraft's `kernel-solidcore` `sweep`, release): 32.684. `cornered` cuts the arc's run and the line's run back with mitre boxes at both corners; the boxes take what lies past each mitre plane, the line's two mitres meet inside the section, and the union does not put back what both cuts took.
 - solidcore on the D on legs, bar 3: 58.994 (L 1) and 108.994 (L 6) against 79.270 and 129.270; bar 2.1, L 6: 88.449 against 92.825; the V base (legs 6, base through (2, 0, -8)): 134.321 against 136.696; bar 4.5, L 6: 143.602 against 202.866.
-- scx: builds the truth (69.270 for the D; every case above exact, Full clean, one solid, every start both ways). The run through the bend is swept by sides with straight leads past its two corners and cut by each lead's part past its mitre alone (`sweep::cornered`, `Section::lead_cutter`), never a box that reaches the run's own sweep by the other corner. Where the two leads of that run would cut each other's kept outer corners (a bar wider than the base, 4.1 and 4.5 on the 4-wide D on legs), refused `Refusal::TightArc` at the bend, decided before anything is swept.
-- Evidence: research 88, "PF3072 review fixes (sweep-reach-2) as built" and "sweep-review-2 F3 and PF3357 (sweep-reach-3) as built".
+- scx: builds the truth (69.270 for the D; every case above exact, Full clean, one solid, every start both ways). The run through the bend is swept by sides with straight leads past its two corners and cut by each lead's part past its mitre alone (`sweep::cornered`, `Section::lead_cutter`), never a box that reaches the run's own sweep by the other corner. Where one lead's part would cut the other lead's kept outer corner (a bar wider than the base) or the run's own other leg (the D on unequal legs), each lead is swept alone and cut by its own part alone, the run ending square at both corners (PF3414); before, refused `Refusal::TightArc` at the bend.
+- solidcore (1dd23931a8, the same sweep) on the wider bars (PF3414; truth from the formula above, scx exact on each): the D bar 4.1 / 4.5 / 6 51.337 / 59.194 / 93.756 against 108.469 / 124.866 / 196.531; on legs 1 72.669 / 78.680 / 107.713 against 120.669 / 137.866 / 212.531; on legs 6 133.659 / 143.602 / 185.606 against 181.669 / 202.866 / 292.531; the V base 181.169 / 199.329 / 272.799 against 189.578 / 210.848 / 300.295; the D on unequal legs 1 and 5 (slanted base from (4, 0, -5) to (0, 0, -1)), bar 2.5 / 3 / 4, 77.344 / 89.235 / 121.745 against 90.628 / 111.696 / 160.431.
+- Evidence: research 88, "PF3072 review fixes (sweep-reach-2) as built", "sweep-review-2 F3 and PF3357 (sweep-reach-3) as built" and "PF3414 (sweep-lead-1) as built".
 - Seen: pin ba1011fe0d.
 
 ### `arc-corner-box-cut-short`
@@ -3570,6 +3587,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (1dd23931a8, release): builds without a refusal, but 75.8 at 290, 78.2 at 295 and 81.0 at 300 (about 76 to 81 over 290 to 300).
 - scx: builds at the truth, Full clean, the corners named by `CornerNotMitred`.
 - Evidence: research 88, "PF3954 as built (area-sweep-295-1)".
+
+### `d-bar-on-bend-axis-short`
+
+**A pin bug (the sweep mitre): a bar whose inner edge lies on the axis of the D's half turn is refused or built well short of the swept set.**
+
+- Input: the D (a semicircle of radius 2 about `(2, 0, 0)` from the origin to `(4, 0, 0)` about `+y`, on legs of 0, 1 or 6 down, closed by the straight base), the bar `[-w, w]` 1 high swept round it, `w` = 2 and `2 +- 1e-9`, `2 +- 1e-6`, forward and back.
+- Truth: Pappus, the bar's area times the path's length, `2 w (4 + 2 legs) + 4 pi w` (41.133, 49.133, 89.133 at `w = 2`); the swept-set polygon union of the sweep-review harness agrees to 5e-6.
+- solidcore (1dd23931a8, release probe of `kernel-solidcore::sweep`): most inputs refused, "SMLib's result is not a closed solid"; the rest built short: 46.004 for legs 1 (`2 +- 1e-9`, `2 + 1e-6`), 86.004 for legs 6 (`2 + 1e-6`), 19.493 for legs 0 (`2 +- 1e-9`, forward).
+- scx: refused `TightArc` at the bend, up front (bars within the corner band of the axis); `w = 2 +- 1e-3` builds at the truth.
+- Evidence: research 88, "PF3460 as built".
+- Seen: pin 1dd23931a8.
 
 ### `step-bspline-pcurve-on-spline-refused`
 

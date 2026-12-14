@@ -7,16 +7,22 @@
 //! exactly. Started the zone or more under the top, the wall is built as it stands, with no
 //! warning. Refused `Defect(Trace)` and `Unsupported(LoopSense)` before PF3393, and
 //! `ThinnerThanResolution` for a seam a hair less than the zone under the top.
+//!
+//! United and intersected (PF3958), the rod's bump over the top, under the zone high, is one
+//! strip with the top, and the bump goes in either operand order (Brett 12-12): united, it
+//! is left out; intersected, the void the top's cut would leave is filled, the rod's face left
+//! where it stands (as a dent is, PF3875); named and recorded both ways.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, NoItems, boolean};
-use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -191,5 +197,112 @@ fn a_rod_rising_through_a_blocks_top_from_the_zone_under_it_or_more_is_cut_exact
             (lost - want).abs() <= 4.0 * ACCURACY * whole,
             "{tag}: lost {lost}, want {want}"
         );
+    }
+}
+
+/// `d` names only removals `how`, and records them, besides the splice's retry
+/// (`Sampled { owed: ScxRetry }`) where `retry`.
+fn removed_as(d: &Done<NoItems>, how: Removal, retry: bool, tag: &str) {
+    let sampled = WarningKind::Sampled {
+        owed: Owed::ScxRetry,
+    };
+    assert_eq!(
+        d.report.warnings.iter().any(|w| w.kind == sampled),
+        retry,
+        "{tag}: {:?}",
+        d.report.warnings
+    );
+    assert!(
+        d.report
+            .warnings
+            .iter()
+            .all(|w| w.kind == WarningKind::FeatureRemoved { how } || w.kind == sampled),
+        "{tag}: {:?}",
+        d.report.warnings
+    );
+    assert!(
+        d.body.removed().iter().all(|r| r.how == how),
+        "{tag}: records"
+    );
+    crate::x::removal_recorded(d, 0.0, tag);
+}
+
+/// `a op b`, held to the contract and Full-check clean, and its volume.
+fn op_of(a: &Brep, b: &Brep, op: BooleanOp, tag: &str) -> (Done<NoItems>, f64) {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+    scx_check::contract(&got.body, &mut cx, Contacts::Refused)
+        .unwrap_or_else(|e| panic!("{tag}: contract {e:?}"));
+    let found = scx_check::check(&got.body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        found.is_clean(),
+        "{tag}: Full {:?} {:?}",
+        found.list,
+        found.undecided
+    );
+    let v = volume(&got.body);
+    (got, v)
+}
+
+/// The seam the zone or more under the top at its near cap, its far end a hair over it: the
+/// rod's bump over the top, under the zone high, and the top's piece under it are one strip
+/// (PF3958). Intersected, either order keeps the rod's face whole, the bump's void filled
+/// and recorded closed, the rod's seam spliced on a retry, `Sampled { owed: ScxRetry }`, as
+/// main's rod with block was (that order filled it unnamed; block with rod cut it, 4 faces). United, either order keeps the top's piece and names and
+/// records the bump it leaves out (block with rod left it out with no warning; rod with block
+/// kept it, its volume unread).
+#[test]
+fn a_rods_bump_under_the_zone_over_a_blocks_top_reads_alike_both_ways() {
+    for (l, d0, rise) in [
+        (10.0, -1.1e-5, 1.5e-5),
+        (10.0, -1e-5, 1.5e-5),
+        (100.0, -1.1e-5, 1.5e-5),
+    ] {
+        let (blk, rod) = case(l, d0, rise);
+        let (vb, vr, tk) = (volume(&blk), volume(&rod), taken(l, d0, rise));
+        assert!(vr - tk > 0.0, "a bump");
+        // The bump over the top, `H = d0 + rise` high at the far cap: the segment of height
+        // `h` is `(4/3) sqrt(2 R) h^(3/2)` to first order, an upper bound, summed along the
+        // rod as `h` rises from 0, `(16/15) H^(5/2) l / rise` for `R = 2` (L10 2.2756e-8,
+        // L100 2.2756e-7 at H = 4e-6). Each record's bound covers it.
+        let high = d0 + rise;
+        let bump = 16.0 / 15.0 * (high * high * high.sqrt()) * l / rise;
+        assert!(
+            (PI * R * R * l - tk - bump).abs() <= 0.01 * bump,
+            "the bump, summed {} vs {bump}",
+            PI * R * R * l - tk
+        );
+        let whole = (l + 10.0) * 200.0;
+        for (a, b, way) in [(&blk, &rod, "block, rod"), (&rod, &blk, "rod, block")] {
+            let tag = format!("l {l} d0 {d0} rise {rise} {way}");
+            let (got, v) = op_of(a, b, BooleanOp::Intersect, &format!("{tag} int"));
+            removed_as(&got, Removal::Closed, true, &tag);
+            assert_eq!(got.body.faces().count(), 3, "{tag}: int faces");
+            let bound = crate::x::removed_bound(&got);
+            assert!(bound >= bump, "{tag}: int bound {bound} < bump {bump}");
+            assert!(
+                (v - tk).abs() <= bound,
+                "{tag}: int {v}, want {tk}, bound {bound}"
+            );
+            assert!(
+                (v - vr).abs() <= 4.0 * ACCURACY * whole,
+                "{tag}: the rod, {v}"
+            );
+            let (got, v) = op_of(a, b, BooleanOp::Union, &format!("{tag} uni"));
+            removed_as(&got, Removal::Opened, false, &tag);
+            assert_eq!(got.body.faces().count(), 6, "{tag}: uni faces");
+            let (want, bound) = (vb + vr - tk, crate::x::removed_bound(&got));
+            assert!(bound >= bump, "{tag}: uni bound {bound} < bump {bump}");
+            assert!(
+                (v - want).abs() <= bound,
+                "{tag}: uni {v}, want {want}, bound {bound}"
+            );
+            assert!(
+                (v - vb).abs() <= 4.0 * ACCURACY * whole,
+                "{tag}: the block, {v}"
+            );
+        }
     }
 }

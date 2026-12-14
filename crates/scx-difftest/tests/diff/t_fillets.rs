@@ -273,9 +273,28 @@ const DIFFERS: [(&str, &str); 7] = [
 /// plain cube by the pin's own build, 149.545854747 (the two blends are disjoint, as the pin
 /// test says): 6202.668566481.
 ///
+/// `4782-fillet-two-end-verticals-past-a-full-round#3`, `pt-390d2b9d8eb655cf#0` and
+/// `pt-bd0da9f55677d1b6#0` (row `PF3326`, rule B, ruled by the owner 12-13: where no
+/// one-after-the-other body exists, equal sizes included, the asked rounds build `A ∩ B`, each
+/// edge rounded alone and the bodies intersected). Each is two equal rounds on the two parallel
+/// edges of one plane face, their bands crossing on it. The case expected a refusal (4782:
+/// "past the full round no round fits", naming 7.5; the two pin tests: the pin's
+/// `a_round_larger_than_its_faces_is_refused_with_the_size_that_fits` at 1.8 and 1.5, `TooLarge`).
+/// Now the body less the union of the two rounds' corner sections: `l (w h - 2 r² (1 - π/4) + o)`,
+/// `o` the sliver both take (above both arcs between the strips' far ends, Simpson's rule
+/// split at the face's middle, 2e5 steps; 1e5 agrees to 1e-12). 4782: the 80 x 15 x 20 box's end
+/// verticals at 7.51, 23515.857399105; the 30 x 2 x 10 wall's top edges at 1.8 and 1.5,
+/// 561.216717781 and 571.876557235. A volume listed here comes before the case's expected
+/// refusal too.
+///
+/// `pt-f38950df50bcefe4#0` (row `PF3953`, rule B for chamfers, ruled by the owner 12-14): the
+/// same wall's top edges chamfered 1.5 (the pin's
+/// `a_chamfer_too_large_is_refused_with_the_distance_that_builds`, `TooLarge` naming 1) build
+/// the two chamfers' `A ∩ B`, a ridge along the top's middle: `600 - 30 (1.5² - 1² / 4)` = 540.
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 19] = [
+const TRUTHS: [(&str, usize, f64, f64); 23] = [
     (
         "4365-fillet-top-outline-chain-ending-at-boss",
         3,
@@ -345,6 +364,15 @@ const TRUTHS: [(&str, usize, f64, f64); 19] = [
     ("pt-86450fdcc46646df", 0, 21.146073410325, ACCURACY),
     ("pt-92f9afe6c037f4b1", 0, 21.146073410325, ACCURACY),
     ("pt-a02defbcc61e60d8", 0, 6202.668566481, ACCURACY),
+    (
+        "4782-fillet-two-end-verticals-past-a-full-round",
+        3,
+        23515.857399105,
+        ACCURACY,
+    ),
+    ("pt-390d2b9d8eb655cf", 0, 561.216717781, ACCURACY),
+    ("pt-bd0da9f55677d1b6", 0, 571.876557235, ACCURACY),
+    ("pt-f38950df50bcefe4", 0, 540.0, ACCURACY),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
 /// step and its one blend (blend-track's stand-ins; each entry read from the case's `what`,
@@ -825,9 +853,8 @@ fn calls_in(dir: &Path, want: impl Fn(&str) -> bool) -> Vec<Call> {
                 continue;
             };
             let ambiguous = AMBIGUOUS.iter().find(|(c, _)| *c == name);
-            let truth = TRUTHS
-                .iter()
-                .find(|(c, k, ..)| *c == name && *k == i)
+            let listed = TRUTHS.iter().find(|(c, k, ..)| *c == name && *k == i);
+            let truth = listed
                 .map(|&(.., v, rel)| Truth::Point(v, serde_json::json!({ "rel": rel })))
                 .or_else(|| {
                     let result = || match (case["result"].as_array()?.as_slice(), &s["outputs"]) {
@@ -856,7 +883,8 @@ fn calls_in(dir: &Path, want: impl Fn(&str) -> bool) -> Vec<Call> {
                 record: recs[rec].clone(),
                 trusted: case["bodies"][rec]["trusted"].as_bool().unwrap_or(true),
                 truth,
-                refusal_expected,
+                // a volume listed in TRUTHS replaces the case's expected refusal (row PF3326)
+                refusal_expected: refusal_expected && listed.is_none(),
                 refusal_accepted: refusal_accepted.clone(),
             });
         }

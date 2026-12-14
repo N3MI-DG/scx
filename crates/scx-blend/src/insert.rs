@@ -2375,8 +2375,9 @@ fn seams_across(blended: Blended, cx: &Cx<'_>) -> Result<Blended, InsertError> {
     Ok(Blended::new(Done::new(body, changes, report), made, fills))
 }
 
-/// The blend of `asks` with the narrow flat `found` deleted and its corner rounded in its two
-/// edges' place ([`crate::flat_corner`], row `PF3962`): the flat reported gone with its record.
+/// The blend of `asks` with the narrow flat `found` deleted and its corner rounded or
+/// chamfered in its two edges' place ([`crate::flat_corner`], rows `PF3962`, `PF4027`-`PF4029`):
+/// the flat reported gone with its record, a smaller round's pick named.
 // perf: the flat's deletion and one more finish (its record) ahead of the blend, only where a
 // flat corner is found (a refusal on main)
 fn flat_corner(
@@ -2400,7 +2401,7 @@ fn flat_corner(
             sides: found.sides,
         });
     };
-    let (on, places) = crate::flat_corner::asks_on(asks, found.edges, corner);
+    let (on, places) = crate::flat_corner::asks_on(asks, found, corner);
     let Blended {
         done,
         mut made,
@@ -2408,7 +2409,8 @@ fn flat_corner(
     } = blend_asked(&healed, &on, opts, pass, cx)?;
     for m in &mut made {
         m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
-        // the round in the two picks' place answers for the first (07 §12 rule 2)
+        // the blend in the two picks' place answers for the first, the larger round's
+        // (07 §12 rule 2)
         if m.edge == corner {
             m.edge = found.edges[0];
         }
@@ -2416,7 +2418,7 @@ fn flat_corner(
     let first = deleted.changes.then(noted, &healed, |o| o);
     let changes = first.then(done.changes, &done.body, |o| o);
     let mut warnings = done.report.warnings;
-    warnings.push(crate::flat_corner::warning(found.flat));
+    warnings.extend(crate::flat_corner::warnings(found));
     let report = Report::new(
         warnings,
         Vec::new(),
@@ -2511,8 +2513,12 @@ fn blend_asked(
     }
     // chamfer bands on a plane they share that overlap, refused before the build naming the
     // fit (the pin's `refuse_overlapping_bands` with its planar certificate)
-    if let Some(refused) = bands_before(body, asks, cx)? {
-        return Err(refused);
+    // equal chamfers whose bands cross, tied (row PF3953): built `A ∩ B` from the plan that
+    // tied them
+    match bands_before(body, asks, opts, cx)? {
+        Before::Clear => {}
+        Before::Refused(refused) => return Err(refused),
+        Before::Tied(tie) => return blend_tied(body, asks, opts, pass, &tie, cx),
     }
     // a boss or cut standing in a round's band, kept (row `PT202`, the pin's
     // `keep_features_in_bands`): the blend of the body without it, then the Booleans
@@ -5112,15 +5118,47 @@ fn bands_fit(
     Ok(least.map(|(fits, edge, site)| InsertError::too_large_at(edge, fits, Some(site))))
 }
 
+/// What [`bands_before`] found of the asked chamfers' bands.
+enum Before {
+    /// No two bands overlap, or none is read: the blend goes on.
+    Clear,
+    /// Bands overlap: the refusal naming their fit.
+    Refused(InsertError),
+    /// Equal chamfers whose bands cross are tied (row `PF3953`), and nothing else overlaps:
+    /// built by [`blend_tied`].
+    Tied(Tie),
+}
+
+/// Row `PF3953`: the equal chamfers of a blend whose bands cross ([`crossing_bands`]), read
+/// from one plan, which both decides the tie and carries it ([`blend_tied`]).
+struct Tie {
+    /// The plan of the asks on the body, as read before the build.
+    plan: Plan,
+    /// The asks without the carried edges.
+    rest: Vec<BlendAsk>,
+    /// Each ask of `rest`'s place in the asks.
+    places: Vec<usize>,
+    /// The carried edges, each with its ask's place.
+    carried: Vec<(usize, EdgeId)>,
+}
+
 /// The pin's band check before the build (`refuse_overlapping_bands`, its planar
 /// certificate `planar_bands_overlap`): where two asked chamfer edges sharing a face and no
 /// vertex have bands on it that overlap ([`chamfer_bands_fit`]), the refusal [`bands_fit`]
 /// names, as a failed build's would. Read only where two such edges share a face.
+///
+/// Row `PF3953` (rule B for chamfers, ruled by the owner 12-14): equal chamfers whose bands
+/// cross as [`crossing_bands`] pairs them are tied, `A ∩ B`, not refused. Where the bands
+/// overlap, the overlap is read again without the carried edges: what still overlaps is
+/// refused, naming its own fit (not the tied pair's); else the tie is built
+/// ([`blend_tied`]) from the same plan that decided it, so no overlapping chamfers reach a
+/// joint build unrefused.
 fn bands_before(
     body: &Brep,
     asks: &[BlendAsk],
+    opts: &BlendOptions,
     cx: &Cx<'_>,
-) -> Result<Option<InsertError>, InsertError> {
+) -> Result<Before, InsertError> {
     use scx_surface::blend::Section;
     // each asked chord edge's ends and faces, read once
     let chords: Vec<([VertexId; 2], [FaceId; 2])> = asks
@@ -5142,14 +5180,158 @@ fn bands_before(
         })
     });
     if !paired {
-        return Ok(None);
+        return Ok(Before::Clear);
     }
     let mut budget = cx.budget();
     let (chamfers, every) = chamfered_edges(body, asks, &mut budget, cx.stop)?;
     if chamfer_bands_fit(body, asks, &chamfers, every, &mut budget, cx.stop)?.is_none() {
-        return Ok(None);
+        return Ok(Before::Clear);
     }
-    bands_fit(body, asks, cx)
+    let refused = |e: Option<InsertError>| e.map_or(Before::Clear, Before::Refused);
+    let Some(tie) = tied_chamfers(body, asks, opts, &mut budget, cx) else {
+        return Ok(refused(bands_fit(body, asks, cx)?));
+    };
+    let (chamfers, every) = chamfered_edges(body, &tie.rest, &mut budget, cx.stop)?;
+    if chamfer_bands_fit(body, &tie.rest, &chamfers, every, &mut budget, cx.stop)?.is_none() {
+        return Ok(Before::Tied(tie));
+    }
+    // the bands that still overlap, named by their own fit (where it names none, the fit of
+    // every ask, as before the tie)
+    Ok(refused(match bands_fit(body, &tie.rest, cx)? {
+        Some(e) => Some(e),
+        None => bands_fit(body, asks, cx)?,
+    }))
+}
+
+/// Row `PF3953`: the tie of the equal chamfers of `asks` that [`crossing_bands`] carries
+/// (`A ∩ B`), or `None` where it carries none. Only under [`TakenWhole::Carry`], as in
+/// [`overflow_first`]. The plan is read only where two equal chamfer edges could tie, read
+/// from the body alone ([`could_tie`]): elsewhere overlapping chamfers are refused at main's
+/// cost.
+// perf: reads the plan once more, only where two equal chamfers on parallel edges of one
+// plane overlap (a refusal on main; where it builds, the tie's build reads it again)
+fn tied_chamfers(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Option<Tie> {
+    if opts.taken_whole != TakenWhole::Carry {
+        return None;
+    }
+    let tol = cx.doc.resolution().approx().mm();
+    if !could_tie(body, asks, tol) {
+        return None;
+    }
+    let plan = crate::plan::plan_after(
+        body,
+        asks,
+        &[],
+        cx.doc.resolution().approx(),
+        budget,
+        cx.stop,
+        cx.settings.proofs,
+    )
+    .ok()?;
+    let carried: Vec<EdgeId> = crossing_bands(body, &plan, asks, false, tol)
+        .carried
+        .iter()
+        .filter_map(|&k| plan.chains().get(k))
+        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::edge))
+        .collect();
+    if carried.is_empty() {
+        return None;
+    }
+    let (mut rest, mut places, mut gone) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, a) in asks.iter().enumerate() {
+        let (out, edges): (Vec<EdgeId>, Vec<EdgeId>) =
+            a.edges.iter().partition(|e| carried.contains(e));
+        gone.extend(out.into_iter().map(|e| (i, e)));
+        if !edges.is_empty() {
+            rest.push(BlendAsk {
+                edges,
+                size: a.size.clone(),
+                section: a.section,
+            });
+            places.push(i);
+        }
+    }
+    (!rest.is_empty()).then_some(Tie {
+        plan,
+        rest,
+        places,
+        carried: gone,
+    })
+}
+
+/// Row `PF3953`: whether two asked equal chord chamfers (setbacks within `tol`) could tie as
+/// [`crossing_bands`] ties them, read from the body alone before any plan: their edges share
+/// a plane face, run parallel (within `tol` over their length) and their other faces face
+/// apart ([`other_faces_parallel`]). Closed form: a few dot products per pair of edges.
+fn could_tie(body: &Brep, asks: &[BlendAsk], tol: f64) -> bool {
+    use scx_surface::blend::Section;
+    let edges: Vec<(f64, [FaceId; 2], Vec3)> = asks
+        .iter()
+        .filter(|a| a.section == Section::Chord)
+        .filter_map(|a| match a.size {
+            crate::Size::Chamfer(crate::Chamfer::Equal(d)) => Some((d.mm(), &a.edges)),
+            _ => None,
+        })
+        .flat_map(|(d, es)| es.iter().map(move |&e| (d, e)))
+        .filter_map(|(d, e)| {
+            let edge = body.edge(e)?;
+            let (p, q) = (edge.start().point(), edge.end().point());
+            Some((d, crate::tight::faces_of(body, e)?, q - p))
+        })
+        .collect();
+    edges.iter().enumerate().any(|(k, &(d, fa, u))| {
+        edges.iter().skip(k + 1).any(|&(e, fb, v)| {
+            let long = u.length().max(v.length());
+            (d - e).abs() <= tol
+                && fa.iter().filter(|f| fb.contains(f)).any(|&f| {
+                    matches!(
+                        body.face(f).map(scx_brep::Face::surface),
+                        Some(Surface::Plane(_))
+                    ) && u.normalized().zip(v.normalized()).is_some_and(|(a, b)| {
+                        Vec3::from(a).cross(Vec3::from(b)).length() * long <= tol
+                    }) && other_faces_parallel(body, fa, fb, f, long, tol)
+                })
+        })
+    })
+}
+
+/// Row `PF3953`: the blend of `asks` on `body` with the equal chamfers `tie` carries tied:
+/// the rest blended as any ask is ([`blend_asked`]), each carried edge's chamfer alone then
+/// intersected with it ([`settle_swallowed`], `A ∩ B`), on the plan that decided the tie.
+///
+/// # Errors
+///
+/// The rest's refusal, or the carry's.
+// perf: the rest's blend reads the band check again (it fits), and each carried edge one
+// blend and one Boolean (PF2798's carry)
+fn blend_tied(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    pass: Entry,
+    tie: &Tie,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let Blended { done, made, fills } = blend_asked(body, &tie.rest, opts, pass, cx)?;
+    let chain_of = |ask: usize| tie.plan.chains().iter().position(|c| c.ask() == ask);
+    let made = made
+        .into_iter()
+        .map(|mut m| {
+            m.ask = tie.places.get(m.ask).copied().unwrap_or(m.ask);
+            m.chain = chain_of(m.ask).unwrap_or(m.chain);
+            m
+        })
+        .collect();
+    let rest: Vec<EdgeId> = tie.rest.iter().flat_map(|a| a.edges.clone()).collect();
+    let taken = taken_whole(body, &done, &rest, &tie.carried);
+    let built = Blended::new(done, made, fills);
+    settle_swallowed(body, &tie.plan, asks, opts, &tie.carried, taken, built, cx)
 }
 
 /// Each asked chamfer edge (a chord section that is not a law) as its bands are read, with
@@ -6144,17 +6326,51 @@ fn overflow_first(
                     .any(|l| a.edges.contains(&l.edge()))
             })
     };
+    // row PF3281 (rule B, 12-12): of two rounds whose parallel bands cross on a plane face
+    // they share, the larger goes first and the smaller rounds what it leaves
+    // row PF3326 (rule B, 12-13): of two equal rounds whose bands cross so, one goes first and
+    // the other is carried, `A ∩ B` (no one-after-the-other body: the second's ball fits
+    // neither the strip left nor the first's cylinder)
+    let crossing = crossing_bands(body, plan, asks, true, cx.doc.resolution().approx().mm());
+    // row PF3281: where the larger-first passes refuse, main's refusal of the pair stands
+    // (`BandsCross` naming where they cross), not the pass's: a choice of refusal, nothing
+    // is run again
+    let site = crossing.sites.first().cloned();
+    let as_main = |e: InsertError| match &site {
+        Some(site) if !matches!(e, InsertError::Stopped | InsertError::Exhausted(_)) => {
+            site.clone()
+        }
+        _ => e,
+    };
+    let (larger, tie_leads, tied) = match opts.taken_whole {
+        TakenWhole::Carry => (crossing.lead, crossing.tie_leads, crossing.carried),
+        TakenWhole::Drop => (crossing.lead, Vec::new(), Vec::new()),
+    };
+    // row PF3326 (ruled 12-13): the carry is per edge, not per ask: the edges of the carried
+    // chains, whichever ask holds them (one ask may hold the floor and top front edges at one
+    // radius), are carried whole and never blended in a pass; the other edges of their asks go
+    // as any other
+    let carried: Vec<EdgeId> = tied
+        .iter()
+        .filter_map(|&k| plan.chains().get(k))
+        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::edge))
+        .collect();
+    // an ask goes first when a lead chain that is not carried holds one of its edges
     let lead_of = |i: usize| {
-        (convex_first && convex.iter().any(|c| holds(c, i)))
-            || plan.overflows().iter().any(|o| match *o {
-                Overflow::Off { chain, .. } => {
-                    plan.chains().get(chain).is_some_and(|c| holds(c, i))
-                }
-                _ => false,
-            })
+        plan.chains().iter().enumerate().any(|(k, c)| {
+            !tied.contains(&k)
+                && holds(c, i)
+                && ((convex_first && c.bend() != Bend::Concave)
+                    || larger.contains(&k)
+                    || tie_leads.contains(&k)
+                    || plan
+                        .overflows()
+                        .iter()
+                        .any(|o| matches!(*o, Overflow::Off { chain, .. } if chain == k)))
+        })
     };
     let mut first: Vec<bool> = (0..asks.len()).map(lead_of).collect();
-    if !first.contains(&true) || !first.contains(&false) {
+    if !first.contains(&true) || (!first.contains(&false) && carried.is_empty()) {
         return Ok(None);
     }
     // row PF1438 (the pin's `coupled`, #13757): a round mitred to one that goes first goes
@@ -6176,20 +6392,39 @@ fn overflow_first(
     }
     let (lead, rest): (Vec<usize>, Vec<usize>) =
         (0..asks.len()).partition(|&i| first.get(i).copied().unwrap_or(false));
-    if lead.is_empty() || rest.is_empty() {
+    if lead.is_empty() || (rest.is_empty() && carried.is_empty()) {
         return Ok(None);
     }
-    let pick = |is: &[usize]| -> Vec<BlendAsk> {
-        is.iter().filter_map(|&i| asks.get(i).cloned()).collect()
-    };
+    // the asked edges carried after the passes: those the lead took away whole (row PF2798)
+    // and those of the carried chains (row PF3326)
+    let mut swallowed = Vec::new();
+    // the lead's asks without their carried edges, each with its place in `asks`
+    let (mut lead_asks, mut lead_places) = (Vec::new(), Vec::new());
+    for &i in &lead {
+        let Some(a) = asks.get(i) else { continue };
+        let (gone, edges): (Vec<EdgeId>, Vec<EdgeId>) =
+            a.edges.iter().partition(|e| carried.contains(e));
+        swallowed.extend(gone.into_iter().map(|e| (i, e)));
+        if !edges.is_empty() {
+            lead_asks.push(BlendAsk {
+                edges,
+                size: a.size.clone(),
+                section: a.section,
+            });
+            lead_places.push(i);
+        }
+    }
+    if lead_asks.is_empty() {
+        return Ok(None);
+    }
     // a lead of one open round beside a cylinder whose seam its End may reach takes the seam
     // turn as any single open round does (row PF1972, the pin's `together` pass is its `pass`,
     // `chain_seams::seam_turns_for_open_round`)
-    let lead_asks = pick(&lead);
     let first = match crate::seam_pieces::off_open_round(body, &lead_asks, opts, cx) {
-        Some((off, turned)) => blend_turned_back(off, &turned, opts, blend_once, cx)?,
-        None => blend_once(body, &lead_asks, opts, cx)?,
-    };
+        Some((off, turned)) => blend_turned_back(off, &turned, opts, blend_once, cx),
+        None => blend_once(body, &lead_asks, opts, cx),
+    }
+    .map_err(as_main)?;
     // what the lead left of each other asked edge (the pin reads it by the edge's tag); row
     // PF3138 (review fix): where the lead cut an edge longer than the reach at which the
     // insert makes two new vertices one down to pieces each within it ([`short_of_reach`]),
@@ -6207,8 +6442,6 @@ fn overflow_first(
             pieces
         }
     };
-    // the asked edges the lead took away whole, carried after (row PF2798)
-    let mut swallowed = Vec::new();
     let (mut second, mut places) = (Vec::new(), Vec::new());
     // each edge's turn rule carried to the pieces the lead left of it (row PF1268, the pin's
     // `rest_turns`)
@@ -6217,6 +6450,11 @@ fn overflow_first(
         let Some(a) = asks.get(i) else { continue };
         let mut edges = Vec::new();
         for &e in &a.edges {
+            if carried.contains(&e) {
+                // row PF3326: carried whole, `A ∩ B`, whatever the lead left of it
+                swallowed.push((i, e));
+                continue;
+            }
             let mut pieces = left(e);
             if pieces.is_empty() {
                 // row PF3186: the edge the lead made along it, where its face keeps one
@@ -6264,7 +6502,7 @@ fn overflow_first(
         .map(|m| m.face)
         .chain(fills.iter().flat_map(|f| f.faces.iter().copied()))
         .collect();
-    let mut made: Vec<MadeFace> = made.into_iter().map(|m| named(m, &lead)).collect();
+    let mut made: Vec<MadeFace> = made.into_iter().map(|m| named(m, &lead_places)).collect();
     let (out, changes, work) = if second.is_empty() {
         (done.body, done.changes, done.report.work)
     } else {
@@ -6272,7 +6510,7 @@ fn overflow_first(
             edge_turns: turns,
             ..opts.clone()
         };
-        let then = blend_after(&done.body, &second, &opts, &earlier, cx)?;
+        let then = blend_after(&done.body, &second, &opts, &earlier, cx).map_err(as_main)?;
         made.extend(then.made.into_iter().map(|m| named(m, &places)));
         fills.extend(then.fills);
         let changes = done.changes.then(then.done.changes, &then.done.body, |o| o);
@@ -6653,6 +6891,381 @@ fn short_of_reach(body: &Brep, e: EdgeId, reach: f64) -> bool {
         }
         Some(EdgeShape::Collapsed) => true,
         None => false,
+    }
+}
+
+/// The rounds (and equal chamfers) of a plan whose parallel bands cross on a plane face they
+/// share ([`crossing_bands`]): the chains that go first and the chains carried after them.
+#[derive(Debug, Default)]
+struct Crossing {
+    /// The larger round of each crossing pair of unequal rounds (row `PF3281`).
+    lead: Vec<usize>,
+    /// The first (in plan order) of each crossing pair of equal rounds (row `PF3326`) or
+    /// equal chamfers (row `PF3953`).
+    tie_leads: Vec<usize>,
+    /// The other of each such equal pair, carried after the first, `A ∩ B` (rows `PF3326`,
+    /// `PF3953`); and of each unequal pair of rounds where the smaller has no room beside the
+    /// larger's cylinder (rule B: no one-after-the-other body, `A ∩ B`).
+    carried: Vec<usize>,
+    /// Where each larger-first pair crosses (row `PF3281`): main's refusal of the pair, given
+    /// where the passes refuse.
+    sites: Vec<InsertError>,
+}
+
+/// Rows `PF3281` and `PF3326` (rule B, approved by the owner 12-13): the chains of `plan` whose
+/// band on a plane face crosses the band of another round on the same face, the two bands
+/// parallel, sorted into those that go first and those carried after.
+///
+/// Unequal rounds: the 50 x 50 x 20 block's floor front round at 19.9 and its top front
+/// round at 5 take strips 19.9 and 5 high of the 20-high front face: the two overlap all
+/// along, and no joint body has both rounds on the face (main refused `BandsCross`, the pin
+/// `NoRoom`). Both build one after the other, larger first (the pin's two-feature body,
+/// 45319.016469 at 19.9): the floor round first, then the top round on what it leaves, its
+/// ball on the top and the floor round's cylinder (the strip left is narrower than its
+/// ball), continuous with the build at 20 (row `PF3185`). Only bands wholly on their faces
+/// (no overflow of the chain in the plan) take part: the notched block's floor round at the
+/// height leaves its L-shaped front, where the joint ask builds `A ∩ B` (row `PF3185`'s
+/// review). Larger first only where the smaller ball has room beside the larger's cylinder
+/// ([`follows`]); where it has none (the 2-wide wall's top rounds 1.5 and 1.2: `2r > H`), no
+/// one-after-the-other body exists and, under the equal pair's tie conditions below, the
+/// larger goes first and the smaller is carried, `A ∩ B` (rule B, the owner's 12-13 ruling as
+/// the coordinator restated it 12-14); otherwise the plan is left as it is. Where a
+/// larger-first pass refuses, main's refusal of the pair stands, `BandsCross` where the two
+/// cross ([`Crossing::sites`]).
+///
+/// `rounds` picks the kind paired: rounds (read in the passes, [`overflow_first`]) or equal
+/// chamfers (read before the build, [`bands_before`]).
+///
+/// Equal rounds (radii within `tol`): no one-after-the-other body exists (the second's ball,
+/// as large as the first's cylinder, fits neither on the strip the first leaves nor inside
+/// that cylinder), so the first in plan order goes first and the other is carried, its
+/// round alone intersected with the first's (`A ∩ B`, row `PF2798`'s carry), as rule B rules.
+/// The block's floor and top front rounds at 11 each (main and the pin refused, `TooLarge`)
+/// build `A ∩ B`, and at 21 each (both rounds wider than the face, their rails off it on the
+/// shared face; main refused `Unrolled`, the pin `TooLarge`) too: here a band may also run
+/// off the shared face ([`Overflow::Off`] on it), with no other overflow. Past half the
+/// width of the face both share, the same holds wherever two equal rounds sit on its two
+/// parallel edges: #199's 14 x 6 x 10 bar's uprights past 3, a rib's two top edges past half
+/// its width. Each such pair builds `A ∩ B` with a crease along the face's middle, in place of
+/// main's and the pin's `TooLarge` (rule B, ruled by the owner 12-13 and the coordinator 12-14).
+///
+/// An equal pair ties only where the two bands' other faces face apart, parallel
+/// ([`other_faces_parallel`]); where they meet at an angle one corner round tangent to both is
+/// what is meant (row `PF3962`), and the plan is left as it is.
+///
+/// Equal chord chamfers (setbacks within `tol`, row `PF3953`, ruled by the owner 12-14) cross
+/// as equal rounds do and build `A ∩ B` the same way, a sharp ridge where the two chamfer planes
+/// meet. Their band on a plane is the strip between the edge and the rail, the setback back
+/// along the face. Unequal chamfers keep the plan as it is (no larger-first for chamfers), and
+/// a round never pairs with a chamfer.
+///
+/// A band here is a round of one radius along one straight edge between two planes, its run
+/// the cylinder [`crate::trace::Run::exact`] reads: on a support plane it is the strip between
+/// the edge and the axis's foot on the plane. Two such chains on one plane cross where their
+/// edges run side by side (their axes parallel within `tol` over the edges' length, and their
+/// extents along the axis overlap by more than `tol`) and their strips overlap across the
+/// face by more than `tol`; bands that only touch build together, as before. Empty where a
+/// chain both goes first in one pair and follows (or is carried) in another (no single
+/// order), or where nothing crosses.
+///
+/// Decided from the plan, before anything is built: no retry. Closed form: a few dot
+/// products per pair of chains.
+fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol: f64) -> Crossing {
+    struct Band {
+        chain: usize,
+        edge: EdgeId,
+        faces: [FaceId; 2],
+        ends: [Point3; 2],
+        /// The edge's direction.
+        dir: Vec3,
+        /// A point on the far side of the band on each of `faces`, across from the edge
+        /// (a round: its axis, whose foot on either plane is that side; an equal chamfer:
+        /// its rail on that face).
+        foot: [Point3; 2],
+        /// The round's radius or the chamfer's setback.
+        size: f64,
+        /// A round (row `PF3326`); else an equal chord chamfer (row `PF3953`).
+        round: bool,
+        /// No rail of the chain leaves its faces.
+        on: bool,
+        /// The faces its rail runs off whole ([`Overflow::Off`]), where that is its only
+        /// overflow.
+        off: Vec<FaceId>,
+    }
+    let bands: Vec<Band> = plan
+        .chains()
+        .iter()
+        .enumerate()
+        .filter_map(|(chain, c)| {
+            let ask = asks.get(c.ask())?;
+            // rounds of one radius (rows PF3281, PF3326) and equal chord chamfers (row
+            // PF3953, ruled by the owner 12-14: they cross as rounds do, a sharp ridge)
+            let (size, round) = match (&ask.size, ask.section) {
+                (crate::Size::Radius(r), scx_surface::blend::Section::Circle) => (r.mm(), true),
+                (
+                    crate::Size::Chamfer(crate::Chamfer::Equal(d)),
+                    scx_surface::blend::Section::Chord,
+                ) => (d.mm(), false),
+                _ => return None,
+            };
+            // rounds and chamfers are paired apart: the rounds in the plan's passes
+            // ([`overflow_first`]), the chamfers before the build ([`bands_before`])
+            if round != rounds {
+                return None;
+            }
+            let (mut other, mut off) = (false, Vec::new());
+            for o in plan.overflows() {
+                match *o {
+                    Overflow::Off { chain: k, face, .. } if k == chain => off.push(face),
+                    Overflow::Leaves { chain: k, .. }
+                    | Overflow::Off { chain: k, .. }
+                    | Overflow::Unsettled { chain: k, .. }
+                    | Overflow::End { chain: k, .. }
+                        if k == chain =>
+                    {
+                        other = true;
+                    }
+                    Overflow::Crosses {
+                        chain: k, other: j, ..
+                    } if k == chain || j == chain => other = true,
+                    _ => {}
+                }
+            }
+            if other || c.bend() != Bend::Convex || c.chain().links().len() != 1 {
+                return None;
+            }
+            let (edge, faces, dir, foot) = match c.trace() {
+                Some(trace) if round => {
+                    let [run] = trace.runs() else {
+                        return None;
+                    };
+                    let Some(scx_surface::blend::ExactRound::Cylinder(cyl)) = run.exact() else {
+                        return None;
+                    };
+                    let frame = cyl.frame();
+                    (
+                        run.edge(),
+                        run.faces(),
+                        Vec3::from(frame.z()),
+                        [frame.origin(); 2],
+                    )
+                }
+                // a chain off its face is not traced (row PF3326: both rounds wider than the
+                // face): its cylinder read from the two planes, the axis `r` inside each; an
+                // equal chamfer's rails are read from the planes too (row PF3953)
+                _ if !round || (c.trace().is_none() && !off.is_empty()) => {
+                    let [link] = c.chain().links() else {
+                        return None;
+                    };
+                    let e = body.edge(link.edge())?;
+                    let mut fins = e.fins().map(|f| f.face);
+                    let faces = [fins.next()?, fins.next()?];
+                    // faces that are not both planes have no such closed-form cylinder: the
+                    // chain is no band here (ruled 12-13), so the plan goes main's route and
+                    // ends in main's own build or typed refusal (`Unrolled` and the like)
+                    let [n, m] = faces.map(|f| crate::runout::outward(body, f));
+                    let (n, m) = (n?, m?);
+                    let d = Vec3::from((e.end().point() - e.start().point()).normalized()?);
+                    let p = e.start().point();
+                    let foot = if round {
+                        // the axis `p - r (n + m) / (1 + n.m)`: `r` inside both planes
+                        let k = 1.0 + n.dot(m);
+                        if k <= f64::EPSILON {
+                            return None;
+                        }
+                        [p - (n + m) * (size / k); 2]
+                    } else {
+                        // the rail `d` back along each face, square to the edge and leaning
+                        // away from the other face's outward side
+                        let into = |a: Vec3, b: Vec3| -> Option<Point3> {
+                            let t = Vec3::from(a.cross(d).normalized()?);
+                            let t = if t.dot(b) < 0.0 { t } else { -t };
+                            Some(p + t * size)
+                        };
+                        [into(n, m)?, into(m, n)?]
+                    };
+                    (link.edge(), faces, d, foot)
+                }
+                _ => return None,
+            };
+            let id = edge;
+            let edge = body.edge(edge)?;
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return None;
+            };
+            crate::flat::line_of(curve, *interval, tol)?;
+            Some(Band {
+                chain,
+                edge: id,
+                faces,
+                ends: [edge.start().point(), edge.end().point()],
+                dir,
+                foot,
+                size,
+                round,
+                on: off.is_empty(),
+                off,
+            })
+        })
+        .collect();
+    let mut out = Crossing::default();
+    let mut follow = Vec::new();
+    for (k, a) in bands.iter().enumerate() {
+        for b in bands.iter().skip(k + 1) {
+            let Some((f, n)) =
+                a.faces.iter().find(|f| b.faces.contains(f)).and_then(|&f| {
+                    match body.face(f).map(scx_brep::Face::surface) {
+                        Some(Surface::Plane(p)) => Some((f, Vec3::from(p.frame().z()))),
+                        _ => None,
+                    }
+                })
+            else {
+                continue;
+            };
+            if a.round != b.round {
+                continue;
+            }
+            let d = a.dir;
+            let long = (a.ends[1] - a.ends[0])
+                .length()
+                .max((b.ends[1] - b.ends[0]).length());
+            if d.cross(b.dir).length() * long > tol {
+                continue;
+            }
+            let Some(u) = n.cross(d).normalized().map(Vec3::from) else {
+                continue;
+            };
+            let o = a.ends[0];
+            let span = |p: Point3, q: Point3, w: Vec3| {
+                let (x, y) = ((p - o).dot(w), (q - o).dot(w));
+                (x.min(y), x.max(y))
+            };
+            let overlap = |x: (f64, f64), y: (f64, f64)| x.1.min(y.1) - x.0.max(y.0);
+            // along the axis: the edges side by side; across the face: the strips
+            let (sa, sb) = (span(a.ends[0], a.ends[1], d), span(b.ends[0], b.ends[1], d));
+            let along = overlap(sa, sb);
+            let foot = |x: &Band| {
+                let i = usize::from(x.faces.get(1) == Some(&f));
+                x.foot.get(i).copied().unwrap_or(x.ends[0])
+            };
+            let across = overlap(span(a.ends[0], foot(a), u), span(b.ends[0], foot(b), u));
+            if along <= tol || across <= tol {
+                continue;
+            }
+            // side by side over both edges' whole length: where the crossing ends inside the
+            // face (the #871 part's window edge beside the top's side, 4.1 of 7.1 and 10) the
+            // rounds build together, their crease ended there, as on main
+            let tie = (sa.0 - sb.0).abs() <= tol
+                && (sa.1 - sb.1).abs() <= tol
+                && [a, b].iter().all(|x| x.off.iter().all(|&g| g == f))
+                && other_faces_parallel(body, a.faces, b.faces, f, long, tol);
+            if (a.size - b.size).abs() <= tol {
+                if tie {
+                    out.tie_leads.push(a.chain);
+                    out.carried.push(b.chain);
+                }
+                continue;
+            }
+            // unequal rounds (chamfers tie only, row PF3953), both on their faces
+            if !(a.round && a.on && b.on) {
+                continue;
+            }
+            let (big, small) = if a.size > b.size { (a, b) } else { (b, a) };
+            if follows(
+                body,
+                (big.foot[0], big.size),
+                (small.faces, small.ends[0], small.size),
+                f,
+                tol,
+            ) {
+                // larger first (row PF3281), the smaller round on what it leaves
+                out.lead.push(big.chain);
+                follow.push(small.chain);
+                // main's refusal of the pair (`BandsCross`): at the larger's rail on the
+                // shared face, in the middle of the stretch the two run side by side
+                let rail = big.foot[0] - n * n.dot(big.foot[0] - o);
+                let mid = 0.5 * (sa.0.max(sb.0) + sa.1.min(sb.1));
+                out.sites.push(InsertError::BandsCross {
+                    edges: [small.edge, big.edge],
+                    face: f,
+                    at: rail + d * (mid - (rail - o).dot(d)),
+                    past_ends: Vec::new(),
+                    near_ends: Vec::new(),
+                });
+            } else if tie {
+                // rule B (the owner's 12-13 ruling, restated 12-14): the smaller ball has no
+                // room beside the larger's cylinder, so no one-after-the-other body exists:
+                // the larger goes first and the smaller is carried, `A ∩ B`
+                out.tie_leads.push(big.chain);
+                out.carried.push(small.chain);
+            }
+        }
+    }
+    let first: Vec<usize> = out.lead.iter().chain(&out.tie_leads).copied().collect();
+    if first
+        .iter()
+        .any(|c| follow.contains(c) || out.carried.contains(c))
+    {
+        return Crossing::default();
+    }
+    out
+}
+
+/// Row `PF3281`'s gate (rule B, the owner's 12-13 ruling: one after the other where that body
+/// exists): whether the smaller round `small` of a crossing pair rounds what the larger, `big`,
+/// leaves. The strip `big` leaves of the shared plane `f` is narrower than `small`'s ball (the
+/// bands cross), so the ball must rest on `small`'s other face and on `big`'s cylinder from
+/// inside: its centre, `small`'s radius inside that face, within `big`'s radius less its own of
+/// `big`'s axis. Between parallel other faces `H` apart this is `2r <= H`: the block's floor
+/// round 19.9 with the top round 5 (`H` 20) goes one after the other; the 2-wide wall's top
+/// rounds 1.5 and 1.2 have no such body (`A ∩ B`), nor do 1.5 and 1 (`2r = H`: the ball's
+/// foot on the cylinder would be the larger round's far rail). An other face that is not a plane is read as
+/// before (one after the other). Closed form: two dot products.
+/// `axis` is a point of `big`'s axis and `big` its radius; `faces`, `at` (a point of its edge)
+/// and `small` are the smaller round's.
+fn follows(
+    body: &Brep,
+    (axis, big): (Point3, f64),
+    (faces, at, small): ([FaceId; 2], Point3, f64),
+    f: FaceId,
+    tol: f64,
+) -> bool {
+    let Some(n) = faces
+        .iter()
+        .find(|&&g| g != f)
+        .and_then(|&g| crate::runout::outward(body, g))
+    else {
+        return true;
+    };
+    // the centre's line lies `small` inside the other face; the axis's distance from it, short
+    // of `big − small` by more than `tol`: at `2r = H` the ball's foot on the cylinder is the
+    // larger round's far rail, the second round would span the face whole, and no pass builds
+    // it; there, as past it, `A ∩ B`
+    (n.dot(axis - at) + small).abs() < big - small - tol
+}
+
+/// Row `PF3326`'s tie gate (ruled by the owner 12-14, his answer (a)): two equal bands crossing
+/// on the shared plane `f` build `A ∩ B` only where their other faces (`a`'s and `b`'s face
+/// that is not `f`) are planes facing apart, their outward normals opposite within `tol` over
+/// `long`: the bar's two long sides, the block's floor and top. There no single blend tangent
+/// to both other faces exists, and `A ∩ B` is the body. Where those faces meet at an angle (the
+/// 1e-4 flat across a block's corner, its two edges rounded 1), the one round tangent to both
+/// is the corner round the asker means, which `A ∩ B` is not (it leaves the corner almost
+/// sharp): the plan is left as it is, and main's own build or refusal stands (row `PF3962`
+/// builds that corner round).
+fn other_faces_parallel(
+    body: &Brep,
+    a: [FaceId; 2],
+    b: [FaceId; 2],
+    f: FaceId,
+    long: f64,
+    tol: f64,
+) -> bool {
+    let other = |x: [FaceId; 2]| x.into_iter().find(|&g| g != f);
+    let normal = |x: [FaceId; 2]| other(x).and_then(|g| crate::runout::outward(body, g));
+    match (normal(a), normal(b)) {
+        (Some(n), Some(m)) => (n + m).length() * long <= tol,
+        _ => false,
     }
 }
 

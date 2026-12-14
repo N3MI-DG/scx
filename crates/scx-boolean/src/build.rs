@@ -868,6 +868,29 @@ fn selected(
     // cone and one a hair taller to its apex): the copy the selection drops takes its reach
     // past the other with it, recorded below.
     let parted = caps::parted_copies(&m, cls, ff, ops.a.resolution().zone().mm());
+    // PF3958: the copy of each strip that stands for it, where the cells beside it differ in
+    // kind: the one whose face goes on past the strip, of either operand
+    // ([`crate::removed::strip_copies`]).
+    let strip_copies = crate::removed::strip_copies(
+        ops,
+        &m.draft,
+        &cls.strips,
+        &cls.owner,
+        &cls.class,
+        &m.pieces,
+        rule,
+        labels,
+        budget,
+        stop,
+    )?;
+    // `b`'s pieces standing for a strip, each with `a`'s piece and whether `b`'s normal is with
+    // `a`'s; `a`'s pieces they stand for go as `b`'s copy of a coincident pair does.
+    let b_stands: BTreeMap<FaceId, (FaceId, bool)> = strip_copies
+        .iter()
+        .filter(|c| c.b_stands)
+        .map(|c| (c.pieces[1], (c.pieces[0], c.with)))
+        .collect();
+    let a_gives: BTreeSet<FaceId> = b_stands.values().map(|&(pa, _)| pa).collect();
     for (&f, &(side, of)) in order.chain(lone_last) {
         let c = match exact.get(&f) {
             Some(&c) => c,
@@ -919,6 +942,18 @@ fn selected(
                 None => labels.sides(ops, side, of, c, back)?,
             },
             _ => labels.sides(ops, side, of, c, back)?,
+        };
+        // PF3958: a strip's copy of `b` standing for it takes `a`'s piece's cells.
+        let sides = if a_gives.contains(&f) {
+            None
+        } else if let Some(&(pa, with)) = b_stands.get(&f) {
+            let &(_, fa) = cls.owner.get(&pa).ok_or_else(defect)?;
+            let ca = cls.class.get(&pa).copied().ok_or_else(defect)?;
+            labels
+                .sides(ops, Side::A, fa, ca, material_back(ops.a, fa)?)?
+                .map(|[front, back]| if with { [front, back] } else { [back, front] })
+        } else {
+            sides
         };
         let picked = sides
             .filter(|_| !gone_caps.contains(&f))
@@ -1422,6 +1457,55 @@ fn selected(
             how: Removal::Collapsed,
             area,
             bound: area * ops.a.resolution().zone().mm(),
+        });
+    }
+    // PF3958: a strip's copy of `b` standing for it stands for `a`'s face there too, in the
+    // result's lineage, as `a`'s copy of a coincident pair stands for `b`'s (a sweep's wall
+    // whose stretch is one strip with the next bend's wall is that wall's face).
+    for copy in strip_copies.iter().filter(|c| c.b_stands) {
+        let [pa, pb] = copy.pieces;
+        if kept.contains_key(&pb) && !kept.contains_key(&pa) {
+            m.draft
+                .derive(pb, Origin::Face(copy.faces[0]))
+                .map_err(|_| defect())?;
+        }
+    }
+    // PF3958 (the 12-12 sub-resolution rule): each strip's lump goes, a solid one left out
+    // and a void one filled ([`crate::removed::strip_copies`]). Where no reading above named
+    // a dropped copy (a dent's, PF3875, a tangent strip's, PF3006) or recorded the same pair
+    // of faces, the dropped copies are named and the result records the lumps of each pair of
+    // faces once, their areas summed, bound area x zone. A removal named on another piece of
+    // either face (a corner's sliver, PF3279) does not stand for the lump.
+    let mut lumps: BTreeMap<([FaceId; 2], Removal), (f64, Vec<FaceId>)> = BTreeMap::new();
+    for copy in &strip_copies {
+        let Some(how) = copy.how else {
+            continue;
+        };
+        let [pa, pb] = copy.pieces;
+        let (stands, goes) = if copy.b_stands { (pb, pa) } else { (pa, pb) };
+        if !kept.contains_key(&stands) || kept.contains_key(&goes) {
+            continue;
+        }
+        let lump = lumps.entry((copy.faces, how)).or_insert((0.0, Vec::new()));
+        lump.0 += copy.area;
+        lump.1.push(goes);
+    }
+    for ((faces, how), (area, goes)) in lumps {
+        let named = goes
+            .iter()
+            .any(|p| warnings.iter().any(|w| w.entity == Entity::Face(*p)));
+        if named || recorded.iter().any(|(pair, _)| *pair == faces) {
+            continue;
+        }
+        warnings.extend(goes.iter().map(|&p| Warning {
+            entity: Entity::Face(p),
+            kind: WarningKind::FeatureRemoved { how },
+        }));
+        recorded.push((faces, Place::Pieces(goes)));
+        m.draft.note_removed(Removed {
+            how,
+            area,
+            bound: area * zone,
         });
     }
     let keeps = |faces: [FaceId; 2]| {
@@ -3228,9 +3312,13 @@ fn one_loop(
                     .draft
                     .add_face(FaceRecord::new(surface, sides, loops))
                     .map_err(|_| defect())?;
-                m.draft
-                    .derive(new, Origin::Operand(k.side.operand(), Entity::Face(k.of)))
-                    .map_err(|_| defect())?;
+                // A piece of `b`'s takes the lineage of the piece it is split from, which is
+                // `b`'s face and, where it stands for a strip, `a`'s face too (PF3958).
+                let from = match k.side {
+                    Side::A => Origin::Operand(k.side.operand(), Entity::Face(k.of)),
+                    Side::B => Origin::Face(f),
+                };
+                m.draft.derive(new, from).map_err(|_| defect())?;
                 kept.insert(new, k);
             } else if !shared.is_empty() {
                 // PF3805: an edge the two loops shared, used once by each a period apart (a

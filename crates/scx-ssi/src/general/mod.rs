@@ -866,8 +866,10 @@ fn traced_here(
     // but its run's direction does (`n_a x n_b`), and the march's thinning of the run starts
     // at its first vertex. With an analytic side, the field path takes the operands as given.
     let nurbs = matches!((a, b), (Surface::Nurbs(_), Surface::Nurbs(_)));
-    let swap =
-        (nurbs || field::field_side([a, b], [ae, be], 0.0).is_none()) && key(b, be) < key(a, ae);
+    // The room check's sampled march (`Rule::by_leaves`) takes every pair in the march's one
+    // order, as a NURBS pair.
+    let swap = (rule.by_leaves() || nurbs || field::field_side([a, b], [ae, be], 0.0).is_none())
+        && key(b, be) < key(a, ae);
     let [acc_a, acc_b] = acc;
     let (a, ae, b, be, acc) = if swap {
         (b, be, a, ae, [acc_b, acc_a])
@@ -903,6 +905,18 @@ fn traced_here(
         budget,
         stop,
     )?;
+    if rule.by_leaves() {
+        return leaves_marched(
+            [a, b],
+            [ae, be],
+            &survey,
+            swap,
+            (within, gaps),
+            rule,
+            budget,
+            stop,
+        );
+    }
     let found = survey.candidates();
     match field::trace_by(
         found,
@@ -1010,6 +1024,61 @@ fn traced_here(
         budget,
         stop,
     )
+}
+
+/// The pin's route for the room check's sampled march (row PF3955, `Rule::by_leaves`): no
+/// field path and no critical solve. Shared rims as [`marched`] answers them; else the march
+/// from the pin's start points on the candidate pairs (`Survey::leaf_seeds`: each rim side's
+/// local solve, `find_boundary_start_points_under`, and each pair's local solve from its
+/// middles, `find_interior_curves`), none where no solve lands. The answer is only read
+/// (`Rule::queried`), and owes `Owed::InteriorStart` where pairs were left to seed.
+#[allow(clippy::too_many_arguments)]
+fn leaves_marched(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    survey: &Survey,
+    swap: bool,
+    (within, gaps): (Length, Option<[f64; 2]>),
+    rule: Rule,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Traced, SsiError> {
+    let found = survey.candidates();
+    let tol = found.tolerance();
+    if let Some(t) = shared::shared_rims([a, b], [ae, be], tol, swap, budget, stop)? {
+        return Ok(t);
+    }
+    let seeds = survey.leaf_seeds(budget, stop)?;
+    if seeds.is_empty() {
+        return Ok(Traced {
+            owed: sampled_seeds(None, rule, false, found),
+            ..Traced::default()
+        });
+    }
+    let m = march::march(
+        [a, b],
+        [ae, be],
+        &seeds,
+        &[],
+        &[],
+        &[],
+        tol,
+        found.floor(),
+        Some(within),
+        gaps,
+        swap,
+        rule,
+        budget,
+        stop,
+    )?;
+    Ok(Traced {
+        branches: m.branches,
+        nodes: m.nodes,
+        touches: m.grazed,
+        coincident: Vec::new(),
+        owed: sampled_seeds(m.owed, rule, false, found),
+        strips: Vec::new(),
+    })
 }
 
 /// The answer of the march run where the field path refused with `e`: a cut (stop or

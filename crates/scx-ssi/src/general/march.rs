@@ -239,6 +239,13 @@ impl Rule {
         self.sampled
     }
 
+    /// Whether the march is seeded at the pin's start points, with no critical solve, and the
+    /// field path left out: the pin's route for an answer only read ([`Rule::queried`], the
+    /// room check's sampled arm, row PF3955; `Survey::leaf_seeds`).
+    pub(crate) const fn by_leaves(self) -> bool {
+        self.queried
+    }
+
     /// Whether a finished branch is compacted (`compact`): not for an answer only read
     /// ([`Rule::queried`]).
     pub(crate) const fn compacts(self) -> bool {

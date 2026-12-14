@@ -1164,6 +1164,65 @@ pub enum NotHonoured {
         /// Why the face has no drafted surface.
         why: Undrafted,
     },
+    /// The pick (an asked round on one edge of a narrow flat, the round on the flat's other
+    /// edge asked at another radius) is rounded at `built`, not at `asked`: the two picks are
+    /// one corner, which holds one round, built at the larger of the two radii, that of the
+    /// pick on `by` (the owner's 12-14 ruling, row `PF4027`). The flat goes with the round
+    /// ([`Removal::Rounded`]).
+    CornerAtLarger {
+        /// The other asked edge of the flat, whose radius the corner's round is built at.
+        by: EdgeId,
+        /// The radius asked on the pick.
+        asked: Mm,
+        /// The radius the corner's round is built at.
+        built: Mm,
+    },
+}
+
+/// A length a warning reports, in millimetres ([`NotHonoured::CornerAtLarger`]). Compared,
+/// ordered and hashed by its bits ([`f64::total_cmp`]), so the warnings stay `Eq`, `Ord` and
+/// `Hash`.
+#[derive(Debug, Clone, Copy)]
+pub struct Mm(f64);
+
+impl Mm {
+    /// The length `mm` millimetres.
+    #[must_use]
+    pub const fn new(mm: f64) -> Self {
+        Self(mm)
+    }
+
+    /// The length in millimetres.
+    #[must_use]
+    pub const fn mm(self) -> f64 {
+        self.0
+    }
+}
+
+impl PartialEq for Mm {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+
+impl Eq for Mm {}
+
+impl PartialOrd for Mm {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Mm {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl core::hash::Hash for Mm {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.0.to_bits().hash(state);
+    }
 }
 
 /// Why a face asked drafted has no drafted surface ([`NotHonoured::NotDrafted`]); each is the
@@ -1197,7 +1256,10 @@ pub enum Undrafted {
 #[non_exhaustive]
 pub enum Removal {
     /// A wall between two voids, thinner than the resolution at every point, is opened: the
-    /// voids are one (a pocket's tool whose top lies a hair under the plate's top).
+    /// voids are one (a pocket's tool whose top lies a hair under the plate's top). Also a
+    /// lump on a solid's face, thinner than the resolution at every point, one strip with that
+    /// face: it is left out, the face kept where it stands (a rod's bump a hair over a block's
+    /// top, united; PF3958).
     Opened,
     /// A gap between two solids, thinner than the resolution at every point, is closed: the
     /// solids are one (two blocks a hair apart, united). Also a dent a subtraction would cut,
@@ -1210,9 +1272,11 @@ pub enum Removal {
     /// [`WarningKind::StripDropped`], which name it).
     Collapsed,
     /// A narrow flat between two picked edges that are one corner, taken whole by the one
-    /// round asked across that corner (a blend's row `PF3962`): the faces either side of it
-    /// meet in the round. Not thinner than the resolution: the round takes it, and the
-    /// result is exact, so the record's bound is 0 (it widens no [`Removed::bound`] sum).
+    /// round asked across that corner (a blend's rows `PF3962`, `PF4027`, `PF4029`), or by
+    /// the one chamfer across it, set back from the flat's own edges (`PF4028`): the faces
+    /// either side of it meet in the round or chamfer. Not thinner than the resolution: the
+    /// blend takes it, and the result is exact, so the record's bound is 0 (it widens no
+    /// [`Removed::bound`] sum).
     Rounded,
 }
 

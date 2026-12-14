@@ -494,6 +494,10 @@ struct Cut {
     /// inside it) is the round ended on that face's surface continued
     /// ([`crate::crease_end`]).
     end_wall: Option<EndWall>,
+    /// The turned round's end face is a plane along the axis touching the edge at the vertex
+    /// ([`turned_cap`], row PF3983): the plane cuts nothing, and the region ends where it is
+    /// run on to past the vertex ([`run_past`]), its whole section then out past that plane.
+    touches: bool,
 }
 
 /// At a turn of two circular rounds of unequal radii ([`crossed`], row `PF1438`): the
@@ -1338,10 +1342,13 @@ fn cut_rounds(
             }
             // a run-on past the end face: every edge at the vertex convex, so the body
             // lies behind the end face there
-            // (a turned round's short end, row PF2306: [`turned_short_run_on`])
+            // (a turned round's short end, row PF2306: [`turned_short_run_on`]); an end
+            // plane touching a turned edge (row PF3983) leaves the section run on past v
+            // through itself, clear of the body there however the faces at v bend
             if let Some(g) = cut.past
                 && (beyond
-                    || !(convex_edges_at(body, v, r, budget, cx)?
+                    || !(cut.touches
+                        || convex_edges_at(body, v, r, budget, cx)?
                         || turned_short_run_on(body, r, v, g, budget, cx)?))
             {
                 return Err(refuse(RollWhy::Cap { vertex: v }));
@@ -1968,6 +1975,7 @@ pub(crate) fn tangent_ring(
         wall: None,
         beside: None,
         end_wall: None,
+        touches: false,
     };
     let region = turned_region(&r, &t, &[Some(cut), None], &[], budget, cx)
         .map_err(|cause| InsertError::Crease { chain: 0, cause })?;
@@ -3303,6 +3311,7 @@ fn end_cut(
                         wall: None,
                         beside: None,
                         end_wall: None,
+                        touches: false,
                     });
                 }
             }
@@ -3526,6 +3535,7 @@ fn plane_cap(r: &Round, v: VertexId, at: Point3, g: FaceId, n: Vec3) -> Option<C
         wall: None,
         beside: None,
         end_wall: None,
+        touches: false,
     })
 }
 
@@ -3583,6 +3593,7 @@ fn end_wall(
         wall: None,
         beside: other,
         end_wall: Some(wall),
+        touches: false,
     })
 }
 
@@ -3624,6 +3635,7 @@ fn section_cut(r: &Round, v: VertexId, at: Point3) -> Cut {
         wall: None,
         beside: None,
         end_wall: None,
+        touches: false,
     }
 }
 
@@ -3700,6 +3712,7 @@ fn line_cap(
             wall: None,
             beside: None,
             end_wall: None,
+            touches: false,
         });
     }
     // run on: square to the edge, past every point of the body; a circular round at a
@@ -3816,6 +3829,7 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
         wall: None,
         beside: None,
         end_wall: None,
+        touches: false,
     })
 }
 
@@ -3905,6 +3919,7 @@ fn turned_end_wall(
         wall: None,
         beside: None,
         end_wall: Some(wall),
+        touches: false,
     })
 }
 
@@ -4068,6 +4083,7 @@ fn crease_end(
             wall: None,
             beside: None,
             end_wall: None,
+            touches: false,
         });
     }
     None
@@ -4159,19 +4175,44 @@ fn turned_cap(
     if !through && n.dot(t.axis).abs() > 1e-9 {
         return Err(RollWhy::Corner { vertex: v });
     }
-    // the side kept: the edge's middle
     let w = r.start - t.centre;
-    let mid = t.centre + t.turn(w, 0.5 * t.sweep);
-    let side = n.dot(mid - at);
-    if side.abs() <= tol {
-        return Err(RollWhy::Corner { vertex: v });
-    }
-    let n = if side > 0.0 { n } else { -n };
+    // a plane along the axis touching the edge at `v` (row PF3983: a concave rim arc running
+    // on tangentially into a straight side wall, the wall's plane the end face): the edge's
+    // circle lies on one side of it, its distance from the axis the plane's to within `tol`,
+    // and an edge not asked continues the edge there, the round run on past `v` leaving the
+    // part ([`crate::Corner::runs_out`]; a taller wall touching the edge, which stands over
+    // the round's face past `v`, is no such end: it keeps the edge's middle as any other).
+    // The plane then cuts the section all along the edge, so it cuts nothing: as the pin's
+    // End on the end face runs the blend on (tangency-labs/solidcore#2656), the region runs
+    // on past `v` until its whole section has crossed the plane onto the circle's side, out
+    // of the part, the Boolean taking off what it meets of the part on the way
+    let off = n.dot(t.centre - at);
+    let from_axis = {
+        let q = at - t.centre;
+        (q - t.axis * q.dot(t.axis)).length()
+    };
+    let touches = !through
+        && from_axis - off.abs() <= tol
+        && plan.corner(v).is_some_and(crate::Corner::runs_out);
+    // the side kept: the edge's middle; where the plane touches the edge, the side away
+    // from the edge's circle, which the section run on leaves
+    let n = if touches {
+        if off > 0.0 { -n } else { n }
+    } else {
+        let mid = t.centre + t.turn(w, 0.5 * t.sweep);
+        let side = n.dot(mid - at);
+        if side.abs() <= tol {
+            return Err(RollWhy::Corner { vertex: v });
+        }
+        if side > 0.0 { n } else { -n }
+    };
     let mut past = None;
     if !through {
         // the section at the other end on the kept side; else (row PF2306) somewhere along
-        // the sweep, the cut then kept to its own part of the turn ([`turned_region`])
-        if !section_kept(r, t, other, at, n, tol)
+        // the sweep, the cut then kept to its own part of the turn ([`turned_region`]). A
+        // touching plane cuts nothing, so keeps every section.
+        if !touches
+            && !section_kept(r, t, other, at, n, tol)
             && (t.whole || kept_turns(r, t, at, n, tol, vec![(0.0, t.sweep)]).is_empty())
         {
             return Err(RollWhy::Cap { vertex: v });
@@ -4209,6 +4250,7 @@ fn turned_cap(
         wall: None,
         beside: None,
         end_wall: None,
+        touches,
     })
 }
 
@@ -4922,6 +4964,7 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
         wall: None,
         beside: None,
         end_wall: None,
+        touches: false,
     })
 }
 
@@ -5147,6 +5190,7 @@ impl TurnWalls {
             wall: Some(o.edge),
             beside: None,
             end_wall: None,
+            touches: false,
         }
     }
 }
@@ -5232,6 +5276,7 @@ fn uneven(o: &Round, at: Point3, w: &TurnWalls, tol: f64) -> Option<Cut> {
         wall: None,
         beside: None,
         end_wall: None,
+        touches: false,
     })
 }
 
@@ -5293,6 +5338,7 @@ fn crossed(r: &Round, o: &Round, at: Point3, w: &TurnWalls) -> Option<Cut> {
         wall: None,
         beside: None,
         end_wall: None,
+        touches: false,
     })
 }
 
@@ -5318,6 +5364,7 @@ fn corner_piece(
             wall: None,
             beside: None,
             end_wall: None,
+            touches: false,
         };
         // the start cut keeps what is past it along the edge, the end cut what is before it:
         // the prism within the reach of the vertex either way
@@ -5980,9 +6027,10 @@ fn turned_region(
     // (row PF2306: a boss's rim arc the long way round a plate's corner, ending on two of the
     // plate's sides) is kept to its own part: the region is turned in two parts split where
     // both cuts keep the whole section, each cut by its own end's plane, and the parts joined
+    // (a plane touching the edge, [`Cut::touches`], cuts nothing)
     let along = |k: usize, c: &Cut| {
         let end = if k == 0 { 0.0 } else { t.sweep };
-        c.normal.cross(t.turn(r.dir, end)).length() > 1e-9
+        !c.touches && c.normal.cross(t.turn(r.dir, end)).length() > 1e-9
     };
     let split = !t.whole
         && cuts.iter().enumerate().any(|(k, c)| {
@@ -5996,7 +6044,7 @@ fn turned_region(
     // section ([`kept_turns`]; [`turned_cap`] proved each keeps it somewhere)
     let middle = if split {
         let mut spans = vec![(0.0, t.sweep)];
-        for c in cuts.iter().flatten() {
+        for c in cuts.iter().flatten().filter(|c| !c.touches) {
             spans = kept_turns(r, t, c.at, c.normal, tol, spans);
         }
         let Some((a, b)) = spans
@@ -6283,6 +6331,7 @@ mod tests {
             wall: None,
             beside: None,
             end_wall: None,
+            touches: false,
         };
         let r = Round {
             chain: 0,

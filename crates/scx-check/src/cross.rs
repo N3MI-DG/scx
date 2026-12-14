@@ -236,9 +236,15 @@
 //! square where its image lies in the ball (`corner::run_hole`). The search's balls
 //! ("Shared corners") reach as far too (row `PF1983`): a branch the asks still traced in the
 //! run, beside the hole, is decided by the ball that sized it. At other vertices of
-//! a shared edge the bands decide what lies near the joint, and no ball is proved. A blend
-//! face is read as its exact net here too ("Blend faces"): the same points, so the ball is
-//! the face's. A pair asked as a procedural surface is refused at its first ask, so no ball
+//! a shared edge the bands decide what lies near the joint, and no ball is proved, except
+//! at **a crease's unbanded end** (rows PF3031, PF3032): a crease whose bands are not
+//! proved leaves the pair asked whole up to the vertex, and where the crease closes to one
+//! tangent plane there (a mitre between two rounds rolling on one flat face) the faces lie
+//! within the allowance of each other beside it, so the asks refuse; a ball is proved there
+//! as at a dropped run. Only at a crease: at a smooth joint's end the two faces' holes leave
+//! a sliver along the joint, a cell or two of the asks wide, that the intersector does not
+//! resolve where, asked whole, it traced the joint. A blend face is read as its exact net
+//! here too ("Blend faces"): the same points, so the ball is the face's. A pair asked as a procedural surface is refused at its first ask, so no ball
 //! is proved for it.
 //!
 //! **Asks apart** (row SD47). Cutting the boxes by bands and corner holes leaves many small
@@ -1375,6 +1381,9 @@ fn pair<'b>(
     let mut tied: Option<EdgeId> = None;
     // Whether a shared edge is a smooth joint (module doc, "Flat faces as their planes").
     let mut smooth_joint = false;
+    // The shared edges the faces leave as a crease (module doc, "Corners decided first", a
+    // crease's unbanded end).
+    let mut creases: Vec<EdgeId> = Vec::new();
     for &e in &shared {
         let Some(edge) = body.edge(e) else {
             continue;
@@ -1394,6 +1403,8 @@ fn pair<'b>(
                 if smooth {
                     slow = true;
                     slow_edges.push(e);
+                } else {
+                    creases.push(e);
                 }
             }
             Some(Fold::Parted) => {
@@ -1837,7 +1848,18 @@ fn pair<'b>(
             // perf: one walk of each face's loop per shared-edge vertex, and a ball where both
             // faces are collapsed there.
             let poles = || corner::collapsed_at(a, k.vertex) && corner::collapsed_at(b, k.vertex);
-            if !shared.is_empty() && least == 0.0 && !short() && !poles() {
+            // And at an end of a crease the bands do not decide (module doc, "Corners decided
+            // first", a crease's unbanded end; rows PF3031, PF3032): the pair is asked whole
+            // there, and where the crease closes to one tangent plane at its end the faces lie
+            // within the allowance of each other beside the vertex. Only a crease: at a smooth
+            // joint's end the holes leave a sliver along the joint the asks do not resolve.
+            let unbanded_crease = || {
+                creases.iter().any(|&e| {
+                    !bands.iter().any(|(b, _)| *b == e)
+                        && body.edge(e).is_some_and(|e| e.ends().contains(&k.vertex))
+                })
+            };
+            if !shared.is_empty() && least == 0.0 && !short() && !poles() && !unbanded_crease() {
                 continue;
             }
             // Where both faces are collapsed to the vertex, a side band's dropped run there

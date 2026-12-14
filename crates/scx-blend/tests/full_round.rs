@@ -276,17 +276,28 @@ fn a_square_post_rounded_on_all_four_edges_to_half_its_width_is_a_cylinder() {
     );
 }
 
+/// Past half the bar's 6 mm width the two rounds on each end cross. The pin refuses them
+/// (`TooLarge`, naming 3); rule B (row `PF3326`, the owner's ruling 12-14, re-truthed on
+/// purpose, docs/12 `equal-crossing-rounds-built-a-and-b`) builds each end's `A ∩ B`, a pointed
+/// arch with a crease along the end's middle: the bar less the union of the corner sections,
+/// eight faces, Full-clean. At 3.001 it is within 0.06 mm³ of the full round.
 #[test]
-fn a_round_past_half_the_bar_s_width_is_too_large() {
+fn a_round_past_half_the_bar_s_width_builds_a_and_b() {
     let bar = rect(14.0, 0.0, 28.0, 6.0, 0.0, 10.0);
     for r in [3.001, 3.5] {
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let got = blend(&bar, &[round(vertical(&bar, &[14.0, 28.0]), r)], &mut cx);
-        assert!(
-            matches!(got, Err(scx_blend::InsertError::TooLarge { .. })),
-            "{got:?}"
+        let b = blend(&bar, &[round(vertical(&bar, &[14.0, 28.0]), r)], &mut cx)
+            .unwrap_or_else(|e| panic!("{r}: {e:?}"))
+            .done
+            .body;
+        let found = scx_check::check(&b, &mut cx, Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{r}: {:?}", found.list);
+        assert_eq!(b.faces().len(), 8, "{r}");
+        close(
+            vol(&b),
+            840.0 - 2.0 * 10.0 * crate::x::crossing_corners(r, 6.0),
         );
     }
 }
