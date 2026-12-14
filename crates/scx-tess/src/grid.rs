@@ -2419,10 +2419,13 @@ impl Grid {
         if self.sampled {
             // The sag measured, not bounded (a display mesh only, [`Grid::sampled`]): the
             // points read see [`crate::sampled::SEEN`] of the most at least, so that much of
-            // the chord is what they may read, and the sag held is the reading over it.
-            let sag = crate::sampled::sag(surface, t).ok_or("sag")? / crate::sampled::SEEN;
-            return (sag <= self.chord * (1.0 + SLACK))
-                .then(|| held(sag))
+            // the chord is what they may read, and the sag held is the reading over it. The
+            // bend decides; the sag shown carries a boundary corner's edge gap, which no point
+            // inside mends (PF3956, the pin's #18432).
+            let sag = crate::sampled::sag(surface, t).ok_or("sag")?;
+            let seen = |x: f64| x / crate::sampled::SEEN;
+            return (seen(sag.bend) <= self.chord * (1.0 + SLACK))
+                .then(|| held(seen(sag.shown)))
                 .ok_or("sag");
         }
         let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
@@ -4088,6 +4091,7 @@ mod tests {
             at: uv.map(|q| surface.point(q)),
             pole: [false; 3],
             rim: [false; 3],
+            on: None,
         };
         let (mut asks, mut held) = (0, 0);
         for (k, w) in [1e-4, 1e-3, 4e-3, 2e-2, 0.1, 0.4].into_iter().enumerate() {
@@ -4136,6 +4140,58 @@ mod tests {
             .unwrap();
         let (a, b) = (stretched.uv.len(), even.uv.len());
         assert!(4 * a < b, "{a} points stretched, {b} even");
+    }
+
+    /// PF3956: on a sampled grid a triangle with a boundary corner off the surface (an edge's
+    /// point, within the edge's gap of it) is held by the surface's bend alone, read from the
+    /// surface's own point at the corner's `uv` (the pin's #18432); the sag it holds with
+    /// carries the gap. Read from the edge point, as before, a gap past the chord failed the
+    /// triangle however small it was cut, and Z Chain Lower Mount's face 100 was refused
+    /// `Refinement`. An inner corner so far off still fails: only a boundary point is read so.
+    #[test]
+    fn a_boundary_corner_off_the_surface_holds_by_the_bend_alone() {
+        let surface = quarter_cylinder(&[0.0, 100.0]);
+        let chord = 1e-3;
+        let spec = TessSpec::new(Length::from_mm(chord), Resolution::default()).unwrap();
+        let box_ = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let mut grid = Grid::over_box(&surface, box_, &spec).expect("a bound");
+        grid.sampled = true;
+        let uv = [
+            Point2::new(0.4, 0.2),
+            Point2::new(0.4, 0.1),
+            Point2::new(0.403, 0.15),
+        ];
+        let mut at = uv.map(|q| surface.point(q));
+        let gap = 3.0 * chord;
+        let n = surface
+            .normal(uv[0], [Approach::Above; 2])
+            .unwrap()
+            .as_vec();
+        at[0] += n * gap;
+        let t = |on: Option<[Point3; 3]>| Corners {
+            uv,
+            at,
+            pole: [false; 3],
+            rim: [true, false, false],
+            on,
+        };
+        let held = Some([surface.point(uv[0]), at[1], at[2]]);
+        let on = grid.on_face(&surface);
+        let h = on.bound(&t(held)).expect("held by its bend");
+        // The sag held is what the points read see off the edge point, over what they see:
+        // about 3/4 of the gap (the side from the lifted corner is read at its quarter), less
+        // the side's own chord sag across the cylinder (about 1%).
+        let read = crate::sampled::sag(&surface, &t(None)).unwrap();
+        assert_eq!(read.bend, read.shown);
+        assert_eq!(h.sag, read.shown / crate::sampled::SEEN);
+        let quarter = 0.75 * gap / crate::sampled::SEEN;
+        assert!(
+            (h.sag - quarter).abs() <= 0.02 * quarter,
+            "{} {quarter}",
+            h.sag
+        );
+        assert!(h.sag > chord);
+        assert!(on.bound(&t(None)).is_none());
     }
 
     /// The grid of the cylinder of `a_cylinders_lattice_is_stretched_along_its_straight_direction`,
