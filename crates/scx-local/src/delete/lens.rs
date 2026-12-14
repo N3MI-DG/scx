@@ -17,22 +17,43 @@
 //! it runs on round its whole period from that point; where it is two (a second lens on the
 //! rim deleted first, research 88 "offset port slice 18 as built"), each runs on to it.
 //!
+//! **Round the whole turn** (PF3649). One spoke at both junctions with no seam inside a run
+//! (a flat past the axis of a whole cone, its apex cut away): the rim left is one arc of a
+//! circle, and each neighbour's loop is its run and that arc alone. The arc runs on round
+//! its whole period from its start, where the other junction merges, and each neighbour is
+//! then bounded by the whole circle: a plane is its disc, and a cone, the circle one of its
+//! parallels, runs on round its whole turn to its apex, where it narrows over the face, along
+//! a new seam (the ruling through the merged vertex to a new collapsed edge at the apex, as
+//! [`super::extended::pole`] runs a whole-turn cone to its apex). The pin builds the same body
+//! through its extended-surface rebuild (`heal_extending_curved`, `ext_surface_rebuild`): its
+//! cone's ring is the carrier's whole stored turn (`analytic_extended_sides`, the step domain
+//! a whole turn, so no turn is left open to cap), less the face; scx's analytic surfaces
+//! carry no stored domain, so [`super::extended`] grows a ring by the face's own box and
+//! cannot close round. Any other neighbour (a cylinder or a widening cone, which run on
+//! without end; a sphere, owed), a cone with more loops than one, or a circle that is not a
+//! parallel of its cone: `None`, as before.
+//!
 //! **Not a lens.** A NURBS or procedural neighbour: `None`, for the extended-surface rebuild.
 //!
-//! **Not built.** One spoke at both junctions without a seam inside a run, more than one
-//! vertex inside the runs, spokes on two curves or on a curve with no period:
-//! [`DeleteUnsupported::NeighbourCount`] with a count of two, as before. The pin then mates
-//! the neighbours by their section across the lens; that is owed.
+//! **Not built.** More than one vertex inside the runs, spokes on two curves or on a curve
+//! with no period: [`DeleteUnsupported::NeighbourCount`] with a count of two, as before. The
+//! pin then mates the neighbours by their section across the lens; that is owed.
 
 use scx_brep::{EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Sense;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_surface::{Cone, Surface};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    DeleteUnsupported, Plan, Run, collapse_reach, extend, growth, placed, shared_ok, spoke_growth,
+    DeleteUnsupported, Ins, Plan, Run, bound_use, collapse_reach, extend, face_curves, grown_reach,
+    growth, nth, on_axis, placed, shared_ok, spoke_growth,
 };
 use crate::error::{LocalDefect, LocalError};
 use crate::replace::{Work, absent, is_analytic};
@@ -60,10 +81,7 @@ pub(super) fn close(
         // A NURBS or procedural neighbour is not a lens's: the pin's extended-surface rebuild
         // takes the cycle ([`super::extended`], a face round its whole turn among others,
         // PF1239).
-        if matches!(
-            s,
-            scx_surface::Surface::Nurbs(_) | scx_surface::Surface::Procedural(_)
-        ) {
+        if matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
             return Ok(None);
         }
         if !is_analytic(s) {
@@ -133,10 +151,18 @@ pub(super) fn close(
             plan,
         );
     }
-    // The first runs on along the curve to the second's junction, and merges into it.
+    // One spoke at both junctions: round the whole turn, or not a lens.
     if sa == sb {
-        return Ok(None);
+        return whole_turn(
+            work,
+            faces,
+            runs,
+            (sa, curve, old, [start, end]),
+            given,
+            plan,
+        );
     }
+    // The first runs on along the curve to the second's junction, and merges into it.
     let Some((other, ..)) = shape(sb)? else {
         return Ok(None);
     };
@@ -170,6 +196,143 @@ pub(super) fn close(
     plan.merges.insert(ja, jb);
     plan.spokes.insert(sa, (curve.clone(), new));
     take_runs(runs, plan);
+    Ok(Some(patch))
+}
+
+/// Plans a lens whose one spoke `s` (its curve, interval and ends) stands at both junctions,
+/// no seam inside a run, round the whole turn (module docs); `None` where a neighbour does
+/// not close so.
+fn whole_turn(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    runs: &[Run],
+    (s, curve, old, [start, end]): (EdgeId, &Curve, Extent1d, [VertexId; 2]),
+    given: (&BTreeMap<FaceId, Length>, bool),
+    plan: &mut Plan,
+) -> Result<Option<Extent3d>, LocalError> {
+    let body = work.body;
+    let Curve::Circle(circle) = curve else {
+        return Ok(None);
+    };
+    let Some(per) = curve.domain().period() else {
+        return Ok(None);
+    };
+    // The merged vertex, where the whole circle starts and ends, and the ruling through it.
+    let at = body
+        .vertex(start)
+        .ok_or_else(|| absent(start.into()))?
+        .point();
+    let mut cones: Vec<(usize, Cone)> = Vec::new();
+    for (i, r) in runs.iter().enumerate() {
+        let face = body.face(r.face).ok_or_else(|| absent(r.face.into()))?;
+        let first = nth(&r.bounds, 0)?;
+        let lp = face
+            .record()
+            .loops
+            .get(first.lp)
+            .ok_or(LocalDefect::Boundary)?;
+        // The loop is the run and the spoke alone.
+        if r.bounds.iter().any(|b| b.lp != first.lp)
+            || lp.uses.len() != r.bounds.len() + 1
+            || !lp.uses.iter().any(|u| u.edge == s)
+        {
+            return Ok(None);
+        }
+        match face.surface() {
+            Surface::Plane(_) => {}
+            // A parallel of the cone (centred on its axis, square to it), the face on the
+            // apex's side of it: read at the middle of the run's first edge.
+            Surface::Cone(k)
+                if face.record().loops.len() == 1
+                    && on_axis(k.frame(), circle.frame()).is_some() =>
+            {
+                let e = bound_use(body, first)?.edge;
+                let EdgeShape::Curve { curve: c, interval } = &body
+                    .edge(e)
+                    .ok_or_else(|| absent(e.into()))?
+                    .geometry()
+                    .shape
+                else {
+                    return Ok(None);
+                };
+                let mid = c.point(0.5 * (interval.min() + interval.max()));
+                let (o, z) = (k.frame().origin(), k.frame().z().as_vec());
+                let height = |p: Point3| (p - o).dot(z);
+                let rim = height(at);
+                if (height(mid) - rim) * (height(k.pole().point) - rim) <= 0.0 {
+                    return Ok(None);
+                }
+                cones.push((i, *k));
+            }
+            _ => return Ok(None),
+        }
+    }
+    // The circle from its start round its whole period, back to it.
+    let new = Extent1d::new(old.min(), old.min() + per).ok_or(LocalDefect::Boundary)?;
+    let mut patch: Option<Extent3d> = None;
+    let mut grown = Vec::new();
+    for (lo, hi, part) in growth(work, curve, new, old)? {
+        patch = Some(patch.map_or(part, |p| p.union(part)));
+        grown.push((curve.clone(), lo, hi));
+    }
+    let mut patch = patch.ok_or(LocalDefect::NoBox)?;
+    // Each cone's ruling from the circle to its apex, and the band it closes: the cone over
+    // its whole turn from the circle's parallel to the apex.
+    let mut rulings: Vec<(usize, Curve, Point3)> = Vec::with_capacity(cones.len());
+    for (i, k) in &cones {
+        let foot = k.invert(at, None).foot().at;
+        let apex = k.pole();
+        let line = Line::through(k.point(foot), apex.point)?;
+        let band = Extent2d::from_corners(
+            Point2::new(0.0, foot.y.min(apex.v)),
+            Point2::new(1.0, foot.y.max(apex.v)),
+        )
+        .ok_or(LocalDefect::NoBox)?;
+        let reach = work
+            .held
+            .surface(&Surface::Cone(*k), band)
+            .ok_or(LocalDefect::NoBox)?;
+        patch = patch.union(reach);
+        rulings.push((*i, Curve::Line(line), apex.point));
+    }
+    // A neighbour given a reach grows from its old boundary to the circle's new arc and, a
+    // cone, to its apex along the ruling.
+    if runs.iter().any(|r| given.0.contains_key(&r.face)) {
+        let mut each = Vec::with_capacity(runs.len());
+        for (i, r) in runs.iter().enumerate() {
+            let mut pieces = grown.clone();
+            for (_, line, _) in rulings.iter().filter(|(j, ..)| *j == i) {
+                pieces.push((line.clone(), 0.0, 1.0));
+            }
+            each.push((r.face, face_curves(body, r.face)?, pieces));
+        }
+        grown_reach(work, faces, &each, given.0)?;
+    }
+    plan.merges.insert(end, start);
+    plan.spokes.insert(s, (curve.clone(), new));
+    take_runs(runs, plan);
+    // The new seam in each cone's loop where its run stood: up the ruling, the apex, back.
+    for (i, line, apex) in rulings {
+        let r = nth(runs, i)?;
+        let b = nth(&r.bounds, 0)?;
+        let idx = plan.edges.len();
+        let ivl = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::Boundary)?;
+        plan.edges.push((line, ivl, [start; 2]));
+        plan.fresh.push((apex, vec![(idx, 1)]));
+        let pole = plan.poles.len();
+        plan.poles.push((idx, 1));
+        plan.edits
+            .entry((r.face, b.lp))
+            .or_default()
+            .new
+            .entry(b.pos)
+            .or_default()
+            .extend([
+                (Ins::New(idx), Sense::Forward),
+                (Ins::Pole(pole), Sense::Forward),
+                (Ins::New(idx), Sense::Reversed),
+            ]);
+    }
     Ok(Some(patch))
 }
 

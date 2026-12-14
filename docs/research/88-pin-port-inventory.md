@@ -120050,6 +120050,41 @@ Phase 2 sample port, tessellation family (coord's ph2-tess list). The pin draws 
 
 - retries: none. slow-downs: none (Prove/Defer paths unchanged; Sample is new and faster). sampled: `scx-tess/src/edge.rs` `sample_edge_curve` -> `bisected`, Owed::SampledEdgeChord (202), pending (the Prove arm is the existing proved count; a fork is PF3773). pin-shape: none. solidcore bugs: none.
 
+## PF3649 as built (12-06, area-cone-flat-1): a flat past the axis of a whole cone deleted gives the cone
+
+A whole cone (radius 10 at z = 0, apex at z = 40) flatted at x = -3 cuts its apex away; the
+flat's cycle runs over two neighbours, the base plane and the cone, the base circle the one
+spoke at both junctions, no seam inside either run. scx refused it: the lens passed it on
+(`sa == sb`), the collapse refused NeighbourCount 2, and the extended-surface rebuild failed
+with Defect(Boundary) (its cone ring is grown round the axis by a quarter of the face's open
+turn and cannot close round; `sides` also reads no collapsed edge). Flats at x = -9 and
+-9.99 refused NotEnclosed; the cone apex down flatted at -3 gave Defect(Boundary).
+
+Pin route (probe at 22ba5d37ce): SolidCraft's `delete_faces` heals a curved neighbour beside a
+deleted plane by `solidcore_ops::trim::remove_extending_neighbours(_retrying)`, the
+extended-surface rebuild (`ext_surface_rebuild`); the first try builds. Its cone ring is the
+carrier's whole stored turn less the face (`analytic_extended_sides`: the open turn is
+`TURN - step_uv_domain().u_interval()`, nothing for a revolved cone), so the rings close round
+and the apex comes back. Volume 4188.790205, area 1609.471100, two faces, for x = 5, 0, -3, -9,
+-9.99 (x = 0: three faces).
+
+scx: `lens::whole_turn`. Each neighbour's loop is its run and the one spoke alone; the spoke
+runs on round its whole period from its start, where the other junction merges; a plane is
+then its disc, and a cone, the circle one of its parallels and the face on the apex's side of
+it, runs on round its whole turn to its apex along a new seam (the ruling through the merged
+vertex, a new collapsed edge at the apex), as `extended::pole` does for a lone whole-turn cone.
+Port, not a new route: the pin's rebuild relies on a stored whole-turn domain that scx's
+analytic surfaces do not carry; the lens closure is scx's existing closure for two-run cycles,
+and its module doc listed this case as owed. Exact: no sampled site.
+
+Built: x = -3, -9, -9.99 and the apex-down cone at -3, each the cone (pi 10^2 40 / 3, area
+pi (10 sqrt 1700 + 100), two faces); x = 5 already built. Left (pin builds, scx refuses):
+x = 0 (the flat through the apex, NonManifold), a cone with a second loop (a hole through the
+cut-away side: pin volume 4167.834156, four faces), a sphere toward its pole, and the
+extended ring's `sides` on a collapsed edge (Defect(Boundary) where a ring holds the apex).
+
+Tests: scx-local sc_b21_delete a_flat_past_the_axis_of_a_full_cone_deleted_gives_the_cone,
+flats_past_the_axis_of_a_full_cone_either_way_up_deleted_give_the_cone.
 ## PF3673 as built (12-06, law-sweep-joint-1)
 
 **Case.** The rectangle `[-1, 3] x [-2, 2]` swept up 10 along z and on round a quarter arc of radius 10 (centre `(10, 0, 10)`, about y), by a quarter-turn twist or an end scale of a half, the profile drawn facing along the path or back against it. Main built the facing-along versions as one face per profile segment that failed Full `CurveShape` `Kink` at 10 on every vertex path, and refused the facing-back versions `Placement { tilt: 2 }` (PF3565 turns the laws about `t0`, but `along::build` read the tilt against `+t0` only).
