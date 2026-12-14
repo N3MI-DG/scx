@@ -113933,7 +113933,7 @@ wide with a long segment along its short end, turned eight ways: no point moved,
 main moved 8.3e-6 at 0.3 rad). `planar::tests::a_piece_is_read_clear_of_the_edges_above_it`.
 No pin test covers the case. Removed tests: none.
 
-retries: none. slow-downs: +0.8% to +1.8% on the planar route (table). sampled: none.
+retries: none. slow-downs: +0.8% to +1.8% on a single step (table); about +8% on larger planar soups (review: 20-step stairs 80.50M -> 87.37M world, 99.29M -> 107.43M turned; 20-tooth comb 153.8M -> 166.6M world, 235.5M -> 250.8M turned), because sampled's clear() scans every edge of every polygon above; a per-polygon box reject is PF4120. sampled: none.
 solidcore bugs: none (the pin refuses). pin-shape: none (scx-only code).
 ## PF3837 as built (12-14, band-sections-1): the band check's sections solved as the pin solves them
 
