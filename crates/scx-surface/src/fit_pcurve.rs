@@ -13,8 +13,10 @@
 //!   by the straight line through the middle of the band the walk spans. A band half a
 //!   period wide or more (a curve that swings round and back) is cut into pieces of the walk,
 //!   each with its own line, until each is narrower; a curve meeting the axis inside the interval is [`PcurveFitError::CrossesPole`] (the caller splits there).
-//!   An end on the axis (a sphere's pole, a cone's apex) takes the angle's limit along the
-//!   curve there, the azimuth of the curve's tangent leaving the axis into the interval.
+//!   An end on the axis (a sphere's pole, a cone's apex) holds one `u` over its pole
+//!   stretch, the piece of the curve within a few aims of the axis (`HOLD`): the chart's
+//!   `u` where the stretch begins, so the pcurve reaches the pole along one meridian, as the
+//!   body's pole check asks (PF3997).
 //! - **The fit**: FT3's halving search ([`fit_within_by`]) samples that source in uv and
 //!   fits it by least squares at the edge's parameters, one knot a round at the middle of
 //!   the worst span. It is cut first at the uv's kinks, where the uv is less smooth than
@@ -92,17 +94,64 @@ use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use crate::common::Axes;
 use crate::gap::{Aim, Bracket, GapError, Short, curve_surface_gap, pcurve_edge_gap};
 use crate::nurbs_invert::{invert, local_foot};
-use crate::pcurve::{
-    DENSE, PcurveError, axis_crossing, coord, in_window, pcurve_of, step, walk_samples,
-};
+use crate::pcurve::{DENSE, PcurveError, axis_crossing, coord, in_window, pcurve_of, walk_samples};
 use crate::{NetProof, Surface, SurfaceError};
 
 /// The degree a pcurve is fitted at unless the caller asks for another.
 pub const PCURVE_DEGREE: usize = 3;
 
-/// The halvings the walk takes into an end on the axis before it takes the angle's limit
-/// there.
+/// The halvings the walk takes into an end on a NURBS face's pole before it takes the
+/// coordinate's limit there.
 const POLE_APPROACH: i32 = 8;
+
+/// The pole stretch of an end on the axis reaches this many aims off the axis ([`UvSource`]):
+/// the use's reach in the body's pole check is its bound (at most the aim) and its edge's
+/// accuracy (under the aim), and the lift stands up to its bound off the curve.
+const HOLD: f64 = 3.0;
+
+/// The far end of the pole stretch at an end on the axis (the start for [`Approach::Above`],
+/// the end for [`Approach::Below`]): the parameter nearest the other end such that the curve
+/// stays within `hold` of the axis from there to this end, read from the dense samples `ts`
+/// and refined by halving between the first sample past `hold` and its neighbour (a fixed
+/// number of halvings, the same on every platform). A curve within `hold` throughout is held
+/// throughout.
+fn pole_stretch(
+    off_axis: &impl Fn(f64) -> f64,
+    ts: &[f64; DENSE],
+    hold: f64,
+    side: Approach,
+) -> f64 {
+    let at_start = matches!(side, Approach::Above);
+    let order: Vec<usize> = if at_start {
+        (0..DENSE).collect()
+    } else {
+        (0..DENSE).rev().collect()
+    };
+    let (first, last) = (ts[0], ts[DENSE - 1]);
+    let at = |i: usize| ts.get(i).copied();
+    let Some(k) = order
+        .iter()
+        .position(|&i| at(i).is_some_and(|t| off_axis(t) > hold))
+    else {
+        return if at_start { last } else { first };
+    };
+    let pick = |j: Option<usize>| j.and_then(|j| order.get(j)).and_then(|&i| at(i));
+    let (Some(mut out), Some(mut inside)) = (pick(Some(k)), pick(k.checked_sub(1))) else {
+        return if at_start { first } else { last };
+    };
+    for _ in 0..64 {
+        let m = 0.5 * (out + inside);
+        if m == out || m == inside {
+            break;
+        }
+        if off_axis(m) > hold {
+            out = m;
+        } else {
+            inside = m;
+        }
+    }
+    inside
+}
 
 /// What a fitted pcurve is asked for.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -498,9 +547,22 @@ pub fn spline_pcurve(
     };
     let fitted = match (net, surface.chart()) {
         (_, Some(chart)) => {
-            let source = UvSource::new(curve, surface, chart, over, (tol, res.zone().mm()))?;
-            let may = !kinks.is_empty();
-            fit_by_pieces(&source, may, || Ok(kinks), &fit_aim, &mut gap, budget, stop)?
+            let source =
+                UvSource::new(curve, surface, chart, over, (tol, res.zone().mm(), within))?;
+            // The pole stretches are fitted on their own (`u` held exactly: the fit's gap is
+            // in 3-D, where `u` near the pole costs next to nothing, so one fit across would
+            // let it wander).
+            let held: Vec<Kink> = source
+                .stretch
+                .iter()
+                .flatten()
+                .filter(|&&at| lo < at && at < hi)
+                .map(|&at| Kink { at, corner: true })
+                .collect();
+            let cut = !held.is_empty();
+            let may = cut || !kinks.is_empty();
+            let all = || Ok(kinks.into_iter().chain(held).collect());
+            fit_by_pieces(&source, (may, cut), all, &fit_aim, &mut gap, budget, stop)?
         }
         (Some(n), None) => {
             // A foot within the aim of the curve is one the fit may run through (row SD157).
@@ -512,7 +574,8 @@ pub fn spline_pcurve(
                 let on_face = source.kinks(n, &lines)?;
                 Ok(kinks.into_iter().chain(on_face).collect())
             };
-            let fitted = fit_by_pieces(&source, may, all, &fit_aim, &mut gap, budget, stop);
+            let fitted =
+                fit_by_pieces(&source, (may, false), all, &fit_aim, &mut gap, budget, stop);
             // The inversions' work, charged once the fit is made (its samples cannot
             // charge the caller's budget as they go).
             let (fault, used) = source.finish();
@@ -636,7 +699,8 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
 
 /// [`fit_within_by`] of `source`, cut first at its kinks where it `may` have any. The whole
 /// interval is fitted with one span first, and returned where that is within the aim (the
-/// search's own first round). Otherwise the `kinks` are found, and each piece between two is
+/// search's own first round), unless it must be `cut` (a pole stretch's end among the kinks,
+/// [`UvSource`]). Otherwise the `kinks` are found, and each piece between two is
 /// fitted on its own and the fits joined end to end, C0 at each kink (a knot of multiplicity `p`). A
 /// fit `C^(p-1)` across a point where the uv is less smooth needs ever shorter spans about
 /// it, each halving one more round of the whole search; between kinks the uv is smooth and
@@ -662,7 +726,7 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
 /// point about `log2(pieces)` times, not once per piece.
 fn fit_by_pieces<S: CurveFn<2>>(
     source: &S,
-    may: bool,
+    (may, cut): (bool, bool),
     kinks: impl FnOnce() -> Result<Vec<Kink>, PcurveFitError>,
     aim: &FitAim<2>,
     gap: &mut EdgeGap<'_>,
@@ -673,10 +737,13 @@ fn fit_by_pieces<S: CurveFn<2>>(
         return fit_within_by(source, aim, gap, budget, stop);
     }
     // The whole interval's first round, one span: where it is within the aim the search
-    // would end there too, so no kink is looked for.
-    let one = fit_within_most_by(source, aim, aim.degree + 1, gap, budget, stop)?;
-    if one.ended == Ended::Within {
-        return Ok(one);
+    // would end there too, so no kink is looked for. Not where the pieces must be fitted
+    // apart (`cut`: a pole stretch).
+    if !cut {
+        let one = fit_within_most_by(source, aim, aim.degree + 1, gap, budget, stop)?;
+        if one.ended == Ended::Within {
+            return Ok(one);
+        }
     }
     let mut kinks = kinks()?;
     let over = source.domain();
@@ -882,6 +949,11 @@ struct UvSource {
     /// limit there and the other coordinate's own value (the chart's lift of an axis point
     /// is not finite).
     limits: [Option<Point2>; 2],
+    /// Where an end on the axis holds its `u` (its limit's) from: the far end of its pole
+    /// stretch, at the start and at the end ([`pole_stretch`]).
+    stretch: [Option<f64>; 2],
+    /// On each pole stretch, the meridian its `u` holds ([`Meridian`]).
+    meridian: [Option<Meridian>; 2],
     /// On a cone, the curve and the cone's axes, radius and slope: its chart's `v` is a
     /// point's height, which off the cone is not its foot's ([`ConeFoot`]).
     cone: Option<ConeFoot>,
@@ -914,13 +986,45 @@ impl ConeFoot {
     }
 }
 
+/// The meridian a pole stretch holds its `u` on, for [`UvSource`]: its radial direction
+/// `(dx, dy)` in the chart's axes and its pole's `v`. A curve's point `rho` off the axis at
+/// the angle `phi` from the meridian is taken to the meridian's point `rho cos(phi)` off it
+/// (its foot in the meridian's half plane, the nearest point there): its chart `v`, by the
+/// pole's side, scaled by `cos(phi)`, as `v` runs with the distance from the axis near a
+/// pole. The lift then stands `rho sin(phi)` off the curve's point, under the distance the
+/// curve passes the pole at (the chord, `2 rho sin(phi / 2)`, at the curve's own `v`, is up
+/// to `sqrt(2)` times that).
+struct Meridian {
+    curve: Curve,
+    axes: Axes,
+    along: (f64, f64),
+    pole_v: f64,
+}
+
+impl Meridian {
+    /// The held `v` of the curve's point at `t`, whose chart `v` is `v`.
+    fn v<T: Trig>(&self, t: T, v: T) -> T {
+        let q = self.curve.point_over(t);
+        let l = T::lift;
+        let (o, x, y) = (self.axes.o, self.axes.x, self.axes.y);
+        let d = [q.x - l(o.x), q.y - l(o.y), q.z - l(o.z)];
+        let on = |a: scx_num::vector3d::Vec3| d[0] * l(a.x) + d[1] * l(a.y) + d[2] * l(a.z);
+        let (px, py) = (on(x), on(y));
+        let a = px * l(self.along.0) + py * l(self.along.1);
+        // On the axis the point is the pole: `cos` taken as 0 there.
+        let rho = (px * px + py * py + l(f64::MIN_POSITIVE)).sqrt();
+        let cos = (a / rho).clip(0.0, 1.0);
+        l(self.pole_v) + (v - l(self.pole_v)) * cos
+    }
+}
+
 impl UvSource {
     fn new(
         curve: &Curve,
         surface: &Surface,
         chart: Chart,
         over: Extent1d,
-        (tol, zone): (f64, f64),
+        (tol, zone, within): (f64, f64, f64),
     ) -> Result<Self, PcurveFitError> {
         let axes = Axes::new(chart.frame(), chart.sense());
         let off_axis = |t: f64| {
@@ -942,59 +1046,95 @@ impl UvSource {
             return Err(PcurveFitError::NotFinite { at: t });
         }
         let axis = !matches!(surface, Surface::Plane(_) | Surface::Cylinder(_));
-        let on_axis = [axis && off_axis(lo) <= tol, axis && off_axis(hi) <= tol];
         if axis && let Some(at) = axis_crossing(&ts, &points, &axes, off_axis, tol) {
             return Err(PcurveFitError::CrossesPole { at });
         }
         let periods = chart.periods();
         let windows = [surface.domain().u, surface.domain().v];
-        let first = chart.inverse(curve.point(lo));
-        let mut start = [first.x, first.y];
-        if on_axis[0] {
-            start[0] = limit_u(curve, &chart, &axes, lo, Approach::Above)?;
+        // The pole stretches (PF3997): at an end on the axis, the piece of the curve within
+        // `hold` of the axis keeps one `u`, the chart's at the stretch's far end, so the
+        // pcurve reaches the pole along one meridian (the body's check holds every point of
+        // a use within its reach of the pole to the end's `u`, `pole_check`). The chart's
+        // own angle turns there by up to a quarter turn: a curve passing the axis `m` off
+        // swings through `asin(m / rho)`, one through it with geodesic curvature `k` by
+        // `k rho / 2`. Holding `u` moves the lift of a point `rho` off the axis by at most
+        // the chord `2 rho sin(du / 2)`: under `sqrt(2) m` for the pass, `k rho^2 / 2` for
+        // the curvature, within the aim; the fit's span certificate proves the gap as
+        // everywhere else. `hold` covers the use's reach in that check: its bound (at most
+        // the aim) and the edge's accuracy (under the aim), from a lift standing up to its
+        // bound off the curve.
+        let hold = HOLD * within;
+        // An end is on the axis where the check would read it at the pole: within `hold`.
+        let on_axis = [axis && off_axis(lo) <= hold, axis && off_axis(hi) <= hold];
+        let mut stretch = [
+            on_axis[0].then(|| pole_stretch(&off_axis, &ts, hold, Approach::Above)),
+            on_axis[1].then(|| pole_stretch(&off_axis, &ts, hold, Approach::Below)),
+        ];
+        // Both ends at the axis and the stretches meeting: one `u` throughout, the chart's
+        // at the middle.
+        if let [Some(s0), Some(s1)] = stretch
+            && s0 >= s1
+        {
+            let m = 0.5 * (lo + hi);
+            stretch = [Some(m), Some(m)];
         }
+        let (a, b) = (stretch[0].unwrap_or(lo), stretch[1].unwrap_or(hi));
+        // Each stretch's meridian: through its far end's point, about the pole its end is at.
+        // Only for an end off the axis past `tol`: one on it is the pole already, its curve
+        // leaving along the meridian (the loop meets the pole there, at the chart's `v`).
+        let poles = surface.pole_lines();
+        let meridian = [(stretch[0], lo), (stretch[1], hi)].map(|(s, end)| {
+            let s = s.filter(|_| off_axis(end) > tol)?;
+            let (x, y, _) = axes.local(curve.point(s));
+            let r = fmath::hypot(x, y);
+            let at = curve.point(end);
+            let pole = poles
+                .iter()
+                .flatten()
+                .min_by(|p, q| p.point.distance(at).total_cmp(&q.point.distance(at)))?;
+            (r > 0.0).then(|| Meridian {
+                curve: curve.clone(),
+                axes,
+                along: (x / r, y / r),
+                pole_v: pole.v,
+            })
+        });
+        let first = chart.inverse(curve.point(a));
+        let mut start = [first.x, first.y];
         for ((s, w), p) in start.iter_mut().zip(windows).zip(periods) {
             if p.is_some() {
                 *s = in_window(*s, w);
             }
         }
-        let last = if on_axis[1] { DENSE - 2 } else { DENSE - 1 };
         // The spline's knots are visited as well as the samples (PF1732).
-        let mut walk = walk_samples(
-            &chart,
-            curve,
-            periods,
-            (lo, start),
-            ts.iter().copied().zip(points).take(last + 1).skip(1),
-        );
-        if on_axis[1] {
-            // Into the end by halvings, then the angle's limit there, the period's copy
-            // nearest the last.
-            let from = walk.last().map_or(lo, |w| w.0);
-            for k in 1..=POLE_APPROACH {
-                let t = hi - (hi - from) * fmath::powi(0.5, k);
-                let (t0, at0) = walk.last().copied().unwrap_or((lo, start));
-                if t > t0 {
-                    step(
-                        &chart,
-                        curve,
-                        periods,
-                        (t0, at0),
-                        (t, curve.point(t)),
-                        0,
-                        &mut walk,
-                    );
-                }
-            }
+        let inner = ts
+            .iter()
+            .copied()
+            .zip(points)
+            .filter(|&(t, _)| a < t && t < b);
+        let tail = (b > a).then(|| (b, curve.point(b)));
+        let mut walk = walk_samples(&chart, curve, periods, (a, start), inner.chain(tail));
+        // The held ends: the stretch's `u`, the chart's other coordinate at the end (the
+        // period's copy nearest the walk's).
+        let held = |t: f64, from: [f64; 2], k: usize| {
+            let raw = chart.inverse(curve.point(t));
+            let v = match periods[1] {
+                Some(p) => nearest(raw.y, from[1], p),
+                None => raw.y,
+            };
+            let v = match meridian.get(k).and_then(Option::as_ref) {
+                Some(m) => m.v(t, v),
+                None => v,
+            };
+            [from[0], v]
+        };
+        if stretch[0].is_some() {
+            start = held(lo, start, 0);
+            walk.insert(0, (lo, start));
+        }
+        if stretch[1].is_some() {
             let (_, prev) = walk.last().copied().unwrap_or((lo, start));
-            let raw = chart.inverse(curve.point(hi));
-            let mut at = [limit_u(curve, &chart, &axes, hi, Approach::Below)?, raw.y];
-            for ((a, &b), p) in at.iter_mut().zip(&prev).zip(periods) {
-                if let Some(p) = p {
-                    *a = nearest(*a, b, p);
-                }
-            }
-            walk.push((hi, at));
+            walk.push((hi, held(hi, prev, 1)));
         }
         // WR-647 part C (the pin's `keep_seam_side`): an end on the axis whose limit lies
         // on the seam, within what the curve's direction there is good to, takes the seam's
@@ -1066,8 +1206,11 @@ impl UvSource {
         };
         if on_chart.len() > 1 {
             breaks.extend(on_chart.iter().skip(1).map(|c| c.over().min()));
-            breaks.sort_unstable_by(f64::total_cmp);
         }
+        // The pole stretches' far ends: the held `u` meets the chart's there.
+        breaks.extend(stretch.iter().flatten().filter(|&&t| lo < t && t < hi));
+        breaks.sort_unstable_by(f64::total_cmp);
+        breaks.dedup();
         let cone = match surface {
             Surface::Cone(c) => Some(ConeFoot {
                 curve: curve.clone(),
@@ -1082,6 +1225,8 @@ impl UvSource {
             over,
             breaks,
             limits,
+            stretch,
+            meridian,
             cone,
         })
     }
@@ -1116,9 +1261,22 @@ impl CurveFn<2> for UvSource {
             match self.on_chart.get(i).or_else(|| self.on_chart.last()) {
                 Some(piece) => {
                     let p = piece.point_over(t);
-                    match &self.cone {
-                        Some(cone) => [p.x, cone.v(t, p.y)],
-                        None => [p.x, p.y],
+                    let v = match &self.cone {
+                        Some(cone) => cone.v(t, p.y),
+                        None => p.y,
+                    };
+                    // On a pole stretch the end's `u`; the fit is broken at the stretch's
+                    // far end, so a span lies on one side of it.
+                    let held = |k: usize| {
+                        let s = self.stretch.get(k).copied().flatten()?;
+                        let on = if k == 0 { b <= s } else { a >= s };
+                        let uv = self.limits.get(k).copied().flatten().filter(|_| on)?;
+                        Some((uv, self.meridian.get(k).and_then(Option::as_ref)))
+                    };
+                    match held(0).or_else(|| held(1)) {
+                        Some((uv, Some(m))) => [T::lift(uv.x), m.v(t, v)],
+                        Some((uv, None)) => [T::lift(uv.x), v],
+                        None => [p.x, v],
                     }
                 }
                 None => [T::lift(f64::NAN); 2],
@@ -1526,7 +1684,7 @@ impl<'a> InverseSource<'a> {
     /// tangent into the interval (`toward` [`Approach::Above`] at the start,
     /// [`Approach::Below`] at the end), [`NurbsSurface::pole_param_toward`], ties going to
     /// the one nearest `near`'s (the walk's next sample: a closed side's two copies of one
-    /// meridian). The NURBS face's form of the chart's limit ([`limit_u`], the pin's
+    /// meridian). The NURBS face's form of the tangent's limit (the pin's
     /// `pole_singular_parameter`); the pin's straightening of the end to the next sample's
     /// coordinate is first order off the curve's own (PF3192: 6e-3 in `u` on a ball's net at
     /// a section's pole end, and the fit wobbled into a Full `TrimShape` there).
@@ -2017,41 +2175,11 @@ fn nearest(a: f64, b: f64, p: f64) -> f64 {
     }
 }
 
-/// The principal `u` the curve's angle tends to at `t`, an end on the axis: the azimuth of
-/// its tangent's part across the axis, pointing into the interval (`side`
-/// [`Approach::Above`] at the start, [`Approach::Below`] at the end).
-fn limit_u(
-    curve: &Curve,
-    chart: &Chart,
-    axes: &Axes,
-    t: f64,
-    side: Approach,
-) -> Result<f64, PcurveFitError> {
-    let d = curve.jet::<1>(t, side).d[0];
-    let sign = if matches!(side, Approach::Below) {
-        -1.0
-    } else {
-        1.0
-    };
-    let (x, y) = (sign * d.dot(axes.x), sign * d.dot(axes.y));
-    let across = fmath::hypot(x, y);
-    // Along the axis to within rounding of the tangent's length: no limit.
-    if across.is_nan() || across <= 1e-12 * d.length() {
-        return Err(PcurveFitError::PoleTangent { at: t });
-    }
-    let p: Point3 = axes.o + axes.x * (x / across) + axes.y * (y / across);
-    let u = chart.inverse(p).x;
-    if u.is_finite() {
-        Ok(u)
-    } else {
-        Err(PcurveFitError::NotFinite { at: t })
-    }
-}
-
-/// How far in `u` the limit `u` at `t` ([`limit_u`]) may stand from the true one, where the
-/// curve's direction there is good to `slack` radians: the larger move of the limit's `u`
-/// with the direction turned `slack` either way about the axis, each the period's copy
-/// nearest `u`. A turned direction the chart cannot read is refused, as [`limit_u`] refuses.
+/// How far in `u` the limit `u` at `t`, an end on the axis (the azimuth of the curve's
+/// tangent there), may stand from the true one, where the curve's direction there is good
+/// to `slack` radians: the larger move of the limit's `u` with the direction turned `slack`
+/// either way about the axis, each the period's copy nearest `u`. A turned direction the
+/// chart cannot read is refused.
 #[allow(clippy::too_many_arguments)]
 fn limit_reach(
     curve: &Curve,

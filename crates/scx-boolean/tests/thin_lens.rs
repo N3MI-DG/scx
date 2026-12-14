@@ -769,20 +769,19 @@ fn a_weld_grazing_a_seam_is_built_or_held_at_the_touch() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// PF3970: the weld's circle passing a ball's pole by `p` of its radius, the second ball off
-/// the first's pole by the angle that takes, toward azimuth `psi` from the seam. Near 1 the
-/// circle runs within the pole zone (the resolution's zone and the reach) of the pole, which a
-/// use can neither pass nor end at straight: the circle was cut beside the pole or at the
-/// seam's end, leaving a stub under the resolution, and the build failed (no edge at the pole
-/// between the cuts, a defect of the loops), or the band flooded past the pole and was refused
-/// as thinner than the resolution. The touch is now held (two solids meeting at the point, the
-/// neck removed, named and recorded), as a seam the circle grazes. At 0.99 the circle passes
-/// the pole by 7e-5, past the zone, and is welded. At 1.001 a quarter turn from the seam
-/// (pi/2, 3pi/2) the pole lies outside the circle and no seam crosses it: where the circle
-/// stays past the coincidence of the pole (R 5 at overlap 5e-6, 1.0007e-5 off; R 20, 1.6e-5
-/// and up) it is a loop of its own beside the pole and welded to one clean solid, as on main
-/// (PF3970 step 1: no clean weld is held); nearer (R 0.5; R 5 at 1e-6, 8.9e-6 off, which main
-/// built with the cut's vertex within the coincidence of the pole) it is held. Radii 0.5, 5
+/// PF3970, PF3997: the weld's circle passing a ball's pole by `p` of its radius, the second
+/// ball off the first's pole by the angle that takes, toward azimuth `psi` from the seam. Near
+/// 1 the circle runs within the pole zone (the resolution's zone and the reach) of the pole.
+/// The circle is cut at the pole's foot and each arc reaching the pole is written with its `u`
+/// held over the stretch at the pole (PF3997), so at 1 (through the pole) and at 1.001 beside
+/// it the weld builds one clean solid of exact volume, as the pin does. The touch is still held
+/// (two solids meeting at the point, the neck removed, named and recorded) where the band
+/// cannot pass: at 0.999 the pole lies inside the circle, within the zone of its rim; at 1.001
+/// where the circle crosses the seam within the zone of the pole and its cut stands past the
+/// pole's coincidence (R 20 at azimuth 0 and pi; R 5 at overlap 5e-6, azimuth 0, pi/4 and
+/// pi). Where the cut at the seam is merged with the pole's vertex (R 0.5 and 5 at overlap
+/// 1e-6, azimuth 0 and pi) the circle's piece between them is gone into the point, named
+/// and recorded. At 0.99 the circle passes the pole by 7e-5, past the zone, and is welded. Radii 0.5, 5
 /// and 20, both orders.
 #[test]
 fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
@@ -800,10 +799,11 @@ fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
                     if p == 0.99 && psi != 0.0 {
                         continue;
                     }
-                    // Beside the pole, past its coincidence, no seam crossed: welded.
-                    let beside = p == 1.001
-                        && (psi == 0.5 * PI || psi == 1.5 * PI)
-                        && (rr == 20.0 || (rr == R && o == 5e-6));
+                    // Beside the pole, a seam crossed within the zone, the cut past the
+                    // pole's coincidence: held.
+                    let crossed = p == 1.001
+                        && ((rr == 20.0 && (psi == 0.0 || psi == PI))
+                            || (rr == R && o == 5e-6 && [0.0, 0.25 * PI, PI].contains(&psi)));
                     let th = p * r / rr;
                     let dir = Vec3::new(th.sin() * psi.cos(), th.sin() * psi.sin(), th.cos());
                     let a = framed_ball(Point3::new(0.0, 0.0, 0.0), rr, z, x, doc);
@@ -811,12 +811,15 @@ fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
                     for (order, (u, v)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
                         let at = format!("R {rr} o {o} p {p} psi {psi:.3} order {order}");
                         let got = weld_or_held(u, v, want, doc, &mut wrong, &at);
-                        let held = p != 0.99 && !beside;
+                        let held = p == 0.999 || crossed;
+                        // Across the seam, the cut's vertex merged with the pole's: the
+                        // circle's piece between them is gone into the point (PF3421).
+                        let collapsed = p == 1.001 && (psi == 0.0 || psi == PI) && o == 1e-6;
                         if got
                             != (if held {
                                 Union::Held
                             } else {
-                                Union::Welded { collapsed: false }
+                                Union::Welded { collapsed }
                             })
                         {
                             wrong.push(format!("{at}: {got:?}"));

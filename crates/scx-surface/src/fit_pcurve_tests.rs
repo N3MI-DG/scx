@@ -336,7 +336,11 @@ fn the_uv_of_a_helix_of_many_turns_follows_it_round_its_cylinder() {
             &cyl,
             chart,
             over,
-            (resolution.approx().mm(), resolution.zone().mm()),
+            (
+                resolution.approx().mm(),
+                resolution.zone().mm(),
+                resolution.approx().mm(),
+            ),
         )
         .unwrap_or_else(|e| panic!("{turns} turns: {e}"));
         let period = 8.5 * TAU;
@@ -368,8 +372,10 @@ fn the_uv_of_a_helix_of_many_turns_follows_it_round_its_cylinder() {
 
 /// 77 §2: a small circle of a sphere through its pole. Over an interval across the pole
 /// it is refused where it crosses (the caller splits there); each part, ending on the
-/// pole, is fitted within the aim, its `u` at the pole the azimuth of the circle's tangent
-/// there (`y`, a quarter turn, on the part before; the opposite after).
+/// pole, is fitted within the aim, its `u` at the pole held from where the circle stands
+/// three aims off the axis (its pole stretch, PF3997): the azimuth of the circle's tangent
+/// there (`y`, a quarter turn, on the part before; the opposite after) within the turn of
+/// the chord over that stretch, at most its length over the circle's radius.
 #[test]
 fn a_circle_through_a_sphere_pole_fits_each_side() {
     let sphere = Surface::Sphere(Sphere::new(world(), mm(1.0), Sense::Forward).unwrap());
@@ -418,7 +424,8 @@ fn a_circle_through_a_sphere_pole_fits_each_side() {
         let want = (fmath::atan2(d.y, d.x) / TAU).rem_euclid(1.0);
         let u = pc.point(0.0).x.rem_euclid(1.0);
         let turn = (u - want).rem_euclid(1.0);
-        assert!(turn.min(1.0 - turn) < 1e-9, "{u} against {want}");
+        let chord = 3.0 * 1e-6 / fmath::sin(beta) / TAU;
+        assert!(turn.min(1.0 - turn) < chord, "{u} against {want}");
     }
 }
 

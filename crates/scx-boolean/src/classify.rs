@@ -501,7 +501,14 @@ fn welded(
                     return Err(refused());
                 }
                 for e in uses(f) {
-                    if edges.contains(&e) {
+                    // A pole's collapsed edge is a point: pieces meeting there only touch
+                    // (the weld's circle cut at the pole, PF3997), and are not flooded
+                    // across it.
+                    let collapsed = matches!(
+                        m.draft.edge(e).and_then(scx_brep::Edge::shape),
+                        Some(EdgeShape::Collapsed)
+                    );
+                    if edges.contains(&e) || collapsed {
                         continue;
                     }
                     if !within(e) {

@@ -70,13 +70,14 @@ use scx_nurbs::fit::FitError;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    Aim, Bracket, Definition, GapError, GapRoute, PcurveAim, PcurveError, PcurveFitError, Pole,
-    Short, Standing, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_edge_gap_then,
-    pcurve_gap_route, pcurve_gap_under, pcurve_of_projection, pcurve_seen_gap, pcurve_standing,
-    ruling_past_apex, spline_off_plane, spline_pcurve, standing_of,
+    Aim, Bracket, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
+    PcurveFitError, Pole, Short, Standing, Surface, SurfaceKind, curve_surface_gap,
+    pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under,
+    pcurve_of_projection, pcurve_seen_gap, pcurve_standing, ruling_past_apex, spline_off_plane,
+    spline_pcurve, standing_of,
 };
 
-use crate::check::jumps;
+use crate::check::{dog_legs, jumps};
 use crate::document::Document;
 use crate::draft::Draft;
 use crate::error::Absent;
@@ -935,7 +936,24 @@ impl Draft {
                     let bound = given_bound(g, surface, curve, interval, (zone, face), re, proofs)?;
                     (g.pcurve.clone(), false, bound, None)
                 } else {
-                    let exact = pcurve_standing(curve, surface, interval, res);
+                    let mut exact = pcurve_standing(curve, surface, interval, res);
+                    // An exact chart form ending at a pole whose angle turns there (a weld's
+                    // circle cut beside a pole, PF3997): the body's check reads it as a
+                    // dog-leg (`DogLeg`), so it is no exact form; a fit holds its `u` over the
+                    // stretch at the pole. The check's own test on the check's samples, with
+                    // its tolerance (the zone for the bound an exact form leaves, and the
+                    // edge's reach); only where the curve ends within that of a pole.
+                    // perf: on a surface with a pole, two curve points per use; where an end
+                    // is at a pole, the check's 9 samples and 10 probes per pole.
+                    if let (Ok((pc, _)), Mode::Exact(..) | Mode::Fit(_)) = (&exact, &*mode)
+                        && ends_at_pole(surface, curve, interval, zone + re)
+                        && dog_legs(surface, pc, interval, zone + re)
+                    {
+                        exact = Err(PcurveError::NoClosedForm {
+                            curve: CurveKind::of(curve),
+                            surface: SurfaceKind::of(surface),
+                        });
+                    }
                     match (exact, mode) {
                         // An exact form of a curve recorded off the true intersection: its gap
                         // is the chart's of the curve's distance from the surface (QK3c).
@@ -2500,6 +2518,16 @@ pub struct Projected {
     pub gap: Bracket,
 }
 
+/// Whether an end of `curve` over `interval` lies within `reach` of a pole of `surface`
+/// ([`poles`]).
+fn ends_at_pole(surface: &Surface, curve: &Curve, interval: Extent1d, reach: f64) -> bool {
+    let ends = [curve.point(interval.min()), curve.point(interval.max())];
+    poles(surface)
+        .into_iter()
+        .flatten()
+        .any(|p| ends.iter().any(|e| e.distance(p.point) <= reach))
+}
+
 /// The surface's poles: a sphere's two, a cone's apex, a horn torus's touch on its axis.
 pub(crate) fn poles(surface: &Surface) -> [Option<Pole>; 2] {
     match surface {
@@ -3632,6 +3660,12 @@ impl Fitter<'_> {
         t: Target,
     ) -> Option<Fit> {
         let sum = t.re + t.zone;
+        // Not a form the check reads as a dog-leg at a pole the curve ends at (PF3997: a
+        // weld's circle, off the ball by its gap, cut beside the pole): the fit holds `u`
+        // there. Asked before the gap's search, and before the form is kept for the edge.
+        if ends_at_pole(surface, curve, interval, sum) && dog_legs(surface, &pc, interval, sum) {
+            return None;
+        }
         let gap = certified_gap(
             surface,
             &pc,
