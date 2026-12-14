@@ -3109,8 +3109,21 @@ fn turn_rounding(surface: &Surface, ends: [Point2; 2], step: Vec2) -> f64 {
             .map(|k| k[0].abs().max(k[1].abs()))
             .filter(|k| *k > 0.0)
             .map_or(0.0, |k| 2.0 / k);
+        // A cone's place is `O + (r + k v) D(u) + v Z`: by its apex `r + k v` cancels, and
+        // the place rounds by the sizes it is made of, not its own (an apex read 5e-12 off
+        // the axis at 2.3e3 from the origin, PF3488). Bounded as the evaluation runs: the
+        // turn's rational quarter arc, the radius, and the frame's sums per coordinate (each
+        // axis's coordinates at most `sqrt 3 < 2` together), within `gamma(24)` of those.
+        let made = match surface {
+            Surface::Cone(c) => {
+                let o = c.frame().origin();
+                let along = c.radius().mm() + (c.slope() * at.y).abs() + at.y.abs();
+                scx_num::certified::gamma(24) * (o.x.abs() + o.y.abs() + o.z.abs() + 2.0 * along)
+            }
+            _ => 0.0,
+        };
         let size = p.x.abs().max(p.y.abs()).max(p.z.abs()) + bend;
-        let round = scx_num::certified::gamma(8) * size;
+        let round = scx_num::certified::gamma(8) * size + made;
         if r > round {
             tol = tol.max(round / r / core::f64::consts::TAU * step.length());
         }

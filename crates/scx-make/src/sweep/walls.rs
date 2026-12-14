@@ -1260,6 +1260,24 @@ impl Plan {
                     if !oblique && (gap.is_nan() || past_band(gap, near.past, capped_at(i).any())) {
                         return Err(tight());
                     }
+                    // a lone bend's profile reaching short of its axis only by vertices
+                    // between lines whose inner edges are under the zone across (PF3464)
+                    let near = if let Cap::Lone { turn } = capped_at(i)
+                        && !oblique
+                        && gap >= near.short
+                    {
+                        lone_short(
+                            outer,
+                            loops.get(1..).unwrap_or_default(),
+                            toward,
+                            radius,
+                            turn,
+                            zone,
+                        )
+                        .map_or(near, |short| Band { short, ..near })
+                    } else {
+                        near
+                    };
                     let in_band = if capped_at(i).any() {
                         gap < near.short
                     } else {
@@ -1478,8 +1496,18 @@ impl Plan {
                             // zone of the axis that is not kept exact)
                             Turning::Snapped
                         } else if on(i) || on(i + 1) {
-                            // the piece, where an end turns in place about its axis (`touch`)
-                            Turning::InPlace(p)
+                            // the piece, where an end turns in place about its axis (`touch`);
+                            // on a lone bend such an end is its places' foot on the axis
+                            // (`turns`), the wall's own point there (PF3464, PF4130)
+                            let foot = |j: usize| {
+                                lone.is_some()
+                                    && on(j)
+                                    && on_axis.iter().all(|f| f.get(j % m.max(1)) == Some(&true))
+                            };
+                            Turning::InPlace {
+                                piece: p,
+                                foot: [foot(i), foot(i + 1)],
+                            }
                         } else {
                             Turning::No
                         };
@@ -1698,6 +1726,17 @@ fn wall(
             match (*s, arc2(s)) {
                 (Segment::Line { start: a, end: b }, _) => {
                     let ((ra, ha), (rb, hb)) = (rh(a), rh(b));
+                    // PF3464, PF4130: an end that turns in place on a lone bend is its places'
+                    // foot on the axis (`turns`), where the end's rims meet: the wall is the
+                    // line's own from there (a cone's apex on the axis, a plane's centre), not
+                    // the profile line's, which passes the foot by as much as the end stood
+                    // short of the axis (a slanted line's cone ended off its rims there)
+                    let on_foot = match turning {
+                        Turning::InPlace { foot, .. } => foot,
+                        _ => [false; 2],
+                    };
+                    let ra = if on_foot[0] { 0.0 } else { ra };
+                    let rb = if on_foot[1] { 0.0 } else { rb };
                     let seg = s;
                     // The outward normal of the line in the profile's plane.
                     let out = place.dir((b.y - a.y, a.x - b.x));
@@ -1776,7 +1815,7 @@ fn wall(
                     // inclusive: an arc ending exactly at that point holds it too
                     let off = (fmath::atan2(toward.1, toward.0) - g.a0).rem_euclid(TAU);
                     let holds = g.sweep >= TAU || off <= g.sweep;
-                    let ring = (matches!(turning, Turning::InPlace(_))
+                    let ring = (matches!(turning, Turning::InPlace { .. })
                         || (matches!(turning, Turning::No) && holds))
                         && keeps_off_axis(
                             cr - r,
@@ -1808,7 +1847,7 @@ fn wall(
                         // An end on the axis would be the revolution's pole, which this
                         // wall's loop does not pass (only a torus's, sphere's or cone's).
                         Err(MakeError::Unsupported(Unsupported::SpindleTorus { at }))
-                    } else if let Turning::InPlace(piece) = turning {
+                    } else if let Turning::InPlace { piece, .. } = turning {
                         // A circle past the axis by more than the zone at a vertex that turns
                         // in place there (PF3346): the profile's lens past the axis turns the
                         // other way round it, through what the rest of the profile sweeps (on
@@ -2414,8 +2453,11 @@ pub(super) enum Cap {
         /// the start (`turns`).
         whole: bool,
     },
-    /// A cap at each end: a lone bend ([`lone_axis`]).
-    Lone,
+    /// A cap at each end: a lone bend ([`lone_axis`]); the run turns `turn` in all.
+    Lone {
+        /// The run's whole turn.
+        turn: f64,
+    },
     /// A cap at one end of the open path, a wall at the other; the run turns `turn` in all
     /// (PF3340).
     End {
@@ -2427,7 +2469,7 @@ pub(super) enum Cap {
 impl Cap {
     /// Whether the run has a cap at either end.
     pub(super) fn any(self) -> bool {
-        matches!(self, Self::Lone | Self::End { .. })
+        matches!(self, Self::Lone { .. } | Self::End { .. })
     }
 }
 
@@ -2469,7 +2511,7 @@ pub(super) fn capped(path: &Path, closed: bool, zone: f64, reach: f64) -> Vec<Ca
                 turn: turn(lo, hi),
                 whole: closed && lo == 0 && hi == n,
             },
-            (true, false, true, true) => Cap::Lone,
+            (true, false, true, true) => Cap::Lone { turn: turn(lo, hi) },
             (true, false, ..) => Cap::End { turn: turn(lo, hi) },
         };
         runs.push((lo, hi, cap));
@@ -2521,7 +2563,8 @@ pub(super) fn capped(path: &Path, closed: bool, zone: f64, reach: f64) -> Vec<Ca
 /// which collapses the profile's strip past the axis (or fills its crease short of it) over
 /// the whole bend: its band is the zone, so only what is thinner than the resolution is
 /// collapsed (12-10 ruling (e), PF3274); from the zone on, it sweeps by sides past the axis
-/// ([`super::bent`]) and as it is short of it.
+/// ([`super::bent`]) and as it is short of it, except for a profile reaching the axis only
+/// by vertices between lines ([`lone_short`], PF3464).
 ///
 /// A bend with a cap at one end and a wall at the other ([`Cap::End`], PF3340): the cap lies
 /// in a plane through the axis and the wall's line through the vertex's place there stands
@@ -2574,7 +2617,7 @@ pub(super) fn band(radius: f64, zone: f64, cap: Cap, angle: f64) -> Band {
                 past: pin,
             }
         }
-        Cap::Lone => both(zone),
+        Cap::Lone { .. } => both(zone),
         Cap::End { turn } => {
             let chord = 2.0 * fmath::sin(0.5 * turn.min(PI));
             // no turn (chord 0, or NaN) keeps the pin's band
@@ -2607,6 +2650,41 @@ impl Band {
     }
 }
 
+/// PF3464: a lone bend's band short of its axis where the profile reaches it only by
+/// vertices between lines. Short of the axis by `e`, such a vertex sweeps its inner wall's
+/// edge, an arc of radius `e` over the run's turn `theta`, as wide as its chord
+/// `2 e sin(min(theta, pi) / 2)` ([`rail_width`], which refuses it `ShortPiece` under the
+/// zone). Turned in place instead, it fills the crease between that arc and the axis, the
+/// sector of radius `e` and angle `theta` (a half disc past a half turn), no wider anywhere
+/// than that chord: under the zone it is thinner than the resolution at every point, gone
+/// (12-12 ruling), and so is the edge. So the band is `zone / (2 sin(min(theta, pi) / 2))`
+/// where that is over the zone and every part of the profile reaching within it of the
+/// axis is such a vertex (no arc or other curve and no hole reaching there: their walls
+/// keep their own routes); `None` otherwise. A line ending at such a vertex whose other end
+/// stays moves by a sliver no thicker than `e |sin a|`, refused by `turns` from the zone up
+/// (a crease is only the part between the arc and the axis).
+fn lone_short(
+    outer: &[Segment],
+    holes: &[Lp],
+    d: (f64, f64),
+    radius: f64,
+    turn: f64,
+    zone: f64,
+) -> Option<f64> {
+    let chord = 2.0 * fmath::sin(0.5 * turn.min(PI));
+    let short = zone / chord;
+    // no turn (chord 0, or NaN) sweeps no edge
+    if !(chord > 0.0 && short > zone) {
+        return None;
+    }
+    let inside = radius - short;
+    let lines = outer.iter().all(|g| {
+        matches!(g, Segment::Line { .. }) || reach(core::slice::from_ref(g), d, zone) <= inside
+    });
+    let holes_off = holes.iter().all(|h| reach(&h.segments, d, zone) <= inside);
+    (lines && holes_off).then_some(short)
+}
+
 /// Whether a profile reaching to `gap` short of an arc piece's axis (negative: past it) is
 /// past the band `near` there ([`Band::past`]): a capped piece's band ([`Cap::any`]) is open, `near`
 /// itself past it.
@@ -2619,8 +2697,14 @@ pub(super) fn past_band(gap: f64, near: f64, capped: bool) -> bool {
 enum Turning {
     /// Neither end turns in place there.
     No,
-    /// An end turns in place about piece `.0`'s axis (`touch`).
-    InPlace(usize),
+    /// An end turns in place about `piece`'s axis (`touch`); `foot` says which ends are a
+    /// lone bend's foot on the axis (`turns`), which the wall then passes exactly.
+    InPlace {
+        /// The arc piece.
+        piece: usize,
+        /// Whether the start and the end are a lone bend's foot on the axis.
+        foot: [bool; 2],
+    },
     /// `turns` snapped the wall at that end to the horn torus (`Snaps`, PF3346).
     Snapped,
 }
@@ -2787,8 +2871,10 @@ fn turns(
             };
             let reach = spread_of(point)?;
             let spread = reach.spread;
-            // `max` drops a NaN: the point itself is read (no finite vertex is a tight arc)
-            if !point.is_finite() || !reach.passes(zone) {
+            // `max` drops a NaN: the point itself is read (no finite vertex is a tight arc);
+            // a lone bend's foot on the axis is no meeting of lines (it is where its places
+            // turn about), its spread their distance from the axis (PF3464)
+            if !point.is_finite() || (about.is_none() && !reach.passes(zone)) {
                 let run = runs.get(a).copied().unwrap_or(Run::Line);
                 let radius = match run {
                     Run::Arc { foot, u, .. } => (place(a)?.at - foot).dot(u),
@@ -2886,7 +2972,20 @@ fn turns(
                 };
                 let moved = (point - at, spread, about.is_some());
                 let near = |k: usize| flag(a, k % outer.len().max(1));
-                Some(collapsed(outer, j, near, place(a)?, axis_of, theta, moved)?)
+                let (removed, thickest) =
+                    collapsed(outer, j, near, place(a)?, axis_of, theta, moved)?;
+                // PF3464: a lone bend's vertex short of the axis by the zone or more (its
+                // edge under the zone across, `lone_short`) moves a segment whose other end
+                // stays by a sliver as thick as the zone: not thinner than the resolution,
+                // so not turned in place; its edge is refused by name, as it was
+                if about.is_some() && thickest >= zone {
+                    let length = runs
+                        .get(a)
+                        .and_then(|&run| rail_width(run, at))
+                        .map_or(spread, |w| w.value);
+                    return Err(MakeError::Refused(Refusal::ShortPiece { piece: a, length }));
+                }
+                Some(removed)
             } else {
                 None
             };
@@ -2996,7 +3095,8 @@ fn horn_circle(t: &Torus, centre: Point3) -> Result<(Point3, f64), MakeError> {
 /// `theta R l |sin a| w` (`w` 1 or 1/2) and its `bound` that times `spread`, under
 /// `area x resolution` as the band is (for a lone bend's square: the strip of width `w`
 /// past the axis by `e`, `area = theta w e`, `bound = theta w e^2` for the exact wedge
-/// `theta w e^2 / 2`).
+/// `theta w e^2 / 2`). With it, the thickest sliver of a segment whose far end does not
+/// turn in place (`spread |sin a|`; `turns` reads it for a lone bend, PF3464).
 fn collapsed(
     outer: &[Segment],
     j: usize,
@@ -3005,13 +3105,15 @@ fn collapsed(
     (foot, axis): (Point3, Vec3),
     theta: f64,
     (d, spread, exact): (Vec3, f64, bool),
-) -> Result<Removed, MakeError> {
+) -> Result<(Removed, f64), MakeError> {
     let m = outer.len();
     let off = |q: Point2| {
         let r = place.point(q) - foot;
         (r - axis * axis.dot(r)).length()
     };
     let mut area = 0.0;
+    // the thickest sliver of a segment whose far end stays
+    let mut thickest = 0.0_f64;
     for (k, far) in [((j + m - 1) % m, (j + m - 1) % m), (j, j + 1)] {
         let s = outer.get(k).ok_or(MakeError::Defect(Defect::Interval))?;
         let w = if near(far) { 0.5 } else { 1.0 };
@@ -3037,12 +3139,18 @@ fn collapsed(
             (off(g.centre) + g.radius, g.radius * g.sweep.abs(), 1.0)
         };
         area += theta * (r + spread) * l * sin * w;
+        if !near(far) {
+            thickest = thickest.max(spread * sin);
+        }
     }
-    Ok(Removed {
-        how: Removal::Collapsed,
-        area,
-        bound: area * spread,
-    })
+    Ok((
+        Removed {
+            how: Removal::Collapsed,
+            area,
+            bound: area * spread,
+        },
+        thickest,
+    ))
 }
 
 /// The outer loop's vertices within `near` of an arc piece's axis, the line `d . q =

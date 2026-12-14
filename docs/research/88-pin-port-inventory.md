@@ -114727,6 +114727,104 @@ Both are left to a follow-up row.
 - No test removed.
 
 retries: none. slow-downs: none (every step costs less than main; the readings kept add a `uv` copy of a face's segments per mend). sampled: no new site; the sampled grid's held fold is the existing `Owed::SampledDisplayMesh` bound (sample arm; prove arm is the PF3866 proved rule). solidcore bugs: none. pin-shape: none.
+## PF3464, PF3487, PF3488 (area-bend-tip-1) as built (12-06): thin walls and tips at a lone bend's axis
+
+All three are lone bends: an open path that is one turn about one axis, with a cap at each end.
+
+**PF3464: a square short of the axis by a wall under the zone.** Short of the axis by `d`, a
+vertex between lines sweeps its inner edge as an arc of radius `d`, `2 d sin(turn / 2)` across.
+Under the zone (1 rad, `d` 1.01e-5 to 1.04e-5; half a radian, 1.5e-5; 0.3 rad, 3e-5), main
+refused it `ShortPiece`. The crease between that arc and the axis is a sector no wider than its
+chord, so it is thinner than the resolution at every point (12-12 ruling).
+- `walls::lone_short` widens the lone band short of the axis to `zone / chord`. It applies only
+  where the profile reaches that close by vertices between lines; arcs, other curves and holes
+  keep their own routes.
+- The vertices turn on the axis (`Removal::Collapsed`, warned), and the body is within the
+  records' bound of the truth `theta x 3 ((6 + d)^2 - d^2)`.
+- `turns` reads each such vertex's lines. A line whose far end stays moves by a sliver
+  `d |sin a|` thick; from the zone up the edge is refused `ShortPiece`, as before.
+- `Cap::Lone` now carries the run's turn.
+
+**PF3487: a standing fin in the far frame.** Already Full clean and testkit clean on main
+93c0b8a9de in every frame (radii 0.5, 2 and 1000; 1 rad by 1.19e-5 and 1.2e-5, `3 pi / 4` by
+1.42e-5). This slice adds tests only.
+
+**PF3488: a 53-degree tip past the axis.**
+- The cause of main's refusal: the cut along the axis (`scx_planar` arrangement, point test in
+  `arrange`) answers `Undecided`. The axis piece between the tip's crossings has its middle
+  within the zone of both of the tip's sides.
+- The tip itself is the triangle `p v q`, as wide as its inscribed circle (`4 area / perimeter`):
+  `0.62 e` across, under the zone at `e` 1.2e-5 and 1.4e-5. Every meridian section of its sweep
+  is that triangle, so the swept tip is thinner than the resolution too.
+- `bent::tips` therefore replaces the tip by the segment `p q` on the axis before the cut
+  (`Removal::Opened`, bound `turn x area x e`, warned). It applies only where the crossings are
+  at least the zone apart; nearer crossings keep bend-review-3 F3's route. `bent::resourced`
+  maps the cut's sources back to the profile's segments.
+- The body is the near side exactly.
+- A far cut left empty by this records nothing (`dropped` no longer pushes an empty record).
+- Still refused `BendCut(Undecided)`, as on main: real tips, where the triangle is over the zone
+  across (`e` 2e-5 with w 3, inscribed 1.24e-5; `e` 5e-5 with w 1). The planar cut cannot
+  decide them. Row suggested.
+
+**Pin (scx-pin-1dd23931a8, `kernel-solidcore::sweep`).**
+- It refuses every PF3464 and PF3487 square ("not a closed solid"), and also the square short by
+  1.1e-5, which main builds.
+- It builds the PF3488 tips but short of the truth: 414.689325 against 414.689439 (quarter turn,
+  1.2e-5), 414.689274 against 414.689307 (1.4e-5), 263.999424 against 263.999496 (1 rad).
+  scx gives the truth to 1e-13.
+
+**Tests** (`scx-make` `tests/sweep.rs`).
+- New:
+  - `a_square_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed`;
+  - `a_standing_fin_past_a_lone_bends_axis_is_full_clean_in_any_frame`;
+  - `a_tip_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone`.
+  All run in the plain and far frames.
+- Removed on purpose: the last case of
+  `a_fin_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone`. It asserted the
+  `ShortPiece` refusal 1.01e-5 short of the axis, which now builds; the first new test covers it.
+
+### PF3464, PF3488 fix round (bend-tip-fix-1, 12-06): no Defect where main refused by name
+
+bend-tip-review-1 found the widened routes turned named refusals into Defects: 40 darts
+(PF3464, `lone_short`, main `ShortPiece`) gave `Defect(Pcurve(NeedsFit))` in every frame, and 9
+thin tips (PF3488, main `BendCut(Undecided)`) gave `Defect(Pcurve(PoleNeedsEdge))` in some
+frames. Two causes, both fixed (the preferred route; PF4130 closes with it):
+
+- **The collapsed apex's walls** (`walls::wall`, `Turning::InPlace { foot }`). A vertex of a lone
+  bend that turns in place lies at its places' foot on the axis (`turns`). The wall of a line
+  ending there was the cone of the profile's line, which passes the foot by as much as the
+  vertex stood short of the axis; the rims met it only within their accuracy, and a slanted
+  line's cone ended off its own collapsed edge (`NeedsFit`). Main gave the same Defect under the
+  zone (PF4130: a dart 0.5 to 0.9 zones short). Now the wall is the line's own from the foot:
+  the cone with its apex on the axis there (the square's walls, perpendicular lines, were planes
+  either way, which is why only darts failed).
+- **The pcurve writer at a cone's apex** (`scx_brep::pcurve::turn_rounding`). A collapsed use at a
+  pole runs along `u` from where the loop arrives to where it leaves; a gap within the places'
+  rounding is read as no gap (a whole turn). The places' rounding was `gamma(8)` of the place's
+  own size, but a cone's place is `O + (r + k v) D(u) + v Z`, and by its apex `r + k v` cancels:
+  a flat cone's apex (half-angles 80 to 87 degrees, frame at the wide rim 6 to 17 out) was read
+  1e-14 off its axis at the origin and 5e-12 off at 2.3e3, over that rounding, so the apex
+  counted as a place beside the pole with an angle rounding of a sixth of a turn, larger than
+  the bend's own 0.05 to 0.1 rad; the loop was then closed a whole turn the wrong way. The
+  rounding now adds the sizes the cone's place is made of (frame origin, radius, `k v`, `v`)
+  within `gamma(24)` (the quarter arc, the radius and the frame sums). The same apex exactly on
+  the axis (the pin's #24715, a dart touching the axis) failed the same way on main in the plain
+  and turned frames; it builds now.
+
+Probe (bend-tip-review-1's `btr_probe`, 4 frames, 972 rows + 32 new exact-touch darts), main vs
+this tip: 216 + 40 `ShortPiece` -> built Collapsed, 107 `Defect(Pcurve)` -> built Collapsed
+(PF4130 and the review's 40), 104 `BendCut` -> built Opened, 5 testkit-unclean -> clean, nothing
+else changed; every built row Full clean, testkit clean except rows main has the same, no record
+bound broken. Against the reviewed tip (54bd8511d2) the 675 rows built on both are bit-identical
+(volume and bound); only the 89 Defects moved (80 Collapsed, 9 Opened).
+
+Tests (`scx-make` `tests/sweep.rs`, four frames: plain, turned, far, far 1.2e4 turned 2.1 rad):
+`a_dart_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed_in_any_frame` (turns 0.1, 0.3;
+phi 10/30/60 deg; 0 to 3 zones short), `a_thin_tip_past_a_lone_bends_axis_is_gone_in_any_frame`
+(w/l 0.05 and 0.5 at inscribed 0.98 zone, the notch 1.8 zones past; turns 0.05, 0.5). No test
+removed.
+
+Check lines: sampled: none. retries: none. pin-shape: none. solidcore bugs: none new.
 
 ## PF4074 as built (12-14, gear-ring-1): the double-helical gear's mirror union, and the writer's second gap search carried on
 
