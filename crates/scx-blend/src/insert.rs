@@ -3981,7 +3981,92 @@ fn blend_turned(
                 Err(stopped) => stopped,
             },
         ),
+        // row PF3955, the decision site `StallFit`: under Sample, a trace that stalls or loses
+        // its rail (the pin's sampled trace, decision site SampledTrace, whose route is the
+        // probes' and never the centre curve's the certified pieces choose) is named by the
+        // fit the pin asks before any run is traced (`fit_of_end_past_side_edges`): too large
+        // where an End's rail runs past its side edge at the asked ball, else refused as it
+        // is. Only a refusal is renamed: no run that builds is asked. Prove and Defer keep the
+        // trace's own refusal.
+        // perf: the sampled arm runs only on such a refusal; with the pin's one build at the
+        // named fit after it (`fit_named_if_built`) pt-2ed1184276428415 0.46G -> 1.47G and
+        // pt-c968874193b59312 0.22G -> 1.04G instructions (the pin 0.95G, 0.89G).
+        Err(
+            e @ InsertError::Plan(PlanError::Trace {
+                ask,
+                cause:
+                    crate::TraceError::Stalled { edge, .. } | crate::TraceError::Rail { edge, .. },
+            }),
+        ) => {
+            let named = cx.fork_decision(
+                scx_num::cert::DecisionSite::StallFit,
+                e,
+                |_, e| Ok::<_, core::convert::Infallible>(e),
+                |cx, lic, e| sampled::stall_fit(lic, body, asks, ask, edge, e, cx),
+            );
+            match named {
+                // a refusal carries no mark: the renamed class is the decision's whole answer
+                Ok(d) => Err(d.settle_with(|_| ())),
+                Err(never) => match never {},
+            }
+        }
         done => done,
+    }
+}
+
+/// [`ends_past_side_fit`] for the asked ball itself (row PF3955): the ball of ask `ask`'s size
+/// at `edge` (a round's radius, an equal chamfer's distance over its distance per radius),
+/// refused too large where an End's rail runs past its side edge at a smaller one.
+fn ends_past_side_before_trace(
+    body: &Brep,
+    asks: &[BlendAsk],
+    ask: usize,
+    edge: EdgeId,
+    cx: &Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let radius = match asks.get(ask).map(|a| &a.size) {
+        Some(crate::Size::Radius(r)) => r.mm(),
+        Some(crate::Size::Chamfer(crate::Chamfer::Equal(d))) => {
+            match chamfer_distance_per_radius(body, asks, edge, cx)? {
+                Some(per) if per > 0.0 => d.mm() / per,
+                _ => return Ok(None),
+            }
+        }
+        _ => return Ok(None),
+    };
+    ends_past_side_fit(body, asks.get(ask), edge, radius, radius, cx)
+}
+
+mod sampled {
+    use core::convert::Infallible;
+
+    use scx_brep::op::Cx;
+    use scx_brep::{Brep, EdgeId};
+    use scx_num::cert::{Licence, Unproved};
+
+    use crate::{BlendAsk, InsertError};
+
+    /// The decision site `StallFit`'s sampled arm (row PF3955): `refused`, a sampled trace's
+    /// stall or lost rail on ask `ask`'s `edge`, named too large by the pin's fit before the
+    /// trace ([`super::ends_past_side_before_trace`]) where it names one; a stop or an
+    /// exhausted budget of that fit is the answer.
+    #[allow(clippy::unnecessary_wraps)] // the fork's arm type
+    pub(super) fn stall_fit(
+        lic: &Licence<'_>,
+        body: &Brep,
+        asks: &[BlendAsk],
+        ask: usize,
+        edge: EdgeId,
+        refused: InsertError,
+        cx: &Cx<'_>,
+    ) -> Result<Unproved<InsertError>, Infallible> {
+        Ok(lic.unproved(
+            match super::ends_past_side_before_trace(body, asks, ask, edge, cx) {
+                Ok(Some(named)) => named,
+                Ok(None) => refused,
+                Err(stopped) => stopped,
+            },
+        ))
     }
 }
 

@@ -990,3 +990,83 @@ fn crosses_knots_within_ulps(in_v: bool) {
         .fold((f64::MAX, f64::MIN), |(l, h), y| (l.min(*y), h.max(*y)));
     assert!(lo.abs() <= 1e-6 && (hi - 10.0).abs() <= 1e-6, "{lo} {hi}");
 }
+
+/// Row PF3955: the sampled march a caller only reads ([`super::March::sampled`], the room
+/// check's) leaves its branches as traced, while the sampled rule whose answer is written
+/// (the Boolean's, [`super::Rule::sampled`]) compacts them; both trace the same branches,
+/// each on its curve.
+#[test]
+fn a_queried_sampled_march_is_the_sampled_one_left_uncompacted() {
+    use scx_num::cert::{DecisionSite, Proofs};
+    let pairs = [
+        tpipe(),
+        as_nurbs(tpipe()),
+        as_nurbs(nurbs_sphere_and_plane()),
+    ];
+    for (k, pair) in pairs.iter().enumerate() {
+        let [(a, ae), (b, be)] = pair;
+        let ask = |rule: super::Rule, budget: &mut Budget| {
+            super::moved(
+                a,
+                ae,
+                b,
+                be,
+                acc(),
+                None,
+                &[],
+                res(),
+                zone(),
+                false,
+                false,
+                None,
+                rule,
+                budget,
+                &Stop::new(),
+            )
+            .map(|(t, _)| t)
+            .map_err(super::Refusal::from)
+        };
+        let [written, read] = [false, true].map(|queried| {
+            Proofs::Sample
+                .fork_decision(
+                    DecisionSite::MarchCert,
+                    &mut Budget::unlimited(),
+                    (),
+                    |_, ()| -> Result<Traced, super::Refusal> {
+                        unreachable!("Sample takes the arm")
+                    },
+                    |budget, lic, ()| {
+                        let rule = if queried {
+                            assert!(!super::Rule::queried(lic).compacts());
+                            super::March::sampled(lic).0
+                        } else {
+                            assert!(super::Rule::sampled(lic).compacts());
+                            super::Rule::sampled(lic)
+                        };
+                        assert!(rule.samples());
+                        ask(rule, budget).map(|t| lic.unproved(t))
+                    },
+                )
+                .unwrap()
+                .settle_with(|_| ())
+        });
+        assert!(!read.branches.is_empty(), "pair {k}");
+        assert_eq!(read.branches.len(), written.branches.len(), "pair {k}");
+        let which = usize::from(k == 2);
+        for p in points(&read) {
+            assert!(
+                off(which, p) < 1e-6,
+                "pair {k}: {p:?} off by {}",
+                off(which, p)
+            );
+        }
+        let knots = |t: &Traced| {
+            t.branches
+                .iter()
+                .map(|b| b.curve.knots().len())
+                .sum::<usize>()
+        };
+        assert!(knots(&read) >= knots(&written), "pair {k}");
+    }
+    assert!(super::Rule::CERTIFIED.compacts());
+}

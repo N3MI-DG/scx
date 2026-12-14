@@ -196,20 +196,53 @@ mod certify;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Rule {
     sampled: bool,
+    /// Whether the answer is only read, never written into a body ([`Rule::queried`]).
+    queried: bool,
 }
 
 impl Rule {
+    /// The sampled arm, for this module's tests (no licence).
+    #[cfg(test)]
+    pub(crate) const SAMPLED: Self = Self {
+        sampled: true,
+        queried: false,
+    };
+
     /// Every span proved: the Prove arm.
-    pub(crate) const CERTIFIED: Self = Self { sampled: false };
+    pub(crate) const CERTIFIED: Self = Self {
+        sampled: false,
+        queried: false,
+    };
 
     /// The sampled arm, made only with the fork's licence (research 105 §3.1).
     pub(crate) const fn sampled(_: &scx_num::cert::Licence<'_>) -> Self {
-        Self { sampled: true }
+        Self {
+            sampled: true,
+            queried: false,
+        }
+    }
+
+    /// [`Rule::sampled`] for a caller that only reads the answer (a check's crossing test, the
+    /// room check's sampled arm) and never writes a branch into a body: its branches are left
+    /// as traced, not compacted (`compact`, the writer's step: the pin collapses a trace's
+    /// short spans where it writes the edge use, `topology::edgeuse::p3`, not in its
+    /// intersector).
+    pub(crate) const fn queried(lic: &scx_num::cert::Licence<'_>) -> Self {
+        Self {
+            queried: true,
+            ..Self::sampled(lic)
+        }
     }
 
     /// Whether spans are taken by the pin's samples.
     pub(crate) const fn samples(self) -> bool {
         self.sampled
+    }
+
+    /// Whether a finished branch is compacted (`compact`): not for an answer only read
+    /// ([`Rule::queried`]).
+    pub(crate) const fn compacts(self) -> bool {
+        !self.queried
     }
 }
 
