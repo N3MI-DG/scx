@@ -21,6 +21,7 @@ use scx_brep::op::{Raise, Warning};
 use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, Operand, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
@@ -75,6 +76,7 @@ pub(crate) fn own(
     gap: Option<f64>,
     zone: f64,
     doc: Document,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Own>, StitchError> {
@@ -105,6 +107,7 @@ pub(crate) fn own(
         face_name: BTreeMap::new(),
         gap,
         own: true,
+        proofs,
     };
     let run = |b: &mut Build<'_>, budget: &mut Budget| {
         b.vertices()?;
@@ -357,6 +360,7 @@ impl Own {
             edge(j.edge).map(|e| Joined {
                 edge: e,
                 gap: j.gap,
+                mark: j.mark,
             })
         }));
         let open = |e: EdgeId| b.draft.edge(e).is_some_and(|x| x.fins().count() == 1);
