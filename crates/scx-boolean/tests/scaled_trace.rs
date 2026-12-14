@@ -1,12 +1,13 @@
 // Written for solidcorex. Apache-2.0.
-//! A body with traced edges moved by a similarity (row PF4213): two crossing cylinders and a
-//! ball, united, meet along traced NURBS curves whose pcurves on the cylinders are the curves
-//! seen through the cylinder's chart (`OnChart`). A uniform scale maps each cylinder onto a
-//! cylinder and each curve onto its image, so the pcurves carry over (the moved curve through
-//! the moved chart, the lift scaled with the cylinder's arc length and height) and the moved body builds Full clean with `s^3` times the volume, at any scale and
-//! with a turn and a shift. On main the scale refused `Pcurve NoClosedForm` (curve Nurbs,
-//! surface Cylinder): the pcurve was made again by `pcurve_of`, which has no closed form for
-//! a NURBS curve on a cylinder.
+//! A body with traced edges moved by a similarity (row PF4213): a cylinder bitten by another
+//! and a ball, united, meet along traced NURBS curves whose pcurves on the cylinders are the
+//! curves seen through the cylinder's chart (`OnChart`). A uniform scale maps each cylinder
+//! onto a cylinder and each curve onto its image, so the pcurves carry over (the moved curve
+//! through the moved chart, the lift scaled with the cylinder's arc length and height) and the
+//! moved body builds with `s^3` times the volume, Full clean, at any scale and with a turn and
+//! a shift. On main the scale refused `Pcurve NoClosedForm` (curve Nurbs, surface Cylinder):
+//! the pcurve was made again by `pcurve_of`, which has no closed form for a curve spanning
+//! half a turn or more about its chord, as the bite's loop does.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
@@ -40,12 +41,13 @@ fn union(a: &Brep, b: &Brep) -> Brep {
     .body
 }
 
-/// A cylinder of radius 2 standing on z = 0, 8 high, crossed by one of radius 1.5 along x
-/// at z = 3, and a ball of radius 1.5 about (1.1, 0.4, 6) on the first's wall.
+/// A cylinder of radius 2 standing on z = 0, 8 high, bitten by one of radius 1.5 along x at
+/// y = 1, z = 3 (it runs out of the first's side, so their curve is one loop over more than
+/// half of each turn), and a ball of radius 1.5 about (1.1, 0.4, 6) on the first's wall.
 fn traced() -> Brep {
     let doc = Document::default();
     let up = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-    let across = Frame::new(Point3::new(-4.0, 0.0, 3.0), Vec3::X, Vec3::Y).unwrap();
+    let across = Frame::new(Point3::new(-4.0, 1.0, 3.0), Vec3::X, Vec3::Y).unwrap();
     let ball = Frame::new(Point3::new(1.1, 0.4, 6.0), Vec3::Z, Vec3::X).unwrap();
     let a = cylinder(&up, mm(2.0), mm(8.0), &doc).unwrap().body;
     let b = cylinder(&across, mm(1.5), mm(8.0), &doc).unwrap().body;
