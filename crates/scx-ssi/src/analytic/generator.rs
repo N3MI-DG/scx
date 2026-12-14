@@ -36,7 +36,14 @@
 //! there, its axis off the generator along the cone's normal (`m = +-m'`, `mu_1 = 0`; row PF3335).
 //! The angle is `asin |mu_1|`; where turning the cylinder through it about the generator stays
 //! within the tolerance with the moves above (the same rule), the generator is a tangent line
-//! and the rest, of that turned pair, a conic (the generator is a double line of the quartic).
+//! where the rest misses both extents. The rest read is the pair's own, never the turned
+//! pair's conic (PF3431): the turn moves the cylinder by little, but where its curvature
+//! across the generator nears the cone's (its axis on the cone's inner side, near where the
+//! turned conic meets the generator, `r mu_0 c / zeta` from the apex) the pair's own rest
+//! runs far off the generator, about twice the turn over the curvatures' difference. A rod
+//! of radius 0.5 about the cone of radius 0.5 to 0.05 over 9, on its inner side, turned by
+//! 4.7e-6, crosses it 1.03e-4 off the ruling where the turned conic misses both extents. A
+//! rest that reaches both extents is read as below, whatever the turn.
 //!
 //! **A rest that reaches both extents (PF3390, PF3410).** The rest stands `2 r |mu_0 cos phi +
 //! mu_1 sin phi|` off the generator at the angle `phi = atan t` (its part square to `d` is `2 r
@@ -70,9 +77,8 @@
 //!   nearer the axis across it);
 //! - further still: traced as before.
 //!
-//! A rest past the tolerance, through the apex, on a turned tangent pair, or with a crossing
-//! not
-//! isolated, is [`Closed::General`]: the general path traces it as before. The pin traces the
+//! A rest past the tolerance, through the apex, or with a crossing not isolated, is
+//! [`Closed::General`]: the general path traces it as before. The pin traces the
 //! whole pair (its quadric intersector has no closed form for it); its generator was a cubic
 //! NURBS, which a blend on that edge could not read as a ruling (`ledger-blend-54`'s probe).
 
@@ -110,16 +116,16 @@ pub(super) fn shared(
     let Some(spans) = g.rest_spans(clip) else {
         return Closed::General;
     };
-    let contact = match (g.contact, g.reach(&spans)) {
-        (_, Reach::Missed) => g.contact,
+    let contact = match g.reach(&spans) {
+        Reach::Missed => g.contact,
         // The rest inside both extents lies within the tolerance of the generator, or parts the
         // walls by no more than it (PF3410, the band reading): the lens between them is
         // one place with it (Brett's 12-10 sub-resolution ruling, clause (a)), so the surfaces
         // touch along the generator and part on both sides of it.
-        (Transversal, Reach::Near(_)) => Tangent,
+        Reach::Near(_) => Tangent,
         // Further off, and the crescent between them parting the walls by more than the
         // tolerance somewhere (module docs): a crossing the exact route resolves; traced.
-        _ => return Closed::General,
+        Reach::Off => return Closed::General,
     };
     let mut found = Found::default();
     if found.line(g.apex, g.d, contact).is_none() {
@@ -149,9 +155,6 @@ pub(super) fn crescent_line(
         _ => return None,
     };
     let g = class(cone, cyl, tol)?;
-    if g.contact != Transversal {
-        return None;
-    }
     match g.reach(&g.rest_spans(clip)?) {
         Reach::Near(wide) => Some((g.apex, g.d, wide)),
         Reach::Missed | Reach::Off => None,
@@ -232,18 +235,13 @@ fn class(cone: &Revolution, cyl: &Revolution, tol: f64) -> Option<Generator> {
     // cylinder that far about the generator, onto the cone's normal, moves no point of its
     // extent by more than the angle times its farthest from the generator (the axis's
     // distance plus the reach). Where that, with the moves above, stays within the
-    // tolerance less the rounding, the pair is tangent along the generator (PF3335) and
-    // is taken as turned: `mu_1 = 0`, the rest a conic.
+    // tolerance less the rounding, the pair is tangent along the generator (PF3335) where
+    // its own rest, unturned, misses both extents (PF3431, module docs).
     let (mu0, mu1) = (m.dot(mp), m.dot(kp));
     let chord = [ry, mu0, mu1];
     let slack = tol - rounding - tilt - (dist - ry).abs();
     let turn = fmath::asin(mu1.abs().min(1.0)) * (dist + cyl.reach);
-    let tangent = turn <= slack;
-    let (mu1, contact) = if tangent {
-        (0.0, Tangent)
-    } else {
-        (mu1, Transversal)
-    };
+    let contact = if turn <= slack { Tangent } else { Transversal };
     let v0 = d * (c * c - zeta * zeta) + mp * (2.0 * c * zeta);
     let v1 = kp * (2.0 * c * zeta);
     let v2 = d * (c * c);
@@ -653,6 +651,79 @@ mod tests {
                     + b[3] * t * t * t;
                 assert!((power - form).abs() <= 1e-15, "{a:?} at {t}");
             }
+        }
+    }
+
+    /// The cone of radius 0.5 to 0.05 over heights 0 to 9 about `z` and a rod of radius 0.5
+    /// along its generator through `(0.4775, 0, 0.45)`, 0.9 slant long, its axis on the
+    /// cone's inner side turned about the generator by `w`, as surfaces.
+    fn rod_inside_a_slender_cone(w: f64) -> [(Surface, Extent2d); 2] {
+        let k = -0.05;
+        let cone = Cone::new(
+            Frame::new(
+                Point3::ORIGIN,
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+            Length::from_mm(0.5),
+            fmath::atan(k),
+            Sense::Forward,
+        )
+        .unwrap();
+        let d = *Vec3::new(k, 0.0, 1.0).normalized().unwrap();
+        let n = *Vec3::new(1.0, 0.0, -k).normalized().unwrap();
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        let side = n * fmath::cos(w) + y * fmath::sin(w);
+        let len = 0.9 * fmath::hypot(1.0, k);
+        let rod = Cylinder::new(
+            Frame::new(Point3::new(0.4775, 0.0, 0.45) - side * 0.5, d, d.cross(y)).unwrap(),
+            Length::from_mm(0.5),
+            Sense::Forward,
+        )
+        .unwrap();
+        let ce = Extent2d::spanning(Point2::new(0.0, 0.0), Point2::new(1.0, 9.0)).unwrap();
+        let re = Extent2d::spanning(
+            Point2::new(0.0, 0.0),
+            Point2::new(2.0 * core::f64::consts::PI * 0.5, len),
+        )
+        .unwrap();
+        [(Surface::Cone(cone), ce), (Surface::Cylinder(rod), re)]
+    }
+
+    /// PF3431: the rod's curvature across the generator is near the cone's at its base (the
+    /// cone's radius there 0.5 over `cos alpha`), so turned by 4.7e-6, well within PF3335's
+    /// turn bound at the 1e-5 tolerance, the pair's own rest crosses the cone 1.029e-4 off
+    /// the generator inside both extents (an independent sign-change search on the rod's
+    /// circles: 1.02899876e-4), where the turned pair's conic misses them. The answer is the
+    /// one touch along the generator only by the band reading (PF3410): the crescent's
+    /// widest chord, an upper bound on the crossing's distance, is reported (before: no
+    /// crescent, the crossing lost).
+    #[test]
+    fn an_osculating_rod_turned_inside_a_cone_reports_its_far_crossing() {
+        let a = Accuracy::new(Length::from_mm(1e-9)).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        for w in [4.714_251_748_134_595e-6, -4.714_251_748_134_595e-6] {
+            let [(c, ce), (r, re)] = rod_inside_a_slender_cone(w);
+            for x in [
+                intersect(&c, &ce, &r, &re, [a, a], res),
+                intersect(&r, &re, &c, &ce, [a, a], res),
+            ] {
+                let Some(Intersection::Pieces { curves, .. }) = x.as_solved() else {
+                    panic!("{x:?}")
+                };
+                assert!(
+                    matches!(curves.as_slice(), [p] if p.contact == Contact::Tangent),
+                    "{curves:?}"
+                );
+            }
+            let (_, _, chord) =
+                super::super::crescent_generator((&c, &ce), (&r, &re), Length::from_mm(1e-5))
+                    .unwrap();
+            assert!(
+                (1.028_998_7e-4..=1.03e-4).contains(&chord.mm()),
+                "{w}: {chord:?}"
+            );
         }
     }
 }

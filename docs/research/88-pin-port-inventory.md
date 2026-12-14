@@ -112360,3 +112360,49 @@ Check lines: retries: none. slow-downs: none (tests only); main's common/differe
 pin noted above. sampled: none. pin-shape: none. solidcore bugs: none. Tests: new
 `parallel_cylinders_seam::a_thin_lens_between_a_wide_and_a_narrow_cylinder_is_recorded_over_its_volume`;
 none removed. Ledger: no pin function.
+## PF3431 as built (12-06, area-rod-cross-1)
+
+**Cause.** PF3335's turn rule (`scx_ssi::analytic::generator::class`) calls a cone and a rod sharing a
+generator Tangent where turning the rod about the generator by `asin |mu_1|` stays within the tolerance, and
+then read the rest of the *turned* pair (`mu_1 = 0`, a conic). Where the rod's curvature across the generator
+nears the cone's (rod on the cone's inner side, near `s* = r mu_0 c / zeta`, where the turned conic meets the
+generator) the pair's own rest, a cubic, runs far off the generator: about twice the turn over the curvatures'
+difference. The cone r 0.5 to 0.05 over 9 with a rod of r 0.5 inside, turned 4.714e-6, crosses it 1.03e-4 off
+the ruling; the turned conic missed both extents, so the answer was Tangent with no crescent, and the cone less
+the rod refused `ThinnerThanResolution`.
+
+**Fix.** The turn rule now only names the contact where the rest misses both extents; the rest read is always
+the pair's own (`mu_1` kept). `shared`: rest missed -> the turn rule's contact; `Reach::Near` (within the
+slack, or a crescent no thicker than it: PF3410's band reading) -> Tangent with the crescent reported
+(`crescent_line` / `crescent_generator` no longer skip turn-Tangent pairs); further -> `Closed::General`
+(traced). Tangent is now answered only where the pair's own rest proves it.
+
+**ssi sweep** (45,120 pairs: tol 1e-5 and 1e-6, 6 cones, 4 rod radii, inside and outside, 5 positions, 47
+turns both signs; truth an independent sign-change search on the rod's circles, 400 stations): answer kinds
+identical main vs branch. Tangent with a true crossing past the tolerance and no crescent reported: main 236,
+branch 0 (all 11,384 such cases report a chord at or above the truth; worst 1.0289987948e-4 vs truth
+1.0289987582e-4). Crescent reporting newly on turn-Tangent pairs: 516 positive chords, 12,958 zero.
+
+**Boolean sweep** (264 cases x 4 ops, 4 cones, inside/outside, 3 positions, 11 turns to 1e-4; Full check on
+each; pin volumes): main -> branch 14 refused -> built Full clean at the pin's volume, 967 clean on both, 73
+refused on both, 1 volume difference on both, 1 Full finding on both. 0 built -> refused, 0 clean -> unclean.
+Fixed: the slender cone A-B at +-1e-6, +-3e-6, +-4.7e-6 (main `ThinnerThanResolution`); cone 1/0.3/5 rod 1
+inside A-B at +-3e-6; cone 4/-0.1/6 rod 3 inside A-B and B-A at +-1e-6, and at a second position
+A-B at +-1e-6.
+
+**Found, not fixed (rows asked of the coordinator):** refused on main and branch alike where the pin builds,
+mostly rods running past both cone ends: slender cone A-B `SsiPair` at several turns and
+`ThinnerThanResolution` at 1e-4; cone 1/0.3/5 A-B `Defect(Build)` at +-1e-6..4.7e-6 and B-A
+`ThinnerThanResolution`; U `NonManifold` at 3e-5 and 1e-4 on several cones; cone 4/-0.5/6 rod 1 inside B-A
+and cone 4/-0.1/6 rod 3 inside B-A at -3e-6, -4.7e-6 (`ThinnerThanResolution`).
+
+- Tests: added `an_osculating_rod_turned_inside_a_cone_reports_its_far_crossing` (scx-ssi: one Tangent piece
+  both orders, crescent chord within [1.0289987e-4, 1.03e-4] against truth 1.02899876e-4; main fails it) and
+  `a_rod_osculating_a_slender_cone_turned_about_its_ruling_builds_as_the_pin` (scx-boolean: all four ops at
+  the pin's volumes at turns 0, 1e-6, 3e-6, +-4.714e-6; A-B and B-A Full clean, only tangent radial orders
+  undecided; main refuses A-B). No test removed.
+- Cost (op alone: the op run less a run building the bodies only; best of 3, `instructions:u`, one core; scx
+  test profile with debug assertions, main 39d92043 vs branch; the pin release), slender cone at 4.714e-6:
+  U 18.02M vs 11.55M (pin 3,079.5M); A-B 12.87M (main refuses) vs 12.01M built (pin 2,970.4M).
+- retries: none. slow-downs: none measured (the cubic rest replaces the conic at the same span work; the
+  crescent is now read on turn-Tangent pairs; see costs). sampled: none. pin-shape: none. solidcore bugs: none.

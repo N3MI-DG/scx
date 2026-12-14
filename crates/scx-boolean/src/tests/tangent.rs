@@ -915,3 +915,82 @@ fn a_rod_turned_about_a_cone_ruling_through_both_ends_unites_either_way() {
         }
     }
 }
+
+/// The cone r 0.5 to 0.05 over 9 about z and a radius-0.5 rod along its ruling through
+/// `(0.4775, 0, 0.45)`, 0.9 slant long, its axis on the cone's inner side turned about the
+/// ruling by `w` towards y: the rod's curvature across the ruling is near the cone's at its
+/// base.
+fn rod_turned_inside_a_slender_cone(w: f64, doc: Document) -> (Brep, Brep) {
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let radii = [Length::from_mm(0.5), Length::from_mm(0.05)];
+    let cone = scx_testkit::bodies::made::cone(&f, radii, Length::from_mm(9.0), &doc)
+        .unwrap()
+        .body;
+    let s = 1.0025f64.sqrt();
+    let (d, n) = ([-0.05 / s, 0.0, 1.0 / s], [1.0 / s, 0.0, 0.05 / s]);
+    let (sw, cw) = (scx_num::fmath::sin(w), scx_num::fmath::cos(w));
+    let side = [n[0] * cw, sw, n[2] * cw];
+    let o = [0.4775 - 0.5 * side[0], -0.5 * side[1], 0.45 - 0.5 * side[2]];
+    let x = [
+        side[1] * d[2] - side[2] * d[1],
+        side[2] * d[0] - side[0] * d[2],
+        side[0] * d[1] - side[1] * d[0],
+    ];
+    (cone, cyl(o, d, x, 0.5, 0.9 * s, doc))
+}
+
+#[test]
+fn a_rod_osculating_a_slender_cone_turned_about_its_ruling_builds_as_the_pin() {
+    // PF3431: turned by 1e-6 to 4.7e-6 the rod still lies within PF3335's turn bound of the
+    // cone along their ruling, but the pair's own rest crosses the cone up to 1.03e-4 off
+    // it near the cone's base, where the rod's curvature across the ruling is near the
+    // cone's. The crescent between them is a few 1e-8 thick, so the pair is one touch along
+    // the ruling (PF3410's band reading), now with the crescent reported. Before, the turn
+    // rule answered the touch with no crescent, and the cone less the rod refused
+    // `ThinnerThanResolution` (the cone's face against the rod's). The pin builds all four,
+    // valid, the volumes as unturned.
+    let doc = Document::default();
+    let want = [
+        built(2.732_880_500_167, 0),
+        built(2.025_139_131_720, 0),
+        built(0.590_236_752_394, 0),
+        built(0.117_504_616_054, 1),
+    ];
+    for w in [
+        0.0,
+        1e-6,
+        3e-6,
+        4.714_251_748_134_595e-6,
+        -4.714_251_748_134_595e-6,
+    ] {
+        let (cone, rod) = rod_turned_inside_a_slender_cone(w, doc);
+        case(&format!("slender cone turned {w}"), &cone, &rod, want, doc);
+        for (x, y, which) in [(&cone, &rod, SUBTRACT), (&rod, &cone, SUBTRACT)] {
+            let body = result(x, y, which, doc);
+            let mut scratch = scx_brep::op::Scratch::new();
+            let (stop, settings) = (scx_num::budget::Stop::new(), scx_brep::op::Settings::new());
+            let mut cx =
+                scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+            let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(found.list.is_empty(), "{w}: {found:?}");
+            assert!(
+                found.undecided.iter().all(|u| matches!(
+                    u,
+                    scx_check::Undecided::RadialOrder {
+                        why: scx_check::Why::Tangent,
+                        ..
+                    }
+                )),
+                "{w}: {found:?}"
+            );
+        }
+    }
+}
