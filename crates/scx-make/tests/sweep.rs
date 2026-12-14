@@ -2423,8 +2423,11 @@ fn a_disc_three_quarters_round_and_two_quarters_a_step_apart_are_clean() {
 /// `theta x 3 r1^2`; the sweep warns on each turned vertex and the body records the
 /// collapse, its bound covering the wedge. From the zone on nothing is left out (12-10
 /// ruling (e)): past the axis by sides (PF3238), short of it as it lies, exactly the
-/// truth, with no warning and no record; exactly at the zone past it, refused by name.
-/// Every sweep built is Full clean.
+/// truth, with no warning and no record. Exactly at the zone past it (refused by name,
+/// `BendCut`, before PF3489) the fin past the axis, a quarter sector of radius `e`, holds no
+/// ball wider than `2 e s / (1 + s)` (`s = sin(pi / 4)`, `8.28e-6`): thinner than the
+/// resolution at every point, so it is gone (`Removal::Opened`, warned), the body the near
+/// side `theta x 3 r1^2` within the record's bound. Every sweep built is Full clean.
 #[test]
 fn a_square_within_the_band_about_a_lone_bends_axis_is_full_clean() {
     let zone = doc().resolution().zone().mm();
@@ -2441,20 +2444,23 @@ fn a_square_within_the_band_about_a_lone_bends_axis_is_full_clean() {
             &PLAIN,
             &mut PlainCx::new().cx(&doc()),
         );
-        // exactly at the zone past the axis the side past it is a strip of the resolution's
-        // width: kept (ruling (e)), its own edges not provably longer than the zone, so the
-        // cut refuses by name before anything is swept, rather than collapse it
-        // (bend-review-3; the sides' union refused it, `CornerJoin`, before)
+        // exactly at the zone past the axis the profile's strip past it is the resolution's
+        // width, but the fin it sweeps is thinner (its largest ball, PF3489): gone
         if e == zone {
-            assert!(
-                matches!(
-                    made,
-                    Err(MakeError::Unsupported(Unsupported::BendCut(
-                        scx_planar::RegionBooleanError::Undecided
-                    )))
-                ),
-                "e = {e:e}: {made:?}"
+            let what = format!("e = {e:e}");
+            let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+            let r1 = 6.0 - e;
+            let truth = FRAC_PI_2 * 3.0 * (r1 * r1 + e * e);
+            assert_recorded(
+                &m.body,
+                &m.faces,
+                truth,
+                scx_brep::op::Removal::Opened,
+                &what,
             );
+            let near = FRAC_PI_2 * 3.0 * r1 * r1;
+            let v = measure_to(&m.body, 1e-13).unwrap().volume;
+            assert!((v - near).abs() <= 1e-12, "{what}: {v} vs {near}");
             continue;
         }
         let m = made.unwrap_or_else(|err| panic!("e = {e:e}: {err:?}"));
@@ -2544,25 +2550,36 @@ fn assert_recorded(
     );
 }
 
-/// bend-review-3 F1: the 6 x 6 square reaching `e` past the axis of a lone bend turning
-/// 1 rad, `e` from the zone to `zone / sin 1`: the side past the axis is a fin of radius `e`
-/// that lies within `e sin 1` of either cap's plane, thinner than the resolution at every
-/// point, so it is gone (`Removal::Opened`, warned), the body the near side exactly
-/// (`theta x 3 (6 - e)^2`), its record's bound covering the fin `theta x 6 e^2 / 2` (Pappus).
-/// Before, the fin built and Full found its edges within the zone (`EdgeAlongChain`,
-/// `DegenerateEdge`). At `zone / sin 1` on it stands, exactly the truth. Short of the axis
-/// see [`a_square_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed`].
+/// The diameter of the largest ball a sector of radius `e` and angle `theta` holds (`theta` at
+/// most a half turn): `2 e s / (1 + s)`, `s = sin(theta / 2)` (PF3489, the 12-12 one measure).
+fn sector_ball(e: f64, theta: f64) -> f64 {
+    let s = fmath::sin(0.5 * theta);
+    2.0 * e * s / (1.0 + s)
+}
+
+/// bend-review-3 F1, PF3489: the 6 x 6 square reaching `e` past the axis of a lone bend
+/// turning 1 rad: the side past the axis is a fin in the sector of radius `e` and angle 1
+/// about the axis, the largest ball it holds `2 e s / (1 + s)` across (`s = sin(1 / 2)`).
+/// From the zone to `zone (1 + s) / 2 s` (`1.543e-5`) that is under the zone: the fin is
+/// thinner than the resolution at every point, so it is gone (`Removal::Opened`, warned), the
+/// body the near side exactly (`theta x 3 (6 - e)^2`), its record's bound covering the fin
+/// `theta x 6 e^2 / 2` (Pappus). Before, the fin built and Full found its edges within the
+/// zone (`EdgeAlongChain`, `DegenerateEdge`); after bend-band-3 it stood from `zone / sin 1`
+/// (`1.188e-5`), measured by the wider slab `e sin 1`. Past `1.543e-5` it stands, exactly the
+/// truth. Short of the axis see [`a_square_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed`].
 #[test]
 fn a_fin_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone() {
     for rho in [0.5, 2.0] {
-        for e in [1.01e-5, 1.05e-5, 1.1e-5, 1.2e-5] {
+        for e in [
+            1.01e-5, 1.05e-5, 1.1e-5, 1.2e-5, 1.5e-5, 1.54e-5, 1.55e-5, 2e-5,
+        ] {
             let a = rho + e;
             let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
             let (b, faces) = make(&[sq], &lone_arc(rho, 1.0));
             let r1 = 6.0 - e;
             let truth = 3.0 * (r1 * r1 + e * e);
             let what = format!("rho {rho} e {e:e}");
-            if e * fmath::sin(1.0) < 1e-5 {
+            if sector_ball(e, 1.0) < 1e-5 {
                 assert_recorded(&b, &faces, truth, scx_brep::op::Removal::Opened, &what);
                 let mass = measure_to(&b, 1e-13).unwrap();
                 let near = 3.0 * r1 * r1;
@@ -2704,8 +2721,11 @@ fn a_standing_fin_past_a_lone_bends_axis_is_full_clean_in_any_frame() {
     }
 }
 
-/// bend-review-3 F2: the square reaching `e` past the axis of a lone bend turning `3 pi / 4`:
-/// the fin past the axis stands (it is `e` across), but each of its caps comes within
+/// bend-review-3 F2, PF3489: the square reaching `e` past the axis of a lone bend turning
+/// `3 pi / 4`. Up to `1.041e-5` the largest ball the fin past the axis holds,
+/// `2 e s / (1 + s)` (`s = sin(3 pi / 8)`), is under the zone: the fin is gone
+/// (`Removal::Opened`, warned), the body the near side (before PF3489 these closed the
+/// crevice below). From there the fin stands, but each of its caps comes within
 /// `e sin(pi / 4)` of the near side's cap across the axis. Under the zone that crevice is
 /// a gap thinner than the resolution, closed (`Removal::Closed`, warned): the side past the
 /// axis turns from the near side's end cap round to its start cap, so the body is the near
@@ -2716,7 +2736,7 @@ fn a_standing_fin_past_a_lone_bends_axis_is_full_clean_in_any_frame() {
 fn a_crevice_past_a_lone_bends_axis_thinner_than_the_resolution_is_closed() {
     let theta = 0.75 * PI;
     for rho in [0.5, 2.0] {
-        for e in [1.01e-5, 1.2e-5, 1.4e-5, 2e-5] {
+        for e in [1.01e-5, 1.04e-5, 1.05e-5, 1.2e-5, 1.4e-5, 2e-5] {
             let a = rho + e;
             let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
             let (b, faces) = make(&[sq], &lone_arc(rho, theta));
@@ -2724,7 +2744,15 @@ fn a_crevice_past_a_lone_bends_axis_thinner_than_the_resolution_is_closed() {
             let truth = theta * 3.0 * (r1 * r1 + e * e);
             let what = format!("rho {rho} e {e:e}");
             let mass = measure_to(&b, 1e-13).unwrap();
-            if e * fmath::sin(0.25 * PI) < 1e-5 {
+            if sector_ball(e, theta) < 1e-5 {
+                assert_recorded(&b, &faces, truth, scx_brep::op::Removal::Opened, &what);
+                let near = theta * 3.0 * r1 * r1;
+                assert!(
+                    (mass.volume - near).abs() <= mass.error.volume + 1e-12,
+                    "{what}: {} vs {near}",
+                    mass.volume
+                );
+            } else if e * fmath::sin(0.25 * PI) < 1e-5 {
                 assert_recorded(&b, &faces, truth, scx_brep::op::Removal::Closed, &what);
                 let closed = theta * 3.0 * r1 * r1 + (TAU - theta) * 3.0 * e * e;
                 assert!(
@@ -2741,6 +2769,95 @@ fn a_crevice_past_a_lone_bends_axis_thinner_than_the_resolution_is_closed() {
                 );
             }
             assert!(!faces.start.is_empty() && !faces.end.is_empty(), "{what}");
+        }
+    }
+}
+
+/// PF3489: the 6 x 6 square reaching `e` past the axis of a lone quarter bend, in the plain
+/// frame and a far one (rotated, a thousand or so off the origin). The fin past the axis lies
+/// in a quarter sector of radius `e`; the largest ball it holds is `2 e s / (1 + s)` across
+/// (`s = sin(pi / 4)`), under the zone up to `zone (1 + s) / 2 s` (`1.207e-5`): gone
+/// (`Removal::Opened`, warned), the body the near side (`pi / 2 x 3 (6 - e)^2`) within the
+/// record's bound of the truth. Measured by the slab `e sin(pi / 2) = e` these stood from the
+/// zone. Past it the fin stands, the body the truth.
+#[test]
+fn a_fin_past_a_lone_quarter_bends_axis_under_the_zone_by_its_ball_is_gone() {
+    let far = Frame::new(
+        p3(1234.5, -2345.25, 987.125),
+        Vec3::new(0.3, -0.5, 0.8),
+        Vec3::new(1.0, 1.0, 0.25),
+    )
+    .unwrap();
+    let theta = FRAC_PI_2;
+    for frame in [plain(), far] {
+        let w = |q: Point3| frame.to_world(q);
+        let v = |d: Vec3| {
+            (w(Point3::ORIGIN + d) - w(Point3::ORIGIN))
+                .normalized()
+                .unwrap()
+        };
+        let at = Frame::new(
+            w(Point3::ORIGIN),
+            v(Vec3::new(0.0, 0.0, 1.0)).as_vec(),
+            v(Vec3::new(1.0, 0.0, 0.0)).as_vec(),
+        )
+        .unwrap();
+        for rho in [0.5, 2.0] {
+            let arc = [Piece::Arc {
+                centre: w(p3(rho, 0.0, 0.0)),
+                axis: v(Vec3::new(0.0, 1.0, 0.0)),
+                start: w(Point3::ORIGIN),
+                angle: theta,
+            }];
+            for e in [1.01e-5, 1.1e-5, 1.2e-5, 1.205e-5, 1.21e-5, 1.3e-5] {
+                let a = rho + e;
+                let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+                let what = format!("frame {:?} rho {rho} e {e:e}", frame.origin());
+                let m = sweep(
+                    &region(&[sq]),
+                    &at,
+                    &path(&arc),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|err| panic!("{what}: {err:?}"));
+                let r1 = 6.0 - e;
+                let truth = theta * 3.0 * (r1 * r1 + e * e);
+                let standing = sector_ball(e, theta) >= 1e-5;
+                // a standing fin in the far frame is the check-gap class (PF3487), and at rho
+                // 0.5, e 1.21e-5 its volume refuses (`EstimateMissed`, PF4179): not read here
+                if standing && frame.origin() != Point3::ORIGIN {
+                    assert!(m.body.removed().is_empty(), "{what}");
+                    continue;
+                }
+                let mass = measure_to(&m.body, 1e-12).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                if standing {
+                    assert!(m.body.removed().is_empty(), "{what}");
+                    assert!(
+                        (mass.volume - truth).abs() <= mass.error.volume + 1e-11,
+                        "{what}: {} vs {truth}",
+                        mass.volume
+                    );
+                } else {
+                    assert_recorded(
+                        &m.body,
+                        &m.faces,
+                        truth,
+                        scx_brep::op::Removal::Opened,
+                        &what,
+                    );
+                    // the near side exactly in the plain frame; in the far one the placement's
+                    // rounding moves the volume by about 2e-9 (as for a standing fin there, on
+                    // main too), so the record's bound against the truth is what is read
+                    let near = theta * 3.0 * r1 * r1;
+                    assert!(
+                        frame.origin() != Point3::ORIGIN
+                            || (mass.volume - near).abs() <= mass.error.volume + 1e-11,
+                        "{what}: {} vs {near}",
+                        mass.volume
+                    );
+                }
+            }
         }
     }
 }
@@ -4028,7 +4145,11 @@ fn lens_moment(e: f64) -> f64 {
 /// to a half turn, the lens mirrored across the axis lying inside the circle). At a bend of
 /// 0.3 it is Full clean with that volume. At a quarter and three quarters the sides' union
 /// stops on the axis, `CornerJoin` (an `SsiPair` unresolved there, as on main alone:
-/// PF3544), a refusal by name in place of the old `TightArc`.
+/// PF3544), a refusal by name in place of the old `TightArc`; except a quarter past by
+/// `1.2e-5` (PF3489): the lens past the axis lies in a quarter sector of radius `e`, whose
+/// largest ball (`2 e s / (1 + s)`, `s = sin(pi / 4)`, `9.94e-6`) is under the zone, so it
+/// is gone (`Removal::Opened`, warned), Full clean, the volume the near side's within the
+/// record's bound.
 #[test]
 fn a_circle_past_a_lone_bends_axis_by_the_zone_sweeps_its_lens_once() {
     for e in [1.2e-5, 1.4e-5] {
@@ -4040,6 +4161,20 @@ fn a_circle_past_a_lone_bends_axis_by_the_zone_sweeps_its_lens_once() {
         let want = touching_circle_truth(e, angle) + 2.0 * angle * lens_moment(e);
         assert!((v - want).abs() <= 1e-12 * want, "{what}: {v} vs {want}");
         for angle in [FRAC_PI_2, 1.5 * PI] {
+            if angle == FRAC_PI_2 && e == 1.2e-5 {
+                let what = format!("bend {angle}, past by {e:e}");
+                let m = touching_made_in(&plain(), [2.0, 1.0], e, angle)
+                    .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                let want = touching_circle_truth(e, angle) + 2.0 * angle * lens_moment(e);
+                assert_recorded(
+                    &m.body,
+                    &m.faces,
+                    want,
+                    scx_brep::op::Removal::Opened,
+                    &what,
+                );
+                continue;
+            }
             let got = touching_circle(e, angle);
             assert!(
                 matches!(got, Err(MakeError::Unsupported(Unsupported::CornerJoin(_)))),
@@ -5585,14 +5720,17 @@ fn coaxial_arc(rho: f64, from: f64, angle: f64, dc: [f64; 3], tilt: [f64; 2]) ->
 /// PF3388: a lone bend split in two arcs whose second's centre or axis is off the first's by
 /// rounding is still one axis: `walls::lone_axis` (and the runs `bent` joins) compare them
 /// within the coincidence reach at the profile's lever, not bit for bit. A square past the
-/// axis by 1.2e-5 and 1e-3 swept round two eighth turns of radius 2, the second arc's centre
+/// axis by 1.25e-5 and 1e-3 swept round two eighth turns of radius 2, the second arc's centre
 /// moved along or off the axis or its axis tilted by 1e-15 to 1e-9: built as the exact path
 /// (main refused from 1e-15, `Pcurve(OffSurface)`, or swept the two arcs as two bends with
-/// records), Full clean, nothing removed, Pappus' volume over the square's two parts.
+/// records), Full clean, nothing removed, Pappus' volume over the square's two parts. (Past by
+/// 1.2e-5 before PF3489: the quarter fin's largest ball, `9.94e-6`, is under the zone, so it
+/// is gone there, as `a_fin_past_a_lone_quarter_bends_axis_under_the_zone_by_its_ball_is_gone`
+/// checks; 1.25e-5 stands, ball `1.036e-5`.)
 #[test]
 fn a_lone_bend_in_two_arcs_off_one_axis_by_rounding_is_one_bend() {
     let rho = 2.0;
-    for e in [1.2e-5, 1e-3] {
+    for e in [1.25e-5, 1e-3] {
         let a = rho + e;
         let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
         // a quarter turn of the square's part on the path's side of the axis (out to `6 - e`)

@@ -1066,13 +1066,18 @@ fn dropped(mapped: &Region, turn: f64, zone: f64) -> Result<Removed, MakeError> 
 enum Fin {
     /// Neither below: swept as it is.
     Stands,
-    /// Turned at most a right angle, the fin lies in the sector of radius `e` and angle
-    /// `turn` about the axis, so within `e sin(turn)` of the plane of either cap: thinner than
-    /// the resolution at every point when that is under the zone. It is gone
-    /// ([`Removal::Opened`]: a solid with the outside on every side), over the area `e h` it
-    /// projects on a cap (`h` its extent along the axis), bound that times `e sin(turn)`.
+    /// The fin lies in the sector of radius `e` and angle `turn` about the axis, times its
+    /// extent `h` along the axis. The largest ball that sector holds (the 12-12 one measure:
+    /// a solid's thickness is its largest inscribed ball's diameter) is `2 e s / (1 + s)`
+    /// across, `s = sin(turn / 2)` (the circle touching both radii and the arc), `e` from a
+    /// half turn on (a half disc and more). Under the zone the fin is thinner than the
+    /// resolution at every point (PF3489; the slab `e sin(turn)` it replaces is wider, and
+    /// left such fins standing). It is gone ([`Removal::Opened`]: a solid with the outside
+    /// on every side), over the area `e h` it projects on a cap, bound by the sector's
+    /// volume `turn e^2 h / 2`.
     Gone(Removed),
-    /// Turned past a right angle, each of its caps stands from the near side's cap across
+    /// Turned past a right angle and standing (its ball at least the zone), each of its caps
+    /// stands from the near side's cap across
     /// the axis (in one plane with it at the start or end) by the angle `pi - turn`: the
     /// crevice between them, in the sector of that angle and radius `e`, lies within
     /// `e sin(pi - turn)` of the near cap's plane. Under the zone it is a gap thinner than
@@ -1116,19 +1121,21 @@ impl Fin {
             return Ok(Self::Stands);
         }
         let h = hi - lo;
-        // a side past a capped bend's axis lies across its cap: its edges there are its width
-        let sin = if lone {
-            fmath::sin(turn.min(FRAC_PI_2))
+        // its thickness per unit reach: a lone bend's fin by the largest ball its sector holds
+        // (`Fin::Gone`); a side past a capped bend's axis lies across its cap: its edges there
+        // are its width
+        let ball = if lone {
+            let s = fmath::sin(0.5 * turn.min(PI));
+            2.0 * s / (1.0 + s)
         } else {
             1.0
         };
-        let own = e * sin;
+        let own = e * ball;
         if lone && own < zone {
-            let area = e * h;
             return Ok(Self::Gone(Removed {
                 how: Removal::Opened,
-                area,
-                bound: area * own,
+                area: e * h,
+                bound: 0.5 * turn * e * e * h,
             }));
         }
         // its points under the zone where its box is not: a fin at the resolution, its own
@@ -1136,7 +1143,7 @@ impl Fin {
         // (with the rounding of the side's placement about the centre at `size`, as
         // `walls::rail_width` counts it)
         let round = 32.0 * gamma(32) * (size + e) + UNDERFLOW_ROOT;
-        if at * sin - round <= zone {
+        if at * ball - round <= zone {
             return Err(MakeError::Unsupported(Unsupported::BendCut(
                 RegionBooleanError::Undecided,
             )));
