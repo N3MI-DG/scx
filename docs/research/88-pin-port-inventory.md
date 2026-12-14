@@ -115627,6 +115627,72 @@ Not changed (follow-up candidates): reading a path sweep record still fits each 
 **Tests.** New: `procedural::path::tests::a_known_rebuild_answers_as_a_fresh_build` (scx-surface): for a fitted sweep, it moved, mirrored, moved twice, read back by `placed_path`, reversed, reversed and mirrored, and a placed sweep holding another net, `rebuilds_exactly` with what is known equals it with nothing known, the known cases are exactly the expected ones, and what is known changes neither equality nor `Debug`. The scx-record sweep round-trip tests (byte-identical in text and binary) pass unchanged. No test removed.
 
 retries: none. slow-downs: none (one `Definition` clone and an `Arc` per transformed path sweep; `rebuilds_exactly` on a known value compares the value with itself, linear in the net). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF4175 as built (12-14, record-read-2, from record-read-1): a path sweep's net bounded by its control rows, and stored in its record
+
+**The cause.** A path sweep's fit (`FT7` `approximate`) accepts each cell by an interval branch and bound (`BoxJet<5>` boxes, up to `MAX_PIECES` 64 per cell). On the double-helical gear drop's walls that is about 126 boxes per face, and the fit takes two rounds to end within its aim. The record stored only the definition, so reading the drop (722 faces) fitted every net again: 177.0G instructions (pin 0.195G). The fresh sweep op paid the same certificate: 88.6G for a Z20 gear half (pin 9.49G).
+
+**Option B: the control rows' bound (`scx-surface` `procedural/path/rows.rs`).** A path motion is affine in the profile point: `S(u, v) = A(u) G(v) + b(u)`. Take a polynomial profile (a line, or a non-rational NURBS curve) and a piece `[c, d]` of it with Bernstein points `g_k`. Its image over a box is `sum_k B_k(v) (A(u) g_k + b(u))`, so the sweep is exactly a Bernstein form in `v` whose row `k` is the rail `r_k(u) = A(u) g_k + b(u)` of one point. The fit's patch on the same box, raised to the same degree in `v`, has rows `s_k(u)`. Then `|F - S| <= max_k |r_k(u) - s_k(u)|` (convex hull), and each row is a one-dimensional bound:
+- The rail is a Taylor series about the box's middle in the univariate interval series (`blend::Ser`, 6 terms). Terms 0 to 4 are taken at the middle and term 5 over the whole box, so the Lagrange remainder is enclosed.
+- The series is converted to a degree-5 Bernstein form over the box. The conversion matrix is computed first, from exact small integers, and only then multiplied by the coefficients, so a wide remainder term is not multiplied through the alternating signs.
+- The fit's row is raised to degree 5 and subtracted. The row's bound is the largest upper norm of its coefficients.
+
+The fit's points enter as `bezier::patch_on`'s enclosures (each coefficient with its error), and every operation is in `Ivl`. Rounding is reported apart from the remainder (the same computation with the remainder taken at its middle), so `by_pieces`'s `forms_settle` cascade can tell a form that has reached its rounding from one that needs halving. Halving is de Casteljau in `u` then `v` (the four quarters `ByPieces` asks for). Bends (for the knot placement) are the largest second differences each way.
+
+Where it applies (`rows::applies`, decided from the definition before any fit, not after a failure): a path motion, a line or non-rational NURBS profile, and a fit of degree at most 5 along. Conics, rational profiles, meridians and screws keep the interval certificate. Inside `by_pieces` a cell whose rows do not settle it, or that cannot be formed (a rational patch, a series not finite), goes to the interval branch and bound by the existing per-cell cascade (ruled not a retry).
+
+A reversed motion is read forward at `-u`, with the negation exact in the series. `PathMotion::eval` negates by `0 - u`, which in intervals rounds outward, so a box ending at a joint also reads the next piece's derivatives into its remainder (a 1e6 times wider term on the coil test). Rows avoid this without changing `eval`. The interval certificate still has the width on reversed sweeps (PF4194).
+
+**Format 17: the net stored (from record-read-1's WIP).** A path sweep with a finite bound is written under the motion tag `path_net`, followed by:
+- the definition and its placement (the identity for one never moved)
+- the net (already placed)
+- the bound
+- why its fit stopped
+
+The reader rebuilds the definition (path and motion, no net) and proves the net against it by the certificate the fit takes (`path::net_bound`, through `net_bound_by_pieces` where the rows apply). It keeps the written bound and `ended` where the proof comes within the bound. Where the proof is larger it takes the proof's bound with `Ended::Floor`, and it refuses a net surely farther than stated (`NotAsStated`). The writer's choice among the reversals is `net_form`: a forward motion whose definition reads back from its record to the bit. Records keep reading to the bit because `ended` is written.
+
+Format 17 was kept on numbers. With rows, proving a stored net costs about 8.9M instructions per face against about 12.4M to fit it, so the drop reads in 6.43G instead of 7.69G (-16%). The text record grows 1.68 MB to 2.12 MB (+26%), and the binary 1.19 MB to 1.45 MB (+21%). The fresh sweep's text record grows 0.74 MB to 1.18 MB. Placed records also no longer depend on a refit giving the same net to the bit (below).
+
+**Earlier records (format 16) still read.**
+- `path`: the definition alone, fitted again as before. It reads to today's fit, which may differ from the net the writer had (as with any fit change).
+- `placed_path`: the placed net and its bound. Before, the reader fitted the unplaced sweep again, mapped it, and accepted the given net if it was within the bound of that image. Rows change the fit, so today's refit need not be the net the writer mapped. On the gear drop every placed wall was refused (NotAsStated, 2.97e-6 stated vs 3.10e-6 needed). The reader now proves the given net directly against the placed definition (`Procedural::path_written` with `Ended::Within`), as it proves a net form.
+
+This stays sound. The old route's acceptance was a certificate built from three parts: a certified unplaced fit, a mapped bound grown outward, and the distance between the control points. The new route's acceptance is the fit's own certificate, applied to the given net against the placed definition on the net's own cells, cut at the definition's breaks. These are the same rows/interval proofs a fresh fit accepts its own net by. The bound kept is never smaller than that proof, and a net surely farther than stated is refused. So a v16 placed face reads with a bound that is proved, not taken on the writer's word. It may read with a larger bound and `Floor` if the proof cannot reach the stated value. The `ended` given (`Within`) claims only that the bound is certified (`NetProof::Certified`), which the proof establishes. Rewritten, such a face goes out as a net form and reads back to the bit.
+
+**Costs.** `instructions:u` of the step alone (perf `--control`), server test profile (optimised, debug assertions on), pin release.
+
+| case | main dd18264b | tip | pin 22ba5d37ce |
+|---|---|---|---|
+| gear drop read (format 16 record, 722 faces) | 177.0G | 7.69G | 0.195G |
+| gear drop read (format 17, as tip writes it) | n/a | 6.43G | 0.195G |
+| gear drop save (text) | 0.126G | 0.148G | 0.063G |
+| fresh twisted sweep, Z20 half (362 faces) | 88.6G | 4.59G | 9.49G (`sweep_stations`; its `sweep_controlled` refuses this sweep) |
+
+The fresh sweep's nets have the same control-point count on both (6800 over 360 nets). The worst bound is 2.10e-6 on tip and 3.33e-6 on main (the aim is 3.33e-6): the rows decide cells tighter, so the knots can move.
+
+**Census, main against tip.** The census logged each fit's net and bound under a key made from its definition. It covered the unit suites of scx-surface, make, record, blend, offset, boolean, weld, paths, import-sc, step and mass, and the difftest replays (rig, booleans, fillets, blend replay, cadir, sketch, step, offset, defeature).
+- 1552 definitions were fitted on both:
+  - 1224 give the same net to the bit.
+  - 328 change: 307 gain control points, 13 lose some and 8 keep the count. Together they go from 12001 to 13215 points.
+  - Over all 1552 nets the total goes from 124025 to 125239 points (+1.0%).
+  - On the changed nets the median bound is 0.93 of main's. 199 have a smaller bound and 129 a larger one, each still within its aim. The largest rises are on nets that dropped from 70 to 46 points.
+  - No fit changes how it ended (1559 `Within`, 1 `Floor` on both).
+- The 9 keys fitted only on main are format 16 records read again. Tip proves their stored nets instead of fitting them. The 8 fitted only on tip come from the new tests.
+- The difftest replays pass on both (116 of 116). The unit suites pass on both, except one test, which the next point covers. The screw interference test took 593 s on main and 869 s on tip. It builds only cylinders, with no sweep. Other tests with no sweep grew by about as much in the same run (the close balls 178 to 291 s, a fill test 176 to 304 s), so this is the host's load.
+- `sweep_profiles::a_moved_and_patterned_path_sweep_body_round_trips_through_its_record` (scx-make) has been re-stated, on purpose.
+  - Before, it ran the full check on the moved body. `draft.transform` keeps a certified use on a procedural face only as unproven (PF4212), so the check read the rail rows' pcurves at the resolution, 1e-7, at 9 even parameters. A rail row is a row of the fitted net, which is up to the face's bound off the definition.
+  - Main passed only because its net had uniform knots. The 9 samples fell on knots, where that fit meets the definition (gaps of 1e-15). Its true gap along the rows, at 400 samples, is 1.1e-6 to 2.5e-6.
+  - Tip's net has 23 points instead of 19, with knots where the rows cut. Its true gap is 0.96e-6 to 2.2e-6, lower than main's everywhere. But the samples no longer land on exact points (gaps of 4.9e-7 to 1.1e-6), so the old check failed.
+  - The test now runs the full check apart from `PcurveOffEdge`. It holds each pcurve use on a procedural face to the face's recorded bound and to a ceiling of 3e-6, at 101 parameters. It also holds every fitted wall's bound to at most 3e-6.
+
+**Tests.**
+- New, `procedural::path::rows::tests` (scx-surface), on ten sweeps: a two-piece cubic twisted and scaled up a line-plus-helix coil (minimising, upright and parallel carries); a cubic twisted along a straight (the gear wall); a line profile on the coil; and the first moved, mirrored, moved far (coordinates near 1e4) and reversed in `u` and in `v`. They check that, on every cell of the fit's net and of the net with an inner point moved, the row bound holds the sampled distance (13 x 13 grid). On the fitted nets the bound is within twice the sample, and fresh fits end within their aim. They also check that the rows apply only to a polynomial profile on a path with degree 5 or less along.
+- New, scx-record `tests/sweep.rs`: `a_format_16_path_sweep_still_reads` uses records written by main at dd18264b (two cubic sweeps, plain and placed, in `tests/data/path_v16_*.txt`). Plain ones read to today's fit; placed ones keep the written bound, certified, with the placed definition; each rewrites in format 17 and round-trips to the bit in text and binary. `a_net_form_off_its_definition_is_refused` moves a control point 1 mm. `a_net_form_bound_below_its_distance_is_refused` sets a stated bound of 0.
+- Removed on purpose: `a_placed_bound_below_its_proof_is_refused`. It edited the last token of a `placed_path` record, which the writer no longer produces. The new refusal test proves the same thing (a bound the reader cannot prove is refused) on the net form.
+- The existing path sweep round trips (all carries, reversals, placements) now run through the net form. They pass unchanged, except the moved-and-patterned test re-stated above.
+
+retries: none new (the rows-or-interval choice is per cell inside the existing `forms_settle` cascade, and the route is decided from the definition). slow-downs: record size +21-26% on swept bodies; save +17% on the drop (0.126G to 0.148G, from the larger record); fitted nets +1.0% control points over the census. sampled: none. solidcore bugs: none. pin-shape: none.
+
 ## PF4040 as built (12-06, area-mitre-arc-2, from mitre-arc-1): the sector past 285 degrees under a mitred bar
 
 **The fault.** The sector of PF3954 (radius 5) under a bar whose mitres at the arc's corners are

@@ -35,7 +35,7 @@ use scx_record::{
     ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer, encode,
     write_text,
 };
-use scx_surface::{Definition, Motion, Procedural, RadialLaw, Screw, Surface, Sweep};
+use scx_surface::{Definition, Motion, NetProof, Procedural, RadialLaw, Screw, Surface, Sweep};
 use scx_testkit::bodies::Kind;
 
 fn bin<T: Record>(v: &T) -> Vec<u8> {
@@ -571,21 +571,121 @@ fn a_placed_path_sweep_reads_back_placed() {
     assert_eq!(a, b);
 }
 
-/// A placed path sweep's record whose bound is less than the net's distance from the mapped
-/// fit needs is refused, not read with a bound the reader cannot prove.
+/// A cubic profile (polynomial, so its sweeps' nets are bounded by their control rows).
+fn cubic() -> (Curve, Extent1d) {
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [1.0, 0.0, -0.4],
+        [1.3, 0.0, -0.1],
+        [1.2, 0.0, 0.2],
+        [1.6, 0.0, 0.5],
+    ];
+    let n = NurbsCurve::new(knots, pts, None).unwrap();
+    let range = n.domain();
+    (Curve::Nurbs(Arc::new(n)), range)
+}
+
+/// The cubic carried up a straight line, twisted by `twist` (a gear tooth's wall).
+fn cubic_sweep(twist: f64) -> Surface {
+    use scx_surface::PathMotion;
+    use scx_surface::frames::{Path, Piece};
+    let pieces = [Piece::Line {
+        from: Point3::new(0.0, 0.0, 0.0),
+        to: Point3::new(0.0, 0.0, 10.0),
+    }];
+    let path = Path::new(&pieces, res()).unwrap();
+    let m = PathMotion::carried(path, scx_surface::Carry::Minimising, twist, 1.0, res()).unwrap();
+    let (g, range) = cubic();
+    let s = Sweep::new(&g, range, m).unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(s).unwrap()))
+}
+
+/// Records format 16 wrote (before the net form, row PF4175), from the cubic sweeps twisted
+/// by 0.18 and 2.5: the definition alone, and moved by (10, -3, 7.5) with its net and bound.
+const FORMAT_16: [(&str, f64, &str); 4] = [
+    ("cubic", 0.18, include_str!("data/path_v16_poly.txt")),
+    ("twisted", 2.5, include_str!("data/path_v16_twisted.txt")),
+    (
+        "cubic placed",
+        0.18,
+        include_str!("data/path_v16_poly_placed.txt"),
+    ),
+    (
+        "twisted placed",
+        2.5,
+        include_str!("data/path_v16_twisted_placed.txt"),
+    ),
+];
+
+/// A format 16 path sweep still reads: one written as its definition is fitted again, one
+/// placed keeps the net and the bound written, proved against the placed definition (not
+/// compared with today's fit moved, which need not give the net it was moved from), and
+/// either, written again in the net form, reads back to the bit.
 #[test]
-fn a_placed_bound_below_its_proof_is_refused() {
-    let base = path_sweep(scx_surface::Carry::Minimising, 0.0, 1.0);
-    let s = placed(&base, &[Affine::translation(Vec3::new(10.0, -3.0, 7.5))]);
+fn a_format_16_path_sweep_still_reads() {
+    let shift = Affine::translation(Vec3::new(10.0, -3.0, 7.5));
+    for (name, twist, text) in FORMAT_16 {
+        let back: Surface = from_txt(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let fresh = cubic_sweep(twist);
+        let (Surface::Procedural(p), Surface::Procedural(f)) = (&back, &fresh) else {
+            panic!("{name}: not procedural");
+        };
+        if name.ends_with("placed") {
+            let (_, written) = text.trim_end().rsplit_once(' ').unwrap();
+            let written: f64 = written.parse().unwrap();
+            assert_eq!(p.bound(), written, "{name}");
+            assert!(matches!(p.proof(), NetProof::Certified { .. }), "{name}");
+            let moved = f.transformed(&shift).unwrap().0;
+            assert_eq!(p.definition(), moved.definition(), "{name}");
+        } else {
+            assert_eq!(&back, &fresh, "{name}");
+        }
+        txt_trip(&back, name);
+        bin_trip(&back, name);
+    }
+}
+
+/// The net form's record with a control point moved 1 mm off is refused: the net is proved on
+/// read, not taken on the writer's word.
+#[test]
+fn a_net_form_off_its_definition_is_refused() {
+    let s = placed(
+        &cubic_sweep(2.5),
+        &[Affine::translation(Vec3::new(10.0, -3.0, 7.5))],
+    );
     let text = txt(&s);
-    let body = text.trim_end();
-    let (head, bound) = body
-        .rsplit_once(' ')
-        .or_else(|| body.rsplit_once('\n'))
-        .unwrap();
-    assert!(bound.parse::<f64>().is_ok_and(|b| b > 0.0), "{bound}");
-    let bad = format!("{head} 0\n");
+    // the net's points are the record's longest line
+    let longest = text.lines().max_by_key(|l| l.len()).unwrap();
+    let (first, rest) = longest.split_once(' ').unwrap();
+    let moved = format!("{} {rest}", first.parse::<f64>().unwrap() + 1.0);
+    let bad = text.replacen(longest, &moved, 1);
     let e = from_txt::<Surface>(&bad).unwrap_err();
+    assert!(matches!(e.cause, ReadCause::Surface(_)), "{:?}", e.cause);
+    assert_eq!(e.kind(), ErrorKind::Refused);
+}
+
+/// A net form's record whose bound is less than its net's distance (zero, which every point
+/// off the definition is surely past) is refused, not read with a bound the reader cannot
+/// prove.
+#[test]
+fn a_net_form_bound_below_its_distance_is_refused() {
+    let s = placed(
+        &cubic_sweep(2.5),
+        &[Affine::translation(Vec3::new(10.0, -3.0, 7.5))],
+    );
+    let Surface::Procedural(orig) = &s else {
+        panic!()
+    };
+    let text = txt(&s);
+    // the record ends with the bound and why the fit stopped
+    let mut parts = text.trim_end().rsplitn(3, ' ');
+    let (ended, written, head) = (
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+    );
+    assert_eq!(written.parse::<f64>().unwrap(), orig.bound(), "{text}");
+    let e = from_txt::<Surface>(&format!("{head} 0 {ended}\n")).unwrap_err();
     assert!(matches!(e.cause, ReadCause::Surface(_)), "{:?}", e.cause);
     assert_eq!(e.kind(), ErrorKind::Refused);
 }

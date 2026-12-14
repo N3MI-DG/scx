@@ -139,7 +139,8 @@ pub(super) const FOURTH: usize = 4;
 /// The coefficients a span end's series is taken to: those its certificate reads from the
 /// end (`FOURTH..K - 1`; the last, `K - 1`, it takes over the span).
 const KNOT_ORDER: usize = K - 1;
-use ser::{D1, Ser};
+use ser::D1;
+pub(crate) use ser::Ser;
 
 /// The bisections below a first span, at most.
 const MAX_DEPTH: usize = 12;
