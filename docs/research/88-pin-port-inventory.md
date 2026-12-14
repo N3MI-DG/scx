@@ -113444,6 +113444,41 @@ flooded to its edge). Sweep at 2e-7 steps of the stretch: the band is (1.0e-5, 1
   VertexOffEdge though Full clean.
 - sampled: none. retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none.
 
+## PF3955 as built (12-14, sample-859a-4 slice 2): the room check's sampled march on the pin's start points
+
+After slice 1, pt-859a cost 61.64G under Sample (pin 34.5G certify off, refused). The room check's pairs (cylinder against blend net, NURBS against blend net, all found apart) went through the survey, then the field path where a side has an implicit form, else `settled`: the valleys check and the critical solve (`loops::Crit`) before the march. The pin has no room check; its intersector (`do_intersection_in`) traces from its boundary start points (`find_boundary_start_points_under`) and the local solve from each leaf node pair's middles (`find_interior_curves_from_node_pairs`), in f64, with no proof.
+
+Tried and dropped:
+- Cutting the candidate pairs down to the pin's cache leaves (`Candidates::is_flat`, through `divide` and the cells' proofs): 61.64 -> 101.33G (the proofs of the cut pieces, `field::apart` 19%, and `split_longer` 19%). The candidate cell pairs are seeded as they are: a cell is one span of its surface, as a pin leaf is a part of one, and the pairs left are those whose boxes meet.
+- The rim seeds as `Seeding::Sampled` proves them (`Survey::edges`, certified `roots_deciding`): 53.00G, 8% in the rim solves.
+- Each piece's `Net` kept in its `SideCells` for the room check's other pairs (the brief's smaller lever, the face's `to_nurbs` restriction): 50.40 -> 50.35G on pt-859a, a424 unchanged; not kept.
+
+Fix (`scx-ssi` `general`):
+- `Rule::by_leaves()`: true for `Rule::queried` only (the room check's sampled arm, `March::sampled`, site RoomCross, Owed 210). The proved march and the Boolean's sampled rule (`Rule::sampled`, MarchCert) are unchanged.
+- `traced_here`: under `by_leaves` every pair takes the march's one order (as a NURBS pair) and, after the survey, goes to `leaves_marched`: shared rims as `marched` answers them, else the march from `Survey::leaf_seeds`. No field path, no valleys check, no critical solve.
+- `Survey::leaf_seeds`: on each candidate pair, each piece side on its extent's rim is solved against the other piece (`interior::rim_start`, the pin's boundary start point: the local solve with the side's parameter held, same steps, side hits and node tolerance as `interior::start`), then the local solve from the pieces' middles (`interior::start`). Seeds at one point are one seed. No seeds: an empty answer, owing `Owed::InteriorStart` where pairs were left (as `settled`'s sampled seeding).
+
+Costs (op instructions:u, one P-core, release with line tables; main = 61c05b7af2; pin certify on / off from docs/88 PF3856 as built, same pin):
+
+| case | Prove main -> branch | Defer main -> branch | Sample main -> branch | pin on / off |
+|---|---|---|---|---|
+| pt-859a | 331.44 -> 331.48G | 109.27 -> 109.25G | 61.64 -> 50.39G | 285.0 / 34.5G (pin refuses) |
+| pt-a424 | 4.49 -> 4.49G | 3.64 -> 3.64G | 1.33 -> 1.32G | 4.59 / 3.16G |
+| pt-6c56 | 20.75 -> 20.75G | 15.91 -> 15.91G | 5.61 -> 5.60G | 17.90 / 2.99G |
+| pt-bbc2 | 46.57 -> 46.57G | 41.74 -> 41.73G | 13.19 -> 13.19G | 20.81 / 5.65G |
+| pt-2ed1 | 27.68 -> 27.68G | 27.68 -> 27.68G | 1.47 -> 1.47G | 0.95G (pin refuses) |
+| pt-c968 | 220.56 -> 220.56G | 220.56 -> 220.56G | 1.04 -> 1.04G | 0.89G (pin refuses) |
+| pt-13a2 | 170.74 -> 170.74G | 170.74 -> 170.74G | 0.16 -> 0.16G | (pin refuses) |
+
+Every fillet case under Sample, one at a time (fillets, fillets pin_tests, bt; 2279 op calls): 1266.89 -> 1253.44G; none more than 1.1% dearer where the change is past 20M (the most: fillets_bt 20176 r1-9 15.40 -> 15.47G, +0.5%; fillets 25210 chamfer ceiling rim 4.55 -> 4.59G, +1.0%); 78 cheaper by more than 1%.
+
+Left on pt-859a under Sample (50.4G): the room check (`cross::pair`) about 20% (the survey's cells and proofs 9%, the seeds 3%, `boundary_plane` 2%, `narrow::ends` 4%); the blend's Newton feet (`feet_from`, under `groups::shared` and `on_support`'s `NetFeet::rail`) 16%; `leave::leave_fenced` 10%; `band_cut::sampled::keeps_nearest` 9%. Those are the blend's own and the next slice's.
+
+Census (fillets, fillets pin_tests, bt, rig, blend replay under Sample, every count line main vs branch): identical. Prove and Defer take no new path (`by_leaves` is `Rule::queried` alone).
+
+Tests: `scx-ssi` `general::tests::the_room_checks_sampled_march_seeds_at_the_pins_start_points` (only the room check's sampled rule takes the route; on tpipe's cylinders, which the field path answers otherwise, tpipe as NURBS and the NURBS sphere against a plane it finds the proved march's branches, each on its curve; a sphere apart from a plane, none). `general::tests::a_queried_sampled_march_is_the_sampled_one_left_uncompacted` no longer compares the read and written traces' knots: the two are now seeded apart (the pin's start points against the survey's), so their knots differ for that reason; the test still checks the same branches, each on its curve, and that only `Rule::queried` does not compact. Removed on purpose: that one knot assertion. No test removed.
+
+retries: none. slow-downs: none. sampled: no new site; RoomCross's sample arm (Owed 210) now seeds by the pin's start points, prove arm unchanged (the proved march), proof owed as before (`Owed::InteriorStart`, settled by a re-run under Prove). pin-shape: none (the start-point solves are `interior::start`'s shape, one more held parameter). solidcore bugs: none.
 ## PF3414 (sweep-lead-1) as built (12-06): a bend run whose lead cutters reach too far sweeps its leads alone
 
 - **What was refused.** Round a closed path swept in its smooth runs (PF3072, PF3357), a run swept by sides

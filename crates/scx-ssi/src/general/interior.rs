@@ -97,6 +97,79 @@ pub(super) fn start(
     (gap.length() <= near).then(|| (pa + gap * -0.5, uv))
 }
 
+/// The pin's boundary start point on a rim of a pair (`find_boundary_start_points_under`: the
+/// local solve of a surface's natural boundary curve against the other surface, from the
+/// middles of a leaf pair of the two): the point where the side of piece `on` (0 or 1) at its
+/// `u` (`along_u` false) or `v` (`along_u` true) fixed at `at` meets the other piece's
+/// surface, by Newton's method from the side's middle and the other piece's middle, as
+/// [`start`] solves (the same steps, side hits and node tolerance), the side's fixed
+/// parameter held. `None` where the solve does not converge. Not a proof: a rim crossing
+/// that no leaf's solve lands on is not found, as in the pin.
+pub(super) fn rim_start(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    pair: &PiecePair,
+    (on, along_u, at): (usize, bool, f64),
+    tol: f64,
+) -> Option<(Point3, [Point2; 2])> {
+    let [sa, sb] = s;
+    let fix = |p: Point2| {
+        if along_u {
+            Point2::new(p.x, at)
+        } else {
+            Point2::new(at, p.y)
+        }
+    };
+    let mut uv = [pair.a.uv.mid(), pair.b.uv.mid()];
+    if let Some(q) = uv.get_mut(on) {
+        *q = fix(*q);
+    }
+    let frame = |s: &Surface, q: Point2| {
+        let j = s.jet::<1>(q, [Approach::Above; 2]);
+        Some((s.point(q), j.get(1, 0)?, j.get(0, 1)?))
+    };
+    // The side's fixed parameter: its column in `[du, dv, ds, dt]`.
+    let held = 2 * on + usize::from(along_u);
+    let near = NODE_TOL * tol;
+    let mut hits = 0;
+    for _ in 0..STEPS {
+        let (pa, au, av) = frame(sa, uv[0])?;
+        let (pb, bu, bv) = frame(sb, uv[1])?;
+        let gap = pa - pb;
+        if gap.length() <= near {
+            return Some((pa + gap * -0.5, uv));
+        }
+        let mut last = [0.0; 5];
+        if let Some(x) = last.get_mut(held) {
+            *x = 1.0;
+        }
+        let m = [
+            [au.x, av.x, -bu.x, -bv.x, -gap.x],
+            [au.y, av.y, -bu.y, -bv.y, -gap.y],
+            [au.z, av.z, -bu.z, -bv.z, -gap.z],
+            last,
+        ];
+        let [du, dv, ds, dt] = solve4(m)?;
+        let next = [
+            inside(e[0], Point2::new(uv[0].x + du, uv[0].y + dv)),
+            inside(e[1], Point2::new(uv[1].x + ds, uv[1].y + dt)),
+        ];
+        if next[0].1 || next[1].1 {
+            hits += 1;
+            if hits > SIDE_HITS {
+                return None;
+            }
+        }
+        uv = [next[0].0, next[1].0];
+        if let Some(q) = uv.get_mut(on) {
+            *q = fix(*q);
+        }
+    }
+    let (pa, _, _) = frame(sa, uv[0])?;
+    let gap = pa - sb.point(uv[1]);
+    (gap.length() <= near).then(|| (pa + gap * -0.5, uv))
+}
+
 /// Whether the pin passes over `pair` as near a curve found: one of `branches` runs through
 /// the meet of its boxes, the first grown by `tol` (`is_near_curve`, by the curve's tree of
 /// boxes). Boxes that do not meet hold no point of the intersection: passed over too.
