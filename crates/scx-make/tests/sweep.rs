@@ -3133,6 +3133,54 @@ fn a_bar_reaching_to_a_bends_axis_round_a_closed_path_is_refused() {
     }
 }
 
+/// PF3460: a bar `w` each side round the D on legs 0, 1 and 6, run forward and back. At
+/// `w` on the half turn's radius 2 (and 1e-9 either way) the bar's inner edge lies on the
+/// arc's axis and the base's two mitres meet on that edge: refused [`Refusal::TightArc`] at
+/// the bend, never a `Defect` (sweep-reach-4 saw `Defect(Curve(NotFinite(Direction)))`
+/// there). The pin refuses most of these ("not a closed solid") and builds the rest short of
+/// the swept set (46.004 for the legs 1, 86.004 for the legs 6, against 49.133 and 89.133).
+/// Just inside the band (`w = 1.999`) each builds to the swept set: on legs 6 Pappus's volume,
+/// the bar's area times the path's length, `2 w (4 + 2 legs) + 4 pi w` (the mitres keep the
+/// straight tube's); on legs 0 and 1 the bar's inner band runs over itself, and the truth is
+/// sweep-review-5's polygon union of the swept set (41.108178 and 49.106178, to 4.7e-6).
+#[test]
+fn a_bar_on_the_d_s_bend_axis_is_refused_and_just_inside_builds() {
+    for legs in [0.0, 1.0, 6.0] {
+        let d = d_with_legs(legs, &[]);
+        for (way, pieces) in [("forward", d.clone()), ("back", reversed(&d))] {
+            for w in [2.0 - 1e-9, 2.0, 2.0 + 1e-9] {
+                let e = refusal(&[across(w, 1.0)], &at_start(&pieces), &pieces);
+                assert!(
+                    matches!(e, MakeError::Refused(Refusal::TightArc { radius, .. }) if (radius - 2.0).abs() < 1e-12),
+                    "legs {legs} {way}, bar {w}: {e:?}"
+                );
+            }
+            let w = 1.999;
+            let m = sweep(
+                &region(&[across(w, 1.0)]),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
+            if legs == 6.0 {
+                let want = 2.0 * w * (4.0 + 2.0 * legs) + 4.0 * PI * w;
+                assert_volume(&m.body, want, &format!("legs {legs} {way}, bar {w}"));
+            } else {
+                let want = if legs == 0.0 { 41.108_178 } else { 49.106_178 };
+                let got = measure_to(&m.body, 1e-9).unwrap().volume;
+                assert!(
+                    (got - want).abs() <= 1e-5,
+                    "legs {legs} {way}: volume {got} vs {want}"
+                );
+            }
+            let bad = violations(&m.body.edit(), Tolerance::default());
+            assert!(bad.is_empty(), "legs {legs} {way}: {bad:?}");
+        }
+    }
+}
+
 /// PF3537: the D on no legs (a semicircle of radius 2 closed by its diameter, through the
 /// arc's axis) under a section with an edge or a vertex on that axis: the bar `[0.6, 2]`,
 /// the triangle and trapezium 2 each side. The arc's run is a half turn, so the
