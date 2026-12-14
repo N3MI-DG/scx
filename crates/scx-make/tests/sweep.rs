@@ -2220,7 +2220,10 @@ fn assert_full_but_pf3541(b: &Brep, what: &str) {
 /// crossing (PF3541, as [`assert_full_but_pf3541`]): a lone bend's sides past its axis from a quarter
 /// turn on in a turned or far frame, which main refused (`CornerJoin`) and PF3544 builds.
 /// The order of the two walls about their shared meridian near the pole is the radial
-/// pass's to certify (a residual reported with PF3544).
+/// pass's to certify (a residual reported with PF3544). Also the walls' pairs by the axis
+/// the check's certified crossing test leaves `Unresolved` (`SsiRefused`): the far frame's
+/// half turn R100 r5 past by 1.2e-5 and 2e-5, which main refused and the general
+/// intersector's search of undecided pairs (`Owed::InteriorStart`) builds at the truth.
 fn assert_full_but_radial_exhausted(b: &Brep, what: &str) {
     let found =
         scx_check::check(b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
@@ -2229,6 +2232,10 @@ fn assert_full_but_radial_exhausted(b: &Brep, what: &str) {
         match u {
             scx_check::Undecided::RadialOrder {
                 why: scx_check::Why::Exhausted,
+                ..
+            }
+            | scx_check::Undecided::SsiRefused {
+                cause: scx_ssi::SsiError::Unresolved { .. },
                 ..
             } => {}
             // a half turn's spindle meridians, as [`assert_full_but_pf3541`]

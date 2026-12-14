@@ -120175,3 +120175,11 @@ rest is the sweep's own cost, the same ratio to the pin as R 3.0 on main.
   sweep_stadium: 8 starts, volume to the closed form `stadium_volume`, checked against the pin's number) and
   `a_circle_past_a_lone_bends_axis_sweeps_a_quarter_and_three_quarters_round` (scx-make sweep: plain frame,
   3 offsets x 2 turns, Full no finding, at most one undecided, volume to 1e-9). Both fail on main.
+
+**CI round.** Two existing tests met new builds where main refused, each at the truth with the Full check's
+certified crossing test leaving a wall pair `Unresolved` (`SsiRefused`): the far frame's half turn R100 r5
+past by 1.2e-5 and 2e-5 in `a_circle_past_a_lone_bend_s_axis_either_side_of_the_zone` (volume 1233.6975892548
+vs truth 1233.6975892549), and the chain of short walls r 0.3 n 2 s 0.09 k 0.49 R 50 in
+`a_chain_of_short_walls_shares_the_bound_along_it` (main refused `SsiPair`; off 1.354955106081 vs closed form
+1.354955106081). Both tests now accept that undecided (and only it) on those builds; the volumes are still
+asserted. The undecided pairs are the check's to decide (with PF3113's procedural pairs).
