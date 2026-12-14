@@ -28,6 +28,11 @@
 //!   front. The fourth edge now ends at whichever corner is nearer its far end, and the new
 //!   edge up the end runs from there to the other corner, against the side piece that
 //!   reaches it. A fourth edge whose far end lies between the corners is not this case.
+//!   One side piece may instead be a round (a cylinder) tangent to the other, a plane,
+//!   along the fourth edge, both moved and still tangent along the wall's line with the
+//!   plane (a shell open at a face whose round runs into a rounded corner: the top front
+//!   round of a plate meets the front right round there, PF3062); the fourth edge, the
+//!   round's tangent ruling, is that line after as before.
 //!
 //! - Or an end is a mitre: two steps from one face meet there (a plane under rounds moved in,
 //!   the rounds mitred at the corner, a shell open at its bottom beside the rounds). The end
@@ -2154,6 +2159,41 @@ impl Work<'_, '_> {
         })
     }
 
+    /// Whether the round `round` (a cylinder) touches the plane face `flat` along the straight
+    /// edge `run` (its ends) before the change, and along the line through `on` (two points of
+    /// it, a step's corners) after: each read by its tangent plane at the edge
+    /// ([`Self::support`]), one plane with the face's over the edge, and the corners on the
+    /// new cylinder. Exact to the tolerance: a cylinder whose tangent plane along a ruling is
+    /// the face's plane touches it along that ruling only.
+    fn tangent_side(
+        &self,
+        flat: FaceId,
+        round: FaceId,
+        run: [Point3; 2],
+        on: [Point3; 2],
+    ) -> Result<bool, LocalError> {
+        let old = |f: FaceId| self.body.face(f).map(scx_brep::Face::surface);
+        let (Some(old_flat), Some(old_round)) = (old(flat).and_then(plane), old(round)) else {
+            return Ok(false);
+        };
+        let (new_flat, new_round) = (self.surface_of(flat)?, self.surface_of(round)?);
+        let (Some(new_flat), Surface::Cylinder(c)) = (plane(new_flat), new_round) else {
+            return Ok(false);
+        };
+        let touches = |p: (Point3, Vec3), s: &Surface, at: [Point3; 2]| {
+            self.support(s, at)
+                .is_some_and(|t| self.one_plane(p, t, at))
+        };
+        let (o, z) = (c.frame().origin(), *c.frame().z());
+        let on_round = |p: Point3| {
+            let off = p - o;
+            ((off - z * off.dot(z)).length() - c.radius().mm()).abs() <= self.tol
+        };
+        Ok(touches(old_flat, old_round, run)
+            && touches(new_flat, new_round, on)
+            && on.iter().all(|&p| on_round(p)))
+    }
+
     fn four_edge_end(
         &self,
         v: VertexId,
@@ -2218,6 +2258,9 @@ impl Work<'_, '_> {
         let run = [curve.point(interval.min()), curve.point(interval.max())];
         let old = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
         let (sa, sb) = (self.surface_of(s0)?, self.surface_of(s1)?);
+        // A side piece that is a round tangent to the other along the fourth edge, both
+        // moved ([`Self::tangent_side`]).
+        let mut tangent: Option<(FaceId, FaceId)> = None;
         let line = match (plane(sa), plane(sb), sa, sb) {
             // The side pieces are one plane over the fourth edge, and the wall meets it along
             // that edge's line.
@@ -2230,6 +2273,22 @@ impl Work<'_, '_> {
                     Wall::Band(axis, r) => self.wall_ruling(axis, r, a, planes, old),
                     Wall::Slid(axis) => self.slid_ruling(axis, a, planes, old),
                 }
+            }
+            // Or a plane and a cylinder tangent to it along the fourth edge (a round between
+            // the side plane and the next face, read by its tangent plane there, as a step
+            // reads a round): the wall meets the plane's new surface along the line the
+            // round's new surface touches it in (a shell open at a face tangent to a round that
+            // runs into a rounded corner, PF3062).
+            (Some(a), None, _, Surface::Cylinder(_)) | (None, Some(a), Surface::Cylinder(_), _) => {
+                let Wall::Plane(w) = wall else {
+                    return Ok(None);
+                };
+                tangent = Some(if plane(sa).is_some() {
+                    (s0, s1)
+                } else {
+                    (s1, s0)
+                });
+                self.planes_line(a, w, at)
             }
             // Or one cylinder split along a ruling (the fourth edge), its axis along a plane
             // wall: the wall meets it in that ruling, on the old vertex's side of the axis
@@ -2258,7 +2317,15 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         let on_line = |p: Point3| (p - line.0).cross(line.1).length() <= self.tol * line.1.length();
-        if !matches!(curve, Curve::Line(_)) || !run.iter().all(|&p| on_line(p)) {
+        if let Some((flat, round)) = tangent {
+            // The fourth edge, the round's tangent ruling on the plane before, is that ruling
+            // after: on the line up the end.
+            if !matches!(curve, Curve::Line(_))
+                || !self.tangent_side(flat, round, run, [high, low])?
+            {
+                return Ok(None);
+            }
+        } else if !matches!(curve, Curve::Line(_)) || !run.iter().all(|&p| on_line(p)) {
             // The fourth edge leaves the end off the wall's line.
             let leaves = [first, second, mid].map(|x| self.leaving(x, v));
             let [Some(t0), Some(t1), Some(tm)] = leaves else {

@@ -239,7 +239,6 @@ fn shell_of_a_filleted_box() {
 /// through the top: SolidCraft's estimate, which leaves out the rounds' corner and the
 /// vertical round past z = 13.5, each under `2a`, 1.5e-5 of the volume; 1e-4 holds them.
 #[test]
-#[ignore = "PF3062: the wall of 1.5 refuses TopologyChanges"]
 fn shell_of_the_tutorial_plate() {
     let b = block([0.0; 3], [60.0, 40.0, 15.0]);
     let b = fillet(&b, &[[30.0, 0.0, 15.0], [60.0, 0.0, 7.0]], 2.0);
@@ -361,7 +360,6 @@ fn open_bottom_shell_volume(o: f64, t: f64) -> f64 {
 /// [1.5, 33.5] in the lower box, [7.5, 21] x [1.5, 16] x [33.5, 41] over it and
 /// [7.5, 21] x [16, 18.5] x [36.5, 41] in the overhang.
 #[test]
-#[ignore = "PF3063: refuses TopologyChanges"]
 fn shell_box_on_box_overhanging_saddle_corner() {
     let s =
         shelled(&box_on_box(2.5), &[[7.5, 17.5, 38.75]], 1.5).unwrap_or_else(|e| panic!("{e:?}"));

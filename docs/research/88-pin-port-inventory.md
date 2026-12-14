@@ -111789,6 +111789,67 @@ Tests: `scx-ssi` `general::tests::a_queried_sampled_march_is_the_sampled_one_lef
 
 retries: none. slow-downs: Sample pt-2ed1184276428415 0.46 -> 1.47G and pt-c968874193b59312 0.22 -> 1.04G (pin 0.95G, 0.89G): the pin's fit and its one build at the fit, on the refusal only (`// perf:` at the arm). Everything else equal or cheaper. sampled: new site `StallFit` (Owed 211, decision), arms prove (the trace's refusal stands) + sample (the pin's pre-trace fit names it), proof owed: the certified trace's route, settled by a re-run under Prove; `Rule::queried` adds no site (RoomCross's sampled arm). pin-shape: none. solidcore bugs: none.
 
+
+## PF3062/PF3063 as built (12-06, area-shell-plate-1): a shell's step ending on a round, and a saddle split
+
+Both SolidCraft B11 shells (`sc_b11_shells`) refused in the faces' offset (`scx-local` replace),
+before any route of `hollow` ran: `TopologyChanges` from a gap at one vertex. The pin builds both
+(plate 1.5: 7511.3263, 16 faces; saddle 1.5: 5734.5, the closed form).
+
+**PF3062, the tutorial plate at 1.5** (60 x 40 x 15, top front and front right edges rounded 2,
+open at the top). Faces {1, 5, 6} gap at (60, 2, 15), where the open top, the top front round, the
+right side x = 60 and the vertical front right round meet: four edges. The step along the top
+round (the open face tangent to a round) reaches `four_edge_end` (`replace/step.rs`), whose side
+pieces are the right side, a plane, and the vertical round, a cylinder tangent to it along x = 60,
+y = 2. `four_edge_end` took one plane, a cylinder split along a ruling, or a cone; a plane beside a
+tangent cylinder had no arm, so it returned `None` and the vertex was a gap. The new arm reads the
+round by the plane, as a step reads a round elsewhere: the wall meets the plane's new surface in a
+line (`planes_line`), and the fourth edge, the round's tangent ruling, must stay that line after as
+before (`tangent_side`: old plane and the old cylinder's tangent plane along the edge one plane
+over the edge; new plane and new cylinder's one plane over the step's corners (58.5, 2, 15) and
+(58.5, 2, 13.5); both corners on the new cylinder within the tolerance). Closed form; no
+constant, no tolerance added.
+
+**PF3063, box on box over a saddle at 1.5** (25 x 17.5 x 35 under 15 x 20 x 7.5 from x 7.5,
+opened at x = 7.5). The vertex (7.5, 17.5, 35) is a saddle: F0 the open face x = 7.5, F1 the lower
+box's top z = 35 (material below), F2 its back y = 17.5, F3 the overhang's underside z = 35
+(material above). F1 and F3 are one plane faced opposite ways; moved, z = 33.5 and z = 36.5, they
+are parallel and apart, with no line. `Work::split` (`replace/split.rs`) took four flat faces only
+by each face's cone side, which F1 and F3 have not (their edges lie in their plane). The new
+`saddle` case, tried first for four flat faces: two opposite faces on one plane faced opposite ways
+(outward normals, as the curved case reads them), parallel after over the edges' reach, the other
+two crossing it; `A` = F0 n F1' n F2', `B` = F2 n F3' n F0, each past the tolerance outside the
+other's new plane (moved apart; moved towards each other the material overlaps, which is no
+split, and the pair is not taken). Taken where exactly one pair is so, then `planned` as the other
+splits. The truth's split: A (7.5, 16, 33.5), B (7.5, 16, 36.5), the new edge on F0 n F2.
+
+Both cases then build through `hollow`'s existing direct-write-then-Boolean route (RD54,
+`Owed::ScxRetry`, research 74 §94: the cavity's wall reaches past the open face), as the L-block
+open at its step does; no new route.
+
+Costs (instructions:u, op only, best of 3, one pinned core; scx and the pin measured on two
+machines of one instruction set):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| plate 1.5 | refused, 24.8e6 | built, 24.1e6 | 2.87e9 |
+| saddle 1.5 | refused, 61.4e6 | built, 15.5e6 | 0.70e9 |
+| plate 2 (path unchanged) | 9.96e6 | 10.24e6 (+2.8%) | 0.47e9 |
+
+Census (`scx-local` + `scx-offset`, all tests incl. ignored): built->refused 0, clean->unclean 0,
+refused->built 2 (the two un-ignored tests); the 27 still-ignored tests land the same on main and
+branch (13 pass, 14 fail, the same names).
+
+Tests: `sc_b11_shells::shell_of_the_tutorial_plate` and
+`sc_b11_shells::shell_box_on_box_overhanging_saddle_corner` un-ignored; new
+`shell_step_corners::a_plate_whose_rounds_meet_under_its_open_top_shells_at_each_wall` (rounds 2
+and 3, walls 1 to 2, Full clean, within the rounds' shared corner of the closed form) and
+`shell_step_corners::a_box_on_box_opened_over_its_saddle_corner_shells_at_each_wall` (overhangs 1,
+2.5, 4 by walls 0.5 to 2.5, Full clean, closed form to 1e-9). No test removed.
+
+Check lines: sampled: none. retries: none new (both build through RD54's existing direct-write ->
+Boolean fall-back, Owed::ScxRetry). slow-downs: plate 2 +2.8% (0.28e6: that corner now reaches the
+new arm's tangent check; recorded as measured). pin-shape: none. solidcore bugs: none.
 ## PF3970 as built (weld-pole-1): a weld passing a ball's pole within the zone is held
 
 Two balls overlapping under the resolution, the second set off the first's pole so that the

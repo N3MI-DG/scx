@@ -119,6 +119,7 @@ mod shell_seam;
 mod shell_slot_loft;
 mod shell_smooth_vertex;
 mod shell_spurs;
+mod shell_step_corners;
 mod shell_tight_corner;
 mod shell_turning_crease;
 mod shell_under_g2_corner;
