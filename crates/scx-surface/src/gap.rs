@@ -2878,6 +2878,65 @@ pub fn pcurve_edge_gap(
     distance(search(&field, &cuts, aim, budget, stop))
 }
 
+/// The answers of [`pcurve_edge_gap_then`]: the first aim's, and the second's where it was
+/// asked.
+pub type GapThen = (Result<Bracket, GapError>, Option<Result<Bracket, GapError>>);
+
+/// [`pcurve_edge_gap`] to `first`, and then, where `carry_on` asks it of that bracket, to
+/// `then`: each answer as [`pcurve_edge_gap`] gives it to that aim alone on `budget`. A gap
+/// read by the definition's own formula at both aims' precisions ([`GapRoute::Search`]) is
+/// searched once: its points and pieces, cut in the same order whatever the aim, are carried
+/// on from where `first` met to where `then` meets (row SD157), not cut again from the start
+/// (row PF4074: a twisted sweep's rim edges, each searched twice by the writer). `budget` is
+/// charged for the points of both, which is what the search to `then` alone charges, so the
+/// second ends where that search would, budget included. A first search that ends short of its
+/// aim leaves no search to carry on: `then` is not asked (the caller asks it afresh). `None`
+/// on any other route, where nothing is carried: the caller asks [`pcurve_edge_gap`] once per
+/// aim.
+///
+/// # Errors
+///
+/// None of its own: each answer is [`pcurve_edge_gap`]'s for its aim.
+#[allow(clippy::too_many_arguments)]
+pub fn pcurve_edge_gap_then(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    over: &Extent1d,
+    (first, then): (Aim, Aim),
+    carry_on: impl Fn(Bracket) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<GapThen> {
+    let (field, cuts, first, then) = (|| {
+        let first = first.check().ok()?;
+        let then = then.check().ok()?;
+        let (lo, hi) = range(over).ok()?;
+        // The field is the same at both precisions where both read it: its arcs do not
+        // depend on the precision, only whether the formula is read at all.
+        let (Way::Field(field), Way::Field(_)) = (
+            way(surface, pcurve, curve, (lo, hi), first.precision()),
+            way(surface, pcurve, curve, (lo, hi), then.precision()),
+        ) else {
+            return None;
+        };
+        let mut breaks = knots3(curve);
+        breaks.extend(knots2(pcurve));
+        let cuts = cuts_of(lo, hi, &breaks);
+        Some((field, cuts, first, then))
+    })()?;
+    let mut search = match Search::start(field, &[&cuts[..]], None, budget, stop) {
+        Ok(s) => s,
+        Err(e) => return Some((distance(Err(e)), None)),
+    };
+    let a = distance(search.run(first, budget, stop));
+    let b = match &a {
+        Ok(g) if carry_on(*g) => Some(distance(search.run(then, budget, stop))),
+        _ => None,
+    };
+    Some((a, b))
+}
+
 /// [`pcurve_edge_gap`] on a plane, cylinder, cone, sphere or torus ([`GapRoute::Analytic`]).
 fn analytic_gap(
     surface: &Surface,

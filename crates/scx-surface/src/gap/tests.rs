@@ -1571,6 +1571,104 @@ fn a_smooth_screw_wall_decides_past_its_net_bound() {
     );
 }
 
+/// Row PF4074: a gap read by the definition's own formula at both aims is searched once by
+/// [`pcurve_edge_gap_then`], the first search carried on to the second aim: each bracket is
+/// the one [`pcurve_edge_gap`] gives to that aim alone, and the budget charged for both is what
+/// the search to the second aim alone charges. A first bracket the caller does not carry on
+/// leaves the second unasked; a route through a net carries nothing.
+#[test]
+fn a_formula_gap_is_carried_on_to_a_second_aim_as_a_fresh_search_ends() {
+    use crate::{Procedural, Screw, Sweep};
+    let line =
+        Curve::Line(Line::through(Point3::new(5.0, 0.0, 0.0), Point3::new(6.0, 0.0, 0.0)).unwrap());
+    let screw = Screw::new(
+        Point3::ORIGIN,
+        Vec3::Z,
+        2.0,
+        over(0.0, 0.5),
+        None,
+        Resolution::DEFAULT,
+    )
+    .unwrap();
+    let sweep = Sweep::new(&line, over(0.0, 1.0), screw).unwrap();
+    let s = Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()));
+    let Surface::Procedural(q) = &s else {
+        unreachable!()
+    };
+    let bound = q.bound();
+    let form = line.nurbs_form(over(0.0, 1.0)).unwrap();
+    let g = Curve::Nurbs(form.curve.clone());
+    let o = form.curve.domain();
+    let b = q.net().domain();
+    let (lo, hi) = (b.min(), b.max());
+    let at = |s: f64| lo + (hi - lo) * s;
+    let (a, z) = (at(0.1), at(0.9));
+    let p = Curve2::Line(
+        scx_curve::Line2::new(
+            Point2::new(a.x, a.y),
+            scx_num::vector2d::Vec2::new((z.x - a.x) / o.length(), (z.y - a.y) / o.length()),
+        )
+        .unwrap(),
+    );
+    // Both narrower than twice the net's bound: the screw's formula at either.
+    let (first, then) = (Aim::Width(bound), Aim::Width(bound / 4.0));
+    let alone = |aim: Aim| {
+        let mut budget = Budget::new(50_000_000);
+        let got = pcurve_edge_gap(&s, &p, &g, &o, aim, &mut budget, &Stop::new()).unwrap();
+        (got, budget.used())
+    };
+    let (want_first, _) = alone(first);
+    let (want_then, used_then) = alone(then);
+    let mut budget = Budget::new(50_000_000);
+    let both = pcurve_edge_gap_then(
+        &s,
+        &p,
+        &g,
+        &o,
+        (first, then),
+        |_| true,
+        &mut budget,
+        &Stop::new(),
+    );
+    let Some((Ok(got_first), Some(Ok(got_then)))) = both else {
+        panic!("{both:?}")
+    };
+    assert_eq!(got_first, want_first);
+    assert_eq!(got_then, want_then);
+    assert_eq!(budget.used(), used_then);
+    assert!(got_then.width() <= bound / 4.0, "{got_then:?}");
+    // Not carried on: the second is not asked.
+    let mut budget = Budget::new(50_000_000);
+    let one = pcurve_edge_gap_then(
+        &s,
+        &p,
+        &g,
+        &o,
+        (first, then),
+        |_| false,
+        &mut budget,
+        &Stop::new(),
+    );
+    assert!(
+        matches!(one, Some((Ok(b), None)) if b == want_first),
+        "{one:?}"
+    );
+    // A first aim past twice the bound reads the net: nothing carried.
+    let wide = Aim::Width(4.0 * bound);
+    let mut budget = Budget::new(50_000_000);
+    let none = pcurve_edge_gap_then(
+        &s,
+        &p,
+        &g,
+        &o,
+        (wide, then),
+        |_| true,
+        &mut budget,
+        &Stop::new(),
+    );
+    assert!(none.is_none(), "{none:?}");
+}
+
 /// Row PF1648: through a procedural surface's net a bracket is never narrower than twice
 /// the net's bound, so a straddling bracket asked narrower than that ends at the net's own
 /// gap's width, never refining on. A screwed line's wall (a thread's flank, its net within a
