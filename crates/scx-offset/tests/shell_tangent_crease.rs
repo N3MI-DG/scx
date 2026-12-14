@@ -11,7 +11,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, Entity, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::loft::{Loft, Section, loft};
 use scx_mass::{RelAccuracy, volume};
@@ -147,4 +147,68 @@ fn a_ridge_creased_at_its_ends_and_tangent_between_shells_inward() {
     let pin = 2_230.748_706_630_4;
     let v = vol(&out);
     assert!((v - pin).abs() <= 5e-6 * 2600.0, "{v} != {pin}");
+}
+
+/// The loft shelled closed outward (+1, PF3961 fix round): the ridge's offsets now meet
+/// outside it, and the meet's cubic bends sharply between its stations just past the crease's
+/// start, beside the joint there (1.06e-5 off the offsets at t = -0.001, where the odd
+/// stations read 4.4e-6). Its record is read densely against the offsets, so it covers
+/// that: the Full check finds nothing wrong (the record was 9.4e-6 and the edge
+/// `EdgeOffFace` 1.007e-5 past the zone), and the edge lies within its record of both faces
+/// at every one of 4000 points along it. The pin refuses this shell (1dd23931a8: its
+/// surface approximation ends 4.8e-5 off), so there is no pin volume.
+#[test]
+fn a_ridge_creased_at_its_ends_and_tangent_between_shells_outward_within_its_record() {
+    let b = ridge();
+    let out = with_cx(|cx| shell(&b, &[], Length::from_mm(WALL), Join::Extend, cx))
+        .unwrap()
+        .body;
+    assert_eq!(out.shells().count(), 2 * b.shells().count());
+    assert_eq!(out.faces().count(), 2 * b.faces().count());
+    let met = met(&out);
+    assert!(!met.is_empty(), "the ridge is met at stations");
+    let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
+    assert_eq!(found.class, Class::Solid);
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    for u in &found.undecided {
+        let pair = match u {
+            scx_check::Undecided::FacesCross { a, b, .. }
+            | scx_check::Undecided::SsiRefused { a, b, .. } => [*a, *b],
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            met.iter().any(|m| *m == pair || [m[1], m[0]] == pair),
+            "{u:?} is not across a crease met at stations"
+        );
+    }
+    // every met edge lies within its record of both its faces, read far more densely than
+    // the stations
+    let stop = Stop::new();
+    let mut budget = Budget::unlimited();
+    let mut checked = 0;
+    for e in out.edges() {
+        let ends: Vec<FaceId> = e.uses().map(|u| u.face().id()).collect();
+        if !met.iter().any(|m| m[..] == ends[..]) {
+            continue;
+        }
+        let acc = e.accuracy().unwrap().acc.length().mm();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("a met edge is a curve")
+        };
+        for u in e.uses() {
+            let s = u.face().surface();
+            for k in 0..=4000 {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 4000.0;
+                let p = curve.point(t);
+                let d = s
+                    .invert(p, None, None, &mut budget, &stop)
+                    .unwrap()
+                    .foot()
+                    .distance;
+                assert!(d <= acc, "{:?} at {t}: {d:e} off, record {acc:e}", e.id());
+            }
+        }
+        checked += 1;
+    }
+    assert!(checked > 0);
 }
