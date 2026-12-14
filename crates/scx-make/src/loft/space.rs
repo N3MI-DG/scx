@@ -506,8 +506,8 @@ const SQUARE_TO_LINE: f64 = 1e-6;
 /// plane it was drawn in says nothing about the loft (it may hold a rail, which then never
 /// crosses it): it takes the plane through its line (the chord between its ends, which a
 /// section straight only within `tol` bows off; the pin's goes through its middle, which
-/// agrees for a true line, PF3557; moved to the deepest rail end on the section past the chord
-/// on the loft's side, [`past_chord`]), facing most nearly as the nearest section with a plane that is not straight faces, or along the loft (to the next
+/// agrees for a true line, PF3557; moved to the deepest foot on the section of a rail end past
+/// the chord on the loft's side, [`past_chord`]), facing most nearly as the nearest section with a plane that is not straight faces, or along the loft (to the next
 /// section's middle, the last from the one before) when there is none. A curved section's
 /// curve fixes its plane, which is kept as drawn; so is a straight one's where no facing
 /// turns square to its line past [`SQUARE_TO_LINE`]. A rail that runs in the plane taken is
@@ -606,10 +606,10 @@ fn met_planes(
         // The plane holds the chord (the section's ends, exactly), not the middle: a
         // section straight only within `tol` has its middle off the chord, and a plane
         // through it can miss a rail's end at the section's end (loft-review-1 R2, PF3557).
-        // For a true line the two agree. A rail ending on the section on the loft's side of
-        // the chord moves it there (`past_chord`).
+        // For a true line the two agree. A rail meeting the section on the loft's side of
+        // the chord moves it to the rail's foot on the section (`past_chord`).
         if let Some(n) = square {
-            let at = past_chord(i, chord, n, &to, budget, stop)?;
+            let at = past_chord(i, chord, n, tol, &to, budget, stop)?;
             met.push(Some((at, n)));
             redrawn.push(drawn);
         } else {
@@ -637,19 +637,27 @@ fn met_planes(
 }
 
 /// The point the turned plane of the straight section `i` (normal `n`) goes through: its
-/// `chord`'s start, or where a rail ending on the section stands past the chord on the
-/// loft's side, the deepest such end (PF3557, loft-chord-review-1 F1). A section straight
-/// only within the tolerance bows off its chord; a rail drawn to meet it at a point of a bow
-/// bulging toward the loft starts past the chord's plane and never crosses it, so the plane
-/// stands at that point instead, and every rail end on the section lies on it or behind it.
-/// An end counts where it lies within the reach of the section ([`Beside::within`]) and
-/// past the chord by more than the resolution (a rail end within it meets the plane already,
-/// [`meeting_at`]), so rails meeting only the section's ends keep the chord. A section between
-/// two (the loft on both sides, [`loft_side`]) keeps the chord: the rails run through it.
+/// `chord`'s start, or the deepest point of the section on the loft's side of the chord where
+/// a rail ending past the chord meets it (PF3557, loft-chord-review-1 F1). A section straight
+/// only within the tolerance `tol` bows off its chord; a rail drawn to meet it at a point of a
+/// bow bulging toward the loft starts past the chord's plane and never crosses it, so the
+/// plane stands at that point instead, and the rail's end lies on it.
+///
+/// A rail end counts where it lies past the chord by more than the resolution (one within it
+/// meets the plane already, [`meeting_at`]) and within the reach of the section
+/// ([`Beside::within`], read by one inversion). The plane goes to the end's foot on the
+/// section, never to the end itself: an end standing off the section toward the loft (still
+/// within reach) would carry the plane off the section, and every other rail, met at the
+/// section's ends, would then cross it about the move over the sine of its angle to the plane
+/// off the section, past the reach (loft-chord-review-2 F1). The plane so never stands past
+/// the section's own crest toward the loft, and a true line (every foot on the chord) never
+/// moves. Rails meeting only the section's ends keep the chord. A section between two (the
+/// loft on both sides, [`loft_side`]) keeps the chord: the rails run through it.
 fn past_chord(
     i: usize,
     chord: Point3,
     n: Vec3,
+    tol: f64,
     to: &Beside<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -664,14 +672,24 @@ fn past_chord(
         return Ok(chord);
     };
     let toward = if along { unit.as_vec() } else { -unit.as_vec() };
+    // Every point of the section lies within `tol` of the chord's line (`line_within`) and
+    // `n` is square to it, so an end within the reach of the section stands no deeper than
+    // `tol + within`: a deeper end (every rail's far end) is not on this section.
+    let reach = tol + to.within;
     let mut deepest = to.res;
     let mut moved = false;
     for end in to.rails.iter().filter_map(Rail::ends).flatten() {
         let depth = (end - chord).dot(toward);
-        // perf: one inversion on the section per rail end past the chord, only for a
-        // section straight within the tolerance (PF3557).
-        if depth > deepest && nearest(section, end, budget, stop)?.distance <= to.within {
-            deepest = depth;
+        if depth <= deepest || depth > reach {
+            continue;
+        }
+        // perf: one inversion on the section per rail end standing past the chord (or the
+        // plane moved so far) by more than the resolution and within `reach` of it; none
+        // for rails met at the section's ends (PF3557).
+        let foot = nearest(section, end, budget, stop)?;
+        let at = (foot.point - chord).dot(toward);
+        if foot.distance <= to.within && at > deepest {
+            deepest = at;
             moved = true;
         }
     }

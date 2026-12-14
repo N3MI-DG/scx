@@ -117911,9 +117911,78 @@ The load-only run also fell 0.3% (175.99G to 175.46G), from the surface memo's h
 | bow +x, bow->stern | 334.71M | 355.10M (+6.1%) | 354.32M | 96.33M (3.69x) |
 | straight bow (f 0) | 355.71M | 356.23M (+0.1%) | 356.05M | 101.26M (3.52x) |
 
-  On these cases (rails met at the bow's ends) `past_chord` reads only the rail ends' depths (no
-  inversion): within 0.25% of the first round. The +6% on +x is the first round's (the sheet the
+  On these cases `past_chord` reads one inversion per rail (each rail's far end stands past the
+  chord; corrected in fix round 2, which skips them): within 0.25% of the first round. The +6% on +x is the first round's (the sheet the
   straight bow's shape). The 3.5x against the pin is the existing rail loft (SD412).
 - retries: none. slow-downs: one inversion per rail end standing past the chord on a straight
-  section (none on the five cost cases); measured above. sampled: none. pin-shape: none.
+  section (one per rail on the five cost cases, corrected in fix round 2); measured above. sampled: none. pin-shape: none.
   solidcore bugs: none new (the pin refuses the u 0.3 / 0.5 +x cases; the plane choice is ruled).
+
+### PF3557 fix round 2 (12-06, loft-chord-fix-2): the plane moves to the rail's foot on the section
+- **Finding** (loft-chord-review-2 F1). Round 1 moved the plane to the deepest rail *end* past the
+  chord within the reach of the section, so an end standing off the section toward the loft (still
+  within reach) carried the plane off the section. The rails met at the section's ends then cross
+  it about the move over the sine of their angle to the plane off the section, past the reach. The
+  hull (tol 1.0954e-2, res 1e-5) with a keel `(100 s^k, 20 sin(pi s), 0)` leaving the bow at 58, 26,
+  9 and 2 degrees (k 1, 1.3, 1.6, 2) and the sheer starting `g` tol aft of the bow's top: main and
+  round 1 build all 24 (g 0.3/0.6/0.9, both orders) on a true-line bow; round 1's tip refused 16
+  `OffSection` (and built the others' sheets differently, 3211.23 for main's 3249.50 at g 0.3 k 1),
+  and 18 more on the f 0.5 +x bow; the sheer 0.99 tol aft over the flat keel (`reach-`) built
+  4166.417 / 4166.373 on main and was refused `RailCrossing` on the tip.
+- **Fix.** `space::past_chord` moves the plane to the end's *foot* on the section (the certified
+  inversion it already read), not to the end: the plane never stands past the section's own points
+  toward the loft (at most its crest), and a true line (every foot on the chord) never moves. Ends on
+  the section (round 1's cases) move it exactly as before. The reviewer's variant capped the move at
+  the section's crest (sampled at 65 points); the foot is exact and tighter: on the f 0.5 +x bow the
+  crest cap still moved the plane 0.25 tol for a sheer ending off the bow's end, where the foot is
+  the bow's end itself (depth ~3e-9).
+- **Cost (Q5).** Round 1's text said `past_chord` read no inversion on the cost cases; it read one
+  per rail per straight planar section, since every rail's far end stands past the chord. A free
+  prefilter now skips them: the section lies within `tol` of its chord's line (`line_within`) and
+  the normal is square to it, so an end within the reach of the section stands no deeper than
+  `tol + within`; deeper ends are skipped before `nearest`. The five cost cases now read none.
+- **Probe grids** (the reviewer's probe, 352 cases: A u/f/sign, B S-bow, C flat top, D middle
+  section, E short bow, F both near-line, G sheer start pushed g tol x keel k, H/H2 third rail in a
+  shallow-keel hull, I/I2 several inner rails, J ends at the resolution and the reach, K ends pushed
+  sideways, G2 the test's sheer pushed). Against main: none worse (built -> refused 0), 30 built
+  where main refuses, 50 built with another area (the first round's chord plane on near-line bows,
+  and the A/I2 gains), 56 refused with another kind. Against round 1's first commit: none worse.
+  Against round 1's tip: the 40 F1 refusals build again (main's sheets), the A grid is identical
+  (the +x u 0.15/0.3/0.5 gains and the PF4217 fix kept), and 4 cases are refused again that only the
+  tip built: K (end pushed 0.5 tol sideways and 0.5 aft; 0.9 sideways and 0.3 aft), refused
+  `RailCrossing Short` on main and round 1's first commit too.
+- **Ends at the resolution (not kept).** The tip built `J res+` / `res2` (sheer start 1.01 / 2 res aft
+  of a straight bow) as 4176.207, continuous with `res-` (0.99 res, the start met on the plane),
+  because it moved the plane by the end's depth. With the foot rule they build main's 4166.419 (f 0)
+  / 4166.375 (f 0.5), as round 1's first commit did. The step (about 9.8 mm2 between 0.99 and 1.01
+  res, and 38 mm2 between g 0 and g 0.3 on the G hull: 3211.17 vs 3249.50) is main's: an end past
+  the plane by more than the resolution is not met on the turned plane, and the loft takes another
+  plane for the bow. Keeping the tip's continuity needs the move the review rules out (a true line's
+  plane moving off the line); filed for the coordinator, not built here.
+- **Test** `sc_b14::rails::a_rail_ending_off_a_straight_bow_toward_the_loft_keeps_the_plane_on_the_bow`:
+  f 0 and 0.5, g 0.3 and 0.9, k 1, 1.6, 2, and the flat keel at g 0.99, both orders: `clean`, rails
+  within the reach of the sheet, the bow within 1e-6, both orders' areas equal (1e-9) and each at
+  main's area (1e-6 relative). The round-1 test is unchanged and passes (its doc now says foot).
+- **Costs** (instructions:u, best of 3, one P-core, cpu_core; scx release example (debug assertions
+  off) on main 326603415e; op = one loft minus the inputs-only run; f 0.5; pin release probe on
+  22ba5d37ce from the first round, its code unchanged):
+
+| case | main | first commit | round 1 tip | fix 2 | pin |
+|---|---|---|---|---|---|
+| bow -x, stern->bow | 391.38M | 357.15M | 357.39M | 357.15M (-8.7%) | 101.17M (3.53x) |
+| bow -x, bow->stern | 392.74M | 354.30M | 354.27M | 354.30M (-9.8%) | 98.87M (3.58x) |
+| bow +x, stern->bow | 336.30M | 356.24M | 357.09M | 356.24M (+5.9%) | 99.84M (3.57x) |
+| bow +x, bow->stern | 335.15M | 354.79M | 355.56M | 354.79M (+5.9%) | 96.33M (3.68x) |
+| straight bow (f 0) | 356.18M | 356.52M | 356.71M | 356.52M (+0.1%) | 101.26M (3.52x) |
+
+  Fix 2 equals the first commit to 0.001% (no inversion read: the prefilter skips every far end);
+  round 1's tip paid 0.05-0.24% for one inversion per rail. The +5.9% on +x is the first commit's
+  (the sheet the straight bow's shape); the 3.5x against the pin is the existing rail loft (SD412).
+- **Rig** (`t_rig::rig_corpus_progress`, `SCX_RIG_ONLY=loft`): main and fix 2 give the same 123
+  lines (56 cases: 19 built rig, 35 built truth, 1 built unchecked, 1 check-fails #0 already
+  expected under PF2124); the test passes.
+- retries: none. slow-downs: none against the first commit; one inversion per rail end standing
+  past the chord by more than the resolution and within `tol + reach` of it (a rail drawn to a point
+  inside a near-line bow); not measured on its own (the A cases read one per inner rail, within
+  their loft's cost). sampled: none.
+  pin-shape: none. solidcore bugs: none new.
