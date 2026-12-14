@@ -493,6 +493,38 @@ pub fn intersect_curve_ranged_seeded(
     Ok(seeds.unproved(found))
 }
 
+/// [`intersect_curve`] in the sampled arm of a decision site whose one licence covers both
+/// steps of the pin's `Surface::global_curve_intersect` (row PF3833, a stepped mitre's rail
+/// meeting a round, `Owed::StepRailMeet`): on a NURBS surface the coincidence check's middle
+/// foot and the meetings both by the pin's seeds and Newton, as
+/// [`intersect_curve_ranged_seeded`] takes them under its two licences; a curve the check reads
+/// as lying on the surface is answered by the stretches that do (overlaps). Every other
+/// surface is [`intersect_curve`]'s. Nothing here is proved: a meeting no seed's Newton reaches
+/// is missed.
+///
+/// # Errors
+///
+/// As [`intersect_curve_ranged`].
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_curve_seeded(
+    licence: &Licence<'_>,
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    se: &Extent2d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Unproved<Vec<CurveSurfaceHit>>, SurfaceError> {
+    let found = if let Surface::Nurbs(n) = s {
+        let (mid, hunt) = (MidFoot::Sampled(licence), Hunt::Seeded(licence));
+        crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, mid, hunt, budget, stop)?.0
+    } else {
+        intersect_curve(c, ce, s, se, res, budget, stop)?
+    };
+    Ok(licence.unproved(found))
+}
+
 /// [`intersect_curve`] of a line in the sampled arm of the decision site
 /// [`Owed::PointClass`](scx_num::cert::Owed::PointClass) (row PF3769; the licence is the
 /// arm's): on a NURBS surface the line's meetings as the pin's ray fire finds them, its tree

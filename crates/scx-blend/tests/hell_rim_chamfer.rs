@@ -13,6 +13,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_surface::blend::Section;
@@ -213,6 +214,56 @@ fn f21_rounds_the_chamfers_inner_rim_with_creases() {
                 assert!(d <= zone, "edge {:?} face {f} at {t}: {d}", e.id());
             }
         }
+    }
+    assert_eq!(creases, 2);
+}
+
+/// Row PF3833: under `Proofs::Sample` F21's stepped mitres meet the net's rail on F20's
+/// chamfer face with the kept round as the pin's `rail_crossing_nearest` does, by its global
+/// solver's seeds and Newton (the decision site `StepRailMeet`), not by the certified search,
+/// which took half of the op there (the rail meets the round a few mrad from tangent). The
+/// body is the Prove body's: 46 faces, the removal within the independent rolling-ball truth's
+/// bar (54.52236 +- 3.1e-5, research 88 "PF3781 as built"), and each crease (the seam the
+/// meeting ends) records the sampled decision. F20 is built under Prove: under Sample it
+/// refuses `TooLarge` on this main (row PF4025).
+#[test]
+fn f21_under_sample_meets_the_rail_as_the_pin_seeds_it() {
+    let b = f20(&before_f20());
+    let ask = BlendAsk {
+        edges: F21_PICKS.iter().map(|p| edge_near(&b, *p)).collect(),
+        size: Size::Radius(Length::from_mm(6.1)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = Proofs::Sample;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = blend_with(&b, &[ask], &BlendOptions::default(), &mut cx)
+        .unwrap_or_else(|e| panic!("{e} {e:?}"))
+        .done
+        .body;
+    assert_eq!(counts(&body).0, counts(&b).0 + 3);
+    let removed = vol(&b) - vol(&body);
+    assert!((removed - 54.522_36).abs() <= 3.1e-5, "{removed}");
+    let mut creases = 0;
+    for e in body.edges() {
+        let faces: Vec<_> = e.fins().map(|f| f.face.raw()).collect();
+        if !(faces.contains(&54) && (faces.contains(&55) || faces.contains(&56))) {
+            continue;
+        }
+        creases += 1;
+        let rec = e
+            .accuracy()
+            .unwrap_or_else(|| panic!("{:?} claims exact", e.id()));
+        assert_eq!(
+            rec.basis,
+            Basis::Decided {
+                owed: Owed::StepRailMeet
+            },
+            "{:?}",
+            e.id()
+        );
     }
     assert_eq!(creases, 2);
 }
