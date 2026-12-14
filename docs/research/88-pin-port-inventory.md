@@ -117093,3 +117093,44 @@ hand-back for the op's count). sampled: none. pin-shape: none. solidcore bugs: n
 - sampled: none new (the display plan's existing Sample arms). retries: none. slow-downs: against the code before
   `acb342fe4c`, 1.3-1.8x per export op on the cylinder (more rows, above); against main, 1.3x to 294x faster.
   pin-shape: none. solidcore bugs: none.
+
+## PF4208/PF4209 as built (12-06, area-round-fit-1): rounds past the face they share name the fit that builds
+
+SolidCraft (round 15) met three fillet refusals. Two asked edges whose bands meet on a face they share, below the asked size, overflowed in the build and were refused unported (`Unrolled`, BL16) or named a fit of 0: a 2 mm slot's two floor rounds at 2 and past, a 5 x 5 or 3 x 3 post's four uprights at 6, and the pin test `rounds_as_high_as_a_boss_wall_on_both_its_edges_are_refused` at 1 (#20532). The pin refuses overlapping bands before it builds (`refuse_overlapping_bands`). And a 20 x 18 rail rounded on its four long edges at 10.5 named 9, though 9.5 and 9.99 build by rule B (rows PF3326, PF3953).
+
+- `scx_blend::insert::blend_turned`: an `Unrolled` refusal where two asked edges share a face and no vertex (`bands_share_a_face`, topology only) runs the bands' search (`bands_meetings`). Meetings whose edges lie between walls facing opposite ways (`between_walls`) are named `TooLarge`. Elsewhere the overflow answers as before. Where the walls meet at an angle, the asker may mean one corner round (row PF3962, `corner_flat`), and the bands' fit does not size it.
+- `fit::ball_gap`: a station whose point lies past the other surface, off the ball's side, is read as met (q's depth past the surface less the radius). The pin reads it clear, so a band wider than the face both share names no fit (docs/12 `bands-past-the-other-edge-read-clear`).
+- `bands_fit` under `TakenWhole::Carry`: `past_ties` passes over the meetings of equal crossing convex bands that rule B ties (`ties`: both lines between planes, on one plane, parallel, the same extent, the other faces parallel, both convex), while every tie so far orders one way. It names the next meeting, or the least where none is left. The rail at 10.01 and 10.5 names 10, which builds.
+
+**Answers** (fit named; main = 7da26a7bed; pin 22ba5d37ce through SolidCraft's kernel adapter):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| slot 2 deep, floor r 2 | BL16 | 1 | refused, no fit |
+| slot 2 deep, r 2.5 | 0 | 1 | 2 (refused at 2 itself) |
+| slot 4 deep, r 3 | BL16 | 1 | 2 |
+| post 5 x 5, uprights r 6 | BL16 | 2.5 | SMLib status 1001 |
+| post 3 x 3, uprights r 6 | BL16 | 1.5 | builds 23.4528 (no ball of 6 rolls on a 3 face) |
+| rail 20 x 18, four edges r 10.5 | 9 | 10 | 9 |
+| boss wall, both edges r 1 (pin test) | BL16 | 0.5 | 0.5 |
+
+**Costs** (op only, instructions:u, one call per process less a load-only run; scx debug assertions off, one host; pin release probe on another host, atom + core summed):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| slot 2, r 2 (refused) | 784526 | 74193644 | 129416017 |
+| slot 2, r 2.5 (refused) | 84886000 | 75085638 | n/m |
+| slot 2, r 1 (builds) | 3703512 | 3704468 | 495330388 |
+| slot 4, r 3 (refused) | 1854759 | 75261519 | 674928297 |
+| post 5, r 6 (refused) | 17452547 | 287860698 | 291825457 |
+| post 3, r 6 (refused) | 17300036 | 293326096 | n/m |
+| post 5, r 2.5 (builds) | 13405259 | 13411897 | 904839090 |
+| rail, r 10.5 (refused) | 282445199 | 372314593 | 3029901273 |
+| rail, r 10 (builds) | 103650932 | 103663444 | n/m (refused) |
+| rail, r 9 (builds) | 13293901 | 13300606 | 876904981 |
+
+**Tests.** New `crates/scx-blend/tests/sc_round_fit.rs`: `a_slot_floor_rounded_past_its_width_is_refused_naming_its_full_round` (depths 2 and 4, r 1.5 to 3: names 1, which builds at 1200 - 20 d + 20 (1 - pi/4) r^2, Full clean; fit + 0.01 names it too), `a_post_rounded_past_its_width_is_refused_naming_its_full_round` (5 x 5 and 3 x 3, alone and on a base block, r 6: names w/2, which builds), `a_rail_rounded_on_four_edges_names_the_fit_past_rule_b` (9.5 and 9.99 build at the closed form; 10.01 and 10.5 name 10). Re-expected on purpose: `bands_cross::rounds_as_high_as_a_boss_wall_on_both_its_edges_are_refused` at 1 and 1.00001 now refuses naming 0.5 (was any of TooLarge, BandsCross or Unrolled), as the pin's test. Two `fillets_pin_tests` lines (pt-423311845bdd2e1f, pt-7dcd5abbfbe1c382, that pin test) move BL16 -> `blend_too_large`, the pin's answer; the count file's rank puts `refused` below `unsupported`, so they are blessed by hand. `corner_flat` passes unchanged. fillets corpus, bt fillets, blend_replay and t_rig fillets/ do not move. No test removed.
+
+retries: none (the bands' search reads the body before any build; the build is not retried). slow-downs: the refusals above. The bands' search runs once on an `Unrolled` refusal where two asked edges share a face and no vertex. That costs 74M on the slot (main refused in 0.8M), 288M on a post (main 17M; the pin about the same), and 90M more on the rail's 10.5 for the tie checks. Builds do not move. sampled: none new (the bands' search is the existing one). solidcore bugs: `bands-past-the-other-edge-read-clear` (new). pin-shape: none.
+
+Noted, not changed: a post rounded at exactly its width (5 at 5) builds `A ∩ B ∩ C ∩ D` (78.7867 = 10 x 25 (1 + pi/3 - sqrt 3), the closed form), while sizes between w/2 and w are refused naming w/2.

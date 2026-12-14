@@ -862,9 +862,9 @@ fn boss_on_disc() -> (Brep, [[f64; 3]; 2]) {
 /// they are refused naming 0.5 (at 0.999 99 each rail runs 1e-5 short of the other's edge,
 /// wholly inside the other's band, and is found so before the build, `touch::rail_in_band`;
 /// main built a body there whose volume could not be read). At the wall's height each rail
-/// lies on the other round's edge and the bands are refused as crossing; past it the foot
-/// round's rail leaves the wall. Neither is built as an open body (the pin: `NoRoom` or
-/// `TooLarge`).
+/// lies on the other round's edge; past it the foot round's rail leaves the wall. Both are
+/// refused naming 0.5 too, as the pin's test refuses 1 (`TooLarge` 0.5): its bands meet on the
+/// wall below the asked size (row `PF4208`; before it, scx refused them unported, BL16).
 #[test]
 fn rounds_as_high_as_a_boss_wall_on_both_its_edges_are_refused() {
     let (part, pts) = boss_on_disc();
@@ -874,16 +874,6 @@ fn rounds_as_high_as_a_boss_wall_on_both_its_edges_are_refused() {
         too_large(&format!("r {r}"), &part, &both(pts, &Ask::Round(r)), 0.5);
     }
     for r in [1.0, 1.000_01] {
-        let got = run(&part, &both(pts, &Ask::Round(r)));
-        assert!(
-            matches!(
-                got,
-                Err(InsertError::TooLarge { .. }
-                    | InsertError::BandsCross { .. }
-                    | InsertError::Unrolled { .. })
-            ),
-            "r {r}: {:?}",
-            got.map(|b| vol(&b))
-        );
+        too_large(&format!("r {r}"), &part, &both(pts, &Ask::Round(r)), 0.5);
     }
 }
