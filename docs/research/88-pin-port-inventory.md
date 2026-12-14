@@ -114683,7 +114683,7 @@ Each of the 17 refused-to-short cases is a mid-line start that was refused `Mitr
 The pin's counts include its `volume_at(1e-10)`. scx's exclude the volume measure.
 
 - The pentagrams cost about 100x more on the branch than on the base, because the base built an invalid body cheaply. The branch is 74 to 79% below the pin, which is exact there.
-- A closed path of lines with at least four corners pays for `lines_cross`: +0.04M, 3%, on the plain square. A mid-piece start is swept as its corner start. Everything else is unchanged within 0.2%.
+- A closed path of lines with at least four corners pays for `lines_cross`: +0.04M, 3%, on the plain square. (Corrected in the fix round below: this round's `lines_cross` was O(m^2), +166% on a 256-gon; the fix round's table replaces these figures.) A mid-piece start is swept as its corner start. Everything else is unchanged within 0.2%.
 - slow-downs: none, beyond `lines_cross`'s 3% on closed paths of lines.
 
 **Tests:**
@@ -114695,3 +114695,31 @@ The pin's counts include its `volume_at(1e-10)`. scx's exclude the volume measur
 - `scx-paths` `sc_b14`: 24 passed, 2 ignored (`TightArc`, PF3469), unchanged.
 
 **Open:** `lines_cross` uses 3D hulls but is tested only in the plane. Self-crossing paths with arcs are not checked. They still go to their old routes.
+
+**Fix round (12-14, sweep-wrong-review-1 FIX 1 and 2).**
+
+- **Refusals named as given (FIX 1).** A refusal met sweeping the restated path came back with the restated path's numbers: the sector at 296 degrees under `[-4.5, 1.8]`, started in the middle of its arc, was refused `TightArc { piece: 2 }`, the line from the origin, where the arc's halves are pieces 0 and 3. `Restart::error` now maps every piece and corner field (`TightArc`, `MitresMeet`, `ShortPiece`, `ArcTurn`, `MitreCrossing`, `Path`'s frame errors, `HelixPiece`, `CornerOnArc`, `EndsWallLost`, `CornerWallLost`, `Defect::Station`, `Defect::CornerUnrun`), as `named` maps the faces: the joined piece as the given path's last, the restated closing corner as the given first. `MeetsItself`'s fractions are carried back round by where the restated path starts, the pair kept in order. `ends::plain` and `cornered::swept` apply it to the restated sweep's error.
+- **`lines_cross` in O(m log m) (FIX 2).** The review measured it O(m^2) on convex n-gons (+13% at 16, +50% at 64, +166% at 256). Three changes:
+  - A convex polygon in a plane, gone round once, returns none before any station or box is made (`convex_once`: every corner within the zone of the first turning corner's plane, every corner turning the same way about its normal, the turns summing to less than three half turns). Its mitred bands cannot cross: the mitre planes hold the normal and the frames turn the section about it only, so each band is the same section span between two mitre lines; outside the polygon they part, and inside they tile the band between the polygon and its offset until the first line's mitres meet, where `lines_cross` gives none anyway. A pentagram turns twice round and is still tested.
+  - The joint stations are made once in `meets_cut` and shared with `mitres_meet` (`walls::joint_stations`, `walls::mitres_meet_at`), so `lines_cross` builds no frames of its own. The section's reach along its own axes is read once (the frames carry it rigidly), not four times per line.
+  - Pairs are swept and pruned: the boxes of the mitred hulls are sorted along the axis they spread most on, and only pairs whose boxes are not apart (as `prisms_apart` counts it, an overlap within the zone apart) are tested, first on the two hulls' own 18 directions, then by `prisms_apart`, in path order, so the pair found is the one the all-pairs loop found. A box apart on an axis is a pair `prisms_apart` calls apart, so no answer changes.
+- **Costs** (instructions:u, op only: the run with the sweep minus the load-only run, over 3 to 50 sweeps in one process, least of 6 processes, `cpu_core` on one P-core of one host; scx test profile with debug assertions and overflow checks off; n-gons of radius 10, gears alternating radius 10 and 9.5, under the bar `[-1, 1]` (gears `[-0.1, 0.1]`), sectors of radius 5 under `[-1.8, 4.5]`). Thousands:
+
+| case | main | review tip | fix tip | fix vs main |
+|---|---|---|---|---|
+| 4-gon / 5 / 8 | 1153 / 1453 / 2325 | 1246 / 1586 / 2590 | 1160 / 1466 / 2337 | +0.6% / +0.9% / +0.5% |
+| 16-gon | 4721 | 5837 | 4745 | +0.5% |
+| 64-gon | 20628 | 35909 | 20703 | +0.4% |
+| 256-gon | 104653 | 338466 | 104942 | +0.3% |
+| square 10 / holed bar | 1148 / 2260 | 1188 / 2300 | 1154 / 2265 | +0.5% / +0.2% |
+| hexagon | 1742 | 1850 | 1749 | +0.4% |
+| L / holed bar | 1734 / 3418 | 1842 / 3522 | 1756 / 3452 | +1.3% / +1.0% |
+| thin triangle | 873 | 876 | 876 | +0.3% |
+| D | 77466 | 77958 | 77442 | 0.0% |
+| sector 296 / 300 | 160595 / 158553 | 161509 / 159483 | 160605 / 158620 | 0.0% / 0.0% |
+| gear 16 / 64 / 256 (not convex: swept and pruned) | 4723 / 20639 / 104642 | 5838 / 36724 / 340791 | 4748 / 20880 / 105806 | +0.5% / +1.2% / +1.1% |
+| pentagram `[-1, 1]` | 1466 (Full-invalid) | 154272 | 154300 (exact) | the new union of runs |
+
+  The pentagram's pin cost: 553.5M (pin 1dd23931a8, release, `kernel-solidcore::sweep`, one call per process less the load-only run, no volume measure); scx's union of runs is 154.3M, 72% under it. Pin 22ba5d37ce carries no SolidCraft kernel crate, so its sweep was not probed. Single-process counts on this harness vary by up to 5% between processes at 1-2M; the least of 6 processes over many sweeps repeats to the thousand.
+- **Tests:** `a_refused_sweep_started_inside_a_piece_names_the_given_pieces` (scx-make `tests/sweep.rs`): `TightArc` (sectors at 296 and 303 degrees, both ways), `MeetsItself` (a holed bar round the pentagram) and `MitresMeet` (a holed bar round an L), from the middle and a third of the way along every piece, each refusal of the same kind naming the same pieces, corners and points of the path as the restated path's own sweep. `started::tests::corners_pieces_and_fractions_are_named_as_given` covers the kinds no closed path reaches (`CornerOnArc`, `CornerUnrun`, `NoCorner`, `CornerWallLost`, `EndsWallLost`, `ShortPiece`, `DoublesBack`) and the fraction pair. No test removed.
+- retries: none. slow-downs: on the cases above none over +1.3% (L); a closed path of lines that is not a convex polygon once round, or a holed section to one side round any closed path of lines with four or more corners not convex once round, pays for the boxes and the pruned pairs (`lines_cross`), which main never made. sampled: none. pin-shape: none. solidcore bugs: none new.

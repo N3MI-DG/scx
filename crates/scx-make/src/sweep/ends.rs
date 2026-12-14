@@ -46,7 +46,7 @@ pub(super) fn plain(
     // whole, before any route is chosen: the route and its result do not depend on where the
     // path starts (PF4039, module `started`)
     if let Some(r) = super::started::restarted(path, plane, res)? {
-        let made = plain(profile, joins, &r.plane, &r.path, cx)?;
+        let made = plain(profile, joins, &r.plane, &r.path, cx).map_err(|e| r.error(e))?;
         return Ok(Made {
             body: made.body,
             faces: r.named(made.faces),

@@ -5828,3 +5828,188 @@ fn a_bar_round_a_thin_triangle_builds_the_same_body_from_any_start() {
         }
     }
 }
+
+/// What a refusal names along its path: its kind, the pieces, the corners and the
+/// fractions of the path it gives.
+fn refusal_names(e: &MakeError) -> (&'static str, Vec<usize>, Vec<usize>, Vec<f64>) {
+    match *e {
+        MakeError::Refused(Refusal::TightArc { piece, .. }) => {
+            ("TightArc", vec![piece], vec![], vec![])
+        }
+        MakeError::Refused(Refusal::MitresMeet { piece }) => {
+            ("MitresMeet", vec![piece], vec![], vec![])
+        }
+        MakeError::Refused(Refusal::ShortPiece { piece, .. }) => {
+            ("ShortPiece", vec![piece], vec![], vec![])
+        }
+        MakeError::Refused(Refusal::ArcTurn { piece, .. }) => {
+            ("ArcTurn", vec![piece], vec![], vec![])
+        }
+        MakeError::Refused(Refusal::MitreCrossing { corner, .. }) => {
+            ("MitreCrossing", vec![], vec![corner], vec![])
+        }
+        MakeError::Refused(Refusal::MeetsItself { first, second }) => {
+            ("MeetsItself", vec![], vec![], vec![first, second])
+        }
+        MakeError::Unsupported(Unsupported::CornerWallLost { piece }) => {
+            ("CornerWallLost", vec![piece], vec![], vec![])
+        }
+        MakeError::Unsupported(Unsupported::EndsWallLost { piece }) => {
+            ("EndsWallLost", vec![piece], vec![], vec![])
+        }
+        MakeError::Unsupported(Unsupported::CornerOnArc { corner }) => {
+            ("CornerOnArc", vec![], vec![corner], vec![])
+        }
+        _ => panic!("a refusal this test does not read: {e:?}"),
+    }
+}
+
+/// The point of `path` at its fraction `f`.
+fn point_at(path: &Path, f: f64) -> Point3 {
+    scx_make::frames(path, &[scx_make::Stop::At(f)]).unwrap()[0].at
+}
+
+/// A refusal case: its name, the closed path, the section's loops.
+type RefusalCase = (&'static str, Vec<Piece>, Vec<Vec<Seg>>);
+
+/// PF4039 review item 1: a closed path started inside a piece is swept as from its first
+/// corner, the piece whole; where that sweep is refused, the refusal names the pieces,
+/// corners and fractions of the path as given, as the faces of a built sweep do. Each case
+/// is refused from the corner after the split (the restated path, given as such); started
+/// inside piece `k` of `round`, the refusal is of the same kind and names the same pieces
+/// (either half names the split piece), the same corners (each by the piece it starts) and
+/// the same points of the path: `TightArc` (sectors at 296 and 303 degrees, both ways),
+/// `MeetsItself` (a holed bar round the pentagram) and `MitresMeet` (a holed bar round an
+/// L), from the middle and a third of the way along every piece. Before, the restated path's
+/// numbers came back as they were:
+/// the sector at 296 degrees under the bar `[-4.5, 1.8]`, started in the middle of its arc,
+/// was refused `TightArc` naming piece 2, the line from the origin, where the arc's halves
+/// are pieces 0 and 3.
+#[test]
+fn a_refused_sweep_started_inside_a_piece_names_the_given_pieces() {
+    let bar = |a: f64, b: f64| polygon(&[[a, 0.0], [b, 0.0], [b, 1.0], [a, 1.0]]);
+    let (radius, phi) = (5.0_f64, f64::to_radians(296.0));
+    let start = p3(radius, 0.0, 0.0);
+    let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+    let sector = vec![
+        line(Point3::ORIGIN, start),
+        Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: unit(0.0, -1.0, 0.0),
+            start,
+            angle: phi,
+        },
+        line(end, Point3::ORIGIN),
+    ];
+    let star: Vec<Piece> = (0..5)
+        .map(|k| {
+            let at = |j: usize| {
+                let a = TAU * f64::from(u32::try_from(2 * j).unwrap()) / 5.0;
+                p3(8.0 * fmath::cos(a), 0.0, -8.0 * fmath::sin(a))
+            };
+            line(at(k), at(k + 1))
+        })
+        .collect();
+    let ell: Vec<Piece> = {
+        let c = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 4.0],
+            [4.0, 4.0],
+            [4.0, 10.0],
+            [0.0, 10.0],
+        ];
+        (0..6)
+            .map(|k| {
+                line(
+                    p3(c[k][0], 0.0, c[k][1]),
+                    p3(c[(k + 1) % 6][0], 0.0, c[(k + 1) % 6][1]),
+                )
+            })
+            .collect()
+    };
+    let sector303 = {
+        let phi = f64::to_radians(303.0);
+        let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+        vec![
+            line(Point3::ORIGIN, start),
+            Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: unit(0.0, -1.0, 0.0),
+                start,
+                angle: phi,
+            },
+            line(end, Point3::ORIGIN),
+        ]
+    };
+    let hole = |a: f64, b: f64| polygon(&[[a, 0.25], [a, 0.75], [b, 0.75], [b, 0.25]]);
+    let cases: Vec<RefusalCase> = vec![
+        (
+            "sector 296, bar [-4.5, 1.8]",
+            sector.clone(),
+            vec![bar(-4.5, 1.8)],
+        ),
+        (
+            "sector 296 reversed, bar [-1.8, 4.5]",
+            reversed(&sector),
+            vec![bar(-1.8, 4.5)],
+        ),
+        (
+            "pentagram, holed bar",
+            star,
+            vec![bar(-1.0, 1.0), hole(-0.5, 0.5)],
+        ),
+        (
+            "sector 303, bar [-1.8, 4.5]",
+            sector303,
+            vec![bar(-1.8, 4.5)],
+        ),
+        (
+            "L, holed bar [-3, 3]",
+            ell,
+            vec![bar(-3.0, 3.0), hole(-1.0, 1.0)],
+        ),
+    ];
+    for (name, round, loops) in cases {
+        let n = round.len();
+        for k in 0..n {
+            for f in [0.5, 1.0 / 3.0] {
+                let what = format!("{name}, inside piece {k} at {f:.3}");
+                let mut restated = round.clone();
+                restated.rotate_left(k + 1);
+                let given = started_inside(&round, k, f);
+                let want = refusal(&loops, &at_start(&restated), &restated);
+                let got = refusal(&loops, &at_start(&given), &given);
+                let (wk, wp, wc, wf) = refusal_names(&want);
+                let (gk, gp, gc, gf) = refusal_names(&got);
+                assert_eq!(gk, wk, "{what}: {got:?} vs {want:?}");
+                // each piece by its index in `round`
+                let of_given = |g: usize| if g == 0 || g == n { k } else { (k + g) % n };
+                let of_restated = |q: usize| (k + 1 + q) % n;
+                assert_eq!(
+                    gp.iter().map(|&g| of_given(g)).collect::<Vec<_>>(),
+                    wp.iter().map(|&q| of_restated(q)).collect::<Vec<_>>(),
+                    "{what}: pieces, {got:?} vs {want:?}"
+                );
+                // each corner by the piece of `round` it starts
+                assert_eq!(
+                    gc.iter().map(|&j| (k + 1 + j) % n).collect::<Vec<_>>(),
+                    wc.iter().map(|&c| (k + 2 + c) % n).collect::<Vec<_>>(),
+                    "{what}: corners, {got:?} vs {want:?}"
+                );
+                let (gpath, rpath) = (path(&given), path(&restated));
+                assert_eq!(gf.len(), wf.len(), "{what}");
+                assert!(gf.windows(2).all(|w| w[0] <= w[1]), "{what}: {got:?}");
+                let mut gpts: Vec<Point3> = gf.iter().map(|&x| point_at(&gpath, x)).collect();
+                let mut wpts: Vec<Point3> = wf.iter().map(|&x| point_at(&rpath, x)).collect();
+                // the pair is kept in order along each path, so compare as a set
+                let key = |p: &Point3| (p.x, p.z);
+                gpts.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap());
+                wpts.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap());
+                for (g, w) in gpts.iter().zip(&wpts) {
+                    assert!(g.distance(*w) <= 1e-9, "{what}: fraction at {g:?} vs {w:?}");
+                }
+            }
+        }
+    }
+}

@@ -21,8 +21,8 @@ use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 
 use super::walls::SweepFaces;
-use crate::error::{Defect, MakeError};
-use crate::frames::{G1_TANGENTS, Path, Piece, Stop, frames};
+use crate::error::{Defect, MakeError, Refusal, Unsupported};
+use crate::frames::{FrameError, G1_TANGENTS, Path, Piece, Stop, frames};
 
 /// A closed path restated from its first corner ([`restarted`]).
 pub(super) struct Restart {
@@ -36,6 +36,8 @@ pub(super) struct Restart {
     first: usize,
     /// The given path's corner count.
     corners: usize,
+    /// The fraction of the given path at which the restated path starts.
+    start: f64,
 }
 
 /// Whether pieces `a` and `b`, `b` going on from `a`, are the two halves of one piece: two
@@ -133,6 +135,7 @@ pub(super) fn restarted(
         given: n,
         first,
         corners,
+        start: fraction,
     }))
 }
 
@@ -166,6 +169,102 @@ impl Restart {
         (k + 1) % self.corners.max(1)
     }
 
+    /// The given path's fraction of the restated path's fraction `f`: the restated path is
+    /// the given one from `start` round, the same length.
+    fn fraction(&self, f: f64) -> f64 {
+        let g = f + self.start;
+        if g >= 1.0 { g - 1.0 } else { g }
+    }
+
+    /// A frame error met along the restated path, its pieces and corners named as given.
+    fn frame_error(&self, e: FrameError) -> FrameError {
+        match e {
+            FrameError::Gap { index, gap } => FrameError::Gap {
+                index: self.piece(index),
+                gap,
+            },
+            FrameError::DoublesBack { index } => FrameError::DoublesBack {
+                index: self.piece(index),
+            },
+            FrameError::InPlane { index } => FrameError::InPlane {
+                index: self.piece(index),
+            },
+            FrameError::HelixCrossing { index } => FrameError::HelixCrossing {
+                index: self.piece(index),
+            },
+            FrameError::NoCorner(k) => FrameError::NoCorner(self.corner(k)),
+            other => other,
+        }
+    }
+
+    /// `e`, met sweeping the restated path, named by the given path's pieces, corners and
+    /// fractions, as a sweep of the given path names them: the joined piece as the given
+    /// path's last (its first is the other half), the restated closing corner as the given
+    /// first, a fraction carried back round by where the restated path starts (a pair kept
+    /// earlier first).
+    pub(super) fn error(&self, e: MakeError) -> MakeError {
+        match e {
+            MakeError::Refused(r) => MakeError::Refused(match r {
+                Refusal::Path(f) => Refusal::Path(self.frame_error(f)),
+                Refusal::MitreCrossing { corner, cause } => Refusal::MitreCrossing {
+                    corner: self.corner(corner),
+                    cause,
+                },
+                Refusal::TightArc {
+                    piece,
+                    radius,
+                    reach,
+                } => Refusal::TightArc {
+                    piece: self.piece(piece),
+                    radius,
+                    reach,
+                },
+                Refusal::MitresMeet { piece } => Refusal::MitresMeet {
+                    piece: self.piece(piece),
+                },
+                Refusal::ShortPiece { piece, length } => Refusal::ShortPiece {
+                    piece: self.piece(piece),
+                    length,
+                },
+                Refusal::ArcTurn { piece, angle } => Refusal::ArcTurn {
+                    piece: self.piece(piece),
+                    angle,
+                },
+                Refusal::MeetsItself { first, second } => {
+                    let (a, b) = (self.fraction(first), self.fraction(second));
+                    Refusal::MeetsItself {
+                        first: a.min(b),
+                        second: a.max(b),
+                    }
+                }
+                other => other,
+            }),
+            MakeError::Unsupported(u) => MakeError::Unsupported(match u {
+                Unsupported::HelixPiece { piece } => Unsupported::HelixPiece {
+                    piece: self.piece(piece),
+                },
+                Unsupported::CornerOnArc { corner } => Unsupported::CornerOnArc {
+                    corner: self.corner(corner),
+                },
+                Unsupported::EndsWallLost { piece } => Unsupported::EndsWallLost {
+                    piece: self.piece(piece),
+                },
+                Unsupported::CornerWallLost { piece } => Unsupported::CornerWallLost {
+                    piece: self.piece(piece),
+                },
+                other => other,
+            }),
+            MakeError::Defect(d) => MakeError::Defect(match d {
+                Defect::Station(f) => Defect::Station(self.frame_error(f)),
+                Defect::CornerUnrun { corner } => Defect::CornerUnrun {
+                    corner: self.corner(corner),
+                },
+                other => other,
+            }),
+            other => other,
+        }
+    }
+
     /// `faces`, made along the restated path, named by the given path's pieces and corners:
     /// both halves of the joined piece name its walls.
     pub(super) fn named(&self, mut faces: SweepFaces) -> SweepFaces {
@@ -192,5 +291,109 @@ impl Restart {
             })
             .collect();
         faces
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! A refusal met along the restated path, named as the given path names it
+    //! ([`Restart::error`]): the kinds the integration tests cannot reach on a closed path.
+
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    /// The square of side 10 in `y = 0`, started in the middle of its first side: given
+    /// pieces `[after, side 1, side 2, side 3, before]`, restated `[side 1, side 2, side 3,
+    /// side 0 whole]`, from given fraction 0.125.
+    fn square_mid_side() -> Restart {
+        let p = |x: f64, z: f64| Point3::new(x, 0.0, z);
+        let line = |from, to| Piece::Line { from, to };
+        let pieces = [
+            line(p(5.0, 0.0), p(10.0, 0.0)),
+            line(p(10.0, 0.0), p(10.0, 10.0)),
+            line(p(10.0, 10.0), p(0.0, 10.0)),
+            line(p(0.0, 10.0), p(0.0, 0.0)),
+            line(p(0.0, 0.0), p(5.0, 0.0)),
+        ];
+        let res = Resolution::DEFAULT;
+        let path = Path::new(&pieces, res).unwrap();
+        let plane = Frame::new(
+            p(5.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        restarted(&path, &plane, res).unwrap().unwrap()
+    }
+
+    #[test]
+    fn corners_pieces_and_fractions_are_named_as_given() {
+        let r = square_mid_side();
+        assert_eq!(r.path.joints().count(), 4);
+        // restated corner 0 starts side 2 (given corner 1); 2 starts the joined side (given
+        // 3, the start of the half before the split); the closing corner 3 starts side 1
+        // (given 0)
+        for (k, want) in [(0, 1), (2, 3), (3, 0)] {
+            assert_eq!(
+                r.error(MakeError::Unsupported(Unsupported::CornerOnArc {
+                    corner: k
+                })),
+                MakeError::Unsupported(Unsupported::CornerOnArc { corner: want }),
+            );
+            assert_eq!(
+                r.error(MakeError::Defect(Defect::CornerUnrun { corner: k })),
+                MakeError::Defect(Defect::CornerUnrun { corner: want }),
+            );
+            assert_eq!(
+                r.error(MakeError::Refused(Refusal::Path(FrameError::NoCorner(k)))),
+                MakeError::Refused(Refusal::Path(FrameError::NoCorner(want))),
+            );
+        }
+        // restated side 1 is given piece 1; the joined side, the given path's last piece
+        for (q, want) in [(0, 1), (2, 3), (3, 4)] {
+            assert_eq!(
+                r.error(MakeError::Unsupported(Unsupported::CornerWallLost {
+                    piece: q
+                })),
+                MakeError::Unsupported(Unsupported::CornerWallLost { piece: want }),
+            );
+            assert_eq!(
+                r.error(MakeError::Unsupported(Unsupported::EndsWallLost {
+                    piece: q
+                })),
+                MakeError::Unsupported(Unsupported::EndsWallLost { piece: want }),
+            );
+            assert_eq!(
+                r.error(MakeError::Refused(Refusal::ShortPiece {
+                    piece: q,
+                    length: 1.0
+                })),
+                MakeError::Refused(Refusal::ShortPiece {
+                    piece: want,
+                    length: 1.0
+                }),
+            );
+            assert_eq!(
+                r.error(MakeError::Defect(Defect::Station(
+                    FrameError::DoublesBack { index: q }
+                ))),
+                MakeError::Defect(Defect::Station(FrameError::DoublesBack { index: want })),
+            );
+        }
+        // fractions carried back round by the given 0.125, the pair kept in order
+        let MakeError::Refused(Refusal::MeetsItself { first, second }) =
+            r.error(MakeError::Refused(Refusal::MeetsItself {
+                first: 0.5,
+                second: 0.9,
+            }))
+        else {
+            panic!("MeetsItself");
+        };
+        assert!((first - 0.025).abs() <= 1e-15 && (second - 0.625).abs() <= 1e-15);
+        // a refusal that names nothing along the path is as it was
+        let e = MakeError::Refused(Refusal::ClosedTurned { off: 1.0 });
+        assert_eq!(r.error(e.clone()), e);
     }
 }
