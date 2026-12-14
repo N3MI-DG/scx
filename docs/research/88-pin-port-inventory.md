@@ -113479,3 +113479,79 @@ Census (fillets, fillets pin_tests, bt, rig, blend replay under Sample, every co
 Tests: `scx-ssi` `general::tests::the_room_checks_sampled_march_seeds_at_the_pins_start_points` (only the room check's sampled rule takes the route; on tpipe's cylinders, which the field path answers otherwise, tpipe as NURBS and the NURBS sphere against a plane it finds the proved march's branches, each on its curve; a sphere apart from a plane, none). `general::tests::a_queried_sampled_march_is_the_sampled_one_left_uncompacted` no longer compares the read and written traces' knots: the two are now seeded apart (the pin's start points against the survey's), so their knots differ for that reason; the test still checks the same branches, each on its curve, and that only `Rule::queried` does not compact. Removed on purpose: that one knot assertion. No test removed.
 
 retries: none. slow-downs: none. sampled: no new site; RoomCross's sample arm (Owed 210) now seeds by the pin's start points, prove arm unchanged (the proved march), proof owed as before (`Owed::InteriorStart`, settled by a re-run under Prove). pin-shape: none (the start-point solves are `interior::start`'s shape, one more held parameter). solidcore bugs: none.
+## PF3414 (sweep-lead-1) as built (12-06): a bend run whose lead cutters reach too far sweeps its leads alone
+
+- **What was refused.** Round a closed path swept in its smooth runs (PF3072, PF3357), a run swept by sides
+  (module `bent`) is cut by each lead's part past its mitre (`Section::lead_cutter`). Where one lead's part
+  would take the other lead's kept outer corner (a bar wider than the piece between the run's corners: the D
+  on legs with bar 4.1 or 4.5, sweep-reach-3) or the run's own other line piece (the D on unequal legs 1 and
+  5, sweep-review-3 F1), the run was refused `Refusal::TightArc` at its bend (`bent::tight`), up front.
+- **Fix** (`sweep::cornered`, `routed`). Such a run's leads are both swept alone, each cut by its own part past
+  its mitre alone (the `LeadCut::alone` route PF3954 built for leads side by side past undefined mitres), and
+  the run ends square at both corners. No cutter then meets another lead or the run, so the body is the run's
+  swept points and each lead's part short of its mitre, united with the other runs: exact by construction.
+  Decided from the same up-front tests (`prisms_apart` lead against lead, and against the run's line bands);
+  only the outcome changes, refusal to the alone route. Nothing is refused there any more, so `bent::tight`
+  is gone. Cases that built before take the same route as before.
+- **Probe table** (volume; truth `A + w P + w^2 (pi/2 + sum tan(turn/2))`, the path's convex outline offset
+  with mitred corners, filled, since every bar here is past the outline's inradius 2; scx = truth on every
+  start both ways, Full clean, one solid; main refuses all `TightArc`; pin 1dd23931a8 SolidCraft
+  `kernel-solidcore` `sweep`, release):
+
+  | case | bar | truth = scx | pin |
+  |---|---|---|---|
+  | D | 4.1 / 4.5 / 6 | 108.469 / 124.866 / 196.531 | 51.337 / 59.194 / 93.756 |
+  | D on legs 1 | 4.1 / 4.5 / 6 | 120.669 / 137.866 / 212.531 | 72.669 / 78.680 / 107.713 |
+  | D on legs 6 | 4.1 / 4.5 / 6 | 181.669 / 202.866 / 292.531 | 133.659 / 143.602 / 185.606 |
+  | V base | 4.1 / 4.5 / 6 | 189.578 / 210.848 / 300.295 | 181.169 / 199.329 / 272.799 |
+  | D on legs 1 and 5 | 2.5 / 3 / 4 | 90.628 / 111.696 / 160.431 | 77.344 / 89.235 / 121.745 |
+
+- **Cost** (instructions:u, one pinned core, best of 3, op = run less load-only run, same host; scx with debug
+  assertions off, the test profile's opt level; pin release, no volume; M = millions):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | D bar 4.5 | 0.16 (refused) | 144.8 | 393.6 |
+  | D on legs 6, bar 4.5 | 0.16 (refused) | 160.9 | 482.7 |
+  | D on legs 6, bar 6 | 0.16 (refused) | 168.3 | 483.0 |
+  | V base, bar 4.5 | 0.19 (refused) | 200.2 | 535.8 |
+  | D on legs 1 and 5, bar 3 | 0.16 (refused) | 152.6 | 445.4 |
+  | D on legs 1 and 5, bar 4 | 0.17 (refused) | 162.2 | 434.9 |
+
+  Built cases 0.33-0.37x the pin. No case main builds changes route, so no slow-down.
+- **Tests** (scx-make `tests/sweep.rs`): `a_bend_run_whose_leads_would_cut_each_others_corners_sweeps_its_leads_alone`
+  (D on legs 0, 1, 6 and the V base, bars 4.1, 4.5, 6, every start both ways: volume, Full, one solid, walls)
+  and `a_bend_run_whose_lead_would_cut_its_own_other_leg_sweeps_its_leads_alone` (D on legs 1 and 5, bars 2.5,
+  3, 4). Removed on purpose, each replaced by the test above it turned to a build:
+  `a_bend_run_whose_leads_would_cut_each_others_corners_is_refused` (proved bars 4.1, 4.5 on the D on legs 6
+  refused TightArc) and `a_bend_run_whose_lead_would_cut_its_own_other_leg_is_refused` (proved the D on legs 1
+  and 5 refused TightArc). Census: scx-make whole 1818 pass; t_rig `SCX_RIG_ONLY=sweep` passes.
+- sampled: none. retries: none. slow-downs: none (refused cases now build at 0.33-0.37x the pin). pin-shape:
+  none. solidcore bugs: `sweep-bend-at-corner-cut-short` (extended with these cases).
+## PF3460 as built (12-14, dprofile-1)
+
+- **Row.** sweep-reach-4 saw `Defect(Curve(NotFinite(Direction)))` sweeping a bar `w` each side round the D family
+  (D legs 0/1/6, D slant, V base; half turn of radius 2) at `w = 2`, the bar's inner edge on the arc's axis.
+- **Finding: already fixed on main.** PF3537 (a vertex on a half turn's axis stands at its place) and
+  sweep-review-5 FIX 1 (`bent::on_axis`: a section in the corner band of a bend's axis is refused `TightArc`
+  before the cut runs) removed the Defect. Census on main 80e0e45151 (sweep-review harness, D family and V base,
+  8 profiles, every start both ways, bars `2`, `2 +- 1e-9`, `2 +- 1e-6`, `2 +- 1e-3`: 2688 sweeps): 0 Defects;
+  every `R[-w, w]` bar from `2 - 1e-6` to `2 + 1e-6` refused `TightArc`; `2 +- 1e-3` builds exact (D slant
+  `2.001` refused `TightArc`, 2 D slant and 1 V base starts at `1.999` refused `MitresMeet`, as for other bars).
+  The 173 off-truth bodies of that census are the one-sided bars `[-0.8 w, w]`, the triangle, trapezium and holed
+  bars at `1.999` as much as at `2`: not this degeneracy (the pin builds the same 39.9128 for D legs 0
+  `R[-2, 0.8]` f0), so left to the sweep-wrong rows.
+- **Build or refuse.** The truth (the swept set's area times the height) is well defined at `w = 2`: Pappus,
+  `2 w (4 + 2 legs) + 4 pi w` (41.133, 49.133, 89.133). The pin (1dd23931a8 `kernel-solidcore::sweep`) refuses most
+  of these inputs ("SMLib's result is not a closed solid") and builds the rest short of the swept set (legs 1:
+  46.004; legs 6: 86.004; legs 0 `R[-2, 2]` at `+-1e-9`: 19.493). Building the bar on the axis through the cut
+  runs (an edge turning in place on a cut run, the walls' horn bend) goes past the pin: kept as the typed
+  `TightArc` refusal, a post-parity row suggested to the coordinator.
+- **Tests.** New `sweep::a_bar_on_the_d_s_bend_axis_is_refused_and_just_inside_builds` (D legs 0, 1, 6 forward and
+  back: `TightArc` at radius 2 for bars `2`, `2 +- 1e-9`; bar `1.999` builds check-clean, legs 6 to Pappus's volume
+  to 1e-9, legs 0 and 1, whose inner band runs over itself, to the harness's polygon-union truth to 1e-5).
+  Extends `a_bar_reaching_to_a_bends_axis_round_a_closed_path_is_refused` (legs 1 forward, V base back) to the legs
+  0 and 6 and both senses. No test removed. The pin has no test of this.
+- **Costs.** Test-only: no kernel code changed, no case changes cost.
+- sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs: the pin's bar on the D's
+  axis builds short of the swept set (above; volumes from the pin probe, truth by Pappus).
