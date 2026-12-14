@@ -20,6 +20,7 @@ mod corner_ball;
 mod corner_sliver;
 mod corner_spur;
 mod counterbore_off_axis;
+mod crack_band_end;
 mod crevice_frames;
 mod cross_bore;
 mod cross_proof;

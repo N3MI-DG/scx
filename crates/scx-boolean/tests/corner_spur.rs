@@ -58,7 +58,7 @@ fn other() -> Vec<[f64; 2]> {
     ]
 }
 
-fn area(p: &[[f64; 2]]) -> f64 {
+pub(crate) fn area(p: &[[f64; 2]]) -> f64 {
     let n = p.len();
     0.5 * (0..n)
         .map(|i| {
@@ -69,7 +69,7 @@ fn area(p: &[[f64; 2]]) -> f64 {
 }
 
 /// `p` clipped by the convex counter-clockwise polygon `by` (Sutherland-Hodgman).
-fn clipped(p: &[[f64; 2]], by: &[[f64; 2]]) -> Vec<[f64; 2]> {
+pub(crate) fn clipped(p: &[[f64; 2]], by: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let mut out = p.to_vec();
     for i in 0..by.len() {
         let (a, b) = (by[i], by[(i + 1) % by.len()]);
@@ -99,7 +99,7 @@ fn turned(v: Vec3) -> Vec3 {
 }
 
 /// The prism of `outline` over z -1..0, its frame turned and moved when `moved`.
-fn prism(outline: &[[f64; 2]], moved: bool) -> Brep {
+pub(crate) fn prism(outline: &[[f64; 2]], moved: bool) -> Brep {
     let doc = Document::default();
     let n = outline.len();
     let segs = (0..n)

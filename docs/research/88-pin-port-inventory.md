@@ -115692,6 +115692,38 @@ No added work where main already built (both new passes read only a two-use loop
 
 retries: none. slow-downs: none. sampled: none (the projected pcurves' gaps are certified by `write_pcurves_projecting`'s interval search). solidcore bugs: none new (the pin's volumes on these cases are PF3414's entries). pin-shape: none.
 
+## PF4211 as built (12-06, area-span-crack-1): both rims cut where a plane band ends at one place
+
+PF4177's probe (tri-sliver-review-1) left seven calls refused with `Defect(UndecidedSpan)`: every call on `crackw_f1.5` in place, and the reversed union and subtraction on `corners_f1.5` in place. In `crackw`, the box [0, 10] x [0, 1] sits under a prism whose lower side runs from (-5, 1 - d/2) to (10, 1 + d), with d = 1.5 zones. That side passes through the box's corner, so the crack is under the resolution from x = 0 to x = 10/1.5. The two walls' plane band (PF3261, PF3262) ends there. At that place the box's top edge leaves the other face, and the other's lower edge leaves the box's top. Stage 4 made the band end's point on the box's edge and the other's face only (`edge_end`): the other's lower edge stood 7.7e-18 past the reach. The other's rim crossing of the band-end line was then skipped as held by that point, but the point was never put on that rim. The piece read along the rim had no piece of it between its ends, so the piece was undecided at its middle, 5e-6 from the rim.
+
+- **`faceface::pairs`, band rims.** `plane_rulings` now gives each rim crossing with its edge and parameter (`RimCrossing`). Where a point this stage made holds a crossing, the point is put on that rim as well (`Index::add_edge`, the gap widened to the crossing), so both rims are cut at the band's end. Points from stage 3 are left as they are. There are no new constants and no retries. An earlier try read the end as an open end in `judge` (a point held by a face alone). It left `Defect(Piece)`, because the rim had no cut there, and was dropped.
+
+**Outcome** (probe grid, 807 calls; base = the PF4177 review's tip log). The 7 calls move from Defect to built and Full-clean. Every other call is unchanged. In place, the unions close the crack where it is under the resolution: one solid, a removal warned and recorded (volume off 3.33e-5 = the triangle 10/1.5 long and one zone high; bound 6.67e-5). Turned and moved, the crack is kept between two solids, Full-clean, as the pin keeps it in every frame (2 lumps, exact volume). The only Defects left in the grid are PF4210's sub-zone corners (`Defect(Build)`).
+
+**Still Full-unclean (FacesCross, `Exhausted`), same as main, none new:** crackw f3 and f10, turned and far, U and Ur. corners f1.5, turned and far, U and Ur. corners f3 and f10, every frame, U and Ur. corner_h0.4/1.5/6 f1.001 in place, I. The unions are the pin's result (2 lumps, exact volume). The two walls stay within the zone over a strip by the crack's tip, so the depth search cannot settle it piece by piece. That is a wedge under the resolution; PF4233 (filed) is to close it in any frame. The pin refuses the corner_h f1.001 intersections ("faces that bound no material").
+
+**Tests.** scx-boolean `crack_band_end` runs every call on both cases (in place; the crack turned and moved too). It checks the outlines' closed-form volumes, a removal recorded and warned within its bound where the union closes the crack, and a Full-clean check. `corner_spur`'s outline helpers are shared with it (`pub(crate)`).
+
+**Costs** (`instructions:u`, op run less a load-only run, min of 5 each; scx: test profile, one call per process; pin 22ba5d37ce release, same; M = millions):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| crackw f1.5 U | 11.3 (refused) | 14.1 | 418 |
+| crackw f1.5 S | 11.3 (refused) | 13.3 | 23.0 |
+| crackw f1.5 I | 11.3 (refused) | 13.7 | 22.7 |
+| crackw f1.5 Ur | 11.2 (refused) | 14.2 | 490 |
+| crackw f1.5 Sr | 11.2 (refused) | 13.5 | 22.6 |
+| corners f1.5 Ur | 15.4 (refused) | 18.6 | 413 |
+| corners f1.5 Sr | 15.4 (refused) | 18.1 | 22.3 |
+| crackw f3 U (unchanged) | 10.04 | 10.04 | - |
+| corners f3 U (unchanged) | 14.03 | 14.02 | - |
+
+No added work where main already built: the new step runs only where a plane band's rim crossing is already held by a point.
+
+Ledger: no pin function maps here. The pin keeps the crack, so this is scx's own band reading, and no key changed.
+
+retries: none. slow-downs: none. sampled: none. solidcore bugs: none new. pin-shape: none.
+
 ## PF4162 as built (12-14, display-ladder-3): the display ladder's cut round, scoped as the pin scopes it
 
 PF4133 left call 24 on the PF3866 body at 7.3x the pin. A second whole pass made up about 40% of
