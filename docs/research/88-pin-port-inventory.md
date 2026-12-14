@@ -119359,3 +119359,27 @@ As fixed:
 - No test removed.
 
 retries: none (the route is chosen up front). slow-downs: `thin_at_a_cap` reads the box of the cut (one pass over its pieces) for each lone side past the axis past a half turn. `covered` now runs only where that holds. The `axis_touch` order guard is two flags per dropped pair. sampled: none added; the wedge route keeps the existing `NurbsEdgeFoot` site, now reached only near a cap's zone. solidcore bugs: none new. pin-shape: none.
+
+## PF3544 fix round 2 (12-14, area-bend-past-1): the two bad-mass reads, the half turn's warnings
+
+Review of the PF3544 fix round left two questions.
+- **The two R->B rows** (100:5, plain frame, past by 1.2e-5, bends `pi + 0.01` and 3.5; main refused both, `SsiPair` unresolved at the axis). The bodies are true. Each side past the axis stands within the zone of the near side's start cap, so it turns as the wedge it adds (`thin_at_a_cap`, two `NurbsEdgeFoot` feet, warned). Full clean, testkit clean, 4 faces. Volume `1237.624570647065` and `1374.443487273255` against the truth `1237.624570647073` and `1374.443487273263`: 8e-12 off.
+  - The grid's `MASSERR` was the measure, not the body. `scx_mass::mass` gives up (`MassDefect::StepControl`) on the wedge's face at 1e-10 relative and tighter, in the plain frame only. The other three frames measure at 1e-10 or tighter. It meets 1e-9 (error 9.5e-9 and 2.1e-8). The grid's ladder stopped at 1e-10.
+  - The pin builds both (5 faces), `volume_at(1e-10)` `1237.6245706470602` and `1374.4434872732504`.
+  - The measure's limit there is a parity gap of scx-mass, outside this row (suggested row below).
+- **The 4 half-turn rows at 0.1** (2:1, `e` 0.1, a half turn exactly, four frames; census C->S). Main and the tip give the same body: the same faces and edges by kind, the same volume to the last digit. They give the same two warnings: `Sampled { owed: NurbsEdgeFoot }` on edges 5 and 6, in every frame. The census read main as C only because main's logs kept a warning count, not the kinds. The tip adds no sampled warning there.
+
+**Grid** (the reviewer's 480: sizes 2:1, 100:5, 3:0.1; four frames; `e` 1.2e-5, 1e-4, 1e-3, 0.1r, 0.5r; 8 bends past a half turn). Main is 78889433f1. Both sides are measured against one closed-form truth: main's test helper `lens_moment` is a midpoint sum about 1e-9 off, so the grid carries its own. Where the measure's ladder stops at 1e-10, the row is measured again at 1e-9.
+- C->C 192, R->C 189, R->S 46 (the two rows above among them), R->U 28, R->R 25;
+- no R->B, nothing worse than main.
+
+**Costs** (op only, instructions:u, best of 3, one pinned core, debug assertions off; the pin is a 22ba5d37ce release probe, plain frame):
+
+| case | main (refused) | tip (built) | pin (built) |
+|---|---|---|---|
+| 100:5, 1.2e-5, `pi + 0.01` | 1061904384 | 220216057 | 3434556571 |
+| 100:5, 1.2e-5, 3.5 | 1148341952 | 259219146 | 3424555499 |
+
+**Tests.** New: `sweep::a_large_bends_far_side_just_past_a_half_turn_by_just_over_the_zone_is_true`. It covers both bends in all four frames: Full, testkit clean, warned per record, nothing removed, and the true volume, with the measure's ladder going on to 1e-9. It takes about 26 s in the test profile. No test removed.
+
+retries: none. slow-downs: none (test only). sampled: none new (the wedge's existing `NurbsEdgeFoot` site). solidcore bugs: none. pin-shape: none.
