@@ -78,7 +78,7 @@ fn the_two_sides_of_a_bend_past_its_axis_touch_only_at_the_apex() {
     ] {
         let (far, fe) = turned(arch(0.5, 1.0), axis, u);
         for [(x, xe), (y, ye)] in [[(&near, &ne), (&far, &fe)], [(&far, &fe), (&near, &ne)]] {
-            let Some(Intersection::Pieces { curves, points }) = apart(x, xe, y, ye, TOL) else {
+            let Some(Intersection::Pieces { curves, points }) = at_poles(x, xe, y, ye, TOL) else {
                 panic!("not solved")
             };
             assert!(curves.is_empty(), "{curves:?}");
@@ -93,21 +93,27 @@ fn the_two_sides_of_a_bend_past_its_axis_touch_only_at_the_apex() {
 fn a_far_side_that_keeps_off_the_axis_is_apart() {
     let (near, ne) = turned(arch(0.0, 0.5), Vec3::Y, [0.0, FRAC_PI_2]);
     let (far, fe) = turned(arch(0.75, 1.0), Vec3::Y, [0.0, FRAC_PI_2]);
-    assert_eq!(apart(&near, &ne, &far, &fe, TOL), Some(Intersection::Empty));
+    assert_eq!(
+        at_poles(&near, &ne, &far, &fe, TOL),
+        Some(Intersection::Empty)
+    );
 }
 
+/// Walls on one another (the arch is symmetric about the axis, so its two halves are one
+/// meridian curve) where the turns overlap round the axis: not taken (the pairs along the
+/// shared stretch pass [`MOST_PAIRS`]).
 #[test]
-fn turns_that_overlap_round_the_axis_are_not_taken() {
+fn walls_on_one_another_where_the_turns_overlap_are_not_taken() {
     let (near, ne) = turned(arch(0.0, 0.5), Vec3::Y, [0.0, FRAC_PI_2]);
     let (far, fe) = turned(arch(0.5, 1.0), Vec3::Y, [0.0, 3.5]);
-    assert_eq!(apart(&near, &ne, &far, &fe, TOL), None);
+    assert_eq!(at_poles(&near, &ne, &far, &fe, TOL), None);
 }
 
 #[test]
 fn revolutions_on_two_axes_are_not_taken() {
     let (near, ne) = turned(arch(0.0, 0.5), Vec3::Y, [0.0, FRAC_PI_2]);
     let (far, fe) = turned(arch(0.5, 1.0), Vec3::new(0.0, 1.0, 1e-3), [0.0, FRAC_PI_2]);
-    assert_eq!(apart(&near, &ne, &far, &fe, TOL), None);
+    assert_eq!(at_poles(&near, &ne, &far, &fe, TOL), None);
 }
 
 /// `g` moved by `d`.
@@ -133,7 +139,7 @@ fn sides_reaching_the_axis_at_two_heights_are_apart() {
         [0.0, FRAC_PI_2],
     );
     for [(x, xe), (y, ye)] in [[(&near, &ne), (&far, &fe)], [(&far, &fe), (&near, &ne)]] {
-        assert_eq!(apart(x, xe, y, ye, TOL), Some(Intersection::Empty));
+        assert_eq!(at_poles(x, xe, y, ye, TOL), Some(Intersection::Empty));
     }
 }
 
@@ -147,5 +153,69 @@ fn a_side_that_comes_within_reach_of_the_axis_without_a_pole_is_not_taken() {
         Vec3::Y,
         [0.0, FRAC_PI_2],
     );
-    assert_eq!(apart(&near, &ne, &far, &fe, TOL), None);
+    assert_eq!(at_poles(&near, &ne, &far, &fe, TOL), None);
+}
+
+/// A lens about the axis through `(15, 0, 20)` along `y` in the plane `z = 20`: a cubic from
+/// the pole `(15, 0)` to the pole `(15, 9)` bulging to `15 + bulge` (each pole on the axis).
+fn lens(bulge: f64) -> NurbsCurve<3> {
+    NurbsCurve::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [15.0, 0.0, 20.0],
+            [15.0 + bulge, 3.0, 20.0],
+            [15.0 + bulge, 6.0, 20.0],
+            [15.0, 9.0, 20.0],
+        ],
+        None,
+    )
+    .unwrap()
+}
+
+/// PF3544: a circle across a bend's axis sweeps a spindle; the near side's wall and the far
+/// side's (the lens past the axis) meet only at the two poles, whether the turns are apart
+/// round the axis or overlap there (the far wall inside the near one: its bulge half the
+/// near one's at every height). (A crossing so shallow that the walls stay within the
+/// tolerance of the axis along a stretch of it is a band, not a touch: not taken.)
+#[test]
+fn the_two_walls_of_a_lens_across_the_axis_touch_only_at_its_two_poles() {
+    let poles = [Point3::new(15.0, 0.0, 20.0), Point3::new(15.0, 9.0, 20.0)];
+    for bulge in [10.0, 1.0] {
+        let (near, ne) = turned(lens(-bulge), Vec3::Y, [0.0, FRAC_PI_2]);
+        for u in [[0.0, FRAC_PI_2], [0.0, 3.5], [FRAC_PI_2, PI]] {
+            let (far, fe) = turned(lens(0.5 * bulge), Vec3::Y, u);
+            for [(x, xe), (y, ye)] in [[(&near, &ne), (&far, &fe)], [(&far, &fe), (&near, &ne)]] {
+                let Some(Intersection::Pieces { curves, points }) = at_poles(x, xe, y, ye, TOL)
+                else {
+                    panic!("not solved: bulge {bulge}, far over {u:?}")
+                };
+                assert!(curves.is_empty(), "{curves:?}");
+                assert_eq!(points.len(), 2, "bulge {bulge}, far over {u:?}: {points:?}");
+                for p in &points {
+                    assert!(poles.iter().any(|q| p.point.distance(*q) <= 1e-12), "{p:?}");
+                    assert_eq!(p.contact, Contact::Tangent);
+                }
+            }
+        }
+    }
+}
+
+/// Two lenses whose meridians cross off the axis (the far one bulging past the near one
+/// where the turns overlap) meet along a circle: not taken.
+#[test]
+fn lenses_crossing_off_the_axis_are_not_taken() {
+    let (near, ne) = turned(lens(-1.0), Vec3::Y, [0.0, FRAC_PI_2]);
+    let far = NurbsCurve::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [15.0, 0.0, 20.0],
+            [17.0, 3.0, 20.0],
+            [15.2, 6.0, 20.0],
+            [15.0, 9.0, 20.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let (far, fe) = turned(far, Vec3::Y, [0.0, 3.5]);
+    assert_eq!(at_poles(&near, &ne, &far, &fe, TOL), None);
 }

@@ -35,7 +35,7 @@
 //! walls are surfaces of revolution; a run of segments the sweep joins (PF2617) revolves as
 //! one wall on each side of the cut, its parts there found by the cut's sources.
 
-use core::f64::consts::{FRAC_PI_2, PI};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_brep::FaceId;
 use scx_brep::op::Cx;
@@ -636,7 +636,29 @@ fn sides(
         // past a half turn a lone bend's fin under the zone is gone too: it lies within its
         // reach of the axis wherever it turns (PF3400)
         let thin = lone && bend.reach - bend.radius < zone;
-        let fin = if near || !(lone || end) || (turn >= PI && !thin) {
+        // PF3544: past a half turn the side past the axis of a lone bend, where the near
+        // side mirrored covers it ([`covered`]), lies inside the near side over the first
+        // `turn - pi` of its turn (turned by `t` it stands in the half plane `t + pi`, the
+        // near side's at `t - pi`): only its last `2 pi - turn`, from the near side's end
+        // cap round to its start cap, adds material. It is turned over that wedge alone, as
+        // a closed fin is, its caps face to face inside the near side's, and is gone where
+        // that wedge is thinner than the resolution (`Fin::of` at the wedge's angle). Turned
+        // whole, its overlap with the near side met it at the poles of a shallow lens, which
+        // the union refused, and near a whole turn its own revolve refused (`Refusal::Turn`).
+        // perf: one planar difference per such side ([`covered`])
+        let wedge = !near && lone && (PI..TAU).contains(&turn) && covered(&mapped, &cut, res, cx)?;
+        let fin = if wedge {
+            match Fin::of(
+                &cut,
+                TAU - turn,
+                (centre - Point3::ORIGIN).length(),
+                (zone, lone),
+            )? {
+                gone @ Fin::Gone(_) => gone,
+                // its caps lie in the near side's planes: no crevice to close
+                Fin::Closed(_) | Fin::Stands => Fin::Stands,
+            }
+        } else if near || !(lone || end) || (turn >= PI && !thin) {
             Fin::Stands
         } else {
             Fin::of(&cut, turn, (centre - Point3::ORIGIN).length(), (zone, lone))?
@@ -659,7 +681,7 @@ fn sides(
         {
             return Err(tight());
         }
-        let closed = matches!(fin, Fin::Closed(_));
+        let closed = wedge || matches!(fin, Fin::Closed(_));
         // PF3400: the near side of a lone bend whose circle crosses its axis by under the
         // zone keeps the whole circle (the cut reads the lens as on the axis): cut it off
         // perf: the lens cut and the exact spindle pieces it leads to about double the op of
