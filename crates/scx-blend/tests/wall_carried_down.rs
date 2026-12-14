@@ -1,0 +1,493 @@
+// Written for solidcorex. Apache-2.0.
+//! Row PF3898: the pin's `wall_carried_down` tests (#30079, solidcraft#29160, point 1 of
+//! #24512). A round on the top edges of an arm that run tangentially into the foot of a
+//! taller cylinder standing on the arm's top, its contact line still under the cylinder
+//! where the edge touching it ends.
+//!
+//! The body: a cylinder of radius 42 about the z axis, 5 tall, with an arm 2 tall along +x
+//! (to x = 60) whose side walls y = +-39 join the cylinder on concave arcs of radius 10,
+//! centred at A = (sqrt(303), +-49) (|A| = 52 = 42 + 10), touching it at T = 42 A / 52. The
+//! round runs on under the cylinder and ends where it meets the cylinder's wall carried on
+//! down through it (`crease::turned_end_wall`).
+//!
+//! The removed volume, as the pin's tests have it: with `d` the distance in from the edge and
+//! `h(d) = r - sqrt(2 r d - d^2)` the height the round takes off, over the arc (about A, at
+//! `rho = 10 + d`) the band outside the cylinder ends at
+//! `d*(phi) = min(r, -A.e - sqrt((A.e)^2 - |A|^2 + 42^2) - 10)` along `e = (cos phi, sin phi)`,
+//! and the arc's part is the integral over `phi` of `H(d*)`, `H(d)` the integral of
+//! `h(x) (10 + x)` from 0 to `d`; along the straight edge the band outside the cylinder at `x`
+//! ends at `min(r, 39 - sqrt(42^2 - x^2))`, the integral over `x` of `G(that)`, `G(d)` the
+//! integral of `h` from 0 to `d`. At radius 1 that is 9.515955459281, which the kernel case
+//! `24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc` derives in closed form.
+//!
+//! Not ported: the pin's `a_round_under_a_taller_wall_keeps_its_touch_point_inside_the_wedge`
+//! reads the pin's own plan (the wedge and the local models at the touch point), which scx
+//! does not build: the region's Boolean is the whole construction here. The pin's second body,
+//! `arm_under_a_wall_turning_at_the_touch_point` (the wall's outline turning onto an arc of
+//! radius 30 at the touch point, so the touch point is a vertex of four edges), is refused
+//! here (`Unrolled ... Chain`) and left out of the placements test; nor is the straight
+//! edge picked alone (`CapShort`), which the pin carries on along the arc.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::Scope;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+const R_BIG: f64 = 42.0;
+const RC: f64 = 10.0;
+const HALF: f64 = 39.0;
+const LEN: f64 = 60.0;
+const TOP: f64 = 2.0;
+const TALL: f64 = 5.0;
+
+/// The +y arc's centre A = (sqrt(303), 49) and the touch point T = 42 A / 52.
+fn centre_touch() -> ([f64; 2], [f64; 2]) {
+    let ax = ((R_BIG + RC) * (R_BIG + RC) - (HALF + RC) * (HALF + RC)).sqrt();
+    let c = [ax, HALF + RC];
+    (
+        c,
+        [c[0] * R_BIG / (R_BIG + RC), c[1] * R_BIG / (R_BIG + RC)],
+    )
+}
+
+fn angle(c: [f64; 2], p: [f64; 2]) -> f64 {
+    fmath::atan2(p[1] - c[1], p[0] - c[0])
+}
+
+fn p2(x: [f64; 2]) -> Point2 {
+    Point2::new(x[0], x[1])
+}
+
+fn on_circle(c: [f64; 2], radius: f64, a: f64) -> [f64; 2] {
+    let (s, co) = fmath::sin_cos(a);
+    [c[0] + radius * co, c[1] + radius * s]
+}
+
+/// The arm's outline from the -y touch point round to the +y one: the two concave arcs, the
+/// side walls and the end.
+fn arm_front() -> Vec<Segment> {
+    let (c, t) = centre_touch();
+    let (lc, lt) = ([c[0], -c[1]], [t[0], -t[1]]);
+    vec![
+        Segment::Arc {
+            centre: p2(lc),
+            start: p2(lt),
+            end: p2([c[0], -HALF]),
+            sense: Sense::Reversed,
+        },
+        Segment::line(p2([c[0], -HALF]), p2([LEN, -HALF])),
+        Segment::line(p2([LEN, -HALF]), p2([LEN, HALF])),
+        Segment::line(p2([LEN, HALF]), p2([c[0], HALF])),
+        Segment::Arc {
+            centre: p2(c),
+            start: p2([c[0], HALF]),
+            end: p2(t),
+            sense: Sense::Reversed,
+        },
+    ]
+}
+
+fn extruded(outline: Vec<Segment>, place: &Frame, height: f64) -> Brep {
+    let doc = Document::default();
+    let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, place, Span::new(mm(0.0), mm(height)), &doc)
+        .unwrap()
+        .body
+}
+
+/// The pin's `arm_under_a_cylinder_proud_by`, placed by `place`: the cylinder's radius
+/// `proud` more than the arm's back arc, so a few microns proud (or shy) its wall misses the
+/// vertex where the arm's arc touches it by that much, as walls drawn in separate sketches
+/// miss theirs.
+fn arm_under_a_cylinder_proud_by(proud: f64, place: &Frame) -> Brep {
+    let (_, t) = centre_touch();
+    let mut outline = arm_front();
+    outline.push(Segment::Arc {
+        centre: p2([0.0, 0.0]),
+        start: p2(t),
+        end: p2([t[0], -t[1]]),
+        sense: Sense::Forward,
+    });
+    let arm = extruded(outline, place, TOP);
+    let doc = Document::default();
+    let cylinder = made::cylinder(place, mm(R_BIG + proud), mm(TALL), &doc)
+        .unwrap()
+        .body;
+    with_cx(|cx| boolean(&arm, &cylinder, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// The edge of `b` nearest `at`.
+fn nearest_edge(b: &Brep, at: Point3) -> EdgeId {
+    nearest_edge_within(b, at, 1e-6)
+}
+
+/// The edge of `b` nearest `at`, its samples within `within` of it.
+fn nearest_edge_within(b: &Brep, at: Point3, within: f64) -> EdgeId {
+    let gap = |e: &scx_brep::Edge<'_>| {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return f64::INFINITY;
+        };
+        (0..=4096).fold(f64::INFINITY, |least, i| {
+            let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 4096.0;
+            least.min((curve.point(t) - at).length())
+        })
+    };
+    let (e, d) = b
+        .edges()
+        .map(|e| (e.id(), gap(&e)))
+        .min_by(|x, y| x.1.total_cmp(&y.1))
+        .unwrap();
+    assert!(d < within, "no edge near {at:?}: {d}");
+    e
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The arm's +y top arc (to T) and its straight top edge, placed by `place`.
+fn arc_and_line(b: &Brep, place: &Frame) -> [EdgeId; 2] {
+    let (c, t) = centre_touch();
+    let at = |q: [f64; 2]| place.to_world(Point3::new(q[0], q[1], TOP));
+    let arc = nearest_edge(b, at(on_circle(c, RC, 0.5 * (-PI / 2.0 + angle(c, t)))));
+    let line = nearest_edge(b, at([0.5 * (c[0] + LEN), HALF]));
+    [arc, line]
+}
+
+fn ask(edges: &[EdgeId], r: f64) -> BlendAsk {
+    BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }
+}
+
+fn rounded(b: &Brep, edges: &[EdgeId], r: f64) -> Brep {
+    let out = with_cx(|cx| blend(b, &[ask(edges, r)], cx))
+        .unwrap()
+        .done
+        .body;
+    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+    assert!(report.list.is_empty(), "{report:?}");
+    out
+}
+
+/// The removed volume of the module docs at radius `r`.
+fn closed_form(r: f64) -> f64 {
+    let (c, t) = centre_touch();
+    let i_sqrt = |y: f64| {
+        let q = (r * r - y * y).max(0.0).sqrt();
+        0.5 * (y * q + r * r * fmath::asin((y / r).clamp(-1.0, 1.0)))
+    };
+    let f = |y: f64| {
+        let q = (r * r - y * y).max(0.0).sqrt();
+        r * ((RC + r) * y - y * y / 2.0) - ((RC + r) * i_sqrt(y) + q * q * q / 3.0)
+    };
+    let g = |y: f64| r * y - i_sqrt(y);
+    let simpson = |from: f64, to: f64, h: &dyn Fn(f64) -> f64| {
+        let steps = 4000_u32;
+        let mut sum = 0.0;
+        for i in 0..=steps {
+            let x = from + (to - from) * f64::from(i) / f64::from(steps);
+            let weight = if i == 0 || i == steps {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            sum += weight * h(x);
+        }
+        (to - from).abs() / f64::from(steps) / 3.0 * sum
+    };
+    let depth = |phi: f64| {
+        let (s, co) = fmath::sin_cos(phi);
+        let along = c[0] * co + c[1] * s;
+        let disc = along * along - (c[0] * c[0] + c[1] * c[1] - R_BIG * R_BIG);
+        if disc <= 0.0 {
+            r
+        } else {
+            (-along - disc.sqrt() - RC).clamp(0.0, r)
+        }
+    };
+    let over_arc = simpson(-PI / 2.0, angle(c, t), &|phi| f(r) - f(r - depth(phi)));
+    // along the straight edge: under the cylinder up to x = sqrt(42^2 - (39 - r)^2)
+    let out = (R_BIG * R_BIG - (HALF - r) * (HALF - r)).sqrt();
+    if out <= c[0] {
+        return over_arc + (1.0 - PI / 4.0) * r * r * (LEN - c[0]);
+    }
+    let under = simpson(c[0], out, &|x| {
+        let d = (HALF - (R_BIG * R_BIG - x * x).max(0.0).sqrt()).clamp(0.0, r);
+        g(r) - g(r - d)
+    });
+    over_arc + under + (1.0 - PI / 4.0) * r * r * (LEN - out)
+}
+
+/// The pin's
+/// `a_round_whose_contact_line_stays_under_the_taller_wall_past_the_last_edge_ends_on_it`:
+/// the round of radius 1 on the arc and the straight edge runs on under the cylinder for
+/// 21.97 degrees about A, more than the arc's 19.56; its contact line on the top comes out
+/// from under the cylinder 0.48 along the straight edge. The arc's region and the straight
+/// edge's are both taken less the cylinder's solid (`crease::carry_wall_on`).
+///
+/// The pin's second half, the straight edge picked alone (carried on along the arc to the
+/// touch point, the same round), is not taken here: scx answers `CapShort` there, as before.
+#[test]
+fn a_round_whose_contact_line_stays_under_the_taller_wall_past_the_last_edge_ends_on_it() {
+    let want = closed_form(1.0);
+    assert!((want - 9.515_955_459_281).abs() < 1e-6, "{want}");
+    let body = arm_under_a_cylinder_proud_by(0.0, &Frame::WORLD);
+    let edges = arc_and_line(&body, &Frame::WORLD);
+    let out = rounded(&body, &edges, 1.0);
+    let removed = vol(&body) - vol(&out);
+    assert!((removed - want).abs() < 1e-6, "{removed} against {want}");
+    // the two rounds and the cylinder's wall carried down beside them
+    assert_eq!(out.faces().count(), body.faces().count() + 2);
+}
+
+/// The pin's `a_round_whose_contact_line_comes_out_within_the_touching_edge_is_the_executives_own`:
+/// at radius 0.5 the contact line comes out from under the cylinder on the arc (y = 38.5 at
+/// x = 16.79, short of the arc's end at 17.41), so only the arc's region meets the cylinder's
+/// solid; the band along the straight edge is whole. Also at 0.3, which was built before (the
+/// rail on the arm's top clear of the cylinder at the arc's end).
+#[test]
+fn a_round_whose_contact_line_comes_out_within_the_touching_edge_is_the_executives_own() {
+    let body = arm_under_a_cylinder_proud_by(0.0, &Frame::WORLD);
+    let before = vol(&body);
+    let edges = arc_and_line(&body, &Frame::WORLD);
+    for r in [0.5, 0.3] {
+        let want = closed_form(r);
+        let out = rounded(&body, &edges, r);
+        let removed = before - vol(&out);
+        assert!(
+            (removed - want).abs() < 1e-9,
+            "r {r}: {removed} against {want}"
+        );
+        assert_eq!(out.faces().count(), body.faces().count() + 2, "r {r}");
+    }
+}
+
+/// The pin's `a_round_under_a_taller_wall_builds_wherever_the_part_is_placed`: the body turned
+/// about the cylinder's axis and moved, at twelve placements, every one built and valid,
+/// taking off the closed form's 9.515955459281 to 1e-6.
+#[test]
+fn a_round_under_a_taller_wall_builds_wherever_the_part_is_placed() {
+    let want = closed_form(1.0);
+    for i in 0..12_u32 {
+        let turn = 0.1 + 0.27 * f64::from(i);
+        let (s, c) = fmath::sin_cos(turn);
+        let shift = Point3::new(
+            3.7 * f64::from(i % 5) - 7.1,
+            2.3 * f64::from(i % 7) - 5.3,
+            0.9 * f64::from(i % 3),
+        );
+        let place = Frame::new(shift, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+        let body = arm_under_a_cylinder_proud_by(0.0, &place);
+        let edges = arc_and_line(&body, &place);
+        let removed = vol(&body) - vol(&rounded(&body, &edges, 1.0));
+        assert!((removed - want).abs() < 1e-6, "placement {i}: {removed}");
+    }
+}
+
+/// The pin's `a_round_under_a_taller_wall_that_misses_the_touch_vertex_by_microns_builds`: the
+/// cylinder's radius 3e-6 more, then less, than the arm's back arc, as on the reporter's part
+/// (walls drawn in separate sketches): the round builds, valid, its removed volume the closed
+/// form's to within what 3e-6 of wall moves it.
+#[test]
+fn a_round_under_a_taller_wall_that_misses_the_touch_vertex_by_microns_builds() {
+    for proud in [3e-6, -3e-6] {
+        let body = arm_under_a_cylinder_proud_by(proud, &Frame::WORLD);
+        let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full)).unwrap();
+        assert!(report.list.is_empty(), "proud {proud}: {report:?}");
+        let edges = arc_and_line(&body, &Frame::WORLD);
+        let removed = vol(&body) - vol(&rounded(&body, &edges, 1.0));
+        assert!(
+            (removed - 9.515_955_459_281).abs() < 1e-4,
+            "proud {proud}: {removed}"
+        );
+    }
+}
+
+/// The pin's `a_round_under_a_taller_wall_that_runs_out_of_fuel_says_so`: a budget that runs
+/// out while the round is built is told so, wherever it runs out: every limit gives the
+/// round or [`ErrorKind::Exhausted`], never a size refusal. The limits double from 1000
+/// units until the round builds.
+#[test]
+fn a_round_under_a_taller_wall_that_runs_out_of_fuel_says_so() {
+    let body = arm_under_a_cylinder_proud_by(0.0, &Frame::WORLD);
+    let edges = arc_and_line(&body, &Frame::WORLD);
+    let (mut out, mut limit) = (0, 1000_u64);
+    loop {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_budget(limit),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match blend(&body, &[ask(&edges, 1.0)], &mut cx) {
+            Ok(_) => break,
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "limit {limit}: {e:?}");
+                out += 1;
+            }
+        }
+        assert!(limit < 1 << 40, "no limit builds the round");
+        limit *= 2;
+    }
+    assert!(out > 0);
+}
+
+/// The arm (the arm's outline closed by its back arc on the 42 circle) with `wall` stood on
+/// it (union), in world placement.
+fn arm_with(wall: &Brep) -> Brep {
+    let (_, t) = centre_touch();
+    let mut outline = arm_front();
+    outline.push(Segment::Arc {
+        centre: p2([0.0, 0.0]),
+        start: p2(t),
+        end: p2([t[0], -t[1]]),
+        sense: Sense::Forward,
+    });
+    let arm = extruded(outline, &Frame::WORLD, TOP);
+    with_cx(|cx| boolean(&arm, wall, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// A D-shaped wall: the 42 cylinder from `a0` (degrees) round to 250 degrees, closed by its
+/// tangent at `a0` running 3 on clockwise and the line back to 250 degrees. The plane stands
+/// over part of the band where the round meets the cylinder's solid near the touch point.
+fn d_wall(a0: f64) -> Brep {
+    let a0 = a0 * PI / 180.0;
+    let p0 = on_circle([0.0, 0.0], R_BIG, a0);
+    let (s, c) = fmath::sin_cos(a0);
+    let q = [p0[0] + 3.0 * s, p0[1] - 3.0 * c];
+    let w = on_circle([0.0, 0.0], R_BIG, 250.0 * PI / 180.0);
+    extruded(
+        vec![
+            Segment::line(p2(q), p2(p0)),
+            Segment::Arc {
+                centre: p2([0.0, 0.0]),
+                start: p2(p0),
+                end: p2(w),
+                sense: Sense::Forward,
+            },
+            Segment::line(p2(w), p2(q)),
+        ],
+        &Frame::WORLD,
+        TALL,
+    )
+}
+
+fn cylinder_wall(radius: f64, tall: f64) -> Brep {
+    let doc = Document::default();
+    made::cylinder(&Frame::WORLD, mm(radius), mm(tall), &doc)
+        .unwrap()
+        .body
+}
+
+/// Row PF3898's wall guard (12-14): the cylinder face at the touch point is taken as the wall
+/// only where it covers every angle about its axis at which the round's region meets its
+/// solid. A D-wall (the 42 cylinder running on as its tangent plane from `a0`) has a plane
+/// over part of that band: taking the whole cylinder's solid undercut the plane (5e-3 mm3 over
+/// the truth at a0 68.5, r 0.5 and 1), so the end is refused until the wall's real foot is
+/// carried (row PF4003; the pin builds 9.510652280 at a0 68.5, r 1).
+#[test]
+fn a_round_whose_wall_runs_on_as_a_plane_over_the_band_is_refused() {
+    for a0 in [68.5, 67.0] {
+        let body = arm_with(&d_wall(a0));
+        let edges = arc_and_line(&body, &Frame::WORLD);
+        for r in [0.5, 1.0] {
+            let got = with_cx(|cx| blend(&body, &[ask(&edges, r)], cx));
+            let Err(e) = got else {
+                panic!("a0 {a0} r {r}: built");
+            };
+            assert_eq!(e.kind(), ErrorKind::Unsupported, "a0 {a0} r {r}: {e:?}");
+        }
+    }
+}
+
+/// Row PF3898's wall guard (12-14): a cylinder of radius 41.9 stands inside the arm's back arc,
+/// so the face at the touch point is the arm's own side face (0 to 2 high): no wall stands
+/// over the band there, and the round under the open ring top is refused, not cut short.
+#[test]
+fn a_round_whose_end_face_is_the_arms_own_side_is_refused() {
+    let body = arm_with(&cylinder_wall(41.9, TALL));
+    let edges = arc_and_line(&body, &Frame::WORLD);
+    for r in [0.5, 1.0] {
+        let got = with_cx(|cx| blend(&body, &[ask(&edges, r)], cx));
+        let Err(e) = got else {
+            panic!("r {r}: built");
+        };
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "r {r}: {e:?}");
+    }
+}
+
+/// Row PF3898's wall guard (12-14) keeps the whole walls: a taller cylinder (50 high) takes off
+/// the closed form's 9.515955459281 at radius 1, and cylinders a little wider than the back
+/// arc (42.05, 42.1, 42.3, the round's end crossing the wall) still build, valid.
+#[test]
+fn a_round_under_a_whole_cylinder_wall_still_builds_with_the_guard() {
+    let body = arm_with(&cylinder_wall(R_BIG, 50.0));
+    let edges = arc_and_line(&body, &Frame::WORLD);
+    let removed = vol(&body) - vol(&rounded(&body, &edges, 1.0));
+    assert!((removed - closed_form(1.0)).abs() < 1e-6, "{removed}");
+    let (c, t) = centre_touch();
+    let at = |q: [f64; 2]| Point3::new(q[0], q[1], TOP);
+    for rw in [42.05, 42.1, 42.3] {
+        let body = arm_with(&cylinder_wall(rw, TALL));
+        // the arc's point a quarter of the way along, clear of the wider wall (the arc's
+        // samples there are 1e-3 apart)
+        let arc = on_circle(c, RC, -PI / 2.0 + 0.25 * (angle(c, t) + PI / 2.0));
+        let edges = [
+            nearest_edge_within(&body, at(arc), 1e-3),
+            nearest_edge(&body, at([0.5 * (c[0] + LEN), HALF])),
+        ];
+        for r in [0.5, 1.0] {
+            let out = rounded(&body, &edges, r);
+            assert!(vol(&out) < vol(&body), "rw {rw} r {r}");
+        }
+    }
+}

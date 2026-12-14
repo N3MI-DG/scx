@@ -335,4 +335,5 @@ mod u_rim_roll_on;
 mod unequal_join_chain;
 mod unequal_turn;
 mod vertex_chamfer;
+mod wall_carried_down;
 mod zero_speed_spine;

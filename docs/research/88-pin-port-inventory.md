@@ -112005,6 +112005,54 @@ Check lines:
 - solidcore bugs: the pin is short on the big side at 290-294 (247.4 at 290 against 274.6); it
   errors from 295 to 305; on the small side it builds about 76-81 against 137-143.
 
+## PF3898 as built (12-14)
+
+**What.** The pin's #30079 (solidcraft#29160, point 1 of #24512; with #30567), `wall_carried_down`: a round on an arm's top edges that run tangentially into the foot of a taller cylinder standing on the arm's top, its contact line still under the cylinder where the touching edge ends. The pin builds `F = B - (R \ P)`: the round `R` taken on the body cut down to the face, less the wall's foot `P` carried down, with wedges built on local models at the touch points. scx refused it (`BL16: blend_unrolled NotPlane`): a turned round's end on a curved end face was not taken.
+
+**In scx.** In the crease trim (`crease.rs`), a turned round whose end face is a cylinder along the turn's axis now ends there (`turned_end_wall`, `crease_end::EndWall::turned`). The turn stops on the plane through the axis at the vertex, and the region is taken less the cylinder's solid. The end section must lie in the solid, except for the edge's point, which may touch the surface (the tangent end). A circle about the turn's axis meets that disc in one arc, so on every circle the region keeps exactly its part before the wall, the wall carried down through it. Where the wall still covers the section at the arc's other end (radius 1), the straight round that the chain runs on into there is taken less the same solid (`carry_wall_on`). This holds only where every line of that region runs away from the wall's axis (`EndWall::moves_off`), so the solid takes only the part next to the vertex. The pin's wedges, local models, lowered body and foot prism are all this one region Boolean in scx. Ledger: the 44 `wall_carried_down` rows (both crates) are now replaced or partial.
+
+**Not taken** (each still refused, as before): the straight edge picked alone, which the pin carries on along the arc (`CapShort`); a wall outline that turns at the touch point, the pin's `arm_under_a_wall_turning_at_the_touch_point`, where the touch point is a vertex of four edges (`Unrolled ... Chain`).
+
+**Tests.** `wall_carried_down.rs` ports five of the pin's six tests:
+- `..._stays_under_the_taller_wall_past_the_last_edge_ends_on_it` at r 1: the closed form 9.515955459281 to 1e-6, and the Full check.
+- `..._comes_out_within_the_touching_edge_...` at r 0.5 and 0.3: closed form to 1e-9.
+- `..._builds_wherever_the_part_is_placed`: 12 placements, the cylinder body only.
+- `..._misses_the_touch_vertex_by_microns_builds`: +-3e-6, to 1e-4.
+- `..._runs_out_of_fuel_says_so`: every budget gives the round or `Exhausted`.
+
+Not ported: `..._keeps_its_touch_point_inside_the_wedge`, which reads the pin's own wedge plan. Measured: r 1 removes 9.51595545928 and r 0.5 removes 2.40479173362, each within 2e-12 of the closed form.
+
+Check lines: sampled: none (exact planes, cylinder, torus; the Boolean certifies the sections). retries: none. slow-downs: one more Boolean per region at such an end (two at radius 1), and only where the end was refused before. pin-shape: none. solidcore bugs: none.
+
+**Cost** (instructions:u, one core, the op alone, the pin at its own tree on the same case; main refused this case, so there is no main cell):
+
+| case | pin | scx | scx/pin |
+|---|---|---|---|
+| fillets `24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5` | 7.376 G | 3.180 G | 0.43 |
+
+**Wall guard (12-14 ruling, review fix).** The review found two ends the first cut took on a face that is not the whole wall: a D-wall (the 42 cylinder running on as its tangent plane from 42∠a0 for 3 mm) built 5.4e-3 mm3 over truth at a0 68.5, r 1 (the infinite cylinder's solid undercut the plane), and a cylinder of radius 41.9 inside the arm's back arc, where the face at the touch point is the arm's own side face (0 to 2 high), built 0.128 under truth at r 1. Now `turned_end_wall` takes the face `g` as the wall only where it covers every angle about its axis at which the round's region meets the solid (`EndWall::covers_turn`), and `carry_wall_on` asks the same of the straight round it carries the wall onto (`EndWall::covers_hull`); else the end is refused as before (`NotPlane` on `g`, `Crowded` at the far vertex). The face's angles are its uv extent read through the cylinder's angle (`crease_end::WallCover`). The region's angles are found exactly: its projection along the axis is an annular sector about the turn's centre (or the convex hull of the straight round's section run along its edge), and the extremes of the angle over its part in the disc lie at the sector's corners, where the circle crosses its arcs and sides, and where a line from the axis touches an arc; an arc of half a turn or more needs a face all round. The pin builds the D-wall (9.510652280 at a0 68.5, r 1; 9.515551573 at 67°) by carrying the wall's real foot: row PF4003.
+
+Probes (the review's, against the same numeric truth, which reads 6.8e-5 over the closed form at r 1; branch before the guard / after):
+
+| case | before | after |
+|---|---|---|
+| wall cylinder 42, r 0.3 to 1.9 (10 radii) | built | built, identical volumes, Full clean |
+| taller walls 2.5, 3, 50 (r 1) | built 9.515955459 | identical |
+| walls 1.5, 2 and no wall (r 1, 0.5) | built (no wall over the top) | identical |
+| crossing ends rw 42.05, 42.1, 42.3 (r 0.5, 1) | built | identical |
+| tilted 3D placement (r 1, 0.5) | built | identical |
+| splits [0.2, 0.4] (r 1, 1.5) | built | identical |
+| D-wall a0 68.5 (r 0.5, 1) | built +2.7e-4, +5.4e-3 over truth | refused NotPlane |
+| D-wall a0 67 (r 0.5, 1) | built +1.5e-5, +4.7e-4 | refused NotPlane |
+| D-wall a0 66, 4 long (r 0.5 / r 1) | built at truth / +8.8e-5 | built identical / refused NotPlane |
+| rw 41.9 (r 1 / r 0.5) | built -0.128 under truth / refused RibNeedsGeneral | refused NotPlane / unchanged |
+| splits [0.2], [0.1, 0.2, 0.35], [1.0]; sectors 67, 68.5, 69.5; tilted split | refused | unchanged (PF4004) |
+
+Tests (`wall_carried_down.rs`, new): `a_round_whose_wall_runs_on_as_a_plane_over_the_band_is_refused` (a0 68.5 and 67, r 0.5 and 1), `a_round_whose_end_face_is_the_arms_own_side_is_refused` (rw 41.9, r 0.5 and 1), `a_round_under_a_whole_cylinder_wall_still_builds_with_the_guard` (a 50-high wall at the closed form to 1e-6; rw 42.05, 42.1, 42.3 at r 0.5 and 1 built and Full clean). The first two fail without the guard (both built). No test removed.
+
+Guard cost (instructions:u, one pinned core, best of 3, the whole test in the test profile: body, round, volumes, Full check): r 1 test 5.4651G before, 5.4649G after; r 0.5 and 0.3 test 19.7452G before, 19.7445G after: below noise (under 0.01%). No case changes class in the census (fillets, fillets pin_tests, fillets_bt, rig: no count line moves).
+
+Check lines (guard): sampled: none. retries: none. slow-downs: none measurable. pin-shape: none. solidcore bugs: none.
 
 ## PF3961 as built (12-14, area-shell-crease-1): a crease creased at its ends and tangent between, met at stations
 
