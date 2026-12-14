@@ -1032,6 +1032,12 @@ enum Verdict {
     /// it (`ThinnerThanResolution`, PF2954); else it is read along the edge as the samples
     /// read it.
     Beside(Side, EdgeId),
+    /// A section's piece `line_on_line` holds on this straight edge of a face of this side at
+    /// both ends, inside the other faces, that leaves the edge's line from the end held on it
+    /// ([`turns_off`], PF4202); the bool is whether the end off the line is the piece's
+    /// larger. The section decides it ([`settle_turns`]): kept where the section carries on
+    /// past that end into a kept piece that leaves the edge's zone, else read along the edge.
+    Turns(Side, EdgeId, bool),
 }
 
 /// The fractions of a sub-span sampled, in order: the middle, then each halving.
@@ -1077,17 +1083,16 @@ fn judge(
                 ops, ix, &others, curve, t, ends, read, from, acc, budget, stop,
             )? {
                 Verdict::Drop => Verdict::Drop,
-                // PF4202: a section's piece inside the other face that turns off `e` is a
-                // section of its own, not `e`.
-                Verdict::Keep
-                    if read.is_none()
-                        && others.iter().any(|o| {
-                            o.side != side && turns_off(ops, side, e, o.face, curve, t)
-                        }) =>
-                {
-                    Verdict::Keep
+                // PF4202: a section's piece inside the other face that turns off `e`: the
+                // section decides whether it is `e` ([`settle_turns`]).
+                Verdict::Keep if read.is_none() => others
+                    .iter()
+                    .filter(|o| o.side != side)
+                    .find_map(|o| turns_off(ops, side, e, o.face, curve, t))
+                    .map_or(Verdict::Along(side, e), |far| Verdict::Turns(side, e, far)),
+                Verdict::Keep | Verdict::Along(..) | Verdict::Beside(..) | Verdict::Turns(..) => {
+                    Verdict::Along(side, e)
                 }
-                Verdict::Keep | Verdict::Along(..) | Verdict::Beside(..) => Verdict::Along(side, e),
             },
         );
     }
@@ -1518,26 +1523,20 @@ fn hold_on_beside_edges(ops: Operands<'_>, points: &mut [Point], welds: &[crate:
 }
 
 /// Whether the straight piece of `curve` over `t`, a section of a face of `side` with the
-/// other side's face `x`, starts on `side`'s straight edge `e` and turns off it (PF4202):
-/// one end stands on `e`'s line within [`crate::points::own_accuracies`] of `e` against `x`,
-/// the piece's offset from the line changes between its ends by more than that, the piece
-/// is longer than the zone ball's diameter (twice the zone), and its line, carried on to
-/// `e`'s ends, stands past the zone there. Such a piece crosses `e` at that end and leaves
-/// it at an angle: it is within the zone of `e` only because it ends before it gets
-/// further off. Read as `e`, `x` would bound `e` beside `e`'s own
-/// faces. In the U15 bar 400 sweep (a leg's base edge, its end plane and the other leg's
-/// side, 0.00375 rad off the base, 1.3e-3 long, 4.7e-6 off at its far end) the side then
-/// left the edge in the base's own direction, an edge of four fins whose radial order tied
-/// (`NonManifold`). Kept, the piece is the section the geometry has (ruling (b): no
-/// section piece folded onto a rim it turns off; not a radial rule).
+/// other side's face `x`, starts on `side`'s straight edge `e` and turns off it (PF4202),
+/// and if so whether the end off the line is the piece's larger (`t.max()`): one end stands
+/// on `e`'s line within [`crate::points::own_accuracies`] of `e` against `x`, the piece's
+/// offset from the line changes between its ends by more than that, and the piece is longer
+/// than the zone ball's diameter (twice the zone). Such a piece may cross `e` at that end
+/// and leave it at an angle, within the zone of `e` only because it ends first; whether it
+/// does is the section's to say ([`settle_turns`]), never the line's carried on.
 ///
 /// Not caught, and still `e`: a piece parallel to `e` (PF1159: a face lying on the edge's
 /// other face within the coincidence, its offset the same all along), a piece near
 /// parallel and off `e` at both ends (a film or a flat corner dipping under the
-/// resolution: neither end on the line), a piece leaning off `e` so little that its line
-/// stays within the zone all along `e` (cylinders leaning a hair, touching along a line),
-/// and a piece no longer than the zone ball (a corner's tip dipping by the zone: a point).
-// perf: five feet on a line and one accuracy reading, only for a straight section piece
+/// resolution: neither end on the line), and a piece no longer than the zone ball (a
+/// corner's tip dipping by the zone: a point).
+// perf: two feet on a line and one accuracy reading, only for a straight section piece
 // the merge holds on a straight edge at both ends.
 fn turns_off(
     ops: Operands<'_>,
@@ -1546,53 +1545,86 @@ fn turns_off(
     x: Face<'_>,
     curve: &Curve,
     t: Extent1d,
-) -> bool {
-    let Some(ed) = ops.of(side).edge(e) else {
-        return false;
-    };
-    let (
-        EdgeShape::Curve {
-            curve: ec,
-            interval,
-        },
-        Some(_),
-    ) = (ed.shape(), curve.as_line())
-    else {
-        return false;
-    };
-    let Some(line) = ec.as_line() else {
-        return false;
-    };
-    let Some(d) = line
-        .direction()
-        .normalized()
-        .map(scx_num::math::UnitVec3::as_vec)
-    else {
-        return false;
-    };
+) -> Option<bool> {
+    let ed = ops.of(side).edge(e)?;
+    curve.as_line()?;
+    let off = edge_line(ops, side, e)?;
     let [p, q] = [t.min(), t.max()].map(|end| curve.point(end));
     let length = p.distance(q);
-    let zone = ops.a.resolution().zone().mm();
-    if length <= 2.0 * zone {
-        return false;
+    if length <= 2.0 * ops.a.resolution().zone().mm() {
+        return None;
     }
-    let offset = |r: Point3| {
-        let v = r - line.origin();
-        v - d * v.dot(d)
-    };
     let own = crate::points::own_accuracies(ops, side, ed, None, x, p, length);
-    let on = offset(p).length().min(offset(q).length());
-    if on > own || (offset(q) - offset(p)).length() <= own {
-        return false;
+    let [op, oq] = [off(p), off(q)];
+    if op.length().min(oq.length()) > own || (oq - op).length() <= own {
+        return None;
     }
-    // where the piece's line stands at `e`'s ends: past the zone, the line crosses `e`
-    let along = |r: Point3| (r - line.origin()).dot(d);
-    let (sp, sq) = (along(p), along(q));
-    let rate = (offset(q) - offset(p)) * (1.0 / (sq - sp));
-    [interval.min(), interval.max()]
-        .map(|u| along(ec.point(u)))
+    Some(oq.length() > op.length())
+}
+
+/// The offset from straight edge `e`'s line of a point, as a function.
+fn edge_line(ops: Operands<'_>, side: Side, e: EdgeId) -> Option<impl Fn(Point3) -> Vec3> {
+    let EdgeShape::Curve { curve, .. } = ops.of(side).edge(e)?.shape() else {
+        return None;
+    };
+    let line = curve.as_line()?;
+    let d = line.direction().normalized()?.as_vec();
+    let o = line.origin();
+    Some(move |r: Point3| {
+        let v = r - o;
+        v - d * v.dot(d)
+    })
+}
+
+/// Each section piece judged [`Verdict::Turns`] settled by the section (PF4202): kept where
+/// the piece next along the section past its end off the line is kept and leaves `e`'s zone
+/// at its far end, so the section crosses `e` there and goes on (U15 bar 400: the long
+/// leg's side crosses the short leg's end plane in a line that starts on the short leg's
+/// base edge, 0.00375 rad off it, and runs on past the base's vertex 1.3e-3 along, where it
+/// is 4.7e-6 off the edge; read as the edge, the side left the edge in the base's own
+/// direction, an edge of four fins whose radial order tied, `NonManifold`). Else read along
+/// the edge: a piece that stays in the zone and stops there, at a vertex or an edge of the
+/// other operand, or where the section turns away, bounds a strip thinner than the
+/// resolution, and the edge is the section there (a wedge whose top runs into a box's side
+/// at a slope under the zone over its length; a cylinder's ruling crossing a rim).
+// perf: one point and one offset per piece judged `Turns`, none else.
+fn settle_turns(ops: Operands<'_>, curve: &Curve, judged: &mut [(Extent1d, Verdict)]) {
+    let zone = ops.a.resolution().zone().mm();
+    let settled: Vec<Option<Verdict>> = judged
         .iter()
-        .any(|&s| (offset(p) + rate * (s - sp)).length() > zone)
+        .enumerate()
+        .map(|(k, &(t, v))| {
+            let Verdict::Turns(side, e, far) = v else {
+                return None;
+            };
+            let next = if far {
+                judged
+                    .get(k + 1)
+                    .filter(|(n, _)| n.min() == t.max())
+                    .map(|(n, v)| (n.max(), v))
+            } else {
+                k.checked_sub(1)
+                    .and_then(|j| judged.get(j))
+                    .filter(|(n, _)| n.max() == t.min())
+                    .map(|(n, v)| (n.min(), v))
+            };
+            let leaves = next.is_some_and(|(end, v)| {
+                *v == Verdict::Keep
+                    && edge_line(ops, side, e)
+                        .is_some_and(|off| off(curve.point(end)).length() > zone)
+            });
+            Some(if leaves {
+                Verdict::Keep
+            } else {
+                Verdict::Along(side, e)
+            })
+        })
+        .collect();
+    for ((_, v), s) in judged.iter_mut().zip(settled) {
+        if let Some(s) = s {
+            *v = s;
+        }
+    }
 }
 
 /// What a piece judged along an edge is a stretch of, where it is a row of a screw wall
@@ -7388,6 +7420,10 @@ fn sections(
             }
         }))
     });
+    // Every piece judged first, so a piece that turns off an edge is settled by the section
+    // beside it ([`settle_turns`], PF4202).
+    let mut judged = Vec::new();
+    let mut held = Vec::new();
     for (t, ends) in pieces(&curve, c.span, closed, period, &cuts, reach) {
         let at = ends.map(|i| i.and_then(|i| merged(points, i)));
         // From a merged point back to it and never past its reach: the point itself, not a
@@ -7417,8 +7453,16 @@ fn sections(
         {
             continue;
         }
+        judged.push((
+            t,
+            judge(ops, ix, of, &curve, t, at, None, rows, acc, budget, stop)?,
+        ));
+        held.push(ends);
+    }
+    settle_turns(ops, &curve, &mut judged);
+    for ((t, verdict), ends) in judged.into_iter().zip(held) {
         // A weld's kept piece may run along a plane face's edge by its feet (PF4075).
-        let verdict = match judge(ops, ix, of, &curve, t, at, None, rows, acc, budget, stop)? {
+        let verdict = match verdict {
             Verdict::Keep if welded => weld_foot_along(ops, of, &curve, t, acc),
             v => v,
         };
@@ -7442,7 +7486,8 @@ fn sections(
                     across = true;
                 }
             }
-            Verdict::Along(side, e) => {
+            // settled above; never left
+            Verdict::Along(side, e) | Verdict::Turns(side, e, _) => {
                 if let [Some(i), Some(j)] = ends {
                     let mid = curve.point(t.mid());
                     beside.extend(stretch(
@@ -10653,7 +10698,8 @@ fn lying(
         let along = match verdict {
             Verdict::Drop => continue,
             Verdict::Keep => None,
-            Verdict::Along(_, e) => Some(e),
+            // `Turns` is a section's only (`read` is `None`)
+            Verdict::Along(_, e) | Verdict::Turns(_, e, _) => Some(e),
             // Not given for a span's one face; read along, owed, as `judge` reads it there.
             Verdict::Beside(side, e) => {
                 ix.owe_run(side, e);

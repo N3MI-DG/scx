@@ -89,6 +89,7 @@ mod removed_carried;
 mod removed_features;
 mod rim_overhang;
 mod rim_touch_hole;
+mod rim_turn;
 mod ring_union;
 mod rod_sliver_mass;
 mod rod_under_top;
