@@ -115759,3 +115759,78 @@ Tests:
   crossed lean is now asserted to read no touch line in either order, by the drift gate. A
   1e-6 crossed lean keeps the one-line check. This is on purpose.
 - none removed.
+
+## PF4124 + PF4125 as built (12-06, area-sweep-star-1): stars match their truth; a line split a zone from a corner is one line far from the origin
+
+**PF4124, not reproduced.** The review gave a bar round a star {7/3} under `[-3, 0]` building 108.396 against a mitred-union truth of 96.735, with no radius, side or truth method, and its probe is on no host. An independent truth, the union of each line's band cut by its two corners' mitre lines, integrated exactly over vertical strips (the strip cover is linear between the x of every vertex and edge crossing; Simpson per strip), gives the star {7/3} of radius 10 under a bar 3 wide on its inner side (`[0, 3]` in `at_start`'s frame, the path going clockwise in `(x, z)`) 108.39592: what scx builds, Full clean, from every start, and what the pin (1dd23931a8) builds from a corner (108.39592). On the inner side of an {n/k} star the bands are triangles whose apexes meet at the centre, the lines passing `r cos(pi k / n)` from it, which is where each line's mitres meet. No radius 2 to 12, side or direction gives 96.735. Treated as not reproduced (coordinator, 12-14).
+
+**Star family census.** Stars {5/2}, {7/2}, {7/3}, {8/3}, {9/2}, {9/4} of radius 10, the triangle, the L, the 3-, 4- and 6-gons, under 8 bars (`[-3, 0]`, `[0, 3]`, `[-1, 1]`, `[-0.5, 0]`, `[0, 0.5]`, `[-6, 0]`, `[0, 6]`, `[-1.5, 3]`), both directions, 10 starts (each corner, three line middles, a third of a line, 1e-5 past a corner), at the origin and moved to `(1000, -700, 1300)`: 3904 cases. Every built case is the truth to 1e-6 and Full clean, on main and on the branch alike: no star case is short or over. Refused: 242 starts 1e-5 past a corner (`Path` refuses a piece no longer than the zone, `FrameError::Piece`), and the L under one-sided bars whose mitres meet (`MitresMeet` from every start, PF4021). The pin builds the truth from a corner and differs by start on lines (`lines-sweep-depends-on-start`).
+
+**PF4125, a line split a zone from a corner, far from the origin.** `started::joined` read two halves of a line as one only where their tangents agreed within G1 (1e-8). A half as short as the zone has a tangent known only to the coordinates' rounding over its length: turned 0.7 about `(1, 2, 3)` and moved to `(3000, 2000, -4000)`, the sector at 296 degrees under `[-1.8, 4.5]` started 1.00001e-5 along its first line has its short half about 1e-7 off, the restart is skipped, the split is a corner, and the sweep builds 241.259 for 275.807, Full clean, its only warnings two `FeatureRemoved { Collapsed }`. Two lines are now one where their joint lies within the zone of the line through their outer ends, both going its way (or within G1 as before): the joint's offset is the tangents' difference times the halves' length, so this is G1 read as the zone over the piece length, and it reads the same in any frame. Arcs keep the G1 rule (their tangents come from the centre and axis, not from a short chord).
+
+| set (sectors 296, 298, 302, both ways, 8 + 18 starts) | cases | main | branch |
+|---|---|---|---|
+| origin, 1e-5, 1.5e-5, 2e-5 past or short of each corner | 288 | exact or `Piece(Line)` | unchanged |
+| moved (1000, -700, 1300) | 144 | exact or `Piece(Line)` | unchanged |
+| turned and moved (3 frames), 1.00001e-5, 1.0001e-5, 1e-5 | 468 | 403 exact, 6 short (241.26 at 296, 239.03 and 239.60 at 298, 234.49 and 234.53 at 302), 5 `CornerJoint`, 40 `Placement`, 14 `Piece(Line)` | 414 exact, 40 `Placement`, 14 `Piece(Line)` |
+
+- Origin and far frames now agree wherever `Path` takes the piece. A piece exactly the zone long is at `Path`'s own threshold: refused by name (`FrameError::Piece`) at the origin, and either refused or built right far out, by the rounding of its length.
+- Open: started a zone *short of* a corner (the short half first), far out, the profile's plane, square to the exact tangent, is tilted 1.2e-8 from the short half's rounded one, past G1, and refused `Placement` by name (40 cases; at the origin these build). A plane taken from the path's own tangent is not tilted. Not changed here: the placement rule is shared by every sweep route.
+
+**Costs:** instructions:u, op only (the run with the sweep less the load-only run, no volume measure), least of 5 processes, `cpu_core` on one P-core; scx test profile (debug assertions on) for main and branch alike; the pin 1dd23931a8 release probe, one sweep per process less the load-only run, its counts including `volume_at(1e-10)`. Thousands:
+
+| case | main | branch | pin 1dd23931a8 |
+|---|---|---|---|
+| sector 296 `[-1.8, 4.5]`, from piece 0 | 178661 | 178660 | 217228 (error) |
+| same, 1.5e-5 along line 0 | 194061 | 194061 | not run |
+| same, middle of the arc | 169499 | 169498 | 760251 (273.775, short) |
+| same, turned and moved, 1.00001e-5 along line 0 | 181309 (241.259, short) | 184086 (exact) | 234021 (error) |
+| pentagram `[-1, 1]`, radius 10 | 175125 | 175125 | 618478 |
+| star {7/3} `[0, 3]`, radius 10 | 349010 | 349014 | 691741 |
+| square, radius 10, `[-1, 1]` | 1301 | 1272 | 307875 |
+
+The far case costs 1.5% more because it now builds the whole body (exact) where main built a short one. The square's -2% is run-to-run noise at 1.3M.
+
+- retries: none. slow-downs: none (`joined` adds a cross and two dots once per closed sweep started inside a line). sampled: none. pin-shape: none.
+- Tests: scx-make `tests/sweep.rs` `a_sector_started_a_zone_from_a_corner_builds_the_swept_set_far_from_the_origin` (both ways, origin and turned-and-moved, split 1.00001e-5 along line 0 and line 2 and 1.5e-5 along line 0: the swept set to 1e-5, Full clean; main built 241.259 far out); `started::tests::halves_of_a_line_are_one_line_by_where_their_joint_lies` (the far short half joins; a 1e-5 kink between two 2.5 lines, and a line going back, do not). No test removed.
+
+## PF4125 fix round (12-06, sweep-star-fix-1): two lines join only where one line was split, to the coordinates' rounding
+
+This supersedes the join rule of "PF4124 + PF4125 as built" above (review sweep-star-review-1, verdict FIX).
+
+**The zone rule's limit.** The first tip joined two lines wherever their joint lay within the zone of the line through their outer ends. For a short half that allows any turn up to about 90 degrees, and joining replaces two mitred corners by one: the square of side 10 with a chamfer 1.35e-5 long at 42 degrees across its first corner, `S = (-9e-6, 1e-5)`, path `S, A, B, C, D, S` (or started at `A`), built a sharp square, Full clean, unwarned, 16 faces for 20: under `[0, 3]` 156.000 for the truth 154.4619 (main and the pin 154.46189), under `[0, 6]` 384.0 for 377.85, and with `S = (9.9e-6, 5e-6)` 384.0 for 476.99. Over the reviewer's 112 chamfer cases, 35 that main builds exact and 34 that main refuses came out wrong. The same rule built a kink 9e-6 to 9.99e-6 off a side of two 5 mm lines sharp, 1.6e-5 to 1.8e-5 mm^3 off the truth, and a bowed side of 21 pieces turning 2e-6 each 4.5e-5 off, where main is exact.
+
+**The fix.** `started::joined` joins two lines only where their joint lies on the line through their outer ends to the coordinates' rounding, `off <= 16 eps max|coordinate|` (`ROUNDING`, the slack the volume map gives a turned line's points), both halves going its way, the chord longer than the zone; or, as on main, where their tangents agree within G1. Any larger offset is a real corner, however small, and is swept as stated, mitred: the path is a different path from the joined one. Over the reviewer's split cases (every start inside a line, 2617 of them, at the origin and in the far frames `F`, `T`, `U`) the joint lies at most 0.74 eps max|coordinate| off, a margin of 21; the smallest real corner in the sets lies 2.25e6 eps max|coordinate| off. PF4125's case (off about 1e-12 at 4000 mm) still joins.
+
+Rules weighed and not taken, each with a case: a turn invisible at the profile's reach, `reach |t_half - t_chord| <= zone` for both halves, joins the 9e-6 kink under `[0, 3]` (reach 3.16, each half 1.8e-6 off the chord, 5.7e-6 <= 1e-5), still 1.6e-5 off its volume; the full turn, `reach |t1 - t0| <= zone` (the rule of `Path::reaching`), refuses that kink but joins one 7e-6 off, built straight, 156.0, 1.26e-5 off its truth (the reviewer's truths for these kinks under `[0, 3]` are 156 - 1.8 off, for offsets 5e-6 to 2e-5: area times centroid offset times turn); `off <= zone min(len) / reach` joins the 9e-6 kink (bound 1.58e-5). Joining a real corner changes the swept volume by an amount that does not shrink with the zone, so only a split line is joined.
+
+**Census** (the reviewer's cases, independent truth: mytruth.py, a shapely union of each piece's band cut by its corners' mitre lines, gridded at 1e-12; main b856410c6 against the tip, built to 1e-5 and Full clean = exact):
+
+| set | cases | main | tip | worse than main |
+|---|---|---|---|---|
+| census (stars, polygons, the L, the triangle; 8 bars, starts, both ways, frames `O`, `T`, `U`) | 3371 | 2951 exact, 2 wrong, 2 not Full clean, 416 refused | 3210 exact, 161 refused | 0 |
+| sectors 296, 298, 302 | 192 | 152 exact, 40 refused | 165 exact, 27 refused | 0 |
+| chamfer squares | 112 | 52 exact, 4 not Full clean, 56 refused | the same, bit for bit | 0 |
+| kinks and bowed sides | 62 | 56 exact, 6 refused | the same, bit for bit | 0 |
+| PF4125 extras (`cases-e`) | 70 | 52 exact, 18 refused | the same, bit for bit | 0 |
+
+Every case the tip builds is exact except the 4 chamfer cases main builds the same way (right volume, one `undecided` in Full: `S = (9e-6, 1e-5)` and `(9.9e-6, 5e-6)`, start `S`, `[0, 3]` and `[0, 6]`, at the origin); not touched here. The 259 census and 13 sector cases the tip gains are starts 1e-5 to 1.5e-5 past a corner in the far frames (`g1001`, `g15`), main refusing (`MitresMeet`, `CornerJoin`) where the tip restarts from the corner.
+
+**PF4124, not reproduced (review).** The reviewer's own truth for the star {7/3} of radius 10 on its inner side is 108.39592, what the pin (22ba5d37ce) builds from its first corner, and constant for bar widths 2.5 to 3 (306 pin runs); 96.735 comes from no width, side or direction tried. scx builds 108.39592 from every start.
+
+**docs/12 `lines-sweep-depends-on-start`:** the L's 94.0 for 90.0 is the pin started in the middle of its third line, (10, 4) to (4, 4), under `[-6, 0]` (and `[0, 6]` the other way round), at 1dd23931a8 and 22ba5d37ce; from its first corner or the middle of its first or second line, 90.0. Seen at 22ba5d37ce (the reviewer's triangle figures, the L).
+
+**Costs:** instructions:u, op only (sweep run less load-only run, no volume measure), least of 5 processes, `cpu_core` on one P-core; scx test profile (debug assertions on) for main b856410c6 and the tip; the pin 22ba5d37ce release probe, one sweep per process less the load-only run, including `volume_at(1e-10)`. Thousands:
+
+| case | main | tip | pin 22ba5d37ce |
+|---|---|---|---|
+| sector 296 `[-1.8, 4.5]`, 1.00001e-5 along line 0, frame `T` | 250781 | 184258 | 236282 (error) |
+| star {7/3} `[0, 3]` reversed, first corner | 348513 | 348513 | 745352 |
+| chamfer square `S = (-9e-6, 1e-5)`, start `S`, `[0, 3]` | 1593 | 1593 | 912627 |
+| kink 9e-6, `[0, 3]`, frame `T` | 1606 | 1606 | 404715 (error) |
+| chamfer square, start `S`, `[0, 6]`, frame `T` | 2110 | 2110 | 69188 (error) |
+
+The sector is 27% cheaper on the tip: main builds it exact (with `FeatureRemoved` warnings) by the corner route from the given start; the tip restarts from the corner.
+
+- retries: none. slow-downs: none (`joined` takes a max over nine coordinates once per closed sweep started inside a line). sampled: none. pin-shape: none. solidcore bugs: `lines-sweep-depends-on-start` (Seen line and the L's start).
+- Tests: scx-make `tests/sweep.rs` `a_square_with_a_chamfer_a_zone_long_keeps_the_chamfer_from_either_start` (start `S` and `A`, `[0, 3]` and `[0, 6]`, origin and turned and moved: the truth to 1e-6, Full clean, five walls; the first tip built 156.0 and 384.0); `started::tests::halves_of_a_line_are_one_line_by_where_their_joint_lies` gains a kink whose joint lies 5e-6 off, within the zone, that does not join. No test removed.
