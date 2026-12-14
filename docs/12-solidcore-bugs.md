@@ -3659,6 +3659,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: research 88, "PF4039 and PF4042 as built (area-sweep-wrong-1)".
 - Seen: pin 1dd23931a8.
 
+### `lines-sweep-depends-on-start`
+
+**A pin bug (the sweep mitre), as `sector-sweep-depends-on-start` but round closed paths of lines: the body depends on where the path starts.**
+
+- Input: a bar 1 high under the sections below, round the thin triangle (0, 0), (12, 0), (6, 1.5), the L (0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10), and the stars {5/2}, {7/3}, {8/3}, {9/4} of radius 10, each closed path started inside a line (its middle, a third of it, or 1e-5 past its start) instead of at a corner.
+- Truth: the union of each line's band cut by its two corners' mitre lines, by exact vertical-strip integration (research 88, "PF4124 + PF4125 as built"); it does not depend on the start: the triangle under the bar 3 or 6 wide on its inner side 9.0, under `[-1.5, 3]` 82.6705; the L under the bar 6 wide on its inner side 90.0; the stars under `[-1.5, 3]` 247.659, 303.789, 318.763, 371.364.
+- solidcore (1dd23931a8, release): from a corner it builds the truth; started inside a line, the triangle 11.685 to 25.270 for 9.0 and 83.011 to 86.881 for 82.6705, the L 94.0 for 90.0, the stars 1e-5 past a corner 248.563, 305.640, 319.149, 373.989; and started 1e-5 past a corner it refuses many bars ("SMLib sweep mitre: nothing is left").
+- scx: restates a closed path started inside a line from its first corner (PF4039), so every start of the triangle and the stars builds the same body, the truth, Full clean; the L under a one-sided bar whose mitres meet is refused `MitresMeet` from every start (PF4021); a piece no longer than the zone is refused by `Path` (`FrameError::Piece`).
+- Evidence: research 88, "PF4124 + PF4125 as built (area-sweep-star-1)".
+- Seen: pin 1dd23931a8.
+
 ### `step-bspline-pcurve-on-spline-refused`
 
 **The pin's STEP reader refuses a valid body whose trims are B-spline curves on B-spline surfaces: it finds no exact pcurve for them.**

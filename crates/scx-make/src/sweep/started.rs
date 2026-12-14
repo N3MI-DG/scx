@@ -41,16 +41,32 @@ pub(super) struct Restart {
 }
 
 /// Whether pieces `a` and `b`, `b` going on from `a`, are the two halves of one piece: two
-/// lines, or two arcs of one circle turning the same way, `b`'s start tangent `a`'s end
-/// tangent within the frames' G1 rule. The joined piece; `None` otherwise.
+/// lines whose joint lies within the zone of the line through their outer ends, both going
+/// its way (PF4125), or two arcs of one circle turning the same way, `b`'s start tangent
+/// `a`'s end tangent within the frames' G1 rule. The joined piece; `None` otherwise.
+///
+/// Two lines are judged by where their joint lies, not by their tangents: a half as short as
+/// the zone has a tangent known only to about the zone over its length, so far from the
+/// origin (1000 mm out, the coordinates' rounding over a 1e-5 mm half) the G1 rule read the
+/// two halves of one line as a corner of about 8e-8, which the walls then built short. The
+/// joint off the line by at most the zone is the tangents within the zone over the halves'
+/// length, the same reading in any frame; lines within the G1 rule are one as before.
 fn joined(a: &Piece, b: &Piece, zone: f64) -> Option<Piece> {
     let (_, ta) = a.tangents()?;
     let (tb, _) = b.tangents()?;
-    if (ta.as_vec() - tb.as_vec()).length() > G1_TANGENTS {
+    let g1 = (ta.as_vec() - tb.as_vec()).length() <= G1_TANGENTS;
+    if let (Piece::Line { from, to: joint }, Piece::Line { to, .. }) = (*a, *b) {
+        let chord = to - from;
+        let length = chord.length();
+        let (before, after) = (joint - from, to - joint);
+        let off = before.cross(chord).length() / length;
+        let along = before.dot(chord) > 0.0 && after.dot(chord) > 0.0;
+        return (length > zone && along && (g1 || off <= zone)).then_some(Piece::Line { from, to });
+    }
+    if !g1 {
         return None;
     }
     match (*a, *b) {
-        (Piece::Line { from, .. }, Piece::Line { to, .. }) => Some(Piece::Line { from, to }),
         (
             Piece::Arc {
                 centre: ca,
@@ -303,6 +319,38 @@ mod tests {
 
     use super::*;
     use scx_num::vector3d::{Point3, Vec3};
+
+    /// PF4125: a line split a hair past the zone from its start, far from the origin, is one
+    /// line, though its short half's tangent is about 1e-7 off (rounding over 1e-5 mm, past
+    /// the G1 rule); a real kink whose joint lies past the zone is not, nor a line going back.
+    #[test]
+    fn halves_of_a_line_are_one_line_by_where_their_joint_lies() {
+        let zone = 1e-5;
+        let o = Point3::new(3000.0, 2000.0, -4000.0);
+        let d = Vec3::new(0.3, -0.5, 0.8).normalized().unwrap().as_vec();
+        let (a, m, b) = (o, o + d * 1.000_01e-5, o + d * 5.0);
+        let short = Piece::Line { from: a, to: m };
+        let long = Piece::Line { from: m, to: b };
+        assert_eq!(
+            joined(&short, &long, zone),
+            Some(Piece::Line { from: a, to: b })
+        );
+        // two lines of 2.5 turning 1e-5 at their joint: it lies 1.25e-5 off the ends' line
+        let tip = a + d * 2.5;
+        let side = d
+            .cross(Vec3::new(0.0, 0.0, 1.0))
+            .normalized()
+            .unwrap()
+            .as_vec();
+        let first = Piece::Line { from: a, to: tip };
+        let kinked = Piece::Line {
+            from: tip,
+            to: tip + (d + side * 1e-5) * 2.5,
+        };
+        assert_eq!(joined(&first, &kinked, zone), None);
+        let back = Piece::Line { from: tip, to: a };
+        assert_eq!(joined(&first, &back, zone), None);
+    }
 
     /// The square of side 10 in `y = 0`, started in the middle of its first side: given
     /// pieces `[after, side 1, side 2, side 3, before]`, restated `[side 1, side 2, side 3,

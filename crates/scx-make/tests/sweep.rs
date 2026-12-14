@@ -6102,6 +6102,107 @@ fn a_bar_round_a_thin_triangle_builds_the_same_body_from_any_start() {
     }
 }
 
+/// PF4125: the sector at 296 degrees under the bar `[-1.8, 4.5]`, started a hair more than the
+/// zone along its first line, both ways round, placed at the origin and far from it (turned
+/// 0.7 about `(1, 2, 3)` and moved to `(3000, 2000, -4000)`). The short half of the split
+/// line has a tangent known only to the coordinates' rounding over its length: far out it
+/// came out about 1e-7 off the long half's, past the G1 rule, so the split was read as a
+/// corner and the sweep built 241.259 for 275.807, Full clean. The halves are now one line
+/// where their joint lies within the zone of the line through their ends, in any frame: every
+/// placement builds the swept set to 1e-5, Full clean, as the corner start does.
+#[test]
+fn a_sector_started_a_zone_from_a_corner_builds_the_swept_set_far_from_the_origin() {
+    let (radius, phi) = (5.0_f64, f64::to_radians(296.0));
+    let start = p3(radius, 0.0, 0.0);
+    let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+    let sector = vec![
+        line(Point3::ORIGIN, start),
+        Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: unit(0.0, -1.0, 0.0),
+            start,
+            angle: phi,
+        },
+        line(end, Point3::ORIGIN),
+    ];
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let far = Vec3::new(3000.0, 2000.0, -4000.0);
+    let place = |p: Point3, moved: bool| {
+        if moved {
+            turned_about(p, Point3::ORIGIN, axis, 0.7) + far
+        } else {
+            p
+        }
+    };
+    let placed = |pieces: &[Piece], moved: bool| -> Vec<Piece> {
+        pieces
+            .iter()
+            .map(|p| match *p {
+                Piece::Line { from, to } => line(place(from, moved), place(to, moved)),
+                Piece::Arc {
+                    centre,
+                    axis: a,
+                    start,
+                    angle,
+                } => {
+                    let tip = turned_about(Point3::ORIGIN + a.as_vec(), Point3::ORIGIN, axis, 0.7);
+                    Piece::Arc {
+                        centre: place(centre, moved),
+                        axis: if moved {
+                            (tip - Point3::ORIGIN).normalized().unwrap()
+                        } else {
+                            a
+                        },
+                        start: place(start, moved),
+                        angle,
+                    }
+                }
+                Piece::Helix { .. } => unreachable!("lines and arcs"),
+            })
+            .collect()
+    };
+    let want = 275.806_533;
+    for (round, way, bar) in [
+        (sector.clone(), "forward", [-1.8, 4.5]),
+        (reversed(&sector), "reversed", [-4.5, 1.8]),
+    ] {
+        for moved in [false, true] {
+            for (k, gap) in [(0, 1.000_01e-5), (2, 1.000_01e-5), (0, 1.5e-5)] {
+                let f = gap / 5.0;
+                let pieces = placed(&started_inside(&round, k, f), moved);
+                let what = format!("{way}, line {k} at {gap}, moved {moved}");
+                // the bar's thickness along `+y` as placed
+                let up = if moved {
+                    turned_about(p3(0.0, 1.0, 0.0), Point3::ORIGIN, axis, 0.7) - Point3::ORIGIN
+                } else {
+                    Vec3::new(0.0, 1.0, 0.0)
+                };
+                let t = pieces[0].tangents().unwrap().0.as_vec();
+                let Piece::Line { from, .. } = pieces[0] else {
+                    unreachable!("a line first")
+                };
+                let frame = Frame::new(from, t, up.cross(t)).unwrap();
+                let m = sweep(
+                    &region(&[polygon(&[
+                        [bar[0], 0.0],
+                        [bar[1], 0.0],
+                        [bar[1], 1.0],
+                        [bar[0], 1.0],
+                    ])]),
+                    &frame,
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let got = measure_to(&m.body, 1e-10).unwrap().volume;
+                assert!((got - want).abs() <= 1e-5, "{what}: volume {got} vs {want}");
+                assert_full(&m.body, &what);
+            }
+        }
+    }
+}
+
 /// What a refusal names along its path: its kind, the pieces, the corners and the
 /// fractions of the path it gives.
 fn refusal_names(e: &MakeError) -> (&'static str, Vec<usize>, Vec<usize>, Vec<f64>) {

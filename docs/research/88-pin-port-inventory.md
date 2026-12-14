@@ -115694,3 +115694,37 @@ Tests:
   crossed lean is now asserted to read no touch line in either order, by the drift gate. A
   1e-6 crossed lean keeps the one-line check. This is on purpose.
 - none removed.
+
+## PF4124 + PF4125 as built (12-06, area-sweep-star-1): stars match their truth; a line split a zone from a corner is one line far from the origin
+
+**PF4124, not reproduced.** The review gave a bar round a star {7/3} under `[-3, 0]` building 108.396 against a mitred-union truth of 96.735, with no radius, side or truth method, and its probe is on no host. An independent truth, the union of each line's band cut by its two corners' mitre lines, integrated exactly over vertical strips (the strip cover is linear between the x of every vertex and edge crossing; Simpson per strip), gives the star {7/3} of radius 10 under a bar 3 wide on its inner side (`[0, 3]` in `at_start`'s frame, the path going clockwise in `(x, z)`) 108.39592: what scx builds, Full clean, from every start, and what the pin (1dd23931a8) builds from a corner (108.39592). On the inner side of an {n/k} star the bands are triangles whose apexes meet at the centre, the lines passing `r cos(pi k / n)` from it, which is where each line's mitres meet. No radius 2 to 12, side or direction gives 96.735. Treated as not reproduced (coordinator, 12-14).
+
+**Star family census.** Stars {5/2}, {7/2}, {7/3}, {8/3}, {9/2}, {9/4} of radius 10, the triangle, the L, the 3-, 4- and 6-gons, under 8 bars (`[-3, 0]`, `[0, 3]`, `[-1, 1]`, `[-0.5, 0]`, `[0, 0.5]`, `[-6, 0]`, `[0, 6]`, `[-1.5, 3]`), both directions, 10 starts (each corner, three line middles, a third of a line, 1e-5 past a corner), at the origin and moved to `(1000, -700, 1300)`: 3904 cases. Every built case is the truth to 1e-6 and Full clean, on main and on the branch alike: no star case is short or over. Refused: 242 starts 1e-5 past a corner (`Path` refuses a piece no longer than the zone, `FrameError::Piece`), and the L under one-sided bars whose mitres meet (`MitresMeet` from every start, PF4021). The pin builds the truth from a corner and differs by start on lines (`lines-sweep-depends-on-start`).
+
+**PF4125, a line split a zone from a corner, far from the origin.** `started::joined` read two halves of a line as one only where their tangents agreed within G1 (1e-8). A half as short as the zone has a tangent known only to the coordinates' rounding over its length: turned 0.7 about `(1, 2, 3)` and moved to `(3000, 2000, -4000)`, the sector at 296 degrees under `[-1.8, 4.5]` started 1.00001e-5 along its first line has its short half about 1e-7 off, the restart is skipped, the split is a corner, and the sweep builds 241.259 for 275.807, Full clean, its only warnings two `FeatureRemoved { Collapsed }`. Two lines are now one where their joint lies within the zone of the line through their outer ends, both going its way (or within G1 as before): the joint's offset is the tangents' difference times the halves' length, so this is G1 read as the zone over the piece length, and it reads the same in any frame. Arcs keep the G1 rule (their tangents come from the centre and axis, not from a short chord).
+
+| set (sectors 296, 298, 302, both ways, 8 + 18 starts) | cases | main | branch |
+|---|---|---|---|
+| origin, 1e-5, 1.5e-5, 2e-5 past or short of each corner | 288 | exact or `Piece(Line)` | unchanged |
+| moved (1000, -700, 1300) | 144 | exact or `Piece(Line)` | unchanged |
+| turned and moved (3 frames), 1.00001e-5, 1.0001e-5, 1e-5 | 468 | 403 exact, 6 short (241.26 at 296, 239.03 and 239.60 at 298, 234.49 and 234.53 at 302), 5 `CornerJoint`, 40 `Placement`, 14 `Piece(Line)` | 414 exact, 40 `Placement`, 14 `Piece(Line)` |
+
+- Origin and far frames now agree wherever `Path` takes the piece. A piece exactly the zone long is at `Path`'s own threshold: refused by name (`FrameError::Piece`) at the origin, and either refused or built right far out, by the rounding of its length.
+- Open: started a zone *short of* a corner (the short half first), far out, the profile's plane, square to the exact tangent, is tilted 1.2e-8 from the short half's rounded one, past G1, and refused `Placement` by name (40 cases; at the origin these build). A plane taken from the path's own tangent is not tilted. Not changed here: the placement rule is shared by every sweep route.
+
+**Costs:** instructions:u, op only (the run with the sweep less the load-only run, no volume measure), least of 5 processes, `cpu_core` on one P-core; scx test profile (debug assertions on) for main and branch alike; the pin 1dd23931a8 release probe, one sweep per process less the load-only run, its counts including `volume_at(1e-10)`. Thousands:
+
+| case | main | branch | pin 1dd23931a8 |
+|---|---|---|---|
+| sector 296 `[-1.8, 4.5]`, from piece 0 | 178661 | 178660 | 217228 (error) |
+| same, 1.5e-5 along line 0 | 194061 | 194061 | not run |
+| same, middle of the arc | 169499 | 169498 | 760251 (273.775, short) |
+| same, turned and moved, 1.00001e-5 along line 0 | 181309 (241.259, short) | 184086 (exact) | 234021 (error) |
+| pentagram `[-1, 1]`, radius 10 | 175125 | 175125 | 618478 |
+| star {7/3} `[0, 3]`, radius 10 | 349010 | 349014 | 691741 |
+| square, radius 10, `[-1, 1]` | 1301 | 1272 | 307875 |
+
+The far case costs 1.5% more because it now builds the whole body (exact) where main built a short one. The square's -2% is run-to-run noise at 1.3M.
+
+- retries: none. slow-downs: none (`joined` adds a cross and two dots once per closed sweep started inside a line). sampled: none. pin-shape: none.
+- Tests: scx-make `tests/sweep.rs` `a_sector_started_a_zone_from_a_corner_builds_the_swept_set_far_from_the_origin` (both ways, origin and turned-and-moved, split 1.00001e-5 along line 0 and line 2 and 1.5e-5 along line 0: the swept set to 1e-5, Full clean; main built 241.259 far out); `started::tests::halves_of_a_line_are_one_line_by_where_their_joint_lies` (the far short half joins; a 1e-5 kink between two 2.5 lines, and a line going back, do not). No test removed.
