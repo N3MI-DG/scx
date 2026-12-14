@@ -119340,6 +119340,41 @@ The two far cases cost what main does within 0.15% (the reading is tried only at
 - retries: none. slow-downs: far R100 r5 e 1e-9 +0.12%, far R2 r1 e 1e-7 +0.14%, plain R2 r1 e -5e-6 +0.0039% over main (measured, all under 0.5%); none else. sampled: none. pin-shape: none. solidcore bugs: none new.
 - Other checks: difftest `t_rig::rig_corpus_progress` passes (SCCACHE_RECACHE once); scx-check `loops::` 11 tests, scx-make `sweep::` 136 pass; clippy scx-check scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
 
+## PF4266 far-frame line contacts as built (line-join-14, 12-14)
+
+A grid of the line-join cases was measured on main and on the pin: a cylinder beside a block's
+face, two cylinders side by side (level and offset along their axes), crossed axes, and the
+#21104, #18639 and acid-4 pairs. Each was run at 13 gaps over [-2e-5, 2e-5], in both orders,
+in the axis frame and also turned 0.7 about (1, 2, 3) and moved to (1e5, -1e5, 1e5). In
+[-1e-5, 1e-5] main builds D5 (two solids sharing a valid four-fin edge) for every line case
+except three far-frame ones, each in both orders: the face at g = ±1e-5 and the offset pair
+at g = 1e-5. Those refused `Unsupported(NonManifold)`. On all six the pin builds two solids
+that share nothing (manifold, Full clean). In the axis frame its offset pair at 1e-5 is
+non-manifold in one order.
+
+- **Cause:** the BO31b slit (`build::slit`) keeps the contact line in the piece that loses it.
+  Far off, the line stands 1e-5 plus the copy's rounding (1.08e-11 at the face, 1.57e-11 on
+  the cylinder) off that face. That is past the writer's reach (the zone), so the writer
+  answered `OffSurface`, not `NeedsFit`. The slit gave up and the contact was refused. In the
+  axis frame the miss is the zone to the float, and the fit takes it.
+- **Change:** the slit treats that refusal as the loops writers do (PF606, PF605). Where the
+  miss is within the coincidence of the edge and its operand face (`imprint::met`), the edge
+  records its certified distance from the face, the larger of the bracket's upper end and the
+  miss (`imprint::record_off`: a straight run along a plane as `record_plane_run` reads it,
+  else a certified curve-surface gap searched as `write_loops` searches it, carried on to the
+  bound's own resolution where it straddles the zone, PF3550). The loop is then written again,
+  once. The fit takes the line within that reach, as it does in the axis frame.
+- **Nothing else changes:** `record_off` runs only where the slit used to return `false`, which
+  led to `lost`, a refusal. Over the full grid only the six refused lines differ from main;
+  every other line, volumes included, is the same.
+
+**Tests:** `line_join::line_contacts_the_resolution_off_share_their_line_far_off` covers the
+face at g = ±1e-5 and the offset pair at g = 1e-5, in the axis frame and far off, in both
+orders. Each gives two solids, one four-fin edge, Radial-valid, nothing removed, and the
+summed volume. The line's record is no wider than the resolution plus rounding.
+
+retries: none. slow-downs: none (new work only on the formerly refused path). sampled: none
+(the record is Measured, as PF606's). pin-shape: none. solidcore bugs: none new.
 ## PF4239 as built (12-14, area-pole-vertex-1): a mitre hyperbola beside a flat cone's apex is proved off the pole
 
 U15 (the D on unequal legs 1 and 5) under the triangle `[-400, 0], [400, 0], [0, 1.5]`, the path turned 0.31 rad about x (the census's tilt frame). On main the 8 reversed starts were refused `CornerJoin(Defect(Build))`: `Draft::finish` raised `Geometry(PoleNotVertex)`. With PF4202 on main, the 8 forward starts reach the same refusal (6 of them; 2 built).
