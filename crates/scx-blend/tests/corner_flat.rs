@@ -3,8 +3,10 @@
 //! `PF3962`, ruled by the owner 12-14): rounded as one round tangent to both sides at the asked
 //! radius, the flat taken and reported (`FeatureRemoved { Rounded }` and its record), against
 //! the closed form: the body less the corner's `L r² (cot(θ/2) - (π - θ)/2)`, the sliver between
-//! the flat and the corner inside what the round takes. Unequal radii, chamfers and a flat wider
-//! than the bands are answered as before.
+//! the flat and the corner inside what the round takes. The corner round runs up to the width
+//! where the two rounds meet as one (`PF4029`); unequal radii round the corner at the larger,
+//! the smaller pick named (`PF4027`); equal chamfers cut one chamfer set back from the flat's
+//! own edges (`PF4028`). A flat wider than the bands takes two blends, as before.
 
 #![allow(
     clippy::unwrap_used,
@@ -14,7 +16,7 @@
 )]
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, Mm, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{MassSpec, RelAccuracy, mass, volume};
 use scx_num::budget::{Budget, Stop};
@@ -106,7 +108,7 @@ fn rounded(got: &scx_blend::Blended) -> bool {
     got.done.report.warnings.iter().any(|w| {
         matches!(
             w.kind,
-            scx_brep::op::WarningKind::FeatureRemoved {
+            WarningKind::FeatureRemoved {
                 how: scx_brep::op::Removal::Rounded
             }
         )
@@ -153,23 +155,20 @@ fn a_flat_narrower_than_both_bands_is_one_corner_at_any_width() {
         .unwrap();
         assert!(m.removed.abs() <= 0.0, "{}", m.removed);
     }
-    // cut back 0.3, the flat 0.42 is wider than the bands: two rounds, answered as before
-    let body = corner_body(0.3);
-    let e1 = edge_at(&body, Point3::new(10.0, 9.7, 2.5));
-    let e2 = edge_at(&body, Point3::new(9.7, 10.0, 2.5));
-    let got = run(
-        &body,
-        &[BlendAsk {
-            edges: vec![e1, e2],
-            size: Size::Radius(mm(1.0)),
-            section: Section::Circle,
-        }],
-    );
-    assert!(
-        got.as_ref()
-            .is_err_and(|e| matches!(e, InsertError::TooLarge { .. })),
-        "{got:?}"
-    );
+    // cut back 0.3 and 0.45, the flats 0.42 and 0.64 are wider than either band but narrower
+    // than the two together (0.83): the same corner (row PF4029; refused TooLarge before)
+    for c in [0.3, 0.45] {
+        let body = corner_body(c);
+        let e1 = edge_at(&body, Point3::new(10.0, 10.0 - c, 2.5));
+        let e2 = edge_at(&body, Point3::new(10.0 - c, 10.0, 2.5));
+        let got = run(&body, &r1(vec![e1, e2])).unwrap();
+        sound(&got.done.body);
+        close(
+            vol(&got.done.body),
+            500.0 - 5.0 * (1.0 - core::f64::consts::PI / 4.0),
+        );
+        assert!(rounded(&got));
+    }
 }
 
 #[test]
@@ -232,42 +231,230 @@ fn a_flat_at_an_acute_corner_is_rounded_across_it() {
     assert!(rounded(&got));
 }
 
-#[test]
-fn unequal_radii_and_chamfers_on_a_narrow_flat_are_not_one_corner() {
-    // row PF3962 takes only rounds of one radius: unequal rounds and chamfers answer as
-    // before (no flat taken)
-    let body = corner_body(1e-4);
-    let e1 = edge_at(&body, Point3::new(10.0, 9.9999, 2.5));
-    let e2 = edge_at(&body, Point3::new(9.9999, 10.0, 2.5));
-    let two = |a: Size, b: Size, section: Section| {
-        run(
-            &body,
-            &[
-                BlendAsk {
-                    edges: vec![e1],
-                    size: a,
-                    section,
-                },
-                BlendAsk {
-                    edges: vec![e2],
-                    size: b,
-                    section,
-                },
-            ],
-        )
+/// The 10 x 10 x 5 block with its corner cut back `c1` along `x = 10` and `c2` along
+/// `y = 10`, and the flat's edges on those faces.
+fn cut_block(c1: f64, c2: f64) -> (Brep, [EdgeId; 2]) {
+    let body = prism(
+        &[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0 - c1],
+            [10.0 - c2, 10.0],
+            [0.0, 10.0],
+        ],
+        5.0,
+    );
+    let e1 = edge_at(&body, Point3::new(10.0, 10.0 - c1, 2.5));
+    let e2 = edge_at(&body, Point3::new(10.0 - c2, 10.0, 2.5));
+    (body, [e1, e2])
+}
+
+fn one_each(edges: [EdgeId; 2], sizes: [Size; 2], section: Section) -> Vec<BlendAsk> {
+    edges
+        .into_iter()
+        .zip(sizes)
+        .map(|(e, size)| BlendAsk {
+            edges: vec![e],
+            size,
+            section,
+        })
+        .collect()
+}
+
+/// The isosceles wedge on a base 10 wide, its apex angle `theta`, the apex broken by a flat
+/// `w` wide square to the bisector, 5 long; its two flat edges and the sharp wedge's volume.
+fn wedge(theta: f64, w: f64) -> (Brep, [EdgeId; 2], f64) {
+    let h = 5.0 / scx_num::fmath::tan(theta / 2.0);
+    let s = w / (2.0 * scx_num::fmath::sin(theta / 2.0));
+    let down = |x: f64| {
+        let l = scx_num::fmath::hypot(x, -h);
+        [x / l * s, h - h / l * s]
     };
-    for got in [
-        two(
-            Size::Radius(mm(1.0)),
-            Size::Radius(mm(1.2)),
-            Section::Circle,
-        ),
-        two(
-            Size::Chamfer(Chamfer::Equal(mm(1.0))),
-            Size::Chamfer(Chamfer::Equal(mm(1.0))),
-            Section::Chord,
-        ),
+    let (pa, pb) = (down(5.0), down(-5.0));
+    let body = prism(&[[-5.0, 0.0], [5.0, 0.0], pa, pb], 5.0);
+    let e1 = edge_at(&body, Point3::new(pa[0], pa[1], 2.5));
+    let e2 = edge_at(&body, Point3::new(pb[0], pb[1], 2.5));
+    (body, [e1, e2], 5.0 * h * 5.0)
+}
+
+/// The closed forms at the wedge of apex `theta` with its flat `w` wide, both flat edges
+/// rounded `r`, length 5: one corner round (the sharp wedge less `r² (cot(θ/2) - (π - θ)/2)`),
+/// and two rounds (less the sliver and two of `r² (tan(α/2) - α/2)`, `α = (π - θ)/2` each
+/// edge's turn).
+fn wedge_truths(theta: f64, w: f64, r: f64, sharp: f64) -> [f64; 2] {
+    let pi = core::f64::consts::PI;
+    let a = (pi - theta) / 2.0;
+    let one = sharp - 5.0 * r * r * (1.0 / scx_num::fmath::tan(theta / 2.0) - a);
+    let sliver = w * w / (4.0 * scx_num::fmath::tan(theta / 2.0));
+    let two = sharp - 5.0 * sliver - 2.0 * 5.0 * r * r * (scx_num::fmath::tan(a / 2.0) - a / 2.0);
+    [one, two]
+}
+
+#[test]
+fn the_corner_round_runs_on_until_the_two_rounds_meet_as_one() {
+    // row PF4029 (the owner's 12-14 Q3): both edges of a flat rounded r = 1 at a wedge of
+    // apex θ; the two rounds' bands, tan(α/2) each, meet at w2 = 2 tan(α/2) (0.83 at 90
+    // degrees). Under w2 one corner round, the flat taken; past it two rounds. At w2 the two
+    // closed forms are one body (tan α (1 - t²) = 2t, t = tan(α/2)): no jump, no refused width
+    for deg in [30.0_f64, 60.0, 90.0, 120.0, 150.0] {
+        let theta = deg.to_radians();
+        let w2 = 2.0 * scx_num::fmath::tan((core::f64::consts::PI - theta) / 4.0);
+        let (_, _, sharp) = wedge(theta, w2);
+        let [one, two] = wedge_truths(theta, w2, 1.0, sharp);
+        close(one, two);
+        for f in [0.02, 0.6, 0.99, 1.01, 1.2] {
+            let w = f * w2;
+            let (body, [e1, e2], sharp) = wedge(theta, w);
+            let got = run(&body, &r1(vec![e1, e2])).unwrap();
+            sound(&got.done.body);
+            let [one, two] = wedge_truths(theta, w, 1.0, sharp);
+            assert_eq!(rounded(&got), f < 1.0, "{deg} {f}");
+            close(vol(&got.done.body), if f < 1.0 { one } else { two });
+        }
+    }
+}
+
+#[test]
+fn unequal_radii_on_a_narrow_flat_round_the_corner_at_the_larger() {
+    // row PF4027 (the owner's 12-14 Q1): rounds of two radii on the two edges of a narrow
+    // flat, whose bands overlap on it, round the corner once at the larger radius R (the
+    // block less 5 R² (1 - π/4)); the smaller pick is named with the radius asked and built,
+    // and the made round answers for the larger pick
+    let pi = core::f64::consts::PI;
+    for (ra, rb) in [(1.0, 1.2), (1.5, 1.2), (1.5, 1.5001)] {
+        for c in [1e-4, 0.1, 0.5] {
+            let (body, [e1, e2]) = cut_block(c, c);
+            let asks = one_each(
+                [e1, e2],
+                [Size::Radius(mm(ra)), Size::Radius(mm(rb))],
+                Section::Circle,
+            );
+            let got = run(&body, &asks).unwrap();
+            sound(&got.done.body);
+            let big = ra.max(rb);
+            close(
+                vol(&got.done.body),
+                500.0 - 5.0 * big * big * (1.0 - pi / 4.0),
+            );
+            assert!(rounded(&got));
+            let (small, large, asked) = if ra < rb { (e1, e2, ra) } else { (e2, e1, rb) };
+            let named: Vec<_> = got
+                .done
+                .report
+                .warnings
+                .iter()
+                .filter(|w| matches!(w.kind, WarningKind::PickNotHonoured { .. }))
+                .collect();
+            let [w] = named.as_slice() else {
+                panic!("{named:?}")
+            };
+            assert_eq!(w.entity, scx_brep::Entity::Edge(small));
+            assert_eq!(
+                w.kind,
+                WarningKind::PickNotHonoured {
+                    why: NotHonoured::CornerAtLarger {
+                        by: large,
+                        asked: Mm::new(asked),
+                        built: Mm::new(big),
+                    }
+                }
+            );
+            assert!(got.made.iter().all(|m| m.edge() == large), "{:?}", got.made);
+        }
+    }
+    // a flat 1.13 wide (cut back 0.8) fits rounds 1 and 1.2 side by side (bands 0.41 and
+    // 0.50): two rounds, as asked, nothing named
+    let c: f64 = 0.8;
+    let (body, [e1, e2]) = cut_block(c, c);
+    let asks = one_each(
+        [e1, e2],
+        [Size::Radius(mm(1.0)), Size::Radius(mm(1.2))],
+        Section::Circle,
+    );
+    let got = run(&body, &asks).unwrap();
+    sound(&got.done.body);
+    assert!(!rounded(&got));
+    let t = scx_num::fmath::tan(pi / 8.0);
+    close(
+        vol(&got.done.body),
+        500.0 - 5.0 * c * c / 2.0 - 5.0 * (1.0 + 1.44) * (t - pi / 8.0),
+    );
+}
+
+#[test]
+fn equal_chamfers_on_a_narrow_flat_set_back_from_its_edges() {
+    // row PF4028 (the owner's 12-14 Q2, reading A): chamfers d on both edges of a flat
+    // narrower than 2d cut one chamfer across the corner, d back from the flat's own edges
+    // along each side: the block less the triangle with legs c1 + d and c2 + d
+    for (c1, c2, d) in [
+        (1e-4, 1e-4, 1.0),
+        (0.3, 0.3, 1.0),
+        (1.2, 1.2, 1.25),
+        (0.02, 0.2, 1.0),
     ] {
+        let (body, [e1, e2]) = cut_block(c1, c2);
+        let got = run(
+            &body,
+            &[BlendAsk {
+                edges: vec![e1, e2],
+                size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                section: Section::Chord,
+            }],
+        )
+        .unwrap();
+        sound(&got.done.body);
+        close(vol(&got.done.body), 500.0 - 5.0 * (c1 + d) * (c2 + d) / 2.0);
+        assert!(rounded(&got));
+        assert!(got.made.iter().all(|m| m.edge() == e1), "{:?}", got.made);
+    }
+    // a flat 2.12 wide (cut back 1.5) fits chamfers 1 side by side: two chamfers, as asked
+    let c: f64 = 1.5;
+    let (body, [e1, e2]) = cut_block(c, c);
+    let got = run(
+        &body,
+        &[BlendAsk {
+            edges: vec![e1, e2],
+            size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+            section: Section::Chord,
+        }],
+    )
+    .unwrap();
+    sound(&got.done.body);
+    assert!(!rounded(&got));
+    let each = 0.5 * scx_num::fmath::sin(3.0 * core::f64::consts::PI / 4.0);
+    close(
+        vol(&got.done.body),
+        500.0 - 5.0 * c * c / 2.0 - 2.0 * 5.0 * each,
+    );
+}
+
+#[test]
+fn mixed_or_unequal_chamfer_picks_on_a_narrow_flat_are_not_one_corner() {
+    // a round on one edge and a chamfer on the other, or chamfers of two setbacks: no one
+    // corner blend is meant; answered as before (no flat taken)
+    let (body, [e1, e2]) = cut_block(1e-4, 1e-4);
+    let mixed = [
+        BlendAsk {
+            edges: vec![e1],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![e2],
+            size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+            section: Section::Chord,
+        },
+    ];
+    let unequal = one_each(
+        [e1, e2],
+        [
+            Size::Chamfer(Chamfer::Equal(mm(1.0))),
+            Size::Chamfer(Chamfer::Equal(mm(1.2))),
+        ],
+        Section::Chord,
+    );
+    for asks in [mixed.to_vec(), unequal] {
+        let got = run(&body, &asks);
         assert!(got.as_ref().is_err() || !rounded(got.as_ref().unwrap()));
     }
 }
