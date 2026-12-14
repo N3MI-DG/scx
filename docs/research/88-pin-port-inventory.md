@@ -118006,3 +118006,73 @@ Tests (scx-ssi, `general::loops::tests`):
 retries: none (a rejected Marquardt step is the method's own line search, decided by the residual, not a retry after a
 refusal). slow-downs: none on the measured cases (the refused s5 k79 falls 91% in its drawing frame and finishes in
 the moved one; the other cases move under 0.005%); the search takes at most `DESCENT` evaluations as before. sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF4148 as built (12-14, area-dome-corner-1): a narrow-flat corner whose end edges are curves
+
+The brief's dome-top silent body was a probe pick bug. The probe picked the flat's bottom
+edge for both asks. With the right picks, main builds every unarmed dome row exactly. The real
+silent family was the column on a hump whose axis is not along the flat. There the flat's end
+edges are curves, and the read declined them. The normal path then built a Full-clean wrong
+body with no warning: th 45, R1/1.5, rel 1.9e-3 to 3.2e-3, 18 probe rows over three frames.
+
+**As built** (`scx-blend` `src/flat_corner.rs`):
+- Curved end edges are taken. On a curved end face, the sliver's end plane runs square to the
+  edges through the flat's farthest point that way. That point comes from the curve's exact
+  enclosure in the corner's frame (`Curve::transformed`, `enclose_over`).
+- The record's area with a curved end is the flat's width times its reach along the edges.
+  This is an upper bound, and `bound` stays 0.
+- The sliver scan reads a plane face by its plane: the face keeps out when all six sliver
+  corners lie strictly on one side. Before this, a slab's side wall 20 mm off, turned 45
+  degrees, had a box over the whole sliver. That refused the corner on an R60 hump (Unrolled).
+- An end face that collapses to a point over the corner (a sphere's pole, a cone's apex) is
+  declined. The deletion cannot carry a face through it: taking it gave a `PoleNeedsEdge`
+  defect, so those picks answer as on main.
+
+**Probe against main** (zzcrr4 plus a `dome2` sweep):
+- Unchanged on every row: rod, zone_touch, spike_touch, near_sq, near_sq_big, sw_world,
+  sw_far, based, ceil, holed.
+- Curved bases:
+  - the 18 silent rows become exact;
+  - 39 Unrolled or TooLarge refusals become exact;
+  - the rest are unchanged.
+- trough_fine: one row (th 90 on an R60 hump along the flat) goes from Unrolled to exact.
+  Troughs refuse as before.
+- Domes (945 rows over cylinders along the bisector or x, and spheres and cones over or off
+  the corner):
+  - 266 refusals become exact corners. In 4 of them (cone off the corner, th 60, rc 5, far
+    and turned frames), the body carries one undecided Full-check item. The pointed twin's
+    exact body carries the same item, so it comes from the cone blend, not the corner.
+  - 126 refusals become `FlatCorner` refusals by name.
+  - None is worse.
+  - The 5 panics are probe-side construction, the same on main.
+
+**Cost** (instructions:u, op alone = the blend run less the body-only run, best of 3, one
+pinned core):
+- scx: the probe's test profile with debug assertions off, main and the tip on one host.
+- pin: the release build of `crf4-pinprobe` on the main box.
+
+| case | main | tip | pin |
+| --- | --- | --- | --- |
+| square c 0.3 R1 (corner) | 4.806M | 4.805M | 519.9M TooLarge (12-06) |
+| level base c 0.3 R1 (corner) | 4.487M | 4.488M | 545.6M TooLarge (12-06) |
+| holed th 90 R1.5, world (corner) | 32.05M | 32.05M | 706.2M BlendFailed (12-06) |
+| th 45 R1/1.5 on a hump R20 along x (curved ends) | 477.3M, a silent wrong body | 111.0M (-77%), exact | 262.8M BlendFailed 1001 |
+| th 45 R1/1.5 on a hump R20 along the flat | 116.2M | 116.2M | (12-06: 208.4M BlendFailed) |
+| th 45 R1/1.5 on a hump R60 along the flat | 85.45M | 85.41M | 203.0M BlendFailed 1001 |
+| th 45 R1/1.5 in a trough R20 (declined) | 10.259M Unrolled | 10.257M Unrolled | not run |
+| c 0.3 R1 under a dome R20 along x (curved ends) | 210.4M TooLarge | 63.7M (-70%), exact | 2341.4M TooLarge |
+
+There is no added cost on the shared cases: the span read is one enclosure per curved flat
+edge, and the plane skip replaces a surface carry with a dot product.
+
+**Tests** (`scx-blend` `tests/corner_flat.rs`):
+- `a_corner_whose_flat_ends_on_curves_is_rounded_as_its_pointed_twin` is new and fails on
+  main. It covers a dome along x, a sphere off the corner, a hump along x, and an R60 hump
+  along the flat, at R1/1 and R1/1.5. Each body equals the pointed twin's, is Full clean, and
+  reports the flat removed.
+- `a_dome_whose_pole_stands_over_the_corner_answers_as_before` is new. With a sphere's pole
+  over the corner, there is no `FlatCorner` and no flat removed.
+- No test is removed or re-truthed.
+
+retries: none. slow-downs: none (shared cases within ±0.05% of main). sampled: none.
+pin-shape: none. solidcore bugs: none new (the pin refuses every case here).
