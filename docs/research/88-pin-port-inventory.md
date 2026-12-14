@@ -120050,6 +120050,56 @@ Phase 2 sample port, tessellation family (coord's ph2-tess list). The pin draws 
 
 - retries: none. slow-downs: none (Prove/Defer paths unchanged; Sample is new and faster). sampled: `scx-tess/src/edge.rs` `sample_edge_curve` -> `bisected`, Owed::SampledEdgeChord (202), pending (the Prove arm is the existing proved count; a fork is PF3773). pin-shape: none. solidcore bugs: none.
 
+## PF3906 as built (12-06)
+
+SolidCraft #29686 (pin #29718): a 25 mm extrusion of a cyclic spline with a blind bore that
+breaks out through the wall, shelled closed inward. `shell/29686-shell-bore-at-spline-seam`
+(the spline's seam on the bore) was unsupported (`offset_unsupported_topology_change`),
+`-off-spline-seam` (seam away from it) refused (`offset_local`); the pin builds both.
+
+- **The pin's chart move, ported** (`scx-offset` `spline_seams`, the pin's
+  `offset_executive/spline_seams.rs`): for an inward Extend shell, a closed spline extrusion
+  wall whose seam ruling's inward parallel falls inside a grown bore has the cavity source's
+  seam turned (`scx_brep::seam::turn_seam`, `SeamRoom::Turn`) to the middle of the widest run
+  of knot spans proved clear of every grown bore. The proof is the net's certified patch hulls
+  (`NurbsSurface::hulls`) against each bore axis in interval arithmetic: nothing sampled. Only
+  the cavity's source is recharted; the outer skin keeps the body's chart, as in the pin.
+  `scx_brep::seam::closed_spline` is new (the net and one period a turn reads).
+- **The seam split of the bore** (`scx-offset` `unsplit`): scx opens the bore's cylinder as
+  two faces cut at the cylinder's own parameter seam (`u = 0`), where the pin has one face.
+  Inward the opening widens past the sliver and the face-by-face replace refused it
+  (`ReplaceRefusal::EndsPassed`). The cavity's source now has a pair of faces on one surface
+  that meet across that surface's own periodic seam (and across nothing else, neither open,
+  the two together shorter than the period, so the merged face never wraps its surface, and
+  neither a whole period across the other direction: a band of a closed net is not merged)
+  merged (`Draft::merge_faces_across`) and the freed vertices joined
+  (`Draft::join_edges_at_anew`): the same point set, decided from topology and extents before
+  any offset. A model split (a side split by a plane, PF1686 `shell_keeps_splits`) is not a
+  parameter seam and stays split in the lining, as in the pin.
+- **Results:** both cases build Full clean at the pin's volume at 0.4 and 1.6 mm (the ported
+  test's budget, one input tolerance over the two bore walls). The rig lines move
+  unsupported/refused to built; nothing else in the rig, offset replay or scx-offset moved.
+
+**Tests:** ported the pin's `a_blind_bore_breaking_out_of_a_periodic_spline_shells_in_either_chart`
+(`scx-difftest` `t_rig`): both records, both thicknesses, verdict Clean, two solid shells,
+the outer spline wall kept, volume within budget, the pin's 12 classify samples. Covered:
+`shell_keeps_splits` (a model split is not merged) and `lenses_on_a_torus_rim_shell_as_the_pin`
+(two bands of a NURBS torus meeting across its `v` seam stay two: the pin's eight faces).
+The first CI run caught that case (seven faces); the band rule is read off the pin's results
+on the two bodies, not its code (its merge is the whole offset's `PiecewiseMerge`).
+
+**Cost** (op-only instructions:u, one pinned core, best of 3, the op run minus a load-only
+run; the pin through `shell_with` with `Contract::Closed`; main refuses each case):
+
+| case | t | main | tip | pin |
+|---|---|---|---|---|
+| at | 0.4 | 5.46e9 (unsupported) | 20.41e9 | 34.00e9 |
+| at | 1.6 | 6.62e9 (unsupported) | 15.01e9 | 34.45e9 |
+| off | 0.4 | 4.02e9 (refused) | 20.62e9 | 33.95e9 |
+| off | 1.6 | 5.13e9 (refused) | 14.95e9 | 32.61e9 |
+
+retries: none. slow-downs: none (both cases newly built, under the pin's cost; the up-front
+checks walk the faces and edges once). sampled: none. pin-shape: none. solidcore bugs: none.
 ### PF4258 as built (12-06): the fold test's κ r = 1 crossings by samples under Sample, and asked once per link (area hell-perf-1)
 
 **Case.** SolidCraft round 16, hell.sc Fillet5 (F21): `blend_with` Radius(6.1) on three NURBS edges of a 45/108/61 body under `Proofs::Sample`, budget 2^30. It took 30.6 s in SolidCraft (615G instructions:u op-only here) against the pin's 281 ms. The result is 48/116/66, V 106717.807241 (the pin's 48 faces, V 106717.80759).
