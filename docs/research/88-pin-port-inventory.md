@@ -117147,6 +117147,47 @@ Cost (A1 F0 `all(blk; p1, p2)`, op only, instructions:u, best of 3 on one core, 
 Tests: `removed_features::boolean_all_warns_every_gap_its_steps_close` (fold route: the warnings equal the chain's exactly; composed route: both gaps warn; records and volumes as the chain's; fails on main with no warning). No pin test (the pin has no warnings). No test removed.
 Retries: none. Slow-downs: +0.013% on the measured case (report composition). Sampled: none. Pin-shape: none. Solidcore bugs: none.
 
+## PF3540 as built (12-06, area-bend-short-1): a lone bend's circles seamed farthest from its axis
+
+- **The case** (bend-rim-1): a unit circle short of a lone bend's axis (radius 2), turned `TAU - 0.01`. Main built
+  the exact body (Pappus volume) but Full found `VerticesWithinCoincidence`: the circle is seamed where it is given
+  (`Segment::circle`: nearest the axis), and the turn puts a point `rho` from the axis on its two caps
+  `2 rho |sin(theta / 2)|` apart, so the two caps' seam vertices stood 1.4e-7 apart at `e` 1.4e-5 (one point the
+  body held twice). On current main the row's `e = -1e-5` Defect(Pcurve(NeedsFit)) no longer appears: it is the same
+  finding in the plain and turned frames, and collapses within the zone (recorded, warned) in the far frame.
+- **Fix** (`sweep::walls::seam_away`, called in `Plan::new` after `split_touches`): on a lone bend (`lone_axis`),
+  every whole circle of every loop (one an axis touch left unsplit) is reseamed at its point farthest from the axis,
+  where its caps' places stand farthest apart. The point set, walls and caps are unchanged; only where the circle's
+  one edge starts moves (the revolve already seams a horn torus's circle at its touch). A turn whose opening is
+  within the zone even there is refused by its room (`Refusal::ArcTurn`) as before.
+- **The pin** (`sweep`, release 22ba5d37ce): builds every one of these (3 faces, its record and SMLib checks valid),
+  except `e = -1e-5` exactly, which SMLib reports invalid (`Face missing SeamEdge`).
+- **Census** (probe, circle r 1 at R 2 and r 5 at R 100; shortfall 0, 1e-8 .. 1e-3 (14 values); turns pi, 1.5 pi,
+  TAU - 0.1, TAU - 0.01, TAU - 1e-3, TAU - 1e-4; plain, moved, far frames; 504 cases): 182 Full
+  `VerticesWithinCoincidence` -> Full clean (testkit clean, Pappus volume, no record); 42 R100 far-frame builds lose
+  a testkit finding; every other case unchanged (300 Full clean stay clean; the 21 half-turn rows within the zone in the
+  moved/far frames keep PF3541's undecided; one `ShortPiece` refusal unchanged). Nothing worse.
+- **Not fixed (row asked):** a polygon reaching near a lone bend's axis by a corner (2 x 2 square, `e` 1e-5 .. 1e-3
+  at `TAU - 0.01`) has the same pair of near-coincident vertices at its corners (Full 3 x
+  `VerticesWithinCoincidence`), with no seam to move: they are the profile's own vertices, its two caps within the
+  zone of each other near the axis. That needs a ruling (the caps touch at the resolution).
+- **Tests.** New `sweep::a_circle_short_of_a_lone_bends_axis_near_a_whole_turn_is_full_clean` (four frames; turns
+  pi, TAU - 0.01, TAU - 1e-4; `e` 1.01e-5, 1.4e-5, 1e-3; and a ring with a hole of radius 0.99: Full + testkit clean,
+  no record or warning, Pappus volume). No pin test (the pin's sweep tests have no such bend). No test removed.
+  scx-make `sweep::` passes (132).
+- **Cost** (instructions:u, op only: op run less a run skipping it, best of 3, one P-core; scx test profile with
+  debug assertions off, main `c33e92a3e5`; pin release `22ba5d37ce`, its `sweep` less a load-only run; same host):
+
+  | circle r 1, R 2, plain frame | main | branch | pin |
+  |---|---|---|---|
+  | TAU - 0.01, e 1.4e-5 | 3.622 M built, Full finding | 3.619 M built, Full clean | 270.2 M built |
+  | TAU - 0.01, e 1e-3 | 3.623 M built, Full finding | 3.624 M built, Full clean | 270.3 M built |
+  | pi, e 1.4e-5 | 2.875 M built, Full clean | 2.874 M built, Full clean | 164.4 M built |
+
+  Within noise of main (the reseam is one `circle_seamed_at` per circle); well under the pin.
+- sampled: none. retries: none. slow-downs: none (one reseam per circle on lone bends). solidcore bugs: none
+  (the pin's body is the same point set; its `e = -1e-5` SMLib-invalid build is its own check's finding). pin-shape:
+  none. Ledger: no pin function ported (scx's own seam placement).
 ## PF4075 as built (12-14, weld-clip-1): a weld clipped at a block's square edge closes across it
 
 The row: a ball's touch on a block's top a few thousandths from its edge, sunk under the resolution, was refused
