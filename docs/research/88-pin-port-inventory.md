@@ -119339,3 +119339,79 @@ The two far cases cost what main does within 0.15% (the reading is tried only at
 
 - retries: none. slow-downs: far R100 r5 e 1e-9 +0.12%, far R2 r1 e 1e-7 +0.14%, plain R2 r1 e -5e-6 +0.0039% over main (measured, all under 0.5%); none else. sampled: none. pin-shape: none. solidcore bugs: none new.
 - Other checks: difftest `t_rig::rig_corpus_progress` passes (SCCACHE_RECACHE once); scx-check `loops::` 11 tests, scx-make `sweep::` 136 pass; clippy scx-check scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
+
+## PF4240 as built (12-06, area-slant-hang-1): a translated sweep along a straight line is the linear sweep
+
+**Case.** The rig's `sweep` with `frame: translate` sweeps a profile of two 5 x 5 squares
+`3e-5` apart along the slant `(10, 0, 1)`. Their facing walls stand about `3e-6` apart. The
+sweep did not finish in minutes. With the squares 1 apart it took 0.8 s.
+
+**Cause.** The rig sweeps each region on its own and unions them. A profile kept parallel
+along a smooth open path went to the procedural walls (module `along`), even along one
+straight line. The union of two prisms meeting on near-coplanar procedural walls went to
+the general SSI, whose march over that pair did not finish. The pin's `sweep_placed` reads
+a straight path as a line (`path_as_line`) and sweeps it with `create_linear_sweep`. That
+gives a plane for each line of the profile, whatever the frame.
+
+**Change** (`scx-make` `sweep::joined_region`). A profile with no pinches, kept parallel
+with no twist or scale, along one straight line and starting on it, is now swept with
+`Shape::PLAIN` on the plain walls (`ends::plain`, a plane for each line). This is the pin's
+linear sweep. The line's crossing of the profile's plane is still read against
+`least_crossing`, as `along::carry` reads it, and refused with `LawFault::Crossing` at its
+start when it is too shallow. With twist, along a curved path, or for a profile with any
+curved segment, the sweep stays on the procedural walls. A curved profile is left there
+because the oblique plain wall has no form for a whole circle (`walls::oblique_wall`): the
+rig's translated disc along a slant (sweeps/1269) answered `segment_kind` on that route. The union of the two prisms now meets planes in closed form, in 1-2 ms.
+
+**Results over the gap and the slant** (rig `sweep`, translate, path `(10, 0, dz)`):
+- Gap at most 1e-5: the profile finder joins the squares into one region, giving one body
+  and no warning.
+- dz 0.1, gaps 3e-5 to 1e-3: refused `spread_past_coincidence`.
+- dz 1, gaps 3e-5 and 1e-4: refused `spread_past_coincidence`.
+- dz 1, gaps 3e-4 and 1e-3: two bodies, each its prism.
+- dz 10, gaps from 3e-5 up: two bodies, each its prism.
+
+The refusals are where the facing walls lie within the coincidence, but their edges in the
+caps stand the gap apart, more than twice the coincidence. That is the 12-10 sub-resolution
+ruling, clause (f) (PF2789). It is kept, as ruled for this row. Closing such an oblique
+film with a warning is boolean work, not sweep work.
+
+The pin does not union: one `sweep_placed` sweeps both loops into one body. On every input
+above, it builds two lumps (counts `[12, 24, 16]`) and passes `check`, with the walls
+`3e-6` apart in the `3e-5`, dz 1 case (volume 49.99985). So where scx refuses, the pin
+returns two lumps closer than the resolution.
+
+**Cost** (instructions:u, op alone = the run less a load-only run, best of 3, one pinned
+core):
+- scx: the rig `sweep` call with debug assertions off, main and the tip on one host.
+- pin: one `sweep_placed` per process, release build.
+
+On main the `3e-5` cases did not finish within the 120 s cap.
+
+| gap, dz | main | tip | pin |
+| --- | --- | --- | --- |
+| 3e-5, 1 | did not finish | 10.41M, refused | 59.97M, two lumps |
+| 3e-5, 0.1 | did not finish | 10.44M, refused | not run |
+| 3e-4, 1 | 3494.8M | 12.23M (-99.6%) | 59.85M |
+| 1, 1 | 3229.1M | 12.23M (-99.6%) | 59.94M |
+| 1, 10 | 2338.8M | 12.14M (-99.5%) | 57.93M |
+
+**Tests:**
+- `scx-rig` `tests/ops.rs`: `two_squares_a_hair_apart_translated_along_a_slant_finish` is
+  new. The `3e-5` case did not finish on main; it is now refused `spread_past_coincidence`.
+  Gaps `3e-4` and `1` give two prisms of planes, with the volume as computed.
+- `scx-make` `tests/sweep_along.rs`:
+  `a_parallel_square_along_a_slanted_line_is_the_oblique_prism` now asserts six planes when
+  untwisted. With twist it still asserts four procedural walls and two plane caps.
+- The `scx-make` and `scx-rig` programs pass whole, including the translated disc along a
+  slant (sweeps/1269), which stays procedural. `t_rig` passes against its counts.
+- No test is removed.
+
+**Left open: PF4251** (arc variant). The same profile is translated along an arc in the
+`x, z` plane (radius 20). Its two `y = 0` walls are procedural, coplanar and side by side.
+The field path leaves the whole piece unresolved, `touch_end` proves no contact, and the
+march over the coplanar pair does not finish. `coincide::routed` turns the pair away
+because its uv is affine. The pin refuses this case (`VolumeNegative`).
+
+retries: none. slow-downs: none (every case shared with main is about 99.5% cheaper).
+sampled: none. pin-shape: none. solidcore bugs: none new.
