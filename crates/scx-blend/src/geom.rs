@@ -7151,20 +7151,25 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
     {
         return Some(curve);
     }
-    // a torus round whose spine is a NURBS circle about the torus's axis (row PF1631: the
-    // pin classes the round `Circle` whatever its spine is stored as): the spine's coaxial
-    // copy through the foot, chosen from the spine's kind; not for a run of a roll-on to an End
+    // a torus, cone or cylinder round whose spine is a NURBS circle about the round's axis
+    // (rows PF1631 and PF4182, a rim's arcs stored as rational splines: the pin classes the
+    // round `Circle` whatever its spine is stored as): the spine's coaxial copy through the
+    // foot, chosen from the spine's kind; not for a run of a roll-on to an End
     // (the pin's #2406), whose rails leave the support's circle for the face they roll onto
-    if let Some(ExactRound::Torus(torus)) = run.exact()
+    let about = match run.exact() {
+        Some(ExactRound::Torus(k)) => Some(*k.frame()),
+        Some(ExactRound::Cone(k)) => Some(*k.frame()),
+        Some(ExactRound::Cylinder(k)) => Some(*k.frame()),
+        _ => None,
+    };
+    if let Some(f) = about
         && !(run.rolls_on(0) || run.rolls_on(1))
-    {
-        let f = torus.frame();
-        if let Some(curve) = single.and_then(|s| {
+        && let Some(curve) = single.and_then(|s| {
             crate::closed::coaxial(s, (f.origin(), f.z().as_vec()), foot, (over, tol))
-        }) && holds(&curve)
-        {
-            return Some(curve);
-        }
+        })
+        && holds(&curve)
+    {
+        return Some(curve);
     }
     // a rolling ball of varying radius on a straight spine (row BL56c): the rail is the
     // cone's ruling, the line through the run's end feet at the spine's rate

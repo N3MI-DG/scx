@@ -414,7 +414,7 @@ pt-41be0065b59bd607#0 built sampled pin=built owed=RibTrace
 pt-41d343986f521d02#0 built - pin=built -
 pt-41de3c2bab6a72d4#0 built - pin=built -
 pt-4212fb9a17c2d352#0 built - pin=built -
-pt-423311845bdd2e1f#0 unsupported - pin=refused BL16: blend_unrolled Concave
+pt-423311845bdd2e1f#0 refused - pin=refused blend_too_large
 pt-42a4906509cbb39c#0 refused - pin=refused blend_too_large
 pt-42ad5388d2c02f90#0 built - pin=built -
 pt-42b86f9120017e8e#0 built - pin=built -
@@ -829,7 +829,7 @@ pt-7c6143e01e957377#0 refused - pin=refused blend_too_large
 pt-7cb8ed84ad75a56f#0 built sampled pin=built owed=TraceContraction
 pt-7d05f127790bac42#0 built - pin=built -
 pt-7d59163d4a67de10#0 built - pin=built -
-pt-7dcd5abbfbe1c382#0 unsupported - pin=refused BL16: blend_unrolled Concave
+pt-7dcd5abbfbe1c382#0 refused - pin=refused blend_too_large
 pt-7df68934b49233a3#0 built - pin=built -
 pt-7dfcaa94d0837037#0 built - pin=built -
 pt-7e0f56884529b9db#0 built - pin=built -

@@ -105,6 +105,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`dipping-corner-wedge-intersect-empty`](#dipping-corner-wedge-intersect-empty): a cube corner dipping 1.01e-5 under a block's top by a nearly flat edge gives an empty intersection, though the wedge is 1.01e-5 deep at the corner.
 - [`dipping-corner-union-status-1001`](#dipping-corner-union-status-1001): the same dipping corner, flat 1e-6, united block-first fails with Status(1001).
 - [`sector-mitred-bar-round-short`](#sector-mitred-bar-round-short): a bar swept round a sector of 285 to 296 degrees, mitred at its arc's corners, comes out short with no warning; from 298 degrees the pin errors.
+- [`bands-past-the-other-edge-read-clear`](#bands-past-the-other-edge-read-clear): rounds of a slot's floor or a post's uprights past the face they share are refused naming no size, or a size that is refused too.
 
 **Wrong intersections, projections and sections**
 
@@ -583,6 +584,18 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: builds 1.2 (14.732229049). Refuses 1.3 `TooLarge` 1.09 (no `why`), a size below the 1.2 it builds.
 - scx: builds both to the quadrature within 1e-8, and on to 2.
 - Evidence: `a_plate_s_side_or_arc_alone_at_or_past_its_thickness_builds`; research 88, "ledger-blend-1 slice 6".
+- Seen: current pin.
+
+### `bands-past-the-other-edge-read-clear`
+
+**Rounds of the two edges of one face, asked wider than the face, are refused naming no size, or a size that is itself refused.**
+
+- Input: a 20 x 10 x 6 block with a slot 2 wide and 2 or 4 deep along y; both floor edges rounded `r` (concave). A 5 x 5 x 10 post, its four uprights rounded 6 (convex). (`crates/scx-blend/tests/sc_round_fit.rs`.)
+- Truth: the floor's bands meet when each is half the floor wide, at `r` = 1; the post's at half its side, 2.5. At those sizes both build (the slot 1164.292036732 at depth 2, 1200 - 20 d + 20 (1 - pi/4) r^2; the post 196.349540849, pi 2.5^2 10). Past them each band runs over the other edge, so the largest size that builds one round after the other is 1 or 2.5.
+- solidcore: its `bands_meet_at` reads a station clear where the other round's ball through its foot would sit past the other edge (its search finds no ball there), so past the face's width the bands never meet. The slot at depth 2 is refused naming no size at 2, and naming 2 at 2.5; 2 is then refused naming nothing. At depth 4, 2 names nothing and 3 names 2. From 1 to 2 it names 1. The post at 6 fails inside SMLib (status 1001); at 5 it is refused naming nothing; at 3 it names 2.5.
+- scx: reads such a station as met (its foot is past the other face by the ball's gap, `fit::ball_gap`), so the bands meet at the face's half width and every size past it names 1 or 2.5, each building (row `PF4208`).
+- Also: a 3 x 3 post rounded 6 on its four uprights builds in the pin at 23.452827706, though no ball of 6 rolls on a 3-wide face (scx names 1.5). Not traced.
+- Evidence: the pin through SolidCraft's kernel adapter at the current pin, one call per process; research 88, "PF4208/PF4209 as built".
 - Seen: current pin.
 
 ### `blend-end-through-a-hollow-crosses-itself`
