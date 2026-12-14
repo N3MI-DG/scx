@@ -3663,6 +3663,94 @@ fn a_bend_run_swept_by_a_triangle_with_its_leads_alone_unites_them() {
     assert!((swept_triangle_volume(&legs6, 2.0, 4.5) - 148.277_466_669).abs() < 1e-8);
 }
 
+/// PF4177: the triangle by sides, `[-w, 0], [w, 0], [0, 1.5]`, w = 400, round the D on legs
+/// 1 (its base corners 0.0037 rad sharp). Where a leg's end plane cuts the run's base
+/// 1.3e-3 from the corner, the side stands 4.7e-6 off the base there: the corner between
+/// them is a sliver thinner than the resolution, which the union of the parts wrote as one
+/// edge out and straight back and failed tracing (`CornerJoin(Defect(Trace))`, every start
+/// both ways, in place and mirrored). It is gone (Brett 12-12): each start both ways, at the
+/// piece and from its middle, in place and mirrored across x = 0, exact against
+/// [`swept_triangle_volume`], one solid, the sliver recorded removed, Full-clean from the
+/// first piece.
+#[test]
+fn a_bend_run_swept_by_a_wide_triangle_leaves_its_corner_sliver_out() {
+    let w = 400.0;
+    let d = d_with_legs(1.0, &[]);
+    let lines: Vec<([f64; 2], [f64; 2])> = d
+        .iter()
+        .filter_map(|p| match *p {
+            Piece::Line { from, to } => Some(([from.x, from.z], [to.x, to.z])),
+            _ => None,
+        })
+        .collect();
+    let want = swept_triangle_volume(&lines, 2.0, w);
+    let triangle = region(&[polygon(&[[-w, 0.0], [w, 0.0], [0.0, 1.5]])]);
+    for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+        for k in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(k);
+            let middle = from_middle(&pieces);
+            for (start, ps) in [
+                ("at", pieces.clone()),
+                ("mid", middle.clone()),
+                ("at, mirrored", mirrored(&pieces)),
+                ("mid, mirrored", mirrored(&middle)),
+            ] {
+                let what = format!("bar {w}, {way}, {start} piece {k}");
+                let m = sweep(
+                    &triangle,
+                    &at_start(&ps),
+                    &path(&ps),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_volume(&m.body, want, &what);
+                assert_eq!(m.body.shells().len(), 2, "{what}");
+                assert!(
+                    m.body
+                        .removed()
+                        .iter()
+                        .any(|r| r.how == scx_brep::op::Removal::Collapsed && r.bound < 1e-9),
+                    "{what}: {:?}",
+                    m.body.removed()
+                );
+                if k == 0 {
+                    assert_full(&m.body, &what);
+                }
+            }
+        }
+    }
+}
+
+/// `pieces` mirrored across the plane x = 0 (an arc's axis reversed with it, so it turns
+/// the mirrored way).
+fn mirrored(pieces: &[Piece]) -> Vec<Piece> {
+    let v = |v: Vec3| Vec3::new(-v.x, v.y, v.z);
+    let p = |q: Point3| p3(-q.x, q.y, q.z);
+    pieces
+        .iter()
+        .map(|x| match *x {
+            Piece::Line { from, to } => line(p(from), p(to)),
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            } => {
+                let a = v(axis.as_vec()) * -1.0;
+                Piece::Arc {
+                    centre: p(centre),
+                    axis: unit(a.x, a.y, a.z),
+                    start: p(start),
+                    angle,
+                }
+            }
+            Piece::Helix { .. } => unreachable!("lines and arcs"),
+        })
+        .collect()
+}
+
 /// sweep-review-3 F3: the circular segment, an arc of radius 3 turning 120 degrees closed by
 /// its chord, a bar 3 each side (its inner edge on the arc's axis). The chord's mitres meet
 /// inside the section (PF3073), and the corner boxes take most of the arc's run, which the

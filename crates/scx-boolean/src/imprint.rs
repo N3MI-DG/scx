@@ -149,6 +149,10 @@ pub(crate) struct Imprint {
     /// (`PF3406`; the 12-13 `PF3545` ruling: a vertex held wider than the zone records at
     /// least its disc).
     pub(crate) reached: Vec<(VertexId, f64)>,
+    /// Each corner sliver [`Build::fold_spurs`] took out of a face's loop (`PF4177`): the
+    /// ends of the draft edge its two sides were folded onto, the sliver's area bound and its
+    /// width. The build records it removed with a warning ([`Imprint::record_reached`]).
+    pub(crate) spurs: Vec<([VertexId; 2], f64, f64)>,
     /// The caller's proofs (`cx.settings.proofs`), for the pcurve writer (PF2481): under
     /// [`Proofs::Defer`] a fit or given trim seen well within its aim is not proved.
     pub(crate) proofs: Proofs,
@@ -251,6 +255,38 @@ impl Imprint {
                 how: Removal::Collapsed,
                 area,
                 bound: area * zone,
+            });
+        }
+        // PF4177: each corner sliver folded out of a face's loop, named on the faces with an
+        // edge at the sliver's corner or at its other end (the edge its sides were folded
+        // onto may be gone with the faces the operation dropped), else on the vertex.
+        for &(ends, area, width) in &self.spurs {
+            let at = |e: EdgeId| {
+                self.draft
+                    .edge(e)
+                    .is_some_and(|e| e.geometry().ends.iter().any(|v| ends.contains(v)))
+            };
+            let named: Vec<Entity> = self
+                .draft
+                .faces()
+                .filter(|f| f.uses().any(|u| at(u.record().edge)))
+                .map(|f| Entity::Face(f.id()))
+                .collect();
+            let named = if named.is_empty() {
+                vec![Entity::Vertex(ends[0])]
+            } else {
+                named
+            };
+            warnings.extend(named.into_iter().map(|entity| Warning {
+                entity,
+                kind: WarningKind::FeatureRemoved {
+                    how: Removal::Collapsed,
+                },
+            }));
+            self.draft.note_removed(Removed {
+                how: Removal::Collapsed,
+                area,
+                bound: area * width,
             });
         }
     }
@@ -447,6 +483,7 @@ pub(crate) fn imprint(
     Ok(Imprint {
         bridged,
         reached: core::mem::take(&mut b.reached),
+        spurs: core::mem::take(&mut b.spurs),
         sampled,
         runs,
         retried,
@@ -601,6 +638,8 @@ struct Build<'a> {
     made: Vec<EdgeId>,
     /// The vertices [`Self::reach`] widened, with their records ([`Imprint::reached`]).
     reached: Vec<(VertexId, f64)>,
+    /// The corner slivers [`Self::fold_spurs`] took out ([`Imprint::spurs`]).
+    spurs: Vec<([VertexId; 2], f64, f64)>,
     pieces: BTreeMap<(Side, FaceId), Vec<FaceId>>,
     /// The pcurves the general intersector traced for each operand face's sections, in
     /// both senses (`BO23c`): the pcurve writer takes them in place of a fit.
@@ -632,6 +671,7 @@ impl<'a> Build<'a> {
             folded: Vec::new(),
             made: Vec::new(),
             reached: Vec::new(),
+            spurs: Vec::new(),
             pieces: BTreeMap::new(),
             given: BTreeMap::new(),
             proofs,
@@ -1925,6 +1965,88 @@ impl Build<'_> {
     }
 
     /// The draft uses of an operand use: its edge's pieces in its sense.
+    /// Takes out of a face's loop `l` each corner sliver folded into a spur (`PF4177`): two
+    /// uses next to each other, of two different operand edges, whose pieces were both
+    /// written as one draft edge (each lies along the same edge of the other operand), so
+    /// the loop runs out along that edge and straight back. The face's corner between the two
+    /// edges is a sliver whose sides stand within the resolution of each other all along: a
+    /// triangle 800 wide and 1.5 high swept by sides round a bend, its base corners 0.0037
+    /// rad sharp, where a leg's end plane cuts the base 1.3e-3 from the run's corner and the
+    /// side stands 4.7e-6 off the base there. Kept, the walk round the face takes the spur
+    /// for a lens and the other half-edge twice (`Defect(Trace)`). Under the resolution it
+    /// is gone (Brett 12-12): both uses leave the loop, and the sliver is recorded removed
+    /// with a warning ([`Imprint::spurs`]). Read only for two straight pieces, whose
+    /// distance apart is linear along each, so the widest is at an end: the sliver's width
+    /// is the most an end of one stands off the other's line, its area at most the longer
+    /// piece's length times that width. A pair as wide as the resolution or wider is left
+    /// as it is. Returns whether it took any out.
+    // perf: one pass over the loop's uses, and two line readings per pair folded.
+    fn fold_spurs(&mut self, side: Side, l: &mut Vec<(Piece, Sense, &EdgeUse)>) -> bool {
+        let zone = self.doc.resolution().zone().mm();
+        let mut taken = false;
+        while l.len() >= 4 {
+            let n = l.len();
+            let found = (0..n).find_map(|i| {
+                let j = (i + 1) % n;
+                let ((a, sa, ua), (b, sb, ub)) = (l.get(i)?, l.get(j)?);
+                if a.edge != b.edge || sa == sb || ua.edge == ub.edge {
+                    return None;
+                }
+                let (width, length) = self.sliver(side, (ua.edge, a.t?), (ub.edge, b.t?))?;
+                (width < zone).then_some((i, j, width, length))
+            });
+            let Some((i, j, width, length)) = found else {
+                break;
+            };
+            let Some(ends) = l
+                .get(i)
+                .and_then(|x| self.draft.edge(x.0.edge))
+                .map(|e| e.geometry().ends)
+            else {
+                break;
+            };
+            for k in [i.max(j), i.min(j)] {
+                l.remove(k);
+            }
+            self.spurs.push((ends, length * width, width));
+            taken = true;
+        }
+        taken
+    }
+
+    /// For two straight pieces of `side`'s edges (each an edge and its parameters over the
+    /// piece): the most an end of one stands off the other's line, and the longer one's
+    /// length. `None` where either is no line.
+    fn sliver(
+        &self,
+        side: Side,
+        a: (EdgeId, Extent1d),
+        b: (EdgeId, Extent1d),
+    ) -> Option<(f64, f64)> {
+        let ends = |(e, t): (EdgeId, Extent1d)| match self.ops.of(side).edge(e)?.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Line(line),
+                ..
+            } => Some([line.point(t.min()), line.point(t.max())]),
+            _ => None,
+        };
+        let (pa, pb) = (ends(a)?, ends(b)?);
+        let off = |p: Point3, [q0, q1]: [Point3; 2]| {
+            let d = (q1 - q0).normalized()?.as_vec();
+            let v = p - q0;
+            Some((v - d * v.dot(d)).length())
+        };
+        let mut width: f64 = 0.0;
+        for p in pa {
+            width = width.max(off(p, pb)?);
+        }
+        for p in pb {
+            width = width.max(off(p, pa)?);
+        }
+        let length = pa[0].distance(pa[1]).max(pb[0].distance(pb[1]));
+        Some((width, length))
+    }
+
     fn uses_of(
         &self,
         side: Side,
@@ -2064,6 +2186,7 @@ impl Build<'_> {
                 shared |= ps.iter().any(|(p, _)| p.shared);
                 out.extend(ps.into_iter().map(|(p, s)| (p, s, u)));
             }
+            changed |= self.fold_spurs(side, &mut out);
             loops.push(out);
         }
         if cuts.is_empty() && !changed {
