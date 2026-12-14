@@ -557,7 +557,10 @@ fn far_noise(far: f64, size: f64) -> f64 {
 /// The size a conic pcurve's point is summed from: its centre's larger coordinate and its
 /// radius. A flat arc of a huge circle runs near the origin but is a radius from its
 /// centre, and its points carry that radius's rounding; a line or a NURBS curve's are of
-/// the point's own size (see [`Piece::build`]).
+/// the point's own size (see [`Piece::build`]). An angle wave's `v` is summed from its mean
+/// and amplitudes: where a plane runs nearly along a cylinder's axis they are about the
+/// radius over the slope and cancel to the face's own `v` near the wave's turn, and its
+/// points carry their rounding (a rod's sliver over a block, 2 / 3e-6: 88 `PF3959`).
 fn conic_size(curve: &Curve2) -> f64 {
     match curve {
         Curve2::Circle(c) => {
@@ -567,6 +570,10 @@ fn conic_size(curve: &Curve2) -> f64 {
         Curve2::Ellipse(e) => {
             let o = e.frame().origin();
             o.x.abs().max(o.y.abs()) + e.semi_x().mm().max(e.semi_y().mm())
+        }
+        Curve2::AngleWave(w) => {
+            let (c, d) = w.amplitudes();
+            w.mean().abs() + c.abs() + d.abs()
         }
         _ => 0.0,
     }
@@ -1781,10 +1788,17 @@ fn attempt(
                     // The pcurve's rounding (72 §14.31): a point off by `dq` in `v` moves
                     // `G` by the integrand there times `dq`, and in `u` by `G`'s change
                     // along `u`, at most the integrand's over the span from the base; the
-                    // derivative off by its own rounding; the product's.
+                    // derivative off by its own rounding; the product's. A conic's point is
+                    // summed from its centre and radius, an angle wave's from its mean and
+                    // amplitudes ([`conic_size`]): where these are far above the point, its
+                    // rounding is noise from sample to sample that halving never resolves (a
+                    // rod's sliver over a block: 88 `PF3959`). So on a conic it is read as
+                    // the sample's rounding, as the step control reads it, and counted there
+                    // once instead of in the sample's error.
                     let dd = gamma(PCURVE_ROUNDINGS) * d.x.abs().max(d.y.abs());
                     let span = (q.y - base).abs();
                     let dx = d.x.abs();
+                    let (dq_error, dq_rounding) = if build > 0.0 { (0.0, dq) } else { (dq, 0.0) };
                     let reads = g.iter().zip(&ge).zip(peak.f.iter().zip(&peak.du));
                     for ((v, e), ((gv, gerr), (pf, pu))) in
                         out.value.iter_mut().zip(out.error.iter_mut()).zip(reads)
@@ -1793,15 +1807,16 @@ fn attempt(
                         *e = gerr * dx
                             + gamma(1) * (gv * d.x).abs()
                             + gv.abs() * dd
-                            + (pf + span * pu) * dq * dx;
+                            + (pf + span * pu) * dq_error * dx;
                     }
                     // A NURBS pcurve's derivative also carries its polygon's rounding, which
                     // may be far above its own size: a rounding, as the step control reads it.
                     // So does an exact pcurve's, its 3-D curve's polygon rounding carried
                     // through the chart (88 `PF1140`).
                     let noise = noise + chart_noise;
-                    for (r, gv) in out.rounding.iter_mut().zip(&g) {
-                        *r = gv.abs() * noise;
+                    let shifts = g.iter().zip(peak.f.iter().zip(&peak.du));
+                    for (r, (gv, (pf, pu))) in out.rounding.iter_mut().zip(shifts) {
+                        *r = gv.abs() * noise + (pf + span * pu) * dq_rounding * dx;
                     }
                     // Where the inner rule passes on its samples' rounding (a moved net),
                     // `G` is off by up to its stated error however the outer rule cuts:

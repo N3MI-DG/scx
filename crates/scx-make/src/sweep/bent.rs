@@ -56,7 +56,7 @@ use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::one_curve_kinds;
 use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
-use crate::revolve::{RevolveOptions, Turn, Wall, revolve_joined};
+use crate::revolve::{Lens, RevolveOptions, Turn, Wall, revolve_joined_lens};
 use scx_num::budget::Stopped;
 
 /// The station at fraction `f` of `path`.
@@ -77,9 +77,48 @@ struct Bend {
     /// about the axis (each side) within which the profile is not taken past it.
     toward: (f64, f64),
     near: super::walls::Band,
+    /// The magnitudes the reach past the axis is made of (the arc's centre's and start's
+    /// distances from the origin, the radius and the reach), whose rounding (`gamma_8` of
+    /// them, as `walls::keeps_off_axis` reads a circle on the axis) a reach past the axis
+    /// must pass to be past it.
+    scale: f64,
 }
 
 impl Bend {
+    /// PF3400: whether a lone bend's ([`super::walls::Cap::Lone`]) profile reaches past its
+    /// axis by less than the zone (its band, [`super::walls::band`]) but past the rounding,
+    /// through a segment other than a line that crosses the axis (a circle's lens past it).
+    /// The walls would take that segment's wall for the horn torus between (`walls::wall`),
+    /// moving the whole wall by up to half the reach; swept by sides instead, the side past
+    /// the axis is a fin thinner than the resolution, gone ([`Fin::Gone`]), and the side on the
+    /// path's side keeps its exact walls: only the lens is removed, recorded and warned.
+    ///
+    /// Only an outer loop that is one whole circle ([`Segment::Circle`]) is taken there, its
+    /// holes short of the axis by the zone: [`lens_cut`] cuts the lens off the near side
+    /// exactly, along the axis between the two points `s` either side of the circle's nearest
+    /// approach where the circle crosses it, `s^2 = e (2 rho - e)` for radius `rho`. Both
+    /// held past their rounding: `s` over the zone (the cut's line along the axis longer than
+    /// the resolution) and `s / rho` twice the rate at which a curve must leave the axis to
+    /// cross it ([`crate::revolve::CROSSING_RATE`], else revolve reads it as touching). Any
+    /// other profile keeps the walls' horn torus, its sliver recorded there.
+    fn lens_under_zone(&self, profile: &Region, zone: f64) -> bool {
+        let past = self.reach - self.radius;
+        let under = past > gamma(8) * self.scale && past < zone;
+        if !under {
+            return false;
+        }
+        let (dx, dy) = self.toward;
+        let [Segment::Circle { radius: rho, .. }] = profile.outer().segments() else {
+            return false;
+        };
+        let s = (past * (2.0 * rho - past)).max(0.0).sqrt();
+        let holes_short = profile
+            .holes()
+            .iter()
+            .all(|h| reach(h.segments(), (dx, dy), zone) < self.radius - zone);
+        s > zone && s > 2.0 * crate::revolve::CROSSING_RATE * rho && holes_short
+    }
+
     /// Whether a segment of `profile` other than a line runs from one side of the axis to
     /// the other (by more than the band each way): a side's wall then is a spindle piece
     /// of a surface of revolution.
@@ -107,13 +146,15 @@ fn reached(
     zone: f64,
 ) -> Result<Vec<Option<Bend>>, MakeError> {
     // read only for an open path (`takes`, `plain`)
-    let capped = super::walls::capped(path, false, zone);
+    let capped = super::walls::capped(path, false, zone, lever(profile));
     Ok(axes(profile, plane, path, zone, &capped)?
         .into_iter()
         .map(|b| {
             b.filter(|b| {
                 let cap = capped.get(b.piece).is_some_and(|c| c.any());
                 super::walls::past_band(b.radius - b.reach, b.near.past, cap)
+                    || (matches!(capped.get(b.piece), Some(super::walls::Cap::Lone))
+                        && b.lens_under_zone(profile, zone))
             })
         })
         .collect())
@@ -138,7 +179,7 @@ pub(super) fn on_axis(
     (path, closed): (&Path, bool),
     zone: f64,
 ) -> Result<Option<MakeError>, MakeError> {
-    let capped = super::walls::capped(path, closed, zone);
+    let capped = super::walls::capped(path, closed, zone, lever(profile));
     Ok(axes(profile, plane, path, zone, &capped)?
         .into_iter()
         .flatten()
@@ -194,6 +235,10 @@ fn axes(
         let inward = reach(outer, (u.dot(ex), u.dot(ey)), zone);
         out.push(Some(Bend {
             piece: i,
+            scale: (centre - Point3::ORIGIN).length()
+                + (start - Point3::ORIGIN).length()
+                + radius
+                + inward.abs(),
             radius,
             reach: inward,
             toward: (u.dot(ex), u.dot(ey)),
@@ -433,40 +478,23 @@ pub(super) fn closing_smooth(path: &Path) -> bool {
     }
 }
 
-/// Whether arc pieces `a` and `b`, one after the other, share their circle exactly and turn
-/// the same way about it: one turn about one axis (as profile arcs join only on an identical
-/// circle, [`crate::join_circle_arcs`]).
-fn coaxial(a: Option<&(Piece, f64)>, b: Option<&(Piece, f64)>) -> bool {
-    match (a, b) {
-        (
-            Some(&(
-                Piece::Arc {
-                    centre: c0,
-                    axis: k0,
-                    angle: t0,
-                    ..
-                },
-                _,
-            )),
-            Some(&(
-                Piece::Arc {
-                    centre: c1,
-                    axis: k1,
-                    angle: t1,
-                    ..
-                },
-                _,
-            )),
-        ) => {
-            let (k0, k1) = (k0.as_vec() * t0.signum(), k1.as_vec() * t1.signum());
-            c0 == c1 && k0 == k1
-        }
-        _ => false,
+/// The axis arc piece `p` turns right-handed about (its axis signed by its angle); `None`
+/// where it is not an arc.
+fn turning_axis(p: &Piece) -> Option<Vec3> {
+    match *p {
+        Piece::Arc { axis, angle, .. } => Some(axis.as_vec() * angle.signum()),
+        _ => None,
     }
 }
 
+/// The profile's farthest from the path: the lever of its runs' axes
+/// ([`super::walls::drift`]).
+fn lever(profile: &Region) -> f64 {
+    super::walls::farthest(profile.outer().segments())
+}
+
 /// The two sides of a bend revolved, through piece `through` (the bend's own, or the last of
-/// the bends after it about its axis, [`coaxial`], turned with it as one): each part's body
+/// the bends after it about its axis, [`run_through`], turned with it as one): each part's body
 /// and its walls for each of those pieces, [`Wall::OnAxis`] where that side has none of a
 /// segment, ranked 1 on the side nearer the path, 2 past the axis.
 #[allow(clippy::too_many_arguments)]
@@ -486,10 +514,12 @@ fn sides(
     let last = through + 1 == joints.len();
     let zone = res.zone().mm();
     // the whole path one turn about one axis (PF3238): its sides meet only along the axis
-    let lone = bend.piece == 0 && last && super::walls::lone_axis(path, false).is_some();
+    let lone = bend.piece == 0
+        && last
+        && super::walls::lone_axis(path, false, zone, lever(profile)).is_some();
     // a cap at one end of the run, a stretch at the other (PF3340)
     let end = matches!(
-        super::walls::capped(path, false, zone).get(bend.piece),
+        super::walls::capped(path, false, zone, lever(profile)).get(bend.piece),
         Some(super::walls::Cap::End { .. })
     );
     let Some(&(
@@ -612,7 +642,10 @@ fn sides(
             removed.push(dropped(&mapped, turn, zone)?);
             continue;
         }
-        let fin = if near || !(lone || end) || turn >= PI {
+        // past a half turn a lone bend's fin under the zone is gone too: it lies within its
+        // reach of the axis wherever it turns (PF3400)
+        let thin = lone && bend.reach - bend.radius < zone;
+        let fin = if near || !(lone || end) || (turn >= PI && !thin) {
             Fin::Stands
         } else {
             Fin::of(&cut, turn, (centre - Point3::ORIGIN).length(), (zone, lone))?
@@ -636,6 +669,22 @@ fn sides(
             return Err(tight());
         }
         let closed = matches!(fin, Fin::Closed(_));
+        // PF3400: the near side of a lone bend whose circle crosses its axis by under the
+        // zone keeps the whole circle (the cut reads the lens as on the axis): cut it off
+        // perf: the lens cut and the exact spindle pieces it leads to about double the op of
+        // the horn torus main swept these with (4.8M -> 9.5M instructions, R100 r5 half turn)
+        let lens = if near && lone && bend.lens_under_zone(profile, zone) {
+            Lens::Exact
+        } else {
+            Lens::Horn
+        };
+        let cut = if lens == Lens::Exact {
+            cut.into_iter()
+                .map(|p| lens_cut(p, res))
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            cut
+        };
         for piece in cut {
             let Some(src) = piece.sources else {
                 return Err(MakeError::Defect(Defect::Interval));
@@ -646,7 +695,7 @@ fn sides(
                 *basis = piece.basis;
             }
             let piece_joins = side_joins(profile, joins, &piece.region, &src);
-            let made = revolve_joined(
+            let made = revolve_joined_lens(
                 &piece.region,
                 &piece_joins,
                 &frame,
@@ -662,7 +711,7 @@ fn sides(
                         to: turn,
                     }
                 },
-                RevolveOptions::default(),
+                (RevolveOptions::default(), lens),
                 cx,
             )?;
             // the profile's walls, each segment's face on this side or none
@@ -737,6 +786,69 @@ fn sides(
     Ok(out)
 }
 
+/// A lone bend's near side `piece` ([`Bend::lens_under_zone`]) whose outer loop is still the
+/// whole profile circle, crossing the axis (`x = 0` in the side's frame, the side at `x < 0`)
+/// by `e` under the zone, cut along the axis instead: the circle's arc on the near side, from
+/// where it crosses the axis above its centre round to where it crosses below (the outer loop
+/// counter-clockwise, as the circle is), then the line back up the axis. Each crossing is
+/// `s = sqrt(e (2 rho - e))` from the centre's height, `e` from `rho + x` of the centre
+/// exactly. The arc keeps the circle's sources (its wall), the line has none (on the axis it
+/// sweeps nothing). A piece already cut, or another, is as it was.
+fn lens_cut(
+    piece: scx_planar::RegionPiece,
+    res: scx_num::units::Resolution,
+) -> Result<scx_planar::RegionPiece, MakeError> {
+    let &[
+        Segment::Circle {
+            centre,
+            radius,
+            sense,
+            ..
+        },
+    ] = piece.region.outer().segments()
+    else {
+        return Ok(piece);
+    };
+    let e = radius + centre.x;
+    let past = e > 0.0;
+    if !past {
+        return Ok(piece);
+    }
+    let s = (e * (2.0 * radius - e)).sqrt();
+    let (up, down) = (
+        Point2::new(0.0, centre.y + s),
+        Point2::new(0.0, centre.y - s),
+    );
+    let outer = vec![
+        Segment::arc(centre, up, down, sense),
+        Segment::line(down, up),
+    ];
+    let holes = piece
+        .region
+        .holes()
+        .iter()
+        .map(|h| h.segments().to_vec())
+        .collect();
+    let region = Region::new(outer, holes, res)?;
+    if region.outer_reversed() || region.holes_reversed().iter().any(|&r| r) {
+        return Err(MakeError::Defect(Defect::Interval));
+    }
+    let sources = piece.sources.map(|mut src| {
+        // the arc is a part of the circle, no longer the whole of it
+        let mut circle = src.outer.pop().unwrap_or_default();
+        for c in &mut circle {
+            c.whole = false;
+        }
+        src.outer = vec![circle, Vec::new()];
+        src
+    });
+    Ok(scx_planar::RegionPiece {
+        region,
+        sources,
+        ..piece
+    })
+}
+
 /// Whether a closed fin's side past the axis, `far` (the cut's pieces), lies within the near
 /// side mirrored across the axis (`x` to `-x` in the side's frame): at each height the near
 /// side reaches across the axis at least as far as the far side does, so every point of the
@@ -772,52 +884,61 @@ fn covered(
 
 /// What the cut leaves out where it keeps nothing of the profile past the axis (bend-review-3
 /// F3: a tip whose edges run almost along the axis's normal, `1.2e-5` past it, its two
-/// crossings `2e-7` apart, one place at the resolution): the profile as if each vertex
+/// crossings `2e-7` apart, one place at the resolution; PF3400: a circle's lens past a lone
+/// bend's axis, thinner than the resolution, on a mirrored bend): the profile as if each part
 /// past the axis (`x > 0` in the side's frame, `x` its distance) were moved square onto it,
-/// as the cut's merged crossing stands there. Each segment ending at such a vertex moves by a
-/// sliver no thicker than `x |sin a|` (`a` between the segment and the move; 1 for a
-/// curve), thinning to its far end; turned through `turn` at most `R` from the axis (its
-/// farther end, `x` more) it sweeps at most `turn R l |sin a|` (`l` its length, a curve's
-/// box's diagonal), and the sliver (at most `l x |sin a|` of the profile) at most that times
-/// `x`: the record's area and bound, as `walls::collapsed` reads a vertex turned in place
-/// ([`Removal::Collapsed`]). Every sliver is thinner than the zone, or the cut moved what it
-/// may not: [`Unsupported::BendCut`] undecided, by name.
+/// as the cut's merged crossing stands there. A line ending at a vertex past the axis moves
+/// by a sliver no thicker than `x |sin a|` (`a` between the line and the move), thinning to
+/// its far end; a curve whose box reaches past the axis by `x` (an end there or not) by one
+/// no thicker than `x` (`sin a` 1). Turned through `turn` at most `R` from the axis (the
+/// segment's farther end, or its box's farther side, `x` more) it sweeps at most
+/// `turn R l |sin a|` (`l` a line's length, a curve's box's diagonal), and the sliver (at most
+/// `l x |sin a|` of the profile) at most that times `x`: the record's area and bound, as
+/// `walls::collapsed` reads a vertex turned in place ([`Removal::Collapsed`]). Every sliver
+/// is thinner than the zone, or the cut moved what it may not: [`Unsupported::BendCut`]
+/// undecided, by name.
 fn dropped(mapped: &Region, turn: f64, zone: f64) -> Result<Removed, MakeError> {
     let mut area = 0.0;
     let mut bound = 0.0;
     let undecided = || MakeError::Unsupported(Unsupported::BendCut(RegionBooleanError::Undecided));
+    // one sliver `x` thick at most, `l` long, turned at most `r` from the axis
+    let mut sliver = |x: f64, r: f64, l: f64, sin: f64| {
+        let thick = x * sin;
+        if thick.is_nan() || thick >= zone {
+            return Err(undecided());
+        }
+        let a = turn * r * l * sin;
+        area += a;
+        bound += a * x;
+        Ok(())
+    };
     for lp in core::iter::once(mapped.outer()).chain(mapped.holes()) {
-        let segs = lp.segments();
-        for g in segs {
-            for (v, far) in [(g.start(), g.end()), (g.end(), g.start())] {
-                if v.x <= 0.0 {
-                    continue;
-                }
-                let x = v.x;
-                let (l, sin) = if let Segment::Line { .. } = g {
+        for g in lp.segments() {
+            if let Segment::Line { .. } = g {
+                for (v, far) in [(g.start(), g.end()), (g.end(), g.start())] {
+                    if v.x <= 0.0 {
+                        continue;
+                    }
                     let (dx, dy) = (far.x - v.x, far.y - v.y);
                     let l = fmath::hypot(dx, dy);
-                    (
-                        l,
-                        if l > 0.0 {
-                            (dy.abs() / l).min(1.0)
-                        } else {
-                            1.0
-                        },
-                    )
-                } else {
-                    let b = g.bounds().ok_or(MakeError::Defect(Defect::Interval))?;
-                    let (lo, hi) = (b.min(), b.max());
-                    (fmath::hypot(hi.x - lo.x, hi.y - lo.y), 1.0)
-                };
-                let thick = x * sin;
-                if thick.is_nan() || thick >= zone {
-                    return Err(undecided());
+                    let sin = if l > 0.0 {
+                        (dy.abs() / l).min(1.0)
+                    } else {
+                        1.0
+                    };
+                    sliver(v.x, v.x.abs().max(far.x.abs()) + v.x, l, sin)?;
                 }
-                let r = v.x.abs().max(far.x.abs()) + x;
-                let a = turn * r * l * sin;
-                area += a;
-                bound += a * x;
+            } else {
+                // a curve by its box, never smaller than it: past the axis wherever its box
+                // is, an end there or not (sweep-bend-fix-1 FIX 2: a circle's lens past the
+                // axis, its one end on the near side, was not counted)
+                let b = g.bounds().ok_or(MakeError::Defect(Defect::Interval))?;
+                let (lo, hi) = (b.min(), b.max());
+                if hi.x <= 0.0 {
+                    continue;
+                }
+                let l = fmath::hypot(hi.x - lo.x, hi.y - lo.y);
+                sliver(hi.x, lo.x.abs().max(hi.x) + hi.x, l, 1.0)?;
             }
         }
     }
@@ -1045,16 +1166,31 @@ fn merged(sides: &[Vec<Vec<Option<Wall>>>]) -> Option<Vec<Vec<Wall>>> {
         .collect()
 }
 
-/// The pieces after `i` the reached bend there turns with as one ([`coaxial`]): the last
-/// piece of its run.
-fn run_through(bends: &[Option<Bend>], joints: &[(Piece, f64)], i: usize) -> usize {
-    let mut through = i;
-    while bends.get(through + 1).is_some_and(Option::is_some)
-        && coaxial(joints.get(through), joints.get(through + 1))
-    {
-        through += 1;
-    }
-    through
+/// The pieces after `i` the reached bend there turns with as one: the last piece of its run,
+/// each a reached bend turning the same way about the one axis line of piece `i`
+/// ([`super::walls::one_axis_run`], the drifts summed along the run).
+fn run_through(
+    bends: &[Option<Bend>],
+    joints: &[(Piece, f64)],
+    i: usize,
+    (zone, reach): (f64, f64),
+) -> usize {
+    let Some((first, _)) = joints.get(i) else {
+        return i;
+    };
+    let Some(k0) = turning_axis(first) else {
+        return i;
+    };
+    let same_way = joints
+        .iter()
+        .enumerate()
+        .skip(i + 1)
+        .take_while(|(k, (p, _))| {
+            bends.get(*k).is_some_and(Option::is_some)
+                && turning_axis(p).is_some_and(|k1| k0.dot(k1) > 0.0)
+        })
+        .map(|(_, (p, _))| p);
+    i + super::walls::one_axis_run(first, same_way, zone, reach)
 }
 
 /// [`Refusal::TightArc`] at the first of two runs of reached bends that follow each other
@@ -1088,7 +1224,7 @@ fn refuse_curves_round_bends_in_a_row(
             }));
         }
         before = Some(bend);
-        i = run_through(bends, joints, i) + 1;
+        i = run_through(bends, joints, i, (zone, lever(profile))) + 1;
     }
     Ok(())
 }
@@ -1129,7 +1265,7 @@ pub(super) fn plain(
         if let Some(Some(bend)) = bends.get(i) {
             // the reached bends after it about its axis turn with it as one: their sides
             // continue each other's surfaces, no union between them
-            let through = run_through(&bends, &joints, i);
+            let through = run_through(&bends, &joints, i, (zone, lever(profile)));
             let parts = sides(
                 profile,
                 joins,

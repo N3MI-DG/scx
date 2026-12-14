@@ -3346,21 +3346,32 @@ impl NetFeet {
         // reached again by the net's bisection, lands a hair apart): the operation holds
         // places within its resolution's zone to be one, and a span between them would be a
         // hairpin no control point could shape
-        let one_place = |n: &FootNode, b: f64| {
+        // each place read once on the support (`same`'s points): the test is every net knot
+        // against every trace node (row PF3955: on `pt-859a93d35e74df8c` two surface points per
+        // such pair were about 4% of the fillet under Sample)
+        let lift = |p: Point2| surface.map(|s| s.point(p));
+        let lifted: Vec<(Point2, Option<Point3>)> = breaks
+            .iter()
+            .map(|b| {
+                let p = place(b.t);
+                (p, lift(p))
+            })
+            .collect();
+        let one_place = |n: &FootNode| {
             let p = Point2::new(
                 n.x.get(iu).copied().unwrap_or(0.0),
                 n.x.get(iv).copied().unwrap_or(0.0),
             );
-            same(p, place(b))
+            let lp = lift(p);
+            lifted.iter().any(|&(q, lq)| match (lp, lq) {
+                (Some(a), Some(b)) => (a - b).length() <= zone,
+                _ => p == q,
+            })
         };
         nodes.extend(
             solved
                 .iter()
-                .filter(|n| {
-                    over.min() < n.t
-                        && n.t < over.max()
-                        && !breaks.iter().any(|b| one_place(n, b.t))
-                })
+                .filter(|n| over.min() < n.t && n.t < over.max() && !one_place(n))
                 .copied(),
         );
         nodes.sort_by(|a, b| a.t.total_cmp(&b.t));

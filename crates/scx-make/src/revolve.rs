@@ -46,6 +46,7 @@ use std::collections::BTreeMap;
 use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, ShellId, UseGeom, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line2};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -223,6 +224,32 @@ pub fn revolve_joined(
     options: RevolveOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
+    revolve_joined_lens(region, joins, frame, turn, (options, Lens::Horn), cx)
+}
+
+/// How an arc whose circle crosses the axis by less than the zone, and that meets the axis
+/// only at its ends (it does not hold the circle's point nearest the axis, past it), turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lens {
+    /// As the horn torus between (the circle's centre and radius moved by half the
+    /// crossing, as the pin): every revolve but the one below. A caller may read the horn
+    /// downstream (an offset round's rim tube grown by its radius, in scx-offset).
+    Horn,
+    /// As the spindle torus's outer arc, exact, as one crossing by more: a lone bend's side
+    /// on the path's side whose circle's lens past the axis was cut off and gone (PF3400,
+    /// `sweep::bent::lens_cut`), so that no wall moves.
+    Exact,
+}
+
+/// [`revolve_joined`], arcs crossing the axis by less than the zone turned as `lens` says.
+pub(crate) fn revolve_joined_lens(
+    region: &Region,
+    joins: &[Vec<bool>],
+    frame: &Frame,
+    turn: Turn,
+    (options, lens): (RevolveOptions, Lens),
+    cx: &mut Cx<'_>,
+) -> Result<Made<RevolveFaces>, MakeError> {
     // a pinch (`Region::with_pinches`) is not held here yet: refused by name
     region.unpinched()?;
     let doc = cx.doc;
@@ -233,7 +260,7 @@ pub fn revolve_joined(
         frame,
         turn,
         false,
-        options,
+        (options, lens),
         *doc,
     )?;
     let mut build = Build::new(&plan, Assembly::new(doc)?, false);
@@ -271,7 +298,7 @@ pub fn revolve_sheet(
         frame,
         turn,
         false,
-        RevolveOptions::default(),
+        (RevolveOptions::default(), Lens::Horn),
         *doc,
     )?;
     let mut build = Build::new(&plan, Assembly::sheets(doc), true);
@@ -310,7 +337,7 @@ pub fn revolve_open(
         frame,
         turn,
         false,
-        RevolveOptions::default(),
+        (RevolveOptions::default(), Lens::Horn),
         *doc,
     )?;
     let mut build = Build::new(&plan, Assembly::sheets(doc), true);
@@ -378,7 +405,7 @@ pub(crate) fn revolve_cavity<'d>(
         frame,
         Turn::Full,
         true,
-        RevolveOptions::default(),
+        (RevolveOptions::default(), Lens::Horn),
         doc,
     )?;
     let reach = plan.reach();
@@ -594,7 +621,7 @@ impl Plan {
         frame: &Frame,
         turn: Turn,
         cavity: bool,
-        options: RevolveOptions,
+        (options, lens): (RevolveOptions, Lens),
         doc: Document,
     ) -> Result<Self, MakeError> {
         if profile.resolution != doc.resolution() {
@@ -712,7 +739,7 @@ impl Plan {
                 {
                     let at = refs(l, *first);
                     let mut joined = Vec::with_capacity(2);
-                    if pieces_of(&run.segment, at, side, zone, &mut joined).is_ok()
+                    if pieces_of(&run.segment, at, (side, lens), zone, &mut joined).is_ok()
                         && joined.iter().all(|p| p.part == Part::Whole)
                     {
                         out.extend(joined);
@@ -722,7 +749,7 @@ impl Plan {
                 }
                 for &i in &run.members {
                     let s = lp.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
-                    pieces_of(s, refs(l, i), side, zone, &mut out)?;
+                    pieces_of(s, refs(l, i), (side, lens), zone, &mut out)?;
                 }
             }
             pieces.push(out);
@@ -1074,7 +1101,7 @@ fn within(phi: f64, a0: f64, sweep: f64) -> bool {
 fn pieces_of(
     s: &Segment,
     at: SegmentRef,
-    side: f64,
+    (side, lens): (f64, Lens),
     zone: f64,
     out: &mut Vec<Piece>,
 ) -> Result<(), MakeError> {
@@ -1120,7 +1147,31 @@ fn pieces_of(
             let ccw = ccw_of(sense);
             let c = rh(centre);
             let radius = 0.5 * (a.distance(c) + b.distance(c));
-            let (c, radius, kind) = match arc_kind(c, radius, zone, at) {
+            // Asked [`Lens::Exact`], an arc whose circle crosses the axis by less than the
+            // zone, past the rounding of the magnitudes it is made of (`gamma_8`, as the
+            // sweep's walls read a circle on the axis), that meets the axis only at its ends
+            // (it does not hold the circle's point nearest the axis, past it): the horn torus
+            // between would move the whole wall by up to half the crossing, so its wall is the
+            // spindle torus's outer arc, exact, as one crossing by more (PF3400).
+            let crosses = radius - c.r > gamma(8) * (c.r.abs() + c.h.abs() + radius);
+            let holds_near = {
+                let (first, last) = if ccw { (a, b) } else { (b, a) };
+                let (fr, fh) = first.minus(c);
+                within(
+                    PI,
+                    fmath::atan2(fh, fr),
+                    ccw_sweep(first.minus(c), last.minus(c)),
+                )
+            };
+            let kind = match arc_kind(c, radius, zone, at) {
+                Ok((_, _, Kind::Torus { horn: true }))
+                    if lens == Lens::Exact && crosses && !holds_near =>
+                {
+                    Err(MakeError::Unsupported(Unsupported::SpindleTorus { at }))
+                }
+                other => other,
+            };
+            let (c, radius, kind) = match kind {
                 // A spindle torus's outer arc: the exact revolution of the arc itself, as
                 // an ellipse arc's (both semi-axes its radius), when it meets the axis only
                 // by crossing it at an end.
@@ -1477,6 +1528,10 @@ fn bezier_piece(
     Ok(())
 }
 
+/// The least rate, against the speed along it, at which a profile curve with an end on the
+/// axis must leave it to cross it there ([`touches_axis`]); at most this it touches it.
+pub(crate) const CROSSING_RATE: f64 = 1e-6;
+
 /// Whether an ellipse arc `c + a cos(phi) + b sin(phi)` (in `(rho, h)`) over `phi` meets the
 /// axis other than by crossing it at an end: it touches the axis inside itself, or an end on
 /// the axis leaves it tangent to it.
@@ -1503,7 +1558,7 @@ fn touches_axis(
             let (sn, cs) = fmath::sin_cos(t);
             let drho = -a.0 * sn + b.0 * cs;
             let dh = -a.1 * sn + b.1 * cs;
-            p.r == 0.0 && drho.abs() <= 1e-6 * fmath::hypot(drho, dh)
+            p.r == 0.0 && drho.abs() <= CROSSING_RATE * fmath::hypot(drho, dh)
         })
 }
 

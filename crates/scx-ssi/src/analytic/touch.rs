@@ -12,14 +12,34 @@
 //! (`Empty`), and a miss within the tolerance is the same touch (the depth rule of
 //! [`super`]). Every other place is a crossing, a closed curve of degree four here
 //! ([`Closed::General`]).
+//!
+//! # A sphere inscribed in the tube (PF3446)
+//!
+//! A sphere whose centre lies on a ring torus's centre circle, of the tube's radius, is
+//! tangent to the torus along the meridian circle through its centre: a corner's ball
+//! against a round's tube at the ball's own centre. Every point of the torus stands `r` from
+//! the centre circle (its nearest point of the circle unique, `big > r`), so at least `r`
+//! from `c`, and exactly `r` only where `c` is that nearest point: on the meridian about
+//! `c`. Off it the sphere lies inside the tube. With the centre `d` from its nearest point
+//! `q` of the circle and the radii apart by `e = r_s - r`, every point of the sphere stands
+//! within `d + |e|` of that sphere about `q` (distance from the circle is 1-Lipschitz), so
+//! where `d + |e|` is within the tolerance the surfaces part by no more than it about the
+//! meridian about `q`, which is the tangent piece (the depth rule of [`super`]); it lies on
+//! the torus exactly. The farthest point of the sphere from the circle stands `r_s + d` from
+//! it (on the ray from `q` through `c`, in `q`'s meridian half-plane), so where `r_s + d`
+//! falls short of `r` by more than the tolerance the sphere lies inside the tube farther
+//! than it (`Empty`); the inside touch above is the same reading with `d` past the
+//! tolerance, and a sphere reaching out of the tube crosses it (`General`).
 
-use scx_num::vector3d::Point3;
+use scx_num::fmath;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Closed;
 
 use super::Contact::Tangent;
 use super::Intersection;
-use super::clip::Clip;
+use super::clip::{Clip, Raw, Shape, Side};
 use super::coaxial::{Form, Revolution};
+use super::section::{Found, clipped};
 
 /// A spine at a radius.
 #[derive(Clone, Copy, Debug)]
@@ -51,7 +71,7 @@ pub(super) fn touch(
     };
     let axes = other.axes;
     let [x, y, h] = axes.local(c);
-    let rho = scx_num::fmath::hypot(x, y);
+    let rho = fmath::hypot(x, y);
     // The centre's height on the axis, and its distance from it, rounded no worse than a
     // few steps of the coordinates' size.
     let size = (c - Point3::ORIGIN).length() + (axes.o - Point3::ORIGIN).length() + other.reach;
@@ -64,11 +84,24 @@ pub(super) fn touch(
         Offset::Circle { big, r } => (axes.point([big * x / rho, big * y / rho, 0.0]), r),
     };
     let d = (c - q).length();
+    let slack = tol + rounding;
+    if let Offset::Circle { r, .. } = offset {
+        // Inscribed in the tube (module docs, PF3446): the meridian about `q`, tangent.
+        // perf: a comparison per sphere and ring torus pair off the axis.
+        if d + (rs - r).abs() <= tol {
+            let out = axes.vec([x / rho, y / rho, 0.0]);
+            return Some(meridian(q, out, axes.z, r, clip, tol));
+        }
+        // On the circle within the rounding: no direction to touch along; inside the tube
+        // farther than the tolerance, else the crossings.
+        if d <= rounding {
+            return (r - rs - d > slack).then_some(Closed::Solved(Intersection::Empty));
+        }
+    }
     if d <= rounding {
         return None;
     }
     let at = q + (c - q) * (r / d);
-    let slack = tol + rounding;
     // Outside: `d - (rs + r)`; inside, a smaller sphere: `(r - rs) - d`.
     let outside = d - (rs + r);
     let inside = (rs < r).then_some(r - rs - d);
@@ -82,4 +115,35 @@ pub(super) fn touch(
         return Some(Closed::General);
     };
     Some(Closed::Solved(answer))
+}
+
+/// The torus's meridian about `q` on its centre circle, `out` the radial direction there and
+/// `z` its axis (times its sense), of the tube's radius `r`: tangent, clipped to both extents,
+/// the torus's tube angles its sides as the plane sections cut a meridian.
+fn meridian(
+    q: Point3,
+    out: Vec3,
+    z: Vec3,
+    r: f64,
+    clip: &Clip<'_>,
+    tol: f64,
+) -> Closed<Intersection> {
+    let mut raw = Raw::new(
+        Shape::Conic {
+            c: q,
+            a: out * r,
+            b: z * r,
+            circle: true,
+        },
+        Tangent,
+    );
+    if let Some(v) = clip.tube() {
+        for psi in v {
+            let (sn, cs) = fmath::sin_cos(psi);
+            raw.sides.push(Side::through(z * cs - out * sn, q));
+        }
+    }
+    let mut found = Found::default();
+    found.raws.push(raw);
+    clipped(clip, found, tol)
 }

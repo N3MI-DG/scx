@@ -1004,6 +1004,26 @@ fn the_disk_notch_on_a_turned_pin_builds_as_the_unturned_one() {
     }
 }
 
+/// Row `PF3446`: the disk-notched pin with every edge rounded 0.03 at back 0.40. Each corner
+/// where an arc side's round (a ring torus, tube 0.03) meets a rim round is closed by a sphere
+/// of radius 0.03 whose centre lies on the torus's centre circle: the ball is inscribed in the
+/// round's tube and tangent to it along the meridian circle through its centre. The Full
+/// check asked the general intersector for that pair, which refused it (`SsiRefused
+/// Unresolved`); the closed form answers the tangent meridian, so the body is Full-clean,
+/// mitred and Auto alike, the removed volume within 1e-6 of the pin's (0.000683076351) mitred
+/// and 1e-5 under Auto (5e-9 off it there).
+#[test]
+fn a_disk_notch_rounded_where_its_corner_ball_is_inscribed_in_the_arc_round_is_full_clean() {
+    let pin = 0.000_683_076_351;
+    let (p, picks) = disk_notched(0.40, true, false);
+    let mitred = crate::sc::b4::fillet_turn(&p, &picks, 0.03, TurnChoice::Mitre).unwrap();
+    full_clean(&mitred, "mitre");
+    super::close(vol(&p) - vol(&mitred), pin, 1e-6, "mitre");
+    let auto = fillet(&p, &picks, 0.03).unwrap();
+    full_clean(&auto, "auto");
+    super::close(vol(&p) - vol(&auto), pin, 1e-5, "auto");
+}
+
 /// Row `PF3422`: the disk-notched pin with its uprights rounded, every edge 0.07, at backs
 /// 0.46 to 0.47. Each arc side's round is a closed-form torus, and its rail on the top, run on
 /// past the back's vertex (the reach past an open end), follows the arc's circle round under
