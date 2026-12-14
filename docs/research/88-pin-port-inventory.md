@@ -116370,3 +116370,89 @@ The sector is 27% cheaper on the tip: main builds it exact (with `FeatureRemoved
 - sampled: none. retries: none. slow-downs: per merged point, one distance per crossing member in `merge`, and one
   `f64` more per point; none in the check (one unit replaces a search). pin-shape: none. solidcore bugs: pin intersect empty where the wedge is
   `5e-10`, `Status(1001)` on five of eight lift `1.2e-5` cases, union failing its own check (tests 33, 34).
+
+## PF4183 as built (12-06, area-lean-union-1): a union keeps a hair-leaning lens on a seam as one solid
+
+The ten cases PF4035 round 2 left worse than main: B ∪ A of two 12.5/12.5 cylinders leaning in
+the plane of their axes (1e-6 over a height of 6 either way, 1e-7 over 60), A's seam on the
+touch line and B's at twice the lens's half angle, at the deepest 0.95 of the coincidence or
+3e-6 at B's middle (6e-6 at one rim, a touch at the other), at the origin and 5000 off. The
+union keeps the lens as its crossing (the 12-14 ruling), so the answer is one solid. Two causes:
+
+1. **Classify** (`Defect(Classify)`, the max 0.95 cases). B's strip of the lens, between the
+   two crossings, has no clear side along its edges (`sides_along`), and its inside point lies
+   on A's seam: `point_class` answered `On(Edge)` and no arm read it. A new arm reads a lone
+   piece's point on a seam of the other as on the seam's face where the whole piece is, by
+   `lies_on`, as a point on that face is read below it. `lies_on` stood the strip off A's wall
+   by a box over its corners, 1.7e-5, its sagitta, for a strip within 9.5e-6 of it, past the
+   reach 1.5e-5: it now also takes `wall_far`, `strip_gap` over the cylinder piece's uv
+   enclosure (the bound `strips` reads), and the piece is near when that is within the reach.
+2. **Imprint** (`Defect(Build)`, the 3e-6 cases in the far frame). B's rim dips 6e-6 into A's
+   wall, under the coincidence, so stage 4 collapses the dip to one tangent point, and both
+   crossings' ends, 8.7e-3 either side of it, are snapped to it (`spread_end`). There the two
+   crossings and A's seam lying between them leave one vertex with their own end points 8.7e-3
+   apart across their directions, which cross. `next` orders such a lens by where the ends
+   stand only where `crevice_walls` proves the two never cross between the vertices; without
+   it the directions decided, and by rounding: the near frame walked the near crossing first
+   and built, the far frame the far one and A's wall wrapped round both lens pieces
+   (`FaceWraps`). Stage 4 now records the pairs of leaning cylinders a union keeps the lens of
+   as its crossing (`FaceFace::crossed`), and `crevice_walls` reads them as it reads an opened
+   pair: their surfaces meet only along the two crossings, so the proof is the opened pair's.
+
+Tried and dropped: not snapping the crossings' ends to the tangent point for such a union
+(their own end points on B's rim). Every 3e-6 case then refused `NonManifold` at an edge, the
+near frame's included.
+
+**Census** (the lean-lens probe, 1008 cases × 6 ops, main 26855d36 to this tip):
+108 better, 0 worse.
+
+| class (all ops) | main | this tip |
+|---|---|---|
+| ok | 4378 | 4476 |
+| refused | 1309 | 1201 |
+| lens dropped, unnamed | 141 | 141 |
+| lens dropped, named | 92 | 102 |
+| empty unnamed | 4 | 4 |
+| empty short | 12 | 12 |
+| unclean | 112 | 112 |
+
+The ten B ∪ A cases above all build one solid, Full clean. Over the height of 6 the union is
+exact to 2e-11 at 0.95 and to 7e-8 at 3e-6 (the lens named). Over 60 at 3e-6 it is 5.5e-7 off
+for a lens of 1.7e-6, named, as the other unions of that pair are (the probe's "lens dropped,
+named"). A ∪ B over 60 still builds two solids, as on main (PF4087). The other 98 better are
+unions with the same seams (A's on the touch line, B's at 2 beta) at the other radii and leans
+(12.5/5, 3/50, 50/3; short, skew), in either order, that refused on main and build now.
+
+A first version read `wall_far` in every `lies_on`. It put a crossed pair's lens strip on
+the other wall in both differences (r 50/3 crossed 1e-4 over 60, at 0.95), and those four
+refused `Defect(Build)`. It is now read only for a lone piece on a seam of the other.
+
+**Costs** (instructions:u, op only: (11 ops less 1) / 10 in one process, best of 3, core 6,
+server-class host; scx test program with debug assertions and overflow checks off; pin
+22ba5d37ce release probe, one call less the load-only run; cylinders of height 40):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| r 10/10 crossed 90°, union | 5.7386M | 5.7461M | 152.6M |
+| r 12.5/5 tee, A - B | 662.68M | 662.70M | 747.5M |
+| r 10/10 crossed 45°, union | 24.035M | 24.033M | 259.2M |
+| r 10/4 lean 20°, offset 3, A - B | 284.41M | 284.42M | 477.7M |
+| r 10/10 lean 5°, A ∩ B | 78.175M | 78.175M | 296.6M |
+
+The crossed 90° union costs 7.5k more (0.13%), not traced to one site: its pair leans, so
+stage 4 records it in `crossed`, and the new classify arm may be asked there. The others are
+within 22k (under 0.01%).
+
+Check lines: retries: none. slow-downs: crossed 90° union +0.13% (7.5k), others under
+0.01%. The new classify arm runs only for a lone piece's point on a seam of the other, and
+`wall_far` (one `strip_gap`) only in the `lies_on` it asks; `crossed` is one insert per leaning
+pair in a union and one more set lookup where `crevice_walls` is asked. sampled: none.
+pin-shape: none. solidcore bugs: none new.
+
+Tests:
+- new `parallel_cylinders_seam::a_union_keeps_a_hair_leaning_lens_on_a_seam_as_one_solid`
+  (both orders for the height of 6; B first for 60, where A first builds two solids as on main,
+  PF4087).
+- `parallel_cylinders_seam::tilted` now calls `tilted_at` (the same pair placed at an origin);
+  no test's case changed.
+- none removed.
