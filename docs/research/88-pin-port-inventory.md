@@ -119011,3 +119011,33 @@ fails the check".
 `a_new_failure_or_a_mended_known_one_fails_the_suite` still cover the list).
 
 retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF4241 as built (12-14)
+
+Row `PF4241`, scx-blend insert (`touch_edges_across`). A chamfer rail that runs past its support's
+rim (a debossed slot 0.2 deep, chamfered by d > 0.2) met the rim at two gap-0 crossings, and the
+touch test took both as touches: main built the body with two VertexNotManifold vertices, and a
+cut by it failed with Defect(Trace).
+
+- A meeting inside both curves now counts as a touch only when the rail stays on one side of the
+  edge on both sides of the meeting. The side is the sign of the rail point's offset from its foot
+  on the edge, along the support normal crossed with the edge tangent. It is read at the middle of
+  the run between the meeting and its neighbouring meetings (or the rail's end). When the two sides
+  differ, the meeting is a crossing: `InsertError::LeavesFace { face, across, at }` (Refused,
+  `blend_rail_leaves_face`). `blend` answers it through the rails' fit on their faces, as it already
+  does for RollOn and MidRun, so the caller gets `TooLarge { fits 0.19, site }`. This matches the
+  pin's `RailLeavesFace` refusal (size 0.19 at d 0.2001).
+- Sub-resolution overshoot is unchanged. `Curve::meetings` merges an excursion within reach into a
+  single point, so d from 0.2+1e-7 to 0.2+1e-5 still builds 14/34/22, clean and within 2e-10 of
+  truth. The touch at d = 0.2 is unchanged (BDB2's cases pass).
+- Pin, rho 10: the pin refuses (TooLarge 0.19, RailLeavesFace) at 0.2001 through 0.202. It trims
+  and builds a valid 14/36/24 body at 0.201 and from 0.205 up. scx refuses all of these: still a
+  parity gap, filed as its own row. Its excursion is 1e-4 at the low end, so this is not a
+  sub-resolution case.
+- Tests: `rail_touches_rim::a_chamfer_whose_rail_crosses_the_rim_is_too_large` (0.2001 and 0.201)
+  and `a_chamfer_past_the_rim_by_less_than_the_resolution_touches_it` (0.2+1e-7, 1e-6, 3e-6).
+- Cost (instructions:u, op only): d 0.15 and 0.2 are unchanged. d 0.2001 is 285M on main (an
+  invalid body) and 302M on the tip (the refusal with its fit). The pin's refusal costs 985M.
+
+retries: none. slow-downs: none on built cases; a refusal costs about 17M more than main's invalid
+build. sampled: none new. pin-shape: none. solidcore bugs: none new.
