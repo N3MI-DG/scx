@@ -32,6 +32,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{LawRound, Measure, Section};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
+use crate::x;
+
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
@@ -460,12 +462,22 @@ fn blends_within_a_few_reaches_of_touching_build_right_or_are_refused() {
 // ----------------------------------------------------------------------- the pin's tests
 
 /// `wr_542_rounds_wider_than_half_the_end_are_refused`: both upright edges at one end of a
-/// box 10 wide. (Their rails are parallel, so they overlap without crossing.)
+/// box 10 wide. (Their rails are parallel, so they overlap without crossing.) The pin refuses
+/// 6 naming 5 (`TooLarge`); rule B (rows `PF3326`, re-truthed on purpose 12-14, docs/12
+/// `equal-crossing-rounds-built-a-and-b`) builds the two rounds' `A ∩ B`, a crease along the
+/// end's middle: the box less the union of the two corner sections, 7692.089143.
 #[test]
-fn wr_542_rounds_wider_than_half_the_end_are_refused() {
+fn wr_542_rounds_wider_than_half_the_end_build_a_and_b() {
     let b = boxed([0.0; 3], [40.0, 10.0, 20.0]);
     let of = |r| both([[40.0, 0.0, 10.0], [40.0, 10.0, 10.0]], &Ask::Round(r));
-    too_large("6", &b, &of(6.0), 5.0);
+    let out = run(&b, &of(6.0)).unwrap_or_else(|e| panic!("6: {e}"));
+    sound("6", &out);
+    let want = 8000.0 - 20.0 * x::crossing_corners(6.0, 10.0);
+    assert!(
+        (vol(&out) - want).abs() < 1e-8,
+        "6: {} vs {want}",
+        vol(&out)
+    );
     let out = builds("4", &b, &of(4.0), 1e-9);
     let want = 2.0 * 20.0 * 16.0 * (1.0 - PI / 4.0);
     assert!((8000.0 - vol(&out) - want).abs() < 1e-8);
@@ -506,25 +518,37 @@ fn post() -> (Brep, [[f64; 3]; 4]) {
 }
 
 /// #1073's `rounds_that_fit_are_kept`, `rounds_past_the_face_are_refused` and
-/// `the_default_kernels_overlapping_bands_are_refused`: 3 is half the post's end.
+/// `the_default_kernels_overlapping_bands_are_refused`: 3 is half the post's end. The pin
+/// refuses past 3 naming 3 (`TooLarge`); rule B (row `PF3326`, re-truthed on purpose 12-14,
+/// docs/12 `equal-crossing-rounds-built-a-and-b`) builds each end's two rounds' `A ∩ B`, a
+/// crease along the end's middle: the post less the union of the corner sections.
 #[test]
-fn issue_1073_rounds_past_half_the_posts_end_are_refused() {
+fn issue_1073_rounds_past_half_the_posts_end_build_a_and_b() {
     let (b, edges) = post();
     for r in [2.9, 3.0] {
         let v = vol(&run(&b, &edges.map(|p| (p, Ask::Round(r)))).unwrap());
         let want = 840.0 - 4.0 * 10.0 * r * r * (1.0 - PI / 4.0);
         assert!((v - want).abs() < 1e-7, "{r}: {v} vs {want}");
     }
+    let a_and_b = |case: &str, of: &[([f64; 3], Ask)], r: f64| {
+        let out = run(&b, of).unwrap_or_else(|e| panic!("{case}: {e}"));
+        sound(case, &out);
+        let want = 840.0 - 2.0 * 10.0 * x::crossing_corners(r, 6.0);
+        assert!(
+            (vol(&out) - want).abs() < 1e-8,
+            "{case}: {} vs {want}",
+            vol(&out)
+        );
+    };
     for r in [3.03, 3.0625, 3.5, 4.0] {
-        too_large(&format!("{r}"), &b, &edges.map(|p| (p, Ask::Round(r))), 3.0);
+        a_and_b(&format!("{r}"), &edges.map(|p| (p, Ask::Round(r))), r);
     }
     // `the_default_kernels_radius_law_notes_the_overlap`: a law of 3.5 all along does not
-    // vary, so it is the radius 3.5 (`Size::law`, row PF1244), refused as too large as above
-    too_large(
+    // vary, so it is the radius 3.5 (`Size::law`, row PF1244), built as above
+    a_and_b(
         "law 3.5",
-        &b,
         &edges.map(|p| (p, Ask::Law([3.5; 3], ROUND))),
-        3.0,
+        3.5,
     );
 }
 

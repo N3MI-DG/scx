@@ -4,7 +4,10 @@
 //! cases). The bands are read in closed form (the pin's `planar_bands`), pruned pair by pair
 //! by the pin's `overlap_candidate`. Unequal chamfers name the scale that leaves the face a
 //! thousand of the zone wide; equal ones name where the bands meet. Each size named builds,
-//! against its closed form.
+//! against its closed form. Equal chamfers on the two parallel edges of one plane face, past
+//! half its width, build their `A ∩ B` instead (rule B, row `PF3953`, the owner's ruling 12-14,
+//! re-truthed on purpose, docs/12 `equal-crossing-rounds-built-a-and-b`): a sharp ridge along
+//! the face's middle.
 
 #![allow(
     clippy::unwrap_used,
@@ -183,13 +186,20 @@ fn unequal_chamfers_the_other_way_name_a_scale() {
     unequal([3.0, 1.5]);
 }
 
-/// The pin's `an_equal_chamfer_too_large_names_its_radius`: equal 1.5 names 1, where the
-/// bands meet, and at 1 the top is used up: 600 less two triangles of legs 1 along 30.
+/// The pin's `an_equal_chamfer_too_large_names_its_radius`: equal 1.5 named 1, where the
+/// bands meet. Rule B (row `PF3953`) builds the two chamfers' `A ∩ B`: a ridge along the top's
+/// middle, 600 less `30 (1.5² − 1² / 4)` = 540, seven faces. At 1 the top is used up: 600 less
+/// two triangles of legs 1 along 30.
 #[test]
-fn an_equal_chamfer_too_large_names_where_the_bands_meet() {
+fn an_equal_chamfer_past_where_the_bands_meet_builds_a_ridge() {
     let (b, es, _) = top_pair(0.0, 2.0);
-    let named = fits(chamfer(&b, &es, Size::Chamfer(Chamfer::Equal(mm(1.5)))));
-    near(named, 1.0, 1e-12);
+    let (v, faces) = chamfer(&b, &es, Size::Chamfer(Chamfer::Equal(mm(1.5)))).unwrap();
+    near(
+        v,
+        600.0 - 30.0 * crate::x::crossing_chamfers(1.5, 2.0),
+        1e-12,
+    );
+    assert_eq!(faces, 7);
     let (v, faces) = chamfer(&b, &es, Size::Chamfer(Chamfer::Equal(mm(1.0)))).unwrap();
     near(v, 570.0, 1e-12);
     assert_eq!(faces, 7);
@@ -213,13 +223,19 @@ fn equal_chamfers_that_exactly_use_up_a_face_build_whatever_its_rounding() {
 }
 
 /// The pin's `chamfering_two_edges_of_a_plate_past_its_width_is_refused`: a 100 x 4 plate's
-/// long top edges chamfered 3, named 2.
+/// long top edges chamfered 3, which the pin refuses naming 2. Rule B (row `PF3953`) builds
+/// the ridge: 4000 less `100 (3² − 2² / 4)` = 3200.
 #[test]
-fn chamfering_two_edges_of_a_plate_past_its_width_is_refused() {
+fn chamfering_two_edges_of_a_plate_past_its_width_builds_a_ridge() {
     let (b, m) = prism(&[(0.0, 0.0), (100.0, 0.0), (100.0, 4.0), (0.0, 4.0)], 10.0);
     let es = [edge_at(&b, m[0]), edge_at(&b, m[2])];
-    let named = fits(chamfer(&b, &es, Size::Chamfer(Chamfer::Equal(mm(3.0)))));
-    near(named, 2.0, 1e-12);
+    let (v, faces) = chamfer(&b, &es, Size::Chamfer(Chamfer::Equal(mm(3.0)))).unwrap();
+    near(
+        v,
+        4000.0 - 100.0 * crate::x::crossing_chamfers(3.0, 4.0),
+        1e-12,
+    );
+    assert_eq!(faces, 7);
 }
 
 /// #16645 (the pin's `chamfering_all_128_edges_of_an_outline_builds`): every top edge of a
@@ -255,6 +271,9 @@ fn chamfering_all_128_edges_of_an_outline_builds() {
 /// 0.01 below it the prism builds, less `d^2 / 2` along both edges. Before this check scx
 /// built a roof past the fit for any skew it did not read as parallel (`PF1088`). 80 degree
 /// distance-angle chamfers name the scale `(2 d - margin) / 3` of their 1.5, and build there.
+/// A skew within the tie's parallel gate (the resolution's `approx`, half the model's zone:
+/// 1e-14, 1e-6) is a parallel face: equal 1.5 there builds the ridge of rule B (row `PF3953`),
+/// `540 + 142.5 skew`.
 #[test]
 fn opposing_chamfers_on_a_skewed_or_tapered_face_name_their_fit() {
     for skew in [1e-14_f64, 1e-6, 1e-3, 0.5] {
@@ -267,8 +286,16 @@ fn opposing_chamfers_on_a_skewed_or_tapered_face_name_their_fit() {
         let cos = 30.0 / slant;
         let want = 2.0 * cos / (1.0 + cos);
         let equal = |d: f64| Size::Chamfer(Chamfer::Equal(mm(d)));
-        let named = fits(chamfer(&b, &es, equal(1.5)));
-        near(named, want, 1e-9);
+        if skew < Document::default().resolution().approx().mm() {
+            // the edges parallel within the gate: the ridge, `∫ (d² − (2d − w)² / 4)` over
+            // the width `w = 2 + skew x / 30` taken from the prism
+            let (v, faces) = chamfer(&b, &es, equal(1.5)).unwrap();
+            near(v, 540.0 + 142.5 * skew, 1e-12);
+            assert_eq!(faces, 7);
+        } else {
+            let named = fits(chamfer(&b, &es, equal(1.5)));
+            near(named, want, 1e-9);
+        }
         for d in [want, want - 0.01] {
             let (v, _) = chamfer(&b, &es, equal(d)).unwrap();
             near(

@@ -5251,3 +5251,70 @@ fn a_bar_round_a_295_degree_sector_whose_leads_cross_in_the_gap_is_united() {
         }
     }
 }
+
+/// PF3982: the sectors of PF3954 opened to 296, 298 and 302 degrees. Past 295 degrees each
+/// radius's band, 4.5 wide on the gap side, reaches the other radius's arc corner (radius 5,
+/// the gap under 65 degrees: 5 sin(gap) < 4.5), so the cutter at one arc corner takes the
+/// other radius's sweep: the radii run took main's boxes and came out 35 to 44 short
+/// (240.418 for 275.807 at 296) without a warning. The corners there are unmitred (PF3722),
+/// so that lead is swept alone, cut by its own cutter (PF3954); the radii run then ends square
+/// at both arc corners and its two lines' mitre at the apex reaches past their far ends
+/// (4.5 / tan(gap / 2) > 5), the walls' `MitresMeet`, so the apex is cut too (PF3073's route)
+/// and the runs are united. The swept set's area by the two harnesses of PF3954 (to 5e-6),
+/// 1 high, both corners named by `CornerNotMitred`.
+#[test]
+fn a_bar_round_a_sector_past_295_degrees_whose_bands_reach_the_other_radius_is_united() {
+    for (deg, want) in [
+        (296.0_f64, 275.806_533),
+        (298.0, 276.086_808),
+        (302.0, 276.406_819),
+    ] {
+        let (radius, phi) = (5.0_f64, f64::to_radians(deg));
+        let start = p3(radius, 0.0, 0.0);
+        let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+        let sector = vec![
+            line(Point3::ORIGIN, start),
+            Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: unit(0.0, -1.0, 0.0),
+                start,
+                angle: phi,
+            },
+            line(end, Point3::ORIGIN),
+        ];
+        for (round, way, bar) in [
+            (sector.clone(), "forward", [-1.8, 4.5]),
+            (reversed(&sector), "reversed", [-4.5, 1.8]),
+        ] {
+            for s in 0..round.len() {
+                let mut pieces = round.clone();
+                pieces.rotate_left(s);
+                let what = format!("{deg} degrees, {way}, from piece {s}");
+                let m = sweep(
+                    &region(&[polygon(&[
+                        [bar[0], 0.0],
+                        [bar[1], 0.0],
+                        [bar[1], 1.0],
+                        [bar[0], 1.0],
+                    ])]),
+                    &at_start(&pieces),
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap();
+                let got = measure_to(&m.body, 1e-9).unwrap().volume;
+                assert!((got - want).abs() <= 1e-5, "{what}: volume {got} vs {want}");
+                assert_full(&m.body, &what);
+                assert_eq!(m.body.shells().len(), 2, "{what}");
+                let unmitred = m
+                    .faces
+                    .warnings
+                    .iter()
+                    .filter(|x| matches!(x.kind, WarningKind::CornerNotMitred { .. }))
+                    .count();
+                assert_eq!(unmitred, 2, "{what}");
+            }
+        }
+    }
+}

@@ -228,9 +228,14 @@ fn bar() -> (Brep, Vec<EdgeId>) {
 /// `tests.rs::fillet_consuming_a_side_face_makes_a_full_round` (#199): R3 on the four
 /// upright edges of a 14 x 6 x 10 bar uses up both 6 mm end faces: `840 - (4 - π) 9 * 10`, 8
 /// faces, in either order. One end only takes half that. A 6 x 6 post rounded R3 on all four
-/// is the cylinder `9π * 10`. Past 3 the rounds on each end cross: refused as too large.
-/// This is also `tests.rs::fillet_max_finds_the_largest_radius_that_works`'s kernel part (3.5
-/// refused as too large, 3 builds the full round); its search over sizes is the app's.
+/// is the cylinder `9π * 10`. Past 3 the rounds on each end cross. SolidCraft and the pin
+/// refused them as too large; rule B (row `PF3326`, the owner's ruling 12-14, re-truthed on
+/// purpose, docs/12 `equal-crossing-rounds-built-a-and-b`) builds each end's two rounds'
+/// `A ∩ B`, a pointed arch with a crease along the end's middle (8 faces, Full-clean; at 3.001
+/// within 0.06 mm³ of the full round). This was also
+/// `tests.rs::fillet_max_finds_the_largest_radius_that_works`'s kernel part (3.5 refused as too
+/// large, 3 builds the full round); that search over sizes, the app's, no longer finds a
+/// refusal past 3.
 #[test]
 fn fillet_consuming_a_side_face_makes_a_full_round() {
     let (b, mids) = bar();
@@ -263,8 +268,11 @@ fn fillet_consuming_a_side_face_makes_a_full_round() {
     sound("post", &c);
     assert!(rel(vol(&c), PI * 9.0 * 10.0) < 1e-9, "{}", vol(&c));
     for r in [3.0 + 1e-3, 3.5] {
-        let e = refused(round(&b, &mids, r));
-        assert!(matches!(e, InsertError::TooLarge { .. }), "{r}: {e:?}");
+        let f = round(&b, &mids, r).unwrap_or_else(|e| panic!("{r}: {e:?}"));
+        sound("past the full round", &f);
+        assert_eq!(f.faces().count(), 8, "{r}");
+        let want = 840.0 - 2.0 * 10.0 * crate::x::crossing_corners(r, 6.0);
+        assert!(rel(vol(&f), want) < 1e-9, "{r}: {} vs {want}", vol(&f));
     }
 }
 
