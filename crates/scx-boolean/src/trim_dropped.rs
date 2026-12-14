@@ -32,10 +32,10 @@
 //!
 //! On a face that is not a plane a drop is imprinted by the uv route of
 //! [`imprint_curves`](crate::imprint_curves). A curve with no closed drop onto it
-//! ([`ProjectError::NeedsFitter`]) is dropped by [`fit_drop`] onto a cylinder, a sphere or a
-//! ring torus (PF2963; the pin drops every curve by its `DropAndTrimCurve` march): the fit is
-//! proved within the approximation tolerance of the exact drop, or the curve is
-//! [`DroppedUnsupported::Unproven`]; onto a cone, a NURBS or another parametric face it is
+//! ([`ProjectError::NeedsFitter`]) is dropped by [`fit_drop`] onto a cylinder, a cone, a
+//! sphere or a torus (PF2963, PF4267; the pin drops every curve by its `DropAndTrimCurve`
+//! march): the fit is proved within the approximation tolerance of the exact drop, or the
+//! curve is [`DroppedUnsupported::Unproven`]; onto a NURBS or another parametric face it is
 //! still [`DroppedUnsupported::NeedsFitter`]. The kind decides the route: the closed form
 //! where the pair has one, else the fit; nothing is tried twice.
 //!
@@ -43,9 +43,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, Operand, Origin};
 use scx_curve::Curve;
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::{round_down, round_up};
@@ -88,8 +89,8 @@ pub enum DroppedRefusal {
     Overlap([Source; 2]),
     /// The curve is a line along the axis of a cylinder or cone face: every point of a circle
     /// of the surface is a foot. Also a curve that meets, within the zone, the points of a
-    /// cylinder, sphere or torus face with no single foot (its axis, centre or centre circle),
-    /// where its drop is not a curve.
+    /// cylinder, cone, sphere or torus face with no single foot (its axis, centre or centre
+    /// circle, a cone's apex), where its drop is not a curve.
     OnAxis(Source),
     /// The curve's drop onto a face cannot be built as a curve (an overflow).
     Unrepresentable(Source),
@@ -191,6 +192,9 @@ pub fn trim_by_dropped_curves<C: AsRef<[Cut]>>(
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
     same_document(body, Operand::from_raw(0), cx)?;
+    // A drop fitted under Defer or Sample owes its spans' proof: noted on the result.
+    let mark = cx.scratch.owed_mark();
+    let mut deferred = false;
     if chains.is_empty() {
         return Err(refused(DroppedRefusal::NoChains));
     }
@@ -275,8 +279,18 @@ pub fn trim_by_dropped_curves<C: AsRef<[Cut]>>(
             let found = match drop_curve(curve, extent, &surface, res) {
                 Ok(p) => p,
                 Err(ProjectError::NeedsFitter { .. }) => {
-                    match fit_drop(curve, extent, &surface, res, &mut budget, cx.stop) {
-                        Ok(p) => vec![p],
+                    let proofs = cx.settings.proofs;
+                    match fit_drop(curve, extent, &surface, res, proofs, &mut budget, cx.stop) {
+                        // Under Defer and Sample the fit's spans are estimated, not proved:
+                        // the deferral is the result's, noted once (SD356).
+                        Ok((p, Some(_))) => {
+                            if !deferred {
+                                deferred = true;
+                                let _ = cx.defer_at(Owed::FitWithin, None);
+                            }
+                            vec![p]
+                        }
+                        Ok((p, None)) => vec![p],
                         Err(e) => return Err(not_fitted(e, source, f)),
                     }
                 }
@@ -424,12 +438,16 @@ pub fn trim_by_dropped_curves<C: AsRef<[Cut]>>(
         .map(|(&f, _)| f)
         .collect();
     cx.stop.check()?;
-    if removed.is_empty() {
-        return Ok(Done::new(cut, changes, Report::empty(budget.used())));
-    }
-    let (out, then) = without(&cut, &removed, cx)?;
-    let changes = changes.then(then, &out, |o| o);
-    Ok(Done::new(out, changes, Report::empty(budget.used())))
+    let (mut out, changes) = if removed.is_empty() {
+        (cut, changes)
+    } else {
+        let (out, then) = without(&cut, &removed, cx)?;
+        let changes = changes.then(then, &out, |o| o);
+        (out, changes)
+    };
+    let warnings = settle(&mut out, cx.scratch, mark);
+    let report = Report::new(warnings, Vec::new(), Vec::new(), budget.used());
+    Ok(Done::new(out, changes, report))
 }
 
 /// Whether the ends of `curve` over `extent` are more than twice `zone` apart along some axis.
