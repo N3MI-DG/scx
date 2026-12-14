@@ -110915,3 +110915,68 @@ plane47 U non-manifold; the pin is invalid on plane39 and plane47 everywhere.
 
 Check lines: sampled: none. retries: none. slow-downs: none (see cost). pin-shape: none.
 solidcore bugs: none.
+
+## PF3957 as built (12-06, area-thread-perf-1): the march keeps its strip answers
+
+Measured first, on scx main 86783602 and the pin 1dd23931a8 (the `rod_into_thread` thread, rod
+pushed in by dx along the seam; "plain" is the thread in its own frame, "turned" the same in a
+turned frame, which the pin's probe cannot build). User-mode instructions, op only (the run that
+builds the bodies subtracted), best of 3, one core, release probes; results (volume, findings) the
+same in every mode unless said.
+
+| case | pin | scx Prove | scx Defer | scx Sample |
+|---|---|---|---|---|
+| plain -1e-10, rod - thread | 3.58e9 | 10.81e9 | 9.56e9 | 2.24e9 |
+| plain -1e-10, rod u thread | 6.84e9 | 10.82e9 | 9.56e9 | 2.24e9 |
+| plain -1e-10, thread - rod | 6.87e9 | 13.26e9 | 11.99e9 | 2.94e9 |
+| turned -1e-10, rod - thread | - | 11.71e9 | 10.33e9 | 3.49e9 |
+| turned +1e-9, rod - thread | - | 6.84e9 | 5.40e9 | 3.56e9 |
+| plain 0, seam 2, rod - thread | 2.09e9 | 7.25e9 | 6.23e9 | 5.75e9 |
+| plain 0, seam 0, rod u thread | 2.11e9 | 9.53e9 | 8.49e9 | 8.02e9 |
+| plain 0, seam 0, thread - rod | 2.13e9 | 10.04e9 | 8.99e9 | 8.56e9 |
+
+Where it goes. Prove at -1e-10 (profile, LBR call graphs on one P-core): 55% or more under
+`compact::reproved`, the certified gap searches of PF2150's refit. Defer runs them too (the reproof
+decides whether the refit is adopted, so it is not a proof that can be put off); Sample does not
+and is under the pin. Filed as PF3971 (tier S: SolidCraft's
+display uses Defer). At dx 0 every mode is 2.7 to 4x the pin:
+31% in `March::certify` -> `walls_span` -> `strip_at` -> `strip_foot` -> `relative_bend` (both
+walls' Hessians enclosed over balls, asked again for the same vertex by each span either side of
+it, at each test round and again for the certificate's walls), 22% in the certified `Survey`,
+17% in the rims' `Work::search`.
+
+The change (`scx-ssi` `general/march.rs`): `March::strip_at` keeps each answer by the bits of the
+uv asked, for the march's life (its sides, coincidence and crossing curves never change), and
+reads it back: the same answer bit for bit. A march with no crossing stretch skips the lookup.
+`strip_at`, `strip_of` and `walls_span` take `&mut self` (no interior mutability). Cost: one
+`BTreeMap` per march.
+
+| case | mode | main | branch | change |
+|---|---|---|---|---|
+| plain 0, seam 0, rod u thread | Prove | 9.53e9 | 7.53e9 | -21% |
+| | Defer | 8.49e9 | 6.48e9 | -24% |
+| | Sample | 8.02e9 | 6.02e9 | -25% |
+| plain 0, seam 0, thread - rod | Prove | 10.04e9 | 8.05e9 | -20% |
+| | Defer | 8.99e9 | 7.00e9 | -22% |
+| | Sample | 8.56e9 | 6.56e9 | -23% |
+
+Every other case moved under 0.1%, results the same: plain -1e-10 (u, ut, tr, rt), turned -1e-10
+(u, tr, rt) and +1e-9 rt, plain 0 seam 2 rt, and the other thread cases in the probe set (square
+thread less a rod, 0.75 and 1 turn: 0.74e9 / 3.01e9 / 1.91e9 Sample; a coil with a leaning rod,
+union and common: 2.93e9 / 6.46e9 Prove, 1.37e9 / 4.90e9 Sample), all three modes. The pin cannot
+build the turned, square or coil cases.
+
+Left (docs/13, SD361): Sample at dx 0 is still 2.9x the pin on seam 0 (6.02e9 against 2.11e9) and
+2.75x on seam 2 (5.75e9 against 2.09e9), in the certified `Survey` (planned / examined, 27 to 34%),
+the rims' `Work::search` (17%) and the rim curves' pair answers. On seam 2 one face pair is surveyed
+twice (the march's survey, then `rim_curves::trace`'s `rest` on the same inputs when the certified
+route fails under Sample); keeping a survey's plan across the two needs plumbing between them. The
+pin traces this contact with its tangent tracer and no certified survey: a design change
+(PF3972), not a memo.
+
+Test: `general::march::strip_tests::a_strip_answer_is_kept_and_read_back_the_same` (a leaning
+NURBS wall over a floor, a crossing line with a strip: two asks give `strip_foot`'s own answers,
+asked again they read back the same and the march keeps two). No test removed.
+
+Check lines: sampled: none. retries: none. slow-downs: none (every case under 0.1% or faster).
+pin-shape: none. solidcore bugs: none.

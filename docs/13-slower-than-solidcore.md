@@ -75,6 +75,23 @@ repeat a solve of the same survey), the march's certification (0.55e9) and the
 rest of the survey (0.9e9). The pin traces this contact with its tangent tracer and no
 certified survey; closing the gap is a design change, not a memo (coordinator row).
 
+Slice 4 (12-06, `area-thread-perf-1`, PF3957, against scx main 86783602 and the pin 1dd23931a8,
+dx 0; figures in docs/research/88 "PF3957 as built"). The march's certificate asked each vertex's
+strip (both walls' Hessians over balls) once per span either side of it, at each test round; the
+march now keeps each answer by its uv, the same bits. 20 to 25% off seam 0, every mode; other thread
+cases under 0.1%:
+
+| case | pin op | scx main (Sample) | scx branch (Sample) | branch / pin |
+|---|---|---|---|---|
+| seam 0, rod u thread | 2.11e9 | 8.02e9 | 6.02e9 | 2.9 |
+| seam 0, thread - rod | 2.13e9 | 8.56e9 | 6.56e9 | 3.1 |
+| seam 2, rod - thread | 2.09e9 | 5.75e9 | 5.75e9 | 2.75 |
+
+Left: the certified survey (27 to 34%), the rims' search (17%), and on seam 2 one face pair
+surveyed twice (the march's, then `rim_curves::trace`'s `rest`). Prove at -1e-10 (10.8e9 against
+the pin's 3.58e9; Sample 2.24e9) is in PF2150's refit reproofs, Defer
+too: PF3971. One survey per pair: PF3972.
+
 **Follow-up:** SD361 stays open (coordinator).
 
 ### An arc of a flattish ellipse asked a loose length width (SD355, PF2976, scx-curve, 2026-12-11)
