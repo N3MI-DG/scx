@@ -363,7 +363,12 @@ fn a_line_dropped_onto_a_sphere_is_a_path_of_few_spans() {
     let tol = 40.0 * 3f64.sqrt() * 1e-6;
     assert!(!r.pieces.is_empty());
     for p in &r.pieces {
-        let path = scx_paths::curve_segs(&p.curve, [p.extent.min(), p.extent.max()]).unwrap();
+        let path = scx_paths::curve_segs(
+            &p.curve,
+            [p.extent.min(), p.extent.max()],
+            doc().resolution(),
+        )
+        .unwrap();
         assert!(path.len() <= 16, "{} spans", path.len());
         let (a, b) = (p.extent.min(), p.extent.max());
         for i in 0..=256 {

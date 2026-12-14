@@ -17,16 +17,19 @@
 //! | `face_section_along` | [`face_section_along`] over `scx_boolean::face_section` |
 //! | `project_onto_face`, `sketch_record_curve` | not built: see 88 PT41 as built |
 
+use std::sync::Arc;
+
 use scx_boolean::{BooleanError, NoItems, face_section};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
+use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::frames::{FrameError, Path, Piece, Station, Stop, frames};
 use scx_surface::{Inversion, Plane, Surface, SurfaceError};
 
@@ -594,17 +597,97 @@ const MAX_EDGE_SEGS: usize = 1000;
 /// Most points one NURBS curve may have.
 const MAX_CURVE_POINTS: usize = 100_000;
 
+/// The roundings of a span's largest control coordinate, squared, within which its control
+/// data is read as a line's or an arc's ([`stored`]): a few products and sums of differences
+/// of the coordinates, a square root and a division, each rounded.
+const STORED_ROUNDINGS: usize = 64;
+
+/// What a span's control data stores, decided in closed form to its rounding: a line where
+/// every control point lies on the chord (each cross product with it within the rounding) in
+/// order along it, or a circular arc where the span is a rational quadratic whose control
+/// triangle is isosceles and whose weight in standard form, `w1 / sqrt(w0 w2)`, is the cosine
+/// of the base angle (Piegl and Tiller, *The NURBS Book*, 2nd ed., §7.2). Every weight must be
+/// positive, so the span lies in its control points' hull.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stored {
+    Line,
+    Arc,
+}
+
+fn stored(ctrl: &[(Point3, f64)]) -> Option<Stored> {
+    let (&(a, _), &(b, _)) = (ctrl.first()?, ctrl.last()?);
+    if ctrl.iter().any(|&(_, w)| !(w > 0.0 && w.is_finite())) {
+        return None;
+    }
+    let size = ctrl
+        .iter()
+        .map(|(q, _)| q.x.abs().max(q.y.abs()).max(q.z.abs()))
+        .fold(0.0, f64::max);
+    let slack = gamma(STORED_ROUNDINGS) * size * size;
+    if !(slack.is_finite() && size > 0.0) {
+        return None;
+    }
+    let chord = b - a;
+    let on_chord = ctrl.iter().all(|&(q, _)| {
+        let c = (q - a).cross(chord);
+        c.x.abs().max(c.y.abs()).max(c.z.abs()) <= slack
+    });
+    let in_order = ctrl
+        .windows(2)
+        .all(|w| matches!(w, [(p, _), (q, _)] if (*q - *p).dot(chord) >= -slack));
+    if on_chord && in_order && chord.dot(chord) > slack {
+        return Some(Stored::Line);
+    }
+    let [(p0, w0), (p1, w1), (p2, w2)] = *ctrl else {
+        return None;
+    };
+    let (e0, e2, base) = (p1 - p0, p1 - p2, p2 - p0);
+    let isosceles = (e0.dot(e0) - e2.dot(e2)).abs() <= slack;
+    let weight = w1 / (w0 * w2).sqrt();
+    let cosine = (weight * e0.length() * base.length() - e0.dot(base)).abs() <= slack;
+    (isosceles && cosine && e0.cross(base).length() > slack).then_some(Stored::Arc)
+}
+
+/// The line or arc a NURBS span between two knots stores ([`stored`]), as a path segment, or
+/// `None` for a free-form span. A path drawn of lines and arcs and stored as one B-spline (an
+/// import's wire, a joined chain) so keeps its exact pieces, and the sweep along it its exact
+/// walls. The segment starts at the span's first control point, where the span before it
+/// ends; an arc's circle is the one proved within the zone of the span both ways
+/// ([`Curve::as_arc_within`]).
+fn line_or_arc(piece: NurbsCurve<3>, ctrl: &[(Point3, f64)], zone: f64) -> Option<PathSeg> {
+    let (&(a, _), &(b, _)) = (ctrl.first()?, ctrl.last()?);
+    match stored(ctrl)? {
+        Stored::Line => Some(PathSeg::Line { a, b }),
+        Stored::Arc => {
+            let over = piece.domain();
+            let (circle, turn, _) = Curve::Nurbs(Arc::new(piece)).as_arc_within(over, zone)?;
+            let axis = circle.frame().z().as_vec() * circle.sense().sign();
+            Some(PathSeg::Arc {
+                a,
+                centre: circle.frame().origin(),
+                axis,
+                angle: turn.length(),
+            })
+        }
+    }
+}
+
 /// The curve `curve` on `[t0, t1]` as the path segments that are it exactly: a line, an arc, the
 /// rational quadratic spans of an ellipse (each of at most a quarter turn, the middle point at
-/// the tangents' meeting, weight the cosine of half the span), the Bezier spans of a NURBS curve
-/// between its knots.
+/// the tangents' meeting, weight the cosine of half the span), and a NURBS curve's spans between
+/// its knots, each the line or arc its control data stores where it is one ([`line_or_arc`],
+/// an arc's circle proved within `res`'s zone) and its Bezier otherwise.
 ///
 /// # Errors
 ///
 /// [`PathCause::Interval`] for an interval not finite and ordered or beyond 1e9;
 /// [`PathCause::Curve`] for a conic the record has no kind for, a NURBS of degree above 9 or
 /// of over 1000 spans, or a curve that does not evaluate.
-pub fn curve_segs(curve: &Curve, [t0, t1]: [f64; 2]) -> Result<Vec<PathSeg>, PathCause> {
+pub fn curve_segs(
+    curve: &Curve,
+    [t0, t1]: [f64; 2],
+    res: Resolution,
+) -> Result<Vec<PathSeg>, PathCause> {
     use scx_curve::Curve as C;
     if !(t0.is_finite() && t1.is_finite() && t0 < t1 && t0.abs() < 1e9 && t1.abs() < 1e9) {
         return Err(PathCause::Interval);
@@ -685,6 +768,9 @@ pub fn curve_segs(curve: &Curve, [t0, t1]: [f64; 2]) -> Result<Vec<PathSeg>, Pat
                         )
                         .map(|(q, w)| (Point3::new(q[0], q[1], q[2]), w))
                         .collect();
+                    if let Some(seg) = line_or_arc(piece, &ctrl, res.zone().mm()) {
+                        return Ok(seg);
+                    }
                     SpaceBezier::weighted(&ctrl)
                         .map(PathSeg::Bezier)
                         .ok_or_else(|| bad.clone())
@@ -695,15 +781,18 @@ pub fn curve_segs(curve: &Curve, [t0, t1]: [f64; 2]) -> Result<Vec<PathSeg>, Pat
     }
 }
 
-/// Edge `edge` of `body` as the path segments that are its curve exactly ([`curve_segs`]).
+/// Edge `edge` of `body` as the path segments that are its curve exactly ([`curve_segs`] within
+/// `res`).
 ///
 /// # Errors
 ///
 /// [`PathCause::NoEdge`], and [`curve_segs`]'s.
-pub fn edge_segs(body: &Brep, edge: EdgeId) -> Result<Vec<PathSeg>, PathCause> {
+pub fn edge_segs(body: &Brep, edge: EdgeId, res: Resolution) -> Result<Vec<PathSeg>, PathCause> {
     let e = body.edge(edge).ok_or(PathCause::NoEdge(edge))?;
     match e.shape() {
-        EdgeShape::Curve { curve, interval } => curve_segs(curve, [interval.min(), interval.max()]),
+        EdgeShape::Curve { curve, interval } => {
+            curve_segs(curve, [interval.min(), interval.max()], res)
+        }
         EdgeShape::Collapsed => Err(PathCause::Curve("a collapsed edge")),
     }
 }
