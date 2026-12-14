@@ -116472,3 +116472,54 @@ chord skin alone.
 Check lines: sampled: none. retries: none. slow-downs: as above. pin-shape: none (the pin's
 knot merge left out by design). solidcore bugs: `loft-crosses-its-own-end` (fixed in pin
 22ba5d37ce for three sections, not four).
+
+## PF4091 as built (2026-12-14, repin5-ports-1): a cylinder flat drafted past the far rim
+
+**Pin.** #30655 (merge f1af949aa8): `draft_rim` chooses, `recut_drafted_flat` builds,
+`apply_draft_rim` applies. One plane face of one loop drafted onto a plane, whose neighbours are two
+antiparallel caps and walls of one cylinder with its axis in the flat's plane; one cap's disc wholly
+behind the new plane and the other's crossed (the neutral cap); one manifold solid; every other face
+a cylinder behind the new plane; one chord on the neutral cap with both ends on the new plane. The
+pin completes the bar (a stock cylinder, or its defeature) and slices it by the plane, checks the
+result (one-to-one lineage, one section face facing out, a chord again between the old ends) and
+rolls back with `ReachUncertified` otherwise.
+
+**scx.** `scx_local::draft::rim` (`choose`, `build`), tried in `draft_made` before the contract.
+`choose` is the pin's eligibility in intervals. `build`: `delete_faces` of the flat makes the bar
+whole (one way for both of the pin's completions), its wall's seam turned to face the flat's old
+normal (`seam_to_flat_side`), then `Intersect` with a block whose top face takes the drafted plane;
+the pin's post-checks are kept (one solid of one shell, one face from the block's top facing out,
+every other face an image of an input face other than the flat, the chord again on the cap's
+image); a failure is `DraftUnsupported::RimRebuilt` with the body unchanged. Lineage: the top face
+is the flat, the new chord the old chord. The pin turns its stock's seam onto the kept wall; scx
+turns it to the cut side, because a seam ending at a chord end gives that corner a fourth edge and
+a round of the kept rim could not end there (the pin's `a_drafted_cylinder_flat_keeps_the_top_edge_for_a_later_fillet`).
+
+**Results.**
+- Rig 3639 (split cylinder past the lower rim): built, truth, 5 faces, 45053.297035 as the pin.
+- The pin's volumes at 14.79, 15, 20 degrees on R 20.5 and both R 20 flats; past the upper rim; a
+  double-D shaft keeps its other flat; the extruded D. The extruded D with a bore at y = -6 builds
+  45053.297035 - 144 pi, where the pin refuses (`extruded_d_with_bore_reports_opening_and_rolls_back`):
+  the bore lies wholly behind the new plane, so the result is the bar's less the bore (truth over pin).
+  A bore at y = 10.2 that the cut would open is refused.
+
+**Tests.** `crates/scx-offset/tests/draft_rim.rs` (seven tests after the pin's). Not ported:
+`a_split_cylinder_flat_keeps_both_wall_origins` (scx's cylinder has one wall), the record files
+(the rig case covers the split cylinder, the scx-built extruded D the trace), and
+`app_framed_cylinder_flat_drafts_past_the_lower_rim` (its four volumes are in the two ported
+volume tests; its seamed framing is the pin's own).
+
+**Cost** (as above; the op's test less the bar-only test):
+
+| case | scx tip | pin |
+|---|---|---|
+| R 20.5 bar, flat at 11, 20 degrees (the rim route) | 5.42M | 946.1M |
+| the same at 14.78 degrees (not the route; unchanged) | 3.97M | 3700.9M |
+
+Main refused 20 degrees (`replace_faces`); 14.78 takes `choose` alone more, a handful of
+interval products over the flat's neighbours.
+
+Check lines: sampled: none. retries: none. slow-downs: `choose` on every one-face plane draft
+(no `// perf:` needed: no loop over the body beyond its faces' boxes). pin-shape: none (the pin's
+two completions are one `delete_faces`). solidcore bugs: none (the pin refuses the extruded D
+with a bore behind the cut, a refusal not a wrong result).

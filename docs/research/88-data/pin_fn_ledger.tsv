@@ -40597,7 +40597,7 @@ solidcore::topology::brep::p5::junction_derivatives	solidcore-kernel	topology/br
 solidcore::topology::brep::p5::match_speed	solidcore-kernel	topology/brep/p5.rs	1560	17	brep	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::topology::brep::p5::remove_topological_joins_between_curves	solidcore-kernel	topology/brep/p5.rs	3030	7	brep	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::topology::brep::p5::remove_named_joins	solidcore-kernel	topology/brep/p5.rs	3039	40	brep	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
-solidcore::topology::brep::seam_turn::store_exact_seam_curves	solidcore-kernel	topology/brep/seam_turn.rs	45	25	brep	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
+solidcore::topology::brep::seam_turn::store_exact_seam_curves	solidcore-kernel	topology/brep/seam_turn.rs	45	25	brep	not-needed		JUDGED	PF4091	new at pin 22ba5d37ce (repin5); scx seam edges are exact lines already; no curve-on-surface form to store
 solidcore::topology::brep::trim_extend::corner::unsupported	solidcore-kernel	topology/brep/trim_extend/corner.rs	64	6	surface	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::topology::brep::trim_extend::corner::corner_distances	solidcore-kernel	topology/brep/trim_extend/corner.rs	120	126	surface	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::topology::brep::trim_extend::corner::pick_of	solidcore-kernel	topology/brep/trim_extend/corner.rs	248	6	surface	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
@@ -40788,11 +40788,11 @@ solidcore::offset::offset_executive::step_gaps::gap_passes_exceeded	solidcore-of
 solidcore::offset::offset_executive::step_gaps::OffsetExecutive::check_closed_rim_edges	solidcore-offset	offset/offset_executive/step_gaps.rs	867	63	offset	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::offset::offset_executive::step_gaps::OffsetExecutive::squeeze_shrunk_edge	solidcore-offset	offset/offset_executive/step_gaps.rs	1782	87	offset	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::offset::offset_faces::draft_single_boundary	solidcore-offset	offset/offset_faces.rs	1393	44	offset	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
-solidcore::offset::offset_faces::draft_chord_endpoints	solidcore-offset	offset/offset_faces.rs	1439	17	offset	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
-solidcore::offset::offset_faces::DraftCylinderCompletion::add_missing_segment	solidcore-offset	offset/offset_faces.rs	1467	29	offset	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
-solidcore::offset::offset_faces::draft_rim	solidcore-offset	offset/offset_faces.rs	1511	213	offset	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
-solidcore::offset::offset_faces::recut_drafted_flat	solidcore-offset	offset/offset_faces.rs	1725	263	offset	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
-solidcore::offset::offset_faces::apply_draft_rim	solidcore-offset	offset/offset_faces.rs	1990	17	offset	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
+solidcore::offset::offset_faces::draft_chord_endpoints	solidcore-offset	offset/offset_faces.rs	1439	17	offset	ported	scx_local::draft::rim::choose	JUDGED	PF4091	new at pin 22ba5d37ce (repin5); step 5 of choose: line edge of the flat on the neutral cap
+solidcore::offset::offset_faces::DraftCylinderCompletion::add_missing_segment	solidcore-offset	offset/offset_faces.rs	1467	29	offset	not-needed		JUDGED	PF4091	new at pin 22ba5d37ce (repin5); delete_faces closes the lone-wall bar as it closes the rest: one way
+solidcore::offset::offset_faces::draft_rim	solidcore-offset	offset/offset_faces.rs	1511	213	offset	ported	scx_local::draft::rim::choose	JUDGED	PF4091	new at pin 22ba5d37ce (repin5); #30655 route eligibility in intervals: one plane face of one loop, two caps + one cylinder, cap discs behind/crossed, one manifold solid, other faces cylinders behind, one chord
+solidcore::offset::offset_faces::recut_drafted_flat	solidcore-offset	offset/offset_faces.rs	1725	263	offset	ported	scx_local::draft::rim::build	JUDGED	PF4091	new at pin 22ba5d37ce (repin5); delete_faces (bar made whole) then Intersect with a block whose top is the drafted plane; the pin post-checks kept; lineage via operand_as
+solidcore::offset::offset_faces::apply_draft_rim	solidcore-offset	offset/offset_faces.rs	1990	17	offset	ported	scx_local::draft::draft_made	JUDGED	PF4091	new at pin 22ba5d37ce (repin5); rim::choose then rim::build ahead of the contract
 solidcore::offset::offset_faces::OffsetFacesExecutive::move_draft_onto	solidcore-offset	offset/offset_faces.rs	3397	26	offset	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::offset::offset_geometry_creation::OffsetExecutive::moves_face_surface	solidcore-offset	offset/offset_geometry_creation.rs	896	4	offset	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::offset::offset_geometry_creation::line_trim_gap	solidcore-offset	offset/offset_geometry_creation.rs	4041	56	offset	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
