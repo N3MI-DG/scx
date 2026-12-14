@@ -16,6 +16,9 @@
 //!   lens). Main refused the rim ones `Defect(Build)` in place.
 //! - Union, the touch on or by the block's rim edge: refused by name (`ThinnerThanResolution`,
 //!   PF3939's clipped neck), not built with Full findings.
+//! - Subtraction and intersection, the touch on the block's face or clipped off it with the
+//!   lens reaching across its rim: the lens left out is named `FeatureRemoved` (`Closed`, the
+//!   dimple filled; `Opened`, the lens dropped) and recorded; a face beside the lens, nothing.
 //! - A ball less a block whose rim edge dips under the resolution into the ball 3e-6 from its
 //!   seam: built, Full clean (main: `imprint_piece` in every frame).
 //!
@@ -376,6 +379,80 @@ fn a_ball_less_a_block_whose_rim_dips_under_the_resolution_by_its_seam_builds() 
             assert!(findings(&s.body, doc, &tag).is_empty(), "{tag}");
             let v = volume(&s.body);
             assert!((v - vball).abs() <= cap + 1e-12 * vball, "{tag}: {v}");
+        }
+    }
+}
+
+/// Whether `d` warns `how` and records a removal of that kind with a positive bound.
+fn named(d: &Done<NoItems>, how: Removal) -> bool {
+    let warned = d
+        .report
+        .warnings
+        .iter()
+        .any(|w| w.kind == WarningKind::FeatureRemoved { how });
+    let recorded = d
+        .body
+        .removed()
+        .iter()
+        .any(|r| r.how == how && r.bound > 0.0 && r.area > 0.0);
+    assert_eq!(
+        warned,
+        recorded,
+        "{:?} {:?}",
+        d.report.warnings,
+        d.body.removed()
+    );
+    warned
+}
+
+/// seam-subres-fix-2: the subtraction and the intersection leave out the lens under the
+/// resolution that the torus's touch reading stands for, so they name and record it (the
+/// 12-12 sub-resolution ruling: gone, never silently): a subtraction fills the dimple
+/// (`Closed`), an intersection drops the lens (`Opened`, empty). So with the touch clipped
+/// off the block's face while the lens still reaches across its rim (main traced the lens
+/// and named it; the touch reading had left it out silently), along the parallel (`1e-3`
+/// beside at `1e-7`, the lens reaching `sqrt(2 5.5 1e-7) = 1.05e-3`; `4e-3` at `3e-6`,
+/// `5.7e-3`) and round the tube (`2e-3` at `3e-6`, `sqrt(2 1.5 3e-6) = 3e-3`). A face beside
+/// the lens (`2e-3` at `1e-7`; `1e-2` at `3e-6`; `4e-3` round the tube) loses nothing: no
+/// warning.
+#[test]
+fn a_torus_lens_left_out_on_or_beside_a_block_face_is_named() {
+    let doc = Document::default();
+    for pl in places() {
+        let tor = ring(&pl, doc);
+        let vt = volume(&tor);
+        let cases: [(&str, f64, f64, bool); 9] = [
+            ("rim", -1e-3, 3e-6, true),
+            ("rim", 0.0, 1e-7, true),
+            ("rim", 1e-3, 1e-7, true),
+            ("rim", 4e-3, 3e-6, true),
+            ("rim", 2e-3, 1e-7, false),
+            ("rim", 1e-2, 3e-6, false),
+            ("across", -8e-3, 3e-6, true),
+            ("across", 2e-3, 3e-6, true),
+            ("across", 4e-3, 3e-6, false),
+        ];
+        for (kind, off, d, crosses) in cases {
+            let tag = format!("{} {kind} off {off:e} {d:e}", pl.name);
+            let blk = if kind == "rim" {
+                rim_block(&pl, BIG + SMALL - d, off, doc)
+            } else {
+                across_block(&pl, BIG + SMALL - d, off, doc)
+            };
+            let cap = lens(d, SMALL, BIG + SMALL);
+            let s = run(&tor, &blk, BooleanOp::Subtract, doc, &tag);
+            assert_eq!(solids(&s.body), 1, "{tag}");
+            assert!(findings(&s.body, doc, &tag).is_empty(), "{tag}");
+            let v = volume(&s.body);
+            assert!((v - vt).abs() <= cap + 1e-12 * vt, "{tag}: {v}");
+            assert_eq!(named(&s, Removal::Closed), crosses, "{tag} subtract");
+            // The empty body has no shell for the contract to read.
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let i = boolean(&tor, &blk, BooleanOp::Intersect, &mut cx)
+                .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            assert_eq!(solids(&i.body), 0, "{tag}");
+            assert_eq!(named(&i, Removal::Opened), crosses, "{tag} intersect");
         }
     }
 }

@@ -217,13 +217,56 @@ fn rim_within(
         })
 }
 
+/// PF3553: the neck of a plane overlapping the torus `k`'s outer half by `deep` at its
+/// deepest point `at`, with its rounding: the neck lies inside the ball that holds the torus
+/// at `at` ([`torus_ball`], radius `rho`), whose cap that deep is within `sqrt(2 rho deep)` of
+/// `at`, a bound from the closed forms (nothing is sampled); and, for a plane face's line rims,
+/// within the tube about the core arc ([`neck_tube`]), the ball being loose across the tube.
+#[derive(Debug, Clone, Copy)]
+struct Neck {
+    /// The ball's bound, `sqrt(2 rho deep)`.
+    radius: f64,
+    /// The rounding of the lengths read.
+    rounding: f64,
+    /// The tube's segment and reach, with their rounding.
+    tube: Option<([Point3; 2], f64)>,
+}
+
+impl Neck {
+    /// `None` where no ball holds the torus at `at` (the normal along the axis).
+    fn of(faces: [Face<'_>; 2], k: &scx_surface::Torus, at: Point3, deep: f64) -> Option<Self> {
+        let rho = torus_ball(k, at)?;
+        let radius = (2.0 * rho * deep).sqrt();
+        let inf = at.x.abs().max(at.y.abs()).max(at.z.abs()) + radius;
+        let rounding = crate::guard::feet_rounding(faces, Point3::new(inf, inf, inf));
+        // The rounding of `rho`, the depth and the root: a few roundings of the lengths read.
+        let rounding = rounding + scx_num::certified::gamma(16) * (rho + radius + inf);
+        let tube = neck_tube(faces, k, deep).map(|(seg, r)| {
+            (
+                seg,
+                r + rounding + scx_num::certified::gamma(16) * (r + inf),
+            )
+        });
+        Some(Self {
+            radius,
+            rounding,
+            tube,
+        })
+    }
+
+    /// Whether a rim of `face` (of the operand `body`) may come within the neck about `at`:
+    /// within the ball's bound, and a plane face's line rim within the tube's too.
+    fn reaches_rim(&self, body: &scx_brep::Brep, face: Face<'_>, at: Point3) -> bool {
+        let tube = self
+            .tube
+            .filter(|_| matches!(face.surface(), Surface::Plane(_)));
+        rim_within(body, face, at, self.radius + self.rounding, tube)
+    }
+}
+
 /// PF3553: the neck of a plane overlapping the torus `k`'s outer half by `deep` (the depth
-/// plus the reach, as the moved surfaces cross) at its deepest point `at`, with its rounding:
-/// the neck lies inside the ball that holds the torus at `at` ([`torus_ball`], radius `rho`),
-/// whose cap that deep is within `sqrt(2 rho deep)` of `at`, a bound from the closed forms
-/// (nothing is sampled). `None` where no such ball holds the torus (the normal along the
-/// axis). A line rim of the plane face must also come within the tube about the core arc
-/// ([`neck_tube`]), the ball being loose across the tube.
+/// plus the reach, as the moved surfaces cross) at its deepest point `at` ([`Neck`]): its
+/// ball's bound and rounding. `None` where no ball holds the torus there.
 ///
 /// # Errors
 ///
@@ -238,32 +281,20 @@ fn torus_neck(
     at: Point3,
     deep: f64,
 ) -> Result<Option<(f64, f64)>, BooleanError> {
-    let Some(rho) = torus_ball(k, at) else {
+    let Some(neck) = Neck::of([fa, fb], k, at, deep) else {
         return Ok(None);
     };
-    let radius = (2.0 * rho * deep).sqrt();
-    let inf = at.x.abs().max(at.y.abs()).max(at.z.abs()) + radius;
-    let rounding = crate::guard::feet_rounding([fa, fb], Point3::new(inf, inf, inf));
-    // The rounding of `rho`, the depth and the root: a few roundings of the lengths read.
-    let rounding = rounding + scx_num::certified::gamma(16) * (rho + radius + inf);
-    let reach = radius + rounding;
-    let tube = neck_tube([fa, fb], k, deep).map(|(seg, r)| {
-        (
-            seg,
-            r + rounding + scx_num::certified::gamma(16) * (r + inf),
-        )
-    });
-    if [(ops.a, fa), (ops.b, fb)].into_iter().any(|(body, f)| {
-        let tube = tube.filter(|_| matches!(f.surface(), Surface::Plane(_)));
-        rim_within(body, f, at, reach, tube)
-    }) {
+    if [(ops.a, fa), (ops.b, fb)]
+        .into_iter()
+        .any(|(body, f)| neck.reaches_rim(body, f, at))
+    {
         return Err(BooleanError::Refused(
             BooleanRefusal::ThinnerThanResolution {
                 faces: [fa.id(), fb.id()],
             },
         ));
     }
-    Ok(Some((radius, rounding)))
+    Ok(Some((neck.radius, neck.rounding)))
 }
 
 /// PF3553: the tube about the core circle's arc that holds a plane's neck on a torus, a second
@@ -346,32 +377,28 @@ fn segments_apart([a, b]: [Point3; 2], [c, d]: [Point3; 2]) -> f64 {
     (a + u * sa).distance(c + v * tc)
 }
 
-/// PF3553 (seam-subres-review-1): a union's plane face and torus face that the closed forms
-/// answer with nothing, where the plane overlaps the torus's outer half under the resolution
-/// and the face's extent clipped out the touch at the deepest point (a block whose rim stands
-/// just beside the touch). The face still crosses the lens about the touch wherever its rim
-/// comes within the neck's reach, and the torus crosses the block's side face there too:
-/// built, the union was two solids meeting at a vertex (`VertexNotManifold`) with no
-/// warning. Read as the touch on the face is ([`torus_neck`]: refused `ThinnerThanResolution`
-/// where a rim is within the reach, PF3939 owing the build); a face whose rim stays out of
-/// the reach is apart from the lens, as answered. The deepest point is the torus's farthest
-/// along the plane's inward normal `w`: its core circle's point `big e_r` (`e_r` the unit
-/// radial part of `w`) moved `small w`, read with [`outside`]'s exact distances as the touch
-/// is.
+/// PF3553: a plane face and a torus face whose touch is clipped off the plane face, where the
+/// plane overlaps the torus's outer half past rounding and under the resolution: the face's
+/// extent clipped out the touch at the deepest point (a block whose rim stands just beside
+/// the touch), while the face may still cross the lens about it. The deepest point is the
+/// torus's farthest along the plane face's inward normal `w`: its core circle's point
+/// `big e_r` (`e_r` the unit radial part of `w`) moved `small w`, read with [`outside`]'s
+/// exact distances as the touch is. The torus, the plane face, the deepest point, the depth
+/// and the feet's rounding there, and whether the plane face is `a`'s; `None` for any other
+/// pair or depth.
 ///
-/// perf: a few closed-form lengths per plane-torus pair of a union answered empty; a rim
-/// walk only where the pair overlaps under the resolution.
-fn clipped_torus_touch(
+/// perf: a few closed-form lengths per plane-torus pair answered empty or with a touch left off
+/// the faces.
+fn clipped_dip<'f>(
     ops: Operands<'_>,
-    faces: [Face<'_>; 2],
-    acc: [Option<Accuracy>; 2],
-) -> Result<(), BooleanError> {
+    faces: [Face<'f>; 2],
+) -> Option<(scx_surface::Torus, Face<'f>, Point3, f64, f64, bool)> {
     let [fa, fb] = faces;
     let (sa, sb) = (fa.surface(), fb.surface());
-    let (k, flat, plane) = match (sa, sb) {
-        (Surface::Torus(k), Surface::Plane(p)) => (k, fb, p),
-        (Surface::Plane(p), Surface::Torus(k)) => (k, fa, p),
-        _ => return Ok(()),
+    let (k, flat, plane, flat_a) = match (sa, sb) {
+        (Surface::Torus(k), Surface::Plane(p)) => (*k, fb, p, false),
+        (Surface::Plane(p), Surface::Torus(k)) => (*k, fa, p, true),
+        _ => return None,
     };
     // Into the plane face's material: its normal points out where its front is void.
     let into = if flat.shell(FaceSide::Front).region().is_solid() {
@@ -385,19 +412,65 @@ fn clipped_torus_touch(
     let radial = w - axis * w.dot(axis);
     let s = radial.length();
     if s.is_nan() || s <= 0.0 {
-        return Ok(());
+        return None;
     }
     let at = f.origin() + radial * (k.major().mm() / s) + w * k.minor().mm();
-    let (Some((da, ca)), Some((db, cb))) = (outside(fa, sa, at), outside(fb, sb, at)) else {
-        return Ok(());
-    };
+    let ((da, ca), (db, cb)) = (outside(fa, sa, at)?, outside(fb, sb, at)?);
     let depth = -(da + db);
     let rounding = crate::guard::feet_rounding(faces, at);
-    if !(ca && cb) || depth <= rounding || depth >= ops.a.resolution().zone().mm() {
+    (ca && cb && depth > rounding && depth < ops.a.resolution().zone().mm())
+        .then_some((k, flat, at, depth, rounding, flat_a))
+}
+
+/// PF3553 (seam-subres-review-1): a union's plane face and torus face answered empty at a
+/// touch clipped off the face ([`clipped_dip`]). The face still crosses the lens about the
+/// touch wherever its rim comes within the neck's reach, and the torus crosses the block's
+/// side face there too: built, the union was two solids meeting at a vertex
+/// (`VertexNotManifold`) with no warning. Read as the touch on the face is ([`torus_neck`]:
+/// refused `ThinnerThanResolution` where a rim is within the reach, PF3939 owing the build); a
+/// face whose rim stays out of the reach is apart from the lens, as answered.
+///
+/// perf: a rim walk only where the pair overlaps under the resolution.
+fn clipped_torus_touch(
+    ops: Operands<'_>,
+    faces: [Face<'_>; 2],
+    acc: [Option<Accuracy>; 2],
+) -> Result<(), BooleanError> {
+    let Some((k, _, at, depth, _, _)) = clipped_dip(ops, faces) else {
         return Ok(());
-    }
+    };
     let gap = 0.5 * ops.coincidence(acc[0], acc[1]);
-    torus_neck(ops, faces, k, at, depth + 2.0 * gap).map(|_| ())
+    torus_neck(ops, faces, &k, at, depth + 2.0 * gap).map(|_| ())
+}
+
+/// PF3553 (seam-subres-fix-2): the deepest point of a plane face and a torus face whose
+/// touch is clipped off the plane face, by the closed forms (answered empty) or by stage 4's
+/// place reading (the touch on or just past the face's rim) ([`clipped_dip`]), where the lens
+/// about it, past
+/// what the operands cannot tell apart (the feet's rounding and the faces' accuracies `acc`),
+/// reaches into the plane face: a rim of that face comes within the lens's own neck
+/// ([`Neck`], `deep` the depth with that rounding and those accuracies, not the reach a
+/// union's weld moves the surfaces by). The section's touch reading leaves that piece of the
+/// lens out as it leaves out the whole lens of a touch on the face, so it is named and
+/// recorded as that is (`removed::lenses`, the 12-12 sub-resolution ruling: gone, never
+/// silently); a union refuses first ([`clipped_torus_touch`]). The lens is convex (the outer
+/// half curves away from the plane both ways), so with its middle off the face it meets the
+/// face only across a rim. `None` where it stays off the face.
+///
+/// perf: a rim walk per such plane-torus pair that overlaps under the resolution.
+pub(crate) fn clipped_torus_lens(
+    ops: Operands<'_>,
+    faces: [Face<'_>; 2],
+    acc: [Option<Accuracy>; 2],
+) -> Option<Point3> {
+    let (k, flat, at, depth, rounding, flat_a) = clipped_dip(ops, faces)?;
+    let own: f64 = acc.iter().flatten().map(|a| a.length().mm()).sum();
+    if depth <= rounding + own {
+        return None;
+    }
+    let neck = Neck::of(faces, &k, at, depth + rounding + own)?;
+    let body = if flat_a { ops.a } else { ops.b };
+    neck.reaches_rim(body, flat, at).then_some(at)
 }
 
 /// What [`weld`] makes of a union's touch.
