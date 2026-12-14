@@ -71,6 +71,50 @@ pub fn classify_point_sampled(
     classify_by(body, p, &RAYS, Some(licence), budget, stop)
 }
 
+/// The region the first ray of [`classify_point_sampled`] reads from `p`, without its
+/// boundary step (the pin's `point_3d_classify` with its boundary test off, as
+/// `keeps_material_behind` fires it first): `Some` of that region where the ray is clean, the
+/// outside for a point outside the body's box, `None` where the ray is not clean. Only the
+/// first ray is read: a point on the boundary mostly grazes, and the full classification
+/// answers it without rays. A point off the boundary is in the region
+/// [`classify_point_sampled`] gives it (that ray is its first read); a point on the boundary
+/// may read either region beside it. A caller that needs only "in a solid region, or on the
+/// boundary" (both keep material) takes a solid region here as that answer and asks
+/// [`classify_point_sampled`] for every other. Charged and stopped as [`classify_point`];
+/// sampled as [`classify_point_sampled`] (the arm's licence).
+///
+/// # Errors
+///
+/// As [`classify_point`], but [`BodyqError::Unsupported`] is never given (the fallback is
+/// not run).
+pub fn ray_region_sampled(
+    licence: &Licence<'_>,
+    body: &Brep,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RegionId>, BodyqError> {
+    if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+        return Err(BodyqError::Refused(BodyqRefusal::NotFinite));
+    }
+    stop.check()?;
+    let Some(body_box) = body.bounding_box() else {
+        return Ok(None);
+    };
+    if !body_box.contains_point(p, 0.0) {
+        return Ok(Some(body.outside().id()));
+    }
+    let len = body_box.max_distance_to_point(p) * 1.0625 + 1.0;
+    let Some(&d) = RAYS.first() else {
+        return Ok(None);
+    };
+    let read = cast_sampled(licence, body, p, d, len, budget, stop)?;
+    Ok(match read {
+        Cast::Clean(r) => Some(r.unwrap_or_else(|| body.outside().id())),
+        Cast::Unclean => None,
+    })
+}
+
 /// [`classify_point`] with the rays `rays` tried in order before the fallback.
 pub(crate) fn classify_with(
     body: &Brep,
