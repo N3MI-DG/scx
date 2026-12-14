@@ -112826,3 +112826,64 @@ only builds the body and picks; scx test profile with debug assertions off, one 
   `without_tied_chamfers`).
 - sampled: none. pin-shape: none. solidcore bugs: none (difference by choice
   `equal-crossing-rounds-built-a-and-b`, extended).
+
+## Rule B fix round as built (12-06, rule-b-fix-1): unequal rounds gated, chamfer ties on one plan
+
+The review of rule-b-land-3 found four things, fixed here (PF3281, PF3326, PF3953).
+
+**FIX1, unequal rounds (PF3281's gate).** Two unequal crossing rounds went larger first even
+where the smaller ball has no room beside the larger round's cylinder. The 30 x 2 x 10 wall's top
+edges at 1.5 and 1.2, and at 1.5 and 1.5001, then refused `Unrolled` with no site; main refused
+both `BandsCross`. `follows` now decides from the plan, before any pass. The smaller ball rests on
+its own other face, so its centre lies `r` inside it, and it must reach the larger round's
+cylinder from inside. That holds when the axis's distance from the centre's line is under `R − r`
+by more than the tolerance. Between parallel faces `H` apart this is `2r < H`. Where it holds, the
+larger goes first, as before (the block's 19.9 + 5, 12 + 9). Where it does not, rule B applies
+(the owner's ruling, restated 12-14, coordinator 12-14): no one-after-the-other body exists, so
+the larger leads and the smaller is carried, `A ∩ B`, under the same tie conditions as equal pairs
+(whole length, other faces parallel). Otherwise main's route stands. The wall at 1.5 + 1.2 builds
+576.565479046, and at 1.5 + 1.5001 builds 571.874853866. Both are Full-clean and match
+`x::crossing_corners_unequal`, the union of the two corner sections: depth functions crossing at a
+bisected point, integrated exactly.
+
+The gate is strict at `2r = H`. There the ball's foot on the cylinder is the larger round's far
+rail, the second round would span the face whole, and the larger-first pass refused. With a
+non-strict gate, r = 1 and 1 + 1e-6 refused `BandsCross`; they now build `A ∩ B`. Where a
+larger-first pass refuses anyway, the refusal is main's `BandsCross` of the pair at the larger's
+rail on the shared face (`Crossing::sites`). This only chooses which refusal to report; nothing
+is run again. No known case reaches it (test-gaps line).
+
+Volumes, the wall's R = 1.5 with r on the other top edge (scx; one after the other checked
+against a closed-form polygon of the second round's section, to 1e-7):
+
+| r | 0.5 | 0.9 | 0.99 | 0.999 | 0.9999 | 0.99999 | 0.999999 | 1 | 1.001 | 1.1 | 1.2 | 1.4 | 1.49 | 1.5 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| route | after | after | after | after | after | after | A ∩ B | A ∩ B | A ∩ B | A ∩ B | A ∩ B | A ∩ B | A ∩ B | tie |
+| volume | 583.904862 | 575.728920 | 564.699128 | 559.713863 | 557.963022 | 557.391276 | 579.203402 | 579.203390 | 579.191216 | 577.934999 | 576.565479 | 573.533842 | 572.046432 | 571.876557 |
+
+The one-after-the-other body takes more and more as r nears H/2: the second round wraps down the
+first's cylinder toward its far rail. Past `2r = H` it gives way to `A ∩ B`, which takes 22 mm³
+(3.7% of the wall) less. This is the known jump of rule B (owner, 12-13).
+
+**FIX2, the pair named.** `bands_before` named the fit of every ask after the tie. It now names
+the fit of the asks without the carried edges. A 30-long T (20 x 12 base, 2 x 8 wall): the wall's
+top chamfers 1.5 tie, and the floor chamfers 10.5 and 10 still overlap on the 20-wide floor. The
+refusal names a floor edge on the floor (fit > 1.5), not the tied pair's fit 1 on the wall's top.
+
+**FIX3, one plan.** The chamfer tie was decided in `bands_before` on the raw body's plan, and
+carried in `overflow_first` on the plan after `across_seams` / `swept_short`, possibly on another
+body (own splits, kept features, seam turns). Where the two disagreed, overlapping chamfers could
+have reached a joint build unrefused. The chamfer tie now lives in one place. `bands_before`
+returns `Before::Tied` with the plan that decided it. `blend_tied` blends the rest through
+`blend_asked` (its overlap already read clear) and carries each tied edge on that same plan
+(`settle_swallowed`, PF2798's carry, `A ∩ B`). `crossing_bands` takes rounds in `overflow_first`
+and chamfers in `bands_before`, so a chamfer is never tied twice. Rounds are never refused before
+the build, so their tie has no second reader.
+
+**FIX4, refusal cost.** The plan read in `tied_chamfers` came after any overlap of two equal
+chamfers: the skewed top (#21417, skew 1e-3, refused) paid it, +8.7%. `could_tie` now reads the
+body first: two equal chord chamfers on edges sharing a plane, parallel within the tolerance over
+their length, their other faces facing apart. Only then is the plan read. The skewed top's edges
+are not parallel, so it refuses at main's cost (table). The skewed-top test's comment and gate now
+name the tolerance it uses (`approx`, half the zone), not the zone.
+

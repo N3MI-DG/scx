@@ -271,8 +271,9 @@ fn chamfering_all_128_edges_of_an_outline_builds() {
 /// 0.01 below it the prism builds, less `d^2 / 2` along both edges. Before this check scx
 /// built a roof past the fit for any skew it did not read as parallel (`PF1088`). 80 degree
 /// distance-angle chamfers name the scale `(2 d - margin) / 3` of their 1.5, and build there.
-/// A skew under the model's zone (1e-14, 1e-6) is a parallel face: equal 1.5 there builds the
-/// ridge of rule B (row `PF3953`), `540 + 142.5 skew`.
+/// A skew within the tie's parallel gate (the resolution's `approx`, half the model's zone:
+/// 1e-14, 1e-6) is a parallel face: equal 1.5 there builds the ridge of rule B (row `PF3953`),
+/// `540 + 142.5 skew`.
 #[test]
 fn opposing_chamfers_on_a_skewed_or_tapered_face_name_their_fit() {
     for skew in [1e-14_f64, 1e-6, 1e-3, 0.5] {
@@ -285,8 +286,8 @@ fn opposing_chamfers_on_a_skewed_or_tapered_face_name_their_fit() {
         let cos = 30.0 / slant;
         let want = 2.0 * cos / (1.0 + cos);
         let equal = |d: f64| Size::Chamfer(Chamfer::Equal(mm(d)));
-        if skew < Document::default().resolution().zone().mm() {
-            // the edges parallel within the zone: the ridge, `∫ (d² − (2d − w)² / 4)` over
+        if skew < Document::default().resolution().approx().mm() {
+            // the edges parallel within the gate: the ridge, `∫ (d² − (2d − w)² / 4)` over
             // the width `w = 2 + skew x / 30` taken from the prism
             let (v, faces) = chamfer(&b, &es, equal(1.5)).unwrap();
             near(v, 540.0 + 142.5 * skew, 1e-12);

@@ -167,6 +167,87 @@ fn a_round_past_half_a_wall_builds_a_and_b() {
     run(&b, &[round(&es, 1.0)], &BlendOptions::default()).unwrap();
 }
 
+/// The wall's two top edges rounded 1.5 and 1.2, and 1.5 and 1.5001, two asks: the bands cross
+/// on the 2-wide top and the smaller ball, past half the top (`2r > 2`), has no room beside
+/// the larger round's cylinder, so no one-after-the-other body exists (row `PF3281`'s gate).
+/// Main refused both `BandsCross`; the larger-first passes refused them `Unrolled` with no
+/// site. Rule B (the owner's 12-13 ruling, restated 12-14) builds the two rounds' `A ∩ B`, a
+/// crease where their arcs meet: the wall less the union of the two corner sections
+/// (`x::crossing_corners_unequal`), in either order of the asks.
+#[test]
+fn unequal_rounds_past_half_a_wall_build_a_and_b() {
+    let (b, es) = wall();
+    for (r0, r1) in [(1.5, 1.2), (1.2, 1.5), (1.5, 1.5001)] {
+        let asks = [round(&es[..1], r0), round(&es[1..], r1)];
+        let built =
+            run(&b, &asks, &BlendOptions::default()).unwrap_or_else(|e| panic!("{r0} {r1}: {e:?}"));
+        full_clean(&built);
+        let want = 600.0 - 30.0 * x::crossing_corners_unequal(r0.max(r1), r0.min(r1), 2.0);
+        assert!(
+            (vol(&built) - want).abs() < 1e-8,
+            "{r0} {r1}: {} vs {want}",
+            vol(&built)
+        );
+    }
+}
+
+/// A 30-long T: a 20 x 12 base with a 2-wide, 8-high wall on its middle. The wall's two top
+/// edges chamfered 1.5 tie (rule B, row `PF3953`, `A ∩ B`); the base's two floor edges
+/// chamfered 10.5 and 10 still overlap on the 20-wide floor. The refusal names the floor
+/// pair's own fit (a floor edge, the floor), not the tied pair's smaller one on the wall's
+/// top: the overlap is read again without the carried edge, and its fit too.
+#[test]
+fn a_tie_beside_overlapping_chamfers_names_the_pair_that_still_overlaps() {
+    let doc = Document::default();
+    let pts = [
+        (0.0, 0.0),
+        (20.0, 0.0),
+        (20.0, 12.0),
+        (11.0, 12.0),
+        (11.0, 20.0),
+        (9.0, 20.0),
+        (9.0, 12.0),
+        (0.0, 12.0),
+    ];
+    let segs = (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            Segment::line(Point2::new(a.0, a.1), Point2::new(b.0, b.1))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let b = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(30.0)), &doc)
+        .unwrap()
+        .body;
+    let wall = [
+        edge_at(&b, [9.0, 20.0, 15.0]),
+        edge_at(&b, [11.0, 20.0, 15.0]),
+    ];
+    let floor = [
+        edge_at(&b, [0.0, 0.0, 15.0]),
+        edge_at(&b, [20.0, 0.0, 15.0]),
+    ];
+    // the wall's tie alone builds
+    run(&b, &[chamfer(&wall, 1.5)], &BlendOptions::default()).unwrap();
+    let asks = [
+        chamfer(&wall, 1.5),
+        chamfer(&floor[..1], 10.5),
+        chamfer(&floor[1..], 10.0),
+    ];
+    let err = run(&b, &asks, &BlendOptions::default()).unwrap_err();
+    let (edge, fits) = too_large(&err);
+    assert!(floor.contains(&edge), "{err:?}");
+    assert!(fits > 1.5, "{err:?}");
+    let fa: Vec<FaceId> = b.edge(floor[0]).unwrap().fins().map(|f| f.face).collect();
+    let shared = b
+        .edge(floor[1])
+        .unwrap()
+        .fins()
+        .map(|f| f.face)
+        .find(|f| fa.contains(f));
+    assert_eq!(Some(site(&err).face), shared, "{err:?}");
+}
+
 /// `b` checks Full-clean.
 fn full_clean(b: &Brep) {
     let doc = Document::default();
