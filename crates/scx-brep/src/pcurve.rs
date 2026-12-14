@@ -979,10 +979,17 @@ impl Draft {
                                         re,
                                     )?,
                                 },
-                                // On it at the samples: a spline may leave it between them.
-                                Standing::Exact if bound.is_none() && proof.is_none() => {
-                                    between_bound(edge, surface, &pc, curve, interval, zone, re)?
-                                }
+                                // On it at the samples: a spline may leave it between them,
+                                // as far as a certified record of the same pcurve says, else
+                                // searched (row PF4157: a mirrored sweep's walls rewritten
+                                // whole for one shared rim piece).
+                                Standing::Exact if bound.is_none() && proof.is_none() => match held
+                                {
+                                    Some(r) => Some(r),
+                                    None => between_bound(
+                                        edge, surface, &pc, curve, interval, zone, re,
+                                    )?,
+                                },
                                 _ => bound,
                             };
                             (pc, false, bound, proof)

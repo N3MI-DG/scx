@@ -115049,3 +115049,26 @@ Call 24 is now within SolidCraft's 5 s budget, but it still costs 7.3x the pin. 
 - Extended: `basis::tests::small_scratch_is_full_scratch_bit_for_bit` now covers degrees 8-15
   against the full table.
 - No test removed.
+## PF4157 as built (12-14, gear-ring-2): the mirror union's re-searched wall uses
+
+**The case.** The double-helical gear's mirror union, as SolidCraft builds it: operand `a` is the gear (722 faces: two halves of 360 twisted path-sweep walls each, one half placed, and two caps), `b` is `a` mirrored across its top cap `z = 20`. The union builds the same body as before (1442 faces, volume 49022.89383202168).
+
+**Where the time went.** Profiled with frame pointers (scx test profile, debug assertions off), the union op was about 53% imprint, 31% interfere (stage 2's curve-against-face searches) and 14% face-face. In imprint, all 1360 searched procedural uses were `b`'s: one rim piece of each wall is shared with an `a` edge, so imprint rewrites the whole wall, and every use comes in as a given pcurve equal to the one written. The givens held no certificate. `Draft::transform` kept a certified use on a procedural face only as `Unproven`, so the writer could not keep it (`held`) and searched each again: 720 iso uses that stand near (`standing_off`, two gap searches each) and 640 exact ones (`between_bound`).
+
+**The fix.**
+
+- *The transform keeps a path sweep's certificates.* The image of a path sweep keeps its profile and motion, and its placement is composed with the map, `fl(A P)`. The image surface therefore stands from the exact image of the old surface by that product's rounding only. `placed_error` bounds it at the use's points: `γ_3 |A|_F |P|_F |x0|` plus `γ_4 (|A|_F |t_P| + |t_A|)`, with `|x0| <= (|x| + |t_P|) |P|_F² / (2 |det P|)`, all in intervals, rounded up. It is 0 for the identity placement, where `A I` is `A` exactly. The distance is carried by the map's scale as for every kind (a rigid motion or mirror leaves it as it was). The edge curve's rounding is the existing `Rounding` term at the curve's reach, and the surface's own error is added (`Reach::own`). The bound kept is `(b s + lin |x| + base) (1 + γ_3)`, plus `own`, rounded up. A screw sweep and the other procedural kinds still keep a certificate only as `Unproven`.
+- *The writer keeps a held certificate for an exact iso pcurve too.* An exact standing (on the surface at the samples) with a certified given of the same pcurve keeps that record, as a near standing already did (PF1107), instead of searching between the samples.
+
+**Record values.** The geometry and volume are unchanged. The bounds recorded on `b`'s rewritten wall uses are now the carried certificates (the source bound plus the map's rounding) where they were freshly searched ones; both are certified.
+
+**Costs** (instructions:u, one core, scx test profile with debug assertions and overflow checks off; union op = the run with the union less the load-only run, 172.68G; pin 22ba5d37ce release, the drop's two halves built and unioned, op = full less skip):
+
+| | scx main | scx PF4157 | pin |
+|---|---|---|---|
+| union op | 416.85G | 199.43G (-52%) | 118.8G |
+| union + volume of the union | 761.06G | 543.65G | n/a |
+
+**Left (interfere, about 69% of the remaining union).** Stage 2's `contact::ef` spends about 5.6 s of the union's 10 s in 1280 calls of about 4.4 ms each. Each one is a rim edge of one operand against the neighbour wall of its mirror image on the other. The two meet only at their shared end vertex, where the curve leaves the G1-joined wall tangentially, and `nurbs_hits` (Search: `foot_at`, `foot_tight`) cuts down to the floor near that tangent touch. Of each rim edge's two neighbours, one end takes about 0.1 ms and the other about 4.5 ms. Face-face (stage 4, `intersect_crossing_under`) is about 29%.
+
+- sampled: none (no new site). solidcore bugs: none. pin-shape: none. retries: none. slow-downs: none (the transform adds one interval bound per certified use on a placed path sweep).
