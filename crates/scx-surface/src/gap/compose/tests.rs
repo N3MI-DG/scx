@@ -281,6 +281,7 @@ fn checked(
         curve,
         net: None,
         kept: kept_in(n, pcurve, false),
+        past: None,
     };
     let cells = PcurveOnCells(&field);
     assert!(cells.composes());
@@ -481,6 +482,7 @@ fn a_bound_under_the_allowance_is_narrowed_within_the_budget() {
         curve: &curve,
         net: None,
         kept: kept_in(&n, &pcurve, false),
+        past: None,
     };
     let run = |aim, limit| {
         let mut budget = Budget::new(limit);
@@ -560,6 +562,7 @@ fn a_pcurve_along_a_padded_nets_side_is_held_by_its_poles() {
             curve: &curve,
             net: Some(pad),
             kept,
+            past: None,
         };
         let aim = Aim::Width(2.5e-5);
         let mut budget = Budget::new(10_000);
@@ -599,6 +602,7 @@ fn field<'a>(n: &'a NurbsSurface<3>, pcurve: &'a Curve2, curve: &'a Curve) -> Pc
         curve,
         net: None,
         kept: kept_in(n, pcurve, false),
+        past: None,
     }
 }
 
