@@ -291,6 +291,31 @@ impl OnChart {
         self.with_shift(self.curve.clone(), shift)
     }
 
+    /// This pcurve carried onto a moved surface (row PF4213): `curve` the 3-D curve's image
+    /// on the same parameter, `chart` the image surface's chart, and `uv` the affine map
+    /// taking the old surface's uv of a point to the image's uv of its image (a body
+    /// transform's `UvMap`). The image's uv at `t` is then `uv` of this pcurve's at `t`, as
+    /// the chart's inverse follows the surface's map, so the reference line is mapped by
+    /// `uv` and keeps the lift; the shift held is kept. The caller has checked that `curve`
+    /// keeps the parameter and lies on the image surface as the old curve on the old one.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::NotFinite`] ([`Part::Origin`]) for a mapped reference that is not
+    /// finite, or where the shift moves the domain past the finite.
+    pub fn carried(
+        &self,
+        curve: Curve,
+        chart: Chart,
+        uv: impl Fn(Point2) -> Point2,
+    ) -> crate::Result<Self> {
+        let made = Self::new(curve, chart, self.over, self.reference.map(uv))?;
+        if self.shift == ParamShift::NONE {
+            return Ok(made);
+        }
+        made.reparametrized(self.shift)
+    }
+
     /// This pcurve's lift over `curve` at `shift`, the domain moved to match.
     fn with_shift(&self, curve: Curve, shift: ParamShift) -> crate::Result<Self> {
         let domain = shift

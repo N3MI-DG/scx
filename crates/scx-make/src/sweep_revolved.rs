@@ -517,6 +517,7 @@ fn stitched(sheets: &[Brep; 3], cx: &mut Cx<'_>) -> Result<Swept, SweepSolidErro
         body: done.done.body,
         route: Route::Revolved,
         pieces: 3,
+        warnings: Vec::new(),
     })
 }
 
@@ -613,6 +614,7 @@ pub(crate) fn turn(
             body: band.body,
             route: Route::Revolved,
             pieces: 1,
+            warnings: Vec::new(),
         }));
     }
     // The halves reach `asin(reach / d)` about the axis either side of their planes: the
@@ -870,15 +872,19 @@ fn meeting(
         let band = revolve_sheet(band, &frame_a, along, cx)?.body;
         swept.push(stitched(&[back, band, front], cx)?.body);
     }
-    let body = match swept.as_slice() {
-        [one] => one.clone(),
-        [a, b] => boolean_all(a, &[b], BooleanOp::Union, cx)?.body,
+    let (body, warnings) = match swept.as_slice() {
+        [one] => (one.clone(), Vec::new()),
+        [a, b] => {
+            let done = boolean_all(a, &[b], BooleanOp::Union, cx)?;
+            (done.body, done.report.warnings)
+        }
         _ => return Err(defect("the body has no section through the axes' plane")),
     };
     Ok(Some(Swept {
         body,
         route: Route::Revolved,
         pieces: 3 * swept.len(),
+        warnings,
     }))
 }
 
@@ -1109,6 +1115,7 @@ pub(crate) fn along(
         body: made.body,
         route: Route::Revolved,
         pieces: 1,
+        warnings: Vec::new(),
     }))
 }
 

@@ -110,6 +110,7 @@ pub(crate) fn screw(body: &Brep, h: &Helical, cx: &mut Cx<'_>) -> Result<Swept, 
         body: joined(done.body, cx)?,
         route: Route::ScrewFaces,
         pieces: pieces.len(),
+        warnings: done.report.warnings,
     })
 }
 

@@ -193,16 +193,18 @@ pub(crate) fn sweep_turn(
         why: "no slab was swept",
     })?;
     let rest: Vec<Brep> = it.collect();
-    let body = if rest.is_empty() {
-        first
+    let (body, warnings) = if rest.is_empty() {
+        (first, Vec::new())
     } else {
         let refs: Vec<&Brep> = rest.iter().collect();
-        boolean_all(&first, &refs, BooleanOp::Union, cx)?.body
+        let done = boolean_all(&first, &refs, BooleanOp::Union, cx)?;
+        (done.body, done.report.warnings)
     };
     Ok(Swept {
         body,
         route: Route::Turn { whole },
         pieces,
+        warnings,
     })
 }
 
