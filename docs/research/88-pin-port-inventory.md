@@ -114839,6 +114839,141 @@ The pin's counts include its `volume_at(1e-10)`. scx's exclude the volume measur
   The pentagram's pin cost: 553.5M (pin 1dd23931a8, release, `kernel-solidcore::sweep`, one call per process less the load-only run, no volume measure); scx's union of runs is 154.3M, 72% under it. Pin 22ba5d37ce carries no SolidCraft kernel crate, so its sweep was not probed. Single-process counts on this harness vary by up to 5% between processes at 1-2M; the least of 6 processes over many sweeps repeats to the thousand.
 - **Tests:** `a_refused_sweep_started_inside_a_piece_names_the_given_pieces` (scx-make `tests/sweep.rs`): `TightArc` (sectors at 296 and 303 degrees, both ways), `MeetsItself` (a holed bar round the pentagram) and `MitresMeet` (a holed bar round an L), from the middle and a third of the way along every piece, each refusal of the same kind naming the same pieces, corners and points of the path as the restated path's own sweep. `started::tests::corners_pieces_and_fractions_are_named_as_given` covers the kinds no closed path reaches (`CornerOnArc`, `CornerUnrun`, `NoCorner`, `CornerWallLost`, `EndsWallLost`, `ShortPiece`, `DoublesBack`) and the fraction pair. No test removed.
 - retries: none. slow-downs: on the cases above none over +1.3% (L); a closed path of lines that is not a convex polygon once round, or a holed section to one side round any closed path of lines with four or more corners not convex once round, pays for the boxes and the pruned pairs (`lines_cross`), which main never made. sampled: none. pin-shape: none. solidcore bugs: none new.
+## offset-frame port slice 2 as built (12-14, offset-frame-1): PF4078
+
+**Repro.** The row's unclean build (turned frame, k = 1, offset and move-offset) did not
+reproduce; the reviewer's probe was not kept. Grid on main 704ea7612: the cylinder of radius
+`r` cut by the flats `x <= 0.8 r` and `y <= 0.8 r` (the flats the short arc's own neighbours,
+both convex corners), both flats offset and moved in alike so the arc is `k` zones long;
+`r` 10, 3, 1, 0.3; nine frames (world; turned 0.7 about (1, 2, 3) and moved by (3, -2, 5), as
+the step tests turn it; the same at the origin, moved by (10, 20, 30) and by (-7, 4, 1); about
+the z axis through (1, 2, 3); about (1, 1, 1); far turned; far unturned); k 3, 1.5, 1.02,
+1 + 1e-9, 1, 1 - 1e-9, 0.98, 0.5, 0.02, 0, -0.02, -0.5, -1, -1.5, -3, -10, -1000. 1224 runs:
+every build Full clean (`Solid`), volume to 2.3e-12 (far) or 1e-15; every k <= 1 a typed
+refusal (offset `TopologyChanges`, move `GapDoesNotClose`, from about a zone past `EndsPassed`;
+r 3 at k 1 + 1e-9 turned `TopologyChanges` / `LoopCrossesItself`). No unclean body.
+
+**Cause of the refusals.** `scx_local::passes::closes_at` reads a face beside a moved plane
+whose far edges stay where they are. A short arc between two flats both moved has its second
+line on the other moved plane, so it was not read: the move was made in one step, the arc's
+ends carried past each other, and the replacement refused.
+
+**Built.** `arc_between` (scx-local passes, called from `closes_at` for a cylinder face): a
+cylinder face each of whose lines is an edge of one of two moved planes (one each), each
+circle beside faces that stay, both planes along the axis, their corner outside the circle on
+the arc's side and both planes' solid sides holding the arc's circle middles. Both planes move
+by the one distance, so their corner runs along a line square to the axis; the arc closes
+where that corner reaches the circle, the nearer root of `a d^2 + b d + k` (the corner's
+squared distance from the axis less r^2; both roots lie the same way, the corner starting
+outside), taken without cancelling. Closed at or short of the distance (told 0: the decision
+is the solve's own reading, either side of which the corner lies within its rounding of the
+circle), the arc is deleted with the other closing faces and the two planes meet at their
+corner, which the whole move carries inside the circle. Left short of the closing it stays
+(`Across::Between`, never `under`): the replacement builds it past the zone, and the zone
+long or shorter is still a typed refusal (see Left).
+
+**Probe** (the grid above, main -> tip, slice 1 included in the tip run): 562 ERR -> OK (every
+k < 0 in all frames and radii, and k = 0 in 58 of 72), 376 ERR -> ERR, 286 OK -> OK, 0 OK ->
+ERR; every build Full clean, five faces, no warning, volume to 2.3e-12. k = 0 (closing exactly
+at the distance) still refuses in the far frames, the closing read just past the distance.
+
+**Pin** (1dd23931a8, release probe, both flats one distance): refuses every case here,
+`OffsetRefused(Unsound(Check))`, k 1.5 included (it builds the arc 1 mm long and longer).
+
+**Costs** (instructions:u, op = case less load-only, best of 3, one pinned core; scx test
+profile, debug assertions on; pin release):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| world k -0.5 | 2.467M refused | 7.241M built 5 | 13.44G refused |
+| world k -3 | 2.557M refused (`EndsPassed`) | 7.267M built 5 | 15.69G refused |
+| turned k -0.5 | 3.287M refused | 8.306M built 5 | 22.14G refused |
+| far k -3 | 3.538M refused | 8.417M built 5 | 68.03G refused |
+| world k 1.5 | 8.791M built 6 | 8.808M (+0.2%) | 14.56G refused |
+| turned k 0.5 | 3.210M refused | 3.228M refused (+0.6%) | |
+| far k 0.5 | 3.329M refused | 3.345M refused (+0.5%) | |
+| world one flat moved, k -1 | 9.174M built 6 | 9.184M (+0.1%) | |
+
+The added work on cases that do not change is the arc's edges and the two planes read once per
+cylinder face beside a moved plane (+10 to 18K).
+
+**Left.** The arc left the zone long or shorter (0 < k <= 1) is refused (typed), where the
+12-12 sub-resolution rule wants it gone with a warning and a record; the record needs the
+volume both planes gain, not one (the single-plane steps record one plane's area), so it is
+asked as a row. k = 0 far frame: the closing within rounding of the distance read past it.
+
+**Tests.** `arc_between::an_arc_between_two_moved_flats_closes_on_the_way_in_any_frame` (new;
+world, turned, far; offset and move alike: k <= -0.02 five faces, no warning, no record, Full
+clean, volume to 1e-11; k 3, 1.5, 1.02 six faces; k 1, 0.5, 0.02 refused). Fails on main for
+k < 0. No pin test covers the case. Removed tests: none.
+
+retries: none. slow-downs: +0.1% to +0.6% where nothing changes (one read per cylinder face
+beside a moved plane); the newly built cases cost 2.9x main's refusal, under 0.001x the pin's.
+sampled: none. solidcore bugs: none (the pin refuses). pin-shape: none (beyond the pin).
+
+## offset-frame port slice 2 fix round (12-14, offset-frame-fix-1): PF4078 review
+
+**Review finding.** `arc_between` took any cylinder between the two moved planes, so a
+fillet between two flats moved in past where its corner would close (r (1/sqrt 2 - 1)) was
+read as a closing arc and deleted: `move_faces` built a sharp six-face box, Full clean, no
+warning, where main refuses `TouchesBlend` (ruling F); in the reviewer's F family 78 move
+runs went ERR -> OK that way (one fillet r 3 and 0.5, four fillets r 3; five frames). The
+passes run before the move's blend check, so the check never saw the fillet. Move and
+offset no longer agreed (PF3485): the offset keeps the round.
+
+**Fix.** `arc_between` returns `None` for a cylinder whose line edge is tangent to its
+plane (`tangent_along`: the plane's normal along the radius at the ruling within
+`TANGENT_ANGLE`, the angle the move reads a blend's tangent edge at, and the rounding of
+the radius's direction; plane and cylinder are along one ruling, so one reading holds all
+along it). Such a face is left to what main does with it: the move refuses it as a blend's,
+the offset keeps it as a round. Chosen over running the blend check before the passes:
+that would only cover the move, would read every pass's planes against blends first (the
+passes come first on purpose, so a move and an offset make the same body, PF3485), and
+would still leave the offset's own passes reading a round's corner as a closing; the
+tangent reading is the cause, and the PF4078 arcs (flats that cut the cylinder) are not
+tangent, so they are read as before.
+
+`passes::closes` (the lens skip) now reports such an arc as closing only where the move
+reaches its closing (`told` 0, as `squeezed` takes it), not at any height on the move's
+side. No probe run changed with it.
+
+**Probe** (the reviewer's, sc_b11 families, rerun on the fix; main = 729b130ae^, tip =
+da1c12794): F (390 runs) identical to main's outcomes (the 78 ERR -> OK back to
+`TouchesBlend`); W (7880 runs) identical to the tip, so its ERR -> OK are all kept; C, P,
+A, H identical to the tip; 0 OK -> ERR against the tip outside the 78 F moves; no new BAD.
+
+**Offset of flats beside a fillet** (unchanged by this round, main's answer): the round
+between the two offset flats is offset with them (radius rf + d), others stay. The pin
+(release probe, four fillets r 3, two flats by -0.5: volume 3725.243) keeps every round at
+r 3 (reblend), where scx gives 3731.14. A parity difference on main, asked as a row.
+
+**Costs** (instructions:u, op = case less load-only, best of 3, one pinned core, one host; scx test
+profile, debug assertions on; main = 729b130ae^, tip = da1c12794, fix = 89f9557b8):
+
+| case | main | tip | fix |
+|---|---|---|---|
+| four fillets r 3, two flats moved -1.5 (past the closing) | 641,841 refused `TouchesBlend` | 1,690,778 refused (other faces) | 653,086 refused `TouchesBlend` (+1.75% main) |
+| four fillets r 3, two flats moved -0.5 (short) | 642,854 refused | 655,544 refused | 653,415 refused (+1.6% main) |
+| four fillets r 3, two flats offset -0.5 | 20,388,760 built 10 | 20,389,300 | 20,393,984 (+0.03%) |
+| four fillets r 3, four flats offset -0.5 | 24,083,994 built 10 | 24,067,863 | 24,094,358 (+0.04%) |
+| wedge world k -0.5 (offset) | 2,464,273 refused | 7,236,757 built 5 | 7,239,927 built 5 |
+| wedge far k 0.5 (offset) | 3,328,096 refused | 3,345,581 refused | 3,355,081 refused (+0.8% main) |
+| wedge world k 1.5 (offset) | 8,783,901 built 6 | 8,802,179 | 8,811,716 (+0.3%) |
+| plain box, two flats moved -1 | 1,811,492 built 6 | 1,811,847 | 1,811,725 |
+
+The pin (reviewer's release probe, another host): four fillets two flats offset -0.5,
+840.7M built; four flats, 1005.8M built; the wedges it refuses (13.4G and up). The fix
+round costs about what the tip did; the refused fillet moves stay 1.6-1.75% (11K) over
+main, the arc's edges and planes read once before the tangent reading stops it (the slice's
+own reading, +10 to 18K, declared in its section).
+
+**Tests.** `arc_between::flats_moved_past_a_fillet_keep_it_a_round` (new: one fillet r 3
+and 0.5, four fillets r 3, a rounded profile corner r 3; world and turned; d 1.5x the
+closing, 3 zones past it, half of it): move refuses `TouchesBlend`; offset (fillets) seven
+or ten faces, Full clean, volume to 1e-9 of the closed form. Fails on da1c12794 for the
+fillet moves past the closing. Removed tests: none.
+
+retries: none. slow-downs: refused fillet moves +1.6-1.75% (11K instructions) over main, from PF4078's arc read before the tangent check; refused wedge far k 0.5 +0.8% over main (+0.3% over the tip); everything else within 0.3%. sampled: none. solidcore bugs: none. pin-shape: none.
 
 ## PF4133 as built (12-14, display-ladder-2): the display ladder's sampled corner patches
 
