@@ -111597,3 +111597,87 @@ Census (fillets, fillets pin_tests, bt, rig, blend replay; Prove, Defer, Sample;
 Tests: `scx-ssi` `general::tests::a_queried_sampled_march_is_the_sampled_one_left_uncompacted` (tpipe on its cylinders, through the field path, and as NURBS, and the NURBS sphere against a plane: the queried rule traces the same branches as the compacting one, on the curve, with at least its knots; only `Rule::queried` does not compact); `scx-check` `cross::tests::kept_narrow_ends_are_the_ends_read_and_cost_the_same_work` (a cylinder's faces at three rooms: kept ends equal those read afresh and charge the same work; ends cut short by the budget are not kept); `scx-difftest` `t_fillets::a_sampled_trace_that_stalls_is_refused_by_the_pins_past_side_fit` (both pin tests under Sample land refused `blend_too_large`). No test removed.
 
 retries: none. slow-downs: Sample pt-2ed1184276428415 0.46 -> 1.47G and pt-c968874193b59312 0.22 -> 1.04G (pin 0.95G, 0.89G): the pin's fit and its one build at the fit, on the refusal only (`// perf:` at the arm). Everything else equal or cheaper. sampled: new site `StallFit` (Owed 211, decision), arms prove (the trace's refusal stands) + sample (the pin's pre-trace fit names it), proof owed: the certified trace's route, settled by a re-run under Prove; `Rule::queried` adds no site (RoomCross's sampled arm). pin-shape: none. solidcore bugs: none.
+
+## PF3954 as built (12-06, area-sweep-295-1): the 295 degree sector's crossing leads
+
+Site: `scx-make` `sweep/cornered.rs` (`LeadCut::alone` replacing PF3440's `LeadCut::spared`, the
+route decision, the run loop's parts). Ruled by PF3469 (the mitre) and PF3722 (an undefined mitre
+builds the union, `CornerNotMitred`).
+
+**Cause.** At 295 and 295.5 degrees, with the bar `R[-1.8, 4.5]` round the sector (radius 5) and
+`R[-4.5, 1.8]` round it reversed, both arc-end mitres are undefined. The arc's two leads lie side by
+side in the gap, so PF3440 swept the run as one route, lead + arc + lead, and subtracted from it each
+cutter less the other lead's kept outline. In the 65 degree gap the two leads cross. That makes the
+run's body overlap itself: the Full check of the dumped body gives `FacesCross` between the leads,
+at 294.5 as well. The Boolean's operand was therefore outside its contract. It happened to work up to
+294.5, then failed at 295 with `Seeds` (a Defect, wrapped as `CornerJoin`). Main built the same cases
+34 short with no warning.
+
+**Fix.** On that route (both mitres undefined, leads side by side, not swept by sides), each lead is
+now swept alone. The lead's own sweep (one line, its section placed square at the corner) is cut by
+its own plain cutter, which leaves that corner's outer wedge as a part of its own. The run is swept
+without those leads and ends square at both corners, so no operand overlaps itself and the run needs
+no cut. The square ends and the wedge's faces are named at their corners (`SweepFaces::corners`,
+mitre-plane faces and lead walls as before). The parts are united as before. PF3440's planar
+subtract of the other lead's outline is gone, and so is its `common` frame condition on this route.
+No new constant, tolerance, retry or Defect mapping.
+
+**Truth.** The swept set (union of the bands, the annulus sector and the corners' mitred outer
+wedges), 1 high, from two harnesses that agree within 5e-6:
+- the polygon union (sr6);
+- a polar integration over rays from the origin of the same convex pieces (8-point Gauss over
+  8000 spans).
+
+295: 275.639595. 295.5: 275.725210. The branch builds both exactly, from every start and both ways,
+Full clean, 2 shells, 2 `CornerNotMitred`. The pin (1dd23931a8) errors on both ("SMLib sweep mitre":
+SmApiBoolean manifold), as it does from 295 to 305.
+
+**Angle sweep** (`R[-1.8, 4.5]` forward and `R[-4.5, 1.8]` reversed, every start, 280 to 310):
+- Unchanged from main except 295 and 295.5: Defect `Seeds` to the swept set.
+- 280 to 294.5 still build exactly.
+- 296 to 302 still take main's boxes, 35 to 44 short with no warning (240.418 against 275.807 at 296,
+  232.866 against 276.407 at 302).
+- 303 and up are still refused `TightArc`.
+- The small side (inward 4.5) is refused `TightArc` on main and branch alike.
+
+**296 to 302 not covered, and why.** There the run of the two radii through the apex sends the sweep
+to the boxes:
+- Its leads' cutters reach the other radius's sweep, and its leads cross in the gap too. Its mitres
+  are defined; only the arc's are undefined.
+- Sweeping those leads alone as well was tried. The radii without their leads are too short for the
+  apex mitre on the gap side (4.5 / tan 31.5 degrees = 7.3 > 5), so the walls refuse `MitresMeet`.
+  That turned a built (short) case into a refusal, so it was dropped.
+- Building it needs PF3073's meeting-mitre route for a section that is not mirror symmetric. Row
+  suggested.
+
+**Census** (sr3 harness, main b49193a547 against the branch): 10078 cases over the D family,
+rectangles, sectors and segments, and the tight family, every start, both ways. 0 changed in volume,
+status, Full or shells (sector 300 included: the alone route gives PF3440's values), 0 built to
+refused, 0 clean to unclean. `scx-make` sweep tests: 492 pass.
+
+**Costs** (instructions:u, release-like build, load-only process subtracted, sector f0; pin probe
+whole process, no volume):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 290, R[-1.8,4.5] | 167.6M | 139.3M (-17%) | 549-733M |
+| 294, R[-1.8,4.5] | 180.1M | 147.2M (-18%) | 599-700M |
+| 295, R[-1.8,4.5] | 56.7M (Defect) | 143.4M (built) | 219-287M (error) |
+| 295.5, R[-1.8,4.5] | 56.4M (Defect) | 146.7M (built) | |
+| 300, R[-2,2] | 170.7M | 140.1M (-18%) | 562-619M |
+| 300, R[-1.8,4.5] (boxes) | 121.04M | 121.00M | 221-281M (error) |
+
+The pin's counts vary run to run (two runs given). The alone route is cheaper: no Boolean meets
+the self-overlapping body, and no planar subtract is needed.
+
+**Test** (`scx-make` `tests/sweep.rs`):
+`a_bar_round_a_295_degree_sector_whose_leads_cross_in_the_gap_is_united` covers 295 and 295.5, both
+bars, every start, the swept set to 1e-5, Full, 2 shells and 2 CNM. No test removed.
+
+Check lines:
+- sampled: none.
+- retries: none.
+- slow-downs: none (the union route is 17-18% cheaper; 295 now does the work main's Defect skipped).
+- pin-shape: none.
+- solidcore bugs: the pin is short on the big side at 290-294 (247.4 at 290 against 274.6); it
+  errors from 295 to 305; on the small side it builds about 76-81 against 137-143.
