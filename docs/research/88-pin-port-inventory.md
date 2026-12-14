@@ -115989,3 +115989,53 @@ The sector is 27% cheaper on the tip: main builds it exact (with `FeatureRemoved
 
 - retries: none. slow-downs: none (`joined` takes a max over nine coordinates once per closed sweep started inside a line). sampled: none. pin-shape: none. solidcore bugs: `lines-sweep-depends-on-start` (Seen line and the L's start).
 - Tests: scx-make `tests/sweep.rs` `a_square_with_a_chamfer_a_zone_long_keeps_the_chamfer_from_either_start` (start `S` and `A`, `[0, 3]` and `[0, 6]`, origin and turned and moved: the truth to 1e-6, Full clean, five walls; the first tip built 156.0 and 384.0); `started::tests::halves_of_a_line_are_one_line_by_where_their_joint_lies` gains a kink whose joint lies 5e-6 off, within the zone, that does not join. No test removed.
+
+## PF4150 as built (12-06): a dipping corner's crossing past its coincidence
+
+- **Case.** PF4060's construction, flatter and deeper: lift `1.01e-5` with flat `1e-7`, and lift `1.2e-5` with flat
+  `5e-7`. At the origin and far, main's Full check of one intersection order each ran 12-45 s and ended undecided
+  (`FacesCross`, `Exhausted`): the bracket `[7.6e-6, 1.26e-5]` against an allowance of `1.09e-5`.
+- **The body was short a record.** The cube's far corner dips `9.6e-6` under the top, inside its coincidence. The
+  cube's edge leaving it crosses the top `1.2e-5` further along, at a grazing angle. Stage 3 merged that crossing into
+  the corner, and `normalise` dropped it (the edge's end is a member), so the point's gap stayed `9.6e-6` and the
+  vertex kept the operand's record. The new edge along the top then ends `1.2e-5` from its vertex with nothing
+  recorded, and no check can prove that gap inside the allowance, because it is not. `points::merge` now keeps every
+  non-tangent crossing's own place, and where the farthest lies past the anchored vertex's coincidence, records that
+  distance in the point's new `crossed` field. The point's `gap` is unchanged, so the curves traced through the point
+  keep their reach. `imprint::vertices` rewrites an anchored vertex's record where the point is banded (as before,
+  recording the larger of `gap` and `crossed`) or has a crossing (recording `crossed` alone). The vertex records
+  `1.2e-5` (`1.19e-5` in the other case), and Full is clean in under 1 ms.
+- **Two first tries failed `a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid`** (the section edge at the
+  tip vertex `x = -6` recorded `4.24e-5`, allowed `1e-5`). Both rewrote every anchored vertex whose point's gap was
+  past its coincidence, banded or not (the first also raised `gap` itself). At the revolve cut's two tip vertices the
+  point is unbanded and has no crossing (`crossed` 0: its contacts are the tangent touch), but its gap is the
+  touch's member spread, `4.55e-5` and `4.23e-5`. Main leaves that spread to the walls' sections, which end short of
+  the tip and record it there (PF2422, PF3406). Writing it on the vertex at imprint changed what the section's edge
+  records (`4.24e-5` at `x = -6`; the exact path from vertex to edge record was not traced).
+  Rewriting only banded points or points with a crossing keeps main's path there (found with a print of every
+  anchored point's `banded`, `gap`, `crossed` and coincidence in that test; `gap.rs` was not involved).
+- **The search cost.** The undecided pair spent its budget in `curve_curve_gap` between two near-parallel lines, one
+  `nearest` search per point. A point's distance from a segment is convex along a line, so the one-sided gap of two
+  lines is the larger of the two ends', read in closed form (`line_line_gap`, one budget unit).
+  `point_line_closed_form` also reads a foot proved past an end at that end, and brackets a foot straddling one.
+  Alone this took main's 11.4 s and 28.6 s checks to 0.3 s and 0.8 s, still undecided: the record was the cause.
+- **Results.** Both cases, both frames, all three ops, both orders, except subtract with the top first: one solid,
+  Full clean in 1-12 ms. Union and subtract are the operands' volume less the wedge to `1e-12`. The intersection
+  loses its far end under the resolution (4 faces), named and recorded: the volume is 4-11% under the wedge
+  (`5.8e-11` of `5.05e-10`), within the recorded bound.
+- **Left open.** Subtract with the top first is undecided on main and on this branch (0.3-0.6 s, `Exhausted`,
+  bracket `[0, 4.9e-5]`): the top against the cube's sliver face, which lies within the allowance of the top. That is
+  a separate pair, for a new row.
+- **Pin** on the same construction: intersect is empty in all 8 cases. Lift `1.2e-5`: `Status(1001)` on intersect
+  ba, union both orders and subtract ba. Lift `1.01e-5`: union builds, `4125`, failing check tests 33 and 34.
+  Subtract builds `4000` and `125`, valid.
+- **Costs** (`instructions:u`, all 24 cases, op and Full, test profile, one pinned core): main `1.94e12`, final tip
+  `9.53e9` (most of it the four undecided subtracts), pin `2.6e9` (op and check, mostly empty or refused).
+- **Tests.**
+  - New `corner_sliver::a_corner_dipping_flatter_past_its_crossing_is_decided_quickly` (scx-boolean): 20 cases,
+    checking volume, a recorded removal and a clean Full check within a budget of 100,000.
+  - New `gap::tests::two_lines_a_zone_apart_are_decided_in_closed_form` (scx-surface).
+  - No test was removed or re-expected.
+- sampled: none. retries: none. slow-downs: per merged point, one distance per crossing member in `merge`, and one
+  `f64` more per point; none in the check (one unit replaces a search). pin-shape: none. solidcore bugs: pin intersect empty where the wedge is
+  `5e-10`, `Status(1001)` on five of eight lift `1.2e-5` cases, union failing its own check (tests 33, 34).

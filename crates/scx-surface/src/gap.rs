@@ -3471,9 +3471,11 @@ pub fn point_curve_gap(
 /// point less the line's origin and `d` its direction, the foot is at `t = w.d / d.d` and
 /// the distance `|w x d| / |d|`, held to the rounding of a few products at the point's scale
 /// (a search's bracket closes only to its width, which near an allowance leaves a gap
-/// 1e-10 past it undecided: a sliver 1.00001e-5 wide at a 1e-5 reach, PF2788). `None` where
-/// the foot is not proved inside the range (the search reads the ends) or an enclosure is
-/// not finite.
+/// 1e-10 past it undecided: a sliver 1.00001e-5 wide at a 1e-5 reach, PF2788). The distance
+/// along the line is convex in `t`, so a foot proved before `lo` (after `hi`) has the nearest
+/// point at that end, and the distance is the end's (PF4150). A foot straddling an end is
+/// bracketed by the line's distance below and the nearer of the ends and the clamped foot
+/// above. `None` where an enclosure is not finite.
 fn point_line_closed_form(p: [Ivl; 3], curve: &Curve, (lo, hi): (f64, f64)) -> Option<Bracket> {
     let at = |t: f64| ivl3(curve.point_over(Ivl::from(t)));
     let o = at(0.0);
@@ -3485,8 +3487,17 @@ fn point_line_closed_form(p: [Ivl; 3], curve: &Curve, (lo, hi): (f64, f64)) -> O
         return None;
     }
     let t = dot(w, d) / dd;
-    if !(t.lo > lo && t.hi < hi) {
+    let end = |e: f64| {
+        let g = norm(sub3(p, at(e)));
+        g.is_finite().then_some(g)
+    };
+    if !t.is_finite() {
         return None;
+    }
+    // The foot proved past an end: the nearest point is that end (convexity).
+    if t.hi <= lo || t.lo >= hi {
+        let g = end(if t.hi <= lo { lo } else { hi })?;
+        return Bracket::new(g.mig(), g.mag());
     }
     let x = [
         w[1] * d[2] - w[2] * d[1],
@@ -3497,7 +3508,43 @@ fn point_line_closed_form(p: [Ivl; 3], curve: &Curve, (lo, hi): (f64, f64)) -> O
     if !g.is_finite() {
         return None;
     }
-    Bracket::new(g.mig(), g.mag())
+    if t.lo > lo && t.hi < hi {
+        return Bracket::new(g.mig(), g.mag());
+    }
+    // The foot straddles an end: the line's distance is a lower bound, and any point of the
+    // range (an end, the foot's middle clamped into it) an upper one.
+    let mid = (0.5 * (t.lo + t.hi)).clamp(lo, hi);
+    let upper = [lo, hi, mid]
+        .into_iter()
+        .filter_map(end)
+        .map(Ivl::mag)
+        .fold(f64::INFINITY, f64::min);
+    Bracket::new(g.mig(), upper.max(g.mig()))
+}
+
+/// The one-sided gap of the line `a` over `[lo, hi]` from the line `b` over `b_range`, in
+/// closed form (PF4150): a point's distance from a segment is convex along a line, so its
+/// largest over `a`'s piece is at one of the piece's ends, each read by
+/// [`point_line_closed_form`]. `None` unless both are lines, or where an enclosure is not
+/// finite. Two near-parallel edges a zone apart (a sliver's rims) otherwise cost the
+/// general search a point's nearest search per point, and the bracket closes only to its
+/// width near the allowance.
+fn line_line_gap(
+    a: &Curve,
+    (lo, hi): (f64, f64),
+    b: &Curve,
+    b_range: (f64, f64),
+) -> Option<Bracket> {
+    if !(matches!(a, Curve::Line(_)) && matches!(b, Curve::Line(_))) {
+        return None;
+    }
+    let [x, y] =
+        [lo, hi].map(|t| point_line_closed_form(ivl3(a.point_over(Ivl::from(t))), b, b_range));
+    let (x, y) = (x?, y?);
+    Some(Bracket {
+        lower: x.lower.max(y.lower),
+        upper: x.upper.max(y.upper),
+    })
 }
 
 /// One curve's largest distance from another: `sup_t min_s |a(t) - b(s)|`, each `t`'s
@@ -3730,6 +3777,26 @@ pub fn curve_curve_gap(
         if aim.met(bracket) {
             return Ok(bracket);
         }
+    }
+    // Two lines: the closed form, as narrow as the rounding allows, so what it does not
+    // meet no search would.
+    if let Some(bracket) = line_line_gap(a, (lo, hi), b, b_range) {
+        stop.check().map_err(|_| GapError::Undecided {
+            reached: bracket,
+            why: Short::Stopped,
+        })?;
+        budget.charge(1).map_err(|e| GapError::Undecided {
+            reached: bracket,
+            why: Short::Exhausted(e),
+        })?;
+        return if aim.met(bracket) {
+            Ok(bracket)
+        } else {
+            Err(GapError::Undecided {
+                reached: bracket,
+                why: Short::Precision,
+            })
+        };
     }
     let scale = [a.point(lo), a.point(hi)]
         .iter()

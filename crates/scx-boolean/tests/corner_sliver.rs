@@ -65,13 +65,17 @@ fn turn(k: [f64; 3], th: f64) -> M {
     ]
 }
 
-/// The block of `size` at the frame `o`, `z`, `x`, all turned about (1, 2, 3) by 0.7 and moved.
-fn placed(o: [f64; 3], z: [f64; 3], x: [f64; 3], size: [f64; 3]) -> Brep {
+/// Where the turned bodies are moved to: far from the origin.
+const FAR: [f64; 3] = [123.4, -56.7, 8.9];
+
+/// The block of `size` at the frame `o`, `z`, `x`, all turned about (1, 2, 3) by 0.7 and moved
+/// by `to`.
+fn placed(o: [f64; 3], z: [f64; 3], x: [f64; 3], size: [f64; 3], to: [f64; 3]) -> Brep {
     let r = turn([1.0, 2.0, 3.0], 0.7);
     let o = mv(&r, o);
     let (z, x) = (mv(&r, z), mv(&r, x));
     let f = Frame::new(
-        Point3::new(o[0] + 123.4, o[1] - 56.7, o[2] + 8.9),
+        Point3::new(o[0] + to[0], o[1] + to[1], o[2] + to[2]),
         Vec3::new(z[0], z[1], z[2]),
         Vec3::new(x[0], x[1], x[2]),
     )
@@ -83,7 +87,7 @@ fn placed(o: [f64; 3], z: [f64; 3], x: [f64; 3], size: [f64; 3]) -> Brep {
 
 /// The cube of side 5 with its corner at `at`, turned so the up direction is `(flat, 0.6,
 /// 0.8)` in its own axes: its first edge rises `flat` a unit, the others 0.6 and 0.8.
-fn cube(at: [f64; 3], flat: f64) -> Brep {
+fn cube(at: [f64; 3], flat: f64, to: [f64; 3]) -> Brep {
     let zc = unit([flat, 0.6, 0.8]);
     // The least turn taking zc to the up direction.
     let k = [zc[1], -zc[0], 0.0];
@@ -94,6 +98,7 @@ fn cube(at: [f64; 3], flat: f64) -> Brep {
         mv(&r, [0.0, 0.0, 1.0]),
         mv(&r, [1.0, 0.0, 0.0]),
         [5.0; 3],
+        to,
     )
 }
 
@@ -126,9 +131,10 @@ fn a_corner_dipping_past_the_resolution_by_an_edge_nearly_flat_builds_the_wedge(
         [0.0, 0.0, 1.0],
         [1.0, 0.0, 0.0],
         [20.0, 20.0, 10.0],
+        FAR,
     );
     for flat in [2e-6, 1e-6] {
-        let k = cube([10.0, 20.0 - 2e-5, 10.0 - lift], flat);
+        let k = cube([10.0, 20.0 - 2e-5, 10.0 - lift], flat, FAR);
         let w = wedge(lift, flat);
         for (op, want) in [
             (BooleanOp::Intersect, [w, w]),
@@ -151,6 +157,68 @@ fn a_corner_dipping_past_the_resolution_by_an_edge_nearly_flat_builds_the_wedge(
                     scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full)
                         .unwrap();
                 assert!(r.is_clean(), "{tag}: {r:?}");
+            }
+        }
+    }
+}
+
+/// PF4150: flatter and deeper dips, where the cube edge crosses the top past the far corner,
+/// inside the corner's coincidence. Full stalled 12-45 s on an undecided crossing beside the
+/// corner (intersect, one order each). Every operation in both orders builds one solid, in
+/// both frames; the wedge is what the intersection keeps, less what a recorded removal
+/// bounds, and the operands' volume less the wedge otherwise; Full is clean and quick.
+/// Subtract with the top first is left out: its Full check is undecided between the top and
+/// the cube's sliver face on main too, a separate pair (row to be filed).
+#[test]
+fn a_corner_dipping_flatter_past_its_crossing_is_decided_quickly() {
+    for (lift, flat) in [(1.01e-5, 1e-7), (1.2e-5, 5e-7)] {
+        for to in [[0.0; 3], FAR] {
+            let top = placed(
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                [20.0, 20.0, 10.0],
+                to,
+            );
+            let k = cube([10.0, 20.0 - 2e-5, 10.0 - lift], flat, to);
+            let w = wedge(lift, flat);
+            for (op, want) in [
+                (BooleanOp::Intersect, [w, w]),
+                (BooleanOp::Union, [4125.0 - w; 2]),
+                (BooleanOp::Subtract, [4000.0 - w, 125.0 - w]),
+            ] {
+                for (p, q, want, order) in [(&top, &k, want[0], "ab"), (&k, &top, want[1], "ba")] {
+                    if op == BooleanOp::Subtract && order == "ab" {
+                        continue;
+                    }
+                    let tag = format!("lift {lift:e} flat {flat:e} at {to:?} {op:?} {order}");
+                    let done: Done<_> =
+                        boolean(p, q, op, &mut PlainCx::new().cx(&Document::default()))
+                            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+                    let b = &done.body;
+                    assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 1, "{tag}");
+                    let v = volume(b);
+                    if op == BooleanOp::Intersect {
+                        // The far end, under the resolution, collapses: the volume lost is
+                        // within the recorded removal's bound.
+                        assert!(v <= want * (1.0 + 1e-9), "{tag}: {v} against {want}");
+                        crate::x::removal_recorded(&done, want - v, &tag);
+                    } else {
+                        assert!(
+                            (v - want).abs() <= 1e-12 * want.max(1.0),
+                            "{tag}: {v} against {want}"
+                        );
+                        crate::x::removal_recorded(&done, 0.0, &tag);
+                    }
+                    // Decided in a few thousand units; main ran out of its whole budget.
+                    let r = scx_check::check(
+                        b,
+                        &mut PlainCx::with_budget(100_000).cx(&Document::default()),
+                        Scope::Full,
+                    )
+                    .unwrap();
+                    assert!(r.is_clean(), "{tag}: {r:?}");
+                }
             }
         }
     }

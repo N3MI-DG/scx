@@ -919,6 +919,7 @@ fn crossed(
                             on: [vec![On::Face { face, uv: foot.uv }], Vec::new()],
                             tangent: false,
                             banded: false,
+                            crossed: 0.0,
                         });
                         points.len() - 1
                     };
@@ -1020,6 +1021,7 @@ fn crossed(
                         ],
                         tangent: false,
                         banded: false,
+                        crossed: 0.0,
                     });
                     points.len() - 1
                 };

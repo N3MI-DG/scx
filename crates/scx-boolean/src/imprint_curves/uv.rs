@@ -706,6 +706,7 @@ fn merged(body: &Brep, view: Face<'_>, marks: &[Mark]) -> Vec<Point> {
                 on: [vec![On::Vertex(v)], Vec::new()],
                 tangent: false,
                 banded: false,
+                crossed: 0.0,
             });
             continue;
         }
@@ -731,6 +732,7 @@ fn merged(body: &Brep, view: Face<'_>, marks: &[Mark]) -> Vec<Point> {
             on: [on, Vec::new()],
             tangent: false,
             banded: false,
+            crossed: 0.0,
         });
     }
     out
