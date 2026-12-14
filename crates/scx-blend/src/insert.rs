@@ -2476,7 +2476,9 @@ fn blend_clean(
     // where it runs on: the faces joined across the split and the pieces joined first, then
     // blended as scx's own body of the part (pin #23833, row PF2226)
     // perf: PF2226: the test reads each asked edge end's other edges once (+<0.01% on a blend
-    // it does not apply to); where it applies, two face turns, a merge and two joins
+    // it does not apply to); where it applies, two face turns, a merge and two joins. PF3897
+    // adds, at each end of the chain, the edges at each side edge's far end and, where one is
+    // a seam split of the face the blend ends on, one length enclosure of the side edge
     if let Some(off) = crate::seam_pieces::off_seam_splits(body, asks, cx)? {
         let Blended { done, made, fills } = blend_clean(&off.body, &off.asks, opts, pass, cx)?;
         let changes = off.changes.then(done.changes, &done.body, |o| o);
