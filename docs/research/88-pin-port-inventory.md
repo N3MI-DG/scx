@@ -117939,3 +117939,70 @@ then the fit is the existing order). slow-downs: an `Inexact` curve on a sphere,
 now first asks the projection's closed form (sample checks, +13-15k on each F1 op, +0.004% and
 +0.008% on two cone tests) before the fit; corpus not measured here (case-cost by the
 coordinator per gate). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF4203 as built (12-06, area-crit-hang-2): the valley search reaches a contact on the pieces' sides
+
+A swept rectangle's corner join (fuzz family 1, seed 5, case 79: `L8.783 A7.560/0.379/0.116 L0.441 A4.603/0.498/2.114
+A4.856/1.294/4.702 L9.064`, rectangle centre (-3.789, -4.070), 0.540 x 8.314) holds two cones of consecutive swept arcs
+that meet G1 along their common section. Turned 1.234 rad about (0.3, -0.7, 0.648) and moved by (812.5, -377.25, 1093),
+one pair of their pieces touches along the line of the first's side u = 1 and the second's side u = 0.0813 (gap about
+2e-13 mm, normals parallel to 1e-16). `Survey::valley`'s search, `descend`, ran Gauss-Newton with a `1e-12` Levenberg
+term, the four critical equations in their own units (two lengths; two products of three derivatives, about 1e3 times
+larger here) and each coordinate clamped into the pieces. Its first step left the pieces and the clamp stopped it in a
+corner 0.84 mm off the contact, so no valley was proved and the critical solve swept the contact line box by box
+(2^22 boxes in 52 s, more than an hour unlimited). In the drawing frame the search failed the same way on the matching
+pair, which main halved (298 units) and settled on smaller pairs (3.3 s for the sweep).
+
+`descend` is now Levenberg-Marquardt bounded to the pieces:
+- each equation weighed once, at the start, by the inverse length of its row of the Jacobian with unit columns (an
+  equation no variable moves, such as a plane's normal along a cylinder's rulings, is not weighed);
+- Marquardt's damping (each diagonal entry raised by `λ` times itself, `λ` from 1e-3, times or over 10: Numerical
+  Recipes §15.5), a step taken only when it lowers the residual;
+- a variable at a side whose descent leaves it is held there for the step (active set), so a contact along the pieces'
+  common edge is reached along that side;
+- it stops at a zero to rounding (every equation's enclosure holds 0), after `PATIENCE` steps that fail to halve the
+  residual, at a step that does not move, or after `DESCENT` evaluations, one budget unit each. Proofs are unchanged:
+  the point is still only judged by `valley` and `critical_gap`.
+
+On the moved pair the search reaches the contact in 9 evaluations; the pair is a valley of order 2 in 335 units (the race
+of halving and the 256-box trial solve first). The drawing frame's pair is a valley in 24 units.
+
+Results:
+- s5 k79 (the PF4203 row): main base frame refused CornerJoin Cone/Cone Uncertified in 3.3 s, moved frame hung; tip
+  refuses CornerJoin Uncertified in 0.29 s (base) and CornerJoin Unresolved in 1.3-2.5 s (moved: the valley refusal is followed
+  by the sampled route's tangent trace, which stops Unresolved). The pin builds both (120.37975, 31 faces). Building it is
+  PF4222.
+- Fam 1 seed 4 case 188 and seed 6 case 214 drawn on turning 0 to pi: unchanged against main in both frames (k188
+  refuses CornerJoin Uncertified; k214 builds 14 faces, 461.90093, the pin's volume).
+- PF4127 (area-bend-axis-1, rebased on this tip, its sweep.rs tests left out of the probe build): the unions of split
+  halves that hung there (fam 1 seed 4 case 188 and seed 6 case 214, turning pi to 1.9 pi) now finish: k188 refuses
+  CornerJoin Cone/Cone Uncertified in 0.4 s (base) and 0.6 s (moved), as PF4222 records; k214 builds 14 faces, volume
+  1056.9156093873 in both frames (the pin's 1056.9156093873), Solid with 2 undecided in the Full check.
+
+Census, main c2cb95cfb's code against the tip: scx-ssi (682 tests) and scx-make (1851) pass; the Boolean corpus and pin
+tests count files (blessed on the tip) move no line; the rig count file moves 3 lines,
+`shell/26766-shell-disc-with-slanted-flat-{2-mm,3-mm,both-edges-rounded-4-mm}-wall` check-fails `CurveShape:Kink` ->
+`CurveShape:Radius`, and main's own code reads `Radius` there too (`SCX_RIG_ONLY`), so the committed lines are stale,
+not moved by this change; they are left as committed.
+
+Costs (sweep op alone: run minus load-only, instructions:u, best of 3 on one core; scx in the test profile with debug
+assertions off; the pin's release probe, one call per process):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| s5 k79, drawing frame | 67.55G, refused | 5.86G, refused (-91%) | 7.36G, built |
+| s5 k79, moved | unfinished (2^22 boxes in 52 s, over 1 h unlimited) | 29.16G, refused (1.4 s) | 8.61G, built |
+| fam 1 s4 k188, 0..pi, drawing / moved | 0.5876G / 1.1198G | same (-0.002%) | not run |
+| fam 1 s6 k214, 0..pi, drawing / moved | 10.12M / 8.61M | same (+0.004% / -0.005%) | not run |
+
+The moved refusal costs 3.4x the pin's build of the same sweep; the build is PF4222.
+
+Tests (scx-ssi, `general::loops::tests`):
+- `a_tangent_corner_join_moved_far_is_a_valley_found_on_the_pieces_sides`: the moved pair is one valley of order 2 in at
+  most 512 units (335). Main: budget of 2^20 exhausted.
+- `a_tangent_corner_join_in_its_own_frame_is_a_valley`: the drawing frame's pair is one valley in at most 64 units (24).
+  Main: halved (298 units), no valley.
+- No pin test (the pin has no such search). No test removed or re-expected.
+
+retries: none (a rejected Marquardt step is the method's own line search, decided by the residual, not a retry after a
+refusal). slow-downs: none on the measured cases (the refused s5 k79 falls 91% in its drawing frame and finishes in
+the moved one; the other cases move under 0.005%); the search takes at most `DESCENT` evaluations as before. sampled: none. pin-shape: none. solidcore bugs: none.
