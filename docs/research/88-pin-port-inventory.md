@@ -112498,6 +112498,87 @@ pin noted above. sampled: none. pin-shape: none. solidcore bugs: none. Tests: ne
 `parallel_cylinders_seam::a_thin_lens_between_a_wide_and_a_narrow_cylinder_is_recorded_over_its_volume`;
 none removed. Ledger: no pin function.
 
+## offset-step port slice 1 as built (12-14, offset-step-1): PF3486, and PF3483 found fixed
+
+PF3483 (a step landing at k = +1.0 zone built 8 faces that failed Full): fixed on main by PF3449
+(05547e1083, exact edge spans). Re-probed on 2c85634592: offset and move both build the step at
+k = +1 as 8 faces, Full clean, exact; `step_landing::a_step_left_under_the_zone_is_gone_with_a_warning`
+checks k = 1 with `sound` since PF3449. Nothing built here.
+
+PF3486: `scx-offset` `passes::first_closing` deleted a face closing past the distance up to its
+tolerance (one zone) with no warning or record (`near <= distance`). Now a face closing past the
+distance is taken only where it would be left thinner than the resolution across
+(`Closing::under`: the gap past the distance, plus what the inputs cannot tell apart, under the
+tolerance times the sine of the face's angle to the moved plane; a riser square to the plane is as
+wide as it is tall, a 45 degree chamfer 1.41 times; one left the zone wide stays). Where the gap is
+more than the inputs tell apart from none, the face is named by a `FeatureRemoved { Collapsed }`
+warning and recorded (`Removed`: the area the moved plane gained in the deletion, at its own
+height, times the gap read to what the inputs tell apart), as a landing's step is (PF3448). The
+landing's own test (`landing`) reads the same `Closing::under`, so a sloped closing face beside a
+landing is measured across too (coordinator 12-14: one width measure for offset and move). A
+cylinder level's closing tells nothing finer than its tolerance: within it, it closes at the
+distance, silent, as before.
+
+Probe (a chamfer 2 x 2 between a tread and a riser, 10 deep, the tread raised 2 - k zones; main ->
+branch): k 1.0 and 0.98 (heights; widths 1.41 and 1.39 zones): 8 faces silent, chamfer gone ->
+9 faces, exact; k 0.5, 0.2 (widths 0.71, 0.28): 8 faces silent -> 8 faces, warning on the chamfer,
+one Collapsed record (area 20, the chamfer's footprint; bound 1.0e-4 and 4.0e-5 >= moved);
+width 1.02 zone: 8 -> 9 faces, exact; width 0.98 zone: removed, warned, recorded; k <= 0
+(closing on the way): unchanged, 8 faces silent, exact. The zone wide to the last bits (k = 1/sqrt 2)
+stays in the passes, and the replacement's exact span (PF3449) then finds the edge within the zone:
+built by the winding route as 8 faces, named and recorded (PF3513), the record holding the
+volume moved (2.8e-4, bound 1.5e-2); same route as the step at k = -1. The step cases
+(step_landing, at_zone_edges) are unchanged.
+
+Tests: `step_landing::a_chamfer_left_under_the_zone_past_the_distance_is_gone_with_a_warning`
+(heights 3, 1.02, 1, 0.98 zone; widths 1.02, 1, 0.98 zone; 0.5, 0.2, 0, -0.5, -1, -3). No pin test
+covers the case (the pin squeezes it silently in its local operation).
+
+retries: none. slow-downs: one sine (a cross product) per closing read; the record (two plane-area
+sums and one edit that touches no entity) only where a face past the distance is warned; not
+measured on the corpus (case-cost per gate batch). sampled: none. solidcore bugs: none (the pin
+removes the face silently; scx names it). pin-shape: none.
+
+## offset-step port slices 2-3 as built (12-14, offset-step-1): PF3485
+
+Slice 2 (no change): `scx-offset`'s passes (faces closing on the way, planes landing) move to
+`scx_local::passes`, generic over the `Done` kind, their errors a `PassError`; `scx-offset`
+keeps a thin `passes` module mapping them to its own errors (TopologyChanges, Defect Finish,
+Local, Stopped). Census: every scx-offset and scx-local test passes before and after the move.
+
+Slice 3 (PF3485): `move_faces` with `Motion::Offset`, or `Motion::Translate` of plane faces (read
+as the offset by the translation's part along each outward normal), runs the same passes first,
+chosen from the motion and the faces, no fallback. Beyond the pin, `closes_at` also reads a
+cylinder face whose axis lies along the moved plane, running from the plane to a far ruling
+without turning back (`arc_across`): it closes at the far ruling, and past the distance its
+width is the chord left (`arc_chord`, with an error bound). An arc or a sloped face is left only
+where its width is proved past the zone; one not told apart from the zone is gone with the
+warning and record (nothing after the passes reads their span exactly). A riser keeps the
+PF3449 rule (the zone tall to the last bit stays; the replacement's exact span decides).
+
+Probe (offset = move unless noted; base = 97a74d24ed):
+- step `k` 3..1 build 8; `0 < |k| < 1` 6 faces warned + recorded (base: move refused
+  GapDoesNotClose); `k <= -1` offset builds by its winding route, move refuses
+  GapDoesNotClose (PF4043, P, left).
+- arc `k` 1.02 builds 6 exact; `k` 1.0 (EdgeTooShort Defect on base), 0.98..0.02 gone, warned,
+  recorded (base: GapDoesNotClose / TopologyChanges); `k <= 0` closes on the way, 5 faces exact
+  (base: GapDoesNotClose / TopologyChanges, and EndsPassed from `k = -1` on).
+- chamfer widths 1.02 builds 9; the zone wide to the last bits and under gone, warned,
+  recorded (base: offset deleted silently to one zone tall; move refused under half a zone,
+  and at the width knife).
+- riser short of the zone by under the heights' rounding (`at_zone_edges` "under"): offset
+  lands, move still refuses GapDoesNotClose (left to the replacement's exact span).
+
+Tests: `step_landing::a_short_arc_whose_ends_cross_is_never_built_the_long_way_round` now
+asserts move = offset and builds for `k` 3..-10 (was: EndsPassed for `k <= -1.02`, on purpose:
+the crossed arc closes on the way and is built exact);
+`a_chamfer_left_under_the_zone_past_the_distance_is_gone_with_a_warning` runs move and offset
+alike. None removed.
+
+Check lines: retries: none. slow-downs: one cylinder read per cylinder face beside a moved
+plane (a midpoint and three heights per circle edge), one level read per translated plane face
+before the replacement. sampled: none. solidcore bugs: none. pin-shape: none. Ledger:
+`scx_offset::passes::*` targets now `scx_local::passes::*`; closes_at, move_faces noted.
 ## PF3996 as built (12-06, area-cone-walls-1): a fold where the walls turn through each other
 
 The scene of "PF3945 + PF3976 as built": the rod turned by `w = 3e-3` about the cone's ruling, through both the cone's ends (-2, 10) or through its base (-1, 9), cut by a box whose face stands `d = 2e-3` off the ruling on the side the rod is turned to (inside the crescent, whose far edge stands at `2 w / K`, 3.2e-3 to 4.9e-3). The two sections lie within the coincidence all along (2.2e-6 to 3.6e-6 apart), but the angle between the walls' directions off them is about `K d - w`, `K = 1 + cos(a) / r` the summed curvatures across the ruling (1.22 at the cone's base to 1.89 at its top): it passes zero where the cone's radius is about 1.8, so the walls turn through each other along the edge. PF3976 left both sides of that cut unfolded: the touch's side refused `Defect(Seeds)`, the other was two shells (`ShellsTouch`).

@@ -50,7 +50,10 @@ fn step(top: f64) -> Brep {
 /// one higher (`under`, 3.8e-11 of a zone short). At and over, the offset and the move both
 /// build the step (8 faces) and the full check decides every edge. Under, the offset lands
 /// the tread on the top (6 faces, the step gone with its warning, PF3448) and the move
-/// refuses `GapDoesNotClose` as on main: the riser's edges are within the zone.
+/// refuses `GapDoesNotClose` as on main: the riser's edges are within the zone. (The move
+/// reads the offset's passes, PF3485, but a riser short of the zone by less than the heights'
+/// rounding is left to the replacement's exact span, which the move has no winding route
+/// after.)
 #[test]
 fn a_riser_the_zone_tall_to_one_ulp_builds_decided() {
     let zone = scx_brep::Document::default().resolution().zone().mm();

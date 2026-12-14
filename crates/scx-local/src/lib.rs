@@ -53,6 +53,7 @@ mod junction;
 mod loops;
 mod motion;
 mod part;
+pub mod passes;
 mod project_trim;
 mod reach;
 mod remove;
