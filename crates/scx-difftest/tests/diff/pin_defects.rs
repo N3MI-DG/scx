@@ -4911,17 +4911,14 @@ pub fn sheet() -> Vec<PinDefect7> {
 /// `PinDefect7`. An entry that covers no finding fails the run.
 pub fn taper() -> Vec<PinDefect7> {
     // Walls that meet below the end and a section that goes on (research 88,
-    // make-primitives slice 3): the pin refuses the first three and fails the fourth;
-    // scx builds each with its closed-form volume. Refusals, not wrong solids.
+    // make-primitives slice 3): the pin refuses the first two and fails the third;
+    // scx builds each with its closed-form volume. Refusals, not wrong solids. The pin
+    // builds `chamfer-vanishes` at its truth since #30187 (walls that meet exactly at the
+    // far end close there), so it left this list at the re-pin to 1dd23931a8.
     let refused = "the pin refuses walls that meet below the end (DraftCornerRefused WallCloses); scx goes on in stages";
     vec![
         PinDefect7 {
             case: "dumbbell-to-the-apexes",
-            what: "volume",
-            reason: refused,
-        },
-        PinDefect7 {
-            case: "chamfer-vanishes",
             what: "volume",
             reason: refused,
         },

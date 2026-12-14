@@ -63,7 +63,7 @@ use scx_num::invert::Inversion;
 use scx_num::tol::coincidence_reach_3d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::{Axis, Point3, Vec3};
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
@@ -4555,7 +4555,12 @@ fn edge_dips(
 /// curvature bound `k` (the face's largest principal curvature and the curve's own), `sqrt(2 d /
 /// k)` along the curve, no longer than the true one; it doubles until the curve stands on the
 /// face's other side, then halves the bracket until the end there stands no farther off than
-/// `d`. A search from a stated bound, not a retry: each step reads one surface foot.
+/// `d`. The halving keeps the bracket's sign change and so assumes one crossing in it: a
+/// bracket holding three finds one of them, and the stretch may then end short of the far
+/// crossing or hold a bump back over the face. Neither is trusted here: the caller proves the
+/// whole stretch's gap to the face by a certified curve-surface search and classes the depth
+/// from that ([`dip_depth`]), never from the walk's samples. A search from a stated bound, not
+/// a retry: each step reads one surface foot.
 #[expect(clippy::too_many_arguments, reason = "the dip's read-only context")]
 fn dip_stretch(
     face: Face<'_>,
@@ -4652,176 +4657,6 @@ fn dip_stretch(
         *end = s_out;
     }
     Ok(Extent1d::new(ends[0], ends[1]))
-}
-
-/// Whether the curved face of the pair `faces` (side A's first) dips a circle edge under the
-/// pair's plane ([`touch_lens`]) and its nearest generator leaves the plane face standing
-/// within the dip lens's recorded `gap` of the plane (PF3522): the vertex standing for the
-/// lens, its accuracy raised to the gap, would hold the wall along the plane, a line contact
-/// and not one place ([`crate::build`] refuses a result keeping both faces).
-///
-/// The nearest generator runs from the dipping rim's nearest point to that of another circle
-/// edge of the wall, not dipping, standing clear of the plane; its height over the plane is
-/// linear along it. Where it leaves the plane face is the lower of its far end and the first
-/// place its foot on the plane crosses the face's boundary ([`leaves_face`], thin-review-11
-/// R1): a cylinder leaning `1e-5`, `1e-9` under a 20-wide block's top, running past the far
-/// edge, has its far rim `2e-4` clear against a gap of `7e-5`, yet the wall leaves the top at
-/// `1.5e-5`. Without a dipping circle the far rim is read alone.
-/// perf: per dip lens in a result keeping both its faces, one pass over the wall's edges and a
-/// lens read per circle, and one over the plane face's edges per clear circle.
-pub(crate) fn lies_along(ops: Operands<'_>, faces: [FaceId; 2], gap: f64) -> bool {
-    let [a, b] = faces;
-    let (Some(fa), Some(fb)) = (ops.a.face(a), ops.b.face(b)) else {
-        return false;
-    };
-    let (p, plane, wall, side) = match (fa.surface(), fb.surface()) {
-        (Surface::Plane(p), _) => (p, fa, fb, Side::B),
-        (_, Surface::Plane(p)) => (p, fb, fa, Side::A),
-        _ => return false,
-    };
-    let (q, n) = (p.frame().origin(), p.frame().z().as_vec());
-    // each circle's nearest point to the plane on its centre's side, and its height there
-    // (negative past the plane): the sinusoid `h_c + M cos(t - phi)` of [`touch_lens`]
-    let nearest = |c: &scx_curve::Circle| {
-        let h = |t: f64| (c.point(t) - q).dot(n);
-        let (h0, h1, h2) = (h(0.0), h(0.5 * PI), h(PI));
-        let hc = 0.5 * (h0 + h2);
-        let phi = fmath::atan2(h1 - hc, h0 - hc);
-        let t = if hc >= 0.0 { phi + PI } else { phi };
-        (c.point(t), hc.abs() - fmath::hypot(h0 - hc, h1 - hc))
-    };
-    let (mut dip, mut clear) = (None, Vec::new());
-    for u in wall.uses() {
-        let Some(ed) = ops.of(side).edge(u.record().edge) else {
-            continue;
-        };
-        let EdgeShape::Curve {
-            curve: Curve::Circle(c),
-            ..
-        } = ed.shape()
-        else {
-            continue;
-        };
-        let reach = ops.coincidence(recorded(ed.accuracy()), plane.accuracy());
-        if touch_lens(ops, side, ed, c, p, reach).is_some() {
-            dip = dip.or_else(|| Some(nearest(c)));
-        } else {
-            clear.push(nearest(c));
-        }
-    }
-    // Only a circle standing clear of the plane: one under it is a dip or a cut of its own
-    // (a cone wall's rims either side of a tool's side plane), not the wall lying along it.
-    clear
-        .into_iter()
-        .filter(|&(_, near)| near >= 0.0)
-        .any(|(far, near)| {
-            let exit = dip.map_or(near, |(from, low)| {
-                let t = leaves_face(ops, side.other(), plane, p.frame(), from, far);
-                low + t * (near - low)
-            });
-            exit <= gap
-        })
-}
-
-/// The fraction of the way from `from` to `to` at which their feet on the plane of `frame`
-/// first cross the boundary of the plane face `face` of side `side`, `from`'s foot inside it;
-/// `1` where they do not ([`lies_along`]). A straight edge or a circle is met exactly; any
-/// other edge at the first place the feet enter its box, which is no later than where they
-/// meet it.
-// perf: one pass over the face's edges, a 2 x 2 solve or a quadratic each.
-fn leaves_face(
-    ops: Operands<'_>,
-    side: Side,
-    face: Face<'_>,
-    frame: &Frame,
-    from: Point3,
-    to: Point3,
-) -> f64 {
-    let foot = |x: Point3| {
-        let l = frame.to_local(x);
-        Point2::new(l.x, l.y)
-    };
-    let (s, e) = (foot(from), foot(to));
-    let d = e - s;
-    let mut first = 1.0_f64;
-    for u in face.uses() {
-        let Some(ed) = ops.of(side).edge(u.record().edge) else {
-            continue;
-        };
-        let met = match ed.shape() {
-            EdgeShape::Curve {
-                curve: Curve::Line(l),
-                interval,
-            } => {
-                // s + t d = a + k (b - a), k in [0, 1]
-                let (a, b) = (foot(l.point(interval.min())), foot(l.point(interval.max())));
-                let w = b - a;
-                let den = d.x * w.y - d.y * w.x;
-                let r = a - s;
-                let t = (r.x * w.y - r.y * w.x) / den;
-                let k = (r.x * d.y - r.y * d.x) / den;
-                ((0.0..=1.0).contains(&k) && t >= 0.0).then_some(t)
-            }
-            EdgeShape::Curve {
-                curve: Curve::Circle(c),
-                interval,
-            } => {
-                // |s + t d - o| = r, the hit's angle on the circle within the interval
-                let (o, r) = (foot(c.frame().origin()), c.radius().mm());
-                let f = s - o;
-                let (qa, qb, qc) = (d.dot(d), 2.0 * f.dot(d), f.dot(f) - r * r);
-                let disc = qb * qb - 4.0 * qa * qc;
-                let root = disc.max(0.0).sqrt();
-                [(-qb - root) / (2.0 * qa), (-qb + root) / (2.0 * qa)]
-                    .into_iter()
-                    .filter(|&t| disc >= 0.0 && t >= 0.0)
-                    .find(|&t| {
-                        let at = frame.to_world(Point3::new(s.x + t * d.x, s.y + t * d.y, 0.0));
-                        let l = c.frame().to_local(at);
-                        let ang = fmath::atan2(l.y, l.x);
-                        let lo = interval.min();
-                        let k = ((lo - ang) / TAU).ceil();
-                        ang + k * TAU <= interval.max()
-                    })
-            }
-            EdgeShape::Curve { .. } => ed.bounding_box().and_then(|bx| enters_box(frame, bx, s, d)),
-            EdgeShape::Collapsed => None,
-        };
-        if let Some(t) = met.filter(|t| t.is_finite()) {
-            first = first.min(t);
-        }
-    }
-    first
-}
-
-/// The first `t >= 0` at which `s + t d` enters the box of the feet of `bx`'s corners on the
-/// plane of `frame` ([`leaves_face`]), `None` where it never does.
-fn enters_box(frame: &Frame, bx: Extent3d, s: Point2, d: Vec2) -> Option<f64> {
-    let (mut lo, mut hi) = (
-        Point2::new(f64::INFINITY, f64::INFINITY),
-        Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
-    );
-    for x in [bx.min_at(Axis::X), bx.max_at(Axis::X)] {
-        for y in [bx.min_at(Axis::Y), bx.max_at(Axis::Y)] {
-            for z in [bx.min_at(Axis::Z), bx.max_at(Axis::Z)] {
-                let l = frame.to_local(Point3::new(x, y, z));
-                lo = Point2::new(lo.x.min(l.x), lo.y.min(l.y));
-                hi = Point2::new(hi.x.max(l.x), hi.y.max(l.y));
-            }
-        }
-    }
-    let mut span = (0.0_f64, f64::INFINITY);
-    for (si, di, lo, hi) in [(s.x, d.x, lo.x, hi.x), (s.y, d.y, lo.y, hi.y)] {
-        if di == 0.0 {
-            if si < lo || si > hi {
-                return None;
-            }
-        } else {
-            let (a, b) = ((lo - si) / di, (hi - si) / di);
-            span = (span.0.max(a.min(b)), span.1.min(a.max(b)));
-        }
-    }
-    (span.0 <= span.1).then_some(span.0)
 }
 
 /// The extent of the touch the end circle `c` of a cylinder or cone wall makes with the plane

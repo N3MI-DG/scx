@@ -34,7 +34,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::block;
 
-use super::{Build, Half};
+use super::{Build, Half, Role};
 use crate::geom::Operands;
 
 /// The lens's length along x.
@@ -192,9 +192,12 @@ fn cycles(
         ends(section_back),
     );
     let mut halves: Vec<Half> = Vec::new();
+    // The frame and the face's edge are rims, the section a cut: a proved reading of the
+    // lens decides before the cut-and-rim rule (PF3844).
     for x in frame.into_iter().chain([e, s]) {
+        let role = if x == s { Role::Cut } else { Role::Rim };
         for sense in [Sense::Forward, Sense::Reversed] {
-            halves.push(b.half(x, sense).unwrap());
+            halves.push(b.half(x, sense, role).unwrap());
         }
     }
     let plane = Surface::Plane(Plane::new(
@@ -280,8 +283,9 @@ fn read_as_lens(kind: Kind, net: [[f64; 2]; 4], section_first: bool) -> bool {
     };
     let mut halves: Vec<Half> = Vec::new();
     for x in if section_first { [s, e] } else { [e, s] } {
+        let role = if x == s { Role::Cut } else { Role::Rim };
         for sense in [Sense::Forward, Sense::Reversed] {
-            halves.push(b.half(x, sense).unwrap());
+            halves.push(b.half(x, sense, role).unwrap());
         }
     }
     let up = Vec3::new(0.0, 0.0, 1.0);

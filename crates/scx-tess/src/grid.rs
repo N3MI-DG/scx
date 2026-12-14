@@ -79,6 +79,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
+use scx_num::jet::CurveJet2;
 use scx_num::math::HALF_PI;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, sqrt};
@@ -3237,24 +3238,64 @@ fn cut(lo: f64, hi: f64) -> impl Iterator<Item = (f64, f64)> {
 /// derivative over it; infinite where the derivative is zero.
 fn piece_step(grid: &Grid, curve: &scx_curve::Curve2, a: f64, b: f64) -> f64 {
     let at = |lo, hi| Some(grid.bend_at(lo, hi, 1, true));
-    piece_step_by(grid, curve, a, b, at).unwrap_or(f64::INFINITY)
+    piece_step_by(grid, &curve.enclose_jet_over(a, b), at).unwrap_or(f64::INFINITY)
 }
 
 /// [`piece_step`], `None` where a cell it reads has no bound ([`Cells::OnAsk`]).
 fn piece_step_read(grid: &Grid, curve: &scx_curve::Curve2, a: f64, b: f64) -> Option<f64> {
-    piece_step_by(grid, curve, a, b, |lo, hi| grid.bend_read(lo, hi, 1, true))
+    let j = curve.enclose_jet_over(a, b);
+    let step = piece_step_by(grid, &j, |lo, hi| grid.bend_read(lo, hi, 1, true))?;
+    // A sampled grid's one bend is its sharpest anywhere: where its lattice's lines run
+    // wider than that, so may the edge (PF3401).
+    Some(
+        grid.lines
+            .as_deref()
+            .map_or(step, |laid| step.max(lined_step(laid, &j))),
+    )
+}
+
+/// A sampled lattice's step for a pcurve piece enclosed by `j` (PF3401): its segments no
+/// wider in `u` than the narrowest interval between the lattice's `u` lines over the piece's
+/// box (one more each way), nor in `v` than its `v` lines', so the lattice meets its edges at
+/// its own spacing there. Each direction's lines are divided where the face needs them
+/// ([`crate::sampled::Reads::divide`]); the face's one bend ([`Grid::sampled`]) would hold the
+/// whole edge to the face's sharpest bend, its flat stretches included. Infinite where the
+/// pcurve does not move.
+fn lined_step(laid: &Laid, j: &CurveJet2<1, Ivl>) -> f64 {
+    let [d] = j.d;
+    let p = j.point;
+    let narrowest = |lines: &[f64], lo: f64, hi: f64| {
+        let (i0, i1) = Grid::range(lines, lo, hi);
+        let n = lines.len().saturating_sub(1);
+        let (i0, i1) = (i0.saturating_sub(1), (i1 + 1).min(n));
+        lines
+            .get(i0..=i1)
+            .unwrap_or_default()
+            .windows(2)
+            .filter_map(|w| match *w {
+                [x, y] if y > x => Some(y - x),
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let [us, vs] = &laid.lines;
+    let per = |w: f64, m: f64| {
+        if m > 0.0 {
+            w / (m * (1.0 + 4.0 * f64::EPSILON))
+        } else {
+            f64::INFINITY
+        }
+    };
+    per(narrowest(us, p.x.lo, p.x.hi), d.x.mag()).min(per(narrowest(vs, p.y.lo, p.y.hi), d.y.mag()))
 }
 
 /// [`piece_step`] with the cells' bounds over a box read by `bend`.
 fn piece_step_by(
     grid: &Grid,
-    curve: &scx_curve::Curve2,
-    a: f64,
-    b: f64,
+    j: &CurveJet2<1, Ivl>,
     bend: impl Fn(Point2, Point2) -> Option<Bend>,
 ) -> Option<f64> {
     let (su, sv) = grid.mesh;
-    let j = curve.enclose_jet_over(a, b);
     let [d] = j.d;
     let p = j.point;
     let side = grid.side_or_span(bend(

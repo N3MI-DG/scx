@@ -21,6 +21,13 @@
 //! cannot build below a few nanometres; opened at the zone, the mouth is one construction
 //! for every place from `-zone` to the tolerance, continuous across the touch.
 //!
+//! A cylinder leaning so far along the plane that the lines would stand too near each other to
+//! be told from the tangent ruling, or stand on the plane at their near end (a lean of half
+//! the zone over the face's half height, the knife edge between the lines and no mouth;
+//! PF3853), has a slot for its mouth: the lines from the near end, standing the zone off at
+//! the slot's top, and the cylinder's circle there between them, ending at two corners inside
+//! both faces ([`cylinder`]).
+//!
 //! A quadric farther than the zone from the plane leaves a wall at or above the resolution,
 //! which is not opened (clause (e)): `None`, as for any other pair.
 //!
@@ -28,6 +35,8 @@
 //! the tolerance (side by side, or one inside the other's bore), have the same mouth
 //! ([`cylinders`], PF2995): two lines on the smaller where it parts from the larger by the
 //! zone, the larger standing for the plane (its wall moved the zone towards the smaller).
+
+use core::cmp::Ordering::{Equal, Greater, Less};
 
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
@@ -57,11 +66,14 @@ pub(in crate::analytic) fn opened(
 ) -> Option<Closed<Intersection>> {
     let p0 = plane.frame().origin();
     let mut found = Found::default();
-    match s {
+    let shape = match s {
         Surface::Cylinder(k) => cylinder(k, se, plane, pe, tol, zone, &mut found)?,
-        Surface::Sphere(k) => sphere(k, plane, p0, tol, zone, &mut found)?,
+        Surface::Sphere(k) => {
+            sphere(k, plane, p0, tol, zone, &mut found)?;
+            Mouth::Whole
+        }
         _ => return None,
-    }
+    };
     let part = Part::of(s, se)?;
     let flat = Part::plane(plane, pe);
     let clip = match order {
@@ -69,6 +81,14 @@ pub(in crate::analytic) fn opened(
         Order::PlaneFirst => Clip::new(flat, part, tol),
     };
     let mut answer = clipped(&clip, found, tol);
+    if let (Mouth::Slot, Closed::Solved(Intersection::Pieces { curves, .. })) = (shape, &mut answer)
+    {
+        // The slot's pieces: the lines below its top and the top circle's arc between them,
+        // each standing within the zone of the plane; the lines above the top and the
+        // circle's far side stand past it (`slot`).
+        let n = *plane.frame().z();
+        curves.retain(|c| (c.curve.point(c.span.mid()) - p0).dot(n).abs() < zone);
+    }
     // Each curve's record: a certified bound on its distance from both surfaces over its
     // span, so it covers the placement's rounding and its own evaluation's (PF2995); the
     // placement puts it within the zone.
@@ -78,6 +98,9 @@ pub(in crate::analytic) fn opened(
             let off = match (s, &c.curve) {
                 (Surface::Cylinder(k), Curve::Line(l)) => {
                     off_cylinder(l, c.span, k)?.max(off_plane(l, c.span, plane)?)
+                }
+                (Surface::Cylinder(k), Curve::Circle(l)) => {
+                    arc_off_cylinder(l, k)?.max(arc_off_plane(l, c.span, plane)?)
                 }
                 (Surface::Sphere(k), Curve::Circle(l)) => {
                     let [to_plane, to_sphere] = circle_off(l, plane, k)?;
@@ -91,13 +114,31 @@ pub(in crate::analytic) fn opened(
     Some(answer)
 }
 
+/// What [`cylinder`] placed: the mouth's lines over the whole height, or a slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mouth {
+    /// Curves kept whole, as clipped to the faces.
+    Whole,
+    /// A slot ([`slot`]): only the pieces standing within the zone of the plane are kept.
+    Slot,
+}
+
 /// A cylinder whose axis runs along the plane within half the zone over the heights where
 /// both faces lie: the two lines, within the zone of the plane. The
 /// lines run along the axis, so their stand-off from the plane changes by the lean over the
 /// height: they are placed from the end where they stand farthest, the zone off the plane
 /// there and nearer it everywhere else, so no wall the zone thick or more is opened (clause
-/// (e)). A lean of half the zone or more would bring the lines' near end to the plane or past
-/// it: no mouth, and the depth rule's answer stands (PF2937).
+/// (e)).
+///
+/// A lean of half the zone or more would bring the lines' near end to the plane or past it:
+/// no mouth, and the depth rule's answer stands (PF2937). Where the lines would stand too
+/// near each other to be told apart from the tangent ruling (no farther apart than twice the
+/// tolerance and the zone, as a crevice's too narrow mouth, PF2957) and the tangent ruling
+/// touches the plane at the near end, the mouth is a [`slot`] instead: the lines close to
+/// nothing at the knife edge, a lean of half the zone, where the wall under the zone is still
+/// the region about the near end bounded by the plane's section moved the zone (a conic tipped
+/// at the far end; PF3853). Where no slot fits, the lines are placed as they stand (a ruling
+/// clear of the plane all along and within the zone, PF2938).
 ///
 /// The heights are the cylinder face's cut to the plane face's span ([`cut_heights`]), as the
 /// depth rule reads them: the wall lies only where both faces do (PF2938).
@@ -109,7 +150,7 @@ fn cylinder(
     tol: f64,
     zone: f64,
     found: &mut Found,
-) -> Option<()> {
+) -> Option<Mouth> {
     let n = *plane.frame().z();
     let p0 = plane.frame().origin();
     let axes = Axes::new(k.frame(), k.sense());
@@ -120,21 +161,19 @@ fn cylinder(
     let (_, face) = step_bounds(|p| k.to_step(p), se);
     let [v0, v1] = cut_heights(face, heights(&axes, plane, pe))?;
     let (vm, hh) = (0.5 * (v0 + v1), 0.5 * (v1 - v0));
-    // Along the plane within half the zone over the height: the lines' stand-off changes by
-    // twice this from end to end.
-    let lean_by = nz.abs() * hh;
-    if s == 0.0
-        || !matches!(
-            lean_by.partial_cmp(&(0.5 * zone)),
-            Some(core::cmp::Ordering::Less)
-        )
-    {
+    if s == 0.0 {
         return None;
     }
     let dm = (d - nz * vm) / s;
     // How far the cylinder passes the plane at its deepest, along the plane's normal.
     let depth = s * (r - dm.abs());
     if !(depth <= tol && depth > -zone) {
+        return None;
+    }
+    // Along the plane within half the zone over the height: the lines' stand-off changes by
+    // twice this from end to end.
+    let lean_by = nz.abs() * hh;
+    if !matches!(lean_by.partial_cmp(&(0.5 * zone)), Some(Less)) {
         return None;
     }
     // The plane moved towards the axis by the zone less the lean: the lines stand the zone
@@ -144,12 +183,106 @@ fn cylinder(
         return None;
     }
     let half = ((r - delta) * (r + delta)).sqrt();
+    if half.partial_cmp(&(tol + zone)) != Some(Greater)
+        && let Some(m) = slot(&axes, (s, nz, d, e_r, e_t), r, [v0, v1], tol, zone, found)
+    {
+        return Some(m);
+    }
     let toward = scale(e_r, delta * dm.signum());
     for side in [1.0, -1.0] {
         let at = add(add(toward, scale(e_t, side * half)), scale(Z, vm));
         found.line(axes.point(at), axes.z, Transversal)?;
     }
-    Some(())
+    Some(Mouth::Whole)
+}
+
+/// The mouth as a slot from the cylinder face's near end (where its tangent ruling stands
+/// nearest the plane, `w0` off it): the two lines stand the zone off the plane at the slot's
+/// top, a height `L` along the axis from the near end, and the cylinder's circle there closes
+/// it between them. Everything inside stands within the zone of the plane, so no wall the
+/// zone thick or more is opened (clause (e)); the slot is the largest such of its shape
+/// inside the wall under the zone (the region the plane's section moved the zone bounds, a
+/// conic): its area `L sqrt(2 r (zone - w0 - g L))` (`g` the lean per height) is largest at
+/// `L = 2 (zone - w0) / (3 g)`, the lines then `(zone - w0) / 3` nearer the plane than the
+/// zone along their foot. Derived from the zone and the lean, no constant but the rounding the
+/// touch is read to. `None` where the ruling stands clear of the plane at the near end, the
+/// slot would reach the far end (the lines' case), or its lines stand no farther apart than
+/// twice the tolerance and the zone.
+///
+/// The lines and the circle go to `found`, each cut at the slot's two corners (branch points);
+/// [`opened`] keeps the pieces within the zone of the plane.
+fn slot(
+    axes: &Axes,
+    (s, nz, d, e_r, e_t): (f64, f64, f64, [f64; 3], [f64; 3]),
+    r: f64,
+    [v0, v1]: [f64; 2],
+    tol: f64,
+    zone: f64,
+    found: &mut Found,
+) -> Option<Mouth> {
+    let g = nz.abs();
+    if g == 0.0 {
+        return None;
+    }
+    // The axis's distance from the plane along `e_r` at height `v`, and the tangent ruling's
+    // stand-off there.
+    let delta = |v: f64| (d - nz * v) / s;
+    let gap = |v: f64| s * (delta(v).abs() - r);
+    let (near, far) = if gap(v0) <= gap(v1) {
+        (v0, v1)
+    } else {
+        (v1, v0)
+    };
+    if delta(near).signum() != delta(far).signum() {
+        return None;
+    }
+    // The ruling touches the plane at its near end, to the rounding of its stand-off there:
+    // the exact body would meet the plane along a line ending at a point, which it cannot
+    // build. Standing clear of the plane there (a wall the hole stops a hair short of, its
+    // whole ruling within the zone), the depth rule's answer stands and builds the exact
+    // body (PF2938).
+    let w0 = gap(near);
+    let rounding = 16.0 * f64::EPSILON * (d.abs() + s * r);
+    if !matches!(w0.partial_cmp(&rounding), Some(Less | Equal)) {
+        return None;
+    }
+    let length = 2.0 * (zone - w0) / (3.0 * g);
+    if length.partial_cmp(&(far - near).abs()) != Some(Less) {
+        return None;
+    }
+    let top = near + length * (far - near).signum();
+    let at_top = delta(top);
+    let line = at_top.abs() - zone / s;
+    if !(0.0..r).contains(&line) {
+        return None;
+    }
+    let half = ((r - line) * (r + line)).sqrt();
+    if half.partial_cmp(&(tol + zone)) != Some(Greater) {
+        return None;
+    }
+    let toward = scale(e_r, line * at_top.signum());
+    let corners = [1.0, -1.0]
+        .map(|side| axes.point(add(add(toward, scale(e_t, side * half)), scale(Z, top))));
+    let placed = found.raws.len();
+    for c in corners {
+        if found.line(c, axes.z, Transversal).is_none() {
+            // All or nothing: the lines' case is placed instead.
+            found.raws.truncate(placed);
+            return None;
+        }
+    }
+    found.conic(
+        axes.point(scale(Z, top)),
+        axes.x * r,
+        axes.y * r,
+        true,
+        Transversal,
+    );
+    // The corners are where the slot's curves end, inside both faces: branch points
+    // ([`clipped`] cuts the curves there and lists them, so the Boolean ends the pieces at
+    // them).
+    found.branches.extend(corners);
+    Some(Mouth::Slot)
 }
 
 /// A sphere within `tol` of the plane: the circle, the zone off the plane.
@@ -216,10 +349,7 @@ pub(in crate::analytic) fn cylinders(
         c,
         ..
     } = Parallel::of(&small, &large, tol)?;
-    if !matches!(
-        delta.partial_cmp(&(0.5 * zone)),
-        Some(core::cmp::Ordering::Less)
-    ) {
+    if !matches!(delta.partial_cmp(&(0.5 * zone)), Some(Less)) {
         return None;
     }
     let d = c.to_vec().length();
@@ -241,7 +371,7 @@ pub(in crate::analytic) fn cylinders(
     // The smaller's circle (centre 0, radius `r_s`) across the moved one (centre `c`).
     let x = 0.5 * (d + (r_s - rho) * (r_s + rho) / d);
     let h2 = (r_s - x) * (r_s + x);
-    if h2.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+    if h2.partial_cmp(&0.0) != Some(Greater) {
         return None;
     }
     let half = h2.sqrt();
@@ -298,6 +428,75 @@ fn off_cylinder(l: &Line, span: Extent1d, k: &Cylinder) -> Option<f64> {
     let r = Ivl::from(k.radius().mm());
     let gap = (Ivl::from(hi) - r).hi.max((r - Ivl::from(lo)).hi);
     gap.is_finite().then_some(gap.max(0.0))
+}
+
+/// A certified bound on how far the circle `l` stands from the cylinder `k`'s surface over its
+/// whole turn: `|rho - r|`, `rho` the distance from `k`'s axis, with `rho^2` enclosed as in
+/// [`circle_off`] from the circle's centre, `x` and `y` taken off the axis, each angle term
+/// over its whole range, in outward-rounded intervals ([`Ivl`]). The slot's circle is the
+/// cylinder's own at a height (its centre on the axis, its plane square to it), so only the
+/// rounding is left. `None` where it is not finite.
+fn arc_off_cylinder(l: &scx_curve::Circle, k: &Cylinder) -> Option<f64> {
+    let iv = |v: Vec3| v.map(Ivl::from);
+    let unit = Ivl::new(-1.0, 1.0);
+    let kf = k.frame();
+    let z = iv(*kf.z());
+    let zz = z.dot(z);
+    let off = |v: Vec3<Ivl>| v - z * (v.dot(z) / zz);
+    let f = l.frame();
+    let q = off(f.origin().map(Ivl::from) - kf.origin().map(Ivl::from));
+    let (x, y) = (off(iv(*f.x())), off(iv(*f.y())));
+    let r = Ivl::from(l.radius().mm());
+    let (xx, yy) = (x.dot(x), y.dot(y));
+    let rho2 = q.dot(q)
+        + r * r * (xx.hull(yy) + unit * Ivl::from(x.dot(y).mag()))
+        + Ivl::from(2.0) * r * unit * (Ivl::from(q.dot(x).mag()) + Ivl::from(q.dot(y).mag()));
+    let gap = (rho2.sqrt() - Ivl::from(k.radius().mm())).mag();
+    gap.is_finite().then_some(gap)
+}
+
+/// A certified bound on how far the arc of the circle `l` over `span` stands from `plane`: its
+/// signed distance `h(t)` is `a + b cos t + c sin t`, so its greatest size over the span is at
+/// an end or at a turning point inside (`a + amp` or `a - amp`, `amp = sqrt(b^2 + c^2)`, at
+/// the angle of `(b, c)` and half a turn on), each in outward-rounded intervals ([`Ivl`]), a
+/// turning point taken wherever its enclosure meets the span. `None` where it is not finite.
+fn arc_off_plane(l: &scx_curve::Circle, span: Extent1d, plane: &Plane) -> Option<f64> {
+    let iv = |v: Vec3| v.map(Ivl::from);
+    let pf = plane.frame();
+    let p0 = pf.origin().map(Ivl::from);
+    let n = iv(*pf.z());
+    let nn = n.dot(n).sqrt();
+    let f = l.frame();
+    let r = Ivl::from(l.radius().mm());
+    let sense = Ivl::from(l.sense().sign());
+    let (b, c) = (r * n.dot(iv(*f.x())), r * sense * n.dot(iv(*f.y())));
+    let a = (f.origin().map(Ivl::from) - p0).dot(n) / nn;
+    let at = |t: f64| ((l.point_over(Ivl::from(t)) - p0).dot(n) / nn).mag();
+    let (lo, hi) = (span.min(), span.max());
+    let mut gap = at(lo).max(at(hi));
+    // `h` is greatest at `phi` (`a + amp`) and least at `phi + pi` (`a - amp`), a turn apart.
+    let amp = (b * b + c * c).sqrt() / nn;
+    let phi = scx_num::trig::Trig::atan2(c, b);
+    let pi = Ivl::from(core::f64::consts::PI);
+    let turns = |x: Ivl| (x / pi).hi.floor();
+    let (first, last) = (
+        turns(Ivl::from(lo) - phi) - 1.0,
+        turns(Ivl::from(hi) - phi) + 1.0,
+    );
+    let mut k = first;
+    while k <= last {
+        let crit = phi + pi * Ivl::from(k);
+        if crit.hi >= lo && crit.lo <= hi {
+            let top = if k.rem_euclid(2.0) == 0.0 {
+                a + amp
+            } else {
+                a - amp
+            };
+            gap = gap.max(top.mag());
+        }
+        k += 1.0;
+    }
+    gap.is_finite().then_some(gap)
 }
 
 /// A certified bound on how far the line `l` over `span` stands from `plane`: its signed

@@ -133,6 +133,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsError;
 use scx_ssi::SsiError;
+use scx_ssi::general::March;
 use scx_surface::{Bracket, Flaw};
 
 use crate::clearance;
@@ -923,6 +924,9 @@ pub struct Findings {
     /// A check at [`Scope::Feature`] in a cx that does not prove also lists each face of a
     /// face pair it left unasked, owing [`Owed::CrossPairs`] (row `PF3765`): whether those
     /// faces cross is not known, and never taken as checked.
+    /// Each edge whose curve's or trims' radius reading was passed as a true knee
+    /// ([`Findings::knees`]) on a [`Basis::Sampled`] record owing `Owed::TracedSpan` (row
+    /// PF3845) is listed too: its accuracy is a sampled deviation, not a bound.
     pub unchecked: Vec<(Entity, Owed)>,
 }
 
@@ -1178,8 +1182,27 @@ pub fn faces_cross_pairs(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
+    faces_cross_pairs_marched(body, pairs, March::PROVED, budget, stop)
+}
+
+/// [`faces_cross_pairs`] with the general intersector's march `march`: the same answer under
+/// [`March::PROVED`]. Under [`March::sampled`] (made only with a fork's licence) each branch
+/// it traces is taken by the pin's span test instead of proved, so a finding or its absence is
+/// what those samples read: the caller's fork marks what it decides from it (a blend's room
+/// check under `Proofs::Sample`, decision site `RoomCross`, row `PF3871`).
+///
+/// # Errors
+///
+/// As [`faces_cross_pairs`].
+pub fn faces_cross_pairs_marched(
+    body: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    march: March,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
     stop.check().map_err(|_| CheckError::Cancelled)?;
-    let crossed = cross::run_pairs(body, pairs, false, budget, stop)?;
+    let crossed = cross::run_pairs_marched(body, pairs, false, march, budget, stop)?;
     let (mut list, mut undecided) = (crossed.list, crossed.undecided);
     list.sort_by_key(gaps::finding_key);
     undecided.sort_by_key(gaps::undecided_key);
@@ -1360,6 +1383,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
         let mut undecided = shaped.undecided;
         list.sort_by_key(gaps::finding_key);
         undecided.sort_by_key(gaps::undecided_key);
+        let unchecked = crate::knee::sampled_knees(body, &knees);
         Ok(Findings {
             list,
             undecided,
@@ -1369,7 +1393,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
             },
             knees,
             vanishing_touches: Vec::new(),
-            unchecked: Vec::new(),
+            unchecked,
         })
     })
 }
@@ -1865,6 +1889,10 @@ fn checked(
             list.extend(shaped.list);
             undecided.extend(shaped.undecided);
         }
+        // a knee passed on a sampled crossing's record leaves that edge unproved (PF3845)
+        unchecked.extend(crate::knee::sampled_knees(body, &knees));
+        unchecked.sort();
+        unchecked.dedup();
         list.sort_by_key(gaps::finding_key);
         undecided.sort_by_key(gaps::undecided_key);
         Ok(Findings {

@@ -95,7 +95,7 @@ fn sweep(reach: f64, m: f64) -> f64 {
 /// rule reads it).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RailKnot {
-    station: Station,
+    station: KnotAt,
     side: Approach,
     dx: [f64; 4],
     xe: [Ivl; 4],
@@ -106,17 +106,44 @@ pub struct RailKnot {
     probe_met_knot_line: bool,
 }
 
+/// Where a rail knot stands: a proved station, or (a sampled trace's knot under
+/// `Proofs::Sample`, row PF3872) the feet Newton found from `seed`, unproved, as the pin's
+/// sampled trace solves them (`blend::fillet_solver`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum KnotAt {
+    Proved(Station),
+    Sampled { near: FeetNear, seed: [Point2; 2] },
+}
+
 impl RailKnot {
-    /// The station.
+    /// The proved station, where the knot was solved at one; `None` for a sampled trace's
+    /// knot solved by Newton alone ([`Blend::rail_knot_sampled_from`]): its station, where one
+    /// is needed, is [`Blend::knot_station`].
     #[must_use]
-    pub const fn station(&self) -> &Station {
-        &self.station
+    pub const fn station(&self) -> Option<&Station> {
+        match &self.station {
+            KnotAt::Proved(s) => Some(s),
+            KnotAt::Sampled { .. } => None,
+        }
+    }
+
+    /// The knot's feet, centre and offsets: the proved station's values
+    /// ([`Station::near`]), or Newton's.
+    #[must_use]
+    pub const fn near(&self) -> FeetNear {
+        match &self.station {
+            KnotAt::Proved(s) => s.near(),
+            KnotAt::Sampled { near, .. } => *near,
+        }
     }
 
     /// The spine parameter.
     #[must_use]
     pub const fn t(&self) -> f64 {
-        self.station.t()
+        match &self.station {
+            KnotAt::Proved(s) => s.t(),
+            KnotAt::Sampled { near, .. } => near.t,
+        }
     }
 
     /// The side the spine is read from: it matters at an interior knot of a NURBS spine,
@@ -129,7 +156,7 @@ impl RailKnot {
     /// The feet's parameters as stored: `u1, v1, u2, v2`.
     #[must_use]
     pub fn x(&self) -> [f64; 4] {
-        station_x(&self.station)
+        feet_x(&self.near())
     }
 
     /// The feet's parameters' derivatives along `t`, as stored.
@@ -1138,7 +1165,7 @@ impl Blend {
         let contraction = station::contraction_over(self, probe, x, radius);
         let [rate, row_rate] = contraction.map_or([f64::INFINITY; 2], |q| q.map(|q| q / PROBE));
         Ok(RailKnot {
-            station: *s,
+            station: KnotAt::Proved(*s),
             side,
             dx,
             rate,
@@ -1185,10 +1212,11 @@ impl Blend {
             Approach::Below => Approach::Above,
             Approach::Above => Approach::Below,
         };
-        if self.feet_turn_smoothly(k.t()) {
-            Ok(RailKnot { side, ..*k })
-        } else {
-            self.rail_knot(&k.station, side)
+        match &k.station {
+            _ if self.feet_turn_smoothly(k.t()) => Ok(RailKnot { side, ..*k }),
+            KnotAt::Proved(s) => self.rail_knot(s, side),
+            // a sampled knot's derivative is one central difference either side
+            KnotAt::Sampled { .. } => Ok(RailKnot { side, ..*k }),
         }
     }
 
@@ -1203,8 +1231,49 @@ impl Blend {
     ///
     /// [`RailError::NoBox`] where a neighbouring station is not solved.
     pub fn rail_knot_sampled(&self, s: &Station) -> Result<RailKnot, RailError> {
-        let t = s.t();
-        let x = station_x(s);
+        self.knot_sampled(KnotAt::Proved(*s))
+    }
+
+    /// [`Blend::rail_knot_sampled`] at the feet Newton finds at `t` from `seed`
+    /// ([`Blend::feet_from`]), with no proof: the knot of the pin's sampled trace as its
+    /// `blend::fillet_solver` solves it, for the trace the caller samples (row PF3872). The
+    /// feet are the same values as [`Blend::station_from`]'s from the same seed, wherever that
+    /// one answers; [`Blend::knot_station`] proves them where a station is needed.
+    ///
+    /// # Errors
+    ///
+    /// [`Blend::feet_from`]'s; the knot's are [`Blend::rail_knot_sampled`]'s.
+    pub fn rail_knot_sampled_from(
+        &self,
+        t: f64,
+        seed: [Point2; 2],
+    ) -> Result<Result<RailKnot, RailError>, StationError> {
+        let near = self.feet_from(t, seed)?;
+        Ok(self.knot_sampled(KnotAt::Sampled { near, seed }))
+    }
+
+    /// The proved station of the knot `k`: its own, or for a knot solved by Newton alone
+    /// ([`Blend::rail_knot_sampled_from`]) [`Blend::station_from`] from the same seed, so the
+    /// same values, bit for bit, the proof added.
+    ///
+    /// # Errors
+    ///
+    /// [`Blend::station_from`]'s.
+    pub fn knot_station(&self, k: &RailKnot) -> Result<Station, StationError> {
+        match &k.station {
+            KnotAt::Proved(s) => Ok(*s),
+            KnotAt::Sampled { near, seed } => self.station_from(near.t, *seed),
+        }
+    }
+
+    /// [`Blend::rail_knot_sampled`] at `at`.
+    fn knot_sampled(&self, at: KnotAt) -> Result<RailKnot, RailError> {
+        let near = match &at {
+            KnotAt::Proved(s) => s.near(),
+            KnotAt::Sampled { near, .. } => *near,
+        };
+        let t = near.t;
+        let x = feet_x(&near);
         let d = SAMPLED_STEP * (1.0 + t.abs());
         // the neighbours solved as the pin's are, in `f64` with no proof (row PF3856)
         let near = |u: f64| {
@@ -1218,7 +1287,7 @@ impl Blend {
             return Err(RailError::NoBox { t: [t, t] });
         }
         Ok(RailKnot {
-            station: *s,
+            station: at,
             side: Approach::Above,
             dx,
             rate: 0.0,
@@ -1371,7 +1440,7 @@ impl Blend {
             let from = breaks::homes(self, x);
             let (xe, dxe) = breaks::carried(homes, from, k.xe, k.dxe)?;
             let one = [Ivl::from(1.0); 4];
-            let (proved, _) = breaks::carried(homes, from, k.station.proved(), one)?;
+            let (proved, _) = breaks::carried(homes, from, k.station()?.proved(), one)?;
             Some([xe, dxe, proved])
         };
         let ([axe, adxe, aproved], [bxe, bdxe, bproved]) = carried(a, xa)

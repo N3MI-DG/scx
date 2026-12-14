@@ -26,6 +26,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Contacts;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -127,8 +128,14 @@ fn area(r: f64) -> f64 {
 /// What a blend answers: the body built (checked against the contract and for crossings)
 /// or the refusal.
 fn run(b: &Brep, asks: &[BlendAsk]) -> Result<Brep, InsertError> {
+    run_under(b, asks, Proofs::Prove)
+}
+
+/// [`run`] under `proofs`.
+fn run_under(b: &Brep, asks: &[BlendAsk], proofs: Proofs) -> Result<Brep, InsertError> {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done = blend(b, asks, &mut cx)?;
     let out = done.done.body;
@@ -183,6 +190,30 @@ fn a_round_past_the_wall_is_refused_with_its_fit() {
         broken(&w, &[r(vec![edge_at(&w, TOP)], 7.0)]),
         4.0 + 2.0 * 2f64.sqrt(),
     );
+}
+
+/// Row `PF3871`: the room check's far pairs are asked at the decision site `RoomCross`, under
+/// `Proofs::Sample` with the general intersector's sampled march (the result marked decided
+/// there), under Prove and Defer proved (unmarked). Every mode builds the round inside the
+/// wall to its closed-form volume and refuses the one past it with the same closed-form fit.
+#[test]
+fn the_room_check_is_a_sampled_decision_under_sample_only() {
+    let w = thin();
+    let top = edge_at(&w, TOP);
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let out = run_under(&w, &[r(vec![top], 5.0)], proofs).unwrap();
+        let want = 39552.0 - 104.0 * area(5.0);
+        assert!((vol(&out) - want).abs() < 1e-6, "{proofs:?}");
+        let marked = scx_brep::op::decided(&out)
+            .iter()
+            .any(|&(_, o)| o == Owed::RoomCross);
+        assert_eq!(marked, proofs == Proofs::Sample, "{proofs:?}");
+        let e = run_under(&w, &[r(vec![top], 7.0)], proofs).expect_err("built");
+        let InsertError::BreaksThrough(t) = e else {
+            panic!("{proofs:?}: {e}")
+        };
+        near(t.fit().map(Length::mm), 4.0 + 2.0 * 2f64.sqrt());
+    }
 }
 
 #[test]
