@@ -1629,12 +1629,21 @@ fn shaped_and_railed_sweeps_with_a_short_piece_are_named_or_true_across_the_band
                 crossed.list.is_empty(),
                 "{frame:?} on {pieces:?}: {crossed:?}"
             );
+            // A twist through the short piece: each vertex's path turns at both its joints
+            // and is cut there (PF3673), an edge a zone or a few long, along which the march
+            // between the two walls beside it stalls (every twisted path here, pieces 1.19e-5
+            // to 2.98e-5 long). Main built one edge over it that failed Full `Kink` at the
+            // joint; the stall stays undecided, a finding no longer.
+            let short_twist =
+                matches!(frame, PathFrame::Shaped(Shape { twist, .. }) if *twist != 0.0);
             for u in &crossed.undecided {
                 let scx_check::Undecided::SsiRefused { cause, .. } = u else {
                     panic!("{frame:?} on {pieces:?}: {u:?}")
                 };
+                let named = format!("{cause:?}");
                 assert!(
-                    format!("{cause:?}").starts_with("Procedural"),
+                    named.starts_with("Procedural")
+                        || (short_twist && named.starts_with("Stalled")),
                     "{frame:?} on {pieces:?}: {u:?}"
                 );
             }
