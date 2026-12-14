@@ -117800,3 +117800,65 @@ none. pin-shape: none. solidcore bugs: none new.
 The load-only run also fell 0.3% (175.99G to 175.46G), from the surface memo's hash. The gear union is now 1.28x the pin (1.66x before). The rest of its ef cost is the partition itself: the same pieces and proofs, each cheaper; gear-ef-1's `side_cuts` measured 129.38G (-35%) by cutting fewer pieces, which the ruling leaves for a route that keeps the answers.
 
 - sampled: none (no new site). solidcore bugs: none. pin-shape: none. retries: none (a memo hit is the value already asked; a held lock asks afresh, the same value). slow-downs: none measured; each miss adds a hash and an insert (on the union 0.46M misses against 1.68M hits).
+
+## PF3558 as built (12-06, crevice-far-1): a curve the tolerance off its face takes the projection
+
+Carries PF3530. Cause. In the B1 scene (cylinders `p1` r 1.5 and `p2` r 1 touching along a
+line, block `B` whose bottom face stands `g` = +-5e-6 off `p2`'s side and cuts into `p1`),
+eight far-frame unions (turned by 0.7 about (1, 2, 3), 1e5 off the origin) refused
+`Unsupported(Pcurve)`: `(p1 u p2) u B`, `B u (p1 u p2)`, `(p1 u B) u p2`, `(p2 u B) u p1`,
+`boolean_all(B; p1, p2)` at g 5e-6, and `B u (p1 u p2)`, `(p2 u B) u p1`, `boolean_all` at -5e-6.
+`p2`'s line on `B`'s bottom face stands exactly half the zone (the approximation
+tolerance) off the plane. The exact writer reads it in one of two ways by rounding alone: in
+the axis, z30 and near frames a sample reads 5.0000000014e-6 off (`NotOnSurface`), and the
+fitting writer takes PF46's route, the projection's exact form certified within D10's sum
+(gap 5.0000000007e-6); in the far frame every sample reads within 5e-6 but the lifted
+projection misses by 5.00000045e-6 (`Inexact`), and the writer sent that cause straight to the
+spline fit, aimed at 5e-6, which cannot come within a curve 5e-6 off: every span's bound
+infinite, `Missed { NoRoom }`. Not a fit tolerance or scale problem: a route chosen from a
+cause that rounding picked.
+
+Fix (scx-brep pcurve.rs, the fitting writer's route): `Inexact` takes the projection route as
+`NotOnSurface` does. The projection's exact form is accepted only on its certified gap within
+D10's sum, else the fit runs as before. Every far-frame row now builds what F0 builds: two
+solids, the two lines' four-fin edges, nothing removed, Contacts::Radial clean, Full fails only
+NonManifoldEdge (the D5 sole-link form, PF3404), volume the exact union's to 5e-12 relative
+(42.871633569136 for 42.871633568913 at g 5e-6).
+
+Census (crevice probes c2, c3, c4, cj4 seam, p6, r4 stand-off and splits, rv: 1028 rows, four
+frames, test profile, server lane), main 4a813e5b vs tip: refused -> built 8 (the rows above),
+every other row and its warning and record lines identical; 0 worse.
+
+Pin (22ba5d37ce, same scene, release): builds every order in F0 and the far frame as one shell
+(counts [15, 31, 18] F0; 12-15 faces far off, varying by order), its check clean, volume the
+exact union's. The pin closes `p2`'s crevice where scx keeps the sole-link lines (scx's
+accepted D5 rule, crevice-review-3); volumes agree.
+
+Cost (op only, instructions:u, server lane, core 7, best of 3, one union minus the operands'
+build; scx test profile with debug assertions off, pin release), far frame:
+
+| row | pin | main (refused) | tip (built) |
+| --- | --- | --- | --- |
+| g 5e-6 (p1 u p2) u B | 170.1M | 1742.3M | 31.4M |
+| g 5e-6 B u (p1 u p2) | 227.2M | 1740.4M | 30.8M |
+| g 5e-6 (p1 u B) u p2 | 496.5M | 1728.9M | 18.5M |
+| g 5e-6 (p2 u B) u p1 | 224.8M | (refused in p2 u B) | 37.1M |
+| g 5e-6 B, p1, p2 / boolean_all | 499.1M | 1727.3M | 18.4M |
+| g -5e-6 B u (p1 u p2) | 427.9M | 418.4M | 31.2M |
+| g -5e-6 (p2 u B) u p1 | 354.8M | (refused in p2 u B) | 39.1M |
+| g -5e-6 B, p1, p2 / boolean_all | 264.3M | 402.2M | 18.7M |
+
+Every built row is 0.04-0.18x the pin. Main's refusals spent 0.4-1.7G in the spline fit that
+could not come within the aim; the projection is one certified gap search.
+
+Tests: new `crevice_frames::two_touching_cylinders_under_a_block_keep_their_lines_far_off`
+(axis and both turned frames, g +-5e-6, the five orders: two solids, two four-fin edges, nothing
+removed, Radial clean, NonManifoldEdge only, exact volume); fails on main far off. No pin test to
+port (scx's own writer route). None removed.
+
+Check lines: retries: none (the route is picked from the exact writer's cause up front, as
+PF46's; `projected` then the fit is the existing order for `NotOnSurface`, now also for
+`Inexact`). slow-downs: a curve the exact writer reads `Inexact` now first builds its
+projection and searches its gap (one certified gap search) before any fit; measured only on the
+rows above (each cheaper); corpus not measured here (case-cost by the coordinator per gate).
+sampled: none. pin-shape: none. solidcore bugs: none.
