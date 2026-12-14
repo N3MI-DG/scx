@@ -111298,6 +111298,71 @@ asked again they read back the same and the march keeps two). No test removed.
 
 Check lines: sampled: none. retries: none. slow-downs: none (every case under 0.1% or faster).
 pin-shape: none. solidcore bugs: none.
+
+## PF3956 as built (12-06, area-face100-1): a sampled face's bend read at its boundary corners' surface points
+
+Z Chain Lower Mount's face 100 (a bicubic NURBS face) was refused `Refinement` under Defer and
+Sample at SolidCraft's Fine display, 4 halvings (chord 1.18e-3, angle 3 degrees), and at
+Ultra 2-4 halvings; Prove meshed it. Cause: the face's edges stand up to 2.85e-3 off its
+surface (the import's stated edge gap), and `sampled::sag`, which decides a sampled face's
+triangles, read each boundary corner at its edge point. A triangle at the edge then carried
+the gap into its middle and its inner sides, about 3/4 of it at the side's quarter, past the
+chord at any chord under about 2e-3, and no point put inside it moved the edge point: each
+round failed more triangles at the edge (75 to 135 over the first 6 rounds), folds turned into
+boundary cuts, `CUT_ROUNDS` (16) ran out, `Refinement`. Not the lattice nor the CDT.
+
+Fix (the pin's #18432, `mesher::sag::refine`'s `surface_corner`): the bend that decides
+is read from the surface's own point at each boundary corner's `uv` (the edge point where the
+surface's is not finite); the edge point still gives the triangle's shape, and the sag shown
+(the plan's `chord_bound`, the pin's reported over-tolerance) is still read from it, so it
+carries the gap. `Corners::on` holds those points, set only where `refine` marks rims (a
+sampled grid's faces); `Points::surface_point` reads each boundary point's once per face,
+keyed by its `uv`. No constant added, no tolerance raised; Prove reads no `on`.
+
+Results on the body, SolidCraft's ladder (Normal / Fine / Ultra, 4 halvings each, 15 rungs),
+Prove / Defer / Sample: every face meshes on every rung under all three (main: face 100 refused
+at Fine k4, Ultra k2-k4 under Defer and Sample). Prove's triangles are the same on all 15
+rungs; Defer/Sample's fall a little on the rungs where edge triangles were over-cut (Fine k3
+Defer 113292 to 113210).
+
+Cost (instructions:u, plan minus record read, best of 3, one core, release):
+
+| rung | mode | main | branch |
+|---|---|---|---|
+| Normal k0 | Prove | 252.38M (6152 tris) | 252.35M (6152) |
+| Normal k0 | Defer | 158.37M (6158) | 159.02M (6158) |
+| Normal k0 | Sample | 87.25M (6132) | 87.45M (6132) |
+| Fine k4 | Prove | 28.90G (238294) | 28.91G (238294) |
+| Fine k4 | Defer | 56.94G (229892, face 100 refused) | 29.57G (226800, none) |
+| Fine k4 | Sample | 57.35G (230764, face 100 refused) | 32.45G (227698, none) |
+| Ultra k2 | Prove | 19.69G (156898) | 19.70G (156898) |
+| Ultra k2 | Defer | 63.04G (170220, face 100 refused) | 21.28G (164272, none) |
+| Ultra k2 | Sample | 63.42G (171711, face 100 refused) | 21.54G (165766, none) |
+
+The rounds the refused face spent were the cost PF3974 names (Defer/Sample about 3x Prove on
+these rungs): now near Prove. The pin does not read this body (an scx record of a third-party
+extract). 71-body display corpus (SolidCraft display tolerance, release, op-only
+instructions:u summed): Defer 5.0625G main, 5.0895G branch (+0.5%); Sample 2.3272G main,
+2.3565G branch (+1.3%); the pin 3.7134G. Triangle counts the same on every body and both
+modes, 0 unmeshed on either; no body moved past 3%. The added cost is the surface point read
+at each boundary point once per face and the second distance at each point read; reading it
+per triangle, as first built, cost +1.0% / +2.2%.
+
+Tests: `sampled::tests::a_boundary_corners_gap_is_shown_but_not_bent` (a flat patch, a corner
+lifted 0.01: bend 0, shown 3/4 of the gap; the pin's
+`sag_refinement_keeps_a_displaced_flat_boundary_without_splitting`),
+`grid::tests::a_boundary_corner_off_the_surface_holds_by_the_bend_alone` (a cylinder, a
+corner 3 chords off: held, its sag the edge point's reading; an inner corner so far off
+fails), and `nurbs::a_sampled_plan_meshes_a_nurbs_face_whose_edges_stand_off_it` (the bumped
+block, its top lowered 0.01 under its edges, chord 0.004: Defer, Sample and Prove mesh it,
+the sag shown past the chord; the pin's
+`sag_refinement_keeps_displaced_cylinder_rims_and_reports_their_gap` in scx's shape). The last
+fails on main with the row's refusal (Defer `Refinement`). The record is not checked in. No
+test removed.
+
+Check lines: sampled: no new site (`Owed::SampledDisplayMesh` as before). retries: none.
+slow-downs: corpus Defer +0.5%, Sample +1.3% (above); Prove unchanged. pin-shape: none.
+solidcore bugs: none.
 ## PF3959 as built (12-14)
 
 `scx_mass::volume` gave up with `Defect(StepControl)` on Full-clean bodies where a rod rises

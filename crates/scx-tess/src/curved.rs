@@ -38,6 +38,7 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
+use std::sync::OnceLock;
 
 use scx_brep::{EdgeShape, Face, FaceId, UseGeom};
 use scx_curve::arcs::Arcs;
@@ -829,6 +830,18 @@ impl Reader<'_> {
             for (r, (p, q)) in c.rim.iter_mut().zip([(t0, t1), (t1, t2), (t2, t0)]) {
                 *r = on.binary_search(&[p.min(q), p.max(q)]).is_ok();
             }
+            // A boundary point has its mesh index from the start; an inner one is the
+            // surface's point at its `uv` ([`Points::mesh`]).
+            let held = t.map(|k| s.mesh.get(k as usize).copied().flatten().is_some());
+            if held.iter().any(|&h| h) {
+                let mut on = c.at;
+                for ((p, k), h) in on.iter_mut().zip(t).zip(held) {
+                    if h {
+                        *p = s.surface_point(k as usize, self.surface).unwrap_or(*p);
+                    }
+                }
+                c.on = Some(on);
+            }
         }
         // A triangle whose sides are all within the resolution is a point to the body: it
         // lies within its longest side of its corners, which are on the surface, and its normal
@@ -1203,6 +1216,11 @@ pub(crate) struct Corners {
     /// edge's segment): read only where [`refine`] is asked to mark them (a sampled grid's
     /// faces, [`crate::sampled::sag`]), false elsewhere.
     pub(crate) rim: [bool; 3],
+    /// The surface's own points at the corners' `uv` where some corner is a boundary point,
+    /// which sits where its edge puts it (`at`), within the edge's gap of the surface, not on
+    /// it ([`Points::surface_point`]); the other corners' `at`. Read as [`Corners::rim`] is;
+    /// `None` where every corner is its `at`.
+    pub(crate) on: Option<[Point3; 3]>,
 }
 
 /// A side, its lower mesh index first, of a triangle that [`leans`] at its middle or at a corner,
@@ -1235,6 +1253,9 @@ pub(crate) struct Points {
     /// Its mesh index: a boundary point's from the start, an inner one's once a triangle
     /// uses it.
     pub(crate) mesh: Vec<Option<u32>>,
+    /// A boundary point's surface point at its `uv`, read once ([`Points::surface_point`]),
+    /// with the `uv` it was read at: a point since moved is read anew each time.
+    surface: Vec<OnceLock<(Point2, Option<Point3>)>>,
     /// On a pole's line.
     pub(crate) pole: Vec<bool>,
     pub(crate) segments: Vec<[u32; 2]>,
@@ -1558,6 +1579,7 @@ impl Points {
         self.uv.clear();
         self.at.clear();
         self.mesh.clear();
+        self.surface.clear();
         self.pole.clear();
         self.segments.clear();
         self.rings.clear();
@@ -1593,6 +1615,7 @@ impl Points {
         self.uv.truncate(m.points);
         self.at.truncate(m.points);
         self.mesh.truncate(m.points);
+        self.surface.truncate(m.points);
         self.pole.truncate(m.points);
         self.xy.truncate(m.xy);
         self.segments = m.segments;
@@ -1651,6 +1674,27 @@ impl Points {
         self.at.push(at);
         self.mesh.push(mesh);
         self.pole.push(pole);
+    }
+
+    /// Makes room to keep each point's [`Points::surface_point`]: for a face whose triangles
+    /// mark their boundary corners ([`Corners::on`]), once per round of [`refine`].
+    fn keep_surface_points(&mut self) {
+        self.surface.resize_with(self.uv.len(), OnceLock::new);
+    }
+
+    /// The surface's point at point `k`'s `uv`, read once while the point stays there (where
+    /// [`Points::keep_surface_points`] made room for it); `None` where it is not finite or
+    /// there is no point `k`.
+    pub(crate) fn surface_point(&self, k: usize, surface: &Surface) -> Option<Point3> {
+        let uv = *self.uv.get(k)?;
+        let read = || {
+            let p = surface.point(uv);
+            p.is_finite().then_some(p)
+        };
+        match self.surface.get(k).map(|c| c.get_or_init(|| (uv, read()))) {
+            Some(&(q, p)) if q == uv => p,
+            _ => read(),
+        }
     }
 
     fn pop(&mut self) {
@@ -2231,6 +2275,9 @@ pub(crate) fn refine(
         live = None;
         loop {
             stop.check()?;
+            if rims {
+                s.keep_surface_points();
+            }
             let held = live.as_ref().map_or(0, |l| l.cdt.len());
             if live.is_none() {
                 s.xy.clear();
@@ -3447,6 +3494,7 @@ pub(crate) fn corners(s: &Points, t: [u32; 3]) -> Option<Corners> {
         at: [*s.at.get(a)?, *s.at.get(b)?, *s.at.get(c)?],
         pole: [*s.pole.get(a)?, *s.pole.get(b)?, *s.pole.get(c)?],
         rim: [false; 3],
+        on: None,
     })
 }
 
@@ -4099,6 +4147,7 @@ mod tests {
             at: [[0.0; 3], [4.0, 0.0, 4.0], [2.0, off, 2.0]].map(|[x, y, z]| Point3::new(x, y, z)),
             pole: [true, false, false],
             rim: [false; 3],
+            on: None,
         };
         (c, surface)
     }
@@ -4118,6 +4167,7 @@ mod tests {
             at: uv.map(|q| surface.point(q)),
             pole: [false, false, true],
             rim: [false; 3],
+            on: None,
         };
         (Rules::of(&surface, &spec).unwrap(), c, surface)
     }
@@ -4151,6 +4201,7 @@ mod tests {
                 at: uv.map(|q| surface.point(q)),
                 pole: [false; 3],
                 rim: [false; 3],
+                on: None,
             }
         };
         let thirds = [1e-8, 1e-4, 0.03, 0.5].map(|v| [FRAC_PI_4 - 0.5 * turn, v]);

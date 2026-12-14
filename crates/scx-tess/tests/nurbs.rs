@@ -1069,3 +1069,103 @@ fn a_deferred_plans_nurbs_edges_are_spaced_as_its_lattice_where_they_run() {
         "deferred {deferred_triangles} triangles, proved {proved_triangles}"
     );
 }
+
+/// [`bumped`] with its top's net lowered `gap` along the plane's normal: the block's top edges
+/// stand `gap` off the top surface (the bump is nil at the edges), each of them, their
+/// vertices and the top's uses of them recorded a quarter past that gap, as an import states
+/// its tolerance with room.
+fn bumped_below(gap: f64) -> (Brep, FaceId) {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+    let (body, id) = bumped();
+    let Surface::Nurbs(net) = body.face(id).unwrap().surface().clone() else {
+        panic!("the top is a NURBS face");
+    };
+    let n: Vec3 = {
+        let flat = generate(Kind::Block, 0, 1).unwrap().draft;
+        let flat = flat
+            .finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0;
+        let plane = flat.face(id).unwrap().surface().clone();
+        let p0 = plane.point(Point2::new(0.0, 0.0));
+        (plane.point(Point2::new(1.0, 0.0)) - p0)
+            .cross(plane.point(Point2::new(0.0, 1.0)) - p0)
+            .normalized()
+            .unwrap()
+            .into()
+    };
+    let points = net
+        .points()
+        .points()
+        .iter()
+        .map(|&[x, y, z]| [x - n.x * gap, y - n.y * gap, z - n.z * gap])
+        .collect();
+    let lowered = net
+        .with_points(Net::new(net.points().nrows(), net.points().ncols(), points).unwrap())
+        .unwrap();
+    let stated = Some(Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(1.25 * gap)).unwrap(),
+        basis: Basis::Stated,
+    }));
+    let mut d = body.into_draft();
+    let rec = d.face_mut(id).unwrap();
+    rec.surface = Surface::Nurbs(Arc::new(lowered));
+    let mut edges = Vec::new();
+    for lp in &mut rec.loops {
+        for u in &mut lp.uses {
+            u.bound.clone_from(&stated);
+            edges.push(u.edge);
+        }
+    }
+    for e in edges {
+        let g = d.edge_mut(e).unwrap();
+        g.accuracy.clone_from(&stated);
+        for v in g.ends {
+            d.vertex_mut(v).unwrap().accuracy.clone_from(&stated);
+        }
+    }
+    (
+        d.finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0,
+        id,
+    )
+}
+
+/// PF3956: a NURBS face whose edges stand off its surface by more than the chord (an import's
+/// stated gap; Z Chain Lower Mount's face 100 has an edge 2.85e-3 off it) is meshed by the
+/// display plan under every mode. Under `Defer` and `Sample` its triangles at the edges are held
+/// by the surface's bend, read from the surface's own point at each boundary corner's `uv` (the
+/// pin's #18432). Read from the edge points, as before, they failed however small they were cut,
+/// and the face was refused `Refinement`. The sag it shows carries the gap.
+#[test]
+fn a_sampled_plan_meshes_a_nurbs_face_whose_edges_stand_off_it() {
+    use scx_num::cert::Proofs;
+    let gap = 0.01;
+    let chord = 0.4 * gap;
+    let (body, top) = bumped_below(gap);
+    let t = scx_tess::face_index(top);
+    for proofs in [Proofs::Defer, Proofs::Sample, Proofs::Prove] {
+        let (plan, _) = scx_tess::display_plan(
+            &body,
+            &spec(chord),
+            proofs,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(plan.unmeshed.is_empty(), "{proofs:?}: {:?}", plan.unmeshed);
+        let mesh = plan.mesh();
+        assert!(mesh.face_of.contains(&t), "{proofs:?}");
+        if proofs != Proofs::Prove {
+            let (_, shown) = mesh.chord_bound.iter().find(|(f, _)| *f == t).unwrap();
+            assert!(
+                shown.mm() > chord && shown.mm() < 2.0 * gap,
+                "{proofs:?}: {shown:?}"
+            );
+        }
+    }
+}

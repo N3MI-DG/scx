@@ -616,6 +616,21 @@ fn evenly(xs: &[f64], n: usize) -> Vec<f64> {
         .collect()
 }
 
+/// A side's two ends, of a triangle's three corners.
+type Ends = fn([Point3; 3]) -> (Point3, Point3);
+
+/// A triangle's sag as [`sag`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sag {
+    /// Read from the surface's own points at its corners' `uv`: how far the surface bends
+    /// away from the triangle, which a point put inside it mends. It decides whether the
+    /// triangle holds.
+    pub(crate) bend: f64,
+    /// Read from its corners where the mesh has them: `bend`, with the gap of a boundary
+    /// corner whose edge point lies off the surface carried in. The sag the mesh shows.
+    pub(crate) shown: f64,
+}
+
 /// The farthest the triangle `t` lies from `surface` at its middle and at its sides' middles,
 /// each measured along the surface normal at the mean of its corners' `uv` (in `u` the mean of
 /// those off a pole, as [`middle`]), the whole distance where there is no normal (the pin's
@@ -625,23 +640,52 @@ fn evenly(xs: &[f64], n: usize) -> Vec<f64> {
 /// which the edge's own samples hold to the chord and the face beside shares, and no point put
 /// inside the triangle moves it (the pin's `mesher::sag::refine` splits and measures only the
 /// sides inside the face). The triangle's middle still is, as every inner side's.
-pub(crate) fn sag(surface: &Surface, t: &Corners) -> Option<f64> {
-    let [a, b, c] = t.at;
+///
+/// **A boundary corner off the surface** ([`Corners::on`]). An edge's point lies within the
+/// edge's gap of the surface, not on it, and no point put inside the triangle moves it. Read
+/// from it, a side to it or the middle carries that gap in, which no refinement mends: where
+/// the gap is past the chord, the triangles at the edge failed however small they were cut,
+/// round after round, till the face was refused `Refinement` (PF3956: Z Chain Lower Mount's
+/// face 100, an edge 2.85e-3 off the surface, at chords under about 2e-3). So the bend is read
+/// from the surface's own point at each corner's `uv` where it evaluates to a finite point,
+/// the edge point where it does not (the pin's `mesher::sag::refine`, `surface_corner`,
+/// #18432). The edge point still gives the triangle's shape and the sag shown. Each point is
+/// read once for both: a triangle whose corners all lie on the surface reads the same for each.
+pub(crate) fn sag(surface: &Surface, t: &Corners) -> Option<Sag> {
+    let on = t.on.unwrap_or(t.at);
+    let moved = on != t.at;
+    let mut most = Sag {
+        bend: 0.0,
+        shown: 0.0,
+    };
+    // `x` of the corners `on` (the bend) and of the corners `at` (shown), read at `q`.
+    let mut read = |q: Point2, x: &dyn Fn([Point3; 3]) -> Point3| -> Option<()> {
+        let (bend, shown) = off_both(surface, q, x(on), moved.then(|| x(t.at)))?;
+        most.bend = most.bend.max(bend);
+        most.shown = most.shown.max(shown.unwrap_or(bend));
+        Some(())
+    };
+    read(middle(t.uv, t.pole), &|[a, b, c]| {
+        a + ((b - a) + (c - a)) / 3.0
+    })?;
     let [qa, qb, qc] = t.uv;
     let [pa, pb, pc] = t.pole;
     let [ra, rb, rc] = t.rim;
-    let mut most = off(surface, middle(t.uv, t.pole), a + ((b - a) + (c - a)) / 3.0)?;
+    let ends: [Ends; 3] = [|[a, b, _]| (a, b), |[_, b, c]| (b, c), |[a, _, c]| (c, a)];
     let sides = [
-        (ra, qa, qb, a, b, pa, pb),
-        (rb, qb, qc, b, c, pb, pc),
-        (rc, qc, qa, c, a, pc, pa),
+        (ra, qa, qb, pa, pb),
+        (rb, qb, qc, pb, pc),
+        (rc, qc, qa, pc, pa),
     ];
-    for (rim, p, q, x, y, on_x, on_y) in sides {
+    for ((rim, p, q, on_x, on_y), ends) in sides.into_iter().zip(ends) {
         if rim {
             continue;
         }
         for f in SIDE_AT {
-            most = most.max(off(surface, along(p, q, on_x, on_y, f), x + (y - x) * f)?);
+            read(along(p, q, on_x, on_y, f), &|c| {
+                let (x, y) = ends(c);
+                x + (y - x) * f
+            })?;
         }
     }
     Some(most)
@@ -665,22 +709,39 @@ fn along(p: Point2, q: Point2, on_p: bool, on_q: bool, f: f64) -> Point2 {
 
 /// How far `x` lies from `surface`'s point at `q`, along its normal there, or the whole
 /// distance where it has none.
+#[cfg(test)]
 fn off(surface: &Surface, q: Point2, x: Point3) -> Option<f64> {
+    off_both(surface, q, x, None).map(|(d, _)| d)
+}
+
+/// [`off`] of `x` and of `y`, the surface read once at `q`.
+fn off_both(
+    surface: &Surface,
+    q: Point2,
+    x: Point3,
+    y: Option<Point3>,
+) -> Option<(f64, Option<f64>)> {
     let jet = surface.jet::<1>(q, [Approach::Above; 2]);
-    let d = jet.point() - x.to_vec();
-    let along = match (jet.get(1, 0), jet.get(0, 1)) {
+    let unit = match (jet.get(1, 0), jet.get(0, 1)) {
         (Some(su), Some(sv)) => {
             let n = su.cross(sv);
             let len = n.length();
-            if len > 0.0 {
-                d.dot(n).abs() / len
-            } else {
-                d.length()
-            }
+            (len > 0.0).then_some((n, len))
         }
-        _ => d.length(),
+        _ => None,
     };
-    along.is_finite().then_some(along)
+    let gap = |x: Point3| {
+        let d = jet.point() - x.to_vec();
+        let along = unit.map_or_else(|| d.length(), |(n, len)| d.dot(n).abs() / len);
+        along.is_finite().then_some(along)
+    };
+    Some((
+        gap(x)?,
+        match y {
+            Some(y) => Some(gap(y)?),
+            None => None,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -850,6 +911,7 @@ mod tests {
             at: uv.map(|q| s.point(q)),
             pole: [false; 3],
             rim: [false; 3],
+            on: None,
         };
         // At the diagonal's middle `(1/2, 1/2)`: the surface point is `(2, 1.5, z/4)`, the
         // chord's `(2, 1.5, z/2)`, apart `z/4` in z, along the unit normal `n/|n|` with
@@ -861,7 +923,7 @@ mod tests {
         let g = Point2::new(2.0 / 3.0, 1.0 / 3.0);
         let ng = Vec3::new(-3.0 * z * g.y, -4.0 * z * g.x, 12.0);
         let centre = (z / 3.0 - z * 2.0 / 9.0) * 12.0 / ng.length();
-        let got = sag(&s, &t).unwrap();
+        let got = sag(&s, &t).unwrap().bend;
         assert!(
             (got - diag.max(centre)).abs() <= 1e-14,
             "{got} {diag} {centre}"
@@ -872,9 +934,39 @@ mod tests {
             rim: [false, false, true],
             ..t
         };
-        let got = sag(&s, &rim).unwrap();
+        let got = sag(&s, &rim).unwrap().bend;
         assert!((got - centre).abs() <= 1e-14, "{got} {centre}");
         assert!(centre < diag);
+    }
+
+    /// PF3956: a boundary corner off the surface (an edge's point, within the edge's gap of
+    /// it) is read at the surface's own point at its `uv` for the bend (the pin's #18432): on
+    /// the flat patch the bend is nil, and the sag shown carries the gap, three quarters of it
+    /// at the quarter of each side to the corner. An inner corner is read where it is.
+    #[test]
+    fn a_boundary_corners_gap_is_shown_but_not_bent() {
+        let s = patch(0.0);
+        let uv = [
+            Point2::new(0.0, 0.0),
+            Point2::new(1.0, 0.0),
+            Point2::new(0.0, 1.0),
+        ];
+        let gap = 0.01;
+        let mut at = uv.map(|q| s.point(q));
+        at[0] += Vec3::new(0.0, 0.0, gap);
+        let t = Corners {
+            uv,
+            at,
+            pole: [false; 3],
+            rim: [false; 3],
+            on: Some([s.point(uv[0]), at[1], at[2]]),
+        };
+        let got = sag(&s, &t).unwrap();
+        assert!(got.bend <= 1e-15, "{got:?}");
+        assert!((got.shown - 0.75 * gap).abs() <= 1e-15, "{got:?}");
+        let inner = sag(&s, &Corners { on: None, ..t }).unwrap();
+        assert_eq!(inner.bend, got.shown);
+        assert_eq!(inner.shown, got.shown);
     }
 
     /// PF2912: on a paraboloid (a definite second form) the points [`sag`] reads see at least
@@ -904,8 +996,9 @@ mod tests {
                 at,
                 pole: [false; 3],
                 rim: [false; 3],
+                on: None,
             };
-            let read = sag(&s, &t).unwrap();
+            let read = sag(&s, &t).unwrap().bend;
             let n = 48;
             let mut most: f64 = 0.0;
             for i in 0..=n {
@@ -951,8 +1044,9 @@ mod tests {
                 at,
                 pole: [false; 3],
                 rim: [false; 3],
+                on: None,
             };
-            let read = sag(&s, &t).unwrap();
+            let read = sag(&s, &t).unwrap().bend;
             let n = 48;
             let mut most: f64 = 0.0;
             for i in 0..=n {
