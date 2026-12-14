@@ -1265,6 +1265,19 @@ impl Blend {
         Ok(self.knot_sampled(KnotAt::Sampled { near, seed }))
     }
 
+    /// Whether each foot of `near` lies in its support's own parameter domain. Past it a
+    /// NURBS support is its end piece's polynomial continued: Newton reads that in `f64`
+    /// however far out it runs, where the continuation's values hold less and less of the
+    /// support (the proof's enclosure of the station's system there widens with them, row
+    /// PF4119).
+    #[must_use]
+    pub fn feet_in_domains(&self, near: &FeetNear) -> bool {
+        self.supports().iter().zip(near.uv).all(|(s, uv)| {
+            let d = s.surface().domain();
+            d.u.holds(uv.x) && d.v.holds(uv.y)
+        })
+    }
+
     /// The proved station of the knot `k`: its own, or for a knot solved by Newton alone
     /// ([`Blend::rail_knot_sampled_from`]) [`Blend::station_from`] from the same seed, so the
     /// same values, bit for bit, the proof added.
