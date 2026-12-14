@@ -2130,6 +2130,7 @@ impl<'a> Assembler<'a> {
                 &f.surface,
                 &mut records,
                 zone,
+                allowance,
                 &entity,
                 fit.budget,
                 fit.stop,
@@ -2208,10 +2209,15 @@ impl<'a> Assembler<'a> {
 
     /// A sheet's edge that more than two face uses share (sheets standing on one edge): no
     /// material lies on either side of any of its faces, so there are no wedges to pair
-    /// across. The first two uses, in face order, keep the edge and every further use runs on
-    /// a copy of its own, the same curve over the same interval between the same vertices, so
-    /// the sheet is one open body whose extra uses are boundary edges (the pin's
-    /// `split_touching` in solidcore-convert's record, row PF3094). Each such edge is noted
+    /// across. Two uses keep the edge and every further use runs on a copy of its own, the
+    /// same curve over the same interval between the same vertices, so the sheet is one open
+    /// body whose extra uses are boundary edges (the pin's `split_touching` in
+    /// solidcore-convert's record, row PF3094). The kept two are the first use in face order
+    /// and the first later use that runs the other way about its face's normal, else the
+    /// second use (row PF3604): the pin keeps the first two in face order, which is the same
+    /// pair wherever those run opposite, but a same-sense pair is a join [`Self::orient`]
+    /// must turn a face for, and on some face orders those turns close an odd cycle and the
+    /// sheet is refused, not orientable. Each such edge is noted
     /// ([`Note::SheetEdgeCopied`]). An edge whose file wrote copies of it ([`Self::add_edge`])
     /// keeps the copies' own reading.
     fn sheet_copies(&mut self) -> Result<()> {
@@ -2235,13 +2241,31 @@ impl<'a> Assembler<'a> {
         if !count.iter().any(|&c| c > 2) {
             return Ok(());
         }
-        // Each crowded edge's uses in face order: (face, loop, position).
+        // Each face's turn as `orient` reads it from the ordinary joins (edges of two uses), so
+        // a crowded edge's uses are compared as they will run once the sheet is oriented (row
+        // PF3604).
+        let shell_of: Vec<usize> = self.faces.iter().map(|f| f.shell).collect();
+        let mut turns = Turns::new(self.faces.len());
+        let join = |turns: &mut Turns, f: usize, g: usize, same: bool| {
+            if f != g && shell_of.get(f) == shell_of.get(g) {
+                turns.join(f, g, same);
+            }
+        };
+        // Each crowded edge's uses in face order: (face, loop, position); each ordinary edge's
+        // first use (face, forward about its normal), held until its second.
         let mut uses: BTreeMap<EdgeId, Vec<(usize, usize, usize)>> = BTreeMap::new();
+        let mut held: Vec<Option<(usize, bool)>> = vec![None; count.len()];
         for (fi, f) in self.faces.iter().enumerate() {
             for (li, l) in f.loops.iter().enumerate() {
-                for (p, &(e, _)) in l.iter().enumerate() {
+                for (p, &(e, s)) in l.iter().enumerate() {
+                    let forward = s == Sense::Forward;
                     if crowded(e) {
                         uses.entry(e).or_default().push((fi, li, p));
+                    } else if let Some(slot) = held.get_mut(e.index()) {
+                        match slot.take() {
+                            Some((g, earlier)) => join(&mut turns, g, fi, earlier == forward),
+                            None => *slot = Some((fi, forward)),
+                        }
                     }
                 }
             }
@@ -2266,7 +2290,41 @@ impl<'a> Assembler<'a> {
                 edge.ends,
                 edge.owed,
             );
-            for &(fi, li, p) in at.iter().skip(2) {
+            // The first use keeps the edge, with the first later use that runs the other way
+            // once the faces are turned, else the first later use on a face no join ties to
+            // the first's, else the second use (the pin's pair; row PF3604).
+            let read: Vec<(usize, usize, bool, bool)> = at
+                .iter()
+                .map(|&(fi, li, p)| {
+                    let forward = self
+                        .faces
+                        .get(fi)
+                        .and_then(|f| f.loops.get(li))
+                        .and_then(|l| l.get(p))
+                        .is_some_and(|u| u.1 == Sense::Forward);
+                    let (set, turned) = turns.find(fi);
+                    (fi, set, forward, forward != turned)
+                })
+                .collect();
+            let Some(&(f0, set0, forward0, runs0)) = read.first() else {
+                continue;
+            };
+            let partner = read
+                .iter()
+                .skip(1)
+                .position(|u| u.3 != runs0)
+                .or_else(|| read.iter().skip(1).position(|u| u.1 != set0))
+                .map_or(1, |k| k + 1);
+            if let Some(&(g, _, forward, _)) = read.get(partner) {
+                join(&mut turns, f0, g, forward == forward0);
+            }
+            let moved: Vec<(usize, usize, usize)> = at
+                .iter()
+                .enumerate()
+                .filter(|&(k, _)| k != 0 && k != partner)
+                .map(|(_, &u)| u)
+                .collect();
+            for (fi, li, p) in moved {
                 let copy = self.draft.add_edge(EdgeGeom::new(
                     EdgeShape::Curve {
                         curve: curve.clone(),
@@ -2546,6 +2604,57 @@ impl<'a> Assembler<'a> {
 /// more than `10 reach`, so a sliver is thin, not collapsed (the pin's `poles_within`, which
 /// also snaps a side within its tolerance to one point; Owed: the read takes a near-pole
 /// side as found, its vertex within the reach).
+/// Faces tied by joins, each with whether it turns against the lowest face of its set (a
+/// union-find with parity): the turns [`Assembler::orient`] gives them, read before
+/// [`Assembler::sheet_copies`] picks the pair a crowded edge keeps (row PF3604).
+struct Turns {
+    /// Each face's parent in its set, and whether it turns against it.
+    up: Vec<(usize, bool)>,
+}
+
+impl Turns {
+    fn new(faces: usize) -> Self {
+        Self {
+            up: (0..faces).map(|f| (f, false)).collect(),
+        }
+    }
+
+    /// The lowest face of `f`'s set, and whether `f` turns against it.
+    fn find(&mut self, f: usize) -> (usize, bool) {
+        let (mut root, mut turned) = (f, false);
+        while let Some(&(up, t)) = self.up.get(root)
+            && up != root
+        {
+            turned ^= t;
+            root = up;
+        }
+        // Each face on the path now points at the set's face directly.
+        let (mut at, mut left) = (f, turned);
+        while at != root {
+            let Some(slot) = self.up.get_mut(at) else {
+                break;
+            };
+            let (up, t) = *slot;
+            *slot = (root, left);
+            left ^= t;
+            at = up;
+        }
+        (root, turned)
+    }
+
+    /// Ties `f` and `g` by a join whose uses run the same way about their faces' normals
+    /// where `same` (one of the two turns); a join within a set changes nothing.
+    fn join(&mut self, f: usize, g: usize, same: bool) {
+        let ((a, ta), (b, tb)) = (self.find(f), self.find(g));
+        if a == b {
+            return;
+        }
+        if let Some(slot) = self.up.get_mut(a.max(b)) {
+            *slot = (a.min(b), ta ^ tb ^ same);
+        }
+    }
+}
+
 fn net_poles(n: &NurbsSurface<3>, reach: f64) -> Vec<Point3> {
     let net = n.points();
     let (rows, cols) = (net.nrows(), net.ncols());

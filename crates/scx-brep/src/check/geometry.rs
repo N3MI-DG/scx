@@ -1187,6 +1187,16 @@ fn pole_check(
 /// piece with no enclosure is halved like one not clear; where the surface has no box even
 /// at the piece's middle, nothing is proved and the middle is taken as the pass.
 ///
+/// A piece the enclosure does not clear is tried again in centred form before it is
+/// halved: the uv at the middle plus the derivative's enclosure over the piece times the
+/// half-width (the mean value theorem). Either box holds the lift, so either clearing it
+/// proves the piece clear. The plain enclosure of an [`OnChart`](scx_curve::OnChart)
+/// pcurve charts the 3-D curve's box, whose wrapping in the chart's `v` the surface can
+/// magnify: on a nearly flat cone (PF4239: half-angle 89.8 degrees, slope 267, a corner
+/// join's mitre hyperbola 5.4 from the apex) a piece 0.05 long has a `v` range 0.055 wide,
+/// 7 of radius, so the halving needed some 500 pieces and refused as a pass. The centred
+/// form's `v` range shrinks with the square of the piece's width.
+///
 /// The pass is found wherever it is, not only at the regular samples: a pcurve arching
 /// through the pole between two samples that lift a little off it passes through it (a
 /// review's counterexample to PF2707's first rule).
@@ -1198,6 +1208,8 @@ fn pole_check(
 // perf: halving runs only where a piece's box comes within `zone` of the pole; a use far
 // from it is cleared by its first box. A use that never clears costs `POLE_PIECES` boxes
 // and lifts before it refuses (PF2707 slice 2: the SolidCraft census cases need at most 8).
+// A piece the first box does not clear adds one point and one derivative enclosure (the
+// centred form) before it is halved.
 fn pole_pass(
     surface: &Surface,
     pole: Point3,
@@ -1224,6 +1236,16 @@ fn pole_pass(
         let z = Ivl::from(zone);
         (dx * dx + dy * dy + dz * dz).lo > (z * z).hi
     };
+    // The surface's box over the centred form's uv on `[lo, hi]` about `mid`: the uv at
+    // `mid` plus the derivative's enclosure over the piece times `[lo - mid, hi - mid]`,
+    // every step rounded outward.
+    let centred = |lo: f64, mid: f64, hi: f64| {
+        let m = curve.point_over(Ivl::from(mid));
+        let [d] = curve.enclose_jet_over(lo, hi).d;
+        let span = (Ivl::from(lo) - Ivl::from(mid)).hull(Ivl::from(hi) - Ivl::from(mid));
+        let (u, v) = (m.x + d.x * span, m.y + d.y * span);
+        Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi).and_then(|uv| surface.box_over(uv))
+    };
     let mut todo = vec![(a, b)];
     let mut pieces = 0usize;
     while let Some((lo, hi)) = todo.pop() {
@@ -1236,18 +1258,17 @@ fn pole_pass(
         let uv = curve.enclose_over(lo, hi);
         let bx = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi)
             .and_then(|uv| surface.box_over(uv));
-        match bx {
-            Some(bx) if clear(&bx) => continue,
-            Some(_) => {}
-            None => {
-                // A pcurve's enclosure may have none over a wide piece (a chart's inverse
-                // of a box round the axis) and one over its halves; a surface with no box
-                // even at one point has none to halve to.
-                let m = curve.point(mid);
-                let here = Extent2d::from_bounds(m.x, m.y, m.x, m.y);
-                if here.and_then(|uv| surface.box_over(uv)).is_none() {
-                    return Some(mid);
-                }
+        if bx.as_ref().is_some_and(clear) || centred(lo, mid, hi).is_some_and(|b| clear(&b)) {
+            continue;
+        }
+        if bx.is_none() {
+            // A pcurve's enclosure may have none over a wide piece (a chart's inverse of a
+            // box round the axis) and one over its halves; a surface with no box even at
+            // one point has none to halve to.
+            let m = curve.point(mid);
+            let here = Extent2d::from_bounds(m.x, m.y, m.x, m.y);
+            if here.and_then(|uv| surface.box_over(uv)).is_none() {
+                return Some(mid);
             }
         }
         if !(lo < mid && mid < hi) {
@@ -1308,6 +1329,80 @@ mod tests {
             dog_leg(&uv, 1.0, 1e-12, 1e-12).is_some(),
             passes_pole(&uv, 1.0, 1e-12).is_some(),
         )
+    }
+
+    /// The cone of a profile 400 wide and 1.5 high turned about an axis 2 from its middle
+    /// (radius 398 at `z = 0`, slope 400 / 1.5), and the hyperbola a plane parallel to its
+    /// axis, `d` from its apex, cuts from it over `[t0, t1]` (`apex + d x + (d / k) cosh t z -
+    /// d sinh t y`): its pcurve on the cone's chart, and the apex; all turned by `turn`
+    /// about the x axis.
+    fn flat_cone_hyperbola(d: f64, t0: f64, t1: f64, turn: f64) -> (Surface, Curve2, Point3) {
+        use scx_curve::{Curve, Hyperbola, OnChart};
+        let (sin, cos) = scx_num::fmath::sin_cos(turn);
+        let v = |x: f64, y: f64, z: f64| Vec3::new(x, y * cos - z * sin, y * sin + z * cos);
+        let p = |x: f64, y: f64, z: f64| Point3::ORIGIN + v(x, y, z);
+        let k = 400.0 / 1.5;
+        let axis = Frame::new(Point3::ORIGIN, v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap();
+        let cone = Surface::Cone(
+            scx_surface::Cone::new(
+                axis,
+                Length::from_mm(398.0),
+                scx_num::fmath::atan(k),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let apex = p(0.0, 0.0, -398.0 / k);
+        let frame = Frame::new(p(d, 0.0, -398.0 / k), v(1.0, 0.0, 0.0), v(0.0, 0.0, 1.0)).unwrap();
+        let h = Curve::Hyperbola(
+            Hyperbola::new(
+                frame,
+                Length::from_mm(d / k),
+                Length::from_mm(d),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let chart = cone.chart().unwrap();
+        let ends = [chart.inverse(h.point(t0)), chart.inverse(h.point(t1))];
+        let pc = OnChart::new(h, chart, Extent1d::new(t0, t1).unwrap(), ends).unwrap();
+        (cone, Curve2::OnChart(Arc::new(pc)), apex)
+    }
+
+    /// PF4239: a corner join's mitre hyperbola on a nearly flat cone (half-angle 89.8
+    /// degrees), 0.0657 off its apex and never nearer it than 5.4, is proved off the pole,
+    /// in the cone's own frame and turned 0.31 rad about x. Turned, the chart of the 3-D
+    /// curve's box no longer hugs the curve: 0.055 wide in `v` over a piece 0.05 long, 7 of
+    /// radius at slope 267, so only pieces under 0.01 in `t` cleared and the halving gave
+    /// up at its cap, a refusal read as a pass through the apex (`PoleNotVertex` at `t`
+    /// 6.17). The same hyperbola 1e-7 off the apex, over `t = 0`, passes it.
+    #[test]
+    fn a_hyperbola_off_a_flat_cones_apex_is_proved_clear_of_it() {
+        let zone = 1e-5;
+        for turn in [0.0, 0.31] {
+            let (cone, far, apex) = flat_cone_hyperbola(0.065_658_096_802_906, 5.1, 9.4, turn);
+            assert!(
+                poles(&cone)
+                    .iter()
+                    .flatten()
+                    .any(|p| p.point.distance(apex) < 1e-12)
+            );
+            let nearest = (0..=1000)
+                .map(|i| {
+                    dist(
+                        cone.point(far.point(5.1 + 4.3 * f64::from(i) / 1000.0)),
+                        apex,
+                    )
+                })
+                .fold(f64::INFINITY, f64::min);
+            assert!(nearest > 5.0, "{turn}: {nearest}");
+            assert_eq!(pole_pass(&cone, apex, zone, &far, 5.1, 9.4), None, "{turn}");
+            let (cone, near, apex) = flat_cone_hyperbola(1e-7, -1.0, 1.0, turn);
+            assert!(
+                pole_pass(&cone, apex, zone, &near, -1.0, 1.0).is_some(),
+                "{turn}"
+            );
+        }
     }
 
     /// The degree one patch on `c`: its corners at (0, 0), (0, 1), (1, 0) and (1, 1).

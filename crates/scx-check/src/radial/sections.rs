@@ -610,6 +610,22 @@ pub(super) struct Cut {
     pub(super) section: Section,
     pub(super) scale: f64,
     pub(super) curve: Option<SectionCurve>,
+    /// How far the face may stand from the surface `section` cuts anywhere along the edge
+    /// (a surface of revolution whose axis stands off a circle edge's: [`revolved_section`]);
+    /// it joins the pair bound as a curve's deviation does. `0` for a line edge's sections.
+    pub(super) off: f64,
+}
+
+/// The side a section's tangent leaves on, from the fin's leaving direction `leave` in the
+/// frame `e1`, `e2`: `+1` along it, `-1` against it, `None` where the tangent lies within 60
+/// degrees of square to it (or `leave` has no length in the plane).
+fn side_of(leave: Vec3, e1: Vec3, e2: Vec3) -> Option<impl Fn(Vec2) -> Option<f64>> {
+    let b2 = Vec2::new(leave.dot(e1), leave.dot(e2));
+    let bl = b2.length();
+    (bl.partial_cmp(&0.0) == Some(Ordering::Greater)).then_some(move |tangent: Vec2| {
+        let along = tangent.dot(b2) / bl;
+        (along.abs() >= 0.5).then_some(along.signum())
+    })
 }
 
 /// The circle of radius `r` about `centre` read as a section (its foot the point nearest
@@ -641,20 +657,13 @@ pub(super) fn section(
     leave: Vec3,
     uv: Point2,
 ) -> Option<Cut> {
-    let b2 = Vec2::new(leave.dot(e1), leave.dot(e2));
-    let bl = b2.length();
-    if bl.partial_cmp(&0.0) != Some(Ordering::Greater) {
-        return None;
-    }
-    let side = |tangent: Vec2| {
-        let along = tangent.dot(b2) / bl;
-        (along.abs() >= 0.5).then_some(along.signum())
-    };
+    let side = side_of(leave, e1, e2)?;
     let exact = |section, scale| {
         Some(Cut {
             section,
             scale,
             curve: None,
+            off: 0.0,
         })
     };
     match surface {
@@ -704,6 +713,119 @@ pub(super) fn section(
         },
         _ => None,
     }
+}
+
+/// A circle edge's axis: a point of it, its unit direction, and the edge point's distance
+/// from it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Axis {
+    o: Point3,
+    a: Vec3,
+    rho: f64,
+}
+
+/// The section of `surface` by the plane through the circle edge's point `p` and its axis
+/// (square to the edge), in the frame `e1` (away from the axis), `e2` (along it), where the
+/// surface is one of revolution about that axis: a plane square to it, a cylinder, cone,
+/// sphere or torus about it. Its section is then the same at every point of the circle, a
+/// line or a circle, as a line edge's plane and cylinder sections are (so the tie is read as
+/// theirs is). The surface's own axis may lean off the edge's by [`AXIS_LEAN`] and stand off
+/// it; how far that moves the surface off the one revolved about the edge's axis, near the
+/// circle, is [`Cut::off`]. `None` for any other surface, or a leaving direction that does
+/// not lie along the section.
+pub(super) fn revolved_section(
+    surface: &Surface,
+    p: Point3,
+    axis: Axis,
+    [_, e1, e2]: [Vec3; 3],
+    leave: Vec3,
+) -> Option<Cut> {
+    let side = side_of(leave, e1, e2)?;
+    let Axis { o, a, rho } = axis;
+    // How far the surface turned about its own axis (through `os` along the unit `z`) stands
+    // off the one turned about the edge's, within `reach` of `os`: their lean over the reach,
+    // and the axes' offset at `os` (none for a plane, turned about every line along its
+    // normal).
+    let lean = |z: Vec3, reach: f64| -> Option<f64> {
+        let lean = z.cross(a).length();
+        (lean <= AXIS_LEAN).then_some(lean * reach)
+    };
+    let off = |os: Point3, z: Vec3, reach: f64| -> Option<f64> {
+        Some((os - o).cross(a).length() + lean(z, reach)?)
+    };
+    // The reach over which the surface is read: from its origin out to the circle and round
+    // it, at most the origin's distance from `p` and the circle's diameter.
+    let reach = |os: Point3| os.distance(p) + 2.0 * rho;
+    // A point of the axis (or `radius` out from it, in the plane) in the frame.
+    let at = |q: Point3, radius: f64| Vec2::new(radius - rho, e2.dot(q - p));
+    let line = |through: Vec2, d: Vec2| -> Option<Section> {
+        let d = *d.normalized()?;
+        let n = Vec2::new(-d.y, d.x);
+        let c = n.dot(through);
+        Some(Section::Line {
+            n,
+            c,
+            foot: c * n,
+            dir: side(d)? * d,
+        })
+    };
+    let (section, scale, off) = match surface {
+        Surface::Plane(plane) => {
+            let frame = plane.frame();
+            let (n3, os) = (frame.z().as_vec(), frame.origin());
+            let off = lean(n3, reach(os))?;
+            let n = Vec2::new(n3.dot(e1), n3.dot(e2));
+            let section = line(at(os, rho), Vec2::new(n.y, -n.x))?;
+            (section, max_dimension(os), off)
+        }
+        Surface::Cylinder(cyl) => {
+            let frame = cyl.frame();
+            let (z, os) = (frame.z().as_vec(), frame.origin());
+            let r = cyl.radius().mm().abs();
+            let off = off(os, z, reach(os) + r)?;
+            let section = line(at(os, r), Vec2::new(0.0, 1.0))?;
+            (section, max_dimension(os) + r, off)
+        }
+        Surface::Cone(cone) => {
+            let frame = cone.frame();
+            let (z, os) = (frame.z().as_vec(), frame.origin());
+            let r = cone.radius().mm().abs();
+            let apex = cone.pole().point;
+            if r.partial_cmp(&0.0) != Some(Ordering::Greater) {
+                return None;
+            }
+            let off = off(os, z, reach(os).max(reach(apex)) + r)?;
+            let (base, tip) = (at(os, r), at(apex, 0.0));
+            let section = line(tip, base - tip)?;
+            (section, max_dimension(os).max(max_dimension(apex)) + r, off)
+        }
+        Surface::Sphere(ball) => {
+            let frame = ball.frame();
+            let os = frame.origin();
+            let r = ball.radius().mm().abs();
+            // A sphere is turned about every line through its centre.
+            let off = (os - o).cross(a).length();
+            (circle(at(os, 0.0), r, side)?, max_dimension(os) + r, off)
+        }
+        Surface::Torus(ring) => {
+            let frame = ring.frame();
+            let (z, os) = (frame.z().as_vec(), frame.origin());
+            let (big, r) = (ring.major().mm().abs(), ring.minor().mm().abs());
+            let off = off(os, z, reach(os) + big + r)?;
+            (
+                circle(at(os, big), r, side)?,
+                max_dimension(os) + big + r,
+                off,
+            )
+        }
+        _ => return None,
+    };
+    off.is_finite().then_some(Cut {
+        section,
+        scale,
+        curve: None,
+        off,
+    })
 }
 
 /// The section of a NURBS surface that is an extrusion along `t` (to [`AXIS_LEAN`], as a
@@ -815,6 +937,7 @@ fn curve_section(
             side: leaving,
             off: off + spread,
         }),
+        off: 0.0,
     })
 }
 
@@ -1016,13 +1139,16 @@ pub(super) fn read(
         .fold(0.0_f64, |m, s| m.max(s.foot().length()));
     let cap = sections.iter().fold(free - far, |m, s| m.min(s.max_step()));
     let curves = cuts.iter().any(|c| c.curve.is_some());
+    // How far a face may stand from its section elsewhere along the edge (a revolved
+    // surface's axis off a circle edge's), the pair's two together.
+    let off = cuts.iter().fold(0.0_f64, |m, c| m.max(c.off));
     // Planes and cylinders are read once; with a curve this read sets the stretch only.
-    let first = read_within(&sections, sizes, pairs, cap, reach, contact, 0.0)?;
+    let first = read_within(&sections, sizes, pairs, cap, reach, contact, 2.0 * off)?;
     if !curves {
         return Some(first);
     }
     let stretch = 2.0 * first.1;
-    let (mut most, mut cover) = (0.0_f64, cap);
+    let (mut most, mut cover) = (off, cap);
     for cut in cuts {
         if let Some(curve) = &cut.curve {
             let (e, covered) = deviation(&cut.section, curve, stretch, reach)?;
@@ -1072,21 +1198,33 @@ pub(super) fn tie_angles(
     zone: f64,
     contact: Length,
 ) -> Option<Vec<f64>> {
-    if !matches!(w.curve, Curve::Line(_)) {
-        return None;
-    }
     let s = 0.5 * (w.lo + w.hi);
     let p = w.curve.point(s);
     let tan = w.curve.tangent_dir(s, Approach::Above)?.as_vec();
-    // The pin's frame: the axis least along the edge, crossed with it.
-    let helper = if tan.x.abs() <= tan.y.abs() && tan.x.abs() <= tan.z.abs() {
-        Vec3::new(1.0, 0.0, 0.0)
-    } else if tan.y.abs() <= tan.z.abs() {
-        Vec3::new(0.0, 1.0, 0.0)
-    } else {
-        Vec3::new(0.0, 0.0, 1.0)
+    let (e1, axis) = match w.curve {
+        Curve::Line(_) => {
+            // The pin's frame: the axis least along the edge, crossed with it.
+            let helper = if tan.x.abs() <= tan.y.abs() && tan.x.abs() <= tan.z.abs() {
+                Vec3::new(1.0, 0.0, 0.0)
+            } else if tan.y.abs() <= tan.z.abs() {
+                Vec3::new(0.0, 1.0, 0.0)
+            } else {
+                Vec3::new(0.0, 0.0, 1.0)
+            };
+            (tan.cross(helper).normalized()?.as_vec(), None)
+        }
+        // A circle's faces are read in the plane through its axis, `e1` away from the axis
+        // (PF3797, not the pin's: it reads these by WR-540's sampled directions).
+        Curve::Circle(c) => {
+            let (o, a) = (c.frame().origin(), c.frame().z().as_vec());
+            let w = p - o;
+            let radial = w - a * a.dot(w);
+            let rho = radial.length();
+            let e1 = radial.normalized()?.as_vec();
+            (e1, Some(Axis { o, a, rho }))
+        }
+        _ => return None,
     };
-    let e1 = tan.cross(helper).normalized()?.as_vec();
     let e2 = tan.cross(e1);
     let mut cuts = Vec::with_capacity(w.legs.len());
     let mut size = max_dimension(p);
@@ -1094,7 +1232,10 @@ pub(super) fn tie_angles(
         let uv = leg.pc.point(s);
         let n = leg.surface.normal(uv, [Approach::Above; 2])?.as_vec();
         let leave = n.cross(tan) * leg.sense.lo;
-        let cut = section(leg.surface, p, [tan, e1, e2], leave, uv)?;
+        let cut = match axis {
+            None => section(leg.surface, p, [tan, e1, e2], leave, uv)?,
+            Some(axis) => revolved_section(leg.surface, p, axis, [tan, e1, e2], leave)?,
+        };
         size = size.max(cut.scale);
         cuts.push(cut);
     }
@@ -1545,5 +1686,151 @@ mod tests {
             let (err, _) = deviation(&cut.section, curve, 0.02, 1e-9).unwrap();
             assert!(err >= bound && err < 1e-8 + bound, "{err:e} {bound:e}");
         }
+    }
+
+    /// A circle edge of radius 20 about `z` at height 10, read at `(-20, 0, 10)`: `e1 = -x`
+    /// (away from the axis), `e2 = tan x e1 = -z`.
+    fn ring_frame() -> (Point3, Axis, [Vec3; 3]) {
+        let p = Point3::new(-20.0, 0.0, 10.0);
+        let axis = Axis {
+            o: Point3::new(0.0, 0.0, 10.0),
+            a: Vec3::new(0.0, 0.0, 1.0),
+            rho: 20.0,
+        };
+        let frame = [
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, -1.0),
+        ];
+        (p, axis, frame)
+    }
+
+    fn frame_at(o: [f64; 3], z: Vec3) -> scx_num::frame::Frame {
+        let x = if z.x.abs() < 0.5 {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        };
+        scx_num::frame::Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap()
+    }
+
+    fn up() -> Vec3 {
+        Vec3::new(0.0, 0.0, 1.0)
+    }
+
+    /// The faces of revolution about a circle edge's axis are read in the plane through the
+    /// axis: a plane square to it and a cylinder about it as lines, a torus and a sphere about
+    /// it as circles, each the same all round the circle (PF3797).
+    #[test]
+    fn a_circle_edges_faces_of_revolution_are_read_in_the_plane_through_its_axis() {
+        use scx_num::frame::Sense;
+        use scx_surface::{Cone, Cylinder, Plane, Sphere, Torus};
+        let (p, axis, frame) = ring_frame();
+        let mm = Length::from_mm;
+        let inward = Vec3::new(1.0, 0.0, 0.0);
+        let down = Vec3::new(0.0, 0.0, -1.0);
+        // The slab's top, its origin at a corner far off the axis: the line `y = 0`.
+        let top = Surface::Plane(Plane::new(frame_at([-50.0, -50.0, 10.0], up())));
+        let cut = revolved_section(&top, p, axis, frame, inward).unwrap();
+        assert_eq!(cut.off, 0.0);
+        let Section::Line { n, c, dir, .. } = cut.section else {
+            panic!("{:?}", cut.section);
+        };
+        assert!(n.x == 0.0 && c == 0.0 && dir == Vec2::new(-1.0, 0.0));
+        // The cylinder of radius 20 about z: the line `x = 0`, leaving down (`+e2`).
+        let wall = Cylinder::new(frame_at([0.0; 3], up()), mm(20.0), Sense::Forward).unwrap();
+        let cut = revolved_section(&Surface::Cylinder(wall), p, axis, frame, down).unwrap();
+        let Section::Line { n, c, dir, .. } = cut.section else {
+            panic!("{:?}", cut.section);
+        };
+        assert!(n.y == 0.0 && c == 0.0 && dir == Vec2::new(0.0, 1.0));
+        // The torus R 20, r 5 standing on the top: its tube's circle about `(0, -5)`, above.
+        let t = Torus::new(
+            frame_at([0.0, 0.0, 15.0], up()),
+            mm(20.0),
+            mm(5.0),
+            Sense::Forward,
+        );
+        let cut = revolved_section(&Surface::Torus(t.unwrap()), p, axis, frame, inward).unwrap();
+        let Section::Circle { centre, r, .. } = cut.section else {
+            panic!("{:?}", cut.section);
+        };
+        assert!(centre == Vec2::new(0.0, -5.0) && r == 5.0 && cut.off == 0.0);
+        // The ball of radius 20 about the circle's centre: its great circle about `(-20, 0)`.
+        let ball = Sphere::new(frame_at([0.0, 0.0, 10.0], up()), mm(20.0), Sense::Forward);
+        let cut = revolved_section(&Surface::Sphere(ball.unwrap()), p, axis, frame, down);
+        let Section::Circle { centre, r, .. } = cut.unwrap().section else {
+            panic!("not a circle");
+        };
+        assert!(centre == Vec2::new(-20.0, 0.0) && r == 20.0);
+        // A cone through the circle: the line through `P` and its apex.
+        let cone = Cone::new(
+            frame_at([0.0, 0.0, 10.0], up()),
+            mm(20.0),
+            -0.5,
+            Sense::Forward,
+        );
+        let cone = cone.unwrap();
+        let apex = cone.pole().point;
+        let cut = revolved_section(&Surface::Cone(cone), p, axis, frame, down).unwrap();
+        let tip = Vec2::new(-20.0, -(apex.z - 10.0));
+        assert!(cut.section.gap(Vec2::new(0.0, 0.0)).abs() < 1e-12);
+        assert!(cut.section.gap(tip).abs() < 1e-12, "{:?}", cut.section);
+    }
+
+    /// A face turned about another axis is not read: a cylinder leaning past [`AXIS_LEAN`],
+    /// or a plane not square to the axis. A torus about a parallel axis a hair off is read
+    /// with that offset carried as the pair bound.
+    #[test]
+    fn a_face_not_turned_about_the_circles_axis_is_not_read() {
+        use scx_num::frame::Sense;
+        use scx_surface::{Cylinder, Plane, Torus};
+        let (p, axis, frame) = ring_frame();
+        let mm = Length::from_mm;
+        let lean = Vec3::new(1e-6, 0.0, 1.0).normalized().unwrap().as_vec();
+        let wall = Cylinder::new(frame_at([0.0; 3], lean), mm(20.0), Sense::Forward).unwrap();
+        let down = Vec3::new(0.0, 0.0, -1.0);
+        assert!(revolved_section(&Surface::Cylinder(wall), p, axis, frame, down).is_none());
+        let tilted = Surface::Plane(Plane::new(frame_at([-20.0, 0.0, 10.0], lean)));
+        let inward = Vec3::new(1.0, 0.0, 0.0);
+        assert!(revolved_section(&tilted, p, axis, frame, inward).is_none());
+        let t = Torus::new(
+            frame_at([1e-7, 0.0, 15.0], up()),
+            mm(20.0),
+            mm(5.0),
+            Sense::Forward,
+        );
+        let cut = revolved_section(&Surface::Torus(t.unwrap()), p, axis, frame, inward).unwrap();
+        assert!((cut.off - 1e-7).abs() < 1e-15, "{}", cut.off);
+    }
+
+    /// The torus lying on the slab: the four fins round the touch circle (the torus leaving
+    /// outward, the slab's ring, its disc, the torus inward) are read past the band, the
+    /// torus's points above the top (`-e2`), each tied pair parting the way the torus bends.
+    #[test]
+    fn a_torus_on_a_plane_along_a_circle_is_read_past_its_band() {
+        use scx_num::frame::Sense;
+        use scx_surface::{Plane, Torus};
+        let (p, axis, frame) = ring_frame();
+        let mm = Length::from_mm;
+        let (inward, outward) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0));
+        let top = Surface::Plane(Plane::new(frame_at([-50.0, -50.0, 10.0], up())));
+        let t = Torus::new(
+            frame_at([0.0, 0.0, 15.0], up()),
+            mm(20.0),
+            mm(5.0),
+            Sense::Forward,
+        );
+        let t = Surface::Torus(t.unwrap());
+        let cuts: Vec<Cut> = [(&t, outward), (&top, outward), (&top, inward), (&t, inward)]
+            .into_iter()
+            .map(|(s, leave)| revolved_section(s, p, axis, frame, leave).unwrap())
+            .collect();
+        let pairs = [(0, 1, true), (1, 2, false), (2, 3, true), (3, 0, false)]
+            .map(|(a, b, tangent)| Sector { a, b, tangent });
+        let (sections, sigma) = read(&cuts, 70.0, &pairs, 29.0, L, Length::from_mm(1e-5)).unwrap();
+        let q: Vec<Vec2> = sections.iter().map(|x| x.point(sigma)).collect();
+        assert!(q[0].y < 0.0 && q[3].y < 0.0 && q[1].y == 0.0 && q[2].y == 0.0);
+        assert!(q[0].x > 0.0 && q[1].x > 0.0 && q[2].x < 0.0 && q[3].x < 0.0);
     }
 }

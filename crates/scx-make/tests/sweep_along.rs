@@ -347,7 +347,9 @@ fn oriented(orientation: Orientation, twist: f64) -> PathFrame {
 
 /// A parallel square (half-width 5) moved along a slanted line rising 40: every section
 /// is the square in a plane `z = c`, so the volume is Cavalieri's, `100 * 40`, whichever
-/// way the profile's plane faces and however it twists about its normal (PF1044).
+/// way the profile's plane faces and however it twists about its normal (PF1044). Untwisted
+/// it is the pin's linear sweep (PF4240): the walls are planes, not procedural; twisted they
+/// are the procedural walls.
 #[test]
 fn a_parallel_square_along_a_slanted_line_is_the_oblique_prism() {
     let slant = path(&[Piece::Line {
@@ -369,7 +371,15 @@ fn a_parallel_square_along_a_slanted_line_is_the_oblique_prism() {
         .unwrap();
         let b = &made.body;
         assert_closed(b);
-        assert_eq!(procedural_faces(b), 4);
+        let planes = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .count();
+        if twist == 0.0 {
+            assert_eq!((procedural_faces(b), planes), (0, 6));
+        } else {
+            assert_eq!((procedural_faces(b), planes), (4, 2));
+        }
         assert_eq!(made.faces.walls[0][0].len(), 4);
         assert_near(measure(b).volume, 4000.0, "volume");
     }

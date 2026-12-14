@@ -3365,6 +3365,75 @@ pub(crate) fn record_plane_run(
     Ok(true)
 }
 
+/// Where a writer found the draft's `edge` off `surface`, `on`'s operand face, by `miss`
+/// within the coincidence of the two ([`met`]): its distance from the surface, certified as
+/// the loops writer searches it (to a 64th of the `zone`, carried on to the bound's own
+/// resolution where the bracket straddles the coincidence or the zone, PF3550, so a gap a
+/// hair past the zone is not recorded a 64th of it wider), recorded as its accuracy where
+/// that is proved within the coincidence too ([`Build::write_loops`], PF606), a straight run
+/// along a plane as [`record_plane_run`] reads it. The larger of that bound and `miss`, the
+/// writer's own rounded reading, so the writer's next reading is within it. Whether it was.
+// perf: one certified curve-surface gap, only for an edge a writer refused off its face.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_off(
+    ops: Operands<'_>,
+    draft: &mut Draft,
+    (edge, miss): (EdgeId, f64),
+    surface: &Surface,
+    (operand, f): (scx_brep::Operand, FaceId),
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let within = met(ops, draft, edge, operand, f);
+    if miss.is_nan() || miss > within {
+        return Ok(false);
+    }
+    if record_plane_run(draft, edge, miss, surface, within)? {
+        return Ok(true);
+    }
+    let shape = draft.edge(edge).map(|v| v.geometry().shape.clone());
+    let Some(EdgeShape::Curve { curve, interval }) = shape else {
+        return Ok(false);
+    };
+    let scale = [interval.min(), interval.max()]
+        .map(|t| curve.point(t))
+        .iter()
+        .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+        .fold(0.0, f64::max);
+    let bound = Aim::bound_at(within, scale, surface, zone / 64.0);
+    let straddles = |b: Bracket, at: f64| b.lower() <= at && b.upper() > at;
+    let gap = match curve_surface_gap_then(
+        &curve,
+        &interval,
+        surface,
+        Aim::Width(zone / 64.0),
+        bound.unwrap_or(Aim::Against(within)),
+        |b| straddles(b, within) || (bound.is_some() && straddles(b, zone)),
+        budget,
+        stop,
+    ) {
+        Ok((first, Some(then))) => Bracket::new(
+            first.lower().max(then.lower()),
+            first.upper().min(then.upper()),
+        ),
+        Ok((first, None)) => Some(first),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => return Err(BooleanError::Cancelled),
+        Err(GapError::Undecided { reached, .. }) => Some(reached),
+        Err(_) => None,
+    };
+    match gap {
+        Some(g) if g.exceeds(within) == Some(false) => {
+            record_gap(draft, edge, g.upper().max(miss))?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// Whether the surfaces `surf` at `uv` (each side's own) are proved within `reach` of each
 /// other: the two points' certified boxes ([`Surface::box_over`] of each uv) are no farther
 /// apart, at their farthest, than `reach`, enclosed in intervals rounded outward (PF3455).

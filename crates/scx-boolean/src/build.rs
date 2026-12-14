@@ -70,6 +70,7 @@ mod handles;
 mod lens;
 mod run_on;
 mod wafer;
+mod wedge;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
 pub(crate) const SAME_UV: f64 = 1e-7;
@@ -170,8 +171,11 @@ pub(crate) fn loses(
 /// seam case already gives (75 BO31 as built): where the line lies no longer decides the
 /// outcome. `false` where the slit has no such place (both ends on `p`'s boundary, an end
 /// it passes twice, a closed `e`) or no exact pcurve on `p`: the contact is then refused.
+#[allow(clippy::too_many_arguments)]
 fn slit(
     m: &mut Imprint,
+    ops: Operands<'_>,
+    (side, of): (Side, FaceId),
     e: EdgeId,
     p: FaceId,
     doc: Document,
@@ -191,6 +195,7 @@ fn slit(
     let mid = curve.point(0.5 * (interval.min() + interval.max()));
     let face = m.draft.face(p).ok_or_else(defect)?;
     let surface = face.surface().clone();
+    let domain = face.uv_box();
     let periods = {
         let d = surface.domain();
         [d.u.period(), d.v.period()]
@@ -222,7 +227,36 @@ fn slit(
     // span is proved within the edge's reach plus the zone, as [`crate::imprint::certified`]
     // accepts a fit.
     let loops = [seq.to_vec()];
-    let mut written = match m.draft.exact_loops(&surface, &loops, &doc) {
+    // A contact the writer finds off the face past its reach, within the coincidence of the
+    // two (the line's distance from the face, the tolerance, and the rounding of a copy far
+    // from the origin: 1.0000016e-5 off a cylinder side by side with another, turned and
+    // moved 1e5 away), records its certified distance from the face as the loops writer
+    // records any such edge ([`crate::imprint::record_off`], PF606), and is written again,
+    // once: the fit below then takes it within that reach, as it takes the copy at the origin.
+    let mut recorded = false;
+    let first = loop {
+        match m.draft.exact_loops(&surface, &loops, &doc) {
+            Err(PcurveWriteError::OffSurface { edge, miss, .. }) if edge == e && !recorded => {
+                let zone = doc.resolution().zone().mm();
+                let on = (side.operand(), of);
+                if !crate::imprint::record_off(
+                    ops,
+                    &mut m.draft,
+                    (e, miss),
+                    &surface,
+                    on,
+                    zone,
+                    budget,
+                    stop,
+                )? {
+                    return Ok(false);
+                }
+                recorded = true;
+            }
+            got => break got,
+        }
+    };
+    let mut written = match first {
         Ok(w) => w,
         Err(PcurveWriteError::NeedsFit { .. }) => {
             match m
@@ -250,7 +284,10 @@ fn slit(
     // Where the slit's uv must start: the arriving use's end, or for a loop alone the
     // face's own uv of the contact's middle.
     let (want, got) = if let Some((l, i)) = at {
-        let u = face
+        let u = m
+            .draft
+            .face(p)
+            .ok_or_else(defect)?
             .record()
             .loops
             .get(l)
@@ -258,7 +295,6 @@ fn slit(
             .ok_or_else(defect)?;
         (use_end(u, true), lr.uses.first().map(|u| use_end(u, false)))
     } else {
-        let domain = face.uv_box();
         let uv = surface
             .invert(mid, None, domain.as_ref(), budget, stop)
             .map_err(|_| defect())?
@@ -612,6 +648,12 @@ fn selected(
             partners.insert(f, p);
         }
     }
+    // PF4210: an operand's corner wedge under the resolution lying on the other's face is
+    // gone from it ([`wedge`]): its walls and lenses leave, the other's pieces in its place
+    // are out of it.
+    let wedges = wedge::find(ops, &m, cls, ops.a.resolution().zone().mm());
+    // A spur folded at a wedge's end is that wedge's, recorded with it.
+    m.spurs.retain(|(ends, _, _)| !wedges.ends.contains(ends));
     // PF2783: each lone piece lying on a face of the other side, and each strip, read before
     // the selection removes it: where it is a side of a film, its vertices and its area.
     // A strip's pair of pieces ([`Classes::strips`]) is asked the same way, at `a`'s piece.
@@ -621,6 +663,10 @@ fn selected(
     });
     let mut lone_pieces = Vec::new();
     for (f, g) in cls.lying.iter().map(|(&f, &g)| (f, g)).chain(strips) {
+        // A wedge's wall is no film's side: the wedge is recorded on its own.
+        if wedges.gone.contains(&f) || wedges.out.contains_key(&f) {
+            continue;
+        }
         let (Some(&(side, of)), Some(face)) = (cls.owner.get(&f), m.draft.face(f)) else {
             continue;
         };
@@ -712,7 +758,12 @@ fn selected(
             ((t.side, t.edge), Place::Ball(mid, 0.5 * t.at.distance(v)))
         })
         .collect();
-    let mut recorded: Vec<([FaceId; 2], Place)> = Vec::new();
+    // PF4210: a wedge's record holds its pairs of faces (`wedge`).
+    let mut recorded: Vec<([FaceId; 2], Place)> = wedges
+        .pairs
+        .iter()
+        .map(|(pair, walls)| (*pair, Place::Pieces(walls.clone())))
+        .collect();
     // Each piece's box, read before the selection removes any, where a shortened edge's
     // record may be held by a record naming it (PF3794): the pieces of the edge's faces and
     // of the faces its crossings lie on.
@@ -892,9 +943,14 @@ fn selected(
         .collect();
     let a_gives: BTreeSet<FaceId> = b_stands.values().map(|&(pa, _)| pa).collect();
     for (&f, &(side, of)) in order.chain(lone_last) {
-        let c = match exact.get(&f) {
-            Some(&c) => c,
-            None => cls.class.get(&f).copied().ok_or_else(defect)?,
+        if wedges.gone.contains(&f) {
+            m.draft.remove_face(f);
+            continue;
+        }
+        let out_of_wedge = wedges.out.get(&f).copied();
+        let c = match (out_of_wedge, exact.get(&f)) {
+            (Some(c), _) | (None, Some(&c)) => c,
+            (None, None) => cls.class.get(&f).copied().ok_or_else(defect)?,
         };
         // A sheet's piece (PF2252): no material side to add the tool on; kept by the cell
         // it lies in.
@@ -919,7 +975,7 @@ fn selected(
             continue;
         }
         let back = material_back(ops.of(side), of)?;
-        let sides = match (cls.lying.get(&f), c) {
+        let sides = match (cls.lying.get(&f).filter(|_| out_of_wedge.is_none()), c) {
             (Some(&g), Class::On { same }) if side == Side::B => match partners.get(&f) {
                 Some(p) => {
                     let partner = Partner {
@@ -1042,7 +1098,10 @@ fn selected(
     // voids opened, a gap between two solids closed), where no piece of the pair on either
     // face is kept: each piece left out is named, and the result records the film's area
     // and its bound on the volume.
-    let mut warnings: Vec<Warning> = Vec::new();
+    let mut warnings: Vec<Warning> = wedges.warnings;
+    for r in wedges.removed {
+        m.draft.note_removed(r);
+    }
     let solid_alone = [Membership::A, Membership::B].map(|x| (rule.solid)(x));
     for copies in &parted {
         if let Some((piece, how, area)) = copies.removed(|p| kept.contains_key(&p), solid_alone) {
@@ -1337,6 +1396,10 @@ fn selected(
         if !pieces.is_empty() && pieces.iter().all(named) {
             continue;
         }
+        // PF4210: the solid read lost between a wedge's faces is the wedge, recorded.
+        if wedges.pairs.iter().any(|(pair, _)| pair == faces) {
+            continue;
+        }
         recorded.push((*faces, Place::Pieces(pieces.clone())));
         let pieces: Vec<FaceId> = pieces.into_iter().filter(|p| !named(p)).collect();
         let area = [ops.a.face(faces[0]), ops.b.face(faces[1])]
@@ -1559,7 +1622,7 @@ fn selected(
             let (Some(p), true) = (lose, other_along) else {
                 continue;
             };
-            if !slit(&mut m, e, p, doc, budget, stop)? {
+            if !slit(&mut m, ops, (side, of), e, p, doc, budget, stop)? {
                 return lost(of);
             }
             slits.push((e, p, of, side));
@@ -1596,7 +1659,7 @@ fn selected(
             continue;
         }
         if let Some(p) = loses(&m, e, other, l.face, budget, stop)? {
-            if !slit(&mut m, e, p, doc, budget, stop)? {
+            if !slit(&mut m, ops, (other, l.face), e, p, doc, budget, stop)? {
                 return lost(l.face);
             }
             slits.push((e, p, l.face, other));
@@ -3447,45 +3510,8 @@ fn drop_lenses(
     stop: &Stop,
 ) -> Result<(), BooleanError> {
     let zone = doc.resolution().zone().mm();
-    let line = |m: &Imprint, e: EdgeId| match m.draft.edge(e).map(|v| (v.ends(), v.shape())) {
-        Some((
-            ends,
-            Some(EdgeShape::Curve {
-                curve: Curve::Line(l),
-                ..
-            }),
-        )) => Some((ends, *l)),
-        _ => None,
-    };
-    let lens = |m: &Imprint, f: FaceId| -> Option<([EdgeId; 2], f64, f64)> {
-        let face = m.draft.face(f)?;
-        let [l] = face.record().loops.as_slice() else {
-            return None;
-        };
-        let [a, b] = l.uses.as_slice() else {
-            return None;
-        };
-        if a.edge == b.edge || a.sense != b.sense.reversed() {
-            return None;
-        }
-        let ((ea, la), (eb, lb)) = (line(m, a.edge)?, line(m, b.edge)?);
-        if ea != eb {
-            return None;
-        }
-        let at = ea.map(|v| m.draft.vertex(v).map(scx_brep::Vertex::point));
-        let [Some(p), Some(q)] = at else {
-            return None;
-        };
-        let off = |x: Point3, l: &scx_curve::Line| {
-            let d = l.direction().normalized()?.as_vec();
-            let v = x - l.origin();
-            Some((v - d * v.dot(d)).length())
-        };
-        let width = [p, q]
-            .into_iter()
-            .map(|x| Some(off(x, &la)? + off(x, &lb)?))
-            .try_fold(0.0_f64, |w, x| Some(w.max(x?)))?;
-        (width < zone).then(|| ([a.edge, b.edge], p.distance(q) * width, width))
+    let lens = |m: &Imprint, f: FaceId| {
+        wedge::lens_of(m, f, zone).map(|(e, length, width)| (e, length * width, width))
     };
     let found: Vec<(FaceId, [EdgeId; 2], f64, f64)> = kept
         .keys()

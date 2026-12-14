@@ -25,7 +25,9 @@
 //! turn into one of the plane's halves inside the face's `u`, and each curve shown inside the
 //! plane's extent grown by the tolerance by its control points (halved where they stand out,
 //! [`f64::MANTISSA_DIGITS`] levels at most). A turn outside the face's `u` is not answered:
-//! the face is clipped to its `u` to the rounding, as every closed form clips to its extents.
+//! the face is clipped to its `u` to the rounding, as every closed form clips to its extents;
+//! a turn past the face's end by no more than the angle the half-plane is known to (the
+//! rounding over the farthest control point's distance from the axis) is the end's.
 //! `None` for any other pair (the general intersector's, as before).
 
 use std::sync::Arc;
@@ -78,6 +80,20 @@ pub(super) fn section(
         return None;
     }
     let g = r.half_plane(&generator, slack)?;
+    // PF3544: `g` is read off the generator's farthest control point, so its direction is
+    // known only to `slack` over that point's distance from the axis, and the turns into the
+    // plane's halves only to that angle (`spin`): a shallow lens across a bend's axis, its
+    // farthest point a hair from it, turned in a tilted frame, read its turn past the face's
+    // end at the plane by that and was left to the general intersector.
+    let far = generator
+        .points()
+        .iter()
+        .map(|&p| {
+            let w = Point3::from_array(p) - o;
+            (w - a * w.dot(a)).length()
+        })
+        .fold(0.0, f64::max);
+    let spin = slack / far;
     let e = n.cross(a).normalized()?.as_vec();
     let ve = se.y_interval().intersect(r.range())?;
     let ue = se.x_interval();
@@ -88,10 +104,13 @@ pub(super) fn section(
     let mut curves = Vec::new();
     for half in [e, -e] {
         let turn = r.turn_to(g, half);
-        let Some(u) = Revolution::turn_within(turn, ue) else {
+        let grown = Extent1d::new(ue.min() - spin, ue.max() + spin)?;
+        let Some(u) = Revolution::turn_within(turn, ue)
+            .or_else(|| Revolution::turn_within(turn, grown).map(|u| u.clamp(ue.min(), ue.max())))
+        else {
             continue;
         };
-        let turned = r.turned_curve(&generator, turn)?;
+        let turned = r.turned_curve(&generator, u)?;
         if !inside(&turned, ve, pe, tol, &local) {
             return None;
         }

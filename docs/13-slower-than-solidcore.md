@@ -1790,3 +1790,19 @@ Main refused all six after the same Boolean (`ran_past` reads the Boolean's chan
 **Where the time goes** (perf, front r1.2): the crease region's Boolean, `B \ W` with `W` run on past both ends through the corner cylinders: interval NURBS evaluation in its certified curve hulls (`scx_curve::hull`, `Ivl` products) over half the op.
 
 **Ideas left:** a run-on cut nearer the body (the cut past the body's box makes `W` long and its meetings with the corner cylinders long curves), not measured.
+
+### A wrapped slot chamfered as deep as the slot (PF4220, scx-blend, 2026-12-06)
+
+The scx and pin runs are on different machines, so the ratio is approximate.
+- scx: `area-emboss-loop-1`, user-mode instructions on one pinned core, best of 3, release. The op alone is the chamfer run less the run that stops after the pocket and its floor edges.
+- solidcore 22ba5d37ce: the engine's `solid.chamfer` on the same sketch (`solid.emboss`, deboss 0.2), measured the same way on another machine. It is the command, so it holds a little more than the op.
+
+| Case | solidcore | scx main | scx | Ratio |
+|---|---|---|---|---|
+| chamfer 0.2 on the stadium slot's floor (cylinder r 22) | 11.81G built | 38.78G refused `Loop` | 32.70G built | 2.77 |
+
+The fix adds no work: the built cost is below main's refusal.
+
+**Where the time goes** (perf, scx): the round ends' blend nets on the wrapped (InVolume) walls. Over half the samples are series and interval products (`scx_surface::blend::net::ser`, `procedural::dual`, `Ivl` products), the certificate of the nets over the wall's procedural jets.
+
+**Ideas left:** none tried.
