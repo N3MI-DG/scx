@@ -504,8 +504,10 @@ const SQUARE_TO_LINE: f64 = 1e-6;
 /// point and a normal, `None` for a section in space. A section whose curve lies along one
 /// line (within `tol`, [`Curve::line_within`]) lies in every plane through that line, so the
 /// plane it was drawn in says nothing about the loft (it may hold a rail, which then never
-/// crosses it): it takes the plane through its line, at its middle, facing most nearly as the
-/// nearest section with a plane that is not straight faces, or along the loft (to the next
+/// crosses it): it takes the plane through its line (the chord between its ends, which a
+/// section straight only within `tol` bows off; the pin's goes through its middle, which
+/// agrees for a true line, PF3557; moved to the deepest foot on the section of a rail end past
+/// the chord on the loft's side, [`past_chord`]), facing most nearly as the nearest section with a plane that is not straight faces, or along the loft (to the next
 /// section's middle, the last from the one before) when there is none. A curved section's
 /// curve fixes its plane, which is kept as drawn; so is a straight one's where no facing
 /// turns square to its line past [`SQUARE_TO_LINE`]. A rail that runs in the plane taken is
@@ -536,10 +538,10 @@ fn met_planes(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Option<(Point3, Vec3)>>, LoftError> {
-    let lines: Vec<Option<Vec3>> = on
+    let lines: Vec<Option<(Point3, Vec3)>> = on
         .iter()
         .zip(curves)
-        .map(|(c, n)| c.line_within(n.domain(), tol).map(|(_, d)| d))
+        .map(|(c, n)| c.line_within(n.domain(), tol))
         .collect();
     let has_plane = |j: usize| sections.get(j).is_some_and(|s| s.plane.is_some());
     let curved = |j: usize| lines.get(j).is_some_and(Option::is_none) && has_plane(j);
@@ -554,6 +556,14 @@ fn met_planes(
             _ => centroid(c, j).map(Some),
         }
     };
+    let within = res.max(tol);
+    let to = Beside {
+        curves,
+        on,
+        rails,
+        within,
+        res,
+    };
     // Each section's plane, a straight one's turned (`met`), and the drawn plane of each that
     // turned it (`redrawn`).
     let mut redrawn = Vec::with_capacity(sections.len());
@@ -565,7 +575,7 @@ fn met_planes(
             continue;
         };
         let drawn = Some((origin, normal.as_vec()));
-        let Some(d) = lines.get(i).copied().flatten() else {
+        let Some((chord, d)) = lines.get(i).copied().flatten() else {
             met.push(drawn);
             redrawn.push(None);
             continue;
@@ -593,22 +603,20 @@ fn met_planes(
             .filter_map(|r| r.normalized().map(UnitVec3::as_vec))
             .map(|r| r - d * r.dot(d))
             .find(|n| n.length() > SQUARE_TO_LINE);
+        // The plane holds the chord (the section's ends, exactly), not the middle: a
+        // section straight only within `tol` has its middle off the chord, and a plane
+        // through it can miss a rail's end at the section's end (loft-review-1 R2, PF3557).
+        // For a true line the two agree. A rail meeting the section on the loft's side of
+        // the chord moves it to the rail's foot on the section (`past_chord`).
         if let Some(n) = square {
-            met.push(Some((mid, n)));
+            let at = past_chord(i, chord, n, tol, &to, budget, stop)?;
+            met.push(Some((at, n)));
             redrawn.push(drawn);
         } else {
             met.push(drawn);
             redrawn.push(None);
         }
     }
-    let within = res.max(tol);
-    let to = Beside {
-        curves,
-        on,
-        rails,
-        within,
-        res,
-    };
     for i in 0..sections.len() {
         let (Some(Some(drawn)), Some(Some(turn))) = (redrawn.get(i).copied(), met.get(i).copied())
         else {
@@ -626,6 +634,70 @@ fn met_planes(
         }
     }
     Ok(met)
+}
+
+/// The point the turned plane of the straight section `i` (normal `n`) goes through: its
+/// `chord`'s start, or the deepest point of the section on the loft's side of the chord where
+/// a rail ending past the chord meets it (PF3557, loft-chord-review-1 F1). A section straight
+/// only within the tolerance `tol` bows off its chord; a rail drawn to meet it at a point of a
+/// bow bulging toward the loft starts past the chord's plane and never crosses it, so the
+/// plane stands at that point instead, and the rail's end lies on it.
+///
+/// A rail end counts where it lies past the chord by more than the resolution (one within it
+/// meets the plane already, [`meeting_at`]) and within the reach of the section
+/// ([`Beside::within`], read by one inversion). The plane goes to the end's foot on the
+/// section, never to the end itself: an end standing off the section toward the loft (still
+/// within reach) would carry the plane off the section, and every other rail, met at the
+/// section's ends, would then cross it about the move over the sine of its angle to the plane
+/// off the section, past the reach (loft-chord-review-2 F1). The plane so never stands past
+/// the section's own crest toward the loft, and a true line (every foot on the chord) never
+/// moves. Rails meeting only the section's ends keep the chord. A section between two (the
+/// loft on both sides, [`loft_side`]) keeps the chord: the rails run through it.
+fn past_chord(
+    i: usize,
+    chord: Point3,
+    n: Vec3,
+    tol: f64,
+    to: &Beside<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Point3, LoftError> {
+    let (Some(unit), Some(section)) = (n.normalized(), to.on.get(i)) else {
+        return Ok(chord);
+    };
+    let beside = |j: usize| to.curves.get(j).map(|c| point_at(c, 0.5));
+    let prev = i.checked_sub(1).and_then(beside).transpose()?;
+    let next = beside(i + 1).transpose()?;
+    let Some(along) = loft_side(prev, next, chord, unit) else {
+        return Ok(chord);
+    };
+    let toward = if along { unit.as_vec() } else { -unit.as_vec() };
+    // Every point of the section lies within `tol` of the chord's line (`line_within`) and
+    // `n` is square to it, so an end within the reach of the section stands no deeper than
+    // `tol + within`: a deeper end (every rail's far end) is not on this section.
+    let reach = tol + to.within;
+    let mut deepest = to.res;
+    let mut moved = false;
+    for end in to.rails.iter().filter_map(Rail::ends).flatten() {
+        let depth = (end - chord).dot(toward);
+        if depth <= deepest || depth > reach {
+            continue;
+        }
+        // perf: one inversion on the section per rail end standing past the chord (or the
+        // plane moved so far) by more than the resolution and within `reach` of it; none
+        // for rails met at the section's ends (PF3557).
+        let foot = nearest(section, end, budget, stop)?;
+        let at = (foot.point - chord).dot(toward);
+        if foot.distance <= to.within && at > deepest {
+            deepest = at;
+            moved = true;
+        }
+    }
+    Ok(if moved {
+        chord + toward * deepest
+    } else {
+        chord
+    })
 }
 
 /// What [`met_planes`] meets the rails with: the sections' `curves` on `[0, 1]` and `on` as
@@ -1149,7 +1221,7 @@ mod tests {
     }
 
     /// SolidCraft's `section_planes` (#4056): a straight section drawn on XZ takes the plane
-    /// through its line that the nearest curved section faces (x), through its middle; the
+    /// through its line that the nearest curved section faces (x), through its chord; the
     /// curved section keeps its plane; with every section straight, the straight ones face
     /// along the loft; a section in space stays in space.
     #[test]
@@ -1164,7 +1236,7 @@ mod tests {
         };
         let met = planes_of(&[straight(0.0), curved.clone()]);
         let (o, n) = met[0].unwrap();
-        assert!(o.distance(Point3::new(0.0, 0.0, 10.0)) < 1e-12, "{o:?}");
+        assert!(o.distance(Point3::ORIGIN) < 1e-12, "{o:?}");
         assert!((n - Vec3::X).length() < 1e-12, "{n:?}");
         assert_eq!(met[1], Some((curved.plane.unwrap().0, Vec3::X)));
         // Both straight, the second along y: each faces along the loft, square to its line.
@@ -1180,5 +1252,36 @@ mod tests {
         let mut space = straight(0.0);
         space.plane = None;
         assert_eq!(planes_of(&[space, curved])[0], None);
+    }
+
+    /// PF3557 (loft-review-1 R2): a section straight only within the tolerance (a quadratic
+    /// whose middle control point stands 0.8 of `tol` off its chord, bowing to -x) takes the
+    /// plane through its chord, so both its ends lie in the plane exactly; the plane through
+    /// its middle (the pin's) stands a third of the bow (in x) past them, and the rails that
+    /// start at the ends would stop short of it.
+    #[test]
+    fn a_nearly_straight_section_takes_the_plane_through_its_chord() {
+        let curved = CurveSection {
+            curve: line_through(&[[100.0, 0.0, 0.0], [100.0, 30.0, 5.0], [100.0, 40.0, 20.0]]),
+            plane: Some((Point3::new(100.0, 0.0, 0.0), UnitVec3::X)),
+        };
+        let bow = CurveSection {
+            curve: NurbsCurve::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                vec![[0.0, 0.0, 0.0], [-0.8e-3, 0.0, 10.0], [0.0, 0.0, 20.0]],
+                None,
+            )
+            .unwrap(),
+            plane: Some((Point3::ORIGIN, UnitVec3::Y)),
+        };
+        for given in [[bow.clone(), curved.clone()], [curved.clone(), bow.clone()]] {
+            let k = usize::from(given[0].plane != bow.plane);
+            let (o, n) = planes_of(&given)[k].unwrap();
+            assert!((n - Vec3::X).length() < 1e-12, "{n:?}");
+            for end in [Point3::ORIGIN, Point3::new(0.0, 0.0, 20.0)] {
+                let off = (end - o).dot(n);
+                assert!(off == 0.0, "end {end:?} stands {off} off the plane");
+            }
+        }
     }
 }
