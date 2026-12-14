@@ -1,4 +1,4 @@
-# pin 1dd23931a8531f6bbb430a43d1f5ac39ee9b6aba driver cdc65a18be86cead
+# pin 22ba5d37ce4c33bd1e109fc25ee869cf294da123 driver cdc65a18be86cead
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -95,7 +95,7 @@
 199-fillet-uses-up-end-face%233 0adbbb8813f949c1 built ok 4087d5f25b9ff7da ok
 20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane%2312 79029cbe3a259b75 built ok 40e842eb8522b5ad ok
 20450-two-chamfers-that-exactly-use-up-the-face-between-them%2336 48a663a5359de2ce built ok 40a3400000000001 ok
-20531-round-cone-end-meets-start-plane-of-10-degree-ring%233 83adf95fbc0c41d4 built ok 40a755f2aebcc04b ok
+20531-round-cone-end-meets-start-plane-of-10-degree-ring%233 83adf95fbc0c41d4 built ok 40a755f2aebcc048 ok
 20531-round-cone-end-meets-start-plane-of-30-degree-ring%233 06c44b415adde16c built ok 40c18536cb88aaa7 ok
 219-pattern-of-filleted-pockets%233 f42740076edf8686 built ok 411d24bd994b5aac ok
 21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076%232 790853423a9d23d3 refused too%20large:%20it%20builds%20at%20a%20Distance%20of%200.19401066341672707
@@ -189,7 +189,7 @@
 5129-fillet-concave-edge-where-cylinder-meets-block%233 651eb531987aaaff built ok 40b77c6a0cba11d5 ok
 5157-chamfer-bottom-loop-of-box-with-rounded-corners%233 6fc1cb52ea7d7798 built ok 40b6b922ba0eb448 ok
 5158-fillet-adjacent-plate-edges-as-thick-as-plate%233 b87d57a8aff9ade2 built ok 409a479d72d414b3 ok
-5158-fillet-round-just-past-a-10mm-face%233 d3d4738a4ea531ec built ok 40bbe3dffec3d809 ok
+5158-fillet-round-just-past-a-10mm-face%233 d3d4738a4ea531ec built ok 40bbe3dffec3d808 ok
 5181-two-distance-chamfer-runs-past-tapered-sides%233 b8affe72406aed18 built ok 4114789efefd3ca4 ok
 5236-fillet-cylinder-end-with-its-own-radius%233 fbf39fb9e55de856 built ok 40c05cca4adc62b0 ok
 5300-fillet-tube-rim-as-wide-as-its-wall%233 5a0684631a2ecc84 built ok 4092727d811dd8fc ok
