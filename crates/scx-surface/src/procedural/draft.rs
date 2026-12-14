@@ -623,7 +623,6 @@ fn fold(
             return Err(ProceduralError::SelfIntersecting {
                 at: Point2::new(um, v),
                 radius: c2 * c2.sqrt() / w.abs(),
-                owed: None,
             });
         }
         let room = um > u0 && um < u1;
@@ -636,6 +635,24 @@ fn fold(
         queue.push_back([um, u1]);
     }
     Ok(Fold::Clear)
+}
+
+/// The wall's point and partials to order 2 over every `(u, v)` in `uv`, certified, from the
+/// definition cut at its profile's breaks (the fit's own enclosures,
+/// [`crate::approximate::jet_of`]); `None` where a part is not enclosed.
+pub(super) fn defining_jet(wall: &DraftWall, uv: Extent2d) -> Option<crate::patch::Jet> {
+    let (lo, hi) = (uv.x_interval().min(), uv.x_interval().max());
+    let breaks = profile_breaks(&wall.profile)
+        .into_iter()
+        .filter(|&k| lo < k && k < hi)
+        .collect();
+    let source = Source {
+        wall,
+        over: uv,
+        breaks: [breaks, Vec::new()],
+        seams: [false, false],
+    };
+    crate::approximate::jet_of(&source, uv)
 }
 
 /// The definition over its domain, for [`approximate`].

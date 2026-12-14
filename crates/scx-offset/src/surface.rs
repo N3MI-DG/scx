@@ -247,18 +247,18 @@ pub(crate) fn offset_with(
 /// Whether `surface` moved by `d` folds over the face's box `regular`, there on the face's own
 /// part of it (`region`), nothing fitted ([`Offset::fold_on`]): the pin's fold test of each
 /// face before an offset is built (`refuse_singular_or_folding_offset`, WR-718). A fold proved
-/// is [`Part::Fold`] with the largest wall the pin's search reads (sampled,
-/// `Owed::FoldWall`); a check stopped undecided at its cap is no refusal here.
+/// is [`Part::Fold`] with the largest wall the fold check proves clear, to within `width`; a
+/// check stopped undecided at its cap is no refusal here.
 // The fold check alone, to name a refusal the sweep made (row `PF2686`).
 pub(crate) fn fold_on(
     surface: &Surface,
     d: Length,
-    regular: Extent2d,
-    region: &dyn FaceRegion,
+    (regular, region): (Extent2d, &dyn FaceRegion),
+    width: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), OffsetSurfaceError> {
-    Offset::fold_on(surface, d, (regular, region), budget, stop)
+    Offset::fold_on(surface, d, (regular, region), width, budget, stop)
         .map(|_| ())
         .map_err(|e| from_surface(OffsetError::Definition(e), d.mm()))
 }

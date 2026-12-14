@@ -595,23 +595,22 @@ pub enum OffsetError {
     Local(LocalError),
     /// The stop flag was set.
     Stopped,
-    /// The wall asked does not fit ([`crate::shell`]): `room` is the wall at or past which
-    /// the body's offset collapses or folds, so an upper bound on any wall that builds, not
-    /// the largest one that does. A wall short of it may still be refused (for a fold, the
+    /// The wall asked does not fit ([`crate::shell`]): `room` is the wall the body has room
+    /// for by its cause. A wall short of it may still be refused (for a fold, the
     /// continuation the meets need may be undefined at it:
-    /// [`OffsetError::ContinuationUndefined`]), and the pin's "largest wall that works" is
-    /// the same number. Where `room` is a fold's, a search over the face by the pin's method,
-    /// it is sampled ([`Owed::FoldWall`]). `face` is the face whose offset collapses first,
-    /// or `None` where the offsets of the faces miss each other as a whole (a convex body of
-    /// planes, read by the reach).
+    /// [`OffsetError::ContinuationUndefined`]). `face` is the face whose offset collapses
+    /// first, or `None` where the offsets of the faces miss each other as a whole (a convex
+    /// body of planes, read by the reach).
     WallTooThin {
         /// The face, where one face decides.
         face: Option<FaceId>,
         /// The wall the body has room for, by cause. Where a face's surface collapses, a wall
         /// that builds: its collapsing size left at two zones, a zone clear of the limit where
         /// the cavity is gone (`crate::shell`'s wall room, row PF3061). Where a face folds, the
-        /// wall at or past which it folds, unshifted: an upper bound on any wall that builds
-        /// (PF3342, sampled: [`Owed::FoldWall`]).
+        /// largest wall its fold check proves clear of folds, to within the approximation
+        /// tolerance (the pin's `certify_regular` sizing). Where the cavity vanished on a
+        /// route that measures no room, the largest wall whose shell was built by
+        /// `crate::shell`'s bisection (a larger one may fit).
         room: Length,
         /// The wall asked.
         asked: Length,

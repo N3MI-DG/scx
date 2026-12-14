@@ -240,7 +240,8 @@ pub use pcurve::{
 pub use plane::Plane;
 pub use procedural::{
     BlendSurface, Carry, Definition, DraftWall, Extrusion, FaceRegion, Fold, Generator, InVolume,
-    MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS, MeridianError,
+    MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS, MAX_WALL_PROBES,
+    MeridianError,
     Motion, NetProof, NetRevolution, NetScrew, Offset, OffsetProof, OffsetWritten, PathMotion,
     Place, Procedural, ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, Rail,
     RailPiece, Revolution, RevolvedError, RevolvedOffset, SCREW_RECOGNISED, Screw, ScrewLine,

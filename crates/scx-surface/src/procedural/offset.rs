@@ -43,11 +43,12 @@
 //! box (the base read in a dual of a dual, cut at its breaks) and bisects: a piece whose
 //! enclosures, natural or centred on its middle, are both above zero is clear; a piece whose
 //! middle cannot be proved clear even as a point is refused,
-//! [`ProceduralError::SelfIntersecting`] with that middle and the least radius of curvature
-//! on the offset's side over the box, by the pin's search (`largest_wall_among`): the fold is
-//! proved, the radius it names is sampled (`Owed::FoldWall`). Past [`MAX_FOLD_PIECES`] pieces
-//! the offset is [`OffsetProof::Unproven`] at the first piece left undecided. Whether the
-//! offset folds is decided without sampling.
+//! [`ProceduralError::SelfIntersecting`] with that middle and the largest wall that builds:
+//! the largest move on the same side the fold check itself proves clear over the box, by
+//! bisection of `(0, |d|)` to the aim ([`largest_wall`]; the pin's `certify_regular` sizing).
+//! Past [`MAX_FOLD_PIECES`] pieces the offset is [`OffsetProof::Unproven`] at the first piece
+//! left undecided. Whether the offset folds, and the wall it names, are decided without
+//! sampling.
 //!
 //! **A net base is asked the pin's test first** (row PF4321): `Phi`'s sign as one Bernstein
 //! polynomial per patch of the box, quartered where not proved
@@ -125,6 +126,12 @@ use crate::error::SurfaceError;
 /// centred enclosure decides a margin of one half only below about a hundredth of a turn:
 /// a quarter-turn square needs about 600 pieces, a whole torus about 16,000.
 pub const MAX_FOLD_PIECES: usize = 1 << 16;
+
+/// The most probes a bisection of `(0, |d|)` that sizes a refusal runs (a fold's wall,
+/// [`largest_wall`]; a shell's room): 64 halvings narrow it past the spacing of the doubles
+/// near any wall that is not far below `|d|` (the pin's `MAX_SIZING_PROBES`). Reached only
+/// for a width far below the move.
+pub const MAX_WALL_PROBES: usize = 64;
 
 /// The depth an offset's base is read at from the top.
 type Below = <Top as Depth>::Prev;
@@ -402,19 +409,27 @@ impl Offset {
     /// # Errors
     ///
     /// As [`Offset::new`]'s fold check: [`ProceduralError::NotFinite`],
-    /// [`ProceduralError::SelfIntersecting`] where the offset folds on the face (its
-    /// largest wall sampled, `Owed::FoldWall`), [`ProceduralError::NoNormal`], and the
-    /// budget and stop as [`ProceduralError::Fit`].
+    /// [`ProceduralError::SelfIntersecting`] where the offset folds on the face (the largest
+    /// wall it names proved to within `width`, a length in the model's units),
+    /// [`ProceduralError::NoNormal`], [`ProceduralError::Fit`] with [`ApproximateError::Aim`]
+    /// for a `width` not finite and positive, and the budget and stop as
+    /// [`ProceduralError::Fit`].
     pub fn fold_on(
         base: &Surface,
         distance: Length,
         (regular, region): (Extent2d, &dyn FaceRegion),
+        width: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Fold, ProceduralError> {
         let d = distance.mm();
         if !d.is_finite() {
             return Err(ProceduralError::NotFinite);
+        }
+        if !(width.is_finite() && width > 0.0) {
+            return Err(ProceduralError::Fit(ApproximateError::Aim {
+                within: width,
+            }));
         }
         let (lo, hi) = (regular.min(), regular.max());
         let finite = [lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite());
@@ -428,7 +443,7 @@ impl Offset {
             &poles,
             d,
             (regular, region),
-            MAX_FOLD_PIECES,
+            (MAX_FOLD_PIECES, width),
             budget,
             stop,
         )
@@ -465,7 +480,15 @@ impl Offset {
         let base = opened(base, &over);
         let seams = smooth_seams(&base, &over, d, aim)?;
         let poles = poles_of(&base);
-        let fold = fold(&base, &poles, d, (regular, region), cap, budget, stop)?;
+        let fold = fold(
+            &base,
+            &poles,
+            d,
+            (regular, region),
+            (cap, aim),
+            budget,
+            stop,
+        )?;
         // perf: one normal-cone pass over the fit box past the face (PF3139), at most +0.03%
         // on the margin cases measured under Prove (docs/research/88, "PF3139 as built"),
         // under Defer too since PF3365 ("PF3365 as built").
@@ -618,7 +641,7 @@ impl Offset {
             &poles,
             d,
             (over, &WholeBox),
-            MAX_FOLD_PIECES,
+            (MAX_FOLD_PIECES, aim),
             budget,
             stop,
         )?;
@@ -774,6 +797,13 @@ impl Offset {
     ///
     /// [`ProceduralError::Fit`] over the fit's refusals (a box not finite or with no width, a
     /// definition not finite on it).
+    /// The point and partials to order 2 over every `(u, v)` in `uv`, certified, from the
+    /// definition cut at its base's breaks (the fit's own enclosures, through the base's
+    /// partials, [`crate::approximate::jet_of`]); `None` where a part is not enclosed.
+    pub(crate) fn defining_jet(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
+        crate::approximate::jet_of(&Source::new(self.def(), uv), uv)
+    }
+
     pub(crate) fn fit_over(
         &self,
         over: Extent2d,
@@ -1433,14 +1463,11 @@ fn second<T: Trig>(base: &Surface, u: T, v: T) -> [[T; 3]; 5] {
     ]
 }
 
-/// The fold check's quantities over `(u, v)`: `(W^2, Phi, Psi)` and the mean-curvature
-/// numerator `E N' - 2 F M' + G L'` with `L' N' - M'^2` (module docs).
+/// The fold check's quantities over `(u, v)`: `(W^2, Phi, Psi)` (module docs).
 struct Shape<T> {
     w2: T,
     phi: T,
     psi: T,
-    mean: T,
-    gauss: T,
 }
 
 fn shape<T: Trig>(base: &Surface, d: f64, u: T, v: T) -> Shape<T> {
@@ -1579,8 +1606,6 @@ fn shape_of<T: Trig>([bu, bv, buu, buv, bvv]: [[T; 3]; 5], d: f64) -> Shape<T> {
         w2,
         phi: w2.sqr() - d * w * mean + d.sqr() * gauss,
         psi: w2 * w - d * mean / two,
-        mean,
-        gauss,
     }
 }
 
@@ -1637,9 +1662,93 @@ fn defined_past(
     }
 }
 
+/// What one fold check over a box found ([`check`]); a fold's wall is sized by [`fold`].
+enum Check {
+    /// Both factors `1 - k d` are proved positive over the box.
+    Clear,
+    /// The check stopped at its cap with the piece around `at` undecided.
+    Undecided { at: Point2 },
+    /// A factor is proved not positive at `at`, a piece's middle on the face.
+    Folds { at: Point2 },
+}
+
 /// The fold check over `over` (module docs): [`Fold::Clear`], [`Fold::Undecided`] past
 /// `cap` pieces ([`MAX_FOLD_PIECES`] from [`Offset::new`]), or
-/// [`ProceduralError::SelfIntersecting`].
+/// [`ProceduralError::SelfIntersecting`] naming the largest wall, proved to within `width`
+/// ([`largest_wall`]).
+fn fold(
+    base: &Surface,
+    poles: &[PoleFactor],
+    d: f64,
+    (over, region): (Extent2d, &dyn FaceRegion),
+    (cap, width): (usize, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Fold, ProceduralError> {
+    match check(base, poles, d, (over, region), cap, budget, stop)? {
+        Check::Clear => Ok(Fold::Clear),
+        Check::Undecided { at } => Ok(Fold::Undecided { at }),
+        Check::Folds { at } => Err(ProceduralError::SelfIntersecting {
+            at,
+            radius: largest_wall(base, poles, d, (over, region), (cap, width), budget, stop)?,
+        }),
+    }
+}
+
+/// The largest wall a fold of the offset by `d` leaves (the pin's `certify_regular` sizing,
+/// `offset/construction/sheets.rs`): the largest move `w` on `d`'s side that [`check`] itself
+/// proves clear over the face's part of the box, by bisection of `(0, |d|)`, `|d|` proved to
+/// fold. Clear is monotone in the move (both factors `1 - k w` positive at `w` are at every
+/// smaller move on that side), so a probe proved clear raises the lower end, and one that
+/// folds, or that the check leaves undecided at its cap, lowers the upper end; the bisection
+/// ends within `width`, after [`MAX_WALL_PROBES`] probes, or where the budget runs out, and
+/// names the lower end: a wall that builds, `0` where none was proved. Every move past the
+/// least radius of curvature on that side folds, so the wall is below it, within `width` of
+/// the least move not proved clear.
+///
+/// The check reads the base and the region only, never `d`'s sign but through `Phi` and
+/// `Psi`, so a probe refuses nothing the fold's own check passed (a pole at a corner).
+///
+/// # Errors
+///
+/// [`ProceduralError::Fit`] with [`ApproximateError::Stopped`] when stopped; any other
+/// refusal of a probe but the budget, which ends the sizing.
+// perf: refusal path only, at most MAX_WALL_PROBES fold checks.
+fn largest_wall(
+    base: &Surface,
+    poles: &[PoleFactor],
+    d: f64,
+    (over, region): (Extent2d, &dyn FaceRegion),
+    (cap, width): (usize, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, ProceduralError> {
+    let (mut lo, mut hi) = (0.0_f64, d.abs());
+    for _ in 0..MAX_WALL_PROBES {
+        let mid = lo + (hi - lo) / 2.0;
+        if hi - lo <= width || !(lo < mid && mid < hi) {
+            break;
+        }
+        match check(
+            base,
+            poles,
+            mid.copysign(d),
+            (over, region),
+            cap,
+            budget,
+            stop,
+        ) {
+            Ok(Check::Clear) => lo = mid,
+            Ok(Check::Folds { .. } | Check::Undecided { .. }) => hi = mid,
+            Err(ProceduralError::Fit(ApproximateError::Exhausted(_))) => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(lo)
+}
+
+/// One fold check over `over` (module docs): [`Check::Clear`], [`Check::Undecided`] past
+/// `cap` pieces, or [`Check::Folds`] at the first piece's middle proved to fold on the face.
 ///
 /// Over the face's part of the box only (`region`, the pin's `certify_regular_on`, #20961):
 /// a piece is placed against the face only once it is neither cleared nor proved to fold at
@@ -1648,7 +1757,7 @@ fn defined_past(
 /// whole, or [`FaceRegion::contains`]), and a piece the region cannot place is split as any
 /// undecided piece, so an unknown region only makes the test as strict as over the whole box.
 /// The corners' normals are read only at the corners of pieces not proved off the face.
-fn fold(
+fn check(
     base: &Surface,
     poles: &[PoleFactor],
     d: f64,
@@ -1656,7 +1765,7 @@ fn fold(
     cap: usize,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Fold, ProceduralError> {
+) -> Result<Check, ProceduralError> {
     let cuts = |axis, lo: f64, hi: f64, ext| {
         let mut c = vec![lo];
         c.extend(breaks(base, axis, ext));
@@ -1664,7 +1773,7 @@ fn fold(
         c
     };
     if clear_by_polynomial(base, d, over)? {
-        return Ok(Fold::Clear);
+        return Ok(Check::Clear);
     }
     let (lo, hi) = (over.min(), over.max());
     let cu = cuts(ParamAxis::U, lo.x, hi.x, over.x_interval());
@@ -1766,14 +1875,10 @@ fn fold(
                     if split(&mut queue, [u0, u1, v0, v1], false, pieces, cap) {
                         continue;
                     }
-                    return Ok(Fold::Undecided { at: mid });
+                    return Ok(Check::Undecided { at: mid });
                 }
             }
-            return Err(ProceduralError::SelfIntersecting {
-                at: mid,
-                radius: largest_wall(base, poles, d, (&cu, &cv), region, [um, vm]),
-                owed: Some(Owed::FoldWall),
-            });
+            return Ok(Check::Folds { at: mid });
         }
         if !region.is_whole() && place() == Place::Outside {
             continue;
@@ -1796,9 +1901,9 @@ fn fold(
                     .map_err(ProceduralError::Net)?
                     == Regularity::Regular
             {
-                return Ok(Fold::Clear);
+                return Ok(Check::Clear);
             }
-            return Ok(Fold::Undecided {
+            return Ok(Check::Undecided {
                 at: Point2::new(um, vm),
             });
         }
@@ -1810,7 +1915,7 @@ fn fold(
             usize::MAX,
         );
     }
-    Ok(Fold::Clear)
+    Ok(Check::Clear)
 }
 
 /// Whether a net base's offset by `d` is proved clear over the whole of `over` by the pin's
@@ -1867,163 +1972,6 @@ fn split(
         queue.push_back(([u0, u1, vm, v1], inside));
     }
     true
-}
-
-/// The radius `1 / k` of the largest principal curvature `k` on the offset's side (the sign
-/// of `d`) at `(u, v)`, on `pole`'s factor where one holds there; infinite where the surface
-/// bends away or its normal vanishes (the pin's `Derivatives::wall`, `sheets.rs`).
-fn wall(base: &Surface, pole: Option<&PoleFactor>, d: f64, u: f64, v: f64) -> f64 {
-    let s = pole.map_or_else(|| shape(base, d, u, v), |p| pole_shape(p, d, u, v));
-    if !(s.w2 > 0.0 && s.w2.is_finite()) {
-        return f64::INFINITY;
-    }
-    let w = s.w2.sqrt();
-    let h = s.mean / (2.0 * s.w2 * w);
-    let g = s.gauss / s.w2.sqr();
-    let r = (h * h - g).max(0.0).sqrt();
-    let k = if d >= 0.0 { h + r } else { r - h };
-    if k > 0.0 { 1.0 / k } else { f64::INFINITY }
-}
-
-/// The samples per side of a piece [`largest_wall`] reads: `0, 1/8, .., 1` (the pin's 9 x 9).
-const WALL_SAMPLES: u8 = 8;
-
-/// The steps of [`descend`]'s pattern search (the pin's 60), from a sixteenth of the piece.
-const DESCEND_STEPS: usize = 60;
-
-/// The largest wall a fold at `fold` leaves, named in its refusal: the least radius of
-/// curvature on the offset's side over the pieces `cuts` (the box cut at the base's breaks),
-/// read on a 9 x 9 grid per piece and then by a pattern search from the least sample
-/// ([`descend`]); where that is not below `|d|` (a bend that tightens to nothing between the
-/// samples), also the search from the fold's own point, whose radius is. The pin's
-/// `largest_wall_among`, `descend` and `wall_from` (`offset/construction/sheets.rs`, #26282).
-///
-/// Over the face's part of the box only (`region`, the pin's `largest_wall_on`, #20961): the
-/// pieces proved off the face are left out, and a sample or a search step counts only at a
-/// point on the face (its piece on the face whole, or [`FaceRegion::contains`]).
-///
-/// Sampled, as the pin's: the refusal is proved (the fold at `fold`), the room it names is
-/// the least radius the search reached, not a certified minimum
-/// (the refusal carries `Owed::FoldWall`).
-// perf: refusal path only, 81 shape readings per piece plus up to 480 for the two searches.
-fn largest_wall(
-    base: &Surface,
-    poles: &[PoleFactor],
-    d: f64,
-    (cu, cv): (&[f64], &[f64]),
-    region: &dyn FaceRegion,
-    fold: [f64; 2],
-) -> f64 {
-    // Each piece with whether it lies on the face whole; those proved off it left out.
-    let placed: Vec<([f64; 4], bool)> = cu
-        .windows(2)
-        .flat_map(|u| {
-            cv.windows(2).filter_map(move |v| match (u, v) {
-                ([u0, u1], [v0, v1]) => Some([*u0, *u1, *v0, *v1]),
-                _ => None,
-            })
-        })
-        .filter_map(|piece| match place_of(region, piece) {
-            Place::Outside => None,
-            place => Some((piece, place == Place::Inside)),
-        })
-        .collect();
-    let pieces = || placed.iter().map(|p| p.0);
-    let inside_of = |piece: [f64; 4]| placed.iter().any(|&(p, inside)| p == piece && inside);
-    // The radius at `(u, v)` of `piece`, infinite off the face.
-    let on_face = |inside: bool, u: f64, v: f64, r: f64| {
-        if inside || region.contains(Point2::new(u, v)) {
-            r
-        } else {
-            f64::INFINITY
-        }
-    };
-    let pole_of = |[u0, u1, v0, v1]: [f64; 4]| {
-        pole_at(
-            poles,
-            [Ivl::new(u0, u1), Ivl::new(v0, v1)],
-            [Approach::Above; 2],
-        )
-    };
-    let mut best: Option<(f64, [f64; 4], f64, f64)> = None;
-    for piece in pieces() {
-        let pole = pole_of(piece);
-        let inside = inside_of(piece);
-        let [u0, u1, v0, v1] = piece;
-        let mut here = (f64::INFINITY, 0.5, 0.5);
-        for a in 0..=WALL_SAMPLES {
-            for c in 0..=WALL_SAMPLES {
-                let (s, t) = (
-                    f64::from(a) / f64::from(WALL_SAMPLES),
-                    f64::from(c) / f64::from(WALL_SAMPLES),
-                );
-                let (u, v) = (u0 + s * (u1 - u0), v0 + t * (v1 - v0));
-                let r = wall(base, pole, d, u, v);
-                if r < here.0 && on_face(inside, u, v, r).is_finite() {
-                    here = (r, s, t);
-                }
-            }
-        }
-        if best.is_none_or(|b| here.0 < b.0) {
-            best = Some((here.0, piece, here.1, here.2));
-        }
-    }
-    // The piece holding `fold`, with the fold's local point there.
-    let from_fold = || {
-        let [u, v] = fold;
-        pieces()
-            .find(|&[u0, u1, v0, v1]| {
-                u0 < u1 && v0 < v1 && (u0..=u1).contains(&u) && (v0..=v1).contains(&v)
-            })
-            .map(|piece| {
-                let [u0, u1, v0, v1] = piece;
-                let (s, t) = ((u - u0) / (u1 - u0), (v - v0) / (v1 - v0));
-                let r = wall(base, pole_of(piece), d, u, v);
-                (r, piece, s, t)
-            })
-    };
-    // No sample bends that way: the search starts from the fold, a point that does.
-    if best.is_none_or(|b| !b.0.is_finite()) {
-        best = from_fold();
-    }
-    let search = |(r, piece, s, t): (f64, [f64; 4], f64, f64)| {
-        let inside = inside_of(piece);
-        descend(
-            |s, t| {
-                let [u0, u1, v0, v1] = piece;
-                let (u, v) = (u0 + s * (u1 - u0), v0 + t * (v1 - v0));
-                on_face(inside, u, v, wall(base, pole_of(piece), d, u, v))
-            },
-            (r, s, t),
-        )
-    };
-    let found = best.map_or(f64::INFINITY, search);
-    if found < d.abs() {
-        found
-    } else {
-        found.min(from_fold().map_or(f64::INFINITY, search))
-    }
-}
-
-/// The pattern search of [`largest_wall`] in one piece, its local `(s, t)` in `[0, 1]`, from
-/// the radius `r` at `(s, t)`: steps of a sixteenth along each local axis, halved where none
-/// lowers `wall`, [`DESCEND_STEPS`] times; the least radius reached (the pin's `descend`).
-fn descend(wall: impl Fn(f64, f64) -> f64, (mut r, mut s, mut t): (f64, f64, f64)) -> f64 {
-    let mut step = 1.0 / 16.0;
-    for _ in 0..DESCEND_STEPS {
-        let mut moved = false;
-        for (ds, dt) in [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)] {
-            let (s2, t2) = ((s + ds).clamp(0.0, 1.0), (t + dt).clamp(0.0, 1.0));
-            let r2 = wall(s2, t2);
-            if r2 < r {
-                (r, s, t, moved) = (r2, s2, t2, true);
-            }
-        }
-        if !moved {
-            step *= 0.5;
-        }
-    }
-    r
 }
 
 /// The knots of a NURBS base inside `over` across which its offset is not twice
