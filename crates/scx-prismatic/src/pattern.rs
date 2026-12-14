@@ -735,6 +735,7 @@ pub fn pattern(
     pattern: &Pattern<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Featured<Skip>, PatternError> {
+    let mark = cx.scratch.owed_mark();
     let zone = cx.doc.resolution().zone().mm();
     let maps = pattern.layout.maps(zone).map_err(params)?;
     let region = body
@@ -783,6 +784,9 @@ pub fn pattern(
     if done.changes.is_empty() {
         return Err(fail(Stage::Boolean, PatternCause::Misses));
     }
+    // the notes made building and reading the instances' tools are the result's (PF3476)
+    let mut done = done;
+    done.settle(cx.scratch, mark);
     let Done {
         body: result,
         changes,

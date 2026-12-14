@@ -66,7 +66,11 @@ use crate::tag::{SlotKind, Tag};
 ///   read rather than fitted again. Earlier versions wrote a path sweep as its definition
 ///   (`path`) or, placed, with its placed net (`placed_path`); both still read, so the
 ///   layout of what they wrote is the same.
-pub const FORMAT_VERSION: u16 = 17;
+/// - 18: adds a body's notes (`Brep::noted`, row PF3476): after the removed list, a list of
+///   the sampled decisions and retries the body's operations took, each a `note` tag
+///   (`sampled` or `decided`) and its `owed` kind, each once. The second version whose body
+///   layout differs: an earlier body has no list and reads with none.
+pub const FORMAT_VERSION: u16 = 18;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

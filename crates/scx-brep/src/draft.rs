@@ -29,6 +29,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_curve::Curve;
+use scx_num::cert::Basis;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
@@ -689,10 +690,31 @@ impl Draft {
     }
 
     /// Records every feature `body` left out ([`Brep::removed`]), in its order, after those
-    /// noted so far: an operation whose result is not a draft of `body` (built afresh, or a
-    /// draft of another operand) reads `body`, so its result answers for them too (PF2821).
-    pub fn carry_removed(&mut self, body: &Brep) {
+    /// noted so far, and every sampled decision and retry it notes ([`Brep::noted`]) the draft
+    /// does not hold yet: an operation whose result is not a draft of `body` (built afresh, or a
+    /// draft of another operand) reads `body`, so its result answers for them too (PF2821,
+    /// PF3476).
+    pub fn carry(&mut self, body: &Brep) {
         self.t.removed.extend_from_slice(body.removed());
+        for &n in body.noted() {
+            self.t.note(n);
+        }
+    }
+
+    /// The sampled decisions and retries noted so far, those of the body the draft was made
+    /// from first ([`Brep::noted`]).
+    #[must_use]
+    pub fn noted(&self) -> &[Basis] {
+        self.t.noted()
+    }
+
+    /// Records that the operation building this draft took a sampled decision or a retry, a
+    /// [`Basis::Decided`] or [`Basis::Sampled`] `note`, at body level: the finished body carries
+    /// it ([`Brep::noted`]) once. Any other basis is no such note and is not recorded. An
+    /// operation records its notes through its settle ([`crate::op::settle`]); this is for a
+    /// reader that rebuilds a body whose list was saved.
+    pub fn note(&mut self, note: Basis) {
+        self.t.note(note);
     }
 
     // Reading: the same views as a `Brep`'s, at the draft stage.

@@ -119074,3 +119074,57 @@ cut by it failed with Defect(Trace).
 
 retries: none. slow-downs: none on built cases; a refusal costs about 17M more than main's invalid
 build. sampled: none new. pin-shape: none. solidcore bugs: none new.
+## PF3476 design (12-06, area-nested-notes-1): notes are part of the result, the body's
+
+Research 105 R8 asks that an inner operation's sampled decisions (`Decided`) and retries
+(`Sampled` from `Scratch::owe`, `PinRetry`/`ScxRetry` and the ported pin methods noted at body
+level) reach the outermost result exactly once. 105 proposed a depth-0 settle (nested ops leave
+their notes in the scratch) with a body-level set as the fallback. Built here: the body-level set,
+because it makes the note part of the result value rather than of the scratch, and the
+depth rule has no clean place to live (the scratch cannot tell a nested op from the next top-level
+one, and an inner note's entity id names the inner body, which the outer one renumbers).
+
+- **`Brep::noted`** (tables, beside `removed`): every `Sampled` and `Decided` note settled on the
+  body or on a body it was made from, each once, in the order first noted. `Brep::owe` (the
+  settle) adds the note there besides placing it on its entity, and a finished operation
+  (`Done::new`, `Done::settle`, `op::settle`) adds every Sampled or Decided mark its result's
+  edge and vertex records show, in the pass `marked` makes anyway: a step that writes a record
+  on its draft itself (the march's decided sections, a retried trim) is noted too. Deferred
+  notes are not listed:
+  they are bounds a later proof discharges on the entity that carries them.
+- **It travels like `Brep::removed`:** a draft of the body copies it (every op that edits its
+  input, `Done::then`, replays feature after feature); a result built afresh or from several
+  bodies takes it with `Draft::carry` (the former `carry_removed`, which now carries both lists;
+  the Boolean's tool loop in `build.rs` calls it too).
+- **An op run inside another:** the scratch keeps a log of the notes settled since its last
+  `end_pass`; `OwedMark` records where it stood, and the outer op's settle (`record_owed`) adds
+  every note nested ops settled since its mark to its own result. So an inner result rebuilt,
+  cut away, built around afresh or set aside (a trial route) still marks the outer result.
+  `Scratch::take_owed` (a refused route dropped with its notes, scx-step's sheet fallback)
+  drops the log since the mark too.
+- **Warnings:** `op::marked` (every `Done::new`, every `Outcome::warnings` reading a body) keeps
+  the per-entity warnings read off the records and adds one warning on the outside region for
+  each note of `Brep::noted` no edge or vertex record shows; region-level Sampled/Decided
+  warnings are read off the body, never carried from a step's report, so each note is warned of
+  once. A note whose entity already owed another proof (dropped before: `Brep::owe` keeps one
+  owed proof per entity) is now warned of at body level.
+- **Saved:** scx-record format 17 writes the list after the removed list (`note` tag
+  `sampled`/`decided`, then the `owed` word); a repeat is non-canonical; older records read with
+  none. The cache key follows the format.
+- **Cost:** under Prove with no retry nothing is noted, the list is empty and `marked` reads
+  nothing more. A settle with notes pushes each to a short list (a contains scan, kinds are few).
+- **Outer ops that settle (audit of every nested call in the library crates):** a body derived
+  from an inner result keeps its notes by the draft; an operand keeps them by the Boolean's
+  `carry`. What was lost was an inner result read and set aside (a probe Boolean, a section read
+  for regions, a trial heal) under an op that did not settle. Those ops now take a mark at their
+  start and settle their result: the face delete (`delete_facing`, so every op built on it), the
+  stop at bodies, the prismatic cuts (pocket, extrude cut, hole, pattern), the cylinder emboss and
+  the shaft spline cuts. The finger joint places both plates' tools from one overlap, so each
+  plate takes the overlap's notes (`Done::note_all`) rather than the other plate's by a mark.
+  The import heal settles a kept heal on its body and drops a heal it sets aside with its notes
+  (`take_owed`). The sweeps, offsets and blends with such paths already settled under a mark.
+  `scx_brep::compound` carries every body's lists, not just the first's.
+- **Left as is:** a body a probe read decides only whether the op goes on (a refusal, or no
+  change); a note it made reaches the result only when the op's outermost settle runs, so an op
+  that neither settles nor is run inside one that does still leaves it in the scratch. After this
+  change every public op the audit found with such a path settles.

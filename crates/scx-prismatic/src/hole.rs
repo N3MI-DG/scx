@@ -353,8 +353,9 @@ fn profile(
 /// [`CutCause::Misses`]. [`FeatureError::Contract`](crate::FeatureError::Contract) when the
 /// result fails the contract.
 pub fn hole(body: &Brep, hole: &Hole, cx: &mut Cx<'_>) -> Result<Featured<NoItems>, CutError> {
+    let mark = cx.scratch.owed_mark();
     let t = tool(body, hole, cx)?;
-    subtract(Feature::Hole, body, &t, cx)
+    subtract(Feature::Hole, body, &t, mark, cx)
 }
 
 /// The hole's tool against `body`: the revolved profile, run on behind the datum plane as

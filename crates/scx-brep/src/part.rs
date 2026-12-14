@@ -608,8 +608,9 @@ impl UnionFind {
 
 /// Bodies apart from each other as one body: every region, shell, face, edge and vertex of
 /// each, the outsides made one. The first body keeps its ids; each body's [`IdMap`] says
-/// where its entities went. The caller vouches that the bodies are apart: nothing here looks
-/// at their geometry.
+/// where its entities went. Each body's removed features ([`Brep::removed`]) and notes
+/// ([`Brep::noted`]) are the compound's, in body order. The caller vouches that the bodies are
+/// apart: nothing here looks at their geometry.
 ///
 /// # Errors
 ///
@@ -628,6 +629,8 @@ pub fn compound(bodies: &[&Brep], doc: &Document) -> Result<(Brep, Vec<IdMap>), 
                 vertices: same(&b.tables().vertices),
             }
         } else {
+            // each body's removed features and notes are the compound's too (PF3476)
+            d.carry(b);
             append(&mut d, b)?
         });
     }

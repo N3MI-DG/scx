@@ -481,6 +481,24 @@ pub(crate) fn delete_facing(
     faces: &[FaceId],
     reach: &BTreeMap<FaceId, Length>,
     strict: bool,
+    rebuild: (Rebuild, &[(EdgeId, Rebuild)]),
+    facing: Facing,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Deleted>, bool), LocalError> {
+    // the notes of the operations run inside the closures (the trims' sections and splits,
+    // read and set aside) are the result's (row PF3476)
+    let mark = cx.scratch.owed_mark();
+    let (mut done, turned) = closed_facing(body, faces, reach, strict, rebuild, facing, cx)?;
+    done.settle(cx.scratch, mark);
+    Ok((done, turned))
+}
+
+/// [`delete_facing`] before its notes are settled.
+fn closed_facing(
+    body: &Brep,
+    faces: &[FaceId],
+    reach: &BTreeMap<FaceId, Length>,
+    strict: bool,
     (rebuild, loops): (Rebuild, &[(EdgeId, Rebuild)]),
     facing: Facing,
     cx: &mut Cx<'_>,

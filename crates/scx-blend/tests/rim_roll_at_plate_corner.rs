@@ -35,7 +35,7 @@ use core::f64::consts::PI;
 use scx_blend::{BlendAsk, InsertError, MadeBlend, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch, WarningKind};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
@@ -269,12 +269,19 @@ fn a_root_round_off_the_corner_rolls_on_its_rim_cut_by_the_plate_s_sides() {
         assert!((t.minor().mm() - r).abs() < 1e-12, "{t:?}");
         // the pin's 11 less its wall split at the cylinder's seam
         assert_eq!(out.faces().count(), 10, "h {h} r {r}");
-        // built by the roll's own cut, not the routed path after it (RD72)
+        // built by the roll's own cut, not the routed path after it (RD72, owed on an edge of
+        // the result); the split of the roll's region tool owes its own retry, cut away with
+        // the tool's edges, which the result states at body level (row PF3476)
         let retried = WarningKind::Sampled {
             owed: Owed::ScxRetry,
         };
         assert!(
-            !got.done.report.warnings.iter().any(|w| w.kind == retried),
+            !got.done
+                .report
+                .warnings
+                .iter()
+                .any(|w| w.kind == retried
+                    && matches!(w.entity, Entity::Edge(_) | Entity::Vertex(_))),
             "h {h} r {r}: {:?}",
             got.done.report.warnings
         );

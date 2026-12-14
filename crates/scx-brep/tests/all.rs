@@ -11,6 +11,7 @@ mod loop_area_crescent;
 mod loop_area_sign;
 mod loops_tp;
 mod need;
+mod nested_notes;
 mod pcurve;
 mod radial;
 mod sample_sites;

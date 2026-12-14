@@ -537,7 +537,7 @@ fn sheet(
     let mut draft = Draft::new();
     // A fresh draft: the operands' features left out are the result's too (PF2821).
     for body in operands {
-        draft.carry_removed(body);
+        draft.carry(body);
     }
     let surface = Surface::Plane(Plane::new(*frame));
     let mut vertices: BTreeMap<(u64, u64), VertexId> = BTreeMap::new();

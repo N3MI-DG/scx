@@ -801,7 +801,7 @@ impl Build<'_> {
             stop.check()?;
             // Sheet 0's features left out come with its draft; the others' are copied in
             // with their faces (PF2821).
-            self.draft.carry_removed(s);
+            self.draft.carry(s);
             let operand = Operand::from_raw(i as u32);
             let mut regions: BTreeMap<RegionId, RegionId> = BTreeMap::new();
             regions.insert(RegionId::OUTSIDE, RegionId::OUTSIDE);
