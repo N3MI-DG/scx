@@ -42,11 +42,17 @@
 //!   pieces, `D` keeps within the sum of the two edges' recorded accuracies on one side of
 //!   zero and ends clear on the other (`Pair::departs`, row `PF3041`: a round's sampled end
 //!   edge 7e-7 to the wrong side of the certified edge it leaves tangent);
-//! - read the same way in the frame turned a quarter about `T` (`N` along the normal), they
-//!   are clear: only the pieces' places in space decide a clear reading, and edges that
-//!   meet in space meet in either frame. Tried where the pieces lie further apart along the
-//!   normal than across it and cannot be read across (`Pair::clear_across`, row `PF3541`: a
-//!   spindle's meridians or a horn torus's rims leaving the axis in one plane through it);
+//! - read in the frame turned a quarter about `T` (`N` along the normal), `D` is clear of
+//!   zero, or monotone with one strict sign at both ends, or bends one way with both ends
+//!   strictly on the side it bends from: these say only that the pieces do not meet, so
+//!   they hold in any frame. The readings that bound a crossing's depth by `D` (a stop, a
+//!   dip) do not, as there `D` is the gap along the normal, not across the face: they are
+//!   taken only with `D` across the face (the search frame's window) so that the two gaps
+//!   together keep within the allowance, a stop only at a vertex both pieces share, and a
+//!   dip only with such a stop at one end.
+//!   Tried where the pieces lie further apart along the normal than across it and cannot be
+//!   read across (`Pair::clear_across`, row `PF3541`: a spindle's meridians or a horn
+//!   torus's rims leaving the axis in one plane through it);
 //! - `D` is clear of zero over the window, or is monotone with one sign at both ends;
 //! - `D` is monotone or bends one way, and the crossings that leaves are no deeper than the
 //!   allowance: the dip between two of them is within it (a tangent contact), or an edge
@@ -1031,17 +1037,49 @@ impl Pair<'_, '_> {
     }
 
     /// Whether the two pieces, read as graphs in the frame `g` (the search's frame turned so
-    /// that `y` runs along the surface's normal, [`Frame::across`]), are [`Look::Clear`]: the
-    /// rules of the module doc's **Clear** list ask only where the pieces lie in space, so they
-    /// hold in any frame over whose `x` both are graphs (row `PF3541`). Two edges a face
-    /// takes round opposite sides of a needle point lie in one plane through its axis, the
-    /// gap between them along the surface's normal and under the allowance: a spindle wall's
-    /// two meridians leaving its pole `2 sqrt(2 e / r)` apart, a horn torus wall's start and
-    /// end rims leaving the axis tangent. Read across the surface, `D` is zero to rounding and
-    /// halving ended at the precision; read along the normal, it is their gap.
+    /// that `y` runs along the surface's normal, [`Frame::across`]), are clear (row
+    /// `PF3541`). Two edges a face takes round opposite sides of a needle point lie in one
+    /// plane through its axis, the gap between them along the surface's normal and under the
+    /// allowance: a spindle wall's two meridians leaving its pole `2 sqrt(2 e / r)` apart, a
+    /// horn torus wall's start and end rims leaving the axis tangent. Read across the surface,
+    /// `D` is zero to rounding and halving ended at the precision; read along the normal, it
+    /// is their gap.
+    ///
+    /// `D` here is the gap along the normal, which on a face sloped across the edges is a
+    /// fraction of the gap across it, so of [`look`]'s readings only those that say the
+    /// pieces do not meet hold as they are: `D` clear of zero, monotone with one strict sign
+    /// at both ends, or bending one way with both ends strictly on the side it bends from.
+    /// The two that bound a crossing's depth by `D` (an edge ending within the allowance of
+    /// the other; a dip within it) bound nothing in the face, and are taken only with the gap
+    /// across the face too: `across`, `D` over the search frame's window, which has the same
+    /// origin and `x` (row `PF3541`, review). The bound: at each `x` of the window the two
+    /// pieces' points differ by `D` here along the normal and by at most `across` across the
+    /// face, so they are within `hypot(|D|, across)` of each other in space.
+    ///
+    /// - *A stop*: `D` monotone (or bending one way, the other end strictly on the side it
+    ///   bends from) has at most one zero, and from it to the stop `|D|` keeps within its
+    ///   value at the stop. Taken only where both pieces end there at a vertex their edges
+    ///   share and `hypot(|D|, across)` keeps within the end's allowance: the arms from a
+    ///   crossing to the vertex stay within it of each other, as [`look`]'s stop asks.
+    /// - *A dip*: `D` bending one way with both ends on the other side, its least value
+    ///   `m`. Taken only with one end a stop as above and `hypot(m, across)` within the
+    ///   allowance: between the stop and any zero `D` lies between `m` and its value at the
+    ///   stop (convexity), so the arms from a crossing back to the vertex stay within the
+    ///   end's allowance. A dip with no such stop bounds a loop only between two zeros of
+    ///   `D`, and here a crossing can sit at one tangential zero (two edges crossing in the
+    ///   face, both tangent to it, read along its normal), its arms leaving the window.
+    ///
+    /// A crossing deeper than the allowance across the face makes `across` pass it, so
+    /// neither reading clears it (`a_double_crossing_on_a_sloped_face_is_not_cleared_along_the_normal`).
     ///
     /// One unit for each of the two graphs.
-    fn clear_across(&self, g: Frame, (pa, pb): (&Piece, &Piece), budget: &mut Budget) -> bool {
+    fn clear_across(
+        &self,
+        g: Frame,
+        (pa, pb): (&Piece, &Piece),
+        across: f64,
+        budget: &mut Budget,
+    ) -> bool {
         let (a, b) = (self.a, self.b);
         if budget.charge(2).is_err() {
             return false;
@@ -1052,8 +1090,46 @@ impl Pair<'_, '_> {
         let Some(gb) = Graph::new(b, pb.lo, pb.hi, pb.ends, g) else {
             return false;
         };
-        Window::new(&ga, &gb)
-            .is_none_or(|w| matches!(look(&w, self.allowed, self.end), Look::Clear))
+        let Some(w) = Window::new(&ga, &gb) else {
+            return true;
+        };
+        if clear(w.all) {
+            return true;
+        }
+        // Which end of each edge's piece lies at the window's left or right.
+        let end_of = |e: [bool; 2], last: bool| {
+            let [first, other] = e;
+            if last { other } else { first }
+        };
+        let shared = |left: bool| {
+            let (ka, kb) = (left != ga.up, left != gb.up);
+            let [j0, j1] = self.joint;
+            end_of(pa.ends, ka) && end_of(pb.ends, kb) && end_of(if ka { j1 } else { j0 }, kb)
+        };
+        // Within `room` in space: `d` along the normal, at most `across` across the face.
+        let within = |d: f64, room: f64| {
+            let far = round_up(round_up(d * d) + round_up(across * across));
+            round_up(round_up(far.sqrt()) * (1.0 + FRAME)) <= room
+        };
+        let stops =
+            |(d, e): (Ivl, bool), left: bool| e && shared(left) && within(d.mag(), self.end);
+        let (l, r) = (w.left, w.right);
+        if clear(w.slope) {
+            let same = (l.0.lo > 0.0 && r.0.lo > 0.0) || (l.0.hi < 0.0 && r.0.hi < 0.0);
+            return same || stops(l, true) || stops(r, false);
+        }
+        w.bend.filter(|c| clear(*c)).is_some_and(|c| {
+            // Bends up: look at it upside down where it bends down.
+            let flip = |(d, e): (Ivl, bool)| if c.lo > 0.0 { (d, e) } else { (-d, e) };
+            let (l, r, all) = (flip(l), flip(r), if c.lo > 0.0 { w.all } else { -w.all });
+            let (below_l, below_r) = (l.0.hi < 0.0, r.0.hi < 0.0);
+            if (below_r && (below_l || stops(l, true))) || (below_l && stops(r, false)) {
+                return true;
+            }
+            let (stop_l, stop_r) = (stops(l, true), stops(r, false));
+            let (above_l, above_r) = (l.0.lo > 0.0 || stop_l, r.0.lo > 0.0 || stop_r);
+            (stop_l || stop_r) && above_l && above_r && within(-all.lo.min(0.0), self.allowed)
+        })
     }
 
     /// The most piece pairs this pair's search is cut into: [`PIECES`] for each run of the
@@ -1167,7 +1243,7 @@ impl Pair<'_, '_> {
                     // is taken, never a crossing).
                     Look::Cut
                         if (ga.z - gb.z).mid().abs() > w.all.mag()
-                            && self.clear_across(f.across(), (&pa, &pb), budget) =>
+                            && self.clear_across(f.across(), (&pa, &pb), w.all.mag(), budget) =>
                     {
                         continue;
                     }

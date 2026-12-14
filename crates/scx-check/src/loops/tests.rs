@@ -552,3 +552,112 @@ fn edges_crossing_along_the_normal_are_not_cleared() {
     let (found, open) = pair.search(&(a.whole(), b.whole()), &mut Budget::new(1 << 24));
     assert!(!found.is_empty() || open.is_some());
 }
+
+/// The degree-4 Bezier curve `x -> (x, y(x), z(x))` over `[lo, hi]`, each coordinate given by
+/// its power coefficients in `x`.
+fn quartic(c: [[f64; 5]; 3], lo: f64, hi: f64) -> Curve {
+    let w = hi - lo;
+    let binom =
+        |n: i32, k: i32| (0..k).fold(1.0, |acc, i| acc * f64::from(n - i) / f64::from(i + 1));
+    // The coefficients in `t`, `x = lo + w t`.
+    let in_t = |a: [f64; 5]| {
+        let mut out = [0.0; 5];
+        for (j, aj) in (0..5).zip(a) {
+            for k in 0..=j {
+                out[k as usize] += aj * binom(j, k) * fmath::powi(lo, j - k) * fmath::powi(w, k);
+            }
+        }
+        out
+    };
+    let ts = c.map(in_t);
+    let pts: Vec<[f64; 3]> = (0..5)
+        .map(|i| {
+            ts.map(|t| {
+                (0..=i)
+                    .map(|j| binom(i, j) / binom(4, j) * t[j as usize])
+                    .sum()
+            })
+        })
+        .collect();
+    let knots = KnotVector::new(4, vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::<3>::new(knots, pts, None).unwrap()))
+}
+
+/// Row `PF3541`, the reading along the normal (review): on the face `z = q x^2 + c (x + l) y`,
+/// sloped across the edges, the line `y = 0` over `[-0.1, 0.1]` and the parabola
+/// `y = k x^2 - dip` over `[-8, 0.1]` cross twice, at `+-sqrt(dip / k)`, the parabola dipping
+/// `dip` (more than the allowance 2e-5) across the line between. Along the normal that dip
+/// reads only about `c (x + l) dip`, within the allowance, so a dip or an edge's end read
+/// there would clear the pair. Searched in a frame whose normal is the face's at the
+/// parabola's middle, held for every piece: the crossings are found or left open, never
+/// cleared.
+#[test]
+fn a_double_crossing_on_a_sloped_face_is_not_cleared_along_the_normal() {
+    let (k, q, c, l, xa) = (0.3, 0.1, 0.05, 1.0, 8.0);
+    for dip in [3e-5, 5e-5] {
+        let ya = [-dip, 0.0, k, 0.0, 0.0];
+        let za = [-c * l * dip, -c * dip, q + c * l * k, c * k, 0.0];
+        let a = quartic([[0.0, 1.0, 0.0, 0.0, 0.0], ya, za], -xa, 0.1);
+        let b = quartic(
+            [[0.0, 1.0, 0.0, 0.0, 0.0], [0.0; 5], [0.0, 0.0, q, 0.0, 0.0]],
+            -0.1,
+            0.1,
+        );
+        // Both on the face.
+        let h = |p: Point3| q * p.x * p.x + c * (p.x + l) * p.y;
+        for t in [0.0, 0.3, 0.77, 1.0] {
+            let (p, r) = (a.point(t), b.point(t));
+            assert!((p.z - h(p)).abs() < 1e-12 && (r.z - h(r)).abs() < 1e-12);
+        }
+        let x = (0.1 - xa) / 2.0;
+        let up = Vec3::new(-(2.0 * q * x + c * (k * x * x - dip)), -(c * (x + l)), 1.0);
+        let mut d = Draft::new();
+        let v = d
+            .add_vertex(VertexRecord::new(Point3::new(9.0, 0.0, 0.0)))
+            .unwrap();
+        let w = d
+            .add_vertex(VertexRecord::new(Point3::new(-9.0, 0.0, 0.0)))
+            .unwrap();
+        let e = d.add_edge_pending([v, v]).unwrap();
+        let f = d.add_edge_pending([w, w]).unwrap();
+        let uv: &'static Curve2 = Box::leak(Box::new(Curve2::Line(
+            Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
+        )));
+        let bound = |id, end, curve: &'static Curve| Bound {
+            id,
+            curve,
+            spans: Rc::new(Spans::new(curve, 0.0, 1.0)),
+            uv: vec![(0, uv)],
+            lo: 0.0,
+            hi: 1.0,
+            ends: [end, end],
+            bx: Curve::enclose_over(curve, 0.0, 1.0),
+            reach: 1e-5,
+            stated: 1e-5,
+            smooth: smooth(curve, 0.0, 1.0),
+            stops: [false; 2],
+        };
+        let (a, b) = (
+            bound(e, v, Box::leak(Box::new(a))),
+            bound(f, w, Box::leak(Box::new(b))),
+        );
+        let surface = Surface::Plane(Plane::new(
+            Placed::new(Point3::new(0.0, 0.0, 0.0), up, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+        ));
+        let pair = Pair {
+            surface: &surface,
+            a: &a,
+            b: &b,
+            joint: FREE,
+            allowed: 2e-5,
+            same: 1e-5,
+            end: 2e-5,
+            slack: Some(2e-5),
+        };
+        let (found, open) = pair.search(&(a.whole(), b.whole()), &mut Budget::new(1 << 24));
+        assert!(
+            !found.is_empty() || open.is_some(),
+            "a dip of {dip} was cleared"
+        );
+    }
+}
