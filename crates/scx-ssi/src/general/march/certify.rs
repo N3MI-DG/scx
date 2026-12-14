@@ -1795,7 +1795,7 @@ impl March<'_, '_> {
     /// touch the section runs up into) included. The own wall of `a`'s strip.
     /// With the bound the caller needs of the span there: the tighter of the march's aim and
     /// the strips' ([`super::Along::aim`]).
-    fn walls_span(&self, a: &Vert, b: &Vert) -> Option<(usize, Option<f64>)> {
+    fn walls_span(&mut self, a: &Vert, b: &Vert) -> Option<(usize, Option<f64>)> {
         let (own, at_a) = self.strip_at(&a.uv)?;
         let (_, at_b) = self.strip_at(&b.uv)?;
         let aim = [self.aim, at_a, at_b]
