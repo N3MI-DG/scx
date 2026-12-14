@@ -31,10 +31,12 @@
 // the pin reported `BlendFailure::SectionDegenerate(SectionDegeneracy::NormalsAgree)`: the same
 // class (`Degenerate`), operation and inputs; the text names the pivot in place of the
 // blend's reading (a blend caller adds that). `OP` is station.rs's. The items are public
-// (`pub(crate)` at the pin; `Mat` and `smax` are private here). The tests take their `Result` from a
+// (`pub(crate)` at the pin; `smax` is private here). `solve4` and `inverse4` work on stack
+// arrays, not the pin's heap `Mat`, and `inverse4` eliminates once for its four columns (row
+// PF3955), bit for bit the pin's four solves. The tests take their `Result` from a
 // test alias over `NumError`. `Ivl`, `round_up`, `cmax` from `scx_num::interval`, `Ring`
-// from `scx_num::ring`, `TmN` from `scx_num::taylor_model`, `GnScalar` from
-// `scx_num::series`, `Vec3` from `scx_num::vector3d`. Results unchanged bit for bit wherever
+// from `scx_num::ring`, `TmN` from `scx_num::taylor_model`, `Vec3` from
+// `scx_num::vector3d`. Results unchanged bit for bit wherever
 // the pin proves a box; where it proves none, `krawczyk_region` may prove one.
 //! One Krawczyk step for a system of `N` equations in `N` unknowns, in rounded intervals, and
 //! the Newton root it is centred on (not upstream; moved from
@@ -79,7 +81,6 @@
 
 use scx_num::interval::{Ivl, cmax, round_up};
 use scx_num::ring::Ring;
-use scx_num::series::GnScalar;
 use scx_num::taylor_model::TmN;
 use scx_num::vector3d::Vec3;
 use scx_num::{NumError, NumFailure};
@@ -775,43 +776,72 @@ fn smax(a: f64, b: f64) -> f64 {
     if a > b { a } else { b }
 }
 
-/// A row-major matrix read and written by signed indices, as the fork's nested vectors
-/// are; an index outside it reads 0 and is not written (the fork's indices stay inside).
-#[derive(Clone, Debug)]
-struct Mat<T> {
-    cols: usize,
-    data: Vec<T>,
+/// `A` with `W - 4` right-hand sides beside it, reduced in place to the upper triangle by
+/// Gaussian elimination with partial pivoting (`sm_Solve4`'s forward pass, on every
+/// right-hand side at once: each column is reduced by the same multipliers in the same
+/// order as one solve reduces its own, so each is bit for bit that solve's).
+///
+/// # Errors
+///
+/// [`NumFailure::Singular`] where a pivot is at most `1e-13` of A's largest entry.
+fn eliminate4<const W: usize>(a: &mut [[f64; W]; 4]) -> Result<(), NumError> {
+    let mut scale = 0.0_f64;
+    for row in a.iter() {
+        for &x in row.iter().take(4) {
+            scale = smax(scale, x.abs());
+        }
+    }
+    let at = |a: &[[f64; W]; 4], i: usize, j: usize| {
+        a.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0.0)
+    };
+    for c in 0..4 {
+        let mut p = c;
+        for r in (c + 1)..4 {
+            if at(a, r, c).abs() > at(a, p, c).abs() {
+                p = r;
+            }
+        }
+        let pivot = at(a, p, c).abs();
+        let regular = pivot > 1.0e-13 * scale;
+        if !regular {
+            // "the blend's system is singular at a station (its faces' normals agree there)"
+            return Err(NumError::failed(
+                OP,
+                NumFailure::Singular { measure: pivot },
+            ));
+        }
+        a.swap(c, p);
+        let Some(&top) = a.get(c) else {
+            continue;
+        };
+        let lead = top.get(c).copied().unwrap_or(0.0);
+        for row in a.iter_mut().skip(c + 1) {
+            let m = row.get(c).copied().unwrap_or(0.0) / lead;
+            for (x, &y) in row.iter_mut().zip(&top).skip(c) {
+                *x -= m * y;
+            }
+        }
+    }
+    Ok(())
 }
 
-impl<T: GnScalar> Mat<T> {
-    fn zeros(rows: usize, cols: usize) -> Self {
-        Self {
-            cols,
-            data: vec![T::of(0.0); rows * cols],
+/// The solution of the upper triangle `a` (from [`eliminate4`]) for its right-hand side in
+/// column `4 + k`, by back substitution.
+fn back4<const W: usize>(a: &[[f64; W]; 4], k: usize) -> [f64; 4] {
+    let mut y = [0.0_f64; 4];
+    for c in (0..4).rev() {
+        let Some(row) = a.get(c) else {
+            continue;
+        };
+        let mut v = row.get(4 + k).copied().unwrap_or(0.0);
+        for (x, yj) in row.iter().zip(&y).take(4).skip(c + 1) {
+            v -= x * yj;
+        }
+        if let Some(yc) = y.get_mut(c) {
+            *yc = v / row.get(c).copied().unwrap_or(0.0);
         }
     }
-
-    fn index(&self, i: isize, j: isize) -> Option<usize> {
-        let i = usize::try_from(i).ok()?;
-        let j = usize::try_from(j).ok()?;
-        if j >= self.cols {
-            return None;
-        }
-        Some(i * self.cols + j)
-    }
-
-    fn at(&self, i: isize, j: isize) -> T {
-        self.index(i, j)
-            .and_then(|x| self.data.get(x))
-            .copied()
-            .unwrap_or_else(|| T::of(0.0))
-    }
-
-    fn set(&mut self, i: isize, j: isize, v: T) {
-        if let Some(x) = self.index(i, j).and_then(|x| self.data.get_mut(x)) {
-            *x = v;
-        }
-    }
+    y
 }
 
 /// `sm_Solve4`: solves `A y = b`, 4 x 4, by Gaussian elimination with partial pivoting.
@@ -823,73 +853,41 @@ impl<T: GnScalar> Mat<T> {
 /// there)").
 pub fn solve4(ca: &[[f64; 4]; 4], cb: &[f64; 4]) -> Result<[f64; 4], NumError> {
     // a[i][j], a[i][4] = b[i]
-    let mut a = Mat::<f64>::zeros(4, 5);
-    for (i, (ar, &b)) in ca.iter().zip(cb).enumerate() {
-        for (j, &x) in ar.iter().enumerate() {
-            a.set(i as isize, j as isize, x);
+    let mut a = [[0.0_f64; 5]; 4];
+    for ((row, ar), &b) in a.iter_mut().zip(ca).zip(cb) {
+        for (x, &y) in row.iter_mut().zip(ar) {
+            *x = y;
         }
-        a.set(i as isize, 4, b);
-    }
-    let mut scale = 0.0_f64;
-    for i in 0..4 {
-        for j in 0..4 {
-            scale = smax(scale, a.at(i, j).abs());
+        if let Some(x) = row.get_mut(4) {
+            *x = b;
         }
     }
-    for c in 0..4_isize {
-        let mut p = c;
-        for r in (c + 1)..4 {
-            if a.at(r, c).abs() > a.at(p, c).abs() {
-                p = r;
-            }
-        }
-        let regular = a.at(p, c).abs() > 1.0e-13 * scale;
-        if !regular {
-            // "the blend's system is singular at a station (its faces' normals agree there)"
-            return Err(NumError::failed(
-                OP,
-                NumFailure::Singular {
-                    measure: a.at(p, c).abs(),
-                },
-            ));
-        }
-        for j in 0..5 {
-            let t = a.at(c, j);
-            a.set(c, j, a.at(p, j));
-            a.set(p, j, t);
-        }
-        for r in (c + 1)..4 {
-            let m = a.at(r, c) / a.at(c, c);
-            for j in c..5 {
-                a.set(r, j, a.at(r, j) - m * a.at(c, j));
-            }
-        }
-    }
-    let mut y = Mat::<f64>::zeros(1, 4);
-    for c in (0..4_isize).rev() {
-        let mut v = a.at(c, 4);
-        for j in (c + 1)..4 {
-            v -= a.at(c, j) * y.at(0, j);
-        }
-        y.set(0, c, v / a.at(c, c));
-    }
-    Ok([y.at(0, 0), y.at(0, 1), y.at(0, 2), y.at(0, 3)])
+    eliminate4(&mut a)?;
+    Ok(back4(&a, 0))
 }
 
 /// `sm_Inverse4`: the inverse of a 4 x 4 matrix (the preconditioner; any approximation
-/// will do), column by column with [`solve4`].
+/// will do), column by column as [`solve4`] solves each: one elimination carries the four
+/// unit columns together (row `PF3955`: four solves, each with two heap matrices, were 9%
+/// of a fillet under Sample), bit for bit the four solves.
 ///
 /// # Errors
 ///
 /// Those of [`solve4`] (a singular matrix).
 pub fn inverse4(a: &[[f64; 4]; 4]) -> Result<[[f64; 4]; 4], NumError> {
+    let mut m = [[0.0_f64; 8]; 4];
+    for (i, (row, ar)) in m.iter_mut().zip(a).enumerate() {
+        for (x, &y) in row.iter_mut().zip(ar) {
+            *x = y;
+        }
+        if let Some(x) = row.get_mut(4 + i) {
+            *x = 1.0;
+        }
+    }
+    eliminate4(&mut m)?;
     let mut y = [[0.0_f64; 4]; 4];
     for j in 0..4 {
-        let mut e = [0.0_f64; 4];
-        if let Some(ej) = e.get_mut(j) {
-            *ej = 1.0;
-        }
-        let col = solve4(a, &e)?;
+        let col = back4(&m, j);
         for (row, &c) in y.iter_mut().zip(&col) {
             if let Some(x) = row.get_mut(j) {
                 *x = c;
@@ -1227,5 +1225,69 @@ mod tests {
         }
         m[5] = m[4];
         assert!(m.inverse_of_columns().is_none());
+    }
+
+    /// `inverse4`'s one elimination over its four unit columns is, bit for bit, `solve4` of
+    /// each (row PF3955): over matrices that pivot (small and zero leading entries) and a
+    /// spread of scales, each column of the inverse is the solve's, and the product is the
+    /// identity to rounding; a singular matrix is refused by both with the same pivot.
+    #[test]
+    #[allow(clippy::needless_range_loop)] // a matrix read by its indices
+    fn the_inverse_of_a_four_by_four_is_its_four_solves_bit_for_bit() {
+        const SCALES: [f64; 9] = [1e-4, 1e-3, 1e-2, 1e-1, 1.0, 1e1, 1e2, 1e3, 1e4];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        for k in 0..200_usize {
+            let scale = SCALES[k % 9];
+            let mut a = [[0.0_f64; 4]; 4];
+            for row in &mut a {
+                for x in row.iter_mut() {
+                    *x = next() * scale;
+                }
+            }
+            if k % 3 == 0 {
+                a[0][0] = 0.0;
+            }
+            if k % 5 == 0 {
+                a[1][1] = 1e-9 * scale;
+            }
+            let inv = inverse4(&a).unwrap();
+            for j in 0..4 {
+                let mut e = [0.0; 4];
+                e[j] = 1.0;
+                let col = solve4(&a, &e).unwrap();
+                for i in 0..4 {
+                    assert_eq!(
+                        inv[i][j].to_bits(),
+                        col[i].to_bits(),
+                        "matrix {k} ({i}, {j})"
+                    );
+                }
+            }
+            for i in 0..4 {
+                for j in 0..4 {
+                    let x: f64 = (0..4).map(|m| a[i][m] * inv[m][j]).sum();
+                    let want = if i == j { 1.0 } else { 0.0 };
+                    assert!((x - want).abs() < 1e-6, "matrix {k} ({i}, {j}): {x}");
+                }
+            }
+        }
+        let mut a = [
+            [1.0, 2.0, 3.0, 4.0],
+            [0.5, 1.0, 0.0, 2.0],
+            [0.0; 4],
+            [3.0, 1.0, 4.0, 1.0],
+        ];
+        a[2] = a[0];
+        let (Err(by_inverse), Err(by_solve)) = (inverse4(&a), solve4(&a, &[1.0, 0.0, 0.0, 0.0]))
+        else {
+            panic!("a singular matrix is refused");
+        };
+        assert_eq!(by_inverse, by_solve);
     }
 }

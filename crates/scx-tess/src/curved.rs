@@ -2607,10 +2607,13 @@ pub(crate) fn refine(
     s.averaged.clear();
     let mut leaning = leaning.into_iter().peekable();
     mesh.triangles.reserve(tris.len());
-    // perf: each point's normal read from both sides above, once (row PF2729): a point is
-    // the corner of about six triangles, and on a procedural face each read is the
-    // definition's jet. One slot a point (40 bytes), for this face's run.
-    let mut above: Vec<Option<Option<Vec3>>> = vec![None; s.uv.len()];
+    // perf: each point's normal read once from each pair of sides it is read from (row
+    // PF2729): a point is the corner of about six triangles, and on a procedural face each
+    // read is the definition's jet. On a face with creases (`s.sided`) a corner is read from
+    // the side its triangle is on, so those reads were made per triangle, half the display
+    // mesh's jets on a degree 10 corner patch (PF4133). Four slots a point (160 bytes), for
+    // this face's run.
+    let mut above: Vec<[Option<Option<Vec3>>; 4]> = vec![[None; 4]; s.uv.len()];
     for t in tris {
         let mut ids = [0u32; 3];
         let mut normals = [Vec3::ZERO; 3];
@@ -2683,9 +2686,11 @@ pub(crate) fn refine(
                         .normal(uv, sides)
                         .map(scx_num::vector3d::UnitVec3::as_vec)
                 };
-                // The same arguments give the same bits: the point's own `uv`, both sides
-                // above, read the first time a triangle asks.
-                let slot = above.get_mut(l).filter(|_| sides == [Approach::Above; 2]);
+                // The same arguments give the same bits: the point's own `uv` from these
+                // sides, read the first time a triangle asks.
+                let k = usize::from(sides[0] == Approach::Below) * 2
+                    + usize::from(sides[1] == Approach::Below);
+                let slot = above.get_mut(l).and_then(|a| a.get_mut(k));
                 read_once(slot, read)
             }
             .or_else(|| {

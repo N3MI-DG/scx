@@ -113603,6 +113603,53 @@ Census (fillets, fillets pin_tests, bt, rig, blend replay under Sample, every co
 Tests: `scx-ssi` `general::tests::the_room_checks_sampled_march_seeds_at_the_pins_start_points` (only the room check's sampled rule takes the route; on tpipe's cylinders, which the field path answers otherwise, tpipe as NURBS and the NURBS sphere against a plane it finds the proved march's branches, each on its curve; a sphere apart from a plane, none). `general::tests::a_queried_sampled_march_is_the_sampled_one_left_uncompacted` no longer compares the read and written traces' knots: the two are now seeded apart (the pin's start points against the survey's), so their knots differ for that reason; the test still checks the same branches, each on its curve, and that only `Rule::queried` does not compact. Removed on purpose: that one knot assertion. No test removed.
 
 retries: none. slow-downs: none. sampled: no new site; RoomCross's sample arm (Owed 210) now seeds by the pin's start points, prove arm unchanged (the proved march), proof owed as before (`Owed::InteriorStart`, settled by a re-run under Prove). pin-shape: none (the start-point solves are `interior::start`'s shape, one more held parameter). solidcore bugs: none.
+## PF3955 as built (12-14, sample-859a-5 slice 3): one elimination for the Krawczyk inverse, and the sampled keep read by ray first
+
+After slice 2, pt-859a cost 51.4G under Sample on main (pin 34.5G certify off, refused). A profile of instructions on main (dwarf stacks):
+- the room check (`cross::pair`), about 22%;
+- the blend's Newton feet (`station::feet_from`, `root_near`), 19%, of which the Krawczyk `inverse4` was 9.6%: four `solve4` calls, each on a heap `Mat`, eight allocations a Newton step;
+- `memmove`, 9%, about 5% of it under `BasisJet::at` and `NurbsSurface::jet`;
+- the band cuts' keep test (`keeps_nearest`), 9%, almost all in `classify_point_sampled`, 75% of that in its boundary step (`on_entity` through `Surface::invert`);
+- `leave_fenced`, 8.9%, all certified (`by_forms`, `patch::root`, Krawczyk);
+- pcurve certification under the Draft's `join_curves_at_kept` and `exact_loops_kept`, about 7%.
+
+Fix 1 (`scx-algo` `krawczyk`):
+- `inverse4` now eliminates a 4x8 augmented matrix once, on stack arrays (`eliminate4`, `back4`). `solve4` runs the same code on a 4x5 matrix.
+- The pivots, row swaps and operations per column are the four solves' own, so every entry is bit for bit the matching solve's. A singular matrix gives the same error.
+- The pin difftest `t_kraw::kz_inverse4` still passes bit for bit.
+- This helps every mode (Prove and Defer use the same inverse).
+
+Fix 2 (`scx-bodyq` `ray_region_sampled`, `scx-blend` `band_cut` `Judge::keeps`):
+- The pin's `keeps_material_behind` first fires its ray with the boundary test off, and keeps on a solid region.
+- scx now does the same under Sample: the first ray of `classify_point_sampled`, read where it is clean, with no boundary step. A solid region read there keeps.
+- Every other answer goes to the full sampled classification as before: outside, an unclean ray, or an error (a stop or an exhausted budget is passed on).
+- Only the first ray is read. Reading every ray first made a chamfer dearer (fillets_bt 20515 op 29: 8.7 -> 44.1M): its section middles lie on planar faces, every ray from them grazed, and the full classification then answered them by its boundary step anyway. With the first ray alone it costs 11.2M.
+- So the keep decision is unchanged. A point off the boundary reads the same region both ways, and a point on the boundary keeps either way.
+- This is the pin's two-stage read, not a retry. Prove and Defer are unchanged.
+
+Tried and dropped: `#[inline]` on `BasisJet::at`, `KnotVector::basis_jet` and `NurbsSurface::basis_jet_at`: 44.85 -> 44.79G on pt-859a (0.13%), not kept.
+
+Costs (op instructions:u, one core, release with line tables; main = 80ce0e0a6e; pin certify on / off from docs/88 PF3856 as built):
+
+| case | Prove main -> branch | Defer main -> branch | Sample main -> branch | pin on / off |
+|---|---|---|---|---|
+| pt-859a | 332.55 -> 329.43G | 110.09 -> 108.02G | 51.43 -> 44.86G | 285.0 / 34.5G (pin refuses) |
+| pt-a424 | 4.51 -> 4.41G | 3.66 -> 3.57G | 1.37 -> 1.23G | 4.59 / 3.16G |
+| pt-6c56 | 21.83 -> 21.65G | 16.97 -> 16.95G | 6.23 -> 5.92G | 17.90 / 2.99G |
+| pt-bbc2 | 50.12 -> 49.81G | 45.24 -> 45.00G | 14.55 -> 14.08G | 20.81 / 5.65G |
+| pt-2ed1 | 27.80 -> 27.21G | 27.80 -> 27.21G | 1.71 -> 1.11G | 0.95G (pin refuses) |
+| pt-c968 | 220.90 -> 217.38G | 220.90 -> 217.38G | 1.25 -> 0.76G | 0.89G (pin refuses) |
+| pt-13a2 | 171.03 -> 168.43G | 171.03 -> 168.43G | 0.19 -> 0.12G | (pin refuses) |
+
+Every fillet case under Sample, one at a time (fillets, fillets pin_tests, bt; 2279 op calls): 1278.23 -> 1213.02G. One is dearer by more than 20M: fillets_bt 3374 r2 op 15, 14.79 -> 14.85G (+0.45%; reading every ray first made it 14.75G). Census (fillets, fillets pin_tests, bt, rig, blend replay under Prove, Defer and Sample, every count line main vs branch): identical.
+
+Left on pt-859a under Sample (44.86G against the pin's 34.5G): the room check, about 22%; `leave_fenced`, 9%, all certified (the pin leaves by rail classification intervals in `split_fillet_geom`; a sampled leave arm is a separate port); the pcurve certification in the Draft's join, about 7% (a sampled chart check, or reusing the pcurves `on_support` already made); the Newton feet without the inverse, about 10%.
+
+Tests:
+- `scx-algo` `krawczyk::tests::the_inverse_of_a_four_by_four_is_its_four_solves_bit_for_bit`: 200 matrices, pivoting cases included. Each column is bit-equal to its solve, A times the inverse is the identity within rounding, and a singular matrix is refused with the solve's error.
+- `scx-bodyq` `nurbs_cast::the_first_ray_region_is_the_sampled_classification_region`: on NURBS blocks and cylinders under a Sample fork, the first ray's region, where clean, is the full sampled classification's for every point that classification finds in a region.
+
+retries: none (the keep's ray-first read is the pin's two-stage read; its fall-through to the full classification on an error is not a retry). slow-downs: none. sampled: no new site; the keep is still the Sample arm of PointClass (row PF3769), so no new Owed code. pin-shape: none. solidcore bugs: none.
 ## PF3414 (sweep-lead-1) as built (12-06): a bend run whose lead cutters reach too far sweeps its leads alone
 
 - **What was refused.** Round a closed path swept in its smooth runs (PF3072, PF3357), a run swept by sides
@@ -114681,6 +114728,36 @@ Both are left to a follow-up row.
 
 retries: none. slow-downs: none (every step costs less than main; the readings kept add a `uv` copy of a face's segments per mend). sampled: no new site; the sampled grid's held fold is the existing `Owed::SampledDisplayMesh` bound (sample arm; prove arm is the PF3866 proved rule). solidcore bugs: none. pin-shape: none.
 
+## PF4074 as built (12-14, gear-ring-1): the double-helical gear's mirror union, and the writer's second gap search carried on
+
+**The case.** SolidCraft's `gear.edit` of a double-helical Z20 M2 gear unions the twisted sweep (722 faces, z 0 to 20) with its mirror across its top face, z = 20. At gate 789 the union was refused in 60.8 s ("edge on surface"). At 817 the test ran past 300 s.
+- Rebuilt from the dropped operand `a` (`b` = `a` mirrored across z = 20) in a local probe (Prove, PlainCx), main 80ce0e0a builds the union.
+  - Volume 49022.89383202 = twice `a`'s 24511.44691601. The contract check (`Contacts::Refused`) passes.
+  - Wall time 24 to 57 s on a loaded host.
+- Stage times on main: interfere 7 to 9 s, face-face 1 to 2 s (120 pairs traced, all near-zero), imprint 16 to 49 s, classify 0.02 s.
+- In imprint, the rim edges' `standing_off` (`Draft::fitted_loops`, 720 uses on the procedural walls) takes 21 to 35 s. Each use runs two gap searches by the sweep's formula (PF1739): `Against(zone)`, then `Width(zone / 64)` (PF2795). The second search cut every piece the first had cut again.
+- The 300 s in SolidCraft did not reproduce here. The probe's `b` is built by `edit().transform`, where SolidCraft's comes from `solid.mirror` after `squeezed_operands`, and SolidCraft's run also holds the gear's insert and the rest of the edit. A capture of `b` would settle which.
+
+**Fix (perf): `scx_surface::pcurve_edge_gap_then`.** When a gap is read by the definition's formula at both aims' precisions, the gap is searched once.
+- The search's points and pieces are kept, and the search runs on from where `first` met to where `then` meets (SD157's `Search::run`).
+- The pieces are cut in the same order whatever the aim. So each bracket equals the one-aim search's bracket exactly, and one budget of the second search's `work` ends where that search ends.
+- `None` on any other route (through a net, analytic). A first search short of its aim leaves the second unasked.
+- `standing_off` uses it for a spline's two searches. On `None`, or after a first search short of its aim, it runs the fresh second search as before.
+
+**Costs.** `instructions:u` of the union alone: the probe run minus the same run without the union (178.40G).
+
+| | union | wall (loaded host) |
+|---|---|---|
+| main 80ce0e0a | 1013.6G | 24 s |
+| tip | 958.2G (-5.5%) | 30 s |
+| pin 1dd23931a8 (`sweep_stations`, 16 stations, release) | 71.1G | 3.7 s unloaded |
+
+- The pin builds the same profile and twist through `sweep_stations` (`sweep_controlled` refuses the C1-merged cubic skin, `screw_sweep` refuses with Argument). Its body is mirrored by stations (`Body::transform` refuses the reflection). Its union volume is 49022.89383281.
+- The remaining 14x gap to the pin is mostly in imprint and interfere on the 720 procedural walls, and is left to a follow-up row.
+
+**Tests.** New: `gap::tests::a_formula_gap_is_carried_on_to_a_second_aim_as_a_fresh_search_ends` (scx-surface). On a screw wall read by its formula, both brackets equal the one-aim searches' and the budget used equals the second search's alone. A first bracket not carried on leaves the second unasked, and a first aim through the net carries nothing. No test removed.
+
+retries: none. slow-downs: none (one search in place of two; brackets unchanged). sampled: no new site. solidcore bugs: none. pin-shape: none.
 ## PF4039 + PF4042 as built (12-06, area-sweep-wrong-1): the same body from any start; a pentagram mitred at every corner
 
 **PF4039, start-position invariance.** A closed path started inside a piece came out differently from the same path started at a corner. Started in the middle of the arc, the sector of PF3982 at 296 degrees under the bar `[-1.8, 4.5]` built 240.418 against 275.807, Full clean, with no warning. Started a third of the way along it, it was refused `CornerWallLost`. Thin triangles started mid-line were refused `MitresMeet` where their corner starts built. The cause is that the runs, and before them the route (bent, cornered or the walls), were chosen from the pieces as given. A split piece's halves count as two shorter pieces with a smooth joint between them.
@@ -114897,3 +114974,60 @@ or ten faces, Full clean, volume to 1e-9 of the closed form. Fails on da1c12794 
 fillet moves past the closing. Removed tests: none.
 
 retries: none. slow-downs: refused fillet moves +1.6-1.75% (11K instructions) over main, from PF4078's arc read before the tangent check; refused wedge far k 0.5 +0.8% over main (+0.3% over the tip); everything else within 0.3%. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF4133 as built (12-14, display-ladder-2): the display ladder's sampled corner patches
+
+The fine display steps spent most of their time in the eight corner patches (faces 35-42) of
+the PF3866 body. Those patches are rational NURBS of degree 10 x 5, meshed by the sampled grid
+(`Grid::sampled`, `Grid::bound_in`). Under `Defer` at call 24, `NurbsSurface::jet::<1>` took
+75% of the instructions:
+- `sampled::sag` read 10 jets a triangle: its middle and three points on each side.
+- `bound_in` read the middle's normal again.
+- On a face with creases (`sided`), the emission read each corner's normal once a triangle,
+  not once a point.
+
+Changes, each the pin's technique or the same reading made once:
+- **A side read once** (`sampled::sag_read`, `Sides` on `OnFace`). This is the pin's
+  `mesher::sag::refine` `sag_of`, which keeps each side's sag. An inner side is keyed by its
+  ends' `uv` and mesh points, lesser end first. It is read from that end, so both triangles on
+  it see the same bits, and it is kept for the face's run. The pin reads only the side's
+  middle. scx still reads `SIDE_AT` (0.25, 0.5, 0.75), so no reading is dropped.
+- **The middle's jet read once** (`bound_in`). A sampled NURBS face's normal at the middle
+  comes from the jet that sag reads there, made as `Surface::normal` makes it (bit for bit).
+- **Emission normals by side** (`curved::refine`). Each point keeps one normal per pair of
+  approach sides (four slots), not only both-above. The same arguments give the same bits.
+- **Degree 8-15 basis scratch** (`scx_nurbs::basis::MEDIUM`). `derivs_into` used the 32 x 32
+  table for any degree from 8 up. A 16 x 16 table now serves degrees 8-15 and gives the same
+  bits.
+
+Mesh: the triangle counts are unchanged at every call under both modes. The side readings of
+about half the sides now come from their other end, which can differ by rounding; no hold
+decision on this body changed.
+
+Cost, PF3866 body, server-class P-core, instructions:u less a load-only run (triangles):
+
+| call | chord | angle | Defer main | Defer now | Sample main | Sample now | pin |
+|---|---|---|---|---|---|---|---|
+| 14 | 0.0074 | 0.087 | 5.96G (62582), 324 ms | 4.31G (62582), 179 ms | 6.23G (63152), 263 ms | 4.12G (63152), 206 ms | 1.68G (54328), 154 ms |
+| 19 | 0.0022 | 0.052 | 14.23G (156162), 808 ms | 9.32G (156162), 411 ms | 14.51G (156702), 766 ms | 9.12G (156702), 501 ms | 3.23G (111012) |
+| 23 | 0.0015 | 0.043 | 27.49G (265690), 1557 ms | 17.21G (265690), 798 ms | 27.84G (267060), 1580 ms | 17.07G (267060), 976 ms | 5.38G (207700) |
+| 24 | 0.00074 | 0.031 | 91.27G (460188), 5.1 s | 58.29G (460188), 3.6 s | 91.33G (461360), 5.4 s | 57.88G (461360), 3.7 s | 7.95G (321208), 0.70 s |
+
+Call 24 is now within SolidCraft's 5 s budget, but it still costs 7.3x the pin. What remains:
+- **A second whole pass** (about 40%). Three corner patches (35, 36, 39) ask for edge splits
+  in one cut round, and `rounds` re-meshes every face. The pin replans only the split edges'
+  faces, and its Display purpose has no split rounds. Left to a follow-up row.
+- **The jets themselves**. A degree 10 x 5 rational jet is about 25% basis and 20% tensor
+  arithmetic. It is read about 6 times a triangle, against the pin's 4 (centroid and side
+  middles).
+- **CDT** (about 15%).
+
+`Prove` is not changed (PF4134).
+
+**Tests.**
+- New: `sampled::tests::a_side_is_read_once_for_both_its_triangles`. Two triangles share a
+  diagonal: it is kept once, and read from either end it gives the same bits. Bends match the
+  unkept reading to 1e-15. The given middle jet reads bit for bit as the jet read there.
+- Extended: `basis::tests::small_scratch_is_full_scratch_bit_for_bit` now covers degrees 8-15
+  against the full table.
+- No test removed.
