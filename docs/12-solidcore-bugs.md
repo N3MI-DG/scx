@@ -3665,10 +3665,10 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 - Input: a bar 1 high under the sections below, round the thin triangle (0, 0), (12, 0), (6, 1.5), the L (0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10), and the stars {5/2}, {7/3}, {8/3}, {9/4} of radius 10, each closed path started inside a line (its middle, a third of it, or 1e-5 past its start) instead of at a corner.
 - Truth: the union of each line's band cut by its two corners' mitre lines, by exact vertical-strip integration (research 88, "PF4124 + PF4125 as built"); it does not depend on the start: the triangle under the bar 3 or 6 wide on its inner side 9.0, under `[-1.5, 3]` 82.6705; the L under the bar 6 wide on its inner side 90.0; the stars under `[-1.5, 3]` 247.659, 303.789, 318.763, 371.364.
-- solidcore (1dd23931a8, release): from a corner it builds the truth; started inside a line, the triangle 11.685 to 25.270 for 9.0 and 83.011 to 86.881 for 82.6705, the L 94.0 for 90.0, the stars 1e-5 past a corner 248.563, 305.640, 319.149, 373.989; and started 1e-5 past a corner it refuses many bars ("SMLib sweep mitre: nothing is left").
+- solidcore (1dd23931a8, release): from a corner it builds the truth; started inside a line, the triangle 11.685 to 25.270 for 9.0 and 83.011 to 86.881 for 82.6705, the L under `[-6, 0]` (`[0, 6]` the other way round) 94.0 for 90.0 started in the middle of its third line, from (10, 4) to (4, 4) (from its first corner, or the middle of its first or second line, 90.0), the stars 1e-5 past a corner 248.563, 305.640, 319.149, 373.989; and started 1e-5 past a corner it refuses many bars ("SMLib sweep mitre: nothing is left").
 - scx: restates a closed path started inside a line from its first corner (PF4039), so every start of the triangle and the stars builds the same body, the truth, Full clean; the L under a one-sided bar whose mitres meet is refused `MitresMeet` from every start (PF4021); a piece no longer than the zone is refused by `Path` (`FrameError::Piece`).
-- Evidence: research 88, "PF4124 + PF4125 as built (area-sweep-star-1)".
-- Seen: pin 1dd23931a8.
+- Evidence: research 88, "PF4124 + PF4125 as built (area-sweep-star-1)" and "PF4125 fix round (sweep-star-fix-1)".
+- Seen: pin 1dd23931a8; pin 22ba5d37ce (sweep-star-review-1: the triangle under `[-1.5, 3]`, the path reversed, 82.670451 from its first corner, the truth, 83.580 from the middle of its first line, 83.011 from a third of its second, 86.881 from 1e-5 past a corner; sweep-star-fix-1: the L 94.0 from the middle of its third line, both ways).
 
 ### `step-bspline-pcurve-on-spline-refused`
 
