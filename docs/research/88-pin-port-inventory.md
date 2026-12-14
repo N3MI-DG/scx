@@ -116337,3 +116337,39 @@ The sector is 27% cheaper on the tip: main builds it exact (with `FeatureRemoved
 - sampled: none. retries: none. slow-downs: per merged point, one distance per crossing member in `merge`, and one
   `f64` more per point; none in the check (one unit replaces a search). pin-shape: none. solidcore bugs: pin intersect empty where the wedge is
   `5e-10`, `Status(1001)` on five of eight lift `1.2e-5` cases, union failing its own check (tests 33, 34).
+
+## PF4190 as built (12-14, area-transform-cert-1): certificates Draft::transform keeps hold
+
+**The fault (gear-ring-review-1).** `Draft::transform` kept an edge's certified record (`CurveOnSurfaces`, `CurveToIntersection`) with the map's rounding taken at the edge curve's reach only, so the rounding of its faces' surface images (an analytic frame's origin, a NURBS face's control points, a placed path sweep's `fl(A P)`) was not in the bound; and it kept `CurveToIntersection` under every similarity, though where two surfaces meet moves by their images' error over the sine of their angle, which no bound read. Both are certificates that may not hold.
+
+**The fix (`crates/scx-brep/src/draft/transform.rs`).**
+
+- *Edges read their faces.* An edge's kept bound takes, for each face its radial fins name, the surface's reach at the edge's points (`surface_reach`) and its own image error (`surface_own`, GR2's `placed_error` for a placed path sweep), as a use's bound does. An edge on any other procedural face keeps its certificate as `Unproven` (as a use there already did).
+- *Both images rounded.* Every kept claim is a distance between two images the map rounds on its own (curve and surface, point and curve end), so `Rounding::kept` now takes `lin at + base` twice, at the farther reach. The use's surface reach is read at its points (`near + off`), not at `near`.
+- *Intersection claims.* `CurveToIntersection` is kept only where both faces' images are exact: the linear part a signed permutation and the shift adding exactly to each frame origin, control point (a polynomial NURBS face; a rational one only unshifted) or placement shift (`moves_exactly`, by the two-sum error term). Otherwise the claim is kept as `CurveOnSurfaces` (still certified, the bound above), as `scx-blend`'s `farther` does for a moved face.
+- *Mapped pcurves.* A pcurve or pole point mapped by a `UvMap` whose products round (a scale that is not a power of two: plane `(k, k)`, cylinder `(k, k)`, cone `(1, k)`) is moved by its coefficients' rounding, which no bound reads: its use keeps a certificate only as `Unproven` (new `Carried::Rounded`, read as `Remade`). Kept pcurves (rigid motions, mirrors) and power-of-two scales are unchanged. `reverse_sheet` reads it the same way (a sphere's v reversal, `1 - v`, rounds).
+
+**Tests (`crates/scx-brep/tests/transform.rs`).** `an_intersection_claim_is_kept_only_under_an_exact_map` (block, cylinder, sphere: a quarter turn and a swap with a mirror keep `CurveToIntersection`, a rigid turn and a mirror about a plane off the origin demote it); `a_shift_keeps_an_intersection_claim_only_where_it_adds_exactly` (shift by (8, -4, 2) keeps, by 0.1 demotes); `an_edge_certificate_covers_its_faces_images_far_from_the_edge` (a sheet whose plane frame sits 1e7 along x: the moved edge's bound covers its interval distance to the moved plane; on main the gap is 5.59e-9 against a kept bound of 1.02e-12); `a_scale_that_rounds_keeps_a_mapped_pcurves_certificate_only_as_unproven`. `a_similarity_keeps_certified_records` now allows 4e-12 (the doubled rounding).
+
+**Census, main against this tip.**
+
+| Body, map | main | tip |
+|---|---|---|
+| Gear ring (path sweep walls), 13 maps incl. far shifts, scale, chain of 5 | wall uses certified 256, no edge certificates | same; wall bounds and violations (0) unchanged |
+| Gear less a bore, 14 maps | 411 edges, none certified | same |
+| Block less a bore, ten mirrors / ten turns, then union with itself and a shifted copy | no certified edges; Full check clean; 7/14/16 faces | same |
+| Block, cylinder, sphere from `scx-make`, 6 maps, then block less cylinder and block with sphere | no certified edges; Full check clean | same |
+| Crossing cylinders with a sphere (4 traced `CurveToIntersection` edges), 6 maps, then cut by a moved block | `cti 4`; cut `cti 2`; Full check clean, 13 faces | identity and mirror through the origin keep `cti 4` / `cti 2`; quarter turn with shift (8, -4, 2), 0.1 shift, rigid turn, far turn give `cos 4` / `cos 2`; Full check clean, 13 faces, no refusal |
+
+The quarter turn with an integer shift demotes on this body because its sphere's centre (1.1, 0.4, 6) does not add 8 exactly; it keeps on the seed bodies in the tests, whose frames do. No later op refused or changed its faces, and no Full check found a knee (`scx-check` knee reads only certified `CurveToIntersection`) on any demoted body. A uniform scale of 3 of the traced body fails the same way on main and on this tip (outside this row).
+
+**Cost** (`instructions:u`, one core, best of 3, `scx-make` test probe):
+
+| Case | pin | main | tip |
+|---|---|---|---|
+| Ten mirrors of block less bore | 653.0M (65.3M each) | 7.86M | 7.92M (+0.7%) |
+| Ten turns with shift of block less bore | 199.5M | 7.36M | 7.37M (+0.2%) |
+| Ten mirrors of the gear ring | pin has no path sweep for it | 3.088G | 3.090G (+0.07%) |
+| Gear union after a turn (PF4157 case) | 118.8G | 124.5G | 124.5G (unchanged) |
+
+retries: none. slow-downs: each kept edge now reads its faces' reach and own error (a scan of its fins), and a signed permutation reads each face's exactness once: +0.07% to +0.7% on a transform, none on the union. sampled: none. solidcore bugs: none (the pin keeps no certificates). pin-shape: none.
