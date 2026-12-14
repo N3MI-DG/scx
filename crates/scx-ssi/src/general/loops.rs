@@ -65,11 +65,13 @@
 //! resolution, and is refused there after spending most of the budget. Before the solve,
 //! [`Survey`] looks for such a contact (research 73, §22):
 //!
-//! 1. **A search**, unless an equation excludes 0 over the whole pair: Gauss-Newton on the
-//!    critical system from the middle of the pieces, with a Levenberg term (the Jacobian is
-//!    singular along a valley), until the point stays put, the residual fails to halve on a
-//!    few steps in a row, or a fixed number of steps. It proves nothing; a search that finds
-//!    nothing leaves the solve to run.
+//! 1. **A search**, unless an equation excludes 0 over the whole pair: Levenberg-Marquardt on
+//!    the critical system from the middle of the pieces, bounded to them ([`descend`]: the
+//!    Jacobian is singular along a valley, its variables' scales differ by orders of
+//!    magnitude, and a contact along the pieces' common edge lies on their sides), until the
+//!    point is a zero to rounding, stays put, the residual fails to halve on a few steps in
+//!    a row, or a fixed number of steps. It proves nothing; a search that finds nothing
+//!    leaves the solve to run.
 //! 2. **A contact**: the gap at the point found, by interval arithmetic, is within the
 //!    coincidence.
 //! 3. **No isolating box**: over the box at the resolution around it (each side the floor over
@@ -1988,11 +1990,42 @@ const CONFINE: u64 = 1 << 14;
 /// Steps in a row that may fail to halve the residual before [`descend`] stops.
 const PATIENCE: usize = 3;
 
-/// Gauss-Newton on the critical system from the middle of `start`, with a Levenberg term
-/// of `1e-12` of the normal matrix's largest diagonal entry (the Jacobian is singular along a
-/// valley), each step clamped into `start`, until a step leaves the point where it is (to
-/// a few ulps), after [`PATIENCE`] steps in a row that fail to halve the residual, or after
-/// [`DESCENT`] steps. One unit of the budget per step.
+/// The damping a [`descend`] search starts with, and the factor it is multiplied by after a
+/// step that does not lower the residual and divided by after one that does: Marquardt's
+/// scheme as Numerical Recipes gives it (§15.5, `λ = 0.001`, factor 10). A search setting,
+/// not a tolerance: it decides how fast the search moves, never what the proof accepts.
+const DAMPING: f64 = 1e-3;
+
+/// See [`DAMPING`].
+const DAMPING_FACTOR: f64 = 10.0;
+
+/// The critical system at `x` as numbers: the middles of its values and of its columns.
+fn crit_at(sys: &Crit<'_>, x: &[f64; 4]) -> Option<([f64; 4], [[f64; 4]; 4], bool)> {
+    let e = sys.over(&x.map(Ivl::from))?;
+    let zero = e.f.iter().all(|f| !excludes_zero(*f));
+    Some((e.f.map(Ivl::mid), e.columns.map(|c| c.map(Ivl::mid)), zero))
+}
+
+/// Levenberg-Marquardt on the critical system from the middle of `start`, bounded to it
+/// (module docs, "Valleys", row PF4203). Its equations are in different units (two lengths,
+/// two products of three derivatives), so each is weighed once, at the start, by the inverse
+/// length of its row of the Jacobian whose columns are scaled to unit length: the residual
+/// then reads each equation in the same measure, and the step is not taken for the largest
+/// one alone. Marquardt's damping (each diagonal entry of the normal matrix raised by
+/// `λ` times itself) keeps the step independent of the variables' scales, which differ by
+/// orders of magnitude between a cone's angle and its height. A step that does not lower the
+/// residual is not taken and the damping grows ([`DAMPING`]); one that does is taken and the
+/// damping falls. A variable at a side of `start` whose descent leaves it is held there for
+/// the step (the active set of a bound-constrained search) and the step is solved for the
+/// others, so a contact on a side of the pieces (two faces meeting tangentially along their
+/// common edge) is reached along that side, not lost in a corner where clamping each
+/// coordinate would stop it.
+///
+/// It stops at a point where every equation's enclosure holds 0 (a zero to rounding), after
+/// [`PATIENCE`] steps in a row that fail to halve the residual, at a step that leaves the
+/// point where it is (to a few ulps), or after [`DESCENT`] steps; `None` when the system
+/// cannot be evaluated at the start. One unit of the budget per evaluation. It proves
+/// nothing: its callers judge the point.
 fn descend(
     sys: &Crit<'_>,
     start: &[Ivl; 4],
@@ -2001,61 +2034,106 @@ fn descend(
 ) -> Result<Option<[f64; 4]>, SsiError> {
     let dot4 = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
     let mut x = start.map(Ivl::mid);
-    let mut last = f64::INFINITY;
-    let mut slow = 0_usize;
-    for _ in 0..DESCENT {
-        budget.charge(1)?;
-        stop.check()?;
-        let Some(e) = sys.over(&x.map(Ivl::from)) else {
-            return Ok(None);
-        };
-        let f = e.f.map(Ivl::mid);
-        // Near a zero of the system the residual falls by at least half a step (a root of
-        // any order up to 4). The first steps from the mid may not, so the search ends only
-        // after `PATIENCE` steps in a row that fail to halve it: then it has met the box or a
-        // minimum that is not a zero, and the proof judges the point it has.
-        let residual = dot4(f, f);
-        if residual > 0.5 * last {
-            slow += 1;
-            if slow >= PATIENCE {
-                break;
-            }
-        } else {
-            slow = 0;
-        }
-        last = last.min(residual);
-        let columns = e.columns.map(|c| c.map(Ivl::mid));
-        let mut m = columns.map(|ci| columns.map(|cj| dot4(ci, cj)));
-        let g = columns.map(|ci| dot4(ci, f));
-        let scale = m
+    budget.charge(1)?;
+    let Some((f, columns, zero)) = crit_at(sys, &x) else {
+        return Ok(None);
+    };
+    if zero {
+        return Ok(Some(x));
+    }
+    // Each equation's weight: the inverse length of its row once the columns are unit.
+    let lengths = columns.map(|c| dot4(c, c).sqrt());
+    let mut weight = [0.0_f64; 4];
+    for (i, w) in weight.iter_mut().enumerate() {
+        let row = columns
             .iter()
-            .enumerate()
-            .filter_map(|(k, row)| row.get(k).copied())
-            .fold(0.0_f64, f64::max);
-        if !(scale.is_finite() && scale > 0.0) {
+            .zip(lengths)
+            .map(|(c, l)| c.get(i).map_or(0.0, |v| v / l))
+            .filter(|v| v.is_finite())
+            .map(|v| v * v)
+            .sum::<f64>()
+            .sqrt();
+        if !row.is_finite() {
             return Ok(None);
         }
-        for (k, row) in m.iter_mut().enumerate() {
-            if let Some(d) = row.get_mut(k) {
-                *d += 1e-12 * scale;
+        // An equation no variable moves at the start (a plane's normal along a cylinder's
+        // rulings: 0 all along them) cannot be lowered by any step, and is not weighed.
+        *w = if row > 0.0 { row.recip() } else { 0.0 };
+    }
+    let weigh = |f: [f64; 4]| -> [f64; 4] {
+        let mut out = f;
+        for (o, w) in out.iter_mut().zip(weight) {
+            *o *= w;
+        }
+        out
+    };
+    let (mut f, mut columns) = (weigh(f), columns.map(weigh));
+    let mut residual = dot4(f, f);
+    let mut damping = DAMPING;
+    let mut slow = 0_usize;
+    for _ in 1..DESCENT {
+        stop.check()?;
+        let g = columns.map(|c| dot4(c, f));
+        // Held: at a side, with the descent (along `-g`) leaving it, or not moving `F` at all.
+        let mut held = [false; 4];
+        for (((h, xi), s), (gi, c)) in held.iter_mut().zip(x).zip(start).zip(g.iter().zip(columns))
+        {
+            *h = (xi <= s.lo && *gi > 0.0) || (xi >= s.hi && *gi < 0.0) || dot4(c, c) == 0.0;
+        }
+        // The damped normal matrix over the free variables, the identity over the held ones.
+        let mut m = [[0.0_f64; 4]; 4];
+        for (k, (row, (ck, hk))) in m.iter_mut().zip(columns.iter().zip(held)).enumerate() {
+            for (j, (mkj, (cj, hj))) in row.iter_mut().zip(columns.iter().zip(held)).enumerate() {
+                *mkj = if hk || hj {
+                    if k == j { 1.0 } else { 0.0 }
+                } else if k == j {
+                    dot4(*ck, *cj) * (1.0 + damping)
+                } else {
+                    dot4(*ck, *cj)
+                };
+            }
+        }
+        let mut gf = g;
+        for (gi, h) in gf.iter_mut().zip(held) {
+            if h {
+                *gi = 0.0;
             }
         }
         let Some(inv) = m.inverse_of_columns() else {
-            return Ok(None);
+            break;
         };
         let mut next = x;
         let mut moved = false;
         for ((n, row), s) in next.iter_mut().zip(inv).zip(start) {
             let old = *n;
-            *n = (old - dot4(row, g)).clamp(s.lo, s.hi);
+            *n = (old - dot4(row, gf)).clamp(s.lo, s.hi);
             if !n.is_finite() {
                 return Ok(None);
             }
             moved |= (*n - old).abs() > 4.0 * f64::EPSILON * old.abs().max(1.0);
         }
-        x = next;
         if !moved {
             break;
+        }
+        budget.charge(1)?;
+        let tried = crit_at(sys, &next).and_then(|(fy, cy, zero)| {
+            let fy = weigh(fy);
+            let r = dot4(fy, fy);
+            r.is_finite().then(|| (fy, cy.map(weigh), zero, r))
+        });
+        match tried {
+            Some((fy, cy, zero, r)) if r < residual => {
+                // Near a zero of the system the residual falls by at least half a step (a
+                // root of any order up to 4); a search that fails to halve it `PATIENCE`
+                // times in a row has met a minimum that is not a zero, or a side.
+                slow = if r > 0.5 * residual { slow + 1 } else { 0 };
+                (x, f, columns, residual) = (next, fy, cy, r);
+                damping /= DAMPING_FACTOR;
+                if zero || slow >= PATIENCE {
+                    break;
+                }
+            }
+            _ => damping *= DAMPING_FACTOR,
         }
     }
     Ok(Some(x))
@@ -3346,6 +3424,180 @@ mod tests {
         let mut budget = Budget::new(64);
         let r = sys.touch(&x, &start, floor, [tol, 2.0], &mut budget, &Stop::new());
         assert!(matches!(r, Ok(None)), "{r:?}");
+    }
+
+    /// A cone of `Frame::from_axes(origin, x, z)`, radius `r` and half-angle `half`, whose
+    /// slope is `slope` to the bit (the recorded corner join's).
+    fn recorded_cone(
+        o: [f64; 3],
+        x: [f64; 3],
+        z: [f64; 3],
+        r: f64,
+        half: f64,
+        slope: f64,
+    ) -> Surface {
+        let f = scx_num::frame::Frame::from_axes(
+            Point3::new(o[0], o[1], o[2]),
+            Vec3::new(x[0], x[1], x[2]),
+            Vec3::new(z[0], z[1], z[2]),
+        )
+        .unwrap();
+        let c = scx_surface::Cone::new(f, Length::from_mm(r), half, scx_num::frame::Sense::Forward)
+            .unwrap();
+        assert_eq!(c.slope().to_bits(), slope.to_bits(), "slope");
+        Surface::Cone(c)
+    }
+
+    /// The plan of the pair of pieces `ae` of `a` and `be` of `b` (resolution `1e-5` mm, the
+    /// document default), and the budget its loops took.
+    fn corner_join_plan(a: &Surface, ae: Extent2d, b: &Surface, be: Extent2d) -> (Loops, u64) {
+        let acc = Accuracy::new(Length::from_mm(1e-9)).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        let stop = Stop::new();
+        let s = Survey::new(
+            a,
+            &ae,
+            b,
+            &be,
+            [acc, acc],
+            res,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap();
+        let found = s.candidates();
+        let p = PiecePair::new(found.piece_of_a(ae).unwrap(), found.piece_of_b(be).unwrap());
+        let (pa, pb) = (
+            Patch::new(a, &p.a.uv).unwrap(),
+            Patch::new(b, &p.b.uv).unwrap(),
+        );
+        // Main took the whole of 2^22 boxes on the moved frame's pair and more than an hour
+        // without a limit.
+        let mut budget = Budget::new(1 << 22);
+        let plan = s
+            .loops(&p, &pa, &pb, &mut budget, &stop)
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        (plan, budget.used())
+    }
+
+    /// Whether `plan` is one valley of order 2 (refused as untraced).
+    fn one_valley(plan: &Loops) -> bool {
+        matches!(plan, Loops::Critical { points, .. }
+            if points.len() == 1
+                && points.iter().all(|c| c.kind == CriticalKind::Valley { flat: false }))
+    }
+
+    #[test]
+    fn a_tangent_corner_join_moved_far_is_a_valley_found_on_the_pieces_sides() {
+        // PF4203: a swept rectangle's corner join (fuzz family 1, seed 5, case 79) turned
+        // 1.234 rad and moved about 1.4 m. Two cones of consecutive swept arcs meet G1 along
+        // their common section: the pieces touch along the line of the first's side u = 1 and
+        // the second's u = 0.0813, gap about 2e-13 mm. The valley search's Gauss-Newton,
+        // with the equations in mixed units and each coordinate clamped, stopped in a corner
+        // 0.84 mm off the contact; the solve then swept the line box by box (2^22 boxes,
+        // more than an hour unlimited). The bounded search walks the sides to the contact.
+        let a = recorded_cone(
+            [37.84424660964862, -6.418755799387213, 13.8727418914782],
+            [-0.4766815852776024, 0.8000797934735664, -0.3642073452479061],
+            [0.4176786641893128, 0.5706890511657458, 0.7070067470403464],
+            4.9071002078009895,
+            -1.5605229329912245,
+            -97.33539256731433,
+        );
+        let b = recorded_cone(
+            [33.36210272577841, -5.357605457687782, 8.477304429535707],
+            [
+                0.9184675445183771,
+                -0.24607722446816527,
+                0.30961810228800773,
+            ],
+            [
+                -0.10461056781202333,
+                -0.9061337267608964,
+                -0.4098515564548406,
+            ],
+            9.825248281060219,
+            1.0273645222045156,
+            1.6553436633190168,
+        );
+        let ae = Extent2d::from_bounds(
+            0.9999999999999942,
+            0.024430792314804762,
+            1.0246496253748858,
+            0.030926680861600678,
+        )
+        .unwrap();
+        let be = Extent2d::from_bounds(
+            0.060319840013488696,
+            -3.257371489431325,
+            0.08126073018118067,
+            -2.996958030315181,
+        )
+        .unwrap();
+        let (plan, used) = corner_join_plan(&a, ae, &b, be);
+        assert!(one_valley(&plan), "{plan:?}");
+        // 335 units (the race of halving and the trial solve, 256 boxes, first).
+        assert!(used <= 512, "{used}");
+    }
+
+    #[test]
+    fn a_tangent_corner_join_in_its_own_frame_is_a_valley() {
+        // PF4203: the same corner join in the frame it was drawn in, a pair of pieces along
+        // the same contact (here on the first's side u = 0.0813 and the second's u = 0).
+        let a = recorded_cone(
+            [-7.3045640816677, 0.33314288682001925, 15.141693138469819],
+            [
+                0.48783673513643483,
+                -0.8593354134844906,
+                -0.15348604817006578,
+            ],
+            [
+                -0.7918115388675152,
+                -0.5096280142929501,
+                0.33662111336647077,
+            ],
+            9.825248281060295,
+            1.0273645222045107,
+            1.6553436633189984,
+        );
+        let b = recorded_cone(
+            [-1.7859562254598387, -3.8483329220327946, 16.6865642135161],
+            [
+                -0.0974518831414925,
+                0.8929783311137164,
+                -0.43942329323050106,
+            ],
+            [
+                0.9911517726148724,
+                0.04709967899265235,
+                -0.12409586568933434,
+            ],
+            4.907100207800973,
+            -1.5605229329912245,
+            -97.33539256731433,
+        );
+        let ae = Extent2d::from_bounds(
+            0.03937894984579829,
+            -3.2573714894312937,
+            0.0812607301811772,
+            -2.73654457119901,
+        )
+        .unwrap();
+        let be = Extent2d::from_bounds(
+            -3.469446951953615e-16,
+            0.02443079231488993,
+            0.04929925074978118,
+            0.030926680861678213,
+        )
+        .unwrap();
+        let (plan, used) = corner_join_plan(&a, ae, &b, be);
+        // Main halved this pair (298 units, the clamped search 0.8 mm off the contact) and
+        // went on to the next.
+        assert!(one_valley(&plan), "{plan:?}");
+        // 24 units.
+        assert!(used <= 64, "{used}");
     }
 
     /// The survey of two whole sheets over `[0, 1]^2`, accuracy and resolution `1e-9` mm.
