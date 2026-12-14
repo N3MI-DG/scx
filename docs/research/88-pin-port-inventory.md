@@ -116450,3 +116450,83 @@ Check lines: sampled: none new (the ball's seam-by-rim subtractions reach main's
 `RunAlongSampled` run, as the `+3e-6` rows did on main). retries: none. slow-downs: the ball-rim
 subtraction that refused at 3.76M builds at 8.97M; none elsewhere. pin-shape: none. solidcore bugs:
 none.
+
+## PF3553 fix round as built (12-14, seam-subres-fix-1): a torus touch clipped off the face, and the neck's tube bound
+
+seam-subres-review-1 FIX 1: a torus unioned with a block whose touch on the tube's outside lies
+just beside the block's face (rim offset `1e-4`..`4e-3`, depth `3e-6` or `9e-6`, in place and
+turned) built two solids meeting at a vertex (`VertexNotManifold`) with no warning, where main
+refused. The face's extent clipped the exact touch at the deepest point out, so the pair answered
+empty and the held touch's rim reach never ran, while the torus still crossed the face and the
+block's side face under the resolution.
+
+**What changed** (`scx-boolean` `weld`).
+- `clipped_torus_touch`: a union's plane-torus pair answered empty is read as the touch on the
+  face would be. The deepest point is the torus's farthest along the face's inward normal `w`
+  (its core point `big e_r` moved `small w`), read with `outside`'s exact distances; where it
+  overlaps the torus's outer half past rounding and under the resolution and a rim of either face
+  comes within the neck's reach, the union is refused `ThinnerThanResolution`, as the `off <= 0`
+  rows are (PF3939 owes the build). A face whose rim stays out of reach is apart from the lens, as
+  answered. Building these valid (Full clean, warned and recorded) is not reached this round: the
+  `off <= 0` rows themselves refuse, and both need PF3939's crossing on the side face; the named
+  refusal is the floor the review set.
+- `torus_neck` (shared by the held touch and the clipped one) takes a second closed-form bound for
+  a plane face's line rims, `neck_tube`: the neck lies within `sqrt(deep (2 small + deep)) + deep
+  / s` of the feet on the plane of the chord of the core arc `1 - cos theta <= deep / (big s)`.
+  The ball alone (radius `small + big / s`, the parallel's) is loose across the tube: with the
+  reach (`deep = depth + 2 gap`, about `1e-5`) its bound is about `1.05e-2` every way, and the
+  first fix refused unions whose rim ran `6e-3`..`1.2e-2` round the tube from the touch, clear of
+  the lens (the tube's lens at `3e-6` is `3e-3` wide), which main built as two solids. Now those
+  are held (touch on the face: named, recorded, Full clean) or apart (touch beside it), as the
+  truth. A rim must be within both bounds to refuse; circles and other curves keep the ball's.
+
+**Grid** (probe, not committed: torus 4/1.5 and ball 2, a 1 x 0.6 x 0.6 block whose touch face
+overlaps by `1e-7`, `1e-6`, `3e-6`, `9e-6`, its rim offset `0`, `+-1e-5`..`+-2e-2` (35 offsets)
+along the parallel (`y`) and round the tube (`z`), in place and turned by 0.7 about `(1, 2, 3)`;
+union, subtraction, intersection; 3360 rows) against main 26855d36fe: 0 union or subtraction rows
+worse than main.
+
+| rows | main | tip |
+|---|---|---|
+| torus unions, a rim within the neck (416) | refused 95 (`Defect(Build)` 46, `classify_point` 24, `shorter_than_resolution` 19, `imprint_trace` 6), built with Full findings 321 | `thinner_than_resolution` |
+| torus unions, a rim clear of the lens, the touch on the face (72) | two solids, no warning | two solids, held: named + recorded, Full clean |
+| torus unions, the face clear of the lens (72) | two solids, no warning | the same |
+| torus subtractions (137) | refused (`Defect(Build)` 88, `classify_point` 24, `shorter_than_resolution` 19, `imprint_trace` 6) | one solid, Full clean |
+| torus subtractions (41) | one solid, Full findings | one solid, Full clean |
+| torus subtractions (2) | one solid, `FeatureRemoved` | one solid, no warning |
+| torus intersections (132) | refused | empty |
+| torus intersections (48) | empty, `FeatureRemoved` (main's general path traced the lens) | empty, no warning |
+| ball rows (1680) | | unchanged |
+
+The review's own probe (zz_ssr part A, zz_seamrev): only its 12 FIX-1 rows changed, all to
+`thinner_than_resolution`; zz_seamrev unchanged.
+
+The 48 intersection rows and 2 subtraction rows (`1e-3` beside at `1e-7`) now answer as the ball
+already does on main (the dimple or lens left out with no warning, the touch clipped off the face):
+the same silent drop as PF4173's subtractions, from the touch reading of the first round, not from
+this round's weld change (unions only). Suggested: widen PF4173 to intersections and to touches
+clipped off a face.
+
+**Cost** (instructions:u, op only, best of 3, one pinned core; scx the test profile, op run less
+operands-only run, on one host; the pin a release probe (pin 22ba5d37ce), one call per process
+less the load-only run; depth `3e-6`, in place, millions, union / subtraction; the block 0.6 deep
+x 1 x 0.6 as the pin's box):
+
+| case | main | first round | tip | pin |
+|---|---|---|---|---|
+| torus seam vertex (rim 0.3 off) | 51.6 / 50.6 | | 6.49 / 5.45 | 1337 / 5852 |
+| torus seam at 60 | 63.4 (`non_manifold`) / 66.8 | | 35.6 / 34.5 | not run |
+| torus rim, `0` off | 764 (Full findings) / 776 (`Defect(Build)`) | | 8.75 (refused) / 9.30 | 3528 / 4951 |
+| torus rim, `1e-3` beside | 145 (`Defect(Build)`) / 145 (`Defect(Build)`) | 43.8 (built unclean) / 42.7 | 38.2 (refused) / 42.7 | 4566 / 7570 |
+| torus rim `8e-3` round the tube, on the face | 53.3 / 52.2 | 4.98 (refused) / 6.46 | 7.50 (held) / 6.46 | 1224 / 5727 |
+| torus rim `8e-3` round the tube, beside | 30.1 / 29.1 | 7.19 / 6.20 | 7.19 / 6.20 | 162 / 118 |
+| ball rim, `-3e-6` off | 2.92 (refused) / 3.61 (`imprint_piece`) | 3.17 / 8.73 | 3.17 (refused) / 8.73 | 40.6 / 34.0 |
+
+The pin builds every torus case as one solid with the lens (no record), except `4e-3` beside,
+which it refuses (status 1001).
+
+Check lines: sampled: none (closed forms). retries: none. slow-downs: the ball-rim union that
+refuses `thinner_than_resolution` on main refuses the same at 3.17M against 2.92M (+8.5%), from
+the first round's `contact` rim keep (unchanged here); the round-the-tube held union 7.50M against
+the first round's 4.98M refusal (main built it apart at 53.3M); none elsewhere. pin-shape: none.
+solidcore bugs: none.
