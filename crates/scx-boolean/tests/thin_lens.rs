@@ -829,6 +829,80 @@ fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// PF3969: a ball's seam whose half-plane the weld's circle runs past by `s`, 1.0 to 1.5
+/// zones (the coincidence, 1e-5 here, and its half again). The seam's dip there is a point of
+/// the band, standing at the circle's height half way across the faces' parting: it was cut
+/// onto the circle at its apex, within the reach and its own gap, and the loop mis-traced
+/// (two balls: an unsupported loop sense; a ball on a block: the block's band flooded to its
+/// edge, refused as thinner than the resolution). Read within the reach alone, the circle is
+/// not cut there and the weld is built: one solid, as just past the band. Two balls and a ball
+/// on a big block, the seam turned toward the circle's apex, both orders.
+#[test]
+fn a_weld_passing_a_seam_by_up_to_half_again_the_reach_is_welded() {
+    let doc = doc(1e-5);
+    let bv = 4.0 / 3.0 * PI * R * R * R;
+    let big = block(
+        &at([-50.0, -50.0, -50.0]),
+        [100.0, 100.0, 50.0].map(Length::from_mm),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let big_v = 100.0 * 100.0 * 50.0;
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let mut wrong = Vec::new();
+    for o in [1e-7, 5e-6] {
+        for zones in [1.02, 1.1, 1.3, 1.45] {
+            let s = zones * 1e-5;
+            // Two balls: the circle's radius (the surfaces moved half the reach each).
+            let r = (R * (1e-5 + o)).sqrt();
+            let phi = (1.0 - s / r) * r / R;
+            let d = 2.0 * R - o;
+            let a = framed_ball(
+                Point3::new(0.0, 0.0, 0.0),
+                R,
+                z,
+                Vec3::new(1.0, 0.0, 0.0),
+                doc,
+            );
+            let b = framed_ball(
+                Point3::new(d * phi.cos(), d * phi.sin(), 0.0),
+                R,
+                z,
+                Vec3::new(1.0, 0.0, 0.0),
+                doc,
+            );
+            let want = 2.0 * bv - 2.0 * cap(R, o / 2.0);
+            for (order, (x, y)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
+                let at = format!("balls o {o} s {zones} zones order {order}");
+                let got = weld_or_held(x, y, want, doc, &mut wrong, &at);
+                if got != (Union::Welded { collapsed: false }) {
+                    wrong.push(format!("{at}: {got:?}"));
+                }
+            }
+            // A ball on the block's top, its seam's meridian turned toward the circle.
+            let r = (2.0 * R * (1e-5 + o)).sqrt();
+            let g = (1.0 - s / r) * r / R;
+            let ball = framed_ball(
+                Point3::new(0.0, 0.0, R - o),
+                R,
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(g.sin(), 0.0, -g.cos()),
+                doc,
+            );
+            let want = big_v + bv - cap(R, o);
+            for (order, (x, y)) in [(&big, &ball), (&ball, &big)].into_iter().enumerate() {
+                let at = format!("ball on block o {o} s {zones} zones order {order}");
+                let got = weld_or_held(x, y, want, doc, &mut wrong, &at);
+                if got != (Union::Welded { collapsed: false }) {
+                    wrong.push(format!("{at}: {got:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A seeded generator for the frames below (a linear congruential step; fixed, so each run
 /// asks the same cases).
 struct Seeded(u64);

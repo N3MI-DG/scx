@@ -6134,7 +6134,15 @@ fn sections(
             continue;
         };
         budget.charge(1)?;
-        let d = reach + p.gap;
+        // A point of a weld's band (an edge's dip within the reach of the other face) stands
+        // at the curve's own height, half way across the faces' parting there, so its gap is
+        // that half parting, not an uncertainty in where it lies along the surfaces: it is
+        // read against the weld's curve within the reach alone (PF3969: a ball's seam whose
+        // dip stood 1.0 to 1.5 zones inside the circle was cut onto it at the circle's
+        // apex, a mis-traced loop: `LoopSense`, or the block's band flooded to its edge).
+        // Within the reach the circle grazes the seam and the touch is held
+        // ([`crate::weld::weld`]'s `grazes_seam`, the same reach).
+        let d = if welded { reach } else { reach + p.gap };
         // An oblique cut is the pin's crossing region (`crossing_region`: a shallow crossing
         // known along the curve to the tolerance over the sine of its angle), and like it
         // reaches no farther than the capture distance ([`Operands::capture`]; the pin's proto
