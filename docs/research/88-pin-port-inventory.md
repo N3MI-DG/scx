@@ -112385,3 +112385,63 @@ Check lines:
 - sampled: none added.
 - solidcore bugs: none.
 - pin-shape: none.
+## PF4011 (area-lens-bound-1) as built (12-06): the fix round's short lens records were the test's closed form
+
+**Was.** The PF3885 fix round's census (reviewer's probe, 12480 checks) read 28 common parts of
+r 50/3 at depth 1e-7 (A's seam a quarter turn off or on the ruling, B's anywhere, both orders) as
+recorded short: bound 1.0e-7..1.35e-7 against a lens volume of 2.3e-7.
+
+**Cause.** No estimate in the record is short; the lens figure was wrong. The probe and
+`parallel_cylinders_seam` read the lens as the sectors less the kite,
+`r1^2 acos(x1) + r2^2 acos(x2) - k`. At r 50/3, depth 1e-7 the half chord is `w = 7.5e-4`: the
+two sides are about 0.04 and differ by 1.0e-10, and `acos` near 1 multiplies the rounding of its
+argument by `r1 / w`, so the difference keeps about `r1^3 u / w` (u the unit rounding) and
+nothing of the lens: 2.296e-7 against the true 6.019e-10 (lens area times 6; checked at 60 digits).
+That error grows as `r1^3 / w`: at r 12.5 it is 64 times smaller and stays under 1e-8, far below
+the records (r 12.5/12.5 at 1e-7: 2.2e-9 for 8.9e-10); at r 50/3 it reaches the records' size only
+at 1e-7 (at 1e-6 and 2e-6 it is +34% and -31% off, inside the records' margin). So only r 50/3
+at 1e-7 showed it.
+
+The records hold: each is a certified area (`removed::area_over`, uv area times the largest area
+element, rounded up) times the zone, and a lens thinner than the zone holds at most its face's
+area times its depth: `bound / lens >= zone / depth` (about `1.5 zone / depth` for these
+cylinder lenses, a wall strip `2w` wide over a lens `4/3 w depth` in area; 1.52 at 9.9e-6, the
+least on the grid). At r 50/3, 1e-7 the records are 1.0e-7..1.35e-7 (A's seam a quarter turn
+off: two `Opened` films, the lens's wall strips) and 3.5e-3 (A's seam on the ruling, a wider film;
+loose, not short), against 6.02e-10.
+
+**Now.** No kernel change. `parallel_cylinders_seam::lens` reads the lens from its depth
+`h = r1 + r2 - d`: the half chord from Heron's factors with `h` itself, each segment
+`r^2 (t - sin t cos t)` at `t = asin(w / r)`, summed as its series under half a radian. The test
+`a_thin_lens_between_a_wide_and_a_narrow_cylinder_is_recorded_over_its_volume` holds the common
+part of r 50/3 at 1e-7, A's seam at 0, a quarter turn, alpha/2, +-alpha, B's at f 0, +-0.25,
++-0.5, +-1, +-1.5, 2, 3, both orders (100 checks, the 28 among them): empty, named, bound over the
+closed form. The PF3885 test passes on the new closed form unchanged.
+
+**Census** (reviewer's probe with the stable closed form, an integrated lens for the leaned
+cases, on main e781352073's kernel and again on c849028fe3's, identical): 12408 checks; vs the fix round's log, 28 move
+empty-short -> empty-ok (all r 50/3 1e-7) and nothing else changes class. Still short on main
+and before PF3885 (not the seam/touch strip, unchanged here): 4 leaned B ∩ A (r 12.5/12.5, depth
+5e-6, lean +-1e-6, A's seam a quarter turn, B's at 2 and 3 beta: one `Collapsed` vertex-disc
+record, 1.2e-9 for a lens of 3.3e-7), and 232 leaned B ∩ A empty with nothing named (depth 1e-6,
+2e-6, 5e-6, lean +-1e-6, 3e-6); every leaned A ∩ B refuses `Defect(LooseSection)` (450).
+Rows asked of the coordinator.
+
+**Costs** (instructions:u, op only (run less the operands' load), best of 3, core 5, main box;
+scx test program without debug assertions, main's kernel (this slice changes tests only, so main
+= tip); pin 1dd23931a8 release probe; r 50/3, depth 1e-7, B's seam at f beta):
+
+| case (A's seam, f) | main = tip | pin |
+|---|---|---|
+| common (quarter, 1) | 34.24M empty, bound 1.35e-7 | 7.43M empty, no record |
+| common (quarter, 0.25) | 34.73M empty, bound 1.02e-7 | 8.50M empty |
+| common (ruling, 1) | 7.31M empty, bound 3.5e-3 | 74.90M empty |
+| union (quarter, 1) | 4.62M D5 | 590.42M two lumps |
+| A - B (quarter, 1) | 33.90M A | 7.33M A |
+
+The quarter-turn common part and difference are 4.6x the pin on main already (not added here).
+
+Check lines: retries: none. slow-downs: none (tests only); main's common/difference at 4.6x the
+pin noted above. sampled: none. pin-shape: none. solidcore bugs: none. Tests: new
+`parallel_cylinders_seam::a_thin_lens_between_a_wide_and_a_narrow_cylinder_is_recorded_over_its_volume`;
+none removed. Ledger: no pin function.
