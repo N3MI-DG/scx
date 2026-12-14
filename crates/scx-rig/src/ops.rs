@@ -8,7 +8,7 @@
 
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::Brep;
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, Warning};
 use scx_import_sc::Value as Json;
 use scx_make::{Made, MakeError};
 use scx_num::frame::Frame;
@@ -67,11 +67,18 @@ pub struct Ran {
     pub body: Brep,
     /// The work the scx call reports (its `Report::work`); 0 for a maker, which reports none.
     pub work: u64,
+    /// The warnings the scx call reports (its `Report::warnings`): for a maker, those of the
+    /// union joining its regions' bodies ([`joined`], row `PF4223`), else none.
+    pub warnings: Vec<Warning>,
 }
 
 impl Ran {
     const fn made(body: Brep) -> Self {
-        Self { body, work: 0 }
+        Self {
+            body,
+            work: 0,
+            warnings: Vec::new(),
+        }
     }
 }
 
@@ -82,6 +89,8 @@ pub struct Outputs {
     pub bodies: Vec<Brep>,
     /// The work the scx call reports.
     pub work: u64,
+    /// The warnings the scx call reports ([`Ran::warnings`]).
+    pub warnings: Vec<Warning>,
 }
 
 /// The traced op `op` as [`run`] runs it, with every body it makes: a split's parts
@@ -102,6 +111,7 @@ pub fn run_all(
         _ => run(op, params, inputs, cx).map(|r| Outputs {
             bodies: vec![r.body],
             work: r.work,
+            warnings: r.warnings,
         }),
     }
 }
@@ -116,9 +126,9 @@ pub fn run_all(
 /// mapping, `unsupported <op> <what>` for a parameter the mapping does not take, or
 /// [`Land::Input`] for a call that is not well formed.
 pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
-    let none = |cx: &mut Cx<'_>, f: fn(&Json, &mut Cx<'_>) -> Result<Brep, Land>| {
+    let none = |cx: &mut Cx<'_>, f: fn(&Json, &mut Cx<'_>) -> Result<Ran, Land>| {
         if inputs.is_empty() {
-            f(params, cx).map(Ran::made)
+            f(params, cx)
         } else {
             Err(input(op, "takes no operands"))
         }
@@ -127,10 +137,10 @@ pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         "extrude" => none(cx, extrude),
         "revolve" => none(cx, revolve),
         "sweep" => none(cx, sweep),
-        "loft" => none(cx, loft),
-        "sweep_stations" => none(cx, sweep_stations),
-        "make_sphere" => none(cx, sphere),
-        "make_torus" => none(cx, torus),
+        "loft" => none(cx, |p, cx| loft(p, cx).map(Ran::made)),
+        "sweep_stations" => none(cx, |p, cx| sweep_stations(p, cx).map(Ran::made)),
+        "make_sphere" => none(cx, |p, cx| sphere(p, cx).map(Ran::made)),
+        "make_torus" => none(cx, |p, cx| torus(p, cx).map(Ran::made)),
         "screw_sweep" => none(cx, screw_sweep),
         "boolean" | "boolean_tagged" => boolean(op, params, &bodies(inputs), cx),
         "union_all" => union_all(&bodies(inputs), cx),
@@ -147,9 +157,17 @@ pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         "extend_sheet" => extend_sheet(params, inputs, cx),
         "split_faces" => crate::split::split_faces(params, inputs, cx),
         "split_body" | "split_body_by_sheet" => {
-            let Outputs { bodies, work } = run_all(op, params, inputs, cx)?;
+            let Outputs {
+                bodies,
+                work,
+                warnings,
+            } = run_all(op, params, inputs, cx)?;
             match <[Brep; 1]>::try_from(bodies) {
-                Ok([body]) => Ok(Ran { body, work }),
+                Ok([body]) => Ok(Ran {
+                    body,
+                    work,
+                    warnings,
+                }),
                 Err(_) => Err(input(op, "makes several bodies: ops::run_all")),
             }
         }
@@ -169,6 +187,7 @@ fn booleaned(r: Result<Done<scx_boolean::NoItems>, BooleanError>) -> Result<Ran,
     r.map(|d| Ran {
         body: d.body,
         work: d.report.work,
+        warnings: d.report.warnings,
     })
     .map_err(|e| landed(e.kind(), e.name()))
 }
@@ -250,23 +269,30 @@ fn joins(region: &Region, joints: &[Point2]) -> Vec<Vec<bool>> {
 }
 
 /// Each region's body, joined into one when there are several (`scx_boolean::boolean_all`
-/// union).
-fn joined(mut bodies: Vec<Brep>, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+/// union), as a maker's result: no work, the union's warnings (row `PF4223`: a gap or
+/// crevice under the resolution it closes is said).
+fn joined(mut bodies: Vec<Brep>, cx: &mut Cx<'_>) -> Result<Ran, Land> {
     if bodies.len() == 1 {
-        return bodies.pop().ok_or_else(|| Land::Input("no bodies".into()));
+        return bodies
+            .pop()
+            .map(Ran::made)
+            .ok_or_else(|| Land::Input("no bodies".into()));
     }
     let [first, rest @ ..] = bodies.as_slice() else {
         return Err(Land::Input("no bodies".into()));
     };
     let rest: Vec<&Brep> = rest.iter().collect();
-    booleaned(scx_boolean::boolean_all(first, &rest, BooleanOp::Union, cx)).map(|r| r.body)
+    booleaned(scx_boolean::boolean_all(first, &rest, BooleanOp::Union, cx)).map(|r| Ran {
+        warnings: r.warnings,
+        ..Ran::made(r.body)
+    })
 }
 
 /// `extrude` (profile, direction, distance, draft, corner, cap): `scx_make::extrude` of each
 /// region the profile bounds in the plane normal to `direction`, over `0..distance`; with a
 /// draft, [`drafted`]; open (`cap` false), [`extrude_open`]. A profile not normal to the
 /// direction is not mapped yet.
-fn extrude(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+fn extrude(p: &Json, cx: &mut Cx<'_>) -> Result<Ran, Land> {
     let (Some(d), Some(len)) = (vector(get(p, "direction")), num(get(p, "distance"))) else {
         return Err(input("extrude", "direction or distance"));
     };
@@ -275,11 +301,11 @@ fn extrude(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         j => num(j).ok_or_else(|| input("extrude", "draft"))?,
     };
     if get(p, "cap").as_bool() == Some(false) {
-        return extrude_open(p, d, len, draft, cx);
+        return extrude_open(p, d, len, draft, cx).map(Ran::made);
     }
     let frame = extrude_frame(p, d)?;
     if draft != 0.0 {
-        return drafted(p, &frame, len, draft, cx);
+        return drafted(p, &frame, len, draft, cx).map(Ran::made);
     }
     let span = extrude_span(len);
     let mut bodies = Vec::new();
@@ -416,7 +442,7 @@ fn drafted(p: &Json, frame: &Frame, len: f64, draft: f64, cx: &mut Cx<'_>) -> Re
 /// `scx_make::revolve_open` of the profile as one polycurve: its walls alone, a sheet. A whole
 /// turn of a closed profile is the same closed solid capped or not, and keeps the regions'
 /// route.
-fn revolve(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+fn revolve(p: &Json, cx: &mut Cx<'_>) -> Result<Ran, Land> {
     let (Some(o), Some(axis), Some(angle)) = (
         point(get(p, "origin")),
         vector(get(p, "direction")).and_then(Vec3::normalized),
@@ -437,7 +463,7 @@ fn turned(
     angle: f64,
     open: bool,
     cx: &mut Cx<'_>,
-) -> Result<Brep, Land> {
+) -> Result<Ran, Land> {
     let whole = angle.abs() >= core::f64::consts::TAU - 1e-12;
     // the profile's plane: through the axis and the profile point farthest from it (an
     // arc's middle counted: a half circle's ends and centre may all lie on the axis)
@@ -476,7 +502,7 @@ fn turned(
     // closed solid, as before, and their refusals stay theirs).
     if open && (!whole || open_one_chain(profile, &frame, cx)?) {
         let (chain, joins) = open_chain("revolve", profile, &frame, cx)?;
-        return made(scx_make::revolve_open(&chain, &joins, &frame, turn, cx));
+        return made(scx_make::revolve_open(&chain, &joins, &frame, turn, cx)).map(Ran::made);
     }
     let mut bodies = Vec::new();
     for r in regions("revolve", profile, &frame, cx)? {
@@ -494,7 +520,7 @@ fn turned(
 /// surfaces; scx's walls are the screw surfaces themselves (exact, or under
 /// `Owed::HelixTilt` across the axis), so it is read and checked only (finite and positive,
 /// as the pin asks).
-fn screw_sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+fn screw_sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Ran, Land> {
     let (Some(o), Some(axis), Some(pitch), Some(turns), Some(tol)) = (
         point(get(p, "origin")),
         vector(get(p, "direction")),
@@ -535,7 +561,7 @@ fn screw_sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
 /// no least crossing: the pin's `SweepFrame::Translate` takes any path that leaves that plane).
 /// Along lines and arcs the sweep is exact; along a NURBS piece it is Sampled
 /// (`Owed::PathSkin`, the pin's curve sweep). An open sweep is [`sweep_open`].
-fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Ran, Land> {
     let translate = match get(p, "frame").as_str() {
         Some("follow") => false,
         Some("translate") => true,
@@ -614,7 +640,7 @@ fn sweep_open(
     segs: &[scx_paths::PathSeg],
     translate: bool,
     cx: &mut Cx<'_>,
-) -> Result<Brep, Land> {
+) -> Result<Ran, Land> {
     let zone = cx.doc.resolution().zone().mm();
     if let Some(line) = scx_paths::path_as_line(segs, zone) {
         let d = line.direction.as_vec();
@@ -623,7 +649,8 @@ fn sweep_open(
         let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(line.length));
         return made(scx_make::extrude_sheet_joined(
             &chain, &joins, &frame, span, cx,
-        ));
+        ))
+        .map(Ran::made);
     }
     if !translate && let Some(arc) = scx_paths::path_as_arc(segs, zone) {
         let profile = get(p, "profile");
@@ -637,7 +664,7 @@ fn sweep_open(
     let mut budget = cx.budget();
     let made = scx_paths::sweep_point_path_open(&chain, &frame, &path, &shape, cx, &mut budget)
         .map_err(|e| landed(e.kind(), e.name()))?;
-    Ok(made.body)
+    Ok(Ran::made(made.body))
 }
 
 /// `make_sphere` (center, radius): `scx_make::sphere`.
@@ -739,6 +766,7 @@ fn thicken(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Lan
         .map(|d| Ran {
             body: d.body,
             work: d.report.work,
+            warnings: d.report.warnings,
         })
         .map_err(|e| landed(e.kind(), e.name()))
 }
@@ -755,6 +783,7 @@ fn offset_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran
         .map(|d| Ran {
             body: d.body,
             work: d.report.work,
+            warnings: d.report.warnings,
         })
         .map_err(|e| landed(e.kind(), e.name()))
 }
@@ -790,6 +819,7 @@ fn transform_face(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<R
         .map(|d| Ran {
             body: d.body,
             work: d.report.work,
+            warnings: d.report.warnings,
         })
         .map_err(|e| landed(e.kind(), &format!("transform_face {e}")))
 }
@@ -818,6 +848,7 @@ fn draft(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land>
         .map(|d| Ran {
             body: d.body,
             work: d.report.work,
+            warnings: d.report.warnings,
         })
         .map_err(|e| landed(e.kind(), e.name()))
 }
@@ -859,6 +890,7 @@ fn extend_sheet(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran
         .map(|done| Ran {
             body: done.body,
             work: done.report.work,
+            warnings: done.report.warnings,
         })
         .map_err(|e| landed(e.kind(), &format!("extend_sheet {e}")))
 }
@@ -903,6 +935,7 @@ fn untrim_face(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran,
         .map(|u| Ran {
             body: u.done.body,
             work: u.done.report.work,
+            warnings: u.done.report.warnings,
         })
         .map_err(|e| landed(e.kind(), &format!("untrim_face {e}")))
 }
@@ -971,6 +1004,7 @@ fn blend(op: &str, p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<
             .map(|b| Ran {
                 body: b.done.body,
                 work: b.done.report.work,
+                warnings: b.done.report.warnings,
             })
             .map_err(|e| match e {
                 scx_blend::OpenError::Blend(e) => landed(e.kind(), e.name()),
@@ -984,6 +1018,7 @@ fn blend(op: &str, p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<
         .map(|b| Ran {
             body: b.done.body,
             work: b.done.report.work,
+            warnings: b.done.report.warnings,
         })
         .map_err(|e| landed(e.kind(), e.name()))
 }
@@ -999,6 +1034,7 @@ fn stitch(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land
         .map(|s| Ran {
             body: s.done.body,
             work: s.done.report.work,
+            warnings: s.done.report.warnings,
         })
         .map_err(|e| landed(e.kind(), e.name()))
 }
@@ -1030,6 +1066,7 @@ fn shell(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land>
     .map(|d| Ran {
         body: d.body,
         work: d.report.work,
+        warnings: d.report.warnings,
     })
     .map_err(|e| landed(e.kind(), e.name()))
 }
@@ -1207,4 +1244,47 @@ fn plane_of(pts: &[Point3]) -> Option<Frame> {
         .max_by(|a, b| a.length().total_cmp(&b.length()))
         .unwrap_or(first - c);
     Frame::new(c, n, x)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::{PlainCx, Removal, WarningKind};
+
+    /// The 5 mm cube at `x` along x.
+    fn cube(x: f64, doc: Document) -> Brep {
+        let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let size = [Length::from_mm(5.0); 3];
+        scx_make::block(&frame, size, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// Two regions' bodies a hair apart: the union joining them closes the gap, and the
+    /// maker's result says so (row `PF4223`: `joined` kept only the union's body). The
+    /// bodies are made here: the profile finder already joins regions drawn within the
+    /// resolution of each other, so an extrude of two squares a hair apart is one region.
+    #[test]
+    fn joined_bodies_a_hair_apart_warn_the_gap_closed() {
+        let doc = Document::default();
+        for g in [1e-6, 5e-6] {
+            let bodies = vec![cube(0.0, doc), cube(5.0 + g, doc)];
+            let ran = joined(bodies, &mut PlainCx::new().cx(&doc)).unwrap();
+            assert!(
+                ran.warnings.iter().any(|w| matches!(
+                    w.kind,
+                    WarningKind::FeatureRemoved {
+                        how: Removal::Closed
+                    }
+                )),
+                "gap {g}: {:?}",
+                ran.warnings
+            );
+            assert!(!ran.body.removed().is_empty(), "gap {g}: no record");
+            assert_eq!(ran.work, 0, "a maker reports no work");
+        }
+    }
 }

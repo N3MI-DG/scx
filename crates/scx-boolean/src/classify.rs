@@ -669,7 +669,7 @@ fn mouth_walls(
                 if !on_theirs {
                     continue;
                 }
-                if let Some(c) = lies_on(ops, m, side, mine, p, theirs, budget, stop)? {
+                if let Some(c) = lies_on(ops, m, side, mine, p, theirs, false, budget, stop)? {
                     on.insert(p, c);
                 }
             }
@@ -844,6 +844,21 @@ fn point_class(
         {
             g
         }
+        // On a seam of the other, for a lone piece: on the seam's face where the whole piece
+        // is, as for a point on that face below (PF4183: a union of two cylinders leaning a
+        // hair, the lens strip of one between the crossing curves, its middle on the other's
+        // seam lying along the touch line).
+        PointClass::On(Entity::Edge(e))
+            if faces.len() == 1
+                && let Some(g) = seam_face(other, e)
+                && let Some(&(_, mine)) = m
+                    .pieces
+                    .iter()
+                    .find_map(|(k, ps)| ps.contains(&first).then_some(k))
+                && let Some(c) = lies_on(ops, m, side, mine, first, g, true, budget, stop)? =>
+        {
+            return Ok(Some((c, Some(g))));
+        }
         // On an edge that only splits the other's surface (a user's split along a crevice's
         // line, PF3561), of a face whose pair stage 4 opened at a pinch: on that face, as on
         // a seam (the middle of a crevice's strip on the cylinder lies on the split).
@@ -886,7 +901,7 @@ fn point_class(
     // piece is (the max rule's one place). So is a piece inside a mouth stage 4 opened
     // (PF2787), of more than one face where the quadric's seam runs across it.
     if (faces.len() == 1 || opened_with(m, side, first, g))
-        && let Some(c) = lies_on(ops, m, side, mine, first, g, budget, stop)?
+        && let Some(c) = lies_on(ops, m, side, mine, first, g, false, budget, stop)?
     {
         return Ok(Some((c, Some(g))));
     }
@@ -1069,7 +1084,7 @@ fn on_edge_face(
         if !other.face(g).is_some_and(|gf| plane(gf.surface())) {
             continue;
         }
-        let Some(c) = lies_on(ops, m, side, mine, f, g, budget, stop)? else {
+        let Some(c) = lies_on(ops, m, side, mine, f, g, false, budget, stop)? else {
             continue;
         };
         match placed {
@@ -1137,6 +1152,11 @@ fn across(
 /// places and the point test finds one. The max rule (`EC1b`) decides: one place. The piece's
 /// inside point lies on `g`, and a piece within coincidence of `g`'s surface that left
 /// `g`'s region would cross the other operand's boundary, which would have cut it.
+///
+/// `strip`: `f` is a lone piece whose inside point lies on a seam of `g` (PF4183), and a
+/// cylinder's piece is also bounded over its uv enclosure ([`wall_far`]). Only there: read
+/// for every piece, it put a crossed pair's lens strip on the other wall in both differences
+/// (r 50/3 crossed 1e-4 over 60, 0.95 of the coincidence deep), and both refused.
 #[expect(clippy::too_many_arguments, reason = "the piece's read-only context")]
 fn lies_on(
     ops: Operands<'_>,
@@ -1145,6 +1165,7 @@ fn lies_on(
     mine: FaceId,
     f: FaceId,
     g: FaceId,
+    strip: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Class>, BooleanError> {
@@ -1180,6 +1201,7 @@ fn lies_on(
         && !near(turned_far(m, f, gb.surface()))
         && !near(slice_far(view.surface(), uv_box, gb.surface()))
         && !near(plane_far(view.surface(), uv_box, gb.surface()))
+        && (!strip || !near(wall_far(view.surface(), view.uv_enclosure(), gb.surface())))
     {
         return Ok(None);
     }
@@ -1201,6 +1223,19 @@ fn lies_on(
     Ok(Some(Class::On {
         same: normals == (backs[0] == backs[1]),
     }))
+}
+
+/// The farthest a cylinder's piece over `uv` lies from `g`, a plane or a cylinder, by
+/// [`strip_gap`] over its uv enclosure (the bound [`strips`] reads): a strip of a wall
+/// leaning a hair off another's, which a box over its corners stands off by its sagitta
+/// (PF4183: the lens strip of two cylinders leaning 1e-6, 2.2e-2 wide, boxed 1.7e-5 off the
+/// other wall for a strip within 9.5e-6 of it). `None` for a piece of another kind.
+// perf: one `strip_gap` per `lies_on` asked for a lone piece on a seam of the other.
+fn wall_far(s: &Surface, uv: Option<Extent2d>, g: &Surface) -> Option<f64> {
+    let Surface::Cylinder(c) = s else {
+        return None;
+    };
+    strip_gap(c, &uv?, g).map(|(gap, _)| gap)
 }
 
 /// The coincidence of the faces `fa` and `gb` over a piece whose box is `piece`: each face's

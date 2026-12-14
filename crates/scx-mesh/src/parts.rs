@@ -54,7 +54,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_all};
-use scx_brep::op::{Cx, Outcome};
+use scx_brep::op::{Cx, Outcome, Warning};
 use scx_make::{Made, PrismFaces, Span};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::frame::Frame;
@@ -128,6 +128,10 @@ pub struct Parted {
     /// The two-sided proof of [`Parted::body`] against the whole mesh:
     /// [`Proof::Proven`] within the fit, or [`Proof::Unproven`], stating no deviation.
     pub proof: Proof,
+    /// What the union of the pieces said: each gap or crevice under the resolution it closed
+    /// ([`WarningKind::FeatureRemoved`](scx_brep::op::WarningKind)), on the entities its
+    /// steps name (row `PF4223`).
+    pub warnings: Vec<Warning>,
 }
 
 impl Outcome for Parted {
@@ -140,10 +144,10 @@ impl Outcome for Parted {
         Cow::Owned(Changes::made(&self.body))
     }
 
-    /// Made from nothing, so nothing to say but the body's own Sampled and Decided records
-    /// ([`marked`](scx_brep::op::marked)), read when asked.
-    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
-        Cow::Owned(scx_brep::op::marked(Vec::new(), &self.body))
+    /// What the union of the pieces said ([`Parted::warnings`]) and the body's own Sampled
+    /// and Decided records ([`marked`](scx_brep::op::marked)), read when asked.
+    fn warnings(&self) -> Cow<'_, [Warning]> {
+        Cow::Owned(scx_brep::op::marked(self.warnings.clone(), &self.body))
     }
 
     fn into_body(self) -> Brep {
@@ -246,7 +250,7 @@ pub(crate) fn parts_on(
             let why = search.first.unwrap_or(NotParts::NoShoulder);
             return Ok(Recognised::NotRecognised { why });
         };
-        let body = union(&pieces, cx, budget)?;
+        let (body, warnings) = union(&pieces, cx, budget)?;
         let proof = prove_fit(mesh, &body, fit, cx.doc, budget, cx.stop)?;
         if let Proof::Exceeds { at_least } = proof {
             exceeds = Some(at_least);
@@ -257,6 +261,7 @@ pub(crate) fn parts_on(
             pieces,
             cuts,
             proof,
+            warnings,
         }));
     }
     let at_least = exceeds.unwrap_or(fit.deviation);
@@ -833,13 +838,18 @@ fn join(parent: &mut [u32], a: u32, b: u32) {
     }
 }
 
-/// The pieces' prisms joined by the n-ary union, its work charged to `budget`.
-fn union(pieces: &[Piece], cx: &mut Cx<'_>, budget: &mut Budget) -> Result<Brep, MeshError> {
+/// The pieces' prisms joined by the n-ary union, its work charged to `budget`, with what
+/// the union said (its warnings, row `PF4223`).
+fn union(
+    pieces: &[Piece],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<(Brep, Vec<Warning>), MeshError> {
     let Some((first, rest)) = pieces.split_first() else {
         return Err(MeshError::Defect(MeshDefect::SectionOffPlane));
     };
     if rest.is_empty() {
-        return Ok(first.made.body.clone());
+        return Ok((first.made.body.clone(), Vec::new()));
     }
     let rest: Vec<&Brep> = rest.iter().map(|e| &e.made.body).collect();
     let settings = cx.settings.with_budget(budget.remaining());
@@ -850,12 +860,64 @@ fn union(pieces: &[Piece], cx: &mut Cx<'_>, budget: &mut Budget) -> Result<Brep,
     match done {
         Ok(d) => {
             budget.charge(d.report.work).map_err(MeshError::Exhausted)?;
-            Ok(d.body)
+            Ok((d.body, d.report.warnings))
         }
         Err(BooleanError::Exhausted { .. }) => Err(MeshError::Exhausted(Exhausted {
             limit: budget.limit(),
         })),
         Err(BooleanError::Cancelled) => Err(MeshError::Stopped),
         Err(e) => Err(MeshError::Boolean(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::{PlainCx, Removal, WarningKind};
+    use scx_planar::Region;
+
+    /// The prism of the rectangle `[x0, x1] x [0, 5]` over `0..5`.
+    fn piece(x0: f64, x1: f64, doc: Document) -> Piece {
+        let p = Point2::new;
+        let pts = [p(x0, 0.0), p(x1, 0.0), p(x1, 5.0), p(x0, 5.0)];
+        let segs = (0..4)
+            .map(|i| Segment::line(pts[i], pts[(i + 1) % 4]))
+            .collect();
+        let region = Region::new(segs, Vec::new(), doc.resolution()).unwrap();
+        let span = Span::new(Length::ZERO, Length::from_mm(5.0));
+        let made =
+            scx_make::prism(&[region], &Frame::WORLD, span, &mut PlainCx::new().cx(&doc)).unwrap();
+        Piece {
+            made,
+            frame: Frame::WORLD,
+            span,
+        }
+    }
+
+    /// Two pieces a hair apart: the union closes the gap between them and the parts carry
+    /// its warning (row `PF4223`; main kept only the union's body).
+    #[test]
+    fn the_union_of_pieces_a_hair_apart_warns_the_gap_closed() {
+        let doc = Document::default();
+        for g in [1e-6, 5e-6] {
+            let pieces = [piece(0.0, 5.0, doc), piece(5.0 + g, 10.0, doc)];
+            let mut plain = PlainCx::new();
+            let mut cx = plain.cx(&doc);
+            let mut budget = cx.budget();
+            let (body, warnings) = union(&pieces, &mut cx, &mut budget).unwrap();
+            assert!(
+                warnings.iter().any(|w| matches!(
+                    w.kind,
+                    WarningKind::FeatureRemoved {
+                        how: Removal::Closed
+                    }
+                )),
+                "gap {g}: {warnings:?}"
+            );
+            assert!(!body.removed().is_empty(), "gap {g}: no record");
+        }
     }
 }

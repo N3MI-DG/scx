@@ -1471,6 +1471,100 @@ fn a_weld_cut_within_the_tolerance_of_a_poles_axis_far_out_is_welded() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// PF4171: a weld's circle passing a ball's pole 1.03 to 1.12 zones off, the pole's axis
+/// inside the circle's lift's box: the radial order there was read from the surface's
+/// normal over the use's uv box, whose angle range is unbounded about the pole, so no normal
+/// was read and the order stayed undecided (`RadialOrder`, `Enclosure`) after the halvings.
+/// Read from the ball's own normal over the use's band of latitude (the sphere's points less
+/// its centre, the same direction as `S_u x S_v`), the order is decided and the union is one
+/// clean solid. Two balls (the second's axis turned a quarter, its pole beside the circle)
+/// at radii 5 and 20, and a ball on a block (its pole beside the block's weld) at 0.5 and 5;
+/// near and far frames, both orders.
+#[test]
+fn a_weld_passing_a_pole_just_past_the_zone_has_its_radial_order_decided() {
+    let doc = doc(1e-5);
+    let gap = 5e-6;
+    let unit = |v: Vec3| v * (1.0 / v.length());
+    let far = unit(Vec3::new(0.05, 0.03, 1.0));
+    let frames = [
+        (
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        ),
+        (
+            Point3::new(12034.5, -7712.25, 3301.0),
+            far,
+            unit(Vec3::new(0.0, 0.0, 1.0).cross(far)),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (base, za, xa) in frames {
+        let ya = za.cross(xa);
+        // Two balls: the second's pole (its axis along the first's x) beside the circle.
+        for (rr, s) in [(5.0, 9e-6), (20.0, 1e-5)] {
+            let o = 1e-6;
+            let d = 2.0 * rr - o;
+            let want = 2.0 * 4.0 / 3.0 * PI * rr * rr * rr - common(d, rr, rr);
+            let rw = ((rr + gap) * (rr + gap) - 0.25 * d * d).sqrt();
+            let th = ((rw + s) / rr).asin();
+            let psi = PI + 0.05;
+            let dir = xa * (th.sin() * psi.cos()) + ya * (th.sin() * psi.sin()) + za * th.cos();
+            let a = framed_ball(base, rr, za, xa, doc);
+            let b = framed_ball(base + dir * d, rr, xa, za, doc);
+            for (order, (u, v)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
+                let at = format!("balls base {base:?} R {rr} s {s} order {order}");
+                let got = weld_or_held(u, v, want, doc, &mut wrong, &at);
+                if got != (Union::Welded { collapsed: false }) {
+                    wrong.push(format!("{at}: {got:?}"));
+                }
+            }
+        }
+        // A ball on a block, its pole tilted beside the block's weld.
+        for (rr, o, s) in [(0.5, 5e-6, 1.2e-5), (5.0, 1e-9, 9e-6)] {
+            let l = Length::from_mm;
+            let corner = base - xa * (2.0 * rr) - ya * (2.0 * rr) - za * (2.0 * rr);
+            let bk = block(
+                &Frame::new(corner, za, xa).unwrap(),
+                [l(4.0 * rr), l(4.0 * rr), l(2.0 * rr)],
+                &doc,
+            )
+            .unwrap()
+            .body;
+            let hc = rr - o - gap;
+            let rw = ((rr + gap) * (rr + gap) - hc * hc).sqrt();
+            let t = ((rw + s) / rr).asin();
+            let psi: f64 = 0.7;
+            let lat = xa * psi.cos() + ya * psi.sin();
+            let zb = unit(za * t.cos() - lat * t.sin());
+            let xb = unit(lat.cross(zb));
+            let ball = framed_ball(base + za * (rr - o), rr, zb, xb, doc);
+            for (order, (u, v)) in [(&bk, &ball), (&ball, &bk)].into_iter().enumerate() {
+                let at = format!("block base {base:?} R {rr} o {o} s {s} order {order}");
+                match run(u, v, BooleanOp::Union, doc) {
+                    Ok(u) => {
+                        let (settings, mut scratch, stop) =
+                            (Settings::new(), Scratch::new(), Stop::new());
+                        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                        let found = scx_check::check(&u, &mut cx, scx_check::Scope::Full).unwrap();
+                        if !found.is_clean() {
+                            wrong.push(format!(
+                                "{at}: full check {:?} {:?}",
+                                found.list, found.undecided
+                            ));
+                        }
+                        if solids(&u) != 1 {
+                            wrong.push(format!("{at}: {} solids", solids(&u)));
+                        }
+                    }
+                    Err(err) => wrong.push(format!("{at}: {err:?}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// PF3997 review 2: the circle through the first ball's pole (`p` 1) a quarter turn from its
 /// seam and nearly so (azimuth `pi/2` and `3pi/2`, give or take up to 1e-3), so it runs along
 /// the seam's meridian within the reach of its plane. Which side of the seam it lies on is

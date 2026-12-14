@@ -455,6 +455,63 @@ fn notch_rounds(size: f64) {
     assert!(balls >= 1, "no sphere");
 }
 
+/// Row `PF3589` (#19092's first step): the notched stock's bottom edge at y = 10 chamfered
+/// 10. The chamfer's rail on the front face runs past the edge's end along the notch's top
+/// edge and leaves across the stock's side, far past the end's section; the leave is dropped
+/// on the edge's interval as the pin's is, past the end. The rail comes to the front face's
+/// side edge (the notch's upright edge) only at its far vertex, the notch's corner: no
+/// crossing of the side edge, so the leave is judged as before and the chamfer builds exact
+/// (nothing owes the sampled rail meeting), the pin's 6500 (`7000 - 50 x 10`). In the world
+/// frame and in a turned one.
+#[test]
+fn a_chamfer_whose_rail_passes_the_notch_corner_builds_exact() {
+    let (z, x) = (
+        Vec3::new(1.0, 2.0, 2.0) / 3.0,
+        Vec3::new(2.0, -2.0, 1.0) / 3.0,
+    );
+    let y = z.cross(x);
+    for (o, ax, ay, az) in [
+        (Point3::ORIGIN, Vec3::X, Vec3::Y, Vec3::Z),
+        (Point3::new(30.0, -20.0, 70.0), x, y, z),
+    ] {
+        let at = |p: [f64; 3]| o + ax * p[0] + ay * p[1] + az * p[2];
+        let block = |c: [f64; 3], s: [f64; 3]| {
+            let c = at(c);
+            scx_make::block(
+                &Frame::new(c, az, ax).unwrap(),
+                s.map(mm),
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap()
+            .body
+        };
+        let stock = block([-10.0, -10.0, 0.0], [20.0, 20.0, 20.0]);
+        let notch = block([0.0; 3], [10.0; 3]);
+        let b = op(&stock, &notch, BooleanOp::Subtract);
+        let w = at([-5.0, 10.0, 0.0]);
+        let e = edge_at(&b, [w.x, w.y, w.z]);
+        let got = blended(
+            "the chamfer",
+            &b,
+            vec![e],
+            &Size::Chamfer(Chamfer::Equal(mm(10.0))),
+            Section::Chord,
+        );
+        assert_eq!(class(&got), Class::Solid);
+        let v = vol(&got);
+        assert!((v - 6500.0).abs() < 1e-7, "{o:?}: volume {v}");
+        let owes = got
+            .vertices()
+            .filter_map(|v| v.accuracy().and_then(|r| r.basis.owed()))
+            .chain(
+                got.edges()
+                    .filter_map(|e| e.accuracy().and_then(|r| r.basis.owed())),
+            )
+            .collect::<Vec<_>>();
+        assert!(owes.is_empty(), "{o:?}: owes {owes:?}");
+    }
+}
+
 // ------------------------------------------------------------------- #23064
 
 /// #23064: the block `[-30, 30] x [-20, 20] x [0, 25]` less a blind hole of radius 2, 10

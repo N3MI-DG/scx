@@ -334,9 +334,12 @@ pub fn sweep_solid_pieces(
     let mut at = body.clone();
     let mut swept: Vec<Brep> = Vec::with_capacity(pieces.len());
     let mut count = 0;
+    // each piece's own union's warnings, then the pieces' union's (row `PF4223`)
+    let mut warnings = Vec::new();
     for (k, piece) in pieces.iter().enumerate() {
         let s = sweep_solid(&at, piece, cx)?;
         count += s.pieces + 1;
+        warnings.extend(s.warnings);
         swept.push(s.body);
         if k + 1 < pieces.len() {
             let end = end_of(piece).ok_or(SweepSolidError::Defect {
@@ -360,14 +363,19 @@ pub fn sweep_solid_pieces(
             body: head.clone(),
             route: Route::Pieces,
             pieces: count,
+            warnings,
         });
     }
     let rest: Vec<&Brep> = rest.iter().collect();
     let done = boolean_all(head, &rest, BooleanOp::Union, cx)?;
+    warnings.extend(done.report.warnings);
+    warnings.sort();
+    warnings.dedup();
     Ok(Swept {
         body: joined(done.body, cx)?,
         route: Route::Pieces,
         pieces: count,
+        warnings,
     })
 }
 
