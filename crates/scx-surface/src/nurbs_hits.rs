@@ -103,7 +103,8 @@
 use core::cmp::Ordering;
 use core::convert::Infallible;
 use core::f64::consts::TAU;
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use scx_algo::error::{SolveError, SolveFailure};
 use scx_algo::global_solve::{
@@ -122,6 +123,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::math::EFF_ZERO;
@@ -166,6 +168,60 @@ const BISECTIONS: u32 = 64;
 
 /// The most re-proofs that tighten a foot's box.
 const TIGHTEN_STEPS: u32 = 3;
+
+/// The most values a [`Memo`] keeps: a bound on memory (about 0.6 MB for a curve
+/// enclosure's), not a tolerance.
+const MEMO_CAP: usize = 1 << 12;
+
+/// The values of one of [`Search`]'s pure functions of bits (an `f64`'s by `to_bits`, a
+/// job's index), kept by those bits (row PF4169): the search asks the same ones many times
+/// (Newton's foot at one `t` at each of its steps, a piece's feet and images again by the
+/// proofs that follow), and a kept value is the one asked, bit for bit, so what is decided
+/// with it is unchanged. Emptied past [`MEMO_CAP`]; nothing iterates it, so it reaches no
+/// result. The map sits behind an uncontended lock so the search stays `Sync`; a held lock
+/// asks afresh and keeps nothing (as the surface's own memo, `Middles`).
+struct Memo<const K: usize, V> {
+    kept: Mutex<HashMap<Bits<K>, V, FixedState>>,
+}
+
+/// A [`Memo`]'s key, hashed one word a bit pattern (the derived hash of an array adds its
+/// length and reads the words as bytes).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Bits<const K: usize>([u64; K]);
+
+impl<const K: usize> core::hash::Hash for Bits<K> {
+    fn hash<H: core::hash::Hasher>(&self, h: &mut H) {
+        for w in self.0 {
+            h.write_u64(w);
+        }
+    }
+}
+
+impl<const K: usize, V> Default for Memo<K, V> {
+    fn default() -> Self {
+        Self {
+            kept: Mutex::new(HashMap::with_hasher(FixedState)),
+        }
+    }
+}
+
+impl<const K: usize, V: Copy> Memo<K, V> {
+    /// The value kept for `key`, else `f`'s, kept.
+    fn get_or(&self, key: [u64; K], f: impl FnOnce() -> V) -> V {
+        let key = Bits(key);
+        if let Some(kept) = self.kept.try_lock().ok().and_then(|m| m.get(&key).copied()) {
+            return kept;
+        }
+        let value = f();
+        if let Ok(mut kept) = self.kept.try_lock() {
+            if kept.len() >= MEMO_CAP {
+                kept.clear();
+            }
+            kept.insert(key, value);
+        }
+        value
+    }
+}
 
 /// The relative gap, in `t`, at which two stretches still touch (their ends are computed).
 const TOUCH_REL: f64 = 64.0 * f64::EPSILON;
@@ -1316,6 +1372,12 @@ struct Search<'a> {
     /// within it of a side of the extent is on that side ([`Search::on_clip`]). Taken when
     /// first asked.
     slack: Vec<OnceLock<[f64; 2]>>,
+    /// [`Search::curve`]'s enclosures, by `t` and `o` (row PF4169).
+    curves: Memo<5, (V3, V3)>,
+    /// [`Search::foot_image`]'s images, by the job, `y` and `ts` (row PF4169).
+    images: Memo<7, Option<[Ivl; 2]>>,
+    /// [`Search::newton_foot`]'s feet, by the job, `t` and the hint (row PF4169).
+    newtons: Memo<4, Option<[f64; 2]>>,
 }
 
 impl<'a> Search<'a> {
@@ -1412,6 +1474,9 @@ impl<'a> Search<'a> {
             signs: Vec::new(),
             unsure: Vec::new(),
             along: 0,
+            curves: Memo::default(),
+            images: Memo::default(),
+            newtons: Memo::default(),
         })
     }
 
@@ -1665,6 +1730,13 @@ impl<'a> Search<'a> {
     /// `C - o` and `C'` over `t` (a NURBS curve's met with its control hulls over `t`,
     /// [`Curve::enclose_derivs_over`]; the other kinds' as [`Curve::jet_over`] gives them).
     fn curve(&self, t: Ivl, o: [f64; 3]) -> (V3, V3) {
+        let [o0, o1, o2] = o;
+        let key = [t.lo, t.hi, o0, o1, o2].map(f64::to_bits);
+        self.curves.get_or(key, || self.curve_new(t, o))
+    }
+
+    /// [`Search::curve`], enclosed afresh.
+    fn curve_new(&self, t: Ivl, o: [f64; 3]) -> (V3, V3) {
         let j = self.c.enclose_derivs_over::<1>(t);
         let [o0, o1, o2] = o;
         let p = j.point;
@@ -1835,6 +1907,22 @@ impl<'a> Search<'a> {
 
     /// Krawczyk's image of `y` for the feet of `ts`.
     fn foot_image(&self, job: &Job, y: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
+        let [yu, yv] = y;
+        let bits = [yu.lo, yu.hi, yv.lo, yv.hi, ts.lo, ts.hi].map(f64::to_bits);
+        let key = [
+            job.index as u64,
+            bits[0],
+            bits[1],
+            bits[2],
+            bits[3],
+            bits[4],
+            bits[5],
+        ];
+        self.images.get_or(key, || self.foot_image_new(job, y, ts))
+    }
+
+    /// [`Search::foot_image`], taken afresh.
+    fn foot_image_new(&self, job: &Job, y: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
         let o = self.origin(ts.mid());
         let m = y.map(Ivl::mid);
         let (gm, cm) = self.foot_middle(job, m, ts, o)?;
@@ -1970,6 +2058,14 @@ impl<'a> Search<'a> {
 
     /// Newton's foot of the curve's point at `t` on the patch's polynomial, from `hint`.
     fn newton_foot(&self, job: &Job, t: f64, hint: [f64; 2]) -> Option<[f64; 2]> {
+        let [hu, hv] = hint;
+        let key = [job.index as u64, t.to_bits(), hu.to_bits(), hv.to_bits()];
+        self.newtons
+            .get_or(key, || self.newton_foot_new(job, t, hint))
+    }
+
+    /// [`Search::newton_foot`], taken afresh.
+    fn newton_foot_new(&self, job: &Job, t: f64, hint: [f64; 2]) -> Option<[f64; 2]> {
         let o = self.origin(t);
         let ts = Ivl::from(t);
         let at = |uv: [f64; 2]| -> Result<Linearised<2>, Infallible> {
@@ -2040,22 +2136,6 @@ impl<'a> Search<'a> {
         let (s, n) = self.normal_over(job, k, o)?;
         let (c, _) = self.curve(Ivl::from(t), o);
         Some(dot(sub(c, s), n))
-    }
-
-    /// `delta = (C - S) . n` over `ts` with the feet in `k`, directly.
-    fn delta_over(&self, job: &Job, k: [Ivl; 2], ts: Ivl) -> Option<Ivl> {
-        let o = self.origin(ts.mid());
-        let (s, n) = self.normal_over(job, k, o)?;
-        let (c, _) = self.curve(ts, o);
-        Some(dot(sub(c, s), n))
-    }
-
-    /// `delta' = C' . n` over `ts` with the feet in `k`.
-    fn slope_over(&self, job: &Job, k: [Ivl; 2], ts: Ivl) -> Option<Ivl> {
-        let o = self.origin(ts.mid());
-        let (_, n) = self.normal_over(job, k, o)?;
-        let (_, dc) = self.curve(ts, o);
-        Some(dot(dc, n))
     }
 
     // ------------------------------------------------------------ one patch
@@ -2545,14 +2625,19 @@ impl<'a> Search<'a> {
             }
             let tm = t.mid();
             let hint = k.map(Ivl::mid);
-            let (Some(km), Some(slope)) =
-                (self.foot_at(job, y, tm, hint), self.slope_over(job, k, t))
+            // `delta' = C' . n` and `delta = (C - S) . n` over `t` with the feet in `k`, from
+            // one enclosure of the normal there
+            let o = self.origin(tm);
+            let (Some(km), Some((s, n))) =
+                (self.foot_at(job, y, tm, hint), self.normal_over(job, k, o))
             else {
                 return Err(Halt::Undecided(tm));
             };
+            let (c, dc) = self.curve(t, o);
+            let slope = dot(dc, n);
             let dm = self.delta_at(job, km, tm).ok_or(Halt::Undecided(tm))?;
             let delta = dm + slope * (t - Ivl::from(tm));
-            let delta = self.delta_over(job, k, t).map_or(delta, |d| meet(delta, d));
+            let delta = meet(delta, dot(self::sub(c, s), n));
             if delta.lo > self.tol || delta.hi < -self.tol {
                 self.signs.push((t, delta.lo > self.tol));
                 continue;
@@ -2581,7 +2666,6 @@ impl<'a> Search<'a> {
                 self.exits.push(t);
                 continue;
             }
-            let (_, dc) = self.curve(t, self.origin(tm));
             let at_floor = width(t) * mag(dc) <= floor;
             if !within(&k, &job.clip) && !at_floor && !self.near_inside(job, job.clip, k, delta, tm)
             {
@@ -3850,6 +3934,40 @@ mod tests {
         assert_eq!(held_in(outside, y), None);
         let below = [Ivl::new(0.25, 0.5), Ivl::new(1.0, 1.5)];
         assert_eq!(held_in(below, y), None);
+    }
+
+    /// A [`Memo`] gives the value it kept for a key without asking again, a new key's value
+    /// asked afresh, and keeps no more than [`MEMO_CAP`] values: past it the memo is emptied
+    /// and starts again, and what it gives is still the function's (row PF4169).
+    #[test]
+    fn a_memo_gives_what_it_kept_and_stays_within_its_cap() {
+        let memo: Memo<2, f64> = Memo::default();
+        let asked = core::sync::atomic::AtomicUsize::new(0);
+        let f = |x: f64| {
+            asked.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            x * x
+        };
+        let key = |x: f64| [x.to_bits(), 7];
+        assert_eq!(memo.get_or(key(3.0), || f(3.0)), 9.0);
+        assert_eq!(memo.get_or(key(3.0), || f(3.0)), 9.0);
+        assert_eq!(
+            asked.load(core::sync::atomic::Ordering::Relaxed),
+            1,
+            "a kept value is not asked again"
+        );
+        // the bits are the key: -0.0 is another key than 0.0
+        assert_eq!(memo.get_or(key(-0.0), || f(-0.0)), 0.0);
+        assert_eq!(memo.get_or(key(0.0), || f(0.0)), 0.0);
+        assert_eq!(asked.load(core::sync::atomic::Ordering::Relaxed), 3);
+        for k in 0..MEMO_CAP + 10 {
+            let x = k as f64 + 0.5;
+            assert_eq!(memo.get_or(key(x), || f(x)), x * x);
+            assert!(memo.kept.lock().unwrap().len() <= MEMO_CAP);
+        }
+        assert_eq!(
+            asked.load(core::sync::atomic::Ordering::Relaxed),
+            3 + MEMO_CAP + 10
+        );
     }
 
     /// A closed net about `z`, 10 tall: a square of side 10 about the axis with rounded
