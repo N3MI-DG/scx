@@ -48,6 +48,7 @@
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath::{asin, atan2, cosh, sin, sinh_cosh};
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::math::HALF_PI;
@@ -104,6 +105,7 @@ pub struct EdgeSamples {
     params: Vec<f64>,
     points: Vec<Point3>,
     chord: Length,
+    owed: Option<Owed>,
 }
 
 impl EdgeSamples {
@@ -119,13 +121,22 @@ impl EdgeSamples {
         &self.points
     }
 
-    /// The proved bound on the distance between the polyline and the curve, each way. (The
-    /// public samplers prove it; only a display plan under
-    /// [`Proofs::Sample`](scx_num::cert::Proofs::Sample) samples a NURBS edge, where this is
-    /// the largest sag measured and the plan names the edge, [`sampled_edges`].)
+    /// The proved bound on the distance between the polyline and the curve, each way. (Under
+    /// [`Proofs::Sample`] a display plan and [`sample_edge_curve`] sample a NURBS edge, where
+    /// this is the largest sag measured, not a bound: [`EdgeSamples::owed`] says so, and a plan
+    /// names the edge, [`sampled_edges`].)
     #[must_use]
     pub const fn chord(&self) -> Length {
         self.chord
+    }
+
+    /// The proof [`EdgeSamples::chord`] still owes: [`Owed::SampledEdgeChord`] where the
+    /// samples were taken by the sag measured at points of the curve (the Sample arm, under
+    /// [`Proofs::Sample`]), so the chord is measured, not proved; `None` where it is a proved
+    /// bound.
+    #[must_use]
+    pub const fn owed(&self) -> Option<Owed> {
+        self.owed
     }
 
     /// The number of segments: one more than the samples.
@@ -139,6 +150,7 @@ impl EdgeSamples {
             params: Vec::new(),
             points: Vec::new(),
             chord: Length::ZERO,
+            owed: None,
         }
     }
 }
@@ -168,7 +180,7 @@ pub fn sample_edge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<EdgeSamples, TessError> {
-    sample_edge_for(edge, spec, |_| true, None, budget, stop)
+    sample_edge_for(edge, spec, |_| true, None, Quality::Proved, budget, stop)
 }
 
 /// The samples of `edge`'s curve alone that hold `spec`: the chord, the angle and the edge
@@ -179,7 +191,16 @@ pub fn sample_edge(
 /// a face of the edge changes, and they are not a mesh's boundary (a face's triangles may need
 /// more points on the edge; [`sample_edge`] gives those).
 ///
-/// Charges one unit per segment, and one per NURBS enclosure.
+/// **Proofs.** Under [`Proofs::Prove`] and [`Proofs::Defer`] the chord is proved, as
+/// [`sample_edge`]'s. Under [`Proofs::Sample`] a NURBS edge is sampled the pin's way, as a
+/// display plan's under Sample: bisected until the sag measured at each segment's quarter
+/// points and middle holds the chord (`solidcore_tess::curve::curve_points` through
+/// `mesher::edges::bisect`), with no enclosure of the curve; its [`EdgeSamples::chord`] is the
+/// sag measured and [`EdgeSamples::owed`] names [`Owed::SampledEdgeChord`]. Lines and conics
+/// keep their closed forms under every mode (they cost no more than a sample).
+///
+/// Charges one unit per segment, and one per NURBS enclosure (one per segment checked under
+/// Sample).
 ///
 /// # Errors
 ///
@@ -191,10 +212,19 @@ pub fn sample_edge(
 pub fn sample_edge_curve(
     edge: Edge<'_>,
     spec: &TessSpec,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<EdgeSamples, TessError> {
-    sample_edge_for(edge, spec, |_| false, None, budget, stop)
+    // The Sample arm of the edge chord (PF3519's site, `Owed::SampledEdgeChord`, pending; a
+    // MODE_READERS listing until PF3773 forks it): the pin samples a free curve's points
+    // (`curve_points`), so under Sample a NURBS curve is bisected as the pin does.
+    let edges = if proofs.samples() {
+        Quality::Sampled
+    } else {
+        Quality::Proved
+    };
+    sample_edge_for(edge, spec, |_| false, None, edges, budget, stop)
 }
 
 /// [`sample_edge`] for many edges of one body under one spec: each NURBS face's grid
@@ -239,16 +269,28 @@ impl<'b> EdgeSampler<'b> {
                 edge: edge_index(edge),
             })
         })?;
-        sample_edge_for(e, &self.spec, |_| true, Some(&self.grids), budget, stop)
+        sample_edge_for(
+            e,
+            &self.spec,
+            |_| true,
+            Some(&self.grids),
+            Quality::Proved,
+            budget,
+            stop,
+        )
     }
 }
 
-/// [`sample_edge`] for the faces `meshed` keeps: a face it leaves out sets no need.
+/// [`sample_edge`] for the faces `meshed` keeps: a face it leaves out sets no need. `edges`
+/// says how a NURBS curve is held to the chord: proved, or sampled the pin's way
+/// ([`bisected`]); a plan passes its grids' ([`Grids::edges`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sample_edge_for(
     edge: Edge<'_>,
     spec: &TessSpec,
     meshed: impl Fn(FaceId) -> bool,
     grids: Option<&Grids>,
+    edges: Quality,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<EdgeSamples, TessError> {
@@ -279,7 +321,8 @@ pub(crate) fn sample_edge_for(
                 // cylinder's axis otherwise leaves two of its segments a sliver whose long side
                 // sags past the chord on the face, and no point inside mends it (PF3519, a
                 // fillet's r5 edge on an r3 corner's cylinder).
-                if grids.is_some_and(|g| sampled(curve, g.edges()))
+                if grids.is_some()
+                    && sampled(curve, edges)
                     && let Some(side) = Rules::of(u.face().surface(), spec).and_then(|r| {
                         let (lo, hi) = crate::curved::v_range(u.face());
                         r.bend_side([lo, hi])
@@ -351,7 +394,7 @@ pub(crate) fn sample_edge_for(
     breaks.sort_unstable_by(f64::total_cmp);
     breaks.dedup();
     let need = Need {
-        edges: grids.map_or(Quality::Proved, Grids::edges),
+        edges,
         breaks,
         chord: spec.chord().mm(),
         angle: spec.angle(),
@@ -710,6 +753,7 @@ fn samples(
         params,
         points,
         chord: Length::from_mm(plan.chord),
+        owed: sampled(curve, need.edges).then_some(Owed::SampledEdgeChord),
     })
 }
 
@@ -2627,6 +2671,7 @@ mod tests {
                 chord: Length::from_mm(0.25),
                 params: params.clone(),
                 points: points.clone(),
+                owed: None,
             };
             trim(&mut s, head, tail, least, 1e-6);
             let label = format!("{head} {tail} {least}");

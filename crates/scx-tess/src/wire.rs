@@ -78,8 +78,8 @@ pub(crate) fn wire_for(
     let mut params = Vec::with_capacity(body.edges().len());
     for e in body.edges() {
         let id = e.id();
-        let sampled =
-            sample_edge_for(e, spec, meshed, Some(grids), budget, stop).and_then(|mut samples| {
+        let sampled = sample_edge_for(e, spec, meshed, Some(grids), grids.edges(), budget, stop)
+            .and_then(|mut samples| {
                 if let Some(at) = stations.get(id.index()).filter(|s| !s.is_empty()) {
                     insert_parameters(e, &mut samples, at)?;
                 }

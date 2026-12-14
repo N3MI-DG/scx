@@ -119712,6 +119712,69 @@ PF1270), so scx sent the flank to the general NURBS route. That route failed two
   `u = 13 pi`, down to 7e-15, and stops on the Greville defect after 50 fits.
 - Slice 2 (scx-offset) routes recognised nets and procedural screws through it.
 
+**Slice 2 (scx-offset): the screw route in the join.**
+
+- `meet_revolved` tries, in order:
+  - for a NURBS face: the revolved route, then `Route::Screwed`, which reads the net with
+    `net_screw` and offsets it with `offset_screwed`;
+  - for a procedural screw sweep: `Route::Screwed` directly.
+- The replacement traces no procedural face, so the screwed offset goes in as its sweep's
+  net. Its bound is the fit's bound plus the sweep's gap from its net.
+- `offset_screwed` now proves the offset regular before it fits, a port of the pin's
+  `certify_regular`:
+  - It proves `(W(C) x C') . V > 0` over the profile by interval enclosure, halving any
+    interval that straddles zero, within the pin's caps (16384 leaves, depth 48).
+  - A sign change is refused as `screwed_fold`, and an unproved interval as
+    `screwed_not_regular`.
+- `Procedural::extended` continues a screw sweep past its turn, using `Screw::turned_to`
+  with stations spaced by the widest span. Path sweeps are still refused.
+
+**Results on the five #31238 cases.** Volumes are within 1e-6 relative of the pin's:
+
+| case | rig before (main) | rig now | scx volume / pin |
+| --- | --- | --- | --- |
+| rounded-thread-moved-cap | refused (fit defect) | built truth | 109724.50076 |
+| thread-fixed-cap | refused | built truth | 109783.41939 |
+| thread-unrounded-moved-cap | refused | built truth | 109733.35716 |
+| rounded-thread-fixed-cap-inward | refused | unsupported (`offset_unsupported_topology_change`) | pin 109774.56 |
+| rounded-thread-fixed-cap-outward | failed | check-fails (CurveShape Radius, edge 13) | pin 110115.23 |
+
+- The two fixed-cap rounded cases now get past the flank. They stop where the pin uses its
+  screw_reach `round_end` / `rounded_seam` / `thread_extent`: the stationary cap (face 3)
+  and the exact round blend (face 4) would change topology.
+- The pin builds both cases, so they remain a parity gap, carried by the next slice.
+
+**Cost** (instructions:u, best of 3, one pinned core):
+- scx is the whole t_rig test: open, offset, save, Full check and volume.
+- The pin is its op alone.
+- On main, all five were refused after 60-170 s.
+
+| case | scx test (tip) | pin op |
+| --- | --- | --- |
+| rounded-thread-moved-cap | 354.4G | 28.34G |
+| thread-fixed-cap (unselected cap) | 315.0G | 23.88G |
+| thread-unrounded-moved-cap | 338.4G | 22.74G |
+
+- In the rig, the scx op takes about 25 s of a 42 s call. Nearly all of it is spent in
+  `scx_local::replace_faces_opened`, meeting the screwed net with its neighbours. The fit
+  and the regularity proof take about 1 ms.
+- This is a slow-down against the pin, recorded as an SD row. There is none against main,
+  which refused these cases.
+
+**Tests:**
+- `scx-surface` `tests/screwed.rs`:
+  - `an_offset_past_the_focal_fold_is_refused`;
+  - `a_screw_sweep_continues_past_its_turn`.
+- `scx-difftest` `t_rig`: the pin's three #31238 tests are ported, and each asserts a Full
+  clean reopen at the pin's volume within 1e-6:
+  - `tilted_thread_offset_keeps_the_round_with_a_moved_cap`;
+  - `..._keeps_the_unrounded_cap_stationary_when_unselected`;
+  - `..._moves_the_selected_unrounded_cap`.
+- No test is removed.
+
+retries: none. slow-downs: the three built cases cost far more than the pin (SD row). sampled:
+none. pin-shape: none. solidcore bugs: none new.
+
 ## PF4240 as built (12-06, area-slant-hang-1): a translated sweep along a straight line is the linear sweep
 
 **Case.** The rig's `sweep` with `frame: translate` sweeps a profile of two 5 x 5 squares
@@ -119853,3 +119916,30 @@ The check's open search at the apex was the 35.8G saved. The op does not reach t
 - Tests: `scx-surface` `tests/drop_fit.rs`: drops onto two cones (one of negative slope) within the tolerance, checked against the surface's own inversion; a line past a cone's apex refuses `NoSingleFoot`; a line onto a horn torus; a NURBS surface still refuses `NoFitter` (replaces `a_curve_through_the_axis_and_a_cone_are_refused`, whose cone half now builds on purpose; its axis half is kept). `scx-boolean` `tests/trim_dropped.rs`: the slot on the frustum against the pin's area, and the deferral noted (Defer: exactly `FitWithin`; Sample: `FitWithin` among the imprint's own `PcurveEdgeGap`; Prove: none).
 - Cost (instructions:u, cpu_atom + cpu_core, one pinned core, best of 3, release; op = run minus load, one op per process): slot on frustum: main refused (0.01M) / tip Prove 758.1M / tip Defer 90.3M / pin 556.8M. Slot on cylinder (SD356's case, r10 h40): main 853.6M / tip Prove 853.8M (+0.02%) / tip Defer 78.4M / pin 644.1M. Under Defer the drop is 0.16x (frustum) and 0.12x (cylinder) the pin; under Prove 1.36x and 1.33x.
 - retries: none. slow-downs: none added (Prove on a cylinder as on main; the frustum was refused on main and is 1.36x the pin under Prove, the certified interval fit, SD356's cause; under Defer it is below the pin). sampled: `fit_drop` (bound site FitWithin, Prove arm + Defer/Sample arm, both built; the NURBS/procedural drop is pending, Owed DropTrace, slice 2). solidcore bugs: none. pin-shape: none (closed-form feet in place of the pin's march on analytic kinds, one route with the existing kinds).
+## ph2-tess port slice 1 as built (12-06): the Sample arm of an edge's curve samples
+
+Phase 2 sample port, tessellation family (coord's ph2-tess list). The pin draws a curve with no face (`solidcore_tess::curve::curve_points`) by bisecting it until the sag measured at each segment's quarter points holds the chord (`mesher::edges::bisect`), with no enclosure of the curve. scx's `sample_edge_curve` (PF2886) had only the proved count, whose NURBS enclosures cost seconds on a long lofted rim (SD354).
+
+**Built.** `scx_tess::sample_edge_curve(edge, spec, proofs, budget, stop)` takes the mode. Under `Proofs::Sample` a NURBS curve goes through `edge::bisected`, the display plan's existing Sample arm of the edge chord (PF3519), so no new sampling code; lines and conics keep their closed forms; Prove and Defer are unchanged, bit for bit. `EdgeSamples::owed()` names `Owed::SampledEdgeChord` on sampled samples (their `chord()` is the largest sag measured, not a bound); it is `None` everywhere else. `sample_edge_for` takes how its NURBS curve is held (`Quality`) as an argument instead of reading it from the grids, so the curve-only call can choose it; the plan passes its grids' as before. The mode is read in `sample_edge_curve` (a second MODE_READERS listing beside `display_plan`'s, both on the pending site SampledEdgeChord 202; PF3773 forks them).
+
+**Callers.** Only callers of `sample_edge_curve` that pass `Proofs::Sample` reach the arm (none in scx today; SolidCraft's edge-name and save-stamp sampling once it passes its mode). The default is unchanged.
+
+**Mapping.**
+- `solidcore_tess::curve::curve_points -> scx_tess::edge::sample_edge_curve (partial: prove+sample, Sample arm pending; a free curve with no edge still has no entry, PF3497)`
+- `solidcore::curve::curve::p1::Curve::tessellate_base -> (no display port: kernel-internal curve sampling for trimming_tools, face p3, brep p1, each replaced in its own op)`
+- `solidcore::curve::curve::p1::Curve::approximate_curve -> (not tessellation: a curve fit, PT46; dropped from this family)`
+- `solidcore::surface::surface::p9::Surface::find_splits_at_depth`, `SurfaceCache::subdivide_by_block`, `SurfaceCache::test_against_tolerances -> (not this family: the SmSurfaceCache tree is the pin's subdivision tree for surface intersection, ray fire and blend, not its display mesh; any sampled gap there belongs to the intersection families)`
+
+**Cost** (instructions:u, one pinned core, least of 3, scx release profile, op = run less the loft-only run; SolidCraft's 28-section fuselage, scx loft 3 faces / 3 edges, `MeshTolerance::display_of(1045.79)`, all edges):
+
+| | op | segments |
+|---|---|---|
+| Prove (= main's path) | 4,905.7M | 123 |
+| Sample (this slice) | 0.560M | 127 |
+| pin `curve_points`, its loft of the same Bezier sections (54 faces, 156 edges) | 12.03M | |
+
+**Rows.** SD354: improved under Sample (4.906G -> 0.56M, the pin 12.0M for its 156 edges); Prove/Defer untouched, so the row stays open for those modes. PF3497, PF3773, PF3628, PF1539, SD286: untouched.
+
+**Tests.** scx-tess `nurbs.rs` `curve_samples_under_sample_bisect_a_nurbs_edge_and_say_so` (lofted fuselage at two specs and the bumped block: NURBS edges owe SampledEdgeChord, points on the curve in order, closed edges at least four segments, the curve read 32 times per segment stays within the chord; other kinds and Defer equal Prove bit for bit). The pin's `curve_points` tests: `a_curves_points_stay_within_the_tolerance_and_end_on_its_ends` and the closed-curve four-segment start are covered by this test and PF2886's; `a_straight_spline_is_one_chord_and_a_bad_interval_is_refused` and the closed periodic B-spline test stay not portable until a free-curve entry exists (PF3497; test-gaps line from PF2886). Removed: none.
+
+- retries: none. slow-downs: none (Prove/Defer paths unchanged; Sample is new and faster). sampled: `scx-tess/src/edge.rs` `sample_edge_curve` -> `bisected`, Owed::SampledEdgeChord (202), pending (the Prove arm is the existing proved count; a fork is PF3773). pin-shape: none. solidcore bugs: none.

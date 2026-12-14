@@ -15,6 +15,7 @@
 use scx_brep::{Brep, Document, EdgeShape, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
@@ -328,7 +329,9 @@ fn curve_samples_lie_on_the_curve_and_are_the_edge_samples_where_no_face_asks_mo
             spec(0.05).with_angle(scx_tess::DISPLAY_ANGLE).unwrap(),
         ] {
             for e in body.edges() {
-                let s = sample_edge_curve(e, &asked, &mut Budget::unlimited(), &stop).unwrap();
+                let s =
+                    sample_edge_curve(e, &asked, Proofs::Prove, &mut Budget::unlimited(), &stop)
+                        .unwrap();
                 let w = sample_edge(e, &asked, &mut Budget::unlimited(), &stop).unwrap();
                 assert!(s.chord() <= asked.chord(), "{name}: {:?}", s.chord());
                 assert!(s.segments() <= w.segments(), "{name} {}", e.id());
@@ -381,13 +384,26 @@ fn curve_samples_keep_the_curves_own_count_where_a_face_asks_more() {
     let mut fewer = 0;
     for (name, body) in bodies() {
         for e in body.edges() {
-            let s = sample_edge_curve(e, &spec(0.5), &mut Budget::unlimited(), &stop).unwrap();
+            let s = sample_edge_curve(
+                e,
+                &spec(0.5),
+                Proofs::Prove,
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap();
             let w = sample_edge(e, &spec(0.5), &mut Budget::unlimited(), &stop).unwrap();
             fewer += usize::from(s.segments() < w.segments());
             let [a, b] = e.ends();
             if a == b && matches!(e.shape(), EdgeShape::Curve { .. }) {
-                let coarse =
-                    sample_edge_curve(e, &spec(100.0), &mut Budget::unlimited(), &stop).unwrap();
+                let coarse = sample_edge_curve(
+                    e,
+                    &spec(100.0),
+                    Proofs::Prove,
+                    &mut Budget::unlimited(),
+                    &stop,
+                )
+                .unwrap();
                 assert_eq!(coarse.segments(), 4, "{name} {}", e.id());
             }
         }

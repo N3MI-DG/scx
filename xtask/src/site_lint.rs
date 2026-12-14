@@ -80,6 +80,11 @@ pub(crate) const MODE_READERS: &[(&str, &str, &str)] = &[
         "display_plan",
         "the display plan's NURBS edge samples' Sample arm (Owed::SampledEdgeChord, row PF3519), pending",
     ),
+    (
+        "scx-tess/src/edge.rs",
+        "sample_edge_curve",
+        "an edge's curve samples' Sample arm (Owed::SampledEdgeChord, the pin's curve_points), pending; PF3773 forks it with the display plan's",
+    ),
 ];
 
 /// Modules named `sampled` that hold debt (A) code, no site's arm, by file (L8): their

@@ -73,7 +73,7 @@ use scx_num::units::Length;
 use crate::UvMap;
 use crate::procedural::{
     Definition, FaceRegion, Fold, Offset, Procedural, ProceduralError, Revolution, RevolvedError,
-    WholeBox, revolution_offset,
+    ScrewedError, WholeBox, revolution_offset,
 };
 use crate::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
@@ -136,6 +136,10 @@ pub enum OffsetError {
     /// fold, a parallel through the axis, a generator it does not read, the fit, the budget
     /// or the stop. A context frame: the cause through [`std::error::Error::source`].
     Revolved(RevolvedError),
+    /// A screw sweep's offset could not be made ([`crate::offset_screwed`]): a focal fold, its
+    /// regularity not proved, the generator's fit, the budget or the stop. A context frame:
+    /// the cause through [`std::error::Error::source`].
+    Screwed(ScrewedError),
 }
 
 impl OffsetError {
@@ -149,6 +153,7 @@ impl OffsetError {
             Self::Spindle { .. } => ErrorKind::Unsupported,
             Self::Definition(e) => e.kind(),
             Self::Revolved(e) => e.kind(),
+            Self::Screwed(e) => e.kind(),
         }
     }
 
@@ -162,6 +167,7 @@ impl OffsetError {
             Self::Overflow => "offset_overflow",
             Self::Definition(_) => "offset_definition",
             Self::Revolved(_) => "offset_revolved",
+            Self::Screwed(_) => "offset_screwed",
         }
     }
 }
@@ -182,6 +188,7 @@ impl fmt::Display for OffsetError {
             Self::Overflow => f.write_str("an offset size overflowed"),
             Self::Definition(_) => f.write_str("the offset's definition could not be made"),
             Self::Revolved(_) => f.write_str("the revolution's offset meridian could not be made"),
+            Self::Screwed(_) => f.write_str("the screw sweep's offset could not be made"),
         }
     }
 }
@@ -191,6 +198,7 @@ impl std::error::Error for OffsetError {
         match self {
             Self::Definition(e) => Some(e),
             Self::Revolved(e) => Some(e),
+            Self::Screwed(e) => Some(e),
             _ => None,
         }
     }

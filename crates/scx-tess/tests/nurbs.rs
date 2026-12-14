@@ -23,6 +23,7 @@ use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, FaceId};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -478,7 +479,7 @@ fn a_lofted_tubes_rounded_corners_are_not_over_meshed() {
     let (plan, _) = scx_tess::display_plan(
         &body,
         &spec,
-        scx_num::cert::Proofs::Prove,
+        Proofs::Prove,
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -707,7 +708,7 @@ fn curve_samples_read_no_nurbs_face_grid() {
     let mut cheaper = 0;
     for e in body.edges() {
         let (mut alone, mut faced) = (Budget::unlimited(), Budget::unlimited());
-        let c = sample_edge_curve(e, &asked, &mut alone, &stop).unwrap();
+        let c = sample_edge_curve(e, &asked, Proofs::Prove, &mut alone, &stop).unwrap();
         let w = sample_edge(e, &asked, &mut faced, &stop).unwrap();
         assert!(c.segments() <= w.segments(), "{}", e.id());
         assert!(c.chord() <= asked.chord());
@@ -723,6 +724,94 @@ fn curve_samples_read_no_nurbs_face_grid() {
         }
     }
     assert_eq!(cheaper, 4);
+}
+
+/// The Sample arm of an edge's curve samples (`solidcore_tess::curve::curve_points`, the
+/// pin's `mesher::edges::bisect`): on the lofted fuselage, whose rim and seam edges are closed
+/// NURBS curves, and on the bumped block, under [`Proofs::Sample`] a NURBS edge is bisected
+/// until the sag measured at each segment's quarter points holds the chord, and says so
+/// ([`Owed::SampledEdgeChord`]); its points are the curve's at their parameters, inside the
+/// interval in order, a closed edge gets at least four segments, and the curve read densely
+/// between them stays within the chord (a check of the sampling on these smooth curves, not a
+/// proof). Lines and conics keep their closed forms, and Defer keeps the proved samples, bit
+/// for bit.
+#[test]
+fn curve_samples_under_sample_bisect_a_nurbs_edge_and_say_so() {
+    let fuselage = scx_record::read_text(
+        include_str!("data/lofted_fuselage.txt"),
+        &Document::default(),
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let (block, _) = bumped();
+    let stop = Stop::new();
+    let mut nurbs = 0;
+    for (body, asked) in [
+        (
+            &fuselage,
+            spec(0.5).with_angle(scx_tess::DISPLAY_ANGLE).unwrap(),
+        ),
+        (&fuselage, spec(0.05)),
+        (&block, spec(0.01).with_angle(0.3).unwrap()),
+    ] {
+        for e in body.edges() {
+            let run = |proofs: Proofs| {
+                sample_edge_curve(e, &asked, proofs, &mut Budget::unlimited(), &stop).unwrap()
+            };
+            let (proved, deferred, sampled) =
+                (run(Proofs::Prove), run(Proofs::Defer), run(Proofs::Sample));
+            assert_eq!(proved.owed(), None);
+            assert_eq!(deferred, proved, "{}", e.id());
+            let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                assert_eq!(sampled, proved);
+                continue;
+            };
+            if !matches!(curve, scx_curve::Curve::Nurbs(_)) {
+                assert_eq!(sampled, proved, "{}", e.id());
+                continue;
+            }
+            nurbs += 1;
+            assert_eq!(sampled.owed(), Some(Owed::SampledEdgeChord), "{}", e.id());
+            assert!(sampled.chord() <= asked.chord(), "{}", e.id());
+            let (lo, hi) = (interval.min(), interval.max());
+            let [start, end] = e.ends();
+            if start == end {
+                assert!(sampled.segments() >= 4, "{}", e.id());
+            }
+            let mut params = vec![lo];
+            params.extend_from_slice(sampled.params());
+            params.push(hi);
+            assert!(params.windows(2).all(|w| w[0] < w[1]), "{}", e.id());
+            for (&t, &p) in sampled.params().iter().zip(sampled.points()) {
+                assert_eq!(curve.point(t), p);
+            }
+            for w in params.windows(2) {
+                let (a, b) = (curve.point(w[0]), curve.point(w[1]));
+                for k in 1..32 {
+                    let q = curve.point(w[0] + (w[1] - w[0]) * f64::from(k) / 32.0);
+                    let d = to_segment(q, a, b);
+                    assert!(
+                        d <= asked.chord().mm() * (1.0 + 1e-9),
+                        "{}: {d} past the chord",
+                        e.id()
+                    );
+                }
+            }
+        }
+    }
+    assert!(nurbs >= 6, "{nurbs}");
+}
+
+/// The distance from `q` to the segment `a b`.
+fn to_segment(q: Point3, a: Point3, b: Point3) -> f64 {
+    let ab = b - a;
+    let len2 = ab.dot(ab);
+    let t = if len2 > 0.0 {
+        ((q - a).dot(ab) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    q.distance(a + ab * t)
 }
 
 /// PF2823: a lofted fuselage (scx-make's loft through fourteen circles, nose to tail over
@@ -1004,7 +1093,7 @@ fn a_fold_far_from_a_creases_chord_takes_its_centroid() {
     let (plan, _) = scx_tess::display_plan(
         &body,
         &spec(chord),
-        scx_num::cert::Proofs::Defer,
+        Proofs::Defer,
         &mut Budget::new(1 << 20),
         &Stop::new(),
     )
@@ -1028,7 +1117,6 @@ fn a_fold_far_from_a_creases_chord_takes_its_centroid() {
 /// than the proved plan's, and fewer triangles.
 #[test]
 fn a_deferred_plans_nurbs_edges_are_spaced_as_its_lattice_where_they_run() {
-    use scx_num::cert::Proofs;
     let (body, top) = bumped_by(
         (
             &[0.0, 0.0, 0.0, 0.05, 0.06, 1.0, 1.0, 1.0],
@@ -1143,7 +1231,6 @@ fn bumped_below(gap: f64) -> (Brep, FaceId) {
 /// and the face was refused `Refinement`. The sag it shows carries the gap.
 #[test]
 fn a_sampled_plan_meshes_a_nurbs_face_whose_edges_stand_off_it() {
-    use scx_num::cert::Proofs;
     let gap = 0.01;
     let chord = 0.4 * gap;
     let (body, top) = bumped_below(gap);
@@ -1182,7 +1269,6 @@ fn a_sampled_plan_meshes_a_nurbs_face_whose_edges_stand_off_it() {
 /// distance and the chord, so it says how far off the mesh is.
 #[test]
 fn a_planned_faces_shown_bound_holds_its_mesh_off_its_surface_in_every_mode() {
-    use scx_num::cert::Proofs;
     const N: u32 = 8;
     for (gap, chord) in [(0.01, 0.004), (-0.01, 0.004), (0.002, 0.004), (0.01, 0.001)] {
         let (body, top) = bumped_below(gap);
