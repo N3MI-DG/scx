@@ -260,10 +260,10 @@ fn a_small_round_on_a_large_thin_ring_is_not_refused_as_crossed() {
 }
 
 /// PF3031: the rounded half ring of
-/// [`a_small_round_on_a_large_thin_ring_is_not_refused_as_crossed`] checks clean in full (its
-/// round's faces at the notch are left undecided, `SsiRefused`).
+/// [`a_small_round_on_a_large_thin_ring_is_not_refused_as_crossed`] checks clean in full: the
+/// mitre at the notch, where the crease closes to the flat face's plane, is decided by a ball
+/// at the crease's unbanded end.
 #[test]
-#[ignore = "PF3031: Full check leaves the rounded half ring's notch faces undecided"]
 fn a_rounded_half_ring_checks_clean() {
     for major in [100.0, 500.0] {
         full_clean(&notched_half_ring_rounded(major), "rounded half ring");

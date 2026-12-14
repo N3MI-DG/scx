@@ -24,18 +24,22 @@
 //! where the radial readers will put the two walls about the one edge in the order the
 //! sections stood in on the face, on every side of it the selection keeps
 //! ([`Build::walls_in_order`]): otherwise the sectors about the edge disagree with the cells
-//! either side, and the two sections are left as they were. That order is read at three
-//! points of the kept section, a sampled decision (the site `WallsOrder`, Owed 212): the
+//! either side, and the two sections are left as they were. Where the walls' directions turn
+//! through each other along the kept section (`PF3996`), it is cut where they turn
+//! ([`Build::turn`]) and each part is folded, so no part's directions cross along it. That
+//! order is read at three points of the kept section, a sampled decision (the site
+//! `WallsOrder`, Owed 212): the
 //! folds are made under `Proofs::Sample` only and marked decided; under Prove and Defer the
 //! sections stay apart ([`Build::paired`]).
 
 use std::collections::BTreeMap;
 
 use scx_brep::radial_tie::{CURVATURE_SLACK, Leave, lens_tied};
-use scx_brep::{EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, Origin, VertexId};
+use scx_brep::{EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, Origin, VertexId, VertexRecord};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Licence};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::atan2;
 use scx_num::invert::Inversion;
@@ -46,7 +50,7 @@ use scx_ssi::analytic::Contact;
 use scx_surface::Surface;
 
 use super::doubled::near;
-use super::{Build, draft_defect, record_gap};
+use super::{Build, draft_defect, measured, record_gap, unbounded};
 use crate::classify::material_back;
 use crate::contact::Refusal;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
@@ -75,6 +79,19 @@ struct Listed {
 struct Leaving {
     angle: f64,
     kept: bool,
+    /// The walls' spread there: directions closer than it are tied.
+    spread: f64,
+}
+
+impl Leaving {
+    /// The angle's sign, `0` where the directions are tied.
+    fn signed(self) -> f64 {
+        if self.angle.abs() <= self.spread {
+            0.0
+        } else {
+            self.angle.signum()
+        }
+    }
 }
 
 /// Where the longer section is cut for one of the kept one's ends: at its own end (the
@@ -167,9 +184,9 @@ impl Build<'_> {
                     }
                     for (keep, long) in [(x, y), (y, x)] {
                         stop.check()?;
-                        if self.pair(licence, keep, long, pinch, budget, stop)? {
+                        if let Some(pieces) = self.pair(licence, keep, long, pinch, budget, stop)? {
                             done.extend([keep.edge, long.edge]);
-                            folded.push(keep.edge);
+                            folded.extend(pieces);
                             break;
                         }
                     }
@@ -181,7 +198,8 @@ impl Build<'_> {
 
     /// Folds the piece of `long` beside `keep` into `keep` where `keep`'s two ends stand
     /// within coincidence of `long` (at a shared vertex or a foot inside it) and the piece
-    /// between is proved within coincidence of `keep`; whether it did.
+    /// between is proved within coincidence of `keep`; the kept pieces folded into, `None`
+    /// where it did not fold.
     fn pair(
         &mut self,
         licence: &Licence<'_>,
@@ -190,9 +208,9 @@ impl Build<'_> {
         pinch: Option<Pinch>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<bool, BooleanError> {
+    ) -> Result<Option<Vec<EdgeId>>, BooleanError> {
         let (Some(kg), Some(lg)) = (self.geometry(keep.edge), self.geometry(long.edge)) else {
-            return Ok(false);
+            return Ok(None);
         };
         let (
             EdgeShape::Curve {
@@ -205,11 +223,11 @@ impl Build<'_> {
             },
         ) = (&kg.shape, &lg.shape)
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let (kends, lends) = (kg.ends, lg.ends);
         if kends[0] == kends[1] || lends[0] == lends[1] {
-            return Ok(false);
+            return Ok(None);
         }
         let (kc, kt, lc, lt) = (kc.clone(), *kt, lc.clone(), *lt);
         let (ka, la) = (
@@ -225,7 +243,7 @@ impl Build<'_> {
                 .all(|&(c, i)| c >= i.lo - reach && c <= i.hi + reach)
         };
         if !(boxed(kc.point(kt.min())) && boxed(kc.point(kt.max()))) {
-            return Ok(false);
+            return Ok(None);
         }
         let mut cuts = [Cut::End; 2];
         for (cut, (v, t)) in cuts
@@ -241,10 +259,10 @@ impl Build<'_> {
                 .map_err(|e| curve_error(e, long))?
             {
                 Inversion::Inside(f) => f,
-                Inversion::Outside(_) => return Ok(false),
+                Inversion::Outside(_) => return Ok(None),
             };
             if !(foot.distance <= reach && foot.at > lt.min() && foot.at < lt.max()) {
-                return Ok(false);
+                return Ok(None);
             }
             *cut = Cut::At(foot.at);
         }
@@ -255,18 +273,18 @@ impl Build<'_> {
             Cut::End => None,
         };
         let (Some(t0), Some(t1)) = (place(cuts[0], kends[0]), place(cuts[1], kends[1])) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(over) = Extent1d::new(t0.min(t1), t0.max(t1)) else {
-            return Ok(false);
+            return Ok(None);
         };
         if over.length() <= 0.0 {
-            return Ok(false);
+            return Ok(None);
         }
         let d = near(&kc, kt, &lc, over, reach, &[], reach, budget, stop)
             .map_err(|e| curve_error(e, long))?;
         let Some(d) = d else {
-            return Ok(false);
+            return Ok(None);
         };
         let had = ka.map_or(0.0, |a| a.length().mm());
         let rho = d.max(had).max(self.ops.a.resolution().zone().mm());
@@ -274,38 +292,198 @@ impl Build<'_> {
         // and at its two ends: the directions they leave in keep one side of each other
         // there (the finish's check reads them crossing along the edge as `RadialOrder`).
         // Sampled (`WallsOrder`, the licence's): nothing is proved between the three.
-        let mut leaving = Vec::with_capacity(3);
-        for at in [kt.mid(), kt.min(), kt.max()] {
-            let Some(l) = self.walls_in_order(
-                licence, keep, long, &kc, at, &lc, over, rho, pinch, budget, stop,
-            )?
-            else {
-                return Ok(false);
-            };
-            leaving.push(l);
-        }
-        let turned = leaving
-            .iter()
-            .any(|l| (l.angle > 0.0) != leaving.first().is_some_and(|f| f.angle > 0.0));
-        if turned && leaving.iter().any(|l| l.kept) {
-            return Ok(false);
-        }
-        // The longer section cut where the kept one's ends stand beside it, from its start.
-        let (lo, hi) = if t0 <= t1 {
-            ((cuts[0], kends[0]), (cuts[1], kends[1]))
-        } else {
-            ((cuts[1], kends[1]), (cuts[0], kends[0]))
+        let read = |b: &Self, s: f64, budget: &mut Budget| {
+            b.walls_in_order(
+                licence, keep, long, &kc, s, &lc, over, rho, pinch, budget, stop,
+            )
         };
-        let mut mid = long.edge;
-        if let (Cut::At(t), v) = lo {
-            mid = self.cut_section(long, mid, t, v)?;
+        let mut leaving = Vec::with_capacity(3);
+        for at in [kt.min(), kt.mid(), kt.max()] {
+            let Some(l) = read(self, at, budget)? else {
+                return Ok(None);
+            };
+            leaving.push((at, l));
         }
-        if let (Cut::At(t), v) = hi {
-            self.cut_section(long, mid, t, v)?;
+        // Where the walls' directions turn through each other along the edge (their angle's
+        // sign differs between the samples) and the selection keeps the walls of a closing
+        // side, one edge would have its directions cross along it: the finish's check reads
+        // that as `RadialOrder` where the middle's directions agree with the bends (PF3996,
+        // a turned rod's cut through the cone's ends at w 3e-3, d 2e-3). The kept section is
+        // cut beside where the angle passes zero ([`Build::turn`]), so each part's walls keep
+        // one side of each other by their directions, or by their bends where they part by a
+        // lens under the reach (the same order over both parts); each part is folded.
+        // The readings whose directions are not tied, in the kept section's order.
+        let untied: Vec<(f64, Leaving)> = leaving
+            .iter()
+            .copied()
+            .filter(|(_, l)| l.signed() != 0.0)
+            .collect();
+        let turned = untied
+            .windows(2)
+            .any(|w| matches!(w, [(_, x), (_, y)] if x.signed() != y.signed()));
+        let mut splits = Vec::new();
+        if turned && leaving.iter().any(|(_, l)| l.kept) {
+            for w in untied.windows(2) {
+                let [(a, x), (b, y)] = *w else { continue };
+                if x.signed() == y.signed() {
+                    continue;
+                }
+                let Some(z) = self.turn(&read, (a, x), (b, y), budget, stop)? else {
+                    return Ok(None);
+                };
+                splits.push(z);
+            }
+            // Each part read at its middle as at its ends: one side all along it.
+            let mut ends = vec![kt.min()];
+            ends.extend(&splits);
+            ends.push(kt.max());
+            for w in ends.windows(2) {
+                let [a, b] = *w else { continue };
+                let sign = leaving
+                    .iter()
+                    .filter(|(at, _)| *at >= a && *at <= b)
+                    .map(|(_, l)| l.signed())
+                    .find(|&g| g != 0.0);
+                let Some(m) = read(self, 0.5 * (a + b), budget)? else {
+                    return Ok(None);
+                };
+                if sign.is_some_and(|g| g * m.signed() < 0.0) {
+                    return Ok(None);
+                }
+            }
         }
-        self.fold(mid, keep.edge)?;
-        record_gap(&mut self.draft, keep.edge, d.max(had))?;
-        Ok(true)
+        // Each split's place on the kept section, its foot on the longer and its vertex,
+        // in the kept one's order; the feet must run along the longer one way.
+        let mut inner = Vec::with_capacity(splits.len());
+        for &z in &splits {
+            let p = kc.point(z);
+            let foot = match lc
+                .invert_within(p, Some(&over), budget, stop)
+                .map_err(|e| curve_error(e, long))?
+            {
+                Inversion::Inside(f) => f,
+                Inversion::Outside(_) => return Ok(None),
+            };
+            if !(foot.distance <= reach && foot.at > over.min() && foot.at < over.max()) {
+                return Ok(None);
+            }
+            inner.push((z, foot));
+        }
+        let rising = t0 <= t1;
+        let monotone = inner.windows(2).all(|w| match w {
+            [x, y] => (x.1.at < y.1.at) == rising,
+            _ => true,
+        });
+        if !monotone {
+            return Ok(None);
+        }
+        // The kept section cut at each split, at a new vertex (its gap to the longer's
+        // foot recorded where it is past rounding, as stage 4's meeting points are).
+        let mut pieces = vec![keep.edge];
+        let mut verts = Vec::with_capacity(inner.len());
+        for &(z, foot) in &inner {
+            let p = kc.point(z);
+            let mut rec = VertexRecord::new(p);
+            let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+            if foot.distance > gamma(64) * size {
+                rec.accuracy = Some(measured(foot.distance).ok_or_else(unbounded)?);
+            }
+            let v = self.draft.add_vertex(rec).map_err(draft_defect)?;
+            let last = *pieces
+                .last()
+                .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+            pieces.push(self.cut_section(keep, last, z, v)?);
+            verts.push(v);
+        }
+        // The longer section cut where the kept one's ends and splits stand beside it, from
+        // its start; its pieces between, in the kept one's order.
+        let mut marks: Vec<(Cut, VertexId)> = Vec::with_capacity(inner.len() + 2);
+        marks.push((cuts[0], kends[0]));
+        marks.extend(
+            inner
+                .iter()
+                .zip(&verts)
+                .map(|(&(_, f), &v)| (Cut::At(f.at), v)),
+        );
+        marks.push((cuts[1], kends[1]));
+        if !rising {
+            marks.reverse();
+        }
+        let mut cur = long.edge;
+        let mut beside = Vec::with_capacity(pieces.len());
+        let last = marks.len() - 1;
+        for (i, &(c, v)) in marks.iter().enumerate() {
+            match c {
+                Cut::At(t) => {
+                    let next = self.cut_section(long, cur, t, v)?;
+                    if i > 0 {
+                        beside.push(cur);
+                    }
+                    cur = next;
+                }
+                Cut::End if i == last => beside.push(cur),
+                Cut::End => {}
+            }
+        }
+        if !rising {
+            beside.reverse();
+        }
+        for (&piece, &kept) in beside.iter().zip(&pieces) {
+            self.fold(piece, kept)?;
+            record_gap(&mut self.draft, kept, d.max(had))?;
+        }
+        Ok(Some(pieces))
+    }
+
+    /// Where to cut the kept section between `a` and `b`, at whose readings the walls'
+    /// angle has opposite signs, the walls opening on the kept side at one (`kept` false:
+    /// their directions order them as their bends do) and closing at the other: on the
+    /// opening side of the angle's zero, where the angle is past the walls' spread by at
+    /// most the spread, found by halving. There the finish's check, which certifies the
+    /// opening part's directions over its whole interval and reads the closing part's by
+    /// its bends at its middle (the lens rule), finds the opening part's angle clear of
+    /// zero or tied at its end ([`scx_check`]'s end tie), never crossing zero inside it,
+    /// though its own reading of the angle (by the folded edge's pcurves) moves from this
+    /// one's (at the longer's foot) by a little. `None` where neither or both ends open, a
+    /// reading between is not taken ([`Build::walls_in_order`]'s `None`), or the halving
+    /// stops moving first.
+    // perf: added work (PF3996), only where the walls turn through each other along a
+    // section pair that folds (under Sample only): one walls reading per halving, five on
+    // the turned rod's cut, and one at each part's middle; +2.5M instructions on its far
+    // side (+8.8%; 88 "PF3996 as built").
+    fn turn(
+        &self,
+        read: &impl Fn(&Self, f64, &mut Budget) -> Result<Option<Leaving>, BooleanError>,
+        (a, x): (f64, Leaving),
+        (b, y): (f64, Leaving),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, BooleanError> {
+        // `o` the opening end, `c` the closing one.
+        let ((mut o, open), mut c) = match (x.kept, y.kept) {
+            (false, true) => ((a, x), b),
+            (true, false) => ((b, y), a),
+            _ => return Ok(None),
+        };
+        let sign = open.signed();
+        loop {
+            stop.check()?;
+            let m = 0.5 * (o + c);
+            if !(m > o.min(c) && m < o.max(c)) {
+                return Ok(None);
+            }
+            let Some(l) = read(self, m, budget)? else {
+                return Ok(None);
+            };
+            let past = l.angle * sign - l.spread;
+            if past > l.spread {
+                o = m;
+            } else if past >= 0.0 {
+                return Ok(Some(m));
+            } else {
+                c = m;
+            }
+        }
     }
 
     /// The signed angle between the two walls' directions off the folded edge at `s` where
@@ -399,7 +577,11 @@ impl Build<'_> {
         let x = Leave { bend: bk, kmax: kk };
         let y = Leave { bend: bl, kmax: kl };
         let tied = gap <= spread || lens_tied(gap + spread, [x, y], rho);
-        Ok((tied || !kept).then_some(Leaving { angle, kept }))
+        Ok((tied || !kept).then_some(Leaving {
+            angle,
+            kept,
+            spread,
+        }))
     }
 
     /// The unit normal of `face` of `side` at its foot of `at`, its surface and the foot's
