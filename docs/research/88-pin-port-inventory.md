@@ -112300,6 +112300,58 @@ Tests (`crates/scx-boolean/src/tests/tangent.rs`; the whole `tangent` module 7.1
 - `mouth::tests::a_selection_keeps_an_operands_walls_where_their_two_cells_differ` (new).
 
 retries: none. slow-downs: none under Prove; under Sample the fold adds up to +6.6M instructions on a cut beside a touch (+24%, still 0.62x the pin, which refuses). sampled: `WallsOrder` (Owed 212, decision; pin method none), `imprint::paired::sampled::paired`, Sample = the three-point read, Prove = no fold (whole-edge enclosure not built: not cheap); proof owed: the walls' leaving order holds over the whole edge. solidcore bugs: `cone-rod-touch-cut-drops-the-cone` (new); the empty far-side answer (fixed by 1dd23931a8, in "Fixed in solidcore"). pin-shape: none.
+
+## check-undecided-2 slice 1 as built (12-06): a ball at a crease's unbanded end (PF3031, PF3032)
+
+The Full check (`scx-check` `cross.rs`, `pair`) proved a corner ball at a vertex of a shared
+edge only where a tube dropped a run there, a band was short, or both faces were collapsed.
+Elsewhere the bands decide what lies near the joint. A crease (`Fold::Apart`, not smooth)
+whose bands are not proved leaves the pair asked whole up to the vertex. Where the crease
+closes to one tangent plane at that end (the rounded half ring's notch: a mitre between two
+rounds rolling on one flat face; the arc top and the front rounded one after the other), the
+two faces lie within the allowance of each other beside the vertex, so the asks refused and
+the pair was left undecided (`SsiRefused`, `FacesCross`). The change proves a ball at such an
+end as at a dropped run; its holes take the vertex's neighbourhood out of the asks. Smooth
+joints keep the old rule. A ball at a smooth joint's end (tried first, check-undecided-1)
+left a sliver along the joint, a cell or two of the asks wide, that the intersector does not
+resolve; touching_flat r11 and the narrow-tube rig case went undecided.
+
+Tried and dropped: reading the crease's fold at the vertex (`fold_at`, the middle's leaving
+test made at the edge's end) to try a ball only where the crease closes there. It saved
+little where balls cost most and made the half ring dearer (61.0e9 -> 68.4e9), so every
+unbanded crease end gets the ball.
+
+Census (`scx-check` tests, `scx-blend` sc suites incl. B5, `scx-blend` touching_flat,
+`scx-surfacing` sc suites; every check's undecided and findings counted, base 312496b9 vs
+branch): 4 undecided -> decided (the knife arc/front pair 2, the large thin ring 2) plus the
+two un-ignored tests' 8 checks now clean; nothing turned unclean, findings 792 -> 792, all
+tests pass. Check work units on the common checks 38.86M -> 37.23M (-4%).
+
+Cost (instructions:u, whole test process incl. the build, one pinned core, best of 3; base
+fails at its first undecided check where marked *):
+
+| test | base | branch |
+|---|---|---|
+| a_rounded_half_ring_checks_clean (R100, R500) | 20.20e9 * | 61.03e9 |
+| the_arc_top_and_the_front_rounded_in_turn_check_clean | 53.88e9 * | 84.71e9 |
+| a_small_round_on_a_large_thin_ring (now decided) | 46.35e9 | 44.46e9 |
+| fillet_mixed_arc_and_line_removed_volume_converges | 3.74e9 | 7.26e9 |
+| rounds_up_to_the_radius_named (sc_size) | 67.40e9 | 70.54e9 |
+| arc_wall rounds_together_in_any_order | 10.28e9 | 10.45e9 |
+
+The mixed arc-and-line rounds pay for 8 balls (about 10 ms each) at crease ends whose asks
+decided without them: +3.5e9. The pin has no counterpart to the Full check's crossing-pair
+proofs, so it cannot run these checks; the bodies are scx's own blends of SolidCraft's tests.
+
+PF3035 (the G2 corner patch set back 8) is not in this slice. The matched patch's edge 24 to
+the round is recorded Sampled (`MatchedFill`) at 2.60e-5 against an allowance of 2.602e-5, so
+the patch side's band depth cannot settle and the image link is out of reach (gap 2.58e-5 over
+the cap 2.0e-5). Bounding each side's image offset from the edge by a vector enclosure,
+adaptively cut, proves all three of the patch's bands. Three pairs are still refused at the
+corner, at the smooth joints' ends, where no ball is tried. Notes in the hand-off.
+
+retries: none. slow-downs: fillet_mixed_arc_and_line +94% (3.74e9 -> 7.26e9), sc_size +5%;
+filed in the hand-back. sampled: none new. pin-shape: none. solidcore bugs: none.
 ## PF3958 as built (12-06, rod-bump-warn-1): a strip's lump goes the same way in either operand order
 
 Row PF3958: a rod (radius 2) under a block's top, its seam a hair under the top at the near cap and rising past it (L100, `d0` -1.1e-5, rise 1.5e-5; PF3393's scene). The rod's bump over the top is at most 4e-6 high. On the base (PF3393 ac0cc71a84):
