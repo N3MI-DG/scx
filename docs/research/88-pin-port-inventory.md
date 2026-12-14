@@ -114038,3 +114038,85 @@ asks that at 1e-6 (the ignored PF3511 target keeps 9.9e-6).
 Check lines: sampled: none. retries: none. slow-downs: a corner dipping into a face pays
 +1.2-2.1% (`vertex_dips` and its record); a rim off the seam +0.1%; an edge on an edge 0.0%.
 pin-shape: none. solidcore bugs: none.
+
+## PF3383/PF3384 fix round as built (2026-12-14, point-dip-fix-1)
+
+Review of the section above found four faults; each is fixed and tested in `point_dip`.
+
+1. **A lens at the resolution stays** (12-10 (e)). `touch_lens` now returns the dip's bracket
+   (`d - 2 rounding`, `d`), and `lone_lens` removes the lens only when the upper bound is below
+   the zone. At exactly `1e-5` nothing is removed: the rim leaning 0.1 and 0.5 with its seam at
+   every angle, and frustums leaning `1e-2` (half-angles 5 widening, 15 narrowing, 45 widening,
+   60 narrowing), build as main does, some refused (`Trace`) and some cut
+   (`a_lens_at_the_resolution_is_kept`).
+2. **No record without a removal** (`vertex_dips`). The tip recorded balls with radii up to
+   `1e17` where nothing was removed: a step about the zone in a straight run, boxes a hair
+   apart, an L prism's reflex vertex, and corners whose edges rise from the plane at `1e-6`
+   (the 9.9 mm ball on a 5 mm cube). Now only a convex corner is read. Every face at the vertex
+   must be a plane that no edge leaves outward past its rounding. Every edge must leave the
+   member's plane outward past its rounding (`2 rounding / length`), which skips edges in or
+   near the plane. The reach must be within the capture distance and short of the shortest
+   edge, and no section or lying piece may end within it. On the probe below, no record is
+   larger than main's (main's own corner slivers, up to `1.35e-2`, are unchanged), and the L
+   prism and zone cases record nothing (`a_corner_that_removes_nothing_records_nothing`).
+3. **The lens takes only its own pieces.** It takes a section of the plane with the circle's
+   wall or cap, and a stretch of the circle or the seam lying on the plane. A pin through the
+   top beside the touch (radius `2e-4`, `8e-4` or `3e-3` behind it, stub `5e-4` over the top)
+   keeps its sections and its stub, Full clean in every operation
+   (`a_pin_beside_the_lens_keeps_its_stub`; the tip went `FacesCross` on block less B).
+4. **A seam beside the touch** (seam `1e-3` round from the low point, its vertex resting on the
+   top inside the lens). The tip left the seam vertex within the lens vertex's gap
+   (`VerticesWithinCoincidence`); main refused the deeper ones (`Trace`). Now a vertex of the
+   circles on the plane inside the lens, all its edges on the lens's own faces, holds the lens.
+   The point's touches move to it, and its gap is the lens extent plus their distance. Lean
+   0.5 at `1e-6` to `9.9e-6` under, 0.1 and `1e-3` at `1e-6`, and `2e-6` at `1e-8` now unite
+   Full clean with the lens recorded (`a_seam_beside_the_touch_unites_clean`). Still unclean
+   at that seam: leans `1e-3`, `2e-6` and `1e-5` at `5e-6` to `1e-5` under. These are unchanged
+   from main, which removes the lens there too (`VerticesWithinCoincidence`). There, stage 3
+   merged the lens's far crossing into the touch point, so the wall's section from it bows
+   past the lens's extent and is not taken as the lens's own (suggested row below).
+
+**Outside the claim.**
+
+- *Unions going from one solid to two* (my probe: 42 rim rows, 48 frustum rows, 6 rim-and-pin
+  rows; rim-dent-1's probe: 8 rim rows, 48 frustum rows). Main united these through the dip's
+  crossings, a neck thinner than the resolution. The 12-12 ruling removes that neck and records
+  it, so the two bodies stand apart touching at the lens vertex. Volumes are unchanged.
+- *`parallel_cylinders_seam` (6/6/4 to 6/10/6, 6/7/4 to 6/11/6) and the `ops_cases`
+  cylinder-on-a-line union (11/21/14 to 11/25/14 or 11/23/14).* These came from the first
+  round's `edge_touches` change: a vertex alone on a face made a lone touch. A cylinder's seam
+  vertex on the other's wall, or on the block's top, then split the edges along a line contact.
+  The extra edges were not needed, and the line case's Full check was undecided
+  (`RadialOrder`). A resting vertex is now read only where `corner_leaves` holds: a corner of
+  straight edges that all leave the plane face away from its material. Both cases build
+  exactly as main (zz_extra: every row identical to main).
+
+**Probes** (block 20 x 20 x 10 with each body; U/S/I both orders, Full check):
+
+- Mine has 3012 rows. It covers rims leaning 0.1, `1e-3`, `2e-6`, `1e-5` and 0.5 with the seam
+  at π/2, 0, 0.05 and `1e-3`, lifts `-1e-12` to `-2e-5`; frustums; flat, cube and L-prism corners;
+  and rim and pin. Against main (80ce0e0a6e): ERR to clean 74, unclean to clean 34, clean to
+  unclean 0, ERR to unclean 0. The 12 still unclean are main's own flat-corner-on-the-edge unions.
+- rim-dent-1's has 990 rows: clean to unclean 0, ERR to clean 19, and 131 clean rows changed
+  in shape or record.
+
+**Cost** (instructions:u, best of 3, one pinned core. scx is the test profile with debug
+assertions off, measured as the op run less the operands-only run, both orders summed. The pin
+is a release probe, one call per process, the op run less the load-only run, ab + ba summed.
+Figures are union / subtraction / intersection, in millions):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| rim leaning 0.1, seam at the touch, `1e-6` under | 22.0 / 22.5 / 21.1 | 10.8 / 8.6 / 7.8 | 28.5 / 15.7 / 13.1 |
+| rim leaning 0.5, seam `1e-3` round, `1e-6` under | 4177 / 4.17 / 3.49 | 6.28 / 4.32 / 3.68 | 58.7 / 16.7 / 13.8 |
+| rim (0.1, seam 0.05) and pin `3e-3` behind, `1e-6` under | 7.38 / 5.62 / 4.68 | 7.37 / 5.61 / 4.68 | 61.2 / 52.4 / 46.8 |
+| cube corner on the top, `1e-9` under | 4.15 / 2.22 / 2.15 | 4.20 / 2.29 / 2.21 | 23.8 / 13.3 / 10.4 |
+| rim leaning 0.1, seam at the side, `1e-5` under (kept) | 23.6 / 22.7 / 22.4 | 23.6 / 22.7 / 22.4 | 483 / 1076 / 494 |
+
+Main's 4177M union is the same clean result after a long trace. The corner pays +1.2% / +3.2%
+/ +2.8% for `vertex_dips`'s convexity reads. The pin builds each with the right volume and
+keeps no record.
+
+Check lines: sampled: none. retries: none. slow-downs: a corner dipping into a face +1.2-3.2%
+(`vertex_dips` reading the corner's faces); none elsewhere. pin-shape: none. solidcore bugs:
+none.
