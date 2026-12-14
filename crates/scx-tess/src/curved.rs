@@ -1254,6 +1254,10 @@ pub(crate) struct Beside {
     /// Whether the triangle runs the side from its lower index to its higher in the mesh (its
     /// corners as the mesh holds them, turned over on a flipped face).
     pub(crate) up: bool,
+    /// The face's own surface normal (unit, outward as `normal`) at the triangle's middle in
+    /// `uv`; `None` where it does not evaluate. A neighbour that folds against it folds against
+    /// the surface itself there, not only against the triangle (`face::folded`).
+    pub(crate) surface: Option<Vec3>,
 }
 
 /// A boundary segment asked to be cut: its edge's points as mesh indices `from, to`, cut at the
@@ -2661,6 +2665,11 @@ pub(crate) fn refine(
             let n = (b - a).cross(c - a);
             let normal = if flip { -n } else { n };
             if leant || leans_at_a_corner(normal, &normals) {
+                // Read once for the triangle's sides (PF4030). perf: one surface normal for each
+                // leaning triangle on the boundary.
+                let surface = surface
+                    .normal(g, [Approach::Above; 2])
+                    .map(|m| if flip { -m.as_vec() } else { m.as_vec() });
                 for [p, q] in sides(ids) {
                     let side = [p.min(q), p.max(q)];
                     if (side[1] as usize) < inner && s.sample(side).is_some() {
@@ -2670,6 +2679,7 @@ pub(crate) fn refine(
                             face: id,
                             // The mesh holds a flipped face's corners turned over (below).
                             up: (p < q) != flip,
+                            surface,
                         });
                     }
                 }

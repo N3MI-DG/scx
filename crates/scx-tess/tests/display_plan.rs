@@ -464,3 +464,52 @@ fn a_sampled_plan_names_its_sampled_edges() {
     assert_eq!(dstats.deferred_sag, stats.deferred_sag);
     assert!(run(Proofs::Prove).unwrap().1.sampled_edges.is_empty());
 }
+
+/// PF4030: a thin helical ramp (`data/thin_helical_ramp.txt`, its walls 0.016 mm apart at a
+/// rim far finer than the chord) under `Proofs::Defer` and `Proofs::Sample`, at a chord of 1%
+/// of its size. A wall's sampled triangles at the rim lean on the other wall's, back to back:
+/// the body's own knife edge at the mesh's scale, which no point or cut mends. Each edge cut
+/// that tried halved the segments at one rim vertex again every round, so the fan there grew
+/// to thousands of triangles, the deferred plan cost a hundred times the proved one and still
+/// left the wall unmeshed. Now every face is meshed, the mesh is closed, and the work stays
+/// below the proved plan's (Budget counts it).
+#[test]
+fn a_thin_ramps_rims_are_meshed_once_under_sampled_faces() {
+    use scx_num::cert::Proofs;
+    use scx_testkit::mesh as oracle;
+    let body = scx_record::read_text(
+        include_str!("data/thin_helical_ramp.txt"),
+        &Document::default(),
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let bx = body.bounding_box().unwrap();
+    let size = (bx.max() - bx.min()).length();
+    let s = TessSpec::new(mm(0.01 * size), body.resolution()).unwrap();
+    let run = |proofs| {
+        let mut budget = Budget::new(1 << 40);
+        let (p, stats) = display_plan(&body, &s, proofs, &mut budget, &Stop::new()).unwrap();
+        (p, stats, budget.used())
+    };
+    let (_, _, proved) = run(Proofs::Prove);
+    for proofs in [Proofs::Defer, Proofs::Sample] {
+        let (p, stats, used) = run(proofs);
+        assert!(
+            stats.unmeshed.is_empty(),
+            "{proofs:?}: {:?}",
+            stats.unmeshed
+        );
+        let mesh = p.mesh();
+        let plain = oracle::Mesh {
+            vertices: mesh.positions.iter().map(|q| [q.x, q.y, q.z]).collect(),
+            triangles: mesh.triangles.clone(),
+        };
+        // The folds at the rims are the body's; closed, manifold and wound alike is the mesh's.
+        let limits = oracle::Limits {
+            fold_cos: -1.0,
+            ..oracle::Limits::default()
+        };
+        assert_eq!(oracle::violations(&plain, limits), vec![], "{proofs:?}");
+        assert!(used < proved, "{proofs:?}: work {used}, proved {proved}");
+    }
+}
