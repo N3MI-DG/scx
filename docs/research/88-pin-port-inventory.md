@@ -112401,3 +112401,44 @@ retries: none. slow-downs: one sine (a cross product) per closing read; the reco
 sums and one edit that touches no entity) only where a face past the distance is warned; not
 measured on the corpus (case-cost per gate batch). sampled: none. solidcore bugs: none (the pin
 removes the face silently; scx names it). pin-shape: none.
+
+## offset-step port slices 2-3 as built (12-14, offset-step-1): PF3485
+
+Slice 2 (no change): `scx-offset`'s passes (faces closing on the way, planes landing) move to
+`scx_local::passes`, generic over the `Done` kind, their errors a `PassError`; `scx-offset`
+keeps a thin `passes` module mapping them to its own errors (TopologyChanges, Defect Finish,
+Local, Stopped). Census: every scx-offset and scx-local test passes before and after the move.
+
+Slice 3 (PF3485): `move_faces` with `Motion::Offset`, or `Motion::Translate` of plane faces (read
+as the offset by the translation's part along each outward normal), runs the same passes first,
+chosen from the motion and the faces, no fallback. Beyond the pin, `closes_at` also reads a
+cylinder face whose axis lies along the moved plane, running from the plane to a far ruling
+without turning back (`arc_across`): it closes at the far ruling, and past the distance its
+width is the chord left (`arc_chord`, with an error bound). An arc or a sloped face is left only
+where its width is proved past the zone; one not told apart from the zone is gone with the
+warning and record (nothing after the passes reads their span exactly). A riser keeps the
+PF3449 rule (the zone tall to the last bit stays; the replacement's exact span decides).
+
+Probe (offset = move unless noted; base = 97a74d24ed):
+- step `k` 3..1 build 8; `0 < |k| < 1` 6 faces warned + recorded (base: move refused
+  GapDoesNotClose); `k <= -1` offset builds by its winding route, move refuses
+  GapDoesNotClose (PF4043, P, left).
+- arc `k` 1.02 builds 6 exact; `k` 1.0 (EdgeTooShort Defect on base), 0.98..0.02 gone, warned,
+  recorded (base: GapDoesNotClose / TopologyChanges); `k <= 0` closes on the way, 5 faces exact
+  (base: GapDoesNotClose / TopologyChanges, and EndsPassed from `k = -1` on).
+- chamfer widths 1.02 builds 9; the zone wide to the last bits and under gone, warned,
+  recorded (base: offset deleted silently to one zone tall; move refused under half a zone,
+  and at the width knife).
+- riser short of the zone by under the heights' rounding (`at_zone_edges` "under"): offset
+  lands, move still refuses GapDoesNotClose (left to the replacement's exact span).
+
+Tests: `step_landing::a_short_arc_whose_ends_cross_is_never_built_the_long_way_round` now
+asserts move = offset and builds for `k` 3..-10 (was: EndsPassed for `k <= -1.02`, on purpose:
+the crossed arc closes on the way and is built exact);
+`a_chamfer_left_under_the_zone_past_the_distance_is_gone_with_a_warning` runs move and offset
+alike. None removed.
+
+Check lines: retries: none. slow-downs: one cylinder read per cylinder face beside a moved
+plane (a midpoint and three heights per circle edge), one level read per translated plane face
+before the replacement. sampled: none. solidcore bugs: none. pin-shape: none. Ledger:
+`scx_offset::passes::*` targets now `scx_local::passes::*`; closes_at, move_faces noted.
