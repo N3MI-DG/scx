@@ -80,6 +80,7 @@
 //! [`Draft::finish`] reports every moved record as `replaced` with `Touch::Geometry`.
 
 use core::fmt;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_curve::arcs::Arcs;
@@ -719,6 +720,19 @@ impl Draft {
                 .flat_map(|adj| adj.fins.iter().map(|fin| fin.face))
         };
 
+        // The faces whose images are exact, read once each (only a signed permutation has
+        // any).
+        let exact_faces: BTreeSet<FaceId> = if bounds.permutes {
+            self.t
+                .faces
+                .iter()
+                .filter(|(_, f)| exact_image(&f.surface, a))
+                .map(|(id, _)| id)
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+
         // Make every new record first: nothing is written unless all are made.
         let vertices = self
             .t
@@ -782,13 +796,7 @@ impl Draft {
                 // sine of their angle there, which no bound here reads: an intersection claim
                 // holds only where both images are exact (row PF4190), and is otherwise kept
                 // as the claim on each surface, which the bound above covers.
-                let exact = bounds.permutes
-                    && faces_of(id).all(|f| {
-                        self.t
-                            .faces
-                            .get(f)
-                            .is_some_and(|f| exact_image(&f.surface, a))
-                    });
+                let exact = bounds.permutes && faces_of(id).all(|f| exact_faces.contains(&f));
                 let accuracy = if exact {
                     accuracy
                 } else {
