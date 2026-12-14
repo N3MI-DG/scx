@@ -112671,6 +112671,12 @@ flooded to its edge). Sweep at 2e-7 steps of the stretch: the band is (1.0e-5, 1
   the band. Other users of `reach + p.gap` in `sections` checked: the oblique retain (empty for welds: no oblique
   cut on a weld's curve) and the scrap-piece test in `pieces` (pieces between cut points, not where a cut goes);
   every other `on_curve.at` caller already reads `reach` alone.
+- **Fix round (weld-band-fix-1, 12-14).** The reach alone applies only to a point on a seam edge of its face
+  (`seams_only`: an edge the face uses twice), and only where the section is `welded`. Every other point keeps
+  `reach + p.gap`: a face boundary edge crossing the weld's circle by about a zone was cut onto the circle and built
+  unclean (undecided LoopsCross at k -1.0). Test `a_block_edge_crossing_a_weld_by_a_zone_is_never_built_unclean`.
+  Review sweeps (5916 runs, edge sweep k -1.02..-0.98): 0 unclean, 0 regressions. Added work: one seam scan per near
+  point of a welded section (not re-measured).
 - **Census, reviewer probe** (thin-res-review-1's: graze, ball on block, turned seams, near pole, clipped; R 0.5,
   5, 20; U/S/I, both orders; 5760 ops) main 8f995474cd vs branch: 60 refused -> built (graze 30, ball-on-block 30,
   all unions, one solid, Full clean, volume exact within 1e-9); 0 built -> refused, 0 clean -> unclean, nothing else
