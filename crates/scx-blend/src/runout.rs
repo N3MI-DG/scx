@@ -1256,8 +1256,16 @@ pub(crate) fn run_on(
                 // crossing as the pin's run-out rail is (row PF1661)
                 if (at - t_v).abs() > reach
                     || (crate::plan::continues_at(body, run.edge(), next, v)
-                        && !crate::plan::run_on_leaves(body, v, run.edge(), next, budget, stop)
-                            .map_err(missed_of)?)
+                        && !crate::plan::run_on_leaves(
+                            body,
+                            v,
+                            run.edge(),
+                            next,
+                            crate::plan::Reach::of_run(run),
+                            budget,
+                            stop,
+                        )
+                        .map_err(missed_of)?)
                 {
                     continue;
                 }

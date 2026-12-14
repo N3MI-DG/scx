@@ -9340,6 +9340,7 @@ fn once_routed(
         retried: Vec::new(),
         stood: Vec::new(),
         held: Vec::new(),
+        cornered: Vec::new(),
         joined: Vec::new(),
         planar: Vec::new(),
         stepped: Vec::new(),
@@ -10217,6 +10218,9 @@ struct Insert<'a> {
     /// Each standoff rib's edge with its sampled record ([`Rib::standoff`]), recorded on its
     /// uses once the faces are written.
     held: Vec<(EdgeId, Arc<Recorded>)>,
+    /// Each rib's edge that turns a corner ([`Rib::corner`], row `PF4137`), split there once
+    /// the faces are written.
+    cornered: Vec<(EdgeId, f64)>,
     /// The shared sections of plain Joins ([`FaceEnd::Join`]): each blend face ends on its
     /// own rib's iso, which the pin's Join holds within the intersection tolerance of the
     /// one section both share (row `PF115`, [`Insert::owe_between`]).
@@ -11330,6 +11334,19 @@ impl Insert<'_> {
         }
         for (id, rec) in core::mem::take(&mut self.held) {
             self.bound_all(id, &rec)?;
+        }
+        // a run-on's rib across the material it takes off: the foot along the rail line and
+        // the cut, two edges at the corner (row PF4137); each keeps the rib's record
+        for (id, t) in core::mem::take(&mut self.cornered) {
+            // an edge a later step replaced or removed has no corner left
+            let Some(vertex) = self.draft.edge(id).map(|e| e.ends()[0]) else {
+                continue;
+            };
+            let (_, piece) = self
+                .draft
+                .split_edge(id, t)
+                .map_err(|_| InsertError::Rib { vertex })?;
+            new_edges.push(piece);
         }
         self.owe_between(&new_edges)?;
         for f in all.iter().flatten() {
@@ -14937,6 +14954,9 @@ impl Insert<'_> {
         }
         if let (Some(_), Some(rec)) = (rib.standoff, rib.sampled.as_ref()) {
             self.held.push((id, Arc::clone(rec)));
+        }
+        if let Some(t) = rib.corner {
+            self.cornered.push((id, t));
         }
     }
 

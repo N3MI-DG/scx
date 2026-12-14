@@ -1,23 +1,30 @@
 // Written for solidcorex. Apache-2.0.
 //! Row PF4046 (found by the arc-cap review): a round on the top edge of a concave quarter arc
 //! whose ends are both tangent to the walls they meet, with the wall past one end kinked. An
-//! L plate `0 <= z <= 2` has the arc about `(20, 20)` of radius 10 from `J1 = (20, 10)` to
-//! `J2 = (10, 20)`; the wall past `J2` runs straight on along `x = 10`, and the wall past `J1`
-//! runs from `J1` to `(40, 10 + 20 tan eps)`, turned by `eps` off the arc's tangent there.
+//! L plate `0 <= z <= 2` has the arc about `(20, 10 + rc)` of radius `rc` (10 where not
+//! said) from `J1 = (20, 10)` to `J2 = (20 - rc, 10 + rc)`; the wall past `J2` runs straight
+//! on, and the wall past `J1` runs from `J1` to `(40, 10 + 20 tan eps)`, turned by `eps` off
+//! the arc's tangent there.
 //!
 //! The round runs on past `J2` (the rolling ball's run-on, the faces past the end tangent).
-//! Past `J1` it runs on where the kink leaves no more than the zone (`1e-5`, the pin's
-//! `zone_tol3d`) across the run-on (row PF4137): a wall turned into the part (`eps < 0`)
-//! leaves nothing, one turned out of it (`eps > 0`) leaves a fin of the plate inside the
-//! arc's circle `5 eps^2` deep (the arc's radius over two, times `eps^2`), so the round runs
-//! on up to `eps = 1.41e-3` (`sqrt(2e-6)`), the fin above the ball's foot going with the
-//! run-on, and past that is cut square at `J1`, its cap on the section there keeping the
-//! fin. Material that thin is one place with the arc's face continued (12-10 (a)): the
-//! run-on's cut closes across it onto the ball's foot at `J1`, and the fin it takes off is
-//! named, a [`Removal::Opened`] record on the result and a `FeatureRemoved` warning on the
-//! wall (row PF4136). (The pin reads the zone too; its run-on's trim refuses, `TrimLeaks`,
-//! from `eps = 1e-4` at `r = 0.3` and `1e-5` at `r = 1` until it cuts at `J1` from `3e-3`.)
-//! Each case is built in the world frame and in a far, tilted one.
+//! Past `J1` a wall turned into the part (`eps < 0`) leaves nothing across the run-on; one
+//! turned out of it (`eps > 0`) leaves a fin of the plate inside the arc's circle
+//! `rc eps^2 / 2` deep, `2 rc eps` long. The round runs on over a fin no deeper than half the
+//! accuracy (`2.5e-6`), its cut closing across it (row PF4046), and over one no deeper than
+//! the zone (`1e-5`, the pin's `zone_tol3d`, row PF4137) where the cut's corner at the fin's
+//! far end, the ball's foot leaving the wall's line square, turns no tighter than the radius
+//! test's tolerance: its radius `r sin(eps)` at least `1e-4`. The rib across the fin then
+//! runs along the wall's line to that corner and turns up the cut. At `rc = 10` a round of
+//! radius 0.3 to 1.9 runs on up to `eps = 1.41e-3` (`sqrt(2e-6)`); one of radius 0.05 up to
+//! `7.07e-4`; one of radius 0.1 up to `7.07e-4` and again from `1e-3` (its corner from there
+//! wide enough) to `1.41e-3`. Past that it is cut square at `J1`, its cap on the section there
+//! keeping the fin. Material that thin is one place with the arc's face continued (12-10
+//! (a)): the fin the run-on takes off is named, a [`Removal::Opened`] record on the result
+//! and a `FeatureRemoved` warning on the wall (row PF4136). (The pin reads the zone too; its
+//! run-on's trim refuses, `TrimLeaks`, from `eps = 1e-4` at `r = 0.3` and `1e-5` at `r = 1`
+//! until it cuts at `J1` from `3e-3`.) A curvature-continuous round keeps the half accuracy:
+//! its section's foot has no corner to turn. Each case is built in the world frame and in a
+//! far, tilted one.
 //!
 //! Truth: about the arc's centre, the ball's corner section at distance `d` from the arc's
 //! circle stands `h(d) = r - sqrt(2 r d - d^2)` tall, so the quarter takes away `pi / 2` times
@@ -44,10 +51,10 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, Section, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
-/// The arc's radius.
+/// The arc's radius the pin's answers are for.
 const RC: f64 = 10.0;
 /// The plate's height.
 const TOP: f64 = 2.0;
@@ -71,22 +78,24 @@ fn frames() -> [Frame; 2] {
     [Frame::WORLD, far]
 }
 
-/// The plate in `f`, its wall past `J1` kinked by `eps`.
-fn plate(f: &Frame, eps: f64) -> Brep {
+/// The plate in `f`, its arc of radius `rc` about `(20, 10 + rc)` and its wall past `J1`
+/// kinked by `eps`.
+fn plate(f: &Frame, rc: f64, eps: f64) -> Brep {
     let doc = Document::default();
     let y1 = 10.0 + 20.0 * fmath::tan(eps);
+    let x2 = 20.0 - rc;
     let outline = vec![
         Segment::line(p2(0.0, 0.0), p2(40.0, 0.0)),
         Segment::line(p2(40.0, 0.0), p2(40.0, y1)),
         Segment::line(p2(40.0, y1), p2(20.0, 10.0)),
         Segment::Arc {
-            centre: p2(20.0, 20.0),
+            centre: p2(20.0, 10.0 + rc),
             start: p2(20.0, 10.0),
-            end: p2(10.0, 20.0),
+            end: p2(x2, 10.0 + rc),
             sense: Sense::Reversed,
         },
-        Segment::line(p2(10.0, 20.0), p2(10.0, 40.0)),
-        Segment::line(p2(10.0, 40.0), p2(0.0, 40.0)),
+        Segment::line(p2(x2, 10.0 + rc), p2(x2, 40.0)),
+        Segment::line(p2(x2, 40.0), p2(0.0, 40.0)),
         Segment::line(p2(0.0, 40.0), p2(0.0, 0.0)),
     ];
     let region = Region::new(outline, vec![], doc.resolution()).unwrap();
@@ -95,10 +104,10 @@ fn plate(f: &Frame, eps: f64) -> Brep {
         .body
 }
 
-/// The arc's top edge, the plate in `f`.
-fn arc_top(b: &Brep, f: &Frame) -> EdgeId {
-    let h = 10.0 * core::f64::consts::FRAC_1_SQRT_2;
-    let at = f.to_world(Point3::new(20.0 - h, 20.0 - h, TOP));
+/// The arc's top edge, the plate in `f` with the arc of radius `rc`.
+fn arc_top(b: &Brep, f: &Frame, rc: f64) -> EdgeId {
+    let h = rc * core::f64::consts::FRAC_1_SQRT_2;
+    let at = f.to_world(Point3::new(20.0 - h, 10.0 + rc - h, TOP));
     let gap = |e: &scx_brep::Edge<'_>| {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return f64::INFINITY;
@@ -171,9 +180,9 @@ fn integral(g: &[(f64, f64)], f: &dyn Fn(f64) -> f64, lo: f64, hi: f64, n: u32) 
         .sum()
 }
 
-/// The section's area moment `integral of h(d) (RC + d)` over `lo <= d <= r`, on `d = r (1 -
+/// The section's area moment `integral of h(d) (rc + d)` over `lo <= d <= r`, on `d = r (1 -
 /// cos t)`, which takes the square root's end away.
-fn band(g: &[(f64, f64)], r: f64, lo: f64) -> f64 {
+fn band(g: &[(f64, f64)], rc: f64, r: f64, lo: f64) -> f64 {
     if lo >= r {
         return 0.0;
     }
@@ -181,40 +190,40 @@ fn band(g: &[(f64, f64)], r: f64, lo: f64) -> f64 {
     let f = |t: f64| {
         let (s, c) = fmath::sin_cos(t);
         let d = r * (1.0 - c);
-        (r - r * s) * (RC + d) * r * s
+        (r - r * s) * (rc + d) * r * s
     };
     integral(g, &f, t0, core::f64::consts::FRAC_PI_2, 4)
 }
 
 /// What the round on the arc alone takes away.
-fn quarter(g: &[(f64, f64)], r: f64) -> f64 {
-    core::f64::consts::FRAC_PI_2 * band(g, r, 0.0)
+fn quarter(g: &[(f64, f64)], rc: f64, r: f64) -> f64 {
+    core::f64::consts::FRAC_PI_2 * band(g, rc, r, 0.0)
 }
 
 /// What the run-on past an end takes away, the wall there kinked by `eps`.
-fn past(g: &[(f64, f64)], r: f64, eps: f64) -> f64 {
-    let wall = |a: f64| (RC * fmath::cos(eps) / fmath::cos(a - eps) - RC).max(0.0);
-    let end = eps + fmath::acos(RC * fmath::cos(eps) / (RC + r));
+fn past(g: &[(f64, f64)], rc: f64, r: f64, eps: f64) -> f64 {
+    let wall = |a: f64| (rc * fmath::cos(eps) / fmath::cos(a - eps) - rc).max(0.0);
+    let end = eps + fmath::acos(rc * fmath::cos(eps) / (rc + r));
     let mut cuts = vec![0.0, end];
     if eps > 0.0 && 2.0 * eps < end {
         cuts.insert(1, 2.0 * eps);
     }
     cuts.iter()
         .zip(cuts.iter().skip(1))
-        .map(|(&lo, &hi)| integral(g, &|a| band(g, r, wall(a)), lo, hi, 16))
+        .map(|(&lo, &hi)| integral(g, &|a| band(g, rc, r, wall(a)), lo, hi, 16))
         .sum()
 }
 
 /// The fin a wall turned out of the part by `eps` leaves inside the arc's circle past `J1`,
 /// in plan: the polar area between the circle and the wall, up to where it crosses the circle
 /// again (`a = 2 eps`).
-fn fin(g: &[(f64, f64)], eps: f64) -> f64 {
+fn fin(g: &[(f64, f64)], rc: f64, eps: f64) -> f64 {
     if eps <= 0.0 {
         return 0.0;
     }
     let f = |a: f64| {
-        let w = RC * fmath::cos(eps) / fmath::cos(a - eps);
-        0.5 * (RC * RC - w * w)
+        let w = rc * fmath::cos(eps) / fmath::cos(a - eps);
+        0.5 * (rc * rc - w * w)
     };
     integral(g, &f, 0.0, 2.0 * eps, 4)
 }
@@ -223,17 +232,21 @@ fn fin(g: &[(f64, f64)], eps: f64) -> f64 {
 /// as removed (each warning's face and the bound of its record).
 struct Rounded {
     taken: f64,
+    /// How far `taken` may be off from the volumes' own accuracy (`1e-12` of each, the plate's
+    /// and the result's: the difference of two volumes hundreds of times the cut's).
+    measured: f64,
     faces: i64,
     fins: Vec<(Entity, f64)>,
 }
 
-/// The round of radius `r` on the plate in `f` kinked by `eps`: built Full-clean.
-fn rounded(f: &Frame, eps: f64, r: f64) -> Rounded {
-    let b = plate(f, eps);
+/// The round of radius `r` and `section` on the plate in `f` with the arc of radius `rc`,
+/// kinked by `eps`: built Full-clean.
+fn rounded(f: &Frame, rc: f64, eps: f64, r: f64, section: Section) -> Rounded {
+    let b = plate(f, rc, eps);
     let ask = BlendAsk {
-        edges: vec![arc_top(&b, f)],
+        edges: vec![arc_top(&b, f, rc)],
         size: Size::Radius(mm(r)),
-        section: Section::Circle,
+        section,
     };
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -273,16 +286,18 @@ fn rounded(f: &Frame, eps: f64, r: f64) -> Rounded {
             (e, rec.bound)
         })
         .collect();
+    let (before, after) = (vol(&b), vol(body));
     Rounded {
-        taken: vol(&b) - vol(body),
+        taken: before - after,
+        measured: 1e-12 * (before + after),
         faces: body.faces().count() as i64 - b.faces().count() as i64,
         fins,
     }
 }
 
 /// The face of the plate in `f` that is the wall past `J1` kinked by `eps`.
-fn wall(f: &Frame, eps: f64) -> Entity {
-    let b = plate(f, eps);
+fn wall(f: &Frame, rc: f64, eps: f64) -> Entity {
+    let b = plate(f, rc, eps);
     let on = [
         f.to_world(Point3::new(20.0, 10.0, 0.0)),
         f.to_world(Point3::new(40.0, 10.0 + 20.0 * fmath::tan(eps), TOP)),
@@ -302,37 +317,36 @@ fn wall(f: &Frame, eps: f64) -> Entity {
 }
 
 /// Each `eps` at each radius of `radii`, in each frame: run on past `J1` (`run_on`) or cut
-/// there. A run-on matches its truth to `1e-10` of it, or within the bound its record of the
-/// fin it takes off gives (its cut closes across the fin, one place with the arc's face
-/// continued: the fin's sliver under that close is the most it leaves), and names the fin
-/// where the wall is turned out of the part; a cut matches its truth to `1e-10` and names
-/// nothing.
+/// there. Each matches its truth to `1e-10` of it and the volumes' own accuracy. A run-on may
+/// also be off by the bound its record of the fin it takes off gives (the fin is one place with
+/// the arc's face continued: what of it the cut leaves is the most the record bounds), and it
+/// names the fin where the wall is turned out of the part; a cut names nothing.
 ///
 /// At `eps = 1e-6` the fin is `5e-12` deep: in the far frame that is the rounding of the
 /// wall's place there, and it is not named.
-fn holds(cases: &[(f64, &[f64], bool)], frames: &[Frame]) {
+fn holds(rc: f64, cases: &[(f64, &[f64], bool)], frames: &[Frame]) {
     let g = gauss();
     for (k, f) in frames.iter().enumerate() {
         for &(eps, radii, run_on) in cases {
             for &r in radii {
-                let (q, p0) = (quarter(&g, r), past(&g, r, 0.0));
-                let got = rounded(f, eps, r);
+                let (q, p0) = (quarter(&g, rc, r), past(&g, rc, r, 0.0));
+                let got = rounded(f, rc, eps, r, Section::Circle);
                 let (want, more) = if run_on {
-                    (q + p0 + past(&g, r, eps) + r * fin(&g, eps), 1)
+                    (q + p0 + past(&g, rc, r, eps) + r * fin(&g, rc, eps), 1)
                 } else {
                     (q + p0, 2)
                 };
                 let bound: f64 = got.fins.iter().map(|x| x.1).sum();
                 assert!(
-                    (got.taken - want).abs() <= 1e-10 * want + bound,
-                    "eps {eps} r {r} {f:?}: took {}, truth {want}, bound {bound}",
+                    (got.taken - want).abs() <= 1e-10 * want + got.measured + bound,
+                    "rc {rc} eps {eps} r {r} {f:?}: took {}, truth {want}, bound {bound}",
                     got.taken
                 );
-                assert_eq!(got.faces, more, "eps {eps} r {r} {f:?}");
+                assert_eq!(got.faces, more, "rc {rc} eps {eps} r {r} {f:?}");
                 let named: Vec<Entity> = got.fins.iter().map(|x| x.0).collect();
                 let fin = run_on && eps > 0.0 && (k == 0 || eps >= 1e-5);
-                let want_named = if fin { vec![wall(f, eps)] } else { vec![] };
-                assert_eq!(named, want_named, "eps {eps} r {r} {f:?}");
+                let want_named = if fin { vec![wall(f, rc, eps)] } else { vec![] };
+                assert_eq!(named, want_named, "rc {rc} eps {eps} r {r} {f:?}");
             }
         }
     }
@@ -349,7 +363,7 @@ fn the_truths_hold_the_pin_s_answers() {
         (0.3, 0.345_983_045_1, 0.325_701_123_3),
         (1.0, 4.279_354_857_8, 3.862_804_506_6),
     ] {
-        let (q, p0) = (quarter(&g, r), past(&g, r, 0.0));
+        let (q, p0) = (quarter(&g, RC, r), past(&g, RC, r, 0.0));
         assert!((q + 2.0 * p0 - both).abs() < 1e-9, "{r}: {}", q + 2.0 * p0);
         assert!((q + p0 - cut).abs() < 1e-9, "{r}: {}", q + p0);
     }
@@ -365,6 +379,7 @@ fn the_truths_hold_the_pin_s_answers() {
 fn a_wall_kinked_in_runs_on() {
     let world = [Frame::WORLD];
     holds(
+        RC,
         &[
             (-1e-6, BOTH, true),
             (-4e-4, &[1.0], true),
@@ -380,6 +395,7 @@ fn a_wall_kinked_in_runs_on() {
     // tolerance, as at `r = 1`'s in the world frame, row PF4052); each takes away its truth
     let far = [frames()[1]];
     holds(
+        RC,
         &[
             (-1e-6, BOTH, true),
             (-1e-3, BOTH, true),
@@ -398,6 +414,7 @@ fn a_wall_kinked_in_runs_on() {
 #[test]
 fn a_wall_kinked_out_runs_on_within_the_zone_and_is_cut_past_it() {
     holds(
+        RC,
         &[
             (1e-6, BOTH, true),
             (1e-5, BOTH, true),
@@ -415,4 +432,77 @@ fn a_wall_kinked_out_runs_on_within_the_zone_and_is_cut_past_it() {
         ],
         &frames(),
     );
+}
+
+/// The step at `rc = 10` follows the corner's radius `r sin(eps)`: at radius 0.05 it stays at
+/// half the accuracy, at 0.1 the round runs on again where the corner is wide enough, and at
+/// 1.9 it runs on to the zone as at 0.3 and 1 (row PF4137, fix round).
+#[test]
+fn small_and_large_radii_step_where_the_corner_allows() {
+    holds(
+        RC,
+        &[
+            (7e-4, &[0.05, 0.1], true),
+            (7.15e-4, &[0.05, 0.1], false),
+            (1.2e-3, &[0.05], false),
+            (1.2e-3, &[0.1], true),
+            (1.41e-3, &[0.05], false),
+            (1.41e-3, &[0.1, 1.9], true),
+            (1.42e-3, &[0.1], false),
+        ],
+        &frames(),
+    );
+}
+
+/// Arcs of radius 5 and 7 step where their fins reach the zone (`eps = 2e-3` and `1.69e-3`)
+/// for rounds whose corner is wide enough, and at half the accuracy (`1e-3`, `8.45e-4`) for
+/// radius 0.05.
+#[test]
+fn smaller_arcs_step_at_their_fins_depth() {
+    holds(
+        5.0,
+        &[
+            (9.8e-4, &[0.05], true),
+            (1.02e-3, &[0.05], false),
+            (1.8e-3, &[0.05], false),
+            (1.98e-3, &[0.05], false),
+        ],
+        &frames(),
+    );
+    holds(
+        5.0,
+        &[
+            (1.5e-3, &[1.0], true),
+            (1.8e-3, &[1.0], true),
+            (1.98e-3, &[1.0], true),
+            (2.02e-3, &[1.0], false),
+        ],
+        &frames(),
+    );
+    holds(
+        7.0,
+        &[
+            (1.3e-3, &[0.05], false),
+            (1.65e-3, &[0.05], false),
+            (1.65e-3, &[1.0], true),
+            (1.71e-3, &[1.0], false),
+        ],
+        &frames(),
+    );
+}
+
+/// A curvature-continuous round keeps the half accuracy's step: past it the round is cut
+/// square at `J1`, as before row PF4137, Full-clean with nothing named. (World frame only: in
+/// the far frame each of these takes minutes on main too.)
+#[test]
+fn a_curvature_continuous_round_keeps_the_half_accuracy() {
+    let g2 = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    for eps in [1e-3, 1.41e-3] {
+        let got = rounded(&Frame::WORLD, RC, eps, 1.0, g2);
+        assert_eq!(got.faces, 2, "eps {eps}");
+        assert!(got.fins.is_empty(), "eps {eps}");
+    }
 }

@@ -1315,7 +1315,9 @@ fn capped_at_end(
     }
     let e = run.edge();
     for o in others_at(body, v, &[e])? {
-        if continues_at(body, e, o, v) && run_on_leaves(body, v, e, o, budget, stop)? {
+        if continues_at(body, e, o, v)
+            && run_on_leaves(body, v, e, o, Reach::of_run(run), budget, stop)?
+        {
             return Ok(false);
         }
     }
@@ -1365,7 +1367,8 @@ fn section_end(
         return Ok(Retried::clean(false));
     }
     let others = others_at(body, v, &[e])?;
-    let found = at_smooth(body, v, e, &others, size, (bend_of, earlier), budget, stop)?;
+    let sized = (size, Reach::of_run(run));
+    let found = at_smooth(body, v, e, &others, sized, (bend_of, earlier), budget, stop)?;
     let retried = found.retried;
     let Some(o) = found.value else {
         return Ok(Retried {
@@ -1469,7 +1472,7 @@ fn at_smooth_end(
     body: &Brep,
     e: EdgeId,
     v: VertexId,
-    size: f64,
+    size: (f64, Reach),
     (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, &[FaceId]),
     budget: &mut Budget,
     stop: &Stop,
@@ -2348,10 +2351,11 @@ fn plan_body(
     let mut to_ends = Vec::new();
     if !neighbours {
         for &e in &order {
-            let size = ask_of
-                .get(&e)
-                .and_then(|&i| asks.get(i))
-                .map_or(0.0, |a| a.size.scale().mm());
+            let ask = ask_of.get(&e).and_then(|&i| asks.get(i));
+            let size = (
+                ask.map_or(0.0, |a| a.size.scale().mm()),
+                ask.map_or(Reach { foot: None }, Reach::of_ask),
+            );
             for v in ends(body, e)? {
                 if at_smooth_end(body, e, v, size, (&bend_of, earlier), budget, stop)?
                     .owing(&mut retried)
@@ -3167,11 +3171,12 @@ fn corner_at(
     stop: &Stop,
 ) -> Result<Retried<Corner>, PlanError> {
     let others = others_at(body, v, &blended)?;
-    let size = blended
+    let first_ask = blended
         .first()
         .and_then(|e| ctx.ask_of.get(e))
-        .and_then(|&i| ctx.asks.get(i))
-        .map_or(0.0, |a| a.size.scale().mm());
+        .and_then(|&i| ctx.asks.get(i));
+    let size = first_ask.map_or(0.0, |a| a.size.scale().mm());
+    let reach = first_ask.map_or(Reach { foot: None }, Reach::of_ask);
     let bend = |e: &EdgeId| ctx.bend_of.get(e).copied();
     let join = |spans: &mut crate::join_gap::Spans<'_>,
                 budget: &mut Budget|
@@ -3223,7 +3228,7 @@ fn corner_at(
         [e] if is_closed(body, *e)? => join(spans, budget)?,
         [e] => {
             let (kind, past) =
-                end_at(body, v, *e, &others, size, ctx, budget, stop)?.owing(&mut retried);
+                end_at(body, v, *e, &others, (size, reach), ctx, budget, stop)?.owing(&mut retried);
             runs_out = past;
             kind
         }
@@ -3554,7 +3559,7 @@ fn end_at(
     v: VertexId,
     e: EdgeId,
     others: &[EdgeId],
-    size: f64,
+    size: (f64, Reach),
     ctx: &Ctx<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -3592,8 +3597,8 @@ fn end_at(
     // where it runs on past the vertex at all ([`runs_on_past`]), the cap at a smooth vertex
     // having ended it otherwise.
     let past =
-        runs_on_past(body, v, e, others, size, ctx.bend_of, budget, stop)?.owing(&mut retried);
-    if past && let Some((vertex, fits)) = into_the_part(body, v, e, size, ctx, budget, stop)? {
+        runs_on_past(body, v, e, others, size.0, ctx.bend_of, budget, stop)?.owing(&mut retried);
+    if past && let Some((vertex, fits)) = into_the_part(body, v, e, size.0, ctx, budget, stop)? {
         return Err(PlanError::IntoThePart {
             edge: e,
             vertex,
@@ -3919,7 +3924,7 @@ fn at_smooth(
     v: VertexId,
     e: EdgeId,
     others: &[EdgeId],
-    size: f64,
+    (size, reach): (f64, Reach),
     (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, &[FaceId]),
     budget: &mut Budget,
     stop: &Stop,
@@ -3942,7 +3947,7 @@ fn at_smooth(
         }
         if shares_face(body, e, o)
             && bend_runs_on(body, v, e, o, mine, size, budget, stop)?.owing(&mut retried)
-            && !run_on_leaves(body, v, e, o, budget, stop)?
+            && !run_on_leaves(body, v, e, o, reach, budget, stop)?
         {
             return Ok(Retried {
                 value: Some(o),
@@ -4115,7 +4120,7 @@ fn ends_past_bend(
     let mut retried = None;
     for o in others {
         if bend_runs_on(body, v, e, o, mine, size, budget, stop)?.owing(&mut retried)
-            && run_on_leaves(body, v, e, o, budget, stop)?
+            && run_on_leaves(body, v, e, o, Reach::of_run(run), budget, stop)?
         {
             return Ok(Retried {
                 value: true,
@@ -4245,6 +4250,10 @@ fn run_on_read<'a>(
         o_start,
         along,
         d,
+        flat: fo.iter().filter(|f| *f != a).all(|&f| {
+            body.face(f)
+                .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+        }),
     }))
 }
 
@@ -4263,6 +4272,9 @@ struct RunOnRead<'a> {
     o_start: bool,
     along: Vec3,
     d: Vec3,
+    /// Whether `o`'s faces but the shared one are planes: the end face the run-on's cut
+    /// crosses is flat along it ([`Reach`]).
+    flat: bool,
 }
 
 /// Whether the round of `e`, run on past `v` along `o` (an edge not asked that continues `e`
@@ -4285,14 +4297,77 @@ pub(crate) fn run_on_leaves(
     v: VertexId,
     e: EdgeId,
     o: EdgeId,
+    reach: Reach,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
-    Ok(run_on_read(body, v, e, o, budget, stop)?.is_some_and(|r| leaves(body, &r)))
+    Ok(run_on_read(body, v, e, o, budget, stop)?.is_some_and(|r| leaves(body, &r, reach)))
+}
+
+/// What a round's run-on past a smooth vertex may take off (row `PF4137`), from its section
+/// and size: material under it no deeper than the zone, where its rib across that material
+/// is built with the corner the cut turns where it leaves the rail line
+/// ([`crate::rib_march::Touch`]) or crosses it without one; elsewhere no deeper than half the
+/// accuracy, which the cut closes across (row PF4046).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Reach {
+    /// The section's curvature at its foot, where it meets the face it runs on (in 1/mm): a
+    /// circle's, `1 / r`; a chord's, zero (it crosses the face, so its cut crosses the
+    /// material's face with no corner). `None` for every other section (a net's, a conic's,
+    /// a varying size's): its cut closes across the material.
+    foot: Option<f64>,
+}
+
+impl Reach {
+    /// The reach of an ask's round.
+    pub(crate) fn of_ask(a: &BlendAsk) -> Self {
+        let foot = match (a.section, &a.size) {
+            (Section::Circle, Size::Radius(r)) if r.mm() > 0.0 => Some(1.0 / r.mm()),
+            (Section::Chord, _) => Some(0.0),
+            _ => None,
+        };
+        Self { foot }
+    }
+
+    /// The reach of a run's round, as its ask's ([`Self::of_ask`]).
+    pub(crate) fn of_run(run: &Run) -> Self {
+        use scx_surface::blend::Size as Held;
+        let blend = run.blend();
+        let foot = match (blend.section(), blend.size()) {
+            (Section::Circle, Held::Constant(r)) if r.mm() > 0.0 => Some(1.0 / r.mm()),
+            (Section::Chord, _) => Some(0.0),
+            _ => None,
+        };
+        Self { foot }
+    }
+
+    /// The deepest material the run-on takes off, where the edge it runs on along leaves
+    /// the round's edge continued at the slope `first` (its height's first order over the
+    /// distance past the vertex, [`run_on_leaves`]'s reading): the zone where the cut's
+    /// corner at the material's far end, where it leaves the rail line square, turns no
+    /// tighter than the radius test's tolerance (test 14, the pin's `bounded_scale`: a
+    /// ten-thousandth of the curve's speed, [`scx_curve::BOUNDED_SCALE_PARTS`]; the cut's
+    /// parameter runs at about unit speed, [`crate::rib_march::Touch`]). Its radius is the
+    /// two surfaces' crossing's, `sin(slant) / k`, `k` the section's curvature at its foot,
+    /// where the end face is a plane (`flat`, as [`run_on_read`] reads it). Elsewhere half the
+    /// accuracy.
+    fn tol(self, body: &Brep, first: f64, flat: bool) -> f64 {
+        let res = body.resolution();
+        let half = 0.5 * res.approx().mm();
+        let Some(k) = self.foot.filter(|_| flat) else {
+            return half;
+        };
+        let slant = first.abs() / fmath::hypot(first, 1.0);
+        if slant * scx_curve::BOUNDED_SCALE_PARTS >= k {
+            res.zone().mm()
+        } else {
+            half
+        }
+    }
 }
 
 /// [`run_on_leaves`] from its reading.
-fn leaves(body: &Brep, r: &RunOnRead<'_>) -> bool {
+fn leaves(body: &Brep, r: &RunOnRead<'_>, reach: Reach) -> bool {
     let ([e1c, e2c, e3c], [o1c, o2c, o3c], span) = (r.e, r.o, r.span);
     let side = |start: bool| {
         if start {
@@ -4304,10 +4379,10 @@ fn leaves(body: &Brep, r: &RunOnRead<'_>) -> bool {
     // the zone (the pin's `zone_tol3d` in `run_on_leaves_the_part`, row PF4137): material
     // under the run-on no deeper than this is one place with the round's support continued
     // (12-10 (a)), so the run-on takes it off, reported as removed ([`run_on_fin`], row
-    // PF4136), and its cut closes across it ([`crate::rib_march::Touch`]); deeper, the cap
-    // keeps it (a wall kinked by `eps` past a radius-10 arc's tangent end leaves a fin
-    // `5 eps^2` deep: run on to eps 1.41e-3, capped from 1.42e-3)
-    let tol = body.resolution().zone().mm();
+    // PF4136), where its rib across it is built ([`Reach`]); deeper, the cap keeps it (a
+    // wall kinked by `eps` past a radius-10 arc's tangent end leaves a fin `5 eps^2` deep:
+    // a round of radius 1 runs on to eps 1.41e-3, capped from 1.42e-3)
+    let tol = reach.tol(body, o1c - e1c, r.flat);
     // the bend: o leaving under e continued, deeper than the tolerance, keeps the part
     // across the round run on
     if depth_under(o1c - e1c, o2c - e2c, span) > tol {
@@ -4354,13 +4429,14 @@ pub(crate) fn run_on_fin(
     v: VertexId,
     e: EdgeId,
     o: EdgeId,
+    reach: Reach,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Fin>, PlanError> {
     let Some(r) = run_on_read(body, v, e, o, budget, stop)? else {
         return Ok(None);
     };
-    if !leaves(body, &r) {
+    if !leaves(body, &r, reach) {
         return Ok(None);
     }
     let (first, second) = (r.o[0] - r.e[0], r.o[1] - r.e[1]);
@@ -4409,7 +4485,8 @@ pub(crate) fn run_on_fins(
                     if !continues_at(body, e, o, v) {
                         continue;
                     }
-                    let Some(fin) = run_on_fin(body, v, e, o, budget, stop)? else {
+                    let Some(fin) = run_on_fin(body, v, e, o, Reach::of_ask(ask), budget, stop)?
+                    else {
                         continue;
                     };
                     let of_e =
