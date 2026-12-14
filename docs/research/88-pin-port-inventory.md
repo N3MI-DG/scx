@@ -113703,7 +113703,7 @@ The aligned frame costs one more Bernstein jet per cell (`// perf:` at `Sweep::a
 paid back in fewer pairs: the other thicken suites move -0.3% to +0.3%. In the branch's -0.8
 case the proof is 26% of cycles and the offset surfaces' fits (`offset::Source::fit`) are 53%.
 The gap to the pin (1.85x at -0.8, 1.63x at +0.8) is mostly those fits, which this slice does
-not touch (follow-up row).
+not touch (row PF4023).
 
 Tests:
 - `sweep::tests::a_frame_read_in_turned_axes_encloses_the_box_and_is_five_times_tighter`: a
@@ -113720,7 +113720,8 @@ Tests:
 - `open_box_thicken::a_band_of_tangent_sides_thickens_with_a_wall_per_rim_edge`: four rounded
   sides made in the test and joined tangent, thickened -0.8 to 16/32/16 with 8 planar walls, the
   closed-form volume and Full clean. Main gives 10/24/16. A flat bottom would add vertices that
-  mix a crease and smooth edges, which `thicken` refuses (`Corner`) on main and here.
+  mix a crease and smooth edges, which `thicken` refuses (`Corner`) on main and here (row
+  PF4024).
 
 No test was removed.
 
