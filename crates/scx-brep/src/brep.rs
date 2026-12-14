@@ -219,7 +219,7 @@ impl Brep {
     /// operation's settle ([`crate::op::Scratch::owed_mark`]). Deferred proofs are not listed:
     /// they are bounds a later proof may discharge on the entities that carry them
     /// ([`crate::op::deferred`]). Empty for a body built under [`Proofs::Prove`] with no retry.
-    /// Saved and reloaded with the body (`scx-record`, format 17).
+    /// Saved and reloaded with the body (`scx-record`, format 18).
     ///
     /// [`Draft::carry`]: crate::Draft::carry
     /// [`Proofs::Prove`]: scx_num::cert::Proofs::Prove

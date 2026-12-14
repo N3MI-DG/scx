@@ -119108,7 +119108,7 @@ one, and an inner note's entity id names the inner body, which the outer one ren
   warnings are read off the body, never carried from a step's report, so each note is warned of
   once. A note whose entity already owed another proof (dropped before: `Brep::owe` keeps one
   owed proof per entity) is now warned of at body level.
-- **Saved:** scx-record format 17 writes the list after the removed list (`note` tag
+- **Saved:** scx-record format 18 writes the list after the removed list (`note` tag
   `sampled`/`decided`, then the `owed` word); a repeat is non-canonical; older records read with
   none. The cache key follows the format.
 - **Cost:** under Prove with no retry nothing is noted, the list is empty and `marked` reads
