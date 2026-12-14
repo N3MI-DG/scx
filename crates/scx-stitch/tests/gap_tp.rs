@@ -33,6 +33,7 @@ use scx_brep::{
 };
 use scx_curve::{Circle, Curve, Ellipse, Hyperbola, Line, Parabola};
 use scx_num::budget::Stop;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -119,9 +120,13 @@ fn sheet(arc: &Curve, lo: f64, hi: f64, z0: f64, up: bool) -> Brep {
 }
 
 fn run(a: &Brep, b: &Brep) -> Stitched {
+    run_in(a, b, Proofs::Prove)
+}
+
+fn run_in(a: &Brep, b: &Brep, proofs: Proofs) -> Stitched {
     let doc = Document::default();
     let mut scratch = Scratch::new();
-    let settings = Settings::new();
+    let settings = Settings::new().with_proofs(proofs);
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     stitch(&[a, b], Want::Sheets, &mut cx).unwrap()
@@ -227,6 +232,77 @@ fn stacked_circles_report_the_circle_gap() {
         0.0,
         PI,
     );
+}
+
+/// A conic's name, the conic in the plane at a height, and its arc's ends.
+type Conic = (&'static str, fn(f64) -> Curve, f64, f64);
+
+/// The Sample arm of a joined curved pair's reported gap (`Owed::JoinedGap`, row PF3498): each
+/// conic and its copy `gap` off its plane (truth: exactly `gap` everywhere along it) report
+/// the pin's sampled gap, which every sample reads as `gap`, so it holds `gap` to the
+/// rounding; the curved edge owes the proof (deferred), the chord, a pair of lines, owes
+/// nothing, and the body is the one Prove builds. Under Prove nothing is owed.
+#[test]
+fn a_sampled_stitch_reports_each_conics_gap_and_owes_its_proof() {
+    let conics: [Conic; 2] = [
+        (
+            "circle",
+            |z| Curve::Circle(Circle::new(frame(z, true), mm(1.5), Sense::Forward).unwrap()),
+            0.0,
+            PI,
+        ),
+        (
+            "ellipse",
+            |z| {
+                Curve::Ellipse(
+                    Ellipse::new(frame(z, true), mm(2.0), mm(1.0), Sense::Forward).unwrap(),
+                )
+            },
+            -PI / 3.0,
+            PI / 3.0,
+        ),
+    ];
+    for (kind, arc, lo, hi) in &conics {
+        let gap = 4e-6;
+        let a = sheet(&arc(0.0), *lo, *hi, 0.0, true);
+        let b = sheet(&arc(gap), *lo, *hi, gap, false);
+        let proved = run(&a, &b);
+        assert!(
+            scx_brep::op::deferred(&proved.done.body).is_empty(),
+            "{kind}"
+        );
+        for proofs in [Proofs::Defer, Proofs::Sample] {
+            let out = run_in(&a, &b, proofs);
+            let what = format!("{kind} {proofs:?}");
+            assert_eq!(out.report.joined.len(), 2, "{what}");
+            let owed = scx_brep::op::deferred(&out.done.body);
+            for j in &out.report.joined {
+                let g = j.gap.mm();
+                assert!(
+                    (gap * (1.0 - 1e-9)..=gap * (1.0 + 1e-9)).contains(&g),
+                    "{what}: {g:e}"
+                );
+                let straight = matches!(
+                    out.done.body.edge(j.edge).unwrap().shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                );
+                let owes = owed.contains(&(scx_brep::Entity::Edge(j.edge), Owed::JoinedGap));
+                assert_eq!(owes, !straight, "{what}: {owed:?}");
+            }
+            assert_eq!(
+                (
+                    out.done.body.vertices().count(),
+                    out.done.body.edges().count(),
+                    out.done.body.faces().count()
+                ),
+                (2, 2, 2),
+                "{what}"
+            );
+        }
+    }
 }
 
 fn quad(d: Vec3) -> Brep {

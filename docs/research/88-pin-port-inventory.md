@@ -119787,3 +119787,52 @@ because its uv is affine. The pin refuses this case (`VolumeNegative`).
 
 retries: none. slow-downs: none (every case shared with main is about 99.5% cheaper).
 sampled: none. pin-shape: none. solidcore bugs: none new.
+
+## stitch-gap port slice 1 as built (12-14, area-ph2-stitch-gap): PF3498 (SD393)
+
+**Pin functions ported.** `solidcore::curve::curve::p6::Curve::curve_max_distance_between`
+(prove+sample) and the reported-gap part of `solidcore::heal::stitch::p2::Stitch::do_stitching_body`
+(the precise `CurveMaxDistanceBetween` behind its `max_edge_gap`).
+
+**Site.** `BoundSite::JoinedGap` (`Owed::JoinedGap`, 217, bound(rerun)) in scx-stitch
+`edges::joined_gap`: the gap a joined curved pair reports, after the join is decided against
+the coincidence. Prove keeps `tightened` (both directed `curve_curve_gap`s searched to
+`GAP_WIDTH`, 1e-9), which was about 60% of the #3458 cylinders-bridge stitch. Defer and Sample
+take `sampled::joined_gap`: both directed `scx_surface::sampled_curve_curve_gap` under
+`CurveGapSamples::Precise` (the pin's precise check: 22 samples plus both curves' distinct
+knots, the largest refined by a 20-step golden-section maximise between its neighbours; two
+one-segment curves take their ends), the larger, never above the join's proved bound. Each
+distance is that of the certified nearest foot (`invert_within` + `foot_within`), so the pin's
+guess, its nudged end guesses and its global fallback are not needed. Where a sample cannot be
+read (its budget share runs out, a distance not finite, a curve the foot search refuses) the
+join's proved bound is reported, as the Prove arm reports the bound its search reached: nothing
+runs again, so it is no retry. The fork's mark rides on `Joined` (crate-private field, carried
+through a sheet's own pass) and is settled on the joined edge when the stitch finishes; the
+edge's accuracy still comes from the allowance, so no record rests on the estimate.
+`Joined::gap`'s doc says which arm reports it.
+
+**Tests.** scx-stitch `gap_tp::a_sampled_stitch_reports_each_conics_gap_and_owes_its_proof`
+(the twin: a circle arc and an ellipse arc `4e-6` off their planes report the gap to 1e-9
+relative under Defer and Sample, the curved edge owes `JoinedGap`, the chord nothing, the body
+the one Prove builds; Prove owes nothing). scx-surface `gap::sampled` unit tests from the pin's
+own: one sample reads the middle (0.5, and 0.375 over [0, 0.5], the pin's
+`wr36_curve_max_distance_single_sample_bspline_midpoint`), the precise check finds the arch's
+top, two lines take their ends (3.0, the pin's `shifted`), one curve has no gap.
+
+**Costs** (instructions:u, release, debug assertions off, one pinned core, two runs each, which agree
+to 1K instructions; the tip's Prove arm is main's code; pin release from SD393):
+
+| #3458 cylinders bridge | blend | blend + stitch | stitch |
+|---|---|---|---|
+| Prove (as main) | 68.64G | 364.70G | 296.06G |
+| Defer | | 134.75G | 66.11G |
+| Sample | | 133.76G | 65.12G (-78%) |
+| pin | | 13.43G | |
+
+Sample builds the body Prove builds (5 faces, 7 edges); its two joined curved edges owe
+`JoinedGap`. The rest of the stitch under Sample is interval NURBS evaluation (the join's
+`curve_curve_gap` at the allowance and the edge shares), the next slice's target.
+
+retries: none (a sample that cannot be read reports the proved bound; nothing runs again).
+slow-downs: none (Prove unchanged; `// perf: SD393` on `tightened`).
+sampled: JoinedGap prove+sample. pin-shape: none. solidcore bugs: none new.
