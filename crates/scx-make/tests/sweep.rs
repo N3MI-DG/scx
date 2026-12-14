@@ -2220,7 +2220,10 @@ fn assert_full_but_pf3541(b: &Brep, what: &str) {
 /// crossing (PF3541, as [`assert_full_but_pf3541`]): a lone bend's sides past its axis from a quarter
 /// turn on in a turned or far frame, which main refused (`CornerJoin`) and PF3544 builds.
 /// The order of the two walls about their shared meridian near the pole is the radial
-/// pass's to certify (a residual reported with PF3544).
+/// pass's to certify (a residual reported with PF3544). Also the walls' pairs by the axis
+/// the check's certified crossing test leaves `Unresolved` (`SsiRefused`): the far frame's
+/// half turn R100 r5 past by 1.2e-5 and 2e-5, which main refused and the general
+/// intersector's search of undecided pairs (`Owed::InteriorStart`) builds at the truth.
 fn assert_full_but_radial_exhausted(b: &Brep, what: &str) {
     let found =
         scx_check::check(b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
@@ -2229,6 +2232,10 @@ fn assert_full_but_radial_exhausted(b: &Brep, what: &str) {
         match u {
             scx_check::Undecided::RadialOrder {
                 why: scx_check::Why::Exhausted,
+                ..
+            }
+            | scx_check::Undecided::SsiRefused {
+                cause: scx_ssi::SsiError::Unresolved { .. },
                 ..
             } => {}
             // a half turn's spindle meridians, as [`assert_full_but_pf3541`]
@@ -4692,6 +4699,33 @@ fn a_circle_past_a_lone_bends_axis_sweeps_its_lens_once_in_any_frame() {
     for (k, frame) in frames.iter().enumerate().skip(1) {
         for e in [1e-3, 0.1] {
             assert_every_bend_sweeps_its_lens_once(frame, e, &format!("frame {k}"));
+        }
+    }
+}
+
+/// PF4230 (plain frame): a circle past a lone bend's axis by `5e-5` to `3e-4`, a quarter and
+/// three quarters round. The sides' union left pairs of pieces of the two procedural walls
+/// undecided on the axis (`CornerJoin(SsiPair { Procedural, Procedural, Unresolved })`). The
+/// pin searches such pairs from their middles (`find_interior_curves_from_node_pairs`) and
+/// finds no curve there; so does the general intersector's sampled arm now
+/// (`Owed::InteriorStart`): the body builds at the swept volume (the lens counted as in
+/// [`a_circle_past_a_lone_bends_axis_by_the_zone_sweeps_its_lens_once`]), with no finding. The
+/// Full check's own crossing test is certified and leaves the walls' pair undecided on the
+/// axis from `1e-4` on. The turned and far frames still refuse (`Nurbs { EdgeSurface }`).
+#[test]
+fn a_circle_past_a_lone_bends_axis_sweeps_a_quarter_and_three_quarters_round() {
+    for e in [5e-5, 1e-4, 3e-4] {
+        for angle in [FRAC_PI_2, 1.5 * PI] {
+            let what = format!("bend {angle}, past by {e:e}");
+            let b = touching_circle(e, angle).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            let found =
+                scx_check::check(&b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full)
+                    .unwrap();
+            assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+            assert!(found.undecided.len() <= 1, "{what}: {:?}", found.undecided);
+            let v = measure_to(&b, 1e-13).unwrap().volume;
+            let want = touching_circle_truth(e, angle) + 2.0 * angle * lens_moment(e);
+            assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} vs {want}");
         }
     }
 }

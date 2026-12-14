@@ -1403,3 +1403,101 @@ fn tilted_thread_offset_keeps_the_unrounded_cap_stationary_when_unselected() {
 fn tilted_thread_offset_moves_the_selected_unrounded_cap() {
     assert_lands_and_planes(&thread_offset("thread-unrounded-moved-cap"), -0.2, 169.8);
 }
+
+/// Row PF3906 (the pin's #29718, SolidCraft #29686; its
+/// `a_blind_bore_breaking_out_of_a_periodic_spline_shells_in_either_chart`): the two
+/// pre-shell operands, a 25 mm extrusion of a cyclic spline with a blind bore of radius 1.9
+/// at `(28.1, 0)` down to `z = 12.5`, its seam at `(30, 0)` on the bore (`b7`) or at `(0, 18)`
+/// away from it (`b17`), shelled closed 0.4 and 1.6 mm inward. The volumes are the cases'
+/// sections (Green's integral along the cubic spans and circle arcs, the cases' `method`);
+/// the budget is one input tolerance (2e-5) times the area of the two nominal bore walls.
+/// Volume alone does not prove the bore's wall or floor survived, so the samples read both,
+/// and the opening at the old chart cut above the floor only.
+#[test]
+fn a_blind_bore_breaking_out_of_a_periodic_spline_shells_in_either_chart() {
+    use scx_bodyq::PointClass;
+    use scx_num::vector3d::Point3;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Class {
+        Inside,
+        On,
+        Outside,
+    }
+    let class = |c: PointClass, b: &Brep| match c {
+        PointClass::On(_) => Class::On,
+        PointClass::In(r) if b.region(r).is_some_and(|r| r.is_solid()) => Class::Inside,
+        PointClass::In(_) => Class::Outside,
+        _ => panic!("{c:?}"),
+    };
+    for (place, id) in [("at", "b7"), ("off", "b17")] {
+        let path = crate::pin_cases::kernel_cases()
+            .join(format!("shell/29686-shell-bore-{place}-spline-seam.json"));
+        let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let recs = records(path.parent().unwrap(), &case);
+        for (t, want) in [(0.4, 3072.997354), (1.6, 11501.435214)] {
+            let doc = Document::default();
+            let opened =
+                scx_rig::record::open(&tree(&recs[id]).unwrap(), &mut PlainCx::new().cx(&doc))
+                    .unwrap_or_else(|l| panic!("{id} opens: {}", l.why()));
+            let before = &opened.body;
+            let outer: Vec<_> = before
+                .faces()
+                .filter(|f| scx_brep::seam::closed_spline(f.surface()).is_some())
+                .map(|f| f.surface().clone())
+                .collect();
+            assert_eq!(outer.len(), 1, "{place}: one spline wall");
+            let made = scx_offset::shell(
+                before,
+                &[],
+                scx_num::units::Length::from_mm(-t),
+                scx_offset::Join::Extend,
+                &mut PlainCx::with_budget(BUDGET).cx(&doc),
+            )
+            .unwrap_or_else(|e| panic!("{place}, t={t}: {e}"))
+            .body;
+            let mut cx = PlainCx::new();
+            let verdict = scx_rig::check::verdict(&made, &mut cx.cx(&doc)).unwrap();
+            assert!(
+                matches!(verdict, Verdict::Clean),
+                "{place}, t={t}: {verdict:?}"
+            );
+            let solid_shells = made.shells().filter(|s| s.region().is_solid()).count();
+            assert_eq!(solid_shells, 2, "{place}, t={t}: the skin and the cavity");
+            assert!(
+                made.faces().any(|f| *f.surface() == outer[0]),
+                "{place}, t={t}: the outer chart changed"
+            );
+            let vol = scx_volume(&made).unwrap();
+            let budget = 2e-5 * 12.5 * core::f64::consts::TAU * (1.9 + 1.9 + t);
+            assert!(
+                (vol - want).abs() <= budget,
+                "{place}, t={t}: {vol} vs {want}"
+            );
+            let samples = [
+                ([28.1, 0., 12.6], Class::Outside),
+                ([28.1, 0., 12.5], Class::On),
+                ([28.1, 0., 12.5 - t / 2.], Class::Inside),
+                ([28.1, 0., 12.5 - t], Class::On),
+                ([28.1, 0., 12.5 - t - 0.2], Class::Outside),
+                ([28.1 - 1.9, 0., 18.], Class::On),
+                ([28.1 - 1.9 - t / 2., 0., 18.], Class::Inside),
+                ([28.1 - 1.9 - t, 0., 18.], Class::On),
+                ([28.1 - 1.9 - t - 0.2, 0., 18.], Class::Outside),
+                // At the old chart cut the opening is above the floor only.
+                ([30., 0., 18.], Class::On),
+                ([30. - t / 2., 0., 18.], Class::Outside),
+                ([30. - t / 2., 0., 6.], Class::Inside),
+            ];
+            for (p, want) in samples {
+                let got = scx_bodyq::classify_point(
+                    &made,
+                    Point3::new(p[0], p[1], p[2]),
+                    &mut scx_num::budget::Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert_eq!(class(got, &made), want, "{place}, t={t}: {p:?}");
+            }
+        }
+    }
+}

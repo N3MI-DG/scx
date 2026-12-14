@@ -120050,6 +120050,56 @@ Phase 2 sample port, tessellation family (coord's ph2-tess list). The pin draws 
 
 - retries: none. slow-downs: none (Prove/Defer paths unchanged; Sample is new and faster). sampled: `scx-tess/src/edge.rs` `sample_edge_curve` -> `bisected`, Owed::SampledEdgeChord (202), pending (the Prove arm is the existing proved count; a fork is PF3773). pin-shape: none. solidcore bugs: none.
 
+## PF3906 as built (12-06)
+
+SolidCraft #29686 (pin #29718): a 25 mm extrusion of a cyclic spline with a blind bore that
+breaks out through the wall, shelled closed inward. `shell/29686-shell-bore-at-spline-seam`
+(the spline's seam on the bore) was unsupported (`offset_unsupported_topology_change`),
+`-off-spline-seam` (seam away from it) refused (`offset_local`); the pin builds both.
+
+- **The pin's chart move, ported** (`scx-offset` `spline_seams`, the pin's
+  `offset_executive/spline_seams.rs`): for an inward Extend shell, a closed spline extrusion
+  wall whose seam ruling's inward parallel falls inside a grown bore has the cavity source's
+  seam turned (`scx_brep::seam::turn_seam`, `SeamRoom::Turn`) to the middle of the widest run
+  of knot spans proved clear of every grown bore. The proof is the net's certified patch hulls
+  (`NurbsSurface::hulls`) against each bore axis in interval arithmetic: nothing sampled. Only
+  the cavity's source is recharted; the outer skin keeps the body's chart, as in the pin.
+  `scx_brep::seam::closed_spline` is new (the net and one period a turn reads).
+- **The seam split of the bore** (`scx-offset` `unsplit`): scx opens the bore's cylinder as
+  two faces cut at the cylinder's own parameter seam (`u = 0`), where the pin has one face.
+  Inward the opening widens past the sliver and the face-by-face replace refused it
+  (`ReplaceRefusal::EndsPassed`). The cavity's source now has a pair of faces on one surface
+  that meet across that surface's own periodic seam (and across nothing else, neither open,
+  the two together shorter than the period, so the merged face never wraps its surface, and
+  neither a whole period across the other direction: a band of a closed net is not merged)
+  merged (`Draft::merge_faces_across`) and the freed vertices joined
+  (`Draft::join_edges_at_anew`): the same point set, decided from topology and extents before
+  any offset. A model split (a side split by a plane, PF1686 `shell_keeps_splits`) is not a
+  parameter seam and stays split in the lining, as in the pin.
+- **Results:** both cases build Full clean at the pin's volume at 0.4 and 1.6 mm (the ported
+  test's budget, one input tolerance over the two bore walls). The rig lines move
+  unsupported/refused to built; nothing else in the rig, offset replay or scx-offset moved.
+
+**Tests:** ported the pin's `a_blind_bore_breaking_out_of_a_periodic_spline_shells_in_either_chart`
+(`scx-difftest` `t_rig`): both records, both thicknesses, verdict Clean, two solid shells,
+the outer spline wall kept, volume within budget, the pin's 12 classify samples. Covered:
+`shell_keeps_splits` (a model split is not merged) and `lenses_on_a_torus_rim_shell_as_the_pin`
+(two bands of a NURBS torus meeting across its `v` seam stay two: the pin's eight faces).
+The first CI run caught that case (seven faces); the band rule is read off the pin's results
+on the two bodies, not its code (its merge is the whole offset's `PiecewiseMerge`).
+
+**Cost** (op-only instructions:u, one pinned core, best of 3, the op run minus a load-only
+run; the pin through `shell_with` with `Contract::Closed`; main refuses each case):
+
+| case | t | main | tip | pin |
+|---|---|---|---|---|
+| at | 0.4 | 5.46e9 (unsupported) | 20.41e9 | 34.00e9 |
+| at | 1.6 | 6.62e9 (unsupported) | 15.01e9 | 34.45e9 |
+| off | 0.4 | 4.02e9 (refused) | 20.62e9 | 33.95e9 |
+| off | 1.6 | 5.13e9 (refused) | 14.95e9 | 32.61e9 |
+
+retries: none. slow-downs: none (both cases newly built, under the pin's cost; the up-front
+checks walk the faces and edges once). sampled: none. pin-shape: none. solidcore bugs: none.
 ### PF4258 as built (12-06): the fold test's κ r = 1 crossings by samples under Sample, and asked once per link (area hell-perf-1)
 
 **Case.** SolidCraft round 16, hell.sc Fillet5 (F21): `blend_with` Radius(6.1) on three NURBS edges of a 45/108/61 body under `Proofs::Sample`, budget 2^30. It took 30.6 s in SolidCraft (615G instructions:u op-only here) against the pin's 281 ms. The result is 48/116/66, V 106717.807241 (the pin's 48 faces, V 106717.80759).
@@ -120294,3 +120344,52 @@ quarter `e` 5e-5 1.60M / 1.60M / 2163M.
 
 retries: none. slow-downs: none (moved cases were refusals; unchanged routes within 0.4%).
 sampled: none. pin-shape: none. solidcore bugs: none new.
+## ph2-ssi-march slice 1 as built (12-14, area-ph2-ssi-march): undecided piece pairs searched from their middles (Sample arm)
+
+**Cause.** Where the general intersector's survey left pairs of pieces undecided (`PiecePair::unresolved`),
+`moved` refused `SsiError::Unresolved` after its sampled fallbacks (algebraic, rim curves, tangent) found
+nothing. The pin never refuses there: `find_interior_curves_from_node_pairs` Newton-solves every leaf pair
+not near a found curve from its middles and traces from where it lands (`trace_curve_with`); pairs whose
+solve finds nothing hold no curve.
+
+**Fix.** A last arm in `moved`'s sampled chain, `general::searched`: on `Unresolved` only, the survey is built
+again in the march's operand order and `settled` runs with its search (the plans traced as `marched` traces
+them, the undecided pairs set aside and searched from their middles by `interior::start`, the march seeded
+there). The march's spans stay certified (`Rule::CERTIFIED`); what is sampled is that a searched pair holds
+no curve, or only the one seeded: the answer owes `Owed::InteriorStart` (existing code, pin method
+`find_interior_curves_from_node_pairs`). Shared rims, a survey or march refusal, or no search made keep the
+caller's refusal. Arms: pending (the Prove arm still refuses). No new constants or tolerances.
+
+**Rows.**
+- PF3638 improved: the stadium sweep with a disc of radius 2.5 built from 0 of 10 starts on main, now 8
+  (each piece's end) Full clean, Solid, at 620.2973730119825 (closed form; the pin 620.2973730119826). From
+  a stretch's middle (fmid, rmid) the search seeds a point by the end's axis whose certified march stalls
+  (step 9.16e-6): a tangent contact the pin would make a one-point curve (`trace_curve_with`); still refused.
+- PF4230 improved (plain frame): the circle past a lone bend's axis, quarter and three-quarter turns, built at
+  e 5e-5, 1e-4, 3e-4 (main refused `CornerJoin(SsiPair { Procedural, Procedural, Unresolved })` at all of
+  them), Full no finding, volumes within 2.5e-10 relative of the swept truth. From e 1e-4 the Full check's
+  certified crossing test leaves the walls' pair undecided (`SsiRefused`, one). e 1.4e-5 and 2e-5 move from
+  `SsiPair` to `Nurbs { Imprint }`. The turned and far frames refuse `Nurbs { EdgeSurface }` on main and
+  branch alike (another cause).
+- PF3963 untouched: torus/sphere band, 4 of 20 grid points still refuse (`settled` -> Untraced by the valley
+  test at three; the march stalls at off 0, dr 1e-5). The fallback adds 0.7-5 s before the same refusal there.
+- PF3707 untouched: the refusal comes from the rim-stretch touch rule earlier in `moved` (PF3593), before
+  this arm.
+
+**Costs** (instructions:u, debug assertions off, one start f0). Bodies main already builds never reach the
+arm: R 3.0 4.117e10 main, 4.125e10 branch (noise). R 2.5: main refuses at 6.03e9; branch builds at 6.15e10;
+the pin builds it at 9.32e9 (R 3.0: 7.75e9). The arm's own share of the build's samples is under 1%; the
+rest is the sweep's own cost, the same ratio to the pin as R 3.0 on main.
+
+- Tests: added `a_smaller_full_disc_round_a_tight_stadium_sweeps_from_each_pieces_end` (scx-make
+  sweep_stadium: 8 starts, volume to the closed form `stadium_volume`, checked against the pin's number) and
+  `a_circle_past_a_lone_bends_axis_sweeps_a_quarter_and_three_quarters_round` (scx-make sweep: plain frame,
+  3 offsets x 2 turns, Full no finding, at most one undecided, volume to 1e-9). Both fail on main.
+
+**CI round.** Two existing tests met new builds where main refused, each at the truth with the Full check's
+certified crossing test leaving a wall pair `Unresolved` (`SsiRefused`): the far frame's half turn R100 r5
+past by 1.2e-5 and 2e-5 in `a_circle_past_a_lone_bend_s_axis_either_side_of_the_zone` (volume 1233.6975892548
+vs truth 1233.6975892549), and the chain of short walls r 0.3 n 2 s 0.09 k 0.49 R 50 in
+`a_chain_of_short_walls_shares_the_bound_along_it` (main refused `SsiPair`; off 1.354955106081 vs closed form
+1.354955106081). Both tests now accept that undecided (and only it) on those builds; the volumes are still
+asserted. The undecided pairs are the check's to decide (with PF3113's procedural pairs).
