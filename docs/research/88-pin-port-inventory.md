@@ -109470,12 +109470,12 @@ none. solidcore bugs: none.
 - **Census (Full, main's check against the branch's on the same build, switched by a local
   toggle).** difftest `t_rig` (1,005 checked bodies), `t_booleans`, `t_boolean_inputs`,
   `t_split_cases` (2,650 bodies in all): no body gains a finding or an undecided pair; none
-  loses a finding. Ten bodies lose their undecided pairs and read clean: the subtractions of
-  the pin test `a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding`
-  (`booleans_pin_tests` `pt-0882507744c4ae3c`, `pt-78beaa6243d16940` 2 -> 0; `pt-28799070f1b2a3f9`,
-  `pt-36233010ac3200fa`, `pt-960342be98c20da7`, `pt-9a00898debaa632b`, `pt-b0759c3a2b346abc`,
-  `pt-c784521517501505`, `pt-c9fcd970b58c5427`, `pt-e80d7f84c3cf5141` 1 -> 0; 7 / 15 / 10
-  each). Which of the three edits settles them was not split out. Count files unchanged
+  loses a finding. Measured on the first branch, ten cusp-sweep subtractions of
+  `a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding` lost their
+  undecided pairs; after the point-touch-4 CI fix below they do not: at ffbe70acb6
+  (point-touch-review-1, 12-14) no body changes verdict (`pt-0882507744c4ae3c`,
+  `pt-78beaa6243d16940`, `pt-28799070f1b2a3f9` still warned; t_rig, t_booleans and
+  t_defeature_replay identical per body). Count files unchanged
   (built -> refused 0, clean -> unclean 0); the rig's checks line is the same (929 clean, 74
   warned, 2 fail). `scx-boolean` all 951, `scx-check`, `scx-ssi` pass.
 
