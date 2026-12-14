@@ -14,21 +14,33 @@
 //! back to back is cut again), and unites them: the union drops what the caps share. A
 //! closed path has no caps, a path of one piece no joint, and a path with a corner keeps
 //! the one-piece sweep (the pin's corner route mitres runs it then joins).
+//!
+//! The same split takes a smooth open path that comes back near itself anywhere (PF4127): a
+//! section square to the path carried through the tube it swept before (a U-turn's leg
+//! running back past the start, an arc of over half a turn with a line after it) makes walls
+//! that cross each other. The self-clearance guard of the oblique sweep (PF2805, module
+//! `clear`), read with the profile's box for its hull ([`sections_apart`]), decides it up
+//! front: where it does not prove every two parts of the path apart, the path is swept in
+//! halves and united, each half held to the guard again; a half of one piece the guard does
+//! not prove clear is refused [`Refusal::MeetsItself`]. The pin builds such a sweep in one
+//! piece, its walls through each other (`docs/12` `sweep-overlaps-itself`).
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_with};
 use scx_brep::op::Cx;
 use scx_brep::op::MergeFaces;
 use scx_brep::{Brep, Changes, Entity, FaceId, Operand, Origin, VertexId};
 use scx_num::budget::Stopped;
+use scx_num::certified::gamma;
 use scx_num::frame::Frame;
 use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::Point3;
 use scx_planar::{Region, RegionBooleanError, Segment};
 
 use super::walls::{self, SweepFaces};
 use super::{PathFrame, Placement, Shape, placements};
 use crate::Made;
-use crate::error::{Defect, MakeError, Unsupported};
-use crate::frames::{Path, Piece, Stop};
+use crate::error::{Defect, MakeError, Refusal, Unsupported};
+use crate::frames::{Path, Piece, Stop, frames};
 use crate::revolve::Wall;
 
 /// The plain sweep of `profile`, placed in `plane`, along `path` (module docs), with the runs
@@ -38,6 +50,22 @@ pub(super) fn plain(
     joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
+    halves(profile, joins, plane, path, false, cx)
+}
+
+/// [`plain`] past its bent and cornered routes: the walls in one piece, or (a smooth open path
+/// whose ends lie back to back, or whose sections are not proved apart) two halves cut at the
+/// middle joint and united (module docs). `half` is whether `path` is such a half: a half of
+/// one piece is held to the guard too, and refused [`Refusal::MeetsItself`] where it is not
+/// proved clear, so a split never stands on a piece it assumed clear.
+fn halves(
+    profile: &Region,
+    joins: &[Vec<bool>],
+    plane: &Frame,
+    path: &Path,
+    half: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     let doc = *cx.doc;
@@ -61,11 +89,30 @@ pub(super) fn plain(
         return super::cornered::plain(profile, joins, plane, path, cx);
     }
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
-    if pieces.len() < 2 || path.is_closed(res) || path.corners().next().is_some() {
+    if path.is_closed(res) || path.corners().next().is_some() {
+        return walls::build(profile, joins, plane, path, doc);
+    }
+    if pieces.len() < 2 {
+        if half {
+            sections_apart(profile, plane, path, res.zone().mm())?.map_err(MakeError::Refused)?;
+        }
         return walls::build(profile, joins, plane, path, doc);
     }
     let end = place_end(path, plane, doc)?;
-    if !ends_share_area(profile, plane, &end, cx)? {
+    // PF4127: a path that comes back near itself carries the section through the tube it
+    // swept before (the pin builds that body overlapping itself, `docs/12`
+    // `sweep-overlaps-itself`); where the guard does not prove the sections apart, the halves
+    // are united, which keeps the swept set. Decided up front from the guard's verdict. Only
+    // a path whose tangent turns past half a turn is read: below it the tangents lie in an open
+    // hemisphere, the path runs on along its middle direction and never turns back into the
+    // tube behind it, and the sections the guard cannot part there are the walls' own folds
+    // at an axis (`TightArc`, module `bent`), which the one-piece walls build.
+    // perf: the guard (PF2805, module `clear`) runs only on smooth open paths turning past half
+    // a turn whose ends do not lie back to back
+    if !ends_share_area(profile, plane, &end, cx)?
+        && (path.tangent_turn() <= core::f64::consts::PI * (1.0 + gamma(4))
+            || sections_apart(profile, plane, path, res.zone().mm())?.is_ok())
+    {
         return walls::build(profile, joins, plane, path, doc);
     }
     let (head, tail) = pieces.split_at(pieces.len() / 2);
@@ -78,8 +125,8 @@ pub(super) fn plain(
         joint.apply(plane.x().as_vec()),
     )
     .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let first = plain(profile, joins, plane, &head, cx)?;
-    let second = plain(profile, joins, &tail_plane, &tail, cx)?;
+    let first = halves(profile, joins, plane, &head, true, cx)?;
+    let second = halves(profile, joins, &tail_plane, &tail, true, cx)?;
     // both halves are the sweep's own: merge across their construction edges
     let joined = boolean_with(
         &first.body,
@@ -106,6 +153,43 @@ pub(super) fn plain(
         body: joined.body,
         faces,
     })
+}
+
+/// The self-clearance guard (PF2805, module `clear`) read for `profile` square to `path` at its
+/// start in `plane` (PF4127): the profile's box corners (lines by their ends, arcs and
+/// circles by their whole circle's box, [`extent`]; any other loop the square about the
+/// origin of its farthest point's distance, [`walls::farthest`]) stand for its hull: every
+/// quantity the guard reads of the hull (distance from the start, in-plane width, spread
+/// along the plane's axes) is convex, so the box's corners bound the profile's.
+/// `Ok(Err(MeetsItself))` where two parts of the path are not proved apart.
+///
+/// # Errors
+///
+/// A [`Defect`] when a station does not place.
+fn sections_apart(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+) -> Result<Result<(), Refusal>, MakeError> {
+    let drawn = walls::farthest(profile.outer().segments());
+    // a loop with other segment kinds: the square of its farthest point (a bound, not a retry)
+    let (lo, hi) = match extent(profile) {
+        Some(b) => b,
+        None => (Point2::new(-drawn, -drawn), Point2::new(drawn, drawn)),
+    };
+    let (o, x, y) = (plane.origin(), plane.x().as_vec(), plane.y().as_vec());
+    let hull: Vec<Point3> = [lo, Point2::new(hi.x, lo.y), hi, Point2::new(lo.x, hi.y)]
+        .into_iter()
+        .map(|q| o + x * q.x + y * q.y)
+        .collect();
+    let [first] = *frames(path, &[Stop::At(0.0)])
+        .map_err(|e| MakeError::Defect(Defect::Station(e)))?
+        .as_slice()
+    else {
+        return Err(MakeError::Defect(Defect::Interval));
+    };
+    super::along::sections_apart(path, plane, &first, (drawn, &hull, &[]), zone, true)
 }
 
 /// The plain sweep's placement at `path`'s end.

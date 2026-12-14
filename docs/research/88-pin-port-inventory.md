@@ -118644,6 +118644,125 @@ edge, and the plane skip replaces a surface carry with a dot product.
 retries: none. slow-downs: none (shared cases within ±0.05% of main). sampled: none.
 pin-shape: none. solidcore bugs: none new (the pin refuses every case here).
 
+## PF4127 as built (12-06, area-bend-axis-1): a square sweep whose path comes back through its own tube is swept in halves and united
+
+Site: `scx-make` `sweep/ends.rs` (`plain` -> `halves`, new `sections_apart`), `sweep/along.rs`
+(`sections_apart`: the PF2805 guard's verdict as a value; `clear_of_itself` wraps it unchanged),
+docs in `sweep/clear.rs` and `Refusal::MeetsItself`.
+
+**Cause.** The row guessed `clear_of_axes`. It is not that: a square, untilted profile on the start
+goes to `ends::plain`, and one reaching past a bend's axis is swept by sides and united (`bent`,
+KC-1); probes of a 6.6 wide rectangle at 6.5 on r 6.3, every direction, with and without lead and
+tail lines, turns up to 4 rad, all built Full clean. What built `FacesCross` is a path that comes
+back near itself (the reviewer's family: line-arc-line near-U-turns, arcs past half a turn with a
+lead or tail line running back through the swept tube). The self-clearance guard (PF2805, module
+`clear`) ran only for oblique profiles; the square plain route built such a sweep in one piece,
+its walls through each other. The reviewer's scratch (exact inputs s1/18 ... s5/189) is gone; the
+coordinator ruled the comeback the cause (12-14).
+
+**Fix (coordinator ruling 12-14, for review: build the swept set, not refuse).** `ends::plain`
+already sweeps a smooth open path in two halves and unites them when its ends lie back to back
+(the pin's `sections_back_to_back`). The same split now also takes a path whose sections the
+guard does not prove apart: decided up front from the guard's verdict, no retry. The guard
+is read only where the tangent turns past half a turn (`Path::tangent_turn`): below it the
+tangents lie in an open hemisphere, the path runs on along its middle direction and does not
+turn back into its own tube, and what the guard cannot part there are the walls' own folds at
+an axis (bands past the axis, profiles touching it, zone-sized profiles), which the one-piece
+walls build. A first cut that read the guard on every path took the split on 13 ordinary
+tests (CI run 1: past-axis bands, hexagons touching a turn's axis, zone-sized caps, a member's
+swept cut), breaking their faces; the half-turn gate keeps them all one piece. All 32 crossing
+fuzz cases turn past half a turn. The gate is an argument, not a proof (a wide section on a
+3D path below half a turn is not ruled out): such a path, if one comes back, builds as on main;
+the reviewer should weigh it. Each half goes
+through the whole of `plain` again (bent, cornered, guard); a half of one piece is held to the
+guard too and refused `MeetsItself` where it is not proved clear (never assumed clear). Depth is
+bounded by log2 of the piece count. The guard is read with the profile's box corners for its hull
+(lines' ends, arcs' and circles' whole-circle box; any other loop the square of its farthest
+point): every quantity the guard reads of the hull is convex, so the corners bound the profile's.
+For a square section `a = 1`, and the walls' axis rules (TightArc, `bent`) hold each piece
+unfolded, as the fold rules do for an oblique one. Closed paths, paths with corners and the bent
+and cornered routes are unchanged.
+
+**Truth and the pin.** Hook (a 2 x 1 rectangle up 10, three quarters of a turn of radius 5 about
+`+y`, 10 back square across the first leg): truth `w h (l + t + 3 pi (rho - ox)/2) - w^2 h` =
+83.1239 centred, 68.9867 at offset (1.5, 0.3); scx builds both Full clean within 1e-9; the pin
+(22ba5d37ce release probe) builds 87.1239 and 72.9867, the plain Pappus sum (record and SMLib
+checks pass, overlap counted twice): `docs/12` `sweep-overlaps-itself`. Fuzz (near-U-turn
+family: r 0.5-10, rectangle 1-9 by 1-9 offset up to 8/4, arc 0.3-5.8 rad, lead and tail lines
+0 or 2-10; 600 cases, seeds 1 and 2): main 534 clean, 32 invalid (`FacesCross`), 34 refused
+`CornerWallLost`; branch 566 clean, 34 refused the same, 0 invalid, 0 clean-to-refused. Every
+built volume against the swept set sampled independently (6.4M jittered points tested against
+every section in closed form): max |z| 0.61. The pin on three of the fuzz cases: 2747.97, 1596.68,
+391.33 (Pappus sums) against sampled 2698.9 +- 3.1, 1590.7 +- 1.9, 331.0 +- 1.4.
+
+Tests: `sweep::a_section_carried_back_across_its_own_leg_sweeps_the_swept_set` (closed form,
+two offsets), `sweep::near_u_turns_that_come_back_through_their_own_tube_sweep_the_swept_set`
+(three fuzz cases, sampled truth, below the pin's sum). Changed on purpose:
+`sweep_back_to_back::a_sweep_whose_ends_lie_apart_in_one_plane_is_swept_in_one_piece` is now
+`..._keeps_both_caps_whole`: its path turns a whole turn and the guard cannot part two
+sections in one plane 0.02 apart, so it is swept in halves; the two half circles' plane walls
+meet in one plane at the joint and are one face (7 faces, was 8); sound, volume exact, both
+caps whole as before. No pin tests to port (the pin has no such
+check). Gap: a half of one piece refused by the guard is not reached by any test (no input
+found; the guard proves one line or arc piece exactly).
+
+**Costs** (instructions:u, best of 3, op minus the same binary doing nothing, one P-core; scx =
+the test profile with debug assertions, branch against main at the same base; pin = 22ba5d37ce
+release probe of `kernel-solidcore::sweep`, one call per process): elbow (2 x 2 square, 10
+line, quarter r 10, 10 line) main 2.385M, branch 2.116M, pin 71.9M; U-turn (same, half turn)
+2.853M, 2.734M, pin 131.2M; S-ish (2 x 1, 5 line, 2 rad r 3, 5 line) 2.576M, 2.489M, pin 74.6M:
+ordinary bends turn at most half a turn and never call the guard (the differences are the
+build's layout, no added work). The overlapping case (r 3.761, arc 5.488, tail 6.137) main
+2.48M (built invalid), branch 71.3M (guard, split and union, valid), pin 121.3M (overlapping).
+The whole-turn back-to-back strip of `sweep_back_to_back` now takes the split too (one valid
+body for another; rare).
+
+retries: none (the split is a route decided from the guard's verdict before any wall is built).
+slow-downs: the guard plus split and union on smooth open paths turning past half a turn that
+the guard does not part (about 29x on such a case, which was invalid before); none on ordinary
+bends; `// perf:` at the site.
+sampled: none. pin-shape: none.
+
+### PF4127 fix round (12-14): the guard parts 3D paths whose tails lean outside a bend
+
+Review (bend-axis-review-1, 600 3D cases, seeds 4 and 6, turn 1 to 1.9 half turns): the halves'
+unions hung in SSI crit on 2 cases (PF4203, merged as CHG2). Rebased on that, the branch built
+no `FacesCross` (main 28) and no hang, but one case main built (s6/180, two arcs in different
+planes and a short tail) was refused `EndsJoin` (an SSI pair of the walls' cones in the union),
+and 38 cases split needlessly (same body, 2.5 to 390 times the work; s6/214 4.43G instructions
+against main's 11.3M). Cause: the guard reads a section by its reach about the path, which
+cannot part two sections of a 3D path whose profile reaches far to a bend's outside, so it
+refused pairs that never meet.
+
+Two rules, read only by the square plain sweep (`Stretches::clear_where_it_comes_back`; the
+oblique route's `clear_of_itself` is unchanged), module `clear` docs:
+- **Runs on**: two parts joined by a stretch whose normals turn at most half a turn are left
+  out, the gate's own premise (above) applied to a stretch of the path: what such a stretch's
+  sections share is the walls' fold at an axis, which the one-piece walls hold.
+- **Sections across**: two single lines or arcs, each given its frame at its start, are read by
+  their sections' points: `n1 . (p2 + M2 (q - p0) - p1)` against the section plane's offset,
+  read at the hull's corners and moved by a bound over the parts (their boxes, their turns, the
+  profile's widest offset). Exact up to rounding; no sample.
+Neither alone parts s6/180 (each was tried); together they settle it and s6/214.
+
+Grid (same 600 cases, MC truth on every clean body): main vs branch: 26 unclean -> clean, 2
+unclean (`FacesCross`) -> undecided (s6/70, s6/103: main's body counts an overlap of 102.44 and
+0.84 twice, the branch's is the swept set), 1 refused -> clean (s4/92, `CornerJoin`; MC agrees;
+the pin refuses it), the rest unchanged, 0 clean-to-worse, 0 volume mismatches, no hang. Cases
+the branch now builds slower than 2.5 times main with the same body: 10 (was 38). Undecided left
+on the branch are main's (SSI between consecutive 3D arcs' walls, sizes 5e-6 to 5.4; the PF4204
+class), e.g. s6/214: two `SsiRefused Unresolved` pairs, volume 1056.9156 against sampled
+1057.26 +- 1.98 and the pin's 1057.0073 (no overlap). Planar family (900 cases, seeds 1 to 3):
+56 unclean -> clean, 6 unclean -> refused `EndsWallLost` (a half ending in a short tail line;
+as the reviewed branch), the rest unchanged.
+
+Costs (instructions:u, op minus load, test profile; pin release probe, one call per process):
+elbow main 2.514M, branch 2.515M, pin 72.6M; hook 2.729M, 72.75M (split, valid), 137.9M; 1.2
+pi bend 2.541M, 2.580M, 134.3M; s6/214 11.29M, 25.02M (guard settles, one piece; was 4.43G),
+267.3M.
+
+Test: `sweep::a_space_path_whose_tail_leans_outside_its_bend_sweeps_in_one_piece` (s6/180
+rounded to 3 places, sampled truth 3122.34 +- 0.89).
 ## PF4225 as built (12-06): pole stretches past their box, not reachable
 
 `scx-surface` `nurbs_hits::Search::at_pole` clamps a pole meeting's stretch to `ts`, the box's `t` grown by its width
