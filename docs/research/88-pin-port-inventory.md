@@ -114189,6 +114189,45 @@ counts but the seam's edge, volume `150 pi + 1` within 1e-9). No test removed. N
 
 - retries: none. slow-downs: none (tests only). sampled: none. pin-shape: none. solidcore bugs: none.
 
+## PF4060 as built (12-06): the nearly flat corner dipping past the resolution
+
+- **Case.** A cube of side 5 whose corner dips `1.01e-5` under the top of the block 20 x 20 x 10, `2e-5` in from the
+  top's edge. The cube is turned so one of its edges at that corner rises only `2e-6` (or `1e-6`) a unit, and both
+  bodies sit in a turned and moved frame. The intersection is a wedge `1.01e-5` deep at the corner and `1e-7` at the
+  far end, 5 mm long. Main stalled for minutes in the Full check one way round. The other way round it gave
+  `Defect(Build)`.
+- **The stall** was in `scx_check::cross::within_surface`, not the boolean. Its branch and bound cut every uv cell in
+  four. On the wedge's sliver faces (`1e-5` across, 5 mm long), a cell's axis box stayed near the point until it was
+  under the zone. Every level doubled the cells across the width, and each cell was found by a linear scan. Now a
+  direction is halved only when its length in space (two chords through the cell's middle) is at least half the
+  other's. A square cell is still cut in four. A sliver is cut along its length only. The Full check of the wedge is
+  now clean in about 20 ms.
+- **The `Defect(Build)`** came from `Draft::finish`'s orientation check (`scx-brep` `check/orient.rs`).
+  - Where the support plane could not decide, the divergence volume took each planar face's area along its edges'
+    curves.
+  - At the vertex merged from an edge-edge near touch, those curves' ends disagree by about `5e-6`, within their
+    records. An open loop's area then depends on the plane's origin, up to 20 mm away. The gaps outweighed the wedge's
+    `1.8e-10`, so the shell read as inside out (volume `-2.2e-6`).
+  - `plane_flux` now closes each loop by the chords from one use's end to the next one's start. That makes the loop
+    area independent of the origin. The wedge now reads `+1.765e-10` (and `+2.717e-10` at `1e-6`).
+- **Results.** Both flats, all three ops, both orders: one solid, Full clean.
+  - Intersect: the closed-form wedge volume (`1.7887e-10`, `3.1168e-10`) to `1e-12`. The far end's sliver is
+    collapsed (flat `2e-6`) or opened (flat `1e-6`) and recorded.
+  - Union: `4125 - w`. Subtract: `4000 - w` and `125 - w`.
+- **Pin** on the same construction:
+  - Intersect is empty in all four cases.
+  - Union flat `1e-6` ab is `Status(1001)`.
+  - The rest build, with volume 4125 / 4000 / 125 (to print precision).
+- **Tests.**
+  - New `corner_sliver::a_corner_dipping_past_the_resolution_by_an_edge_nearly_flat_builds_the_wedge`
+    (scx-boolean): the 12 cases above, checking volume, a recorded removal and a clean Full check.
+  - New `cross::tests::a_point_off_a_sliver_face_is_decided_along_it` (scx-check): a slab `1e-4` thick and 50 mm
+    wide, turned. With the old split it ran past 90 s (2.4 s at 5 mm). Now it takes 4 ms.
+  - No test was removed or re-expected.
+- sampled: none. retries: none. slow-downs: per split cell, five surface points in `within_surface`; per loop use,
+  one chord in `plane_flux` (see costs). pin-shape: none. solidcore bugs: pin intersect empty where the wedge is
+  `1.8e-10` (sub-resolution at one end, `1.01e-5` deep at the other), and pin union `Status(1001)`. Both are filed for
+  the coordinator to catalogue.
 ## offset-frame port slice 1 as built (12-14, offset-frame-1): PF4079
 
 **Cause.** The step of `step_landing` (riser 3 zones), its tread offset up past the top or its

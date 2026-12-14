@@ -1190,10 +1190,18 @@ fn vertex_near(
 /// than `reach` (the face lies on its surface inside that box, so this bounds its distance to
 /// the face too). A branch and bound on the least distance: the cell whose enclosure is
 /// nearest `p` is taken first; once that nearest lower bound is past `reach`, every cell is;
-/// a cell whose middle's point is within `reach` decides near; any other is split in four.
+/// a cell whose middle's point is within `reach` decides near; any other is split in half
+/// across each uv direction at least half as long in space as the other (row `PF4060`).
 /// A cell whose enclosure is within the resolution `zone` of `p`, or that cannot be split,
 /// counts as near (so near may be up to the zone past `reach`). Without a uv box or an
 /// enclosure, near.
+///
+/// The lengths are read along the cell's middle lines, each as two chords through the
+/// middle (a whole turn of a periodic direction reads twice its diameter, not nothing). A
+/// sliver face, `1e-5` across and `5` mm long, split in four every time, was cut across its
+/// width as often as along it until its cells were under the zone: millions of cells, each
+/// taken by a scan of all (`PF4060`, the Full check of a cube's corner dipped `1.01e-5`
+/// under a block's top, ran for minutes).
 fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
     let Some(uv) = face.uv_box() else {
         return true;
@@ -1231,11 +1239,31 @@ fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
             return true;
         }
         let (lo, hi) = (c.min(), c.max());
-        if !(lo.x < m.x && m.x < hi.x && lo.y < m.y && m.y < hi.y) {
+        let at = |u: f64, v: f64| surface.point(Point2::new(u, v));
+        let pm = surface.point(m);
+        let long_u = (at(lo.x, m.y) - pm).length() + (at(hi.x, m.y) - pm).length();
+        let long_v = (at(m.x, lo.y) - pm).length() + (at(m.x, hi.y) - pm).length();
+        // A direction is halved when it is at least half as long as the other: a cell's
+        // sides stay within a factor two of each other, as halving both keeps a square
+        // cell square, and a sliver is cut along its length only. At least one is always
+        // halved (both where a length is not a number), so every cell gets smaller.
+        let cut = |a: f64, b: f64| (2.0 * a).partial_cmp(&b) != Some(Ordering::Less);
+        let (cut_u, cut_v) = (cut(long_u, long_v), cut(long_v, long_u));
+        if (cut_u && !(lo.x < m.x && m.x < hi.x)) || (cut_v && !(lo.y < m.y && m.y < hi.y)) {
             return true;
         }
-        for (x0, x1) in [(lo.x, m.x), (m.x, hi.x)] {
-            for (y0, y1) in [(lo.y, m.y), (m.y, hi.y)] {
+        let us: &[(f64, f64)] = if cut_u {
+            &[(lo.x, m.x), (m.x, hi.x)]
+        } else {
+            &[(lo.x, hi.x)]
+        };
+        let vs: &[(f64, f64)] = if cut_v {
+            &[(lo.y, m.y), (m.y, hi.y)]
+        } else {
+            &[(lo.y, hi.y)]
+        };
+        for &(x0, x1) in us {
+            for &(y0, y1) in vs {
                 let Some((q, (d, len))) =
                     Extent2d::from_bounds(x0, y0, x1, y1).and_then(|q| lower(q).map(|l| (q, l)))
                 else {
@@ -5642,6 +5670,49 @@ mod tests {
             assert!(within_surface(f, c, 1.1 * d, zone), "{}: near", f.id());
         }
         assert_eq!(slanted, 4, "four slanted sides");
+    }
+
+    /// PF4060: a point off the middle of a sliver face (a slab 1e-4 thick, 50 mm wide, turned
+    /// off the axes) is decided by cells cut along the sliver only. Cut in four, the cells'
+    /// axis boxes stayed near the point until they were under the zone, and the cells across
+    /// the width doubled every level: 2.4 s at 5 mm wide, minutes at 50. Three zones off, it
+    /// is apart at a reach of one and a half and near at one of four.
+    #[test]
+    fn a_point_off_a_sliver_face_is_decided_along_it() {
+        let doc = Document::default();
+        let Some(frame) = Frame::new(
+            Point3::new(1.0, 2.0, 3.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(2.0, -1.0, 0.0),
+        ) else {
+            panic!("frame")
+        };
+        let size = [50.0, 1e-4, 50.0].map(Length::from_mm);
+        let Ok(made) = scx_testkit::bodies::made::block(&frame, size, &doc) else {
+            panic!("block")
+        };
+        let zone = made.body.resolution().zone().mm();
+        let mut slivers = 0;
+        for f in made.body.faces() {
+            let pts: Vec<Point3> = f.uses().map(|u| u.start().point()).collect();
+            let [a, b, c, ..] = pts[..] else {
+                panic!("corners")
+            };
+            if (b - a).length().min((c - b).length()) > 1e-3 {
+                continue;
+            }
+            slivers += 1;
+            let Some(n) = (b - a).cross(c - b).normalized() else {
+                panic!("normal")
+            };
+            let mid = pts.iter().fold(Vec3::new(0.0, 0.0, 0.0), |m, p| {
+                m + Vec3::new(p.x, p.y, p.z) / 4.0
+            });
+            let p = Point3::new(mid.x, mid.y, mid.z) + *n * (3.0 * zone);
+            assert!(!within_surface(f, p, 1.5 * zone, zone), "{}: apart", f.id());
+            assert!(within_surface(f, p, 4.0 * zone, zone), "{}: near", f.id());
+        }
+        assert_eq!(slivers, 4, "four sliver sides");
     }
 
     /// Ruling 12-08 PF2329 S2 (pair reach): a face pair takes the records of the rim edges and
