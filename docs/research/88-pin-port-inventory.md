@@ -112360,3 +112360,44 @@ Check lines: retries: none. slow-downs: none (tests only); main's common/differe
 pin noted above. sampled: none. pin-shape: none. solidcore bugs: none. Tests: new
 `parallel_cylinders_seam::a_thin_lens_between_a_wide_and_a_narrow_cylinder_is_recorded_over_its_volume`;
 none removed. Ledger: no pin function.
+
+## offset-step port slice 1 as built (12-14, offset-step-1): PF3486, and PF3483 found fixed
+
+PF3483 (a step landing at k = +1.0 zone built 8 faces that failed Full): fixed on main by PF3449
+(05547e1083, exact edge spans). Re-probed on 2c85634592: offset and move both build the step at
+k = +1 as 8 faces, Full clean, exact; `step_landing::a_step_left_under_the_zone_is_gone_with_a_warning`
+checks k = 1 with `sound` since PF3449. Nothing built here.
+
+PF3486: `scx-offset` `passes::first_closing` deleted a face closing past the distance up to its
+tolerance (one zone) with no warning or record (`near <= distance`). Now a face closing past the
+distance is taken only where it would be left thinner than the resolution across
+(`Closing::under`: the gap past the distance, plus what the inputs cannot tell apart, under the
+tolerance times the sine of the face's angle to the moved plane; a riser square to the plane is as
+wide as it is tall, a 45 degree chamfer 1.41 times; one left the zone wide stays). Where the gap is
+more than the inputs tell apart from none, the face is named by a `FeatureRemoved { Collapsed }`
+warning and recorded (`Removed`: the area the moved plane gained in the deletion, at its own
+height, times the gap read to what the inputs tell apart), as a landing's step is (PF3448). The
+landing's own test (`landing`) reads the same `Closing::under`, so a sloped closing face beside a
+landing is measured across too (coordinator 12-14: one width measure for offset and move). A
+cylinder level's closing tells nothing finer than its tolerance: within it, it closes at the
+distance, silent, as before.
+
+Probe (a chamfer 2 x 2 between a tread and a riser, 10 deep, the tread raised 2 - k zones; main ->
+branch): k 1.0 and 0.98 (heights; widths 1.41 and 1.39 zones): 8 faces silent, chamfer gone ->
+9 faces, exact; k 0.5, 0.2 (widths 0.71, 0.28): 8 faces silent -> 8 faces, warning on the chamfer,
+one Collapsed record (area 20, the chamfer's footprint; bound 1.0e-4 and 4.0e-5 >= moved);
+width 1.02 zone: 8 -> 9 faces, exact; width 0.98 zone: removed, warned, recorded; k <= 0
+(closing on the way): unchanged, 8 faces silent, exact. The zone wide to the last bits (k = 1/sqrt 2)
+stays in the passes, and the replacement's exact span (PF3449) then finds the edge within the zone:
+built by the winding route as 8 faces, named and recorded (PF3513), the record holding the
+volume moved (2.8e-4, bound 1.5e-2); same route as the step at k = -1. The step cases
+(step_landing, at_zone_edges) are unchanged.
+
+Tests: `step_landing::a_chamfer_left_under_the_zone_past_the_distance_is_gone_with_a_warning`
+(heights 3, 1.02, 1, 0.98 zone; widths 1.02, 1, 0.98 zone; 0.5, 0.2, 0, -0.5, -1, -3). No pin test
+covers the case (the pin squeezes it silently in its local operation).
+
+retries: none. slow-downs: one sine (a cross product) per closing read; the record (two plane-area
+sums and one edit that touches no entity) only where a face past the distance is warned; not
+measured on the corpus (case-cost per gate batch). sampled: none. solidcore bugs: none (the pin
+removes the face silently; scx names it). pin-shape: none.
