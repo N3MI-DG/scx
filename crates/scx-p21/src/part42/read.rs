@@ -366,19 +366,27 @@ fn knots(
     n_ctrl: usize,
     degree: usize,
 ) -> Result<(Vec<f64>, Vec<usize>)> {
-    let m: Vec<usize> = f
-        .list(mi, "a list of knot multiplicities")?
+    let listed = f.list(mi, "a list of knot multiplicities")?;
+    let values = f.list(ki, "a list of knots")?;
+    // Every multiplicity is at least 1, so no valid list is longer than the knot count: a
+    // longer one is refused before either list is converted (the pin's #32070).
+    let most = n_ctrl.saturating_add(degree).saturating_add(1);
+    if listed.len() > most || values.len() > most {
+        return invalid(f.id, InvalidValue::KnotCount);
+    }
+    let m: Vec<usize> = listed
         .iter()
         .map(|x| {
+            // Narrowed only after the range check: `as usize` wraps a huge count to a small
+            // one on a 32-bit target (the pin's #32070).
             x.as_i64()
-                .filter(|v| *v >= 1 && *v as usize <= degree + 1)
-                .map(|v| v as usize)
+                .and_then(|v| usize::try_from(v).ok())
+                .filter(|v| *v >= 1 && *v <= degree + 1)
                 .ok_or_else(|| f.bad(mi, "knot multiplicities from 1 to the degree + 1"))
         })
         .collect::<Result<_>>()?;
     let at = f.slot(ki).unwrap_or(0);
-    let raw: Vec<f64> = f
-        .list(ki, "a list of knots")?
+    let raw: Vec<f64> = values
         .iter()
         .map(|x| number(f.id, at, Some(x)))
         .collect::<Result<_>>()?;

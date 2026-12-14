@@ -235,6 +235,58 @@ fn a_cut_balls_cap_moved_past_the_sphere_names_how_far_it_could_go() {
     assert!(made.is_ok(), "{made:?}");
 }
 
+/// The pin's `a_cones_top_moved_past_its_rim_notch_is_refused_with_the_room` (#32148): a cone
+/// r 25 to 10 over 50 with a notch r 1.2 in its top rim, the notch's axis on the top rim. The
+/// top plane cuts both in circles, which part where 25 - 0.3 z = 10 - 1.2, at z = 54: a move
+/// of 4 or more is refused naming the 4. Upside down (the notch at the wide end, 25 out), the
+/// top moved down: the circles part where 10 + 0.3 z = 25 - 1.2, 4 below the top.
+#[test]
+fn a_cones_top_moved_past_its_rim_notch_names_how_far_it_could_go() {
+    let d = Document::default();
+    for o in [[0.0, 0.0, 0.0], [300.0, -120.0, 45.0]] {
+        for (base, top, way) in [(25.0, 10.0, 1.0), (10.0, 25.0, -1.0)] {
+            let [x, y, z] = o;
+            let cone = scx_make::cone(
+                &at(o),
+                [mm(base), mm(top)],
+                mm(50.0),
+                &mut PlainCx::new().cx(&d),
+            )
+            .unwrap()
+            .body;
+            let notch = scx_make::cylinder(
+                &at([x, y + top, z + 40.0]),
+                mm(1.2),
+                mm(10.0),
+                &mut PlainCx::new().cx(&d),
+            )
+            .unwrap()
+            .body;
+            let b = op(&cone, &notch, BooleanOp::Subtract);
+            let face = plane_at(&b, z + 50.0);
+            let notch_wall = b
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                .unwrap()
+                .id();
+            for dist in [4.0, 4.001, 8.0] {
+                let made =
+                    with_cx(|cx| offset_faces(&b, &[(face, mm(way * dist))], Join::Extend, cx));
+                let Err(OffsetError::PastSide {
+                    face: named,
+                    side,
+                    largest,
+                }) = made
+                else {
+                    panic!("{o:?}, top {top}, {dist}: {made:?}");
+                };
+                assert_eq!((named, side), (face, notch_wall));
+                assert!((largest.mm() - 4.0).abs() < 1e-9, "{}", largest.mm());
+            }
+        }
+    }
+}
+
 #[test]
 fn the_shell_keeps_its_own_routes() {
     // The shell reads the join's own change of topology for its fallbacks: the names are

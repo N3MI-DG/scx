@@ -16,9 +16,16 @@
 //! piece at 64 points and bisects). The carried plane holds the start; the profile is then
 //! moved in it so the plane's origin is the start ([`re_origin`]), every point where it was.
 //!
-//! Not ported: a profile whose plane misses the path altogether, which SolidCraft carries back
-//! from the path's nearest point to travel beside it; the walls need the profile's plane through
-//! the start, so it stays [`Refusal::Placement`].
+//! A region whose plane misses the path altogether (PF3443) is carried back the same way from
+//! the path's point nearest its middle ([`nearest_on_path`], exact for lines and arcs; the
+//! pin's `nearest_on_path` samples 64 points a piece and narrows), so it travels beside the
+//! whole path, square to it, keeping its distance and side, as the pin's `at_path_start`
+//! carries it. Its carried plane misses the start; the walls carry it rigidly from there (the
+//! oblique route, PF1046), so only the plain sweep along a smooth open path asks for it
+//! ([`Beside::Carried`]); round a corner or a closed path the walls refuse a profile off the
+//! start whichever way ([`Refusal::Placement`]), and so does the pin where it was checked
+//! (`sweep::a_profile_whose_plane_misses_a_cornered_path_is_refused`). A chain is not carried
+//! from beside the path: the pin's sheet sweep sweeps it where it lies.
 
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -73,7 +80,8 @@ pub fn re_origin_chain(
 /// `region` drawn in `plane` part way along `path`, its plane crossing it, carried back to
 /// the path's start by the sweep's own motion inverted ([`carried_back`], KC-2), moved in the
 /// carried plane so its origin is the start; in a plane through the start, only moved in it
-/// ([`re_origin`]). `None` where nothing moves or the plane misses the path. The plain sweep
+/// ([`re_origin`]). A plane missing the path is carried back from the path's nearest point
+/// where `beside` is [`Beside::Carried`] (PF3443). `None` where nothing moves. The plain sweep
 /// and the sweep by shape laws square to the path take it alike (PF1804): the laws then run
 /// from the start, the profile as drawn being the start's section, as the pin carries it
 /// (`at_path_start` with `carried_through`).
@@ -86,8 +94,9 @@ pub fn carry_back(
     plane: &Frame,
     path: &Path,
     zone: f64,
+    beside: Beside,
 ) -> Result<Option<(Region, Frame)>, MakeError> {
-    match carried_back(Profile::Region(region), plane, path, zone)? {
+    match carried_back(Profile::Region(region), plane, path, zone, beside)? {
         Some(Moved { by, plane }) => Ok(Some((moved_region(region, by)?, plane))),
         None => Ok(None),
     }
@@ -327,10 +336,23 @@ fn crossings(piece: &Piece, plane: &Frame) -> Vec<f64> {
     }
 }
 
+/// What [`carry_back`] does with a profile whose plane misses the path altogether.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Beside {
+    /// Leave it where it lies: the pin's sheet sweep; and where the walls cannot take a
+    /// profile off the start anyway (a path with a corner or closed, or shape laws: refused
+    /// [`Refusal::Placement`] or carried from where it lies, as before PF3443).
+    Stays,
+    /// Carry it back from the path's point nearest its middle (the pin's `at_path_start`,
+    /// PF3443): the plain sweep along a smooth open path.
+    Carried,
+}
+
 /// The profile carried back to `path`'s start from the crossing of its `plane` nearest it
 /// (module docs), moved in the carried plane so its origin is the start; a profile in a
-/// plane through the start only moved in it; `None` where nothing moves or the plane misses
-/// the path.
+/// plane through the start only moved in it. A plane missing the path is carried back from
+/// the path's point nearest the profile's middle where `missed` is [`Beside::Carried`]
+/// (PF3443), else left. `None` where nothing moves.
 ///
 /// # Errors
 ///
@@ -340,6 +362,7 @@ pub(super) fn carried_back(
     plane: &Frame,
     path: &Path,
     zone: f64,
+    missed: Beside,
 ) -> Result<Option<Moved>, MakeError> {
     let station = |f: f64| {
         frames(path, &[Stop::At(f)])
@@ -381,7 +404,13 @@ pub(super) fn carried_back(
         }
         before += len;
     }
-    let Some((f, _)) = best else {
+    // perf: a plane missing the path reads each piece's nearest point once (closed form)
+    let near = match (best, missed) {
+        (Some((f, _)), _) => Some(f),
+        (None, Beside::Carried) => nearest_on_path(path, centre, total),
+        (None, Beside::Stays) => None,
+    };
+    let Some(f) = near else {
         return Ok(None);
     };
     let st = station(f)?;
@@ -395,6 +424,72 @@ pub(super) fn carried_back(
             plane: carried,
         }))
     })
+}
+
+/// The fraction of `path` (`total` long) at its point nearest `q`: each piece's nearest point
+/// in closed form (a line's foot clamped to it; an arc's point at `q`'s angle about the axis,
+/// else its nearer end), the first piece's where two are as near, as the pin's `nearest_piece`
+/// keeps the first. `None` for a path with a helix piece (refused or skinned before any
+/// placement matters) or of no length.
+fn nearest_on_path(path: &Path, q: Point3, total: f64) -> Option<f64> {
+    if !(total > 0.0 && total.is_finite()) {
+        return None;
+    }
+    let mut best: Option<(f64, f64)> = None;
+    let mut before = 0.0;
+    for (piece, _, _) in path.joints() {
+        let len = piece.length();
+        let (at, t) = match *piece {
+            Piece::Line { from, to } => {
+                let d = to - from;
+                let dd = d.dot(d);
+                let t = if dd > 0.0 {
+                    ((q - from).dot(d) / dd).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (from + d * t, t)
+            }
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            } => {
+                let k = axis.as_vec();
+                // the circle's centre: the start's foot on the axis
+                let foot = centre + k * (start - centre).dot(k);
+                let w = start - foot;
+                let u = w.normalized()?.as_vec();
+                let v = k.cross(u);
+                let r = w.length();
+                let point = |a: f64| {
+                    let (s, c) = fmath::sin_cos(a);
+                    foot + (u * c + v * s) * r
+                };
+                let e = q - foot;
+                let (a, b) = (e.dot(u), e.dot(v));
+                let theta = fmath::atan2(b, a).rem_euclid(core::f64::consts::TAU);
+                if theta <= angle {
+                    (point(theta), theta / angle)
+                } else {
+                    let end = point(angle);
+                    if end.distance(q) < start.distance(q) {
+                        (end, 1.0)
+                    } else {
+                        (start, 0.0)
+                    }
+                }
+            }
+            Piece::Helix { .. } => return None,
+        };
+        let d = at.distance(q);
+        if best.is_none_or(|(_, b)| d < b) {
+            best = Some((((before + t * len) / total).clamp(0.0, 1.0), d));
+        }
+        before += len;
+    }
+    best.map(|(f, _)| f)
 }
 
 /// Segment `g` mirrored across the line `x = 0` of its plane, exactly (each coordinate's

@@ -66,7 +66,7 @@ pub(crate) use cornered::stitched_face;
 mod gap;
 mod placed;
 pub use placed::{
-    carry_back, collapsed_wall, facing_on, facing_on_chain, re_origin, re_origin_chain,
+    Beside, carry_back, collapsed_wall, facing_on, facing_on_chain, re_origin, re_origin_chain,
     square_chain,
 };
 mod ends;
@@ -75,7 +75,7 @@ pub mod skin;
 mod walls;
 
 pub use bridges::{sweep_path, sweep_path_reaching};
-pub use clear::{Sections, Stretches};
+pub use clear::{Sections, Spread, Stretches};
 pub use rail::{Rail, RailFault};
 pub use walls::{CornerFaces, SweepFaces};
 
@@ -1165,7 +1165,13 @@ pub fn sweep_open_joined(
     let carried = if along::starts_on(plane, path, zone)? {
         None
     } else {
-        match placed::carried_back(walls::Profile::Chain(profile), plane, path, zone)? {
+        match placed::carried_back(
+            walls::Profile::Chain(profile),
+            plane,
+            path,
+            zone,
+            Beside::Stays,
+        )? {
             Some(m) => Some((placed::moved_chain(profile, m.by)?, m.plane)),
             None => None,
         }
@@ -1513,7 +1519,13 @@ fn joined_region(
     // So too a profile by shape laws square to the path (PF1804): the profile as drawn is the
     // start's section, as the pin carries it.
     let carried = if (plain || square_laws(frame)) && !along::starts_on(plane, path, zone)? {
-        carry_back(profile, plane, path, zone)?
+        // from beside the path only where the walls can take it off the start (PF3443)
+        let beside = if plain && smooth {
+            Beside::Carried
+        } else {
+            Beside::Stays
+        };
+        carry_back(profile, plane, path, zone, beside)?
     } else {
         None
     };

@@ -27,6 +27,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
 - [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
 - [`round-fit-inside-rolling-ball`](#round-fit-inside-rolling-ball): a round between a cylinder and a sphere is fitted up to 3.7e-5 inside the rolling-ball surface, so the body is a little too small.
+- [`rim-rounds-corner-joined-low`](#rim-rounds-corner-joined-low): rounds of a chamfer's inner rim that overlap past a nearly flat rib are joined in one section at each corner, so the body is 3.9e-4 too small.
 - [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
 - [`constant-law-corner-coons-patch`](#constant-law-corner-coons-patch): three rounds by constant radius laws at a block's corner meet in a Coons patch, not the corner ball.
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
@@ -407,6 +408,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: 5574.282840083, within 5e-9 of the truth; every point of its round meshed at 0.01 lies on the true surface within the face's recorded accuracy.
 - Evidence: `crates/scx-difftest/tests/diff/t_past_end.rs`, `the_r1_round_lies_on_the_rolling_balls_and_holds_the_true_volume`; research 88, "PF1816 as built".
 - Seen: pin 303f928276.
+
+### `rim-rounds-corner-joined-low`
+
+**Rounds of a chamfer's inner rim that overlap past a nearly flat rib are joined in one section at each corner, so the body is 3.9e-4 too small.**
+
+- Input: hell.sc before its feature F20 (`crates/scx-blend/tests/data/hell_before_f20.txt`), F20 (chamfer 5 on the hole's rim, three edges), then F21: a 6.1 round on the chamfer's inner rim (edges 128, 130 and 132). At the two corners the rounds of 128 and of 130/132 share the elliptic support F47 and overlap past the convex rib between F20's chamfer faces, which fold by 6.7e-3 rad.
+- Truth: the union of the two rounds' removals, met in a crease. Every mesh vertex (0.05 mm chord) of the three round faces (338 mm^2) was measured against the true rolling ball between its edge's two supports, the ball's centre solved independently (Newton on the two support distances and the normal plane, generic surface inversion, no blend code). Worst |delta| 9.2e-7 mm, signed integral 8.7e-6 mm^3, |delta| integral bound 2.9e-5 mm^3: removed 54.52236 +- 3.1e-5.
+- solidcore (ba1011fe0d, release probe of `blend` on the same F20 body, volume 106769.219587612): removed 54.521967830, 46 faces, its own check valid: 3.9e-4 short, 12 times the bar. Its one section joins each corner about 1e-4 mm off both balls.
+- scx: removed 54.522350930, 46 faces, Full clean, both creases on both rounds' own surfaces within the zone.
+- Evidence: `crates/scx-blend/tests/hell_rim_chamfer.rs`, `f21_rounds_the_chamfers_inner_rim_with_creases`; research 88, "PF3781 as built".
+- Seen: pin ba1011fe0d. At 1dd23931a8 the pin's own F20 changes (106418.001814141 after F20, 46 faces), so its F21 starts from another body (removed 22.464765858, 53 faces) and was not compared.
 
 ### `equal-radius-round-end-groin`
 

@@ -384,7 +384,19 @@ pub fn smooth_window<const D: usize>(
         breaks.iter().filter(|&&k| k > e).nth(p - 1).copied()
     };
     let over = [below.unwrap_or(lo), above.unwrap_or(hi)];
-    let moved = crate::deviation::distance_within(&src, &curve, over).ok()?;
+    moved_within(&src, curve, over)
+}
+
+/// `curve`, which differs from the polynomial `src` only over `over`, as a
+/// [`SmoothedWindow`]: its certified distance from `src` there, and the box of both curves'
+/// control points whose basis meets `over`. `None` where the distance is not bounded.
+fn moved_within<const D: usize>(
+    src: &NurbsCurve<D>,
+    curve: NurbsCurve<D>,
+    over: [f64; 2],
+) -> Option<SmoothedWindow<D>> {
+    let p = src.degree();
+    let moved = crate::deviation::distance_within(src, &curve, over).ok()?;
     if !moved.is_finite() {
         return None;
     }
@@ -406,7 +418,7 @@ pub fn smooth_window<const D: usize>(
         }
         Some(())
     };
-    grow(&src)?;
+    grow(src)?;
     grow(&curve)?;
     Some(SmoothedWindow {
         curve,
@@ -416,11 +428,95 @@ pub fn smooth_window<const D: usize>(
     })
 }
 
+/// The clamped polynomial curve `c` with each of `joints` (an inner knot held exactly `p`
+/// times, `p` its degree: a C0 joint at the point there) given one first derivative on both
+/// sides, the one that moves its two legs least: `D = (h0^2 D- + h1^2 D+) / (h0^2 + h1^2)`,
+/// `D-` and `D+` the one-sided derivatives and `h0`, `h1` the spans below and above
+/// (PF3845). The legs move by `h0 / p |D - D-|` and `h1 / p |D - D+|`, and this `D` is the
+/// least sum of their squares, with no constant chosen: on even spans the mean of the two
+/// sides (Bessel's), and beside a span much shorter than its neighbour nearly the long
+/// side's, so the short span takes the turn (a chord a thousandth long after one a
+/// millimetre long, PF2836). Only the two legs about each joint move, along the joint's own
+/// line: its point and every other control point are kept to the bit, so the curve is `C^1`
+/// there to rounding and its turn about a bend tighter than the chords' spacing (a trace's
+/// chords, row PF2836) is carried inside the spans, where the joint's neighbours stay as
+/// they are.
+/// Each joint's legs are its own at degree 3 or more, so the joints are independent.
+/// [`SmoothedWindow::over`] runs over the legs' supports, from the first joint's to the
+/// last's; the bound is the certified distance to the source there.
+///
+/// `None` where `c` is rational with a weight other than 1, not clamped, of degree under 3,
+/// none of `joints` is such a knot (one that is not is passed over), or a step fails to
+/// evaluate or bound.
+#[must_use]
+pub fn smooth_joints<const D: usize>(
+    c: &NurbsCurve<D>,
+    joints: &[f64],
+) -> Option<SmoothedWindow<D>> {
+    use crate::Approach;
+    if c.weights().is_some_and(|w| w.iter().any(|&x| x != 1.0)) {
+        return None;
+    }
+    let kv = c.knot_vector();
+    let p = c.degree();
+    if !kv.is_clamped() || p < 3 {
+        return None;
+    }
+    // (a polynomial curve: the weights, all 1, are dropped)
+    let src = NurbsCurve::new(kv.clone(), c.points().to_vec(), None).ok()?;
+    let knots = src.knots();
+    let (&lo, &hi) = (knots.first()?, knots.last()?);
+    #[allow(clippy::cast_precision_loss)]
+    let pf = p as f64;
+    let mut pts = src.points().to_vec();
+    let mut over: Option<[f64; 2]> = None;
+    for &k in joints {
+        if !(lo < k && k < hi) || kv.multiplicity(k) != p {
+            continue;
+        }
+        // the joint's point: the one before the knot's first copy; the spans either side
+        let Some(first) = knots.iter().position(|&q| q == k) else {
+            continue;
+        };
+        // (the legs' bases reach one knot further each way: their supports)
+        let (Some(j), Some(&below), Some(&above), Some(&from), Some(&to)) = (
+            first.checked_sub(1),
+            first.checked_sub(1).and_then(|i| knots.get(i)),
+            knots.get(first + p),
+            first.checked_sub(2).and_then(|i| knots.get(i)),
+            knots.get(first + p + 1),
+        ) else {
+            continue;
+        };
+        let (h0, h1) = (k - below, above - k);
+        if !(h0 > 0.0 && h1 > 0.0) || j == 0 || j + 1 >= pts.len() {
+            continue;
+        }
+        let [_, dl] = src.derivs::<2>(k, Approach::Below).ok()?;
+        let [_, dr] = src.derivs::<2>(k, Approach::Above).ok()?;
+        let (w0, w1) = (h0 * h0, h1 * h1);
+        let mut d = [0.0; D];
+        for ((x, l), r) in d.iter_mut().zip(dl).zip(dr) {
+            *x = (w0 * l + w1 * r) / (w0 + w1);
+        }
+        if !d.iter().all(|x| x.is_finite()) {
+            return None;
+        }
+        let at = *src.points().get(j)?;
+        *pts.get_mut(j - 1)? = axpy(-h0 / pf, &d, &at);
+        *pts.get_mut(j + 1)? = axpy(h1 / pf, &d, &at);
+        over = Some(over.map_or([from, to], |[a, b]| [a.min(from), b.max(to)]));
+    }
+    let over = over?;
+    let curve = NurbsCurve::new(kv.clone(), pts, None).ok()?;
+    moved_within(&src, curve, over)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::float_cmp, clippy::indexing_slicing)]
 
-    use super::smooth_window;
+    use super::{smooth_joints, smooth_window};
     use crate::{Approach, KnotVector, NurbsCurve};
 
     /// Two straight cubic pieces meeting in a right-angled corner at `t = 0.5`, cut at
@@ -519,5 +615,104 @@ mod tests {
         )
         .unwrap();
         assert_eq!(smooth_window(&quad, [0.25, 0.75]), None);
+    }
+
+    /// Chords of the unit circle from angle `0` to `a`, `n` of them, each a straight cubic
+    /// span on a parameter of its arc's length (C0 joints turning `a / n` each).
+    fn chords(a: f64, n: u32) -> NurbsCurve<2> {
+        let at = |i: u32| {
+            let t = a * f64::from(i) / f64::from(n);
+            [scx_num::fmath::cos(t), scx_num::fmath::sin(t)]
+        };
+        let mut pts = vec![at(0)];
+        let mut k = vec![0.0; 4];
+        for i in 0..n {
+            let (p, q) = (at(i), at(i + 1));
+            for s in [1.0 / 3.0, 2.0 / 3.0, 1.0] {
+                pts.push([p[0] + (q[0] - p[0]) * s, p[1] + (q[1] - p[1]) * s]);
+            }
+            let t = a * f64::from(i + 1) / f64::from(n);
+            k.extend(if i + 1 < n { vec![t; 3] } else { vec![t; 4] });
+        }
+        NurbsCurve::new(KnotVector::new(3, k).unwrap(), pts, None).unwrap()
+    }
+
+    /// Row PF3845: chords about a bend given the least-move derivative at each joint are `C^1`
+    /// there, every joint's point and every point outside the legs' supports kept to the bit,
+    /// and within the certified bound of the source; a run of eighteen joints moves the curve
+    /// far less than one piece through them, and the curve is nearer the circle the chords
+    /// were taken of. A knot that is not a joint is passed over; none at all, a degree under
+    /// 3 and a rational weight give `None`.
+    #[test]
+    fn joints_given_their_least_move_derivative_are_smooth_within_their_bound() {
+        let a = 1.2;
+        let n = 20;
+        let c = chords(a, n);
+        let inner: Vec<f64> = (1..n).map(|i| a * f64::from(i) / f64::from(n)).collect();
+        // eighteen joints, the first and last kept as they are
+        let joints = &inner[1..inner.len() - 1];
+        assert!(joints.iter().all(|&k| turn(&c, k) > 0.05));
+        let j = smooth_joints(&c, joints).unwrap();
+        for &k in joints {
+            assert!(turn(&j.curve, k) < 1e-12, "{k}");
+            assert_eq!(
+                j.curve.point(k, Approach::Above).unwrap(),
+                c.point(k, Approach::Above).unwrap()
+            );
+        }
+        for &k in &[inner[0], inner[inner.len() - 1]] {
+            assert!(turn(&j.curve, k) > 0.05, "{k}");
+        }
+        assert_eq!(j.over, [inner[0], inner[inner.len() - 1]]);
+        let radius_off = |c: &NurbsCurve<2>, t: f64| {
+            let p = c
+                .point(t, Approach::Above)
+                .or_else(|_| c.point(t, Approach::Below))
+                .unwrap();
+            (scx_num::fmath::hypot(p[0], p[1]) - 1.0).abs()
+        };
+        let (mut worst_src, mut worst) = (0.0_f64, 0.0_f64);
+        for i in 0..=2000 {
+            let t = a * f64::from(i) / 2000.0;
+            let p = j
+                .curve
+                .point(t, Approach::Above)
+                .or_else(|_| j.curve.point(t, Approach::Below))
+                .unwrap();
+            let q = c
+                .point(t, Approach::Above)
+                .or_else(|_| c.point(t, Approach::Below))
+                .unwrap();
+            let d = scx_num::fmath::hypot(p[0] - q[0], p[1] - q[1]);
+            assert!(d <= j.moved, "{t}: {d} > {}", j.moved);
+            if t < j.over[0] || t > j.over[1] {
+                assert_eq!(p, q, "{t}");
+            } else if t > inner[1] && t < inner[inner.len() - 2] {
+                worst_src = worst_src.max(radius_off(&c, t));
+                worst = worst.max(radius_off(&j.curve, t));
+            }
+        }
+        // the chords sag `1 - cos(a / 2n)` from the circle; the smoothed spans far less
+        assert!(worst < worst_src / 4.0, "{worst} vs {worst_src}");
+        // one piece through the same joints moves the curve several times as far (7 here)
+        let w = smooth_window(&c, [inner[0], inner[inner.len() - 1]]).unwrap();
+        assert!(j.moved * 4.0 < w.moved, "{} vs {}", j.moved, w.moved);
+        // not joints: an end, a point inside a span; nothing to do
+        assert_eq!(smooth_joints(&c, &[0.0, 0.01]), None);
+        assert_eq!(smooth_joints(&c, &[]), None);
+        let quad = NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [2.0, 1.0], [3.0, 1.0]],
+            None,
+        )
+        .unwrap();
+        assert_eq!(smooth_joints(&quad, &[0.5]), None);
+        let rational = NurbsCurve::new(
+            c.knot_vector().clone(),
+            c.points().to_vec(),
+            Some(vec![2.0; c.points().len()]),
+        )
+        .unwrap();
+        assert_eq!(smooth_joints(&rational, joints), None);
     }
 }

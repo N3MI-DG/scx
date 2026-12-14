@@ -35,15 +35,19 @@ use scx_num::vector3d::{UnitVec3, Vec3, sqrt};
 /// The signed area of the closed polygon `points` seen along `unit_normal`
 /// (`smgu_PolygonArea`): `½ Σ (p_{i-1} × p_i) · n`, positive when the points run
 /// counter-clockwise about the normal. 0 for no points.
+///
+/// The points are taken from the first one, not from the world origin (the pin's fix, #31951):
+/// the closed sum is the same in exact arithmetic, and the products stay at the polygon's own
+/// size, so a small loop far from the origin keeps its area and its sign.
 #[must_use]
 pub fn polygon_area(points: &[Point3], unit_normal: UnitVec3) -> f64 {
-    let Some(&first_last) = points.last() else {
+    let (Some(&origin), Some(&first_last)) = (points.first(), points.last()) else {
         return 0.0;
     };
-    let mut last = first_last.to_vec();
+    let mut last = first_last - origin;
     let mut total_area = 0.0;
     for &curr in points {
-        let curr = curr.to_vec();
+        let curr = curr - origin;
         total_area += last.cross(curr).dot(*unit_normal);
         last = curr;
     }

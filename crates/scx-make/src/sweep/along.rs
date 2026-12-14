@@ -1730,10 +1730,47 @@ fn clear_of_itself(
         .map(|q| q.distance(first.at))
         .fold(0.0_f64, f64::max)
         .min((drawn + plane.origin().distance(first.at)) * (1.0 + gamma(8)));
+    let off = n0.dot(first.at - plane.origin());
+    // the in-plane offset from the start's foot on the plane: the hull's farthest, else the
+    // drawn reach past the origin's own (module `clear`, PF3443)
+    let foot = first.at - n0 * off;
+    let across = |q: Point3| {
+        let d = q - foot;
+        (d - n0 * n0.dot(d)).length()
+    };
+    let width = hull
+        .iter()
+        .chain(tips)
+        .map(|&q| across(q))
+        .fold(0.0_f64, f64::max)
+        .min(drawn + across(plane.origin()))
+        * (1.0 + gamma(8));
+    // the in-plane offsets' box along the plane's axes, from the hull and tips (which hold
+    // the profile)
+    let (ux, uy) = (plane.x().as_vec(), plane.y().as_vec());
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for &q in hull.iter().chain(tips) {
+        let d = q - foot;
+        for (k, v) in [d.dot(ux), d.dot(uy)].into_iter().enumerate() {
+            if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
+                *l = l.min(v);
+                *h = h.max(v);
+            }
+        }
+    }
+    let ([l0, l1], [h0, h1]) = (lo, hi);
+    let spread = (l0 <= h0 && l1 <= h1).then_some(super::Spread {
+        x: ux,
+        y: uy,
+        lo,
+        hi,
+    });
     let sections = super::Sections {
         reach,
-        off: n0.dot(first.at - plane.origin()).abs(),
+        width,
+        off,
         lean: n0.dot(first.tangent.as_vec()).abs(),
+        spread,
     };
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
     let stops: Vec<Stop> = joints.iter().map(|&(_, f)| Stop::At(f)).collect();

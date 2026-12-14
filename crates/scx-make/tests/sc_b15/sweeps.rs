@@ -722,9 +722,14 @@ fn a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it() {
 /// `a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it`: the profile on
 /// x = -10, whose plane never meets the path (5 past the arc's end, turned as the path is
 /// there), travels 5 ahead of the path all along: its box runs from y = -10 to
-/// `15 + sqrt(7^2 + 5^2)` and out to x = -10.
+/// `15 + sqrt(7^2 + 5^2)` and out to x = -10. It is carried back from the path's end, its
+/// nearest point (PF3443, the pin's `at_path_start`); carried from where it lies instead, the
+/// first leg would move it in its own plane and sweep nothing (the crossing law's refusal).
+/// The volume is Pappus's: the triangle (area 8) moved 30 along the line, then turned a
+/// quarter about the arc's axis, its centroid `17/3` along the plane from the axis's foot
+/// and 5 off it: `8 (30 + (pi/2) 17/3)`, the offset off the plane adding nothing (each
+/// section's point moves square to it by its distance along the plane).
 #[test]
-#[ignore = "PF3443: the sweep refuses Law(Crossing { stop: At(0.0) }) (sweep/along.rs crosses_one_way): the path's first leg runs along the profile's plane"]
 fn a_sweep_from_a_profile_beside_the_path_travels_ahead_of_it() {
     let pieces = [
         line(p3(-20.0, -15.0, 0.0), p3(-20.0, 15.0, 0.0)),
@@ -748,7 +753,14 @@ fn a_sweep_from_a_profile_beside_the_path_travels_ahead_of_it() {
         m.body
     };
     let beside = plane(p3(-10.0, 0.0, 0.0), -Vec3::Y, Vec3::Z);
-    let b = bounds(&made(&beside));
+    let body = made(&beside);
+    close(
+        volume(&body),
+        8.0 * (30.0 + FRAC_PI_2 * 17.0 / 3.0),
+        1e-9,
+        "beside the path",
+    );
+    let b = bounds(&body);
     let (lo, hi) = (
         p3(-22.0, -10.0, 0.0),
         p3(-10.0, 15.0 + 74.0_f64.sqrt(), 4.0),

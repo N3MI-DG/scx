@@ -22,11 +22,24 @@ pub const WEIGHT_SPLITS: u32 = 6;
 /// halves' bounds joined: each half's bounds hold over it, so their larger holds over both.
 #[must_use]
 pub fn partial_bounds(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<([f64; 2], f64)> {
+    bounds_over(n, uv, false)
+}
+
+/// [`partial_bounds`] over a box that may reach past the domain, read on the end pieces
+/// continued there ([`NurbsSurface::partials_over_continued`]): the pieces a parameter
+/// outside the domain evaluates (PF3845).
+#[must_use]
+pub fn partial_bounds_continued(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<([f64; 2], f64)> {
+    bounds_over(n, uv, true)
+}
+
+/// [`partial_bounds`], on the end pieces continued past the domain where `continued`.
+fn bounds_over(n: &NurbsSurface<3>, uv: &Extent2d, continued: bool) -> Option<([f64; 2], f64)> {
     let whole = [
         Ivl::new(uv.x_min(), uv.x_max()),
         Ivl::new(uv.y_min(), uv.y_max()),
     ];
-    let ([ju, jv], d2) = jet_bounds(n, whole, whole, WEIGHT_SPLITS)?;
+    let ([ju, jv], d2) = jet_bounds(n, whole, whole, WEIGHT_SPLITS, continued)?;
     (ju.is_finite() && jv.is_finite() && d2.is_finite()).then_some(([up(ju), up(jv)], up(d2)))
 }
 
@@ -74,8 +87,14 @@ fn jet_bounds(
     b: [Ivl; 2],
     whole: [Ivl; 2],
     depth: u32,
+    continued: bool,
 ) -> Option<([f64; 2], f64)> {
-    match n.partials_over::<2>(b, 0, About::Middle) {
+    let jet = if continued {
+        n.partials_over_continued::<2>(b, 0, About::Middle)
+    } else {
+        n.partials_over::<2>(b, 0, About::Middle)
+    };
+    match jet {
         Ok(jet) => {
             let norm = |v: Option<[Ivl; 3]>| v.map(|[x, y, z]| Vec3::new(x, y, z).norm().hi);
             let ju = norm(jet.get(1, 0))?;
@@ -91,8 +110,8 @@ fn jet_bounds(
             if depth > 0 =>
         {
             let halves = weight_halves(b, whole);
-            let ([au, av], ad) = jet_bounds(n, halves[0], whole, depth - 1)?;
-            let ([bu, bv], bd) = jet_bounds(n, halves[1], whole, depth - 1)?;
+            let ([au, av], ad) = jet_bounds(n, halves[0], whole, depth - 1, continued)?;
+            let ([bu, bv], bd) = jet_bounds(n, halves[1], whole, depth - 1, continued)?;
             Some(([au.max(bu), av.max(bv)], ad.max(bd)))
         }
         Err(_) => None,

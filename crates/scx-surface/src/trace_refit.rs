@@ -12,7 +12,7 @@
 //! | `collapse_trace` | [`collapse_trace`] |
 //! | `collapse_short_runs` | [`collapse_short_runs`] |
 //! | `short_run`, `collapse_run` (one member) | [`scx_nurbs::short_runs`] |
-//! | `surface_bound` (`MoveBound::of_refit`, `speed_over_across_knots`) on a plane or a B-spline surface | [`image_speed`]: a plane's axes, [`crate::no_width::partial_bounds`] on a NURBS surface |
+//! | `surface_bound` (`MoveBound::of_refit`, `speed_over_across_knots`) on a plane or a B-spline surface | [`image_speed`]: a plane's axes, [`crate::no_width::partial_bounds_continued`] on a NURBS surface (copy by copy across a periodic cut) |
 //! | `refit_trace`, `fit_family`, `corners`, `inside` | [`refit_trace`] (plane, NURBS and analytic surfaces) |
 //! | `InvalidInput` texts | [`TraceRefitError`] |
 //!
@@ -51,12 +51,12 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_nurbs::fit::{HeldKnot, fit_shared_knots_spaced};
 use scx_nurbs::short_runs::{
-    CollapsedRun, SmoothedWindow, collapse_run, short_run, smooth_window, up,
+    CollapsedRun, SmoothedWindow, collapse_run, short_run, smooth_joints, smooth_window, up,
 };
 use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::Surface;
-use crate::no_width::partial_bounds;
+use crate::no_width::{partial_bounds, partial_bounds_continued};
 
 /// The share of a uv member's extent its control box grows by for the image bound (`g`, the
 /// pin's `GROW_SHARE`, `intersect::trace_refit`).
@@ -342,14 +342,43 @@ fn collapse_family(
 
 /// An upper bound of `sqrt(|S_u|^2 + |S_v|^2)` over the uv box `hull` (`[lo, hi]` in `u`, then
 /// in `v`), rounding included: a plane's axes, or the certified partials over the box
-/// ([`partial_bounds`]) of a NURBS surface, or of any other surface's exact net over the box
-/// ([`Surface::to_nurbs`], on the same parameters: its rounding is a few units in the last
-/// place, taken by one more [`up`]); `None` where the net or its partials are not proved there.
-/// A box of no width along a side is read as one of the least width past it.
+/// ([`partial_bounds_continued`]) of a NURBS surface, or of any other surface's exact net
+/// over the box ([`Surface::to_nurbs`], on the same parameters: its rounding is a few units
+/// in the last place, taken by one more [`up`]); `None` where the net or its partials are not proved there.
+/// A box of no width along a side is read as one of the least width past it. A NURBS surface
+/// is read as it is evaluated past its domain: along a periodic direction
+/// ([`Surface::domain`]) copy for copy (a box across the cut in two parts, each read on the
+/// surface's own pieces there), and past a bounded end on its end
+/// pieces continued (PF3845: a trace's pcurve on a thread's wall dips `4e-8` past the wall's
+/// start, where the rod's rim lies on it): the bound holds at every point of the box. Any
+/// other surface's net is exact over the box as given, across a cut too (its closed form is
+/// evaluated at every parameter), so its box is not split: a part of a few units in the last
+/// place past the cut would be read on a net over a box of no width, many times too fast
+/// (a cylinder's by up to 438 times). A NURBS surface closes across its
+/// cut only to its rounding scale ([`scx_nurbs_surface::NurbsSurface::with_period`]), so a
+/// distance this speed reads across the cut may be short of the points' by that scale.
 #[must_use]
 pub fn image_speed(s: &Surface, [u, v]: [[f64; 2]; 2]) -> Option<f64> {
     let wide = |[lo, hi]: [f64; 2]| [lo, if hi > lo { hi } else { lo.next_up() }];
     let ([u0, u1], [v0, v1]) = (wide(u), wide(v));
+    if !matches!(s, Surface::Nurbs(_)) {
+        return speed_over(s, [[u0, u1], [v0, v1]]);
+    }
+    let d = s.domain();
+    let parts =
+        |d: ParamDomain, lo: f64, hi: f64| d.wrapped(lo, hi).unwrap_or_else(|| vec![(lo, hi)]);
+    let mut out = 0.0_f64;
+    for &(ua, ub) in &parts(d.u, u0, u1) {
+        for &(va, vb) in &parts(d.v, v0, v1) {
+            out = out.max(speed_over(s, [wide([ua, ub]), wide([va, vb])])?);
+        }
+    }
+    Some(out)
+}
+
+/// [`image_speed`] over a box `[[u0, u1], [v0, v1]]` of at least the least width each way,
+/// read as given.
+fn speed_over(s: &Surface, [[u0, u1], [v0, v1]]: [[f64; 2]; 2]) -> Option<f64> {
     let (su, sv) = match s {
         Surface::Plane(p) => {
             let f = p.frame();
@@ -359,7 +388,7 @@ pub fn image_speed(s: &Surface, [u, v]: [[f64; 2]; 2]) -> Option<f64> {
         }
         Surface::Nurbs(n) => {
             let uv = Extent2d::from_bounds(u0, v0, u1, v1)?;
-            let ([su, sv], _) = partial_bounds(n, &uv)?;
+            let ([su, sv], _) = partial_bounds_continued(n, &uv)?;
             (su, sv)
         }
         _ => {
@@ -573,16 +602,19 @@ fn corners(members: &[NurbsCurve<3>]) -> Option<Vec<HeldKnot>> {
 /// nanometres, which a collapse keeps as one joint. Each run `[a, b]` is widened by its own
 /// length on either side, out to the breakpoints at or past that (or the domain's ends). Each
 /// of `corners` (inner breakpoints, joints the caller reads as turning where the curve does
-/// not, PF2836) is a window of the two spans it joins, not widened: a trace's chords about a
-/// bend tighter than their spacing turn past the body check's one degree at every joint,
-/// and the smooth piece through their ends follows the bend. Windows that meet are merged;
-/// each window is then one smooth piece in every member
+/// not, PF2836) is a window of the two spans it joins, not widened. Windows that meet are
+/// merged; each window is then one smooth piece in every member
 /// ([`smooth_window`]: the kept pieces' derivatives at an inner end, a free end at the
 /// domain's), where every member's bound stays within `budget` (with the bounds of earlier
 /// windows over the same parameters added); a window that does not is kept as it is. A
-/// window that would be the whole domain is not smoothed. `None` where nothing is smoothed,
-/// a member is rational with a weight other than 1, or the members are not on one knot
-/// vector and degree.
+/// window that would be the whole domain is not smoothed. Then each of `corners` that no
+/// window refitted (its window over the budget) is given the derivative that moves its legs least in every member
+/// ([`smooth_joints`], PF3845), all in one step under the same budget: a trace's chords
+/// about a bend tighter than their spacing turn past the body check's one degree at every
+/// joint, and only the legs about each joint move, so a bend of many joints (seam 2's knee,
+/// eighteen in `1.7e-4` of parameter) moves the curve far less than one piece through them
+/// would. `None` where nothing is smoothed, a member is rational with a weight other than
+/// 1, or the members are not on one knot vector and degree.
 ///
 /// # Errors
 ///
@@ -627,10 +659,11 @@ pub fn smooth_trace(
     };
     let mut regions: Vec<([f64; 2], Vec<f64>)> = Vec::new();
     let mut grown = vec![0.0_f64; members.len()];
-    let mut changed = false;
-    for w in windows {
-        let Some((next, extra, over)) = smooth_family(members, &curves, w) else {
-            continue;
+    // One step: `piece` smoothed in every member where each bound, with the bounds of earlier
+    // steps over the same parameters added, stays within the budget; else kept as it is.
+    let mut step = |piece: Piece<'_>| -> bool {
+        let Some((next, extra, over)) = smooth_family(members, &curves, piece) else {
+            return false;
         };
         let mut sum = extra;
         for (r, s) in &regions {
@@ -641,16 +674,32 @@ pub fn smooth_trace(
             }
         }
         if !sum.iter().zip(&grown).all(|(&e, &g)| e.max(g) <= budget) {
-            continue;
+            return false;
         }
         for (g, e) in grown.iter_mut().zip(&sum) {
             *g = g.max(*e);
         }
         regions.push((over, sum));
         curves = next;
-        changed = true;
+        true
+    };
+    let mut done: Vec<[f64; 2]> = Vec::new();
+    for w in windows {
+        if step(Piece::Window(w)) {
+            done.push(w);
+        }
     }
-    if !changed {
+    // The corners no window refitted, once the windows are (a window's piece is `C^1` to the
+    // kept pieces at its ends and has no joint inside), all in one step.
+    let joints: Vec<f64> = corners
+        .iter()
+        .copied()
+        .filter(|&k| !done.iter().any(|&[s, e]| s <= k && k <= e))
+        .collect();
+    if !joints.is_empty() {
+        step(Piece::Joints(&joints));
+    }
+    if regions.is_empty() {
         return Ok(None);
     }
     let after = curves.first().map_or(0, Member::point_count);
@@ -715,15 +764,32 @@ fn smooth_windows(kv: &scx_nurbs::KnotVector, min_span: f64, corners: &[f64]) ->
     out
 }
 
-/// The family `curves` (of `members`) with the window `[s, e]` refitted smooth in every
-/// member ([`smooth_window`]), each member's bound in space (a uv member's through its
-/// surface's [`image_speed`] over the box of both curves' points there), and the parameters
-/// it moves them over; `None` where a member cannot be smoothed or bounded so, or the members
-/// part knot vectors.
+/// What [`smooth_trace`] smooths in one step of every member.
+#[derive(Clone, Copy, Debug)]
+enum Piece<'a> {
+    /// A window `[s, e]` refitted as one smooth piece ([`smooth_window`]).
+    Window([f64; 2]),
+    /// C0 joints given one derivative each ([`smooth_joints`]).
+    Joints(&'a [f64]),
+}
+
+impl Piece<'_> {
+    fn smooth<const D: usize>(self, c: &NurbsCurve<D>) -> Option<SmoothedWindow<D>> {
+        match self {
+            Self::Window(w) => smooth_window(c, w),
+            Self::Joints(k) => smooth_joints(c, k),
+        }
+    }
+}
+
+/// The family `curves` (of `members`) with `piece` smoothed in every member, each member's
+/// bound in space (a uv member's through its surface's [`image_speed`] over the box of both
+/// curves' points there), and the parameters it moves them over; `None` where a member
+/// cannot be smoothed or bounded so, or the members part knot vectors.
 fn smooth_family(
     members: &[TraceMember<'_>],
     curves: &[Member],
-    window: [f64; 2],
+    piece: Piece<'_>,
 ) -> Option<(Vec<Member>, Vec<f64>, [f64; 2])> {
     let mut out = Vec::with_capacity(curves.len());
     let mut extra = Vec::with_capacity(curves.len());
@@ -731,11 +797,11 @@ fn smooth_family(
     for (m, c) in members.iter().zip(curves) {
         let (next, bound, moved_over) = match (m, c) {
             (TraceMember::Space(_), Member::Space(c)) => {
-                let r: SmoothedWindow<3> = smooth_window(c, window)?;
+                let r = piece.smooth::<3>(c)?;
                 (Member::Space(r.curve), r.moved, r.over)
             }
             (TraceMember::OnSurface(_, s), Member::OnSurface(c)) => {
-                let r: SmoothedWindow<2> = smooth_window(c, window)?;
+                let r = piece.smooth::<2>(c)?;
                 let speed = image_speed(s, r.hull)?;
                 (Member::OnSurface(r.curve), up(speed * r.moved), r.over)
             }

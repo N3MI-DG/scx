@@ -3975,6 +3975,10 @@ fn runs_on_past(
         return Ok(Retried::clean(false));
     };
     let mut retried = None;
+    // Unlike [`at_smooth`], an edge of a round an earlier pass made is not passed over: the
+    // pin's `blend_runs_out_past_vertex` asks `continuing_edges` with no earlier-pass faces
+    // (`&[]`), so such an edge continuing `e` counts as the blend running on, and
+    // [`into_the_part`] decides from the faces past `v` as for any other (row PF4046 review)
     for &o in others {
         if shares_face(body, e, o)
             && bend_runs_on(body, v, e, o, mine, size, budget, stop)?.owing(&mut retried)
@@ -4241,7 +4245,15 @@ pub(crate) fn run_on_leaves(
     if !(span > 0.0 && span.is_finite()) {
         return Ok(false);
     }
-    let tol = body.resolution().approx().mm();
+    // half the part's approximation accuracy: the run-on's cut (its rib's march, `rib_march`)
+    // stands off the faces it trims by at most the accuracy, and its chord across material
+    // left under the run-on stands off by that material's depth and its own sag together,
+    // so the material may take half (row PF4046: a wall kinked by `eps` past a radius-10
+    // arc's tangent end leaves a fin `5 eps^2` deep, whose cut a round of radius 1 missed at
+    // 0.81 of the accuracy, eps 9e-4). Material that thin is gone with the run-on; deeper,
+    // the cap keeps it. The pin reads the zone (`zone_tol3d` in `run_on_leaves_the_part`),
+    // four times this, and its run-on's trim refuses (`TrimLeaks`) from far below it.
+    let tol = 0.5 * body.resolution().approx().mm();
     // the bend: o leaving under e continued, deeper than the tolerance, keeps the part
     // across the round run on
     if depth_under(o1c - e1c, o2c - e2c, span) > tol {
