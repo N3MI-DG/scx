@@ -7,7 +7,10 @@
 //! hair twice (`FaceWraps`); the pin reads each whole. The seam edge's uses are tilted onto the
 //! rim's ends, their gap (the vertex's standoff) recorded. The files are written here, entity
 //! by entity, in the shapes SolidCraft's Stealthchanger parts and spring have (cylinders 21 nm
-//! and 3.2 um off, a cone 0.75 um off, a spline tube 0.13 to 0.4 um off).
+//! and 3.2 um off, a cone 0.75 um off, a spline tube 0.13 to 0.4 um off). A sphere's band
+//! and a torus (whose size across the seam is not affine along it) keep a tilt only where its
+//! certified gap is within the accuracy; a rim that only ends past the seam (the check reads
+//! each use from its start) imports as written, as on main.
 
 #![allow(
     clippy::pedantic,
@@ -450,14 +453,15 @@ fn tube_area() -> f64 {
 #[test]
 fn a_spline_tube_whose_joint_vertex_stands_0_13_to_0_4_um_off_its_seams_imports() {
     let truth = tube_area() * 2.0 * TUBE_H;
-    for off in [1.3e-4, 4e-4] {
-        imports_with_the_standoff_recorded(
-            &tube_file(off, 0.01),
-            4,
-            truth,
-            &[(277, 269), (284, 270)],
-            off,
-        );
+    // The joint vertex round one way: the circle starts past the lower half's seam (its top
+    // rim, read from there) and only ends past the upper half's, which imports as written.
+    // The other way, the upper half's.
+    for (off, seam) in [
+        (1.3e-4, (277, 269)),
+        (4e-4, (277, 269)),
+        (-4e-4, (284, 270)),
+    ] {
+        imports_with_the_standoff_recorded(&tube_file(off, 0.01), 4, truth, &[seam], off.abs());
     }
 }
 
@@ -467,7 +471,216 @@ fn a_spline_tube_whose_joint_vertex_stands_0_13_to_0_4_um_off_its_seams_imports(
 fn a_seam_vertex_within_the_zone_stays_and_past_the_accuracy_stays_refused() {
     let b = try_built(&file(Side::Rod, 3.2e-6, 0.01)).unwrap();
     assert!(!b.notes.iter().any(|n| matches!(n, Note::OntoSeam { .. })));
+    // Round the other way, the top rim only ends past the seam: as written, as on main.
+    let b = try_built(&file(Side::Rod, -3.2e-3, 0.01)).unwrap();
+    assert!(!b.notes.iter().any(|n| matches!(n, Note::OntoSeam { .. })));
+    assert!(b.findings.list.is_empty() && b.raised.is_empty());
     // 0.02 mm off in a file of 0.01 mm.
     assert!(try_built(&file(Side::Rod, 2e-2, 0.01)).is_err());
     assert!(try_built(&tube_file(2e-2, 0.01)).is_err());
+}
+
+/// A closed band on a doubly curved surface whose size across the closed direction is not
+/// affine along the seam (the reviewer's case, PF4226 fix round).
+#[derive(Clone, Copy, Debug)]
+enum Band {
+    /// A sphere of radius [`R`] between latitudes -72 and +72 degrees, its seam a meridian.
+    Sphere,
+    /// A torus of radii [`TORUS_R`] and [`TORUS_A`] in two halves, outer and inner, joined at
+    /// their top and bottom circles, each half's seam a minor circle's arc.
+    Torus,
+}
+
+const TORUS_R: f64 = 2.0;
+const TORUS_A: f64 = 1.5;
+
+/// The band's file: its top rim's vertex `off` mm round from the seam, in a file of
+/// `uncertainty` mm.
+fn band_file(band: Band, off: f64, uncertainty: f64) -> String {
+    let mut ents: Vec<String> = Vec::new();
+    let mut e = |s: String| {
+        ents.push(s);
+        format!("#{}", 100 + ents.len())
+    };
+    let z = e("DIRECTION('',(0.,0.,1.))".into());
+    let x = e("DIRECTION('',(1.,0.,0.))".into());
+    let my = e("DIRECTION('',(0.,-1.,0.))".into());
+    let ax = |e: &mut dyn FnMut(String) -> String, o: [f64; 3], n: &str| {
+        let c = e(format!("CARTESIAN_POINT('',{})", p3(o)));
+        e(format!("AXIS2_PLACEMENT_3D('',{c},{n},{x})"))
+    };
+    let vertex = |e: &mut dyn FnMut(String) -> String, p: [f64; 3]| {
+        let c = e(format!("CARTESIAN_POINT('',{})", p3(p)));
+        e(format!("VERTEX_POINT('',{c})"))
+    };
+    // (rim radius, rim height) and the surface.
+    let (rr, zt) = match band {
+        Band::Sphere => {
+            let lat = 72f64.to_radians();
+            (R * lat.cos(), R * lat.sin())
+        }
+        Band::Torus => (TORUS_R, TORUS_A),
+    };
+    let a0 = ax(&mut e, [0.0, 0.0, 0.0], &z);
+    let surf = match band {
+        Band::Sphere => e(format!("SPHERICAL_SURFACE('',{a0},{})", real(R))),
+        Band::Torus => e(format!(
+            "TOROIDAL_SURFACE('',{a0},{},{})",
+            real(TORUS_R),
+            real(TORUS_A)
+        )),
+    };
+    let ab = ax(&mut e, [0.0, 0.0, -zt], &z);
+    let at = ax(&mut e, [0.0, 0.0, zt], &z);
+    let pb = e(format!("PLANE('',{ab})"));
+    let pt = e(format!("PLANE('',{at})"));
+    let cb = e(format!("CIRCLE('',{ab},{})", real(rr)));
+    let ct = e(format!("CIRCLE('',{at},{})", real(rr)));
+    // The seam's circle, in the xz plane: a meridian, or the minor circle at `u = 0`.
+    let (mo, mr) = match band {
+        Band::Sphere => ([0.0, 0.0, 0.0], R),
+        Band::Torus => ([TORUS_R, 0.0, 0.0], TORUS_A),
+    };
+    let am = ax(&mut e, mo, &my);
+    let cm = e(format!("CIRCLE('',{am},{})", real(mr)));
+    let d = off / rr;
+    let vb = vertex(&mut e, [rr, 0.0, -zt]);
+    let vt = vertex(&mut e, [rr * d.cos(), rr * d.sin(), zt]);
+    let eb = e(format!("EDGE_CURVE('',{vb},{vb},{cb},.T.)"));
+    let et = e(format!("EDGE_CURVE('',{vt},{vt},{ct},.T.)"));
+    // Up the outside, and down the inside (the torus's inner half).
+    let s_out = e(format!("EDGE_CURVE('',{vb},{vt},{cm},.T.)"));
+    let s_in = e(format!("EDGE_CURVE('',{vt},{vb},{cm},.T.)"));
+    let face =
+        |e: &mut dyn FnMut(String) -> String, uses: &[(&str, bool)], sf: &str, same: bool| {
+            let oes: Vec<String> = uses
+                .iter()
+                .map(|(edge, s)| {
+                    e(format!(
+                        "ORIENTED_EDGE('',*,*,{edge},{})",
+                        if *s { ".T." } else { ".F." }
+                    ))
+                })
+                .collect();
+            let lp = e(format!("EDGE_LOOP('',({}))", oes.join(",")));
+            let fb = e(format!("FACE_OUTER_BOUND('',{lp},.T.)"));
+            e(format!(
+                "ADVANCED_FACE('',({fb}),{sf},{})",
+                if same { ".T." } else { ".F." }
+            ))
+        };
+    let mut faces = vec![face(
+        &mut e,
+        &[(&eb, true), (&s_out, true), (&et, false), (&s_out, false)],
+        &surf,
+        true,
+    )];
+    match band {
+        Band::Sphere => {
+            faces.push(face(&mut e, &[(&et, true)], &pt, true));
+            faces.push(face(&mut e, &[(&eb, false)], &pb, false));
+        }
+        Band::Torus => faces.push(face(
+            &mut e,
+            &[(&et, true), (&s_in, true), (&eb, false), (&s_in, false)],
+            &surf,
+            true,
+        )),
+    }
+    let sh = e(format!("CLOSED_SHELL('',({}))", faces.join(",")));
+    let br = e(format!("MANIFOLD_SOLID_BREP('Body1',{sh})"));
+    e(format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',({br}),#70)"));
+    let data: Vec<String> = ents
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format!("#{}={s};", 101 + i))
+        .collect();
+    format!(
+        "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('t','',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));
+ENDSEC;
+DATA;
+{}
+#70=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#71))GLOBAL_UNIT_ASSIGNED_CONTEXT((#72,#73))REPRESENTATION_CONTEXT('',''));
+#71=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#72,'','');
+#72=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#73=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+ENDSEC;
+END-ISO-10303-21;
+",
+        data.join("\n"),
+        real(uncertainty),
+    )
+}
+
+/// The band's closed-form volume: the sphere's slice between its rims, or the whole torus.
+fn band_volume(band: Band) -> f64 {
+    match band {
+        Band::Sphere => {
+            let z = R * 72f64.to_radians().sin();
+            PI * (2.0 * R * R * z - 2.0 * z.powi(3) / 3.0)
+        }
+        Band::Torus => 2.0 * PI * PI * TORUS_R * TORUS_A * TORUS_A,
+    }
+}
+
+/// The band's file, `off` mm off in a file of 0.01 mm, built whole and Full-clean, nothing
+/// raised, its volume the closed form's within 1e-6, and the seam edges `tilted` (entities)
+/// noted at both uses, each gap certified within [|off|, 0.01]: at least the standoff (the
+/// tilt's ends), within the file's accuracy (inside, on these surfaces, it is more).
+#[track_caller]
+fn band_imports(band: Band, off: f64, tilted: &[u64]) {
+    let b = try_built(&band_file(band, off, 0.01))
+        .unwrap_or_else(|e| panic!("{band:?} {off}: {e} ({})", e.name()));
+    assert_eq!(b.kind, SolidOrSheet::Solid);
+    assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+    assert!(
+        b.findings.undecided.is_empty(),
+        "{:?}",
+        b.findings.undecided
+    );
+    assert!(b.raised.is_empty(), "{:?}", b.raised);
+    let (v, truth) = (vol(&b), band_volume(band));
+    assert!((v - truth).abs() <= 1e-6 * truth, "{v} vs {truth}");
+    let mut moved: Vec<u64> = Vec::new();
+    for n in &b.notes {
+        if let Note::OntoSeam { edge, bound, .. } = n {
+            moved.push(*edge);
+            let bound = bound.expect("a gap past the zone is recorded");
+            assert!(bound >= off.abs() && bound <= 0.01, "{bound} for {off}");
+        }
+    }
+    let want: Vec<u64> = tilted.iter().flat_map(|&e| [e, e]).collect();
+    assert_eq!(moved, want, "{band:?} {off}");
+}
+
+/// A sphere's band (PF4226 review): the seam a meridian, the top rim's vertex a hair round
+/// from it. Along the meridian the band is widest at the equator, so a tilt whose chord at the
+/// rim is the standoff stands further off inside: 3.2 um off, the certified gap is 6.4 um,
+/// within the file's 0.01 mm, and the tilt is kept; 9 um off it is 17.9 um, past it, and the
+/// tilt is dropped (refused, as on main). The other way round the rim only ends past the seam
+/// and the band imports as written, unmoved, as on main.
+#[test]
+fn a_sphere_band_tilts_only_where_its_certified_gap_is_within_the_accuracy() {
+    band_imports(Band::Sphere, 3.2e-3, &[124]);
+    assert!(try_built(&band_file(Band::Sphere, 9e-3, 0.01)).is_err());
+    band_imports(Band::Sphere, -3.2e-3, &[]);
+    band_imports(Band::Sphere, -9e-3, &[]);
+}
+
+/// A torus in an outer and an inner half, both seams minor arcs from the bottom circle's vertex
+/// to the top's, a hair round. The top rim starts past the outer half's seam one way and the
+/// bottom rim past the inner half's the other way; each such half is tilted, the other left as
+/// written. The outer half is widest at its middle: 9 um off its certified gap is 10.4 um,
+/// past 0.01 mm, and it is refused (as on main); the inner half narrows inwards and keeps its
+/// 9 um tilt (main refuses it).
+#[test]
+fn a_torus_tilts_the_half_whose_rim_starts_past_its_seam() {
+    band_imports(Band::Torus, 3.2e-3, &[124]);
+    band_imports(Band::Torus, -3.2e-3, &[125]);
+    assert!(try_built(&band_file(Band::Torus, 9e-3, 0.01)).is_err());
+    band_imports(Band::Torus, -9e-3, &[125]);
 }
