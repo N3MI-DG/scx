@@ -12,15 +12,31 @@
 //! pcurve then lies within the period and moves by no more than its points did. The moved
 //! pcurve's gap from its edge's curve is certified and recorded on the use: the file's
 //! measured gap, not a widened tolerance.
+//!
+//! The seam is where the loop's own seam edge lies, the edge it runs along twice, a period
+//! apart: a loop may be written a whole period from the surface's base period, or round a
+//! seam edge half a turn from it (PF4226: a tube written a turn below its base, cylinders whose
+//! file seam is at half a turn). Without such an edge the base period is the seam, as in the
+//! pin.
+//!
+//! A closed-form pcurve has no control points to move (the pin's pcurves are all splines). A
+//! use beside the seam edge that runs past it at a vertex standing off the seam (a rim circle,
+//! a cylinder's oblique section or a piece of either, its vertex a hair round from the seam's
+//! ruling: PF4226) is left exact, and the seam edge's two uses are tilted at that vertex onto
+//! the uses beside them instead: their coordinate along the closed direction stays affine in
+//! the edge's parameter (the same kind, a line), each now meeting its neighbour, so every row
+//! of the face covers one period. The tilt's chord on the surface, the vertex's standoff, is
+//! held to the file's stated accuracy before the move, and the tilted uses' gaps from the seam
+//! edge are certified and recorded.
 
 use scx_brep::{Draft, EdgeId, EdgeShape, LoopRecord, UseGeom};
-use scx_curve::Curve2;
+use scx_curve::{AngleAxis, AngleLine2, Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::NurbsCurve;
 use scx_surface::{GapError, Surface, pcurve_edge_gap};
 use std::collections::BTreeMap;
@@ -56,11 +72,35 @@ fn co(p: Point2, k: usize) -> f64 {
     if k == 0 { p.x } else { p.y }
 }
 
+/// The unit step along coordinate `k`.
+fn along(k: usize) -> Vec2 {
+    if k == 0 {
+        Vec2::new(1.0, 0.0)
+    } else {
+        Vec2::new(0.0, 1.0)
+    }
+}
+
+/// For each of a loop's uses (by their edges), the index of the loop's other use of the same
+/// edge, if it has one.
+fn twins(edges: &[EdgeId]) -> Vec<Option<usize>> {
+    let mut at: BTreeMap<EdgeId, Vec<usize>> = BTreeMap::new();
+    for (i, e) in edges.iter().enumerate() {
+        at.entry(*e).or_default().push(i);
+    }
+    edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| at.get(e)?.iter().copied().find(|&j| j != i))
+        .collect()
+}
+
 /// Moves onto the seam, in each closed direction of `surface`, the uses of `records` whose
 /// pcurves run past it by more than [`SEAM_ROUND`] of the period but by no more than they miss
-/// the uses beside them that end on the seam ([`seated`]), and records each moved use's
-/// certified gap from its edge's curve as its bound. `entities` names each edge's source
-/// entity for a refusal.
+/// the uses beside them that end on the seam, or tilts the seam edge's uses onto a closed form
+/// beside them that runs past it, its chord past `zone` and within `allowance`, the file's
+/// stated accuracy ([`seated`]), and records each moved use's certified gap from its edge's curve as its bound.
+/// `entities` names each edge's source entity for a refusal.
 ///
 /// # Errors
 ///
@@ -71,6 +111,7 @@ pub(super) fn onto_seam(
     surface: &Surface,
     records: &mut [LoopRecord],
     zone: f64,
+    allowance: f64,
     entities: &BTreeMap<EdgeId, u64>,
     budget: &mut Budget,
     stop: &Stop,
@@ -92,13 +133,17 @@ pub(super) fn onto_seam(
     if closed.is_empty() {
         return Ok(out);
     }
+    // How far apart two places of the surface are.
+    let chord = |a: Point2, b: Point2| (surface.point(a) - surface.point(b)).length();
     for record in records.iter_mut() {
         let mut geoms: Vec<(Sense, UseGeom)> = record
             .uses
             .iter()
             .map(|u| (u.sense, u.geom.clone()))
             .collect();
-        for i in seated(&mut geoms, &closed) {
+        let edges: Vec<EdgeId> = record.uses.iter().map(|u| u.edge).collect();
+        let twin = twins(&edges);
+        for i in seated(&mut geoms, &twin, &closed, &chord, zone, allowance) {
             let (Some(u), Some((_, geom))) = (record.uses.get_mut(i), geoms.get(i)) else {
                 continue;
             };
@@ -160,16 +205,28 @@ pub(super) fn onto_seam(
 }
 
 /// The pin's `onto_seam` over one loop's uses (each its sense and its geometry, in the loop's
-/// order): in each `closed` direction, a use's NURBS pcurve whose control points run past the
-/// period `[lo, lo + period]` by more than [`SEAM_ROUND`] of it, but by no more than the use
-/// misses the uses beside it that end on the seam at its own two vertices, has those points
-/// put on the period's ends. The miss is taken round the period (the seam's two sides are one
-/// place), and counts only neighbours ending on the seam: with none, the use stays (a loop
-/// lifted past the seam, whose next use starts a turn back, is no rounding). A loop of one use
-/// has no neighbour. Only a NURBS pcurve is moved (the pin's pcurves are all splines; a closed
-/// form past the seam stays as written). Returns the indices of the uses moved, in order, once
-/// each.
-fn seated(uses: &mut [(Sense, UseGeom)], closed: &[Closed]) -> Vec<usize> {
+/// order; `twin` each use's other use of the same edge), in each `closed` direction.
+///
+/// The period is the loop's own ([`window`]): where its seam edge lies, else the base period.
+/// A use's NURBS pcurve whose control points run past that period by more than [`SEAM_ROUND`]
+/// of it, but by no more than the use misses the uses beside it that end on the seam at its
+/// own two vertices, has those points put on the period's ends. The miss is taken round the
+/// period (the seam's two sides are one place), and counts only neighbours ending on the seam:
+/// with none, the use stays (a loop lifted past the seam, whose next use starts a turn back, is
+/// no rounding). A loop of one use has no neighbour.
+///
+/// A closed-form pcurve past the seam has no points to move: the seam edge's two uses are
+/// tilted onto it instead ([`tilted`]), where its chord, `chord` between places on the
+/// surface, is past `zone` (within it the check takes the loop as one period, as on main) and
+/// within `allowance`. Returns the indices of the uses moved, in order, once each.
+fn seated(
+    uses: &mut [(Sense, UseGeom)],
+    twin: &[Option<usize>],
+    closed: &[Closed],
+    chord: &dyn Fn(Point2, Point2) -> f64,
+    zone: f64,
+    allowance: f64,
+) -> Vec<usize> {
     let n = uses.len();
     let mut moved: Vec<usize> = Vec::new();
     if n < 2 {
@@ -190,9 +247,12 @@ fn seated(uses: &mut [(Sense, UseGeom)], closed: &[Closed]) -> Vec<usize> {
             UseGeom::Point(p) => (*p, *p),
         })
         .collect();
-    for &Closed { k, lo, period } in closed {
-        let hi = lo + period;
+    for &c in closed {
+        let Closed { k, period, .. } = c;
         let round = SEAM_ROUND * period;
+        let seam = window(&ends, twin, c, round);
+        let lo = seam.map_or(c.lo, |s| s.lo);
+        let hi = lo + period;
         if !(round > 0.0 && lo.is_finite() && hi.is_finite()) {
             continue;
         }
@@ -254,8 +314,217 @@ fn seated(uses: &mut [(Sense, UseGeom)], closed: &[Closed]) -> Vec<usize> {
                 moved.push(i);
             }
         }
+        if let Some(seam) = seam {
+            for i in tilted(uses, &ends, seam, k, lo, hi, round, chord, zone, allowance) {
+                if !moved.contains(&i) {
+                    moved.push(i);
+                }
+            }
+        }
     }
+    moved.sort_unstable();
     moved
+}
+
+/// A loop's seam edge in one closed direction: its two uses (`a` the one at `lo`, `b` the one
+/// at `lo + period`), each of one place along the direction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Seam {
+    a: usize,
+    b: usize,
+    lo: f64,
+}
+
+/// The loop's seam edge in the closed direction `c` (`ends` its uses' ends in the loop's
+/// order, `twin` each use's other use of the same edge): the first edge the loop runs along
+/// twice whose two uses each keep one place along the direction (within `round`) a period
+/// apart. Its lower use's place starts the loop's own period. `None` where the loop has no
+/// such edge.
+fn window(
+    ends: &[(Point2, Point2)],
+    twin: &[Option<usize>],
+    c: Closed,
+    round: f64,
+) -> Option<Seam> {
+    let Closed { k, period, .. } = c;
+    let place = |i: usize| {
+        let &(s, e) = ends.get(i)?;
+        let (s, e) = (co(s, k), co(e, k));
+        ((s - e).abs() <= round).then_some(s)
+    };
+    twin.iter().enumerate().find_map(|(i, t)| {
+        let j = (*t)?;
+        let (x, y) = (place(i)?, place(j)?);
+        if i > j || ((x - y).abs() - period).abs() > round {
+            return None;
+        }
+        Some(if x < y {
+            Seam { a: i, b: j, lo: x }
+        } else {
+            Seam { a: j, b: i, lo: y }
+        })
+    })
+}
+
+/// Tilts the uses of `seam` (the loop's seam edge, its uses `uses` with their loop-order ends
+/// `ends`, in the closed direction `k` of the loop's period `[lo, hi]`) onto the closed-form
+/// uses beside them that run past the period at the seam's vertices. Returns the uses tilted.
+///
+/// At each of the seam edge's two vertices the use at `lo` and the use at `hi` meet their
+/// neighbours; where the vertex stands off the seam by more than `round`, the two neighbours
+/// lie that far off along `k`, the same amount on both sides (one place), and one of them past
+/// the period. Where that one is a closed form (a NURBS one is the pin's, moved above), both
+/// seam uses' ends there move along `k` onto their neighbours. A use's place along `k` must be
+/// affine in its parameter (a line, or an angle line whose angle runs the other way): it stays
+/// so, through its two new ends. The tilt is taken only where each tilted use's chord at both
+/// its ends, the most its points move on a surface whose size across `k` is affine between
+/// them (a cylinder or a cone), is within `allowance`, and where some use's chord is past
+/// `zone` (within it nothing needs moving); the certified gap is recorded after.
+fn tilted(
+    uses: &mut [(Sense, UseGeom)],
+    ends: &[(Point2, Point2)],
+    seam: Seam,
+    k: usize,
+    lo: f64,
+    hi: f64,
+    round: f64,
+    chord: &dyn Fn(Point2, Point2) -> f64,
+    zone: f64,
+    allowance: f64,
+) -> Vec<usize> {
+    let n = uses.len();
+    let Seam { a, b, .. } = seam;
+    let at = |i: usize| ends.get(i % n).copied();
+    let closed_form = |i: usize| {
+        matches!(
+            uses.get(i % n),
+            Some((_, UseGeom::Pcurve { curve, .. })) if !matches!(curve, Curve2::Nurbs(_))
+        )
+    };
+    // The shift along `k` of each seam use's (start, end), in the loop's direction.
+    let mut shift = [(0.0f64, 0.0f64); 2];
+    // The seam edge's vertices: `a`'s end is `b`'s start, and `a`'s start is `b`'s end.
+    let joints = [
+        // (use a's end, its next) and (use b's start, its previous)
+        (true, a + 1, b + n - 1),
+        // (use a's start, its previous) and (use b's end, its next)
+        (false, a + n - 1, b + 1),
+    ];
+    for (a_end, na, nb) in joints {
+        let (Some(ea), Some(eb), Some(ra), Some(rb)) = (at(a), at(b), at(na), at(nb)) else {
+            return Vec::new();
+        };
+        // The seam uses' places at this vertex and their neighbours'.
+        let (sa, sb, wa, wb) = if a_end {
+            (co(ea.1, k), co(eb.0, k), co(ra.0, k), co(rb.1, k))
+        } else {
+            (co(ea.0, k), co(eb.1, k), co(ra.1, k), co(rb.0, k))
+        };
+        let (da, db) = (wa - sa, wb - sb);
+        if da.abs() <= round && db.abs() <= round {
+            continue;
+        }
+        // One vertex: both sides off the seam by the same amount.
+        if (da - db).abs() > round {
+            return Vec::new();
+        }
+        // The neighbour past the period, a closed form.
+        let past = if wa < lo - round {
+            na
+        } else if wb > hi + round {
+            nb
+        } else {
+            return Vec::new();
+        };
+        if !closed_form(past) {
+            return Vec::new();
+        }
+        let [(a_start, a_end_shift), (b_start, b_end_shift)] = &mut shift;
+        if a_end {
+            (*a_end_shift, *b_start) = (da, db);
+        } else {
+            (*a_start, *b_end_shift) = (da, db);
+        }
+    }
+    if shift.iter().all(|&(s, e)| s == 0.0 && e == 0.0) {
+        return Vec::new();
+    }
+    // Each seam use, tilted; all or none.
+    let mut out: Vec<(usize, Curve2)> = Vec::with_capacity(2);
+    let mut farthest = 0.0f64;
+    for (i, (ds, de)) in [a, b].into_iter().zip(shift) {
+        let Some((sense, UseGeom::Pcurve { curve, interval })) = uses.get(i) else {
+            return Vec::new();
+        };
+        // The shifts at the curve's own `min` and `max`.
+        let (d0, d1) = if *sense == Sense::Forward {
+            (ds, de)
+        } else {
+            (de, ds)
+        };
+        let (t0, t1) = (interval.min(), interval.max());
+        let (p0, p1) = (curve.point(t0), curve.point(t1));
+        let step = along(k);
+        let most = d0.abs().max(d1.abs());
+        let reach = [p0, p1]
+            .into_iter()
+            .map(|p| chord(p, p + step * most))
+            .fold(0.0f64, f64::max);
+        if !(reach <= allowance && t1 > t0) {
+            return Vec::new();
+        }
+        farthest = farthest.max(reach);
+        let Some(c) = affine_along(curve, k, t0, t1, d0, d1) else {
+            return Vec::new();
+        };
+        out.push((i, c));
+    }
+    if farthest <= zone {
+        return Vec::new();
+    }
+    let mut done = Vec::with_capacity(out.len());
+    for (i, c) in out {
+        if let Some((_, UseGeom::Pcurve { curve, .. })) = uses.get_mut(i) {
+            *curve = c;
+            done.push(i);
+        }
+    }
+    done
+}
+
+/// `curve` with its coordinate `k` shifted by `d0` at `t0` and `d1` at `t1` and affinely
+/// between: a line through its two new ends, or an angle line whose angle runs in the other
+/// coordinate with its `k` coordinate (the affine one) through them. `None` for any other
+/// kind.
+fn affine_along(curve: &Curve2, k: usize, t0: f64, t1: f64, d0: f64, d1: f64) -> Option<Curve2> {
+    let rate = (d1 - d0) / (t1 - t0);
+    match curve {
+        Curve2::Line(l) => {
+            let origin = l.origin() + along(k) * (d0 - rate * t0);
+            let direction = l.direction() + along(k) * rate;
+            Line2::new(origin, direction).ok().map(Curve2::Line)
+        }
+        Curve2::AngleLine(l) => {
+            let angle_k = match l.axis() {
+                AngleAxis::U => 0,
+                AngleAxis::V => 1,
+            };
+            if angle_k == k || l.arcs().is_mobius() {
+                return None;
+            }
+            AngleLine2::new(
+                l.arcs(),
+                l.axis(),
+                l.start(),
+                l.sense(),
+                l.other() + d0 - rate * t0,
+                l.rate() + rate,
+            )
+            .ok()
+            .map(Curve2::AngleLine)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
