@@ -119992,6 +119992,30 @@ Phase 2 sample port, tessellation family (coord's ph2-tess list). The pin draws 
 
 - retries: none. slow-downs: none (Prove/Defer paths unchanged; Sample is new and faster). sampled: `scx-tess/src/edge.rs` `sample_edge_curve` -> `bisected`, Owed::SampledEdgeChord (202), pending (the Prove arm is the existing proved count; a fork is PF3773). pin-shape: none. solidcore bugs: none.
 
+## PF3673 as built (12-06, law-sweep-joint-1)
+
+**Case.** The rectangle `[-1, 3] x [-2, 2]` swept up 10 along z and on round a quarter arc of radius 10 (centre `(10, 0, 10)`, about y), by a quarter-turn twist or an end scale of a half, the profile drawn facing along the path or back against it. Main built the facing-along versions as one face per profile segment that failed Full `CurveShape` `Kink` at 10 on every vertex path, and refused the facing-back versions `Placement { tilt: 2 }` (PF3565 turns the laws about `t0`, but `along::build` read the tilt against `+t0` only).
+
+**Cause and truth.** At a line-arc joint the frame starts to turn, so a point off the path moves along it at `1 - a / R` of its rate (`a` its distance towards the centre) while the twist and the scale run on at theirs: the true path of a vertex turns a corner there (its velocity `t (1 - a / R) + theta' t x r` against `t + theta' t x r` on the line). The walls already record that kink (`Procedural::kinks_inside`, PF3424); the vertex path, one edge on the net's row, did not.
+
+**Fix (`sweep::along`).** (1) Each net-row vertex path is cut into one edge per smooth piece at the wall's turning kinks (`turning_kinks`: the surface's kinks less joints between two lines, where neither side's frame turns), a vertex at each cut, the edges sharing the row curve over their sub-intervals. The exact per-piece rails of a rigid motion are unchanged. (2) A profile square to the path facing back is accepted (tilt read against `-t0`) and its walls run with its loops (`with`), as a parallel or oblique profile's already do; bands (`on_line`) stay off such profiles.
+
+**Pin.** `sweep_controlled` (solidcore-ops) builds all four, one skin per smooth run, 6 faces, 12 edges, valid: volumes 400.164426 / 400.164418 (twist along / back), 232.568369 (scale, both), against the closed forms 400.1643428637 and 232.5680111282 (`int A (1 - a_c / 10)`, test doc): the skin's smoothing of the joint costs 2.1e-7 / 1.9e-7 / 1.5e-6 relatively. scx here is within 1e-15 of both. Not a catalogued bug (the pin's sampled skin, within its tolerance).
+
+**Costs** (instructions:u, best of 3, one pinned core; scx release profile with the op alone less a load-only run; the pin's probe release, op less load-only, on another host):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| twist, facing along | 631215139 (Full Kink) | 631495884 (+0.044%) | 1386414860 |
+| scale, facing along | 323053033 (Full Kink) | 323297794 (+0.076%) | 729026243 |
+| twist, facing back | 391826 (refused) | 631529794 | 1379411368 |
+| scale, facing back | 176448 (refused) | 323298324 | 714982085 |
+
+Built cases cost 0.46x the pin. The two facing-back cases now run the build main refused before it.
+
+**Tests.** scx-make `sweep_along::a_law_swept_profile_turns_its_vertex_paths_at_a_line_arc_joint` (four bodies: closed, Full clean, 6 faces, 12 vertices, 16 edges, volumes within 1e-7 of the closed forms; fails on main at the vertex count, then the facing-back refusal). The pin has no test of this case. scx-make + scx-paths `sweep` filter: 588 pass. Changed on purpose: scx-paths `sc_b16_sweep::a_tilted_profile_turns_and_grows_about_the_path_s_start` asserted the facing-back square (up a line, and up a line into a bend) refused `Placement` for PF3673; it now asserts both built, Full clean, at the plain and Pappus volumes. scx-offset `ec3_matrix::shaped_and_railed_sweeps_with_a_short_piece_are_named_or_true_across_the_band`: a twist through its short arc piece (1.19e-5 to 2.98e-5 long, zone 1e-5) cuts each vertex path at both joints, an edge a zone or a few long along which the faces-cross march of the two walls beside it stalls (`SsiRefused` `Stalled`, undecided, every twisted path of the band); main built one edge there that failed Full `Kink` at the joint (two findings, probed at 1.19e-5). The test accepts `Stalled` for its twisted frame only. Row asked: the march along a zone-long shared edge (Q).
+
+- retries: none. slow-downs: +0.044% / +0.076% on the built cases (the cut vertices and edges); none else. sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF4260 as built (12-14, area-sheet-thread-1-1): a crossing another point holds is not recorded on the anchor
 
 **Regression.** SolidCraft's modelled M5 thread in a 4.2 mm hole through a 2.5 mm sheet built at gate 840 and was refused at gate 866 by the check (`VerticesWithinCoincidence`, two vertices `4.5766e-5` apart against `4.5831e-5` allowed). Bisected over the first-parent merges to the CST3 merge, and within it to PF4150's commit (`points::merge` records `crossed` on an anchored point).
