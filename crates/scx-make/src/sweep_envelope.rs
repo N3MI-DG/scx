@@ -110,6 +110,7 @@ pub(crate) fn slide(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, Swee
             body,
             route: Route::Envelope,
             pieces: 1,
+            warnings: Vec::new(),
         });
     }
     // the prism route: the cut body and each leading face's prism
@@ -126,6 +127,7 @@ pub(crate) fn slide(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, Swee
         body: joined(done.body, cx)?,
         route: Route::SlideFaces,
         pieces: pieces.len(),
+        warnings: done.report.warnings,
     })
 }
 

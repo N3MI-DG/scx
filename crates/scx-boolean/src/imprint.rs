@@ -395,6 +395,7 @@ pub(crate) fn imprint(
 ) -> Result<Imprint, BooleanError> {
     let mut b = Build::new(ops, doc, proofs);
     b.opened.clone_from(&ff.opened);
+    b.crossed.clone_from(&ff.crossed);
     b.at.reserve(found.points.len());
     b.vertices(found)?;
     b.split(found)?;
@@ -666,6 +667,9 @@ struct Build<'a> {
     /// The face pairs stage 4 answered by their opened mouth ([`FaceFace::opened`]), `a`'s
     /// face first: [`Build::crevice_walls`] reads them.
     opened: BTreeSet<[FaceId; 2]>,
+    /// The pairs of leaning cylinders kept as their crossing ([`FaceFace::crossed`]), `a`'s
+    /// face first: [`Build::crevice_walls`] reads them as it reads [`Self::opened`].
+    crossed: BTreeSet<[FaceId; 2]>,
     /// The folds of the decision site `WallsOrder`'s sampled arm ([`Build::paired`]): its
     /// basis and the kept edges, for [`Imprint::decided`].
     decided: Vec<(Basis, Vec<EdgeId>)>,
@@ -694,6 +698,7 @@ impl<'a> Build<'a> {
             given: BTreeMap::new(),
             proofs,
             opened: BTreeSet::new(),
+            crossed: BTreeSet::new(),
             decided: Vec::new(),
         }
     }
@@ -2999,7 +3004,9 @@ impl Build<'_> {
     /// Whether draft edges `p` and `q` are proved not to cross between two vertices they
     /// share ([`next`]'s lens rule, the 12-12 ruling on PF2995's tilt band): one lies on a
     /// face of one operand and the other on a face of the other operand, and stage 4
-    /// answered that pair of faces by its opened mouth ([`FaceFace::opened`], [`crate::mouth`]).
+    /// answered that pair of faces by its opened mouth ([`FaceFace::opened`], [`crate::mouth`]),
+    /// or, for two leaning cylinders a union keeps the lens of, by its two crossings
+    /// ([`FaceFace::crossed`], PF4183).
     ///
     /// The proof. An opened pair is a tangent contact within the depth `(-zone, tol]`: the
     /// two surfaces meet only along their contact (a line, or a point) or, where they overlap,
@@ -3010,18 +3017,26 @@ impl Build<'_> {
     /// split cuts every piece at (`Build::split`, and stage 4's sections end at such points).
     /// So two pieces running between the same two vertices with no cut between them, one on
     /// each face of the pair, have no point in common between those vertices: they bound a
-    /// lens, and either stays on one side of the other all along it.
+    /// lens, and either stays on one side of the other all along it. A crossed pair is the
+    /// same: its surfaces meet only along the two crossings (the closed form's, the lens kept),
+    /// and the proof reads on as above (PF4183: two cylinders leaning 1e-6 rad, the lens 6e-6
+    /// deep at a rim and closing to a touch at the other, its two crossings and the lying seam
+    /// between them leaving the rim's tangent point 8.7e-3 apart across their directions, which
+    /// cross; read by the directions the walk took the lens's far crossing first in one frame
+    /// and the near one in another, and the face's pieces wrapped, `Defect(Build)`).
     // perf: a scan of the face cuts and operand pieces per edge, only where `next` meets a
     // lens whose ends' offset and directions disagree (none in the corpora seen).
     fn crevice_walls(&self, p: EdgeId, q: EdgeId) -> bool {
-        if self.opened.is_empty() {
+        if self.opened.is_empty() && self.crossed.is_empty() {
             return false;
         }
+        let proved =
+            |pair: [FaceId; 2]| self.opened.contains(&pair) || self.crossed.contains(&pair);
         let (on_p, on_q) = (self.lies_on(p), self.lies_on(q));
         on_p.iter().any(|&(s, f)| {
             on_q.iter().any(|&(t, g)| match (s, t) {
-                (Side::A, Side::B) => self.opened.contains(&[f, g]),
-                (Side::B, Side::A) => self.opened.contains(&[g, f]),
+                (Side::A, Side::B) => proved([f, g]),
+                (Side::B, Side::A) => proved([g, f]),
                 _ => false,
             })
         })

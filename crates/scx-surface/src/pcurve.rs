@@ -1045,6 +1045,54 @@ pub fn pcurve_of_projection(
     res: Resolution,
     within: Length,
 ) -> Result<Curve2, PcurveError> {
+    projection(curve, surface, over, res, within, Forms::Any)
+}
+
+/// [`pcurve_of_projection`] in a closed form, or the chart's form only where the chart is
+/// an isometry (a plane's, the affine uv; a cylinder's, unrolled at its radius): never the
+/// chart's [`OnChart`] on a sphere, cone or torus, whose charts are not. For a caller whose
+/// alternative to the projection is a spline fit the curve already lies within reach of
+/// (scx-brep's fitting writer on a curve read within the tolerance at every sample, PF3558).
+/// Through a chart that is not an isometry, every later reader's series of the pcurve (the
+/// volume's, the check's) runs far longer than on the fit's spline, and certifying its gap
+/// costs more than the fit: a ball's circle cut `1.3e-5` beside its pole, the op 1.9-4.6x the
+/// fit's route (crevice-far-review-2's F1); a line beside a cone's ruling, 1.4-2.8% more
+/// over its test. Through a plane's or a cylinder's, the form was the cheaper of the two (a
+/// tilted bore's line, a rod's circle under a block's top).
+///
+/// # Errors
+///
+/// As [`pcurve_of_projection`], with the error the closed form met where a chart that is
+/// not an isometry would have been tried.
+pub fn flat_projection(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    res: Resolution,
+    within: Length,
+) -> Result<Curve2, PcurveError> {
+    projection(curve, surface, over, res, within, Forms::Flat)
+}
+
+/// Which forms [`projection`] may give.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Forms {
+    /// The closed forms, then the chart's.
+    Any,
+    /// The closed forms, then the chart's only where it is an isometry (a plane, a
+    /// cylinder).
+    Flat,
+}
+
+/// [`pcurve_of_projection`] and [`flat_projection`]: the projection in `forms`.
+fn projection(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    res: Resolution,
+    within: Length,
+    forms: Forms,
+) -> Result<Curve2, PcurveError> {
     let tol = res.approx().mm();
     let reach = within.mm().max(tol);
     if over.min() >= over.max() {
@@ -1089,10 +1137,16 @@ pub fn pcurve_of_projection(
         },
         None => no_form,
     };
-    match on_chart(curve, surface, over, tol)? {
+    let flat = matches!(surface, Surface::Plane(_) | Surface::Cylinder(_));
+    let chart = match forms {
+        Forms::Flat if !flat => None,
+        Forms::Any | Forms::Flat => on_chart(curve, surface, over, tol)?,
+    };
+    match chart {
         Some(pc) => onto(&pc).map(|()| pc),
         // Last, a circle off its exact form by more than `NEAR` that the chart cannot
-        // carry (a sphere's meridian, which ends on the poles): the near one.
+        // carry (a sphere's meridian, which ends on the poles), or not asked for: the near
+        // one.
         None => near().ok_or(missed).and_then(|pc| onto(&pc).map(|()| pc)),
     }
 }
@@ -4249,6 +4303,48 @@ mod tests {
         let over = span(0.0, PI);
         let pc = pcurve_of_projection(&meridian, &sphere, over, r, within).unwrap();
         projects(&meridian, &sphere, &pc, over, 1e-14);
+    }
+
+    /// The flat projection (PF3558): the projection's closed forms, and the chart's on a
+    /// cylinder (an isometry), as [`pcurve_of_projection`] gives them; on a sphere, where that
+    /// one takes the chart's form, the closed form's miss instead: a ball's circle cut by a
+    /// plane `e` beside its pole (a block's face, the F1 scene of crevice-far-review-2), whose
+    /// meridian misses it by `e`.
+    #[test]
+    fn a_flat_projection_takes_the_chart_form_only_on_a_flat_chart() {
+        let r = res(5e-6);
+        let within = mm(2e-5);
+        let d = 8e-6;
+        let cyl = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap());
+        let round = |o: Point3, n: Vec3, x: Vec3, rho: f64| {
+            Curve::Circle(
+                Circle::new(Frame::new(o, n, x).unwrap(), mm(rho), Sense::Forward).unwrap(),
+            )
+        };
+        let wide = round(Point3::new(0.0, 0.0, 0.5), Vec3::Z, Vec3::X, 1.0 + d);
+        let over = span(0.0, PI);
+        assert_eq!(
+            flat_projection(&wide, &cyl, over, r, within),
+            pcurve_of_projection(&wide, &cyl, over, r, within)
+        );
+        let shifted = round(Point3::new(d, 0.0, 0.5), Vec3::Z, Vec3::X, 1.0);
+        let any = pcurve_of_projection(&shifted, &cyl, over, r, within).unwrap();
+        assert!(matches!(any, Curve2::OnChart(_)), "{any:?}");
+        assert_eq!(flat_projection(&shifted, &cyl, over, r, within), Ok(any));
+        let rr = 20.0;
+        let ball = Surface::Sphere(Sphere::new(Frame::WORLD, mm(rr), Sense::Forward).unwrap());
+        let e_off = 1.3e-5;
+        let cut = round(
+            Point3::new(e_off, 0.0, 0.0),
+            Vec3::X,
+            Vec3::Z,
+            (rr * rr - e_off * e_off).sqrt(),
+        );
+        let over = span(0.1, PI - 0.1);
+        let any = pcurve_of_projection(&cut, &ball, over, r, within).unwrap();
+        assert!(matches!(any, Curve2::OnChart(_)), "{any:?}");
+        let e = flat_projection(&cut, &ball, over, r, within).unwrap_err();
+        assert_eq!(e.name(), "pcurve_inexact", "{e}");
     }
 
     /// What it refuses: a sample past the reach, a cone's ruling stood off it (its closed

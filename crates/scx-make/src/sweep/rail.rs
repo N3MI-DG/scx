@@ -170,6 +170,25 @@ impl Rail {
         if fine { Ok(()) } else { Err(RailFault::Shape) }
     }
 
+    /// The rail's start and end: a NURBS rail's first and last control points (it is
+    /// clamped), an arc's start turned by its angle. `None` for a NURBS rail with no points.
+    pub(crate) fn ends(&self) -> Option<[Point3; 2]> {
+        match self {
+            Self::Line { from, to } => Some([*from, *to]),
+            Self::Arc { axis, angle, .. } => {
+                let (foot, radial) = self.radial()?;
+                Some([
+                    foot + radial,
+                    foot + Rotation::about(*axis, *angle).apply(radial),
+                ])
+            }
+            Self::Nurbs(c) => {
+                let point = |p: &[f64; 3]| Point3::new(p[0], p[1], p[2]);
+                Some([point(c.points().first()?), point(c.points().last()?)])
+            }
+        }
+    }
+
     /// An arc's foot of the start on the axis and its radius vector there.
     fn radial(&self) -> Option<(Point3, Vec3)> {
         let Self::Arc {

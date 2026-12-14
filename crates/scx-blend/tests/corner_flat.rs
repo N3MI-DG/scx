@@ -6,7 +6,9 @@
 //! the flat and the corner inside what the round takes. The corner round runs up to the width
 //! where the two rounds meet as one (`PF4029`); unequal radii round the corner at the larger,
 //! the smaller pick named (`PF4027`); equal chamfers cut one chamfer set back from the flat's
-//! own edges (`PF4028`). A flat wider than the bands takes two blends, as before.
+//! own edges (`PF4028`). A flat wider than the bands takes two blends, as before. A flat
+//! whose end edges are curves (a column under a dome or on a hump not running along the flat,
+//! `PF4148`) is one corner too.
 
 #![allow(
     clippy::unwrap_used,
@@ -1020,4 +1022,150 @@ fn r1_5(edges: Vec<EdgeId>) -> [BlendAsk; 1] {
         size: Size::Radius(mm(1.5)),
         section: Section::Circle,
     }]
+}
+
+/// The 10 x 10 corner block cut back `c` (or sharp, `c` 0) from `z` 0, its top a dome over
+/// the corner: a cylinder of radius `r` about a level line through the corner along `dir`, or
+/// (`dir` `None`) a sphere of radius `r` centred over `centre`; the dome's top at `z` 5 over
+/// its axis or centre.
+fn domed(c: f64, r: f64, dir: Option<Vec3>, centre: [f64; 2]) -> Brep {
+    let doc = Document::default();
+    let profile: Vec<[f64; 2]> = if c > 0.0 {
+        vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0 - c],
+            [10.0 - c, 10.0],
+            [0.0, 10.0],
+        ]
+    } else {
+        vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
+    };
+    let column = prism_in(&Frame::WORLD, &profile, 0.0, 8.0);
+    let o = Point3::new(centre[0], centre[1], 5.0 - r);
+    let dome = if let Some(dir) = dir {
+        let axis = Frame::new(o - dir * 40.0, dir, Vec3::new(0.0, 0.0, -1.0)).unwrap();
+        made::cylinder(&axis, mm(r), mm(80.0), &doc).unwrap().body
+    } else {
+        let frame = Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        made::sphere(&frame, mm(r), &doc).unwrap().body
+    };
+    boolean(&column, &dome, BooleanOp::Intersect)
+}
+
+/// [`on_curve`]'s hump with its cylinder's axis along `dir`.
+fn on_hump_along(c: f64, r: f64, dir: Vec3) -> Brep {
+    let doc = Document::default();
+    let profile: Vec<[f64; 2]> = if c > 0.0 {
+        vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0 - c],
+            [10.0 - c, 10.0],
+            [0.0, 10.0],
+        ]
+    } else {
+        vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
+    };
+    let column = prism_in(&Frame::WORLD, &profile, -5.0, 5.0);
+    let slab = prism_in(
+        &Frame::WORLD,
+        &[[-10.0, -10.0], [30.0, -10.0], [30.0, 30.0], [-10.0, 30.0]],
+        -8.0,
+        3.0,
+    );
+    let axis = Frame::new(
+        Point3::new(10.0, 10.0, -r) - dir * 40.0,
+        dir,
+        Vec3::new(0.0, 0.0, -1.0),
+    )
+    .unwrap();
+    let cyl = made::cylinder(&axis, mm(r), mm(80.0), &doc).unwrap().body;
+    boolean(
+        &column,
+        &boolean(&slab, &cyl, BooleanOp::Intersect),
+        BooleanOp::Union,
+    )
+}
+
+#[test]
+fn a_corner_whose_flat_ends_on_curves_is_rounded_as_its_pointed_twin() {
+    // row PF4148: a flat whose end edges are curves, under a dome (a cylinder about a line
+    // across the flat, a sphere off the corner) or on a hump whose axis does not run along
+    // the flat. The sliver's end reaches the curved edge's farthest point; the deletion closes
+    // the corner over the curved face as over a straight end, and the corner builds the
+    // pointed twin's body. Main declined such a flat (curved end edges were not read): the
+    // dome refused (TooLarge), and the hump R1/1.5 went down the normal path to a Full-clean
+    // wrong body with no warning (rel 3.2e-3)
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let flat_dir = Vec3::new(1.0, -1.0, 0.0) / 2.0_f64.sqrt();
+    // the domes' picks at z 2.5, the humps' at 1.5 (their bases' tops at 0)
+    let make = |top: &str, c: f64| match top {
+        "dome along x" => domed(c, 20.0, Some(x), [10.0, 10.0]),
+        "sphere off the corner" => domed(c, 20.0, None, [10.37, 9.79]),
+        "hump along x" => on_hump_along(c, 20.0, x),
+        // a hump along the flat at R 60: the slab's side walls 20 mm off, turned 45 degrees
+        // to the sliver, have boxes over it; a plane face is read by its plane (main: Unrolled)
+        _ => on_hump_along(c, 60.0, flat_dir),
+    };
+    let cases = [
+        ("dome along x", 2.5),
+        ("sphere off the corner", 2.5),
+        ("hump along x", 1.5),
+        ("hump R60 along the flat", 1.5),
+    ];
+    for (name, z) in cases {
+        let at = |body: &Brep, x: f64, y: f64| edge_at(body, Point3::new(x, y, z));
+        for [ra, rb] in [[1.0, 1.0], [1.0, 1.5]] {
+            let body = make(name, 0.3);
+            let edges = [at(&body, 10.0, 9.7), at(&body, 9.7, 10.0)];
+            let got = run(
+                &body,
+                &one_each(
+                    edges,
+                    [Size::Radius(mm(ra)), Size::Radius(mm(rb))],
+                    Section::Circle,
+                ),
+            )
+            .map_err(|e| format!("{name} r {ra}/{rb}: {e:?}"))
+            .unwrap();
+            sound(&got.done.body);
+            assert!(rounded(&got), "{name} r {ra}/{rb}");
+            let twin = make(name, 0.0);
+            let k = at(&twin, 10.0, 10.0);
+            let sharp = run(
+                &twin,
+                &[BlendAsk {
+                    edges: vec![k],
+                    size: Size::Radius(mm(ra.max(rb))),
+                    section: Section::Circle,
+                }],
+            )
+            .unwrap();
+            close(vol(&got.done.body), vol(&sharp.done.body));
+        }
+    }
+}
+
+#[test]
+fn a_dome_whose_pole_stands_over_the_corner_answers_as_before() {
+    // a sphere dome whose pole stands over the virtual corner: the deletion's face carried
+    // over the sliver would run through the pole, which it cannot bound (a PoleNeedsEdge
+    // defect), so the read declines and the picks answer as on main, never a FlatCorner
+    // defect (row PF4148)
+    let body = domed(0.3, 20.0, None, [10.0, 10.0]);
+    let at = |x: f64, y: f64| edge_at(&body, Point3::new(x, y, 2.5));
+    let got = run(
+        &body,
+        &one_each(
+            [at(10.0, 9.7), at(9.7, 10.0)],
+            [Size::Radius(mm(1.0)), Size::Radius(mm(1.0))],
+            Section::Circle,
+        ),
+    );
+    assert!(
+        !matches!(got, Err(InsertError::FlatCorner { .. })),
+        "{got:?}"
+    );
+    assert!(got.as_ref().map_or(true, |g| !rounded(g)), "{got:?}");
 }

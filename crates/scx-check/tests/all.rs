@@ -30,6 +30,7 @@ mod never_writes;
 mod pin_validation;
 mod radial_order;
 mod radial_order_kinked;
+mod radial_order_pole;
 mod shells_touch;
 mod since;
 mod slits;

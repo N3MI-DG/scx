@@ -339,6 +339,7 @@ pub(crate) fn slide(
         body,
         route: Route::Drum,
         pieces: 1,
+        warnings: Vec::new(),
     }))
 }
 

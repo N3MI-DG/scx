@@ -397,6 +397,11 @@ pub(crate) struct FaceFace {
     /// The pairs of [`FaceFace::touching`] whose line is a union's crevice (two cylinders,
     /// PF3356) rather than a wall's.
     pub(crate) held_crevices: BTreeSet<[FaceId; 2]>,
+    /// The pairs of leaning cylinders a union keeps the lens of as their crossing
+    /// (`analytic::ThinLens::Cross`, PF4035): they meet only along its two crossings, as an
+    /// opened pair meets only along its mouth's, which stage 5 reads the same way (PF4183,
+    /// `Build::crevice_walls`).
+    pub(crate) crossed: BTreeSet<[FaceId; 2]>,
     /// The slivers thinner than the resolution a traced section along a face's side stands in
     /// for, with the face pair it was traced on (PF3006, [`general::Strip`]): the build
     /// records each it leaves out as removed.
@@ -5677,6 +5682,9 @@ fn pairs(
         } else {
             analytic::ThinLens::Touch
         };
+        if lens == analytic::ThinLens::Cross && crate::removed::leaning(sa, sb) {
+            out.crossed.insert([fa, fb]);
+        }
         let mut closed = ops.closed_form_lens(
             [sa, sb],
             [&ua, &ub],
