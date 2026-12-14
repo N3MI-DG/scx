@@ -1077,6 +1077,16 @@ fn judge(
                 ops, ix, &others, curve, t, ends, read, from, acc, budget, stop,
             )? {
                 Verdict::Drop => Verdict::Drop,
+                // PF4202: a section's piece inside the other face that turns off `e` is a
+                // section of its own, not `e`.
+                Verdict::Keep
+                    if read.is_none()
+                        && others.iter().any(|o| {
+                            o.side != side && turns_off(ops, side, e, o.face, curve, t)
+                        }) =>
+                {
+                    Verdict::Keep
+                }
                 Verdict::Keep | Verdict::Along(..) | Verdict::Beside(..) => Verdict::Along(side, e),
             },
         );
@@ -1505,6 +1515,84 @@ fn hold_on_beside_edges(ops: Operands<'_>, points: &mut [Point], welds: &[crate:
             }
         }
     }
+}
+
+/// Whether the straight piece of `curve` over `t`, a section of a face of `side` with the
+/// other side's face `x`, starts on `side`'s straight edge `e` and turns off it (PF4202):
+/// one end stands on `e`'s line within [`crate::points::own_accuracies`] of `e` against `x`,
+/// the piece's offset from the line changes between its ends by more than that, the piece
+/// is longer than the zone ball's diameter (twice the zone), and its line, carried on to
+/// `e`'s ends, stands past the zone there. Such a piece crosses `e` at that end and leaves
+/// it at an angle: it is within the zone of `e` only because it ends before it gets
+/// further off. Read as `e`, `x` would bound `e` beside `e`'s own
+/// faces. In the U15 bar 400 sweep (a leg's base edge, its end plane and the other leg's
+/// side, 0.00375 rad off the base, 1.3e-3 long, 4.7e-6 off at its far end) the side then
+/// left the edge in the base's own direction, an edge of four fins whose radial order tied
+/// (`NonManifold`). Kept, the piece is the section the geometry has (ruling (b): no
+/// section piece folded onto a rim it turns off; not a radial rule).
+///
+/// Not caught, and still `e`: a piece parallel to `e` (PF1159: a face lying on the edge's
+/// other face within the coincidence, its offset the same all along), a piece near
+/// parallel and off `e` at both ends (a film or a flat corner dipping under the
+/// resolution: neither end on the line), a piece leaning off `e` so little that its line
+/// stays within the zone all along `e` (cylinders leaning a hair, touching along a line),
+/// and a piece no longer than the zone ball (a corner's tip dipping by the zone: a point).
+// perf: five feet on a line and one accuracy reading, only for a straight section piece
+// the merge holds on a straight edge at both ends.
+fn turns_off(
+    ops: Operands<'_>,
+    side: Side,
+    e: EdgeId,
+    x: Face<'_>,
+    curve: &Curve,
+    t: Extent1d,
+) -> bool {
+    let Some(ed) = ops.of(side).edge(e) else {
+        return false;
+    };
+    let (
+        EdgeShape::Curve {
+            curve: ec,
+            interval,
+        },
+        Some(_),
+    ) = (ed.shape(), curve.as_line())
+    else {
+        return false;
+    };
+    let Some(line) = ec.as_line() else {
+        return false;
+    };
+    let Some(d) = line
+        .direction()
+        .normalized()
+        .map(scx_num::math::UnitVec3::as_vec)
+    else {
+        return false;
+    };
+    let [p, q] = [t.min(), t.max()].map(|end| curve.point(end));
+    let length = p.distance(q);
+    let zone = ops.a.resolution().zone().mm();
+    if length <= 2.0 * zone {
+        return false;
+    }
+    let offset = |r: Point3| {
+        let v = r - line.origin();
+        v - d * v.dot(d)
+    };
+    let own = crate::points::own_accuracies(ops, side, ed, None, x, p, length);
+    let on = offset(p).length().min(offset(q).length());
+    if on > own || (offset(q) - offset(p)).length() <= own {
+        return false;
+    }
+    // where the piece's line stands at `e`'s ends: past the zone, the line crosses `e`
+    let along = |r: Point3| (r - line.origin()).dot(d);
+    let (sp, sq) = (along(p), along(q));
+    let rate = (offset(q) - offset(p)) * (1.0 / (sq - sp));
+    [interval.min(), interval.max()]
+        .map(|u| along(ec.point(u)))
+        .iter()
+        .any(|&s| (offset(p) + rate * (s - sp)).length() > zone)
 }
 
 /// What a piece judged along an edge is a stretch of, where it is a row of a screw wall

@@ -118728,3 +118728,40 @@ it.
 retries: none (the pick is decided once, from closed forms). slow-downs: the 12 steep-base rows
 that refused `Ambiguous` now refuse `PatchIntersectsFace` at +0.11M (+33%); nothing else
 measurable. sampled: none. pin-shape: none. solidcore bugs: none new.
+
+## PF4202 as built (12-14, area-fin-tie-1): a section piece that starts on a rim edge and turns off it stays a section
+
+PF4177's census left U15 (the D on unequal legs 1 and 5), bar 400 refused, plain and mirrored (8 + 8 forward starts, `NonManifold{Edge}`). The triangle `[-w, 0], [w, 0], [0, 1.5]` at w = 400 has base corners 0.00375 rad sharp. The long leg's slanted side crosses the short leg's end plane in a line. That line starts on the short leg's base edge, at the long leg's corner, and leaves the edge at 0.00375 rad. At the short leg's base vertex 1.3e-3 along, it is only 4.7e-6 off the edge, under the resolution. The merge holds the line's first piece on the edge at both ends, and `judge`'s `line_on_line` branch (PF990) read the piece as the edge. The edge then bounded four fins: the end plane, the short leg's base on both sides (the long leg's base lies on it), and the long leg's side. The side leaves the edge in the base's own direction, because the two planes differ by a turn about the normal to the edge, so `Draft::radial_order` answered `Tied`.
+
+- **`faceface::turns_off`** (ruling (b): no section piece folded onto a rim it turns off; not a radial rule). In `judge`'s `line_on_line` branch, a piece that the others keep, read along no stretch, stays `Keep` and is not read as `Along(e)` when all three hold:
+  - one of its ends stands on `e`'s line within `points::own_accuracies` of `e` against the other face;
+  - its offset from the line changes between its ends by more than that;
+  - it is longer than the zone ball's diameter (twice the zone);
+  - its line, carried on to `e`'s ends, stands past the zone at one of them.
+  Such a piece crosses `e` at that end and leaves it at an angle. It is within the zone only because it ends first. Kept, it is the section the geometry has, and the faces either side trace it as they would any other crossing.
+- **Still read as the edge:**
+  - pieces parallel to `e` (PF1159);
+  - near-parallel pieces off `e` at both ends (`tilted_film`, `corner_sliver`'s flat corners: neither end on the line);
+  - pieces leaning off `e` so little that their line stays within the zone all along `e` (`parallel_cylinders_seam`: cylinders leaning 1e-7, touching along a line);
+  - pieces no longer than the zone ball (`point_dip`'s corner tip at the zone, `corner_sliver`'s steep tips: a point).
+  My first cut, which kept any piece whose offset changed past its own accuracies, failed `tilted_film`, `corner_sliver`, `point_dip` and `parallel_cylinders_seam`. The other conditions come from those cases. With them all four pass, along with the rest of scx-boolean's test program.
+
+**Tests.** scx-make `a_bend_run_on_unequal_legs_swept_by_a_wide_triangle_keeps_its_end_plane_crossing` covers U15, bar 400: every start both ways, at the piece and from its middle, in place and mirrored across x = 0. Each is exact against `swept_triangle_volume` (tan sum 2√2), has 2 shells, and is Full-clean from the first piece. On main it fails at the first case (`NonManifold`). A two-prism scx-boolean reduction (the two legs as plain prisms) builds on main as well, so it does not guard the cause. It is not added; the cause needs the legs' mitred ends.
+
+**Census** (sweep-tri-review-1's probe, not committed, 3400 cases: legs 1, legs 6, V, U15; bars 2.5 to 400; every start and middle both ways; frames plain, mirrored, far, far mirrored, tilt; main and tip on one base). 0 cases worse. 18 newly built:
+- U15 bar 400, plain 8/8 and mirrored 8/8: volume 357347.2662024230 ± 3e-10, the reversed runs' value; 2 shells, Full-clean.
+- 2 of 8 tilt starts: Full-clean.
+The other 6 tilt starts went from `NonManifold` to `Defect(Build)`, a later layer, and are still refused. Every other case gives the same outcome and volume as main. The two unclean bodies (V bar 9 far, rs3 and rs4) are the same on main.
+
+**Costs** (`instructions:u`, best of 3, one pinned core; test profile; per start, the 16 plain starts less a no-sweep run; main = the tip with the rule switched off on the same build; pin from PF4064's table):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| legs 1, bar 4.5 | 299 | 299 | 912 |
+| U15, bar 4.5 | 276 | 276 | 768 |
+| legs 1, bar 400 | 1205 | 1205 | 2474 |
+| U15, bar 400 | 326 (8 of 16 refused) | 519 (16 built) | 3590 |
+
+No added work where main already built. U15 bar 400 builds at 0.14 of the pin.
+
+retries: none. slow-downs: none. sampled: none. solidcore bugs: none new. pin-shape: none.
