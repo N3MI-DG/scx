@@ -112650,3 +112650,48 @@ Check lines: sampled: none. retries: none landed. slow-downs: none landed. pin-s
 **Cost** (instructions:u, one pinned core on the same host, best of 3, op only = run with the op less the run without; scx in the test profile with debug assertions on, the pin release, one call per process). Union (1.5, 3) at 7e-6: scx 7.16M, pin 1156.8M. Rod less cone (1.5, 3) at 7e-6: 5.00M vs 1178.6M. Union (0.2, 2) at 8e-6: 7.55M vs 1144.9M. Union (4, 1.5) at 1e-5: 6.50M vs 1155.6M. Rod less cone (1.5, 3) at 1e-4: 6.30M vs 1309.5M. Main and tip are the same code (test-only slice).
 
 retries: none (no code change). slow-downs: none (no code change). sampled: none. pin-shape: none. solidcore bugs: the pin refuses the union at `w = 1e-4` (Status 1001) where the closed form is the sum (45/44/43.5 pi). Added to docs/12 `cone-ruling-turned-rod-loses-rod` (seam ruling bullet).
+## PF3969 weld-band-1 slice 1 as built (12-14): a seam's dip in a weld's band is not cut onto the circle
+
+PF3421 slice 1 held a weld whose circle runs across a ball's seam and back within the reach (`grazes_seam`). Past
+the reach, by 1.0 to 1.5 zones, the union still refused at every R (0.5, 5, 20) and depth (1e-7 to 9e-6): two balls
+`Unsupported(LoopSense)`, a ball on a block `ThinnerThanResolution` from `classify::welded` (the block's band
+flooded to its edge). Sweep at 2e-7 steps of the stretch: the band is (1.0e-5, 1.5e-5) everywhere.
+
+- **Cause.** The seam's dip (a stage-3 merged point: the seam's closest approach to the other face, inside the
+  circle) stands at the circle's own height, half way across the faces' parting, its gap that half parting (about
+  half the reach). `faceface::sections` cut every point onto a curve within `reach + p.gap` of it, so the dip was
+  cut onto the weld's circle at its apex whenever the stretch was under 1.5 reach. The circle's piece across the
+  seam then ran to a point off it and the loops were traced wrong (the block's disc joined to its outside piece,
+  the circle used twice in one loop). The comment there already said a band point is not on the curve.
+- **Fix (coordinator ruling 12-14: B alone).** For a weld's curve a point is cut onto it within the reach alone,
+  not the reach and its gap. Within the reach the circle grazes the seam and the touch is held before the curve is
+  made (`grazes_seam`, the same reach), so the two routes meet at one bound. No new tolerance or constant. Rejected:
+  (A) widening `grazes_seam` to the reach and the band point's gap (holds the same 60 cases as two solids instead of
+  one welded solid). The coordinator's first reading, the band box `hull + zone + |depth|` (1.01e-5), covers none of
+  the band. Other users of `reach + p.gap` in `sections` checked: the oblique retain (empty for welds: no oblique
+  cut on a weld's curve) and the scrap-piece test in `pieces` (pieces between cut points, not where a cut goes);
+  every other `on_curve.at` caller already reads `reach` alone.
+- **Fix round (weld-band-fix-1, 12-14).** The reach alone applies only to a point on a seam edge of its face
+  (`seams_only`: an edge the face uses twice), and only where the section is `welded`. Every other point keeps
+  `reach + p.gap`: a face boundary edge crossing the weld's circle by about a zone was cut onto the circle and built
+  unclean (undecided LoopsCross at k -1.0). Test `a_block_edge_crossing_a_weld_by_a_zone_is_never_built_unclean`.
+  Review sweeps (5916 runs, edge sweep k -1.02..-0.98): 0 unclean, 0 regressions. Added work: one seam scan per near
+  point of a welded section (not re-measured).
+- **Census, reviewer probe** (thin-res-review-1's: graze, ball on block, turned seams, near pole, clipped; R 0.5,
+  5, 20; U/S/I, both orders; 5760 ops) main 8f995474cd vs branch: 60 refused -> built (graze 30, ball-on-block 30,
+  all unions, one solid, Full clean, volume exact within 1e-9); 0 built -> refused, 0 clean -> unclean, nothing else
+  changed. Near pole (PF3970) unchanged: a different cause (the pole). Clipped stays refused (PF3939).
+- **Tests.** New `thin_lens::a_weld_passing_a_seam_by_up_to_half_again_the_reach_is_welded` (two balls and a ball on
+  a block, stretch 1.02/1.1/1.3/1.45 zones, o 1e-7 and 5e-6, both orders: welded, one Full-clean solid, exact
+  volume; every case refused on main). No test removed or re-expected. The pin has no test of this (the pin does not
+  weld: it builds the touch).
+- **Costs** (instructions:u, op minus load-only, best of 3, core 2, one host; scx the test profile (debug assertions
+  on), the pin a release probe of `solidcore_ops::boolean`; two balls R 5, o 1e-6; band = stretch 1.3 zones):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | ordinary weld (no seam graze) | 111.15M | 111.15M | 2901.6M |
+  | band case | 710.88M (refused LoopSense) | 92.36M (welded) | 2742.1M (two solids) |
+
+  The cut test reads one value less; no added work. The refused case now builds, cheaper than main's refusal.
+- sampled: none. retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none.
