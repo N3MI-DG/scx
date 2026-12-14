@@ -3669,3 +3669,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: reads its own record; shell -0.1 builds 14/30/20 (research 88, "PF3961 as built").
 - Evidence: research 88, "PF3961 as built".
 - Seen: pin 1dd23931a8.
+
+### `leaning-cylinders-thin-lens-order-dependent`
+
+**The pin answers two cylinders leaning a hair, overlapping under the resolution all along, by the order and the depth: refused, empty-refused, or a lens of half its volume.**
+
+- Input: A, radius 12.5 on the z axis over z 0..10; B, radius 12.5 (or 5), height 6, its axis leaning `t` = 1e-6 about y (`(sin t, 0, cos t)`), its middle height on `(r1 + r2 - depth, 0, 5)`, so the overlap is `depth -+ 3e-6` at its ends; either seam on the ruling the two touch at or beside it (scx-boolean `parallel_cylinders_seam`, row `PF4035`).
+- Truth: the overlap stays under the resolution (1e-5) over the whole height: a touch along a line. The common part is gone (empty, named and recorded); the differences are the operands and the union the two cylinders, each within the lens (3.3e-7 at depth 5e-6, 6.0e-8 at 1e-6; closed form integrated over the height).
+- solidcore (1dd23931a8, release probe of `solidcore_ops::boolean`, B placed with `Body::transform`, one call per process): depth 5e-6: common part `ResultBoundsNoMaterial` in both orders, union `Status(1001)`; depth 1e-6, seams on the ruling: common part built in both orders, volume 2.94e-8 (half the lens, under the resolution), union 6 faces volume `va + vb`; r 12.5/5, depth 5e-6, B's seam at half the lens: A ∩ B `ResultBoundsNoMaterial`, B ∩ A `NotSolid`; depth 1e-6, A's seam a quarter turn off: `NotSolid` both orders. The differences build the operands.
+- scx: the common part empty, named and recorded with a bound over the lens in both orders, every seam on the grid; the differences the operands (research 88, "PF4035 as built").
+- Evidence: research 88, "PF4035 as built".
+- Seen: pin 1dd23931a8.

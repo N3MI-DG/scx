@@ -115318,3 +115318,72 @@ No tests removed.
   (unchanged).
 - slow-downs: crossing cases as the reviewed tip (1.2 to 1.5 times main's short or refused
   answers, under 0.33 times the pin); wide bars +1.7 to 1.9% for main's exact answer.
+## PF4035 (area-lean-lens-1) as built (12-06): cylinders leaning a hair touch along a line
+
+**Was.** Two cylinders, B leaning `+-1e-6` or `3e-6` from A, overlapping under or near the
+coincidence (the PF4011 census, 12408 checks): every leaned A ∩ B refused
+`Defect(LooseSection)` (450), 232 leaned B ∩ A came back empty with nothing named, 4 were
+recorded short (one 1.2e-9 vertex-disc record for a lens of 3.3e-7), and the rest refused
+`ThinnerThanResolution`, `Defect(Build)`, `Defect(Loops)` or built a lens under the resolution.
+
+**Cause.** Three places read the lean as if it were none or as rounding.
+
+1. `quadric::miller_goldman` formed the bisecting planes' normal as `g_a - g_b`, the
+   difference of the two axes. Its part along the axes, `1 - cos t`, is 5e-13 at `t = 1e-6`,
+   read from components of `1 - 5e-13`: a quarter of it wrong, which moved the ellipses
+   (semi-axis `r / sin(t/2)`, 2.5e7 mm) 3300 mm along their axis, 0.2 mm off both walls. A
+   first solved those ellipses (their ends on no edge: `LooseSection`); B first solved `Empty`.
+   `Polar` now keeps the axis's unit direction and its scale apart, and `Polar::less` reads
+   `u - v` as `(u + v) x (u x v) / (1 + u . v)`, every component a product.
+2. With the planes right the general trace found the lens's two edges a hair apart, a solid
+   under the resolution: `ThinnerThanResolution` in both orders. `quadric::leaning_touch`
+   (after `parallel`) reads two cylinders whose walls stay within the tolerance over every
+   shared height as one tangent line, as `parallel` reads a lens under the tolerance (the
+   12-12 depth ruling), its `near` the largest overlap or gap, the chord's sags and the
+   ellipse's excess. The lens then goes through `removed::lenses` as the parallel pair's does.
+3. Seams in the lens (A's on the ruling with B's inside it, or the reverse) still refused:
+   `seam_strip::on_ruling` matched the standoff to the depth within rounding only, and the
+   lean's `r (1 - cos t)` (6e-12) is past it; and `classify::strip_gap` bounded a strip
+   against a leaning wall by the sine over its length plus a radius (1.55e-5 at a height of 6),
+   past the zone the strip lies well within. `on_ruling` allows `(r_a + r_b / cos) sin^2 /
+   (1 + cos)`; `strip_gap` reads the arc at both ends of the strip against a cylinder off its
+   axis, with the bow between (`L^2 sin^2 / 8d`) and the ellipse's excess (`2 (r + r_k)
+   sin^2`), the old bound kept where smaller.
+
+**Census** (the same probe on main 97a74d24ed and on the tip, 17808 lines with r 12.5/5 and
+50/3 leaned sweeps added): every leaned case at `+-1e-6` (r 12.5/12.5, 12.5/5, 50/3; 2400
+intersections and differences) answers alike in both orders: the common part empty, named and
+recorded over the integrated closed form; each difference its operand. Outside the leaned
+cases the only moves are the 36 skew cases (B tilted 2e-6 about x) from `Unsupported(SsiPair)`
+to built or empty-ok, and 2 `ThinnerThanResolution` to empty-ok. Leaned unions: `LooseSection`
+gone; mostly one solid (main: mostly refused), not yet D5's two at a four-fin edge (row asked).
+Still open at a lean of 3e-6, where the overlap passes the coincidence at one end (a real lens
+tapering to nothing inside the height): `Defect(Trace)`, `Defect(Seeds)`, `Defect(Loops)` and
+some `ThinnerThanResolution` in both orders, as on main (row asked).
+
+**Pin** (1dd23931a8): order- and depth-dependent, docs/12 `leaning-cylinders-thin-lens-order-dependent`.
+
+**Costs** (instructions:u, op only (run less the operands' load), best of 3, core 5, main box;
+scx test program in release (no debug assertions); pin release probe, one call per process):
+
+| case (r2, depth, A's seam, f, lean, op) | main | tip | pin |
+|---|---|---|---|
+| 12.5, 5e-6, 0, 0, 1e-6, A ∩ B | 1.06M LooseSection | 1.87M empty, recorded | 4427M ResultBoundsNoMaterial |
+| same, B ∩ A | 1.84M empty, recorded | 1.85M same | 4584M ResultBoundsNoMaterial |
+| 12.5, 5e-6, quarter, 2, 1e-6, B ∩ A | 1.97M empty | 2.25M empty, recorded | 343M ResultBoundsNoMaterial |
+| 12.5, 1e-6, 0, 0.5, -1e-6, A ∩ B | 1.14M LooseSection | 2.61M empty, recorded | 1953M NotSolid |
+| 12.5, 5e-6, 0, 0, 1e-6, A - B | 1.06M LooseSection | 2.06M A | 4526M A |
+| same, B - A | 1.72M B | 1.73M B | 6341M B |
+| same, union | 1.06M LooseSection | 2.70M one solid | 4479M Status(1001) |
+| 5, 5e-6, 0, 0.5, 1e-6, A ∩ B | 3315M ThinnerThanResolution | 2.06M empty, recorded | 2561M ResultBoundsNoMaterial |
+| 12.5, 2e-6, 0, 0, 0 (parallel), A ∩ B | 3.46M | 3.46M | 11.7M |
+
+Check lines: retries: none. slow-downs: one, B ∩ A with A's seam a quarter turn off and B's
+at 2 beta, 1.97M -> 2.25M (+14%; not split further: the added reads are `leaning_touch`'s products,
+the strip's two more arcs and the seam/strip proofs now taken there);
+every other case main answered costs the same, the rest were refusals on main. sampled: none.
+pin-shape: none. solidcore bugs: `leaning-cylinders-thin-lens-order-dependent` (new).
+Tests: new `quadrics::equal_cylinders_leaning_a_hair_meet_on_both_walls`,
+`classify::tests::a_strip_against_a_wall_leaning_a_hair_is_read_at_its_ends`,
+`parallel_cylinders_seam::cylinders_leaning_a_hair_touch_along_a_line_in_either_order`; none
+removed. Ledger: no pin function (scx-only reads).

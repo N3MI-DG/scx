@@ -83,6 +83,9 @@ pub(super) fn pair(
     if let Some(answer) = parallel([a, b], ra, rb, clip, tol) {
         return answer;
     }
+    if let Some(answer) = leaning_touch(ra, rb, clip, tol) {
+        return answer;
+    }
     if let Some(answer) = parallel_walls(ra, rb, clip, tol) {
         if matches!(answer, Closed::General) {
             return equal_slopes((a, ae), [ra, rb], clip, tol);
@@ -250,6 +253,103 @@ fn parallel(
             points,
         }
     }))
+}
+
+/// Two cylinders whose axes lean too far apart for [`parallel`] (the tilt moves a point of
+/// `b`'s extent past the tolerance) but whose walls stay within the tolerance of each other
+/// over every height both extents share, crossing from outside (PF4035: radii 12.5 leaning
+/// 1e-6, overlapping 2e-6..8e-6 over a height of 6, or 2e-6 apart at one end and 4e-6 deep
+/// at the other): one tangent line, by the depth rule, as [`parallel`] reads a lens no deeper
+/// than the tolerance. Asked instead, the general method traces the lens's two edges a hair
+/// apart, a solid under the resolution that the op neither builds nor names (both orders,
+/// every seam), and [`miller_goldman`], for equal radii, solves the bisecting planes'
+/// ellipses, which meet the walls only to the rounding of the lean.
+///
+/// In `a`'s axes `b`'s axis passes through `c(h)` at `a`'s height `h`, linear in `h`, so the
+/// overlap across `a`'s cut at `h`, `r_a + r_b - |c(h)|` (`b`'s cut is an ellipse of
+/// semi-axes `r_b` and `r_b / cos t`, `t` the tilt, within `e = r_b (1 / cos t - 1)` of that
+/// circle), is greatest where `c(h)` passes nearest `a`'s axis and least at an end. The line
+/// joins the touch points at the shared heights' ends, midway across the walls' gap there;
+/// between them it stands off each wall by at most half the largest overlap or gap, plus the
+/// chord's sag from the touch points' path (the angle between the ends' directions, `dt`,
+/// giving `r_a dt^2 / 8`, and `|c|`'s bow from its chord, `|c1 - c0|^2 / (8 min |c|)`), `e`
+/// and the rounding: carried as the line's `near`. `None` for every other pair, and where the
+/// lens or the gap passes the tolerance at some height (the walls cross there: the general
+/// method's).
+///
+/// perf: a dozen products per pair of cylinders whose axes are not parallel.
+fn leaning_touch(
+    ra: &Revolution,
+    rb: &Revolution,
+    clip: &Clip<'_>,
+    tol: f64,
+) -> Option<Closed<Intersection>> {
+    let (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) = (ra.form, rb.form) else {
+        return None;
+    };
+    let (za, zb) = (ra.axes.z, rb.axes.z);
+    let cos = zb.dot(za);
+    let sin = zb.cross(za).length();
+    if sin == 0.0 || cos.abs() < 0.5 {
+        return None;
+    }
+    // `b`'s axis at `a`'s height `h`: `ob + zb (h - hb) / cos`.
+    let [_, _, hb] = ra.axes.local(rb.axes.o);
+    let [t0, t1] = rb.heights;
+    let (b0, b1) = (hb + t0 * cos, hb + t1 * cos);
+    let low = ra.heights[0].max(b0.min(b1));
+    let high = ra.heights[1].min(b0.max(b1));
+    if (high - low).is_nan() || high - low <= tol {
+        return None;
+    }
+    let centre = |h: f64| {
+        let [x, y, _] = ra.axes.local(rb.axes.o + zb * ((h - hb) / cos));
+        Point2::new(x, y)
+    };
+    let (c0, c1) = (centre(low), centre(high));
+    let (d0, d1) = (c0.to_vec().length(), c1.to_vec().length());
+    // The nearest `c` passes `a`'s axis over the shared heights.
+    let run = c1 - c0;
+    let len2 = run.dot(run);
+    let s = if len2 > 0.0 {
+        (-(c0.to_vec().dot(run)) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dmin = (c0 + run * s).to_vec().length().min(d0).min(d1);
+    let dmax = d0.max(d1);
+    let e = r2 * sin * sin / (cos.abs() * (1.0 + cos.abs()));
+    let rounding = gamma(16) * (r1 + r2 + dmax + ra.reach + rb.reach);
+    // Crossing from outside: the smaller's centre outside the larger past the tolerance.
+    if dmin - (r1 - r2).abs() <= tol {
+        return None;
+    }
+    let (most, least) = (r1 + r2 - dmin, r1 + r2 - dmax);
+    if most + e + rounding > tol || least - e - rounding < -tol {
+        return None;
+    }
+    // The touch point at each end, midway across the walls' gap along the line of centres.
+    let touch = |c: Point2, d: f64, h: f64| {
+        let u = c.to_vec() / d;
+        let q = u * (0.5 * (d + r1 - r2));
+        (ra.axes.point([q.x, q.y, h]), u)
+    };
+    let ((p0, u0), (p1, u1)) = (touch(c0, d0, low), touch(c1, d1, high));
+    let turn = fmath::atan2(u0.x * u1.y - u0.y * u1.x, u0.dot(u1)).abs();
+    let near = 0.5 * most.abs().max(least.abs())
+        + r1 * turn * turn / 8.0
+        + len2 / (8.0 * dmin)
+        + e
+        + rounding;
+    let mut found = Found::default();
+    found.line(p0, p1 - p0, Tangent)?;
+    let mut answer = section::clipped(clip, found, tol);
+    if let Closed::Solved(Intersection::Pieces { curves, .. }) = &mut answer {
+        for k in curves.iter_mut() {
+            k.near = Length::from_mm(near);
+        }
+    }
+    Some(answer)
 }
 
 /// The radius at height 0 and the slope of a cylinder's or cone's wall; `None` for a
@@ -506,11 +606,40 @@ fn common_apex(
 }
 
 /// The linear `L(x) = g . (x - O) + c` of a cylinder or cone about a sphere centred at `O`
-/// on its axis (module docs).
+/// on its axis (module docs), `g = s z` along the axis's unit direction `z`.
 #[derive(Clone, Copy, Debug)]
 struct Polar {
-    g: Vec3,
+    z: Vec3,
+    s: f64,
     c: f64,
+}
+
+impl Polar {
+    fn g(self) -> Vec3 {
+        self.z * self.s
+    }
+
+    /// `g - sign g_other`, without cancellation where the two axes nearly agree (PF4035).
+    ///
+    /// The difference of two unit directions `u`, `v` an angle `t` apart is `2 sin(t / 2)`
+    /// long and square to `u + v`; formed as `u - v` it keeps what the components' rounding
+    /// leaves, and its part along the axes, `1 - cos t`, is all rounding at small angles
+    /// (two cylinders of one radius leaning 1e-6: `5e-13` read from components of `1 -
+    /// 5e-13`, a quarter of it wrong, which moved their sections' ellipse 3300 mm along its
+    /// 2.5e7 mm axis, off both walls). Read instead as `(u + v) x (u x v) / (1 + u . v)`, the
+    /// same vector for unit `u`, `v`, every component a product: exact to the rounding of
+    /// the angle itself, whatever the lengths' last bits. The axes' scales then add their
+    /// own difference along `v`: `s_u u - s_v v = s_u (u - v) + (s_u - s_v) v`.
+    fn less(self, other: Self, sign: f64) -> Vec3 {
+        let (u, v) = (self.z, other.z * sign);
+        let c = u.dot(v);
+        let d = if c > 0.0 {
+            (u + v).cross(u.cross(v)) / (1.0 + c)
+        } else {
+            u - v
+        };
+        d * self.s + v * (self.s - other.s)
+    }
 }
 
 /// The radius of the sphere about `o`, a point of `r`'s axis, tangent to it along a circle,
@@ -519,7 +648,7 @@ struct Polar {
 fn inscribed(rev: &Revolution, o: Point3) -> Option<(f64, Polar)> {
     let z = rev.axes.z;
     match rev.form {
-        Form::Cylinder { r } => Some((r, Polar { g: z, c: 0.0 })),
+        Form::Cylinder { r } => Some((r, Polar { z, s: 1.0, c: 0.0 })),
         Form::Cone { r, k } => {
             let h = (o - rev.axes.o).dot(z);
             let rho_axis = r + k * h;
@@ -528,13 +657,14 @@ fn inscribed(rev: &Revolution, o: Point3) -> Option<(f64, Polar)> {
             }
             let rho = rho_axis / fmath::hypot(k, 1.0);
             // The apex from `o`: at `h = -r / k` on the axis.
-            let v = z * (-r / k - h);
-            let q = ((v.length() - rho) * (v.length() + rho)).sqrt();
+            let along = -r / k - h;
+            let q = ((along.abs() - rho) * (along.abs() + rho)).sqrt();
             (q > 0.0).then(|| {
                 (
                     rho,
                     Polar {
-                        g: v / q,
+                        z,
+                        s: along / q,
                         c: -rho * rho / q,
                     },
                 )
@@ -575,16 +705,20 @@ fn miller_goldman(
     }
     // `b` moved onto `o` with the sphere's radius: its polar there.
     let lb = match rb.form {
-        Form::Cylinder { .. } => Polar { g: zb, c: 0.0 },
+        Form::Cylinder { .. } => Polar {
+            z: zb,
+            s: 1.0,
+            c: 0.0,
+        },
         Form::Cone { r, k } => {
-            let v = zb * (-r / k) + (rb.axes.o - o);
-            let v = zb * v.dot(zb);
-            let q = ((v.length() - rho) * (v.length() + rho)).sqrt();
+            let along = (zb * (-r / k) + (rb.axes.o - o)).dot(zb);
+            let q = ((along.abs() - rho) * (along.abs() + rho)).sqrt();
             if q.is_nan() || q <= 0.0 {
                 return Closed::General;
             }
             Polar {
-                g: v / q,
+                z: zb,
+                s: along / q,
                 c: -rho * rho / q,
             }
         }
@@ -594,7 +728,7 @@ fn miller_goldman(
     let reach = o.distance(ra.axes.o) + ra.reach;
     let mut found = Found::default();
     for sign in [1.0, -1.0] {
-        let m = la.g - lb.g * sign;
+        let m = la.less(lb, sign);
         let h = la.c - lb.c * sign;
         let ml = m.length();
         if ml * reach <= tol {
@@ -627,12 +761,13 @@ fn miller_goldman(
         return Closed::General;
     }
     // The branch points: where the circles of contact meet, on the line of their planes.
-    let cw = la.g.cross(lb.g);
+    let (ga, gb) = (la.g(), lb.g());
+    let cw = ga.cross(gb);
     let cc = cw.dot(cw);
     if cc == 0.0 {
         return Closed::General;
     }
-    let y0 = (lb.g.cross(cw) * -la.c + cw.cross(la.g) * -lb.c) / cc;
+    let y0 = (gb.cross(cw) * -la.c + cw.cross(ga) * -lb.c) / cc;
     let near = y0.length();
     let half = ((rho - near) * (rho + near)).max(0.0).sqrt();
     if near - rho > tol {
