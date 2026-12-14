@@ -771,6 +771,201 @@ fn miller_goldman_across_the_tolerance() {
     }
 }
 
+/// Two cylinders of one radius (12.5) whose axes meet far away: `b` leans `phi` from `a` in
+/// the plane of the axes, overlapping it `depth` deep at its middle (PF4035). The bisecting
+/// plane's normal is the difference of the axes; read as `z_a - z_b`, its part along the axes,
+/// `1 - cos phi`, was all rounding at small leans, and the ellipse it cut from `a` (semi-axis
+/// `r / sin(phi / 2)`) stood off `b` (at 1e-6, 3300 mm along its axis: one order solved
+/// ellipses 0.2 mm off both walls, the other `Empty`). Every answer, in both orders, is on both
+/// walls (a tangent line within its `near`: the lens no deeper than the tolerance over the
+/// height is one touch) or `General`; and where solved, the two orders agree on how many
+/// curves there are and how they meet.
+#[test]
+fn equal_cylinders_leaning_a_hair_meet_on_both_walls() {
+    let r = 12.5_f64;
+    for (phi, depth) in [
+        (1e-6, 5e-6),
+        (-1e-6, 5e-6),
+        (3e-6, 2e-6),
+        (1e-5, 1e-3),
+        (1e-4, 1e-3),
+        (-1e-4, 1e-3),
+        (1e-3, 1e-2),
+    ] {
+        let za = v(0.0, 0.0, 1.0);
+        let zb = v(fmath::sin(phi), 0.0, fmath::cos(phi));
+        let a = cylinder(
+            frame(p(0.0, 0.0, 0.0), za, v(1.0, 0.0, 0.0)),
+            r,
+            Sense::Forward,
+            TURN,
+            [0.0, 10.0],
+        );
+        let ob = p(2.0 * r - depth, 0.0, 5.0);
+        let b = cylinder(
+            frame(ob, zb, v(0.0, 1.0, 0.0)),
+            r,
+            Sense::Forward,
+            TURN,
+            [-3.0, 3.0],
+        );
+        let off = |q: Point3, o: Point3, z: Vec3| {
+            let w = q - o;
+            ((w - z * w.dot(z)).length() - r).abs()
+        };
+        let mut counts = Vec::new();
+        for (x, y, what) in [(&a, &b, "a, b"), (&b, &a, "b, a")] {
+            let name = format!("lean {phi:e} depth {depth:e} {what}");
+            match solve_at(x, y, 1e-5) {
+                Closed::General => counts.push(None),
+                ans => {
+                    let (curves, _) = pieces(&name, ans);
+                    for c in &curves {
+                        for q in samples(c, 64) {
+                            let gap = off(q, p(0.0, 0.0, 0.0), za).max(off(q, ob, zb));
+                            assert!(
+                                gap <= c.near.mm() + 1e-8,
+                                "{name}: {q:?} off a wall by {gap:e} (near {:e})",
+                                c.near.mm()
+                            );
+                        }
+                    }
+                    let tangent = curves.iter().all(|c| c.contact == Contact::Tangent);
+                    counts.push(Some((curves.len(), tangent)));
+                }
+            }
+        }
+        if let [Some(m), Some(n)] = counts[..] {
+            assert_eq!(m, n, "lean {phi:e}: the orders disagree");
+            assert!(m.0 > 0, "lean {phi:e}: no curve");
+        }
+    }
+}
+
+/// PF4035 review: radii 50 and 3 leaning across the line of centres, 3e-6 deep, read alike in
+/// either order. Leaning a hair (1e-6 over a height of 6, the touch points turning 6e-6 round
+/// the larger wall), both orders give one tangent line on both walls. Leaning 1e-3 (lean-lens-fix-2)
+/// the touch points turn 6e-3 round the larger wall over the height, past the tolerance: the
+/// line would run across both walls' rulings, so neither order reads one (the general
+/// method's, which traces the lens's two edges); before, one order gave a tangent line whose
+/// unions refused `NonManifold` and whose seam crossings refused `LoopSense`.
+#[test]
+fn unequal_cylinders_leaning_across_read_alike_in_either_order() {
+    for (t, line) in [(1e-6_f64, true), (1e-3, false)] {
+        for (r1, r2, depth) in [(50.0, 3.0, 3e-6), (50.0, 3.0, -3e-6), (12.5, 5.0, 3e-6)] {
+            let za = v(0.0, 0.0, 1.0);
+            let zb = v(0.0, fmath::sin(t), fmath::cos(t));
+            let a = cylinder(
+                frame(p(0.0, 0.0, 0.0), za, v(1.0, 0.0, 0.0)),
+                r1,
+                Sense::Forward,
+                TURN,
+                [0.0, 10.0],
+            );
+            let ob = p(r1 + r2 - depth, 0.0, 5.0);
+            let b = cylinder(
+                frame(ob, zb, v(1.0, 0.0, 0.0)),
+                r2,
+                Sense::Forward,
+                TURN,
+                [-3.0, 3.0],
+            );
+            let off = |q: Point3, o: Point3, z: Vec3, r: f64| {
+                let w = q - o;
+                ((w - z * w.dot(z)).length() - r).abs()
+            };
+            let mut read = Vec::new();
+            for (x, y, what) in [(&a, &b, "a, b"), (&b, &a, "b, a")] {
+                let name = format!("lean {t:e} r {r1}/{r2} depth {depth:e} {what}");
+                let ans = solve_at(x, y, 1e-5);
+                if !line {
+                    let tangent = match &ans {
+                        Closed::Solved(Intersection::Pieces { curves, .. }) => {
+                            curves.iter().any(|c| c.contact == Contact::Tangent)
+                        }
+                        _ => false,
+                    };
+                    assert!(!tangent, "{name}: read as a touch line: {ans:?}");
+                    read.push(None);
+                    continue;
+                }
+                let (curves, _) = pieces(&name, ans);
+                for c in &curves {
+                    assert_eq!(c.contact, Contact::Tangent, "{name}");
+                    for q in samples(c, 64) {
+                        let gap = off(q, p(0.0, 0.0, 0.0), za, r1).max(off(q, ob, zb, r2));
+                        assert!(
+                            gap <= c.near.mm() + 1e-8,
+                            "{name}: {q:?} off a wall by {gap:e} (near {:e})",
+                            c.near.mm()
+                        );
+                    }
+                }
+                assert!(!curves.is_empty(), "{name}: no line");
+                read.push(Some(curves.len()));
+            }
+            assert_eq!(
+                read[0], read[1],
+                "lean {t:e} r {r1}/{r2}: the orders disagree"
+            );
+        }
+    }
+}
+
+/// PF4035 (lean-lens-fix-2): a union reads two cylinders leaning a hair with a lens under the
+/// tolerance as their crossing ([`analytic::ThinLens::Cross`]), never as the touch line the
+/// other selections read ([`analytic::ThinLens::Touch`], the default): removing the lens
+/// would break the union into two solids at the line (the 12-14 ruling: a union keeps the
+/// crossing as main builds it).
+#[test]
+fn a_union_reads_a_hair_leaning_lens_as_a_crossing() {
+    let r = 12.5_f64;
+    let za = v(0.0, 0.0, 1.0);
+    let zb = v(fmath::sin(1e-6), 0.0, fmath::cos(1e-6));
+    let a = cylinder(
+        frame(p(0.0, 0.0, 0.0), za, v(1.0, 0.0, 0.0)),
+        r,
+        Sense::Forward,
+        TURN,
+        [0.0, 10.0],
+    );
+    let b = cylinder(
+        frame(p(2.0 * r - 5e-6, 0.0, 5.0), zb, v(0.0, 1.0, 0.0)),
+        r,
+        Sense::Forward,
+        TURN,
+        [-3.0, 3.0],
+    );
+    let acc = Accuracy::new(Length::from_mm(1e-5)).unwrap();
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    for (x, y, what) in [(&a, &b, "a, b"), (&b, &a, "b, a")] {
+        let read = |lens| {
+            analytic::intersect_lens(
+                &x.surface,
+                &x.extent,
+                &y.surface,
+                &y.extent,
+                [acc, acc],
+                res,
+                analytic::Rims::default(),
+                lens,
+            )
+        };
+        let touch = |ans: &Closed<Intersection>| match ans {
+            Closed::Solved(Intersection::Pieces { curves, .. }) => {
+                curves.iter().any(|c| c.contact == Contact::Tangent)
+            }
+            _ => false,
+        };
+        let (t, c) = (
+            read(analytic::ThinLens::Touch),
+            read(analytic::ThinLens::Cross),
+        );
+        assert!(touch(&t), "{what}: touch read no line: {t:?}");
+        assert!(!touch(&c), "{what}: a crossing read as a touch line: {c:?}");
+    }
+}
+
 /// Two cylinders whose axes meet but whose radii differ, or whose axes miss: no closed form.
 #[test]
 fn other_crossed_cylinders_are_general() {

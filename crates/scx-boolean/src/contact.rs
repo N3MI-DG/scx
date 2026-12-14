@@ -2098,7 +2098,7 @@ fn in_plane_band(
 /// # Errors
 ///
 /// [`face_foot`]'s and [`edge_foot`]'s.
-fn near_face(
+pub(crate) fn near_face(
     face: Face<'_>,
     side: Side,
     p: Point3,

@@ -28,9 +28,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Surface};
 
 use super::Contact::{self, Tangent, Transversal};
-use super::Intersection;
 use super::clip::{Axes, Clip, Part, Raw, Shape, step_bounds};
 use super::overlap::{Map1, Span1, apart_angle, rectangles, spans};
+use super::{Intersection, ThinLens};
 
 /// A surface of revolution's form, in its own axes (z times the sense).
 #[derive(Clone, Copy, Debug)]
@@ -622,6 +622,19 @@ pub(super) fn coaxial(
     be: &Extent2d,
     tol: Length,
 ) -> Closed<Intersection> {
+    coaxial_lens(a, ae, b, be, tol, ThinLens::Touch)
+}
+
+/// [`coaxial`], a thin lens between two leaning cylinders read as `lens` says
+/// ([`ThinLens`]).
+pub(super) fn coaxial_lens(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    tol: Length,
+    lens: ThinLens,
+) -> Closed<Intersection> {
     let tol = tol.mm();
     let (Some(pa), Some(pb), Some(ra), Some(rb)) = (
         Part::of(a, ae),
@@ -643,7 +656,7 @@ pub(super) fn coaxial(
         }
     }
     let Some(on) = shared(&ra, &rb, tol) else {
-        return super::quadric::pair((a, ae), b, [&ra, &rb], &Clip::new(pa, pb, tol), tol);
+        return super::quadric::pair((a, ae), b, [&ra, &rb], &Clip::new(pa, pb, tol), tol, lens);
     };
     let [ma, mb] = on.meridians;
     let Some(found) = meet(&ma, &mb, tol, tol + on.delta) else {
@@ -660,7 +673,14 @@ pub(super) fn coaxial(
         // it answers (PF3843: an inner cone turned 2e-7, walls 1.05e-5 across, 4.7e12
         // instructions to `Unsupported(SsiPair)`; at 1e-5 across the same on main).
         Meet::Coincident if on.delta > 0.0 && !one_within(&ma, &mb, tol - on.delta) => {
-            return super::quadric::pair((a, ae), b, [&ra, &rb], &Clip::new(pa, pb, tol), tol);
+            return super::quadric::pair(
+                (a, ae),
+                b,
+                [&ra, &rb],
+                &Clip::new(pa, pb, tol),
+                tol,
+                lens,
+            );
         }
         Meet::Coincident => return revolved(a, b, &ra, &rb, tol, on.delta),
         Meet::Points(points) => points,

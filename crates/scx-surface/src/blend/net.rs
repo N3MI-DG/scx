@@ -1779,7 +1779,15 @@ fn knot(
 
 /// The span end at `t` from the station `s` there in `f64`: the section's control points,
 /// with central differences along `t` of two more stations, solved as `how` decides spans
-/// ([`station_as`]; the pin's sampled fit reads no enclosure).
+/// ([`station_from_as`]; the pin's sampled fit reads no enclosure).
+///
+/// The two stations a step either side are Newton's continuation of this one: started at its
+/// feet `x`, not at the rails' points there (row PF4142). At a run's end the step lands past
+/// the rails' domain, where a rail read past its last knot is no seed (on the chamfered rim
+/// of 3366's tapered vase, `-1.3e17` 1e-5 past the corner's end): Newton found another root
+/// of the station system there, the end knot's derivative was off by some `3.5e5`, and every
+/// span over it was halved to the floor and kept 6.6 mm off the blend (a folded face, its
+/// edges off their faces).
 fn sampled_knot(
     blend: &Blend,
     layout: Layout,
@@ -1792,7 +1800,7 @@ fn sampled_knot(
     let q = section_controls(blend, layout, s, memo)?;
     let step = 1.0e-5 * t.abs().max(1.0);
     let mut side = |dt: f64| -> Option<Vec<Hom<f64>>> {
-        let s = station_as(blend, t + dt, how).ok()?;
+        let s = station_from_as(blend, t + dt, x, how).ok()?;
         section_controls(blend, layout, &s, memo).ok()
     };
     let (lo, hi) = (side(-step), side(step));
@@ -2453,6 +2461,22 @@ fn station_as(blend: &Blend, t: f64, how: How) -> Result<FeetNear, StationError>
         station::sampled(blend, t)
     } else {
         station::solve(blend, t).map(|st| st.near())
+    }
+}
+
+/// [`station_as`] with Newton started at the feet's parameters `start` in place of the
+/// rails' points at `t`: a station a step from one already solved, read as its continuation
+/// ([`sampled_knot`]'s differences).
+fn station_from_as(
+    blend: &Blend,
+    t: f64,
+    start: [f64; 4],
+    how: How,
+) -> Result<FeetNear, StationError> {
+    if how.samples() {
+        station::feet_from(blend, t, start)
+    } else {
+        station::solve_from(blend, t, start).map(|st| st.near())
     }
 }
 

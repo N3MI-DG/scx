@@ -2157,7 +2157,7 @@ type Passed = HashMap<(u32, u32, u32), Held, BuildHasherDefault<crate::shape::Si
 
 /// Readings kept across a mend of folds ([`refine`]), keyed by the corners' places
 /// ([`placed_key`]).
-type Kept = HashMap<[u64; 6], Held>;
+type Kept = HashMap<[u64; 6], Held, crate::memo::WordState>;
 
 /// The `uv` of a turned triangle's corners ([`turned`]), bit for bit; `None` for an index out
 /// of range.
@@ -3345,7 +3345,7 @@ fn side_middle(s: &Points, [p, q]: [u32; 2]) -> Option<Point2> {
 /// ([`CdtError::Duplicate`], which compares them exactly).
 struct Placed {
     /// The points' scaled coordinates' bits (`-0` as `0`).
-    bits: std::collections::HashSet<[u64; 2]>,
+    bits: std::collections::HashSet<[u64; 2], crate::memo::WordState>,
 }
 
 impl Placed {
