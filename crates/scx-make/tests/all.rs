@@ -191,6 +191,7 @@ mod sweep_spindle;
 mod sweep_stadium;
 mod sweep_stations;
 mod sweep_tangent_arcs;
+mod sweep_tangent_bends;
 mod sweep_turn;
 mod sweep_turn_faces;
 mod sweep_turn_planes;

@@ -300,66 +300,14 @@ fn class(cone: &Revolution, cyl: &Revolution, tol: f64) -> Option<Generator> {
 }
 
 impl Generator {
-    /// The rest's point at `t`.
-    fn rest(&self, t: f64) -> Point3 {
-        let [n0, n1, n2, n3] = self.num;
-        let v = n0 + (n1 + (n2 + n3 * t) * t) * t;
-        self.apex + v / (self.den * (1.0 + t * t))
+    /// `den(t) = den * (1 + t^2)` as a cubic's coefficients, lowest first.
+    fn den_poly(&self) -> [f64; 4] {
+        [self.den, 0.0, self.den, 0.0]
     }
 
-    /// The pieces of the rest inside both extents, as spans of directions `[(c, s); 2]` of the
-    /// `(1, t)` plane from one to the other counterclockwise, each under a half turn and with
-    /// `c > 0` inside; `None` where a crossing of the rest with a side is not isolated (module
-    /// docs).
+    /// [`rest_spans`] of the rest.
     fn rest_spans(&self, clip: &Clip<'_>) -> Option<Vec<[[f64; 2]; 2]>> {
-        // Each cut as its angle `atan t` (for the order) and its direction.
-        let mut cuts: Vec<(f64, [f64; 2])> = Vec::new();
-        for (w, c) in clip.sides() {
-            let at = (w.dot(self.apex.to_vec()) + c) * self.den;
-            let [n0, n1, n2, n3] = self.num.map(|n| w.dot(n));
-            let f = [at + n0, n1, at + n2, n3];
-            // `t` in `[-1, 1]`, then `u = 1 / t` there (the coefficients reversed).
-            for (poly, inverse) in [(f, false), ([f[3], f[2], f[1], f[0]], true)] {
-                for (lo, sign) in [(0.0, 1.0), (-1.0, -1.0)] {
-                    // On `[-1, 0]` as `t = -s`, `s` over `[0, 1]`.
-                    let q = [poly[0], poly[1] * sign, poly[2], poly[3] * sign];
-                    let roots = bernstein_roots(&bernstein(q), 0.0, 1.0, RootLimits::DEFAULT);
-                    if !roots.isolated {
-                        return None;
-                    }
-                    for s in roots.places {
-                        let x = if lo < 0.0 { -s } else { s };
-                        if inverse {
-                            if x == 0.0 {
-                                continue;
-                            }
-                            // `t = 1 / x`: the direction `(x, 1)`, turned into `c > 0`.
-                            let k = x.signum();
-                            cuts.push((fmath::atan(1.0 / x), [x * k, k]));
-                        } else {
-                            cuts.push((fmath::atan(x), [1.0, x]));
-                        }
-                    }
-                }
-            }
-        }
-        cuts.push((-FRAC_PI_2, [0.0, -1.0]));
-        cuts.push((FRAC_PI_2, [0.0, 1.0]));
-        cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
-        cuts.dedup_by(|b, a| a.0 == b.0);
-        let mut out: Vec<[[f64; 2]; 2]> = Vec::new();
-        let mut open = false;
-        for w in cuts.windows(2) {
-            let &[(a, da), (b, db)] = w else { continue };
-            let inside = b > a && clip.contains(self.rest(fmath::tan(0.5 * (a + b))));
-            match out.last_mut() {
-                Some(last) if inside && open => last[1] = db,
-                _ if inside => out.push([da, db]),
-                _ => {}
-            }
-            open = inside;
-        }
-        Some(out)
+        rest_spans(self.apex, &self.num, self.den_poly(), Degree::Cubic, clip)
     }
 
     /// Whether the cylinder lies within its turn bound of one lying on one side of the cone
@@ -439,6 +387,105 @@ impl Generator {
             Reach::Near(wide)
         }
     }
+}
+
+/// The degree of a rational curve's [`rest_spans`] polynomials: a cubic's, or a conic's
+/// (its coefficients of `t^3` zero), read as one so the reversed form has no zero at `1 / t
+/// = 0` of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Degree {
+    Cubic,
+    Quadratic,
+}
+
+/// The point `apex + num(t) / den(t)` of a rational curve through the pencil of planes on a
+/// shared line (module docs), `num` and `den` cubics' coefficients, lowest first.
+pub(super) fn rest_at(apex: Point3, num: &[Vec3; 4], den: [f64; 4], t: f64) -> Point3 {
+    let [n0, n1, n2, n3] = *num;
+    let v = n0 + (n1 + (n2 + n3 * t) * t) * t;
+    let w = den[0] + (den[1] + (den[2] + den[3] * t) * t) * t;
+    apex + v / w
+}
+
+/// The pieces of the rational curve `apex + num(t) / den(t)` ([`rest_at`]) inside both
+/// extents, as spans of directions `[(c, s); 2]` of the `(1, t)` plane from one to the other
+/// counterclockwise, each under a half turn and with `c > 0` inside; `None` where a crossing
+/// with a side, or a zero of `den` (the curve off to infinity), is not isolated. Each side
+/// `w . x + c_s` times `den` is a polynomial of `degree` in `t`: its roots on `[-1, 1]` and
+/// those of the reversed polynomial in `1 / t` there (Bernstein form, [`bernstein_roots`]),
+/// with `den`'s own, cut the parameter, taken as the angle `atan t` over `(-pi / 2, pi / 2)`,
+/// into spans each wholly in or out of both extents, read at their middles.
+pub(super) fn rest_spans(
+    apex: Point3,
+    num: &[Vec3; 4],
+    den: [f64; 4],
+    degree: Degree,
+    clip: &Clip<'_>,
+) -> Option<Vec<[[f64; 2]; 2]>> {
+    // Each cut as its angle `atan t` (for the order) and its direction.
+    let mut cuts: Vec<(f64, [f64; 2])> = Vec::new();
+    // `den`'s own zeros, where it has any: `d_0 + d_2 t^2` of one sign has none.
+    let mut polys: Vec<[f64; 4]> = Vec::new();
+    if den[1] != 0.0 || den[3] != 0.0 || den[0] * den[2] <= 0.0 {
+        polys.push(den);
+    }
+    for (w, c) in clip.sides() {
+        let at = w.dot(apex.to_vec()) + c;
+        let [n0, n1, n2, n3] = num.map(|n| w.dot(n));
+        let [d0, d1, d2, d3] = den;
+        polys.push([at * d0 + n0, at * d1 + n1, at * d2 + n2, at * d3 + n3]);
+    }
+    for f in polys {
+        // `t` in `[-1, 1]`, then `u = 1 / t` there (the coefficients reversed).
+        let reversed = match degree {
+            Degree::Cubic => [f[3], f[2], f[1], f[0]],
+            Degree::Quadratic => [f[2], f[1], f[0], 0.0],
+        };
+        for (poly, inverse) in [(f, false), (reversed, true)] {
+            for (lo, sign) in [(0.0, 1.0), (-1.0, -1.0)] {
+                // On `[-1, 0]` as `t = -s`, `s` over `[0, 1]`.
+                let q = [poly[0], poly[1] * sign, poly[2], poly[3] * sign];
+                let b = match degree {
+                    Degree::Cubic => bernstein(q).to_vec(),
+                    Degree::Quadratic => vec![q[0], q[0] + q[1] / 2.0, q[0] + q[1] + q[2]],
+                };
+                let roots = bernstein_roots(&b, 0.0, 1.0, RootLimits::DEFAULT);
+                if !roots.isolated {
+                    return None;
+                }
+                for s in roots.places {
+                    let x = if lo < 0.0 { -s } else { s };
+                    if inverse {
+                        if x == 0.0 {
+                            continue;
+                        }
+                        // `t = 1 / x`: the direction `(x, 1)`, turned into `c > 0`.
+                        let k = x.signum();
+                        cuts.push((fmath::atan(1.0 / x), [x * k, k]));
+                    } else {
+                        cuts.push((fmath::atan(x), [1.0, x]));
+                    }
+                }
+            }
+        }
+    }
+    cuts.push((-FRAC_PI_2, [0.0, -1.0]));
+    cuts.push((FRAC_PI_2, [0.0, 1.0]));
+    cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cuts.dedup_by(|b, a| a.0 == b.0);
+    let mut out: Vec<[[f64; 2]; 2]> = Vec::new();
+    let mut open = false;
+    for w in cuts.windows(2) {
+        let &[(a, da), (b, db)] = w else { continue };
+        let inside = b > a && clip.contains(rest_at(apex, num, den, fmath::tan(0.5 * (a + b))));
+        match out.last_mut() {
+            Some(last) if inside && open => last[1] = db,
+            _ if inside => out.push([da, db]),
+            _ => {}
+        }
+        open = inside;
+    }
+    Some(out)
 }
 
 /// The most the walls part across the crescent between the generator and the rest, over a
@@ -526,7 +573,7 @@ mod tests {
         let g = class(&ra, &rb, 1e-8).unwrap();
         assert!(g.apex.distance(Point3::ORIGIN) <= 1e-14, "{:?}", g.apex);
         for i in -50..=50 {
-            let q = g.rest(f64::from(i));
+            let q = super::rest_at(g.apex, &g.num, g.den_poly(), f64::from(i));
             let off_cone = (fmath::hypot(q.x, q.y) - k * q.z.abs()).abs();
             let w = q - Point3::new(0.0, 20.0, 0.0);
             let off_rod = ((w - d * w.dot(d)).length() - 20.0).abs();

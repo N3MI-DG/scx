@@ -105,8 +105,16 @@ pub(super) fn pair(
         return answer;
     }
     match (a, b) {
-        (Surface::Cone(_), Surface::Cone(_)) => common_apex([ra, rb], clip, tol)
-            .unwrap_or_else(|| miller_goldman((a, ae), [ra, rb], clip, tol)),
+        (Surface::Cone(_), Surface::Cone(_)) => {
+            common_apex([ra, rb], clip, tol).unwrap_or_else(|| {
+                match miller_goldman((a, ae), [ra, rb], clip, tol) {
+                    // Two cones tangent along a shared generator (PF4222). perf: a few dot
+                    // products for two cones past Miller-Goldman.
+                    Closed::General => super::tangent_cones::shared((a, ae), [ra, rb], clip, tol),
+                    solved => solved,
+                }
+            })
+        }
         (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_) | Surface::Cone(_)) => {
             match miller_goldman((a, ae), [ra, rb], clip, tol) {
                 // A cone and a cylinder sharing a generator (PF1996). perf: a few dot
