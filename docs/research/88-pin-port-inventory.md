@@ -117800,3 +117800,73 @@ none. pin-shape: none. solidcore bugs: none new.
 The load-only run also fell 0.3% (175.99G to 175.46G), from the surface memo's hash. The gear union is now 1.28x the pin (1.66x before). The rest of its ef cost is the partition itself: the same pieces and proofs, each cheaper; gear-ef-1's `side_cuts` measured 129.38G (-35%) by cutting fewer pieces, which the ruling leaves for a route that keeps the answers.
 
 - sampled: none (no new site). solidcore bugs: none. pin-shape: none. retries: none (a memo hit is the value already asked; a held lock asks afresh, the same value). slow-downs: none measured; each miss adds a hash and an insert (on the union 0.46M misses against 1.68M hits).
+## PF3557 as built (12-06, area-loft-chord-1): a nearly straight section takes the plane through its chord
+- **What moved.** loft-review-1 R2. `space::met_planes` turns a straight planar section's plane
+  to face along the loft (SolidCraft's `section_planes`, #4056). A section straight only within
+  the loft's tolerance (`Curve::line_within`) bows off its chord, so its middle (the centroid,
+  which the pin's `section_planes` puts the plane through) stands off the line through its ends.
+  For a bow out past the rails' ends, the plane through the middle stood a third of the bow past
+  the rails' first points. At review time (PF3076 tip) the keel stopped short of it and the loft
+  was refused `RailCrossing Short`. On main 1eb0b8abe4 the slab rule (`keeps_to_slab`) now keeps
+  the drawn plane y = 0 there, which holds the keel, and the loft builds a different sheet: 3610.585
+  at f 0.1, against 3616.435 for the straight bow. That is a jump of -5.85 at any -x offset, Full
+  clean but not continuous through the straight bow. The plane now goes through the chord
+  (`line_within`'s start point, with the normal square to the chord). It holds the section's ends
+  exactly, and so the rails' first points. For a true line the centroid lies on the chord, so the
+  two planes agree. The facing (`along`, from the neighbours' middles) is unchanged.
+- **Departure from the pin (ruled, coordinator, for review).** The pin puts the plane through
+  the middle (`section_planes`'s `mid`) and builds these cases (its sheet reaches the bow's own
+  bulge: x min -0.0027386 at f 0.5). scx's choice is more concretely correct: the plane contains
+  the section's ends exactly. It changes no result for a true line. It is not a solidcore bug
+  (the pin builds a right sheet), so there is no docs/12 entry.
+- **Results** (hull of `a_line_section_drawn_in_a_rails_plane_still_takes_the_rail`, bow a
+  quadratic with its middle control point `f * tol` off in x, tol 0.0109545; area by f, + and -
+  x; branch, main):
+
+| f | branch +x | branch -x | main +x | main -x |
+|---|---|---|---|---|
+| 0 | 3616.435161 | 3616.435161 | 3616.435161 | 3616.435161 |
+| 0.1 | 3616.424337 | 3616.445984 | 3616.414646 | 3610.584852 |
+| 0.25 | 3616.408103 | 3616.462220 | 3616.396285 | 3610.599996 |
+| 0.5 | 3616.381047 | 3616.489281 | 3616.365798 | 3610.625238 |
+| 0.75 | 3616.353992 | 3616.516343 | 3616.335267 | 3610.650481 |
+| 0.99 | 3616.328021 | 3616.542325 | 3616.317910 | 3610.674715 |
+
+  On the branch the area moves from the straight bow's in proportion to the offset, the same
+  amount either way (+-0.0541 at f 0.5, symmetric to 1e-5). The pin does the same on its own
+  pairing (+-0.0588; 3660.875707 / 3660.758051 about 3660.816875). On main the +x side had a step at
+  f 0.1 (the middle plane cut inside the bow) and the -x side the 5.85 jump. Every build is Full
+  clean. The rails stay within 6.2e-3 of the sheet and the bow within 1e-6.
+- **Truth checks** (test `sc_b14::rails::a_nearly_straight_bow_bulging_past_the_rails_ends_takes_the_plane_through_its_chord`,
+  f 0, 0.5, 0.99, both ways, both orders, frames plain, far (137, 251, -93) and turned off every axis):
+  Full clean; the rails on the sheet within 1e-2 and the bow within 1e-6; in the plain and far frames the sheet's
+  forward reach is the bow's own `off / 2` (the box's 1e-5 pad allowed) and its aft end x = 100; each
+  order gives the same area; the two ways are symmetric about the straight bow, and the move at f 0.99 is 1.98x the
+  move at 0.5 (linear); the turned frame matches the plain frame's straight-bow area within 5e-6 and its move
+  per mm of offset within 1% (turning changes the loft's tolerance, which follows the points' box: 2.2e-6
+  off at f 0). Unit test `loft::space::tests::a_nearly_straight_section_takes_the_plane_through_its_chord`:
+  both ends of a bow 0.8 tol off its chord lie in the plane exactly, in both orders.
+  `a_straight_section_takes_the_plane_the_loft_meets_it_in` now expects the plane's point at the chord's
+  start (0, 0, 0), not the middle (0, 0, 10): the same plane.
+- **Costs** (instructions:u, best of 3, one P-core, cpu_core; scx release example (debug
+  assertions off), pin release probe on 22ba5d37ce through the app's `loft_sheet_with_rails`; op =
+  one loft minus the inputs-only run; f 0.5):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| bow -x, stern->bow | 391.37M (builds the 3610.6 sheet) | 357.14M (-8.7%) | 101.17M (3.53x) |
+| bow -x, bow->stern | 392.72M | 354.29M (-9.8%) | 98.87M (3.58x) |
+| bow +x, stern->bow | 336.29M | 356.23M (+5.9%) | 99.84M (3.57x) |
+| bow +x, bow->stern | 335.14M | 354.77M (+5.9%) | 96.33M (3.68x) |
+| straight bow (f 0) | 356.17M | 356.51M (+0.1%) | 101.26M (3.52x) |
+
+  The +x bow costs 5.9% more than on main: the plane moved from inside the bow (through its
+  middle) to its chord, and the sheet is now the same shape as the straight bow's (the same cost
+  as f 0). The added work is not a new step: `line_within` already returned the chord point. The
+  3.5x against the pin is the existing rail loft (SD412), not this row.
+- **Census.** scx-make, every test program and the lib: 1846 pass, 18 skipped, none failed. `met_planes` has no
+  caller outside scx-make (`loft_rails_space`). Rig cases with "loft" in their key: see the slice report.
+- retries: none. slow-downs: +5.9% on the +x near-line bow (sheet changed, above); no new work. sampled: none.
+  pin-shape: none. solidcore bugs: none (the pin builds these; the plane choice is a deliberate difference, ruled).
+- Mapping: no pin function is ported (SolidCraft's `section_planes` was already mapped to `space::met_planes`,
+  PF3076). Ledger: no key changed.
