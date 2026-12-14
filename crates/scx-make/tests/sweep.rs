@@ -4696,6 +4696,33 @@ fn a_circle_past_a_lone_bends_axis_sweeps_its_lens_once_in_any_frame() {
     }
 }
 
+/// PF4230 (plain frame): a circle past a lone bend's axis by `5e-5` to `3e-4`, a quarter and
+/// three quarters round. The sides' union left pairs of pieces of the two procedural walls
+/// undecided on the axis (`CornerJoin(SsiPair { Procedural, Procedural, Unresolved })`). The
+/// pin searches such pairs from their middles (`find_interior_curves_from_node_pairs`) and
+/// finds no curve there; so does the general intersector's sampled arm now
+/// (`Owed::InteriorStart`): the body builds at the swept volume (the lens counted as in
+/// [`a_circle_past_a_lone_bends_axis_by_the_zone_sweeps_its_lens_once`]), with no finding. The
+/// Full check's own crossing test is certified and leaves the walls' pair undecided on the
+/// axis from `1e-4` on. The turned and far frames still refuse (`Nurbs { EdgeSurface }`).
+#[test]
+fn a_circle_past_a_lone_bends_axis_sweeps_a_quarter_and_three_quarters_round() {
+    for e in [5e-5, 1e-4, 3e-4] {
+        for angle in [FRAC_PI_2, 1.5 * PI] {
+            let what = format!("bend {angle}, past by {e:e}");
+            let b = touching_circle(e, angle).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            let found =
+                scx_check::check(&b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full)
+                    .unwrap();
+            assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+            assert!(found.undecided.len() <= 1, "{what}: {:?}", found.undecided);
+            let v = measure_to(&b, 1e-13).unwrap().volume;
+            let want = touching_circle_truth(e, angle) + 2.0 * angle * lens_moment(e);
+            assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} vs {want}");
+        }
+    }
+}
+
 /// PF3346: [`touching_circle`] in the world `frame` (the bend's plane its xz, the axis along
 /// its y through `(2, 0, 0)`).
 fn touching_circle_in(frame: &Frame, e: f64, angle: f64) -> Result<Brep, MakeError> {
