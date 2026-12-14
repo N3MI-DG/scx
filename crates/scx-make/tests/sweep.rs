@@ -2687,13 +2687,20 @@ fn a_square_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed() {
 /// far frame these built with a `Full` undecided; Full clean now, testkit clean, no record,
 /// the volume the truth `theta x 3 (r1^2 + e^2)`. Radii 0.5 and 2 in the plain and far
 /// frames, 1000 in the plain (far, its volume reads 1e-10 off on main as here: rounding).
+/// PF3489: all but `3 pi / 4` hold no ball as wide as the zone (`2 e s / (1 + s)`,
+/// `s = sin(theta / 2)`), so they are gone (`Removal::Opened`, warned), Full clean, within
+/// the record's bound of the truth; the fins past the same edges by a little (1 rad by
+/// 1.6e-5, half a radian by 2.6e-5, a quarter turn by 1.25e-5) stand, as above.
 #[test]
 fn a_standing_fin_past_a_lone_bends_axis_is_full_clean_in_any_frame() {
     let cases = [
         (1.0, 1.19e-5),
         (1.0, 1.2e-5),
+        (1.0, 1.6e-5),
         (0.5, 2.1e-5),
+        (0.5, 2.6e-5),
         (FRAC_PI_2, 1.2e-5),
+        (FRAC_PI_2, 1.25e-5),
         (0.75 * PI, 1.42e-5),
     ];
     for (k, frame) in plain_and_far().iter().enumerate() {
@@ -2707,12 +2714,17 @@ fn a_standing_fin_past_a_lone_bends_axis_is_full_clean_in_any_frame() {
                 let what = format!("frame {k} rho {rho} theta {theta} past by {e:e}");
                 let m =
                     lone_in(frame, &[sq], rho, theta).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                let r1 = 6.0 - e;
+                let truth = theta * 3.0 * (r1 * r1 + e * e);
+                if sector_ball(e, theta) < 1e-5 {
+                    let how = scx_brep::op::Removal::Opened;
+                    assert_recorded(&m.body, &m.faces, truth, how, &what);
+                    continue;
+                }
                 assert_full(&m.body, &what);
                 let bad = violations(&m.body.edit(), Tolerance::default());
                 assert!(bad.is_empty(), "{what}: {bad:?}");
                 assert!(m.body.removed().is_empty(), "{what}");
-                let r1 = 6.0 - e;
-                let truth = theta * 3.0 * (r1 * r1 + e * e);
                 let mass = measure_to(&m.body, 1e-13).unwrap();
                 let off = (mass.volume - truth).abs();
                 assert!(off <= mass.error.volume + 1e-11, "{what}: off {off:e}");
@@ -2858,6 +2870,104 @@ fn a_fin_past_a_lone_quarter_bends_axis_under_the_zone_by_its_ball_is_gone() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// The frame of bend-fin-review-1's far rows: turned by 2.1 about `(-2, 1, 2) / 3`, its
+/// origin at `(-4321.75, 876.5, 3210.0625)`.
+fn review_far() -> Frame {
+    let k = [-2.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0];
+    let (c, s) = (fmath::cos(2.1), fmath::sin(2.1));
+    // Rodrigues: v c + (k x v) s + k (k . v)(1 - c)
+    let turn = |v: [f64; 3]| {
+        let kxv = [
+            k[1] * v[2] - k[2] * v[1],
+            k[2] * v[0] - k[0] * v[2],
+            k[0] * v[1] - k[1] * v[0],
+        ];
+        let kv = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+        let w: [f64; 3] = core::array::from_fn(|i| v[i] * c + kxv[i] * s + k[i] * kv * (1.0 - c));
+        Vec3::new(w[0], w[1], w[2])
+    };
+    Frame::new(
+        p3(-4321.75, 876.5, 3210.0625),
+        turn([0.0, 0.0, 1.0]),
+        turn([1.0, 0.0, 0.0]),
+    )
+    .unwrap()
+}
+
+/// bend-fin-review-1 FIX 1 (PF3489): the 6 x 6 square past a lone bend's axis by `e` whose
+/// fin's largest ball, `2 e s / (1 + s)` (`s = sin(theta / 2)`), is the zone times
+/// `1 + 1e-12`, `1 + 1e-9` and `1 + 1e-8`, in a far frame. That ball is at the zone, so the fin
+/// is not gone; in this frame the placement reads it a hair under the zone, within its
+/// rounding, so it is read as before PF3489 (by the slab its sector lies in): it stands (past
+/// three quarters the crevice by its caps closed, `Removal::Closed`), Full clean, as on main.
+/// The first PF3489 tip removed every one of these (`Removal::Opened`).
+#[test]
+fn a_fin_whose_ball_is_at_the_zone_in_a_far_frame_is_not_gone() {
+    let zone = doc().resolution().zone().mm();
+    let frame = review_far();
+    for theta in [0.3, 1.3, 0.75 * PI, 2.8] {
+        let s = fmath::sin(0.5 * theta);
+        let edge = zone * (1.0 + s) / (2.0 * s);
+        for rho in [0.5, 7.0] {
+            for f in [1e-12, 1e-9, 1e-8] {
+                let e = edge * (1.0 + f);
+                let a = rho + e;
+                let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+                let what = format!("theta {theta} rho {rho} e {e:e}");
+                let m = lone_in(&frame, &[sq], rho, theta)
+                    .unwrap_or_else(|err| panic!("{what}: {err:?}"));
+                assert!(
+                    m.body
+                        .removed()
+                        .iter()
+                        .all(|r| r.how == scx_brep::op::Removal::Closed),
+                    "{what}: {:?}",
+                    m.body.removed()
+                );
+                assert_full(&m.body, &what);
+            }
+        }
+    }
+}
+
+/// bend-fin-review-1 FIX 2 (PF3489): a lone bend of 1.3 rad, radius 1000, the square past its
+/// axis by `e` about the edge `zone (1 + s) / 2 s` where the fin's largest ball is the zone.
+/// The placement's rounding about a centre 1000 out is about `1.1e-10`. Within it of the
+/// zone (the ball the zone times `1 -+ 1e-6`) the fin is neither provably gone nor provably
+/// standing, and is read as before PF3489 (by the slab its sector lies in, wider): it stands,
+/// Full clean, nothing removed, Pappus' volume of the whole square (the first PF3489 tip
+/// refused these, `BendCut(Undecided)`, where main built them). Under it past the rounding
+/// (`1 - 1e-4`) it is gone (`Removal::Opened`, warned), within the record's bound.
+#[test]
+fn a_fin_within_the_rounding_of_the_zone_by_its_ball_is_read_by_its_slab() {
+    let zone = doc().resolution().zone().mm();
+    let (theta, rho) = (1.3, 1000.0);
+    let s = fmath::sin(0.5 * theta);
+    let edge = zone * (1.0 + s) / (2.0 * s);
+    for f in [-1e-4, -1e-6, 1e-6] {
+        let e = edge * (1.0 + f);
+        let a = rho + e;
+        let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+        let what = format!("e {e:e}");
+        let (b, faces) = make(&[sq], &lone_arc(rho, theta));
+        let e = a - rho;
+        let r1 = 6.0 - e;
+        let truth = theta * 3.0 * (r1 * r1 + e * e);
+        if f < -1e-5 {
+            assert_recorded(&b, &faces, truth, scx_brep::op::Removal::Opened, &what);
+        } else {
+            assert!(b.removed().is_empty(), "{what}: {:?}", b.removed());
+            assert_full(&b, &what);
+            let mass = measure_to(&b, 1e-13).unwrap();
+            assert!(
+                (mass.volume - truth).abs() <= mass.error.volume + 1e-9,
+                "{what}: {} vs {truth}",
+                mass.volume
+            );
         }
     }
 }

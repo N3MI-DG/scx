@@ -1070,11 +1070,12 @@ enum Fin {
     /// extent `h` along the axis. The largest ball that sector holds (the 12-12 one measure:
     /// a solid's thickness is its largest inscribed ball's diameter) is `2 e s / (1 + s)`
     /// across, `s = sin(turn / 2)` (the circle touching both radii and the arc), `e` from a
-    /// half turn on (a half disc and more). Under the zone the fin is thinner than the
-    /// resolution at every point (PF3489; the slab `e sin(turn)` it replaces is wider, and
-    /// left such fins standing). It is gone ([`Removal::Opened`]: a solid with the outside
-    /// on every side), over the area `e h` it projects on a cap, bound by the sector's
-    /// volume `turn e^2 h / 2`.
+    /// half turn on (a half disc and more). Under the zone past the placement's rounding the
+    /// fin is thinner than the resolution at every point (PF3489; the slab `e sin(turn)`, wider,
+    /// left such fins standing; it still decides within the rounding of the zone). It is gone
+    /// ([`Removal::Opened`]: a solid with the outside on every side), over the area `e h` it
+    /// projects on a cap, bound by the sector's volume `turn r^2 h / 2`, `r` the reach `e`
+    /// past the rounding.
     Gone(Removed),
     /// Turned past a right angle and standing (its ball at least the zone), each of its caps
     /// stands from the near side's cap across
@@ -1121,29 +1122,37 @@ impl Fin {
             return Ok(Self::Stands);
         }
         let h = hi - lo;
+        // the rounding of the side's placement about the centre at `size`, as
+        // `walls::rail_width` counts it
+        let round = 32.0 * gamma(32) * (size + e) + UNDERFLOW_ROOT;
         // its thickness per unit reach: a lone bend's fin by the largest ball its sector holds
-        // (`Fin::Gone`); a side past a capped bend's axis lies across its cap: its edges there
-        // are its width
-        let ball = if lone {
+        // (`Fin::Gone`), and by the slab `sin(turn)` its sector lies in (up to a right angle;
+        // its reach after), wider; a side past a capped bend's axis lies across its cap: its
+        // edges there are its width
+        let (ball, slab) = if lone {
             let s = fmath::sin(0.5 * turn.min(PI));
-            2.0 * s / (1.0 + s)
+            (2.0 * s / (1.0 + s), fmath::sin(turn.min(FRAC_PI_2)))
         } else {
-            1.0
+            (1.0, 1.0)
         };
-        let own = e * ball;
-        if lone && own < zone {
+        // gone where its ball is under the zone past the rounding (bend-fin-review-1: a far
+        // frame's fin at the zone read just under it), or where the wider slab is (as before
+        // PF3489; its ball is then under the zone too); the record's bound the sector out to
+        // the reach past the rounding
+        if lone && (e * ball + round < zone || e * slab < zone) {
+            let reach = e + round;
             return Ok(Self::Gone(Removed {
                 how: Removal::Opened,
                 area: e * h,
-                bound: 0.5 * turn * e * e * h,
+                bound: 0.5 * turn * reach * reach * h,
             }));
         }
-        // its points under the zone where its box is not: a fin at the resolution, its own
-        // edges not provably longer, undecided by name (not swept into a short edge)
-        // (with the rounding of the side's placement about the centre at `size`, as
-        // `walls::rail_width` counts it)
-        let round = 32.0 * gamma(32) * (size + e) + UNDERFLOW_ROOT;
-        if at * ball - round <= zone {
+        // within the rounding of that line, or past it, it is read by the slab as before
+        // PF3489: standing where its points reach the zone by it, past the rounding, else
+        // undecided by name, its own edges not provably longer (not swept into a short edge).
+        // The ball does not refuse it: within the rounding of the zone it is neither provably
+        // gone nor provably standing, and the slab built such fins Full clean (bend-fin-review-1)
+        if at * slab - round <= zone {
             return Err(MakeError::Unsupported(Unsupported::BendCut(
                 RegionBooleanError::Undecided,
             )));
