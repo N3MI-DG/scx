@@ -119851,6 +119851,54 @@ because its uv is affine. The pin refuses this case (`VolumeNegative`).
 retries: none. slow-downs: none (every case shared with main is about 99.5% cheaper).
 sampled: none. pin-shape: none. solidcore bugs: none new.
 
+## stitch-gap port slice 1 as built (12-14, area-ph2-stitch-gap): PF3498 (SD393)
+
+**Pin functions ported.** `solidcore::curve::curve::p6::Curve::curve_max_distance_between`
+(prove+sample) and the reported-gap part of `solidcore::heal::stitch::p2::Stitch::do_stitching_body`
+(the precise `CurveMaxDistanceBetween` behind its `max_edge_gap`).
+
+**Site.** `BoundSite::JoinedGap` (`Owed::JoinedGap`, 217, bound(rerun)) in scx-stitch
+`edges::joined_gap`: the gap a joined curved pair reports, after the join is decided against
+the coincidence. Prove keeps `tightened` (both directed `curve_curve_gap`s searched to
+`GAP_WIDTH`, 1e-9), which was about 60% of the #3458 cylinders-bridge stitch. Defer and Sample
+take `sampled::joined_gap`: both directed `scx_surface::sampled_curve_curve_gap` under
+`CurveGapSamples::Precise` (the pin's precise check: 22 samples plus both curves' distinct
+knots, the largest refined by a 20-step golden-section maximise between its neighbours; two
+one-segment curves take their ends), the larger, never above the join's proved bound. Each
+distance is that of the certified nearest foot (`invert_within` + `foot_within`), so the pin's
+guess, its nudged end guesses and its global fallback are not needed. Where a sample cannot be
+read (its budget share runs out, a distance not finite, a curve the foot search refuses) the
+join's proved bound is reported, as the Prove arm reports the bound its search reached: nothing
+runs again, so it is no retry. The fork's mark rides on `Joined` (crate-private field, carried
+through a sheet's own pass) and is settled on the joined edge when the stitch finishes; the
+edge's accuracy still comes from the allowance, so no record rests on the estimate.
+`Joined::gap`'s doc says which arm reports it.
+
+**Tests.** scx-stitch `gap_tp::a_sampled_stitch_reports_each_conics_gap_and_owes_its_proof`
+(the twin: a circle arc and an ellipse arc `4e-6` off their planes report the gap to 1e-9
+relative under Defer and Sample, the curved edge owes `JoinedGap`, the chord nothing, the body
+the one Prove builds; Prove owes nothing). scx-surface `gap::sampled` unit tests from the pin's
+own: one sample reads the middle (0.5, and 0.375 over [0, 0.5], the pin's
+`wr36_curve_max_distance_single_sample_bspline_midpoint`), the precise check finds the arch's
+top, two lines take their ends (3.0, the pin's `shifted`), one curve has no gap.
+
+**Costs** (instructions:u, release, debug assertions off, one pinned core, two runs each, which agree
+to 1K instructions; the tip's Prove arm is main's code; pin release from SD393):
+
+| #3458 cylinders bridge | blend | blend + stitch | stitch |
+|---|---|---|---|
+| Prove (as main) | 68.64G | 364.70G | 296.06G |
+| Defer | | 134.75G | 66.11G |
+| Sample | | 133.76G | 65.12G (-78%) |
+| pin | | 13.43G | |
+
+Sample builds the body Prove builds (5 faces, 7 edges); its two joined curved edges owe
+`JoinedGap`. The rest of the stitch under Sample is interval NURBS evaluation (the join's
+`curve_curve_gap` at the allowance and the edge shares), the next slice's target.
+
+retries: none (a sample that cannot be read reports the proved bound; nothing runs again).
+slow-downs: none (Prove unchanged; `// perf: SD393` on `tightened`).
+sampled: JoinedGap prove+sample. pin-shape: none. solidcore bugs: none new.
 ## PF3605 + PF3606 as built (12-06, step-closure-1)
 
 **Pin.** solidcore-step `Assembly::finish` (assembly.rs) decides a shell's closure from its edges' uses (`Assembly::closed`: every edge its faces' loops use has two uses or more), late, on the faces as read. Over `Kind::Model` (a `SHELL_BASED_SURFACE_MODEL`, a shell no body lists) each shell that closes bounds a region of material of its own and the body is a sheet only where none closes. A solid on an `OPEN_SHELL` is read as a solid. The file's `CLOSED_SHELL`/`OPEN_SHELL` name decides only how `topology::items` splits a model into bodies. Checked on the pin 22ba5d37ce with eight hand-written files (closed-only model, a `CLOSED_SHELL` box left open beside a sheet, an `OPEN_SHELL` cube, a `CLOSED_SHELL` box left open alone, a solid on an `OPEN_SHELL` cube, an open cube beside an open sheet, two closed cubes, a closed cube beside a `CLOSED_SHELL` box left open).
@@ -119968,3 +120016,27 @@ Built cases cost 0.46x the pin. The two facing-back cases now run the build main
 **Tests.** scx-make `sweep_along::a_law_swept_profile_turns_its_vertex_paths_at_a_line_arc_joint` (four bodies: closed, Full clean, 6 faces, 12 vertices, 16 edges, volumes within 1e-7 of the closed forms; fails on main at the vertex count, then the facing-back refusal). The pin has no test of this case. scx-make + scx-paths `sweep` filter: 588 pass. Changed on purpose: scx-paths `sc_b16_sweep::a_tilted_profile_turns_and_grows_about_the_path_s_start` asserted the facing-back square (up a line, and up a line into a bend) refused `Placement` for PF3673; it now asserts both built, Full clean, at the plain and Pappus volumes. scx-offset `ec3_matrix::shaped_and_railed_sweeps_with_a_short_piece_are_named_or_true_across_the_band`: a twist through its short arc piece (1.19e-5 to 2.98e-5 long, zone 1e-5) cuts each vertex path at both joints, an edge a zone or a few long along which the faces-cross march of the two walls beside it stalls (`SsiRefused` `Stalled`, undecided, every twisted path of the band); main built one edge there that failed Full `Kink` at the joint (two findings, probed at 1.19e-5). The test accepts `Stalled` for its twisted frame only. Row asked: the march along a zone-long shared edge (Q).
 
 - retries: none. slow-downs: +0.044% / +0.076% on the built cases (the cut vertices and edges); none else. sampled: none. pin-shape: none. solidcore bugs: none.
+## PF4260 as built (12-14, area-sheet-thread-1-1): a crossing another point holds is not recorded on the anchor
+
+**Regression.** SolidCraft's modelled M5 thread in a 4.2 mm hole through a 2.5 mm sheet built at gate 840 and was refused at gate 866 by the check (`VerticesWithinCoincidence`, two vertices `4.5766e-5` apart against `4.5831e-5` allowed). Bisected over the first-parent merges to the CST3 merge, and within it to PF4150's commit (`points::merge` records `crossed` on an anchored point).
+
+**Cause.** The sheet's hole rim on the top face is two arcs meeting at a valence-2 vertex at angle 0. The groove (the thread's trapezoid swept about the hole's axis) has its upper flank pass through that vertex and cross the rim again `4.58e-5` along it, at the helix's grazing angle. The arc going on from the vertex finds that crossing at its own place, and a vertex is made there. The arc ending at the vertex also reads it, clamped at its end, so its contact merges into the vertex's point with the true crossing as a placed point `4.58e-5` away. PF4150 recorded that distance as the vertex's `crossed`, the vertex's record became `4.58e-5`, and its coincidence then held the second vertex. These are two distinct vertices, not one that should merge: before PF4150 the same topology (10 faces, 25 edges, 17 vertices) checked Full clean, and the only difference at 866 is the first vertex's record.
+
+**Fix (`points::merge`).** `crossed` is computed after all points are merged. A placed crossing past the anchor's coincidence is recorded only if no other point of the result holds it (within that point's gap or the zone's coincidence). PF4150's case (a crossing dropped with its edge and found nowhere else) still records. The other points are only asked for crossings already past the coincidence, so the added work is limited to the points PF4150 records on.
+
+**Pin.** SolidCraft on the pin (22ba5d37ce) builds the modelled thread (23 faces, 63 edges, 42 vertices, volume 14959.8026). With the fix, scx builds it again: 10 faces, 25 edges, 17 vertices, volume 14959.80262 (the pin's to the digits it gives).
+
+**Tests.** scx-make `tests/thread_at_hole_seam.rs`: `the_groove_crossing_the_split_rim_keeps_two_vertices` (the sheet with the rim split as SolidCraft's hole splits it and at its half, under Prove and Sample, cut by the groove made with `scx_make::screw`; Full clean, two vertices at the seam `4.58e-5` apart, each recorded under `1e-5`). On main both Prove cases are refused as SolidCraft's was; both Sample cases build. No test removed.
+
+**Costs:** instructions:u, least of 3 processes, one pinned core, release profile without debug assertions, on the SolidCraft boolean's two operands (read from their records). The op is the boolean alone (run less read-only run).
+
+| | main | fix |
+|---|---|---|
+| boolean | 7478541239 (built; Full check refuses) | 7479766929 (+0.016%; Full clean) |
+| boolean + Feature and Full checks | 28976695275 | 29554412624 (the check runs to the end of a clean body) |
+
+The pin cannot read scx records, so its op cost on these operands is not measured here; SolidCraft on the pin builds the same command.
+
+- retries: none. slow-downs: boolean +0.016% on the repro (measured); the added pass runs only for points PF4150 records on. sampled: none. pin-shape: none. solidcore bugs: none.
+- Other checks: scx-boolean 1384 tests pass; clippy scx-boolean scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
+

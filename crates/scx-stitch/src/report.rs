@@ -4,6 +4,7 @@
 use scx_brep::op::{Done, Outcome};
 use scx_brep::{Brep, Changes};
 use scx_brep::{EdgeId, Entity, FaceId, Operand, VertexId};
+use scx_num::cert::Mark;
 use scx_num::units::Length;
 use std::borrow::Cow;
 
@@ -112,8 +113,13 @@ pub struct Split {
 pub struct Joined {
     /// The result's edge: the kept edge (or a piece of it, after a split).
     pub edge: EdgeId,
-    /// The certified upper bound on the symmetric Hausdorff distance of the two curves.
+    /// The symmetric Hausdorff distance of the two curves: under `Proofs::Prove` its
+    /// certified upper bound; under `Defer` and `Sample` for a curved pair the pin's sampled
+    /// estimate (never above the bound the join was proved by), and the edge then owes
+    /// `Owed::JoinedGap` (row PF3498).
     pub gap: Length,
+    /// The mark of the sampled gap, placed on the edge when the stitch finishes.
+    pub(crate) mark: Option<Mark>,
 }
 
 /// What a stitch left open, typed: never guessed.

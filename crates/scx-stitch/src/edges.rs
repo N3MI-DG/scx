@@ -24,6 +24,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{BoundSite, Mark, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
@@ -199,9 +200,46 @@ pub(crate) fn share(budget: &Budget, n: usize) -> u64 {
 /// coincidence, which leaves a curved pair's bracket as wide as the allowance.
 const GAP_WIDTH: f64 = 1.0e-9;
 
+/// The gap a joined curved pair reports, from the `bound` its join was decided by: the site
+/// of [`Owed::JoinedGap`](scx_num::cert::Owed::JoinedGap) (row PF3498). Under
+/// [`Proofs::Prove`] [`tightened`], a certified upper bound; under `Defer` and `Sample` the
+/// pin's sampled gap ([`sampled::joined_gap`]), with the fork's mark for the joined edge.
+/// Never above `bound`.
+///
+/// # Errors
+///
+/// [`StitchError::Exhausted`] when `budget` runs out and [`StitchError::Cancelled`] when
+/// `stop` is set.
+fn joined_gap(
+    proofs: Proofs,
+    bound: f64,
+    (ei, pi): (&SheetEdge<'_>, &Piece),
+    (ej, pj): (&SheetEdge<'_>, &Piece),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(f64, Option<Mark>), StitchError> {
+    let pair = ((ei, pi), (ej, pj));
+    let estimate = proofs
+        .fork_bound(
+            BoundSite::JoinedGap,
+            &mut (),
+            (pair, budget),
+            |(), ((i, j), budget)| Ok(tightened(bound, i, j, budget, stop)),
+            |(), lic, ((i, j), budget)| sampled::joined_gap(lic, bound, i, j, budget, stop),
+        )
+        .unwrap_or_else(|never: core::convert::Infallible| match never {});
+    let mark = estimate.mark();
+    let (gap, stamp) = estimate.into_parts();
+    // the mark goes on the joined edge (`Joined::mark`): the gap is in no record
+    debug_assert_eq!(stamp.is_deferred(), mark.is_some());
+    Ok((gap?, mark))
+}
+
 /// A joined curved pair's gap tightened from the `bound` its join was decided by: both
 /// directed gaps searched to [`GAP_WIDTH`], the larger upper bound. Where either search
 /// ends short, its bracket's upper bound still holds, and the result is never above `bound`.
+/// The Prove arm of [`joined_gap`].
+// perf: SD393, about 60% of the #3458 cylinders-bridge stitch (both searches to GAP_WIDTH)
 fn tightened(
     bound: f64,
     (ei, pi): (&SheetEdge<'_>, &Piece),
@@ -234,6 +272,73 @@ fn tightened(
         });
     }
     Ok(upper.min(bound))
+}
+
+/// The Sample arm of [`Owed::JoinedGap`](scx_num::cert::Owed::JoinedGap) (research 105).
+mod sampled {
+    use scx_curve::CurveError;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Licence, Unproved};
+    use scx_surface::{CurveGapSamples, sampled_curve_curve_gap};
+
+    use super::{Piece, SheetEdge, on_share, share};
+    use crate::error::StitchError;
+
+    /// The pin's reported gap of two edges it glues (`Stitch::do_stitching_body`, its
+    /// `max_edge_gap` from `CurveMaxDistanceBetween`'s precise check): the larger of the two
+    /// directed sampled gaps ([`sampled_curve_curve_gap`] under [`CurveGapSamples::Precise`]),
+    /// on half of what is left of `budget` as the Prove arm takes it, never above `bound`.
+    /// Where a gap cannot be sampled (the share runs out, a distance is not finite, a curve
+    /// the foot search refuses) the join's proved `bound` stands, as the Prove arm keeps the
+    /// bound its search reached: nothing runs again.
+    ///
+    /// # Errors
+    ///
+    /// None of the fork's own: [`StitchError::Exhausted`] when `budget` runs out and
+    /// [`StitchError::Cancelled`] when `stop` is set are the value's.
+    // the fork's sampled arm is one call of this function (site lint L7), in the fork's `Result`
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn joined_gap(
+        lic: &Licence<'_>,
+        bound: f64,
+        (ei, pi): (&SheetEdge<'_>, &Piece),
+        (ej, pj): (&SheetEdge<'_>, &Piece),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Unproved<Result<f64, StitchError>>, core::convert::Infallible> {
+        Ok(lic.unproved(larger(lic, bound, (ei, pi), (ej, pj), budget, stop)))
+    }
+
+    /// [`joined_gap`]'s value.
+    fn larger(
+        lic: &Licence<'_>,
+        bound: f64,
+        (ei, pi): (&SheetEdge<'_>, &Piece),
+        (ej, pj): (&SheetEdge<'_>, &Piece),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, StitchError> {
+        let mut mine = Budget::new(share(budget, 2));
+        let mut most = 0.0_f64;
+        for (a, ia, b, ib) in [(ei, pi, ej, pj), (ej, pj, ei, pi)] {
+            let r = on_share(&mut mine, budget, |m| {
+                sampled_curve_curve_gap(
+                    lic,
+                    (a.curve, &ia.interval),
+                    (b.curve, &ib.interval),
+                    CurveGapSamples::Precise,
+                    m,
+                    stop,
+                )
+            })?;
+            match r {
+                Ok(Some(g)) => most = most.max(g.mm()),
+                Err(CurveError::Stopped) => return Err(StitchError::Cancelled),
+                Ok(None) | Err(_) => return Ok(bound),
+            }
+        }
+        Ok(most.min(bound))
+    }
 }
 
 fn mm(x: f64) -> Length {
@@ -867,6 +972,7 @@ impl Build<'_> {
                 ((ei, pi), (ej, pj))
             };
             let mut bound = f64::from_bits(key);
+            let mut mark = None;
             // one curve on both sides (two pieces of one cut curve): the join's gap is the
             // closed bound of the overhangs' enclosures (`curve_curve_gap`'s same-curve bound,
             // SD300) wherever that is within the allowance, already about the overhang's own
@@ -875,7 +981,7 @@ impl Build<'_> {
                 && !matches!((ei.curve, ej.curve), (Curve::Line(_), Curve::Line(_)))
                 && ei.curve != ej.curve
             {
-                bound = tightened(bound, (ei, pi), (ej, pj), budget, stop)?;
+                (bound, mark) = joined_gap(self.proofs, bound, (ei, pi), (ej, pj), budget, stop)?;
             }
             let near = f64::from_bits(allowance) + gone.0.reach;
             let (s, sides) = self.glue(keep, gone, near, doc, budget, stop, warnings, raised)?;
@@ -889,6 +995,7 @@ impl Build<'_> {
             joined.push(Joined {
                 edge: s,
                 gap: mm(bound),
+                mark,
             });
         }
         self.merge_shells(&shells)?;
@@ -1087,7 +1194,7 @@ impl Build<'_> {
                 // the fitting writer fits one (BR9), its certified gap the bound.
                 Err(PcurveWriteError::NeedsFit { .. } | PcurveWriteError::OffSurface { .. }) => {
                     self.draft
-                        .write_pcurves_fitting(f, &doc, scx_brep::op::Proofs::Prove, budget, stop)
+                        .write_pcurves_fitting(f, &doc, Proofs::Prove, budget, stop)
                         .map_err(|cause| match cause {
                             PcurveWriteError::Fit {
                                 cause: FitCause::Stopped,
