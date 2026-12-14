@@ -114762,3 +114762,74 @@ The pin's counts include its `volume_at(1e-10)`. scx's exclude the volume measur
   The pentagram's pin cost: 553.5M (pin 1dd23931a8, release, `kernel-solidcore::sweep`, one call per process less the load-only run, no volume measure); scx's union of runs is 154.3M, 72% under it. Pin 22ba5d37ce carries no SolidCraft kernel crate, so its sweep was not probed. Single-process counts on this harness vary by up to 5% between processes at 1-2M; the least of 6 processes over many sweeps repeats to the thousand.
 - **Tests:** `a_refused_sweep_started_inside_a_piece_names_the_given_pieces` (scx-make `tests/sweep.rs`): `TightArc` (sectors at 296 and 303 degrees, both ways), `MeetsItself` (a holed bar round the pentagram) and `MitresMeet` (a holed bar round an L), from the middle and a third of the way along every piece, each refusal of the same kind naming the same pieces, corners and points of the path as the restated path's own sweep. `started::tests::corners_pieces_and_fractions_are_named_as_given` covers the kinds no closed path reaches (`CornerOnArc`, `CornerUnrun`, `NoCorner`, `CornerWallLost`, `EndsWallLost`, `ShortPiece`, `DoublesBack`) and the fraction pair. No test removed.
 - retries: none. slow-downs: on the cases above none over +1.3% (L); a closed path of lines that is not a convex polygon once round, or a holed section to one side round any closed path of lines with four or more corners not convex once round, pays for the boxes and the pruned pairs (`lines_cross`), which main never made. sampled: none. pin-shape: none. solidcore bugs: none new.
+## offset-frame port slice 2 as built (12-14, offset-frame-1): PF4078
+
+**Repro.** The row's unclean build (turned frame, k = 1, offset and move-offset) did not
+reproduce; the reviewer's probe was not kept. Grid on main 704ea7612: the cylinder of radius
+`r` cut by the flats `x <= 0.8 r` and `y <= 0.8 r` (the flats the short arc's own neighbours,
+both convex corners), both flats offset and moved in alike so the arc is `k` zones long;
+`r` 10, 3, 1, 0.3; nine frames (world; turned 0.7 about (1, 2, 3) and moved by (3, -2, 5), as
+the step tests turn it; the same at the origin, moved by (10, 20, 30) and by (-7, 4, 1); about
+the z axis through (1, 2, 3); about (1, 1, 1); far turned; far unturned); k 3, 1.5, 1.02,
+1 + 1e-9, 1, 1 - 1e-9, 0.98, 0.5, 0.02, 0, -0.02, -0.5, -1, -1.5, -3, -10, -1000. 1224 runs:
+every build Full clean (`Solid`), volume to 2.3e-12 (far) or 1e-15; every k <= 1 a typed
+refusal (offset `TopologyChanges`, move `GapDoesNotClose`, from about a zone past `EndsPassed`;
+r 3 at k 1 + 1e-9 turned `TopologyChanges` / `LoopCrossesItself`). No unclean body.
+
+**Cause of the refusals.** `scx_local::passes::closes_at` reads a face beside a moved plane
+whose far edges stay where they are. A short arc between two flats both moved has its second
+line on the other moved plane, so it was not read: the move was made in one step, the arc's
+ends carried past each other, and the replacement refused.
+
+**Built.** `arc_between` (scx-local passes, called from `closes_at` for a cylinder face): a
+cylinder face each of whose lines is an edge of one of two moved planes (one each), each
+circle beside faces that stay, both planes along the axis, their corner outside the circle on
+the arc's side and both planes' solid sides holding the arc's circle middles. Both planes move
+by the one distance, so their corner runs along a line square to the axis; the arc closes
+where that corner reaches the circle, the nearer root of `a d^2 + b d + k` (the corner's
+squared distance from the axis less r^2; both roots lie the same way, the corner starting
+outside), taken without cancelling. Closed at or short of the distance (told 0: the decision
+is the solve's own reading, either side of which the corner lies within its rounding of the
+circle), the arc is deleted with the other closing faces and the two planes meet at their
+corner, which the whole move carries inside the circle. Left short of the closing it stays
+(`Across::Between`, never `under`): the replacement builds it past the zone, and the zone
+long or shorter is still a typed refusal (see Left).
+
+**Probe** (the grid above, main -> tip, slice 1 included in the tip run): 562 ERR -> OK (every
+k < 0 in all frames and radii, and k = 0 in 58 of 72), 376 ERR -> ERR, 286 OK -> OK, 0 OK ->
+ERR; every build Full clean, five faces, no warning, volume to 2.3e-12. k = 0 (closing exactly
+at the distance) still refuses in the far frames, the closing read just past the distance.
+
+**Pin** (1dd23931a8, release probe, both flats one distance): refuses every case here,
+`OffsetRefused(Unsound(Check))`, k 1.5 included (it builds the arc 1 mm long and longer).
+
+**Costs** (instructions:u, op = case less load-only, best of 3, one pinned core; scx test
+profile, debug assertions on; pin release):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| world k -0.5 | 2.467M refused | 7.241M built 5 | 13.44G refused |
+| world k -3 | 2.557M refused (`EndsPassed`) | 7.267M built 5 | 15.69G refused |
+| turned k -0.5 | 3.287M refused | 8.306M built 5 | 22.14G refused |
+| far k -3 | 3.538M refused | 8.417M built 5 | 68.03G refused |
+| world k 1.5 | 8.791M built 6 | 8.808M (+0.2%) | 14.56G refused |
+| turned k 0.5 | 3.210M refused | 3.228M refused (+0.6%) | |
+| far k 0.5 | 3.329M refused | 3.345M refused (+0.5%) | |
+| world one flat moved, k -1 | 9.174M built 6 | 9.184M (+0.1%) | |
+
+The added work on cases that do not change is the arc's edges and the two planes read once per
+cylinder face beside a moved plane (+10 to 18K).
+
+**Left.** The arc left the zone long or shorter (0 < k <= 1) is refused (typed), where the
+12-12 sub-resolution rule wants it gone with a warning and a record; the record needs the
+volume both planes gain, not one (the single-plane steps record one plane's area), so it is
+asked as a row. k = 0 far frame: the closing within rounding of the distance read past it.
+
+**Tests.** `arc_between::an_arc_between_two_moved_flats_closes_on_the_way_in_any_frame` (new;
+world, turned, far; offset and move alike: k <= -0.02 five faces, no warning, no record, Full
+clean, volume to 1e-11; k 3, 1.5, 1.02 six faces; k 1, 0.5, 0.02 refused). Fails on main for
+k < 0. No pin test covers the case. Removed tests: none.
+
+retries: none. slow-downs: +0.1% to +0.6% where nothing changes (one read per cylinder face
+beside a moved plane); the newly built cases cost 2.9x main's refusal, under 0.001x the pin's.
+sampled: none. solidcore bugs: none (the pin refuses). pin-shape: none (beyond the pin).
