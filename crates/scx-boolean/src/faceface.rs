@@ -4227,19 +4227,16 @@ fn stage(
     let mut pole_joined = Vec::new();
     let (mut out, added, spreads) = loop {
         let (mut added, mut spreads, mut joins) = (Vec::new(), Vec::new(), Vec::new());
-        let mut released = false;
-        let paired = pairs(
+        let (out, made) = pairs(
             ops,
             found,
-            (&mut added, &mut spreads, &mut joins, &mut released),
+            (&mut added, &mut spreads, &mut joins),
             &seeds,
             (sampled, proofs),
             &mut asked,
             budget,
             stop,
-        );
-        found.poles.released |= released;
-        let (out, made) = paired?;
+        )?;
         if let Some(first) = joins.first() {
             // A pass after the join finds none: the joined point is one cut.
             if joined {
@@ -5386,17 +5383,15 @@ pub(crate) fn widened(acc: Option<Accuracy>, bound: f64) -> Result<Option<Accura
 }
 
 /// [`stage`], the branch points made merged points into `added` (numbered after
-/// `found`'s); `released` set where a weld the hold before PF3997 held was built
-/// ([`crate::weld::PoleHolds`]), even where the pass then fails.
+/// `found`'s).
 #[expect(clippy::too_many_lines, reason = "one pass over the pairs")]
 fn pairs(
     ops: Operands<'_>,
     found: &Interference,
-    (added, spreads, joins, released): (
+    (added, spreads, joins): (
         &mut Vec<Point>,
         &mut Vec<Spreading>,
         &mut Vec<pole_join::Join>,
-        &mut bool,
     ),
     seeds: &[EdgeEnd],
     (sampled, proofs): (bool, Proofs),
@@ -5571,14 +5566,8 @@ fn pairs(
                 && let Closed::Solved(answer) = closed
             {
                 // PF2785: a union's touch where the solids overlap is its weld's curve.
-                let (answer, weld) = crate::weld::weld(
-                    ops,
-                    [face_a, face_b],
-                    [&ua, &ub],
-                    [pa_acc, pb_acc],
-                    answer,
-                    (found.poles.held, &mut *released),
-                )?;
+                let (answer, weld) =
+                    crate::weld::weld(ops, [face_a, face_b], [&ua, &ub], [pa_acc, pb_acc], answer)?;
                 match weld {
                     crate::weld::Welded::Weld(w) => {
                         welded = true;

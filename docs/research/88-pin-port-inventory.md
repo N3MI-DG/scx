@@ -115237,3 +115237,85 @@ small circles at three radii, four spans each). No test removed.
 Check lines: sampled: none. retries: one, the old hold after a failed pass (Owed::ScxRetry,
 declared, not recorded). slow-downs: under 2% on the cost cases. pin-shape: none. solidcore
 bugs: none.
+
+## PF3997 fix round 2 (12-14, weld-pole-fix-2): review weld-pole-review-2's findings
+
+Review weld-pole-review-2 (FIX) found a regression and a barred retry. Base 0ccdc5ee6.
+
+1. Regression: R 0.5, overlap 5e-6, both poles near the circle, azimuth 0.7: Defect(Build)
+   in the far and very far frames at d 6.95e-6 to 7.055e-6, which main held. Cause: the
+   circle's point nearest the pole stood 4.82e-6 to 4.97e-6 off the ball's axis, under the
+   fit's tolerance (5e-6), so the fit took that end as on the axis: no meridian, the end
+   kept the chart's `v`. Its vertex is the pole's, so the writer moved the end onto it, and
+   `lifted` bounds that move over the hull of all the spans (about twice the real move):
+   the use's bound grew to 1.95e-5 and the check's tolerance reached past the held stretch
+   to a sample whose `u` turned, a dog-leg. Every fit was within the aim. Fix, in two parts:
+   - The fit (`UvSource`, `Meridian`'s `Fade`): an end within `tol` of the axis is held on
+     the meridian too, and the meridian's `v` is faded to the pole's at the end, linearly
+     over the stretch. The end lifts to the pole, the writer moves nothing, and nothing is
+     widened. For a straight pass `m` off the axis the lift stands at most `m` off the curve
+     (`m (1 - x / L)`), inside the aim with the gap. An end whose chart `v` is already the
+     pole's keeps the old path. So does an end at any other surface's pole: a cone's apex
+     with a faded `v` was refused (`Unsupported(Pcurve)`, `thin_wall`'s cone a hair taller,
+     the first CI run), since a cone's `v` runs along the generator.
+   - The hold (`passes_pole`): the measured `d > res / sqrt 2` clause is replaced by one I
+     can derive. A weld the old rule held is held where the circle's point nearest the pole
+     stands past `approx - rounding` from the ball's axis (beyond the fit's tolerance, the
+     end is not taken to the pole). Since the circle stands the gap off the ball, an unheld
+     pole lies within `hypot(gap, approx)` of the circle: `res / sqrt 2` at gap `res / 2`.
+2. Retry: `stages_holding_poles`, `PoleHolds` and their plumbing are removed. Its firings
+   were all at `p` 1, azimuth pi/2 or 3pi/2: the circle runs through the pole along the
+   seam's meridian, tangent to the seam's plane. Which side of the seam it falls on is
+   decided by rounding, so the band's flood found no piece in one operand order
+   (`ThinnerThanResolution` at R 0.5 and 5) and the loops closed wrong at R 20 (`Loops`,
+   both orders). `grazes_seam` read only crossings, and the tangent case has `|d| >= h`.
+   Now held from the geometry. When the old rule held the weld, `passes_pole` also holds it
+   where the circle comes within the reach (2 gap) of the seam's plane, crossing or not, and
+   its point nearest the plane is on the seam's side or on the axis to rounding
+   (`grazes_seam` with `touch`). This is the same in both orders. A probe of azimuth pi/2 and
+   3pi/2 ± (1e-6 .. 0.3), `p` 0.9999 .. 1.0001, R 0.5/5/20, overlaps 1e-7/1e-6/5e-6 (2700
+   unions per side) gives main -> tip: 1490 held -> held, 850 held -> one, 0 worse. Before
+   this rule, 53 of them were refused or a Loops defect.
+3. The comment mismatch went with the retry.
+
+Review probe grid (`zz_r2` balls/blocks, 5 frames, and the lens family), main 0ccdc5ee6 vs
+the tip, per frame:
+
+| frame | held -> one | held -> one, collapsed piece named | unchanged | worse |
+|---|---|---|---|---|
+| up | 876 | 96 | 6750 | 0 |
+| tilt | 876 | 96 | 6750 | 0 |
+| far | 876 | 96 | 6750 | 0 |
+| far2 | 870 | 102 | 6750 | 0 |
+| vfar | 866 | 106 | 6750 | 0 |
+| lens (far, 5904) | 1476 | 0 | 4428 | 0 |
+
+The unchanged lines include main's own failures, which stay the same: 16 Defect(Build)
+per frame (PF4171, not cleared) and the far frames' undecided radial order (PF4160).
+
+Cost (instructions:u, whole test process, best of 3, one pinned core, main 0ccdc5ee6):
+
+| case (R overlap p azimuth) | main | tip |
+|---|---|---|
+| 20 1e-6 1.001 pi/2, welded | 323.5M | 323.9M (+0.1%) |
+| 5 1e-6 1 pi/4, held on main, welded on tip | 12.0M | 120.2M (the weld built) |
+| 5 1e-7 1 pi/2, held both | 9.60M | 9.78M (+1.8%) |
+| 5 1e-6 1.001 0.9, held both | 11.95M | 12.12M (+1.4%) |
+| empty process | 1.635M | 1.638M |
+
+Pin on the welded case (R 20, 1.001, pi/2): 3.22e9. The held cases' +0.17M is the closed-form
+tests (a few products per pole and seam) plus the layout of the test binary. Nothing is
+retried now.
+
+Tests: `pole_stretch` `an_arc_ending_within_the_tolerance_of_a_pole_lifts_its_end_to_the_pole`
+(new: R 0.5/5/20, ends 4.8e-6 to 4.97e-6 off; the end lifts to the pole, `u` is held, within
+the aim). `thin_lens` `a_weld_cut_within_the_tolerance_of_a_poles_axis_far_out_is_welded`
+(new: the review's regression in the far and very far frames, both orders, one clean solid
+of exact volume) and `a_weld_along_a_seams_meridian_through_a_pole_is_held_in_both_orders`
+(new: azimuth pi/2, 3pi/2 and near, R 0.5/5/20, held in both orders).
+`a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch` now holds `p` 1 at pi/2 and
+3pi/2 (and R 0.5 at 1.001), which main holds too. No test removed.
+
+Check lines: sampled: none. retries: none (the previous round's retry is removed).
+slow-downs: under 2% on held cases, +0.1% on the welded case. pin-shape: none. solidcore
+bugs: none.

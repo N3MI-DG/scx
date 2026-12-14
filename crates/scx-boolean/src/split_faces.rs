@@ -359,7 +359,6 @@ pub fn split_faces(
         tangent: Vec::new(),
         pinch: None,
         links: None,
-        poles: crate::weld::PoleHolds::default(),
         touches: Vec::new(),
         shortened: Vec::new(),
     };

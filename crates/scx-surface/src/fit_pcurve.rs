@@ -999,6 +999,21 @@ struct Meridian {
     axes: Axes,
     along: (f64, f64),
     pole_v: f64,
+    /// For an end on the axis within the curve's tolerance ([`UvSource`]): the end and the
+    /// stretch's far end, and the held `v`'s offset from the pole's at the end, taken off in
+    /// full at the end and in none at the far end, linearly in the curve's parameter. The end
+    /// then lifts to the pole, where its vertex is, and the use is written with no end moved
+    /// (a move there widens the use's bound by the coarse box of its spans, past what the
+    /// pole stretch covers in the body's check: PF3997 review 2).
+    fade: Option<Fade>,
+}
+
+/// The fade of a [`Meridian`] at an end within the curve's tolerance of the axis.
+#[derive(Clone, Copy)]
+struct Fade {
+    end: f64,
+    far: f64,
+    by: f64,
 }
 
 impl Meridian {
@@ -1014,7 +1029,14 @@ impl Meridian {
         // On the axis the point is the pole: `cos` taken as 0 there.
         let rho = (px * px + py * py + l(f64::MIN_POSITIVE)).sqrt();
         let cos = (a / rho).clip(0.0, 1.0);
-        l(self.pole_v) + (v - l(self.pole_v)) * cos
+        let on = l(self.pole_v) + (v - l(self.pole_v)) * cos;
+        match self.fade {
+            Some(f) => {
+                let share = ((l(f.far) - t) / l(f.far - f.end)).clip(0.0, 1.0);
+                on - l(f.by) * share
+            }
+            None => on,
+        }
     }
 }
 
@@ -1068,10 +1090,10 @@ impl UvSource {
         let mut on_axis = [axis && off_axis(lo) <= hold, axis && off_axis(hi) <= hold];
         let poles = surface.pole_lines();
         // Each stretch's meridian: through its far end's point, about the pole its end is at.
-        // Only for an end off the axis past `tol`: one on it is the pole already, its curve
-        // leaving along the meridian (the loop meets the pole there, at the chart's `v`).
+        // An end within `tol` of the axis is the pole's: held on the meridian and faded to
+        // the pole's `v` there (`Fade`).
         let meridian_of = |s: Option<f64>, end: f64| {
-            let s = s.filter(|_| off_axis(end) > tol)?;
+            let s = s?;
             let (x, y, _) = axes.local(curve.point(s));
             let r = fmath::hypot(x, y);
             let at = curve.point(end);
@@ -1079,12 +1101,32 @@ impl UvSource {
                 .iter()
                 .flatten()
                 .min_by(|p, q| p.point.distance(at).total_cmp(&q.point.distance(at)))?;
-            (r > 0.0).then(|| Meridian {
+            let mut m = (r > 0.0).then(|| Meridian {
                 curve: curve.clone(),
                 axes,
                 along: (x / r, y / r),
                 pole_v: pole.v,
-            })
+                fade: None,
+            })?;
+            if off_axis(end) > tol {
+                return Some(m);
+            }
+            // Within the tolerance the end is at the pole (its vertex is the pole's): held on
+            // the meridian and faded to the pole's `v` at the end (`Fade`). A curve passing
+            // the axis `m` off by a straight stretch, its points `x` along from the end, the
+            // stretch `L` long, then lifts `m (1 - x / L)` off its points, at most `m` (the
+            // meridian's foot leaves `m (L - x) / D` across it, the fade `m^2 (L - x) / (L D)`
+            // along it, `D = hypot(m, L)`). An end whose chart `v` is the pole's already is
+            // left as it was: no fade, no meridian; so is one at any other surface's pole (a
+            // cone's apex: its `v` runs along the generator, not with the distance from the
+            // axis as a ball's does near its pole, and the fade is a ball's).
+            let v_end = chart.inverse(at).y;
+            if !matches!(surface, Surface::Sphere(_)) || v_end == pole.v || !v_end.is_finite() {
+                return None;
+            }
+            let by = m.v(end, v_end) - pole.v;
+            m.fade = Some(Fade { end, far: s, by });
+            Some(m)
         };
         let (stretch, meridian) = loop {
             let mut stretch = [

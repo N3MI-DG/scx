@@ -229,3 +229,88 @@ fn an_arc_ending_more_than_the_aim_off_a_pole_fits_with_the_charts_u() {
         }
     }
 }
+
+/// PF3997 review 2: a weld's circle cut beside the pole within the fit's tolerance of the
+/// axis (its end 4.8e-6 to 4.97e-6 off it, the tolerance 5e-6; on the ball moved out by the
+/// weld's gap). Its vertex is the pole's, so the use's end is taken to the pole on the
+/// meridian it leaves by (the fade): the end lifts to the pole with no move left for the
+/// writer, the `u` is held near it, and the fit stays within the aim along the arc.
+#[test]
+fn an_arc_ending_within_the_tolerance_of_a_pole_lifts_its_end_to_the_pole() {
+    let within = 1e-5;
+    for rr in [0.5, 5.0, 20.0] {
+        let ball = Sphere::new(
+            Frame::new(
+                Point3::ORIGIN,
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+            Length::from_mm(rr),
+            Sense::Forward,
+        )
+        .unwrap();
+        let pole = ball.poles()[1].point;
+        let surface = Surface::Sphere(ball);
+        for (rcf, m) in [(4.5e-3, 4.8e-6), (4.5e-3, 4.97e-6), (0.2, 4.9e-6)] {
+            let (rc, rp) = (rcf * rr, rr + 5e-6);
+            let theta = fmath::asin(rc / rp) + m / rr;
+            let n = Vec3::new(fmath::sin(theta), 0.0, fmath::cos(theta));
+            let c = Point3::ORIGIN + n * (rp * rp - rc * rc).sqrt();
+            let x = Vec3::new(-fmath::cos(theta), 0.0, fmath::sin(theta));
+            let circle = Curve::Circle(
+                Circle::new(
+                    Frame::new(c, n, x).unwrap(),
+                    Length::from_mm(rc),
+                    Sense::Forward,
+                )
+                .unwrap(),
+            );
+            for (lo, hi) in [(0.0, 1.5), (-1.5, 0.0)] {
+                let over = Extent1d::new(lo, hi).unwrap();
+                let at = format!("R {rr} rc {rc} m {m} over ({lo}, {hi})");
+                let fit = spline_pcurve(
+                    &circle,
+                    &surface,
+                    over,
+                    PcurveAim::within(within),
+                    Resolution::default(),
+                    &mut Budget::new(2_000_000_000),
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                assert!(fit.bound <= within, "{at}: {} > {within}", fit.bound);
+                let uv = |t: f64| {
+                    let [u, v] = fit.pcurve.point(t, Approach::Above).unwrap();
+                    Point2::new(u, v)
+                };
+                let end = uv(0.0);
+                let lift = surface.point(end).distance(pole);
+                assert!(lift <= 1e-9, "{at}: the end lifts {lift} from the pole");
+                for i in 0..=200 {
+                    let t = lo + (hi - lo) * f64::from(i) / 200.0;
+                    let gap = surface.point(uv(t)).distance(circle.point(t));
+                    assert!(gap <= fit.bound * (1.0 + 1e-9), "{at}: {gap} at {t}");
+                }
+                let toward = if lo == 0.0 { 1.0 } else { -1.0 };
+                // Every sample whose lift stands within twice the aim of the pole: at the
+                // end's u.
+                let mut near = 0;
+                for i in 0..60 {
+                    let t = toward * 1e-3 * fmath::powi(0.5, i);
+                    let p = uv(t);
+                    if surface.point(p).distance(pole) <= 2.0 * within {
+                        near += 1;
+                        assert!(
+                            (p.x - end.x).abs() <= 1e-12,
+                            "{at}: u {} at {t}, end {}",
+                            p.x,
+                            end.x
+                        );
+                    }
+                }
+                assert!(near > 1, "{at}: no samples near the pole");
+            }
+        }
+    }
+}
