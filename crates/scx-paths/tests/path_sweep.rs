@@ -310,6 +310,56 @@ fn lines_and_arcs_are_the_exact_sweep() {
     near(volume(&b), PI * 5.0, 1e-9, "cylinder");
 }
 
+/// A circle of radius 1 along one rational quadratic B-spline stored from a line of 10, a
+/// quarter arc of radius 5 and a line of 15 (each span the line or arc it stores, the arc's
+/// weight `1/sqrt 2`) is the exact sweep: no stations, nothing owed, and Pappus's volume
+/// `pi (25 + 5 pi / 2)`.
+#[test]
+fn a_spline_stored_from_lines_and_an_arc_is_the_exact_sweep() {
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0];
+    let points = vec![
+        [0.0, 0.0, 0.0],
+        [5.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [15.0, 0.0, 0.0],
+        [15.0, 5.0, 0.0],
+        [15.0, 12.5, 0.0],
+        [15.0, 20.0, 0.0],
+    ];
+    let weights = vec![1.0, 1.0, 1.0, FRAC_1_SQRT_2, 1.0, 1.0, 1.0];
+    let wire = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, Some(weights)).unwrap();
+    let segs = scx_paths::curve_segs(
+        &scx_curve::Curve::Nurbs(Arc::new(wire)),
+        [0.0, 3.0],
+        doc().resolution(),
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            segs.as_slice(),
+            [
+                PathSeg::Line { .. },
+                PathSeg::Arc { .. },
+                PathSeg::Line { .. }
+            ]
+        ),
+        "{segs:?}"
+    );
+    let path = PointPath {
+        pieces: vec![PathPiece::Segs(segs)],
+    };
+    let (b, basis, stations) = sweep(
+        &circle(1.0),
+        &plane(Point3::ORIGIN, Vec3::X),
+        &path,
+        Shape::PLAIN,
+    )
+    .unwrap();
+    assert_eq!((basis, stations), (None, 0));
+    solid(&b);
+    near(volume(&b), PI * (25.0 + 2.5 * PI), 1e-9, "tube");
+}
+
 #[test]
 fn what_a_free_form_path_refuses_is_named() {
     let span = SpaceBezier::cubic([
@@ -1886,7 +1936,7 @@ fn coil_seam() -> PointPath {
     });
     let seam = coil
         .edges()
-        .map(|e| scx_paths::edge_segs(&coil, e.id()).unwrap())
+        .map(|e| scx_paths::edge_segs(&coil, e.id(), doc.resolution()).unwrap())
         .find(|s| {
             s.first().unwrap().start().distance(p3(22.0, 0.0, 0.0)) < 1e-9
                 && s.last().unwrap().end().distance(p3(22.0, 0.0, 8.0)) < 1e-9

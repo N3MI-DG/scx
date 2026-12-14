@@ -559,8 +559,9 @@ fn screw_sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Ran, Land> {
 /// path's start across its tangent, [`scx_make::Orientation::Perpendicular`]); `translate`
 /// carries it as drawn ([`scx_make::Orientation::Parallel`], in the profile's own plane, with
 /// no least crossing: the pin's `SweepFrame::Translate` takes any path that leaves that plane).
-/// Along lines and arcs the sweep is exact; along a NURBS piece it is Sampled
-/// (`Owed::PathSkin`, the pin's curve sweep). An open sweep is [`sweep_open`].
+/// Along lines and arcs, a NURBS piece's spans that are lines or arcs within the zone among
+/// them, the sweep is exact; along a free-form span it is Sampled (`Owed::PathSkin`, the pin's
+/// curve sweep). An open sweep is [`sweep_open`].
 fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Ran, Land> {
     let translate = match get(p, "frame").as_str() {
         Some("follow") => false,
@@ -571,7 +572,8 @@ fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Ran, Land> {
     let mut segs = Vec::new();
     for side in crate::space::sides(get(p, "path"))? {
         let span = [side.interval.min(), side.interval.max()];
-        segs.extend(scx_paths::curve_segs(&side.curve, span).map_err(path_land)?);
+        let res = cx.doc.resolution();
+        segs.extend(scx_paths::curve_segs(&side.curve, span, res).map_err(path_land)?);
     }
     if get(p, "cap").as_bool() == Some(false) {
         return sweep_open(p, &segs, translate, cx);
