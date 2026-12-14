@@ -197,7 +197,7 @@ pub(super) fn section(
             sphere(k, plane, p0, tol, &mut found);
             Some(())
         }
-        Surface::Torus(k) => torus(k, &clip, n, p0, tol, &mut found),
+        Surface::Torus(k) => torus(k, &clip, n, p0, [tol, res.zone().mm()], &mut found),
         _ => None,
     };
     if solved.is_none() {
@@ -714,13 +714,13 @@ fn sphere(k: &Sphere, plane: &Plane, p0: Point3, tol: f64, found: &mut Found) {
 }
 
 /// A torus: circles across the axis, a touch on the tube's outside, meridians along it,
-/// else `General`.
+/// else `General`. `tol` is the tolerance, `zone` the resolution's zone.
 fn torus(
     k: &Torus,
     clip: &Clip<'_>,
     n: Vec3,
     p0: Point3,
-    tol: f64,
+    [tol, zone]: [f64; 2],
     found: &mut Found,
 ) -> Option<()> {
     let axes = Axes::new(k.frame(), k.sense());
@@ -755,11 +755,26 @@ fn torus(
     // the tube's `small` from the centre, touching once where the circle's point farthest
     // along `n` sends the tube out to it. The relative form there is definite (the tube's
     // curvature `1 / small` across, the parallel's `s / (big + small s)` along), so the
-    // touch is isolated. Cut deeper than `kappa tol^2 / 2` the loop about it is wider
-    // than the tolerance, a spiric oval (`General`) (73 §27).
+    // touch is isolated. A cut no deeper than `kappa tol^2 / 2` has its loop within the
+    // tolerance (73 §27). PF3553: a cut deeper than that and surely under the resolution
+    // (its depth plus the rounding of copies at the pair's coordinates below the zone) is
+    // one touch too, by the depth rule the sphere's cap is read by (module docs): the
+    // general path read the same lens as a touch at its loop's centroid, off the deepest
+    // point by up to `2e-4` (a cut `3e-6` deep), so on a seam of the torus no merged point
+    // held it and the union was refused `NonManifold`. A cut at the resolution or past it
+    // is a spiric oval (`General`) as before (12-10 (e): nothing at the resolution is
+    // removed). The touch is the deepest point exactly.
+    // perf: one rounding bound per tube-outside plane pair, no solve.
     let reach = s * big + small;
     let kappa = s / (big + small * s);
-    if s > 0.0 && reach - d.abs() <= 0.5 * kappa * tol * tol {
+    let depth = reach - d.abs();
+    let size = [axes.o, p0]
+        .iter()
+        .flat_map(|q| [q.x, q.y, q.z])
+        .fold(0.0_f64, |m, x| m.max(x.abs()))
+        + reach;
+    let under = depth + scx_num::tol::rounding_of_copies(size).mm() < zone;
+    if s > 0.0 && (depth <= 0.5 * kappa * tol * tol || (depth <= tol && under)) {
         let side = d.signum();
         let core = axes.vec(scale(e_r, side * big));
         found.touches.push(axes.o + core + n * (side * small));

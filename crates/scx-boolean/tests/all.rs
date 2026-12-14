@@ -146,6 +146,7 @@ mod tilted_film;
 mod tilted_touch_split;
 mod torus_run_on;
 mod torus_slab;
+mod torus_subres;
 mod torus_touch;
 mod touch_at_end;
 mod touch_lenses;
