@@ -11,7 +11,10 @@
 //!   none (a sphere, a torus or a NURBS face under any map it takes, a curve that keeps its
 //!   parameter): `S'(p(t)) = A S(p(t)) = A C(t) = C'(t)`. Otherwise a line in uv (every
 //!   planar line's and every ruling's pcurve, and a pole's segment) is mapped by the
-//!   `UvMap`, an affine map of uv that keeps the line a line and its parameter; any other
+//!   `UvMap`, an affine map of uv that keeps the line a line and its parameter; a conic,
+//!   angle line or wave, or NURBS pcurve is mapped by a diagonal `UvMap` as its kind allows
+//!   (`mapped`); an exact pcurve through a chart (`OnChart`, a traced edge's) is the moved
+//!   curve through the moved chart, its lift carried by the `UvMap` (row PF4213); any other
 //!   pcurve is made again by `pcurve_of` on the new curve and surface and moved by whole
 //!   periods to start where the `UvMap` takes the old one's start, so the loop keeps its
 //!   period window.
