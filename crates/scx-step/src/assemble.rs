@@ -2130,6 +2130,7 @@ impl<'a> Assembler<'a> {
                 &f.surface,
                 &mut records,
                 zone,
+                allowance,
                 &entity,
                 fit.budget,
                 fit.stop,
