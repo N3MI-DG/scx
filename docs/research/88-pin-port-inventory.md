@@ -115227,6 +115227,39 @@ The pin builds every case here with the wrong volume, e.g. legs 1 bar 2.5: 34.05
 
 sampled: none. retries: none. slow-downs: none on cases main builds (equal counts). The refused bar-400 cases spend 2.5-3x main's refusal before the next layer refuses. `lines_lens` costs two dot products per pair of lines joining the same two vertices at a traced plane-face vertex (`// perf:` line). solidcore bugs: none new (the pin's wrong volumes are the PF3414 entries). pin-shape: none.
 
+## PF4177 (tri-sliver-1) as built (12-14): the corner sliver of a wide triangle swept round a bend run
+
+PF4064's census left legs 1, bar 400 refused in the plain and mirrored frames (16 + 16, `CornerJoin(Defect(Trace{operand 1, face 4}))`). The triangle `[-w, 0], [w, 0], [0, 1.5]` at w = 400 has base corners 0.0037 rad sharp. A leg's end plane cuts the run's base 1.3e-3 from a corner, where the slanted side stands 4.7e-6 off the base. The merged vertex there holds both, so the corner between side and base is a sliver thinner than the resolution. It is gone (Brett 12-12): left out of the faces, recorded removed (`Removal::Collapsed`, its area and a volume bound) with a `FeatureRemoved` warning.
+
+- **`imprint::Build::fold_spurs`** (the PF4064 cause-2 layer). Where a face's loop writes two straight pieces of different operand edges as one draft edge, out and straight back (both of the triangle's edges at the corner lie along the other part's base, so both are written as its base edge), and the two pieces stand within the zone of each other (the most an end of one stands off the other's line), both uses leave the loop. Before, the walk took the spur for a lens and gave the section's half-edge twice.
+- **`build::drop_lenses`** (the next layer, operands the other way round). A kept face that is a lens of two straight edges between one pair of vertices, the edges standing within the zone of each other at both vertices, is taken out. Its two edges become one edge of the faces beside it, and those faces' pcurves are written again by projection (`Draft::write_pcurves_projecting`, the gap certified within the zone; a larger gap is a defect). Before, the triangle's floor and roof each kept the corner as a face of its own, and the side's edge was left with one face (`Defect(Build)`), or two one-face edges that `glue_twins` cannot join because their lines differ.
+- Not walked as a lens: the brief's other route (walk the spur as a collapsed lens) would keep geometry under the resolution, which the 12-12 rule removes.
+
+**Tests.** scx-boolean `corner_spur`: two prisms reproduce the corner (a triangle's corner on another prism's base, that prism's vertex 1.256e-3 along the base and 4.71e-6 under the side). Both operand orders (the spur path and the lens path), in place and turned and moved. Each union is checked against the closed-form volume (convex outlines: the areas less a Sutherland-Hodgman overlap), must be one solid, must record the removal with a warning, and must be Full-clean. scx-make `a_bend_run_swept_by_a_wide_triangle_leaves_its_corner_sliver_out`: legs 1, bar 400, every start both ways, at the piece and from its middle, in place and mirrored across x = 0. Each is exact against `swept_triangle_volume`, has 2 shells and a `Collapsed` removal record, and is Full-clean from the first piece. (`Made` carries no warnings, so the sweep test asserts only the record.)
+
+**Census** (sweep-tri-review-1's probe, not committed: legs 1, legs 6, V, U15; bars 2.5 to 400; every start and middle both ways; frames plain, mirrored, far, far mirrored, tilt; 3400 cases; base = main b856410c6). 0 cases worse. 32 newly built (legs 1, bar 400, plain 16/16 and mirrored 16/16, from 0/16 each), every one exact (1e-8 relative) and Full-clean with 2 shells. Every other outcome is unchanged except legs 1, bar 400, tilt (16): `Defect(Trace{operand 1, face 4})` is now `Defect(Build)` (a `PoleNotVertex` at finish, a later layer), still refused. The two unclean bodies (V, bar 9, far, rs3 and rs4: one undecided) are the same on main.
+
+Still refused (each also refused on main, not this sliver):
+- U15, bar 400, plain and mirrored (8 + 8): `NonManifold{Edge}`. Not the sliver: the run's section piece on a leg's end plane is folded onto the leg's base edge, which then has four fins. Two of them, that end plane and the run's lower front wall, leave the edge in one plane with no bend between them, and `Draft::radial_order` answers `Tied`. Building it needs a radial-order reading for that tie, or the section piece left off the base edge. Left to a new row.
+- Tilt at bar 400 (every case), far and far mirrored at bars 50 to 400: as PF4064 records.
+
+**Costs** (`instructions:u`, best of 3, one pinned core; scx: the test profile's opt level, op = run less a no-sweep run, start at piece 0, plain; pin 22ba5d37ce as in PF4064's table, not run again; M = millions). This host differs from PF4064's table, so compare within this table:
+
+| case | main | tip | pin |
+|---|---|---|---|
+| legs 1, bar 2.5 | 222 | 222 | 1703 |
+| U15, bar 2.5 | 242 | 242 | 732 |
+| legs 1, bar 4.5 | 258 | 258 | 912 |
+| legs 6, bar 4.5 | 246 | 246 | 670 |
+| V, bar 4.5 | 293 | 293 | 741 |
+| U15, bar 4.5 | 248 | 248 | 768 |
+| legs 1, bar 400 | 186 (refused) | 990 (built) | 2474 |
+| U15, bar 400 | 158 (refused) | 158 (refused) | 3590 |
+
+No added work where main already built (both new passes read only a two-use loop or face). legs 1, bar 400 now builds at 0.4 of the pin.
+
+retries: none. slow-downs: none. sampled: none (the projected pcurves' gaps are certified by `write_pcurves_projecting`'s interval search). solidcore bugs: none new (the pin's volumes on these cases are PF3414's entries). pin-shape: none.
+
 ## PF4162 as built (12-14, display-ladder-3): the display ladder's cut round, scoped as the pin scopes it
 
 PF4133 left call 24 on the PF3866 body at 7.3x the pin. A second whole pass made up about 40% of
