@@ -119157,6 +119157,87 @@ cut by it failed with Defect(Trace).
 
 retries: none. slow-downs: none on built cases; a refusal costs about 17M more than main's invalid
 build. sampled: none new. pin-shape: none. solidcore bugs: none new.
+
+## emboss-loop-1 as built (12-06, area-emboss-loop-1): PF4220, a wrapped slot chamfered as deep as the slot
+
+**Case.** `emboss_cylinder` on a cylinder of radius 22 and height 20 makes a stadium slot. Its
+lines are at s = +-0.5 for z in 6..8, and its half circles of radius 0.5 are about (0, 6) and
+(0, 8). The slot is sunk 0.2 with radial walls. Then an equal chamfer of 0.2 (`Section::Chord`)
+goes on its four floor edges. This is SolidCraft #28719's sleeve before its band is cut. Main
+refused it as `InsertError::Loop { face 10 }`.
+
+**Cause.** On a radial wall the chamfer's spine lies 0.2 off the wall and 0.2 off the floor, so
+it is at radius 22. On a straight wall its foot is therefore `22 - (22^2 - 0.2^2)^(1/2)` =
+9.091e-4 under the rim. That strip of wall is real. It tapers to nothing at each half circle's
+apex, where the rail touches the rim (PF3143's touch).
+
+The insert's whole reach was `vertex_reach(tol, bound)` = 9.83e-4. The bound was the largest of
+any span of any run, here one loose interior span at the apex of round end 9 (9.63e-4). The
+round ends' end spans are 6.74e-4, and the straight runs' are 1e-13. `reend` therefore
+collapsed the four upright edges between the straight and round walls: each new rail end was
+9.091e-4 from the rim's corner. The round walls became two-edge faces, and the rim got no
+pcurve on the round chamfer's net (`merge_edge`, `on_net_within` None): `Loop`.
+
+**Fix** (`scx-blend` `insert.rs`, new `Insert::end_apart`). `reend`'s collapse test, which asks
+whether a new rail end and the edge's far vertex are one point, now takes the rail end's own
+reach. That is PF2639's `Reach::Local`, from its run's bound at its parameter.
+- Against an unmoved vertex of the input body (exact to its own accuracy): the rail end's own
+  reach.
+- Against another locally reached end: the larger of the two, as `Reach::holds` already does.
+- Either way it is raised to the edge's recorded accuracy and capped at the whole reach
+  (`one_point_within`), so it is never wider than main's test. Where the edge's own accuracy
+  is wider than the whole reach (the corpora meet 4e-5 against 2e-5, 1152 times), the test is
+  main's `d <= reach` exactly (review fix, 12-14).
+- Against any other vertex: the whole reach, as on main.
+
+The foot test (`d <= reach`) and every other use of the whole reach are unchanged. There is no
+new constant, retry or tolerance.
+
+**Result.** The case builds with 14 faces, 27 edges and 16 vertices (12/23/14 before the rebase
+onto PF3143, whose split now cuts each round wall at its apex touch). Removed volume:
+- scx: 0.4218600060449.
+- Independent quadrature of the spine/chord model: 0.421860006046. Each straight-wall section is
+  exact. The round ends integrate the radius at which each radial line meets the chord surface
+  between the spine's feet. Two Gauss-Legendre orders agree to 1e-12.
+- Each straight wall's strip has area 2 x 9.0911e-4, its closed form, to 1e-12.
+
+The Full check list is empty. The undecided findings are:
+- The wrap's own SsiRefused and RadialOrder, present on the pocket before the chamfer.
+- 2 PcurveOffEdge (`[0, inf]`, Precision) and 2 Procedural, on the round ends' rails. Their
+  pcurves reach v = 0.19999999729 at the apex, and the wrapped wall's InVolume net box ends at
+  v = 0.1999999999999994. `pcurve_edge_gap` sees the enclosure leave the box, and then the
+  edge's face gap is asked and is Procedural.
+
+These four are row PF4228 (S, coordinator ruling 12-14), and the test asserts them so that it
+changes when PF4228 lands. Rebased onto main with PF3143's split (12-14), the case builds
+14/27/16 at the same volume, with the same four undecided; without this row it still refuses
+`Loop { face 10 }` there.
+
+**Pin** (22ba5d37ce, the engine's `solid.emboss` then `solid.chamfer` on the same sketch):
+- Builds 12/23/14 with validity empty, removing 0.421859683254. That is 3.2e-7 under the truth,
+  inside its tolerance, so it is not catalogued as a bug.
+- 0.2 - 1e-12 gives the same.
+- Chamfer 0.15: the pin removes 0.478537355353 and scx 0.4785377131 (unchanged by this branch; the same 3.6e-7 gap).
+
+**Census** (local): `fillets_corpus`, `bt_fillets`, `pin_tests_fillets`,
+`blend_replay` and `rig_corpus` progress all pass against their count files: no row moved.
+
+**Tests.** `scx-plastic` `tests/emboss_slot_chamfer.rs`,
+`a_wrapped_slot_takes_a_chamfer_as_deep_as_the_slot` (new). It asserts:
+- the build, with 14 faces, 27 edges and 16 vertices (PF3143's split);
+- the removed volume to 1e-12 of the cylinder;
+- the two straight strips' area to 1e-12;
+- the Full check's empty list;
+- the undecided findings, exactly 2 PcurveOffEdge and 2 Procedural (PF4228) beside the wrap's own.
+
+No pin test: the pin's own is the engine-level band cut (`cutting_revolved_band_with_debossed_pocket_chamfer_meeting_rim`),
+which needs PF3143's split to cut the band. Removed: none.
+
+Mapping: none (an scx route, the insert's reach; no pin function).
+
+Cost (instructions:u, op alone, best of 3): main 38.78G refused, tip 32.70G built, pin 11.81G built
+(docs/13). retries: none. slow-downs: SD row owed, the chamfer at 2.77x the pin (no slow-down from
+this change: built below main's refusal). sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF4226 as built (12-14, area-step-seam-2): a closed face whose seam vertex stands off the seam within the file's accuracy
 
 - Case: SolidCraft's Stealthchanger parts and spring (nine single-solid extracts: spring, stock5, stock6, zbbb x4, zmm x2) and the three rod repros. A closed face's seam vertex stands off the seam's ruling by more than the zone (1e-5) but within the file's stated accuracy: a cylinder 21 nm and 3.2 um off, a cylinder cut by an inclined plane 3.2 um off, a cone 0.75 um off, a cubic B-spline tube 0.13 to 0.4 um off. The rim at that vertex then runs the hair past the seam in the face's uv while the seam edge's uses end on it; scx refused `FaceWraps`, the pin imports each whole (volumes below agree to 1e-10 relative or better).
