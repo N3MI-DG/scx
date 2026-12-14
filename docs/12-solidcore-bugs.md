@@ -3705,3 +3705,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: the common part empty, named and recorded with a bound over the lens in both orders, every seam on the grid; the differences the operands (research 88, "PF4035 as built").
 - Evidence: research 88, "PF4035 as built".
 - Seen: pin 1dd23931a8.
+
+### `sweep-overlaps-itself`
+
+**A pin bug (the plain sweep): a section square to a path that comes back through the tube it swept is built in one piece, its walls through each other, and its volume counts the shared part twice.**
+
+- Input: a rectangle `w` by `h` square to a smooth open path of lines and arcs that turns past half a turn and runs back through what it swept: e.g. a 2 by 1 rectangle up a 10 line, three quarters of a turn of radius 5 about `+y`, then 10 back square across the first leg (and the same rectangle off its centre by `(1.5, 0.3)`); the near-U-turn family of PF4127 (an arc of 4 to 5.8 radians with a lead and/or a tail line).
+- Truth: the swept set. For the hook, Pappus less the block the crossing legs share once: `w h (l + t + 3 pi (rho - ox) / 2) - w^2 h` = 83.1239 (centred) and 68.9867 (offset). For the fuzz family, the swept set's volume sampled independently (6.4M jittered points tested against every section in closed form), e.g. 2698.9 +- 3.1, 1590.7 +- 1.9, 331.0 +- 1.4.
+- solidcore (22ba5d37ce, release probe of `kernel-solidcore::sweep`): builds without a refusal, record and SMLib checks pass, volume the plain Pappus sum: 87.1239 and 72.9867 for the hook, 2747.97, 1596.68 and 391.33 for the fuzz cases (the overlap counted twice).
+- scx: on main built Full-unclean (`FacesCross`); now sweeps the path in halves and unites them where the self-clearance guard does not prove the sections apart, Full clean at the truth (the hook to 1e-9, the fuzz cases within the sampler's error).
+- Evidence: research 88, "PF4127 as built (area-bend-axis-1)".
+- Seen: pin 22ba5d37ce.

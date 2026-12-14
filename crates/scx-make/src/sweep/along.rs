@@ -1723,6 +1723,23 @@ fn clear_of_itself(
     (drawn, hull, tips): (f64, &[Point3], &[Point3]),
     zone: f64,
 ) -> Result<(), MakeError> {
+    sections_apart(path, plane, first, (drawn, hull, tips), zone)?.map_err(MakeError::Refused)
+}
+
+/// [`clear_of_itself`]'s verdict as a value: `Ok(Err(MeetsItself))` for two parts of the
+/// path not proved apart, which the square plain route reads as its cue to sweep the path in
+/// halves and unite them (`ends::plain`, PF4127) rather than as a refusal.
+///
+/// # Errors
+///
+/// A [`Defect`] when a piece's station does not place or a helix piece.
+pub(super) fn sections_apart(
+    path: &Path,
+    plane: &Frame,
+    first: &Station,
+    (drawn, hull, tips): (f64, &[Point3], &[Point3]),
+    zone: f64,
+) -> Result<Result<(), Refusal>, MakeError> {
     let n0 = plane.z().as_vec();
     let reach = hull
         .iter()
@@ -1790,9 +1807,7 @@ fn clear_of_itself(
             Piece::Helix { .. } => return Err(MakeError::Defect(Defect::Interval)),
         }
     }
-    stretches
-        .clear_of_itself(&sections, zone)
-        .map_err(MakeError::Refused)
+    Ok(stretches.clear_of_itself(&sections, zone))
 }
 
 /// The sign (`1` or `-1`) of the rate at which `piece` carries each of the `points` (the

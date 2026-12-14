@@ -1,7 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! Whether a profile carried rigidly along a path keeps clear of itself where the path comes
 //! back near itself (PF2805): the guard of the oblique plain sweep, along lines and arcs
-//! (`along`, PF1046) and along a free-form path (`scx_paths::sweep_point_path`, PF2693).
+//! (`along`, PF1046) and along a free-form path (`scx_paths::sweep_point_path`, PF2693); and
+//! of the square plain sweep (`ends::plain`, PF4127), where a verdict of "not proved apart"
+//! sweeps the path in halves and unites them instead of refusing. There `a = 1` (the section
+//! square to the path) and the walls' axis rules (`TightArc`, module `bent`) hold each piece
+//! unfolded, as the fold rules do for an oblique one.
 //!
 //! The fold rules (`along`'s `crosses_one_way`, `scx_paths`' bend rule read through the
 //! lean) prove each wall crosses its carried plane one way: locally the sections stack and do

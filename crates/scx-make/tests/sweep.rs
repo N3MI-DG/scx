@@ -7291,3 +7291,141 @@ fn a_bar_round_a_sector_whose_boxes_take_no_lead_keeps_the_boxes_from_any_start(
         }
     }
 }
+
+/// The Full check of `b` finds nothing and leaves nothing undecided, one solid.
+#[track_caller]
+fn full_clean(b: &Brep) {
+    let r = scx_check::check(b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
+    assert!(r.list.is_empty() && r.undecided.is_empty(), "{r:?}");
+    assert_eq!(r.class, scx_check::Class::Solid);
+}
+
+/// Line `[0, 0, 0] -> [0, 0, l]` up `+z`, three quarters of a turn of radius `rho` about
+/// `+y` round `[rho, 0, l]` to `[rho, 0, l - rho]` heading `-x`, then `t` along `-x`: the last
+/// leg runs back square across the first at height `l - rho`.
+fn hook(l: f64, rho: f64, t: f64) -> Vec<Piece> {
+    vec![
+        line(Point3::ORIGIN, p3(0.0, 0.0, l)),
+        Piece::Arc {
+            centre: p3(rho, 0.0, l),
+            axis: unit(0.0, 1.0, 0.0),
+            start: p3(0.0, 0.0, l),
+            angle: 3.0 * FRAC_PI_2,
+        },
+        line(p3(rho, 0.0, l - rho), p3(rho - t, 0.0, l - rho)),
+    ]
+}
+
+/// PF4127: a square section carried round three quarters of a turn and back across the leg
+/// it set out along sweeps that leg twice where the legs cross. The path is swept in halves
+/// and united (the self-clearance guard does not prove its sections apart, `ends::plain`),
+/// so the body is the swept set: the legs and the bend by Pappus, less the block the legs
+/// share once (`w` by `w` by `h`, the legs square to each other). The pin (22ba5d37ce)
+/// builds the walls through each other, its volume the plain sum `w h (l + t + 3 pi rho / 2)`
+/// (`docs/12` `sweep-overlaps-itself`); main built them too, Full finding `FacesCross`.
+#[test]
+fn a_section_carried_back_across_its_own_leg_sweeps_the_swept_set() {
+    for (ox, oy) in [(0.0, 0.0), (1.5, 0.3)] {
+        let (w, h, rho, l, t) = (2.0, 1.0, 5.0, 10.0, 10.0);
+        let rect = polygon(&[
+            [ox - w / 2.0, oy - h / 2.0],
+            [ox + w / 2.0, oy - h / 2.0],
+            [ox + w / 2.0, oy + h / 2.0],
+            [ox - w / 2.0, oy + h / 2.0],
+        ]);
+        let (b, _) = make(&[rect], &hook(l, rho, t));
+        full_clean(&b);
+        // the bend's centroid runs `rho - ox` from its axis (the profile's +x faces it)
+        let want = w * h * (l + t + 3.0 * FRAC_PI_2 * (rho - ox)) - w * w * h;
+        let m = measure_to(&b, 1e-10).unwrap();
+        assert_within(m.volume, m.error.volume, want, "volume");
+    }
+}
+
+/// Fuzz-derived (PF4127, the near-U-turn family): a rectangle square to a path in the `xy`
+/// plane (a lead up `+y` to the origin, an arc about `-z` round `[r, 0, 0]`, a tail along
+/// its end's tangent) that turns past half a turn and comes back through what it swept. Each
+/// built Full-unclean (`FacesCross`) on main and builds Full clean now, short of the pin's
+/// plain sum (the overlap removed) and at the swept set's volume sampled independently
+/// (6.4M jittered grid points tested against every section in closed form; `want` and its
+/// standard error from that sampler, held to four of them).
+#[test]
+fn near_u_turns_that_come_back_through_their_own_tube_sweep_the_swept_set() {
+    // (r, w, h, (ox, oy), lead, angle, tail, sampled volume, its standard error)
+    let cases = [
+        (
+            5.402,
+            8.915,
+            5.878,
+            (-2.603, 0.974),
+            9.653,
+            5.345,
+            0.0,
+            2698.9434,
+            3.1491,
+        ),
+        (
+            6.000,
+            6.809,
+            6.377,
+            (0.044, -3.189),
+            0.0,
+            5.725,
+            2.674,
+            1590.7438,
+            1.8872,
+        ),
+        (
+            8.237,
+            2.839,
+            6.013,
+            (5.571, 3.721),
+            4.190,
+            5.389,
+            4.367,
+            331.0270,
+            1.4400,
+        ),
+    ];
+    for (r, w, h, (ox, oy), lead, angle, tail, sampled, se) in cases {
+        let mut pieces = Vec::new();
+        if lead > 0.0 {
+            pieces.push(line(p3(0.0, -lead, 0.0), Point3::ORIGIN));
+        }
+        pieces.push(Piece::Arc {
+            centre: p3(r, 0.0, 0.0),
+            axis: unit(0.0, 0.0, -1.0),
+            start: Point3::ORIGIN,
+            angle,
+        });
+        if tail > 0.0 {
+            let (s, c) = fmath::sin_cos(angle);
+            let end = p3(r - r * c, r * s, 0.0);
+            pieces.push(line(end, end + Vec3::new(s, c, 0.0) * tail));
+        }
+        let frame = Frame::new(p3(0.0, -lead, 0.0), Vec3::Y, Vec3::X).unwrap();
+        let rect = polygon(&[
+            [ox - w / 2.0, oy - h / 2.0],
+            [ox + w / 2.0, oy - h / 2.0],
+            [ox + w / 2.0, oy + h / 2.0],
+            [ox - w / 2.0, oy + h / 2.0],
+        ]);
+        let b = sweep(
+            &region(&[rect]),
+            &frame,
+            &path(&pieces),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
+        full_clean(&b);
+        let v = measure(&b).volume;
+        let pappus = w * h * (lead + tail + angle * (r - ox));
+        assert!(v < pappus * (1.0 - 1e-6), "{v} vs the plain sum {pappus}");
+        assert!(
+            (v - sampled).abs() <= 4.0 * se,
+            "{v} vs sampled {sampled} +- {se}"
+        );
+    }
+}

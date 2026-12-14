@@ -145,12 +145,20 @@ fn a_sweep_ending_back_to_back_on_its_start_bounds_one_solid() {
 }
 
 #[test]
-fn a_sweep_whose_ends_lie_apart_in_one_plane_is_swept_in_one_piece() {
+fn a_sweep_whose_ends_lie_apart_in_one_plane_keeps_both_caps_whole() {
     // The triangle 0.2 across: the ends lie in one plane 0.02 apart and share nothing, so
-    // nothing is joined: six walls and two caps.
-    let (b, _) = corner_swept_round_the_strip(1, 0.2).unwrap();
-    assert_eq!(b.faces().len(), 8);
+    // nothing is joined: each cap is the whole triangle. The path turns a whole turn and the
+    // self-clearance guard cannot part two sections in one plane (PF4127), so it is swept in
+    // halves and united: the two half circles' plane walls (the leg square to the axis) meet
+    // in one plane at the joint and are one face, six walls in five faces and two caps.
+    let (b, faces) = corner_swept_round_the_strip(1, 0.2).unwrap();
     sound(&b);
+    assert_eq!(b.faces().len(), 7);
+    for cap in [&faces.start, &faces.end] {
+        assert_eq!(cap.len(), 1);
+        let f = cap.first().copied().unwrap();
+        assert!(matches!(b.face(f).unwrap().surface(), Surface::Plane(_)));
+    }
     close(
         measure(&b).volume,
         PI * (0.5 * 0.2 * 0.7) * ((1.25 - 0.2 / 3.0) + (1.14 - 0.2 / 3.0)),
