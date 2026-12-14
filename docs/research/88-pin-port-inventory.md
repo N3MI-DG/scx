@@ -120272,3 +120272,53 @@ The pin cannot read scx records, so its op cost on these operands is not measure
 - retries: none. slow-downs: boolean +0.016% on the repro (measured); the added pass runs only for points PF4150 records on. sampled: none. pin-shape: none. solidcore bugs: none.
 - Other checks: scx-boolean 1384 tests pass; clippy scx-boolean scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
 
+
+## ph2-ssi-march slice 1 as built (12-14, area-ph2-ssi-march): undecided piece pairs searched from their middles (Sample arm)
+
+**Cause.** Where the general intersector's survey left pairs of pieces undecided (`PiecePair::unresolved`),
+`moved` refused `SsiError::Unresolved` after its sampled fallbacks (algebraic, rim curves, tangent) found
+nothing. The pin never refuses there: `find_interior_curves_from_node_pairs` Newton-solves every leaf pair
+not near a found curve from its middles and traces from where it lands (`trace_curve_with`); pairs whose
+solve finds nothing hold no curve.
+
+**Fix.** A last arm in `moved`'s sampled chain, `general::searched`: on `Unresolved` only, the survey is built
+again in the march's operand order and `settled` runs with its search (the plans traced as `marched` traces
+them, the undecided pairs set aside and searched from their middles by `interior::start`, the march seeded
+there). The march's spans stay certified (`Rule::CERTIFIED`); what is sampled is that a searched pair holds
+no curve, or only the one seeded: the answer owes `Owed::InteriorStart` (existing code, pin method
+`find_interior_curves_from_node_pairs`). Shared rims, a survey or march refusal, or no search made keep the
+caller's refusal. Arms: pending (the Prove arm still refuses). No new constants or tolerances.
+
+**Rows.**
+- PF3638 improved: the stadium sweep with a disc of radius 2.5 built from 0 of 10 starts on main, now 8
+  (each piece's end) Full clean, Solid, at 620.2973730119825 (closed form; the pin 620.2973730119826). From
+  a stretch's middle (fmid, rmid) the search seeds a point by the end's axis whose certified march stalls
+  (step 9.16e-6): a tangent contact the pin would make a one-point curve (`trace_curve_with`); still refused.
+- PF4230 improved (plain frame): the circle past a lone bend's axis, quarter and three-quarter turns, built at
+  e 5e-5, 1e-4, 3e-4 (main refused `CornerJoin(SsiPair { Procedural, Procedural, Unresolved })` at all of
+  them), Full no finding, volumes within 2.5e-10 relative of the swept truth. From e 1e-4 the Full check's
+  certified crossing test leaves the walls' pair undecided (`SsiRefused`, one). e 1.4e-5 and 2e-5 move from
+  `SsiPair` to `Nurbs { Imprint }`. The turned and far frames refuse `Nurbs { EdgeSurface }` on main and
+  branch alike (another cause).
+- PF3963 untouched: torus/sphere band, 4 of 20 grid points still refuse (`settled` -> Untraced by the valley
+  test at three; the march stalls at off 0, dr 1e-5). The fallback adds 0.7-5 s before the same refusal there.
+- PF3707 untouched: the refusal comes from the rim-stretch touch rule earlier in `moved` (PF3593), before
+  this arm.
+
+**Costs** (instructions:u, debug assertions off, one start f0). Bodies main already builds never reach the
+arm: R 3.0 4.117e10 main, 4.125e10 branch (noise). R 2.5: main refuses at 6.03e9; branch builds at 6.15e10;
+the pin builds it at 9.32e9 (R 3.0: 7.75e9). The arm's own share of the build's samples is under 1%; the
+rest is the sweep's own cost, the same ratio to the pin as R 3.0 on main.
+
+- Tests: added `a_smaller_full_disc_round_a_tight_stadium_sweeps_from_each_pieces_end` (scx-make
+  sweep_stadium: 8 starts, volume to the closed form `stadium_volume`, checked against the pin's number) and
+  `a_circle_past_a_lone_bends_axis_sweeps_a_quarter_and_three_quarters_round` (scx-make sweep: plain frame,
+  3 offsets x 2 turns, Full no finding, at most one undecided, volume to 1e-9). Both fail on main.
+
+**CI round.** Two existing tests met new builds where main refused, each at the truth with the Full check's
+certified crossing test leaving a wall pair `Unresolved` (`SsiRefused`): the far frame's half turn R100 r5
+past by 1.2e-5 and 2e-5 in `a_circle_past_a_lone_bend_s_axis_either_side_of_the_zone` (volume 1233.6975892548
+vs truth 1233.6975892549), and the chain of short walls r 0.3 n 2 s 0.09 k 0.49 R 50 in
+`a_chain_of_short_walls_shares_the_bound_along_it` (main refused `SsiPair`; off 1.354955106081 vs closed form
+1.354955106081). Both tests now accept that undecided (and only it) on those builds; the volumes are still
+asserted. The undecided pairs are the check's to decide (with PF3113's procedural pairs).
