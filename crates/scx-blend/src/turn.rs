@@ -4188,23 +4188,49 @@ pub(crate) fn first_meeting(
     stop: &Stop,
 ) -> Result<Option<(f64, Point3, bool)>, CornerError> {
     let hits = scx_surface::intersect_curve(curve, &over, cut.0, &cut.1, res, budget, stop)
-        .map_err(|e| match e {
-            SurfaceError::Exhausted(x) => CornerError::Exhausted(x),
-            SurfaceError::Stopped => CornerError::Stopped,
-            _ => CornerError::Shape,
-        })?;
+        .map_err(meeting_refused)?;
+    Ok(first_of(hits, from))
+}
+
+/// The refusal of a rail's meeting search ([`first_meeting`]): the budget's, the stop's, else
+/// [`CornerError::Shape`].
+fn meeting_refused(e: SurfaceError) -> CornerError {
+    match e {
+        SurfaceError::Exhausted(x) => CornerError::Exhausted(x),
+        SurfaceError::Stopped => CornerError::Stopped,
+        _ => CornerError::Shape,
+    }
+}
+
+/// Of a rail's meetings `hits` with a face, the one nearest its `from` end and whether it is
+/// the only one; `None` where there is none or the rail runs along the face.
+fn first_of(hits: Vec<CurveSurfaceHit>, from: f64) -> Option<Meeting> {
     let once = hits.len() == 1;
-    let mut first: Option<(f64, Point3, bool)> = None;
+    let mut first: Option<Meeting> = None;
     for h in hits {
         let CurveSurfaceHit::Point { t, point, .. } = h else {
-            return Ok(None);
+            return None;
         };
         if first.is_none_or(|(u, ..)| (t - from).abs() < (u - from).abs()) {
             first = Some((t, point, once));
         }
     }
-    Ok(first)
+    first
 }
+
+/// A rail's meeting nearest its `from` end ([`first_meeting`]): the rail's parameter, the
+/// point, and whether it is the only meeting.
+type Meeting = (f64, Point3, bool);
+
+/// A rail's meeting with a face, as [`first_meeting`] asks it: the rail's curve, its run, the
+/// end it is read from, the face's surface and box.
+type MeetAsk<'a> = (
+    &'a Curve,
+    Extent1d,
+    f64,
+    (&'a Surface, Extent2d),
+    Resolution,
+);
 
 /// Solves the turn at `v` of an analytic chamfer and a net that share no support, `[a, b]`
 /// ([`stepped`], row `PF528`; the pin's `calc_rail_limited_fillet_pair`, `fillet_geom/p5.rs`),
@@ -4256,6 +4282,7 @@ pub(crate) fn stepped_mitre(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
+    proofs: Proofs,
 ) -> Result<(), CornerError> {
     let (at_e, at_n) = split_of(body, all, v, [a, b], res)?;
     let (fe, fn_) = (face(all, at_e)?, face(all, at_n)?);
@@ -4344,19 +4371,29 @@ pub(crate) fn stepped_mitre(
     // the net's rail on the plane, back to the chamfer
     let start = end(&n_plane, at_n.2);
     let own = e_own.curve.point(end(&e_own, at_e.2));
+    // the decision site StepRailMeet (row PF3833): under Prove and Defer every meeting is
+    // isolated (`first_meeting`); under Sample they are found as the pin's
+    // `rail_crossing_nearest` finds them, by its global solver's seeds and Newton, the mark
+    // recorded on the seam rib below. A meeting either arm misses refuses the turn alike.
     // perf: row PF3781, F21: the net's rail on F20's chamfer face meets the kept round a few
     // mrad from tangent (the chamfer folds by 6.7e-3 rad at the rib), and the proved meeting
-    // there is most of F21's build; declared as a slow-down
-    let (tq, q, _) = first_meeting(
-        &n_plane.curve,
-        n_plane.over,
-        start,
-        chamfer,
-        res,
-        budget,
-        stop,
-    )?
-    .ok_or_else(|| apart(n_plane.curve.point(start), own))?;
+    // there is most of F21's build under Prove and Defer (tier L, the Prove path); under Sample
+    // F21's op is about the pin's (PF3833)
+    let mut met_by = None;
+    let ask: MeetAsk<'_> = (&n_plane.curve, n_plane.over, start, chamfer, res);
+    let (tq, q, _) = proofs
+        .fork_decision(
+            DecisionSite::StepRailMeet,
+            &mut (&mut *budget, stop),
+            ask,
+            |run, (c, over, from, cut, res)| {
+                Ok(first_meeting(c, over, from, cut, res, run.0, run.1))
+            },
+            |run, lic, ask| sampled::first_meeting(lic, ask, run.0, run.1),
+        )
+        .unwrap_or_else(|never: core::convert::Infallible| match never {})
+        .settle_with(|mark| met_by = Some(mark.site().basis()))?
+        .ok_or_else(|| apart(n_plane.curve.point(start), own))?;
     // the analytic chamfer's cut by the side face, from there to its own rail's end
     let side_face = body.face(n_plane.face).ok_or(CornerError::Faces)?;
     let side = side_face.surface().clone();
@@ -4404,6 +4441,14 @@ pub(crate) fn stepped_mitre(
         (m.curve, m.over, Some((on_c, on_side, rec)))
     };
     let (m, sampled) = march_rounds([fe, fn_], [p, q], reach, res, budget, stop)?;
+    // the seam ends at `q`: where the sampled arm placed it, its record is that decision's too
+    let sampled = match met_by {
+        Some(basis) => Arc::new(Recorded {
+            acc: sampled.acc,
+            basis: sampled.basis.join(basis),
+        }),
+        None => sampled,
+    };
     let [on_e, on_n] = m.on;
     let seam = |on_blend: Curve2| Rib {
         grown: None,

@@ -108028,6 +108028,49 @@ union of the two rounds' removals), not the pin's one-section Join and not a piv
 - retries: none new (the last close is RD53's existing declared one, Owed::ScxRetry, now
   reaching F21's far end). sampled: none. solidcore bugs: the pin's F21 corner (above).
   pin-shape: none.
+## PF3833 as built (12-14, f21-perf-1): F21 under Sample meets the rail as the pin seeds it
+
+PF3781 left F21 at 90x the pin. Profiled (perf, frame pointers, release, F20 under Defer then
+F21 alone from the saved body): under Sample, 51% of the op was `turn::first_meeting` in
+`stepped_mitre`, the certified curve-surface search for where the net's rail on F20's chamfer
+face meets the kept round (`q`), a few mrad from tangent. The rest is the plan (21%, most of it
+`trace_links`), `geom::build` (9%), the sampled band cuts (7%), the marches (6%).
+
+- **Site.** `DecisionSite::StepRailMeet` (Owed 213, decision; pin
+  `fillet_geom::p4::rail_crossing_nearest`, which meets the rail with
+  `Surface::global_curve_intersect`). Prove and Defer: the certified search, unchanged. Sample:
+  the seeds and Newton of PF3756 (`nurbs_hits::seeded`) through the new
+  `scx_surface::intersect_curve_seeded`, one licence for both the coincidence check's middle
+  foot and the meetings (the pin's one call); the meeting nearest the rail's end, as before.
+  The seam rib's record joins the `Decided { StepRailMeet }` mark. `p` (the rails' crossing
+  where the kept face is not on the shared support) and the other `first_meeting` callers stay
+  certified: not on F21's path or in the profile.
+- **Result.** Sample: 46 faces, removed 54.522368702 (truth 54.52236 +- 3.1e-5), the same
+  body as before the change; both creases `Decided { StepRailMeet }`. Prove/Defer bodies
+  unchanged (`f21_rounds_the_chamfers_inner_rim_with_creases` passes as before).
+- **Cost** (instructions:u, release, one core, op = F21 alone from F20's saved body minus the
+  load-only run; pin ba1011fe0d, its F20 matching scx's, one call per process):
+
+| F21 op | before | after | pin |
+|---|---|---|---|
+| Sample | 11.52G | 5.46G | 5.70G |
+| Defer | 308.2G | 308.2G | - |
+| Prove | 308.2G | 308.2G | - |
+
+  Box corner fillet (30x20x10, three edges at a corner, r 2), whole run under Sample:
+  18.07M before and after (load-only 2.52M). Prove and Defer at F21 stay 54x the pin: the
+  certified meeting and the certified TurnNet; with the sampled path in place that is tier L
+  (the Prove path), with PF3883.
+- **Seen, not this row.** Under Sample, F21's Full check finds `SurfaceFlaw { face 56, Folds,
+  Sampled { SurfaceHealth } }`, before and after this change (Prove and Defer: clean).
+- **Tests.** `hell_rim_chamfer::f21_under_sample_meets_the_rail_as_the_pin_seeds_it` (the
+  site's twin): F20 under Prove (under Sample it refuses `TooLarge` on this main, PF4025),
+  F21 under Sample, 46 faces, removal within the truth's bar, both creases carry the mark. No
+  test removed.
+- retries: none. slow-downs: none new; the `// perf:` at `stepped_mitre` now names the Prove
+  and Defer cost only. sampled: StepRailMeet (prove + sample arms). solidcore bugs:
+  `rim-rounds-corner-joined-low` (docs/12, the pin's F21 corner 3.9e-4 low). pin-shape: none.
+
 ## PF3842 as built (12-13, merge-pcurve-1): the blend's join writer resolves gaps under the op's proofs
 
 pt-a424 (one fillet) cost 21.9G under Sample against 4.56G under Prove. Nearly all of the gap was `Draft::write_pcurves` from `scx_blend::made_merge::across_shared_nets`: the sampled nets give joined edges of many knots (two of 293 knots on a424) whose near-form gap to their faces (`BoundSite::PcurveEdgeGap`, Owed 179) the exact writer resolved with the certified interval search, about 115 ms a time, 4 times each (2 faces, 2 joins). The cause was `Mode::Exact`: it hard-coded `Proofs::Prove`, so the writer took the certified arm under every mode, though the site's fork has a Sample arm that reads the seen gap. Not a repeated re-resolve: the pass writes 20 faces, and keeping resolved uses across it alone gave 1.5%.
