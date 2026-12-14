@@ -40,7 +40,7 @@ use core::fmt;
 
 use scx_bodyq::outward_plane;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean, boolean_all};
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Report};
 use scx_brep::{Brep, Region};
 use scx_check::ContractError;
 use scx_make::{MakeError, block};
@@ -621,13 +621,15 @@ fn cut(
     let boolean_fail = |e| fail(Stage::Boolean, FingerCause::Boolean(e));
     let Tools { plain, clipped, .. } = tools;
     let mut all = plain;
-    let mut work = 0u64;
+    let mut steps = Report::empty(0);
     if let Some((head, rest)) = clipped.split_first() {
         let rest: Vec<&Brep> = rest.iter().collect();
         let united = boolean_all(head, &rest, BooleanOp::Union, cx).map_err(boolean_fail)?;
         let within =
             boolean(overlap, &united.body, BooleanOp::Intersect, cx).map_err(boolean_fail)?;
-        work = united.report.work.saturating_add(within.report.work);
+        // The tools' union and clip are steps: their warnings are kept, not only their work
+        // (PF3563).
+        steps = united.report.then(within.report);
         if within.body.regions().any(Region::is_solid) {
             all.push(within.body);
         }
@@ -640,6 +642,6 @@ fn cut(
     if done.changes.is_empty() {
         return Err(fail(Stage::Boolean, FingerCause::Misses(plate)));
     }
-    done.report.work = done.report.work.saturating_add(work);
+    done.report = steps.then(done.report);
     prove(body, done, cx).map_err(|e| fail(Stage::Contract, FingerCause::Contract(plate, e)))
 }

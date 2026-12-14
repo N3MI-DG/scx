@@ -30,11 +30,12 @@ impl Held<'_> {
 }
 
 /// What one fold made: the body, the last step's changes (none for a lone operand) and the
-/// work of every step so far.
+/// reports of every step so far, composed ([`Report::then`]): each step's warnings and raises
+/// kept, its work added (row PF3563).
 struct Folded<'a> {
     body: Held<'a>,
     changes: Option<Changes>,
-    work: u64,
+    report: Report<NoItems>,
 }
 
 /// The Boolean `op` over `first` and `rest`, in the order given.
@@ -52,6 +53,11 @@ struct Folded<'a> {
 /// step is given what the earlier steps left, and the report's work is their sum. The body is
 /// built in `first.edit()` when `rest` is empty and otherwise in the final step's left
 /// operand.
+///
+/// **Report**: every step's, composed ([`Report::then`]): each warning and raise a step
+/// reports is kept (a crevice a step closes warns `FeatureRemoved` as the single Boolean does,
+/// row PF3563), and the work is their sum. A step before the last names the entities of its
+/// own body or draft, as a chain of single Booleans would.
 ///
 /// **Changes** describe the final step only, against the body of its left operand (the fold
 /// of the leading operands); the lineage of the earlier steps is not composed. For lineage
@@ -142,7 +148,7 @@ pub(crate) fn folded(
 ) -> Result<Done<NoItems>, BooleanError> {
     let folded = if op == BooleanOp::Subtract && !rest.is_empty() {
         let tools = fold(rest, BooleanOp::Union, limit, cx)?;
-        join(&fold(&[first], op, limit, cx)?, &tools, op, limit, cx)?
+        join(fold(&[first], op, limit, cx)?, tools, op, limit, cx)?
     } else {
         let all: Vec<&Brep> = core::iter::once(first)
             .chain(rest.iter().copied())
@@ -152,7 +158,7 @@ pub(crate) fn folded(
     let Folded {
         body,
         changes,
-        work,
+        report,
     } = folded;
     let (body, changes) = match (body, changes) {
         (Held::Made(b), Some(c)) => (b, c),
@@ -162,7 +168,7 @@ pub(crate) fn folded(
             .finish(cx.doc)
             .map_err(|_| build_defect())?,
     };
-    Ok(Done::new(body, changes, Report::empty(work)))
+    Ok(Done::new(body, changes, report))
 }
 
 const fn build_defect() -> BooleanError {
@@ -285,13 +291,18 @@ pub(crate) fn composed(
     prove: bool,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<NoItems>, Option<CrossProof>), BooleanError> {
-    let mut work = 0_u64;
+    let mut report = Report::empty(0);
     let mut unions = Vec::with_capacity(split.groups.len());
     for group in &split.groups {
         let tools: Vec<&Brep> = group.iter().map(|&(_, t)| t).collect();
-        let done = fold(&tools, BooleanOp::Union, limit.saturating_sub(work), cx)
-            .map_err(|e| relimit(e, limit))?;
-        work = work.saturating_add(done.work);
+        let done = fold(
+            &tools,
+            BooleanOp::Union,
+            limit.saturating_sub(report.work),
+            cx,
+        )
+        .map_err(|e| relimit(e, limit))?;
+        report.extend(done.report);
         unions.push(done.body);
     }
     let mut parts = split.apart.clone();
@@ -300,14 +311,14 @@ pub(crate) fn composed(
     let tools = if let [one] = parts.as_slice() {
         *one
     } else {
-        work = work.saturating_add(copied(&parts));
-        if work > limit {
+        report = report.plus_work(copied(&parts));
+        if report.work > limit {
             return Err(BooleanError::Exhausted { limit });
         }
         built = compose(&parts, cx)?;
         &built
     };
-    let settings = cx.settings.with_budget(limit.saturating_sub(work));
+    let settings = cx.settings.with_budget(limit.saturating_sub(report.work));
     let done = {
         let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
         if prove {
@@ -319,9 +330,8 @@ pub(crate) fn composed(
         }
     };
     let (done, proof) = done.map_err(|e| relimit(e, limit))?;
-    let work = work.saturating_add(done.report.work);
     Ok((
-        Done::new(done.body, done.changes, Report::empty(work)),
+        Done::new(done.body, done.changes, report.then(done.report)),
         proof,
     ))
 }
@@ -437,24 +447,25 @@ fn fold<'a>(
         return Ok(Folded {
             body: Held::Operand(one),
             changes: None,
-            work: 0,
+            report: Report::empty(0),
         });
     }
     let (l, r) = operands.split_at(operands.len().div_ceil(2));
     let left = fold(l, op, limit, cx)?;
     let right = fold(r, op, limit, cx)?;
-    join(&left, &right, op, limit, cx)
+    join(left, right, op, limit, cx)
 }
 
-/// One step: `left` op `right`, given what the work so far leaves of the budget.
+/// One step: `left` op `right`, given what the work so far leaves of the budget. The step's
+/// report follows the two folds' ([`Report::then`]).
 fn join<'a>(
-    left: &Folded<'a>,
-    right: &Folded<'a>,
+    left: Folded<'a>,
+    right: Folded<'a>,
     op: BooleanOp,
     limit: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Folded<'a>, BooleanError> {
-    let before = left.work.saturating_add(right.work);
+    let before = left.report.work.saturating_add(right.report.work);
     let settings = cx.settings.with_budget(limit.saturating_sub(before));
     let done = {
         let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
@@ -464,8 +475,9 @@ fn join<'a>(
         BooleanError::Exhausted { .. } => BooleanError::Exhausted { limit },
         other => other,
     })?;
+    let report = left.report.then(right.report).then(done.report);
     Ok(Folded {
-        work: before.saturating_add(done.report.work),
+        report,
         changes: Some(done.changes),
         body: Held::Made(done.body),
     })

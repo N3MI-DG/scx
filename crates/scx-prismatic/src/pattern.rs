@@ -775,7 +775,8 @@ pub fn pattern(
             let united = boolean_all(first, rest, BooleanOp::Union, cx).map_err(boolean_fail)?;
             let mut joined =
                 boolean(body, &united.body, BooleanOp::Union, cx).map_err(boolean_fail)?;
-            joined.report.work = joined.report.work.saturating_add(united.report.work);
+            // The tools' union is a step: its warnings are kept, not only its work (PF3563).
+            joined.report = united.report.then(joined.report);
             joined
         }
     };
