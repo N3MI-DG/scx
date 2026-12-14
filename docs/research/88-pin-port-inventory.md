@@ -115694,3 +115694,61 @@ Tests:
   crossed lean is now asserted to read no touch line in either order, by the drift gate. A
   1e-6 crossed lean keeps the one-line check. This is on purpose.
 - none removed.
+
+## PF4073 as built (12-14, sliver-check-fix-1): the edge turning round its bend in under a least piece
+
+T-4812's Fillet3 (round 2 on eight rim edges of a sliver cut) built under every mode, but under
+Sample `check_edit` took 941 s at Feature and 1,011 s at Full and reported three findings: the
+round on rim edge 57 folded (`SurfaceFlaw ... Folds`), with a 5 µm hairpin in its net.
+
+Cause: the edge's radius of curvature falls to about 1e-3 over a stretch about 2e-5 long
+(t 14.26165-14.26167 of a 29.955 run). There the centre lies far outside the bend:
+`φ = κ (x - c) · N` is -580 to -1,160, so the centre runs along the edge's planes at `1 - φ`
+times the edge's speed. The two probes beside the stretch read φ 0.37 and -0.43, under 1, so
+`planes_may_fold` kept the edge's own route. Under Prove no piece of that stretch is proved
+(the least piece is 1/65536 of the run, 4.6e-4, over twenty times the stretch), so row PF2688
+takes the centre route and the result is clean. Under Sample (`pieces` false, Newton knots,
+row PF3872) only the probes decide, and the net fitted in the edge's parameter cannot carry
+the centre's whole turn round the bend inside one knot span.
+
+The review round's rule (fold where φ ≥ 1 at either foot) is dropped: the planes do not fold
+there. The criterion as built (`planes_may_fold`): a probe between two crossings of `κ far`
+also takes the centre route when φ ≤ -1 there and the stretch between the crossings is shorter
+than the least piece, `LEAST_PIECE * (b - a)`. That is the condition under which Prove proves
+no piece and takes the centre route, so Sample now makes Prove's choice on it. A crossing probe
+(φ at most 1 in size there) and any stretch of a piece or longer keep the edge's route as
+before. The `κ near` undo is unchanged.
+
+An absolute rule (|φ| ≥ 1 anywhere) was tried and rejected: under Sample it moved 11 more
+decisions (φ -1.05 to -1.2 over long stretches) and raised work, for example
+4143-fillet-notch-rim-on-bspline-ramp#3 from 24,041 to 150,085 and pt-78afc52a6ea9eac8#0 from
+4,348 to 37,475, with no count change.
+
+Census, rule as built against main (same base), fillets corpus, pin fillet tests, bt fillets,
+blend replay and rig, under Sample, Prove and Defer: every count and outcome file identical.
+No probe in the census takes the new arm. FOLDFLIP (φ -2.45, near 8.52, far 8.55, run
+[0, 0.2605]) has a stretch of 0.26 against a least piece of 4e-6 and keeps the edge route, as
+on main.
+
+Fillet3 on the captured base (server-class host; `instructions:u` op less load, P-core):
+
+| mode | op main | op tip | Feature main | Feature tip | Full main | Full tip |
+|---|---|---|---|---|---|---|
+| Sample | 13.40G | 13.01G | 941 s, 3 findings | 0.27 s, clean | 1,011 s, 3 findings | 8.1 s, 0 findings, 5 undecided |
+| Prove | 54.19G | 54.17G | 0.64 s | 0.66 s | 10.5 s, 2 undecided | 12.1 s, 2 undecided |
+| Defer | 32.41G | 32.40G | 0.26 s | 0.27 s | 6.4 s, 4 undecided | 6.5 s, 4 undecided |
+| pin 22ba5d37ce | 68.58G (from STEP) | | `check(All)` 0.16-0.19 s, valid (busy host) | | | |
+
+The pin reads the cut from STEP and builds Fillet3 valid.
+
+Prove and Defer bodies are unchanged byte for byte. The Sample body now has the same topology
+and surface kinds as the Prove body; its volume (114290.945608) matches Prove's to 1.5e-14
+relative and the pin's to 4e-11. The nets differ only as the modes place knots. The main
+Sample result also owed `ScxRetry` on its volume; the tip's owes nothing.
+
+Tests:
+- New: `trace::tests::a_corner_shorter_than_the_least_piece_stretches_the_planes`, a cubic
+  spline turning through a corner over spans `e` long, centre 1 outside the corner, no pieces
+  proved. `e` 1e-4 (under the least piece) takes the centre route; `e` 1e-2 keeps the edge
+  route. It fails under main's rule.
+- No test removed.

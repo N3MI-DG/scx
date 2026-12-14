@@ -4833,8 +4833,11 @@ fn centre_over_piece<'b>(
 /// `κ (x - c) · N` enclosed from it stays under 1 on every piece.
 /// Where pieces are not proved, there the decision is row `PF1724`'s, as before row `PF2590` (c): probes
 /// at the crossings of `κ far` and between them, each `centre_at(t)` solved from the middle
-/// station (a fold where `κ (x - c) · N` reaches 1, or where no section is found within the
-/// `link`), undone where `κ near` stays over 1 all along. Returns whether the planes may fold
+/// station (a fold where `κ (x - c) · N` reaches 1; a stretch where it reaches -1 between
+/// crossings of `κ far` closer than the least piece, row PF4073: the edge turns round its bend
+/// there in less than the least piece while the centre runs at `1 - κ (x - c) · N` times its
+/// speed, at least twice; or where no section is found within the `link`), undone where
+/// `κ near` stays over 1 all along. Returns whether the planes may fold
 /// (then the centre curve's route, the pin's) and whether the edge's march so chosen owes
 /// the proof (`Owed::FoldUnproved`). With `pieces` false (a run traced sampled, row PF3872)
 /// no piece is proved: the probes decide and nothing is owed.
@@ -5012,11 +5015,14 @@ fn planes_may_fold(
     let mut marks = vec![a];
     marks.extend(at.iter().copied());
     marks.push(b);
+    // each probe with the length of the stretch of `κ far` over 1 it stands for: a probe
+    // between two marks the stretch between them, a crossing none (unbounded: `φ` there is
+    // at most `κ far = 1` in size)
     let inside = marks
         .iter()
         .zip(marks.iter().skip(1))
-        .map(|(x, y)| 0.5 * (x + y))
-        .filter(|&t| kappa(t) * far >= 1.0);
+        .map(|(x, y)| (0.5 * (x + y), y - x))
+        .filter(|&(t, _)| kappa(t) * far >= 1.0);
     // perf: the zero searches and one edge read and station solve per probe, only where
     // `κ far` reaches 1. Split on the traced case report-peg-front-and-concave-rounds-together-r5
     // (SD138; whole case 25.80G on main, 38.26G with this decision before the reorder below,
@@ -5025,12 +5031,38 @@ fn planes_may_fold(
     // stretch, so each search refines some 7,400-12,600 pieces), the four probes and two
     // end solves well under a millisecond. `κ near`'s search, which can only turn a fold
     // found into none, is asked only once a probe finds one
-    let probes: Vec<f64> = at.iter().copied().chain(inside).collect();
+    let probes: Vec<(f64, f64)> = at
+        .iter()
+        .map(|&t| (t, f64::INFINITY))
+        .chain(inside)
+        .collect();
+    // row PF4073: the least stretch of the run on which the edge's route is decided, as
+    // [`pieces_hold`] proves it piece by piece
+    let least = LEAST_PIECE * (b - a);
     let mut folds = false;
-    for t in probes {
+    for (t, stretch) in probes {
         match centre_at(t, budget)? {
-            // `κ (x - c) · N` reaches 1 here
-            Some(x) if bend(t).dot(x - curve.point(t)) >= 1.0 => {
+            // `φ = κ (x - c) · N` reaches 1 here: the planes fold. Or (row PF4073) it reaches
+            // -1 between two crossings of `κ far` closer than the least piece: the centre
+            // moves along the edge's planes at `1 - φ` times the edge's speed, so it runs at
+            // least twice as fast as the edge there, and the edge turns round the whole bend
+            // within a stretch shorter than the least piece. There no piece of the edge's
+            // route is proved under Prove (its centre moves too far over the piece: row PF2688
+            // takes the centre route), and the run traced sampled (knots by Newton, row PF3872)
+            // carries the centre's whole turn round the bend in that stretch of its parameter.
+            // A sliver's rim (T-4812's Fillet3, round 2): the edge's radius of curvature falls
+            // to 1e-3 over a stretch about 2e-5 long, a 30 mm run's least piece is 4.6e-4, and
+            // `φ` at the centre is -1,160 there and -0.43 to 0.37 next to it; on the edge's
+            // route the sampled net folded into a 5 µm hairpin. The centre curve's own
+            // parameter has no such stretch. Off such a stretch the centre outrunning the edge
+            // is no reason to leave its route (rounds of spline edges where `φ` reaches -1.2
+            // over a stretch of the run build on it, as the pin's results)
+            Some(x)
+                if {
+                    let phi = bend(t).dot(x - curve.point(t));
+                    phi >= 1.0 || (phi <= -1.0 && stretch < least)
+                } =>
+            {
                 folds = true;
                 break;
             }
@@ -5047,9 +5079,10 @@ fn planes_may_fold(
         }
     }
     // `κ near` over 1 all along (from the start, never crossing it): the planes turn back
-    // on the centre's path all along and never fold; read only where a probe found a fold,
-    // as it can only undo one (the same answer as reading it first, without its search
-    // where none is found)
+    // on the centre's path all along and never fold (nor does the edge turn round its bend
+    // within one short stretch: it bends that tightly all along); read only where a probe
+    // found a fold, as it can only undo one (the same answer as reading it first, without
+    // its search where none is found)
     if folds && kappa(a) * near >= 1.0 && zeros(near, budget)?.is_none_or(|z| z.is_empty()) {
         return Ok((false, pieces));
     }
@@ -9502,6 +9535,60 @@ mod tests {
         assert!(!folds(&circle, [0.0, half], 0.5));
         assert!(!folds(&circle, [0.0, half], 2.0));
         assert!(!folds(&ellipse, [half - 0.25, half + 0.25], 1.0));
+    }
+
+    /// Row `PF4073`: the planes stretch, and the centre route is taken, where the edge turns
+    /// round its bend within a stretch shorter than the least piece while the centre lies
+    /// outside the bend past the edge's radius of curvature (`κ (x - c) · N` reaches -1). A
+    /// cubic spline about 20 long, straight along x and then along y, turning through its
+    /// corner over two spans `e` long each (its control points `e` apart there), the centre 1
+    /// outside the corner: with `e` 1e-4 the corner's stretch is under the run's least piece
+    /// (3e-4) and the centre route is taken; with `e` 1e-2 (`κ (x - c) · N` well under -1, but
+    /// over a stretch of some 0.02) the edge's own route stands. The probes are read with no
+    /// pieces proved, as a run traced sampled.
+    #[test]
+    fn a_corner_shorter_than_the_least_piece_stretches_the_planes() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut stretches = |e: f64| {
+            let end = 20.0 + 4.0 * e;
+            let mut knots = vec![0.0; 4];
+            knots.extend((0..5).map(|i| 10.0 + f64::from(i) * e));
+            knots.extend([end; 4]);
+            let points = vec![
+                [-10.0, 0.0, 0.0],
+                [-3.0 * e, 0.0, 0.0],
+                [-2.0 * e, 0.0, 0.0],
+                [-e, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, e, 0.0],
+                [0.0, 2.0 * e, 0.0],
+                [0.0, 3.0 * e, 0.0],
+                [0.0, 10.0, 0.0],
+            ];
+            let knots = KnotVector::new(3, knots).unwrap();
+            let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+            let run = [0.0, end];
+            // outside the corner: away from its inside, which lies toward -x, +y
+            let out = Vec3::new(1.0, -1.0, 0.0) * (1.0 / 2.0_f64.sqrt());
+            let pt = |t: f64, _: &mut Budget| Ok(Some(c.point(t) + out));
+            let at = |_: [f64; 2], _: f64, _: &mut Budget| Ok(None);
+            planes_may_fold(
+                &c,
+                (run, false),
+                [1.0, 1.0],
+                (run, 10.0 + 2.0 * e),
+                pt,
+                at,
+                false,
+                1e-9,
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
+        };
+        assert_eq!(stretches(1e-4), (true, false));
+        assert_eq!(stretches(1e-2), (false, false));
     }
 
     /// Row `PF2688`: a least piece with no station proved (`pieces_hold`'s `Unsolved`) takes
