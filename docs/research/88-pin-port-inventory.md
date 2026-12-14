@@ -119712,6 +119712,69 @@ PF1270), so scx sent the flank to the general NURBS route. That route failed two
   `u = 13 pi`, down to 7e-15, and stops on the Greville defect after 50 fits.
 - Slice 2 (scx-offset) routes recognised nets and procedural screws through it.
 
+**Slice 2 (scx-offset): the screw route in the join.**
+
+- `meet_revolved` tries, in order:
+  - for a NURBS face: the revolved route, then `Route::Screwed`, which reads the net with
+    `net_screw` and offsets it with `offset_screwed`;
+  - for a procedural screw sweep: `Route::Screwed` directly.
+- The replacement traces no procedural face, so the screwed offset goes in as its sweep's
+  net. Its bound is the fit's bound plus the sweep's gap from its net.
+- `offset_screwed` now proves the offset regular before it fits, a port of the pin's
+  `certify_regular`:
+  - It proves `(W(C) x C') . V > 0` over the profile by interval enclosure, halving any
+    interval that straddles zero, within the pin's caps (16384 leaves, depth 48).
+  - A sign change is refused as `screwed_fold`, and an unproved interval as
+    `screwed_not_regular`.
+- `Procedural::extended` continues a screw sweep past its turn, using `Screw::turned_to`
+  with stations spaced by the widest span. Path sweeps are still refused.
+
+**Results on the five #31238 cases.** Volumes are within 1e-6 relative of the pin's:
+
+| case | rig before (main) | rig now | scx volume / pin |
+| --- | --- | --- | --- |
+| rounded-thread-moved-cap | refused (fit defect) | built truth | 109724.50076 |
+| thread-fixed-cap | refused | built truth | 109783.41939 |
+| thread-unrounded-moved-cap | refused | built truth | 109733.35716 |
+| rounded-thread-fixed-cap-inward | refused | unsupported (`offset_unsupported_topology_change`) | pin 109774.56 |
+| rounded-thread-fixed-cap-outward | failed | check-fails (CurveShape Radius, edge 13) | pin 110115.23 |
+
+- The two fixed-cap rounded cases now get past the flank. They stop where the pin uses its
+  screw_reach `round_end` / `rounded_seam` / `thread_extent`: the stationary cap (face 3)
+  and the exact round blend (face 4) would change topology.
+- The pin builds both cases, so they remain a parity gap, carried by the next slice.
+
+**Cost** (instructions:u, best of 3, one pinned core):
+- scx is the whole t_rig test: open, offset, save, Full check and volume.
+- The pin is its op alone.
+- On main, all five were refused after 60-170 s.
+
+| case | scx test (tip) | pin op |
+| --- | --- | --- |
+| rounded-thread-moved-cap | 354.4G | 28.34G |
+| thread-fixed-cap (unselected cap) | 315.0G | 23.88G |
+| thread-unrounded-moved-cap | 338.4G | 22.74G |
+
+- In the rig, the scx op takes about 25 s of a 42 s call. Nearly all of it is spent in
+  `scx_local::replace_faces_opened`, meeting the screwed net with its neighbours. The fit
+  and the regularity proof take about 1 ms.
+- This is a slow-down against the pin, recorded as an SD row. There is none against main,
+  which refused these cases.
+
+**Tests:**
+- `scx-surface` `tests/screwed.rs`:
+  - `an_offset_past_the_focal_fold_is_refused`;
+  - `a_screw_sweep_continues_past_its_turn`.
+- `scx-difftest` `t_rig`: the pin's three #31238 tests are ported, and each asserts a Full
+  clean reopen at the pin's volume within 1e-6:
+  - `tilted_thread_offset_keeps_the_round_with_a_moved_cap`;
+  - `..._keeps_the_unrounded_cap_stationary_when_unselected`;
+  - `..._moves_the_selected_unrounded_cap`.
+- No test is removed.
+
+retries: none. slow-downs: the three built cases cost far more than the pin (SD row). sampled:
+none. pin-shape: none. solidcore bugs: none new.
+
 ## PF4240 as built (12-06, area-slant-hang-1): a translated sweep along a straight line is the linear sweep
 
 **Case.** The rig's `sweep` with `frame: translate` sweeps a profile of two 5 x 5 squares

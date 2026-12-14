@@ -109,7 +109,7 @@ pub(crate) fn within(d: ParamDomain, e: Extent1d) -> bool {
 /// [`SurfaceError::Nurbs`] where a continuation is refused (a rational one whose new weight
 /// is not positive: its denominator may vanish past the domain) or overflows, or where a
 /// surface that repeats the other way no longer closes past its end.
-/// `Unsupported`: [`SurfaceError::NotExtendable`] past a sweep's turn or a surface carried
+/// `Unsupported`: [`SurfaceError::NotExtendable`] past a path sweep's path or a surface carried
 /// through a volume map. [`SurfaceError::Procedural`] where an extended definition's net
 /// cannot be built.
 pub fn extend(surface: &Surface, to: Extent2d) -> Result<Extended> {

@@ -3521,13 +3521,14 @@ impl Procedural {
     /// The same surface over a domain that covers `to`, with the joints a continued NURBS
     /// generator left (direction, old end): a revolution's generator, an extrusion's
     /// generator and `v`, a sweep's generator, each by its definition ([`Profile`]'s
-    /// rules); `None` where `to` lies in the domain.
+    /// rules), a screw sweep's turn by stations past its ends ([`Screw`]'s own kept); `None`
+    /// where `to` lies in the domain.
     ///
     /// # Errors
     ///
     /// `Refused`: [`SurfaceError::OutsideDomain`] for more than a period of a periodic
     /// direction (a revolution's turn, a conic's whole turn) or more than a turn of a conic
-    /// generator; `Unsupported`: [`SurfaceError::NotExtendable`] past a sweep's turn or
+    /// generator; `Unsupported`: [`SurfaceError::NotExtendable`] past a path sweep's
     /// path, a surface carried through a volume map or an offset (its fitted box);
     /// [`SurfaceError::Nurbs`] for a NURBS generator
     /// whose continuation is refused; [`SurfaceError::Procedural`] where the extended
@@ -3578,31 +3579,47 @@ impl Procedural {
                 }
             }
             Definition::Sweep(sw) => {
-                if !within(d.u, tu) {
-                    return Err(SurfaceError::NotExtendable {
-                        axis: ParamAxis::U,
-                        kind: "sweep",
-                    });
-                }
-                match sw.profile.extended(ParamAxis::V, tv)? {
-                    None => None,
-                    Some((profile, at)) => {
-                        // A path sweep refits its net in `Self::new`, under the fit's cap.
-                        if let Some(screw) = sw.screw() {
-                            let spans = screw.spans();
-                            let points = profile.controls(FRAC_1_SQRT_2, None).pts.len();
-                            if (2 * spans + 1).saturating_mul(points) > MAX_NET_POINTS {
-                                return Err(SurfaceError::Procedural(ProceduralError::TooFine {
-                                    spans,
-                                }));
-                            }
+                // A screw is continued past its turn by stations past its ends (the same screw,
+                // its own stations kept); a path is not.
+                let motion = if within(d.u, tu) {
+                    None
+                } else {
+                    match &sw.motion {
+                        Motion::Screw(m) => m
+                            .turned_to(tu)
+                            .map_err(SurfaceError::Procedural)?
+                            .map(Motion::Screw),
+                        Motion::Path(_) => {
+                            return Err(SurfaceError::NotExtendable {
+                                axis: ParamAxis::U,
+                                kind: "sweep",
+                            });
                         }
-                        note(ParamAxis::V, at);
-                        Some(Definition::Sweep(Sweep {
-                            profile,
-                            motion: sw.motion.clone(),
-                        }))
                     }
+                };
+                let profile = sw.profile.extended(ParamAxis::V, tv)?;
+                if motion.is_none() && profile.is_none() {
+                    None
+                } else {
+                    let profile = profile.map_or_else(
+                        || sw.profile.clone(),
+                        |(p, at)| {
+                            note(ParamAxis::V, at);
+                            p
+                        },
+                    );
+                    let motion = motion.unwrap_or_else(|| sw.motion.clone());
+                    // A path sweep refits its net in `Self::new`, under the fit's cap.
+                    if let Motion::Screw(screw) = &motion {
+                        let spans = screw.spans();
+                        let points = profile.controls(FRAC_1_SQRT_2, None).pts.len();
+                        if (2 * spans + 1).saturating_mul(points) > MAX_NET_POINTS {
+                            return Err(SurfaceError::Procedural(ProceduralError::TooFine {
+                                spans,
+                            }));
+                        }
+                    }
+                    Some(Definition::Sweep(Sweep { profile, motion }))
                 }
             }
             Definition::InVolume(_) | Definition::Offset(_) => {
