@@ -235,7 +235,12 @@ fn lines(
     }
     // Each line's rho at a height (no line here is level: its u has a height).
     let rho = |p: Point2, u: Vec2, h: f64| p.x + u.x * (h - p.y) / u.y;
-    let gap = |h: f64| (rho(p1, u1, h) - rho(p2, u2, h)).abs();
+    // The lines' distance at a height, square to them: a point of one line is its rho gap
+    // times the other's `|u.y|` (the cosine of its half angle) from that line, so the larger
+    // cosine bounds both ways (PF3843: two cones' walls `w` apart at a height stand `w cos a`
+    // apart, which is what the surfaces' distance is; a cylinder's `u.y` is 1, unchanged).
+    let square = u1.y.abs().max(u2.y.abs());
+    let gap = |h: f64| (rho(p1, u1, h) - rho(p2, u2, h)).abs() * square;
     // One line over both extents' heights, end to end (the gap is linear in the height, so
     // its ends bound it): one cylinder or one cone, the same apex and half angle within the
     // tolerance over each extent, decided before any crossing is looked for. The crossing of
@@ -651,6 +656,9 @@ pub(super) fn coaxial(
         // does not take (PF2749: a counterbore's bore 6e-6 off its hole's axis and 6e-6
         // wider, 1.2e-5 apart on the far side under a 1e-5 tolerance, was one surface all
         // round). Decided from the meridians before anything is built, not a retry.
+        // perf: a cone pair in this band goes to the general trace, which can run long before
+        // it answers (PF3843: an inner cone turned 2e-7, walls 1.05e-5 across, 4.7e12
+        // instructions to `Unsupported(SsiPair)`; at 1e-5 across the same on main).
         Meet::Coincident if on.delta > 0.0 && !one_within(&ma, &mb, tol - on.delta) => {
             return super::quadric::pair((a, ae), b, [&ra, &rb], &Clip::new(pa, pb, tol), tol);
         }

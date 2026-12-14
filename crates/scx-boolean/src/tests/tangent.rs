@@ -405,6 +405,177 @@ fn a_rod_turned_a_hair_about_a_cone_ruling_still_unites_at_one_edge() {
 }
 
 #[test]
+fn a_rod_turned_further_about_a_cone_ruling_touches_across_the_crescent() {
+    // PF3410: turned by 1e-5 to 3e-3 either way, the rest of the pair's quartic stands past
+    // the tolerance off the ruling (up to about 8e-5 at w = 1e-4) but the crescent between
+    // them parts the walls by no more than the tolerance (the two sagittas over that chord):
+    // the band reading, one touch along the ruling. Before, the closed form left the pair to
+    // the tracer, whose two crossings came out within coincidence of each other:
+    // `EdgesWithinCoincidence`, `Slit` and `LoopsCross` findings on the union and on the rod
+    // less the cone, the differences and the intersection refused (`SsiPair` uncertified, or
+    // `ThinWall` at 3e-3). All four build clean now. The union's four-fin edge, its walls
+    // leaving up to about `w` apart against their bends, is ordered by bend: the faces part
+    // by no more than the reach between their two crossings (`scx_brep::radial_tie`), and
+    // the Full check reads it by the same rule, decided. The intersection is the crescent
+    // the touch reading leaves out: empty, the lens recorded `Opened` with a warning. The pin
+    // builds 3e-6 and 1e-5 valid and loses the rod's volume or refuses past them (research
+    // 88, `cone-ruling-turned-rod-loses-rod`).
+    let doc = Document::default();
+    let vcone = 42.0 * PI;
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    for (from, len) in [(1.5, 3.0), (-2.0, 10.0), (-1.0, 9.0), (0.2, 2.0)] {
+        for w in [-1e-4, -1e-5, 1e-5, 3e-5, 1e-4, 1e-3, 3e-3] {
+            let rod = rod_turned_on_a_cone_ruling(from, len, w, doc);
+            let vrod = len * PI;
+            let want = [
+                built(vcone + vrod, 1),
+                built(vcone, 0),
+                built(0.0, 0),
+                built(vrod, 0),
+            ];
+            case(&format!("rod {len} turned {w:e}"), &cone, &rod, want, doc);
+            for which in [UNION, SUBTRACT] {
+                for (x, y) in [(&cone, &rod), (&rod, &cone)] {
+                    let body = result(x, y, which, doc);
+                    let found = full_check(&body, doc);
+                    assert!(found.list.is_empty(), "{len} {w:e} {which:?}: {found:?}");
+                    assert!(
+                        found.undecided.is_empty(),
+                        "{len} {w:e} {which:?}: {found:?}"
+                    );
+                }
+            }
+            // The crescent left out of the intersection: recorded, with a warning (Brett's
+            // 12-12 sub-resolution rule).
+            let done = super::whole::op(&cone, &rod, INTERSECT, doc).unwrap();
+            let removed = done.body.removed();
+            assert!(
+                !removed.is_empty()
+                    && removed
+                        .iter()
+                        .all(|r| r.how == scx_brep::op::Removal::Opened),
+                "{len} {w:e}: {removed:?}"
+            );
+            assert!(
+                done.report.warnings.iter().any(|x| matches!(
+                    x.kind,
+                    scx_brep::op::WarningKind::FeatureRemoved {
+                        how: scx_brep::op::Removal::Opened
+                    }
+                )),
+                "{len} {w:e}: {:?}",
+                done.report.warnings
+            );
+        }
+    }
+}
+
+#[test]
+fn a_rod_turned_past_the_band_about_a_cone_ruling_is_traced_as_main_traces_it() {
+    // PF3410 review FIX1: past the band reading (the crescent parting the walls by more than
+    // the tolerance) the pair is traced as before. At (1.5, 3) w 5e-3 the trace refuses
+    // `ThinWall` and at 5.5e-3 builds all four, the intersection a lens of about 5.9e-8 pi;
+    // at (-2, 10) both are `SsiPair` refusals. Main answers each the same. Read within twice
+    // the tolerance the band took these pairs and the circle edges' two crossings left the
+    // seeds wrong: `Defect(Seeds)` at all of them. No operation here is a defect.
+    let doc = Document::default();
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    for (from, len) in [(1.5, 3.0), (-2.0, 10.0)] {
+        for w in [5e-3, 5.5e-3] {
+            let rod = rod_turned_on_a_cone_ruling(from, len, w, doc);
+            for (which, (x, y)) in [
+                (UNION, (&cone, &rod)),
+                (SUBTRACT, (&cone, &rod)),
+                (INTERSECT, (&cone, &rod)),
+                (SUBTRACT, (&rod, &cone)),
+            ] {
+                let got = super::whole::op(x, y, which, doc);
+                assert!(
+                    !matches!(got, Err(crate::BooleanError::Defect(_))),
+                    "{from} {w:e} {which:?}: {:?}",
+                    got.err()
+                );
+            }
+        }
+    }
+    let rod = rod_turned_on_a_cone_ruling(1.5, 3.0, 5.5e-3, doc);
+    let want = [
+        built(45.0 * PI, 0),
+        built(42.0 * PI, 0),
+        built(5.890_07e-8 * PI, 0),
+        built(3.0 * PI, 0),
+    ];
+    for ((which, (x, y)), w) in [
+        (UNION, (&cone, &rod)),
+        (SUBTRACT, (&cone, &rod)),
+        (INTERSECT, (&cone, &rod)),
+        (SUBTRACT, (&rod, &cone)),
+    ]
+    .into_iter()
+    .zip(want)
+    {
+        let body = super::whole::op(x, y, which, doc).unwrap().body;
+        let got = volume(&body);
+        assert!(
+            (got - w.volume).abs() <= 1e-5 * w.volume,
+            "{which:?}: {got} against {}",
+            w.volume
+        );
+    }
+}
+
+#[test]
+fn a_cut_beside_a_turned_rods_four_fin_edge_answers_as_beside_a_lying_one() {
+    // PF3410 review FIX3: the union's four-fin edge keeps the generator's own accuracy (the
+    // crescent's chord, up to about 6e-3 at w 4e-3, is never its reach), so a box cut 1e-3
+    // to 4e-3 off the edge does not meet it within a loose span (`LooseSpan`). The cut
+    // answers as it does beside the rod lying on the ruling (w = 0): the same outcome,
+    // whatever it is (today `LoopSense` on the two solids' body at either w, main's answer
+    // at w = 0 too).
+    let doc = Document::default();
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    let joined = |w: f64| {
+        let rod = rod_turned_on_a_cone_ruling(1.5, 3.0, w, doc);
+        super::whole::op(&cone, &rod, UNION, doc).unwrap().body
+    };
+    let flat = joined(0.0);
+    for w in [1e-3, 2e-3, 3e-3, 4e-3] {
+        let turned = joined(w);
+        for d in [1e-3, 2e-3, 4e-3] {
+            for x0 in [d, -d - 20.0] {
+                let bx = cuboid([x0, -10.0, -10.0], [x0 + 20.0, 20.0, 20.0], doc);
+                let got = super::whole::op(&turned, &bx, SUBTRACT, doc);
+                let at_zero = super::whole::op(&flat, &bx, SUBTRACT, doc);
+                assert!(
+                    !matches!(
+                        got,
+                        Err(crate::BooleanError::Defect(
+                            crate::error::BooleanDefect::LooseSpan { .. }
+                        ))
+                    ),
+                    "{w:e} {x0:e}: {:?}",
+                    got.err()
+                );
+                assert_eq!(
+                    got.as_ref().err().map(core::mem::discriminant),
+                    at_zero.as_ref().err().map(core::mem::discriminant),
+                    "{w:e} {x0:e}"
+                );
+            }
+        }
+    }
+}
+
+/// `body`'s Full check.
+fn full_check(body: &Brep, doc: Document) -> scx_check::Findings {
+    let mut scratch = scx_brep::op::Scratch::new();
+    let (stop, settings) = (scx_num::budget::Stop::new(), scx_brep::op::Settings::new());
+    let mut cx =
+        scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap()
+}
+
+#[test]
 fn a_rod_turned_about_a_cone_ruling_through_both_ends_unites_either_way() {
     // PF3390 (cross-review-1): turned by 5e-6 or 6e-6 either way, the rest of the pair's
     // quartic stands up to 8.2e-6 off the ruling at the cone's base (radius 4) and 5.3e-6 at

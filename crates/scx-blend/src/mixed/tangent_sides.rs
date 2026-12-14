@@ -3,8 +3,8 @@
 // (pin 08ddd4cd09, PF1119), upstream `SmBSplineSurfaceNLib.cpp`.
 // Changes: only WR-547's `make_coons_patch_tangent_to_sides` and its pieces are taken (a partial
 // move). `tangent_to_sides` keeps its refinements (8, 16, 32, 64 spans), its 0.5 degree
-// resolution and `coons_takes`'s no-worse rule, on the exact rational patch refined by exact
-// Bezier splits (`algebra::srf_common`), not `refine_to_spans`'s knot insertion. `project_rows`
+// resolution and `coons_takes`'s no-worse rule, on the exact rational patch, refined as
+// `refine_to_spans` (`refined`, `new_knots`: each new knot inserted once, PF3868). `project_rows`
 // is `project_coons_side_rows` with no face sides. `angles` reads each side's largest angle at
 // common stations (`coons_common_stations`, `coons_side_angle`) where the pin encloses them
 // (`station_enclosure`, `SideAngle`), so the patch stays Sampled; `support_normal`, `side_uv`,
@@ -24,9 +24,11 @@
 //! and compares enclosures; here the angles are read at common stations (the finest copy's
 //! knots and the middles between them), so the patch stays Sampled
 //! ([`Owed::MixedCorner`](scx_num::cert::Owed::MixedCorner), as the bare patch); and the
-//! patch is the exact rational one, its homogeneous Bezier pieces refined exactly
-//! ([`algebra::srf_refine`]), the points moved with their weights kept. Next to a side the
-//! patch's cross derivative is `w1 (P1 - S) - w0 (P0 - S)` over the weights' sum, whose
+//! patch is the exact rational one, refined as the pin refines its own ([`refined`]), the
+//! points moved with their weights kept. Each new knot is inserted once (exact to
+//! rounding), not raised to a Bezier break, so the net grows by one row per knot, not by
+//! the degree (row `PF3868`: a 10 x 5 Mixed corner of four pieces each way at 64 spans is a
+//! 101 x 81 net, not 641 x 321). Next to a side the patch's cross derivative is `w1 (P1 - S) - w0 (P0 - S)` over the weights' sum, whose
 //! second term lies along the side to the span's length: refined, a moved row is tangent to
 //! within that.
 
@@ -61,14 +63,12 @@ pub(crate) fn tangent_to_sides(srf: &Srf, on: &On) -> Result<NurbsSurface<3>, Mi
     let bare = algebra::srf_to_bspline(srf)?;
     let first = angles(&bare, on);
     let mut held = vec![first];
-    let mut best = bare;
+    let mut best = None;
     for spans in REFINEMENTS {
         if held.last().is_some_and(|h| largest(h) <= RESOLUTION) {
             break;
         }
-        let brk: Vec<f64> = (0..=spans).map(|k| k as f64 / spans as f64).collect();
-        let fine = algebra::srf_refine(srf, &brk, &brk)?;
-        let Some(copy) = project_rows(&algebra::srf_to_bspline(&fine)?, on) else {
+        let Some(copy) = project_rows(&refined(&bare, spans)?, on) else {
             continue;
         };
         let read = angles(&copy, on);
@@ -81,10 +81,47 @@ pub(crate) fn tangent_to_sides(srf: &Srf, on: &On) -> Result<NurbsSurface<3>, Mi
         });
         if no_worse {
             held.push(read);
-            best = copy;
+            best = Some(copy);
         }
     }
-    Ok(best)
+    Ok(best.unwrap_or(bare))
+}
+
+/// The knots the pin's `refine_to_spans` inserts into `knots` (ascending;
+/// `refinement_new_knots`): each span longer than `1 / spans` of the whole cut into equal
+/// pieces no longer than that. The `1e-9` is the pin's: a span within rounding of a whole
+/// number of pieces takes no extra piece.
+fn new_knots(knots: &[f64], spans: usize) -> Vec<f64> {
+    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+        return Vec::new();
+    };
+    let max_span = (last - first) / spans as f64;
+    let mut out = Vec::new();
+    for pair in knots.windows(2) {
+        let &[lo, hi] = pair else {
+            continue;
+        };
+        let length = hi - lo;
+        let pieces = (length / max_span - 1.0e-9).ceil() as usize;
+        for k in 1..pieces {
+            out.push(lo + length * k as f64 / pieces as f64);
+        }
+    }
+    out
+}
+
+/// `patch` refined as the pin's `refine_to_spans` in u, then v: each of [`new_knots`]
+/// inserted once (Boehm's insertion, exact to rounding; the surface is unchanged).
+/// [`MixedStep::Table`] where an insertion is refused, which a knot strictly inside a span
+/// never is.
+fn refined(patch: &NurbsSurface<3>, spans: usize) -> Result<NurbsSurface<3>, MixedStep> {
+    let mut out = patch.clone();
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        for t in new_knots(out.knots(axis), spans) {
+            out = out.insert_knot(axis, t, 1).map_err(|_| MixedStep::Table)?;
+        }
+    }
+    Ok(out)
 }
 
 /// The largest of the sides' angles.
@@ -213,4 +250,61 @@ fn project_rows(patch: &NurbsSurface<3>, on: &On) -> Option<NurbsSurface<3>> {
         }
     }
     patch.with_points(points).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+
+    #[test]
+    fn new_knots_cut_each_long_span_into_equal_pieces() {
+        // one span over [0, 1] at 4 spans: three knots at the quarters
+        assert_eq!(new_knots(&[0.0, 0.0, 1.0, 1.0], 4), vec![0.25, 0.5, 0.75]);
+        // a span of exactly 1 / spans takes no knot; one of 3 / 4 takes two at its thirds
+        let k = new_knots(&[0.0, 0.25, 1.0], 4);
+        assert_eq!(k.len(), 2);
+        assert!((k[0] - 0.5).abs() < 1e-15 && (k[1] - 0.75).abs() < 1e-15);
+        // repeated knots (a Bezier break) add nothing
+        assert!(new_knots(&[0.0, 0.5, 0.5, 1.0], 2).is_empty());
+        assert!(new_knots(&[], 8).is_empty());
+    }
+
+    /// The refined patch is the same surface, each new knot inserted once: the net grows
+    /// by one row per knot, not by the degree (row `PF3868`).
+    #[test]
+    fn refined_inserts_each_knot_once_and_keeps_the_surface() {
+        let (du, dv) = (5, 3);
+        let ku = KnotVector::new(du, [vec![0.0; du + 1], vec![1.0; du + 1]].concat()).unwrap();
+        let kv = KnotVector::new(dv, [vec![0.0; dv + 1], vec![1.0; dv + 1]].concat()).unwrap();
+        let mut pts = Vec::new();
+        let mut w = Vec::new();
+        for i in 0..=du {
+            for j in 0..=dv {
+                let (x, y) = (i as f64, j as f64);
+                pts.push([x, y, scx_num::fmath::sin(x * 0.7 + y * 1.3)]);
+                w.push(1.0 + 0.1 * ((i + 2 * j) % 3) as f64);
+            }
+        }
+        let bare = NurbsSurface::new(
+            ku,
+            kv,
+            Net::new(du + 1, dv + 1, pts).unwrap(),
+            Some(Net::new(du + 1, dv + 1, w).unwrap()),
+        )
+        .unwrap();
+        let fine = refined(&bare, 64).unwrap();
+        assert_eq!(fine.points().nrows(), du + 1 + 63);
+        assert_eq!(fine.points().ncols(), dv + 1 + 63);
+        for a in 0..=10_u8 {
+            for b in 0..=10_u8 {
+                let uv = [f64::from(a) / 10.0, f64::from(b) / 10.0];
+                let side = [approach(uv[0]), approach(uv[1])];
+                let (p, q) = (bare.point(uv, side).unwrap(), fine.point(uv, side).unwrap());
+                let d = Point3::new(p[0], p[1], p[2]).distance(Point3::new(q[0], q[1], q[2]));
+                assert!(d < 1e-12, "moved {d} at {uv:?}");
+            }
+        }
+    }
 }

@@ -1502,7 +1502,10 @@ impl Leaver<'_> {
         else {
             return Ok(None);
         };
-        let (sn, sf) = (*joint.near_knot.station(), *joint.far_knot.station());
+        // a joint's knots are proved stations (`Blend::rail_joint_sampled`)
+        let (Some(&sn), Some(&sf)) = (joint.near_knot.station(), joint.far_knot.station()) else {
+            return Ok(None);
+        };
         let parts = (
             near.window_slope(form, lo, &sn, budget),
             far.window_slope(form, &sf, hi, budget),

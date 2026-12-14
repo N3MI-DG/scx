@@ -17,8 +17,8 @@
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_with};
 use scx_brep::op::Cx;
-use scx_brep::op::{MergeFaces, Warning};
-use scx_brep::{Brep, Changes, Entity, FaceId, Operand, Origin};
+use scx_brep::op::MergeFaces;
+use scx_brep::{Brep, Changes, Entity, FaceId, Operand, Origin, VertexId};
 use scx_num::budget::Stopped;
 use scx_num::frame::Frame;
 use scx_num::vector2d::{Point2, Vec2};
@@ -82,7 +82,16 @@ pub(super) fn plain(
         BooleanError::Cancelled => MakeError::Stopped(Stopped),
         e => MakeError::Unsupported(Unsupported::EndsJoin(e)),
     })?;
-    let faces = carried(&first.faces, &second.faces, &joined.body, &joined.changes)?;
+    let mut faces = carried(
+        [&first, &second],
+        &joined.body,
+        &joined.changes,
+        res.zone().mm(),
+    )?;
+    // what the union itself left out, already on its body's entities (PF3374)
+    faces
+        .warnings
+        .extend(joined.report.warnings.iter().copied());
     Ok(Made {
         body: joined.body,
         faces,
@@ -190,11 +199,25 @@ fn extent(profile: &Region) -> Option<(Point2, Point2)> {
 /// carried through the union's changes. The start cap is the head's, the end cap the tail's;
 /// a cap the other covers entirely is gone.
 fn carried(
-    head: &SweepFaces,
-    tail: &SweepFaces,
+    [head, tail]: [&Made<SweepFaces>; 2],
     body: &Brep,
     changes: &Changes,
+    zone: f64,
 ) -> Result<SweepFaces, MakeError> {
+    // where operand `k`'s vertex went: as the union says, else the united body's vertex within
+    // the zone of it (one vertex under the resolution; the union does not say so when the
+    // tool's vertex lands on the other half's)
+    let vertex = |k: usize, v: VertexId| {
+        super::cornered::vertex_taken(body, changes, k, v).or_else(|| {
+            let at = if k == 0 { head } else { tail }.body.vertex(v)?.point();
+            body.vertices()
+                .map(|u| (u.point().distance(at), u.id()))
+                .filter(|(d, _)| *d <= zone)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, u)| u)
+        })
+    };
+    let (head, tail) = (&head.faces, &tail.faces);
     let first = |f: FaceId| kept(body, changes, f);
     let second = |g: FaceId| taken(changes, g);
     let mut walls = Vec::with_capacity(head.walls.len() + tail.walls.len());
@@ -234,23 +257,25 @@ fn carried(
         walls,
         corners: Vec::new(),
         basis: None,
-        warnings: head
-            .warnings
-            .iter()
-            .map(|w| (w, &first as &dyn Fn(FaceId) -> Option<FaceId>))
-            .chain(
-                tail.warnings
-                    .iter()
-                    .map(|w| (w, &second as &dyn Fn(FaceId) -> Option<FaceId>)),
-            )
-            .filter_map(|(w, map)| match w.entity {
-                Entity::Face(f) => map(f).map(|f| Warning {
-                    entity: Entity::Face(f),
-                    kind: w.kind,
-                }),
-                _ => Some(*w),
-            })
-            .collect(),
+        // each warning once, on what the union made of its entity (its first face, the vertex
+        // it went to or lies within the zone of), else on the union's first solid region: what
+        // a half left out stays said (PF3374)
+        warnings: {
+            let solid = super::cornered::solid_of(body);
+            let mut w = super::cornered::warned(
+                head.warnings.clone(),
+                &|f| first(f).into_iter().collect(),
+                &|v| vertex(0, v),
+                solid,
+            );
+            w.extend(super::cornered::warned(
+                tail.warnings.clone(),
+                &|g| second(g).into_iter().collect(),
+                &|v| vertex(1, v),
+                solid,
+            ));
+            w
+        },
     })
 }
 

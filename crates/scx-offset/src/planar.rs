@@ -167,14 +167,18 @@ pub(crate) fn planar_offset(
     };
     let mut outs = Vec::new();
     let mut joins = Vec::new();
+    // the points joined past `told` (PF3879), named and recorded as one join
+    let mut points: Vec<Join> = soup.welded.iter().cloned().collect();
     for g in soup.groups(tol) {
         cx.stop.check().map_err(|_| OffsetError::Stopped)?;
-        let made = soup.faces_on(&g, tol, asks, budget, cx.stop)?;
+        let (made, moved) = soup.faces_on(&g, tol, asks, budget, cx.stop)?;
         if !made.is_empty() {
             joins.extend(soup.joined(&g, told));
+            points.extend(soup.moved_on(&g, &moved, told));
         }
         outs.extend(made);
     }
+    joins.extend(one_join(&points));
     if outs.is_empty() {
         return Ok(Some(Planar::Empty));
     }
@@ -228,12 +232,31 @@ fn told(body: &Brep, ins: &[In]) -> f64 {
     rounding_of_copies(far + d).mm()
 }
 
-/// A join of planes a told-apart distance apart, under the zone ([`Soup::joined`]): the
-/// faces and step edges whose polygons lie on the joined plane, and the record bounding it.
+/// A join of planes a told-apart distance apart, under the zone ([`Soup::joined`]), or of
+/// points ([`Soup::weld`], [`Soup::moved_on`], PF3879): the faces and step edges whose
+/// polygons lie on it, and the record bounding it.
 #[derive(Debug, Clone)]
 struct Join {
     on: Vec<Entity>,
     removed: Removed,
+}
+
+/// `joins` as one join, if any: their faces and step edges, and their areas and bounds
+/// summed, rounded up.
+fn one_join(joins: &[Join]) -> Option<Join> {
+    let first = joins.first()?;
+    let mut on: Vec<Entity> = joins.iter().flat_map(|j| j.on.iter().copied()).collect();
+    on.sort_unstable();
+    on.dedup();
+    let up = 1.0 + gamma(joins.len());
+    Some(Join {
+        on,
+        removed: Removed {
+            how: first.removed.how,
+            area: joins.iter().map(|j| j.removed.area).sum::<f64>() * up,
+            bound: joins.iter().map(|j| j.removed.bound).sum::<f64>() * up,
+        },
+    })
 }
 
 /// How far a point stands from a slab's bounds, in zones, to count as inside it. It must
@@ -395,6 +418,8 @@ struct Soup {
     /// ([`Builder::plane`]), with the largest such distance over the key's polygons
     /// ([`Soup::gaps`]).
     joined: BTreeMap<Key, f64>,
+    /// The corners [`Soup::weld`] moved past `told`, as one join (PF3879).
+    welded: Option<Join>,
 }
 
 impl Soup {
@@ -574,8 +599,9 @@ impl Soup {
             polys,
             on,
             joined: BTreeMap::new(),
+            welded: None,
         };
-        soup.weld(tol);
+        soup.welded = soup.weld(tol, told);
         if !soup.closed() {
             return Err(topology(asks));
         }
@@ -618,18 +644,42 @@ impl Soup {
     }
 
     /// Joins corners within `tol` (the first stands for the rest) and drops repeated
-    /// corners and polygons left with no area.
-    fn weld(&mut self, tol: f64) {
+    /// corners and polygons left with no area. A corner joined moves to the first's place,
+    /// by the distance between them; the polygons holding a corner moved past `told` are
+    /// named and recorded as one join (PF3879): the record's area theirs before the weld,
+    /// its bound the volume their move can sweep ([`Soup::swept`], at the farthest corner
+    /// moved read up by `told`). Which corners join is unchanged.
+    fn weld(&mut self, tol: f64, told: f64) -> Option<Join> {
         let mut rep: Vec<usize> = Vec::with_capacity(self.points.len());
+        // how far each corner moves to its representative
+        let mut moved: Vec<f64> = Vec::with_capacity(self.points.len());
         for (i, &p) in self.points.iter().enumerate() {
             let r = (0..i)
                 .find(|&j| get(&rep, j, j) == j && (get(&self.points, j, ZERO) - p).length() <= tol)
                 .unwrap_or(i);
+            moved.push((get(&self.points, r, ZERO) - p).length());
             rep.push(r);
         }
         let mut keep_polys = Vec::new();
         let mut keep_on = Vec::new();
+        let (mut on, mut far, mut held) = (Vec::new(), 0.0_f64, Vec::new());
         for (poly, &key) in self.polys.iter().zip(&self.on) {
+            let by = poly
+                .pts
+                .iter()
+                .map(|&p| get(&moved, p, 0.0))
+                .fold(0.0, f64::max);
+            if by > told {
+                let e = match poly.src {
+                    Src::Face(f) => Entity::Face(f),
+                    Src::Step(e) => Entity::Edge(e),
+                };
+                if !on.contains(&e) {
+                    on.push(e);
+                }
+                far = far.max(by);
+                held.push(poly.clone());
+            }
             let mut pts: Vec<usize> = Vec::with_capacity(poly.pts.len());
             for &p in &poly.pts {
                 let r = get(&rep, p, p);
@@ -647,6 +697,62 @@ impl Soup {
         }
         self.polys = keep_polys;
         self.on = keep_on;
+        if held.is_empty() {
+            return None;
+        }
+        on.sort_unstable();
+        // the corners as they stood before the weld (it only renumbers them)
+        let area: f64 = held.iter().map(|poly| self.fan_area(poly)).sum();
+        // each triangle's area good to a few roundings, their sum to `gamma(k)` of itself
+        let area = area * (1.0 + gamma(8 + held.len()));
+        Some(Join {
+            on,
+            removed: Removed {
+                how: Removal::Collapsed,
+                area,
+                bound: self.swept(&held, far + told),
+            },
+        })
+    }
+
+    /// An upper bound on the volume `polys` sweep while each of their corners moves by at
+    /// most `r` (PF3879), rounding included. A point of a fan triangle moves by at most
+    /// the most its corners move, so the volume it sweeps is at most `r` times the most
+    /// area it takes on the way; with sides `u` and `w` from its first corner each changing
+    /// by at most `2 r`, that area is at most its own plus `r (|u| + |w|) + 2 r^2`. The
+    /// winding of the polygons changes only where they sweep.
+    fn swept(&self, polys: &[Poly], r: f64) -> f64 {
+        let mut grown = 0.0;
+        let mut tris = 0;
+        for poly in polys {
+            let k = poly.pts.len();
+            let o = self.point(get(&poly.pts, 0, 0));
+            for j in 1..k.saturating_sub(1) {
+                let (u, w) = (
+                    self.point(get(&poly.pts, j, 0)) - o,
+                    self.point(get(&poly.pts, j + 1, 0)) - o,
+                );
+                grown += 0.5 * u.cross(w).length() + r * (u.length() + w.length()) + 2.0 * r * r;
+                tris += 1;
+            }
+        }
+        // each triangle's term good to a few roundings, their sum to `gamma(k)` of itself
+        grown * r * (1.0 + gamma(16 + tris))
+    }
+
+    /// The polygon's area: the sum of its fan triangles' areas.
+    fn fan_area(&self, poly: &Poly) -> f64 {
+        let k = poly.pts.len();
+        let o = self.point(get(&poly.pts, 0, 0));
+        (1..k.saturating_sub(1))
+            .map(|j| {
+                let (a, b) = (
+                    self.point(get(&poly.pts, j, 0)),
+                    self.point(get(&poly.pts, j + 1, 0)),
+                );
+                0.5 * (a - o).cross(b - o).length()
+            })
+            .sum()
     }
 
     /// Every edge of the polygons is matched by one running the other way.
@@ -725,32 +831,7 @@ impl Soup {
         if g.gap <= told {
             return None;
         }
-        let mut on = Vec::new();
-        let mut area = 0.0;
-        for &i in &g.polys {
-            let Some(poly) = self.polys.get(i) else {
-                continue;
-            };
-            let e = match poly.src {
-                Src::Face(f) => Entity::Face(f),
-                Src::Step(e) => Entity::Edge(e),
-            };
-            if !on.contains(&e) {
-                on.push(e);
-            }
-            let k = poly.pts.len();
-            let o = self.point(get(&poly.pts, 0, 0));
-            for j in 1..k.saturating_sub(1) {
-                let (a, b) = (
-                    self.point(get(&poly.pts, j, 0)),
-                    self.point(get(&poly.pts, j + 1, 0)),
-                );
-                area += 0.5 * (a - o).cross(b - o).length();
-            }
-        }
-        on.sort_unstable();
-        // each triangle's area good to a few roundings, their sum to `gamma(k)` of itself
-        let area = area * (1.0 + gamma(8 + g.polys.len()));
+        let (on, area) = self.on_and_area(&g.polys);
         Some(Join {
             on,
             removed: Removed {
@@ -761,6 +842,56 @@ impl Soup {
         })
     }
 
+    /// The join [`Soup::faces_on`] made on the plane of `g` where it moved points past
+    /// `told` (PF3879): the faces and step edges on the plane, the area of its polygons
+    /// (as [`Soup::joined`]), and as bound the volume the polygons holding the moved points
+    /// may sweep ([`Soup::swept`]). Moved along the plane, its own polygons sweep none, but
+    /// a face beside it follows the outline when the body is put together, and a corner
+    /// taken onto the plane moves its polygon across it.
+    fn moved_on(&self, g: &Group, moved: &Moved, told: f64) -> Option<Join> {
+        if moved.by <= told {
+            return None;
+        }
+        let (on, area) = self.on_and_area(&g.polys);
+        let holding: Vec<Poly> = g
+            .polys
+            .iter()
+            .chain(&moved.beside)
+            .filter_map(|&i| self.polys.get(i).cloned())
+            .collect();
+        Some(Join {
+            on,
+            removed: Removed {
+                how: Removal::Collapsed,
+                area,
+                bound: self.swept(&holding, moved.by + told),
+            },
+        })
+    }
+
+    /// The faces and step edges the polygons `polys` lie on, and an upper bound on their
+    /// area: the sum of their fan triangles' areas, rounded up.
+    fn on_and_area(&self, polys: &[usize]) -> (Vec<Entity>, f64) {
+        let mut on = Vec::new();
+        let mut area = 0.0;
+        for &i in polys {
+            let Some(poly) = self.polys.get(i) else {
+                continue;
+            };
+            let e = match poly.src {
+                Src::Face(f) => Entity::Face(f),
+                Src::Step(e) => Entity::Edge(e),
+            };
+            if !on.contains(&e) {
+                on.push(e);
+            }
+            area += self.fan_area(poly);
+        }
+        on.sort_unstable();
+        // each triangle's area good to a few roundings, their sum to `gamma(k)` of itself
+        (on, area * (1.0 + gamma(8 + polys.len())))
+    }
+
     /// The result's faces on the plane of `g`.
     fn faces_on(
         &self,
@@ -769,7 +900,7 @@ impl Soup {
         asks: &[(FaceId, Length)],
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Vec<Out>, OffsetError> {
+    ) -> Result<(Vec<Out>, Moved), OffsetError> {
         let o = g.m * g.c;
         let hint = if g.m.x.abs() < 0.6 {
             Vec3::new(1.0, 0.0, 0.0)
@@ -785,6 +916,10 @@ impl Soup {
         let mut cop: Vec<(Vec<Point2>, bool, Src)> = Vec::new();
         let mut above: Vec<Vec<Point2>> = Vec::new();
         let mut segs: Vec<[Point2; 2]> = Vec::new();
+        let mut moved = Moved {
+            by: 0.0,
+            beside: Vec::new(),
+        };
         for (i, poly) in self.polys.iter().enumerate() {
             budget.charge(poly.pts.len() as u64).map_err(exhausted)?;
             let pts: Vec<Vec3> = poly.pts.iter().map(|&p| self.point(p)).collect();
@@ -817,7 +952,14 @@ impl Soup {
                 .is_none_or(|n| n.as_vec().dot(g.m).abs() < SQUARE);
             for keep_above in [true, false] {
                 let (clipped, on_plane) = clip(&poly.pts, &pts, &side, keep_above);
+                if !on_plane.is_empty() && !moved.beside.contains(&i) {
+                    moved.beside.push(i);
+                }
                 for [a, b] in on_plane {
+                    // a corner within `tol` of the plane is taken onto it (PF3879)
+                    for p in [a, b] {
+                        moved.by = moved.by.max((g.m.dot(p) - g.c).abs());
+                    }
                     segs.push([flat(a), flat(b)]);
                 }
                 if keep_above && !square && clipped.len() >= 3 {
@@ -825,7 +967,11 @@ impl Soup {
                 }
             }
         }
-        let pieces = arrange(&segs, tol, budget, stop)?;
+        let Arranged {
+            pieces,
+            moved: joined,
+        } = arrange(&segs, tol, budget, stop)?;
+        moved.by = moved.by.max(joined);
         budget
             .charge((pieces.len() * (segs.len() + 1)) as u64)
             .map_err(exhausted)?;
@@ -889,8 +1035,16 @@ impl Soup {
                 });
             }
         }
-        Ok(faces)
+        Ok((faces, moved))
     }
+}
+
+/// How far [`Soup::faces_on`] moved points on a plane (PF3879): the farthest it took a
+/// corner of a polygon crossing the plane onto it or [`arrange`] joined two points, and the
+/// polygons crossing the plane that gave it segments.
+struct Moved {
+    by: f64,
+    beside: Vec<usize>,
 }
 
 /// A plane of the raw offset and the polygons on it.
@@ -1272,6 +1426,16 @@ fn cross2(a: Vec2, b: Vec2) -> f64 {
     a.x * b.y - a.y * b.x
 }
 
+/// The pieces of an arrangement and the farthest a point of it moved in the joining.
+struct Arranged {
+    pieces: Vec<[Point2; 2]>,
+    /// The farthest a segment's end or cut moved to join another place within `tol`: a
+    /// short segment dropped (its length), an end taken as the first within `tol` (their
+    /// distance), a cut within `tol` of the last taken as it, a short piece dropped (its
+    /// length). Read by the caller; which points join does not depend on it (PF3879).
+    moved: f64,
+}
+
 /// The segments cut where they cross or overlap, joined at ends within `tol`, each piece
 /// once. Each segment charges `budget` the segments it is cut against, before the cuts, and
 /// polls `stop` (PF1443).
@@ -1284,19 +1448,31 @@ fn arrange(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<[Point2; 2]>, OffsetError> {
+) -> Result<Arranged, OffsetError> {
+    // a short segment dropped moves its ends together by its length
+    let mut moved = segs
+        .iter()
+        .map(|s| (s[1] - s[0]).length())
+        .filter(|&len| len <= tol)
+        .fold(0.0_f64, f64::max);
     let segs: Vec<[Point2; 2]> = segs
         .iter()
         .copied()
         .filter(|s| (s[1] - s[0]).length() > tol)
         .collect();
     let mut verts: Vec<Point2> = Vec::new();
-    let mut vid = |p: Point2| -> usize {
-        if let Some(i) = verts.iter().position(|&q| (q - p).length() <= tol) {
-            return i;
+    // the vertex `p` is taken as, and how far it moves to it
+    let mut vid = |p: Point2| -> (usize, f64) {
+        if let Some(found) = verts
+            .iter()
+            .enumerate()
+            .map(|(i, &q)| (i, (q - p).length()))
+            .find(|&(_, by)| by <= tol)
+        {
+            return found;
         }
         verts.push(p);
-        verts.len() - 1
+        (verts.len() - 1, 0.0)
     };
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     for (i, &[a, b]) in segs.iter().enumerate() {
@@ -1333,18 +1509,23 @@ fn arrange(
             if (t - last) * rl > tol || t == 1.0 {
                 let (p, q) = (a + r * last, a + r * t);
                 if (q - p).length() > tol {
-                    let (vp, vq) = (vid(p), vid(q));
+                    let ((vp, bp), (vq, bq)) = (vid(p), vid(q));
+                    moved = moved.max(bp).max(bq);
                     if vp != vq {
                         pairs.push((vp.min(vq), vp.max(vq)));
                     }
+                } else {
+                    moved = moved.max((q - p).length());
                 }
                 last = t;
+            } else {
+                moved = moved.max((t - last) * rl);
             }
         }
     }
     pairs.sort_unstable();
     pairs.dedup();
-    Ok(pairs
+    let pieces = pairs
         .into_iter()
         .map(|(p, q)| {
             [
@@ -1352,7 +1533,8 @@ fn arrange(
                 get(&verts, q, Point2::new(0.0, 0.0)),
             ]
         })
-        .collect())
+        .collect();
+    Ok(Arranged { pieces, moved })
 }
 
 /// `work` units of `budget` charged and `stop` polled: one turn of a loop that scans `work`
@@ -2012,6 +2194,158 @@ mod tests {
         }
     }
 
+    /// A block 20 x 10 x 10 whose top right corner is cut by a chamfer of legs 1, its face
+    /// asked out by `1 / sqrt 2 - a`, which leaves `2 a` of the chamfer's width (it narrows
+    /// by two for each unit it moves out). At `a` a third of the zone the chamfer is left
+    /// under the zone: the raw offset's corners at its two sides are one place within the
+    /// zone, and [`Soup::weld`] joins them, moving each by the sliver's width. That is named
+    /// on the faces holding the corners (the chamfer, the top, the side and both ends) and
+    /// recorded, the bound holding the volume the join took (the sliver's `a^2` section over
+    /// the 10 mm). At `a = 0` the chamfer reaches its apex exactly: the corners meet to
+    /// rounding, under `told`, and nothing is said (PF3879).
+    #[test]
+    fn a_weld_moving_a_corner_past_told_is_named_and_recorded() {
+        use scx_brep::Document;
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        use scx_make::{Span, extrude};
+        use scx_num::vector3d::Point3;
+        use scx_planar::{Region, Segment};
+
+        let doc = Document::default();
+        let zone = doc.resolution().zone().mm();
+        let leg = 1.0_f64;
+        for a in [zone / 3.0, 0.0] {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let pts = [
+                [0.0, 0.0],
+                [20.0, 0.0],
+                [20.0, 10.0 - leg],
+                [20.0 - leg, 10.0],
+                [0.0, 10.0],
+            ];
+            let outer: Vec<Segment> = (0..pts.len())
+                .map(|i| {
+                    let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
+                    Segment::line(Point2::new(p[0], p[1]), Point2::new(q[0], q[1]))
+                })
+                .collect();
+            let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+            let frame = Frame::new(
+                Point3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let body = extrude(
+                &region,
+                &frame,
+                Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+                &mut cx,
+            )
+            .unwrap()
+            .body;
+            let chamfer = body
+                .faces()
+                .find(|f| {
+                    let Surface::Plane(pl) = f.surface() else {
+                        return false;
+                    };
+                    let z = pl.frame().z().as_vec();
+                    z.x.abs() > 0.5 && z.y.abs() > 0.5
+                })
+                .unwrap();
+            let asks = [(chamfer.id(), Length::from_mm(leg / 2.0_f64.sqrt() - a))];
+            let made = planar_offset(&body, &asks, &mut Budget::unlimited(), &mut cx)
+                .unwrap()
+                .unwrap();
+            let Planar::Solid(solid) = made else {
+                panic!("a {a}: empty");
+            };
+            let (brep, _, warnings) = *solid;
+            if a == 0.0 {
+                assert!(warnings.is_empty(), "{warnings:?}");
+                assert!(brep.removed().is_empty());
+                continue;
+            }
+            let named: Vec<Entity> = warnings
+                .iter()
+                .filter(|w| {
+                    w.kind
+                        == WarningKind::FeatureRemoved {
+                            how: Removal::Collapsed,
+                        }
+                })
+                .map(|w| w.entity)
+                .collect();
+            assert!(named.contains(&Entity::Face(chamfer.id())), "{warnings:?}");
+            let [r] = brep.removed() else {
+                panic!("a {a}: {:?}", brep.removed());
+            };
+            assert_eq!(r.how, Removal::Collapsed);
+            // the sliver is `a^2` over 10 mm; the corners moved `2 a` (the sliver's width)
+            assert!(r.bound >= a * a * 10.0, "{r:?}");
+            assert!(r.bound <= r.area * 2.0 * 2.0 * a * 1.01, "{r:?}");
+        }
+    }
+
+    /// A square of side 1 whose corners move by at most `r` sweeps at most `r` times the most
+    /// area it can take on the way: its two fan triangles' halves plus `r (|u| + |w|) + 2 r^2`
+    /// each. Moving one corner by `r` straight out of the square's plane sweeps a pyramid of
+    /// a third of the square's half times `r`, under the bound; nothing moves, nothing sweeps
+    /// (PF3879).
+    #[test]
+    fn a_polygons_sweep_is_bounded_by_its_grown_area() {
+        let soup = Soup {
+            planes: Vec::new(),
+            points: vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            ],
+            polys: Vec::new(),
+            on: Vec::new(),
+            joined: BTreeMap::new(),
+            welded: None,
+        };
+        let square = [Poly {
+            pts: vec![0, 1, 2, 3],
+            src: Src::Face(FaceId::from_raw(0)),
+        }];
+        assert_eq!(soup.swept(&square, 0.0), 0.0);
+        let r = 1e-3;
+        let s2 = 2.0_f64.sqrt();
+        let grown = 2.0 * (0.5 + r * (1.0 + s2) + 2.0 * r * r);
+        let bound = soup.swept(&square, r);
+        assert!(bound >= grown * r, "{bound}");
+        assert!(bound <= grown * r * (1.0 + 1e-12), "{bound}");
+        // a corner lifted by `r` sweeps the tetrahedron over its triangle (corners 0, 2, 3)
+        assert!(bound >= 0.5 * r / 3.0);
+    }
+
+    /// The arrangement reports the farthest it moved a point joining ends within `tol`: ends
+    /// `0.4 tol` apart move `0.4 tol`; ends that are one point move nothing (PF3879).
+    #[test]
+    fn the_arrangement_reads_how_far_it_joined_points() {
+        let tol = 1e-3;
+        let stop = Stop::new();
+        for gap in [0.4 * tol, 0.0] {
+            let segs = [
+                [Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)],
+                [Point2::new(1.0 + gap, 0.0), Point2::new(1.0, 1.0)],
+                [Point2::new(1.0, 1.0), Point2::new(0.0, 0.0)],
+            ];
+            let made = arrange(&segs, tol, &mut Budget::unlimited(), &stop).unwrap();
+            assert_eq!(made.pieces.len(), 3, "gap {gap}");
+            assert!(
+                (made.moved - gap).abs() <= 1e-15,
+                "gap {gap}: {}",
+                made.moved
+            );
+        }
+    }
+
     /// The arrangement charges each segment the segments it is cut against, before the
     /// cuts, and polls the stop (PF1443): a grid of 2n segments costs (2n)^2 units, one unit
     /// less ends it `Exhausted`, a set stop `Stopped`.
@@ -2020,7 +2354,7 @@ mod tests {
         let segs = grid(8);
         let stop = Stop::new();
         let mut all = Budget::unlimited();
-        let pieces = arrange(&segs, 1e-9, &mut all, &stop).unwrap();
+        let pieces = arrange(&segs, 1e-9, &mut all, &stop).unwrap().pieces;
         // each line is cut at the 8 crossing lines into 9 pieces
         assert_eq!(pieces.len(), 16 * 9);
         assert_eq!(all.used(), 16 * 16);

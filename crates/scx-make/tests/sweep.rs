@@ -2438,7 +2438,7 @@ fn assert_recorded(
         "{what}: {:?}",
         b.removed()
     );
-    assert!(!faces.warnings.is_empty(), "{what}: no warning");
+    assert_warned_per_record(b, &faces.warnings, what);
     let bound: f64 = b.removed().iter().map(|r| r.bound).sum();
     let mass = measure_to(b, 1e-13).unwrap();
     let off = (mass.volume - truth).abs();
@@ -3540,37 +3540,59 @@ fn a_half_turn_short_of_the_axis_under_the_zone_snaps_to_the_horn_torus() {
 }
 
 /// What a sweep says it removed: each warning but the body's Sampled records' (a retry the
-/// sweep took, row PF3740) a `FeatureRemoved` (collapsed) on a live face or vertex of the
-/// body, one per record, and at least one.
+/// sweep took, row PF3740) a `FeatureRemoved` (collapsed) on a live entity of the body, one
+/// per record, and at least one.
 fn assert_removed_as_warned(made: &scx_make::Made<SweepFaces>, what: &str) {
     let b = &made.body;
     assert!(!b.removed().is_empty(), "{what}: no record");
     let sampled = scx_brep::op::sampled_warnings(b);
-    let (owed, removed): (Vec<&scx_brep::op::Warning>, Vec<_>) = made
+    let owed: Vec<&scx_brep::op::Warning> = made
         .faces
         .warnings
         .iter()
-        .partition(|w| matches!(w.kind, WarningKind::Sampled { .. }));
+        .filter(|w| matches!(w.kind, WarningKind::Sampled { .. }))
+        .collect();
     assert_eq!(owed, sampled.iter().collect::<Vec<_>>(), "{what}");
-    assert_eq!(
-        removed.len(),
-        b.removed().len(),
+    assert!(
+        b.removed()
+            .iter()
+            .all(|r| r.how == scx_brep::op::Removal::Collapsed),
         "{what}: {:?}",
-        made.faces.warnings
+        b.removed()
     );
-    for w in removed {
-        assert!(
-            matches!(
-                w.kind,
-                WarningKind::FeatureRemoved {
-                    how: scx_brep::op::Removal::Collapsed
-                }
-            ),
-            "{what}: {w:?}"
-        );
+    assert_warned_per_record(b, &made.faces.warnings, what);
+}
+
+/// PF3374: every feature the sweep left out is said in its result, through every join its
+/// route takes (the ends' union, the corner cuts and unions, a bend's sides): one
+/// `FeatureRemoved` of the record's kind per record on the body, each on a live entity of
+/// the body (a face, a vertex, or the solid region where the joins left no entity of its
+/// own). The warnings and the records count and kind alike.
+fn assert_warned_per_record(b: &Brep, warnings: &[scx_brep::op::Warning], what: &str) {
+    let mut said: Vec<scx_brep::op::Removal> = warnings
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::FeatureRemoved { how } => Some(how),
+            _ => None,
+        })
+        .collect();
+    let mut kept: Vec<scx_brep::op::Removal> = b.removed().iter().map(|r| r.how).collect();
+    said.sort_unstable();
+    kept.sort_unstable();
+    assert_eq!(
+        said,
+        kept,
+        "{what}: warnings {warnings:?} vs records {:?}",
+        b.removed()
+    );
+    for w in warnings
+        .iter()
+        .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
+    {
         let live = match w.entity {
             scx_brep::Entity::Face(f) => b.face(f).is_some(),
             scx_brep::Entity::Vertex(v) => b.vertex(v).is_some(),
+            scx_brep::Entity::Region(r) => b.lumps().any(|l| l == r),
             _ => false,
         };
         assert!(live, "{what}: {w:?} names no entity of the body");
@@ -4486,5 +4508,271 @@ fn a_revolved_cone_wall_on_a_bend_between_lines_reads_its_reversed_rims() {
             a - 4.0,
             &what,
         );
+    }
+}
+
+/// PF3374, the ends' union (module `ends`): two half turns about `+y`, radius 3 about
+/// `(3, 0, 0)` then radius `1 + e` about `(5 - e, 0, 0)`, come back onto the start's plane
+/// heading the way they set out, `4 - 2e` to one side: the 6 x 6 square (`x` from -5 to 1)
+/// shares area with itself there, so the path is swept in two halves and united, the second
+/// half the union's tool (operand 1). The square clears the first half turn's axis (2 to 8
+/// from it) and reaches `-e` past the second's, under the zone. That half turns its
+/// vertices in place on the axis (a lone bend), recorded and warned on them, on its own
+/// body. The union carries each warning onto the united body's vertex there, once per record
+/// (main kept the tool's vertex ids, which name other vertices of the union).
+/// The truth: the first half turn's annulus `3 pi (8^2 - 2^2)` and the second's near side
+/// `3 pi (r1^2 - r0^2)` (`r1 = 6 + e`, `r0 = max(e, 0)`; a side past the axis sweeps inside
+/// it), on either side of the plane; the turned vertices drop or fill a wedge within the
+/// records' bound.
+#[test]
+fn a_path_back_onto_its_plane_warns_what_its_halves_removed() {
+    let zone = doc().resolution().zone().mm();
+    for e in [-1e-7, -1e-6, -5e-6, -9e-6] {
+        let what = format!("two half turns back onto the plane, e = {e:e}");
+        let made = back_onto_the_plane(e).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+        let b = &made.body;
+        assert_eq!(b.removed().len(), 2, "{what}");
+        let (r1, r0) = (6.0 + e, e.max(0.0));
+        let truth = 3.0 * PI * (64.0 - 4.0) + 3.0 * PI * (r1 * r1 - r0 * r0);
+        // Full clean and within the records' bound of the truth
+        assert_full(b, &what);
+        assert_warned_per_record(b, &made.faces.warnings, &what);
+        // each on a vertex the half turn turned, on its axis (`x = 5 - e`, `z = 0`)
+        for w in &made.faces.warnings {
+            let scx_brep::Entity::Vertex(v) = w.entity else {
+                panic!("{what}: {w:?}");
+            };
+            let p = b.vertex(v).unwrap().point();
+            assert!(
+                fmath::hypot(p.x - (5.0 - e), p.z) <= zone,
+                "{what}: {w:?} at {p:?}"
+            );
+        }
+        let bound: f64 = b.removed().iter().map(|r| r.bound).sum();
+        let mass = measure_to(b, 1e-13).unwrap();
+        let off = (mass.volume - truth).abs();
+        assert!(
+            off <= bound + mass.error.volume,
+            "{what}: volume {} vs truth {truth} (off {off:e}, bound {bound:e})",
+            mass.volume
+        );
+    }
+}
+
+/// The sweep of [`a_path_back_onto_its_plane_warns_what_its_halves_removed`].
+fn back_onto_the_plane(e: f64) -> Result<scx_make::Made<SweepFaces>, MakeError> {
+    let sq = polygon(&[[-5.0, -3.0], [1.0, -3.0], [1.0, 3.0], [-5.0, 3.0]]);
+    let y = unit(0.0, 1.0, 0.0);
+    let pieces = [
+        Piece::Arc {
+            centre: p3(3.0, 0.0, 0.0),
+            axis: y,
+            start: Point3::ORIGIN,
+            angle: PI,
+        },
+        Piece::Arc {
+            centre: p3(5.0 - e, 0.0, 0.0),
+            axis: y,
+            start: p3(6.0, 0.0, 0.0),
+            angle: PI,
+        },
+    ];
+    sweep(
+        &region(&[sq]),
+        &plain(),
+        &path(&pieces),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+}
+
+/// PF3372: the 6 x 6 square short of a lone half or three-quarter bend's axis (radius 2) by
+/// the zone and a little more sweeps as it lies, exactly: `theta x 3 (r1^2 - r0^2)`, `r0 =
+/// -e`, `r1 = 6 - e`, Full clean with nothing undecided, no record and no warning (bend-band-2
+/// left one Full undecided at -1e-5 .. -1.4e-5; clean on main since).
+#[test]
+fn a_square_short_of_a_lone_half_or_three_quarter_bends_axis_by_the_zone_is_decided() {
+    for theta in [PI, 1.5 * PI] {
+        for e in [-1e-5, -1.01e-5, -1.2e-5, -1.4e-5, -2e-5] {
+            let what = format!("theta {theta}, e = {e:e}");
+            let a = 2.0 + e;
+            let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+            let made = sweep(
+                &region(&[sq]),
+                &plain(),
+                &path(&lone_arc(2.0, theta)),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            let b = &made.body;
+            let found = scx_check::check(b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full)
+                .unwrap();
+            assert!(found.list.is_empty(), "{what}: {found:?}");
+            assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+            assert!(b.removed().is_empty(), "{what}: {:?}", b.removed());
+            assert!(
+                made.faces.warnings.is_empty(),
+                "{what}: {:?}",
+                made.faces.warnings
+            );
+            let (r0, r1) = (-e, 6.0 - e);
+            let truth = theta * 3.0 * (r1 * r1 - r0 * r0);
+            let mass = measure_to(b, 1e-13).unwrap();
+            let off = (mass.volume - truth).abs();
+            assert!(
+                off <= mass.error.volume,
+                "{what}: volume {} vs {truth} (off {off:e}, measured to {:e})",
+                mass.volume,
+                mass.error.volume
+            );
+        }
+    }
+}
+
+/// PF3440: the D ([`d_with_legs`] on no legs: a semicircle of radius 2 closed by its
+/// diameter) under the bar `[-w, w]` 1 high, mitred at both corners (PF3469), for bars short
+/// of `2 - sqrt 2` (where the mitre line first meets the circle of radius `2 - w` before the
+/// diameter band's inner edge does not). In the plane the swept set is the D grown by `w`
+/// with mitred corners, `(4 + 2 w) w + pi (2 + w)^2 / 2`, less its hole, the disc of radius
+/// `r = 2 - w` past the line `w` in from the diameter. The mitre then takes from it, at each
+/// corner, the sliver between that line, the mitre line and the circle: on the line's side of
+/// the mitre and past its band, it is no run's. Main's "loss" of 0.012 against the swept set
+/// at `w = 0.5` is these two slivers, and the pin builds the same (10.242805).
+#[test]
+fn a_bar_round_the_d_loses_the_slivers_past_its_mitres() {
+    let d = d_with_legs(0.0, &[]);
+    for w in [0.25_f64, 0.4, 0.5] {
+        let r = 2.0 - w;
+        let grown = (4.0 + 2.0 * w) * w + PI * (2.0 + w) * (2.0 + w) / 2.0;
+        let hole = r * r * fmath::acos(w / r) - w * (r * r - w * w).sqrt();
+        // the sliver: over `w <= y <= top`, from the mitre line `x = y` to the circle
+        // `x = 2 - sqrt(r^2 - y^2)`, `top` where they meet ([`under_circle`])
+        let top = 1.0 - ((r * r - 2.0) / 2.0).sqrt();
+        let sliver = 2.0 * (top - w)
+            - (top * top - w * w) / 2.0
+            - (under_circle(r, top) - under_circle(r, w));
+        let want = grown - hole - 2.0 * sliver;
+        if w == 0.5 {
+            assert!(
+                (want - 10.242_805).abs() < 1e-6,
+                "the pin's 10.242805 vs {want}"
+            );
+        }
+        for (pieces, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+            let what = format!("w {w}, {way}");
+            let m = sweep(
+                &region(&[across(w, 1.0)]),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
+            assert_volume(&m.body, want, &what);
+            assert_full(&m.body, &what);
+            assert_eq!(m.body.shells().len(), 2, "{what}");
+            assert!(
+                m.faces.warnings.is_empty(),
+                "{what}: {:?}",
+                m.faces.warnings
+            );
+        }
+    }
+}
+
+/// PF3440: the bar `[-w, w]` 1 high holed `[-w / 2, w / 5] x [0.3, 0.7]` round
+/// [`one_round_corner`] (three square corners and one rounded 2), from every start and both
+/// ways round: a ring with a hollow, 4 shells (the outer surface and the hollow's, each seen
+/// from both sides). Each offset band `[a, b]` of the path, length `L = 116 + pi`, mitred at
+/// its square corners, is `(b - a) L + K (b^2 - a^2) / 2`, `K = 6 + pi / 2` (three corners'
+/// `2 tan 45` and the round one's quarter turn), `a`, `b` outward: the bar's band less 0.4 of
+/// the hole's. The pin builds the same (306.669869 one way round, 308.100749 the other).
+#[test]
+fn a_holed_bar_round_a_closed_path_with_a_rounded_corner_is_a_hollow_ring() {
+    let w = 1.5;
+    let (length, k) = (116.0 + PI, 6.0 + PI / 2.0);
+    let band = |a: f64, b: f64| (b - a) * length + k * (b * b - a * a) / 2.0;
+    let hole: Vec<Seg> = polygon(&[
+        [-0.5 * w, 0.3],
+        [-0.5 * w, 0.7],
+        [0.2 * w, 0.7],
+        [0.2 * w, 0.3],
+    ]);
+    for (round, way, out) in [
+        (one_round_corner(), "forward", -1.0),
+        (reversed(&one_round_corner()), "reversed", 1.0),
+    ] {
+        let (a, b) = (out * -0.5 * w, out * 0.2 * w);
+        let want = band(-w, w) - 0.4 * band(a.min(b), a.max(b));
+        for s in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(s);
+            let what = format!("{way}, from piece {s}");
+            let m = sweep(
+                &region(&[across(w, 1.0), hole.clone()]),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
+            assert_volume(&m.body, want, &what);
+            assert_full(&m.body, &what);
+            assert_eq!(m.body.shells().len(), 4, "{what}");
+        }
+    }
+}
+
+/// PF3440: a sector of 300 degrees (radius 5 from the origin along `+x`, the arc about `y`,
+/// the other radius back) under the bar `[-2, 2]` 1 high. The two arc-end corners' mitre
+/// lines pass 5 / sqrt 2 = 3.54 from the axis, missing the circle of radius 3 the bar's
+/// inner edge sweeps, on an arc of more than a half turn: the mitre leaves the arc run's cut
+/// undefined, and both corners are built as their runs' union, each named by a
+/// `CornerNotMitred` warning (PF3722), as the 240 degree sector's are. Before, the arc's two
+/// leads, side by side in the 60 degree gap, sent the run to main's boxes and dropped the
+/// warning: 140.793874, the pin's box answer. The swept set's area 143.158532 (the polygon
+/// union of the bands and the corners' outer wedges, two harnesses to 1e-6), 1 high.
+#[test]
+fn a_bar_round_a_300_degree_sector_whose_mitres_miss_its_inner_circle_is_united() {
+    let (radius, phi) = (5.0_f64, f64::to_radians(300.0));
+    let start = p3(radius, 0.0, 0.0);
+    let end = p3(radius * fmath::cos(phi), 0.0, -radius * fmath::sin(phi));
+    let sector = vec![
+        line(Point3::ORIGIN, start),
+        Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: unit(0.0, 1.0, 0.0),
+            start,
+            angle: phi,
+        },
+        line(end, Point3::ORIGIN),
+    ];
+    let want = 143.158_532;
+    for (round, way) in [(sector.clone(), "forward"), (reversed(&sector), "reversed")] {
+        for s in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(s);
+            let what = format!("{way}, from piece {s}");
+            let m = sweep(
+                &region(&[across(2.0, 1.0)]),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
+            let got = measure_to(&m.body, 1e-9).unwrap().volume;
+            assert!((got - want).abs() <= 2e-6, "{what}: volume {got} vs {want}");
+            assert_full(&m.body, &what);
+            assert_eq!(m.body.shells().len(), 2, "{what}");
+            let unmitred = m
+                .faces
+                .warnings
+                .iter()
+                .filter(|x| matches!(x.kind, WarningKind::CornerNotMitred { .. }))
+                .count();
+            assert_eq!(unmitred, 2, "{what}");
+        }
     }
 }

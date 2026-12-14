@@ -65,6 +65,7 @@ use crate::geom::{Operands, Side, passes_within, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::pinch;
 
+mod caps;
 mod handles;
 mod lens;
 mod run_on;
@@ -830,8 +831,36 @@ fn selected(
     } else {
         BTreeMap::new()
     };
+    // PF3843: an opposite coincident pair whose outlines part across a cap ([`caps`]) is
+    // read by its walls' exact sides; where the rule keeps the common part only, the film
+    // between them is gone and its caps with it.
+    let common_only = !(rule.solid)(Membership::A) && !(rule.solid)(Membership::B);
+    let mut exact: BTreeMap<FaceId, Class> = BTreeMap::new();
+    let mut gone_caps: BTreeSet<FaceId> = BTreeSet::new();
+    for capped in caps::capped(&m, cls, ff) {
+        if common_only {
+            gone_caps.extend(capped.caps);
+            continue;
+        }
+        for (side, (piece, of), (_, g)) in [
+            (Side::A, capped.walls[0], capped.walls[1]),
+            (Side::B, capped.walls[1], capped.walls[0]),
+        ] {
+            let q = crate::classify::inside(ops, &m, side, piece)?;
+            if let Some(c) = crate::classify::exact_side(ops, side, q, of, g, budget, stop)? {
+                exact.insert(piece, c);
+            }
+        }
+    }
+    // PF3843: a coincident pair of one piece a side whose outlines part past the zone (a
+    // cone and one a hair taller to its apex): the copy the selection drops takes its reach
+    // past the other with it, recorded below.
+    let parted = caps::parted_copies(&m, cls, ff, ops.a.resolution().zone().mm());
     for (&f, &(side, of)) in order.chain(lone_last) {
-        let c = cls.class.get(&f).copied().ok_or_else(defect)?;
+        let c = match exact.get(&f) {
+            Some(&c) => c,
+            None => cls.class.get(&f).copied().ok_or_else(defect)?,
+        };
         // A sheet's piece (PF2252): no material side to add the tool on; kept by the cell
         // it lies in.
         if let Some((cell, own)) = labels.sheet_cell(ops, side, of, c)? {
@@ -879,7 +908,9 @@ fn selected(
             },
             _ => labels.sides(ops, side, of, c, back)?,
         };
-        let picked = sides.and_then(|sides| Some((sides, pick(rule, sides, back)?)));
+        let picked = sides
+            .filter(|_| !gone_caps.contains(&f))
+            .and_then(|sides| Some((sides, pick(rule, sides, back)?)));
         if let Some((sides, p)) = picked {
             kept.insert(
                 f,
@@ -965,7 +996,22 @@ fn selected(
     // face is kept: each piece left out is named, and the result records the film's area
     // and its bound on the volume.
     let mut warnings: Vec<Warning> = Vec::new();
-    let left_out = crate::removed::films(ops, ff, &lone_pieces, rule, labels, budget, stop)?;
+    let solid_alone = [Membership::A, Membership::B].map(|x| (rule.solid)(x));
+    for copies in &parted {
+        if let Some((piece, how, area)) = copies.removed(|p| kept.contains_key(&p), solid_alone) {
+            warnings.push(Warning {
+                entity: Entity::Face(piece),
+                kind: WarningKind::FeatureRemoved { how },
+            });
+            m.draft.note_removed(Removed {
+                how,
+                area,
+                bound: area * ops.a.resolution().zone().mm(),
+            });
+        }
+    }
+    let (left_out, dents) =
+        crate::removed::films(ops, ff, &lone_pieces, rule, labels, budget, stop)?;
     // The pairs whose film is recorded here: a wall opened at a pinch of the same pair is
     // that film (below).
     let mut filmed: BTreeSet<[FaceId; 2]> = BTreeSet::new();
@@ -989,6 +1035,59 @@ fn selected(
             bound: film.area * ops.a.resolution().zone().mm(),
         });
         filmed.insert(film.faces);
+    }
+    // PF3875 (the 12-12 sub-resolution rule: a dent thinner than the resolution is gone, named
+    // and recorded): a pair whose surfaces cross under its patch, read as one place, with the
+    // result's face on one operand's and the exact solid bounded by the other's where the
+    // cells beside the lump differ in kind (a cap dipping a hair under a face, subtracted
+    // from it or from a pin). The operand's pieces on the pair the build drops are named and
+    // the result records them, as a film's (closed: the void the lump would make is filled);
+    // an operand with a piece kept bounds the result there, so nothing is left out.
+    let zone = ops.a.resolution().zone().mm();
+    for dent in &dents {
+        for (i, side) in dent.owner.iter().enumerate() {
+            let Some(side) = *side else {
+                continue;
+            };
+            let face = match side {
+                Side::A => dent.faces[0],
+                Side::B => dent.faces[1],
+            };
+            let on: Vec<FaceId> = m
+                .pieces
+                .get(&(side, face))
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|p| matches!(cls.class.get(p), Some(Class::On { .. })))
+                .collect();
+            if on.is_empty() || on.iter().any(|p| kept.contains_key(p)) {
+                continue;
+            }
+            // The lump on this side of the crossing is no thicker than the resolution (else
+            // it is no film of the pair).
+            let toward = dent.normal.map(|n| if i == 0 { n } else { -n });
+            if crate::guard::pair_depth(ops, dent.faces, toward) >= zone {
+                continue;
+            }
+            let named = |p: &FaceId| warnings.iter().any(|w| w.entity == Entity::Face(*p));
+            let fresh: Vec<FaceId> = on.iter().copied().filter(|p| !named(p)).collect();
+            if fresh.is_empty() {
+                continue;
+            }
+            recorded.push((dent.faces, Place::Pieces(on)));
+            warnings.extend(fresh.into_iter().map(|p| Warning {
+                entity: Entity::Face(p),
+                kind: WarningKind::FeatureRemoved {
+                    how: Removal::Closed,
+                },
+            }));
+            m.draft.note_removed(Removed {
+                how: Removal::Closed,
+                area: dent.area,
+                bound: dent.area * zone,
+            });
+        }
     }
     // PF2786: each wall opened at a pinch ([`crate::mouth`]): the plane's pieces between its
     // mouth's edges the selection leaves out are named, and the result records their area

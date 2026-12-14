@@ -547,7 +547,11 @@ impl Rules {
     /// whose middle in `uv` is a point of `surface` farther than the chord from its chord's
     /// middle (the lens of two balls, its rim from a hair off a pole). On a ring torus under a
     /// turning bound, so is a side its normal turns past the bound along
-    /// ([`Rules::side_turns_within`], PF1697).
+    /// ([`Rules::side_turns_within`], PF1697). On a ruled surface under a turning bound, so is
+    /// a side spanning more angle than the bound at the wider of its corners' radii: a triangle
+    /// on it spans at least that angle, at a widest radius at least that wide (PF3934, Z Chain
+    /// Lower Mount's face 99, whose rim edge was sampled at the 3 degree bound in its own
+    /// reading and the side at the corner read 1.5e-12 of the bound past it in the face's).
     fn side_fails(&self, surface: &Surface, c: &Corners, i: usize, j: usize) -> bool {
         let at = |k: usize| Some((*c.uv.get(k)?, *c.at.get(k)?, *c.pole.get(k)?));
         let (Some(a), Some(b), Some(third)) = (at(i), at(j), at(3 - i - j)) else {
@@ -573,6 +577,13 @@ impl Rules {
                     return true;
                 }
                 let (ra, rb) = ((r0 + slope * a.0.y).abs(), (r0 + slope * b.0.y).abs());
+                // The turn as [`Rules::bound`] reads it, at the widest corner's radius.
+                let widest = if self.floor > 0.0 { ra.max(rb) } else { 0.0 };
+                if let Some(turn) = self.angle_at(widest)
+                    && span > turn * (1.0 + SLACK)
+                {
+                    return true;
+                }
                 let within = !third.2 && {
                     let pk = self.u.angle(third.0.x);
                     pa.min(pb) <= pk && pk <= pa.max(pb)
@@ -3610,14 +3621,36 @@ fn lattice(
                 // perf: PF2633, the notched block's display mesh takes 58.0M instructions (34.0M
                 // before, the pin 28.4M) for its capped edges and the rows through both rails'
                 // nodes; the full round's 10.4M (16.1M before).
-                // Each row's step in `u` by the wider of its gaps to the rows either side:
-                // two nodes close together, one from each side, would else crowd their
-                // rows with points `WIDE` of the narrow gap apart.
-                let gaps: Vec<f64> = rows.iter().map(|r| r.1).collect();
-                let last = hi.y - rows.last().map_or(lo.y, |r| r.0);
-                for (i, row) in rows.iter_mut().enumerate() {
-                    let next = gaps.get(i + 1).copied().unwrap_or(last);
-                    row.2 = wide(dphi_at(row.0), row.1.max(next));
+                // Each row's step in `u` by the widest gap about it: two nodes close
+                // together, one from each side, would else crowd their rows with points
+                // `WIDE` of the narrow gap apart. Node rows with no row between them (laid with
+                // no step yet) share the widest gap of their run, the gaps on either side of it
+                // included: three or more nodes close together crowd their middle rows as
+                // well. Z Chain Lower Mount's face 99, a rim a hair off a parameter line, puts
+                // both rulings' ends within 1.7e-7 of the box's low edge, and the row between
+                // them, its gaps 1.5e-8 and 1.5e-7, laid over a million points (PF3880).
+                let gaps: Vec<f64> = rows
+                    .iter()
+                    .map(|r| r.1)
+                    .chain(core::iter::once(hi.y - rows.last().map_or(lo.y, |r| r.0)))
+                    .collect();
+                let node: Vec<bool> = rows.iter().map(|r| r.2 == 0.0).collect();
+                let mut i = 0;
+                while i < rows.len() {
+                    // The run of node rows from `i` (or `i` alone), and its widest gap.
+                    let mut end = i + 1;
+                    if node.get(i) == Some(&true) {
+                        while node.get(end) == Some(&true) {
+                            end += 1;
+                        }
+                    }
+                    let gap = gaps
+                        .get(i..=end)
+                        .map_or(0.0, |g| g.iter().copied().fold(0.0, f64::max));
+                    for row in rows.get_mut(i..end).into_iter().flatten() {
+                        row.2 = wide(dphi_at(row.0), gap);
+                    }
+                    i = end;
                 }
             }
         }
@@ -4089,6 +4122,51 @@ mod tests {
         (Rules::of(&surface, &spec).unwrap(), c, surface)
     }
 
+    /// PF3934: on a ruled face under a turning bound, a side spanning more angle than the bound
+    /// fails alone, as every triangle on it fails [`Rules::bound`] wherever its third corner
+    /// is; one within the bound does not, and a triangle on it holds. Z Chain Lower Mount's
+    /// face 99 at SolidCraft's Fine display, 4 halvings (chord 1.18e-3, 3 degrees): a quarter
+    /// round of a 1 mm cylinder whose rim edge's side at the corner spans the bound and 1.5e-12
+    /// of it more, read in the face's `uv`. Not cut, its triangles' centroids closed in on the
+    /// side for 19 rounds and the face was refused folded.
+    #[test]
+    fn a_ruled_side_past_the_turn_fails_alone() {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
+            .unwrap()
+            .into();
+        let turn = 12.0 * PI / 180.0 / 4.0;
+        let spec = TessSpec::new(
+            Length::from_mm(1.183_911e-3),
+            scx_num::units::Resolution::DEFAULT,
+        )
+        .unwrap()
+        .with_angle(turn)
+        .unwrap();
+        let rules = Rules::of(&surface, &spec).unwrap();
+        let on = |span: f64, third: [f64; 2]| {
+            let uv = [[FRAC_PI_4 - span, 0.0], [FRAC_PI_4, 0.0], third]
+                .map(|[phi, v]| Point2::new(rules.u.parameter(phi), v));
+            Corners {
+                uv,
+                at: uv.map(|q| surface.point(q)),
+                pole: [false; 3],
+                rim: [false; 3],
+            }
+        };
+        let thirds = [1e-8, 1e-4, 0.03, 0.5].map(|v| [FRAC_PI_4 - 0.5 * turn, v]);
+        let over = turn * (1.0 + 1.52e-12);
+        for third in thirds {
+            let c = on(over, third);
+            assert!(rules.bound(&surface, &c).is_none(), "{third:?}");
+            assert!(rules.side_fails(&surface, &c, 0, 1), "{third:?}");
+            assert!(!rules.side_fails(&surface, &c, 1, 2) && !rules.side_fails(&surface, &c, 2, 0));
+        }
+        let within = turn * (1.0 - 3.8e-13);
+        let c = on(within, [FRAC_PI_4 - 0.5 * turn, 0.03]);
+        assert!(!rules.side_fails(&surface, &c, 0, 1));
+        assert!(rules.bound(&surface, &c).is_some());
+    }
+
     /// PF1558: a ball's side half round its pole in `uv` fails alone though it is short in
     /// space (no point beside it keeps its triangles from folding), and one less than half round
     /// does not; a side from the pole is never cut so. The sides run along the row `v` 0.03,
@@ -4511,6 +4589,77 @@ mod tests {
             (holed - (whole - 1.5)).abs() < 1e-9,
             "area {holed} of {whole}"
         );
+    }
+
+    /// PF3880: a display lattice crowds no row between close nodes. A quarter round of a unit
+    /// cylinder whose low rim lies a hair off a parameter line (its corners 1.5e-8 and 1.7e-7
+    /// above its lowest node, as a rim cut by a plane tilted 2e-7 from square lies, Z Chain
+    /// Lower Mount's face 99): both corners are ruling nodes, and their rows lie within 1.7e-7
+    /// of the box's low edge. The lower one's gaps were both under 1.6e-7, its step in `u` 2.3e-7:
+    /// over a million points along the rim, whose triangulation did not end. Held at
+    /// SolidCraft's display ladder (Normal, Fine and Ultra on a body 63.1 mm across, each
+    /// refined by four halvings of the chord), for the proved lattice and the display one, each
+    /// triangulated.
+    #[test]
+    fn a_display_lattice_crowds_no_row_between_close_nodes() {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
+            .unwrap()
+            .into();
+        let q = FRAC_PI_4;
+        let us = [-q, -0.485, -0.169, 0.169, 0.485, q];
+        let low = [1.68e-7, 1.09e-7, 5.5e-8, 1.27e-8, 0.0, 1.51e-8];
+        let inner = [2.72, 5.44, 8.16, 10.88];
+        let mut uv: Vec<[f64; 2]> = us.iter().zip(low).map(|(&u, v)| [u, 22.76 + v]).collect();
+        uv.extend(inner.iter().map(|&v| [q, 22.76 + v]));
+        uv.extend(us.iter().rev().map(|&u| [u, 36.36]));
+        uv.extend(inner.iter().rev().map(|&v| [-q, 22.76 + v]));
+        let rim = || {
+            let mut s = Points::default();
+            for (i, &[u, v]) in (0u32..).zip(&uv) {
+                let at = Point2::new(u, v);
+                s.push(at, surface.point(at), Some(i), false);
+            }
+            let n = s.uv.len() as u32;
+            s.segments = (0..n).map(|i| [i, (i + 1) % n]).collect();
+            s
+        };
+        let n = uv.len();
+        let (lo, hi) = (Point2::new(-q, 22.76), Point2::new(q, 36.36));
+        let mut rows: Vec<f64> = vec![22.76 + low[5], 22.76 + low[0]];
+        rows.extend(inner.iter().map(|v| 22.76 + v));
+        assert_eq!(ruling_nodes(&rim(), lo, hi), rows);
+        let size = 63.1;
+        for (fraction, degrees) in [(1e-3, 20.0), (3e-4, 12.0), (1e-4, 7.0)] {
+            let mut angle = degrees * PI / 180.0;
+            for k in 0..=4 {
+                let chord = size * fraction / f64::from(1 << k);
+                let spec =
+                    TessSpec::new(Length::from_mm(chord), scx_num::units::Resolution::DEFAULT)
+                        .unwrap()
+                        .with_angle(angle)
+                        .unwrap();
+                let proved = Rules::of(&surface, &spec).unwrap();
+                let display = proved
+                    .clone()
+                    .with_most(crate::sampled::longest(size, chord));
+                for rules in [proved, display] {
+                    let mut s = rim();
+                    let scale = scale(&rules, lo, hi).unwrap();
+                    lattice(&rules, &surface, lo, hi, scale, &mut s);
+                    // The rows' own points: about the face's area over a triangle's at the
+                    // chord, far under the million a row at a corner laid.
+                    let laid = s.uv.len() - n;
+                    assert!(laid < 50_000, "chord {chord}: {laid} points laid");
+                    let xy: Vec<Point2> =
+                        s.uv.iter()
+                            .map(|p| Point2::new(p.x * scale.0, p.y * scale.1))
+                            .collect();
+                    let tris = triangulate(&xy, &s.segments, &mut Budget::unlimited()).unwrap();
+                    assert!(!tris.is_empty(), "chord {chord}");
+                }
+                angle *= core::f64::consts::FRAC_1_SQRT_2;
+            }
+        }
     }
 
     /// PF1697: [`Rules::torus_turn`] bounds the angle between a ring torus's normals at any two

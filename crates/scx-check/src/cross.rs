@@ -261,6 +261,34 @@
 //! along the joint's continuation, and the intersector refuses. Decided before any ask, as
 //! "Asks apart" is.
 //!
+//! **Past a joint's end** (row `PF3438`). "Outside the face" reads each ask's box whole, and
+//! an ask that holds some of the face is asked whole. Where a smooth joint's side band stops
+//! at the edge's end vertex and the face's box runs on along that side, the box's strip past
+//! the band's stretch lies outside the face over much of it, and there the face's surface goes
+//! on touching the other face along the joint's line (a round's net past the vertex where its
+//! rail meets the next edge, tangent to the wall cylinder it rolls on, above the trim). An ask
+//! over the rest of the box takes that touch in with it, and the intersector refuses. So for
+//! each side band of a slow joint, the strip past its stretch toward each end vertex of the
+//! edge is halved along the side a few times (`band::PAST_HALVINGS`), and the pieces
+//! [`Face::side_of_cell`] proves outside the face are taken out of every ask, from the strip's
+//! far end up to the first piece not proved; then the same at half the strip's width beside
+//! the side, from where the wider box stopped, and so on, since the face's other edge comes in
+//! toward the side near the vertex and only a narrower piece there is outside the face. Each
+//! such piece holds no point of the face, so no common point is lost; the rest of the strip is
+//! asked as before. Decided from the bands and the face's trims before any ask, never after a
+//! refusal. The rest of each ask is cut across the band's side (`corner::less_along`), not
+//! along it: the boxes stand on the side and narrow toward the vertex, and slabs along the
+//! side would leave asks no wider than the narrowest box beside the joint, whose image lies
+//! within the coincidence of the other face over the whole ask. The intersector answers such
+//! an ask as a shared region with width, the pair is then read as one surface ("Coincident
+//! surfaces"), and the other face's boundary edge past the vertex scored against this face's
+//! `sd` (the plate's edge under a root round that ends flush with a boss's cap) is a false
+//! crossing. Nor does a narrower box go on from the wider by pieces shorter than half the
+//! first width's finest (`band::Strip::outside_past`): where the face's edge runs straight
+//! across the strip (a fillet's end at its cap) each width would creep up on the vertex by
+//! ever smaller steps, and the asks between the boxes would be slivers far under the
+//! resolution, where the intersector refuses.
+//!
 //! **Blend faces** (PF1501). The general intersector has no enclosure of a procedural
 //! surface and refuses one before any work. A blend's procedural surface is exactly its
 //! placed net (its points are the net's at the same parameters), so a blend face is asked
@@ -513,7 +541,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis, closure};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
-use scx_ssi::general::{self, Away, Branch, CurveBound, OnSurface, SharedRegion, Traced};
+use scx_ssi::general::{self, Away, Branch, CurveBound, March, OnSurface, SharedRegion, Traced};
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 use scx_surface::{
     Aim, AlongKept, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError,
@@ -582,6 +610,21 @@ pub(crate) fn run_pairs(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
+    run_pairs_marched(body, pairs, touch, March::PROVED, budget, stop)
+}
+
+/// [`run_pairs`] with the general intersector's march `march` ([`general::March`]): the same
+/// answer under [`March::PROVED`]; under a sampled march, each branch the general intersector
+/// traces is taken by the pin's span test, so the findings are what those samples read
+/// (row `PF3871`, for a caller's sampled arm).
+pub(crate) fn run_pairs_marched(
+    body: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    touch: bool,
+    march: March,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
     let mut out = Found::default();
     let n = pairs.len();
     // Each face's speeds over its box, worked out at its first pair and kept for the rest
@@ -599,7 +642,7 @@ pub(crate) fn run_pairs(
     let mut kept_speeds = band::KeptSpeeds::default();
     // Each face's cells over each box it is asked over, and their box tree, as the general
     // intersector reads them ([`general::KeptCells`], row PF3428), kept for its other pairs.
-    let mut cells = general::KeptCells::new();
+    let mut cells = general::KeptCells::marched(march);
     // Each face's other uses' pcurve boxes as the tubes read them ([`band::KeptBoxes`], row
     // PF3710), kept for its other edges and pairs.
     let mut boxes = band::KeptBoxes::default();
@@ -1857,6 +1900,36 @@ fn pair<'b>(
                 })
                 .collect();
         }
+        // Past a slow joint's end (module doc, "Past a joint's end", row PF3438): each face's
+        // side band's strip past its stretch toward each end of the edge, where proved outside
+        // that face, is taken out of every ask. Decided from the bands and the faces' trims
+        // before anything is asked.
+        // perf: up to (PAST_HALVINGS + 1) widths of up to 2 * PAST_HALVINGS + 2 cell side
+        // tests each along each side band's strip past its stretch, on slow joints only, and
+        // the asks cut by the nested boxes taken.
+        let outside = [(a, ia_box, 0), (b, ib_box, 1)]
+            .map(|(f, bx, k)| past_joint_ends(body, &bands, &slow_edges, f, bx, k));
+        if outside.iter().any(|o| !o.is_empty()) {
+            let [out_a, out_b] = &outside;
+            // Each band's boxes cut the rest across the band's side (`corner::less_along`).
+            let less = |bx: Extent2d, out: &[(usize, Vec<Extent2d>)]| {
+                out.iter().fold(vec![bx], |parts, (axis, boxes)| {
+                    parts
+                        .into_iter()
+                        .flat_map(|p| corner::less_along(p, boxes, *axis))
+                        .collect()
+                })
+            };
+            asked = asked
+                .iter()
+                .flat_map(|&(x, y)| {
+                    let ys = less(y, out_b);
+                    less(x, out_a)
+                        .into_iter()
+                        .flat_map(move |x| ys.clone().into_iter().map(move |y| (x, y)))
+                })
+                .collect();
+        }
         // An ask whose two boxes lie apart by more than the coincidence is not asked (module
         // doc, "Asks apart"): decided from the boxes before the intersector is called, and
         // never for a procedural surface asked as itself, which is refused at its first ask.
@@ -1891,7 +1964,18 @@ fn pair<'b>(
                 Some((ka, kb)) => general::intersect_kept(
                     ka, &ea, kb, &eb, asked_accs, res, within, cells, budget, stop,
                 ),
-                None => general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop),
+                None => general::intersect_marched(
+                    sa,
+                    &ea,
+                    sb,
+                    &eb,
+                    asked_accs,
+                    res,
+                    within,
+                    cells.march(),
+                    budget,
+                    stop,
+                ),
             };
             match asked {
                 // A net within a bound of its face widens each branch's distance from the
@@ -2281,6 +2365,47 @@ fn pole_runs(
                 .flatten()
         })
         .collect()
+}
+
+/// The uv boxes of face `k` (`f`, its box `bx` as asked) past the slow joints' side bands
+/// that are proved outside the face (module doc, "Past a joint's end", row `PF3438`): for each
+/// band in `bands` along an edge in `slow`, its strip past its stretch toward each end vertex
+/// of the edge, as far as [`band::Strip::outside_past`] proves it outside: its nested boxes,
+/// each once, with the coordinate the band runs along. One entry per band that has any.
+fn past_joint_ends(
+    body: &Brep,
+    bands: &[(EdgeId, [band::Strip; 2])],
+    slow: &[EdgeId],
+    f: Face<'_>,
+    bx: Extent2d,
+    k: usize,
+) -> Vec<(usize, Vec<Extent2d>)> {
+    let mut sides = f.cell_sides();
+    let mut out = Vec::new();
+    for (e, strips) in bands.iter().filter(|(e, _)| slow.contains(e)) {
+        let (Some(edge), Some(strip)) = (body.edge(*e), strips.get(k)) else {
+            continue;
+        };
+        let Some(axis) = strip.along_side() else {
+            continue;
+        };
+        let mut boxes: Vec<Extent2d> = Vec::new();
+        for v in [edge.start().id(), edge.end().id()] {
+            let Some(at) = corner::foot(f, v) else {
+                continue;
+            };
+            // Both ends may name the one strip past the stretch: taken once.
+            for o in strip.outside_past(bx, at, &mut sides) {
+                if !boxes.contains(&o) {
+                    boxes.push(o);
+                }
+            }
+        }
+        if !boxes.is_empty() {
+            out.push((axis, boxes));
+        }
+    }
+    out
 }
 
 /// How far the dropped end runs of the tubes in `bands` reach from `vertex` (`band::Strip::

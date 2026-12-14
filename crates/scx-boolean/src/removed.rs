@@ -16,9 +16,11 @@
 
 use scx_brep::op::Removal;
 use scx_brep::{Face, FaceId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -28,7 +30,7 @@ use scx_surface::Surface;
 use crate::cells::{Labels, Rule};
 use crate::classify::material_back;
 use crate::error::{BooleanDefect, BooleanError};
-use crate::faceface::{Coincidence, FaceFace};
+use crate::faceface::{Coincidence, FaceFace, Section};
 use crate::geom::{Operands, Side, surface_foot};
 use crate::guard::{feet_rounding, slab};
 
@@ -46,6 +48,27 @@ pub(crate) struct Film {
     /// `a`'s normal): the direction from `a`'s plane toward `b`'s on that side. The film lies
     /// there alone (PF3261, PF3262: a cap's band about its shallow crossing with a face).
     pub(crate) toward: Option<Vec3>,
+}
+
+/// A dent the selection leaves unmade where two faces cross within coincidence (PF3875): the
+/// cap of a tool dipping a hair under a face's plane, its lump past the plane thinner than the
+/// resolution, is not cut from the result (the build reads the pair as one place), though the
+/// cells beside the lump differ in kind (a void lump between a void and a solid cell). The
+/// surfaces cross under the patch (the offset reads both signs), so the lump is a wedge, no
+/// face moved as a whole; where the surfaces stay on one side the film is a face that moved
+/// within the resolution, which is not a feature and is not read here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Dent {
+    /// `a`'s face, then `b`'s.
+    pub(crate) faces: [FaceId; 2],
+    /// An upper bound on the pair's area, in mm².
+    pub(crate) area: f64,
+    /// For `b`'s surface at or past `a`'s along `a`'s normal (`s >= 0`), then behind it: the
+    /// operand whose surface bounds the exact solid there, where a dent is read.
+    pub(crate) owner: [Option<Side>; 2],
+    /// Where `a`'s face is planar, its normal: the direction from `a`'s surface toward `b`'s
+    /// where `s >= 0`.
+    pub(crate) normal: Option<Vec3>,
 }
 
 /// A pair stage 4 did not find coincident whose faces classification still read as one
@@ -79,7 +102,8 @@ pub(crate) struct Lone {
 /// points, and at a lone piece's vertices; an offset within the feet's rounding (or a read
 /// net's film) is one place there. Two faces on one surface stand apart nowhere: not asked.
 ///
-/// Its work is nothing for a pair whose film would not be left out either way; else one
+/// Its work is nothing for a pair whose film would not be left out either way (nor a dent
+/// read, PF3875); else one
 /// foot on `b`'s face per point asked, and on `a`'s for a lone piece's vertex (a projection
 /// for a plane).
 ///
@@ -94,8 +118,9 @@ pub(crate) fn films(
     labels: Labels<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Film>, BooleanError> {
+) -> Result<(Vec<Film>, Vec<Dent>), BooleanError> {
     let mut out: Vec<Film> = Vec::new();
+    let mut dents: Vec<Dent> = Vec::new();
     let paired: Vec<[FaceId; 2]> = ff.coincident.iter().map(|c| c.faces).collect();
     let asks = ff
         .coincident
@@ -138,15 +163,34 @@ pub(crate) fn films(
             Some(false) => &[false],
             None => &[true, false],
         };
-        if [1.0, -1.0]
-            .into_iter()
-            .all(|s| towards.iter().all(|&t| how(s, t).is_none()))
-        {
+        // PF3875: the cell between void, one cell beside it solid: the solid's side, as which of
+        // the two surfaces bounds it (the cell below `a`'s and `b`'s lower surface, or above
+        // the upper).
+        let dent = |s: f64, toward: bool| {
+            let [below, between, above] = slab(labels, cells, b_back, s, toward);
+            let solid = |m| (rule.solid)(m);
+            (!solid(between) && solid(below) != solid(above)).then(|| {
+                // `a`'s surface at 0 and `b`'s at `s`: the lower is `b`'s where `s < 0`.
+                if solid(below) == (s < 0.0) {
+                    Side::B
+                } else {
+                    Side::A
+                }
+            })
+        };
+        if [1.0, -1.0].into_iter().all(|s| {
+            towards
+                .iter()
+                .all(|&t| how(s, t).is_none() && dent(s, t).is_none())
+        }) {
             continue;
         }
         // perf: one foot on `b`'s face per point asked (and on `a`'s for a lone piece), only
-        // where the selection would leave a film out one way or the other (PF2783).
+        // where the selection would leave a film or a dent out one way or the other (PF2783,
+        // PF3875).
         let mut ways: [Option<Removal>; 2] = [None, None];
+        let mut owner: [Option<Side>; 2] = [None, None];
+        let mut crossing = [false; 2];
         for (uv, p) in ask.at {
             let p = match (uv, p) {
                 (_, Some(p)) => p,
@@ -163,10 +207,10 @@ pub(crate) fn films(
             if let Some(slot) = ways.get_mut(i) {
                 *slot = slot.or(how(s, toward));
             }
-        }
-        let mut found = ways.into_iter().flatten().peekable();
-        if found.peek().is_none() {
-            continue;
+            if let (Some(slot), Some(c)) = (owner.get_mut(i), crossing.get_mut(i)) {
+                *c = true;
+                *slot = slot.or(dent(s, toward));
+            }
         }
         let area = match ask.area {
             Area::Shared(c) => area(c, face_a),
@@ -176,6 +220,20 @@ pub(crate) fn films(
             Surface::Plane(pl) => Some(pl.frame().z().as_vec()),
             _ => None,
         };
+        // PF3875: read where the surfaces cross under the patch (the offset is read on both
+        // sides of `a`'s surface).
+        if crossing == [true; 2] && owner.iter().any(Option::is_some) {
+            dents.push(Dent {
+                faces: ask.faces,
+                area,
+                owner,
+                normal,
+            });
+        }
+        let mut found = ways.into_iter().flatten().peekable();
+        if found.peek().is_none() {
+            continue;
+        }
         let mut seen: Vec<Removal> = Vec::new();
         for how in found {
             if !seen.contains(&how) {
@@ -195,7 +253,7 @@ pub(crate) fn films(
             }
         }
     }
-    Ok(out)
+    Ok((out, dents))
 }
 
 /// The pairs of `lone` pieces not among the coincident pairs `paired`, each asked once: at all
@@ -518,6 +576,24 @@ pub(crate) fn lenses(
         if section.is_some() && across.is_none() {
             continue;
         }
+        // PF3410: a cone and a cylinder read as one touch along their shared generator, the
+        // rest of their section past the tolerance beside it: the crescent between them is
+        // the lens ([`crescent_lens`]), the surfaces crossing at the generator itself.
+        if let Some(sec) = section
+            && let Some(chord) = crescent_chord(ops, [face_a, face_b], sec)
+        {
+            if let Some((uv, how, area)) =
+                crescent_lens([face_a, face_b], sec, chord, ops, &how, budget, stop)?
+            {
+                out.push(Lens {
+                    faces,
+                    uv,
+                    how,
+                    area,
+                });
+            }
+            continue;
+        }
         if !may_lens(face_a.surface(), face_b.surface(), at, across, &how) {
             continue;
         }
@@ -617,6 +693,93 @@ pub(crate) fn lenses(
         });
     }
     Ok(out)
+}
+
+/// PF3410: the crescent's widest chord where `sec` is the generator the cone and the
+/// cylinder of `faces` share and stage 4 read them as one touch along it with the rest of
+/// their section past the slack inside both extents
+/// ([`scx_ssi::analytic::crescent_generator`], at the pair's coincidence): the rest stands
+/// up to that far off the generator. `None` for every other section, and where the rest
+/// lies within the slack (no crescent wider than the tolerance, PF3390).
+fn crescent_chord(ops: Operands<'_>, [a, b]: [Face<'_>; 2], sec: &Section) -> Option<f64> {
+    if !matches!(
+        (a.surface(), b.surface()),
+        (Surface::Cone(_), Surface::Cylinder(_)) | (Surface::Cylinder(_), Surface::Cone(_))
+    ) {
+        return None;
+    }
+    let Curve::Line(line) = &sec.curve else {
+        return None;
+    };
+    let reach = ops.coincidence(a.accuracy(), b.accuracy());
+    let (ae, be) = (a.uv_box()?, b.uv_box()?);
+    let (apex, d, chord) = scx_ssi::analytic::crescent_generator(
+        (a.surface(), &ae),
+        (b.surface(), &be),
+        Length::from_mm(reach),
+    )?;
+    let off = |p: Point3| {
+        let w = p - apex;
+        (w - d * w.dot(d)).length()
+    };
+    let on = [sec.t.min(), sec.t.max()]
+        .into_iter()
+        .all(|t| off(line.point(t)) <= reach);
+    (on && chord.mm() > 0.0).then_some(chord.mm())
+}
+
+/// PF3410: the crescent beside a cone and a cylinder's shared generator `sec`, read as one
+/// touch ([`crescent_chord`]), as a lens: the feet at the section's middle, how the
+/// selection leaves it out, and an upper bound on its area. The surfaces cross along the
+/// generator at a small angle `theta` and part again along the rest: across the line `b`
+/// stands `theta x + k x^2 / 2` off `a` along `a`'s normal, `k` the relative normal curvature
+/// across (as [`lenses`]), so the crescent, between `x = 0` and the rest at `-2 theta / k`,
+/// lies on the side `-sign k` of `a`, whatever `theta`. Its footprint lies within the chord
+/// of the generator, over the section's length and a chord past each end: at most the chord
+/// times that, rounded up. `None` where the selection keeps the crescent's cells alike (no
+/// feature is removed) or `k` gives no side.
+// perf: two feet and two normal curvatures per such section, only where the selection
+// would leave a lens out one way or the other.
+fn crescent_lens(
+    [face_a, face_b]: [Face<'_>; 2],
+    sec: &Section,
+    chord: f64,
+    ops: Operands<'_>,
+    how: &dyn Fn(f64, bool) -> Option<Removal>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<([Point2; 2], Removal, f64)>, BooleanError> {
+    let mid = sec.t.mid();
+    let Some(read) = read_at(face_a, face_b, sec.curve.point(mid), budget, stop)? else {
+        return Ok(None);
+    };
+    let Some(tangent) = sec.curve.tangent_dir(mid, Approach::Above) else {
+        return Ok(None);
+    };
+    let across = read.na.cross(tangent.as_vec());
+    let toward = read.na.dot(read.nb) > 0.0;
+    let sigma = if toward { 1.0 } else { -1.0 };
+    let bend = |face: Face<'_>, uv: Point2| {
+        face.surface()
+            .normal_curvature(uv, [Approach::Above; 2], across)
+            .map(|b| b.along)
+    };
+    let (Some(kb), Some(ka)) = (bend(face_b, read.uv[1]), bend(face_a, read.uv[0])) else {
+        return Ok(None);
+    };
+    let k = sigma * kb - ka;
+    if k == 0.0 || !k.is_finite() {
+        return Ok(None);
+    }
+    let Some(removal) = how(-k.signum(), toward) else {
+        return Ok(None);
+    };
+    let length = sec
+        .curve
+        .length_bracket(sec.t, ops.a.resolution().zone().mm())
+        .map_or(f64::INFINITY, |b| b.upper);
+    let area = chord * (length + 2.0 * chord) * (1.0 + gamma(16));
+    Ok(Some((read.uv, removal, area)))
 }
 
 /// The two faces' surfaces near a point: each foot's uv, the natural unit normals there,

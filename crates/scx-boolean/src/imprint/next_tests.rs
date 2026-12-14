@@ -26,7 +26,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_testkit::bodies::made::block;
 
-use super::{Build, Half, next};
+use super::{Build, Half, Role, next};
 use crate::geom::Operands;
 
 /// The arc's radius: far enough that `8 R^3 |c|` clears every `x` the test reaches.
@@ -124,7 +124,7 @@ fn leaving(
         ([origin, far], Sense::Forward)
     };
     let e = edge(b, shape.0, shape.1, ends);
-    b.half(e, sense).unwrap()
+    b.half(e, sense, Role::Cut).unwrap()
 }
 
 /// The first half-edge clockwise from the way back among the arc of length `len_arc` and the
@@ -146,7 +146,7 @@ fn first(len_arc: f64, len_nurbs: f64, c: f64, reversed: bool, nurbs_first: bool
     let line = Line::through(Point3::new(0.0, 10.0, 0.0), Point3::new(0.0, 0.0, 0.0)).unwrap();
     let span = Extent1d::new(0.0, 10.0).unwrap();
     let e = edge(&mut b, Curve::Line(line), span, [top, origin]);
-    let way_back = b.half(e, Sense::Forward).unwrap();
+    let way_back = b.half(e, Sense::Forward, Role::Cut).unwrap();
     // The arc's far end and the NURBS curve's.
     let t = len_arc / R;
     let arc_far = Point3::new(R * fmath::sin(t), R - R * fmath::cos(t), 0.0);

@@ -4551,7 +4551,12 @@ fn edge_dips(
 /// curvature bound `k` (the face's largest principal curvature and the curve's own), `sqrt(2 d /
 /// k)` along the curve, no longer than the true one; it doubles until the curve stands on the
 /// face's other side, then halves the bracket until the end there stands no farther off than
-/// `d`. A search from a stated bound, not a retry: each step reads one surface foot.
+/// `d`. The halving keeps the bracket's sign change and so assumes one crossing in it: a
+/// bracket holding three finds one of them, and the stretch may then end short of the far
+/// crossing or hold a bump back over the face. Neither is trusted here: the caller proves the
+/// whole stretch's gap to the face by a certified curve-surface search and classes the depth
+/// from that ([`dip_depth`]), never from the walk's samples. A search from a stated bound, not
+/// a retry: each step reads one surface foot.
 #[expect(clippy::too_many_arguments, reason = "the dip's read-only context")]
 fn dip_stretch(
     face: Face<'_>,

@@ -81,6 +81,16 @@ fn off_edge(f: &Findings, e: EdgeId) -> bool {
         .any(|x| matches!(x, Finding::PcurveOffEdge { edge, .. } if *edge == e))
 }
 
+/// The unchecked list less the face pairs a `Scope::Feature` check owes under Defer
+/// (`Owed::CrossPairs`, row PF3765, tested in `check_feature`): what the gaps left unproved.
+fn gaps_owed(f: &Findings) -> Vec<(Entity, Owed)> {
+    f.unchecked
+        .iter()
+        .copied()
+        .filter(|&(_, o)| o != Owed::CrossPairs)
+        .collect()
+}
+
 /// Both modes give the same findings and undecided.
 fn same_verdicts(a: &Findings, b: &Findings) {
     assert_eq!(a.list, b.list);
@@ -100,7 +110,7 @@ fn a_deferred_use_within_reach_is_taken_as_stated_and_unchecked() {
         assert!(prove.is_proved() && prove.unchecked.is_empty(), "{prove:?}");
         same_verdicts(&prove, &defer);
         assert!(defer.is_clean() && !defer.is_proved());
-        assert_eq!(defer.unchecked, want);
+        assert_eq!(gaps_owed(&defer), want);
         // The skipped proof is the use's search on its NURBS face.
         assert!(
             defer.spent.work < prove.spent.work,
@@ -117,7 +127,7 @@ fn a_deferred_use_within_reach_is_taken_as_stated_and_unchecked() {
     );
     same_verdicts(&prove, &defer);
     assert!(prove.unchecked.is_empty());
-    assert_eq!(defer.unchecked, want);
+    assert_eq!(gaps_owed(&defer), want);
     // A body that is not the operation's own result proves every record.
     let import = checked(&b, Proofs::Defer, Scope::Import);
     assert!(import.unchecked.is_empty(), "{import:?}");
@@ -136,7 +146,7 @@ fn a_deferred_use_seen_past_its_record_is_proved_and_found() {
         );
         assert!(off_edge(&prove, e), "{:?}", prove.list);
         same_verdicts(&prove, &defer);
-        assert!(defer.unchecked.is_empty(), "{:?}", defer.unchecked);
+        assert!(gaps_owed(&defer).is_empty(), "{:?}", defer.unchecked);
     }
 }
 
@@ -151,7 +161,11 @@ fn a_deferred_use_wider_than_its_edge_reach_is_proved() {
         checked(&b, Proofs::Defer, Scope::Feature),
     );
     same_verdicts(&prove, &defer);
-    assert!(defer.is_proved(), "{:?}", defer.unchecked);
+    assert!(
+        defer.is_clean() && gaps_owed(&defer).is_empty(),
+        "{:?}",
+        defer.unchecked
+    );
     assert_eq!(defer.spent.work, prove.spent.work);
 }
 
@@ -220,7 +234,36 @@ fn a_deferred_edge_record_never_settles_a_face() {
         assert!(off_face(&defer) && !defer.is_clean());
         // The face-level deferral is listed, not proved (row `PF3341`): no question of the
         // check proves a face's fit.
-        assert_eq!(defer.unchecked, vec![(Entity::Edge(e), Owed::OffsetFit)]);
+        assert_eq!(gaps_owed(&defer), vec![(Entity::Edge(e), Owed::OffsetFit)]);
         assert_eq!(defer.spent.work, prove.spent.work);
     }
+}
+
+/// SolidCraft's per-feature check (`check_feature`, row PF3765, review F2) of a body the
+/// feature left as it was: no edge changed, so `check_since` asks no gap, but the deferral the
+/// body carries on its untouched edge is still listed, as `Scope::Full` lists it. The owed list
+/// of a per-feature verdict is the body's whole owed list.
+#[test]
+fn a_feature_check_relists_the_deferrals_on_untouched_edges() {
+    let z = zone(&nurbs_cavity());
+    let (b, e) = with_deferred_use(z / 4.0, 0.0);
+    let want = vec![(Entity::Edge(e), Owed::PcurveEdgeGap)];
+    for proofs in [Proofs::Defer, Proofs::Sample] {
+        let full = checked(&b, proofs, Scope::Full);
+        assert_eq!(gaps_owed(&full), want, "{proofs:?}");
+        let doc = Document::with_resolution(b.resolution());
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::default(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let feature = scx_check::check_feature(&b, &b, &[], &mut cx).unwrap();
+        assert_eq!(gaps_owed(&feature), want, "{proofs:?}");
+        assert!(!feature.is_proved());
+    }
+    // Prove: `Scope::Full`, every record proved, nothing listed.
+    let doc = Document::with_resolution(b.resolution());
+    let settings = Settings::new();
+    let (mut scratch, stop) = (Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let prove = scx_check::check_feature(&b, &b, &[], &mut cx).unwrap();
+    assert!(prove.is_proved() && prove.unchecked.is_empty(), "{prove:?}");
 }

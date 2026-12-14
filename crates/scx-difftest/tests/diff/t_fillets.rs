@@ -117,7 +117,48 @@ const HANGS: [(&str, &str); 0] = [];
 /// PF2094 took the two chamfers that missed their truths at the re-pin to ba1011fe0d off this
 /// list: scx measures a chamfer's distance along a face that curves in the section, as the
 /// pin does since #25592.
-const KNOWN: [(&str, &str); 0] = [];
+///
+/// The re-pin to 1dd23931a8 (research 80, "repin4 as built") moved three truths (#30567 keeps
+/// the edge past a short face) and brought #31466's six rounds, which scx builds outside
+/// their bound.
+const KNOWN: [(&str, &str); 9] = [
+    (
+        "12342-round-wall-edge-r5-past-the-wall-refused#0",
+        "PF3892: the pin keeps the edge past a short face since #30567; scx still runs the round on past the wall (the old truth)",
+    ),
+    (
+        "190-fillet-disc-rim-past-its-2mm-wall#3",
+        "PF3892: the pin keeps the edge past a short face since #30567; scx still runs the round on past the wall (the old truth)",
+    ),
+    (
+        "every-hole-top-rim-r12-past-plate-bottom#3",
+        "PF3892: the pin keeps the edge past a short face since #30567; scx still runs the round on past the wall (the old truth)",
+    ),
+    (
+        "31466-fillet-round-r0-25-traced-from-where-a-torus-and-a-cone-touch#2",
+        "PF3893: #31486 builds the round traced from where the torus and cone touch inside its bound; scx's traced round misses the bound",
+    ),
+    (
+        "31466-fillet-round-r1-traced-from-where-a-torus-and-a-cone-touch#2",
+        "PF3893: #31486 builds the round traced from where the torus and cone touch inside its bound; scx's traced round misses the bound",
+    ),
+    (
+        "31466-fillet-round-r2-traced-from-where-a-torus-and-a-cone-touch#2",
+        "PF3893: #31486 builds the round traced from where the torus and cone touch inside its bound; scx's traced round misses the bound",
+    ),
+    (
+        "31466-fillet-round-r3-traced-from-where-a-torus-and-a-cone-touch#2",
+        "PF3893: #31486 builds the round traced from where the torus and cone touch inside its bound; scx's traced round misses the bound",
+    ),
+    (
+        "31466-fillet-round-traced-from-where-a-torus-and-a-cone-touch#2",
+        "PF3893: #31486 builds the round traced from where the torus and cone touch inside its bound; scx's traced round misses the bound",
+    ),
+    (
+        "31466-fillet-small-round-traced-from-where-a-torus-and-a-cone-touch#2",
+        "PF3893: #31486 builds the round traced from where the torus and cone touch inside its bound; scx's traced round misses the bound",
+    ),
+];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin

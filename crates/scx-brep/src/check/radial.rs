@@ -52,9 +52,7 @@ fn rounding() -> f64 {
     gamma(64)
 }
 
-/// The relative rounding of a curvature computed from a surface's second partials (not
-/// certified for NURBS surfaces; generous for the analytic kinds).
-const CURVATURE_SLACK: f64 = 1e-9;
+use crate::radial_tie::CURVATURE_SLACK;
 
 /// How a face leaves an edge at a sample.
 #[derive(Debug, Clone, Copy)]
@@ -68,6 +66,10 @@ struct Leaving {
     bend: f64,
     /// How far `bend` may be from the true bend.
     bend_spread: f64,
+    /// The face's largest principal curvature there.
+    kmax: f64,
+    /// How far the lift may stand from the true edge.
+    rho: f64,
 }
 
 /// What one sample shows of the fins' order.
@@ -190,6 +192,8 @@ fn leaves(surface: &Surface, uv: Point2, sense: Sense, tan: Vec3, rho: f64) -> O
         // surface, which the jet does not bound.
         bend_spread: 4.0 * kmax * kmax * rho + CURVATURE_SLACK * kmax.max(bend.abs()),
         bend,
+        kmax,
+        rho,
     })
 }
 
@@ -207,21 +211,45 @@ fn order(tan: Vec3, leaving: &[Option<Leaving>]) -> Order {
         };
         let spread = a.spread + b.spread;
         let theta = fmath::atan2(a.d.cross(b.d).dot(tan), a.d.dot(b.d));
-        if theta.abs() > spread {
+        // Faces further apart than their spreads that part by no more than the reach between
+        // their two crossings, their bends ordering them against their directions, are
+        // ordered by bend (a lens under the reach, [`crate::radial_tie`], PF3410): the
+        // build's rule, and scx-check's, among three or more fins.
+        let lens = n > 2
+            && (b.bend - a.bend).signum() != theta.signum()
+            && crate::radial_tie::lens_tied(
+                theta.abs() + spread,
+                [a, &b].map(|v| crate::radial_tie::Leave {
+                    bend: v.bend,
+                    kmax: v.kmax,
+                }),
+                a.rho.max(b.rho),
+            );
+        if theta.abs() > spread && !lens {
             let gap = if theta > 0.0 { theta } else { theta + TAU };
             lower += (gap - spread).max(0.0);
             upper += gap + spread;
             continue;
         }
-        // Tangent along the edge: the bends order them.
+        // Tangent along the edge, or a lens under the reach: the bends order them, the gap
+        // within the spread (or the lens's angle with it).
+        let tie = if theta.abs() > spread {
+            theta.abs() + spread
+        } else {
+            spread
+        };
+        // Reading a lens pair by bend moves one face's direction by up to the lens's angle,
+        // and its other gap with it: that gap's bounds widen by as much.
+        let shift = if lens { tie } else { 0.0 };
         let bends = b.bend - a.bend;
         if bends > a.bend_spread + b.bend_spread {
             // `b` just past `a`.
-            upper += spread;
+            lower -= shift;
+            upper += tie + shift;
         } else if -bends > a.bend_spread + b.bend_spread {
             // `b` just before `a`: all but a whole turn.
-            lower += TAU - spread;
-            upper += TAU;
+            lower += TAU - tie - shift;
+            upper += TAU + shift;
         } else {
             undecided = true;
             upper += TAU;
@@ -255,6 +283,8 @@ mod tests {
             spread: rounding(),
             bend,
             bend_spread: CURVATURE_SLACK,
+            kmax: bend.abs(),
+            rho: 0.0,
         })
     }
 

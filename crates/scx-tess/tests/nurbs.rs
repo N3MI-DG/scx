@@ -56,6 +56,11 @@ fn bumped() -> (Brep, FaceId) {
 
 /// [`bumped`] over the `v` knots `v` with the bump's `v` profile `cv`.
 fn bumped_with(v_knots: &[f64], cv: &[f64]) -> (Brep, FaceId) {
+    bumped_by((&U, &CU), (v_knots, cv))
+}
+
+/// [`bumped`] over the knots and the bump's profile in `u` and in `v`.
+fn bumped_by((u_knots, cu): (&[f64], &[f64]), (v_knots, cv): (&[f64], &[f64])) -> (Brep, FaceId) {
     let doc = Document::default();
     let found = generate(Kind::Block, 0, 1).unwrap().draft;
     let found = found.finish(&doc).map_err(|u| u.cause).unwrap().0;
@@ -78,17 +83,17 @@ fn bumped_with(v_knots: &[f64], cv: &[f64]) -> (Brep, FaceId) {
         .normalized()
         .unwrap()
         .into();
-    let xu = greville(&U, uv.x_min(), uv.x_max());
+    let xu = greville(u_knots, uv.x_min(), uv.x_max());
     let xv = greville(v_knots, uv.y_min(), uv.y_max());
     let mut pts = Vec::new();
     for (i, &u) in xu.iter().enumerate() {
         for (j, &v) in xv.iter().enumerate() {
-            let p = at(u, v) + n * (H * CU[i] * cv[j]);
+            let p = at(u, v) + n * (H * cu[i] * cv[j]);
             pts.push([p.x, p.y, p.z]);
         }
     }
     let scale = |k: &[f64], lo: f64, hi: f64| k.iter().map(|t| lo + t * (hi - lo)).collect();
-    let ku = KnotVector::new(2, scale(&U, uv.x_min(), uv.x_max())).unwrap();
+    let ku = KnotVector::new(2, scale(u_knots, uv.x_min(), uv.x_max())).unwrap();
     let kv = KnotVector::new(2, scale(v_knots, uv.y_min(), uv.y_max())).unwrap();
     let net = Net::new(xu.len(), xv.len(), pts).unwrap();
     rec.surface = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
@@ -1013,4 +1018,54 @@ fn a_fold_far_from_a_creases_chord_takes_its_centroid() {
     let v = oracle::violations(&m, oracle::Limits::default());
     assert!(v.is_empty(), "{v:?}");
     assert!(mesh.triangles.len() < 2_000, "{}", mesh.triangles.len());
+}
+
+/// PF3401: a deferred display plan steps a NURBS face's edges at its sampled lattice's own
+/// spacing where they run, not at the face's sharpest bend all along. The block's top bends
+/// sharply over a narrow ridge near one side and gently elsewhere; under `Proofs::Defer` its
+/// edges took the ridge's step everywhere (the sampled grid's one cell holds the face's
+/// sharpest bend) and had more points than the proved plan's (552 against 407). Now no more
+/// than the proved plan's, and fewer triangles.
+#[test]
+fn a_deferred_plans_nurbs_edges_are_spaced_as_its_lattice_where_they_run() {
+    use scx_num::cert::Proofs;
+    let (body, top) = bumped_by(
+        (
+            &[0.0, 0.0, 0.0, 0.05, 0.06, 1.0, 1.0, 1.0],
+            &[0.0, 0.0, 1.0, 0.0, 0.0],
+        ),
+        (&[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0], &[0.0, 1.0, 1.0, 0.0]),
+    );
+    let size = scx_tess::extent(&body);
+    let s = spec(size * 1e-3)
+        .with_angle(scx_tess::DISPLAY_ANGLE)
+        .unwrap();
+    let face = body.face(top).unwrap();
+    let edges: Vec<EdgeIndex> = face
+        .uses()
+        .map(|u| scx_tess::edge_index(u.edge().id()))
+        .collect();
+    let points = |proofs| {
+        let (p, _) =
+            scx_tess::display_plan(&body, &s, proofs, &mut Budget::unlimited(), &Stop::new())
+                .unwrap();
+        let mesh = p.mesh();
+        let n: usize = mesh
+            .edges
+            .iter()
+            .filter(|l| edges.contains(&l.edge))
+            .map(|l| l.points.len())
+            .sum();
+        (n, mesh.triangles.len())
+    };
+    let (deferred, deferred_triangles) = points(Proofs::Defer);
+    let (proved, proved_triangles) = points(Proofs::Prove);
+    assert!(
+        deferred <= proved,
+        "deferred {deferred} points, proved {proved}"
+    );
+    assert!(
+        deferred_triangles < proved_triangles,
+        "deferred {deferred_triangles} triangles, proved {proved_triangles}"
+    );
 }

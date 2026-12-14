@@ -865,6 +865,7 @@ impl Section<'_> {
             cut,
             kept,
             height: du,
+            spared: None,
         })
     }
 
@@ -1185,6 +1186,9 @@ struct LeadCut {
     cut: Vec<Point2>,
     kept: Vec<Point2>,
     height: f64,
+    /// The other lead's kept outline in this cutter's frame, which the cutter leaves: the
+    /// run's two leads side by side past corners whose mitre is undefined (PF3440)
+    spared: Option<Vec<Point2>>,
 }
 
 /// The convex outline `poly` where `a x + b y + c >= 0` (one Sutherland-Hodgman pass).
@@ -1274,9 +1278,9 @@ fn overlapping(p: &LeadCut, q: &LeadCut, zone: f64) -> bool {
 }
 
 /// Two lead cutters of one run standing on one span (their frames' `z` along one axis, either
-/// way, and their prisms' ends at one height each within `zone`): `p`'s frame and `q`'s
-/// outline in it. `None` where they do not.
-fn common(p: &LeadCut, q: &LeadCut, zone: f64) -> Option<(Frame, Vec<Point2>)> {
+/// way, and their prisms' ends at one height each within `zone`): `p`'s frame and `outline`
+/// (in `q`'s frame) in it. `None` where they do not.
+fn common(p: &LeadCut, q: &LeadCut, outline: &[Point2], zone: f64) -> Option<(Frame, Vec<Point2>)> {
     let (o, x, y, z) = (
         p.frame.origin(),
         p.frame.x().as_vec(),
@@ -1298,8 +1302,7 @@ fn common(p: &LeadCut, q: &LeadCut, zone: f64) -> Option<(Frame, Vec<Point2>)> {
     if (a.min(b)).abs() > zone || (a.max(b) - p.height).abs() > zone {
         return None;
     }
-    let cut = q
-        .cut
+    let cut = outline
         .iter()
         .map(|c| {
             let w = qo + qx * c.x + qy * c.y - o;
@@ -1365,25 +1368,37 @@ pub(super) struct Part {
     pub(super) warnings: Vec<Warning>,
 }
 
-/// `warnings` with their faces taken by `face` and their vertices by `vertex`, one warning
-/// per entity they map to; a warning on an entity they lose, or on another kind, goes (an
-/// edge's: no sweep warns on one).
+/// `warnings` with their faces taken by `face` and their vertices by `vertex`, each warning
+/// once, on the first entity it maps to; a warning on an entity they lose, or on another
+/// kind (a region's or an edge's: the cuts and unions do not track regions, and no sweep
+/// warns on an edge), goes on `solid`, the new body's first solid region (PF3374: what a
+/// sweep left out stays said through every join, one warning per record on the body).
 pub(super) fn warned(
     warnings: Vec<Warning>,
     face: &dyn Fn(FaceId) -> Vec<FaceId>,
     vertex: &dyn Fn(VertexId) -> Option<VertexId>,
+    solid: Option<Entity>,
 ) -> Vec<Warning> {
     warnings
         .into_iter()
-        .flat_map(|w| {
-            let to: Vec<Entity> = match w.entity {
-                Entity::Face(f) => face(f).into_iter().map(Entity::Face).collect(),
-                Entity::Vertex(v) => vertex(v).map(Entity::Vertex).into_iter().collect(),
-                _ => Vec::new(),
+        .filter_map(|w| {
+            let to = match w.entity {
+                Entity::Face(f) => face(f).first().copied().map(Entity::Face),
+                Entity::Vertex(v) => vertex(v).map(Entity::Vertex),
+                _ => None,
             };
-            to.into_iter().map(move |entity| Warning { entity, ..w })
+            Some(Warning {
+                entity: to.or(solid)?,
+                ..w
+            })
         })
         .collect()
+}
+
+/// The first solid region of `body`, where [`warned`] puts a warning whose entity a join
+/// left nothing of.
+pub(super) fn solid_of(body: &Brep) -> Option<Entity> {
+    body.lumps().next().map(Entity::Region)
 }
 
 /// Where vertex `v` of the one body an edit changed went: the vertex it merged into, else
@@ -1405,7 +1420,12 @@ fn vertex_kept_in(changes: &Changes, v: VertexId) -> Option<VertexId> {
 
 /// Where vertex `v` of operand `k` of a Boolean or a stitch went: the vertex made from it,
 /// else the one it merged into; operand 0's keeps its id where the result holds it.
-fn vertex_taken(body: &Brep, changes: &Changes, k: usize, v: VertexId) -> Option<VertexId> {
+pub(super) fn vertex_taken(
+    body: &Brep,
+    changes: &Changes,
+    k: usize,
+    v: VertexId,
+) -> Option<VertexId> {
     let o = Origin::Operand(Operand::from_raw(u32::try_from(k).ok()?), Entity::Vertex(v));
     let vs = &changes.vertices;
     vs.created
@@ -2154,6 +2174,23 @@ fn swept(
                 )
             };
             takes_kept = shares(a, b) || shares(b, a);
+            // where the mitre is undefined at both corners the run is cut by its leads'
+            // cutters alone (PF3722), and each cutter leaves the other lead's kept part, its
+            // corner's outer wedge (PF3440: the 300 degree sector, its arc's leads side by
+            // side in the gap; taking the boxes there dropped the corners' warnings)
+            let undefined = mitre_cuts.len() == 2 && mitre_cuts.iter().all(|m| m.undefined);
+            if takes_kept
+                && undefined
+                && !by_sides
+                && let (Some((_, ka)), Some((_, kb))) =
+                    (common(a, b, &b.kept, zone), common(b, a, &a.kept, zone))
+            {
+                if let [a, b] = &mut leads_past[..] {
+                    a.spared = Some(ka);
+                    b.spared = Some(kb);
+                }
+                takes_kept = false;
+            }
         }
         // a cutter that takes the sweep of its own arc of more than a half turn, not kept
         // short of the arc's far end, takes it on either route (the box holds the cutter):
@@ -2440,7 +2477,9 @@ fn swept(
         }
         let cut_corners: Vec<Mitre> = entry.into_iter().chain(exit).collect();
         let mut mitres = Vec::new();
-        let (body, map_changes) = match profile {
+        // the cuts' own warnings (what a cut left out as thinner than the resolution, recorded
+        // on its body), on the cut body's entities (PF3374)
+        let (body, map_changes, cut_warnings) = match profile {
             Profile::Region(_) => {
                 // each mitre's cut extruded along the corner's axis (a run swept by sides:
                 // its lead's part past the plane); a run whose leads' parts would take a part
@@ -2460,8 +2499,8 @@ fn swept(
                 // one's face on the plane of the other's joint: taken as one prism of their
                 // outlines' union, so the Boolean meets no face of one tool lying on another's
                 let one = match (short, &leads_past[..]) {
-                    (true, [p, q]) if overlapping(p, q, zone) => {
-                        common(p, q, zone).map(|(frame, q_cut)| (p, frame, q_cut))
+                    (true, [p, q]) if p.spared.is_none() && overlapping(p, q, zone) => {
+                        common(p, q, &q.cut, zone).map(|(frame, q_cut)| (p, frame, q_cut))
                     }
                     _ => None,
                 };
@@ -2490,7 +2529,27 @@ fn swept(
                             let face = outline_of(&c.cut)?;
                             let span =
                                 crate::extrude::Span::new(Length::ZERO, Length::from_mm(c.height));
-                            blocks.push(crate::extrude::extrude(&face, &c.frame, span, cx)?.body);
+                            let Some(spared) = &c.spared else {
+                                blocks
+                                    .push(crate::extrude::extrude(&face, &c.frame, span, cx)?.body);
+                                continue;
+                            };
+                            let mut budget = cx.budget();
+                            let left = scx_planar::boolean(
+                                &[&face],
+                                &[&outline_of(spared)?],
+                                RegionOp::Subtract,
+                                res,
+                                &mut budget,
+                                cx.stop,
+                            )
+                            .map_err(|e| MakeError::Unsupported(Unsupported::RegionUnion(e)))?;
+                            for piece in left {
+                                blocks.push(
+                                    crate::extrude::extrude(&piece.region, &c.frame, span, cx)?
+                                        .body,
+                                );
+                            }
                         }
                     }
                 }
@@ -2513,7 +2572,7 @@ fn swept(
                         });
                     }
                 }
-                (done.body, vec![done.changes])
+                (done.body, vec![done.changes], done.report.warnings.clone())
             }
             Profile::Chain(chain) => {
                 // the sheet trimmed by each box's face on its mitre plane, keeping what a point
@@ -2546,13 +2605,23 @@ fn swept(
                 }
                 let mut body = made.body;
                 let mut steps = Vec::with_capacity(boxes.len());
+                let mut said: Vec<Warning> = Vec::new();
                 for (frame, size) in &boxes {
                     let face = mitre_face(frame, size, res, cx)?;
                     let done = trim(&body, &face, &keep, cx).map_err(joined)?;
+                    // an earlier trim's warnings carried through this one
+                    let ch = &done.changes;
+                    said = warned(
+                        said,
+                        &|f| kept_all(ch, f),
+                        &|v| vertex_kept_in(ch, v).filter(|&w| done.body.vertex(w).is_some()),
+                        solid_of(&done.body),
+                    );
+                    said.extend(done.report.warnings.iter().copied());
                     steps.push(done.changes);
                     body = done.body;
                 }
-                (body, steps)
+                (body, steps, said)
             }
         };
         let map = |f: FaceId| {
@@ -2586,7 +2655,8 @@ fn swept(
             }
             at.filter(|&w| body.vertex(w).is_some())
         };
-        let warnings = warned(made.faces.warnings, &map_all, &vertex);
+        let mut warnings = warned(made.faces.warnings, &map_all, &vertex, solid_of(&body));
+        warnings.extend(cut_warnings);
         parts.push(Part {
             loose: Vec::new(),
             at_corners,
@@ -2970,8 +3040,11 @@ fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
             p.warnings,
             &|f| map(f).into_iter().collect(),
             &|v| vertex_taken(body, changes, k, v),
+            solid_of(body),
         ));
     }
+    // the stitch's own (PF3374), already on its body's entities
+    warnings.extend(done.done.report.warnings.iter().copied());
     Ok(Part {
         body: done.done.body,
         walls,
@@ -3032,12 +3105,19 @@ pub(super) fn unite(
     loose.extend(loosely(b.loose, &right));
     let mut at_corners = descended(a.at_corners, &|f| kept_all(changes, f));
     at_corners.extend(descended(b.at_corners, &|g| taken_all(changes, g)));
-    let mut warnings = warned(a.warnings, &|f| kept_all(changes, f), &|v| {
-        vertex_taken(body, changes, 0, v)
-    });
-    warnings.extend(warned(b.warnings, &|g| taken_all(changes, g), &|v| {
-        vertex_taken(body, changes, 1, v)
-    }));
+    let solid = solid_of(body);
+    let mut warnings = warned(
+        a.warnings,
+        &|f| kept_all(changes, f),
+        &|v| vertex_taken(body, changes, 0, v),
+        solid,
+    );
+    warnings.extend(warned(
+        b.warnings,
+        &|g| taken_all(changes, g),
+        &|v| vertex_taken(body, changes, 1, v),
+        solid,
+    ));
     // the union's own warnings (geometry it left out as thinner than the resolution), already
     // on its body's entities (PF3659)
     warnings.extend(done.report.warnings.iter().copied());

@@ -5397,7 +5397,7 @@ fn others_then_trimmed(
     if faces.iter().any(|&(f, _)| gone(f)) {
         return Ok(None);
     }
-    crate::room::room(&out, &changes, &made, &fills, budget, cx.stop)?;
+    crate::room::room(&out, &changes, &made, &fills, budget, cx)?;
     let changes = first.done.changes.then(changes, &out, |o| o);
     let mut all = first.made;
     all.extend(made);
@@ -5445,7 +5445,7 @@ fn trimmed(
     let Some(made) = unroomed(body, asks, &[], tolerance, budget, cx)? else {
         return Ok(None);
     };
-    crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+    crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
     Ok(Some(made))
 }
 
@@ -7764,7 +7764,7 @@ fn once(
         .any(|o| matches!(o, Overflow::Off { .. }))
         && let Some(made) = crate::on_edge::roll(body, plan, asks, budget, cx)?
     {
-        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
     // a concave chain along a plane's whole boundary on a cylinder, ending where the
@@ -7780,7 +7780,7 @@ fn once(
         || crate::crease::leaves(body, plan).is_some())
         && let Some(made) = crate::rollover::concave(body, plan, asks, budget, cx)?
     {
-        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
     refuse_corners(body, plan, asks, opts, routes)?;
@@ -7795,7 +7795,7 @@ fn once(
         && let Some(made) =
             crate::crease::tangent_ring(body, plan, asks, c.vertex(), cliff, budget, cx)?
     {
-        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
     let two = plan.corners().iter().zip(routes).find_map(|(c, (v, r))| {
@@ -7831,7 +7831,7 @@ fn once(
                     overflow: Box::new(overflow),
                     why: RollWhy::NotLine { edge },
                 })?;
-            crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+            crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
             return Ok(made);
         }
         let rolls = rolls(body, plan, asks, budget, cx)?;
@@ -7841,11 +7841,11 @@ fn once(
             // written into the faces it crosses ([`crate::crease_ring`]); decided from the
             // plan, before the crease trim of lines between planes
             if let Some(made) = crate::crease_ring::ring(body, plan, asks, budget, cx)? {
-                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
                 return Ok(made);
             }
             let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
-            crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+            crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
             return Ok(made);
         }
         rolled = rolls;
@@ -7857,7 +7857,7 @@ fn once(
         && built
         && let Some(made) = crate::crease::meet(body, plan, asks, budget, cx)?
     {
-        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
     // a turn of a cylinder and a torus on one plane support (row BL54d): a pass that cannot
@@ -7906,7 +7906,7 @@ fn once(
         },
         _ => e,
     })?;
-    crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+    crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
     Ok(made)
 }
 
@@ -7966,7 +7966,7 @@ fn no_room(
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
         Ok(Pass::Overflows(_)) | Err(_) => return Ok(None),
     };
-    match crate::room::breaks(&made.0, &made.1, &made.2, &made.3, budget, cx.stop) {
+    match crate::room::breaks(&made.0, &made.1, &made.2, &made.3, budget, cx) {
         Ok(()) => Ok(None),
         Err(e @ InsertError::BreaksThrough(_)) => Ok(Some(e)),
         Err(e) => Err(e),

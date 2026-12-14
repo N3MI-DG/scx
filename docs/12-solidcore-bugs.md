@@ -3416,9 +3416,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 - Input: the cone r 4 to 1 over height 6 about z, and a radius-1 rod along its ruling through (0, 4, 0) from 1.5 along it, length 3 (or from -2, length 10), its axis 1 off the ruling along the cone's outward normal turned about the ruling by w (scx-boolean `tests::tangent::rod_turned_on_a_cone_ruling`).
 - Truth: the rod lies outside the cone but for a lens a few 1e-9 thick at most, so the union is the cone and the rod, 42 pi + 3 pi (+ 10 pi at length 10), and each difference is the first operand within the lens's volume.
-- solidcore (ba1011fe0d, release probe of `solidcore_ops::boolean`): w 3e-5 and 1e-4, length 3: union volume 42 pi (the rod lost), `check(All)` valid. Length 10: w 3e-5 union `Status(1001)`, cone less rod `EmptyRefuted`, intersection `LoopLeftOpen`, rod less cone built invalid; w 1e-4 union volume 10 pi, invalid. w 3e-6 and 1e-5 are right (union 45 pi or 52 pi, valid).
-- scx: w 3e-6 (the rest of the crossing under the resolution off the ruling) touches along the ruling, all four right and Full clean (PF3390). w 1e-5 to 1e-4: volumes right in all four; the union and the rod less the cone carry `EdgesWithinCoincidence` findings or undecided entries (PF3390 open).
-- Evidence: research 88, "PF3390 (cone-cross-1) as built".
+- solidcore (ba1011fe0d, release probe of `solidcore_ops::boolean`): w 3e-5 and 1e-4, length 3: union volume 42 pi (the rod lost), `check(All)` valid. Length 10: w 3e-5 union `Status(1001)`, cone less rod `EmptyRefuted`, intersection `LoopLeftOpen`, rod less cone built invalid; w 1e-4 union volume 10 pi, invalid. w 3e-6 and 1e-5 are right (union 45 pi or 52 pi, valid). Wider sweep (12-13, PF3410, positions (1.5, 3), (-2, 10), (-1, 9), (0.2, 2)): the union also loses the rod or comes out invalid at 1e-4 and 3e-4 (2 pi, 3 pi, 10 pi or 42 pi left), refuses `NotSolid` / `Status(1001)` at 1e-3 and 3e-3 with the intersection `Status(1001)`; at (-1, 9) w 1e-4 all four refuse `Status(1001)`; some rod-less-cone results at 3e-5..1e-3 are invalid.
+- scx: w 3e-6 (the rest of the crossing under the resolution off the ruling) touches along the ruling, all four right and Full clean (PF3390). w 1e-5 to 1e-4: volumes right in all four; the union and the rod less the cone carry `EdgesWithinCoincidence` findings or undecided entries (PF3390 open). Since PF3410 (12-13): w 1e-5 to 3e-3 either way, all four right; Full clean but for the union's four-fin edge's radial order undecided past 1e-4 (PF3355).
+- Evidence: research 88, "PF3390 (cone-cross-1) as built" and "PF3410 as built".
 - Seen: pin ba1011fe0d.
 
 ### `sweep-bend-at-corner-cut-short`
@@ -3500,3 +3500,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: g 7.5, 6.5 and 1.02 to 3 zones short of `(6, 8)` build the truth, Full clean, the volume to 1e-12; g 5.5, 5 and 1.02 to 10 zones past refuse `EndsPassed` before anything is built (the passed-ends test, PF1747).
 - Evidence: research 88, "PF3477 (delete-extend-1) as built".
 - Seen: pin ba1011fe0d.
+
+### `wall-edge-chamfer-at-shallow-cylinder-invalid`
+
+**A pin regression: a 1 mm chamfer on a box's top edge that ends on a cylinder wall leaving the side at 6 or 9.99 degrees now builds a body the pin's own check fails; at ba1011fe0d it built the closed form.**
+
+- Input: a 40 x 40 x 20 box with a vertical cylinder R10 joined, its wall leaving the side y = 20 at 6 degrees (or 9.99); a chamfer d 1 on the side's top edge, which runs from the box end to the cylinder (tangency-labs/solidcraft#4047's small case; blend-track cases `4047-chamfer-wall-edge-ending-on-a-cylinder-at-6-deg-d1` and `-9-99-deg-d1`).
+- Truth: the case file's closed form (the joined volume less the chamfer's prism and its end on the cylinder).
+- solidcore (1dd23931a8, recorded `fillets_bt`): refused, "the body is not a closed solid facing out: its validity check fails". At ba1011fe0d both built the truth; 10.01 and 12 degrees and the r1 round at 6 degrees still build it. Not bisected; #28605 (the stitch keeps an edge's tolerance for a loosely fitted trim) is the likeliest of the range's chamfer changes.
+- scx: builds both, Full clean, at the truth.
+- Evidence: research 80, "repin4 as built".
+- Seen: pin 1dd23931a8.

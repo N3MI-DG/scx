@@ -79,6 +79,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
+use scx_num::jet::CurveJet2;
 use scx_num::math::HALF_PI;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, sqrt};
@@ -161,6 +162,10 @@ pub(crate) struct Grid {
     ask: Ask,
     /// The turning bound, radians.
     angle: Option<f64>,
+    /// The sag below which the turning bound does not bind ([`TessSpec::angle_floor`], the
+    /// pin's `size::Turn::floor`), mm; 0 for none, and on a sampled grid, whose lattice lines
+    /// read the floor themselves ([`crate::sampled::Lines`]).
+    floor: f64,
     /// The face's poles, read under an angle bound on a face that is its net ([`is_own_net`]).
     poles: Vec<Pole>,
     /// The net's C0 knot lines inside the box, which the triangulation keeps as edges.
@@ -1500,6 +1505,7 @@ impl Grid {
             edge: spec.edge_length().map(scx_num::units::Length::mm),
             ask: spec.ask(),
             angle: spec.angle(),
+            floor: 0.0,
             poles: Vec::new(),
             creases,
             scale,
@@ -1635,6 +1641,7 @@ impl Grid {
             edge: spec.edge_length().map(scx_num::units::Length::mm),
             ask: spec.ask(),
             angle: spec.angle(),
+            floor: spec.angle_floor().map_or(0.0, scx_num::units::Length::mm),
             poles: if own { poles } else { Vec::new() },
             creases,
             scale,
@@ -1967,6 +1974,22 @@ impl Grid {
         bend_over(net, lo, hi, self.scale, turn, &self.poles, &self.reach)
     }
 
+    /// The bounds over the box with no rate on the normal's turn, where [`Grid::over`] proves
+    /// none (the first partials may be parallel: a point the normal has no limit at, as a
+    /// blend's corner patch closed to a point where two faces meet at an angle), so its
+    /// triangles are held to the angle only by the floor ([`Grid::turns`], [`Grid::side`]):
+    /// the pin's `size::Turn::exceeds`, which divides a facet for its turn only where it sags
+    /// more than the floor. `None` with no angle floor (the face is refused, as before), or
+    /// where the second partials have no bound. A choice by the box's geometry, made once
+    /// where the turn has no bound, not a retry: nothing proved is loosened, and the chord
+    /// bound holds every triangle as before.
+    fn floored(&self, net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Option<Bend> {
+        if self.angle.is_none() || self.floor <= 0.0 {
+            return None;
+        }
+        bend_over(net, lo, hi, self.scale, None, &self.poles, &self.reach)
+    }
+
     /// [`Grid::over`] from the box's [`Seconds`].
     fn of_seconds(&self, net: &NurbsSurface<3>, s: &Seconds) -> Option<Bend> {
         let turn = self.angle.map(|_| self.apart);
@@ -1987,7 +2010,10 @@ impl Grid {
             parts.push((lo, hi, b));
             return Some(());
         }
-        let depth = depth.checked_sub(1)?;
+        let Some(depth) = depth.checked_sub(1) else {
+            parts.push((lo, hi, self.floored(net, lo, hi)?));
+            return Some(());
+        };
         let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
         for (a, b) in [
             (lo, mid),
@@ -2210,7 +2236,19 @@ impl Grid {
                 .min(r0 * rk)
                 .max((bend.turn * hypot(dx, dy)).min(r0 * dx + r1 * dy));
             if turn > 0.0 {
-                s = s.min(SIDE * (a - 2.0 * bend.tilt).max(0.5 * a) / turn);
+                let by_angle = SIDE * (a - 2.0 * bend.tilt).max(0.5 * a) / turn;
+                // The angle binds only where a facet sags more than the floor (the pin's
+                // `size::Rules::for_curvature`): the side whose bending sag is the floor is
+                // kept where it is the longer, and a box whose turn has no proved rate (a
+                // point where the normal has no limit, [`Grid::floored`]) is held by it alone.
+                let by_floor = if self.floor <= 0.0 {
+                    0.0
+                } else if sag > 0.0 {
+                    SIDE * sqrt(self.floor / sag)
+                } else {
+                    f64::INFINITY
+                };
+                s = s.min(by_angle.max(by_floor));
             }
         }
         // A sampled grid's lattice is the pin's: [`crate::sampled::ASPECT`] times the side its
@@ -2351,7 +2389,18 @@ impl Grid {
             .ok_or("normal")?
             .as_vec();
         let up = n.dot(ns);
-        if up <= 0.0 {
+        // A triangle that folds over or leans off its surface is held only where it bends
+        // less than the angle floor (PF3866): a fold is the normal turned past a right angle,
+        // which, as any turn, the angle bound charges only where a facet sags more than the
+        // floor (the pin's `size::Turn::exceeds`). Where a face closes on a point at an
+        // angle (a blend's corner patch, its pole of second order where the two faces it
+        // closes between meet) its triangles near the point are strips far thinner than
+        // their bend between their corners however fine they are cut, so stand across the
+        // surface: thinner than the floor there, and so held. Not one with a corner on a
+        // pole: that corner is the pole line's one point, so a fold there is two of the
+        // face's triangles on one place (a side used twice), not a strip standing across.
+        let folded = up <= 0.0;
+        if folded && (self.sampled || self.floor <= 0.0 || t.pole.iter().any(|&p| p)) {
             return Err("fold");
         }
         let held = |sag| Held {
@@ -2388,8 +2437,9 @@ impl Grid {
             let cells = self.bend_at(lo, hi, 0, fine);
             if let Some(sag) = self.sag(cells, self.delta, &shape)
                 && self.turns(cells, &shape)
+                && let Some(h) = self.unfolded(held(sag), folded, cells, &shape)
             {
-                return Ok(held(sag));
+                return Ok(h);
             }
         }
         // The cells' bounds are too loose for this triangle: its own box's.
@@ -2399,10 +2449,16 @@ impl Grid {
         };
         let key = [lo.x, lo.y, hi.x, hi.y].map(f64::to_bits);
         let mut boxes = boxes.lock().unwrap_or_else(PoisonError::into_inner);
-        let bend = (*boxes.entry(key).or_insert_with(|| self.over(net, lo, hi))).ok_or("bend")?;
+        let bend = (*boxes
+            .entry(key)
+            .or_insert_with(|| match self.over(net, lo, hi) {
+                Some(b) => Some(b),
+                None => self.floored(net, lo, hi),
+            }))
+        .ok_or("bend")?;
         let sag = self.sag(bend, delta, &shape).ok_or("sag")?;
         if self.turns(bend, &shape) {
-            return Ok(held(sag));
+            return self.unfolded(held(sag), folded, bend, &shape).ok_or("fold");
         }
         Err("turn")
     }
@@ -2423,17 +2479,44 @@ impl Grid {
     /// with no slack (PF2917).
     fn sag(&self, bend: Bend, delta: f64, t: &Shape) -> Option<f64> {
         const E: f64 = f64::EPSILON;
-        let [q0, q1, q2] = bend.q;
-        let (wu, wv) = t.widths;
-        let axes = (q0 * wu * wu + 2.0 * q1 * wu * wv + q2 * wv * wv) / 8.0 * (1.0 + 8.0 * E);
-        let sag = ((0.5 * bend.m * t.r2 * (1.0 + 2.0 * E)).min(axes) + 2.0 * delta) * (1.0 + E);
+        let sag = (Self::bending(bend, t) + 2.0 * delta) * (1.0 + E);
         (sag.is_finite() && sag <= self.chord).then_some(sag)
     }
 
+    /// `h`, for a triangle of shape `t` under `bend`, that folds over its surface where
+    /// `folded`: where it bends no more than the angle floor ([`Grid::bound_in`]) it is held
+    /// and not leaning (no neighbour is mended for it), and a folded one is `None` where it
+    /// bends more.
+    fn unfolded(&self, h: Held, folded: bool, bend: Bend, t: &Shape) -> Option<Held> {
+        let under = self.floor > 0.0 && Self::bending(bend, t) <= self.floor;
+        if under {
+            Some(Held { leans: false, ..h })
+        } else {
+            (!folded).then_some(h)
+        }
+    }
+
+    /// The part of [`Grid::sag`] the surface's bending makes: the triangle's sag from the
+    /// net read, without the net's gap from the face. What the angle floor is held against
+    /// ([`Grid::turns`]): the gap moves the net, it does not turn it.
+    fn bending(bend: Bend, t: &Shape) -> f64 {
+        const E: f64 = f64::EPSILON;
+        let [q0, q1, q2] = bend.q;
+        let (wu, wv) = t.widths;
+        let axes = (q0 * wu * wu + 2.0 * q1 * wu * wv + q2 * wv * wv) / 8.0 * (1.0 + 8.0 * E);
+        (0.5 * bend.m * t.r2 * (1.0 + 2.0 * E)).min(axes)
+    }
+
     /// Whether the normal turns at most the angle bound along each side of a triangle of
-    /// shape `t` under `bend`; true with no angle bound. Along a side `d` it turns at most
-    /// the less of `turn |d|` and `r_0 |d_u| + r_1 |d_v|`.
+    /// shape `t` under `bend`; true with no angle bound, and true where the triangle's
+    /// bending sag ([`Grid::bending`]) is at most the angle floor: the pin's
+    /// `size::Turn::exceeds`, a facet is divided for its turn only where it sags more than
+    /// the floor. Along a side `d` it turns at most the less of `turn |d|` and `r_0 |d_u| +
+    /// r_1 |d_v|`.
     fn turns(&self, bend: Bend, t: &Shape) -> bool {
+        if self.floor > 0.0 && Self::bending(bend, t) <= self.floor {
+            return true;
+        }
         self.angle.is_none_or(|a| {
             let [r0, r1] = bend.r;
             let most = t
@@ -2534,6 +2617,18 @@ impl Grid {
             return Ok(());
         }
         let uv_at = |s: &Points, i: u32| s.uv.get(i as usize).copied().ok_or(());
+        // The points a boundary segment joins to a pole's point.
+        let mut by_pole = vec![false; s.uv.len()];
+        for &[a, b] in &s.segments {
+            let on = |i: u32| s.pole.get(i as usize).copied().unwrap_or(false);
+            for (i, j) in [(a, b), (b, a)] {
+                if on(j)
+                    && let Some(x) = by_pole.get_mut(i as usize)
+                {
+                    *x = true;
+                }
+            }
+        }
         for &c in &self.creases {
             let span = match c.axis {
                 ParamAxis::U => self.hi.x - self.lo.x,
@@ -2548,7 +2643,13 @@ impl Grid {
                     .filter(|(p, _)| c.across(**p) == c.at)
                     .map(|(_, at)| *at)
                     .collect();
-            for (((p, at), mesh), pole) in s.uv.iter_mut().zip(&s.at).zip(&s.mesh).zip(&s.pole) {
+            for ((((p, at), mesh), pole), by_pole) in
+                s.uv.iter_mut()
+                    .zip(&s.at)
+                    .zip(&s.mesh)
+                    .zip(&s.pole)
+                    .zip(&by_pole)
+            {
                 if c.across(*p) == c.at {
                     continue;
                 }
@@ -2565,7 +2666,19 @@ impl Grid {
                 // foot is a point on the crease already to the zone: an edge that crosses
                 // the crease is sampled at the crossing, and its next sample moved there too
                 // would be that point twice (PF3378).
-                if mesh.is_none() || *pole {
+                //
+                // Nor across another crease of the same axis, nor off one (PF3866): where the
+                // face narrows to a point (a blend's corner patch closing on a pole) the foot
+                // on every crease near the point is its place to the zone, and the point
+                // hopped crease to crease, its segments then crossing the creases it hopped.
+                // The point goes to the nearest crease only, and on a face with poles a point
+                // on a side of the box stays there: near a pole the side and the crease are
+                // one place too, and moved, the side's samples zigzag between them. Nor a point a boundary segment
+                // joins to a pole's: the pole collapses the creases' whole neighbourhood near
+                // it to one place, so there every foot is the point's place to the zone and
+                // says nothing of an edge along the crease; moved, its segment to the pole
+                // runs off its edge across the face (PF3866).
+                if mesh.is_none() || *pole || *by_pole || self.past(c, *p) {
                     continue;
                 }
                 let place = surface.point(foot);
@@ -2661,6 +2774,16 @@ impl Grid {
                         .map(|p| c.along(*p))
                         .filter(|&v| v > y0 && v < y1),
                 );
+                // And where a crease of the other axis crosses it, so the two meet at a point
+                // of both, not across each other's slit (PF3866): the cells' lines hold every
+                // crease on a proved grid, but a sampled grid's cells are thinned.
+                stops.extend(
+                    self.creases
+                        .iter()
+                        .filter(|d| d.axis != c.axis)
+                        .map(|d| d.at)
+                        .filter(|&v| v - y0 > near && y1 - v > near),
+                );
                 stops.sort_by(f64::total_cmp);
                 stops.dedup();
                 stops.push(y1);
@@ -2707,6 +2830,24 @@ impl Grid {
         s.creases.extend(slits);
         s.sided = true;
         Ok(())
+    }
+
+    /// Whether a crease of `c`'s axis other than `c` lies between `p` and `c`, ends included:
+    /// one `p` is on, or one a move of `p` onto `c` would cross. On a face with poles (one
+    /// that is its net, [`Grid::poles`]) the box's sides across the axis count too: they are
+    /// the net's ends, where its knot lines end as at a crease.
+    fn past(&self, c: Crease, p: Point2) -> bool {
+        let x = c.across(p);
+        let (lo, hi) = match c.axis {
+            ParamAxis::U => (self.lo.x, self.hi.x),
+            ParamAxis::V => (self.lo.y, self.hi.y),
+        };
+        let between = |d: f64| d != c.at && (d - x) * (d - c.at) <= 0.0;
+        (!self.poles.is_empty() && (between(lo) || between(hi)))
+            || self
+                .creases
+                .iter()
+                .any(|d| d.axis == c.axis && between(d.at))
     }
 
     /// Moves the end of a boundary segment that crosses a crease at `uv` onto it: the end
@@ -3097,24 +3238,64 @@ fn cut(lo: f64, hi: f64) -> impl Iterator<Item = (f64, f64)> {
 /// derivative over it; infinite where the derivative is zero.
 fn piece_step(grid: &Grid, curve: &scx_curve::Curve2, a: f64, b: f64) -> f64 {
     let at = |lo, hi| Some(grid.bend_at(lo, hi, 1, true));
-    piece_step_by(grid, curve, a, b, at).unwrap_or(f64::INFINITY)
+    piece_step_by(grid, &curve.enclose_jet_over(a, b), at).unwrap_or(f64::INFINITY)
 }
 
 /// [`piece_step`], `None` where a cell it reads has no bound ([`Cells::OnAsk`]).
 fn piece_step_read(grid: &Grid, curve: &scx_curve::Curve2, a: f64, b: f64) -> Option<f64> {
-    piece_step_by(grid, curve, a, b, |lo, hi| grid.bend_read(lo, hi, 1, true))
+    let j = curve.enclose_jet_over(a, b);
+    let step = piece_step_by(grid, &j, |lo, hi| grid.bend_read(lo, hi, 1, true))?;
+    // A sampled grid's one bend is its sharpest anywhere: where its lattice's lines run
+    // wider than that, so may the edge (PF3401).
+    Some(
+        grid.lines
+            .as_deref()
+            .map_or(step, |laid| step.max(lined_step(laid, &j))),
+    )
+}
+
+/// A sampled lattice's step for a pcurve piece enclosed by `j` (PF3401): its segments no
+/// wider in `u` than the narrowest interval between the lattice's `u` lines over the piece's
+/// box (one more each way), nor in `v` than its `v` lines', so the lattice meets its edges at
+/// its own spacing there. Each direction's lines are divided where the face needs them
+/// ([`crate::sampled::Reads::divide`]); the face's one bend ([`Grid::sampled`]) would hold the
+/// whole edge to the face's sharpest bend, its flat stretches included. Infinite where the
+/// pcurve does not move.
+fn lined_step(laid: &Laid, j: &CurveJet2<1, Ivl>) -> f64 {
+    let [d] = j.d;
+    let p = j.point;
+    let narrowest = |lines: &[f64], lo: f64, hi: f64| {
+        let (i0, i1) = Grid::range(lines, lo, hi);
+        let n = lines.len().saturating_sub(1);
+        let (i0, i1) = (i0.saturating_sub(1), (i1 + 1).min(n));
+        lines
+            .get(i0..=i1)
+            .unwrap_or_default()
+            .windows(2)
+            .filter_map(|w| match *w {
+                [x, y] if y > x => Some(y - x),
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let [us, vs] = &laid.lines;
+    let per = |w: f64, m: f64| {
+        if m > 0.0 {
+            w / (m * (1.0 + 4.0 * f64::EPSILON))
+        } else {
+            f64::INFINITY
+        }
+    };
+    per(narrowest(us, p.x.lo, p.x.hi), d.x.mag()).min(per(narrowest(vs, p.y.lo, p.y.hi), d.y.mag()))
 }
 
 /// [`piece_step`] with the cells' bounds over a box read by `bend`.
 fn piece_step_by(
     grid: &Grid,
-    curve: &scx_curve::Curve2,
-    a: f64,
-    b: f64,
+    j: &CurveJet2<1, Ivl>,
     bend: impl Fn(Point2, Point2) -> Option<Bend>,
 ) -> Option<f64> {
     let (su, sv) = grid.mesh;
-    let j = curve.enclose_jet_over(a, b);
     let [d] = j.d;
     let p = j.point;
     let side = grid.side_or_span(bend(
@@ -4143,6 +4324,7 @@ mod tests {
             edge: None,
             ask: spec.ask(),
             angle: None,
+            floor: 0.0,
             poles: Vec::new(),
             creases: vec![Crease {
                 axis: ParamAxis::U,
