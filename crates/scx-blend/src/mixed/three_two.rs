@@ -669,6 +669,7 @@ pub(crate) fn corner(
                     grown: None,
                     stands: None,
                     standoff: None,
+                    corner: None,
                 },
             };
         }
@@ -2079,6 +2080,7 @@ pub(crate) fn after(
                 grown: None,
                 stands: None,
                 standoff: None,
+                corner: None,
             },
         };
     }

@@ -872,6 +872,7 @@ fn finish(
                     sampled: Some(Arc::clone(&record)),
                     stands: None,
                     standoff: None,
+                    corner: None,
                 },
             };
         }

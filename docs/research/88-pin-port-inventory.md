@@ -114168,8 +114168,8 @@ failure: their ladder's chords or build differ, and PF4069 stays open.
 edge, the wall past J1 turned by eps. scx built some eps silently invalid (a 2.1 degree corner on the run-on
 cut's rib at eps 4e-4) and refused others.
 
-**The step, and the truth on each side.** run_on_leaves now reads half the accuracy (2.5e-6), not the pin's
-zone. A wall turned out of the part leaves a fin inside the arc's circle about 5 eps^2 deep. Up to eps 7.07e-4
+**The step, and the truth on each side.** (Slice 1 only; PF4137 below moved the step to the zone, eps
+1.41e-3.) Slice 1's run_on_leaves read half the approximation tolerance (2.5e-6), not the pin's zone. A wall turned out of the part leaves a fin inside the arc's circle about 5 eps^2 deep. Up to eps 7.07e-4
 the fin is within that and the round runs on past J1, taking the fin with it: removed = quarter + p0 +
 past(eps) + r fin(eps), faces +1. Past it the round is capped at J1 and the fin kept: removed = quarter + p0,
 faces +2. Both are the closed form for what was built. The zone made the run-on rib refuse (RibNeedsGeneral)
@@ -114192,7 +114192,7 @@ skip an edge of an earlier pass's round. This is recorded in a comment; no test.
 - Tests: tests/kinked_wall_past_arc.rs. `the_truths_hold_the_pin_s_answers` (r0.3 0.3459830451 / 0.3257011233,
   r1 4.2793548578 / 3.8628045066). `a_wall_kinked_in_runs_on` (-1e-6 both radii; r1 -4e-4, -1e-3, -1e-2;
   both -3e-3, -5e-2, where the pin refuses). `a_wall_kinked_out_runs_on_within_half_the_accuracy_and_is_cut_past_it`
-  (run-on 1e-6..7e-4, cut 7.2e-4..5e-2, both radii). All are Full clean and within 1e-8 of the truth. No
+  (run-on 1e-6..7e-4, cut 7.2e-4..5e-2, both radii; renamed and widened by PF4137 below). All are Full clean and within 1e-8 of the truth. No
   test removed. scx-blend whole program 2443/2443 on the branch.
 - Still owed: PF4051 (r0.3 eps -1e-5..-1e-2: scx-ssi general certify keeps a loose Krawczyk bound past
   NODE_DEPTH, then the dense-cubic fallback's knots turn past 1 degree). PF4052 (r1 eps -1e-5, -1e-4:
@@ -114204,6 +114204,168 @@ skip an edge of an earlier pass's round. This is recorded in a comment; no test.
   costs up to 4 arc tries on the refusal path. Not measured in instructions (WIP hand-back). Pin op-alone,
   r1, release instructions:u: eps 4e-4 4.25G (refuses), 7e-4 4.26G (refuses), 3e-3 5.39G.
   sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF4137 and PF4136 as built (12-14, kink-end-2): the run-on reads the zone and names the fin it takes
+
+**PF4137: the step at the zone.** `plan::run_on_leaves` reads the zone (1e-5), as the pin does, so the kinked
+wall's round runs on past J1 up to eps 1.41e-3 (fin 5 eps^2 at r 1 is 9.9e-6) and is capped from 1.42e-3. The
+cause of the RibNeedsGeneral refusal between 7.07e-4 and 1.41e-3: the run-on's cut is the torus against the
+wall plane, from the rail's top end down to the wall's foot. The rail end given for the foot is J1's foot,
+which stands 2 eps R from where the cut truly meets the foot line, across the fin (depth 5 eps^2). The march
+closes only within its tolerance (5e-6), so it could not close across a fin deeper than that; and past eps 1e-3
+J1's foot was not read as a tangent end (normals eps apart), so on the torus the march ran on below the rail
+to z near 0, and that rib met the wall's bottom edge (Overflow::End, then an unrolled cap). The fix
+(`rib_march::Touch`, `between_touching`, reached from `geom::cut_between` through `run_on_touch` where the plan
+reads a fin at the vertex, `plan::run_on_fin`):
+- the end where the two surfaces lie flatter is the tangent end;
+- the close is allowed the fin's depth on top of the tolerance (the cut stands off the foot by at most that);
+- on a cylinder or torus round the march is held between the two rails (the section parameter bounded by the
+  ends' own), so it cannot run on past the foot.
+A rib that closes this way records its gap (12-10 (d)); the fin's depth comes from the same heights the plan
+reads, and a depth within the rounding of copies at the vertex (`within_contact_tol`) is no fin.
+
+**PF4136: the fin is named.** A run-on that takes away a fin within the zone now warns
+`FeatureRemoved{how: Opened}` on the wall's face and records `Removed{how: Opened, area, bound}` through
+`note_removed`, where area = the fin's length (2 eps R, or the span) x the ball's width (2 r) and bound = area x
+zone. It is added once at the top (`insert::fins_noted`, from `plan::run_on_fins` over the asked edges' free
+ends), as the warnings are rebuilt in the layers below.
+
+**Truth.** Run-on: removed = quarter + p0 + past(eps) + r fin(eps), faces +1; cut: removed = quarter + p0,
+faces +2 (as slice 1). Kinked out, eps 1e-6..1.41e-3 run on and 1.42e-3..5e-2 cut, r 0.3 and r 1, world frame
+and a far tilted frame (origin (1e3, -2e3, 5e2)): all Full clean, faces as above, within 1e-10 of the closed
+form plus the Removed bound. At r 1 the run-on differs by 4e-11 (7e-4) to 6.6e-10 (1.41e-3), about 1.5e-10
+relative at 1.41e-3: the sliver of the fin under the close, within the record's bound (5.6e-7). The cut is
+exact (5e-14). The pin refuses most of the run-on band (TrimLeaks). Kinked in, far frame: -1e-6, -1e-3, -5e-2
+both radii and -3e-3, -1e-2 at r 1 are Full clean; at r 0.3 -3e-3 and -1e-2, and -1e-5..-4e-4 at both radii, are
+not (CurveShape Kink, TrimShape; unchanged from main, eps < 0 has no fin and no Touch; PF4051/PF4052's cases).
+
+- Tests: tests/kinked_wall_past_arc.rs, `a_wall_kinked_out_runs_on_within_the_zone_and_is_cut_past_it`
+  (renamed from `..._within_half_the_accuracy_...`; both frames, warnings and records checked against the
+  removal) and `a_wall_kinked_in_runs_on` (now also in the far frame). No test removed.
+- retries: a touched rib closes through RD53's last close (Owed::ScxRetry, declared; at 1.41e-3 r 1 it shows as
+  a Sampled warning on the rib; removed by the fix round below). slow-downs: one extra finish of the result where a fin is named (perf comment
+  in fins_noted); the fin read at a run-on's cut. sampled: none new. pin-shape: none. solidcore bugs: none.
+
+## PF4137 fix round (12-14, kink-end-fix-1): the step follows the cut's corner, and the rib turns it
+
+The review of kink-end-2 found three faults in the zone step. Small radii built invalid bodies with no warning in
+the new band (RC10 r 0.05/0.1 at eps 1.2e-3 and 1.41e-3, RC5 r 0.05 at 1.8e-3 to 1.99e-3, RC7 r 0.05 at 1.3e-3 and
+1.65e-3). Larger radii refused where main built (RC10 r 1.9 at 1.41e-3, RC5 r 1 and 1.9 at 1.5e-3 to 1.99e-3).
+Curvature-continuous rounds refused at RC10 r 1, eps 1e-3 and 1.41e-3. The touched rib also closed through RD53's
+retry.
+
+**The geometry.** The wall plane meets the ball's foot circle (radius RC, at height TOP - r) at J1 and again at M,
+2 RC eps past J1. The cut of the torus and the wall leaves M square to the foot line. Its section parameter moves
+and its along parameter grows as the square of that. Two surfaces crossing at angle theta with normal curvatures
+k1 and k2 along the crossing give a crossing curve of curvature k with k^2 sin^2 theta = k1^2 + k2^2 - 2 k1 k2 cos
+theta. Here k1 = 1/r (the section's circle), k2 = 0 (a plane) and theta = eps, so the cut turns at M with radius
+r sin(eps). That is a true knee. Test 14 (the pin's `bounded_scale`, a ten-thousandth of the curve's speed) flags a
+radius under about 1e-4 at unit speed, so the knee is buildable only where r sin(eps) is at least 1e-4.
+
+**The fix.**
+- The plan decides the step up front (`plan::Reach`, threaded to every `run_on_leaves` and `run_on_fin` caller). A
+  circle section with a constant radius on a plane end face may take off material up to the zone only where r
+  sin(slant) >= 1e-4 (`scx_curve::BOUNDED_SCALE_PARTS`, now public, the same constant the curve check uses). A
+  chord section may always do so: it crosses the wall at its foot, so the cut has no corner. Every other case keeps
+  main's half accuracy: nets, conics, laws, and curved end faces. So r 0.05 at RC10 caps from 7.07e-4 as main did.
+  r 0.1 caps from 7.07e-4 and runs on again from 1e-3 to 1.41e-3, where its corner is wide enough. r 0.3 to 1.9
+  run on to 1.41e-3.
+- The touched rib is two pieces with a corner at M (`rib_march::between_touching`, `Marched::corner`). The foot
+  runs from J1 to M along the rail line. The cut runs from M, its cubic started with the crossing's exact first and
+  second derivatives (`crossing_jet`, from f(s, a) = e(u, v) differentiated twice). The fitted radius at M now
+  equals r sin(eps) (RC5 r 0.1 eps 1.02e-3: 1.02e-4; RC10 r 0.3 eps 1.41e-3: 4.23e-4). With only the first
+  derivative it read about 0.9 of that, which failed test 13 at RC5 r 0.1, eps 1.02e-3. The rib is parameterised
+  on control-polygon length per piece, so the check's speed scale is near unit.
+- A touch runs only for a section of contact order 2 that is not a net (`geom::cut_between`). A chamfer's normal
+  cut is clean across the widened band, and its touch path refused.
+- The RD53 retry no longer serves the touched rib. `between_touching` solves the cut from M section by section
+  and never marches to a failed step. RD53 itself stays for its other uses.
+
+**Why G2 keeps half the accuracy.** Main already refuses a G2 net round at J2 (the general intersector: "neither
+proved apart nor loop-free") wherever J1 runs on, for r 0.1, 0.3 and 1, in both frames. It builds r 0.05, 0.1 and
+1 in its cap band only because the cap avoids that path. Widening G2's run-on exposed that bug. It is filed below
+as a separate row and not fixed here.
+
+**The pin-test cases the review saw move** (pt-b64f1088 and pt-d09793dc, w -2036 with the same V; pt-34cddf18,
+w +4). These are run-outs at a bend of 1e-4 degrees: the rim leaves V a hair off tangent. kink-end-2 read the
+zone in `run_on_leaves`' 2nd and 3rd-order tests for every section, so those cases left through a different
+branch. Their slant (1.7e-6) is far below 1e-4 / r for any radius they use. With `Reach` they read half the
+accuracy, so they take main's path exactly.
+
+The fillets difftest tables (pin_tests, the case corpus, the bt corpus) on main and on this tip give the same
+category, verdict and V for every case. The w column (budget work) rises by 2 to 8 on 16 cases. That is the fin read
+at the top of the blend: `plan::run_on_fins` reads each asked edge's free ends, 2 units a read. kink-end-2 already
+had it. The pt-b64f1088 and pt-d09793dc pair now reads +4 against main, not -2036, and pt-34cddf18 reads +4.
+
+**Grid** (main vs this tip, release, the review's probe as truth): RC {5, 7, 10, 15} x r {0.05, 0.1, 0.3, 1, 1.9} x
+eps (each RC's half-accuracy and zone edges either side, the review's cases, 1e-6, 1e-4, 3e-3, 5e-2, -1e-6, -1e-3,
+-5e-2) x {round, chamfer, G2} x {world, far}.
+- 1440 cases. Worse than main: 0. Better: 71.
+- 62 of the better cases are chamfers in the widened band (RC 5, 7, 10 and 15). Main caps them a little off the
+  truth (d_cap 2e-8 to 9e-8). This tip runs them on, Full clean.
+- 6 are RC7 r 0.3 rounds in the far frame. Main refuses them ("the rail along the edge leaves the face before the
+  cap"). This tip runs them on, Full clean.
+- 3 are G2 far cases that main's run timed out on (3000 s) and this tip builds.
+- Ranks: main refused 218, built unclean or off truth 121, clean on truth 1098, and 3 timed out. This tip refused 206, unclean or off
+  65, clean 1169.
+- What remains unclean is shared with main: kinked-in cuts (PF4051, PF4052) and G2 at J2.
+
+**Costs** (instructions:u, op only, one pinned core, min of 3).
+
+| case (round, world) | main | this tip |
+|---|---|---|
+| RC10 r 1, eps 4e-4 | 2.73G | 2.73G |
+| RC10 r 1, eps 7e-4 | 1.52G | 1.52G |
+| RC10 r 1, eps 1e-3 | 0.85G (cap) | 2.05G (run-on) |
+| RC10 r 1, eps 1.41e-3 | 0.85G (cap) | 2.04G (run-on) |
+| RC10 r 1, eps 3e-3 | 0.85G | 0.85G |
+| RC10 r 0.3, eps 1e-3 | 1.75G | 1.79G |
+| RC10 r 0.3, eps 1.41e-3 | 1.75G | 1.79G |
+| RC10 r 0.1, eps 1.2e-3 | 1.51G | 2.21G |
+| RC10 r 1.9, eps 1.41e-3 | 2.24G | 2.21G |
+| RC5 r 1, eps 1.98e-3 | 1.65G | 1.76G |
+| RC10 r 1, eps -1e-3 | 2.23G | 2.23G |
+
+The pin, at r 1: eps 4e-4 4.25G, 7e-4 4.26G, 3e-3 5.39G. In the band it refuses (TrimLeaks). The rise against main
+is the run-on built where main capped: a different result, the pin's choice of route. It stays under half the pin's
+run-on cost.
+
+- Tests: kinked_wall_past_arc.rs is parameterised by the arc's radius. New:
+  `small_and_large_radii_step_where_the_corner_allows` (RC10 r 0.05, 0.1 and 1.9 either side of each step),
+  `smaller_arcs_step_at_their_fins_depth` (RC5 and RC7, r 0.05 and 1) and
+  `a_curvature_continuous_round_keeps_the_half_accuracy` (G2 r 1 at 1e-3 and 1.41e-3, world frame, capped, Full clean, nothing
+  named). All are Full clean, checked against the truth, with the records checked. The truth check now also allows
+the volumes' own accuracy (1e-12 of the plate's and the result's): r 0.05 in the far frame takes off 0.004, under
+that difference. No test removed.
+- retries: the touched rib's RD53 close is removed (it is solved section by section from M). No new retry.
+  slow-downs:
+
+| case (round, world) | main | this tip |
+|---|---|---|
+| RC10 r 1, eps 4e-4 | 2.73G | 2.73G |
+| RC10 r 1, eps 7e-4 | 1.52G | 1.52G |
+| RC10 r 1, eps 1e-3 | 0.85G (cap) | 2.05G (run-on) |
+| RC10 r 1, eps 1.41e-3 | 0.85G (cap) | 2.04G (run-on) |
+| RC10 r 1, eps 3e-3 | 0.85G | 0.85G |
+| RC10 r 0.3, eps 1e-3 | 1.75G | 1.79G |
+| RC10 r 0.3, eps 1.41e-3 | 1.75G | 1.79G |
+| RC10 r 0.1, eps 1.2e-3 | 1.51G | 2.21G |
+| RC10 r 1.9, eps 1.41e-3 | 2.24G | 2.21G |
+| RC5 r 1, eps 1.98e-3 | 1.65G | 1.76G |
+| RC10 r 1, eps -1e-3 | 2.23G | 2.23G |
+
+The pin, at r 1: eps 4e-4 4.25G, 7e-4 4.26G, 3e-3 5.39G. In the band it refuses (TrimLeaks). The rise against main
+is the run-on built where main capped: a different result, the pin's choice of route. It stays under half the pin's
+run-on cost.LINE. sampled: the corner rib's two edges and the vertex at M are Sampled{RibTangentEnd}, the
+  same tag as any tangent-end rib. There is one arm: a Prove arm would certify the knee, but knee.rs passes true
+  knees only for Certified, Decided or TracedSpan bases (ruling 12-13), so that is an open question. pin-shape:
+  none. solidcore bugs: none new (the pin refuses this band, TrimLeaks).
+- Open: (a) extend scx-check's knee pass to the Sampled{RibTangentEnd} corner of a touched rib, which would let
+  the step use the zone at any radius; (b) G2 refused at J2 when J1 runs on (main's bug, needs a PF); (c) a
+  curved end face keeps half the accuracy, and reading its normal curvature in the knee formula would extend the
+  zone to it; (d) a G2 round in the far frame is slow on main too. RC10 r 1 at eps 1e-3 takes 517 s on main and
+  550 s here (release, loaded host). The grid's G2 far runs time out at 3000 s per arc on both sides, so those
+  cells are compared only where both finished.
 
 ## PF3552 as built (12-14, seam-fins-1): the four-fin unions are D5 bodies, and the seam does not change them
 

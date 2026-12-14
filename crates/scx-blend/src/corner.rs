@@ -5420,6 +5420,7 @@ pub(crate) fn rib_on(
         sampled: None,
         stands: None,
         standoff: None,
+        corner: None,
     })
 }
 
@@ -6136,6 +6137,7 @@ fn deep_cut(
             sampled,
             stands: None,
             standoff: None,
+            corner: None,
         },
     ))
 }
@@ -6442,6 +6444,7 @@ fn chord_side_turn(
         sampled: None,
         stands: None,
         standoff: None,
+        corner: None,
     };
     // the chain runs from rail 0's end: the cut first where rail 0 is the side rail
     let cut_first = i_deep == 0;
