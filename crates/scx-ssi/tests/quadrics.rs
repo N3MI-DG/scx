@@ -1096,6 +1096,136 @@ fn a_sphere_touches_a_cylinder_or_torus_off_its_axis() {
     touch("moved", &moved, &mb, arr(to([0.0, 2.0, 3.0])));
 }
 
+// ------------------------------------------- a sphere inscribed in a ring torus's tube (PF3446)
+
+/// A sphere whose centre lies on a ring torus's centre circle, of the tube's radius (a
+/// corner's ball against a round's tube at the ball's own centre, PF3446's disk notch): the
+/// two are tangent along the meridian circle through the centre, the whole intersection. One
+/// `Tangent` circle, on both surfaces, clipped to the extents; the same with the centre off
+/// the circle and the radius off the tube's within the tolerance together (the depth rule),
+/// in either order and under a rigid motion. Smaller by more than the tolerance it lies
+/// inside the tube: `Empty`. Larger by more it crosses (two quartic loops): `General`. Off
+/// the circle by more with the radius short by as much, it touches the tube inside at one
+/// point (BO22's inside touch).
+#[test]
+fn a_sphere_inscribed_in_a_ring_torus_tube_touches_it_along_the_meridian() {
+    let (big, r) = (0.6, 0.03);
+    let ring = torus(world(), big, r, Sense::Forward, TURN, TURN);
+    let at = 0.7f64;
+    let (cu, su) = (fmath::cos(at), fmath::sin(at));
+    // The centre circle's point at `at`, moved `off` out along the radius and `up` along z.
+    let ball_at = |off: f64, up: f64, rs: f64| {
+        sphere(
+            frame(
+                pa([(big + off) * cu, (big + off) * su, up]),
+                v(0.0, 0.0, 1.0),
+                v(1.0, 0.0, 0.0),
+            ),
+            rs,
+            Sense::Forward,
+            TURN,
+            [-FRAC_PI_2, FRAC_PI_2],
+        )
+    };
+    let q = p(big * cu, big * su, 0.0);
+    let out = v(cu, su, 0.0);
+    // One tangent circle (whole, or its piece where the extents cut it), every point on the
+    // meridian about `q`.
+    let meridian = |name: &str, a: &Side, b: &Side, whole: bool| {
+        for (x, y) in [(a, b), (b, a)] {
+            let (curves, points) = pieces(name, solve(x, y));
+            assert!(points.is_empty(), "{name}: {points:?}");
+            assert_eq!(curves.len(), 1, "{name}: {curves:?}");
+            let c = &curves[0];
+            assert_eq!(c.contact, Contact::Tangent, "{name}");
+            let len = c.span.max() - c.span.min();
+            if whole {
+                assert!((len - TAU).abs() < 1e-12, "{name}: {len}");
+            } else {
+                assert!(len < TAU - 1e-3, "{name}: {len}");
+            }
+            for k in 0..=16 {
+                let s = c.span.min() + len * f64::from(k) / 16.0;
+                let pt = c.curve.point(s);
+                let w = pt - q;
+                assert!(w.dot(v(-su, cu, 0.0)).abs() < ON, "{name}: {pt:?}");
+                assert!((w.length() - r).abs() < ON, "{name}: {pt:?}");
+            }
+        }
+    };
+    let empty = |name: &str, a: &Side, b: &Side| {
+        for (x, y) in [(a, b), (b, a)] {
+            assert_eq!(solve(x, y), Closed::Solved(Intersection::Empty), "{name}");
+        }
+    };
+    let general = |name: &str, a: &Side, b: &Side| {
+        for (x, y) in [(a, b), (b, a)] {
+            assert!(solve(x, y).is_general(), "{name}");
+        }
+    };
+    meridian("inscribed", &ring, &ball_at(0.0, 0.0, r), true);
+    // Off the circle and off the radius, together within the tolerance.
+    for (off, up, dr) in [
+        (0.4 * TOL, 0.0, 0.5 * TOL),
+        (-0.4 * TOL, 0.0, -0.5 * TOL),
+        (0.0, 0.6 * TOL, -0.3 * TOL),
+        (0.3 * TOL, -0.3 * TOL, 0.3 * TOL),
+    ] {
+        let name = format!("near {off:e} {up:e} {dr:e}");
+        meridian(&name, &ring, &ball_at(off, up, r + dr), true);
+    }
+    // The torus's upper half of the tube (tube angles 0 to pi): the upper half circle.
+    let upper = torus(world(), big, r, Sense::Forward, TURN, [0.0, PI]);
+    meridian("upper half", &upper, &ball_at(0.0, 0.0, r), false);
+    // The torus's extent about the axis short of the centre's angle: nothing.
+    let short = torus(world(), big, r, Sense::Forward, [0.0, 0.5], TURN);
+    empty("short of it", &short, &ball_at(0.0, 0.0, r));
+    // Smaller by more than the tolerance: inside the tube; larger: crossing.
+    empty("inside", &ring, &ball_at(0.0, 0.0, r - 4.0 * TOL));
+    empty("inside off", &ring, &ball_at(TOL, 0.0, r - 4.0 * TOL));
+    general("larger", &ring, &ball_at(0.0, 0.0, r + 4.0 * TOL));
+    general("larger off", &ring, &ball_at(TOL, TOL, r + 2.0 * TOL));
+    // Off the circle by more, the radius short by as much: the inside touch at one point.
+    for (x, y) in [
+        (&ring, &ball_at(4.0 * TOL, 0.0, r - 4.0 * TOL)),
+        (&ball_at(4.0 * TOL, 0.0, r - 4.0 * TOL), &ring),
+    ] {
+        let (curves, points) = pieces("touch", solve(x, y));
+        assert!(curves.is_empty(), "{curves:?}");
+        assert_eq!(points.len(), 1, "{points:?}");
+        assert!(points[0].point.distance(q + out * r) < ON, "{points:?}");
+    }
+
+    // A rigid motion carries the circle with it.
+    let o = p(1.0, -2.0, 0.5);
+    let (z, x) = (va([0.3, -0.4, 0.866]), va([0.8, 0.6, 0.0]));
+    let tf = frame(o, z, x);
+    let y = *tf.z().cross(*tf.x()).normalized().unwrap();
+    let to = |l: [f64; 3]| o + *tf.x() * l[0] + y * l[1] + *tf.z() * l[2];
+    let moved = torus(tf, big, r, Sense::Forward, TURN, TURN);
+    let mb = sphere(
+        frame(to([big * cu, big * su, 0.0]), z, x),
+        r,
+        Sense::Forward,
+        TURN,
+        [-FRAC_PI_2, FRAC_PI_2],
+    );
+    let qm = to([big * cu, big * su, 0.0]);
+    for (a, b) in [(&moved, &mb), (&mb, &moved)] {
+        let (curves, points) = pieces("moved", solve(a, b));
+        assert!(
+            points.is_empty() && curves.len() == 1,
+            "{curves:?} {points:?}"
+        );
+        let c = &curves[0];
+        assert_eq!(c.contact, Contact::Tangent);
+        for k in 0..=8 {
+            let s = c.span.min() + (c.span.max() - c.span.min()) * f64::from(k) / 8.0;
+            assert!((c.curve.point(s).distance(qm) - r).abs() < ON);
+        }
+    }
+}
+
 // --------------------------------- a torus and a parallel cylinder on opposite sides (PF1586)
 
 /// A ring torus and a cylinder whose axes are parallel, their extents on opposite sides of

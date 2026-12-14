@@ -110708,4 +110708,71 @@ plane39 Sharp near the pole, shear plane40 `the pcurve writer refused a traced l
 plane47 U non-manifold; the pin is invalid on plane39 and plane47 everywhere.
 
 Check lines: sampled: none. retries: none. slow-downs: none (see cost). pin-shape: none.
+
+## PF3446 as built (12-06, area-torus-sphere-1): a ball inscribed in a ring torus's tube
+
+**Case.** The disk-notched pin rounded 0.03 at back 0.40 (PF3369's open case) built, the pin's
+removed volume to 7e-8, but its Full check stayed undecided: `SsiRefused Unresolved` for the
+two corner pairs, each a ring torus (the arc side's round, R 0.2388, tube 0.03, `Surface::Torus`)
+against the corner ball (`Surface::Sphere`, radius 0.03) whose centre lies on the torus's centre
+circle. The closed forms had no answer for a sphere centred on the spine (`touch.rs` returned
+`None` there, so `General`), and the general intersector refused the tangent circle over these
+faces' boxes. The pin decides the pair in its general intersector (the tangent-curve pass,
+`surface_intersector::tangent_curves::find_tangent_curves`, a traced and sampled route); scx now
+decides it in closed form.
+
+**Change** (`scx-ssi` `analytic/touch.rs`, `meridian`). A sphere of the tube's radius centred on
+the centre circle is tangent to the torus along the meridian circle through its centre, and
+meets it nowhere else: every torus point stands `r` from the centre circle (its nearest point
+unique for `big > r`), so at least `r` from the centre, with equality only on that meridian.
+With the centre `d` from its nearest circle point `q` and the radii apart by `e`, every sphere
+point is within `d + |e|` of the sphere about `q` (distance from the circle is 1-Lipschitz), so
+where `d + |e|` is within the tolerance the answer is the meridian about `q` (exactly on the
+torus), `Tangent`, clipped to both extents (the torus's tube angles as its sides, as the plane
+sections cut a meridian): the depth rule, as BO22's touch point and PF1571's bend meridian.
+The farthest sphere point from the circle is `r_s + d` from it, so a sphere short of the tube
+by more than the tolerance is `Empty` (now also with the centre on the circle within the
+rounding, where it was `None`). A sphere reaching out of the tube crosses it: `General` as
+before. Decided from the shapes before anything is built; no new constant (the tolerance and
+the existing rounding bound), no retry, no accounting.
+
+**Results.** back 0.40 r 0.03: Full-clean, mitred and Auto (was 2 undecided each). Removed volume
+the pin's 0.000683076351 to 1e-6 relative mitred, 7.6e-6 under Auto.
+- Blend grid (back 0.40..0.48 by 0.005, r 0.02/0.025/0.03/0.035/0.04/0.05, mitre and Auto, 204 bodies): every one built on main and on the branch; Full-clean 181 on main,
+  204 on the branch (the 23 others each had the 2 undecided corner pairs: backs 0.40-0.425 at
+  r 0.02 and 0.025, 0.40-0.405 at r 0.03, 0.40 at r 0.035). No body found a finding.
+- Near-tangent pair grid (R 0.6, tube 0.03, zone 1e-5; centre off the circle by 0, 1e-9 .. 1e-4
+  out, in and up; radius off by 0, +-1e-9 .. +-1e-4; 651 pairs, each against a sampled truth of
+  max(dist(p, circle) - r) over 8M sphere points): undecided 54 on main, 32 on the branch, none
+  undecided on the branch that main decided. The 32 left are all crossings just past the
+  tolerance (the sphere out of the tube by 1.0e-5 to 2.0e-4, its centre within 1e-4 of the
+  circle), `General` from the closed forms and refused `Unresolved` by the general intersector:
+  a near-tangent crossing band, row PF3963. Wrong answers: main 4 (centre on the
+  circle, sphere inside by 1e-6 to 1e-5, the general intersector's `Empty` where the depth
+  rule reads the tangent meridian), branch none; the case at exactly the
+  tolerance (inside by 1e-5, `Empty` on both) sits on the rule's boundary.
+- Corpora (fillets, fillets pin_tests, fillets bt, booleans, booleans pin_tests, rig, blend
+  replay progress): all pass against their count files, no case moved (0 built->refused,
+  0 clean->unclean).
+
+**Tests.** `scx-ssi` `quadrics::a_sphere_inscribed_in_a_ring_torus_tube_touches_it_along_the_meridian`
+(exact, near within the tolerance, extents cutting the circle or missing it, inside, crossing,
+the inside touch, a rigid motion; both orders). `scx-blend`
+`sc::b5::rounds::a_disk_notch_rounded_where_its_corner_ball_is_inscribed_in_the_arc_round_is_full_clean`.
+Nothing removed. No pin test to port (the pin decides the pair in its general intersector).
+
+**Cost** (instructions:u, best of 3, one core; scx test-profile binaries, the pin's release
+probe on pin ba1011fe0d; disk notch back 0.40 r 0.03, Auto):
+
+| | op | Full check |
+|---|---|---|
+| main | 1,120,608,418 | 7,797,551,363 |
+| branch | 1,120,609,213 | 4,295,298,161 (-45%) |
+| pin | 3,208,973,670 | (no separate check) |
+
+The op itself is unchanged (+795, the comparison); the check pays the closed form instead of
+the general intersector's refused search on the two corner pairs.
+
+Check lines: sampled: none. retries: none. slow-downs: one comparison per sphere and ring torus pair off the axis
+(+795 instructions on the case, op unchanged). pin-shape: none.
 solidcore bugs: none.
