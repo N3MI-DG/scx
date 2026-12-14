@@ -117127,19 +117127,22 @@ Nothing to port: the pin refuses all of these (`TooLarge { BandsOverlap }` or `B
   twin's does. The gate still refuses any other edge in the strip.
 - **The sliver test (PF4058).** Before the flat is deleted, the read checks the sliver
   that the deletion fills. That is the prism over the triangle (`e1` line, `e2` line, `K` line),
-  between the end planes: a planar cap's own plane, or, for a curved cap, the plane square to
-  the edges through the flat's farthest vertex. Each other face is tested against it:
-  - a face whose bounding box is clear of the sliver's box is skipped;
-  - a planar face with straight edges is clipped (Sutherland-Hodgman) against the sliver's five
-    half-spaces, shrunk by `tol`, and meets the sliver if its clipped signed area (holes
-    subtract) passes `tol²`;
-  - any other face meets the sliver unless one half-space holds all of its box corners.
+  between the end planes: a planar cap's own plane (its other side where the end is concave,
+  fix round below), or, for a curved cap, the plane square to the edges through the flat's
+  farthest vertex. Each other face is tested against it (as amended by the fix round):
+  - a planar face with straight edges whose world box is clear of the sliver's box is skipped;
+    otherwise it is clipped (Sutherland-Hodgman) against the sliver's five half-spaces, shrunk
+    by the zone, and meets the sliver if its clipped signed area (holes subtract) passes the
+    zone squared;
+  - any other face is boxed in the sliver's own frame and meets the sliver unless that box is
+    clear of the sliver's or one half-space holds all of its corners.
 
   If some face meets the sliver, the read declines. The asks then go down the normal path,
   which answers `TooLarge { fits }` as it would have without the corner read. The route is
   chosen before any build: no fallback after a refusal.
 - **Record.** `Removal::Rounded` keeps its form. Its area is the flat's own, a trapezoid
-  `w (len1 + len2) / 2`, where the end faces make the two edges different lengths.
+  `w (len1 + len2) / 2`, where the end faces make the two edges different lengths (the end
+  edges must be lines, fix round).
 - **Not taken:** an end face rising away from the flat (probe "up", cap normal (-0.15, -0.1, 1)
   in the probe's wedge frame). It is still `FlatCorner { Unsupported(Delete(Ambiguous)) }`, the
   same as main. The cause is `scx-local` delete's four-neighbour collapse: both the A/B and the
@@ -117212,3 +117215,90 @@ retries: none (the sliver test and the caps are read up front; no fallback after
 slow-downs: the sliver scan, +0.1% to +0.7% on built and declined corner cases (measured above).
 sampled: none. pin-shape: none (nothing ported). solidcore bugs: none new (the pin refuses
 these corners; its refusals are not wrong bodies).
+
+### PF4057, PF4058 fix round (12-06, area-corner-round-3-1, corner-round-fix-3)
+
+The review (corner-round-review-3) asked for four fixes. Each is in `flat_corner`:
+
+1. **Concave end faces.** Where the flat's end face is the top of a base the column stands on,
+   the cap's outward normal points into the sliver. `Sliver::new` used to return `None` there,
+   so the read declined every such corner: 36 rows that main built exactly (level base, th 45,
+   90 and 120, R1/1, R1/1.5 and C1, both frames) went to `TooLarge` or `Unrolled`, and 12 of
+   them became silent wrong bodies (th 45 R1/1.5: truth 13598.18245, tip 13623.65873). Now a
+   concave end keeps the other side of its plane, `(n, h) -> (-n, -h)`, and all 36 build exactly.
+   A concave end that is not square to the edges (the three corners at that end differ along the
+   edges by more than `tol`) declines the read. That is a sloping base: the deletion's patches
+   run into it (`Refused(Delete(PatchIntersectsFace))`, the same as main with a square top), so the
+   picks go down the normal path.
+2. **Frame.** Faces read by their box were boxed in the world frame. A vertical hole inside the
+   round's region, clear of the sliver, built exactly in the world frame. Far out and turned, the
+   read declined (`Unrolled { Interacts }`). Now every face that is not a straight-edged plane is
+   boxed in the sliver's own frame: `K` at the origin, `z` along the edges, `x` the flat's
+   outward normal. Its surface is carried there by `Surface::transformed`, which gives the exact
+   image, and enclosed by `box_over` over the face's uv enclosure, grown by its rim records and
+   the zone. The box tests and the side tests run in that frame, with no world-box skip. So the
+   outcome does not depend on where the part stands. Straight-edged planes keep their exact clip,
+   which the world-box skip cannot change.
+3. **Vertices.** `Sliver::new` read the flat's vertices as `u.edge().start()`. It now reads
+   `u.start()`, as `met` does. The old read could repeat a vertex and move the flat's middle.
+4. **Record area.** `w (len1 + len2) / 2` holds only where the end edges are straight. The read
+   now requires both end edges to be lines and declines otherwise. A curved end edge could also
+   bulge past the flat's vertices, past the sliver's end plane for a curved cap. No probe row
+   has one.
+
+The review's sweep also showed one corner lost against main: a spike under an arm with `K` one
+zone inside the arm (`spike_touch` th 90, e = -1e-5). Main built it exactly. The tip declined
+because the clip shrank the sliver by `tol` (half the zone). The clip now shrinks the sliver by
+the zone and compares the area with the zone squared. A face reaching no deeper into the sliver
+than the resolution is a touch, not a meeting (12-12 ruling: thinner than the resolution is
+gone). At e = -1e-3 the corner still declines (`TooLarge`, main `FlatCorner` refused).
+
+**Sweep** (the reviewer's probe, `zzcrr3.rs`, unchanged but for two cost cases; main ea2503263e
+against the fix tip, both built in one tree on one host):
+
+| group | rows | main | fix |
+| --- | --- | --- | --- |
+| `sw_world` + `sw_far` | 1716 | 500 corners (376 with main's record area `w max(len)`, off the trapezoid) | 1400 corners, each = truth (the 2 `truth-invalid` rows = the Boolean truth), Full clean, record = the trapezoid; 0 lost against main |
+| the same, "up" end | 160 | `FlatCorner { Unsupported(Delete(Ambiguous)) }` | the same |
+| `based` (column on a base) | 108 | 18 corners, 18 `FlatCorner` refusals | 36 corners, all exact (every level-base row: th 45/90/120, R1/1, R1/1.5, C1, square or falling top, both frames), 0 `FlatCorner`; sloping bases answer down the normal path (`TooLarge` / `Unrolled`, or the 32 silent non-corner bodies that main gives too, PF4148) |
+| `holed` (world, far) | 6 | 6 corners | 6 corners, world = far = truth |
+| `spike_touch` | 18 | 16 corners, 2 `FlatCorner` refused (e = -1e-3) | 16 corners, the same rows, exact; the 2 at e = -1e-3 answer `TooLarge` |
+| `dome` | 24 | 8 built (no corner), 16 `Geom` | the same |
+
+**Cost** (instructions:u, op alone = the blend run less the body-only run, best of 3, one pinned
+core; the probe's test profile (debug assertions on), main ea2503263e, the round-3 tip 8f7709f8e4
+and the fix from one tree on one host; the pin release, `crf3-pinprobe`, on the main box):
+
+| case | main | round-3 tip | fix | pin |
+| --- | --- | --- | --- | --- |
+| square c 0.3 R1 (corner) | 5.194M | 5.196M | 5.202M (+0.16%) | 519.9M TooLarge |
+| square c 1.0 R1 (two rounds, the read declines) | 7.755M | 7.753M | 7.756M (+0.01%) | 53.9M built |
+| spike 45 w 0.7 gap 1.0 (corner) | 8.104M | 8.121M | 8.137M (+0.40%) | 570.6M TooLarge |
+| spike 45 w 0.7 gap 0.3 (K in the arm) | 1.413M FlatCorner refused | 194.4M TooLarge | 194.1M TooLarge (the normal path, as round 3) | 570.8M TooLarge |
+| box R1 (no flat) | 103.84M | 103.81M | 103.79M | - |
+| box C0.5 (no flat) | 49.16M | 49.14M | 49.11M | - |
+| holed th 90 R1.5, world (corner) | 33.73M | 33.73M | 33.92M (+0.58%) | 706.1M BlendFailed 1001 |
+| holed, far frame (corner) | 73.06M | 15.54M Unrolled | 73.27M (+0.28%) | not run (world only) |
+| level base c 0.3 R1 (corner) | 4.884M | 166.7M TooLarge | 4.903M (+0.40%) | 545.6M TooLarge |
+
+The added cost against main is the sliver scan: +0.01% to +0.58%. The largest is on the holed
+body, where the scan boxes each curved face in the sliver's frame (the hole's cylinder and its two
+end faces with arcs).
+
+**Tests** (`scx-blend` `tests/corner_flat.rs`, new):
+- `a_corner_standing_on_a_base_is_rounded_as_its_pointed_twin`: the corner block cut back 0.3,
+  standing on a level slab (concave bottom end), square top and falling top, R1/1 and R1/1.5.
+  Each equals the sharp twin rounded at the larger radius, is Full clean and reports the flat
+  removed. On a base sloping either way, the answer is not a `FlatCorner` refusal and no flat
+  is reported removed.
+- `a_hole_inside_the_round_reads_alike_in_any_frame`: the th 90 corner (R1.5) with a vertical
+  hole r 0.1 inside the round's region, in the world frame and far out turned. Both build the
+  corner, Full clean, with the unholed body's volume.
+- `a_corner_pointing_into_another_arm_answers_as_before` gains the touch: `K` one zone inside the
+  arm, th 45 and 90, builds the corner against the closed form.
+- No test removed or re-truthed.
+
+retries: none (the read is decided up front; the concave flip and the line check are closed
+forms). slow-downs: the sliver scan, +0.01% to +0.58% against main on the cases above (holed
+world +0.58%); no case-cost run (12-06 COMPUTE: per gate batch, by the coordinator). sampled:
+none. pin-shape: none. solidcore bugs: none new.

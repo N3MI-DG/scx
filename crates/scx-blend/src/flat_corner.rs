@@ -61,11 +61,18 @@
 //!
 //! **Not taken** (the blend answers as before): a round on one edge and a chamfer on the other,
 //! unequal chamfers, conic chamfers, concave flats, curved faces, a flat with other edges
-//! asked, or turn rules or setbacks on the picks.
+//! asked, turn rules or setbacks on the picks, curved end edges, an end face the flat stands
+//! on (a concave end) that is not square to the edges, or a corner whose sliver another face
+//! reaches into deeper than the resolution (row `PF4058`).
 
 use scx_brep::op::{Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId};
-use scx_num::units::Length;
+use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -150,8 +157,9 @@ pub(crate) fn find(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
-    tol: f64,
+    resolution: Resolution,
 ) -> Option<FlatCorner> {
+    let tol = resolution.approx().mm();
     if !opts.setbacks.is_empty() {
         return None;
     }
@@ -165,7 +173,8 @@ pub(crate) fn find(
             continue;
         };
         for flat in faces {
-            if let Some(found) = flat_at(body, asks, &asked, flat, e1, tol)
+            if let Some(found) =
+                flat_at(body, asks, &asked, flat, e1, (tol, resolution.zone().mm()))
                 && !found.edges.into_iter().any(turned)
             {
                 return Some(found);
@@ -188,7 +197,7 @@ fn flat_at(
     asked: &[EdgeId],
     flat: FaceId,
     e1: EdgeId,
-    tol: f64,
+    (tol, zone): (f64, f64),
 ) -> Option<FlatCorner> {
     let face = body.face(flat)?;
     if !matches!(face.surface(), Surface::Plane(_)) || face.loops().len() != 1 {
@@ -213,6 +222,11 @@ fn flat_at(
     let caps = [side(body, flat, ends[0])?, side(body, flat, ends[1])?];
     if caps.iter().any(|c| [flat, sa, sb].contains(c)) {
         return None;
+    }
+    // the end edges straight, so the flat is the quadrilateral of its four vertices: the
+    // record's area and the sliver's end planes read it so
+    for e in ends {
+        line(body, e, tol)?;
     }
     if sa == sb || sa == flat || sb == flat || share_edge(body, sa, sb)? {
         return None;
@@ -309,14 +323,15 @@ fn flat_at(
         [(q1, n_a), (q2, n_b)],
         (k, t1),
         ends,
-        tol,
+        (tol, zone),
     )?;
     if sliver.met(body, [flat, sa, sb, caps[0], caps[1]])? {
         return None;
     }
     let removed = Removed {
         how: Removal::Rounded,
-        // a trapezoid (its two asked edges parallel), its ends square to them or not
+        // a trapezoid (its two asked edges parallel, its ends lines), its ends square to
+        // them or not
         area: w * (len1 + len2) / 2.0,
         // exact: the sliver between the flat and the corner is inside what the blend
         // takes, so the volume stands nowhere off the exact one
@@ -379,32 +394,40 @@ struct Sliver {
     sides: [(Vec3, f64); 5],
     /// Its six corners: the asked edges' and the corner's lines at each end plane.
     corners: [[Point3; 3]; 2],
-    /// The resolution.
+    /// Its own frame, from the body alone: the corner `K`, `z` along the edges, `x` the
+    /// flat's outward normal. A face read by its box is boxed in it, so the read does not
+    /// depend on where the part stands in the world.
+    frame: Frame,
+    /// The map from world coordinates to [`Self::frame`]'s.
+    local: Affine,
+    /// The resolution (the zone): a face reaching into the sliver no deeper than it touches
+    /// the sliver and does not meet it (thinner than the resolution is gone, the owner's
+    /// 12-12 ruling).
+    zone: f64,
+    /// The resolution's rounding share (half the zone), within which an edge is read as a
+    /// line.
     tol: f64,
 }
 
 impl Sliver {
     /// The sliver of the flat `(flat, n_f)` whose asked edges' lines are `(q, n)` (a point and
     /// their side face's outward normal) and whose virtual corner is `(k, t)`, its end edges
-    /// `ends`; `None` where an end face is parallel to the edges.
+    /// `ends` (lines); `None` where an end face is parallel to the edges, or is a concave end
+    /// (the flat standing on it) not square to the edges.
     fn new(
         body: &Brep,
         (flat, n_f): (FaceId, Vec3),
         lines: [(Point3, Vec3); 2],
         (k, t): (Point3, Vec3),
         ends: [EdgeId; 2],
-        tol: f64,
+        (tol, zone): (f64, f64),
     ) -> Option<Self> {
         let [(q1, n_a), (q2, n_b)] = lines;
         let along = |p: Point3| t.dot(p - Point3::ORIGIN);
         let verts: Vec<Point3> = body
             .face(flat)?
             .loops()
-            .flat_map(|l| {
-                l.uses()
-                    .map(|u| u.edge().start().point())
-                    .collect::<Vec<_>>()
-            })
+            .flat_map(|l| l.uses().map(|u| u.start().point()).collect::<Vec<_>>())
             .collect();
         // the flat's middle, inside the sliver's end planes
         let mid = verts
@@ -413,14 +436,16 @@ impl Sliver {
             / 4.0;
         let mid = Point3::ORIGIN + mid;
         let mut planes = [(Vec3::ZERO, 0.0); 2];
-        for (plane, end) in planes.iter_mut().zip(ends) {
+        let mut concave = [false; 2];
+        for ((plane, hollow), end) in planes.iter_mut().zip(&mut concave).zip(ends) {
             let cap = side(body, flat, end)?;
             let q = body.edge(end)?.start().point();
             *plane = if let Some(n) = outward(body, cap) {
                 (n, n.dot(q - Point3::ORIGIN))
             } else {
                 // the end face curved: the plane square to the edges through the flat's
-                // farthest vertex on this end's side
+                // farthest vertex on this end's side (the end edges are lines, so the
+                // vertices hold the flat)
                 let way = if along(q) >= along(mid) { t } else { -t };
                 let h = verts
                     .iter()
@@ -428,17 +453,36 @@ impl Sliver {
                     .fold(f64::NEG_INFINITY, f64::max);
                 (way, h)
             };
-            if plane.0.dot(t).abs() <= f64::EPSILON || plane.0.dot(mid - Point3::ORIGIN) > plane.1 {
+            // a concave end (the flat stands on the end face, as a column on a base): the
+            // face's outward normal points into the sliver, so the sliver keeps the other
+            // side of its plane
+            if plane.0.dot(mid - Point3::ORIGIN) > plane.1 {
+                *plane = (-plane.0, -plane.1);
+                *hollow = true;
+            }
+            if plane.0.dot(t).abs() <= f64::EPSILON {
                 return None;
             }
         }
         let mut corners = [[Point3::ORIGIN; 3]; 2];
-        for (row, (n, h)) in corners.iter_mut().zip(planes) {
+        for ((row, (n, h)), hollow) in corners.iter_mut().zip(planes).zip(concave) {
             for (c, p) in row.iter_mut().zip([q1, q2, k]) {
                 *c = p + t * ((h - n.dot(p - Point3::ORIGIN)) / n.dot(t));
             }
+            // a concave end not square to the edges: the deletion's patches of A and B run
+            // into the face they stand on (`PatchIntersectsFace`), so the read declines and the
+            // picks are answered as before; square, the corner closes on it
+            let spread = row.iter().map(|c| along(*c));
+            let (lo, hi) = spread.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), a| {
+                (lo.min(a), hi.max(a))
+            });
+            if hollow && hi - lo > tol {
+                return None;
+            }
         }
         let face = |n: Vec3, p: Point3| (n, n.dot(p - Point3::ORIGIN));
+        let frame = Frame::new(k, t, n_f)?;
+        let local = frame.to_affine().inverse()?;
         Some(Self {
             sides: [
                 face(n_a, q1),
@@ -448,16 +492,19 @@ impl Sliver {
                 planes[1],
             ],
             corners,
+            frame,
+            local,
+            zone,
             tol,
         })
     }
 
     /// The signed area, about `n`, of the polygon `pts` clipped to the sliver shrunk by the
-    /// resolution (Sutherland-Hodgman: one half-space at a time keeps a polygon's sense).
+    /// zone (Sutherland-Hodgman: one half-space at a time keeps a polygon's sense).
     fn clipped_area(&self, pts: &[Point3], n: Vec3) -> f64 {
         let mut poly = pts.to_vec();
         for (m, h) in self.sides {
-            let d = |p: Point3| m.dot(p - Point3::ORIGIN) - (h - self.tol);
+            let d = |p: Point3| m.dot(p - Point3::ORIGIN) - (h - self.zone);
             let mut next = Vec::with_capacity(poly.len() + 1);
             for (i, &p) in poly.iter().enumerate() {
                 let Some(&q) = poly.get((i + 1) % poly.len()) else {
@@ -486,62 +533,65 @@ impl Sliver {
 
     /// Whether a face of `body` but `skip` runs into the sliver; `None` where a face cannot
     /// be read. A plane face of line edges is read exactly: the face less its holes, clipped
-    /// to the sliver shrunk by the resolution, keeps more than the resolution squared of area.
-    /// Any other face is read by its box: one no side of the sliver keeps out, and that meets
-    /// the sliver's box, is taken as meeting it.
+    /// to the sliver shrunk by the zone, keeps more than the zone squared of area.
+    /// Any other face is read by its box in the sliver's own frame (its surface carried there
+    /// and enclosed over the face's uv): one no side of the sliver keeps out, and that meets
+    /// the sliver's box, is taken as meeting it. Neither read depends on the world frame.
     fn met(&self, body: &Brep, skip: [FaceId; 5]) -> Option<bool> {
-        let tol = self.tol;
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for p in self.corners.iter().flatten() {
-            for ((l, h), c) in lo.iter_mut().zip(hi.iter_mut()).zip([p.x, p.y, p.z]) {
-                *l = l.min(c);
-                *h = h.max(c);
-            }
-        }
+        let (tol, zone) = (self.tol, self.zone);
+        let world = Extent3d::hull(self.corners.iter().flatten().copied())?;
+        let own = Extent3d::hull(
+            self.corners
+                .iter()
+                .flatten()
+                .map(|p| self.frame.to_local(*p)),
+        )?;
+        // the sides in the sliver's frame: n . x <= h is n' . x' <= h - n . o
+        let o = self.frame.origin() - Point3::ORIGIN;
+        let sides = self
+            .sides
+            .map(|(n, h)| (self.frame.dir_to_local(n), h - n.dot(o)));
         for face in body.faces() {
             if skip.contains(&face.id()) {
                 continue;
             }
-            // a face whose box keeps clear of the sliver's box is not read further
-            let bx = face.bounding_box()?;
-            let (bl, bh) = (bx.min(), bx.max());
-            let apart = [(bl.x, bh.x), (bl.y, bh.y), (bl.z, bh.z)]
-                .into_iter()
-                .zip(lo.into_iter().zip(hi))
-                .any(|((bl, bh), (lo, hi))| bh < lo + tol || bl > hi - tol);
-            if apart {
-                continue;
-            }
-            let loops: Vec<Vec<(EdgeId, Point3)>> = face
-                .loops()
-                .map(|l| {
-                    l.uses()
-                        .map(|u| (u.edge().id(), u.start().point()))
-                        .collect()
-                })
-                .collect();
-            let all_lines = loops
-                .iter()
-                .flatten()
-                .all(|&(e, _)| line(body, e, tol).is_some());
-            if let (Surface::Plane(plane), true) = (face.surface(), all_lines) {
+            let exact = matches!(face.surface(), Surface::Plane(_))
+                && face
+                    .loops()
+                    .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+                    .all(|e| line(body, e, tol).is_some());
+            if exact {
+                // a face whose box keeps clear of the sliver's box is not read further (a
+                // sound skip: the exact read below finds no area there either)
+                if apart(face.bounding_box()?, world, zone) {
+                    continue;
+                }
+                let Surface::Plane(plane) = face.surface() else {
+                    return None;
+                };
                 // the face less its holes, clipped to the sliver: area left means it runs in
                 let n = Vec3::from(plane.frame().z());
-                let area: f64 = loops
-                    .iter()
+                let area: f64 = face
+                    .loops()
                     .map(|l| {
-                        let pts: Vec<Point3> = l.iter().map(|&(_, p)| p).collect();
+                        let pts: Vec<Point3> = l.uses().map(|u| u.start().point()).collect();
                         self.clipped_area(&pts, n)
                     })
                     .sum();
-                if area.abs() > tol * tol {
+                if area.abs() > zone * zone {
                     return Some(true);
                 }
             } else {
-                let kept_out = self.sides.iter().any(|&(n, h)| {
+                // perf: one surface carried into the sliver's frame and enclosed per face read
+                // by its box (row PF4058 fix), only on the flat-corner read
+                let bx = self.own_box(face)?;
+                if apart(bx, own, zone) {
+                    continue;
+                }
+                let kept_out = sides.iter().any(|&(n, h)| {
                     bx.corners()
                         .iter()
-                        .all(|c| n.dot(*c - Point3::ORIGIN) >= h - tol)
+                        .all(|c| n.dot(*c - Point3::ORIGIN) >= h - zone)
                 });
                 if !kept_out {
                     return Some(true);
@@ -550,6 +600,39 @@ impl Sliver {
         }
         Some(false)
     }
+
+    /// A box holding `face` in the sliver's frame: its surface carried there by
+    /// [`Self::local`] (an exact image, `Surface::transformed`), enclosed over the face's uv
+    /// enclosure mapped along, grown by its rim's records and the resolution as
+    /// `Face::bounding_box` grows its world box. `None` where it cannot be enclosed.
+    fn own_box(&self, face: scx_brep::Face<'_>) -> Option<Extent3d> {
+        let (surface, map) = face.surface().transformed(&self.local).ok()?;
+        let uv = face.uv_enclosure()?;
+        let (lo, hi) = (uv.min(), uv.max());
+        let uv = Extent2d::hull(
+            [
+                Point2::new(lo.x, lo.y),
+                Point2::new(hi.x, lo.y),
+                Point2::new(lo.x, hi.y),
+                Point2::new(hi.x, hi.y),
+            ]
+            .map(|p| map.apply(p)),
+        )?;
+        let rim = face.rim_accuracy().map_or(0.0, |a| a.length().mm());
+        surface.box_over(uv)?.expanded(rim + self.zone)
+    }
+}
+
+/// Whether boxes `a` and `b` keep apart, or overlap by no more than `zone`, along some axis.
+fn apart(a: Extent3d, b: Extent3d, zone: f64) -> bool {
+    let (al, ah, bl, bh) = (a.min(), a.max(), b.min(), b.max());
+    [
+        (al.x, ah.x, bl.x, bh.x),
+        (al.y, ah.y, bl.y, bh.y),
+        (al.z, ah.z, bl.z, bh.z),
+    ]
+    .into_iter()
+    .any(|(al, ah, bl, bh)| ah < bl + zone || al > bh - zone)
 }
 
 /// Whether faces `a` and `b` already share an edge, `None` where a face is missing.

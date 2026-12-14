@@ -734,4 +734,188 @@ fn a_corner_pointing_into_another_arm_answers_as_before() {
     let (body, [e1, e2], _) = spike_plate(theta, 0.7, 24.7);
     let got = run(&body, &r1(vec![e1, e2]));
     assert!(matches!(got, Err(InsertError::TooLarge { .. })), "{got:?}");
+    // the corner one zone (the resolution) inside the arm: the arm's face reaches into the
+    // sliver no deeper than the resolution, which is a touch, so the corner builds as on main
+    // (the overlap, 1e-10 mm² across, is under the closed form's reach)
+    for theta in [45.0_f64.to_radians(), 90.0_f64.to_radians()] {
+        let depth = 0.35 / scx_num::fmath::tan(theta / 2.0);
+        let zone = Document::default().resolution().zone().mm();
+        let (body, [e1, e2], area) = spike_plate(theta, 0.7, 25.0 - depth + zone);
+        let got = run(&body, &r1(vec![e1, e2])).unwrap();
+        sound(&got.done.body);
+        assert!(rounded(&got));
+        let corner = 1.0 / scx_num::fmath::tan(theta / 2.0) - (core::f64::consts::PI - theta) / 2.0;
+        close(vol(&got.done.body), 5.0 * (area + 0.35 * depth - corner));
+    }
+}
+
+/// `profile` extruded in `frame` from `z0` to `z1`.
+fn prism_in(frame: &Frame, profile: &[[f64; 2]], z0: f64, z1: f64) -> Brep {
+    let doc = Document::default();
+    let n = profile.len();
+    let segs = (0..n)
+        .map(|i| {
+            let (a, b) = (profile[i], profile[(i + 1) % n]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, frame, Span::new(mm(z0), mm(z1)), &doc)
+        .unwrap()
+        .body
+}
+
+fn boolean(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean_with(a, b, op, MergeFaces::AcrossOperandEdges, &mut cx)
+        .unwrap()
+        .body
+}
+
+/// The 10 x 10 corner block cut back `c` (or sharp, `c` 0), up to `z` 5, standing on a
+/// 20 x 20 slab whose top is the plane through (10, 10, 0) with upward normal `base`; its top
+/// cut by the plane through (10, 10, 4) with normal (-0.15, -0.1, 1) where `down`.
+fn on_base(c: f64, base: Vec3, down: bool) -> Brep {
+    let profile: Vec<[f64; 2]> = if c > 0.0 {
+        vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0 - c],
+            [10.0 - c, 10.0],
+            [0.0, 10.0],
+        ]
+    } else {
+        vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
+    };
+    let column = prism_in(&Frame::WORLD, &profile, -5.0, 5.0);
+    let slab = prism_in(
+        &Frame::WORLD,
+        &[[-5.0, -5.0], [15.0, -5.0], [15.0, 15.0], [-5.0, 15.0]],
+        -8.0,
+        3.0,
+    );
+    let slab = cut_past(&slab, Point3::new(10.0, 10.0, 0.0), base);
+    let body = boolean(&column, &slab, BooleanOp::Union);
+    if down {
+        cut_past(
+            &body,
+            Point3::new(10.0, 10.0, 4.0),
+            Vec3::new(-0.15, -0.1, 1.0),
+        )
+    } else {
+        body
+    }
+}
+
+#[test]
+fn a_corner_standing_on_a_base_is_rounded_as_its_pointed_twin() {
+    // the flat's bottom end is the top of a base the column stands on (a concave end): the
+    // sliver keeps the base's side of its plane. On a level base the corner closes on it and
+    // builds the pointed twin's body, square top or falling; on a sloping base the flat's
+    // deletion would run into the base, so the read declines and the picks are answered as
+    // before (no FlatCorner refusal, the flat not taken)
+    let level = Vec3::new(0.0, 0.0, 1.0);
+    let at = |body: &Brep, x: f64, y: f64| edge_at(body, Point3::new(x, y, 1.5));
+    for (c, [ra, rb], down) in [
+        (0.3, [1.0, 1.0], false),
+        (0.3, [1.0, 1.0], true),
+        (0.3, [1.0, 1.5], true),
+    ] {
+        let body = on_base(c, level, down);
+        let edges = [at(&body, 10.0, 10.0 - c), at(&body, 10.0 - c, 10.0)];
+        let got = run(
+            &body,
+            &one_each(
+                edges,
+                [Size::Radius(mm(ra)), Size::Radius(mm(rb))],
+                Section::Circle,
+            ),
+        )
+        .unwrap();
+        sound(&got.done.body);
+        assert!(rounded(&got), "c {c} r {ra}/{rb} down {down}");
+        let twin = on_base(0.0, level, down);
+        let k = at(&twin, 10.0, 10.0);
+        let sharp = run(
+            &twin,
+            &[BlendAsk {
+                edges: vec![k],
+                size: Size::Radius(mm(ra.max(rb))),
+                section: Section::Circle,
+            }],
+        )
+        .unwrap();
+        close(vol(&got.done.body), vol(&sharp.done.body));
+    }
+    for base in [Vec3::new(0.15, 0.1, 1.0), Vec3::new(-0.15, -0.1, 1.0)] {
+        let body = on_base(0.3, base, false);
+        let edges = [at(&body, 10.0, 9.7), at(&body, 9.7, 10.0)];
+        let got = run(
+            &body,
+            &one_each(
+                edges,
+                [Size::Radius(mm(1.0)), Size::Radius(mm(1.0))],
+                Section::Circle,
+            ),
+        );
+        assert!(
+            !matches!(got, Err(InsertError::FlatCorner { .. })),
+            "{got:?}"
+        );
+        assert!(got.as_ref().map_or(true, |g| !rounded(g)), "{got:?}");
+    }
+}
+
+#[test]
+fn a_hole_inside_the_round_reads_alike_in_any_frame() {
+    // a vertical hole r 0.1 inside the round's region (0.42 in from the corner along the
+    // bisector, past the flat, short of the arc), clear of the sliver: the read sees it clear
+    // wherever the part stands, so the corner builds the same body in the world frame and far
+    // out turned; the hole is taken with the round, so the body is the unholed block's
+    let far = Frame::new(
+        Point3::new(5.0e3, -8.0e3, 3.0e3),
+        Vec3::new(0.3, -0.5, 0.81),
+        Vec3::new(0.7, 0.6, 0.1),
+    )
+    .unwrap();
+    let doc = Document::default();
+    let profile = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 9.7],
+        [9.7, 10.0],
+        [0.0, 10.0],
+    ];
+    let hole_at = 10.0 - 0.42 / 2.0_f64.sqrt();
+    let mut vols = Vec::new();
+    for (frame, holed) in [(Frame::WORLD, false), (Frame::WORLD, true), (far, true)] {
+        let mut body = prism_in(&frame, &profile, 0.0, 6.0);
+        if holed {
+            let axis = Frame::new(
+                frame.to_world(Point3::new(hole_at, hole_at, -1.0)),
+                frame.dir_to_world(Vec3::new(0.0, 0.0, 1.0)),
+                frame.dir_to_world(Vec3::new(1.0, 0.0, 0.0)),
+            )
+            .unwrap();
+            let cyl = made::cylinder(&axis, mm(0.1), mm(8.0), &doc).unwrap().body;
+            body = boolean(&body, &cyl, BooleanOp::Subtract);
+        }
+        let at = |x: f64, y: f64| edge_at(&body, frame.to_world(Point3::new(x, y, 3.0)));
+        let got = run(&body, &r1_5(vec![at(10.0, 9.7), at(9.7, 10.0)])).unwrap();
+        sound(&got.done.body);
+        assert!(rounded(&got), "holed {holed}");
+        vols.push(vol(&got.done.body));
+    }
+    close(vols[1], vols[0]);
+    close(vols[2], vols[0]);
+}
+
+fn r1_5(edges: Vec<EdgeId>) -> [BlendAsk; 1] {
+    [BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.5)),
+        section: Section::Circle,
+    }]
 }
