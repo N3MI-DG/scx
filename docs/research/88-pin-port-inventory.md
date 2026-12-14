@@ -112555,3 +112555,29 @@ gone; one edge fewer than main), I clean (two edges fewer); A-B `NonManifold` ->
   reaches past the bound (every measured op cheaper, above); the newly built A-B body's Full check costs about
   40.6G instructions (a check cost on a body main refused, not the op's). sampled: none. pin-shape: none. solidcore bugs: none.
 
+
+## PF3883 as built, not landed (12-14, fillet-net-2): centred Jacobian columns for the net's span test
+
+**Case.** pt-93fc (a round in a cylinder's wall of nearly its radius) costs 57.35G instructions in the op under Prove and Defer, against the pin's 1.81G with "Certify geometry" on (0.318G off). Ninety-nine per cent of it is one certified TurnNet net: 16,591 span certificates over 8,360 spans. The certificates at depths 0 to 10 fail at `station::over` `Miss::NoBox` and pass only at depth 11 (a run of about 1e-3, contraction about 3.5e-5). Ruling (a), 12-14: TurnNet stays a decision site that Defer certifies, so Defer costs what Prove does.
+
+**Cause read.** The station system's Jacobian column for the cylinder's `u`, `S_u + r m_u` (about 15.7 and -12.6), is enclosed term by term over the box. The two terms nearly cancel, so the plain enclosure is about 50 times the column's true change.
+
+**Tried: a centred (mean-value) column.** `columns_over` encloses each column as `J(m) + sum_k (dJ/dy_k)(Y)(Y_k - m_k)`, met with the plain enclosure, using the supports' third partials (`Patch::jet_moving`: a NURBS piece's `partials_over_piece::<3>`, an analytic kind's `BoxJet`) through the system in `D1<Ivl>`. The unit test (a rational NURBS boss, R 10, r 8) shows column 2 plain against centred: 1.81e-3/3.95e-5, 1.81e-2/4.50e-4 and 5.44e-2/1.73e-3 at box radii 1e-3, 1e-2 and 3e-2. The centred enclosure is 40 to 50 times tighter and contains the exact columns at the 16 corners.
+
+What it did:
+- **On the trace.** Reading the rails' `contraction_over` rate from the centred form broke pt-93fc under Prove: `trace_rail` refused "Krawczyk's test proves no box" on [0.5, 0.5268]. The trace's step rule takes the rate as growing in proportion to the box, as the plain enclosure's width does. The centred form's width grows faster past a small box (the slope's own width times the box), so the steps it asked for failed their box test. The rails keep the plain enclosure.
+- **On the net only, centred on every span.** Census Prove 7336.8G to 7468.4G (+1.79%); pt-93fc 57.35G to 51.84G. Certificates fell from 16,591 to 10,893 and spans from 8,360 to 5,536. Spans still fail at depths 0 to 10. At a run of about 1e-3 the first box's radius in `v1` is about 0.029. That is the root's real motion over the run, not overestimation. Column 2 is still 0.19 to 0.36 wide centred, so `C J`'s term grows as the box squared while the first sum grows as the box: a tighter enclosure gains only about one level.
+- **Net only, plain first, centred where plain fails.** Census Prove 7336.8G to 7450.6G (+1.55%), with 149 cases more than 2% worse. pt-93fc went 57.35G to 52.48G (-8.5%), Sample unchanged at 0.869G. Best: pt-6f3a/pt-b1e4 -34%, pt-3b55/pt-9c40 -28%. Worst: pt-2b540f49 27.7G to 49.2G (+77%), pt-c8f98506 +74%. On the worst cases the Krawczyk test now passes at a coarser depth, the series step (`span_solved`, `feet_series`) then fails the tolerance on the coarse span, and the span is halved anyway.
+
+All three count files were identical in every version. Not landed. The code is kept as a reference for PF3993 on branch `fnet2-wip` (eb4f06c2ef: `station::columns_over`, `Patch::jet_moving`, unit test `a_column_that_nearly_cancels_is_enclosed_in_centred_form`).
+
+**What would close the gap.**
+- **PF3993 (tier L): the pin's `gn_certify_span_reusing`.** A span's finest proved level of pieces is inherited by its halves, levels start from the neighbour's, and the feet are Taylor models (#14405). Each depth then does not repeat its parent's enclosures, which is where the pin's 1.81G comes from.
+- **PF3994 (tier S, after PF3977): certify only near the mitre's decision under Defer.**
+  - The mitre (`corner::mitre`) reads the TurnNet net through two things: the nets' general intersection, and the rails' feet on the shared support against the zone.
+  - Build the sampled net, which is within tol by sampling.
+  - Certify (`to_nurbs_across`) only the spans whose run holds the crossing's station, or a foot within about 2 tol of the zone's boundary, plus one span on each side. The rest stay `Basis::Deferred`.
+  - Defer's decisions are then made on certified geometry wherever a move of tol could turn them.
+  - Cost estimate: sample's 0.87G plus about 6.8M a certified span. With 5% of pt-93fc's 5.5k spans near, that is about 2 to 3G, about 1.5 times the pin. The 5% is a guess; measure the crossing's run first.
+
+Check lines: sampled: none. retries: none landed. slow-downs: none landed. pin-shape: none. solidcore bugs: none.
