@@ -110402,6 +110402,75 @@ the joint's frame, does not.
 - retries: none. slow-downs: none (a mapping per warning; see costs). sampled: none. pin-shape: none.
   solidcore bugs: none.
 
+## PF3440 as built (12-13, area-sweep-closed-2): closed-path sweeps against the mitre
+
+Site: `scx-make` `sweep/cornered.rs` (the route decision's side-by-side check, `LeadCut::spared`,
+`common` taking any outline). Ruled by PF3469 (the mitre, what users expect) and PF3722 (an
+undefined mitre builds the union, `CornerNotMitred`).
+
+**What the row's cases were.** Of the four symptoms only one was a fault:
+
+- D, bar 0.5 (-0.012 against the union of placements): the mitre answer. At each corner the
+  mitre takes the sliver between the diameter band's inner edge, the mitre line and the circle of
+  radius `2 - w` (on the line's side of the mitre and past its band: no run's). Closed form
+  `(4 + 2w) w + pi (2 + w)^2 / 2 - hole - 2 sliver` gives 10.242805, the pin's and main's.
+- Segment 240, bar 3 (-26): already the union since PF3722 (105.276100 = the swept set, 2
+  `CornerNotMitred`); the pin's 79.23 is its box defect (PF3571).
+- Holed profiles, 4 shells: right. `shells()` counts both sides of each boundary: a ring is 2,
+  a ring with a hollow 4. The 40 x 20 frame with one corner rounded 2 under Holed1.5 builds the
+  mitre closed form (306.669869 / 308.100749, the pin's), 4 shells.
+- Sector 300, bar 2 (-2.4): the fault. Both arc-end corners' mitre lines miss the circle of
+  radius 3 (they pass 5/sqrt 2 = 3.54 from the axis) on an arc of more than a half turn, so the
+  mitre is undefined (PF3722), as on the 240 degree sector. But the arc run's two leads lie side
+  by side in the 60 degree gap, each cutter reaching the other's kept part, and that check sent
+  the run (and so every run) to main's boxes, dropping the undefined flags: 140.793874, the
+  pin's box answer, no warning.
+
+**The fix.** Where the mitre is undefined at both of a run's corners and the run's leads are side
+by side, each cutter leaves the other lead's kept part (its corner's outer wedge): the cutter's
+outline less the other's kept outline in its frame (a planar subtract, then one prism a piece).
+The run takes the PF3722 union and both corners warn. Any other side-by-side run keeps main's
+boxes, as before. No new constant, tolerance or retry; exact (outline booleans on the cutters'
+own outlines, decided before any sweep).
+
+**Results** (main 5c679bae4 -> branch, sr3 harness, 9560 cases over the D family, rectangles,
+sectors and segments, every start, both ways): 72 changed, all sector 300; 0 built -> refused,
+0 clean -> unclean.
+
+| sector 300 | main | branch | swept set |
+|---|---|---|---|
+| R[-2,2] (both ways) | 140.793874, no warning | 143.158533, 2 CNM | 143.158533 |
+| R[-3,3] | refused CornerWallLost/TightArc | 199.963151 | 199.963151 |
+| R[-1.2,3] r / R[-3,1.2] f | refused CornerWallLost | 113.021532 | 113.021532 |
+| Trap2 f / r | 111.516754 / 109.750787 | 112.506742 / 110.804943 | same |
+| Trap3 f / r | refused | 164.512207 / 159.611647 | 164.51222 / 159.611936 (err 1e-5) |
+| Tri3 r | 70.679299 | 99.559259 | 99.560594 (err 1.7e-3) |
+| R[-1.6,4] f | 218.867405 | 240.978639 | 241.001584 (open: -0.023) |
+| Tri2 f / Tri3 f | 74.022429 / 85.763882 | 74.484354 / 111.573640 | 74.635766 / 111.915681 (open) |
+| Holed2 f / r | 121.545333 (4 sh) / 119.568521 (2 sh) | 125.756694 / 123.192034, 4 shells | 127.234710 / 124.485298 |
+
+Every branch body is Full clean. The open rows are short of the swept set the way the union route
+already is on the 240 degree sector for the same sections (Tri2 f -0.0097, Tri3 f -0.023,
+Holed2 f -0.037, r -0.23, 4 shells where the swept set's slice has two or three hollows): the
+union route's non-rectangular and holed sections, not this change's. R[-1.6,4] f is the one
+rectangle short (1e-4 relative), with the leads side by side; its cause is not found.
+
+**Holed shell counts left as they are.** Segment 120 Holed1 (2 shells) builds the mitre volume
+(18.576515 = the joint-half truth): the mitre opens the hollow at the arc corner (the slice's
+cavity meets the outside along about 2 mm), so 2 is right. D on legs 6 Holed0.5 (4 shells, -0.1 on
+the union) is the mitre answer too. Segment 120 Holed3 r (5 shells) and the union-route 6-shell
+cases are exact in volume; the 5 is odd and is not judged here.
+
+**Costs** (instructions:u, whole process, main -> branch; pin probe whole process): D bar 0.5
+152.5M -> 152.6M (pin 519.7M); segment 240 bar 3 130.50M -> 130.54M (pin 584.5M); sector 300
+bar 1 226.9M -> 226.7M (pin 1002.6M); sector 300 bar 2 265.6M -> 295.8M, +11% (pin 1176.2M):
+the union route's added cutter subtracts and the CNM unions, work the box answer skipped.
+
+**Tests** (`scx-make` `tests/sweep.rs`): `a_bar_round_the_d_loses_the_slivers_past_its_mitres`
+(w 0.25, 0.4, 0.5, both ways, closed form, no warning),
+`a_holed_bar_round_a_closed_path_with_a_rounded_corner_is_a_hollow_ring` (every start, both
+ways, closed form, 4 shells), `a_bar_round_a_300_degree_sector_whose_mitres_miss_its_inner_circle_is_united`
+(every start, both ways, swept set, 2 CNM). No test removed.
 ## PF3934 as built (12-06, area-rim-fold-1): a ruled side past the turn fails alone
 
 After PF3880, Z Chain Lower Mount's face 99 (a quarter round of a 1 mm cylinder, its rim cut by a
