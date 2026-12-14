@@ -90,7 +90,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_planar::{Polycurve, Region};
+use scx_planar::{Polycurve, Region, Segment};
 
 use crate::Made;
 use crate::error::{JoinedRoute, MakeError, Refusal, Unsupported};
@@ -1473,6 +1473,45 @@ fn joined_region(
     // too. Shape laws along a smooth open path hold it on the procedural walls (module
     // `along`, PF1946); a plain profile along any other path is refused it by its walls
     // (`walls::build`). Rails and helices refuse it by name.
+    // An unpinched profile kept parallel with no twist or scale along one straight line,
+    // starting on it, is that linear sweep too (PF4240): the line carries it rigidly, as the
+    // plain sweep carries a profile from where it lies, so it is the plain sweep, on the plain
+    // walls below (a plane for each line, `walls::build`), not the procedural walls. The line
+    // crosses its plane at one angle, read against the least crossing as `along::carry` reads
+    // it over a path.
+    let zone = doc.resolution().zone().mm();
+    // Only a profile of lines (a plane for each): a circle has no oblique wall of its own
+    // (`walls::oblique_wall`), so a curved profile keeps the procedural walls.
+    let lines = std::iter::once(profile.outer())
+        .chain(profile.holes())
+        .flat_map(scx_planar::Loop::segments)
+        .all(|s| matches!(s, Segment::Line { .. }));
+    let on_line = walls::straight(path, *doc).filter(|_| lines && profile.pinches().is_empty());
+    let translated_line;
+    let mut linear_translate = false;
+    let frame = match (frame, on_line) {
+        (
+            PathFrame::Shaped(Shape {
+                orientation: Orientation::Parallel { least_crossing },
+                twist,
+                end_scale,
+            }),
+            Some([from, to]),
+        ) if *twist == 0.0 && *end_scale == 1.0 && plane.origin().distance(from) <= zone => {
+            let crossing = (to - from)
+                .normalized()
+                .map_or(f64::NAN, |d| plane.z().as_vec().dot(d.as_vec()).abs());
+            if crossing.is_nan() || crossing <= fmath::sin(*least_crossing) {
+                return Err(MakeError::Refused(Refusal::Law(LawFault::Crossing {
+                    stop: Stop::At(0.0),
+                })));
+            }
+            translated_line = PathFrame::Shaped(Shape::PLAIN);
+            linear_translate = true;
+            &translated_line
+        }
+        _ => frame,
+    };
     let linear;
     let frame = if profile.pinches().is_empty() {
         frame
@@ -1485,7 +1524,6 @@ fn joined_region(
                 end_scale,
             }) if *twist == 0.0 && *end_scale == 1.0
         );
-        let zone = doc.resolution().zone().mm();
         if lawless && walls::straight(path, *doc).is_some() && along::starts_on(plane, path, zone)?
         {
             linear = PathFrame::Shaped(Shape::PLAIN);
@@ -1511,7 +1549,6 @@ fn joined_region(
     };
     let plain = *frame == PathFrame::Shaped(Shape::PLAIN);
     let smooth = smooth_open(path, doc.resolution());
-    let zone = doc.resolution().zone().mm();
     // A plain profile drawn part way along the path, its plane crossing it, is carried back
     // to the start by the sweep's own motion and sweeps the whole path (KC-2, SolidCraft's
     // `at_path_start`), decided up front; along a smooth open path too, where the pin carries
@@ -1544,8 +1581,10 @@ fn joined_region(
     };
     let on_start = along::starts_on(plane, path, zone)?;
     // A plain profile not square at the path's start (and not carried there) is carried from
-    // where it lies along a smooth open path (PF1046), on the procedural walls.
-    let oblique = plain && smooth && !on_start;
+    // where it lies along a smooth open path (PF1046), on the procedural walls; one kept
+    // parallel along one straight line from its start is on the plain walls, the pin's
+    // linear sweep (PF4240).
+    let oblique = plain && smooth && !on_start && !linear_translate;
     // Rails, or a helix piece, along a smooth open path: the skin through the stations
     // (module `skin`, the pin's `sweep_controlled`), decided up front.
     let skinned =
