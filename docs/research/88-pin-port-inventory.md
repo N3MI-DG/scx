@@ -114120,3 +114120,62 @@ keeps no record.
 Check lines: sampled: none. retries: none. slow-downs: a corner dipping into a face +1.2-3.2%
 (`vertex_dips` reading the corner's faces); none elsewhere. pin-shape: none. solidcore bugs:
 none.
+
+## PF3383/PF3384 second fix round as built (2026-12-14, point-dip-fix-2)
+
+The re-review of the fix round above found two faults.
+
+1. **The lens's bracket away from the origin.** `touch_lens` read the rounding of its dip's
+   bracket at `|centre - q| + r`, a local distance, but `rounding_of_copies` takes the largest
+   coordinate. With the block and the rim (leaning 0.5, seam `1e-3`) moved to
+   `(1e5, -1e5, 1e5)` and the rim exactly `1e-5` under, the bracket was about `4.7e-14` wide
+   against about `1e-11` of cancellation, so the lens read as under the zone and was removed and
+   recorded in all six rows (U/S/I, both orders). Main refuses these (`Trace`), as the
+   origin and `1e3` do. The rounding is now read at `ops.size()`, as `vertex_dips` already did;
+   all six rows at `1e5` are main's `Trace` again. `vertex_dips` now also keeps a corner whose
+   depth plus that rounding reaches the zone (it tested the raw depth).
+   Test: `point_dip::a_dip_at_the_zone_is_kept_away_from_the_origin` (origin, `1e3`, `1e5`: the
+   rim and the cube's corner `1e-5` under record nothing in any operation; the rim `9.9e-6`
+   under and the corner `5e-6` under are removed and recorded in every operation. Deeper than
+   about `5e-6` the corner's edges' crossings stand apart and main's own handling applies:
+   union `NonManifold`, as on main).
+2. **Slow-downs and solid counts not listed.** Listed below.
+
+**Probe** (fix-1's 3012 rows, each body moved by `(s, -s, s)` with `s` = 0, `1e3`, `1e5`;
+main 704ea7612a against the tip):
+
+| offset | ERR to clean | unclean to clean | clean to unclean | to ERR | records at depth >= zone |
+|---|---|---|---|---|---|
+| 0 | 74 | 34 | 0 | 0 | 69, identical to main |
+| `1e3` | 66 | 35 | 0 | 0 | 40, identical to main |
+| `1e5` | 126 | 34 | 0 | 0 | 32, identical to main |
+
+The records at or past the zone are main's own (slivers of flat corners along the top, a
+corner's intersection faces), each identical in rows, count and bound.
+
+**Intersections going from one solid to none.** 20 frustum intersections at the origin (20 at
+`1e3`, 14 at `1e5`): main kept a zero-volume sliver as one solid; the tip removes and records it
+(volume 0 both ways). All narrowing frustums (`wfalse`), both orders:
+half-angle 15 at lean `3e-4` (`1e-7`, `1e-6` under), `1e-3` (`1e-6`, `5e-6`), `1e-2` (`5e-6`);
+half-angle 60 at lean `3e-4` (`1e-7`, `1e-6`), `1e-3` (`1e-6`), `1e-2` (`5e-6`, `9.9e-6`).
+
+**Cost** (instructions:u, millions, best of 3, one pinned core; scx the test profile with debug
+assertions off, op run less operands-only run, both orders summed; the pin a release probe, one
+call per process, op less load-only, ab + ba summed; U / S / I):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| rim leaning 0.5, seam `1e-3`, `1e-6` under | 4177 / 4.17 / 3.50 | 6.28 / 4.32 / 3.68 | 58.7 / 16.7 / 13.8 |
+| cube corner `1e-9` over the top | 3.54 / 1.74 / 1.65 | 3.68 / 1.76 / 1.67 | 23.8 / 13.2 / 10.4 |
+| cube corner `1e-9` under the top | 4.15 / 2.22 / 2.15 | 4.20 / 2.28 / 2.21 | 23.8 / 13.3 / 10.4 |
+
+Every slow-down over 2%:
+- rim leaning 0.5, seam `1e-3`, `1e-6` under: S +3.6%, I +5.1% (the tip finds and records the
+  lens, which main left in);
+- cube corner `1e-9` over the top: U +4.0% (main left two shells touching, `ShellsTouch`; the
+  tip builds the touch, Full clean);
+- cube corner `1e-9` under the top: S +2.7%, I +2.8% (`vertex_dips` and its record).
+The rounding change itself adds one cached bounding-box read per lone touch.
+
+Check lines: sampled: none. retries: none. slow-downs: as listed above (all under the pin);
+this list supersedes the fix round's check line. pin-shape: none. solidcore bugs: none.
