@@ -76,7 +76,7 @@ use scx_surface::{
 };
 
 use crate::boolean::Interference;
-use crate::contact::{On, Span, Touched};
+use crate::contact::{On, Span, Touched, near_face};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{
     EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
@@ -9647,6 +9647,14 @@ fn edge_end(
                     if leaves {
                         continue;
                     }
+                    // The stretch lies on the other face, not on its surface only: a middle
+                    // whose foot falls outside the face, farther than the reach from its rim,
+                    // is on the surface past the face's boundary, where the face is not (a
+                    // middle past the rim by less than the reach still meets the face: a
+                    // crevice's stretch along a wall's edge) (PF4064: an inner cone's rim
+                    // generator lying in a leg's end plane beyond the leg's section, joined to
+                    // the far end of an apex circle crossing that plane, made a point at the
+                    // rim's own end vertex and a piece of no length the trace could not walk).
                     // A band's stretch runs inside the band, where the walls part by less
                     // than the zone: its middle is within the reach itself, with no slack for
                     // `n`'s gap (a stretch to the band's other ruling end, across the walls'
@@ -9654,7 +9662,7 @@ fn edge_end(
                     // zones).
                     let mid = curve.point(m);
                     let mid_within = if band.is_some() { reach } else { within };
-                    if face_foot(other.face, other.side, mid, budget, stop)?.distance > mid_within {
+                    if !near_face(other.face, other.side, mid, mid_within, budget, stop)? {
                         continue;
                     }
                     let proved = band.is_some()
