@@ -110720,3 +110720,9 @@ solidcore bugs: none.
 **Tests.** The pin's `a_round_ending_beside_a_seam_sliver_equals_its_twin` is ported as `seam_band::a_round_ending_beside_a_seam_sliver_equals_its_twin` (d 0.497, 0.5, 0.51 against the twin with the seam at 180 degrees: the volume to 1e-9 and the face, edge and vertex counts; d 0.5 also gets the Full check). scx's Boolean carries the channel across its seam as one face, so the test splits the channel along its seam ruling with `split_faces`, a plane through the axis, to make the pin's body. It fails without the port (`Unrolled ... NotPlane`). No test removed.
 
 Check lines: sampled: none. retries: none (the joins are `off_seam_splits`' existing declared pin retry, RD84, unchanged). slow-downs: added work at each end of every chain: the edges at each side edge's far end are read, plus one length enclosure where one of them is a seam split of the face the round ends on (`// perf:` at `blend_clean`). pin-shape: none. solidcore bugs: none.
+
+**Cost** (instructions:u, one core, the op alone, the pin at its own tree on the same case; main refused this case, so there is no main cell):
+
+| case | pin | scx | scx/pin |
+|---|---|---|---|
+| fillets_bt `21939-fillet-socket-rim-beside-a-channel-half-a-mm-out-r0-2#7` | 4.069 G | 7.569 G | 1.86 |
