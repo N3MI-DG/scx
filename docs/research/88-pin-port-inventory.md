@@ -119573,3 +119573,31 @@ because its uv is affine. The pin refuses this case (`VolumeNegative`).
 
 retries: none. slow-downs: none (every case shared with main is about 99.5% cheaper).
 sampled: none. pin-shape: none. solidcore bugs: none new.
+### PF4228 as built (12-06): a pcurve past an in-volume wall's net box is read from the definition (area ph2-trim-raise slice 1)
+
+**Case.** `scx-plastic` `emboss_slot_chamfer` (PF4220): the stadium slot sunk 0.2 into a radius 22 cylinder by the exact wrap, its floor chamfered 0.2. The body builds 14/27/16 at the closed-form volume, but the Full check left 2 PcurveOffEdge (`[0, inf]`, Precision) and 2 Procedural undecided on the round ends' rails.
+
+**Cause.** The wrapped wall is an in-volume surface (the bend of the extruded slot wall) read through its fitted net (`Way::Net` with a `NetPad`). Its net box ends at `v = 0.1999999999999994`, the rounding of `22 - 21.8`. Each rail pcurve touches the rim at the apex through three equal control points at `v = 0.2000000000000034` (and `0.20000000000000068` on the other end): 4e-15 past the box, 2.2 times `EDGE_SLACK` there. `kept_in` proves nothing on a padded net with no period unless the points are in the box exactly, so every enclosure at the apex left the box, and `PcurveOnNurbs` made that point and piece unbounded: the search could only end Undecided, and the edge's face gap after it was Procedural.
+
+**Pin.** `solidcore::surface::surface::exact_pieces::eval_offset_on_net` / `eval_offset_allow_ext_oob`: where a span's uv enclosure leaves the net's domain, the pin reads the surface's extension net there (an extendable offset), or clamps the enclosure into the domain (any other). The pin builds the case and its validity is empty (88 PF4220).
+
+**Fix** (`scx-surface` `gap/nurbs.rs`, `gap.rs`). `PcurveOnNurbs` carries `past`: for a procedural surface read through its net whose definition is read past the net's box (`reads_past_box`: an in-volume surface over an analytic or NURBS base; the volume map is defined everywhere, a NURBS base continues by its end pieces as the rest of the gap code reads it), a point or piece whose enclosure leaves the box is bounded by the direct enclosure of `|S(p) - C(t)|` from the definition (`Procedural::eval` in `Ivl`), not left unbounded. This is the pin's extension read, with the surface's own definition as the extension. Inside the box nothing changes (net plus bound). Blends, offsets, draft walls and in-volume surfaces over a procedural base keep their box (Undecided past it): their definitions read a solve or a fit there. The pin's clamp for a non-extendable surface is not ported: it bounds `S(clamp(p))`, not the trim's own image, so it is no proof. No tolerance, constant or retry: the past-box read is chosen by the enclosure, before any bound is given, and the direct enclosure narrows with the piece, so the search ends where the curve leaves the box by roundings.
+
+**Result.** Full check: list empty, and the only undecided left are the wrap's own (SsiRefused, RadialOrder, present on the pocket before the chamfer). The body, volume and strips are unchanged.
+
+**Tests.**
+- `scx-surface` `gap::tests::a_pcurve_a_rounding_past_an_in_volume_box_is_bounded_by_its_definition` (new): a bent oblique plane (in-volume, net within 1e-6), an iso-line pcurve on the box's top edge, 4e-15 past it and 1e-9 past it, against the chord of its image: each bracket finite and above the gap at 65 samples. It fails on main (the 4e-15 copy is Undecided).
+- `scx-plastic` `a_wrapped_slot_takes_a_chamfer_as_deep_as_the_slot` (changed on purpose): it asserted the 2 PcurveOffEdge + 2 Procedural owed by this row; it now asserts no undecided but the wrap's own.
+- No pin test: the pin's offset-lift tests (`certified_lift_checks_supremum_on_plane_bspline_and_offset`) are on offset surfaces with an extension base, which scx does not read past the box (see above). Removed: none.
+
+**Costs** (instructions:u, least of 3, one pinned core, server-side, test profile; base = this tree with `past` off):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| emboss_slot_chamfer whole test (pocket, chamfer, mass, Full check) | 118,311,972,263 (4 undecided) | 82,479,925,927 (clean, -30.3%) | not run (the pin's validity is not this check) |
+| chamfer op alone (pocket+chamfer less pocket) | 56,696,149,523 | 56,695,805,925 (-0.0006%) | 11.81G (88 PF4220, release; scx release op 32.70G there) |
+
+The check's open search at the apex was the 35.8G saved. The op does not reach the past-box read.
+
+- retries: none. slow-downs: none measured (the op is unchanged; the check is 30% cheaper); work added: one definition enclosure per point or piece whose enclosure leaves a padded net's box, only on in-volume surfaces. sampled: none. pin-shape: none. solidcore bugs: none.
+- Mapping: `exact_pieces::eval_offset_allow_ext_oob` -> `scx_surface::gap::nurbs::PcurveOnNurbs::past_box` (partial: the in-volume definition past the box; an offset's extension net is not read); `exact_pieces::eval_offset_on_net` -> `scx_surface::gap::pcurve_edge_gap` (replaced; the clamp branch not ported, not a proof).
