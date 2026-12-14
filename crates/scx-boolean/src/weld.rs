@@ -298,14 +298,17 @@ pub(crate) fn weld(
         ));
     }
     // A circle running across a ball's seam within the coincidence of it leaves a sliver of
-    // the face between them thinner than that, which the band cannot hold: the touch is held,
-    // the neck removed ([`Welded::Held`]).
-    // perf: per ball face of the pair, one closed-form test per seam edge (a few products
-    // and a square root), only where a weld is made.
-    if [(ops.a, fa), (ops.b, fb)]
-        .into_iter()
-        .any(|(body, f)| grazes_seam(body, f, &circle, 2.0 * gap))
-    {
+    // the face between them thinner than that, which the band cannot hold; one passing a
+    // ball's pole within the pole zone (the resolution's zone plus the reach, as
+    // `faceface`'s `beside_pole` reads it) leaves the pole within the zone of the curve,
+    // where no use can pass it and none can end at it straight (PF3970). Either way the
+    // touch is held, the neck removed ([`Welded::Held`]).
+    // perf: per ball face of the pair, one closed-form test per seam edge and per pole
+    // vertex (a few products and a square root each), only where a weld is made.
+    let pole_zone = res + 2.0 * gap;
+    if [(ops.a, fa), (ops.b, fb)].into_iter().any(|(body, f)| {
+        grazes_seam(body, f, &circle, 2.0 * gap) || passes_pole(body, f, &circle, pole_zone)
+    }) {
         return Ok((answer, Welded::Held(weld)));
     }
     c.near = Length::from_mm(gap + rounding);
@@ -373,6 +376,40 @@ fn grazes_seam(
             // The farthest point past the plane, on the side away from `c`.
             let t = fmath::atan2(b, a) + if d > 0.0 { core::f64::consts::PI } else { 0.0 };
             (circle.point(t) - o).dot(radial) > 0.0
+        })
+}
+
+/// Whether the weld's `circle` passes within `zone` of a pole of `face` (a ball's) that the
+/// face holds: the vertex of a collapsed edge it uses (PF3970). With the circle's centre `c`,
+/// axis `z` and radius `r`, a point `q` stands `hypot(h, rho - r)` from it (`h = z.(q - c)`,
+/// `rho` its distance from the axis): closed form, no sampling. Where it is that near, the
+/// pole lies within the zone of the curve, so a use of the face passing it must end at it
+/// (the body's check, `PoleNotVertex`), and an arc ending there turns about the pole in uv
+/// as it comes in (it passes the pole up to the zone off, and its curvature is the weld's,
+/// `1 / r`), the pole's dog-leg in the body's check: the band is not cut there. A face of
+/// any other kind, or a ball's face with no pole: false. `body` is the face's operand.
+fn passes_pole(
+    body: &scx_brep::Brep,
+    face: Face<'_>,
+    circle: &scx_curve::Circle,
+    zone: f64,
+) -> bool {
+    if !matches!(face.surface(), Surface::Sphere(_)) {
+        return false;
+    }
+    let f = circle.frame();
+    let (c, z) = (f.origin(), f.z().as_vec());
+    let r = circle.radius().mm();
+    face.loops()
+        .flat_map(|l| l.uses().map(|u| u.record().edge))
+        .filter_map(|e| body.edge(e))
+        .filter(|e| matches!(e.shape(), scx_brep::EdgeShape::Collapsed))
+        .filter_map(|e| body.vertex(e.ends()[0]))
+        .any(|v| {
+            let q = v.point() - c;
+            let h = q.dot(z);
+            let rho = (q - z * h).length();
+            scx_num::fmath::hypot(h, rho - r) <= zone
         })
 }
 

@@ -111597,3 +111597,50 @@ Census (fillets, fillets pin_tests, bt, rig, blend replay; Prove, Defer, Sample;
 Tests: `scx-ssi` `general::tests::a_queried_sampled_march_is_the_sampled_one_left_uncompacted` (tpipe on its cylinders, through the field path, and as NURBS, and the NURBS sphere against a plane: the queried rule traces the same branches as the compacting one, on the curve, with at least its knots; only `Rule::queried` does not compact); `scx-check` `cross::tests::kept_narrow_ends_are_the_ends_read_and_cost_the_same_work` (a cylinder's faces at three rooms: kept ends equal those read afresh and charge the same work; ends cut short by the budget are not kept); `scx-difftest` `t_fillets::a_sampled_trace_that_stalls_is_refused_by_the_pins_past_side_fit` (both pin tests under Sample land refused `blend_too_large`). No test removed.
 
 retries: none. slow-downs: Sample pt-2ed1184276428415 0.46 -> 1.47G and pt-c968874193b59312 0.22 -> 1.04G (pin 0.95G, 0.89G): the pin's fit and its one build at the fit, on the refusal only (`// perf:` at the arm). Everything else equal or cheaper. sampled: new site `StallFit` (Owed 211, decision), arms prove (the trace's refusal stands) + sample (the pin's pre-trace fit names it), proof owed: the certified trace's route, settled by a re-run under Prove; `Rule::queried` adds no site (RoomCross's sampled arm). pin-shape: none. solidcore bugs: none.
+
+## PF3970 as built (weld-pole-1): a weld passing a ball's pole within the zone is held
+
+Two balls overlapping under the resolution, the second set off the first's pole so that the
+weld's circle passes the pole by `p` of its radius (p 0.999 to 1.001, radii 0.5 to 20,
+overlaps 1e-6 and 5e-6). Within the pole zone (the resolution's zone plus the reach, 2e-5,
+as `faceface`'s `beside_pole` reads it) no use can pass the pole, and the circle was cut
+beside it or at the seam's end, leaving a stub under the resolution. Of 300 such unions
+(p 0.999, 0.9999, 1, 1.0001, 1.001; five azimuths; both orders) main failed 238
+(Defect(Loops) 172, ThinnerThanResolution 50, Defect(Build) 16), left 20 one-solid results
+the full check could not decide (RadialOrder, Enclosure), held 30 and welded 12 clean (R5
+and R20 at p 1.001, the circle crossing the pole a quarter turn from the seam).
+
+Fix (scx-boolean `weld.rs`): `passes_pole`, beside `grazes_seam`, reads in closed form
+whether the circle passes within the pole zone of a pole a ball's face holds (the vertex of
+a collapsed edge the face uses): `hypot(h, rho - r)` from the circle's frame. Where it does
+the touch is held (`Welded::Held`, PF3421's fallback, the 12-12 ruling's (b)): two solids
+meeting at the point, the neck removed, named `FeatureRemoved` (collapsed) and recorded. No
+tolerance raised, no constant added (the zone is the resolution's and the reach), no retry.
+
+Pin: builds one solid on every such case (check valid, exact volume). Cutting the circle at
+the pole (tried: pole marks in `weld_seams`, the flood stopped at collapsed edges) welds R5
+and R20 to one clean solid, but an arc ending at the pole with a short radius (R0.5, or
+psi pi/4) fails `scx-brep` `pole_check` (DogLeg: a sample within tol of the pole whose u
+differs from the end's), which reads stricter than the pin's control-polygon test. That
+one-solid answer is a follow-up row; held is the answer until then. All 300 are now held
+and clean at the closed-form volume within the recorded bound; the 12 main welded are among
+them (one solid to two meeting at the point: both under the 12-12 rule, the pin's is one).
+
+Cost (instructions:u, whole test process, test profile; pin: its probe process, release,
+cpu_atom plus cpu_core): main fails these, so it has no answer to compare; the test is one
+closed form per pole vertex of a ball face, only where a weld is made.
+
+| case (R, o, p, psi) | main | branch | pin |
+|---|---|---|---|
+| 5, 1e-6, 1, 0 | Defect(Loops) | 18.8M, held | 4.22e9, one solid |
+| 0.5, 1e-6, 1, pi/4 | Defect(Loops) | 16.1M, held | 4.99e9, one solid |
+| 20, 1e-6, 1.001, pi/2 | one solid, clean | 10.4M, held | 5.46e9, one solid |
+| 5, 1e-6, 0.99, 0 (past the zone) | one solid | 519M, one solid (unchanged path) | 6.69e9, one solid |
+
+Tests (`scx-boolean` `thin_lens`): `a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch`
+(radii 0.5, 5, 20; overlaps 1e-6, 5e-6; p 0.999, 1, 1.001 at azimuths 0, pi/4, pi/2 held,
+0.99 welded; both orders; full check clean, named, recorded, volume within the bound). On
+main it fails on the defects and refusals above. No test removed; the 980 tests of scx-boolean pass.
+
+Check lines: sampled: none. retries: none. slow-downs: none (one closed form per pole where a
+weld is made). pin-shape: none. solidcore bugs: none.
