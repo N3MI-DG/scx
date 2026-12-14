@@ -22,7 +22,8 @@ use scx_nurbs::Approach;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{
-    Definition, Generator, Motion, Procedural, Screw, Surface, Sweep, net_screw, offset_screwed,
+    Definition, Generator, Motion, Procedural, Screw, ScrewedError, Surface, Sweep, net_screw,
+    offset_screwed,
 };
 
 /// A thread's flank as SolidCraft records it (31237's face 11): the screw sweep of a line from
@@ -176,4 +177,95 @@ fn a_flank_offset_is_the_screw_of_its_offset_generator() {
         .expect("read as a screw");
         assert!(read.recognised.is_some_and(|g| g > 0.0 && g < 1e-3));
     }
+}
+
+/// A screw of a quarter circle of radius 1: offset 1.5 toward its centre it passes the focal
+/// fold and is refused by name; 1.5 the other way and 0.5 toward the centre are built.
+#[test]
+fn an_offset_past_the_focal_fold_is_refused() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let arc = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[0.0, 6.0, 0.0], [0.0, 6.0, 1.0], [0.0, 5.0, 1.0]],
+        Some(vec![1.0, h, 1.0]),
+    )
+    .unwrap();
+    let stations: Vec<f64> = (0..=8).map(|i| f64::from(i) * PI / 8.0).collect();
+    let screw = Screw::stationed(
+        Point3::ORIGIN,
+        Vec3::Z.normalized().unwrap(),
+        2.5,
+        None,
+        stations,
+    )
+    .unwrap();
+    let sweep = Sweep::from_generator(
+        &Generator::Nurbs(Arc::new(arc)),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        screw,
+    )
+    .unwrap();
+    let s = Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()));
+    let run = |d: f64| {
+        offset_screwed(
+            &s,
+            d,
+            1e-6,
+            Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    // The side the centre lies on, from the normal at the arc's middle.
+    let uv = Point2::new(0.0, 0.5);
+    let n = s.normal(uv, [Approach::Above; 2]).unwrap().as_vec();
+    let to_centre = (Point3::new(0.0, 5.0, 0.0) - s.point(uv)).dot(n);
+    let toward = if to_centre > 0.0 { 1.0 } else { -1.0 };
+    assert!(
+        matches!(run(1.5 * toward), Err(ScrewedError::Fold { .. })),
+        "{:?}",
+        run(1.5 * toward)
+    );
+    assert!(run(-1.5 * toward).unwrap().is_some());
+    assert!(run(0.5 * toward).unwrap().is_some());
+}
+
+/// A flank continued past its turn: the same screw (its stations kept, so the old domain's
+/// points are the same), on the screw past it (the flank's points at a turn past the end are
+/// the turn's image of the first station's).
+#[test]
+fn a_screw_sweep_continues_past_its_turn() {
+    let p = flank(0.0, 1);
+    let s = Surface::Procedural(Arc::new(p));
+    let to = scx_num::extent2d::Extent2d::from_intervals(
+        Extent1d::new(-1.0, 2.0 * PI + 1.0).unwrap(),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    );
+    let made = scx_surface::extend(&s, to).unwrap().surface;
+    let (old, new) = (screw_of(&s), screw_of(&made));
+    assert!(
+        new.stations()
+            .windows(old.stations().len())
+            .any(|w| w == old.stations())
+    );
+    for i in 0..=20 {
+        let uv = Point2::new(2.0 * PI * f64::from(i) / 20.0, 0.3);
+        assert!((made.point(uv) - s.point(uv)).length() <= 1e-12);
+    }
+    // A whole turn on, the point is the same one lifted by the pitch.
+    for t in [-0.9, -0.4] {
+        let a = made.point(Point2::new(new.param_at(t), 0.7));
+        let b = made.point(Point2::new(new.param_at(t + 2.0 * PI), 0.7));
+        let d = b - a - Vec3::Z * 2.5;
+        assert!(
+            d.length() <= 2.0 * (made_bound(&made) + 1e-12),
+            "{}",
+            d.length()
+        );
+    }
+}
+
+fn made_bound(s: &Surface) -> f64 {
+    let Surface::Procedural(p) = s else { panic!() };
+    p.bound()
 }

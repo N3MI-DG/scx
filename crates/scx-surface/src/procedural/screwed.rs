@@ -22,8 +22,9 @@
 //! offset's net stands from its definition by the same quadratic lift's gap as the source's
 //! net does ([`Procedural::bound`]), which the caller reads off the surface.
 //!
-//! Not checked here: the offset's fold (`1 - k d` on the face, which [`super::Offset::fold_on`]
-//! decides over a face's own box), and two far parts of the offset meeting.
+//! The offset is proved regular over the whole profile before it is fitted ([`regular`], the
+//! pin's `certify_regular`): it reaches no focal fold. Not checked here: two far parts of the
+//! offset meeting.
 //!
 //! **A net read as a screw** ([`net_screw`]). The pin builds a screw sweep's face on the
 //! definition's net and keeps the definition as a label beside it; a record read in scx keeps
@@ -65,6 +66,7 @@ use scx_num::cert::{Basis, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{cos, sin, sin_cos};
+use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within_under};
@@ -285,6 +287,16 @@ pub enum ScrewedError {
         /// Why the search stopped.
         ended: Ended,
     },
+    /// The offset reaches or passes a focal fold of the flank: the offset's normal turns
+    /// against the source's over the profile's `[from, to]`. `Refused`.
+    Fold {
+        /// The profile parameters where the fold was proved.
+        from: f64,
+        /// The other end.
+        to: f64,
+    },
+    /// The offset's regularity is not proved within the subdivision's cap. `Exhausted`.
+    NotRegular,
     /// The offset sweep could not be built. A context frame.
     Built(ProceduralError),
     /// The budget ran out. `Exhausted`.
@@ -300,7 +312,8 @@ impl ScrewedError {
         match self {
             Self::Fit(e) => e.kind(),
             Self::Built(e) => e.kind(),
-            Self::NotWithin { .. } | Self::Exhausted => ErrorKind::Exhausted,
+            Self::Fold { .. } => ErrorKind::Refused,
+            Self::NotWithin { .. } | Self::NotRegular | Self::Exhausted => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
         }
     }
@@ -311,6 +324,8 @@ impl ScrewedError {
         match self {
             Self::Fit(_) => "screwed_fit",
             Self::NotWithin { .. } => "screwed_not_within",
+            Self::Fold { .. } => "screwed_fold",
+            Self::NotRegular => "screwed_not_regular",
             Self::Built(_) => "screwed_built",
             Self::Exhausted => "screwed_exhausted",
             Self::Stopped => "screwed_stopped",
@@ -326,6 +341,13 @@ impl fmt::Display for ScrewedError {
                 f,
                 "the offset generator's fit stopped ({ended}) at {bound}, past its aim"
             ),
+            Self::Fold { from, to } => write!(
+                f,
+                "the offset reaches a focal fold of the flank on the profile's [{from}, {to}]"
+            ),
+            Self::NotRegular => {
+                f.write_str("the offset's regularity is not proved within the subdivision cap")
+            }
             Self::Built(_) => f.write_str("the offset screw sweep could not be built"),
             Self::Exhausted => f.write_str("the budget ran out"),
             Self::Stopped => f.write_str("the offset was stopped"),
@@ -366,7 +388,8 @@ pub fn as_screw(surface: &Surface) -> Option<(Surface, Option<f64>)> {
 /// generator fitted within `within`, on the source's stations and `uv` (module docs): `None`
 /// where `surface` is no screw sweep [`as_screw`] reads.
 ///
-/// The work charged is the fit's (one unit per evaluation of the generator). `proofs` is the
+/// The work charged is the regularity proof's (one unit per interval) and the fit's (one unit
+/// per evaluation of the generator). `proofs` is the
 /// caller's: under [`Proofs::Defer`] the fit takes its sampled estimate in place of each span's
 /// certificate ([`ScrewedOffset::deferred`]).
 ///
@@ -403,6 +426,7 @@ pub fn offset_screwed(
         range: sweep.range(),
         breaks: super::revolved::breaks(&sweep.profile, sweep.range()),
     };
+    regular(&source, budget, stop)?;
     let aim = FitAim {
         within,
         degree: DEGREE,
@@ -465,16 +489,70 @@ impl CurveFn<3> for OffsetGenerator<'_> {
     }
 
     fn eval<T: Trig>(&self, s: T) -> [T; 3] {
+        let (c, _) = self.parts(s);
+        c.to_array()
+    }
+}
+
+impl OffsetGenerator<'_> {
+    /// The offset generator's point `C` at `s` and the source's normal `V` there, not unit
+    /// (module docs).
+    fn parts<T: Trig>(&self, s: T) -> (Point3<T>, Vec3<T>) {
         let (lo, hi) = s.ends();
         let g = self
             .profile
             .point_on(D1::u(s), 0.5 * (lo + hi), Approach::Above);
         let p = g.map(|c| c.v);
         let dp = g.map(|c| c.du).to_vec();
-        let k = self.axis.map(T::lift);
-        let w = k * T::lift(self.lambda) + k.cross(p - self.origin.map(T::lift));
-        let v = w.cross(dp);
+        let v = self.turning(p).cross(dp);
         let len = (v.x.sqr() + v.y.sqr() + v.z.sqr()).sqrt();
-        (p + v * (T::lift(self.d) / len)).to_array()
+        (p + v * (T::lift(self.d) / len), v)
     }
+
+    /// The screw's velocity at `p` per radian, `lambda k + k x (p - o)`.
+    fn turning<T: Trig>(&self, p: Point3<T>) -> Vec3<T> {
+        let k = self.axis.map(T::lift);
+        k * T::lift(self.lambda) + k.cross(p - self.origin.map(T::lift))
+    }
+}
+
+/// The most intervals [`regular`] examines, and how deep it halves one: the pin's
+/// `ScrewOffsetSection` caps (`MAX_LEAVES`, `MAX_DEPTH`, #14683).
+const MAX_LEAVES: usize = 16_384;
+const MAX_DEPTH: u32 = 48;
+
+/// The offset proved regular over the whole profile, as the pin's
+/// `ScrewOffsetSection::certify_regular` proves it: over each interval of the profile the
+/// enclosure of `(W(C) x C') . V` (the offset's normal, `W` the screw's velocity, against the
+/// source's) is positive. That area factor is a concave quadratic in the distance, positive
+/// at zero, so positive at `d` it is positive at every distance between: the offset reaches no
+/// focal fold. An interval whose enclosure is wholly not positive is a fold; one that straddles
+/// is halved. One unit of `budget` per interval.
+fn regular(g: &OffsetGenerator<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), ScrewedError> {
+    let mut pending = vec![(g.range.min(), g.range.max(), 0_u32)];
+    let mut leaves = 0_usize;
+    while let Some((from, to, depth)) = pending.pop() {
+        stop.check().map_err(|_| ScrewedError::Stopped)?;
+        budget.charge(1).map_err(|_| ScrewedError::Exhausted)?;
+        let (c, v) = g.parts(D1::v(Ivl::new(from, to)));
+        let at = c.map(|x| x.v);
+        let tangent = c.map(|x| x.dv).to_vec();
+        let base = v.map(|x| x.v);
+        let area = g.turning(at).cross(tangent).dot(base);
+        let length = base.dot(base);
+        if length.lo > 0.0 && area.lo > 0.0 && area.hi.is_finite() {
+            continue;
+        }
+        if area.hi <= 0.0 {
+            return Err(ScrewedError::Fold { from, to });
+        }
+        let mid = from + (to - from) * 0.5;
+        if depth >= MAX_DEPTH || leaves >= MAX_LEAVES - 1 || mid <= from || mid >= to {
+            return Err(ScrewedError::NotRegular);
+        }
+        pending.push((mid, to, depth + 1));
+        pending.push((from, mid, depth + 1));
+        leaves += 1;
+    }
+    Ok(())
 }
