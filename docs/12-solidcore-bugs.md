@@ -29,6 +29,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`round-fit-inside-rolling-ball`](#round-fit-inside-rolling-ball): a round between a cylinder and a sphere is fitted up to 3.7e-5 inside the rolling-ball surface, so the body is a little too small.
 - [`rim-rounds-corner-joined-low`](#rim-rounds-corner-joined-low): rounds of a chamfer's inner rim that overlap past a nearly flat rib are joined in one section at each corner, so the body is 3.9e-4 too small.
 - [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
+- [`sector-sweep-depends-on-start`](#sector-sweep-depends-on-start): a bar swept round a 296 to 302 degree sector, the path started in the middle of its arc, builds about 2 short; started at a corner it is refused.
 - [`constant-law-corner-coons-patch`](#constant-law-corner-coons-patch): three rounds by constant radius laws at a block's corner meet in a Coons patch, not the corner ball.
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
@@ -3633,6 +3634,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (1dd23931a8, release probe of `kernel-solidcore::sweep`): most inputs refused, "SMLib's result is not a closed solid"; the rest built short: 46.004 for legs 1 (`2 +- 1e-9`, `2 + 1e-6`), 86.004 for legs 6 (`2 + 1e-6`), 19.493 for legs 0 (`2 +- 1e-9`, forward).
 - scx: refused `TightArc` at the bend, up front (bars within the corner band of the axis); `w = 2 +- 1e-3` builds at the truth.
 - Evidence: research 88, "PF3460 as built".
+- Seen: pin 1dd23931a8.
+
+### `sector-sweep-depends-on-start`
+
+**A pin bug (the sweep mitre): the same closed path gives a different body depending on where it starts.**
+
+- Input: the sector of `sector-295-bar-round-mitre-error` at 296, 298 and 302 degrees under the bar `[-1.8, 4.5]`, the closed path started inside its arc (the arc split at a half and at a third of its angle) instead of at a corner.
+- Truth: the swept set's area by two harnesses (PF3954's polygon union and polar integration), 275.806533 at 296, 276.086808 at 298, 276.406819 at 302, 1 high. A closed path's swept set does not depend on where the path starts.
+- solidcore (1dd23931a8, release): started at a corner it is refused (`sector-295-bar-round-mitre-error`); started inside the arc it builds 273.775 (half) and 273.769 (third) at 296, 274.055 and 274.031 at 298, 274.375 and 274.296 at 302, about 2 short, with 16 to 20 faces.
+- scx: restates a closed path started inside a piece from its first corner, the piece whole, so every start builds the same body: the swept set, Full clean, both arc corners named by `CornerNotMitred` (PF4039).
+- Evidence: research 88, "PF4039 and PF4042 as built (area-sweep-wrong-1)".
 - Seen: pin 1dd23931a8.
 
 ### `step-bspline-pcurve-on-spline-refused`

@@ -876,13 +876,36 @@ pub(super) fn mitres_meet(
     path: &Path,
     zone: f64,
 ) -> Result<Vec<bool>, MakeError> {
+    mitres_meet_at(profile, plane, path, zone, &joint_stations(path)?)
+}
+
+/// The stations of `path` at each piece's start and at its end, in order: what
+/// [`mitres_meet_at`] reads, made once where another test reads them too.
+///
+/// # Errors
+///
+/// A [`Defect`] when a station does not place.
+pub(super) fn joint_stations(path: &Path) -> Result<Vec<Station>, MakeError> {
+    let mut stops: Vec<Stop> = path.joints().map(|j| Stop::At(j.1)).collect();
+    stops.push(Stop::At(1.0));
+    crate::frames::frames(path, &stops).map_err(|e| MakeError::Defect(Defect::Station(e)))
+}
+
+/// [`mitres_meet`] on `stations`, the path's [`joint_stations`].
+///
+/// # Errors
+///
+/// A [`Defect`] when a station is missing or a corner has no bisector.
+pub(super) fn mitres_meet_at(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+    stations: &[Station],
+) -> Result<Vec<bool>, MakeError> {
     let joints: Vec<(Piece, f64, Option<Corner>)> =
         path.joints().map(|(p, f, c)| (*p, f, c.copied())).collect();
     let n = joints.len();
-    let mut stops: Vec<Stop> = joints.iter().map(|j| Stop::At(j.1)).collect();
-    stops.push(Stop::At(1.0));
-    let stations =
-        crate::frames::frames(path, &stops).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
     let station = |k: usize| {
         stations
             .get(k)

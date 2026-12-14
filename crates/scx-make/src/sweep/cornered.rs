@@ -136,11 +136,12 @@ use scx_surface::Surface;
 use super::bent;
 use super::ends::{kept, taken};
 use super::gap;
+use super::started;
 use super::walls::{self, CornerFaces, Profile, SweepFaces, reach, renamed};
 use crate::Made;
 use crate::block::block;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
-use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Stop, frames};
+use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Station, Stop, frames};
 use crate::revolve::Wall;
 use crate::sheet::sheet;
 
@@ -589,11 +590,16 @@ pub(super) fn takes_region(
 /// The line pieces of `path` cut at their corners because their two mitres meet inside the
 /// section ([`walls::mitres_meet`], PF3073): for a section mirrored about the path
 /// ([`bent::mirror_symmetric`], no hole), each such line; for any other section with no hole,
-/// every line, only where every line's mitres meet (each line its own run, every corner cut,
-/// as SolidCraft's `cornered`: PF3982, the 40 mm square under a bar reaching 25 mm in from
-/// one side), on a closed path of lines turning one way at every corner; else none, refused
+/// every line, only where every corner is cut, each next to a line whose mitres meet (each
+/// line its own run, as SolidCraft's `cornered`: PF3982, the 40 mm square under a bar
+/// reaching 25 mm in from one side; PF4041, a line between two such lines whose own mitres
+/// keep apart), on a closed path of lines turning one way at every corner; else none, refused
 /// [`Refusal::MitresMeet`] as before (sweep-review-4 FIX 2: a section to one side with only
 /// some lines cut came out off the swept set; PF3982: round an arc, or a dart, it still does).
+///
+/// Round a closed path of lines whose sweep passes through itself ([`lines_cross`], PF4042)
+/// every corner is cut, whatever the section; a holed section to one side is refused
+/// [`Refusal::MeetsItself`] there.
 ///
 /// # Errors
 ///
@@ -605,10 +611,25 @@ fn meets_cut(
     res: Resolution,
     mirror: bool,
 ) -> Result<Vec<bool>, MakeError> {
+    // a closed path of lines whose sweep passes through itself (PF4042): every corner cut,
+    // each line its own run, the runs united, so the body is the swept set mitred at every
+    // corner; a holed section to one side is refused, as such a section is on this route
+    // the stations at the joints, made once for both tests that read them
+    let mut stations: Option<Vec<Station>> = None;
+    if let Some((first, second)) = lines_cross(profile, plane, path, res, &mut stations)? {
+        if !mirror && !profile.holes().is_empty() {
+            return Err(MakeError::Refused(Refusal::MeetsItself { first, second }));
+        }
+        return Ok(vec![true; path.joints().count()]);
+    }
     if !mirror && !profile.holes().is_empty() {
         return Ok(Vec::new());
     }
-    let meet = walls::mitres_meet(profile, plane, path, res.zone().mm())?;
+    let stations = match stations {
+        Some(s) => s,
+        None => walls::joint_stations(path)?,
+    };
+    let meet = walls::mitres_meet_at(profile, plane, path, res.zone().mm(), &stations)?;
     if mirror {
         return Ok(meet);
     }
@@ -635,17 +656,293 @@ fn meets_cut(
     let convex = turns
         .first()
         .is_some_and(|&first| turns.iter().all(|t| t.dot(first) > 0.0));
-    // every line between two corners (a line split without a corner is one line)
-    let every = (0..joints.len()).all(|k| {
-        turn(k).is_none()
-            || turn((k + 1) % joints.len()).is_none()
-            || meet.get(k).copied().unwrap_or(false)
-    });
+    // every corner cut: a line whose mitres meet on one side of it or the other (a line
+    // split without a corner is one line, its halves alike in `meet`); a line between two
+    // cut corners whose own mitres do not meet is its own run (PF4041)
+    let n = joints.len();
+    let meets = |k: usize| meet.get(k % n).copied().unwrap_or(false);
+    let every = (0..n).all(|k| turn(k).is_none() || meets(k) || meets(k + n - 1));
     Ok(if path.is_closed(res) && lines && convex && every {
         meet
     } else {
         Vec::new()
     })
+}
+
+/// The first two lines of closed `path`, all of whose pieces are lines, that are not
+/// neighbours and whose mitred bands share volume (PF4042): each whole line (lines joined
+/// with no corner are one) swept as the box of the section of `profile` (its reach across
+/// and along the section's `y`, placed by `plane` as the plain sweep carries it), cut by its
+/// two corners' mitre planes, apart from every other line's but its two neighbours' by more
+/// than the zone ([`prisms_apart`], separating axes). Where two are not, the path's sweep
+/// passes through itself (a pentagram), which the walls build as one body crossing itself.
+/// `None` where every such pair is apart, the path is not closed or not all lines, it has
+/// fewer than four corners, or a line's mitres meet inside the section (the walls'
+/// [`Refusal::MitresMeet`], decided by [`walls::mitres_meet`]). The pair is given by the
+/// fractions of the path where the two lines start.
+///
+/// # Errors
+///
+/// A [`Defect`] when a station does not place or a corner has no bisector.
+fn lines_cross(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    res: Resolution,
+    stations: &mut Option<Vec<Station>>,
+) -> Result<Option<(f64, f64)>, MakeError> {
+    let zone = res.zone().mm();
+    let joints: Vec<(Piece, f64, bool)> = path
+        .joints()
+        .map(|(p, f, c)| (*p, f, c.is_some()))
+        .collect();
+    let n = joints.len();
+    if !path.is_closed(res) || joints.iter().any(|j| !matches!(j.0, Piece::Line { .. })) {
+        return Ok(None);
+    }
+    // the joints at a corner: piece `k`'s start (the closing joint where its tangents differ)
+    let corner = |k: usize| {
+        k > 0 && joints.get(k).is_some_and(|j| j.2) || k == 0 && !bent::closing_smooth(path)
+    };
+    let starts: Vec<usize> = (0..n).filter(|&k| corner(k)).collect();
+    let m = starts.len();
+    if m < 4 {
+        return Ok(None);
+    }
+    let tangent = |k: usize| -> Result<Vec3, MakeError> {
+        Ok(joints
+            .get(k % n)
+            .and_then(|j| j.0.tangents())
+            .ok_or(MakeError::Defect(Defect::Interval))?
+            .0
+            .as_vec())
+    };
+    // a convex polygon in a plane, once round: its mitred bands tile the band about it
+    // without crossing (below)
+    let at: Vec<Point3> = starts
+        .iter()
+        .filter_map(|&k| joints.get(k).map(|j| ends(&j.0).0))
+        .collect();
+    let turns = starts
+        .iter()
+        .map(|&k| Ok((tangent(k + n - 1)?, tangent(k)?)))
+        .collect::<Result<Vec<_>, MakeError>>()?;
+    if convex_once(&at, &turns, zone) {
+        return Ok(None);
+    }
+    if stations.is_none() {
+        *stations = Some(walls::joint_stations(path)?);
+    }
+    let stations = stations.as_deref().unwrap_or_default();
+    let outer = profile.outer().segments();
+    let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
+    // the frames carry the section rigidly, so its reach along its own axes is the same at
+    // every line: across the line (`w`, its `x` axis or the opposite) and along its `y`
+    let along = |d: (f64, f64)| reach(outer, d, zone);
+    let (east, west, north, south) = (
+        along((1.0, 0.0)),
+        along((-1.0, 0.0)),
+        along((0.0, 1.0)),
+        along((0.0, -1.0)),
+    );
+    let bisector = |a: Vec3, b: Vec3| {
+        (a + b)
+            .normalized()
+            .map(UnitVec3::as_vec)
+            .ok_or(MakeError::Defect(Defect::PlaneFrame))
+    };
+    let mut hulls: Vec<(Box8, f64)> = Vec::with_capacity(m);
+    for (j, &k) in starts.iter().enumerate() {
+        let next = starts
+            .get(j + 1)
+            .copied()
+            .unwrap_or_else(|| n + starts.first().copied().unwrap_or(0));
+        let (Some(from), Some(to)) = (
+            joints.get(k).map(|p| ends(&p.0).0),
+            joints.get((next + n - 1) % n).map(|p| ends(&p.0).1),
+        ) else {
+            return Ok(None);
+        };
+        let t = tangent(k)?;
+        let n0 = bisector(tangent(k + n - 1)?, t)?;
+        let n1 = bisector(t, tangent(next)?)?;
+        let st = stations.get(k).ok_or(MakeError::Defect(Defect::Interval))?;
+        let (sx, u) = (st.turn.apply(x), st.turn.apply(y));
+        let Some(w) = t.cross(u).normalized().map(UnitVec3::as_vec) else {
+            return Ok(None);
+        };
+        // the section's reach from `from` along `w`, `-w`, `u` and `-u`
+        let lift = st.at - from;
+        let (ahead, behind) = if sx.dot(w) < 0.0 {
+            (west, east)
+        } else {
+            (east, west)
+        };
+        let length = (to - from).dot(t);
+        let mut corners = [Point3::ORIGIN; 8];
+        let mut slots = corners.iter_mut();
+        for p in [-(behind - lift.dot(w)), ahead + lift.dot(w)] {
+            for q in [-(south - lift.dot(u)), north + lift.dot(u)] {
+                let off = w * p + u * q;
+                let s0 = -off.dot(n0) / t.dot(n0);
+                let s1 = length - off.dot(n1) / t.dot(n1);
+                if s1 <= s0 {
+                    // the mitres meet inside the section: the walls' own refusal
+                    return Ok(None);
+                }
+                for s in [s0, s1] {
+                    if let Some(c) = slots.next() {
+                        *c = from + off + t * s;
+                    }
+                }
+            }
+        }
+        let axes = [
+            t,
+            w,
+            u,
+            n0,
+            n1,
+            n0.cross(u),
+            n0.cross(w),
+            n1.cross(u),
+            n1.cross(w),
+        ];
+        hulls.push(((corners, axes), joints.get(k).map_or(0.0, |j| j.1)));
+    }
+    // the pairs that are not neighbours whose boxes are not apart (sweep and prune along the
+    // axis the boxes spread most on), each pair tested in order, so the first pair is the
+    // first in path order as every pair tested in turn would give: a box's span apart on an
+    // axis is that axis apart, so a pair pruned is one `prisms_apart` passes
+    let boxes: Vec<[[f64; 2]; 3]> = hulls.iter().map(|((c, _), _)| bounds(c)).collect();
+    // a box's span on axis `d` (all of the line past the three axes: never apart)
+    let on = |b: &[[f64; 2]; 3], d: usize| {
+        b.get(d)
+            .copied()
+            .unwrap_or([f64::NEG_INFINITY, f64::INFINITY])
+    };
+    let spread = |d: usize| {
+        let lo = boxes
+            .iter()
+            .map(|b| on(b, d)[0])
+            .fold(f64::INFINITY, f64::min);
+        let hi = boxes
+            .iter()
+            .map(|b| on(b, d)[1])
+            .fold(f64::NEG_INFINITY, f64::max);
+        hi - lo
+    };
+    let along = (0..3)
+        .max_by(|&a, &b| spread(a).total_cmp(&spread(b)))
+        .unwrap_or(0);
+    let mut order: Vec<usize> = (0..m).collect();
+    order.sort_by(|&a, &b| {
+        let lo = |i: usize| boxes.get(i).map_or(0.0, |b| on(b, along)[0]);
+        lo(a).total_cmp(&lo(b)).then(a.cmp(&b))
+    });
+    let overlap = |a: &[[f64; 2]; 3], b: &[[f64; 2]; 3], d: usize| {
+        // apart as `prisms_apart` counts it: an overlap within the zone is apart
+        let (a, b) = (on(a, d), on(b, d));
+        !(a[1] < b[0] + zone || b[1] < a[0] + zone)
+    };
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (i, &a) in order.iter().enumerate() {
+        let Some(ba) = boxes.get(a) else { continue };
+        for &b in order.iter().skip(i + 1) {
+            let Some(bb) = boxes.get(b) else { continue };
+            if on(ba, along)[1] < on(bb, along)[0] + zone {
+                break;
+            }
+            let (lo, hi) = (a.min(b), a.max(b));
+            if hi - lo < 2 || (lo == 0 && hi == m - 1) {
+                continue;
+            }
+            if (0..3).all(|d| overlap(ba, bb, d)) {
+                pairs.push((lo, hi));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    for (a, b) in pairs {
+        let (Some((ha, fa)), Some((hb, fb))) = (hulls.get(a), hulls.get(b)) else {
+            continue;
+        };
+        // first the two prisms' own face and edge directions, which `prisms_apart` tries
+        // among its axes too (a pair apart on one is apart there), then all its axes
+        let whole = |h: &Box8| -> Hull { (h.0.to_vec(), h.1.to_vec()) };
+        if !apart_on_own_axes(ha, hb, zone) && !prisms_apart(whole(ha), whole(hb), -zone) {
+            return Ok(Some((*fa, *fb)));
+        }
+    }
+    Ok(None)
+}
+
+/// A line's mitred box in `lines_cross`: its 8 corners (each of the section box's 4
+/// corners at the two mitres) and its 9 face and edge directions, as
+/// [`prisms_apart`] takes them ([`Hull`]).
+type Box8 = ([Point3; 8], [Vec3; 9]);
+
+/// Whether hulls `a` and `b` are apart by more than `-zone` (an overlap within the zone
+/// counted apart, as [`prisms_apart`] counts it with `-zone`) on one of their own axes.
+fn apart_on_own_axes(a: &Box8, b: &Box8, zone: f64) -> bool {
+    let span = |cs: &[Point3], k: Vec3| {
+        cs.iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                let d = (*p - Point3::ORIGIN).dot(k);
+                (lo.min(d), hi.max(d))
+            })
+    };
+    a.1.iter()
+        .chain(&b.1)
+        .filter_map(|k| k.normalized())
+        .any(|k| {
+            let k = k.as_vec();
+            let ((alo, ahi), (blo, bhi)) = (span(&a.0, k), span(&b.0, k));
+            ahi < blo + zone || bhi < alo + zone
+        })
+}
+
+/// The box of `points`: its span on `x`, `y` and `z`.
+fn bounds(points: &[Point3]) -> [[f64; 2]; 3] {
+    let mut b = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
+    for p in points {
+        for (span, v) in b.iter_mut().zip([p.x, p.y, p.z]) {
+            span[0] = span[0].min(v);
+            span[1] = span[1].max(v);
+        }
+    }
+    b
+}
+
+/// Whether the closed path of lines with corners at `at`, arriving and leaving each on the
+/// unit tangents `turns`, is a convex polygon in a plane gone round once: every corner within
+/// the zone of the plane of the first corner that turns, every corner turning the same way
+/// about that plane's normal, and the corners' turns summing to less than three half turns
+/// (once round sums to a whole turn, twice round, a pentagram, to two).
+///
+/// Swept, its lines' bands, each cut by its two corners' mitre planes, do not cross: the
+/// mitre planes hold the plane's normal, and the frames carry the section about that normal
+/// only, so each band is the same section's span across the line between the two mitre
+/// lines; outside the polygon these part, and inside, short of a line whose mitres meet (where
+/// `lines_cross` gives none too), they tile the band between the polygon and its offset, as
+/// the offset of a convex polygon keeps its sides until the first side's mitres meet.
+fn convex_once(at: &[Point3], turns: &[(Vec3, Vec3)], zone: f64) -> bool {
+    let axes: Vec<Vec3> = turns.iter().map(|(a, b)| a.cross(*b)).collect();
+    let (Some(o), Some(normal)) = (
+        at.first(),
+        axes.iter()
+            .find_map(|a| a.normalized())
+            .map(UnitVec3::as_vec),
+    ) else {
+        return false;
+    };
+    let turned: f64 = turns
+        .iter()
+        .map(|(a, b)| fmath::atan2(a.cross(*b).length(), a.dot(*b)))
+        .sum();
+    at.iter().all(|p| (*p - *o).dot(normal).abs() <= zone)
+        && axes.iter().all(|a| a.dot(normal) > 0.0)
+        && turned < 3.0 * core::f64::consts::PI
 }
 
 /// The section: the profile's outer loop placed at `origin` with axes `x`, `y`.
@@ -1856,6 +2153,15 @@ fn swept(
     let doc = *cx.doc;
     let res = doc.resolution();
     let zone = res.zone().mm();
+    // a closed path started inside a piece is swept as from its first corner, the piece
+    // whole, so the result does not depend on where the path starts (PF4039, module `started`)
+    if let Some(r) = started::restarted(path, plane, res)? {
+        let made = swept(profile, joins, &r.plane, &r.path, cx).map_err(|e| r.error(e))?;
+        return Ok(Made {
+            body: made.body,
+            faces: r.named(made.faces),
+        });
+    }
     // the section mirrored about the path ([`bent::mirror_symmetric`]), decided once: only then a
     // line whose mitres meet is cut, or the path swept in its smooth runs
     let mirror = match profile {
