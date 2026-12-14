@@ -842,6 +842,57 @@ fn equal_cylinders_leaning_a_hair_meet_on_both_walls() {
     }
 }
 
+/// PF4035 review: radii 50 and 3 leaning 1e-3 across the line of centres, 3e-6 deep. The
+/// lens's bound is read in the larger's sections, whichever is the first operand: both orders
+/// give one tangent line on both walls (read in the smaller's, the ellipse term alone,
+/// 2.5e-5, passed the zone and sent one order to the general method).
+#[test]
+fn unequal_cylinders_leaning_across_read_alike_in_either_order() {
+    let t = 1e-3_f64;
+    for (r1, r2, depth) in [(50.0, 3.0, 3e-6), (50.0, 3.0, -3e-6), (12.5, 5.0, 3e-6)] {
+        let za = v(0.0, 0.0, 1.0);
+        let zb = v(0.0, fmath::sin(t), fmath::cos(t));
+        let a = cylinder(
+            frame(p(0.0, 0.0, 0.0), za, v(1.0, 0.0, 0.0)),
+            r1,
+            Sense::Forward,
+            TURN,
+            [0.0, 10.0],
+        );
+        let ob = p(r1 + r2 - depth, 0.0, 5.0);
+        let b = cylinder(
+            frame(ob, zb, v(1.0, 0.0, 0.0)),
+            r2,
+            Sense::Forward,
+            TURN,
+            [-3.0, 3.0],
+        );
+        let off = |q: Point3, o: Point3, z: Vec3, r: f64| {
+            let w = q - o;
+            ((w - z * w.dot(z)).length() - r).abs()
+        };
+        let mut read = Vec::new();
+        for (x, y, what) in [(&a, &b, "a, b"), (&b, &a, "b, a")] {
+            let name = format!("r {r1}/{r2} depth {depth:e} {what}");
+            let (curves, _) = pieces(&name, solve_at(x, y, 1e-5));
+            for c in &curves {
+                assert_eq!(c.contact, Contact::Tangent, "{name}");
+                for q in samples(c, 64) {
+                    let gap = off(q, p(0.0, 0.0, 0.0), za, r1).max(off(q, ob, zb, r2));
+                    assert!(
+                        gap <= c.near.mm() + 1e-8,
+                        "{name}: {q:?} off a wall by {gap:e} (near {:e})",
+                        c.near.mm()
+                    );
+                }
+            }
+            read.push(curves.len());
+        }
+        assert_eq!(read[0], read[1], "r {r1}/{r2}: the orders disagree");
+        assert!(read[0] > 0, "r {r1}/{r2}: no line");
+    }
+}
+
 /// Two cylinders whose axes meet but whose radii differ, or whose axes miss: no closed form.
 #[test]
 fn other_crossed_cylinders_are_general() {

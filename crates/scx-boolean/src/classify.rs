@@ -1651,7 +1651,10 @@ pub(crate) fn strip_gap(c: &Cylinder, uv: &Extent2d, s: &Surface) -> Option<(f64
         let foot = at - square(at - c.frame().origin(), axis);
         let from = match s {
             Surface::Plane(k) => k.frame().z().as_vec(),
-            Surface::Cylinder(k) => foot - k.frame().origin(),
+            // From the point of `k`'s axis nearest the foot, not `k`'s origin: with the
+            // axes skew and that origin far along its own axis, the origin's direction is off
+            // the nearest approach by about `s sin t / d` (PF4035 review: `s` 8000).
+            Surface::Cylinder(k) => square(foot - k.frame().origin(), k.frame().z().as_vec()),
             _ => return None,
         };
         let from = square(from, axis);

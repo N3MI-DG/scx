@@ -287,6 +287,16 @@ fn leaning_touch(
     let (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) = (ra.form, rb.form) else {
         return None;
     };
+    // The line runs along the first operand's axis, whichever reads the pair.
+    let up = ra.axes.z;
+    // Read in the larger's sections, so `e` is the smaller radius's and both operand orders
+    // read the pair alike (radii 50 and 3 crossed at 1e-3: `e` 1.5e-6 one way, 2.5e-5 the
+    // other, a tangent line one order and the general method the other).
+    let (ra, rb, r1, r2) = if r2 > r1 {
+        (rb, ra, r2, r1)
+    } else {
+        (ra, rb, r1, r2)
+    };
     let (za, zb) = (ra.axes.z, rb.axes.z);
     let cos = zb.dot(za);
     let sin = zb.cross(za).length();
@@ -341,8 +351,13 @@ fn leaning_touch(
         + len2 / (8.0 * dmin)
         + e
         + rounding;
+    let dir = if (p1 - p0).dot(up) < 0.0 {
+        p0 - p1
+    } else {
+        p1 - p0
+    };
     let mut found = Found::default();
-    found.line(p0, p1 - p0, Tangent)?;
+    found.line(p0, dir, Tangent)?;
     let mut answer = section::clipped(clip, found, tol);
     if let Closed::Solved(Intersection::Pieces { curves, .. }) = &mut answer {
         for k in curves.iter_mut() {
