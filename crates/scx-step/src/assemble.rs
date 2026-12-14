@@ -1054,6 +1054,7 @@ impl<'a> Assembler<'a> {
     ///
     /// As [`Assembler::finish`].
     pub fn finish_on(mut self, cx: &mut Cx<'_>, budget: &mut Budget) -> Result<(Brep, Assembled)> {
+        self.model_closure();
         self.sheet_copies()?;
         // A shallow step's floor bounded straight by the edges of the face above it (its walls
         // left out) gets those walls back, before anything is measured on its edges.
@@ -1702,13 +1703,25 @@ impl<'a> Assembler<'a> {
                 }
             }
             SolidOrSheet::Sheet => {
-                for _ in &self.shells {
+                for plan in &self.shells {
                     let s = self.draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
-                    out.push(ShellPair {
-                        out: s,
-                        inside: s,
-                        signed: None,
-                    });
+                    if plan.role == ShellRole::Model {
+                        // A model's shell that closes beside its sheets
+                        // ([`Self::model_closure`]): material of its own, a lump.
+                        let region = self.draft.add_region(true)?;
+                        let m = self.draft.add_shell(ShellRecord::new(region))?;
+                        out.push(ShellPair {
+                            out: s,
+                            inside: m,
+                            signed: Some(m),
+                        });
+                    } else {
+                        out.push(ShellPair {
+                            out: s,
+                            inside: s,
+                            signed: None,
+                        });
+                    }
                 }
             }
         }
@@ -2207,6 +2220,55 @@ impl<'a> Assembler<'a> {
         Ok(())
     }
 
+    /// Each [`ShellRole::Model`] shell kept a model's shell that bounds material of its own
+    /// (an outer shell, a lump) where every edge its faces use has two uses or more among
+    /// them, else made a sheet's (the pin's
+    /// `Assembly::closed` over `Kind::Model`, rows PF3605 and PF3606): whether the file names
+    /// the shell `CLOSED_SHELL` or `OPEN_SHELL` does not decide. A shell whose faces use no
+    /// edge (a whole sphere's face) closes, as the pin counts. The uses are counted on the
+    /// faces as read, before a sheet's crowded edges get copies of their own
+    /// ([`Self::sheet_copies`]). A body whose every shell closes is a solid, its shells outer
+    /// shells, lumps of their own. Faces built apart to be sewn (`join`) are sheets: the
+    /// sewing decides.
+    fn model_closure(&mut self) {
+        if !self.shells.iter().any(|s| s.role == ShellRole::Model) {
+            return;
+        }
+        // perf: each surface model's build pays this pass (one count over its faces' uses),
+        // measured in 88 "PF3605 + PF3606 as built".
+        let mut open = vec![false; self.shells.len()];
+        if self.join.is_none() {
+            let mut uses: BTreeMap<(usize, EdgeId), u32> = BTreeMap::new();
+            for f in &self.faces {
+                for &(e, _) in f.loops.iter().flatten() {
+                    *uses.entry((f.shell, e)).or_default() += 1;
+                }
+            }
+            for (&(k, _), &n) in &uses {
+                if n < 2
+                    && let Some(o) = open.get_mut(k)
+                {
+                    *o = true;
+                }
+            }
+        } else {
+            open.fill(true);
+        }
+        for (plan, &open) in self.shells.iter_mut().zip(&open) {
+            if plan.role == ShellRole::Model && open {
+                plan.role = ShellRole::Sheet;
+            }
+        }
+        if self.kind == SolidOrSheet::Sheet
+            && self.shells.iter().all(|s| s.role == ShellRole::Model)
+        {
+            self.kind = SolidOrSheet::Solid;
+            for plan in &mut self.shells {
+                plan.role = ShellRole::Outer;
+            }
+        }
+    }
+
     /// A sheet's edge that more than two face uses share (sheets standing on one edge): no
     /// material lies on either side of any of its faces, so there are no wedges to pair
     /// across. Two uses keep the edge and every further use runs on a copy of its own, the
@@ -2228,8 +2290,26 @@ impl<'a> Assembler<'a> {
         // stop at this count.
         // perf: every sheet read pays this count (one pass over its uses; +0.27% of the import
         // of two sheets on one edge, 990,146 -> 992,845 instructions).
+        // A model's shells that close bound material ([`Self::model_closure`]): only the
+        // sheets' faces are counted.
+        let sheet_face: Vec<bool> = self
+            .faces
+            .iter()
+            .map(|f| {
+                self.shells
+                    .get(f.shell)
+                    .is_some_and(|s| s.role == ShellRole::Sheet)
+            })
+            .collect();
+        let on_sheet = |fi: usize| sheet_face.get(fi).copied().unwrap_or(false);
         let mut count: Vec<u8> = Vec::new();
-        for &(e, _) in self.faces.iter().flat_map(|f| f.loops.iter().flatten()) {
+        for &(e, _) in self
+            .faces
+            .iter()
+            .enumerate()
+            .filter(|&(fi, _)| on_sheet(fi))
+            .flat_map(|(_, f)| f.loops.iter().flatten())
+        {
             if count.len() <= e.index() {
                 count.resize(e.index() + 1, 0);
             }
@@ -2255,7 +2335,12 @@ impl<'a> Assembler<'a> {
         // first use (face, forward about its normal), held until its second.
         let mut uses: BTreeMap<EdgeId, Vec<(usize, usize, usize)>> = BTreeMap::new();
         let mut held: Vec<Option<(usize, bool)>> = vec![None; count.len()];
-        for (fi, f) in self.faces.iter().enumerate() {
+        for (fi, f) in self
+            .faces
+            .iter()
+            .enumerate()
+            .filter(|&(fi, _)| on_sheet(fi))
+        {
             for (li, l) in f.loops.iter().enumerate() {
                 for (p, &(e, s)) in l.iter().enumerate() {
                     let forward = s == Sense::Forward;

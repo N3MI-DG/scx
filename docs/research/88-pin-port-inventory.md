@@ -119697,3 +119697,29 @@ because its uv is affine. The pin refuses this case (`VolumeNegative`).
 
 retries: none. slow-downs: none (every case shared with main is about 99.5% cheaper).
 sampled: none. pin-shape: none. solidcore bugs: none new.
+
+## PF3605 + PF3606 as built (12-06, step-closure-1)
+
+**Pin.** solidcore-step `Assembly::finish` (assembly.rs) decides a shell's closure from its edges' uses (`Assembly::closed`: every edge its faces' loops use has two uses or more), late, on the faces as read. Over `Kind::Model` (a `SHELL_BASED_SURFACE_MODEL`, a shell no body lists) each shell that closes bounds a region of material of its own and the body is a sheet only where none closes. A solid on an `OPEN_SHELL` is read as a solid. The file's `CLOSED_SHELL`/`OPEN_SHELL` name decides only how `topology::items` splits a model into bodies. Checked on the pin 22ba5d37ce with eight hand-written files (closed-only model, a `CLOSED_SHELL` box left open beside a sheet, an `OPEN_SHELL` cube, a `CLOSED_SHELL` box left open alone, a solid on an `OPEN_SHELL` cube, an open cube beside an open sheet, two closed cubes, a closed cube beside a `CLOSED_SHELL` box left open).
+
+**scx.** `ShellRole::Model` (scx-step `skeleton.rs`) marks a surface model's shells and unlisted shells, whatever the file names them. `Assembler::model_closure` (`assemble.rs`, first step of `finish_on`) counts each shell's edge uses: a shell that does not close becomes `Sheet`; one that closes keeps `Model` and gets a region of material in a sheet body (`shells()`), or every shell becomes `Outer` and the body `Solid` where all close. Faces built apart to be sewn (`join`) stay sheets (the sewing decides). `sheet_copies` and `pieces` count only sheets' faces. `Built::kind` is the body as built (`build.rs` `built_kind`); `ImportedBody::kind` stays the file's statement. The skeleton no longer refuses a solid on an `OPEN_SHELL`. `pieces` still splits a model by name as the pin's `items` does, but each piece is now a model of `Model` shells, so a `CLOSED_SHELL` that does not close is a sheet. All eight files now read as the pin reads them (on main: closed-only and two-closed models were sheets, the open-named cube a sheet, the `OPEN_SHELL` solid refused, the `CLOSED_SHELL` box left open beside a sheet unbuilt with `sides_disagree`).
+
+**Census.** 514 distinct STEP files on hand that hold a surface model, an `OPEN_SHELL` or a bodiless `CLOSED_SHELL` (685 distinct STEP files scanned on the main box; the servers' 6113 + 2717 files hold no further case by a structural scan), read main vs this tip: one file changes, a gate-log case of three `OPEN_SHELL`s in one model, two of which close: now two lumps (volume 1819.9) beside the sheet, as the pin's `Kind::Model` reads it (the pin itself refuses that file: pcurves fail on 14 of 20 faces). No other body changes.
+
+**Tests.** scx-step `tests/sc_b19/closure.rs` (new, 8): `a_surface_model_of_a_closed_shell_is_a_solid`, `a_surface_model_of_two_closed_shells_is_one_solid_of_two_lumps`, `a_closed_shell_whose_edges_do_not_close_beside_a_sheet_is_a_sheet`, `a_surface_model_of_a_closed_shell_left_open_is_a_sheet`, `a_surface_model_of_an_open_shell_that_closes_is_a_solid`, `a_solid_on_an_open_shell_that_closes_is_the_solid`, `a_closed_shell_beside_one_left_open_bounds_material_beside_a_sheet`, `a_surface_model_of_open_shells_is_a_sheet` (the pin's test of that name). Changed on purpose in `tests/synthetic.rs`: `solids_with_voids_and_sheets` expects a model's shell role `Model` (was `Sheet`); `bodies_that_cannot_be_read_are_skipped_with_a_reason_and_the_rest_are_read` now reads the `OPEN_SHELL` solid 'Open' (was skipped `wrong_type`), so three bodies and two skips. No test removed.
+
+**Costs:** instructions:u, import only (parse subtracted), least of 3, one pinned core, scx release test profile, main 10805eda1's scx-step against this tip's in one tree; pin = `read_solids` less parse.
+
+| case | main | tip | pin |
+|---|---|---|---|
+| closed-only model (cube) | 1623766 (sheet) | 3678438 (solid) | 7974101 |
+| two closed cubes | 3264051 (sheet) | 7371149 (solid, 2 lumps) | 15294135 |
+| closed cube + `CLOSED_SHELL` box left open | 3021301 (sheet) | 5078893 (lump + sheet) | 14117828 |
+| gate-log three-shell model | 5058793993 (sheet) | 5218838236 (2 lumps + sheet, +3.2%) | 307734391 (refused) |
+| closed box + open fin (split by name, unchanged) | 3979241 | 3985145 (+0.15%) | 22710740 |
+| one-face sheet model | 330822 | 332244 (+0.43%) | 1449034 |
+
+The first three grow because they now build and check material the main read left out; the last two are `model_closure`'s count on reads whose result is unchanged.
+
+- retries: none. slow-downs: unchanged reads pay the closure count, +0.15% and +0.43% measured; the gate-log model +3.2% for its two lumps now built. sampled: none. pin-shape: none. solidcore bugs: none new.
+- Open: a bodiless `Unlisted::Face` is still a plain sheet (no closure count); a mixed model sewn under `close_gaps` (`join`) is read as sheets; closure is counted on the faces as read, before walls and seams are rebuilt (the pin counts after its repairs), so a shell only those repairs close reads as a sheet here.

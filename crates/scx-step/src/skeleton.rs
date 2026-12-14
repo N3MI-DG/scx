@@ -17,8 +17,15 @@ pub enum ShellRole {
     Outer,
     /// A void of a solid (`BREP_WITH_VOIDS`).
     Void,
-    /// A shell of a sheet model (`SHELL_BASED_SURFACE_MODEL`), open or closed.
+    /// A sheet's shell: no material on either side of its faces.
     Sheet,
+    /// A shell of a surface model (`SHELL_BASED_SURFACE_MODEL`), or a shell the file lists
+    /// in no body, whatever the file names it: an outer shell bounding material of its own
+    /// (a lump) where every edge its faces use has two uses or more, else a sheet's, decided
+    /// where the body is assembled, from those uses (rows PF3605 and PF3606; the pin's
+    /// `Assembly::closed` over `Kind::Model`). The assembly makes the shells that do not
+    /// close [`ShellRole::Sheet`] and keeps this role on those that do.
+    Model,
 }
 
 /// One face of a shell.
@@ -49,7 +56,9 @@ pub struct ShellPlan {
     pub entity: u64,
     /// Its role in the body.
     pub role: ShellRole,
-    /// Whether the file calls the shell closed.
+    /// Whether the file calls the shell closed (a `CLOSED_SHELL`). Only which of a surface
+    /// model's shells are bodies of their own follows it ([`ShellRole::Model`]); whether the
+    /// shell closes is read from its edges' uses.
     pub closed: bool,
     /// Whether an `ORIENTED_*_SHELL` reverses it.
     pub reversed: bool,
@@ -236,9 +245,11 @@ fn plain(ex: &Exchange, id: u64, role: ShellRole) -> Result<ShellPlan> {
     })
 }
 
-/// A body's kind and shells. A solid's outer shell and voids must be closed. A `FACETED_BREP`
-/// is a manifold solid whose faces are planar polygons (`POLY_LOOP` bounds, ISO 10303-42), read
-/// as one (the pin's `item_shells`).
+/// A body's kind and shells. A `FACETED_BREP` is a manifold solid whose faces are planar
+/// polygons (`POLY_LOOP` bounds, ISO 10303-42), read as one (the pin's `item_shells`). A
+/// solid's shells are read whatever the file names them, `CLOSED_SHELL` or `OPEN_SHELL`: the
+/// build decides from the edges' uses whether they close (the pin's `Assembly::finish`, row
+/// PF3605), and a solid whose shell does not close is refused there.
 pub(crate) fn body(
     ex: &Exchange,
     id: u64,
@@ -255,24 +266,12 @@ pub(crate) fn body(
                     shells.push(shell(ex, v, ShellRole::Void).map_err(|x| x.within(id))?);
                 }
             }
-            for s in &shells {
-                if !s.closed {
-                    return Err(fail(
-                        s.entity,
-                        EntityCause::WrongType {
-                            expected: "a closed shell",
-                            found: "OPEN_SHELL".to_owned(),
-                        },
-                    )
-                    .within(id));
-                }
-            }
             Ok((SolidOrSheet::Solid, shells))
         }
         BodyKind::ShellBasedSurfaceModel => {
             let shells = refs(id, p, 1)?
                 .into_iter()
-                .map(|s| shell(ex, s, ShellRole::Sheet).map_err(|x| x.within(id)))
+                .map(|s| shell(ex, s, ShellRole::Model).map_err(|x| x.within(id)))
                 .collect::<Result<Vec<_>>>()?;
             Ok((SolidOrSheet::Sheet, shells))
         }
@@ -281,32 +280,29 @@ pub(crate) fn body(
 }
 
 /// The bodies a body's plan is read as, each one body: the plan itself, but for a surface
-/// model with both closed and open shells (a part with a sheet beside a solid: Poppy
-/// Humanoid's thighs, row PF3095) each closed shell is a solid of its own, read as a solid's
-/// outer shell is, and the open shells are a sheet: one body of all of them where there is one,
-/// else each open shell a sheet of its own (the pin's `items`, solidcore-step's topology). A
-/// model of open shells only, or of closed shells only, stays one body. The closed shells come
-/// first, in the file's order, then the open ones.
+/// model with both `CLOSED_SHELL`s and `OPEN_SHELL`s (a part with a sheet beside a solid:
+/// Poppy Humanoid's thighs, row PF3095) each closed shell is a body of its own and the open
+/// shells another: one body of all of them where there is one, else each open shell a body of
+/// its own (the pin's `items`, solidcore-step's topology). A model of open shells only, or of
+/// closed shells only, stays one body. The closed shells come first, in the file's order, then
+/// the open ones. Every piece stays a surface model of [`ShellRole::Model`] shells: which of
+/// them bound material is decided from their edges' uses where each is built (row PF3605: a
+/// `CLOSED_SHELL` whose edges do not close is a sheet, as the pin reads it).
 pub(crate) fn pieces(plan: (SolidOrSheet, Vec<ShellPlan>)) -> Vec<(SolidOrSheet, Vec<ShellPlan>)> {
     let (kind, shells) = plan;
-    let model = kind == SolidOrSheet::Sheet && shells.iter().all(|s| s.role == ShellRole::Sheet);
+    let model = kind == SolidOrSheet::Sheet && shells.iter().all(|s| s.role == ShellRole::Model);
     if !model || shells.iter().all(|s| s.closed) || !shells.iter().any(|s| s.closed) {
         return vec![(kind, shells)];
     }
     let (closed, open): (Vec<ShellPlan>, Vec<ShellPlan>) =
         shells.into_iter().partition(|s| s.closed);
-    let solids = closed.into_iter().map(|mut s| {
-        s.role = ShellRole::Outer;
-        (SolidOrSheet::Solid, vec![s])
-    });
+    let closed = closed.into_iter().map(|s| (kind, vec![s]));
     let sheets: Vec<_> = if open.len() == 1 {
-        vec![(SolidOrSheet::Sheet, open)]
+        vec![(kind, open)]
     } else {
-        open.into_iter()
-            .map(|s| (SolidOrSheet::Sheet, vec![s]))
-            .collect()
+        open.into_iter().map(|s| (kind, vec![s])).collect()
     };
-    solids.chain(sheets).collect()
+    closed.chain(sheets).collect()
 }
 
 /// What an item of the file's unlisted topology is read as ([`unlisted`]).
@@ -388,7 +384,8 @@ pub(crate) fn unlisted(ex: &Exchange) -> Vec<(u64, Unlisted)> {
 }
 
 /// An unlisted item's kind and shells ([`unlisted`]): a solid or model as [`body`] reads it,
-/// a shell or face on its own as a sheet of it.
+/// a shell on its own as a surface model of it ([`ShellRole::Model`]: material where its edges
+/// close, as the pin's `item_shells` reads it), a face on its own as a sheet of it.
 pub(crate) fn unlisted_body(
     ex: &Exchange,
     id: u64,
@@ -396,7 +393,7 @@ pub(crate) fn unlisted_body(
 ) -> Result<(SolidOrSheet, Vec<ShellPlan>)> {
     match kind {
         Unlisted::Body(k) => body(ex, id, k),
-        Unlisted::Shell => Ok((SolidOrSheet::Sheet, vec![shell(ex, id, ShellRole::Sheet)?])),
+        Unlisted::Shell => Ok((SolidOrSheet::Sheet, vec![shell(ex, id, ShellRole::Model)?])),
         Unlisted::Face => Ok((
             SolidOrSheet::Sheet,
             vec![ShellPlan {
