@@ -117202,3 +117202,20 @@ orders.
 
 - retries: none. slow-downs: none (a count and a comparison on paths already run). sampled: none. pin-shape:
   none. solidcore bugs: none new.
+
+## PF4075 rebased onto PF3997 fix round 2 (12-14, weld-clip-land-1)
+
+PF4075 and its fix round were rebased onto main after WPF2 (PF3997 fix round 2). Both sides' intent is kept:
+- weld.rs: the pole and seam hold (`grazes_seam`, `passes_pole` with PF3997's reach, `approx` and radius
+  rounding) is still skipped for a weld across an edge (`beside`). Its `coincident` reads the circle's own
+  standoff (`stand`: `gap`, or `gap` sqrt 2 across an edge), which is what `c.near` records.
+- faceface.rs: `weld_seams` takes PF3997's `(reach, pole_zone, mark_within)` and PF4075's accuracy. With one
+  mark, a pole's or a seam's, the other face's foot is put on a beside edge where `weld_point_along` finds one
+  (PF4075), else it must lie inside the face within the mark's reach (PF3997). The skip of a crossing that a
+  merged point already holds (PF4075) applies to every point `weld_seams` returns.
+- classify.rs: the band's flood stops at PF4075's edge stretch (`bounds`) and at a pole's collapsed edge
+  (PF3997).
+- thin_lens: both sides' new tests are kept.
+- Rebased again onto PF3553 (torus touches held, TCT1): `weld`'s held torus touch carries no `Beside`; in
+  `contact::ef` a rim edge is kept by PF3553's shallow tangent rule, and the hit is dropped (PF4075 fix round)
+  only where every rim edge near it was ruled out by its own ball.
