@@ -114839,3 +114839,60 @@ The pin's counts include its `volume_at(1e-10)`. scx's exclude the volume measur
   The pentagram's pin cost: 553.5M (pin 1dd23931a8, release, `kernel-solidcore::sweep`, one call per process less the load-only run, no volume measure); scx's union of runs is 154.3M, 72% under it. Pin 22ba5d37ce carries no SolidCraft kernel crate, so its sweep was not probed. Single-process counts on this harness vary by up to 5% between processes at 1-2M; the least of 6 processes over many sweeps repeats to the thousand.
 - **Tests:** `a_refused_sweep_started_inside_a_piece_names_the_given_pieces` (scx-make `tests/sweep.rs`): `TightArc` (sectors at 296 and 303 degrees, both ways), `MeetsItself` (a holed bar round the pentagram) and `MitresMeet` (a holed bar round an L), from the middle and a third of the way along every piece, each refusal of the same kind naming the same pieces, corners and points of the path as the restated path's own sweep. `started::tests::corners_pieces_and_fractions_are_named_as_given` covers the kinds no closed path reaches (`CornerOnArc`, `CornerUnrun`, `NoCorner`, `CornerWallLost`, `EndsWallLost`, `ShortPiece`, `DoublesBack`) and the fraction pair. No test removed.
 - retries: none. slow-downs: on the cases above none over +1.3% (L); a closed path of lines that is not a convex polygon once round, or a holed section to one side round any closed path of lines with four or more corners not convex once round, pays for the boxes and the pruned pairs (`lines_cross`), which main never made. sampled: none. pin-shape: none. solidcore bugs: none new.
+
+## PF4133 as built (12-14, display-ladder-2): the display ladder's sampled corner patches
+
+The fine display steps spent most of their time in the eight corner patches (faces 35-42) of
+the PF3866 body. Those patches are rational NURBS of degree 10 x 5, meshed by the sampled grid
+(`Grid::sampled`, `Grid::bound_in`). Under `Defer` at call 24, `NurbsSurface::jet::<1>` took
+75% of the instructions:
+- `sampled::sag` read 10 jets a triangle: its middle and three points on each side.
+- `bound_in` read the middle's normal again.
+- On a face with creases (`sided`), the emission read each corner's normal once a triangle,
+  not once a point.
+
+Changes, each the pin's technique or the same reading made once:
+- **A side read once** (`sampled::sag_read`, `Sides` on `OnFace`). This is the pin's
+  `mesher::sag::refine` `sag_of`, which keeps each side's sag. An inner side is keyed by its
+  ends' `uv` and mesh points, lesser end first. It is read from that end, so both triangles on
+  it see the same bits, and it is kept for the face's run. The pin reads only the side's
+  middle. scx still reads `SIDE_AT` (0.25, 0.5, 0.75), so no reading is dropped.
+- **The middle's jet read once** (`bound_in`). A sampled NURBS face's normal at the middle
+  comes from the jet that sag reads there, made as `Surface::normal` makes it (bit for bit).
+- **Emission normals by side** (`curved::refine`). Each point keeps one normal per pair of
+  approach sides (four slots), not only both-above. The same arguments give the same bits.
+- **Degree 8-15 basis scratch** (`scx_nurbs::basis::MEDIUM`). `derivs_into` used the 32 x 32
+  table for any degree from 8 up. A 16 x 16 table now serves degrees 8-15 and gives the same
+  bits.
+
+Mesh: the triangle counts are unchanged at every call under both modes. The side readings of
+about half the sides now come from their other end, which can differ by rounding; no hold
+decision on this body changed.
+
+Cost, PF3866 body, server-class P-core, instructions:u less a load-only run (triangles):
+
+| call | chord | angle | Defer main | Defer now | Sample main | Sample now | pin |
+|---|---|---|---|---|---|---|---|
+| 14 | 0.0074 | 0.087 | 5.96G (62582), 324 ms | 4.31G (62582), 179 ms | 6.23G (63152), 263 ms | 4.12G (63152), 206 ms | 1.68G (54328), 154 ms |
+| 19 | 0.0022 | 0.052 | 14.23G (156162), 808 ms | 9.32G (156162), 411 ms | 14.51G (156702), 766 ms | 9.12G (156702), 501 ms | 3.23G (111012) |
+| 23 | 0.0015 | 0.043 | 27.49G (265690), 1557 ms | 17.21G (265690), 798 ms | 27.84G (267060), 1580 ms | 17.07G (267060), 976 ms | 5.38G (207700) |
+| 24 | 0.00074 | 0.031 | 91.27G (460188), 5.1 s | 58.29G (460188), 3.6 s | 91.33G (461360), 5.4 s | 57.88G (461360), 3.7 s | 7.95G (321208), 0.70 s |
+
+Call 24 is now within SolidCraft's 5 s budget, but it still costs 7.3x the pin. What remains:
+- **A second whole pass** (about 40%). Three corner patches (35, 36, 39) ask for edge splits
+  in one cut round, and `rounds` re-meshes every face. The pin replans only the split edges'
+  faces, and its Display purpose has no split rounds. Left to a follow-up row.
+- **The jets themselves**. A degree 10 x 5 rational jet is about 25% basis and 20% tensor
+  arithmetic. It is read about 6 times a triangle, against the pin's 4 (centroid and side
+  middles).
+- **CDT** (about 15%).
+
+`Prove` is not changed (PF4134).
+
+**Tests.**
+- New: `sampled::tests::a_side_is_read_once_for_both_its_triangles`. Two triangles share a
+  diagonal: it is kept once, and read from either end it gives the same bits. Bends match the
+  unkept reading to 1e-15. The given middle jet reads bit for bit as the jet read there.
+- Extended: `basis::tests::small_scratch_is_full_scratch_bit_for_bit` now covers degrees 8-15
+  against the full table.
+- No test removed.
