@@ -39,12 +39,12 @@
 //! a revolved analytic surface (a ring torus only), a circle edge, a line piece, or a circle
 //! piece against a closed edge.
 
-use scx_curve::{Circle, Curve};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Plane, Surface};
 
 /// A meridian profile, in the `(rho, h)` plane.
 #[derive(Debug, Clone, Copy)]
@@ -226,6 +226,117 @@ pub(crate) fn foot_along(
     ))
 }
 
+/// Whether every foot on the plane `plane` of the piece of `piece` over `t` is within `reach`
+/// of the straight edge `edge` over `interval`, proved in closed form (PF4075). `None` where
+/// the piece is not a line or a circle. `Some(false)` proves nothing.
+///
+/// A point's foot on a plane drops its height along the normal `n` alone, so its distance
+/// across the edge's line in the plane, `(p - l0) . m` with `m` the unit `n x d` (`d` the
+/// edge's direction with its tilt out of the plane taken off), is the point's own: affine in
+/// the point, and its place along the line, `(p - l0) . d / |d|^2`, too. Over a line piece
+/// both are greatest at an end; over a circle's arc, `c + A cos t + B sin t`, at an end or at
+/// the arc's turning angle `atan2(B, A)` (the most) or that angle plus a half turn (the
+/// least) where the arc holds it. The foot is then within the distance across, plus how far
+/// its place runs past the edge's interval, of the edge's line laid on the plane, which is
+/// within the edge's ends' heights off the plane (affine along it) of the edge itself.
+pub(crate) fn plane_foot_along(
+    plane: &Plane,
+    piece: &Curve,
+    t: Extent1d,
+    edge: &Line,
+    interval: Extent1d,
+    reach: f64,
+) -> Option<bool> {
+    let frame = plane.frame();
+    let (o, n) = (frame.origin(), frame.z().as_vec());
+    let l0 = edge.origin();
+    let tilted = edge.direction();
+    let d = tilted - n * tilted.dot(n);
+    let dd = d.dot(d);
+    let Some(m) = n.cross(d).normalized() else {
+        return Some(false);
+    };
+    let m = m.as_vec();
+    // each read's least and most over the piece
+    let (across, along, size) = match piece {
+        Curve::Line(l) => {
+            let (p, q) = (l.point(t.min()), l.point(t.max()));
+            let f = |v: Vec3| [(p - l0).dot(v), (q - l0).dot(v)];
+            let [a0, a1] = f(m);
+            let [s0, s1] = f(d);
+            let size = p.to_vec().length().max(q.to_vec().length());
+            ((a0.min(a1), a0.max(a1)), (s0.min(s1), s0.max(s1)), size)
+        }
+        Curve::Circle(c) => {
+            let cf = c.frame();
+            let r = c.radius().mm();
+            let (x, y) = (
+                cf.x().as_vec() * r,
+                cf.y().as_vec() * (r * c.sense().sign()),
+            );
+            let range = |v: Vec3| {
+                let (c0, a, b) = ((cf.origin() - l0).dot(v), x.dot(v), y.dot(v));
+                let at = |u: f64| c0 + a * fmath::cos(u) + b * fmath::sin(u);
+                let (mut lo, mut hi) = (at(t.min()).min(at(t.max())), at(t.min()).max(at(t.max())));
+                let top = fmath::atan2(b, a);
+                let amp = fmath::hypot(a, b);
+                for (u, v) in [(top, c0 + amp), (top + core::f64::consts::PI, c0 - amp)] {
+                    if beyond(u, u, t) == 0.0 {
+                        lo = lo.min(v);
+                        hi = hi.max(v);
+                    }
+                }
+                (lo, hi)
+            };
+            (range(m), range(d), cf.origin().to_vec().length() + r)
+        }
+        _ => return None,
+    };
+    let farthest = across.0.abs().max(across.1.abs());
+    // the place's run past the interval, as a length along the line
+    let past = (interval.min() * dd - along.0)
+        .max(along.1 - interval.max() * dd)
+        .max(0.0)
+        / dd.sqrt();
+    let height = |s: f64| (edge.point(s) - o).dot(n).abs();
+    let off = height(interval.min()).max(height(interval.max()));
+    let size = size
+        + l0.to_vec().length()
+        + o.to_vec().length()
+        + tilted.length() * interval.min().abs().max(interval.max().abs());
+    // written so that a NaN refuses
+    let bound = (farthest + past + off) * (1.0 + gamma(16)) + gamma(16) * size;
+    Some(bound <= reach)
+}
+
+/// The parameter on the straight edge `edge` over `interval` of the foot of `p` on the plane
+/// `plane`, where that foot is proved within `reach` of the edge, as [`plane_foot_along`]
+/// reads a piece's (a point of a weld's curve beside the edge, PF4075). `None` otherwise.
+pub(crate) fn plane_point_along(
+    plane: &Plane,
+    p: Point3,
+    edge: &Line,
+    interval: Extent1d,
+    reach: f64,
+) -> Option<f64> {
+    let frame = plane.frame();
+    let (o, n) = (frame.origin(), frame.z().as_vec());
+    let (l0, tilted) = (edge.origin(), edge.direction());
+    let d = tilted - n * tilted.dot(n);
+    let dd = d.dot(d);
+    let m = n.cross(d).normalized()?.as_vec();
+    let s = (p - l0).dot(d) / dd;
+    let past = (interval.min() - s).max(s - interval.max()).max(0.0) * dd.sqrt();
+    let height = |u: f64| (edge.point(u) - o).dot(n).abs();
+    let off = height(interval.min()).max(height(interval.max()));
+    let size = p.to_vec().length()
+        + l0.to_vec().length()
+        + o.to_vec().length()
+        + tilted.length() * interval.min().abs().max(interval.max().abs());
+    let bound = ((p - l0).dot(m).abs() + past + off) * (1.0 + gamma(16)) + gamma(16) * size;
+    (bound <= reach).then_some(s.clamp(interval.min(), interval.max()))
+}
+
 /// [`foot_along`]'s bound against `reach`, the kinds and the parallel already checked.
 #[expect(clippy::too_many_arguments, reason = "the proof's parts")]
 fn proved(
@@ -349,7 +460,6 @@ fn beyond(lo: f64, hi: f64, interval: Extent1d) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use scx_curve::Line;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::{Cone, Cylinder, Sphere, Torus};
@@ -592,5 +702,98 @@ mod tests {
             .unwrap()
             .into();
         assert_eq!(foot_along(&s, &bore, turn(), &line, arc, false, 1e-5), None);
+    }
+
+    /// A block's side face `x = 10` and its top edge, the line `x = 10, z = 0` along y over
+    /// `[-10, 10]`, and a weld's side arc beside it (PF4075): a circle of radius 5 in the plane
+    /// `x = 10 + 7e-6`, its lowest point `h` over the edge's height, over `±0.002` rad about
+    /// it. Its feet rise at most `5 (1 - cos 0.002) = 1e-5` over that point.
+    fn side_arc(h: f64) -> Curve {
+        Circle::new(
+            frame(
+                [10.0 + 7e-6, 0.0, 5.0 + h],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, -1.0],
+            ),
+            Length::from_mm(5.0),
+            Sense::Forward,
+        )
+        .unwrap()
+        .into()
+    }
+
+    fn side_face() -> Plane {
+        Plane::new(frame([10.0, 0.0, -5.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))
+    }
+
+    fn top_edge() -> (Line, Extent1d) {
+        (
+            Line::new(Point3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap(),
+            Extent1d::new(-10.0, 10.0).unwrap(),
+        )
+    }
+
+    /// PF4075: the side arc's feet on the side face are within the zone of its top edge,
+    /// wherever the arc stands off the face; 3e-6 higher they reach past 1.3e-5 and are not
+    /// proved within 1.2e-5. A line piece likewise, and not where it runs past the edge's end.
+    #[test]
+    fn a_weld_arc_beside_a_block_edge_runs_along_it_by_its_feet() {
+        let (edge, interval) = top_edge();
+        let t = Extent1d::new(-0.002, 0.002).unwrap();
+        let face = side_face();
+        assert_eq!(
+            plane_foot_along(&face, &side_arc(0.0), t, &edge, interval, 1.2e-5),
+            Some(true)
+        );
+        assert_eq!(
+            plane_foot_along(&face, &side_arc(3e-6), t, &edge, interval, 1.2e-5),
+            Some(false)
+        );
+        // the arc's lowest point, the least, is inside the span: below the edge as far
+        assert_eq!(
+            plane_foot_along(&face, &side_arc(-1e-5), t, &edge, interval, 1.2e-5),
+            Some(true)
+        );
+        let line = |a: f64, b: f64| -> Curve {
+            Line::new(
+                Point3::new(10.0 + 7e-6, a, 4e-6),
+                Vec3::new(0.0, b - a, 0.0),
+            )
+            .unwrap()
+            .into()
+        };
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        assert_eq!(
+            plane_foot_along(&face, &line(-1.0, 1.0), unit, &edge, interval, 1e-5),
+            Some(true)
+        );
+        assert_eq!(
+            plane_foot_along(&face, &line(9.0, 10.1), unit, &edge, interval, 1e-5),
+            Some(false)
+        );
+    }
+
+    /// PF4075: a weld curve's point beside the edge is put on it at its foot's place; one
+    /// past the reach off it, or past the edge's end, is not.
+    #[test]
+    fn a_weld_point_beside_a_block_edge_is_on_it_at_its_foot() {
+        let (edge, interval) = top_edge();
+        let face = side_face();
+        let t = plane_point_along(
+            &face,
+            Point3::new(10.0 + 7e-6, 0.25, 2.7e-6),
+            &edge,
+            interval,
+            1e-5,
+        );
+        assert_eq!(t, Some(0.25));
+        assert_eq!(
+            plane_point_along(&face, Point3::new(10.0, 0.25, 2e-5), &edge, interval, 1e-5),
+            None
+        );
+        assert_eq!(
+            plane_point_along(&face, Point3::new(10.0, 10.1, 0.0), &edge, interval, 1e-5),
+            None
+        );
     }
 }

@@ -1294,14 +1294,57 @@ fn a_weld_names_and_records_the_crevice_it_closes() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// PF3421 / PF3939: a ball's touch on a block's top a few thousandths from its edge, where the
-/// weld's band reaches the top's boundary (its circle clipped by the face). Held at the touch,
-/// the ball dips under the block's side face by up to 4e-6 there and the two solids fail the
-/// full check (`ShellsTouch`), so the union is refused by name as on main until that crossing
-/// is read too (PF3939); never built unclean. Both orders, two overlaps.
+/// The union's warnings and its one removal record checked as a weld's (PF2785, PF4075): every
+/// warning `Closed`, one record, closed, its bound its area times the zone, and the volume
+/// within that bound of `want` (the exact union's, up to `slack` more). A finding for `tag`
+/// where any fails.
+fn weld_closed(
+    done: &Done<NoItems>,
+    want: f64,
+    slack: f64,
+    zone: f64,
+    tag: &str,
+) -> Option<String> {
+    let named: Vec<Removal> = done
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::FeatureRemoved { how } => Some(how),
+            _ => None,
+        })
+        .collect();
+    if named.is_empty() || named.iter().any(|&h| h != Removal::Closed) {
+        return Some(format!("{tag}: warnings {named:?}"));
+    }
+    let removed = done.body.removed();
+    let [r] = removed else {
+        return Some(format!("{tag}: removed {removed:?}"));
+    };
+    let (v, _) = measure(&done.body);
+    let off = v - want;
+    (r.how != Removal::Closed
+        || (r.bound - r.area * zone).abs() > 1e-15 * r.bound
+        || off < -r.bound
+        || off > slack + r.bound)
+        .then(|| format!("{tag}: {r:?}, volume off {off:e}"))
+}
+
+/// PF4075 (W2-2): a ball's touch on a block's top a few thousandths from its edge, where the
+/// weld's band reaches the top's boundary (its circle clipped by the face). The block is moved
+/// on its side face too: the moved ball crosses the moved top and the moved side in two arcs
+/// meeting at the moved edge, one loop, the weld across the edge; the arc on the side runs
+/// along the edge where its feet are within the zone of it. One solid, Full-clean (the
+/// contract), the crevice named `Closed` and recorded, the volume within the record's bound of
+/// the exact union's (the block and the ball less their overlap: the cap under the top, less
+/// what of it lies past the side, at most the cap). Both orders, two overlaps, two distances
+/// from the edge. Refused by name before PF4075 (`ThinnerThanResolution`).
 #[test]
-fn a_weld_clipped_by_its_face_is_refused_by_name_not_built_unclean() {
+fn a_weld_clipped_by_its_face_closes_across_the_edge() {
     let doc = doc(1e-5);
+    let zone = doc.resolution().zone().mm();
+    let block_v = 20.0 * 20.0 * 10.0;
+    let ball_v = 4.0 / 3.0 * PI * R * R * R;
     let mut wrong = Vec::new();
     for o in [1e-6, 5e-6] {
         for e in [3e-3, 8e-3] {
@@ -1313,15 +1356,67 @@ fn a_weld_clipped_by_its_face_is_refused_by_name_not_built_unclean() {
             .unwrap()
             .body;
             let b = ball([10.0 - e, 0.0, R - o], doc);
+            let want = block_v + ball_v - cap(R, o);
             for (order, (x, y)) in [(&blk, &b), (&b, &blk)].into_iter().enumerate() {
-                match run(x, y, BooleanOp::Union, doc) {
-                    Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution {
-                        ..
-                    })) => {}
-                    other => wrong.push(format!(
-                        "o {o} e {e} order {order}: {:?}",
-                        other.map(|u| solids(&u))
-                    )),
+                let tag = format!("o {o} e {e} order {order}");
+                match run_done(x, y, BooleanOp::Union, doc) {
+                    Ok(done) if solids(&done.body) == 1 => {
+                        wrong.extend(weld_closed(&done, want, cap(R, o), zone, &tag));
+                    }
+                    other => wrong.push(format!("{tag}: {:?}", other.map(|d| solids(&d.body)))),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// PF4075's control: a ball of radius 2 whose touch lies on a small block's convex edge (the
+/// block's face `x = 2 - o` meeting its face `y = 0` through the touch), so the weld is clipped
+/// through its middle. Its seam turned away from the block, nothing of the seam reads; turned
+/// to it, the ball's pole sits at the touch and its seam crosses the face `y = 0`. One solid,
+/// Full-clean, `Closed` and recorded, the volume within the record's bound of the exact
+/// union's (the overlap is half the cap past the face). Both seams, both orders, overlaps
+/// under the zone. Refused before PF4075 (`NonManifold` turned away, `ThinnerThanResolution`
+/// at the seam).
+#[test]
+fn a_weld_on_a_block_edge_closes_across_it() {
+    let doc = doc(1e-5);
+    let zone = doc.resolution().zone().mm();
+    let r = 2.0;
+    let ball_v = 4.0 / 3.0 * PI * r * r * r;
+    let block_v = 0.6 * 0.6;
+    let mut wrong = Vec::new();
+    for (seam, dx) in [("away", -1.0), ("at the touch", 1.0)] {
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(dx, 0.0, 0.0),
+        )
+        .unwrap();
+        let b = sphere(&frame, Length::from_mm(r), &doc).unwrap().body;
+        for o in [1e-9, 1e-6, 5e-6, 8e-6] {
+            // x in [2 - o, 2.6 - o], y in [0, 1], z in [-0.3, 0.3] (its frame's z along x)
+            let blk = block(
+                &Frame::new(
+                    Point3::new(2.0 - o, 0.0, -0.3),
+                    Vec3::new(1.0, 0.0, 0.0),
+                    Vec3::new(0.0, 1.0, 0.0),
+                )
+                .unwrap(),
+                [1.0, 0.6, 0.6].map(Length::from_mm),
+                &doc,
+            )
+            .unwrap()
+            .body;
+            let want = block_v + ball_v - cap(r, o) / 2.0;
+            for (order, (x, y)) in [(&blk, &b), (&b, &blk)].into_iter().enumerate() {
+                let tag = format!("seam {seam} o {o} order {order}");
+                match run_done(x, y, BooleanOp::Union, doc) {
+                    Ok(done) if solids(&done.body) == 1 => {
+                        wrong.extend(weld_closed(&done, want, 0.0, zone, &tag));
+                    }
+                    other => wrong.push(format!("{tag}: {:?}", other.map(|d| solids(&d.body)))),
                 }
             }
         }
@@ -1414,6 +1509,71 @@ fn a_weld_along_a_seams_meridian_through_a_pole_is_held_in_both_orders() {
                     .collect();
                 if got != [Union::Held, Union::Held] {
                     wrong.push(format!("R {rr} o {o} psi {psi:.5}: {got:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// PF4075's control turned off the axes (local z along `(1, 2, 3)`) and moved up to 8e3 out:
+/// the same one Full-clean solid, `Closed` and recorded, in every frame, both seams, both
+/// orders. Two causes made it a `Defect` before the fix round (weld-clip-fix-1): with the
+/// seam at the touch, the seam's tangent hit on the block's face beside the edge read
+/// `Inside` the face by 4.8e-13 (the edge itself ruled apart there by the ball's own
+/// crossings, PF2234), a face contact no lying piece holds (`Piece`); with the seam away at
+/// an overlap of half the coincidence, the side arc's lens with the edge is as wide as the
+/// zone, and the walk of the side face read the arc off the face by the curvatures alone
+/// (`Trace`).
+#[test]
+fn a_weld_on_a_block_edge_closes_across_it_turned_and_far() {
+    let doc = doc(1e-5);
+    let zone = doc.resolution().zone().mm();
+    let r = 2.0;
+    let ball_v = 4.0 / 3.0 * PI * r * r * r;
+    let block_v = 0.6 * 0.6;
+    // world = o + m local, m's columns the images of local x, y, z
+    let unit = |v: Vec3| v * (1.0 / v.length());
+    let z = unit(Vec3::new(1.0, 2.0, 3.0));
+    let x = unit(Vec3::new(0.3, -1.0, 0.7).cross(z));
+    let y = z.cross(x);
+    let dir = |l: [f64; 3]| x * l[0] + y * l[1] + z * l[2];
+    let mut wrong = Vec::new();
+    for o3 in [
+        [0.0, 0.0, 0.0],
+        [1e3, 1e3, 1e3],
+        [2e3, -3e3, 5e3],
+        [8e3, -8e3, 8e3],
+    ] {
+        let place = |l: [f64; 3]| Point3::new(o3[0], o3[1], o3[2]) + dir(l);
+        for (seam, dx) in [("away", -1.0), ("at the touch", 1.0)] {
+            let frame =
+                Frame::new(place([0.0; 3]), dir([0.0, 0.0, 1.0]), dir([dx, 0.0, 0.0])).unwrap();
+            let b = sphere(&frame, Length::from_mm(r), &doc).unwrap().body;
+            for o in [1e-9, 1e-8, 1e-7, 1e-6, 5e-6, 8e-6] {
+                let blk = block(
+                    &Frame::new(
+                        place([2.0 - o, 0.0, -0.3]),
+                        dir([1.0, 0.0, 0.0]),
+                        dir([0.0, 1.0, 0.0]),
+                    )
+                    .unwrap(),
+                    [1.0, 0.6, 0.6].map(Length::from_mm),
+                    &doc,
+                )
+                .unwrap()
+                .body;
+                let want = block_v + ball_v - cap(r, o) / 2.0;
+                for (order, (p, q)) in [(&blk, &b), (&b, &blk)].into_iter().enumerate() {
+                    let tag = format!("at {o3:?} seam {seam} o {o} order {order}");
+                    match run_done(p, q, BooleanOp::Union, doc) {
+                        Ok(done) if solids(&done.body) == 1 => {
+                            wrong.extend(weld_closed(&done, want, 0.0, zone, &tag));
+                        }
+                        other => {
+                            wrong.push(format!("{tag}: {:?}", other.map(|d| solids(&d.body))));
+                        }
+                    }
                 }
             }
         }

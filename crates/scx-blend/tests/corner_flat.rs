@@ -16,14 +16,16 @@
 )]
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
-use scx_brep::op::{Cx, Mm, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_boolean::{BooleanOp, boolean_with};
+use scx_brep::op::{Cx, MergeFaces, Mm, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{MassSpec, RelAccuracy, mass, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
@@ -264,10 +266,10 @@ fn one_each(edges: [EdgeId; 2], sizes: [Size; 2], section: Section) -> Vec<Blend
 /// The isosceles wedge on a base 10 wide, its apex angle `theta`, the apex broken by a flat
 /// `w` wide square to the bisector, 5 long; its two flat edges and the sharp wedge's volume.
 fn wedge(theta: f64, w: f64) -> (Brep, [EdgeId; 2], f64) {
-    let h = 5.0 / scx_num::fmath::tan(theta / 2.0);
-    let s = w / (2.0 * scx_num::fmath::sin(theta / 2.0));
+    let h = 5.0 / fmath::tan(theta / 2.0);
+    let s = w / (2.0 * fmath::sin(theta / 2.0));
     let down = |x: f64| {
-        let l = scx_num::fmath::hypot(x, -h);
+        let l = fmath::hypot(x, -h);
         [x / l * s, h - h / l * s]
     };
     let (pa, pb) = (down(5.0), down(-5.0));
@@ -284,9 +286,9 @@ fn wedge(theta: f64, w: f64) -> (Brep, [EdgeId; 2], f64) {
 fn wedge_truths(theta: f64, w: f64, r: f64, sharp: f64) -> [f64; 2] {
     let pi = core::f64::consts::PI;
     let a = (pi - theta) / 2.0;
-    let one = sharp - 5.0 * r * r * (1.0 / scx_num::fmath::tan(theta / 2.0) - a);
-    let sliver = w * w / (4.0 * scx_num::fmath::tan(theta / 2.0));
-    let two = sharp - 5.0 * sliver - 2.0 * 5.0 * r * r * (scx_num::fmath::tan(a / 2.0) - a / 2.0);
+    let one = sharp - 5.0 * r * r * (1.0 / fmath::tan(theta / 2.0) - a);
+    let sliver = w * w / (4.0 * fmath::tan(theta / 2.0));
+    let two = sharp - 5.0 * sliver - 2.0 * 5.0 * r * r * (fmath::tan(a / 2.0) - a / 2.0);
     [one, two]
 }
 
@@ -298,7 +300,7 @@ fn the_corner_round_runs_on_until_the_two_rounds_meet_as_one() {
     // closed forms are one body (tan α (1 - t²) = 2t, t = tan(α/2)): no jump, no refused width
     for deg in [30.0_f64, 60.0, 90.0, 120.0, 150.0] {
         let theta = deg.to_radians();
-        let w2 = 2.0 * scx_num::fmath::tan((core::f64::consts::PI - theta) / 4.0);
+        let w2 = 2.0 * fmath::tan((core::f64::consts::PI - theta) / 4.0);
         let (_, _, sharp) = wedge(theta, w2);
         let [one, two] = wedge_truths(theta, w2, 1.0, sharp);
         close(one, two);
@@ -374,7 +376,7 @@ fn unequal_radii_on_a_narrow_flat_round_the_corner_at_the_larger() {
     let got = run(&body, &asks).unwrap();
     sound(&got.done.body);
     assert!(!rounded(&got));
-    let t = scx_num::fmath::tan(pi / 8.0);
+    let t = fmath::tan(pi / 8.0);
     close(
         vol(&got.done.body),
         500.0 - 5.0 * c * c / 2.0 - 5.0 * (1.0 + 1.44) * (t - pi / 8.0),
@@ -421,7 +423,7 @@ fn equal_chamfers_on_a_narrow_flat_set_back_from_its_edges() {
     .unwrap();
     sound(&got.done.body);
     assert!(!rounded(&got));
-    let each = 0.5 * scx_num::fmath::sin(3.0 * core::f64::consts::PI / 4.0);
+    let each = 0.5 * fmath::sin(3.0 * core::f64::consts::PI / 4.0);
     close(
         vol(&got.done.body),
         500.0 - 5.0 * c * c / 2.0 - 2.0 * 5.0 * each,
@@ -462,7 +464,7 @@ fn mixed_or_unequal_chamfer_picks_on_a_narrow_flat_are_not_one_corner() {
 /// A rib 5 tall on a 20 x 5 base, its walls drafted `draft` degrees each and its top `top`
 /// wide, and its two top edges.
 fn rib(top: f64, draft: f64) -> (Brep, [EdgeId; 2]) {
-    let t = scx_num::fmath::tan(draft.to_radians());
+    let t = fmath::tan(draft.to_radians());
     let (half_top, half_bot) = (top / 2.0, top / 2.0 + 5.0 * t);
     let body = prism(
         &[
@@ -511,7 +513,7 @@ fn a_rib_whose_walls_meet_within_reach_is_rounded_as_its_pointed_twin() {
         sound(&got.done.body);
         assert!(rounded(&got));
         // the pointed twin, its apex rounded directly
-        let t = scx_num::fmath::tan(draft.to_radians());
+        let t = fmath::tan(draft.to_radians());
         let (half_bot, apex) = (0.25 + 5.0 * t, 10.0 + 0.25 / t);
         let sharp = prism(
             &[
@@ -568,4 +570,454 @@ fn a_round_whose_feet_pass_the_side_faces_answers_as_before() {
         }],
     );
     assert!(interacts(&got), "{got:?}");
+}
+
+/// `body` less everything past the plane through `o` with normal `n` (a slab 50 thick on the
+/// normal's side).
+fn cut_past(body: &Brep, o: Point3, n: Vec3) -> Brep {
+    let doc = Document::default();
+    let square = [
+        [-100.0, -100.0],
+        [100.0, -100.0],
+        [100.0, 100.0],
+        [-100.0, 100.0],
+    ];
+    let segs = (0..4)
+        .map(|i| {
+            let (a, b) = (square[i], square[(i + 1) % 4]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(o, n, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let slab = made::extrude(&region, &frame, Span::new(mm(0.0), mm(50.0)), &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean_with(
+        body,
+        &slab,
+        BooleanOp::Subtract,
+        MergeFaces::AcrossOperandEdges,
+        &mut cx,
+    )
+    .unwrap()
+    .body
+}
+
+#[test]
+fn a_corner_whose_ends_slope_is_rounded_as_its_pointed_twin() {
+    // row PF4057: the 10 x 10 x 5 block's corner cut back 0.1 or 0.3, its top cut by a plane
+    // falling away from the flat along both sides (and, once, its bottom too): the top's
+    // edges on the side faces run into the strip between the flat's edges and the round's
+    // feet. The round runs out through the end faces as the pointed twin's does: the same
+    // body as the sharp block cut alike with its corner rounded at the larger radius, Full
+    // clean, the flat reported gone, the record the trapezoid's area
+    let top = (Point3::new(10.0, 10.0, 4.0), Vec3::new(-0.15, -0.1, 1.0));
+    let bottom = (Point3::new(10.0, 10.0, 1.0), Vec3::new(-0.1, 0.2, -1.0));
+    let z_top = |x: f64, y: f64| 4.0 + 0.15 * (x - 10.0) + 0.1 * (y - 10.0);
+    for (c, [ra, rb], both) in [
+        (0.1, [1.0, 1.0], false),
+        (0.3, [1.0, 1.0], false),
+        (0.3, [1.0, 1.5], false),
+        (0.3, [1.0, 1.0], true),
+    ] {
+        let cut = |b: Brep| {
+            let b = cut_past(&b, top.0, top.1);
+            if both {
+                cut_past(&b, bottom.0, bottom.1)
+            } else {
+                b
+            }
+        };
+        let (body, [e1, e2]) = {
+            let body = cut(corner_body(c));
+            let mid = |x: f64, y: f64| Point3::new(x, y, z_top(x, y) / 2.0 + 0.5);
+            let e1 = edge_at(&body, mid(10.0, 10.0 - c));
+            let e2 = edge_at(&body, mid(10.0 - c, 10.0));
+            (body, [e1, e2])
+        };
+        let got = run(
+            &body,
+            &one_each(
+                [e1, e2],
+                [Size::Radius(mm(ra)), Size::Radius(mm(rb))],
+                Section::Circle,
+            ),
+        )
+        .unwrap();
+        sound(&got.done.body);
+        assert!(rounded(&got), "c {c} r {ra}/{rb}");
+        let twin = cut(prism(
+            &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            5.0,
+        ));
+        let k = edge_at(&twin, Point3::new(10.0, 10.0, 2.0));
+        let sharp = run(
+            &twin,
+            &[BlendAsk {
+                edges: vec![k],
+                size: Size::Radius(mm(ra.max(rb))),
+                section: Section::Circle,
+            }],
+        )
+        .unwrap();
+        close(vol(&got.done.body), vol(&sharp.done.body));
+        let removed = got.done.body.removed();
+        let [r] = removed else { panic!("{removed:?}") };
+        let flat = |z0: f64, z1: f64| z1 - z0;
+        let len = |x: f64, y: f64| {
+            let lo = if both {
+                1.0 - 0.1 * (x - 10.0) + 0.2 * (y - 10.0)
+            } else {
+                0.0
+            };
+            flat(lo, z_top(x, y))
+        };
+        close(
+            r.area,
+            c * 2.0_f64.sqrt() * (len(10.0, 10.0 - c) + len(10.0 - c, 10.0)) / 2.0,
+        );
+    }
+}
+
+/// The C-shaped plate of a spike under an arm: an arm 30 x 5 at `y` 25..30, joined at
+/// `x` 25..30 to the base `y` 0..`top - 6`, with a spike of apex angle `theta` rising from the
+/// base to a flat `w` wide at `y = top`, centred at `x` 12; 5 thick; the flat's two edges and
+/// the plate's section area.
+fn spike_plate(theta: f64, w: f64, top: f64) -> (Brep, [EdgeId; 2], f64) {
+    let t = fmath::tan(theta / 2.0);
+    let half = |y: f64| w / 2.0 + (top - y) * t;
+    let foot = top - 6.0;
+    let poly = [
+        [0.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 30.0],
+        [0.0, 30.0],
+        [0.0, 25.0],
+        [25.0, 25.0],
+        [25.0, foot],
+        [12.0 + half(foot), foot],
+        [12.0 + w / 2.0, top],
+        [12.0 - w / 2.0, top],
+        [12.0 - half(foot), foot],
+        [0.0, foot],
+    ];
+    let area = (0..poly.len())
+        .map(|i| {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            a[0] * b[1] - a[1] * b[0]
+        })
+        .sum::<f64>()
+        / 2.0;
+    let body = prism(&poly, 5.0);
+    let e1 = edge_at(&body, Point3::new(12.0 + w / 2.0, top, 2.5));
+    let e2 = edge_at(&body, Point3::new(12.0 - w / 2.0, top, 2.5));
+    (body, [e1, e2], area)
+}
+
+#[test]
+fn a_corner_pointing_into_another_arm_answers_as_before() {
+    // row PF4058: a 45 degree spike's 0.7 flat, its virtual corner 0.845 past the flat. Under
+    // an arm 1.0 away the corner is clear: one round across it, the plate plus the sliver
+    // less 5 r² (cot(θ/2) - (π - θ)/2). Under an arm 0.3 away the corner lies inside the arm,
+    // so the flat's deletion cannot close it: the picks are answered as before (TooLarge,
+    // naming what fits), the flat not deleted first
+    let theta = 45.0_f64.to_radians();
+    let (body, [e1, e2], area) = spike_plate(theta, 0.7, 24.0);
+    let got = run(&body, &r1(vec![e1, e2])).unwrap();
+    sound(&got.done.body);
+    assert!(rounded(&got));
+    let depth = 0.35 / fmath::tan(theta / 2.0);
+    let corner = 1.0 / fmath::tan(theta / 2.0) - (core::f64::consts::PI - theta) / 2.0;
+    close(vol(&got.done.body), 5.0 * (area + 0.35 * depth - corner));
+    let (body, [e1, e2], _) = spike_plate(theta, 0.7, 24.7);
+    let got = run(&body, &r1(vec![e1, e2]));
+    assert!(matches!(got, Err(InsertError::TooLarge { .. })), "{got:?}");
+    // the corner one and two zones inside the arm: the arm's face reaches into the sliver no
+    // deeper than the deletion's section tolerance (twice the resolution), which it closes
+    // the corner over, so the corner builds as on main (fix round 4: two zones in at 90
+    // degrees declined to TooLarge)
+    for theta in [45.0_f64.to_radians(), 90.0_f64.to_radians()] {
+        let depth = 0.35 / fmath::tan(theta / 2.0);
+        let zone = Document::default().resolution().zone().mm();
+        for inside in [zone, 2.0 * zone] {
+            let (body, [e1, e2], area) = spike_plate(theta, 0.7, 25.0 - depth + inside);
+            let got = run(&body, &r1(vec![e1, e2])).unwrap();
+            sound(&got.done.body);
+            assert!(rounded(&got));
+            let corner = 1.0 / fmath::tan(theta / 2.0) - (core::f64::consts::PI - theta) / 2.0;
+            close(vol(&got.done.body), 5.0 * (area + 0.35 * depth - corner));
+        }
+    }
+}
+
+/// `profile` extruded in `frame` from `z0` to `z1`.
+fn prism_in(frame: &Frame, profile: &[[f64; 2]], z0: f64, z1: f64) -> Brep {
+    let doc = Document::default();
+    let n = profile.len();
+    let segs = (0..n)
+        .map(|i| {
+            let (a, b) = (profile[i], profile[(i + 1) % n]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, frame, Span::new(mm(z0), mm(z1)), &doc)
+        .unwrap()
+        .body
+}
+
+fn boolean(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean_with(a, b, op, MergeFaces::AcrossOperandEdges, &mut cx)
+        .unwrap()
+        .body
+}
+
+/// The 10 x 10 corner block cut back `c` (or sharp, `c` 0), up to `z` 5, standing on a
+/// 20 x 20 slab whose top is the plane through (10, 10, 0) with upward normal `base`; its top
+/// cut by the plane through (10, 10, 4) with normal (-0.15, -0.1, 1) where `down`.
+fn on_base(c: f64, base: Vec3, down: bool) -> Brep {
+    let profile: Vec<[f64; 2]> = if c > 0.0 {
+        vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0 - c],
+            [10.0 - c, 10.0],
+            [0.0, 10.0],
+        ]
+    } else {
+        vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
+    };
+    let column = prism_in(&Frame::WORLD, &profile, -5.0, 5.0);
+    let slab = prism_in(
+        &Frame::WORLD,
+        &[[-5.0, -5.0], [15.0, -5.0], [15.0, 15.0], [-5.0, 15.0]],
+        -8.0,
+        3.0,
+    );
+    let slab = cut_past(&slab, Point3::new(10.0, 10.0, 0.0), base);
+    let body = boolean(&column, &slab, BooleanOp::Union);
+    if down {
+        cut_past(
+            &body,
+            Point3::new(10.0, 10.0, 4.0),
+            Vec3::new(-0.15, -0.1, 1.0),
+        )
+    } else {
+        body
+    }
+}
+
+#[test]
+fn a_corner_standing_on_a_base_is_rounded_as_its_pointed_twin() {
+    // the flat's bottom end is the top of a base the column stands on (a concave end): the
+    // sliver keeps the base's side of its plane, square to the edges or not. On a level base,
+    // and on one sloping a little in any direction, the corner closes on it and builds the
+    // pointed twin's body, square top or falling (fix round 4: a slope of 1e-5 rad sent
+    // R1/1.5 down the normal path to a silent wrong body)
+    let at = |body: &Brep, x: f64, y: f64| edge_at(body, Point3::new(x, y, 1.5));
+    let level = Vec3::new(0.0, 0.0, 1.0);
+    let tilt = |a: f64, d: [f64; 2]| {
+        let (l, t) = (fmath::hypot(d[0], d[1]), fmath::tan(a));
+        Vec3::new(t * d[0] / l, t * d[1] / l, 1.0)
+    };
+    let mut bases = vec![(level, false), (level, true)];
+    for d in [[1.0, 1.0], [-1.0, -1.0], [1.0, -1.0], [1.0, 0.0]] {
+        for a in [1e-5, 0.02] {
+            bases.push((tilt(a, d), false));
+        }
+    }
+    for (base, down) in bases {
+        for [ra, rb] in [[1.0, 1.0], [1.0, 1.5]] {
+            let body = on_base(0.3, base, down);
+            let edges = [at(&body, 10.0, 9.7), at(&body, 9.7, 10.0)];
+            let got = run(
+                &body,
+                &one_each(
+                    edges,
+                    [Size::Radius(mm(ra)), Size::Radius(mm(rb))],
+                    Section::Circle,
+                ),
+            )
+            .unwrap();
+            sound(&got.done.body);
+            assert!(rounded(&got), "base {base:?} r {ra}/{rb} down {down}");
+            let twin = on_base(0.0, base, down);
+            let k = at(&twin, 10.0, 10.0);
+            let sharp = run(
+                &twin,
+                &[BlendAsk {
+                    edges: vec![k],
+                    size: Size::Radius(mm(ra.max(rb))),
+                    section: Section::Circle,
+                }],
+            )
+            .unwrap();
+            close(vol(&got.done.body), vol(&sharp.done.body));
+        }
+    }
+    // a steep base (0.18 rad): the corner closes on it, or the deletion's patches run into it
+    // and it refuses by name (as main from about 0.1 rad where it reads the corner); never the
+    // silent normal path
+    for base in [Vec3::new(0.15, 0.1, 1.0), Vec3::new(-0.15, -0.1, 1.0)] {
+        let body = on_base(0.3, base, false);
+        let edges = [at(&body, 10.0, 9.7), at(&body, 9.7, 10.0)];
+        let got = run(
+            &body,
+            &one_each(
+                edges,
+                [Size::Radius(mm(1.0)), Size::Radius(mm(1.0))],
+                Section::Circle,
+            ),
+        );
+        match got {
+            Err(InsertError::FlatCorner { .. }) => {}
+            Ok(got) => {
+                sound(&got.done.body);
+                assert!(rounded(&got), "base {base:?}");
+                let twin = on_base(0.0, base, false);
+                let k = at(&twin, 10.0, 10.0);
+                let sharp = run(&twin, &r1(vec![k])).unwrap();
+                close(vol(&got.done.body), vol(&sharp.done.body));
+            }
+            Err(e) => panic!("base {base:?}: {e:?}"),
+        }
+    }
+}
+
+/// The 10 x 10 corner block cut back `c` (or sharp, `c` 0), from `z` -5 to 5, standing on a
+/// 20 x 20 slab (`z` -8 to 3) whose top is a cylinder of radius `r` about the line through
+/// the corner square to its bisector: a hump (the slab within the cylinder below), or a trough
+/// (the cylinder above taken out), its top or bottom at `z` 0 under the corner.
+fn on_curve(c: f64, r: f64, hump: bool) -> Brep {
+    let doc = Document::default();
+    let profile: Vec<[f64; 2]> = if c > 0.0 {
+        vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0 - c],
+            [10.0 - c, 10.0],
+            [0.0, 10.0],
+        ]
+    } else {
+        vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
+    };
+    let column = prism_in(&Frame::WORLD, &profile, -5.0, 5.0);
+    let slab = prism_in(
+        &Frame::WORLD,
+        &[[-10.0, -10.0], [30.0, -10.0], [30.0, 30.0], [-10.0, 30.0]],
+        -8.0,
+        3.0,
+    );
+    let dir = Vec3::new(1.0, -1.0, 0.0) / 2.0_f64.sqrt();
+    let z = if hump { -r } else { r };
+    // the cylinder's seam away from the base's top (below a hump, above a trough)
+    let axis = Frame::new(
+        Point3::new(10.0, 10.0, z) - dir * 40.0,
+        dir,
+        Vec3::new(0.0, 0.0, if hump { -1.0 } else { 1.0 }),
+    )
+    .unwrap();
+    let cyl = made::cylinder(&axis, mm(r), mm(80.0), &doc).unwrap().body;
+    let slab = if hump {
+        boolean(&slab, &cyl, BooleanOp::Intersect)
+    } else {
+        boolean(&slab, &cyl, BooleanOp::Subtract)
+    };
+    boolean(&column, &slab, BooleanOp::Union)
+}
+
+#[test]
+fn a_corner_on_a_hump_is_rounded_and_one_in_a_trough_answers_as_before() {
+    // a curved base the column stands on: on a hump the corner closes on it as on a level
+    // base (the pointed twin's body); in a trough bending up toward the flat the deletion's
+    // patches would run into the base it rises to (`PatchIntersectsFace` at R 8 to 25), so the
+    // read declines and the picks are answered as on main, never a FlatCorner refusal
+    let at = |body: &Brep, x: f64, y: f64| edge_at(body, Point3::new(x, y, 1.5));
+    let body = on_curve(0.3, 20.0, true);
+    let edges = [at(&body, 10.0, 9.7), at(&body, 9.7, 10.0)];
+    let asks = one_each(
+        edges,
+        [Size::Radius(mm(1.0)), Size::Radius(mm(1.0))],
+        Section::Circle,
+    );
+    let got = run(&body, &asks).map_err(|e| format!("{e:?}")).unwrap();
+    sound(&got.done.body);
+    assert!(rounded(&got));
+    let twin = on_curve(0.0, 20.0, true);
+    let k = at(&twin, 10.0, 10.0);
+    let sharp = run(&twin, &r1(vec![k])).unwrap();
+    close(vol(&got.done.body), vol(&sharp.done.body));
+    let body = on_curve(0.3, 10.0, false);
+    let edges = [at(&body, 10.0, 9.7), at(&body, 9.7, 10.0)];
+    let got = run(
+        &body,
+        &one_each(
+            edges,
+            [Size::Radius(mm(1.0)), Size::Radius(mm(1.5))],
+            Section::Circle,
+        ),
+    );
+    assert!(
+        !matches!(got, Err(InsertError::FlatCorner { .. })),
+        "{got:?}"
+    );
+    assert!(got.as_ref().map_or(true, |g| !rounded(g)), "{got:?}");
+}
+
+#[test]
+fn a_hole_inside_the_round_reads_alike_in_any_frame() {
+    // a vertical hole r 0.1 inside the round's region (0.42 in from the corner along the
+    // bisector, past the flat, short of the arc), clear of the sliver: the read sees it clear
+    // wherever the part stands, so the corner builds the same body in the world frame and far
+    // out turned; the hole is taken with the round, so the body is the unholed block's
+    let far = Frame::new(
+        Point3::new(5.0e3, -8.0e3, 3.0e3),
+        Vec3::new(0.3, -0.5, 0.81),
+        Vec3::new(0.7, 0.6, 0.1),
+    )
+    .unwrap();
+    let doc = Document::default();
+    let profile = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 9.7],
+        [9.7, 10.0],
+        [0.0, 10.0],
+    ];
+    let hole_at = 10.0 - 0.42 / 2.0_f64.sqrt();
+    let mut vols = Vec::new();
+    for (frame, holed) in [(Frame::WORLD, false), (Frame::WORLD, true), (far, true)] {
+        let mut body = prism_in(&frame, &profile, 0.0, 6.0);
+        if holed {
+            let axis = Frame::new(
+                frame.to_world(Point3::new(hole_at, hole_at, -1.0)),
+                frame.dir_to_world(Vec3::new(0.0, 0.0, 1.0)),
+                frame.dir_to_world(Vec3::new(1.0, 0.0, 0.0)),
+            )
+            .unwrap();
+            let cyl = made::cylinder(&axis, mm(0.1), mm(8.0), &doc).unwrap().body;
+            body = boolean(&body, &cyl, BooleanOp::Subtract);
+        }
+        let at = |x: f64, y: f64| edge_at(&body, frame.to_world(Point3::new(x, y, 3.0)));
+        let got = run(&body, &r1_5(vec![at(10.0, 9.7), at(9.7, 10.0)])).unwrap();
+        sound(&got.done.body);
+        assert!(rounded(&got), "holed {holed}");
+        vols.push(vol(&got.done.body));
+    }
+    close(vols[1], vols[0]);
+    close(vols[2], vols[0]);
+}
+
+fn r1_5(edges: Vec<EdgeId>) -> [BlendAsk; 1] {
+    [BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.5)),
+        section: Section::Circle,
+    }]
 }

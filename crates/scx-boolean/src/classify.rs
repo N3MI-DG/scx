@@ -288,7 +288,9 @@ fn classify_pieces(
     for (s, &edge) in ff.sections.iter().zip(&m.sections) {
         // A section folded into the lying piece it doubled (`PF2794`) is that piece's edge
         // now, which seeds nothing (below); so is a weld's curve (PF2785).
-        if m.folded.binary_search(&edge).is_ok() || ff.welds.iter().any(|w| w.faces == s.faces) {
+        if m.folded.binary_search(&edge).is_ok()
+            || ff.welds.iter().any(|w| w.pairs().any(|p| p == s.faces))
+        {
             continue;
         }
         let Some(view) = m.draft.edge(edge) else {
@@ -436,7 +438,7 @@ fn welded(
             .sections
             .iter()
             .zip(&m.sections)
-            .filter(|(s, _)| s.faces == w.faces)
+            .filter(|(s, _)| w.pairs().any(|p| p == s.faces))
             .map(|(_, &e)| e)
             .collect();
         let zone = ops.a.resolution().zone().mm();
@@ -478,16 +480,57 @@ fn welded(
                     .collect()
             })
         };
-        for side in Side::BOTH {
-            let (mine, theirs) = match side {
-                Side::A => (w.faces[0], w.faces[1]),
-                Side::B => (w.faces[1], w.faces[0]),
+        // Across a block's edge (PF4075): the edge's stretch within the band's box, between
+        // the plane's face and its neighbour, bounds the band as the weld's curves do. Where
+        // the neighbour's arc lies within the reach of that edge (its band thinner than the
+        // reach), the arc was read along the edge and the stretch is where the ball's band
+        // ends on that side.
+        let pick = |[a, b]: [FaceId; 2], side: Side| match side {
+            Side::A => a,
+            Side::B => b,
+        };
+        let mut bounds = edges.clone();
+        if let Some(b) = &w.beside {
+            // The plane's side: the one whose face differs between the two pairs.
+            let side = if b.faces[0] == w.faces[0] {
+                Side::B
+            } else {
+                Side::A
             };
-            let ours = |f: FaceId| owner.get(&f) == Some(&(side, mine));
+            let (plane, nb) = (pick(w.faces, side), pick(b.faces, side));
+            for (&f, &(s, of)) in owner {
+                if (s, of) != (side, plane) {
+                    continue;
+                }
+                for e in uses(f) {
+                    let next = m
+                        .draft
+                        .edge(e)
+                        .is_some_and(|v| v.fins().any(|x| owner.get(&x.face) == Some(&(side, nb))));
+                    if next && within(e) {
+                        bounds.insert(e);
+                    }
+                }
+            }
+        }
+        for side in Side::BOTH {
+            // The weld's faces on this side and the other's: one each, or across a block's
+            // edge (PF4075) the ball's one and the block's two.
+            let mine: BTreeSet<FaceId> = w.pairs().map(|p| pick(p, side)).collect();
+            let theirs: BTreeSet<FaceId> = w.pairs().map(|p| pick(p, side.other())).collect();
+            // The band is seeded on any of this side's weld faces, beside a weld's curve, and
+            // flooded on the weld's own face alone: a neighbour's piece across the edge's
+            // stretch is its face's, not the band's (the stretch bounds the band).
+            let seeds = |f: FaceId| {
+                owner
+                    .get(&f)
+                    .is_some_and(|&(s, of)| s == side && mine.contains(&of))
+            };
+            let ours = |f: FaceId| owner.get(&f) == Some(&(side, pick(w.faces, side)));
             let mut band = BTreeSet::new();
             for &e in &edges {
                 for f in m.draft.edge(e).ok_or_else(refused)?.fins() {
-                    if ours(f.face) && uses(f.face).into_iter().all(within) {
+                    if seeds(f.face) && uses(f.face).into_iter().all(within) {
                         band.insert(f.face);
                     }
                 }
@@ -508,7 +551,7 @@ fn welded(
                         m.draft.edge(e).and_then(scx_brep::Edge::shape),
                         Some(EdgeShape::Collapsed)
                     );
-                    if edges.contains(&e) || collapsed {
+                    if bounds.contains(&e) || collapsed {
                         continue;
                     }
                     if !within(e) {
@@ -519,8 +562,8 @@ fn welded(
                             // A stretch of the other operand's welded face read along
                             // this face: its pieces are the other side's band. Any other
                             // face of the other operand is past the band.
-                            Some(&(s, f)) if s != side && f == theirs => {}
-                            _ if ours(x.face) => {
+                            Some(&(s, f)) if s != side && theirs.contains(&f) => {}
+                            _ if ours(x.face) || band.contains(&x.face) => {
                                 if band.insert(x.face) {
                                     todo.push(x.face);
                                 }
@@ -538,7 +581,10 @@ fn welded(
                 return Err(refused());
             }
             let other = ops.of(side.other());
-            let face = other.face(theirs).ok_or_else(refused)?;
+            let face = theirs
+                .first()
+                .and_then(|&t| other.face(t))
+                .ok_or_else(refused)?;
             let region = [FaceSide::Front, FaceSide::Back]
                 .into_iter()
                 .map(|s| face.shell(s).region())

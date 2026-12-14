@@ -1386,6 +1386,21 @@ fn chord(
             Some(d) => (None, Some(d.as_vec())),
             None => return Ok(None),
         },
+        // a NURBS spine on a circle about the round's axis (a rim stored as a rational
+        // spline, row PF4182; the pin classes the chord `Circle` from its supports whatever
+        // the spine is stored as, #17875): the round's axis, the rails the spine's coaxial
+        // copies ([`coaxial`], as row PF1631's torus rails)
+        Curve::Nurbs(_) => {
+            let f = match blend.exact() {
+                Some(ExactRound::Cone(k)) => *k.frame(),
+                Some(ExactRound::Cylinder(k)) => *k.frame(),
+                _ => return Ok(None),
+            };
+            let (o, z) = (f.origin(), f.z().as_vec());
+            let w = spine.point(ask.tm) - o;
+            let rho = (w - z * w.dot(z)).length();
+            (Some((o, z, 1.0 + rho)), None)
+        }
         _ => return Ok(None),
     };
     // the round is about the spine's axis (a plane square to it): the class's axis is the
@@ -1502,7 +1517,17 @@ fn chord(
         if side(j, foot.0)? != UvSide::Inside {
             return Ok(None);
         }
-        let Some(rail) = rigid(spine, foot.1, ask.tm) else {
+        let copy = match (spine, axis) {
+            (Curve::Nurbs(_), Some((o, z, _))) => {
+                // the copy is checked on the circle over the run's middle part round `tm`,
+                // and held to the feet at the run's ends and middle below
+                let h = (ask.tm - lo).min(hi - ask.tm);
+                Extent1d::new(ask.tm - h, ask.tm + h)
+                    .and_then(|over| coaxial(spine, (o, z), foot.1, (over, ask.tol)))
+            }
+            _ => rigid(spine, foot.1, ask.tm),
+        };
+        let Some(rail) = copy else {
             return Ok(None);
         };
         for t in [lo, ask.tm, hi] {
