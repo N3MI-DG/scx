@@ -2215,6 +2215,38 @@ fn assert_full_but_pf3541(b: &Brep, what: &str) {
     }
 }
 
+/// scx's Full check finds nothing and leaves undecided only radial orders whose budget ran
+/// out (`RadialOrder`, `Why::Exhausted`), and at a half turn the spindle wall's meridians
+/// crossing (PF3541, as [`assert_full_but_pf3541`]): a lone bend's sides past its axis from a quarter
+/// turn on in a turned or far frame, which main refused (`CornerJoin`) and PF3544 builds.
+/// The order of the two walls about their shared meridian near the pole is the radial
+/// pass's to certify (a residual reported with PF3544).
+fn assert_full_but_radial_exhausted(b: &Brep, what: &str) {
+    let found =
+        scx_check::check(b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+    for u in &found.undecided {
+        match u {
+            scx_check::Undecided::RadialOrder {
+                why: scx_check::Why::Exhausted,
+                ..
+            } => {}
+            // a half turn's spindle meridians, as [`assert_full_but_pf3541`]
+            scx_check::Undecided::LoopsCross {
+                face,
+                a,
+                b: other,
+                why: scx_check::Why::Precision | scx_check::Why::Exhausted,
+                ..
+            } => assert!(
+                meridians_of_a_spindle_wall(b, *face, [*a, *other]),
+                "{what}: {u:?}"
+            ),
+            _ => panic!("{what}: {u:?}"),
+        }
+    }
+}
+
 /// Whether `edges` are the start and end meridians of the surface of revolution `face`
 /// ([`assert_full_but_pf3541`]).
 fn meridians_of_a_spindle_wall(b: &Brep, face: FaceId, edges: [EdgeId; 2]) -> bool {
@@ -4379,7 +4411,7 @@ fn a_circle_touching_a_lone_bends_axis_keeps_its_walls_exact() {
 fn lens_moment(e: f64) -> f64 {
     let c = 1.0 - e;
     let s = (1.0 - c * c).sqrt();
-    2.0 / 3.0 * s * s * s + c * c * s - c * c.acos()
+    2.0 / 3.0 * s * s * s + c * c * s - c * fmath::acos(c)
 }
 
 /// The true volume [`touching_circle`] sweeps (PF3544): Pappus' signed volume counts the lens
@@ -4943,8 +4975,10 @@ fn a_circle_past_a_mirrored_lone_bend_s_axis_records_its_lens() {
 /// The volume a circle of radius `r` whose centre is `r - e` from a lone bend's axis sweeps
 /// turned through `angle`, its lens past the axis kept: Pappus over the circle, the lens
 /// (moment `M` about the axis) counted once more to a half turn, `angle (pi r^2 (r - e) + 2
-/// M)`, and past one, where the lens's sweep overlaps the near side's by `angle - pi`, `angle
-/// pi r^2 (r - e) + (angle + pi) M`. `M` by the midpoint rule over 20000 strips across the
+/// M)`, and past one, where the lens's sweep lies inside the near side's over `2 (angle -
+/// pi)` of its turn (PF3544: its first and last `angle - pi`), `angle pi r^2 (r - e) + 2 pi
+/// M` (the pin's volume to 1e-15 at 1.5 pi and 5.5 past by 0.1; `(angle + pi) M` before,
+/// under the bound where the lens is this small). `M` by the midpoint rule over 20000 strips across the
 /// lens (its integrand is smooth but at the circle's tip, where it vanishes as a square root).
 fn past_axis_truth(r: f64, e: f64, angle: f64) -> f64 {
     let n = 20_000;
@@ -4960,7 +4994,7 @@ fn past_axis_truth(r: f64, e: f64, angle: f64) -> f64 {
     if angle <= PI {
         pappus + 2.0 * angle * m
     } else {
-        pappus + (angle + PI) * m
+        pappus + TAU * m
     }
 }
 
@@ -6347,9 +6381,21 @@ fn a_circle_past_a_lone_bend_s_axis_either_side_of_the_zone() {
                     let what = format!("frame {k}, bend {angle} R{big} r{r} past by {e:e}");
                     match touching_made_in(frame, [big, r], e, angle) {
                         Ok(made) => {
-                            assert_full(&made.body, &what);
+                            if k == 0 {
+                                assert_full(&made.body, &what);
+                            } else {
+                                assert_full_but_radial_exhausted(&made.body, &what);
+                            }
                             let bound: f64 = made.body.removed().iter().map(|r| r.bound).sum();
-                            let v = measure_to(&made.body, 1e-13).unwrap().volume;
+                            // PF3544: the sides past the axis at a quarter turn and on are
+                            // built now; on some the measure cannot reach 1e-13 (R100 r5
+                            // past by 2e-5, `StepControl`): its error is added.
+                            let mass = [1e-13, 1e-12, 1e-11, 1e-10, 1e-9]
+                                .into_iter()
+                                .find_map(|a| measure_to(&made.body, a).ok())
+                                .unwrap_or_else(|| panic!("{what}: no measure"));
+                            let v = mass.volume;
+                            let bound = bound + mass.error.volume;
                             let want = past_axis_truth(r, e, angle);
                             assert!(
                                 (v - want).abs() <= bound + 1e-12 * want.max(1.0),
