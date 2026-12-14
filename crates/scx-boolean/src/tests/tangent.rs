@@ -1075,3 +1075,53 @@ fn a_rod_osculating_a_widening_cone_from_within_turned_about_its_ruling_stays_a_
         }
     }
 }
+
+/// The radius-1 rod of [`cylinder_on_a_cone_ruling`]'s cone lying on the cone's seam ruling,
+/// the one through `(4, 0, 0)` where the cone's face starts and ends (`u = 0`), from `from`
+/// along it for `len`, its axis turned about the ruling by `w` (from the cone's outward
+/// normal there towards `y`).
+fn rod_turned_on_the_cone_seam(from: f64, len: f64, w: f64, doc: Document) -> Brep {
+    let s5 = 5.0f64.sqrt();
+    let (d, n) = ([-1.0 / s5, 0.0, 2.0 / s5], [2.0 / s5, 0.0, 1.0 / s5]);
+    let (sw, cw) = (scx_num::fmath::sin(w), scx_num::fmath::cos(w));
+    let o = [4.0 + from * d[0] + n[0] * cw, sw, from * d[2] + n[2] * cw];
+    cyl(o, d, Y, 1.0, len, doc)
+}
+
+#[test]
+fn a_rod_turned_about_the_cone_seam_ruling_builds_every_operation() {
+    // PF3430: the rods of `a_rod_turned_further_about_a_cone_ruling_touches_across_the_crescent`
+    // on the cone's seam ruling instead, so the touch line is the seam of the cone's face and
+    // the crescent beside it lies across the seam, on both ends of the face's `u`. Before,
+    // turned by about 6.2e-6 to 1e-5 either way (lengths 3, 2, 1.5), every operation was
+    // `Defect(Loops)`: past the PF3390 slack the pair was traced, and the traced rest of the
+    // quartic, within a zone of the seam, wrote the cone face's loop across it. PF3410's band
+    // reading (the crescent touch) answers these pairs by the ruling alone, so the seam needs
+    // nothing more. Every operation builds its closed form (the cone 42 pi, the rod `len pi`,
+    // the intersection empty), Full clean. The pin builds them all valid but the union at
+    // 1e-4 (a refusal).
+    let doc = Document::default();
+    let vcone = 42.0 * PI;
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    for (from, len) in [(1.5, 3.0), (0.2, 2.0), (4.0, 1.5)] {
+        for w in [0.0, 1e-9, 1e-6, 7e-6, 8e-6, 1e-5, 1e-4, -7e-6, -1e-5] {
+            let rod = rod_turned_on_the_cone_seam(from, len, w, doc);
+            let vrod = len * PI;
+            let want = [
+                built(vcone + vrod, 1),
+                built(vcone, 0),
+                built(0.0, 0),
+                built(vrod, 0),
+            ];
+            let tag = format!("seam rod {from} {len} turned {w:e}");
+            case(&tag, &cone, &rod, want, doc);
+            for which in [UNION, SUBTRACT] {
+                for (x, y) in [(&cone, &rod), (&rod, &cone)] {
+                    let found = full_check(&result(x, y, which, doc), doc);
+                    assert!(found.list.is_empty(), "{tag} {which:?}: {found:?}");
+                    assert!(found.undecided.is_empty(), "{tag} {which:?}: {found:?}");
+                }
+            }
+        }
+    }
+}
