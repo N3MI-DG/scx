@@ -777,7 +777,13 @@ fn a_weld_grazing_a_seam_is_built_or_held_at_the_touch() {
 /// between the cuts, a defect of the loops), or the band flooded past the pole and was refused
 /// as thinner than the resolution. The touch is now held (two solids meeting at the point, the
 /// neck removed, named and recorded), as a seam the circle grazes. At 0.99 the circle passes
-/// the pole by 7e-5, past the zone, and is welded. Radii 0.5, 5 and 20, both orders.
+/// the pole by 7e-5, past the zone, and is welded. At 1.001 a quarter turn from the seam
+/// (pi/2, 3pi/2) the pole lies outside the circle and no seam crosses it: where the circle
+/// stays past the coincidence of the pole (R 5 at overlap 5e-6, 1.0007e-5 off; R 20, 1.6e-5
+/// and up) it is a loop of its own beside the pole and welded to one clean solid, as on main
+/// (PF3970 step 1: no clean weld is held); nearer (R 0.5; R 5 at 1e-6, 8.9e-6 off, which main
+/// built with the cut's vertex within the coincidence of the pole) it is held. Radii 0.5, 5
+/// and 20, both orders.
 #[test]
 fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
     let doc = doc(1e-5);
@@ -790,10 +796,14 @@ fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
             let d = 2.0 * rr - o;
             let want = 2.0 * 4.0 / 3.0 * PI * rr * rr * rr - common(d, rr, rr);
             for p in [0.99, 0.999, 1.0, 1.001] {
-                for psi in [0.0, 0.25 * PI, 0.5 * PI] {
+                for psi in [0.0, 0.25 * PI, 0.5 * PI, PI, 1.5 * PI] {
                     if p == 0.99 && psi != 0.0 {
                         continue;
                     }
+                    // Beside the pole, past its coincidence, no seam crossed: welded.
+                    let beside = p == 1.001
+                        && (psi == 0.5 * PI || psi == 1.5 * PI)
+                        && (rr == 20.0 || (rr == R && o == 5e-6));
                     let th = p * r / rr;
                     let dir = Vec3::new(th.sin() * psi.cos(), th.sin() * psi.sin(), th.cos());
                     let a = framed_ball(Point3::new(0.0, 0.0, 0.0), rr, z, x, doc);
@@ -801,7 +811,7 @@ fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
                     for (order, (u, v)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
                         let at = format!("R {rr} o {o} p {p} psi {psi:.3} order {order}");
                         let got = weld_or_held(u, v, want, doc, &mut wrong, &at);
-                        let held = p != 0.99;
+                        let held = p != 0.99 && !beside;
                         if got
                             != (if held {
                                 Union::Held
