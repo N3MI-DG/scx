@@ -115,8 +115,10 @@ pub(crate) fn squeezed(
     for _ in 0..body.faces().len() {
         cx.stop.check().map_err(|_| OffsetError::Stopped)?;
         let cur = done.as_ref().map_or(body, |x| &x.body);
-        let Closings { faces: closing, steps } =
-            first_closing(cur, &moved, distance, tol, cx.stop);
+        let Closings {
+            faces: closing,
+            steps,
+        } = first_closing(cur, &moved, distance, tol, cx.stop);
         if closing.is_empty() {
             break;
         }
@@ -691,13 +693,7 @@ fn plane_face_area(g: scx_brep::Face<'_>) -> Option<(f64, f64)> {
 /// plane gains its place in the deletion, [`step_records`]). A cylinder's closing tells
 /// nothing finer than its tolerance (`closes_at_level`): within it, it closes at the
 /// distance.
-fn first_closing(
-    body: &Brep,
-    moved: &[FaceId],
-    distance: f64,
-    tol: f64,
-    stop: &Stop,
-) -> Closings {
+fn first_closing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64, stop: &Stop) -> Closings {
     let none = || Closings {
         faces: Vec::new(),
         steps: Vec::new(),
@@ -712,7 +708,7 @@ fn first_closing(
     // Each closing face beside the moved planes: its height and slack, and where it closes
     // past the distance by more than the inputs tell apart, the moved plane and the height
     // it is left.
-    let mut closing: Vec<(f64, f64, FaceId, Option<(FaceId, Plane, f64)>)> = Vec::new();
+    let mut closing: Vec<Closer> = Vec::new();
     let mut stays: Option<f64> = None;
     for &(f, p) in &planes {
         let Some(face) = body.face(f) else {
@@ -737,24 +733,35 @@ fn first_closing(
                     }
                     continue;
                 }
-                if closing.iter().any(|x| x.2 == c) {
+                if closing.iter().any(|x| x.face == c) {
                     continue;
                 }
                 // the height left past the distance, good to `told`
                 let gap = height.abs() - distance.abs();
-                if gap <= k.told {
-                    closing.push((height.abs(), tolerance, c, None));
+                let warn = if gap <= k.told {
+                    None
                 } else if k.under(gap) {
-                    let warn = match p {
+                    match p {
                         Level::Plane(p) => Some((f, p, gap + k.told)),
                         Level::Cylinder { .. } => None,
-                    };
-                    closing.push((height.abs(), tolerance, c, warn));
-                }
+                    }
+                } else {
+                    continue;
+                };
+                closing.push(Closer {
+                    height: height.abs(),
+                    tolerance,
+                    face: c,
+                    warn,
+                });
             }
         }
     }
-    let Some(&(first, slack, _, _)) = closing.iter().min_by(|a, b| a.0.total_cmp(&b.0)) else {
+    let Some((first, slack)) = closing
+        .iter()
+        .min_by(|a, b| a.height.total_cmp(&b.height))
+        .map(|x| (x.height, x.tolerance))
+    else {
         return none();
     };
     if stays.is_some_and(|s| first >= s) {
@@ -763,12 +770,13 @@ fn first_closing(
     let mut out = none();
     // the steps, by the moved face beside them
     let mut by: Vec<FaceId> = Vec::new();
-    for &(h, t, c, warn) in &closing {
-        if h - first > slack + t {
+    for x in &closing {
+        if x.height - first > slack + x.tolerance {
             continue;
         }
+        let c = x.face;
         out.faces.push(c);
-        let Some((f, plane, left)) = warn else {
+        let Some((f, plane, left)) = x.warn else {
             continue;
         };
         if let Some(i) = by.iter().position(|&g| g == f)
@@ -787,6 +795,16 @@ fn first_closing(
         }
     }
     out
+}
+
+/// A face closing beside a moved plane, as [`first_closing`] reads it: its height and slack,
+/// and where it closes past the distance by more than the inputs tell apart, the moved face
+/// beside it, its plane and the height it is left.
+struct Closer {
+    height: f64,
+    tolerance: f64,
+    face: FaceId,
+    warn: Option<(FaceId, Plane, f64)>,
 }
 
 /// What [`first_closing`] found: the faces to delete, and the steps among them left past the
