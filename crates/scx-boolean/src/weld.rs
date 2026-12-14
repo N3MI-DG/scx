@@ -29,8 +29,8 @@
 //! kind has, each convex toward the other where they touch (a ball from outside; a plane
 //! either way), and the moved pair answered by one circle crossing. Only those pairs cross in
 //! a conic about a point touch once moved: a ball on a rod, two crossed rods or a ring
-//! standing on a plate cross in a quartic, so a cylinder or a torus is not moved at all
-//!. Anything else keeps its touch: a gap or an exact touch (`o` at or under
+//! standing on a plate cross in a quartic, so a cylinder or a torus is not moved at all.
+//! Anything else keeps its touch: a gap or an exact touch (`o` at or under
 //! rounding: two solids exactly), a lens the resolution deep or deeper (welded strictly under
 //! it), and every selection that is not a union's, including a union selected from a shared
 //! merge (no pinch is read there; two solids meeting at the point, as before).
@@ -39,7 +39,10 @@
 //! whose circle runs across a ball's seam and back within the coincidence of it is held at
 //! the touch, the neck removed, named and recorded ([`Welded::Held`]); one whose circle
 //! crosses the two balls' seams less than the reach apart is built, the circle's piece between
-//! the crossings gone into one point, named and recorded (`faceface`'s `weld_seams`).
+//! the crossings gone into one point, named and recorded (`faceface`'s `weld_seams`). A
+//! plane on a torus's outer half (PF3553), which cannot be moved into a conic, is held the
+//! same way, the neck bounded by the ball that holds the torus at the touch ([`torus_ball`]);
+//! a neck reaching a rim of either face is refused as a clipped weld is.
 //! Refused by name ([`BooleanRefusal::ThinnerThanResolution`]; PF3939 owes them, each with no
 //! case yet built clean): a weld whose curve a face's extent clips or whose band reaches a
 //! boundary of its face (W2-2 offsets the body there), and welds whose bands meet ([`apart`]:
@@ -127,8 +130,81 @@ fn outside(face: Face<'_>, s: &Surface, p: Point3) -> Option<(f64, bool)> {
             let sense = out * k.sense().sign();
             Some((sense * d, sense > 0.0))
         }
+        // PF3553: a torus's distance is the tube's about its core circle's nearest point; it
+        // curves away from the outside in both directions only on its outer half (farther
+        // from the axis than the core circle), where the tube and the parallel both bend
+        // away from the normal. A torus is never moved ([`Welded::Held`] instead).
+        Surface::Torus(k) => {
+            let (rho, z) = torus_place(k, p);
+            let d = scx_num::fmath::hypot(rho - k.major().mm(), z) - k.minor().mm();
+            let sense = out * k.sense().sign();
+            Some((sense * d, sense > 0.0 && rho > k.major().mm()))
+        }
         _ => None,
     }
+}
+
+/// `p`'s distance from the axis of `k` and its height along it.
+fn torus_place(k: &scx_surface::Torus, p: Point3) -> (f64, f64) {
+    let f = k.frame();
+    let q = p - f.origin();
+    let z = q.dot(f.z().as_vec());
+    ((q - f.z().as_vec() * z).length(), z)
+}
+
+/// PF3553: the radius of the ball about the point `at` of the torus `k`'s outer half that
+/// holds the torus there: the torus is the core circle swept by a ball of its minor radius,
+/// and every core point stands the same distance from the point of the axis where `at`'s
+/// normal meets it, so the torus lies inside the ball about that point of radius that
+/// distance plus the minor radius, tangent to it at `at` (Meusnier's sphere of the
+/// parallel). `None` where the normal runs parallel to the axis (no such point).
+fn torus_ball(k: &scx_surface::Torus, at: Point3) -> Option<f64> {
+    let (rho, z) = torus_place(k, at);
+    let (big, small) = (k.major().mm(), k.minor().mm());
+    // The normal's share across the axis, `cos phi` of the tube angle.
+    let across = (rho - big) / scx_num::fmath::hypot(rho - big, z);
+    (across > 0.0).then(|| small + big / across)
+}
+
+/// PF3553: whether a rim edge of `face` (one its loops use once: a seam, used twice, is not a
+/// rim) may come within `reach` of `p`: closed form for a line (the segment's distance) and a
+/// circle (the whole circle's, no farther than its arc's); `true` for any other curve, which
+/// is not read. `body` is the face's operand.
+fn rim_within(body: &scx_brep::Brep, face: Face<'_>, p: Point3, reach: f64) -> bool {
+    let mut uses: Vec<scx_brep::EdgeId> = face
+        .loops()
+        .flat_map(|l| l.uses().map(|u| u.record().edge))
+        .collect();
+    uses.sort_unstable();
+    let seams: Vec<scx_brep::EdgeId> = uses
+        .array_windows::<2>()
+        .filter(|[x, y]| x == y)
+        .map(|[e, _]| *e)
+        .collect();
+    uses.dedup();
+    uses.into_iter()
+        .filter(|e| !seams.contains(e))
+        .filter_map(|e| body.edge(e))
+        .any(|e| match e.shape() {
+            scx_brep::EdgeShape::Collapsed => false,
+            scx_brep::EdgeShape::Curve { curve, interval } => match curve {
+                scx_curve::Curve::Line(_) => {
+                    let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+                    let ab = b - a;
+                    let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
+                    let t = if t.is_finite() { t } else { 0.0 };
+                    (a + ab * t).distance(p) <= reach
+                }
+                scx_curve::Curve::Circle(c) => {
+                    let f = c.frame();
+                    let q = p - f.origin();
+                    let h = q.dot(f.z().as_vec());
+                    let rho = (q - f.z().as_vec() * h).length();
+                    scx_num::fmath::hypot(h, rho - c.radius().mm()) <= reach
+                }
+                _ => true,
+            },
+        })
 }
 
 /// What [`weld`] makes of a union's touch.
@@ -201,6 +277,57 @@ pub(crate) fn weld(
         return Ok((answer, Welded::No));
     }
     let gap = 0.5 * ops.coincidence(acc[0], acc[1]);
+    // PF3553 (Brett's 12-12 sub-resolution rule): a plane and a torus overlapping under the
+    // resolution at a touch on the torus's outer half. Moved, they cross in a spiric oval,
+    // not a conic, so no band is welded: the touch is held, the two solids meeting at the
+    // point, and the neck under the resolution removed, named and recorded
+    // ([`Welded::Held`]), as a weld the faces cannot hold. The neck lies inside the ball
+    // that holds the torus at the touch ([`torus_ball`], radius `rho`), whose cap past the
+    // plane moved out by the reach (`depth + 2 gap` deep, as the moved surfaces cross) is
+    // within `sqrt(2 rho (depth + 2 gap))` of the touch: the band's radius, a bound from the
+    // closed forms (nothing is sampled). A ball on a torus is not read (the two balls' lens
+    // has no such cap): its touch stays as before.
+    // perf: one closed-form bound per plane-torus touch of a union that overlaps under the
+    // resolution; none elsewhere.
+    let torus_plane = match (sa, sb) {
+        (Surface::Torus(k), Surface::Plane(_)) | (Surface::Plane(_), Surface::Torus(k)) => Some(k),
+        _ => None,
+    };
+    if let Some(k) = torus_plane {
+        let Some(rho) = torus_ball(k, at) else {
+            return Ok((answer, Welded::No));
+        };
+        let deep = depth + 2.0 * gap;
+        let radius = (2.0 * rho * deep).sqrt();
+        let inf = at.x.abs().max(at.y.abs()).max(at.z.abs()) + radius;
+        let rounding = crate::guard::feet_rounding(faces, Point3::new(inf, inf, inf));
+        // The rounding of `rho`, the depth and the root: a few roundings of the lengths read.
+        let rounding = rounding + scx_num::certified::gamma(16) * (rho + radius + inf);
+        // A neck reaching a face's rim (a block's edge within the band of the touch): the
+        // torus crosses the face beyond that rim within the resolution too, which the held
+        // touch keeps (`ShellsTouch`), as for a ball's clipped circle below. Refused as that
+        // is until the crossing is read too (PF3939).
+        let reach = radius + rounding;
+        if [(ops.a, fa), (ops.b, fb)]
+            .into_iter()
+            .any(|(body, f)| rim_within(body, f, at, reach))
+        {
+            return Err(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution {
+                    faces: [fa.id(), fb.id()],
+                },
+            ));
+        }
+        let weld = Weld {
+            faces: [fa.id(), fb.id()],
+            at,
+            depth,
+            off: [gap + rounding; 2],
+            radius,
+            rounding,
+        };
+        return Ok((answer, Welded::Held(weld)));
+    }
     let moved = |face: Face<'_>, s: &Surface, uv: &scx_num::extent2d::Extent2d| {
         let out = if face.shell(FaceSide::Front).region().is_solid() {
             -1.0

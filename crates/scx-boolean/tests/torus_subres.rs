@@ -1,0 +1,305 @@
+// Written for solidcorex. Apache-2.0.
+//! PF3553: a torus and a block overlapping under the resolution at a touch on the tube's
+//! outside (Brett 12-12: thinner-than-resolution geometry is gone, never refused; leftovers
+//! touching at an edge or a vertex build and warn), and a ball whose seam runs within the
+//! resolution of a block's rim edge.
+//!
+//! - Union, the touch inside the block's face (at the torus's seam vertex, on its seam at 60
+//!   degrees round the tube, and on its outer equator at 60 degrees round the axis): two
+//!   solids meeting at the touch, Full clean, the neck named `FeatureRemoved` (collapsed) and
+//!   recorded with a bound holding the volume's distance from the truth (the lens's closed
+//!   form `pi d^2 sqrt(R1 R2)` by the principal radii). Main refused the seam cases
+//!   `NonManifold` in place (the general path's touch `2e-4` off the deepest point), and
+//!   built them silently or refused turned.
+//! - Subtraction of the same, and of a block whose rim edge runs by the touch: one solid,
+//!   Full clean, the dimple under the resolution left out (volume the torus's within the
+//!   lens). Main refused the rim ones `Defect(Build)` in place.
+//! - Union, the touch on or by the block's rim edge: refused by name (`ThinnerThanResolution`,
+//!   PF3939's clipped neck), not built with Full findings.
+//! - A ball less a block whose rim edge dips under the resolution into the ball 3e-6 from its
+//!   seam: built, Full clean (main: `imprint_piece` in every frame).
+//!
+//! Each in place, turned about (1, 2, 3) by 0.7 and moved far off.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// The operands' geometry and the closed forms the test checks against, not code under test.
+#![allow(clippy::disallowed_methods)]
+
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Removal, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document};
+use scx_check::{Contacts, Finding, Scope};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_testkit::bodies::made::{block, sphere, torus};
+
+const BIG: f64 = 4.0;
+const SMALL: f64 = 1.5;
+const BALL: f64 = 2.0;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+/// A rigid placement: turned about the unit `axis` by `angle`, then moved by `to`.
+#[derive(Clone, Copy)]
+struct Place {
+    name: &'static str,
+    axis: Vec3,
+    angle: f64,
+    to: Vec3,
+}
+
+impl Place {
+    fn v(&self, v: Vec3) -> Vec3 {
+        let (s, c) = (self.angle.sin(), self.angle.cos());
+        let u = self.axis;
+        v * c + u.cross(v) * s + u * (u.dot(v) * (1.0 - c))
+    }
+
+    fn p(&self, p: Point3) -> Point3 {
+        Point3::new(0.0, 0.0, 0.0) + self.v(p - Point3::new(0.0, 0.0, 0.0)) + self.to
+    }
+
+    fn frame(&self, o: Point3, z: Vec3, x: Vec3) -> Frame {
+        Frame::new(self.p(o), self.v(z), self.v(x)).unwrap()
+    }
+}
+
+fn places() -> [Place; 3] {
+    let axis = Vec3::new(1.0, 2.0, 3.0).normalized().unwrap().as_vec();
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    [
+        Place {
+            name: "world",
+            axis: Vec3::new(0.0, 0.0, 1.0),
+            angle: 0.0,
+            to: zero,
+        },
+        Place {
+            name: "turned",
+            axis,
+            angle: 0.7,
+            to: zero,
+        },
+        Place {
+            name: "far",
+            axis,
+            angle: 0.7,
+            to: Vec3::new(1234.5, -876.25, 432.125),
+        },
+    ]
+}
+
+fn ring(pl: &Place, doc: Document) -> Brep {
+    let f = pl.frame(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    torus(&f, mm(BIG), mm(SMALL), &doc).unwrap().body
+}
+
+/// A block `w` square and 1 deep, its face of normal `-n` centred on `p` moved by `e` along
+/// `n` (negative: into the body), its sides along `t` and `n x t`.
+fn tangent_block(pl: &Place, p: Point3, n: Vec3, t: Vec3, e: f64, doc: Document) -> Brep {
+    let w = 0.6;
+    let u = n.cross(t);
+    let o = p + n * e - t * (0.5 * w) - u * (0.5 * w);
+    block(&pl.frame(o, n, t), [mm(w), mm(w), mm(1.0)], &doc)
+        .unwrap()
+        .body
+}
+
+/// The block 1 x 0.6 x 0.6 with its face `x = x0` (the touch side), from `y = off` and
+/// `z = -0.3`: the touch at `y = 0, z = 0` lies on its rim edge `y = off`'s line.
+fn rim_block(pl: &Place, x0: f64, off: f64, doc: Document) -> Brep {
+    let f = pl.frame(
+        Point3::new(x0, off, -0.3),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    block(&f, [mm(1.0), mm(0.6), mm(0.6)], &doc).unwrap().body
+}
+
+fn volume(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn run(a: &Brep, b: &Brep, op: BooleanOp, doc: Document, tag: &str) -> Done<NoItems> {
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+    scx_check::contract(&done.body, &mut cx, Contacts::Refused)
+        .unwrap_or_else(|e| panic!("{tag}: contract {e:?}"));
+    done
+}
+
+/// The Full check's findings (none undecided).
+fn findings(b: &Brep, doc: Document, tag: &str) -> Vec<Finding> {
+    let r = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(r.undecided.is_empty(), "{tag}: {r:?}");
+    r.list
+}
+
+fn solids(b: &Brep) -> usize {
+    b.regions().filter(|r| r.is_solid()).count()
+}
+
+/// The neck named collapsed and recorded, its bound no less than the lens and holding the
+/// volume `v` against the truth `want`.
+fn held(d: &Done<NoItems>, v: f64, want: f64, lens: f64, tag: &str) {
+    assert!(
+        d.report.warnings.iter().any(|w| w.kind
+            == WarningKind::FeatureRemoved {
+                how: Removal::Collapsed
+            }),
+        "{tag}: {:?}",
+        d.report.warnings
+    );
+    let bound: f64 = d
+        .body
+        .removed()
+        .iter()
+        .filter(|r| r.how == Removal::Collapsed)
+        .map(|r| r.bound)
+        .sum();
+    assert!(bound >= lens, "{tag}: bound {bound:e} < lens {lens:e}");
+    assert!(
+        (v - want).abs() <= bound + 1e-12 * want,
+        "{tag}: volume {v} against {want}, bound {bound:e}"
+    );
+}
+
+/// The paraboloid cap a plane cuts `d` deep at a point of principal radii `r1`, `r2`.
+fn lens(d: f64, r1: f64, r2: f64) -> f64 {
+    PI * d * d * (r1 * r2).sqrt()
+}
+
+const DEPTHS: [f64; 2] = [3e-6, 1e-7];
+
+#[test]
+fn a_torus_and_a_block_overlapping_under_the_resolution_build_held_at_the_touch() {
+    let doc = Document::default();
+    let (c60, s60) = (0.5, 0.75_f64.sqrt());
+    // The touch, the torus's outward normal there, a side of the block, and the principal
+    // radii (the tube's, the parallel's normal section `(BIG + SMALL cos) / cos`).
+    let cases = [
+        (
+            "seam vertex",
+            Point3::new(BIG + SMALL, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            BIG + SMALL,
+        ),
+        (
+            "seam at 60",
+            Point3::new(BIG + SMALL * c60, 0.0, SMALL * s60),
+            Vec3::new(c60, 0.0, s60),
+            Vec3::new(0.0, 1.0, 0.0),
+            (BIG + SMALL * c60) / c60,
+        ),
+        (
+            "equator at 60",
+            Point3::new((BIG + SMALL) * c60, (BIG + SMALL) * s60, 0.0),
+            Vec3::new(c60, s60, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            BIG + SMALL,
+        ),
+    ];
+    for pl in places() {
+        let tor = ring(&pl, doc);
+        let vt = volume(&tor);
+        for (name, p, n, t, r2) in cases {
+            for d in DEPTHS {
+                let blk = tangent_block(&pl, p, n, t, -d, doc);
+                let vb = volume(&blk);
+                let cap = lens(d, SMALL, r2);
+                let tag = format!("{} {name} {d:e}", pl.name);
+                let u = run(&tor, &blk, BooleanOp::Union, doc, &tag);
+                assert_eq!(solids(&u.body), 2, "{tag}");
+                assert!(findings(&u.body, doc, &tag).is_empty(), "{tag}");
+                scx_testkit::relations::valid(&u.body).unwrap_or_else(|e| panic!("{tag}: {e}"));
+                held(&u, volume(&u.body), vt + vb - cap, cap, &tag);
+                let s = run(&tor, &blk, BooleanOp::Subtract, doc, &tag);
+                assert_eq!(solids(&s.body), 1, "{tag}");
+                assert!(findings(&s.body, doc, &tag).is_empty(), "{tag}");
+                let v = volume(&s.body);
+                assert!((v - (vt - cap)).abs() <= cap + 1e-12 * vt, "{tag}: {v}");
+            }
+        }
+    }
+}
+
+/// The rim cases: the subtraction builds; the union's neck reaches the block's rim edge,
+/// past which the torus crosses the block's side face under the resolution, which a held
+/// touch would keep (the Full check's `ShellsTouch`, as for a ball's clipped weld): refused
+/// by name as that is (PF3939), where main built it with Full findings.
+#[test]
+fn a_torus_by_a_block_rim_edge_under_the_resolution_subtracts_and_refuses_the_union_by_name() {
+    let doc = Document::default();
+    for pl in places() {
+        let tor = ring(&pl, doc);
+        let vt = volume(&tor);
+        for off in [0.0, 3e-6, -3e-6] {
+            for d in DEPTHS {
+                let tag = format!("{} rim off {off:e} {d:e}", pl.name);
+                let blk = rim_block(&pl, BIG + SMALL - d, off, doc);
+                let cap = lens(d, SMALL, BIG + SMALL);
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let u = boolean(&tor, &blk, BooleanOp::Union, &mut cx);
+                assert!(
+                    matches!(
+                        u,
+                        Err(BooleanError::Refused(
+                            BooleanRefusal::ThinnerThanResolution { .. }
+                        ))
+                    ),
+                    "{tag}: {:?}",
+                    u.as_ref().map(|d| d.report.warnings.len())
+                );
+                let s = run(&tor, &blk, BooleanOp::Subtract, doc, &tag);
+                assert_eq!(solids(&s.body), 1, "{tag}");
+                assert!(findings(&s.body, doc, &tag).is_empty(), "{tag}");
+                let v = volume(&s.body);
+                assert!((v - vt).abs() <= cap + 1e-12 * vt, "{tag}: {v}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_ball_less_a_block_whose_rim_dips_under_the_resolution_by_its_seam_builds() {
+    let doc = Document::default();
+    for pl in places() {
+        let f = pl.frame(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let ball = sphere(&f, mm(BALL), &doc).unwrap().body;
+        let vball = volume(&ball);
+        for d in [3e-6, 1e-6, 1e-7] {
+            let tag = format!("{} ball rim {d:e}", pl.name);
+            let blk = rim_block(&pl, BALL - d, -3e-6, doc);
+            let cap = lens(d, BALL, BALL);
+            let s = run(&ball, &blk, BooleanOp::Subtract, doc, &tag);
+            assert_eq!(solids(&s.body), 1, "{tag}");
+            assert!(findings(&s.body, doc, &tag).is_empty(), "{tag}");
+            let v = volume(&s.body);
+            assert!((v - vball).abs() <= cap + 1e-12 * vball, "{tag}: {v}");
+        }
+    }
+}
