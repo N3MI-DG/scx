@@ -113637,12 +113637,13 @@ retries: none. slow-downs: none. sampled: no new site; RoomCross's sample arm (O
 - sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs: the pin's bar on the D's
   axis builds short of the swept set (above; volumes from the pin probe, truth by Pappus).
 
-## PF3141(a) as built (12-06, area-forms-thicken-2-1): the open box thickens, one wall per rim edge
+## PF3141(a) as built (12-06, area-forms-thicken-2-1): the open box thickens, its lip one ring face
 
 SolidCraft's committed Forms open box (a 40 mm box of one segment, top deleted, committed at
 0.02: five bicubic patches, 19 x 19 nets whose knots bunch at the corners, 5/12/8) was refused
 `TopologyChanges` on face 0 for -0.8 and on face 2 for +0.8. The pin builds both, 14/28/16, as
-SolidCraft's `forms_prototype::a_finished_open_box_thickens_into_a_closed_wall` expects.
+SolidCraft's `forms_prototype::a_finished_open_box_thickens_into_a_closed_wall` expects. scx now
+builds both as 11/24/16, with the lip as one flat ring face (rim walls below).
 
 Cause: the one-to-one proof (`sweep::Sweep::proved`) ran past its pairs (`PAIRS`, 1 << 15).
 Near a corner the knot spans are 0.00625 wide and the second partials change by about a third
@@ -113666,21 +113667,42 @@ wherever `R` is off. Pairs asked now (-0.8): 2 699 to 2 753 per side, 5 539 on t
 (+0.8): 1 875 to 1 881 per side, 3 651 on the bottom. `PAIRS` is unchanged and no constant is
 new: `BITS` is the largest exact width, asserted against the double's mantissa.
 
-Rim walls (`thicken::Read::cut`): a run of rim edges now breaks at every rim vertex that has one
-up direction (`smooth_up`), as well as where the wall changes. The box's four rim edges lie on
-one plane, so on main they made one planar ring wall (11/24/16). Now there is one wall face per
-rim edge, 14/28/16, as the pin's side walls (one per edge use) and as ruled 12-14 (rulings.md).
-Every other scx-offset test keeps its result; the full suite passes unchanged.
+Rim walls (`thicken::Read::cut`, unchanged from main): when adjacent rim edges' walls lie in one
+plane, they fold into one planar face. The box's rim is the loop at z = 20 and the sides' normals
+there are horizontal, so all four walls lie in that plane. The rim edges meet tangent at the
+rounded corners. That is the bent flange's flat end again: a planar rim with its normals in the
+plane and tangent rim vertices. So the lip is one flat ring face, 11/24/16, as main builds it with
+the proof's pairs lifted and as the sharp-cornered open box already gives. The pin builds one
+side wall per edge use, so it has four coplanar lip faces (14/28/16), and SolidCraft's test counts
+those. Its count moves to 11/24/16 with the ruling (rulings.md 12-14, "thicken rim walls, final",
+which supersedes the per-edge line). A first build of this slice broke the walls at every rim
+vertex with one up direction, to match the pin's 14. The review found that it also split the
+bent flange's flat ends (10/24/16 to 14/28/16, in `offset_thicken` and four `pf88_named`
+builds) and one wall of the sculpted sheet (9/19/12 to 10/20/12). It was taken out.
+
+Census (every `thicken` call in the scx-offset integration program, 910 tests, 415 calls on
+main and 416 on the branch; counts, planar faces, or refusal per call, main against branch): the
+only calls that change are the open box's. -0.8 was refused `TopologyChanges [0]` and is now
+11/24/16 with 1 plane; +0.8 now builds 11/24/16 with 1 plane (main's test stops at the -0.8
+refusal and never makes the +0.8 call). Every other call has the same counts, planar faces and
+refusals as main. Counts are now asserted in `offset_thicken::a_bent_flange_thickens_round_its_bend`
+(10/24/16), `offset_thicken::an_open_box_thickens_in_and_out` (11/24/16 both ways),
+`pf88_named::a_bent_sheet_thickened_past_its_bend_is_refused_naming_its_radius` (10/24/16, all
+four builds) and `thicken_sculpted::a_sculpted_refined_sheet_thickens_a_tenth_either_way`
+(9/19/12 both ways).
 
 Results:
 
-| case | main | branch | pin 1dd23931a8 |
-|---|---|---|---|
-| -0.8 | refused TopologyChanges [0] | 14/28/16, vol 3231.83814 | 14/28/16, vol 3231.85449 |
-| +0.8 | refused TopologyChanges [2] | 14/28/16, vol 3451.22245 | 14/28/16, vol 3451.24294 |
+| case | main | branch | pin 1dd23931a8 | truth |
+|---|---|---|---|---|
+| -0.8 | refused TopologyChanges [0] | 11/24/16, vol 3231.83815 | 14/28/16, vol 3231.85449 | 3231.855647 |
+| +0.8 | refused TopologyChanges [2] | 11/24/16, vol 3451.22246 | 14/28/16, vol 3451.24294 | 3451.241992 |
 
-Volumes differ from the pin by 5e-6 relative. Each offset side is within the aim of the true
-offset over about 4 000 mm^2.
+The truths are the normal-sweep integrals over the record's five patches, computed independently
+by the review. scx is 0.0175 (-0.8) and 0.0195 (+0.8) below them, about 5.4e-6 and 5.7e-6
+relative. The offset fits sit on one side of the true offset (row PF4045). The test asserts
+|v - truth| < 0.04, which is the aim (5e-6 mm) times the offset area (about 2 x 4 000 mm^2). The
+pin is within 1.2e-6 relative of the truth. Folding the lip does not change the volume.
 
 Left as on main (row PF3975): the source's patch-to-patch edges are near G1 only. Their normals
 agree at the ends and the middle, but are up to 2e-3 apart near the ends. The Full check
@@ -113688,21 +113710,24 @@ therefore finds 8 `EdgeOffFace` (6.8e-4 at -0.8, 1.5e-3 at +0.8), 8 `PcurveOffEd
 undecided `SsiRefused` near the corners, with class Solid. For -0.8 these findings are the same
 as main's with its cap lifted. Main refuses +0.8, so that side has no main result to compare.
 
-Cost (instructions:u, release, one P core, whole test process including the record read; pin:
-whole probe process including its STEP read, 0.22G):
+Cost (instructions:u, release, one P core, best of 3). The open box rows are op-only: a probe
+test that reads the record and thickens once, minus the same process that skips the thicken
+(14.7M). The suite rows are whole filtered runs of the integration program, one thread. Pin: its
+probe process, including its STEP read (0.22G).
 
 | case | main | branch | pin |
 |---|---|---|---|
-| -0.8 | 73.3G (refused) | 500.0G | 269.7G |
-| +0.8 | 195.1G (refused) | 432.8G | 265.2G |
-| scx-offset thicken_spline (16 tests) | 591.8G | 590.3G | - |
-| scx-offset offset_thicken (12 tests) | 414.80G | 414.88G | - |
-| scx-offset sheet (43 tests) | 451.34G | 452.73G | - |
+| -0.8 | 73.28G (refused) | 493.66G | 269.7G |
+| +0.8 | 195.09G (refused) | 426.47G | 265.2G |
+| scx-offset thicken_spline:: | 591.80G | 590.31G (-0.25%) | - |
+| scx-offset offset_thicken:: | 1.3555G | 1.3555G (0.00%) | - |
+| scx-offset thicken_sculpted:: | 6.551G | 6.556G (+0.09%) | - |
+| scx-offset pf88_named:: | 20.82G | 20.61G (-0.99%) | - |
 
 The aligned frame costs one more Bernstein jet per cell (`// perf:` at `Sweep::aligned`). It is
-paid back in fewer pairs: the other thicken suites move -0.3% to +0.3%. In the branch's -0.8
+paid back in fewer pairs: the thicken suites move -1.0% to +0.1%. In the branch's -0.8
 case the proof is 26% of cycles and the offset surfaces' fits (`offset::Source::fit`) are 53%.
-The gap to the pin (1.85x at -0.8, 1.63x at +0.8) is mostly those fits, which this slice does
+The gap to the pin (1.83x at -0.8, 1.61x at +0.8) is mostly those fits, which this slice does
 not touch (row PF4023).
 
 Tests:
@@ -113716,14 +113741,22 @@ Tests:
   map back, and the bit width.
 - `open_box_thicken::a_finished_open_box_thickens_into_a_closed_wall`: SolidCraft's test on its
   committed record (`tests/data/open_box_form.scx.txt`, 127 KB: five 19 x 19 nets, which cannot
-  be cut or derived from one another), -0.8 and +0.8, with counts, volumes and the PF3975 findings.
-- `open_box_thicken::a_band_of_tangent_sides_thickens_with_a_wall_per_rim_edge`: four rounded
-  sides made in the test and joined tangent, thickened -0.8 to 16/32/16 with 8 planar walls, the
-  closed-form volume and Full clean. Main gives 10/24/16. A flat bottom would add vertices that
+  be cut or derived from one another), -0.8 and +0.8. It asserts 11/24/16 with one planar
+  face (SolidCraft's test has 14/28/16; the count changed by the ruling), the volumes within
+  0.04 of the truths and the PF3975 findings.
+- `open_box_thicken::a_band_of_tangent_sides_thickens_with_one_ring_wall_per_rim`: four rounded
+  sides made in the test and joined tangent, thickened -0.8 to 10/24/16 with 2 planar ring walls
+  (as main), the closed-form volume and Full clean. The first build named it `..._with_a_wall_per_rim_edge`
+  (16/32/16); it was renamed when the walls folded again. A flat bottom would add vertices that
   mix a crease and smooth edges, which `thicken` refuses (`Corner`) on main and here (row
   PF4024).
+
+- Count asserts added to `offset_thicken::a_bent_flange_thickens_round_its_bend`,
+  `offset_thicken::an_open_box_thickens_in_and_out`,
+  `pf88_named::a_bent_sheet_thickened_past_its_bend_is_refused_naming_its_radius` and
+  `thicken_sculpted::a_sculpted_refined_sheet_thickens_a_tenth_either_way` (census above).
 
 No test was removed.
 
 Check lines: sampled: none. retries: none. slow-downs: one Bernstein jet more per sweep cell
-(thicken suites within +-0.3%). pin-shape: none. solidcore bugs: none.
+(thicken suites -1.0% to +0.1%). pin-shape: none. solidcore bugs: none.
