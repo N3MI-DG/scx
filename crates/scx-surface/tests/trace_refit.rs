@@ -558,3 +558,29 @@ fn a_kinked_inner_run_is_refitted_between_the_kept_pieces_derivatives() {
     let c = collapse_trace(&members, 1e-3, floor).unwrap().unwrap();
     assert!(largest_turn(space(&c.curves[0])) > 1.0);
 }
+
+/// PF3845 review: an analytic surface's box across its periodic cut is read as given, not
+/// split there. A cylinder's box running `4.5e-15` below `u = 0` (a rounding past the cut)
+/// reads the speed of the same box from `u = 0` within a part in a thousand; split at the
+/// cut, its sliver past the period's end was read on a net of no width, many times too fast
+/// (438 times on a rod's cylinder), and refits main accepted were refused.
+#[test]
+fn an_analytic_box_across_the_cut_by_a_rounding_reads_the_box_s_own_speed() {
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::trace_refit::image_speed;
+    let wall = Surface::Cylinder(
+        scx_surface::Cylinder::new(
+            Frame::WORLD,
+            scx_num::units::Length::from_mm(152.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let v = [-152.582_973_875, -152.582_791_525];
+    let from_cut = image_speed(&wall, [[0.0, 3.35e-4], v]).unwrap();
+    let across = image_speed(&wall, [[-4.5e-15, 3.35e-4], v]).unwrap();
+    assert!(
+        (across - from_cut).abs() <= 1e-3 * from_cut,
+        "{across} against {from_cut}"
+    );
+}

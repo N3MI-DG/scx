@@ -113668,3 +113668,74 @@ retries: none. slow-downs: plain -1e-11 rt +1.8% and u +2.1% (6386M -> 6503M, 62
 per C0 joint the check would fail, and one more continued enclosure where a pcurve box leaves
 the domain; the `// perf:` line in `compact.rs` is unchanged. sampled: none new (the refit's
 bounds are certified, as before). pin-shape: none. solidcore bugs: none new.
+
+## PF3845 fix round as built (12-14, thread-seam-fix-1): the re-proof's claims, the cut, the cost
+
+The 12-14 review found the geometry sound, but the joints step reaches 178 traces in 21 tests
+outside rod_into_thread. Three fixes, all in the compaction's bookkeeping; the joints step itself
+(`smooth_joints`) is unchanged.
+
+Item 1, the re-proof's claims. After a refit, `compact` proved each claim again by a gap search
+over the moved spans aimed at the bar (`Aim::near(bar)`), which ends as soon as its upper bound is
+under the bar. A joint that moved the curve `6e-9` therefore loosened the grooved target's pcurve
+claim from `2.4e-10` to `2.1e-6`, while the measured gap stayed `1.8e-10`.
+- `reproved` now aims the window searches at the source's claim (`Aim::near_at`: `Aim::near` with
+  its width no finer than `Aim::finest` at the curve's scale), so the claim is kept wherever the
+  moved spans are proved within it.
+- Beside the searches it takes the triangle bound: at one parameter the new pcurve image is within
+  the uv move's image bound (`img`) of the old one, the old within the source's claim of the old
+  curve, and that within `e` of the new curve. The claim is the smaller of the two, all certified.
+  Where a search does not end within the bar, the triangle bound stands alone if it is within it
+  (before, the branch was left as traced).
+- A crossing branch with no reading (`ToIntersection`, `read` none) no longer searches the curve
+  against each surface over the whole domain: its claim `d + e` already bounds the distance to
+  both surfaces (the true point lies on both), and the searched value was only a floor under it.
+  These two whole-domain searches per compacted branch were most of the added work (item 3).
+- Records, with the reviewed tests' traces logged (scx-blend torus_corner, hair_off_end, sc_size,
+  bands_cross, bands_past_end; 39 tests): 77 branches compacted, and every one of their 154
+  pcurve claims is the source's to the bit (none looser, none tighter). On the current main the
+  grooved target's traces reach no compaction at all (the reviewed branch costs main's there too,
+  below), so its records are main's.
+
+Item 2, the periodic cut. `image_speed` split every box crossing a periodic cut. An analytic
+surface's net is exact over any parameter box, so the split was not needed there, and a rounding
+sliver past the cut (`-4.5e-15` on a rod's cylinder) was read on a net of no width, up to 438 times
+too fast, which rejected refits main accepts. Only NURBS boxes are now split (their pieces past the
+cut are another copy); every other surface reads the box as given, as on main.
+
+Item 3, cost. instructions:u, best of 3, one pinned core (taskset), the scx test profile, both
+cpu lines summed, whole test programs, the same host, 12-14; main 254e0987df, the reviewed branch
+763395788f (the rebased ff36333570), the fix:
+
+| test | main | reviewed branch | fix | fix / main |
+|---|---|---|---|---|
+| grooved target, t_booleans | 770.47G | 770.27G | 770.25G | -0.0% |
+| torus_corner one_round_at_a_tenth | 224.74G | 264.17G | 214.66G | -4.5% |
+| torus_corner side rails apart | 166.93G | 230.08G | 157.57G | -5.6% |
+| sc_size rounds_up_to_the_radius | 70.36G | 70.48G | 69.53G | -1.2% |
+| hair_off_end | 44.64G | 44.83G | 44.80G | +0.4% |
+| api_cases bored part less its copy | 275.6M | 275.6M | 275.6M | +0.0% |
+
+The pin (1dd23931a8, release probe, one op per process, op minus load, best of 3, same core):
+the grooved target's 12 booleans (wedges 0-2, both orders, union and intersect) sum to 87.4G;
+the scx rows are whole test programs (test profile, volumes and checks included), so read the pin
+as scale only. The blend rows are scx test programs with no pin counterpart to run as written.
+The reviewer's larger figures (1242G -> 2024G and 46.8G -> 205.7G) were unpinned on another host;
+on one host the reviewed branch costs the same as main on the grooved target and up to 38% more on
+the torus corner, and the fix ends at or under main everywhere (hair_off_end +0.4%, noise).
+
+Item 4. The 4 plain -1e-11 rows go from 2 to 4 findings: the joints step turns the knee's C0 kink
+into a smooth tight bend, which the check reads as the knee's Radius/Sharp (the per-span record,
+K1); PF3855 clears the rest.
+
+Tests:
+- `scx-ssi` `compact::tests::the_re_proof_searches_only_the_refitted_windows`: the windows are
+  searched aimed at the claim (the whole domain at the bar); a move under the searches' answer
+  gives the grown claim; a search that does not end within the bar leaves the grown claim.
+- `scx-surface` `trace_refit::an_analytic_box_across_the_cut_by_a_rounding_reads_the_box_s_own_speed`:
+  a cylinder's box `4.5e-15` past its cut reads the speed of the box from the cut within 1e-3
+  (the split read 77 against 1.35).
+- The slice's tests pass unchanged. No test removed.
+
+retries: none. slow-downs: none (every measured test at or under main; hair_off_end +0.4%,
+noise). sampled: none. pin-shape: none. solidcore bugs: none.

@@ -345,25 +345,32 @@ fn collapse_family(
 /// ([`partial_bounds_continued`]) of a NURBS surface, or of any other surface's exact net
 /// over the box ([`Surface::to_nurbs`], on the same parameters: its rounding is a few units
 /// in the last place, taken by one more [`up`]); `None` where the net or its partials are not proved there.
-/// A box of no width along a side is read as one of the least width past it. Along a
-/// periodic direction ([`Surface::domain`]) a box across the cut, or on another copy, is read
-/// copy for copy, and a NURBS surface past a bounded end on its end pieces continued, as the
-/// surface is evaluated there (PF3845: a trace's pcurve on a thread's wall dips `4e-8` past
-/// the wall's start, where the rod's rim lies on it): the bound holds at every point of the
-/// box. A NURBS surface closes across its cut only to its rounding scale
-/// ([`scx_nurbs_surface::NurbsSurface::with_period`]), so a distance this speed reads across
-/// the cut may be short of the points' by that scale.
+/// A box of no width along a side is read as one of the least width past it. A NURBS surface
+/// is read as it is evaluated past its domain: along a periodic direction
+/// ([`Surface::domain`]) copy for copy (a box across the cut in two parts, each read on the
+/// surface's own pieces there), and past a bounded end on its end
+/// pieces continued (PF3845: a trace's pcurve on a thread's wall dips `4e-8` past the wall's
+/// start, where the rod's rim lies on it): the bound holds at every point of the box. Any
+/// other surface's net is exact over the box as given, across a cut too (its closed form is
+/// evaluated at every parameter), so its box is not split: a part of a few units in the last
+/// place past the cut would be read on a net over a box of no width, many times too fast
+/// (a cylinder's by up to 438 times). A NURBS surface closes across its
+/// cut only to its rounding scale ([`scx_nurbs_surface::NurbsSurface::with_period`]), so a
+/// distance this speed reads across the cut may be short of the points' by that scale.
 #[must_use]
 pub fn image_speed(s: &Surface, [u, v]: [[f64; 2]; 2]) -> Option<f64> {
     let wide = |[lo, hi]: [f64; 2]| [lo, if hi > lo { hi } else { lo.next_up() }];
     let ([u0, u1], [v0, v1]) = (wide(u), wide(v));
+    if !matches!(s, Surface::Nurbs(_)) {
+        return speed_over(s, [[u0, u1], [v0, v1]]);
+    }
     let d = s.domain();
     let parts =
         |d: ParamDomain, lo: f64, hi: f64| d.wrapped(lo, hi).unwrap_or_else(|| vec![(lo, hi)]);
     let mut out = 0.0_f64;
     for &(ua, ub) in &parts(d.u, u0, u1) {
         for &(va, vb) in &parts(d.v, v0, v1) {
-            out = out.max(speed_over(s, [[ua, ub], [va, vb]])?);
+            out = out.max(speed_over(s, [wide([ua, ub]), wide([va, vb])])?);
         }
     }
     Some(out)

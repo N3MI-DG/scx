@@ -28,12 +28,13 @@
 //! the bit, so the branch's [`Ends`](super::traced::Ends), nodes and seams are unchanged.
 //!
 //! **The certificate.** Each pcurve's image against the curve and the curve against each
-//! surface are proved again on the new curves by the certified gap searches, within the bar,
-//! or the branch is left as traced. Only the windows are searched (SD284): outside them every
-//! member is its source to the bit, where the source's claims still hold. A crossing's claim
-//! is of the intersection, which no gap search proves: the true point the old curve was within
-//! `d` of is within `d + e` of the new one (the triangle inequality), never less than the
-//! re-proved gap.
+//! surface are proved again on the new curves by the certified gap searches, aimed at the
+//! source's claim, or bounded by that claim grown by the members' moves (the triangle
+//! inequality), whichever is less, within the bar, or the branch is left as traced. Only the
+//! windows are searched (SD284): outside them every member is its source to the bit, where the
+//! source's claims still hold. A crossing's claim is of the intersection, which no gap search
+//! proves: the true point the old curve was within `d` of is within `d + e` of the new one
+//! (the triangle inequality), and so is each surface.
 //!
 //! A branch is left as it is where a pcurve is not a B-spline on the 3D curve's knots (a
 //! closed-form chart inverse, a fitted side), a member is rational, no window is refitted
@@ -185,7 +186,7 @@ fn compact(
     else {
         return None;
     };
-    let [e, _, _] = *out.bounds.as_slice() else {
+    let [e, img_a, img_b] = *out.bounds.as_slice() else {
         return None;
     };
     let curve = Curve::Nurbs(Arc::new(c.clone()));
@@ -194,8 +195,9 @@ fn compact(
         Curve2::Nurbs(Arc::new(ub.clone())),
     ];
     // The bounds proved again on the refitted curves (12-09 ruling): each pcurve's image against
-    // the curve, and the curve against each surface, by the certified gap search to the bar's
-    // near width. A search that does not end within the bar leaves the branch as traced.
+    // the curve, and the curve against each surface, by the certified gap search aimed at the
+    // source's claim, or by the claim grown by the moves (below). A bound that does not end
+    // within the bar leaves the branch as traced.
     //
     // Only the windows are searched (SD284), soundly: each of the four gaps is the supremum
     // over the parameter of a distance that reads the members at that one parameter and the
@@ -210,18 +212,29 @@ fn compact(
     // and the search over the windows. Where the claim is past the bar (or not a number) only a
     // search can bring the bound under it, and the whole domain is searched, as before.
     let windows = merged(&out.over);
+    // the largest coordinate the searches read: the curve's
+    let scale = c
+        .points()
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
     let proved = |gap: Result<Bracket, GapError>| -> Option<f64> {
         let g = gap.ok()?.upper();
         (g <= bar).then_some(g)
     };
-    let aim = Aim::near(bar);
+    // Each pcurve's image against the curve, beside the searches, by the triangle inequality:
+    // at one parameter the new image is within the image bound of the old one (`img`, the
+    // uv move through the surface's speed), the old image within the source's claim of the old
+    // curve, and that within `e` of the new curve (12-14 review: a joint's move of `6e-9`
+    // re-proved by a search aimed at the bar alone loosened a `2.4e-10` claim to `2.1e-6`).
     let on_a = reproved(
         r(cert.on_surface[0]),
         read.map(|x| x.on_surface[0].mm()),
+        up(e + img_a),
         &windows,
         &dom,
-        bar,
-        |o| {
+        [bar, scale],
+        |o, aim| {
             proved(pcurve_edge_gap(
                 a,
                 &pcurves[0],
@@ -236,10 +249,11 @@ fn compact(
     let on_b = reproved(
         r(cert.on_surface[1]),
         read.map(|x| x.on_surface[1].mm()),
+        up(e + img_b),
         &windows,
         &dom,
-        bar,
-        |o| {
+        [bar, scale],
+        |o, aim| {
             proved(pcurve_edge_gap(
                 b,
                 &pcurves[1],
@@ -251,14 +265,37 @@ fn compact(
             ))
         },
     )?;
+    // The curve against each surface: within `e` more than the source was (the triangle
+    // inequality), beside the searches. A crossing's claim with no reading needs neither: the
+    // true point lies on both surfaces, so the claim `d + e` below already bounds the curve's
+    // distance from each (12-14 review: two searches over the whole domain per branch, where
+    // the claim is past the bar, for a bound nothing reads).
     let held_to = cert.curve.to_surfaces().mm();
     let read_to = read.map(|x| x.curve.mm());
-    let to_a = reproved(held_to, read_to, &windows, &dom, bar, |o| {
-        proved(curve_surface_gap(&curve, o, a, aim, budget, stop))
-    })?;
-    let to_b = reproved(held_to, read_to, &windows, &dom, bar, |o| {
-        proved(curve_surface_gap(&curve, o, b, aim, budget, stop))
-    })?;
+    let (to_a, to_b) = if matches!(cert.curve, CurveBound::ToIntersection(_)) && read.is_none() {
+        let tri = up(held_to + e);
+        ((tri, None), (tri, None))
+    } else {
+        let to_a = reproved(
+            held_to,
+            read_to,
+            e,
+            &windows,
+            &dom,
+            [bar, scale],
+            |o, aim| proved(curve_surface_gap(&curve, o, a, aim, budget, stop)),
+        )?;
+        let to_b = reproved(
+            held_to,
+            read_to,
+            e,
+            &windows,
+            &dom,
+            [bar, scale],
+            |o, aim| proved(curve_surface_gap(&curve, o, b, aim, budget, stop)),
+        )?;
+        (to_a, to_b)
+    };
     let to_surfaces = to_a.0.max(to_b.0);
     // A crossing's claim is of the intersection, which no gap search proves: the true point
     // the old curve was within `d` of is within `d + e` of the compacted one (it moved at
@@ -335,31 +372,46 @@ fn merged(over: &[[f64; 2]]) -> Vec<Extent1d> {
 }
 
 /// A gap's bound over the whole domain `dom` from the `held` claim of the source and `gap`
-/// (a proved search within the bar over a range, `None` otherwise) over each of `windows`,
-/// where alone the curves may differ from their sources: the larger of `held` and those
-/// (the argument at the call). Where `held` is past `bar` (or NaN), `gap` over `dom`.
+/// (a proved search within the bar over a range to an aim, `None` otherwise) over each of
+/// `windows`, where alone the curves may differ from their sources: the larger of `held` and
+/// those (the argument at the call), or `held + moved` where that is less, `moved` what the
+/// gap can have grown by at one parameter (the triangle inequality: the members' moves). The
+/// windows are searched aimed at `held` (the source's claim is kept where they are proved
+/// within it); where a search does not end within the bar, `held + moved` stands alone if it
+/// is within the bar. Where `held` is past `bar` (or NaN), `gap` over `dom`, aimed at the bar.
 ///
 /// With `read`, what the pin's span test read of the source where the march's sampled arm
 /// took its spans (row PF3824, `Certificate::read`): it decides in place of `held`, and the
-/// second answer is it carried alike (the larger of it and the windows' searches, or the
-/// search over `dom`).
+/// second answer is it carried alike (the larger of it and the windows' searches, or it
+/// with `moved`, or the search over `dom`).
 fn reproved(
     held: f64,
     read: Option<f64>,
+    moved: f64,
     windows: &[Extent1d],
     dom: &Extent1d,
-    bar: f64,
-    mut gap: impl FnMut(&Extent1d) -> Option<f64>,
+    [bar, scale]: [f64; 2],
+    mut gap: impl FnMut(&Extent1d, Aim) -> Option<f64>,
 ) -> Option<(f64, Option<f64>)> {
     let judged = read.unwrap_or(held);
     if judged.is_nan() || judged > bar {
-        let g = gap(dom)?;
+        let g = gap(dom, Aim::near(bar))?;
         return Some((g, read.map(|_| g)));
     }
+    let grown = |x: f64| up(x + moved);
+    // (a claim of zero is never decided by a search aimed at it: the bar's aim then; nor one
+    // finer than the search's own resolution at the curve's scale)
+    let aim = Aim::near_at(if judged > 0.0 { judged } else { bar }, scale);
     let w = windows
         .iter()
-        .try_fold(0.0_f64, |m, w| Some(m.max(gap(w)?)))?;
-    Some((held.max(w), read.map(|x| x.max(w))))
+        .try_fold(0.0_f64, |m, w| Some(m.max(gap(w, aim)?)));
+    match w {
+        Some(w) => Some((
+            held.max(w).min(grown(held)),
+            read.map(|x| x.max(w).min(grown(x))),
+        )),
+        None => (grown(judged) <= bar).then(|| (grown(held), read.map(grown))),
+    }
 }
 
 /// Whether `c`, over each of the parameter ranges `over`, lies in one of `balls`: every control
@@ -411,7 +463,7 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_nurbs::short_runs::short_run;
+    use scx_nurbs::short_runs::{short_run, up};
     use scx_nurbs::{Approach, KnotVector, NurbsCurve};
     use scx_surface::{Plane, Surface};
 
@@ -421,6 +473,7 @@ mod tests {
     use super::super::traced::{Branch, Certificate, CurveBound, End, Ends, OnSurface, Rim};
     use super::{SHORT_SHARE, compact, compacted, merged, reproved};
     use scx_curve::{Curve, unsmooth_corners};
+    use scx_surface::Aim;
 
     /// A cubic on `[0, 1]` along `ends` (a straight line), with double knots at `at` as the
     /// march writes them between its Hermite steps.
@@ -651,11 +704,13 @@ mod tests {
     }
 
     /// The re-proof searches only the refitted windows (SD284), overlapping or meeting windows
-    /// joined, and takes the larger of the source's claim and those searches; a claim past the
-    /// bar (or NaN) is searched again over the whole domain; a window that does not prove
-    /// within the bar leaves the bound unproved. On a branch, a pcurve claim looser than its
-    /// re-proof is what the refitted branch carries, and a 3D curve's claim past the bar is
-    /// searched again over the domain (the branch is still refitted, its claim grown).
+    /// joined, aimed at the source's claim, and takes the larger of the claim and those
+    /// searches, or the claim grown by the members' move where that is less (the triangle
+    /// inequality); a claim past the bar (or NaN) is searched again over the whole domain,
+    /// aimed at the bar; a window that does not prove within the bar leaves the grown claim,
+    /// or the bound unproved where that is past the bar. On a branch, a pcurve claim looser
+    /// than its re-proof is what the refitted branch carries, and a 3D curve's claim past the
+    /// bar is searched again over the domain (the branch is still refitted, its claim grown).
     #[test]
     fn the_re_proof_searches_only_the_refitted_windows() {
         let ivl = |lo, hi| Extent1d::new(lo, hi).unwrap();
@@ -663,34 +718,57 @@ mod tests {
         assert_eq!(windows, vec![ivl(0.0, 0.2), ivl(0.7, 1.0)]);
         let dom = ivl(0.0, 1.0);
         let mut asked = Vec::new();
-        let mut gap = |o: &Extent1d| {
-            asked.push(*o);
+        let mut gap = |o: &Extent1d, aim: Aim| {
+            asked.push((*o, aim));
             Some(o.max() * 1e-6)
         };
-        let re = |h, r, gap: &mut dyn FnMut(&Extent1d) -> Option<f64>| {
-            reproved(h, r, &windows, &dom, 1e-5, gap)
+        let (bar, scale) = (1e-5, 1.0);
+        let re = |h, r, m, gap: &mut dyn FnMut(&Extent1d, Aim) -> Option<f64>| {
+            reproved(h, r, m, &windows, &dom, [bar, scale], gap)
         };
-        assert_eq!(re(5e-7, None, &mut gap), Some((1e-6, None)));
-        assert_eq!(re(3e-6, None, &mut gap), Some((3e-6, None)));
-        assert_eq!(re(2e-5, None, &mut gap), Some((1e-6, None)));
-        assert_eq!(re(f64::NAN, None, &mut gap), Some((1e-6, None)));
+        // (a move past the bar: the searches decide)
+        assert_eq!(re(5e-7, None, 1.0, &mut gap), Some((1e-6, None)));
+        assert_eq!(re(3e-6, None, 1.0, &mut gap), Some((3e-6, None)));
+        assert_eq!(re(2e-5, None, 1.0, &mut gap), Some((1e-6, None)));
+        assert_eq!(re(f64::NAN, None, 1.0, &mut gap), Some((1e-6, None)));
         // row PF3824: a source recorded past the bar whose spans the pin's test read within it
         // is judged by the reading (only the windows searched), each carried alike; one read
         // past it too is searched whole
-        assert_eq!(re(2e-5, Some(5e-7), &mut gap), Some((2e-5, Some(1e-6))));
-        assert_eq!(re(2e-5, Some(3e-5), &mut gap), Some((1e-6, Some(1e-6))));
+        assert_eq!(
+            re(2e-5, Some(5e-7), 1.0, &mut gap),
+            Some((2e-5, Some(1e-6)))
+        );
+        assert_eq!(
+            re(2e-5, Some(3e-5), 1.0, &mut gap),
+            Some((1e-6, Some(1e-6)))
+        );
+        let held = |h: f64| Aim::near_at(h, scale);
+        let whole = Aim::near(bar);
         assert_eq!(
             asked,
             [
-                windows.clone(),
-                windows.clone(),
-                vec![dom, dom],
-                windows.clone(),
-                vec![dom]
+                windows.iter().map(|&w| (w, held(5e-7))).collect::<Vec<_>>(),
+                windows.iter().map(|&w| (w, held(3e-6))).collect(),
+                vec![(dom, whole), (dom, whole)],
+                windows.iter().map(|&w| (w, held(5e-7))).collect(),
+                vec![(dom, whole)]
             ]
             .concat()
         );
-        assert_eq!(re(5e-7, None, &mut |_| None), None);
+        assert_eq!(re(5e-7, None, 1.0, &mut |_, _| None), None);
+        // PF3845 review: a move under the searches' answer bounds the gap tighter, the claim
+        // grown by it; a search that does not end within the bar leaves the grown claim; a
+        // claim past the bar is searched whatever the move
+        let mut gap = |o: &Extent1d, _: Aim| Some(o.max() * 1e-6);
+        assert_eq!(
+            re(5e-7, None, 1e-7, &mut gap),
+            Some((up(5e-7 + 1e-7), None))
+        );
+        assert_eq!(
+            re(5e-7, Some(2e-7), 1e-7, &mut |_, _| None),
+            Some((up(5e-7 + 1e-7), Some(up(2e-7 + 1e-7))))
+        );
+        assert_eq!(re(2e-5, None, 0.0, &mut gap), Some((1e-6, None)));
 
         let [a, b] = planes();
         let steps = [2e-6, 5e-6, 1.1e-5, 0.3, 0.6, 1.0 - 1.1e-5, 1.0 - 4e-6];
