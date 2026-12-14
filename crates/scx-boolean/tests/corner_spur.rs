@@ -14,6 +14,13 @@
 //! The union is one solid: the two prisms' outlines united, 1 high, judged against the
 //! areas in closed form (the outlines are convex, so their overlap is one polygon clipped
 //! by the other's sides). Both ways round, in place and turned and moved.
+//!
+//! PF4210: the difference both ways round and the intersection both ways round, with the
+//! vertex standing under the side by 0.1 and 0.9 of the resolution, left the wedge's edges
+//! with one face (`Defect(Build)`). The wedge is gone from the triangle: the intersection
+//! loses it, the difference the other way round gains it, and the difference the
+//! triangle's way is the closed form; each judged against the closed form within the
+//! recorded bound, which holds the wedge's volume.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -48,7 +55,12 @@ fn triangle() -> Vec<[f64; 2]> {
 /// then up at 0.0035 (less steep than the triangle's side, 0.00375, so the side stands over
 /// it, 4.71e-6 at the vertex) for 10, then up to y = 1 and back.
 fn other() -> Vec<[f64; 2]> {
-    let x1 = CORNER + ALONG;
+    other_at(ALONG)
+}
+
+/// [`other`] with its vertex `along` past the triangle's corner.
+fn other_at(along: f64) -> Vec<[f64; 2]> {
+    let x1 = CORNER + along;
     vec![
         [-400.0, 0.0],
         [x1, 0.0],
@@ -58,7 +70,7 @@ fn other() -> Vec<[f64; 2]> {
     ]
 }
 
-fn area(p: &[[f64; 2]]) -> f64 {
+pub(crate) fn area(p: &[[f64; 2]]) -> f64 {
     let n = p.len();
     0.5 * (0..n)
         .map(|i| {
@@ -69,7 +81,7 @@ fn area(p: &[[f64; 2]]) -> f64 {
 }
 
 /// `p` clipped by the convex counter-clockwise polygon `by` (Sutherland-Hodgman).
-fn clipped(p: &[[f64; 2]], by: &[[f64; 2]]) -> Vec<[f64; 2]> {
+pub(crate) fn clipped(p: &[[f64; 2]], by: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let mut out = p.to_vec();
     for i in 0..by.len() {
         let (a, b) = (by[i], by[(i + 1) % by.len()]);
@@ -99,7 +111,7 @@ fn turned(v: Vec3) -> Vec3 {
 }
 
 /// The prism of `outline` over z -1..0, its frame turned and moved when `moved`.
-fn prism(outline: &[[f64; 2]], moved: bool) -> Brep {
+pub(crate) fn prism(outline: &[[f64; 2]], moved: bool) -> Brep {
     let doc = Document::default();
     let n = outline.len();
     let segs = (0..n)
@@ -163,6 +175,72 @@ fn a_corner_sliver_folded_onto_another_base_is_removed_and_the_union_built() {
             let r =
                 scx_check::check(&done.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
             assert!(r.is_clean(), "{what}: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn a_corner_wedge_under_the_resolution_is_gone_from_the_differences_and_the_intersection() {
+    let zone = Document::default().resolution().zone().mm();
+    let t = triangle();
+    for f in [0.1, 0.9] {
+        // the vertex stands under the triangle's side by `f` of the resolution
+        let along = f * zone / (1.5 / 400.0);
+        let o = other_at(along);
+        let over = area(&clipped(&t, &o));
+        // the triangle's corner from its tip to the vertex, 1 deep
+        let wedge = 0.5 * along * f * zone;
+        for moved in [false, true] {
+            let (a, b) = (prism(&t, moved), prism(&o, moved));
+            for (x, y, op, want, way) in [
+                (
+                    &a,
+                    &b,
+                    BooleanOp::Subtract,
+                    area(&t) - over,
+                    "triangle less",
+                ),
+                (
+                    &b,
+                    &a,
+                    BooleanOp::Subtract,
+                    area(&o) - over,
+                    "less the triangle",
+                ),
+                (&a, &b, BooleanOp::Intersect, over, "triangle and"),
+                (&b, &a, BooleanOp::Intersect, over, "and the triangle"),
+            ] {
+                let what = format!("{way}, f {f}, moved {moved}");
+                let doc = Document::default();
+                let done = boolean_with(
+                    x,
+                    y,
+                    op,
+                    MergeFaces::AcrossOperandEdges,
+                    &mut PlainCx::new().cx(&doc),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let solids = done.body.regions().filter(|r| r.is_solid()).count();
+                assert_eq!(solids, 1, "{what}: one solid");
+                let got = scx_mass::volume(
+                    &done.body,
+                    RelAccuracy::new(1e-12).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .value;
+                crate::x::removal_recorded(&done, wedge, &what);
+                let bound: f64 = done.body.removed().iter().map(|r| r.bound).sum();
+                assert!(
+                    (got - want).abs() <= bound + 1e-9 * want,
+                    "{what}: volume {got}, want {want}, bound {bound}"
+                );
+                let r = scx_check::check(&done.body, &mut PlainCx::new().cx(&doc), Scope::Full)
+                    .unwrap();
+                assert!(r.is_clean(), "{what}: {r:?}");
+            }
         }
     }
 }

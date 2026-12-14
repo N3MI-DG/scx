@@ -634,6 +634,27 @@ impl Index {
         }
     }
 
+    /// Indexes the merged point numbered `i`, already indexed, on `side`'s edge `edge` at `t`
+    /// too, and on the faces that edge bounds that it was not on.
+    fn add_edge(&mut self, i: usize, side: Side, edge: EdgeId, t: f64) {
+        let k = usize::from(side == Side::B);
+        let (Some(faces), Some(edges), Some((_, of_edge))) = (
+            self.faces.get_mut(k),
+            self.edges.get_mut(k),
+            self.bounds.get(k),
+        ) else {
+            return;
+        };
+        edges.entry(edge).or_default().push((t, i));
+        for &f in of_edge.get(&edge).into_iter().flatten() {
+            let held = faces.entry(f).or_default();
+            if held.binary_search(&i).is_err() {
+                let at = held.partition_point(|&x| x < i);
+                held.insert(at, i);
+            }
+        }
+    }
+
     /// The points on the edge `ed` of `side`, each with its parameter: inside it, then at its
     /// ends.
     fn along(&self, side: Side, ed: Edge<'_>, interval: &Extent1d) -> Vec<(f64, usize)> {
@@ -6022,12 +6043,12 @@ fn pairs(
         // ruling runs the wall's whole box, a cap's band-end line crosses its rim inside the
         // box): where each rim crosses the ruling.
         // perf: one closed-form curve-plane crossing per rim edge per band-end line.
-        let mut band_rims: Vec<Point3> = Vec::new();
+        let mut band_rims: Vec<RimCrossing> = Vec::new();
         if banded && planes {
             for (c, _) in found_here.curves.iter().filter(|(c, _)| is_ruling(c)) {
                 band_rims.extend(plane_rulings([face_a, face_b], c, res, budget, stop)?);
             }
-            rulings.extend(band_rims.iter().copied());
+            rulings.extend(band_rims.iter().map(|r| r.at));
         }
         let shared: Vec<SharedRegion> = found_here
             .coincident
@@ -6132,12 +6153,42 @@ fn pairs(
         // stage 2's (inside the band the rim crosses the other face at no determined place,
         // [`analytic::in_band`]): each crossing is a merged point of its own, as an open end
         // on a rim is ([`edge_end`]), so the band-end line is cut there (PF3261, PF3262).
-        for &q in &band_rims {
+        for rc in &band_rims {
+            let q = rc.at;
             let points = [found.points.as_slice(), added.as_slice()];
-            if near
+            if let Some(i) = near
                 .iter()
-                .any(|&i| merged(points, i).is_some_and(|m| m.at.distance(q) <= reach + m.gap))
+                .copied()
+                .find(|&i| merged(points, i).is_some_and(|m| m.at.distance(q) <= reach + m.gap))
             {
+                // The point that holds the crossing stands for this rim's crossing too: a
+                // point this stage made (at the other face's rim crossing, [`edge_end`]) is
+                // put on this rim as well, so both rims are cut at the band's end (PF4211: a
+                // crack's two walls, each rim leaving the other wall at one place, the point
+                // made on one rim and the other wall's face, the other rim 7.7e-18 past the
+                // reach; the piece read along that rim had no piece of the rim between its
+                // ends: `UndecidedSpan` before the point was cut, `Defect(Piece)` after).
+                if let Some(m) = i
+                    .checked_sub(found.points.len())
+                    .and_then(|j| added.get_mut(j))
+                {
+                    let k = usize::from(rc.side == Side::B);
+                    if let Some(on) = m.on.get_mut(k)
+                        && !on.iter().any(|o| match *o {
+                            On::Edge { edge, .. } => edge == rc.edge,
+                            On::Vertex(_) => true,
+                            On::Face { .. } => false,
+                        })
+                    {
+                        on.push(On::Edge {
+                            edge: rc.edge,
+                            t: rc.t,
+                        });
+                        on.sort_by_key(On::key);
+                        m.gap = m.gap.max(m.at.distance(q));
+                        ix.add_edge(i, rc.side, rc.edge, rc.t);
+                    }
+                }
                 continue;
             }
             let Some(end) = edge_end(
@@ -9649,6 +9700,19 @@ fn mouth_ends(
     Ok(out)
 }
 
+/// A rim edge's crossing of a plane band's band-end line ([`plane_rulings`]).
+#[derive(Debug, Clone, Copy)]
+struct RimCrossing {
+    /// The crossing.
+    at: Point3,
+    /// The rim's side.
+    side: Side,
+    /// The rim edge.
+    edge: EdgeId,
+    /// Its parameter there.
+    t: f64,
+}
+
 /// Where the rims of two plane faces cross `c`, a band-end line of the band about their
 /// shallow crossing (PF3261, PF3262): each rim edge against the plane through the line square
 /// to its face, in closed form (the line stands within its `near` of each face, so the
@@ -9663,7 +9727,7 @@ fn plane_rulings(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Point3>, BooleanError> {
+) -> Result<Vec<RimCrossing>, BooleanError> {
     let Curve::Line(line) = &c.curve else {
         return Ok(Vec::new());
     };
@@ -9702,8 +9766,13 @@ fn plane_rulings(
                         crate::error::NurbsSite::EdgeSurface,
                     )
                 })?;
-            out.extend(hits.iter().filter_map(|h| match h {
-                scx_surface::CurveSurfaceHit::Point { point, .. } => Some(*point),
+            out.extend(hits.iter().filter_map(|h| match *h {
+                scx_surface::CurveSurfaceHit::Point { point, t, .. } => Some(RimCrossing {
+                    at: point,
+                    side,
+                    edge: ed.id(),
+                    t,
+                }),
                 scx_surface::CurveSurfaceHit::Overlap { .. } => None,
             }));
         }

@@ -10,6 +10,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
+use super::super::pieces::{CellStore, SideId};
 use super::super::plane::{NotOneCurve, boundary_plane, one_curve};
 use super::super::{CurveBound, End, Ends, Rim};
 use super::{run, zone};
@@ -63,6 +64,7 @@ fn plane(pair: &[(Surface, Extent2d); 2]) -> Option<super::super::Traced> {
         [ae, be],
         zone().mm(),
         false,
+        None,
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -582,4 +584,39 @@ fn rims_that_touch_unproved_give_the_touch_owing() {
         assert!(dist([p.x, p.y, p.z], [0.0, 0.45, 0.0]) < 1e-6, "{p:?}");
         assert_eq!(t.owed, Some(scx_num::cert::Owed::BoundaryPlaneMeetings));
     }
+}
+
+/// A net's cut to its clip, kept for later pairs on the same surface over the same clip (row
+/// PF4238), gives the answer of a cut made afresh: two bands cut by their clips (the halving
+/// cut of `booleans/1140`), asked three times in each order on one store, one cut kept a band.
+#[test]
+fn kept_cuts_give_the_answer_of_cuts_made_afresh() {
+    let half = Extent2d::from_bounds(0.25, 0.0, 0.75, 0.5).unwrap();
+    let (up, _) = band([0.0, 0.5, 1.0], 0.0, None);
+    let (down, _) = band([0.0, -0.5, -1.0], 0.0, None);
+    let ids = [0, 1].map(|at| SideId { at, frame: [0; 3] });
+    let mut store = CellStore::default();
+    for swap in [false, true, false, true, false, true] {
+        let (s, k) = if swap {
+            ([&down, &up], [ids[1], ids[0]])
+        } else {
+            ([&up, &down], ids)
+        };
+        let ask = |keep| {
+            boundary_plane(
+                s,
+                [&half, &half],
+                zone().mm(),
+                swap,
+                keep,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        let fresh = ask(None);
+        assert!(fresh.is_some());
+        assert_eq!(ask(Some((&mut store, k))), fresh);
+    }
+    assert_eq!(store.cuts.len(), 2);
 }

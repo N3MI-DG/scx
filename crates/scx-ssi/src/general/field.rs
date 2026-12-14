@@ -325,20 +325,14 @@ fn drop_bound(form: &Implicit, bbox: &Extent3d, delta: f64, tol: f64) -> Option<
     Some(up(l * d))
 }
 
-/// Whether the piece of `s` over `uv` (box `bbox`) is proved more than `tol` from the zero
-/// set of `form` by the sign of the field (module docs). `false` is "not proved".
-pub(crate) fn apart(
-    form: &Implicit,
-    s: &Surface,
-    uv: &Extent2d,
-    bbox: &Extent3d,
-    tol: f64,
-) -> bool {
+/// Whether the piece whose net is `net` ([`Net::of`] of its surface over its uv; box `bbox`)
+/// is proved more than `tol` from the zero set of `form` by the sign of the field (module
+/// docs). `false` is "not proved".
+pub(crate) fn apart(form: &Implicit, net: &Net, bbox: &Extent3d, tol: f64) -> bool {
     let proved = || -> Option<bool> {
-        let net = Net::of(s, uv)?;
-        let g = form.field(&net)?;
+        let g = form.field(net)?;
         let wk = net.weight_power(form.degree())?;
-        let b = bounds(form, bbox, &net, tol)?;
+        let b = bounds(form, bbox, net, tol)?;
         Some(signed_past(&g, &wk, b.drop))
     };
     proved().unwrap_or(false)
