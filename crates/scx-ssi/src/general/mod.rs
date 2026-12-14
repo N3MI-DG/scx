@@ -229,10 +229,12 @@ impl March {
     pub const PROVED: Self = Self(Rule::CERTIFIED);
 
     /// The pin's sampled march (`SurfaceIntersector::trace_curve`, no span proved), for the
-    /// sampled arm of the caller's fork that holds `lic`.
+    /// sampled arm of the caller's fork that holds `lic`. Its answer is only read, never
+    /// written into a body: the branches are left as traced, not compacted (the pin collapses
+    /// a trace's short spans where it writes the edge use, not in its intersector).
     #[must_use]
     pub const fn sampled(lic: &scx_num::cert::Licence<'_>) -> Self {
-        Self(Rule::sampled(lic))
+        Self(Rule::queried(lic))
     }
 
     /// Whether spans are taken by the pin's samples.
@@ -763,17 +765,22 @@ fn moved(
     };
     // Each branch's runs of short spans collapsed where it is finished, before any consumer
     // writes it (PF2150, `compact`).
+    // An answer only read is left as traced (`Rule::queried`).
     let bar = within.mm().min(res.approx().mm());
     let need = refuses_loose.then_some(within.mm());
+    let compacted = |t: Traced, s: [&Surface; 2], budget: &mut Budget| {
+        if rule.compacts() {
+            compact::compacted(t, s, bar, need, budget, stop)
+        } else {
+            t
+        }
+    };
     if let Some((l, la, lb)) = local {
         let (t, owed) = here(&la, &lb).map_err(|e| l.error(e))?;
-        Ok((
-            l.traced(compact::compacted(t, [&la, &lb], bar, need, budget, stop))?,
-            owed,
-        ))
+        Ok((l.traced(compacted(t, [&la, &lb], budget))?, owed))
     } else {
         let (t, owed) = here(a, b)?;
-        Ok((compact::compacted(t, [a, b], bar, need, budget, stop), owed))
+        Ok((compacted(t, [a, b], budget), owed))
     }
 }
 
