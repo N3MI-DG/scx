@@ -525,23 +525,33 @@ pub(crate) fn measured(mm: f64) -> Option<Arc<Recorded>> {
 }
 
 /// The record of a piece `shape` of an operand edge recorded `had`, from `ends[0]` to
-/// `ends[1]` in `draft`: `had`, raised where an end stands off the piece's curve past the
-/// zone (PF3538). An edge cut at a merged point ends at that point's vertex, and its pcurves
-/// run to it, so where the point stands off the curve (a closed crevice's mouth line ending
-/// on a face's boundary edge, the zone off it by construction) the edge lies no nearer its
-/// faces than that: it records the distance plus the meeting points' rounding (as
-/// [`Build::vertices`] reads it), `Measured`, as the vertex does. Within the zone the piece
-/// keeps `had` (a cut at an ordinary crossing, its point on the curve to rounding).
+/// `ends[1]` in `draft`: `had`, raised where an end at a merged point stands off the piece's
+/// curve past the zone (PF3538). An edge cut at a merged point ends at that point's vertex,
+/// and its pcurves run to it, so where the point stands off the curve (a closed crevice's
+/// mouth line ending on a face's boundary edge, the zone off it by construction) the edge
+/// lies no nearer its faces than that: it records the distance plus the meeting points'
+/// rounding (as [`Build::vertices`] reads it), `Measured`, as the vertex does. Within the
+/// zone the piece keeps `had` (a cut at an ordinary crossing, its point on the curve to
+/// rounding).
 ///
-/// An end is read only within its vertex's reach: the zone past the vertex's own record (a
-/// merged point stands for points within its gap, each on the curve to the zone). An end
-/// standing off past that is no merge's: the curve does not run to its vertex (a traced
-/// fragment past a seam's crossing, PF3575), and a record there would hide the defect from
-/// the build and the check, so that end keeps `had`.
+/// Only an end at a merged point is read (`merged`: each merged point's vertex and the
+/// merge's own reach, its gap or a crossing it holds, `points::Point::crossed`, PF4150), and
+/// only within the zone past the smaller of that reach and the vertex's own record: a merged
+/// point stands for members within its gap, each on its curve to the zone, and its vertex
+/// records what it holds (PF3575). An end at any other vertex (an operand's own, uncut) is no
+/// merge's: the piece keeps its own fit bound there, whatever that vertex records (PF3564).
+/// An end past the reach is no merge's either: the curve does not run to its vertex (a
+/// traced fragment past a seam's crossing, PF3575), and a record there would hide the defect
+/// from the build and the check, so that end keeps `had`. So the raise is at most the zone
+/// plus the merge's reach plus rounding: a vertex recording more than its merge (an
+/// operand's vertex record) widens no edge through it past the merge, and the build reads
+/// any end beyond that as it is.
 ///
-/// Its work is two curve points per piece of a cut edge.
+/// Its work is one map lookup per end of a piece, and a curve point at each end at a merged
+/// point.
 fn reaching(
     draft: &Draft,
+    merged: &BTreeMap<VertexId, f64>,
     had: Option<&Arc<Recorded>>,
     shape: &EdgeShape,
     ends: [VertexId; 2],
@@ -552,13 +562,17 @@ fn reaching(
     };
     let mut need = 0.0_f64;
     for (v, t) in ends.into_iter().zip([interval.min(), interval.max()]) {
+        // Only at a merged point; a NaN reach reads no end.
+        let Some(&held) = merged.get(&v).filter(|g| !g.is_nan()) else {
+            continue;
+        };
         let Some(vertex) = draft.vertex(v) else {
             continue;
         };
         let p = vertex.point();
         let off = p.distance(curve.point(t));
-        let reach = zone + vertex.accuracy().map_or(0.0, |r| r.acc.length().mm());
-        if off.is_nan() || off > reach {
+        let own = vertex.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        if off.is_nan() || off > zone + own.min(held) {
             continue;
         }
         let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
@@ -620,6 +634,9 @@ struct Build<'a> {
     draft: Draft,
     /// The draft vertex of each merged point.
     at: Vec<VertexId>,
+    /// Each merged point's draft vertex, with the merge's own reach there: the farthest any
+    /// member, or a crossing the point holds, stands from it ([`reaching`]).
+    merged: BTreeMap<VertexId, f64>,
     /// `b`'s vertices in the draft.
     bv: BTreeMap<VertexId, VertexId>,
     /// Each operand edge's pieces, along it.
@@ -662,6 +679,7 @@ impl<'a> Build<'a> {
             doc,
             draft: ops.a.edit(),
             at: Vec::new(),
+            merged: BTreeMap::new(),
             bv: BTreeMap::new(),
             edges: BTreeMap::new(),
             cut: BTreeMap::new(),
@@ -815,6 +833,17 @@ impl Build<'_> {
                 }
             }
             self.at.push(v);
+            // The merge's own reach: the farthest a member, or a crossing it holds (PF4150),
+            // stands from the point. A NaN gap stays NaN (no end is read there).
+            let held = if p.gap.is_nan() {
+                p.gap
+            } else {
+                p.gap.max(p.crossed)
+            };
+            let reach = self.merged.entry(v).or_insert(0.0);
+            if !reach.is_nan() {
+                *reach = if held.is_nan() { held } else { reach.max(held) };
+            }
         }
         for vb in self.ops.b.vertices() {
             if self.bv.contains_key(&vb.id()) {
@@ -949,8 +978,14 @@ impl Build<'_> {
                     Side::A if k == 0 => {
                         p.edge = id;
                         if p.t.is_some() && p.t != interval_of(g) {
-                            let accuracy =
-                                reaching(&self.draft, g.accuracy.as_ref(), &shape, p.ends, zone);
+                            let accuracy = reaching(
+                                &self.draft,
+                                &self.merged,
+                                g.accuracy.as_ref(),
+                                &shape,
+                                p.ends,
+                                zone,
+                            );
                             let e = self
                                 .draft
                                 .edge_mut(id)
@@ -962,8 +997,14 @@ impl Build<'_> {
                         }
                     }
                     Side::A => {
-                        let accuracy =
-                            reaching(&self.draft, g.accuracy.as_ref(), &shape, p.ends, zone);
+                        let accuracy = reaching(
+                            &self.draft,
+                            &self.merged,
+                            g.accuracy.as_ref(),
+                            &shape,
+                            p.ends,
+                            zone,
+                        );
                         let mut e = EdgeGeom::new(shape, p.ends);
                         e.accuracy = accuracy;
                         p.edge = self.draft.add_edge(e).map_err(draft_defect)?;
@@ -979,8 +1020,14 @@ impl Build<'_> {
                             p.shared = true;
                             self.draft.coincident(one, id, onto).map_err(draft_defect)?;
                         } else {
-                            let accuracy =
-                                reaching(&self.draft, g.accuracy.as_ref(), &shape, p.ends, zone);
+                            let accuracy = reaching(
+                                &self.draft,
+                                &self.merged,
+                                g.accuracy.as_ref(),
+                                &shape,
+                                p.ends,
+                                zone,
+                            );
                             let mut e = EdgeGeom::new(shape, p.ends);
                             e.accuracy = accuracy;
                             p.edge = self.draft.add_edge(e).map_err(draft_defect)?;
@@ -1145,6 +1192,7 @@ impl Build<'_> {
             // distance as a cut operand edge does (PF3538).
             geom.accuracy = reaching(
                 &self.draft,
+                &self.merged,
                 geom.accuracy.as_ref(),
                 &geom.shape,
                 geom.ends,
