@@ -113603,6 +113603,53 @@ Census (fillets, fillets pin_tests, bt, rig, blend replay under Sample, every co
 Tests: `scx-ssi` `general::tests::the_room_checks_sampled_march_seeds_at_the_pins_start_points` (only the room check's sampled rule takes the route; on tpipe's cylinders, which the field path answers otherwise, tpipe as NURBS and the NURBS sphere against a plane it finds the proved march's branches, each on its curve; a sphere apart from a plane, none). `general::tests::a_queried_sampled_march_is_the_sampled_one_left_uncompacted` no longer compares the read and written traces' knots: the two are now seeded apart (the pin's start points against the survey's), so their knots differ for that reason; the test still checks the same branches, each on its curve, and that only `Rule::queried` does not compact. Removed on purpose: that one knot assertion. No test removed.
 
 retries: none. slow-downs: none. sampled: no new site; RoomCross's sample arm (Owed 210) now seeds by the pin's start points, prove arm unchanged (the proved march), proof owed as before (`Owed::InteriorStart`, settled by a re-run under Prove). pin-shape: none (the start-point solves are `interior::start`'s shape, one more held parameter). solidcore bugs: none.
+## PF3955 as built (12-14, sample-859a-5 slice 3): one elimination for the Krawczyk inverse, and the sampled keep read by ray first
+
+After slice 2, pt-859a cost 51.4G under Sample on main (pin 34.5G certify off, refused). A profile of instructions on main (dwarf stacks):
+- the room check (`cross::pair`), about 22%;
+- the blend's Newton feet (`station::feet_from`, `root_near`), 19%, of which the Krawczyk `inverse4` was 9.6%: four `solve4` calls, each on a heap `Mat`, eight allocations a Newton step;
+- `memmove`, 9%, about 5% of it under `BasisJet::at` and `NurbsSurface::jet`;
+- the band cuts' keep test (`keeps_nearest`), 9%, almost all in `classify_point_sampled`, 75% of that in its boundary step (`on_entity` through `Surface::invert`);
+- `leave_fenced`, 8.9%, all certified (`by_forms`, `patch::root`, Krawczyk);
+- pcurve certification under the Draft's `join_curves_at_kept` and `exact_loops_kept`, about 7%.
+
+Fix 1 (`scx-algo` `krawczyk`):
+- `inverse4` now eliminates a 4x8 augmented matrix once, on stack arrays (`eliminate4`, `back4`). `solve4` runs the same code on a 4x5 matrix.
+- The pivots, row swaps and operations per column are the four solves' own, so every entry is bit for bit the matching solve's. A singular matrix gives the same error.
+- The pin difftest `t_kraw::kz_inverse4` still passes bit for bit.
+- This helps every mode (Prove and Defer use the same inverse).
+
+Fix 2 (`scx-bodyq` `ray_region_sampled`, `scx-blend` `band_cut` `Judge::keeps`):
+- The pin's `keeps_material_behind` first fires its ray with the boundary test off, and keeps on a solid region.
+- scx now does the same under Sample: the first ray of `classify_point_sampled`, read where it is clean, with no boundary step. A solid region read there keeps.
+- Every other answer goes to the full sampled classification as before: outside, an unclean ray, or an error (a stop or an exhausted budget is passed on).
+- Only the first ray is read. Reading every ray first made a chamfer dearer (fillets_bt 20515 op 29: 8.7 -> 44.1M): its section middles lie on planar faces, every ray from them grazed, and the full classification then answered them by its boundary step anyway. With the first ray alone it costs 11.2M.
+- So the keep decision is unchanged. A point off the boundary reads the same region both ways, and a point on the boundary keeps either way.
+- This is the pin's two-stage read, not a retry. Prove and Defer are unchanged.
+
+Tried and dropped: `#[inline]` on `BasisJet::at`, `KnotVector::basis_jet` and `NurbsSurface::basis_jet_at`: 44.85 -> 44.79G on pt-859a (0.13%), not kept.
+
+Costs (op instructions:u, one core, release with line tables; main = 80ce0e0a6e; pin certify on / off from docs/88 PF3856 as built):
+
+| case | Prove main -> branch | Defer main -> branch | Sample main -> branch | pin on / off |
+|---|---|---|---|---|
+| pt-859a | 332.55 -> 329.43G | 110.09 -> 108.02G | 51.43 -> 44.86G | 285.0 / 34.5G (pin refuses) |
+| pt-a424 | 4.51 -> 4.41G | 3.66 -> 3.57G | 1.37 -> 1.23G | 4.59 / 3.16G |
+| pt-6c56 | 21.83 -> 21.65G | 16.97 -> 16.95G | 6.23 -> 5.92G | 17.90 / 2.99G |
+| pt-bbc2 | 50.12 -> 49.81G | 45.24 -> 45.00G | 14.55 -> 14.08G | 20.81 / 5.65G |
+| pt-2ed1 | 27.80 -> 27.21G | 27.80 -> 27.21G | 1.71 -> 1.11G | 0.95G (pin refuses) |
+| pt-c968 | 220.90 -> 217.38G | 220.90 -> 217.38G | 1.25 -> 0.76G | 0.89G (pin refuses) |
+| pt-13a2 | 171.03 -> 168.43G | 171.03 -> 168.43G | 0.19 -> 0.12G | (pin refuses) |
+
+Every fillet case under Sample, one at a time (fillets, fillets pin_tests, bt; 2279 op calls): 1278.23 -> 1213.02G. One is dearer by more than 20M: fillets_bt 3374 r2 op 15, 14.79 -> 14.85G (+0.45%; reading every ray first made it 14.75G). Census (fillets, fillets pin_tests, bt, rig, blend replay under Prove, Defer and Sample, every count line main vs branch): identical.
+
+Left on pt-859a under Sample (44.86G against the pin's 34.5G): the room check, about 22%; `leave_fenced`, 9%, all certified (the pin leaves by rail classification intervals in `split_fillet_geom`; a sampled leave arm is a separate port); the pcurve certification in the Draft's join, about 7% (a sampled chart check, or reusing the pcurves `on_support` already made); the Newton feet without the inverse, about 10%.
+
+Tests:
+- `scx-algo` `krawczyk::tests::the_inverse_of_a_four_by_four_is_its_four_solves_bit_for_bit`: 200 matrices, pivoting cases included. Each column is bit-equal to its solve, A times the inverse is the identity within rounding, and a singular matrix is refused with the solve's error.
+- `scx-bodyq` `nurbs_cast::the_first_ray_region_is_the_sampled_classification_region`: on NURBS blocks and cylinders under a Sample fork, the first ray's region, where clean, is the full sampled classification's for every point that classification finds in a region.
+
+retries: none (the keep's ray-first read is the pin's two-stage read; its fall-through to the full classification on an error is not a retry). slow-downs: none. sampled: no new site; the keep is still the Sample arm of PointClass (row PF3769), so no new Owed code. pin-shape: none. solidcore bugs: none.
 ## PF3414 (sweep-lead-1) as built (12-06): a bend run whose lead cutters reach too far sweeps its leads alone
 
 - **What was refused.** Round a closed path swept in its smooth runs (PF3072, PF3357), a run swept by sides
