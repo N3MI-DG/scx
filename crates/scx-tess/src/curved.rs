@@ -2155,6 +2155,18 @@ struct Mark {
 /// ([`turned`]), with its reading.
 type Passed = HashMap<(u32, u32, u32), Held, BuildHasherDefault<crate::shape::SideHasher>>;
 
+/// Readings kept across a mend of folds ([`refine`]), keyed by the corners' places
+/// ([`placed_key`]).
+type Kept = HashMap<[u64; 6], Held>;
+
+/// The `uv` of a turned triangle's corners ([`turned`]), bit for bit; `None` for an index out
+/// of range.
+fn placed_key(s: &Points, (a, b, c): (u32, u32, u32)) -> Option<[u64; 6]> {
+    let at = |k: u32| s.uv.get(k as usize).copied();
+    let (p, q, r) = (at(a)?, at(b)?, at(c)?);
+    Some([p.x, p.y, q.x, q.y, r.x, r.y].map(f64::to_bits))
+}
+
 /// A triangle's corners turned, keeping their order round it, to start at the least: one key
 /// whichever corner a triangulation lists first.
 fn turned([a, b, c]: [u32; 3]) -> (u32, u32, u32) {
@@ -2297,6 +2309,12 @@ pub(crate) fn refine(
         size,
         surface,
     };
+    // The readings of the triangles that passed, kept across a mend of the folds by their
+    // corners' places ([`placed_key`]): the mend moves or takes out a few points, and every
+    // triangle not touching them reads as before. Read again, a patch's 27k triangles were read
+    // over once per mend (PF4069: 190G instructions for a corner-patched body at 0.00074, 89G
+    // kept).
+    let mut kept = Kept::default();
     'mesh: loop {
         live = None;
         loop {
@@ -2346,7 +2364,12 @@ pub(crate) fn refine(
                 // which a round does not change).
                 let [t0, t1, t2] = *t;
                 let key = turned(*t);
-                if let Some(h) = l.passed.get(&key) {
+                let known = l.passed.get(&key).copied().or_else(|| {
+                    let h = kept.get(&placed_key(s, key)?).copied()?;
+                    l.fresh.push((key, h));
+                    Some(h)
+                });
+                if let Some(h) = known {
                     worst = worst.max(h.sag);
                     if h.leans {
                         leaning.push(*t);
@@ -2535,6 +2558,14 @@ pub(crate) fn refine(
         if leaning.is_empty() {
             break;
         }
+        let segments = s.segments.clone();
+        kept = live.take().map_or_else(Kept::default, |l| {
+            l.passed
+                .into_iter()
+                .chain(l.fresh)
+                .filter_map(|(k, h)| Some((placed_key(s, k)?, h)))
+                .collect()
+        });
         match unfold(s, &leaning, unfolds == 0, zone, chart, surface).ok_or_else(lost)? {
             Unfold::None => break,
             Unfold::Repeats => {
@@ -2542,7 +2573,13 @@ pub(crate) fn refine(
                     face: face_index(id),
                 }));
             }
-            Unfold::Moved if unfolds < UNFOLDS => unfolds += 1,
+            Unfold::Moved if unfolds < UNFOLDS => {
+                unfolds += 1;
+                // A reading is its corners' and the boundary's sides': kept only while those are.
+                if s.segments != segments {
+                    kept.clear();
+                }
+            }
             Unfold::Moved | Unfold::Stuck => {
                 // Folded against the boundary: while the edges may be cut, the run is made
                 // again on them halved, this face meshed as it is till then.
@@ -3568,7 +3605,23 @@ fn scale(rules: &Rules, lo: Point2, hi: Point2) -> Option<(f64, f64)> {
                 .abs()
                 .max((r0 + slope * lo.y).abs())
                 .max((r0 + slope * hi.y).abs());
-            (r, slant)
+            // A display lattice's rows are the face's size `e` apart along the rulings
+            // ([`Rules::spacing`]), its steps across them at most [`SIDE`] of that, and closer
+            // where the chord's step ([`Rules::ruled_step`]) is: the scale is squeezed in `v`
+            // by as much, so the rows stand to the steps as they do where the face's size sets
+            // both, the isometric scale (1 there), as the torus's is stretched in `u` (PF1697).
+            // Isometric, a fine chord on a wide face made the rows bands many steps tall, and
+            // each round's centroids ran fronts along them that never closed: 32 rounds and
+            // `Defect(Refinement)` (PF4069, a disc r 29.8 at chord 0.0074). Squeezed, a
+            // triangle may join rows across a step and a half: sides up to 1.5 `e`.
+            let ratio = match rules.spacing([lo.y, hi.y]) {
+                Some(e) if rules.most.is_finite() => {
+                    let rho_max = (r0 + slope * lo.y).abs().max((r0 + slope * hi.y).abs());
+                    (SIDE * e / (rules.ruled_step(rho_max) * rho_max)).max(1.0)
+                }
+                _ => 1.0,
+            };
+            (r, slant / ratio)
         }
         Kind::Round {
             rho: least,

@@ -114319,3 +114319,57 @@ The rounding change itself adds one cached bounding-box read per lone touch.
 
 Check lines: sampled: none. retries: none. slow-downs: as listed above (all under the pin);
 this list supersedes the fix round's check line. pin-shape: none. solidcore bugs: none.
+
+## PF4069 as built (12-14, display-ladder-1): SolidCraft's display ladder on the PF3866 body
+
+SolidCraft's display ladder on the PF3866 body (a disc r 29.786 h 10 less a 54.8 x 45.6 pocket 4 deep, the floor's eight edges rounded 0.5) asks `display_plan` at the body's size 117.8 over 1000 x 2^k with the angle shrinking per step (20 deg to 1.75 deg). Replayed from its ladder (calls 5-25):
+
+- Under `Defer` and `Sample`, face 0 (the disc's wall) was left out with `Defect(Refinement)` at every chord at or under 0.0088 (calls 14, 17-19, 21-24).
+- At call 24 (chord 0.000736) three corner patches were also left out.
+- SolidCraft cancels `Defer` at 5 s; main took 10.9 s there in a release build.
+
+**Cause 1, the wall.** A display ruled lattice puts its rows the face's size `e` (3.24) apart along the rulings. Across them its steps are the chord's (`Rules::ruled_step`, 1.3 at 0.0074). In the isometric chart those rows are bands about 2.5 steps tall next to dense node rows. Each round's centroids ran fronts along the bands that never closed. The 32 rounds ended with about 10 triangles still failing every round, each spanning more than a step.
+
+**Fix 1 (`curved::scale`).** A display ruled face's chart is squeezed in `v` by `max(1, SIDE e / (ruled_step * rho_max))`. The rows then stand to the steps as they do where the face's size sets both, which is the isometric case (ratio 1). The torus chart is stretched in `u` the same way (PF1697).
+
+**Cause 2, the corner patches at call 24.** The sampled grid refused every folded triangle. The proved grid holds a fold that bends under the angle floor (PF3866). The sampled grid had no such rule, so the strips at a patch's point failed every round.
+
+**Fix 2 (`Grid::bound_in`, `Grid::fold_floor`).** The sampled grid holds a folded triangle whose measured bend is under the floor. It holds it as not leaning: mended, the strips only repeat (`Defect(Folded)`). A fold with a corner on a pole is still refused under every mode.
+
+**Fix 3, perf (`curved::refine`).** The readings of passed triangles are now kept across a mend of folds, keyed by their corners' `uv`. They are dropped if the boundary's segments change. Read again, every mend re-read a patch's 27k triangles. At call 24 that took 190G instructions; with the readings kept it takes 89G, with the same triangles.
+
+**Costs.** `instructions:u`, scx release probe with the record load (0.45G) subtracted. The pin: a release probe building the same design through its ops, `plan` + `evaluate` at the same chord and angle with size 117.805, with the build (41.63G) subtracted. All on one host and one pinned core. G = 10^9; triangles in brackets; "out" = faces left unmeshed.
+
+| call | chord | angle | main Defer | tip Defer | tip Sample (main) | pin |
+|---|---|---|---|---|---|---|
+| 5 | 0.3534 | 0.524 | 0.36G (2882) | 0.35G (2348) | 0.13G (0.14G) | 0.23G (3022) |
+| 7 | 0.0884 | 0.262 | 0.90G (10900) | 0.85G (7570) | 0.64G (0.68G) | 0.60G (6766) |
+| 9 | 0.0221 | 0.131 | 2.31G (39620) | 2.08G (23758) | 1.87G (2.07G) | 0.62G (18012) |
+| 14 | 0.0074 | 0.087 | 6.46G, face 0 out | 5.78G (62582) | 5.59G (6.20G out) | 2.04G (54318) |
+| 17 | 0.0088 | 0.105 | 3.94G out | 3.50G | 3.29G (3.68G out) | |
+| 18 | 0.0044 | 0.074 | 9.63G out | 8.69G | | |
+| 19 | 0.0022 | 0.052 | 15.70G out | 13.79G (156162) | 13.60G (15.41G out) | 3.31G (110998) |
+| 22 | 0.0029 | 0.061 | 12.18G out | 10.65G | 10.46G (11.86G out) | |
+| 23 | 0.0015 | 0.043 | 29.69G out | 26.59G (265690) | 26.48G (29.52G out) | 5.75G (207686) |
+| 24 | 0.00074 | 0.031 | 135.5G, 4 faces out | 88.4G (460188), 4.5 s | 88.0G (134.0G out) | 7.97G (321202), 0.63 s |
+
+`Prove`, which this change does not alter:
+- Call 7 (0.088): 448G with corner face 40 `Defect(Refinement)`, the same on main.
+- Call 14: 2526G, 165 s, every face meshed.
+- Call 25 (0.00074, SolidCraft's fallback after the cancelled `Defer`): still past 300 s. This is the PF3891 cost.
+
+The remaining 11x gap to the pin at call 24 has two parts:
+- About 0.2 s per corner patch per pass for the sampled sag of its rational 10 x 5 net.
+- A second whole pass after the cut round that the patches' unmended pole folds ask for.
+
+Both are left to a follow-up row.
+
+**Tests.**
+- New: `tess_corner_patches::the_display_ladders_fine_steps_mesh_every_face` (scx-blend). The body is built through ops. It runs SolidCraft's chords and angles of calls 14 and 18 under `Defer` and `Sample`: every face meshed, none lenient, the oracle clean. Main leaves face 0 out.
+- Bar changed, not removed (coordinator ruling): scx-tess `poles::a_sampled_display_mesh_caps_an_edge_at_its_faces_size`.
+  - The rails body's cylinders were capped at the pin's longest side, 4.421. They are now capped at 1.5 x their display size 3.719, because the squeezed chart joins rows across a step and a half (longest side now 5.22).
+  - The test now also asserts the cylinders' sag is no worse than main's: 0.0617 before, 0.0606 after.
+  - The oracle and the pin triangle-count test still pass.
+- No test removed.
+
+retries: none. slow-downs: none (every step costs less than main; the readings kept add a `uv` copy of a face's segments per mend). sampled: no new site; the sampled grid's held fold is the existing `Owed::SampledDisplayMesh` bound (sample arm; prove arm is the PF3866 proved rule). solidcore bugs: none. pin-shape: none.
