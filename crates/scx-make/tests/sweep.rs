@@ -3544,6 +3544,37 @@ fn a_turning_vertex_records_its_reach_over_the_inner_circle() {
     }
 }
 
+/// PF3470 (bend-review-5 note 3): a lone bend just past a half turn (3.2, and pi + 1e-3) with
+/// the circle short of its axis by less than the zone (1e-6, 5e-6) was refused `TightArc` by
+/// `turns`' run-spread test (`spread > 2 size + zone`), whose derived reach (`rho + e`) is far
+/// under the capture distance. Since PF3274 a lone bend's vertex is its places' foot on the
+/// axis, `e` from each, so that test no longer fires on a lone bend: each builds Full clean
+/// with Pappus' volume, within the horn sliver's `e / 2` where the walls snap (PF3346), in the
+/// plain frame and a moved one. (The pin builds these too, with Pappus' volume.)
+#[test]
+fn a_lone_bend_just_past_a_half_turn_short_of_its_axis_builds() {
+    let moved = Frame::new(
+        p3(3.0, -1.0, 2.0),
+        Vec3::new(1.0, 2.0, 3.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    for (k, frame) in [plain(), moved].iter().enumerate() {
+        for angle in [3.2, PI + 1e-3] {
+            for e in [-1e-6, -5e-6] {
+                let what = format!("frame {k}, bend {angle}, short by {e:e}");
+                let b =
+                    touching_circle_in(frame, e, angle).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                assert_full(&b, &what);
+                let v = measure_to(&b, 1e-13).unwrap().volume;
+                let want = touching_circle_truth(e, angle);
+                let rel = 1e-12 + e.abs();
+                assert!((v - want).abs() <= rel * want, "{what}: {v} vs {want}");
+            }
+        }
+    }
+}
+
 /// PF3346 (12-12 ruling on bend-touch-6's question): a half turn short of the axis by less
 /// than the zone would need the ring tori's vertex past the capture distance, but the gap is
 /// under the resolution, so it is removed, never refused: the walls at the turning vertex

@@ -113413,3 +113413,33 @@ flooded to its edge). Sweep at 2e-7 steps of the stretch: the band is (1.0e-5, 1
 
   The cut test reads one value less; no added work. The refused case now builds, cheaper than main's refusal.
 - sampled: none. retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none.
+
+## PF3470 bend-reach-1 slice 1 as built (12-14): the lone bend past a half turn already builds; the run-spread test stays
+- **Finding.** bend-review-5's note 3 (bends 3.2 and pi + 1e-3, circle short of the axis by 1e-6 .. 1e-5, refused
+  `TightArc` by `turns`' `spread > 2 size + zone`) was measured on main c43c8809b1. On main 976eb5fc2e those cases
+  build: PF3274 put a lone bend's vertex at its places' foot on the axis, `e` from each, so the test cannot fire on a
+  lone bend (`size = 2 e sin(theta / 2)`). Census (bends 3.0, 3.05, 3.1, 3.14, pi - 1e-3, pi - 1e-6, pi, pi + 1e-6,
+  pi + 1e-4, pi + 1e-3, pi + 1e-2, 3.2, 3.25, 3.3 x e -1e-4 .. +1e-4, 22 values x R2 r1, R100 r5, R0.5 r0.3 x three
+  frames; 2772 sweeps on main): the test fired on none of the 938 lone runs that reached `turns`, and no case is
+  `TightArc`.
+- **Not removed.** Dropping the test (vertex reach checked only against the capture distance) changes only bends with
+  a stretch on both sides (`Cap::Walls`): in 960 line-arc-line / arc-line / line-arc cases (bends 2.7 .. 3.2, e -1.41e-5
+  .. 1e-5, R2 r1 and R100 r5, two frames) it fired on 134, all line-arc-line. Without it 64 of those built and 14 went
+  to `Defect(Pcurve(NeedsFit))`; of the 64, past pi every body has `FacesCross` findings (the legs cross), and below
+  pi the e > 0 bodies have `FacesCross` (volume off 1.7e-7) and most e < 0 bodies leave `SsiRefused` undecided or
+  carry testkit flags (UvGap, PcurveOffEdge, VertexOffEdge). There the walls' meeting moves the vertex `e tan(theta /
+  2)`, past the zone (7e-5 at bend 3, e 5e-6), which the band (never under the zone) allows: the test is what stops
+  it, so it stays. The pin builds the line-arc-line bend 3 and 3.1 short of the axis by 1e-6 / 5e-6 exact (Pappus to
+  1e-15) where scx refuses `TightArc`: filed as a follow-up row (asked of the coordinator), a route for the near-U-turn
+  bend between stretches whose vertex move passes the zone.
+- **Tests.** New `sweep::a_lone_bend_just_past_a_half_turn_short_of_its_axis_builds` (bends 3.2 and pi + 1e-3, short
+  by 1e-6 and 5e-6, plain and moved frame: Full clean, Pappus' volume within the horn sliver's `e / 2` at pi + 1e-3,
+  1e-15 at 3.2). Passes on main. No test removed or re-expected. The pin has no test of this.
+- **Costs** (instructions:u, op minus inputs-only, best of 3; scx test profile (debug assertions on), server lane core
+  5; pin release probe of `solidcraft_kernel_solidcore::sweep`, main box core 2): bend 3.2 e -1e-6 scx 3.90M (main and
+  the trial branch equal within 0.03%), pin 512.5M; pi + 1e-3 e -1e-6 scx 3.90M, pin 551.3M; 3.2 e -5e-6 scx 3.90M,
+  pin 558.6M. No code change, so no cost change.
+- Known, not this row: near a half turn (pi + 1e-6 .. pi + 1e-3) e -1e-6 / -5e-6 bodies are Pappus + e / 2 (the PF3346
+  horn snap, ruled) where the pin is exact; lone bends at 3.2 short by 1e-6 / 5e-6 carry testkit PcurveOffEdge /
+  VertexOffEdge though Full clean.
+- sampled: none. retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none.
