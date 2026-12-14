@@ -112029,3 +112029,226 @@ sampled: `stations::creases`, tangent-start branch (Owed::CreaseStations, pendin
 - **Tests.** + `shell_tangent_crease.rs::a_ridge_creased_at_its_ends_and_tangent_between_shells_outward_within_its_record` (Full: nothing wrong, undecided only the met pair; every met edge within its record of both faces at 4001 points). Fails on the first cut (record 9.444e-6 < 1.006e-5, `EdgeOffFace`). Removed: none. Census scx-offset + scx-forms + scx-forms-model: 1098 run, 1098 passed.
 
 sampled: no new site (`off_offsets` reads `Owed::CreaseStations`' cubic, sampled as before; the sampling density `NEAR_CUT_SAMPLES` is declared at the site). retries: none. slow-downs: +1% to +13% of the shell op where a crease is met at stations (`// perf:` at `off_offsets`). solidcore bugs: none. pin-shape: none.
+## PF3962 as built (12-06, area-corner-round-1): two picks of a narrow flat are one corner
+
+**Ask** (the owner 12-14, Q1 on rule B): a 10 x 10 x 5 block whose vertical edge at (10, 10)
+is broken by a 1e-4 flat at 45 degrees, both flat edges rounded R1 in one ask. The user means
+"round this corner R1": one round tangent to the two side faces, taking the flat with it
+(truth 500 - 5 (1 - pi/4) = 498.927). Rule B's `A ∩ B` does not apply (the bands' other faces
+meet at 90 degrees, not parallel: the 12-14 Q1 (a) gate).
+
+**History (step 1).** Never built. The overflow test that holds the case
+(`two_rounds_swallowing_a_narrow_flat_are_refused_as_interacting`) came with BL36d (12-01,
+the crease trim of off-face rounds) asserting `Unrolled { Interacts }`, and its lines never
+changed after (`git log -L`): main refused it on every day from 12-01 to 12-14. No merge broke
+it, and no rule of 12-11..12-14 (sub-resolution, rule B, overflow, Prove/Sample) moved it; rule
+B as first landed (rule-b-land-2) would have built `A ∩ B` here, 499.906 (the red section in
+rule-b-land-3's flat.png), which is not the corner meant, and rule-b-land-3's parallel gate keeps
+that off. The pin (1dd23931a8) does not build it either: `BlendFailed` 1001 "a blend past its
+faces does not sew into the body along its creases and rails" for the corner cut back 1e-4
+and 0.1 along each side (flats 1.4e-4 and 0.14 wide), and `TooLarge { BandsOverlap }` for 0.3
+and 0.45 (flats 0.42 and 0.64, wider than the 0.414 bands). Nothing to port.
+
+**Route (step 2)** (`scx-blend` `flat_corner`, read in `blend_asked` before the size refusals):
+a plane face `F` with one loop of four edges, two opposite of which (`e1`, `e2`, straight,
+parallel, both convex) are asked as circular rounds of one radius `r`, the other two not asked;
+`A`, `B` the planes on their other sides; `F` narrower than either round's band on it (`w < r
+tan(α/2)` for the turn `α` between `F`'s and the side's outward normals); and the round of
+radius `r` tangent to `A` and `B` wholly behind `F` (its axis at least `r` inside `F`'s plane).
+Then `F` is deleted (`scx_local::delete_faces`, the four-neighbour collapse: `A` and `B` close
+to their sharp corner) and the corner's edge is rounded at `r` by the whole blend in the two
+picks' place; the result is the composition (`Changes::then`), the round's `MadeFace` answering
+for the first pick. The flat is reported: `FeatureRemoved { Rounded }` on `F` (a new
+`scx_brep::op::Removal::Rounded`, recorded as tag 3 `rounded` in scx-record) and a `Removed`
+record, area `w x length`, bound the sliver between `F` and the corner (`w x depth / 2 x
+length`), which the round takes with the rest.
+
+**Why exact.** In the section square to the edges the corner region the round takes is the
+triangle (corner, two feet) less the disk. The flat's line separates the corner from the disk
+(the axis is at least `r` behind it), so the sliver (corner, `e1`, `e2`) lies in that region,
+and the feet lie past `e1` and `e2`. So the body with the flat deleted, less the round's region,
+is the body less the round's region: no point added, the volume `V - L (cot(θ/2) - (π - θ)/2) r²`
+for the corner angle `θ` whatever `w` (tests: 90 degrees, flats 1.4e-4, 0.14 and 0.35 wide;
+60 degrees, flat 0.05). All decided from closed forms (planes, lines, one 3 x 3 solve) before anything is
+built: no build-and-check, no retry.
+
+**Defined as asked.**
+- Equal radii: built as above, in one ask or two asks of one radius (within the resolution).
+- Unequal radii: not taken; they answer as before (main: refused). No one corner radius is
+  meant. Rule B's larger-first reading would round the corner at the larger radius and drop the
+  smaller pick (the pin's own unequal build with the flat 0.42 drops one pick, `dropped [true, false]`,
+  499.620); that is the owner's call. Question in the hand-back.
+- Chamfers: excluded. A chamfer's setback is measured from its edge; across the corner there
+  is no picked edge to measure from (from the corner, or from each pick: they differ by the
+  flat's offset), so the chamfer meant is not one body. Question in the hand-back.
+- Rule B parallel cases (bar, wall, rib, block 21/25): unchanged; their other faces are parallel,
+  so no round is tangent to both and the read declines before anything else (the axis solve
+  has no corner; the containment fails).
+- Concave flats, curved faces, a flat with another edge asked, setbacks or turn rules on the
+  picks: not taken, answered as before.
+
+**Adversarial self-review.**
+1. *Is deleting `F` a retry or a hidden change?* No: the route is chosen up front from closed
+   forms, and the deletion is part of the one build; the removal is warned and recorded.
+2. *Could the result hold material outside the body?* Only if the sliver left the round's
+   region; the containment test (axis `r` behind `F`) is exactly the condition, with `tol`
+   on the safe side (`n_F · (x - q1) <= -r - tol`).
+3. *A flat wider than the trigger but still inside the corner region* (0.414 r <= w <= 0.828 r
+   here, e.g. 0.42 and 0.64): each band fits the flat, so the picks are two rounds; main and
+   the pin refuse them (`TooLarge`, the pin `BandsOverlap`); not taken here, answered as before
+   (tested at 0.42). The jump at w = 0.414 r (built corner below, refusal above) is the
+   trigger's edge; a question for the owner if wanted.
+4. *Ends.* The end faces are deleted's spokes (planes here); the round on the healed body ends
+   on them as any straight round does; the region is the same along the length, so the
+   containment holds at every section between the end faces.
+5. *Delete refused* (a gap the four-neighbour collapse does not close): `InsertError::FlatCorner`
+   with the local cause, a typed refusal (was `Unrolled`), never a fallback to the old route.
+6. *Naming.* The made round answers for the first pick (`MadeFace::edge` mapped back from the
+   healed body's corner edge); the second pick's intent carries to the same round (07 §12
+   rule 2), so no `PickNotHonoured`.
+
+**Cost** (instructions:u, op alone = run less body-only run, best of 3, one pinned core; scx
+in the test profile on one host, the pin release on another):
+
+| case | main | branch | pin |
+| --- | --- | --- | --- |
+| flat 1.4e-4, R1 (built; main refused Interacts, the pin BlendFailed) | 6.455M | 4.894M | 146.9M |
+| block, corner + top edge R1 (not a flat: the read declines) | 7.1456M | 7.1475M (+0.03%, noise) | - |
+
+retries: none. slow-downs: none measured; the flat corner's route (one `delete_faces` and one
+more draft finish for the record ahead of the blend) is cheaper than main's refusal, and the
+read on every other blend is a loop over the asked edges' faces (+0.03%, noise).
+sampled: none. pin-shape: none (nothing ported). solidcore bugs: none (the pin refuses the
+case, BlendFailed; no wrong body).
+
+## PF3962 fix round 1 as built (12-06, area-corner-round-1-fix): exact record, feet on the sides
+
+Review (corner-round-review-1) and the 12-14 ruling, amended: the corner route fires only where
+the round's feet lie on the side faces themselves, and a `Rounded` removal is exact.
+
+- **Bound 0.** `Removal::Rounded` records the flat's area and bound 0: the sliver the deletion
+  adds is taken whole by the round, so the volume stands nowhere off the exact one, and
+  `Mass::removed` is not widened (it was by `w x depth / 2 x length` before). The sliver's
+  size is not kept: it is not a bound, and a new field would be a second format change. The
+  docs of `Removal`, `Removed`, `Brep::removed` and `Mass::removed` now cover `Rounded`.
+- **Format 16.** scx-record `FORMAT_VERSION` 15 -> 16, its history line naming tag 3
+  `rounded`; the layout is unchanged. The cache key follows it (`scx_epoch::KEY.format` is
+  `scx_record::FORMAT_VERSION`, tested by `the_key_is_the_format_and_the_epoch`).
+- **Feet on the sides** (`flat_corner::feet_on`). The round's feet, `x + r n_A` and `x + r n_B`
+  for its axis `x` (`r cot(θ/2)` from the virtual corner), each with the strip of its side
+  face between the picked edge and the foot line, over the edge's length: no other edge of
+  the face may enter the strip (each a line, clipped against the strip shrunk by the
+  resolution; a curved edge declines the route), and a foot on the corner's side of the edge
+  is off the face. Closed form, decided before the flat is deleted, no new constant. Also
+  `A` and `B` may share no edge before the deletion (else the corner would not be one edge).
+- **Rib 10 and 30 degrees build** (the coordinator's reply 12-14, option (a)): their feet do
+  lie on the walls (10 degrees: 5.67 from the virtual corner, wall 1.44..6.52 from it), and
+  they are the same class as the built wedge cases (the 30 degree wedge at f 0.97 has its
+  corner 1.39 past the flat, the 10 degree rib 1.42); their result is the pointed rib's own R1
+  round, equal to the sharp control (test). The 1 degree rib (feet 57 mm down) and the big
+  rounds (R4 on a 2.9 side, R12 on a 9.9 side) decline the route and refuse `Interacts` as base.
+- **Cause.** No single edge between the sides after the deletion is now
+  `InsertError::FlatCornerNoEdge { face, sides }` (Unsupported), not `FlatCorner { NoFace }`.
+
+Probe (the review probe), base = main 946919486b, first round = 7da75bdea5, and this tip:
+
+| case | base (main) | first round (7da75bdea5) | this tip |
+| --- | --- | --- | --- |
+| ang30 f0.02 w0.0153 | Interacts | built (corner) 237.884731 | built (corner) 237.884731 |
+| ang30 f0.5 w0.3837 | Interacts | built (corner) 237.884731 | built (corner) 237.884731 |
+| ang30 f0.97 w0.7443 | Interacts | built (corner) 237.884731 | built (corner) 237.884731 |
+| ang30 f1.03 w0.7903 | TooLarge | TooLarge | TooLarge |
+| ang45 f0.02 w0.0134 | Interacts | built (corner) 347.372809 | built (corner) 347.372809 |
+| ang45 f0.5 w0.3341 | Interacts | built (corner) 347.372809 | built (corner) 347.372809 |
+| ang45 f0.97 w0.6481 | Interacts | built (corner) 347.372809 | built (corner) 347.372809 |
+| ang45 f1.03 w0.6882 | TooLarge | TooLarge | TooLarge |
+| ang60 f0.02 w0.0115 | Interacts | built (corner) 429.588436 | built (corner) 429.588436 |
+| ang60 f0.5 w0.2887 | Interacts | built (corner) 429.588436 | built (corner) 429.588436 |
+| ang60 f0.97 w0.5600 | Interacts | built (corner) 429.588436 | built (corner) 429.588436 |
+| ang60 f1.03 w0.5947 | TooLarge | TooLarge | TooLarge |
+| ang90 f0.02 w0.0083 | Interacts | built (corner) 498.926991 | built (corner) 498.926991 |
+| ang90 f0.5 w0.2071 | Interacts | built (corner) 498.926991 | built (corner) 498.926991 |
+| ang90 f0.97 w0.4018 | Interacts | built (corner) 498.926991 | built (corner) 498.926991 |
+| ang90 f1.03 w0.4266 | TooLarge | TooLarge | TooLarge |
+| ang120 f0.02 w0.0054 | Interacts | built (corner) 432.743944 | built (corner) 432.743944 |
+| ang120 f0.5 w0.1340 | Interacts | built (corner) 432.743944 | built (corner) 432.743944 |
+| ang120 f0.97 w0.2599 | Interacts | built (corner) 432.743944 | built (corner) 432.743944 |
+| ang120 f1.03 w0.2760 | TooLarge | TooLarge | TooLarge |
+| ang150 f0.02 w0.0026 | Interacts | built (corner) 249.969251 | built (corner) 249.969251 |
+| ang150 f0.5 w0.0658 | Interacts | built (corner) 249.969251 | built (corner) 249.969251 |
+| ang150 f0.97 w0.1277 | Interacts | built (corner) 249.969251 | built (corner) 249.969251 |
+| ang150 f1.03 w0.1356 | TooLarge | TooLarge | TooLarge |
+| asym c1 0.02 c2 0.2 | Interacts | Interacts | Interacts |
+| asym c1 0.001 c2 0.25 | Interacts | Interacts | Interacts |
+| asym c1 0.05 c2 0.4 | Interacts | Interacts | Interacts |
+| concave flat | Interacts | Interacts | Interacts |
+| flat with a collinear vertex | Rollover | Rollover | Rollover |
+| two facets, three edges | Interacts | built (corner) 498.926991 | Interacts |
+| moved turned | Interacts | built (corner) 498.926991 | built (corner) 498.926991 |
+| rib top 0.5 draft 1 r 1 | Interacts | Blocked (flat deleted) | Interacts |
+| rib top 0.5 draft 0 r 1 | Interacts | Interacts | Interacts |
+| rib top 0.5 draft 10 r 1 | Interacts | built (corner) 514.938056 | built (corner) 514.938056 |
+| rib top 0.2 draft 30 r 1 | Interacts | built (corner) 573.831120 | built (corner) 573.831120 |
+| rib top 0.5 draft 1 r 0.3 | TooLarge | TooLarge | TooLarge |
+| big r 4 depth 3 | Interacts | built (corner) 133.042185 | Interacts |
+| big r 12 depth 10 | Interacts | built (corner) 346.602465 | Interacts |
+| two flat corners | Interacts | built (corner) 497.853982 | built (corner) 497.853982 |
+| flat corner + top edge of A | Interacts | built (corner) 496.876843 | built (corner) 496.876843 |
+| thin plate h 0.5 | Interacts | built (corner) 49.892699 | built (corner) 49.892699 |
+| CTRL sharp big r 4 depth 3 | built 133.042185 |  | built 133.042185 |
+| CTRL sharp big r 12 depth 10 | built 346.602465 |  | built 346.602465 |
+| CTRL pointed rib draft 10 | built 514.938056 |  | built 514.938056 |
+| CTRL pointed rib draft 30 | built 573.831120 |  | built 573.831120 |
+
+The two-facet corner (three edges asked, two narrow flats) built exactly in the first round and
+now answers as base: each flat's far side is the other narrow flat, and the round's foot lies past it,
+so the feet rule declines it (an owner question if wanted: a polygonal corner of several flats).
+
+Tests added (scx-blend tests/corner_flat.rs):
+`a_rib_whose_walls_meet_within_reach_is_rounded_as_its_pointed_twin` (10 and 30 degrees, volume
+equals the sharp control's), `a_rib_whose_walls_meet_past_the_body_answers_as_before` (1 degree,
+Interacts), `a_round_whose_feet_pass_the_side_faces_answers_as_before` (R4 on a 2.9 side,
+Interacts); `a_flat_narrower_than_both_bands_is_one_corner_at_any_width` now asserts bound 0 and
+`Mass::removed` 0. scx-record tests/body.rs: the `rounded` record carries bound 0. Removed: none.
+
+retries: none. slow-downs: the feet read adds one pass over the two side faces' edges, only
+where the earlier closed-form reads already took the route (not measured: no case leaves the
+route's cost class). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3945 + PF3976 as built (12-06, area-cone-fin-cut-1/-2): a cut beside a rod's touch with a cone
+
+The scene: the cone of radius 4 to 1 over z 0 to 6 united with a rod of radius 1 lying on its ruling at x = 0 (`tests::tangent`'s `cylinder_on_a_cone_ruling`, `rod_turned_on_a_cone_ruling`), the rod turned by `w` about the ruling, at four places along it: wholly beside the cone (1.5, 3), through both its ends (-2, 10), through its base (-1, 9), from near its base (0.2, 2). The union keeps the touch as the four-fin edge e8 (PF3410). Then a box cut whose face stands `d` off the ruling: "near" keeps the side with e8, "far" cuts it away; both mirrors.
+
+**PF3945 (cone-fin-cut-1): a slit loop is no piece.** The union keeps e8 as a slit in the cone's face (or the rod's), a loop [e8 forward, e8 reversed] (`build::slit`, BO31b). Any later Boolean touching that face asked the slit's certified area for its sense in the face trace (`imprint::Build::trace`), found 0, and refused `Unsupported(LoopSense)`: every near and far cut on main, 3 mm off too. Now a cycle whose edges are each used once each way, at one place in uv (middles within `build::SAME_UV`), is no piece; it is nested into the piece it lies in, as a hole is. A seam loop (its two uses a period apart) is not a slit. Cost: one map per lone ring.
+
+**PF3976 (cone-fin-cut-2): two sections within coincidence are one edge** (`imprint/paired.rs`, after `doubled`). On the box's face the cone's wall leaves a hyperbola and the rod's wall a line beside it, apart by about `1.9 d^2 / 2` (under 1e-6 at d 1e-3, 3.8e-6 at 2e-3; with the turn, `+- w d` more). Kept apart, the sliver of face between them is dropped and the far side is two shells within the tolerance of each other with no shared topology (Full: `ShellsTouch`). Now, for each face cut by two or more transversal sections of the other operand's different faces, each pair is read: the shorter is kept whole, the longer cut at the feet of its ends (closed form for a line or conic; a budgeted search on NURBS), and where every point between is proved within the two edges' coincidence (`doubled::near`, the PF2794 proof), the piece is folded into the kept edge (`doubled::fold`) and the measured bound recorded on it (ruling 12-10 clause (d)). No gap warning: within the coincidence this is an exact touch (coordinator 12-14); the only warning is the sampled decision's (below). The folded edge carries the two walls and the box face's two caps, four fins, the sole link (D5), as e8 is.
+
+The fold is made only where every radial reader will put the two walls about the one edge in the order the sections stood in on the face (`walls_in_order`, read at the edge's middle and its two ends):
+- Past the face the walls close toward each other on one side (toward the touch) and open on the other. Where they open, their directions order them as the sections stand. Where they close, the directions give the order past the walls' crossing; only the bends give the sections' order, and the readers order by bend only where the directions lie within their spread or part by a lens under the edge's reach (`scx_brep::radial_tie::lens_tied`, the one rule all radial readers call). So the closing side must be lens-tied, or carry no wall the selection keeps (`mouth::Pinch::keeps_walls`; with no selection every side counts). Without this the near cut at (1.5, 3) w 3e-3 d 2e-3 folded with the walls leaving 5.7e-3 apart (a lens of 1.2e-5, past the reach) and refused `Defect(Build)` at the pinch's sector link, where it built clean before.
+- Where the walls' directions turn through each other along the edge (the angle's sign differs between the samples) and the selection keeps a closing side's walls anywhere, there is no fold: through the cone's ends and through its base at w 3e-3, d 2e-3, the near (crescent) side folded showed `RadialOrder` (the finish check reads the faces crossing along the edge), so both sides stay as before (near `Defect(Seeds)`, far `ShellsTouch`; PF3996 files the far side).
+
+**A sampled decision: `WallsOrder` (Owed 212, class decision, coordinator ruling 12-14).** The order is read at three points, so nothing is proved between them. `Build::paired` forks at the decision site `DecisionSite::WallsOrder`: the Sample arm (`imprint::paired::sampled::paired`, which takes the licence the three-point read needs) makes the folds and the kept edges record `Basis::Decided { owed: WallsOrder }` (through `Imprint::decided`, the op's `Decided` warning with it); proof owed: the walls' leaving order holds over the whole edge. Prove arm: no fold (the order over the whole edge would need an enclosure of the walls' angle and of the readers' lens tie along the kept section, not cheap), so under Prove and Defer the stage is skipped and the result is what the branch built without the fold (far sides two shells, `ShellsTouch`; crescent sides `Defect(Seeds)`). Prove runs no added work at the stage. The pin has no fold (it refuses these cuts), so the pin method is "none". Twin: `tangent::a_fold_of_two_sections_is_a_sampled_decision_under_sample_only` (one far cut under all three modes).
+
+Census (build server, test profile, under `Proofs::Sample`; 4 places, w 0, +-1e-5, 1e-4, 1e-3, 3e-3, d 1e-3, 2e-3, all four sides, Full): 192 cases. Against the branch without the fold (PF3945 alone): 94 unclean -> clean (every far side: `ShellsTouch` gone), 10 `Defect(Seeds)` -> clean (PF3964's crescent cuts, now folded), 80 clean -> clean, 6 unclean -> unclean, 2 `Seeds` -> `Seeds`; none built -> refused, none clean -> unclean, every volume the same to 1e-9 (w 0 at the closed form `beside_the_ruling`, else the two sides of a plane adding to the union). The 6 unclean: PF3968's `FacesCross` at (-2, 10) and (-1, 9), w 0, d 1e-3, near (4, as ruled); and (-2, 10), (-1, 9) at w 3e-3, d 2e-3 far, the walls turning (2, `ShellsTouch` as before; their crescent side stays `Seeds`, PF3964). At d 4e-3 the sections on the crescent's side are within the coincidence too (`1.9 d^2 / 2 - w d`): at w 1e-3 and 3e-3 those folded (12 cases) are Full clean; (-2, 10) and (-1, 9) at w 1e-3 d 4e-3 far are not folded (gap past the reach) and stay `ShellsTouch`. d 1e-2: no fold anywhere, volumes as before. PF3965's undecided caps at 4e-3 and 1e-2 are unchanged.
+
+Pin (1dd23931a8, release probe of the same scene): refuses every cut within 2e-3 (`LoopLeftOpen`, `Status(1001)`), every cut at w 1e-4, and from w 1e-3 its union is not a solid; where it builds, the volumes are scx's. Two bugs (docs/12): `cone-rod-touch-cut-drops-the-cone` (z cuts at (1.5, 3) w 0 keep the rod's piece alone: 1.354 pi and 0.259 pi, truth 33.604 pi and 24.926 pi; still at 1dd23931a8), and ba1011fe0d's empty answer at (-2, 10) w -1e-5 far d <= 2e-3, now a refusal (docs/12, fixed in solidcore).
+
+Costs (build server, op-only `instructions:u` on one pinned core: the probe with the cut minus the probe without it; the same binary under Prove and Sample, so the Sample column's extra is the fold's added work; pin 1dd23931a8 release probe, the same scene, union-only subtracted):
+
+| case | scx Prove | scx Sample | pin |
+|---|---|---|---|
+| (1.5, 3) w 0 d 2e-3 far | 27.98M (two shells, `ShellsTouch`) | 34.60M (+6.62M, folded, clean) | 56.0M, refuses `LoopLeftOpen` |
+| (1.5, 3) w 0 d 2e-3 near | 35.04M | 37.82M (+2.79M) | 58.7M, refuses `LoopLeftOpen` |
+| (1.5, 3) w 0 d 1e-2 near | 35.96M | 36.05M (+0.09M, no fold) | 73.3M, builds |
+| (-2, 10) w 3e-3 d 2e-3 near | 31.72M | 31.94M (+0.22M, turned, no fold) | union not a solid (0.9M) |
+
+Under Prove the stage costs nothing (the fork's Prove arm makes no fold and reads nothing); under Sample the added work is the pair reads (feet, the nearness proof, three walls readings) and the fold, under the pin's op in every case. Census: scx-boolean (978 integration, 349 unit) pass; difftest `t_booleans::pin_tests_booleans_progress`, `booleans_corpus_progress` and `t_rig::rig_corpus_progress` (booleans) pass, no regression (they run under Prove, where the stage folds nothing).
+
+Tests (`crates/scx-boolean/src/tests/tangent.rs`; the whole `tangent` module 7.1 s):
+- `a_cut_beside_a_rod_lying_on_a_cone_ruling_builds_its_closed_form` (PF3945, trimmed): Full now at d <= 2e-3 only, volumes at every d (735 s -> 0.9 s).
+- `a_cut_square_to_the_cone_through_a_rods_touch_keeps_the_cone` (new): the z 3 cut at its closed form, Full clean (the pin's bug).
+- `a_cut_away_from_a_rods_touch_with_a_cone_folds_its_two_sections_into_one_edge` (new, PF3976, under Sample): far sides at d 1e-3 and 2e-3, w 0, -1e-5, 1e-3, 3e-3, every place but PF3996's two: one four-fin edge with its record, the `WallsOrder` decided warning only, Full clean, w 0 at the closed form.
+- `a_fold_of_two_sections_is_a_sampled_decision_under_sample_only` (new, the site's twin): one far cut under Prove, Defer (no fold, unmarked, `ShellsTouch`) and Sample (folded, marked, warned, Full clean), the same volume.
+- `a_cut_beside_a_turned_rods_four_fin_edge_splits_the_union` (reworked, under Sample): every place, w +-1e-5, 1e-4, 1e-3, 3e-3, d to 1e-2: both sides build and add to the union, Full clean on both at d <= 2e-3; the PF3964 `Seeds` expectation removed on purpose (those cuts now build), the two turning cases named (1966 s -> 2.2 s).
+- `mouth::tests::a_selection_keeps_an_operands_walls_where_their_two_cells_differ` (new).
+
+retries: none. slow-downs: none under Prove; under Sample the fold adds up to +6.6M instructions on a cut beside a touch (+24%, still 0.62x the pin, which refuses). sampled: `WallsOrder` (Owed 212, decision; pin method none), `imprint::paired::sampled::paired`, Sample = the three-point read, Prove = no fold (whole-edge enclosure not built: not cheap); proof owed: the walls' leaving order holds over the whole edge. solidcore bugs: `cone-rod-touch-cut-drops-the-cone` (new); the empty far-side answer (fixed by 1dd23931a8, in "Fixed in solidcore"). pin-shape: none.

@@ -432,10 +432,12 @@ fn a_round_wider_than_a_wall_written_as_nurbs_is_trimmed_at_the_crease() {
 }
 
 #[test]
-fn two_rounds_swallowing_a_narrow_flat_are_refused_as_interacting() {
+fn two_rounds_on_a_narrow_flat_round_the_corner_as_one() {
     // a 10 x 10 x 5 block whose vertical edge at (10, 10) is broken by a 1e-4 flat at 45
     // degrees: both edges of the flat rounded at 1 are off it, and truth is one quarter
-    // cylinder about (9, 9) across both, which two separately cut rounds do not build
+    // cylinder about (9, 9) across both, the corner rounded at 1 with the flat taken (row
+    // PF3962, ruled by the owner 12-14): the block less the corner's 5 (1 - pi/4), whatever
+    // the flat's width, as the sliver between it and the corner lies in what the round takes
     let body = prism(
         &[
             [0.0, 0.0],
@@ -457,11 +459,31 @@ fn two_rounds_swallowing_a_narrow_flat_are_refused_as_interacting() {
         size: Size::Radius(mm(1.0)),
         section: Section::Circle,
     }];
-    let err = blend(&body, &asks, &mut cx).unwrap_err();
-    let InsertError::Unrolled { why, .. } = &err else {
-        panic!("{err:?}");
+    let got = blend(&body, &asks, &mut cx).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    close(vol(out), 500.0 - 5.0 * (1.0 - PI / 4.0));
+    let [m] = got.made.as_slice() else {
+        panic!("{:?}", got.made);
     };
-    assert!(matches!(why, RollWhy::Interacts { .. }), "{why:?}");
+    let Surface::Cylinder(c) = out.face(m.face()).unwrap().surface() else {
+        panic!("{:?}", out.face(m.face()).unwrap().surface());
+    };
+    close(c.radius().mm(), 1.0);
+    let axis = c.frame().origin();
+    close(axis.x, 9.0);
+    close(axis.y, 9.0);
+    assert!(got.done.report.warnings.iter().any(|w| matches!(
+        w.kind,
+        scx_brep::op::WarningKind::FeatureRemoved {
+            how: scx_brep::op::Removal::Rounded
+        }
+    )));
+    assert!(
+        out.removed()
+            .iter()
+            .any(|r| r.how == scx_brep::op::Removal::Rounded)
+    );
 }
 
 #[test]

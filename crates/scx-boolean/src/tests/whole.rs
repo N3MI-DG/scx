@@ -29,9 +29,20 @@ pub(super) fn op(
     which: BooleanOp,
     doc: Document,
 ) -> Result<Done<NoItems>, BooleanError> {
+    op_under(a, b, which, doc, scx_num::cert::Proofs::Prove)
+}
+
+/// [`op`] under `proofs`.
+pub(super) fn op_under(
+    a: &Brep,
+    b: &Brep,
+    which: BooleanOp,
+    doc: Document,
+    proofs: scx_num::cert::Proofs,
+) -> Result<Done<NoItems>, BooleanError> {
     let mut scratch = Scratch::new();
     let stop = Stop::new();
-    let settings = Settings::new();
+    let settings = Settings::new().with_proofs(proofs);
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     boolean(a, b, which, &mut cx)
 }

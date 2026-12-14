@@ -259,7 +259,7 @@ impl Build<'_> {
 
     /// Folds the section `s` into the lying piece's edge `keep`: `keep` stands for it in
     /// every face's cuts and in stage 4's sections, and it is no longer a cut of its own.
-    fn fold(&mut self, s: EdgeId, keep: EdgeId) -> Result<(), BooleanError> {
+    pub(super) fn fold(&mut self, s: EdgeId, keep: EdgeId) -> Result<(), BooleanError> {
         self.draft
             .merge_edge(s, keep)
             .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
@@ -310,7 +310,7 @@ fn add(x: Option<Accuracy>, y: Option<Accuracy>) -> Option<Accuracy> {
 /// # Errors
 ///
 /// [`CurveError`] where the proof runs out of budget or is stopped.
-fn near(
+pub(super) fn near(
     keep: &Curve,
     tk: Extent1d,
     other: &Curve,

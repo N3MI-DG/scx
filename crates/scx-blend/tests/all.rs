@@ -58,6 +58,7 @@ mod cone_wall;
 mod consumed;
 mod convex_turn_walls;
 mod corner;
+mod corner_flat;
 mod crease_closings;
 mod crease_curved_end;
 mod crease_pieces;

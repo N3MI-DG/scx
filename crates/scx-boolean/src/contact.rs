@@ -381,6 +381,12 @@ impl Refusal {
     pub(crate) const fn of(inner: BooleanError) -> Self {
         Self { inner, site: None }
     }
+
+    /// The error, its site's mark dropped: for a sampled arm whose only refusals are its
+    /// Prove arm's (the budget, the stop, a defect), which refuse the operation alike.
+    pub(crate) fn into_inner(self) -> BooleanError {
+        self.inner
+    }
 }
 
 impl MarkSampled for Refusal {
