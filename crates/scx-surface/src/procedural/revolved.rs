@@ -993,7 +993,7 @@ impl CurveFn<3> for Meridian<'_> {
 
 /// The parameters where a generator may fail to be twice differentiable: a NURBS curve's
 /// knots, a conic's quarter points, none for a line.
-fn breaks(profile: &Profile, range: Extent1d) -> Vec<f64> {
+pub(super) fn breaks(profile: &Profile, range: Extent1d) -> Vec<f64> {
     match &profile.shape {
         super::Shape::Nurbs(n) => n.knots().to_vec(),
         super::Shape::Meridian(m) => m.knots(),

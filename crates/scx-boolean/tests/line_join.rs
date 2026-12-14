@@ -1076,6 +1076,50 @@ impl Placed {
     }
 }
 
+/// The cylinder beside the block's face at gaps of the resolution either way, and two
+/// cylinders side by side the resolution apart, offset along their axes, turned and moved far
+/// off as in the axis frame: two solids sharing the line's edge of four fins (D5), in both
+/// orders. Far off the contact line stands the resolution plus the copy's rounding (1.6e-11)
+/// off the face that keeps it as a slit, past the writer's reach; it records that certified
+/// distance and is fitted, as a loops writer records any edge it finds off a face within
+/// the coincidence (PF606). Main refused all six `Unsupported(NonManifold)` far off.
+#[test]
+fn line_contacts_the_resolution_off_share_their_line_far_off() {
+    for place in [Placed::AXES, Placed::far()] {
+        for g in [-1e-5, 1e-5] {
+            let block = place.block([-10.0, -10.0, -10.0], [10.0, 20.0, 30.0]);
+            let c = place.cylinder([5.0 + g, 0.0, 0.0], R, H);
+            for (x, y, order) in [(&block, &c, "a b"), (&c, &block, "b a")] {
+                let what = format!("{:?} face g {g:e} {order}", place.o);
+                let body = union(x, y);
+                assert_at_line(&body, exact(0.0), exact(0.0) - exact(g), &what);
+                assert_line_near(&body, &what);
+            }
+        }
+        let g = 1e-5;
+        let (a, b) = (
+            place.cylinder([0.0, 0.0, 0.0], R, H),
+            place.cylinder([2.0 * R + g, 0.0, 5.0], R, H),
+        );
+        let sum = 2.0 * core::f64::consts::PI * R * R * H;
+        for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
+            let what = format!("{:?} side by side {order}", place.o);
+            let body = union(x, y);
+            assert_at_line(&body, sum, 0.0, &what);
+            assert_line_near(&body, &what);
+        }
+    }
+}
+
+/// The four-fin edge of `body` records no more than the resolution and the rounding of a
+/// copy far off: its gap, not a search's width past it.
+fn assert_line_near(body: &Brep, what: &str) {
+    for e in body.edges().filter(|e| e.fins().len() == 4) {
+        let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        assert!(acc <= 1e-5 + 1e-9, "{what}: the line records {acc:e}");
+    }
+}
+
 /// `body` with the edges where `tool`'s faces cross it imprinted: a user's split.
 fn split_by(body: &Brep, tool: &Brep) -> Brep {
     let doc = Document::default();

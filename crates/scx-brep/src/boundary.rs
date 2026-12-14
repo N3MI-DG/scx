@@ -97,6 +97,13 @@ const ADAPT_PARTS: usize = 4096;
 const LEAF: usize = 4;
 /// Halvings of one piece before a point meeting its box is [`UvSide::Near`].
 const DEPTH: u32 = 48;
+/// Halvings of one piece before a box of an [`OnChart`] pcurve meeting the ray is met with
+/// the mean value form ([`Seg::centred`]). Above it the plain box decides most queries
+/// alone (PF4239: from the top, the extra form cost 4% on the pin's heaviest Boolean check;
+/// from 8 down, within run-to-run noise, and the corner join's queries still decide).
+///
+/// [`OnChart`]: scx_curve::OnChart
+const CENTRED_FROM: u32 = 8;
 /// Box evaluations one query may spend on halvings before it answers `None`.
 const BUDGET: u32 = 4096;
 /// Rays tried from a point: the four axis directions, then four oblique ones ([`rot`]).
@@ -910,6 +917,38 @@ impl Seg<'_> {
         }
     }
 
+    /// `range`, an enclosure over `a..b`, met with the mean value form about the middle
+    /// `m`: the point at `m` plus the derivative's enclosure over `a..b` times `[a - m, b -
+    /// m]`, every step rounded outward. Both hold the pcurve over `a..b` (it is continuous in
+    /// uv, as a loop's pcurve is), so their meet does. Its width falls as the range's
+    /// length squared times the derivative's width, where an [`OnChart`]'s plain enclosure
+    /// charts the 3-D curve's box and keeps that box's wrapping (PF4239: a nearly flat
+    /// cone's mitre hyperbola, its `v` range 250 times its own over a piece 0.05 long, so
+    /// a query beside it spent its whole budget halving). `range` where the meet is empty
+    /// (only rounding apart) or the seg is a gap, which is straight.
+    ///
+    /// [`OnChart`]: scx_curve::OnChart
+    fn centred(&self, a: f64, b: f64, range: P) -> P {
+        let Self::Part(c, ..) = self else {
+            return range;
+        };
+        let mid = a + 0.5 * (b - a);
+        let m = c.point_over(Ivl::from(mid));
+        let [d] = c.enclose_jet_over(a, b).d;
+        let span = (Ivl::from(a) - Ivl::from(mid)).hull(Ivl::from(b) - Ivl::from(mid));
+        let meet = |x: Ivl, y: Ivl| {
+            let i = Ivl::new(x.lo.max(y.lo), x.hi.min(y.hi));
+            (i.lo <= i.hi).then_some(i)
+        };
+        match (
+            meet(range.x, m.x + d.x * span),
+            meet(range.y, m.y + d.y * span),
+        ) {
+            (Some(x), Some(y)) => Point2::new(x, y),
+            _ => range,
+        }
+    }
+
     /// The start and end parameters of `a..b` in the walking direction.
     const fn ends(&self, a: f64, b: f64) -> (f64, f64) {
         match self {
@@ -936,10 +975,22 @@ fn halve(
         return Step::Undecided;
     }
     *budget -= 1;
-    let Some(bx) = uv_box(seg.enclose_range(a, b, kept)) else {
+    let range = seg.enclose_range(a, b, kept);
+    let Some(bx) = uv_box(range) else {
         return Step::Undecided;
     };
-    match classify(rot(r, box_ivl(bx)), q) {
+    let mut class = classify(rot(r, box_ivl(bx)), q);
+    // An `OnChart` pcurve's box still meeting the ray after `CENTRED_FROM` halvings is tried
+    // again met with the mean value form before it is halved further ([`Seg::centred`]).
+    // perf: one point and one derivative enclosure per such box; none above that depth.
+    if matches!(class, Class::Meets)
+        && DEPTH - depth >= CENTRED_FROM
+        && matches!(seg, Seg::Part(Curve2::OnChart(_), ..))
+        && let Some(bx) = uv_box(seg.centred(a, b, range))
+    {
+        class = classify(rot(r, box_ivl(bx)), q);
+    }
+    match class {
         Class::Zero => Step::Count(0),
         Class::Ahead => {
             let (s, e) = seg.ends(a, b);

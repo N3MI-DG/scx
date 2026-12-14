@@ -171,8 +171,11 @@ pub(crate) fn loses(
 /// seam case already gives (75 BO31 as built): where the line lies no longer decides the
 /// outcome. `false` where the slit has no such place (both ends on `p`'s boundary, an end
 /// it passes twice, a closed `e`) or no exact pcurve on `p`: the contact is then refused.
+#[allow(clippy::too_many_arguments)]
 fn slit(
     m: &mut Imprint,
+    ops: Operands<'_>,
+    (side, of): (Side, FaceId),
     e: EdgeId,
     p: FaceId,
     doc: Document,
@@ -192,6 +195,7 @@ fn slit(
     let mid = curve.point(0.5 * (interval.min() + interval.max()));
     let face = m.draft.face(p).ok_or_else(defect)?;
     let surface = face.surface().clone();
+    let domain = face.uv_box();
     let periods = {
         let d = surface.domain();
         [d.u.period(), d.v.period()]
@@ -223,7 +227,36 @@ fn slit(
     // span is proved within the edge's reach plus the zone, as [`crate::imprint::certified`]
     // accepts a fit.
     let loops = [seq.to_vec()];
-    let mut written = match m.draft.exact_loops(&surface, &loops, &doc) {
+    // A contact the writer finds off the face past its reach, within the coincidence of the
+    // two (the line's distance from the face, the tolerance, and the rounding of a copy far
+    // from the origin: 1.0000016e-5 off a cylinder side by side with another, turned and
+    // moved 1e5 away), records its certified distance from the face as the loops writer
+    // records any such edge ([`crate::imprint::record_off`], PF606), and is written again,
+    // once: the fit below then takes it within that reach, as it takes the copy at the origin.
+    let mut recorded = false;
+    let first = loop {
+        match m.draft.exact_loops(&surface, &loops, &doc) {
+            Err(PcurveWriteError::OffSurface { edge, miss, .. }) if edge == e && !recorded => {
+                let zone = doc.resolution().zone().mm();
+                let on = (side.operand(), of);
+                if !crate::imprint::record_off(
+                    ops,
+                    &mut m.draft,
+                    (e, miss),
+                    &surface,
+                    on,
+                    zone,
+                    budget,
+                    stop,
+                )? {
+                    return Ok(false);
+                }
+                recorded = true;
+            }
+            got => break got,
+        }
+    };
+    let mut written = match first {
         Ok(w) => w,
         Err(PcurveWriteError::NeedsFit { .. }) => {
             match m
@@ -251,7 +284,10 @@ fn slit(
     // Where the slit's uv must start: the arriving use's end, or for a loop alone the
     // face's own uv of the contact's middle.
     let (want, got) = if let Some((l, i)) = at {
-        let u = face
+        let u = m
+            .draft
+            .face(p)
+            .ok_or_else(defect)?
             .record()
             .loops
             .get(l)
@@ -259,7 +295,6 @@ fn slit(
             .ok_or_else(defect)?;
         (use_end(u, true), lr.uses.first().map(|u| use_end(u, false)))
     } else {
-        let domain = face.uv_box();
         let uv = surface
             .invert(mid, None, domain.as_ref(), budget, stop)
             .map_err(|_| defect())?
@@ -1587,7 +1622,7 @@ fn selected(
             let (Some(p), true) = (lose, other_along) else {
                 continue;
             };
-            if !slit(&mut m, e, p, doc, budget, stop)? {
+            if !slit(&mut m, ops, (side, of), e, p, doc, budget, stop)? {
                 return lost(of);
             }
             slits.push((e, p, of, side));
@@ -1624,7 +1659,7 @@ fn selected(
             continue;
         }
         if let Some(p) = loses(&m, e, other, l.face, budget, stop)? {
-            if !slit(&mut m, e, p, doc, budget, stop)? {
+            if !slit(&mut m, ops, (other, l.face), e, p, doc, budget, stop)? {
                 return lost(l.face);
             }
             slits.push((e, p, l.face, other));
