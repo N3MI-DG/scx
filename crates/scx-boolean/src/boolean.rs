@@ -8,11 +8,12 @@ use scx_brep::{
     Brep, CrossProof, Document, Edge, EdgeId, Entity, Face, FaceId, Operand, Region, Shell, Vertex,
 };
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::DecisionSite;
 
 use crate::build::build;
 use crate::cells::{Labels, Rule};
-use crate::classify::{Classes, classify};
-use crate::contact::{Contact, Sampling, Span, Touched, interferences, note_taken};
+use crate::classify::{Classes, Reading, classify};
+use crate::contact::{Contact, Refusal, Sampling, Span, Touched, interferences, note_taken};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, face_face_sampled};
 use crate::geom::{Operands, Side};
@@ -526,7 +527,7 @@ pub(crate) fn meet_sampling(
     found.tangent = given.tangent_pairs();
     found.pinch = pinch;
     let (mut ff, mut imprinted, mut classes) =
-        stages_4_to_6(ops, &given, &mut found, doc, proofs, budget, stop)?;
+        stages_4_to_6(ops, &given, &mut found, doc, proofs, sampling, budget, stop)?;
     // PF3057: an exact line touch whose wall the mouth would open is kept at its tangent
     // answer on this pass (`ff.touching`), and so is a two cylinders' crevice (PF3356). Its
     // line is read on this arrangement: where it is the sole link between the material
@@ -545,7 +546,7 @@ pub(crate) fn meet_sampling(
         if links != ff.touching {
             found.links = Some(links);
             (ff, imprinted, classes) =
-                stages_4_to_6(ops, &given, &mut found, doc, proofs, budget, stop)?;
+                stages_4_to_6(ops, &given, &mut found, doc, proofs, sampling, budget, stop)?;
         }
     }
     let met = Meet {
@@ -558,13 +559,18 @@ pub(crate) fn meet_sampling(
     Ok((met, found))
 }
 
-/// Stages 4 to 6 over `ops`, after stages 1 to 3 found `found`.
+/// Stages 4 to 6 over `ops`, after stages 1 to 3 found `found`. Stage 6's classification is
+/// the decision site [`DecisionSite::SampledRoots`] under `sampling`'s mode (row PF3304): under
+/// [`Proofs::Sample`], where either operand has a NURBS face, its points are read by the pin's
+/// ray fire ([`Reading::sampled`]) and the decision's mark, at body level, joins `sampling`'s; under Prove and Defer, and for a caller that records no marks
+/// ([`meet`]), the certified reading.
 fn stages_4_to_6(
     ops: Operands<'_>,
     given: &Given,
     found: &mut Interference,
     doc: Document,
     proofs: Proofs,
+    sampling: &mut Sampling,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(FaceFace, Imprint, Classes), BooleanError> {
@@ -576,8 +582,33 @@ fn stages_4_to_6(
     given.judge_faces(&ff)?;
     let imprinted =
         imprint(ops, found, &ff, doc, proofs, budget, stop).map_err(|e| ff.after_feet(e))?;
-    let classes = classify(ops, &ff, &imprinted, budget, stop).map_err(|e| ff.after_feet(e))?;
+    let nurbs = has_nurbs(ops);
+    let d = sampling.proofs().fork_decision_when(
+        DecisionSite::SampledRoots,
+        &mut (&mut *budget, stop),
+        (),
+        |_, ()| Ok(nurbs),
+        |run, ()| {
+            classify(ops, &ff, &imprinted, Reading::CERTIFIED, run.0, run.1).map_err(Refusal::of)
+        },
+        |run, licence, ()| crate::sampled::classified(licence, ops, &ff, &imprinted, run),
+    );
+    // The classification picks which pieces are kept and cuts none: its mark names no face
+    // (none for the crossing proof to ask again, no edge's record raised over the debt it
+    // owes) and is kept at body level.
+    let classes = sampling.keep(d, Vec::new).map_err(|e| ff.after_feet(e))?;
     Ok((ff, imprinted, classes))
+}
+
+/// Whether either operand has a NURBS face: where neither has, the pin's ray fire and the
+/// certified search read every ray alike (analytic faces are met in closed form by both), so
+/// [`DecisionSite::SampledRoots`] takes no sampled arm.
+fn has_nurbs(ops: Operands<'_>) -> bool {
+    Side::BOTH.into_iter().any(|side| {
+        ops.of(side)
+            .faces()
+            .any(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
+    })
 }
 
 /// Where the operands meet: stages 1 to 3, with what they read of the faces.

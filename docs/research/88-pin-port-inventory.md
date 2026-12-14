@@ -120272,3 +120272,52 @@ The pin cannot read scx records, so its op cost on these operands is not measure
 - retries: none. slow-downs: boolean +0.016% on the repro (measured); the added pass runs only for points PF4150 records on. sampled: none. pin-shape: none. solidcore bugs: none.
 - Other checks: scx-boolean 1384 tests pass; clippy scx-boolean scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
 
+## PF3304 as built (12-14, area-ph2-ssi-solve slice 1): the Boolean's classification read by the pin's ray fire under Sample
+
+Row PF3304 (tier P, research 104 SP-P1), the Boolean half of #25788 ("with Certify Geometry
+off, extra ray crossings are sampled, not proved"). The pin's Boolean classifies its pieces by
+`BrepQuery::point_3d_classify`, whose rays meet NURBS faces through `LsiGlobalSolver`; with
+"Certify geometry" off its `add_certified_roots` runs `add_sampled_roots` (the 3 x 3 grid of
+Newton starts) instead of proving the crossings. PF3769 ported that ray fire as
+`scx_bodyq::classify_point_sampled` for the fillet band check only.
+
+Stage 6 (`scx_boolean` `classify`) now reads its points through `classify::Reading`: the
+certified `classify_point`, or, under the licence of the sampled arm of
+`DecisionSite::SampledRoots` (`Owed::SampledRoots`, 220, decision; pin method
+`LsiGlobalSolver::add_certified_roots`), `classify_point_sampled` (PF3769's reading; its own
+site `PointClass` stays the band check's, one branch point per site).
+`boolean::stages_4_to_6` forks the site once per pass, where either operand has a NURBS face
+(analytic faces are met in closed form by both arms). Every caller of stage 6 reading the
+point (the coincident pieces no foot placed, a mouth's walls, the seeds' check, the fallback
+and its `across` points) takes the same reading. The decision's mark joins stage 2's
+(`Sampling::keep`) and is recorded `Decided` at body level: a classification picks which
+pieces are kept and cuts none, so it names no face for the crossing proof to ask again, and it
+raises no edge record over the Sampled debt it already owes (placed on the pieces' faces, the
+join would turn a coincident region's `CoincidentPatches` into `Decided`).
+
+Callers that reach the Sample arm: `boolean` (union, subtract, intersect), `section`, and the
+merge steps (`merge.rs`), each under `Proofs::Sample` only. `meet` (split, interference) keeps
+`Sampling::new(Proofs::Prove)` and the certified reading. Prove and Defer are unchanged.
+
+Cost, whole progress tests in one process each, instructions:u, one core, same host and
+build (base 68e981d4ee):
+
+| corpus (Sample) | base | PF3304 |
+|---|---|---|
+| booleans corpus | 6668.4G | 6667.3G |
+| booleans pin tests | 12822.1G | 12820.2G |
+| fillets pin tests | 10239.3G | 10239.4G |
+
+No measured win: scx's certified classification is a small share of its Boolean (the
+classification's rays mostly meet analytic faces, and the certified box search on the NURBS
+ones is cheap beside stage 4), where the pin's certified LSI was the slow part #25788 cut
+(5.1 s to 2.5 s on its cut design). The port is for parity of the Sample mode. Census: no
+status change in the three corpora under Sample beyond owed tags.
+
+- retries: none. slow-downs: none (the fork's gate reads each face's kind once per pass).
+- sampled: `SampledRoots` at the Boolean's stage 6, prove+sample.
+- Mapping: `LsiGlobalSolver::add_certified_roots` -> `scx_surface::nurbs_hits::intersect` (Prove)
+  + `scx_surface::nurbs_ray` (Sample); `BrepQuery::point_3d_classify` note extended.
+- Tests: `nurbs::stage_six_points_are_sampled_decisions_under_sample_only` (every NURBS case
+  closes on the same volume under Prove, Defer and Sample; under Sample some case owes
+  `SampledRoots`, recorded and warned; under Prove and Defer none).
