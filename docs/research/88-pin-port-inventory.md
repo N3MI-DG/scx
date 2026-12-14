@@ -114833,3 +114833,67 @@ k < 0. No pin test covers the case. Removed tests: none.
 retries: none. slow-downs: +0.1% to +0.6% where nothing changes (one read per cylinder face
 beside a moved plane); the newly built cases cost 2.9x main's refusal, under 0.001x the pin's.
 sampled: none. solidcore bugs: none (the pin refuses). pin-shape: none (beyond the pin).
+
+## offset-frame port slice 2 fix round (12-14, offset-frame-fix-1): PF4078 review
+
+**Review finding.** `arc_between` took any cylinder between the two moved planes, so a
+fillet between two flats moved in past where its corner would close (r (1/sqrt 2 - 1)) was
+read as a closing arc and deleted: `move_faces` built a sharp six-face box, Full clean, no
+warning, where main refuses `TouchesBlend` (ruling F); in the reviewer's F family 78 move
+runs went ERR -> OK that way (one fillet r 3 and 0.5, four fillets r 3; five frames). The
+passes run before the move's blend check, so the check never saw the fillet. Move and
+offset no longer agreed (PF3485): the offset keeps the round.
+
+**Fix.** `arc_between` returns `None` for a cylinder whose line edge is tangent to its
+plane (`tangent_along`: the plane's normal along the radius at the ruling within
+`TANGENT_ANGLE`, the angle the move reads a blend's tangent edge at, and the rounding of
+the radius's direction; plane and cylinder are along one ruling, so one reading holds all
+along it). Such a face is left to what main does with it: the move refuses it as a blend's,
+the offset keeps it as a round. Chosen over running the blend check before the passes:
+that would only cover the move, would read every pass's planes against blends first (the
+passes come first on purpose, so a move and an offset make the same body, PF3485), and
+would still leave the offset's own passes reading a round's corner as a closing; the
+tangent reading is the cause, and the PF4078 arcs (flats that cut the cylinder) are not
+tangent, so they are read as before.
+
+`passes::closes` (the lens skip) now reports such an arc as closing only where the move
+reaches its closing (`told` 0, as `squeezed` takes it), not at any height on the move's
+side. No probe run changed with it.
+
+**Probe** (the reviewer's, sc_b11 families, rerun on the fix; main = 729b130ae^, tip =
+da1c12794): F (390 runs) identical to main's outcomes (the 78 ERR -> OK back to
+`TouchesBlend`); W (7880 runs) identical to the tip, so its ERR -> OK are all kept; C, P,
+A, H identical to the tip; 0 OK -> ERR against the tip outside the 78 F moves; no new BAD.
+
+**Offset of flats beside a fillet** (unchanged by this round, main's answer): the round
+between the two offset flats is offset with them (radius rf + d), others stay. The pin
+(release probe, four fillets r 3, two flats by -0.5: volume 3725.243) keeps every round at
+r 3 (reblend), where scx gives 3731.14. A parity difference on main, asked as a row.
+
+**Costs** (instructions:u, op = case less load-only, best of 3, one pinned core, one host; scx test
+profile, debug assertions on; main = 729b130ae^, tip = da1c12794, fix = 89f9557b8):
+
+| case | main | tip | fix |
+|---|---|---|---|
+| four fillets r 3, two flats moved -1.5 (past the closing) | 641,841 refused `TouchesBlend` | 1,690,778 refused (other faces) | 653,086 refused `TouchesBlend` (+1.75% main) |
+| four fillets r 3, two flats moved -0.5 (short) | 642,854 refused | 655,544 refused | 653,415 refused (+1.6% main) |
+| four fillets r 3, two flats offset -0.5 | 20,388,760 built 10 | 20,389,300 | 20,393,984 (+0.03%) |
+| four fillets r 3, four flats offset -0.5 | 24,083,994 built 10 | 24,067,863 | 24,094,358 (+0.04%) |
+| wedge world k -0.5 (offset) | 2,464,273 refused | 7,236,757 built 5 | 7,239,927 built 5 |
+| wedge far k 0.5 (offset) | 3,328,096 refused | 3,345,581 refused | 3,355,081 refused (+0.8% main) |
+| wedge world k 1.5 (offset) | 8,783,901 built 6 | 8,802,179 | 8,811,716 (+0.3%) |
+| plain box, two flats moved -1 | 1,811,492 built 6 | 1,811,847 | 1,811,725 |
+
+The pin (reviewer's release probe, another host): four fillets two flats offset -0.5,
+840.7M built; four flats, 1005.8M built; the wedges it refuses (13.4G and up). The fix
+round costs about what the tip did; the refused fillet moves stay 1.6-1.75% (11K) over
+main, the arc's edges and planes read once before the tangent reading stops it (the slice's
+own reading, +10 to 18K, declared in its section).
+
+**Tests.** `arc_between::flats_moved_past_a_fillet_keep_it_a_round` (new: one fillet r 3
+and 0.5, four fillets r 3, a rounded profile corner r 3; world and turned; d 1.5x the
+closing, 3 zones past it, half of it): move refuses `TouchesBlend`; offset (fillets) seven
+or ten faces, Full clean, volume to 1e-9 of the closed form. Fails on da1c12794 for the
+fillet moves past the closing. Removed tests: none.
+
+retries: none. slow-downs: refused fillet moves +1.6-1.75% (11K instructions) over main, from PF4078's arc read before the tangent check; refused wedge far k 0.5 +0.8% over main (+0.3% over the tip); everything else within 0.3%. sampled: none. solidcore bugs: none. pin-shape: none.
