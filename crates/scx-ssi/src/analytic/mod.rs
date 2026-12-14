@@ -342,6 +342,21 @@ pub fn plane_band_angle(a: &Plane, b: &Plane) -> bool {
     band::planes::under_bar(a, b)
 }
 
+/// How a lens no deeper than the tolerance between two cylinders whose axes lean too far
+/// apart to be read as parallel is answered (PF4035).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThinLens {
+    /// One tangent line, by the depth rule, as a lens between parallel cylinders is read:
+    /// the lens is under the resolution and goes (a subtraction keeps its operand whole, an
+    /// intersection is empty, each naming the lens).
+    #[default]
+    Touch,
+    /// Their crossing, as for any other pair: a union's, which keeps the lens as main builds
+    /// it (the 12-14 ruling on sub-resolution lenses by operation: removing the lens there
+    /// breaks the union into two solids at the line).
+    Cross,
+}
+
 /// Each surface's [`Rim`], where it is a planar face its caller read by its boundary.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rims(pub [Option<Rim>; 2]);
@@ -547,6 +562,26 @@ pub fn intersect_rims(
     res: Resolution,
     rims: Rims,
 ) -> Closed<Intersection> {
+    intersect_lens(a, ae, b, be, acc, res, rims, ThinLens::Touch)
+}
+
+/// [`intersect_rims`], a lens under the tolerance between two leaning cylinders read as
+/// `lens` says ([`ThinLens`]).
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pair, its extents and how it is read"
+)]
+pub fn intersect_lens(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    rims: Rims,
+    lens: ThinLens,
+) -> Closed<Intersection> {
     let [acc_a, acc_b] = acc;
     let tol = coincident(res, acc_a, acc_b);
     // The apple and the lemon of one spindle torus, each a procedural revolution. perf: two
@@ -682,6 +717,9 @@ pub fn intersect_rims(
         | (Surface::Nurbs(_), Surface::Procedural(_)) => {
             meridian_apart::apart(a, ae, b, be, tol.mm())
                 .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved)
+        }
+        (Surface::Cylinder(_), Surface::Cylinder(_)) => {
+            coaxial::coaxial_lens(a, ae, b, be, tol, lens)
         }
         _ => coaxial::coaxial(a, ae, b, be, tol),
     }
