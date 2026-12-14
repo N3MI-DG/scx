@@ -33,7 +33,7 @@ fn wall(k: f64, zone: f64) -> (f64, f64) {
 
 /// Widths 0.5, 0.99, 1, 1.02, 1.5 and 1.98 zones: under the zone the cavity is gone, open
 /// (`ShellWallsMeet` on the top) and closed (`CavityGone` on the solid region) alike; from the
-/// zone up both build (Full clean past it; at it the check leaves the edges' length undecided), the open cube with its top ringed round the column's mouth (11 faces),
+/// zone up both build, Full clean (at the zone too, row PF3449), the open cube with its top ringed round the column's mouth (11 faces),
 /// the closed one with a cubic cavity (12 faces). Before PF3361 the open cube refused
 /// `TopologyChanges` from one to two zones (the replacement read an edge of the column under the
 /// section tolerance as flipped) while the closed cube built.
@@ -81,31 +81,10 @@ fn an_open_cube_s_cavity_column_builds_where_the_closed_cube_s_does() {
             assert_eq!(closed.body.faces().len(), 12, "closed k {k}");
             let want = 8000.0 - w * w * (20.0 - t);
             assert!(rel(vol(&open.body), want) < 1e-12, "open k {k}");
-            if k > 1.0 {
-                full_clean(&format!("open k {k}"), &open.body);
-                full_clean(&format!("closed k {k}"), &closed.body);
-            } else {
-                // At the zone itself the column's edges are the zone long to rounding: the
-                // check finds nothing, and leaves their length against the zone undecided
-                // (`DegenerateEdge`, `Why::Enclosure`), the knife edge of the measure.
-                for (case, b) in [("open", &open.body), ("closed", &closed.body)] {
-                    let r = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full).unwrap());
-                    assert!(
-                        r.list.is_empty() && r.class == scx_check::Class::Solid,
-                        "{case}: {r:?}"
-                    );
-                    assert!(
-                        r.undecided.iter().all(|u| matches!(
-                            u,
-                            scx_check::Undecided::DegenerateEdge {
-                                why: scx_check::Why::Enclosure,
-                                ..
-                            }
-                        )),
-                        "{case}: {r:?}"
-                    );
-                }
-            }
+            // At the zone itself too: the column's edges, the zone long to one unit of 10's
+            // last place, are decided exactly (row PF3449).
+            full_clean(&format!("open k {k}"), &open.body);
+            full_clean(&format!("closed k {k}"), &closed.body);
         }
     }
 }

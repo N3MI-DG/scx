@@ -336,7 +336,9 @@ fn each_edge(
 
 /// The ratio limit (09 §6), free: an edge's recorded accuracy at or past 1000 zones, a
 /// vertex's past twice that (the pin's Test #82 with `GROWTH_PAST_RATIO`; from once to twice
-/// it the vertex is held by its clearance, [`crate::tube`]).
+/// it the vertex is held by its clearance, [`crate::tube`]); and an edge's past the zone but
+/// short of the limit whose curve ends off its vertex past the zone, [`Finding::LooseEdge`]
+/// (`PF3406`, [`bridged`]: the pin has no such test, its tolerances being raised freely).
 fn wide(body: &Brep, res: Resolution, out: &mut Found) {
     let limit = crate::tube::limit(res);
     let over = |r: Option<&Recorded>| {
@@ -355,6 +357,7 @@ fn wide(body: &Brep, res: Resolution, out: &mut Found) {
             });
         }
     }
+    let zone = res.zone();
     for e in body.edges() {
         if let Some(accuracy) = over(e.accuracy()) {
             out.list.push(Finding::WideEdge {
@@ -362,8 +365,50 @@ fn wide(body: &Brep, res: Resolution, out: &mut Found) {
                 accuracy,
                 limit: Length::from_mm(limit),
             });
+        } else if let Some(accuracy) = e
+            .accuracy()
+            .map(|r| r.acc.length())
+            .filter(|acc| acc.mm() > zone.mm() && constructed(e) && bridged(e, zone.mm()))
+        {
+            out.list.push(Finding::LooseEdge {
+                edge: e.id(),
+                accuracy,
+                zone,
+            });
         }
     }
+}
+
+/// Whether `e`'s record is its construction's, not an importer's statement: a `Stated`
+/// record is the import's tube, raised only to an enclosed gap and recorded (09 §6), and
+/// stands as stated (an imported model's edges at its `4e-5`, their ends `2.5e-5` off
+/// their exact vertices, `pt-09b6b4217e1cedce`).
+fn constructed(e: Edge<'_>) -> bool {
+    e.accuracy()
+        .is_some_and(|r| !matches!(r.basis, Basis::Stated))
+}
+
+/// Whether an end of the curve edge `e` stands off its vertex past the zone and the
+/// vertex's own record (with the rounding of the two points): a gap only the edge's own
+/// record reaches across (`PF3406`). An edge whose recorded accuracy is past the zone is
+/// legitimate where the record is its construction's bound (a blend traced to its
+/// tolerance, a section through nets, 09 §3); where its curve does not run to its vertex,
+/// the record is a raise covering that gap, which a constructed edge may not make (09 §6).
+/// Two curve points per edge past the zone.
+fn bridged(e: Edge<'_>, zone: f64) -> bool {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return false;
+    };
+    [(e.start(), interval.min()), (e.end(), interval.max())]
+        .into_iter()
+        .any(|(v, t)| {
+            let p = v.point();
+            let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+            let reach = zone
+                + v.accuracy().map_or(0.0, |r| r.acc.length().mm())
+                + scx_num::certified::gamma(64) * size;
+            p.distance(curve.point(t)) > reach
+        })
 }
 
 /// How a bracket stands against its allowance.
@@ -1002,6 +1047,26 @@ fn degenerate(
     budget: &mut Budget,
     out: &mut Found,
 ) {
+    // A span with a closed form (a line's, a circle's over half a turn) is decided exactly
+    // from the curve's stored data (row PF3449): an edge the zone long to the last bit of its
+    // coordinates, where every double enclosure of its points straddles the reach, is a real
+    // edge or a degenerate one, as scx-local's replacement decides it when it makes the edge.
+    if let Some(span) = curve.exact_span(interval) {
+        budget.record(1);
+        if span.within(re) {
+            // The exact span is within the reach, so its enclosure is cut to it.
+            let length = span.length();
+            let lower = length.lo.max(0.0).min(re);
+            if let Some(extent) = Bracket::new(lower, length.hi.clamp(lower, re)) {
+                out.list.push(Finding::DegenerateEdge {
+                    edge,
+                    extent,
+                    allowed: Length::from_mm(re),
+                });
+            }
+        }
+        return;
+    }
     let (lo, hi) = (interval.min(), interval.max());
     let at = |k: usize, n: usize| lo + (hi - lo) * (k as f64 / n as f64);
     let point = |t: Ivl| {
@@ -1101,6 +1166,7 @@ pub(crate) fn finding_key(f: &Finding) -> (u8, Entity, Option<Entity>, u8, u64) 
         Finding::DegenerateEdge { edge, .. } => (5, Entity::Edge(*edge), None, 0, 0),
         Finding::WideVertex { vertex, .. } => (6, Entity::Vertex(*vertex), None, 0, 0),
         Finding::WideEdge { edge, .. } => (7, Entity::Edge(*edge), None, 0, 0),
+        Finding::LooseEdge { edge, .. } => (8, Entity::Edge(*edge), None, 0, 0),
         Finding::VerticesWithinCoincidence { a, b, .. } => {
             (10, Entity::Vertex(*a), Some(Entity::Vertex(*b)), 0, 0)
         }
@@ -1237,16 +1303,18 @@ mod tests {
         Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap())
     }
 
+    /// The arc of radius `r` over `[0, PI]`: the double `PI` is under the true half turn, so
+    /// the arc has no exact span and its diameter (`2 r` to `1e-32` of itself) is enclosed.
     fn degenerate_of(r: f64, re: f64, budget: &mut Budget) -> Found {
         let mut out = Found::default();
-        let turn = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
-        degenerate(EdgeId::from_raw(0), &circle(r), &turn, re, budget, &mut out);
+        let half = Extent1d::new(0.0, core::f64::consts::PI).unwrap();
+        degenerate(EdgeId::from_raw(0), &circle(r), &half, re, budget, &mut out);
         out
     }
 
     use scx_brep::EdgeId;
 
-    /// A whole circle's diameter is `2 r`: one of radius `r` in `(re / 6.1, re / 2]` passes
+    /// A half circle's diameter is `2 r`: one of radius `r` in `(re / 6.1, re / 2]` passes
     /// finish's 8-segment length test (`6.12 r > re`) and is degenerate; one of `0.6 re` is
     /// not, and is ended by its samples alone.
     #[test]
@@ -1274,6 +1342,15 @@ mod tests {
         // At the allowance the boxes cannot decide: undecided, never a finding.
         let out = degenerate_of(0.5 * re, re, &mut Budget::unlimited());
         assert!(out.list.is_empty(), "{:?}", out.list);
+        // The whole turn's diameter is `2 r` exactly (row PF3449): at the allowance a finding,
+        // a unit in the last place over it none, each for one unit.
+        let turn = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
+        for (r, found) in [(0.5 * re, 1), (0.5 * f64::next_up(re), 0)] {
+            let (mut out, mut b) = (Found::default(), Budget::unlimited());
+            degenerate(EdgeId::from_raw(0), &circle(r), &turn, re, &mut b, &mut out);
+            assert!(out.undecided.is_empty() && b.used() == 1, "{r}");
+            assert_eq!(out.list.len(), found, "{r}");
+        }
         // Out of budget: undecided with why.
         let out = degenerate_of(0.2 * re, re, &mut Budget::new(10));
         assert!(matches!(
@@ -1283,6 +1360,34 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    /// A line edge the zone long at coordinates near 10, where a double enclosure of its
+    /// points straddles the reach by a unit or two in their last place (row PF3449): one ulp
+    /// past the zone is no finding and nothing undecided, one ulp short of it is degenerate,
+    /// each for one budget unit.
+    #[test]
+    fn a_line_the_zone_long_to_one_ulp_is_decided() {
+        let re = 1e-5;
+        let mut past = 10.0 + re;
+        while past - 10.0 <= re {
+            past = f64::next_up(past);
+        }
+        while f64::next_down(past) - 10.0 > re {
+            past = f64::next_down(past);
+        }
+        let line = Curve::Line(
+            scx_curve::Line::new(Point3::new(3.0, 10.0, -7.0), Vec3::new(0.0, 1.0, 0.0)).unwrap(),
+        );
+        for (end, degenerate_edge) in [(past, false), (f64::next_down(past), true)] {
+            let mut out = Found::default();
+            let mut b = Budget::unlimited();
+            let over = Extent1d::new(10.0, end).unwrap();
+            degenerate(EdgeId::from_raw(0), &line, &over, re, &mut b, &mut out);
+            assert!(out.undecided.is_empty(), "{end}: {:?}", out.undecided);
+            assert_eq!(out.list.len(), usize::from(degenerate_edge), "{end}");
+            assert_eq!(b.used(), 1);
+        }
     }
 
     fn sphere() -> Surface {

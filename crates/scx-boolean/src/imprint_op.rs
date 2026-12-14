@@ -82,7 +82,8 @@ pub fn imprint(
 }
 
 /// Leaves the target's part of the stage-5 draft: the tool's faces go, then what only they
-/// held, and the draft is finished.
+/// held, each vertex stage 5 widened is recorded ([`Stage5::record_reached`]), and the draft
+/// is finished.
 pub(crate) fn finish_target(
     mut m: Stage5,
     cx: &mut Cx<'_>,
@@ -147,10 +148,17 @@ pub(crate) fn finish_target(
     for r in empty {
         m.draft.remove_region(r);
     }
+    // A vertex stage 5 widened to a made edge's end records its disc, warned (PF3406).
+    let mut warnings = Vec::new();
+    m.record_reached(*cx.doc, &mut warnings);
     cx.stop.check()?;
     let (body, changes) = m
         .draft
         .finish(cx.doc)
         .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
-    Ok(Done::new(body, changes, Report::empty(budget.used())))
+    Ok(Done::new(
+        body,
+        changes,
+        Report::new(warnings, Vec::new(), Vec::new(), budget.used()),
+    ))
 }

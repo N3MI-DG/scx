@@ -124,7 +124,7 @@ owed_kinds! {
     HeightFieldRoute = 190, "height_field_route", "crates/geom/src/fill.rs::check_projectable", pending;
     IsoOrderJump = 191, "iso_order_jump", "crates/geom/src/fill_iso.rs::measure", pending;
     RimStripWidth = 192, "rim_strip_width", "none", pending;
-    UvGridStart = 193, "uv_grid_start", "solidcore::eval::plan::uv::project_with", pending;
+    UvGridStart = 193, "uv_grid_start", "solidcore_nurbs::plan::uv::project_with", pending;
     MarchCert = 194, "march_cert", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::trace_curve", decision;
     EdgeFaceGap = 195, "edge_face_gap", "solidcore::topology::edgeuse::p1::calc_max_edge_face_gap", pending;
     VolumeSign = 196, "volume_sign", "solidcore::topology::brep::p9::find_infinite_region", decision;

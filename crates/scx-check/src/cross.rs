@@ -1044,7 +1044,12 @@ fn flat_coincident(
 /// The largest record of the rim edges and vertices of either face that may lie where the
 /// two meet (research 98; rulings 12-08 PF2329 S2 pair reach, option (c)). An edge counts
 /// where its box, grown by its own record, meets the overlap of the faces' boxes. A vertex
-/// counts where its grown box meets that overlap and, unless both faces reach it, where it
+/// where both faces only touch (both use it, no shared edge ends there, [`shared_corner`])
+/// does not count (PF3522, PF3367): its record is held in its own ball, by the touch pass's
+/// `kept` and by a crossing piece within it ("Shared corners"); over the whole pair it read a
+/// lens's vertex `7e-5` as the allowance along a cylinder's wall standing `1e-5` over a
+/// block's top `5` mm from it. Another vertex
+/// counts where its grown box meets that overlap and where it
 /// may lie within its record and the resolution of the other face's surface
 /// ([`within_surface`]): a face's axis box is too loose a test for a point (shell/26766's
 /// saddle-end vertex, 8.65e-3, sits inside the box of a slanted face that never comes near
@@ -1085,6 +1090,12 @@ fn records_near(a: Face<'_>, b: Face<'_>, zone: f64) -> Option<Accuracy> {
                 if !vertices.insert(v.id()) {
                     continue;
                 }
+                // A vertex where the faces only touch: its record is held there,
+                // in its own ball (`kept`, and a crossing piece within it, "Shared corners"),
+                // not over the whole pair (PF3522, PF3367).
+                if shared_corner(v, a, b) {
+                    continue;
+                }
                 if let Some(r) = v.accuracy()
                     && near(v.bounding_box())
                     && vertex_near(v, a, b, r.acc, zone)
@@ -1097,9 +1108,23 @@ fn records_near(a: Face<'_>, b: Face<'_>, zone: f64) -> Option<Accuracy> {
     worst
 }
 
-/// Whether the vertex `v` of a pair's rims, recorded `acc`, may reach the pair: at once where
-/// both faces reach it, else where it may lie within `acc` and `zone` of the surface of the
-/// face whose rim it is not on.
+/// Whether the vertex `v` is a point where a pair only touches: both faces use it (an end of a
+/// boundary edge of each) and no edge the two share ends there. Where a shared edge ends at
+/// it, the faces' meeting runs on from it along that edge, and its record counts for the
+/// pair as the edge's does: `scx-offset` `offset_tube_flare`'s six thick shell has a tangent
+/// corner recorded `2.3e-3` whose traced branch is held undecided `0.016` from it without
+/// it, and two defeature replays' fillet corners read crossings.
+fn shared_corner(v: scx_brep::Vertex<'_>, a: Face<'_>, b: Face<'_>) -> bool {
+    let at_v = |u: scx_brep::Use<'_>| u.edge().ends().contains(&v.id());
+    let joined = a
+        .uses()
+        .filter(|&u| at_v(u))
+        .any(|u| b.uses().any(|w| w.edge().id() == u.edge().id()));
+    !joined && [a, b].into_iter().all(|f| f.uses().any(at_v))
+}
+
+/// Whether the vertex `v` of one face's rim, recorded `acc`, may reach the pair: where it may
+/// lie within `acc` and `zone` of the surface of the face whose rim it is not on.
 fn vertex_near(
     v: scx_brep::Vertex<'_>,
     a: Face<'_>,
@@ -4795,6 +4820,19 @@ impl Pair<'_> {
                 upper = f64::NEG_INFINITY;
                 lower = f64::NEG_INFINITY;
             }
+            // So too the piece's point alone: within a shared vertex's recorded accuracy of
+            // the vertex it is the vertex's and proves no crossing, though the piece is cut on
+            // and its parts past the ball are scored as any (PF3367: the pair is no longer
+            // read at the vertex's record, [`records_near`], so its point is held here).
+            if lower > self.allowed
+                && self
+                    .corners
+                    .iter()
+                    .filter_map(|k| Some((k.at, k.recorded?)))
+                    .any(|(at, r)| ((p - at).length() + c) * (1.0 + 4.0 * f64::EPSILON) <= r)
+            {
+                lower = f64::NEG_INFINITY;
+            }
             // Inside a ball where the faces are proved to meet only near the corner, every
             // true crossing point scores at most the inner disc's bound (`corner`).
             if upper > self.allowed && matches!(it.target, Target::Both) && claim > 0.0 {
@@ -5546,7 +5584,9 @@ mod tests {
     /// edge it shares with a side face (and that far edge's vertices) records 2e-3 and 3e-3:
     /// the whole rim reads 3e-3, the pair reads nothing. A record on the top's edge beside the
     /// shared one, which the side face does not use, reaches the pair (it ends on the overlap);
-    /// so does one on the shared edge.
+    /// so does one on the shared edge, and on its vertex (a shared edge ends there; a vertex
+    /// where the faces only touch is held in its own ball, PF3367: `scx-boolean`
+    /// `point_touch`).
     #[test]
     fn a_pair_takes_the_records_near_its_overlap_only() {
         let doc = Document::default();
@@ -5635,11 +5675,16 @@ mod tests {
             close(got, 2e-3),
             "the edge beside reaches the pair: {got:?}"
         );
-        // Shared edge, and a vertex of it.
+        // Shared edge, and a vertex of it: both reach the pair (the shared edge ends there).
         let (got, _) = near(&with(Some((shared, 2e-3)), Some((s1, 3e-3))));
         assert!(
             close(got, 3e-3),
             "the shared boundary reaches the pair: {got:?}"
+        );
+        let (got, _) = near(&with(None, Some((s1, 3e-3))));
+        assert!(
+            close(got, 3e-3),
+            "the shared edge's end reaches the pair: {got:?}"
         );
     }
 

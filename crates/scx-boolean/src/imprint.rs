@@ -43,7 +43,7 @@ use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::owing;
+use scx_brep::op::{Removal, Removed, Warning, WarningKind, owing};
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, ExactLoop, FaceId, FaceRecord,
     FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
@@ -142,6 +142,12 @@ pub(crate) struct Imprint {
     /// there. The result records the gap as a sampled accuracy owing `BridgeGap`, with a
     /// warning (12-10 sub-resolution ruling (d), [`crate::build`]).
     pub(crate) bridged: Vec<(Vec<EdgeId>, f64, Point3)>,
+    /// Each vertex [`Build::reach`] widened to a made edge's curve end standing off it, with
+    /// its widened record: the merged point stands for the region the curve ends in, a
+    /// sliver under the resolution, recorded removed at its disc with a warning by the build
+    /// (`PF3406`; the 12-13 `PF3545` ruling: a vertex held wider than the zone records at
+    /// least its disc).
+    pub(crate) reached: Vec<(VertexId, f64)>,
     /// The caller's proofs (`cx.settings.proofs`), for the pcurve writer (PF2481): under
     /// [`Proofs::Defer`] a fit or given trim seen well within its aim is not proved.
     pub(crate) proofs: Proofs,
@@ -200,6 +206,51 @@ impl Imprint {
                 };
                 e.accuracy = Some(owing(retry, e.accuracy.as_deref()));
             }
+        }
+    }
+
+    /// `PF3406`: each vertex stage 5 widened to a made edge's curve end standing off it
+    /// ([`Imprint::reached`]) stands for the region the curve ends in, under the resolution
+    /// (an oblique cut held within the capture distance, the pin's crossing region): the sliver
+    /// it removes is recorded at the vertex's disc, as a tangent point's dip lens is, and named
+    /// on the faces round the vertex with a [`WarningKind::FeatureRemoved`] warning, never
+    /// silent. A vertex the draft no longer holds removes nothing. Every caller of
+    /// [`imprint`] runs it on the draft it keeps, just before the draft is finished: the
+    /// Boolean on its selected faces, and [`crate::imprint_op::finish_target`] (the imprint,
+    /// split and curve-imprint operations) on the target's, so every path through
+    /// [`Build::reach`] warns and records (12-13 `PF3406` review).
+    ///
+    /// Its work is a scan of the draft's faces' uses per widened vertex (none on most runs).
+    pub(crate) fn record_reached(&mut self, doc: Document, warnings: &mut Vec<Warning>) {
+        let zone = doc.resolution().zone().mm();
+        for &(v, gap) in &self.reached {
+            if self.draft.vertex(v).is_none() {
+                continue;
+            }
+            let named: Vec<FaceId> = self
+                .draft
+                .faces()
+                .filter(|f| {
+                    f.uses().any(|u| {
+                        self.draft
+                            .edge(u.record().edge)
+                            .is_some_and(|e| e.geometry().ends.contains(&v))
+                    })
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            warnings.extend(named.into_iter().map(|p| Warning {
+                entity: Entity::Face(p),
+                kind: WarningKind::FeatureRemoved {
+                    how: Removal::Collapsed,
+                },
+            }));
+            let area = core::f64::consts::PI * gap * gap;
+            self.draft.note_removed(Removed {
+                how: Removal::Collapsed,
+                area,
+                bound: area * zone,
+            });
         }
     }
 }
@@ -312,8 +363,10 @@ pub(crate) fn imprint(
     b.split(found)?;
     b.sections(ff)?;
     b.lying(ff)?;
-    // Each new edge's record holds how far its curve ends from its vertices before a section
-    // is matched against a lying piece by the two edges' coincidence (PF3671).
+    // Each new edge's curve end standing off its vertex past the two reaches is held by the
+    // vertex, widened (PF3406; the edge keeps its record), before a section is matched
+    // against a lying piece by the two edges' coincidence and the shared vertices' records
+    // (PF3671, `doubled`'s end balls).
     b.reach()?;
     b.doubled(ff, budget, stop)?;
     b.alike()?;
@@ -390,6 +443,7 @@ pub(crate) fn imprint(
         .collect();
     Ok(Imprint {
         bridged,
+        reached: core::mem::take(&mut b.reached),
         sampled,
         runs,
         retried,
@@ -542,6 +596,8 @@ struct Build<'a> {
     folded: Vec<EdgeId>,
     /// The draft edges made or rewritten here, whose ends `reach` checks.
     made: Vec<EdgeId>,
+    /// The vertices [`Self::reach`] widened, with their records ([`Imprint::reached`]).
+    reached: Vec<(VertexId, f64)>,
     pieces: BTreeMap<(Side, FaceId), Vec<FaceId>>,
     /// The pcurves the general intersector traced for each operand face's sections, in
     /// both senses (`BO23c`): the pcurve writer takes them in place of a fit.
@@ -569,6 +625,7 @@ impl<'a> Build<'a> {
             lying: Vec::new(),
             folded: Vec::new(),
             made: Vec::new(),
+            reached: Vec::new(),
             pieces: BTreeMap::new(),
             given: BTreeMap::new(),
             proofs,
@@ -1774,8 +1831,19 @@ impl Build<'_> {
         x * x + past * past <= reach * reach
     }
 
-    /// Records as an edge's accuracy how far its curve ends from a vertex, where that is
-    /// beyond the two reaches.
+    /// Records at a vertex how far a made edge's curve ends from it, where that is beyond the
+    /// two reaches: the vertex is the merged point standing for the curve's end there (an
+    /// oblique cut, the pin's crossing region, held no farther than the capture distance),
+    /// and its ball covers every edge end the merge moves (09 §3, merged points), `Measured`.
+    /// The edge keeps its own record: raised to the gap, its tube would cover the end only by
+    /// a raise of a constructed edge (09 §6), and every gap the check reads against it would
+    /// be excused by that width (`PF3406`: a rod's wall section ending `1.25e-4` below a
+    /// thread's rim touch recorded `1.25e-4` on a `7e-6` section, and passed). Each vertex
+    /// takes the widest gap of the edges ending at it, read in edge order, so a later edge
+    /// reads the ball an earlier one widened. The build records each widened vertex's disc
+    /// removed, with a warning ([`Imprint::reached`]).
+    ///
+    /// Its work is two curve points per made edge, as before.
     fn reach(&mut self) -> Result<(), BooleanError> {
         let zone = self.doc.resolution().zone().mm();
         let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
@@ -1791,18 +1859,32 @@ impl Build<'_> {
                 continue;
             };
             let re = reach(g.accuracy.as_deref());
-            let mut need: f64 = 0.0;
+            let mut wide: Vec<(VertexId, f64)> = Vec::new();
             for (v, t) in g.ends.iter().zip([interval.min(), interval.max()]) {
                 let Some(vv) = self.draft.vertex(*v) else {
                     continue;
                 };
-                let gap = curve.point(t).distance(vv.point());
+                let p = vv.point();
+                let gap = curve.point(t).distance(p);
                 if gap > re + reach(vv.accuracy()) {
-                    need = need.max(gap);
+                    let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+                    wide.push((*v, gap + gamma(64) * size));
                 }
             }
-            if need > 0.0 {
-                self.record_gap(e, need)?;
+            for (v, gap) in wide {
+                let rec = self
+                    .draft
+                    .vertex_mut(v)
+                    .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+                if rec
+                    .accuracy
+                    .as_ref()
+                    .is_none_or(|r| r.acc.length().mm() < gap)
+                {
+                    rec.accuracy = Some(measured(gap).ok_or_else(unbounded)?);
+                    self.reached.retain(|&(w, _)| w != v);
+                    self.reached.push((v, gap));
+                }
             }
         }
         self.made = made;
@@ -3303,19 +3385,31 @@ fn next(
         let tie = TIE + at.back_slack + x.out_slack;
         // Along the way back, the tangent decides nothing: the sign of `k_back - k_out`
         // (else the chord) says on which side of it the candidate leaves.
-        let tied = tan < tie
-            || tan > TAU - tie
-            || lens_touch(tan.min(TAU - tan), back_turn, out_turn, zone);
+        let along = tan < tie || tan > TAU - tie;
+        let tied = along || lens_touch(tan.min(TAU - tan), back_turn, out_turn, zone);
         // A lens whose curves are proved apart between its ends (PF3331): its side is the
         // one its middles stand on, not the end jets' (whose curvatures read it as a touch
         // that crosses back, putting the trace outside its rim).
         let apart = if tied { lens_apart(x, at) } else { None };
+        // Directions apart but read as a touch by the curvatures alone (`lens_touch`): the
+        // touch is that the curves cross again within the zone, which only the curvatures
+        // being constant that far makes so. Where they part past the zone, they are read
+        // there first (PF3393: an ellipse's branch leaving its vertex square to a rod's seam,
+        // its curvature 1.7e5 there, bends round within 6e-6 to run beside the seam, never
+        // crossing it; read by the curvatures, the walk was sent round the seam's far side).
+        let parted_first = || {
+            (!along)
+                .then(|| parted((x, true), (at, false)))
+                .flatten()
+                .map(|(xs, rs)| clockwise(n, rs, xs).unwrap_or(TAU))
+        };
         let tan = if let Some((xs, rs)) = apart {
             clockwise(n, rs, xs).unwrap_or(TAU)
         } else if tied {
-            match back_turn.zip(out_turn) {
-                Some((b, o)) if !turn_tie(b, o) && b > o => 0.0,
-                Some((b, o)) if !turn_tie(b, o) => TAU,
+            match (parted_first(), back_turn.zip(out_turn)) {
+                (Some(t), _) => t,
+                (None, Some((b, o))) if !turn_tie(b, o) && b > o => 0.0,
+                (None, Some((b, o))) if !turn_tie(b, o) => TAU,
                 _ => match parted((x, true), (at, false)) {
                     Some((xs, rs)) => clockwise(n, rs, xs).unwrap_or(TAU),
                     // A cut tied with a rim that nothing above parts (PF3844): the cut
@@ -3353,7 +3447,13 @@ fn next(
                     || lens_touch(tan - bt, out_turn, bo, zone) =>
             {
                 let b = halves.get(bi)?;
-                if let Some((xs, bs)) = lens_apart(x, b) {
+                let along = (tan - bt).abs() < TIE + x.out_slack + bs;
+                // Two candidates bounding a lens proved apart (PF3331): by their middles.
+                // Where the two are read as a touch by their curvatures alone, by where they
+                // part past the zone first, as against the way back above (PF3393).
+                let sides = lens_apart(x, b)
+                    .or_else(|| (!along).then(|| parted((x, true), (b, true))).flatten());
+                if let Some((xs, bs)) = sides {
                     let r = way_back();
                     clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
                 } else {

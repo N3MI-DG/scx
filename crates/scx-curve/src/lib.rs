@@ -82,6 +82,7 @@ pub mod proximity;
 mod runs;
 mod shape_check;
 mod sharp_ends;
+mod span;
 mod tangent;
 
 pub use angle_line::{AngleAxis, AngleLine2, AngleWave2};
@@ -117,6 +118,7 @@ pub use shape_check::{
     zero_speed_stretch,
 };
 pub use sharp_ends::{SHARP_END_CUTS, sharp_end_cut, split_sharp_ends, turn_near_end_cut};
+pub use span::ExactSpan;
 
 /// `Result` with [`CurveError`].
 pub type Result<T> = core::result::Result<T, CurveError>;

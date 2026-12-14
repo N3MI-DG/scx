@@ -14,8 +14,9 @@
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Draft, FinishCause, GeometryCause, VertexId};
+use scx_brep::{Brep, Document, Draft, EdgeShape, FinishCause, GeometryCause, VertexId};
 use scx_check::{Finding, Findings, Scope};
+use scx_curve::{Curve, Line};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Recorded};
 use scx_num::units::{Accuracy, Length};
@@ -152,6 +153,107 @@ fn a_wide_edge_is_found_at_the_limit_under_full_only() {
                     .iter()
                     .all(|x| !matches!(x, Finding::WideEdge { .. })),
                 "{ratio} {scope:?}"
+            );
+        }
+    }
+}
+
+/// PF3406: an edge of our own result whose recorded accuracy is past the resolution is
+/// [`Finding::LooseEdge`] under `Full` and `Feature`, whatever the gaps read (its own reach
+/// would excuse them): at the zone it is clean, just past it and up to the ratio limit it is
+/// loose, and at the limit it is [`Finding::WideEdge`] alone. An import's or a stitch's edge
+/// may be raised past the zone (09 §6), so neither scope asks it.
+#[test]
+fn an_edge_past_the_zone_is_loose_where_its_curve_ends_off_its_vertex() {
+    let zone = Document::default().resolution().zone().mm();
+    // (edge record in zones, end shortened in zones, loose, wide): a record past the zone is
+    // a construction's bound and stands alone (a chamfer's 4e-5); a curve ending off its
+    // vertex past the zone, which only the edge's own record reaches across, is `PF3406`.
+    // An importer's `Stated` record is its tube, as stated (09 §6): never loose.
+    for (ratio, short, stated, loose, wide) in [
+        (0.5, 0.0, false, false, false),
+        (2.37, 0.0, false, false, false),
+        (999.0, 0.0, false, false, false),
+        (2.37, 0.5, false, false, false),
+        (2.37, 1.5, false, true, false),
+        (2.37, 1.5, true, false, false),
+        (999.0, 500.0, false, true, false),
+        (1000.0, 500.0, false, false, true),
+    ] {
+        let record = |mm: f64| {
+            recorded(mm).map(|r| {
+                Arc::new(Recorded {
+                    basis: if stated { Basis::Stated } else { r.basis },
+                    ..*r
+                })
+            })
+        };
+        let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
+        let e = d.edges().next().unwrap().id();
+        let g = d.edge_mut(e).unwrap();
+        g.accuracy = record(ratio * zone);
+        // The line slid along itself: still on both faces, its pcurves as they were, each end
+        // `short` zones off its vertex.
+        if let EdgeShape::Curve {
+            curve: Curve::Line(l),
+            ..
+        } = &mut g.shape
+        {
+            let u = l.direction();
+            *l = Line::new(l.origin() + u * (short * zone / u.length()), u).unwrap();
+        } else {
+            panic!("a block's edge is a line");
+        }
+        // Its pcurves, still on the line's old place, held by the same record.
+        let faces: Vec<_> = d.faces().map(|f| f.id()).collect();
+        for f in faces {
+            for l in &mut d.face_mut(f).unwrap().loops {
+                for u in l.uses.iter_mut().filter(|u| u.edge == e) {
+                    u.bound = record(ratio * zone);
+                }
+            }
+        }
+        let b = finish(d).unwrap();
+        for scope in [Scope::Full, Scope::Feature] {
+            let f = found(&b, scope);
+            let looses: Vec<_> = f
+                .list
+                .iter()
+                .filter_map(|x| match x {
+                    Finding::LooseEdge {
+                        edge,
+                        accuracy,
+                        zone,
+                    } => Some((*edge, accuracy.mm(), zone.mm())),
+                    _ => None,
+                })
+                .collect();
+            if loose {
+                assert_eq!(
+                    looses,
+                    [(e, ratio * zone, zone)],
+                    "{ratio} {short} {scope:?}"
+                );
+            } else {
+                assert!(looses.is_empty(), "{ratio} {short} {scope:?}: {:?}", f.list);
+            }
+            assert_eq!(
+                f.list.iter().any(|x| matches!(x, Finding::WideEdge { .. })),
+                wide,
+                "{ratio} {short} {scope:?}: {:?}",
+                f.list
+            );
+            if !loose && !wide {
+                assert!(f.list.is_empty(), "{ratio} {short} {scope:?}: {:?}", f.list);
+            }
+        }
+        for scope in [Scope::Import, Scope::Stitched] {
+            let f = found(&b, scope);
+            assert!(
+                f.list
+                    .iter()
+                    .all(|x| !matches!(x, Finding::LooseEdge { .. })),
+                "{ratio} {short} {scope:?}"
             );
         }
     }

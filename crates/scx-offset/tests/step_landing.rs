@@ -48,8 +48,8 @@ fn step(zone: f64) -> (Brep, f64) {
 /// riser and one `Collapsed` record whose bound holds the volume moved (the tread's 100 mm^2
 /// times the riser left) and is within `area x zone`; landed exactly, no warning. From the zone
 /// up the step stands (8 faces), exact: a riser of the zone itself (`k = +-1`) is no landing
-/// and no removal. (`k = 1` builds a body Full does not pass, as on main: not checked here;
-/// `k = -1` is joined by the winding route, named and recorded, below.)
+/// and no removal; `k = 1` passes Full too, its riser's length decided exactly (row PF3449).
+/// (`k = -1` is joined by the winding route, named and recorded, below.)
 #[test]
 fn a_step_left_under_the_zone_is_gone_with_a_warning() {
     let zone = scx_brep::Document::default().resolution().zone().mm();
@@ -62,9 +62,7 @@ fn a_step_left_under_the_zone_is_gone_with_a_warning() {
         let made = with_cx(|cx| offset_faces(&b, &[(tread, mm(d))], Join::Extend, cx))
             .unwrap_or_else(|e| panic!("k {k}: {e:?}"));
         let v = vol(&made.body);
-        if k != 1.0 {
-            sound(&format!("k {k}"), &made.body);
-        }
+        sound(&format!("k {k}"), &made.body);
         if k == -1.0 {
             // No landing at the zone itself. The face-by-face join refuses the crossed
             // riser, and the winding route then joins the two planes one zone apart (an

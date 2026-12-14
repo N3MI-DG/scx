@@ -326,3 +326,98 @@ fn a_small_hole_leaning_into_a_blocks_side_from_its_edge_builds_the_vertex_touch
         );
     }
 }
+
+/// A block `w x h x 10` less a disc of radius `r` about `(cx, h - r)`, tangent to the side
+/// `y = h` at height `pivot` and tilted `t` about x there.
+fn knife_cut(r: f64, t: f64, pivot: f64) -> Result<Done<NoItems>, BooleanError> {
+    let (w, h, cx) = if r > 5.0 {
+        (31.0, 29.0, 15.5)
+    } else {
+        (6.0, 4.0, 3.0)
+    };
+    let plate = block(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        [w, h, 10.0].map(Length::from_mm),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let disc = cylinder(
+        &frame([cx, h - r - t * (pivot + 1.0), -1.0], [0.0, t, 1.0]),
+        Length::from_mm(r),
+        Length::from_mm(12.0 * (1.0 + t * t).sqrt()),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    boolean(
+        &plate,
+        &disc,
+        BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+}
+
+/// PF3853: the hole tangent to the side at its bottom edge (pivot 0) or top edge (pivot 10),
+/// leaning away from it by exactly half the zone over the half height: the side stands 0 to
+/// the zone (1e-5) off the hole from the pivot to the far edge. The depth rule reads that as
+/// a line contact, the wall between thinner than the resolution everywhere but its far edge;
+/// the mouth's lines, placed the zone off at the far end, closed to rounding apart there and
+/// ended on the pivot, where no point could end them (`Defect(LooseSection)`,
+/// `Defect(Trace)`). The mouth is a slot (the knife edge between the lines, which open a
+/// strip below this lean, and no mouth past it): the wall is opened from the pivot to two
+/// thirds of the height, between lines standing the zone off at the slot's top and the
+/// hole's circle there. One solid, Full clean, every warning naming the opened wall, one
+/// record whose bound holds the wall removed (the exact cut's volume less the body's). The
+/// pin is not run here (tilt-touch-2's family; it refuses the leaning-into twins,
+/// `Status(1001)`).
+#[test]
+fn a_hole_leaning_half_the_zone_away_from_a_blocks_side_opens_a_slot() {
+    for (r, t, pivot) in [
+        (1.0, -1e-6, 0.0),
+        (1.0, 1e-6, 10.0),
+        (10.0, -1e-6, 0.0),
+        (10.0, 1e-6, 10.0),
+    ] {
+        let tag = format!("r {r} t {t:e} pivot {pivot}");
+        let got = knife_cut(r, t, pivot).unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+        let b = &got.body;
+        assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 1, "{tag}");
+        let rep =
+            scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full).unwrap();
+        assert!(rep.is_clean(), "{tag}: {:?}", rep.list);
+        assert!(
+            crate::x::removed_named(&got) > 0,
+            "{tag}: the wall is named"
+        );
+        assert_eq!(
+            crate::x::removed_named(&got),
+            got.report.warnings.len(),
+            "{tag}: {:?}",
+            got.report.warnings
+        );
+        assert_eq!(b.removed().len(), 1, "{tag}: {:?}", b.removed());
+        let block = if r > 5.0 {
+            31.0 * 29.0 * 10.0
+        } else {
+            6.0 * 4.0 * 10.0
+        };
+        // the hole's horizontal section is an ellipse of area pi r^2 sqrt(1 + t^2)
+        let exact = block - std::f64::consts::PI * r * r * (1.0 + t * t).sqrt() * 10.0;
+        let v = scx_mass::volume(
+            b,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        let lost = exact - v;
+        assert!(
+            lost > 0.0 && lost <= crate::x::removed_bound(&got),
+            "{tag}: lost {lost:e} against the record {:?}",
+            b.removed()
+        );
+    }
+}

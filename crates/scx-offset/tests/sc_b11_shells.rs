@@ -838,9 +838,9 @@ fn fortieths() -> impl Iterator<Item = f64> {
 
 /// A rod's wall `w` leaving a cavity from half a zone to one zone from the axis, `len` long
 /// along it: the cavity stays (its diameter at least the zone) and is built (row PF3398), with
-/// no warning, its volume the rod's less `pi (r - w)^2 len`, Full clean; where the cavity's
-/// diameter is the zone to rounding the check may leave a rim's length against the zone
-/// undecided (seen at half a zone of radius 1000 mm off), finding nothing.
+/// no warning, its volume the rod's less `pi (r - w)^2 len`, Full clean, also where the
+/// cavity's diameter is the zone to rounding (row PF3449; before it the check left a rim's
+/// length against the zone undecided at half a zone of radius 1000 mm off).
 fn band(case: &str, rod: &scx_brep::Brep, open: &[scx_brep::FaceId], w: f64, join: Join, len: f64) {
     let r = rod
         .faces()
@@ -849,7 +849,6 @@ fn band(case: &str, rod: &scx_brep::Brep, open: &[scx_brep::FaceId], w: f64, joi
             _ => None,
         })
         .unwrap();
-    let zone = rod.resolution().zone().mm();
     let done = with_cx(|cx| shell(rod, open, mm(-w), join, cx))
         .unwrap_or_else(|e| panic!("{case}: {e:?}"));
     assert!(
@@ -862,23 +861,9 @@ fn band(case: &str, rod: &scx_brep::Brep, open: &[scx_brep::FaceId], w: f64, joi
     let got = vol(&done.body);
     assert!(got < vol(rod), "{case}: the cavity is there");
     assert!(rel(got, want) < 1e-12, "{case}: {got} vs {want}");
-    // the rims the zone across to rounding: nothing found, their length against the zone
-    // perhaps undecided (the knife edge of the measure, as the slab's at the zone)
-    let report = with_cx(|cx| scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap());
-    let knife = 2.0 * c < 1.01 * zone;
-    assert!(
-        report.list.is_empty()
-            && report.class == scx_check::Class::Solid
-            && report.undecided.iter().all(|u| knife
-                && matches!(
-                    u,
-                    scx_check::Undecided::DegenerateEdge {
-                        why: scx_check::Why::Enclosure,
-                        ..
-                    }
-                )),
-        "{case}: {report:?}"
-    );
+    // the rims the zone across to rounding: circles, their diameter decided exactly (row
+    // PF3449)
+    sound(case, &done.body);
 }
 
 /// SolidCraft `kernel-solidcore/src/modify_history_tests.rs::a_shell_wall_named_under_a_radius_limit_builds_when_used`
@@ -974,21 +959,8 @@ fn a_flat_cavity_is_gone_only_under_the_zone() {
         "{} vs {want}",
         vol(&at.body)
     );
-    // the cavity's side edges are the zone long to rounding: the check finds nothing and may
-    // leave their length against the zone undecided (the knife edge of the measure)
-    let r = with_cx(|cx| scx_check::check(&at.body, cx, scx_check::Scope::Full).unwrap());
-    assert!(
-        r.list.is_empty()
-            && r.class == scx_check::Class::Solid
-            && r.undecided.iter().all(|u| matches!(
-                u,
-                scx_check::Undecided::DegenerateEdge {
-                    why: scx_check::Why::Enclosure,
-                    ..
-                }
-            )),
-        "slab at the zone: {r:?}"
-    );
+    // the cavity's side edges are the zone long to rounding, decided exactly (row PF3449)
+    sound("slab at the zone", &at.body);
     let w = (1.0 - 1.01 * zone) / 2.0;
     let done = shelled_by(&slab, w).unwrap_or_else(|e| panic!("slab 1.01 zone: {e:?}"));
     assert!(
