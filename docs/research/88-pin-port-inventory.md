@@ -112581,3 +112581,25 @@ All three count files were identical in every version. Not landed. The code is k
   - Cost estimate: sample's 0.87G plus about 6.8M a certified span. With 5% of pt-93fc's 5.5k spans near, that is about 2 to 3G, about 1.5 times the pin. The 5% is a guess; measure the crossing's run first.
 
 Check lines: sampled: none. retries: none landed. slow-downs: none landed. pin-shape: none. solidcore bugs: none.
+
+## PF3983 as built (12-14)
+
+Branch area-arc-cap-1, on area-repin-port-2 (PF3898): the case only builds with PF3898's wall carried down at the arc's other end.
+
+The fillets 24512 arm (`wall_carried_down.rs`), the arc rounded alone. Its end J runs tangentially into the straight top edge, which is not asked. The round run on past J leaves the part through the side wall y = 39, so the plan's End is `OnEndFace`, not `AtSmooth` (`plan::run_on_leaves`). The crease trim's `turned_cap` cut the region on the side wall's plane. That plane touches the arc at J, and keeping the arc's middle side tapered the round to nothing at J: 0.028344 removed at r 0.3.
+
+Truth: the pin's End on the end face runs the blend on (tangency-labs/solidcore#2656). The round keeps its whole section over the arc and runs on past J until its section has left the part. Closed form (`arc_alone`): band over the arc, plus past J at turn a, the band points with d >= 10/cos a - 10, up to a = acos(10/(10+r)).
+
+| r | scx before | scx now | closed form | pin |
+|---|---|---|---|---|
+| 0.3 | 0.028343528 | 0.068435371 | 0.0684353713 | 0.068435371 |
+| 0.5 | 0.056718930 | 0.192644546 | 0.1926445462 | 0.192644546 |
+| 0.7 | refused | 0.382002717 | 0.3820027168 | not run |
+| 1 | refused Cap | refused Crowded | - | 0.791951425 |
+
+All are Full clean. A section cut at J would remove 0.048153 (r 0.3).
+
+- `plan::Corner::runs_out`: at a one-round `OnEndFace` end, the value `end_at` already reads from `runs_on_past` (an edge continuing the round there, every one leaving the part). It is kept, not recomputed: no new work.
+- `crease::turned_cap`: a plane along the axis that touches the edge at v (distance from the axis equals the plane's within tol) at a `runs_out` corner is `Cut::touches`. The kept side is away from the edge's circle. The region runs on by `run_past` until its whole section has crossed the plane, and the plane cuts nothing (`turned_region` skips its box and the split). The run-on's convex-edges guard is not asked for such a cut; `ran_past` still checks the faces changed. A taller wall that touches the edge (a concave edge at v, no `runs_out`) keeps the edge's middle side as before.
+- r 0.7 was refused and now builds (0.382002717, the closed form). r 0.8 to 1 arc alone are still refused: they go from `Cap` to `Crowded` (PF4012), from PF3898's `carry_wall_on` (the wall over the arc's other end, no next round asked). r 1 is the table row; the pin builds it. The pin builds it (0.791951425). Left for a row.
+- Seen, not changed: the same concave corner with a taller block on the far side (`block` bodies) builds by another route, section-cut at J, the same as the pin (0.305419201 at r 0.3). With no block (`corner`), both run on (0.345983045 = closed form).
