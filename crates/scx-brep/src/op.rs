@@ -1208,6 +1208,12 @@ pub enum Removal {
     /// beside it meeting along it ([`WarningKind::LensDropped`],
     /// [`WarningKind::StripDropped`], which name it).
     Collapsed,
+    /// A narrow flat between two picked edges that are one corner, taken whole by the one
+    /// round asked across that corner (a blend's row `PF3962`): the faces either side of it
+    /// meet in the round. Not thinner than the resolution: the round takes it. The record's
+    /// bound is the material between the flat and the corner its neighbours meet at, which
+    /// the round takes with the rest.
+    Rounded,
 }
 
 /// A feature an operation left out as thinner than the resolution ([`Brep::removed`]): how,

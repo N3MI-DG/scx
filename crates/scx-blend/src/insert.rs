@@ -814,6 +814,14 @@ pub enum InsertError {
         /// The edge.
         edge: EdgeId,
     },
+    /// The narrow flat whose two asked edges are one corner (row `PF3962`,
+    /// [`crate::flat_corner`]) was not deleted ahead of the corner's round.
+    FlatCorner {
+        /// The flat.
+        face: FaceId,
+        /// Why.
+        cause: scx_local::LocalError,
+    },
     /// The draft does not finish.
     Finish(Box<FinishCause>),
     /// An id table is full.
@@ -967,6 +975,7 @@ impl InsertError {
             Self::SplitBack { cause, .. } => cause.kind(),
             Self::Flatten { cause, .. }
             | Self::Fans { cause, .. }
+            | Self::FlatCorner { cause, .. }
             | Self::ClosedTurn { cause, .. } => cause.kind(),
             Self::Touching { cause, .. } => cause.kind(),
             Self::RimCone { cause, .. } => cause.kind(),
@@ -998,6 +1007,7 @@ impl InsertError {
             Self::SplitBack { .. } => "blend_split_back",
             Self::Flatten { .. } => "blend_flatten",
             Self::Fans { .. } => "blend_fans",
+            Self::FlatCorner { .. } => "blend_flat_corner",
             Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::SeamAcross { .. } => "blend_seam_across",
             Self::Touching { .. } => "blend_touching_faces",
@@ -1241,6 +1251,10 @@ impl fmt::Display for InsertError {
             Self::Fans { cause, .. } => write!(
                 f,
                 "the vertex where the body touches itself is not split by its fans: {cause} (row PF1564)"
+            ),
+            Self::FlatCorner { cause, .. } => write!(
+                f,
+                "the narrow flat whose two asked edges are one corner was not deleted: {cause} (row PF3962)"
             ),
             Self::SeamAcross { cause, .. } => write!(
                 f,
@@ -2346,6 +2360,61 @@ fn seams_across(blended: Blended, cx: &Cx<'_>) -> Result<Blended, InsertError> {
     Ok(Blended::new(Done::new(body, changes, report), made, fills))
 }
 
+/// The blend of `asks` with the narrow flat `found` deleted and its corner rounded in its two
+/// edges' place ([`crate::flat_corner`], row `PF3962`): the flat reported gone with its record.
+// perf: the flat's deletion and one more finish (its record) ahead of the blend, only where a
+// flat corner is found (a refusal on main)
+fn flat_corner(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    pass: Entry,
+    found: &crate::flat_corner::FlatCorner,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let deleted = scx_local::delete_faces(body, &[found.flat], cx)
+        .map_err(|cause| crate::flat_corner::deleted(found.flat, cause))?;
+    let mut draft = deleted.body.edit();
+    draft.note_removed(found.removed);
+    let (healed, noted) = draft
+        .finish(cx.doc)
+        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+    let Some(corner) = crate::flat_corner::corner_edge(&healed, found.sides) else {
+        return Err(crate::flat_corner::deleted(
+            found.flat,
+            scx_local::LocalError::Refused(scx_local::LocalRefusal::NoFace(found.flat)),
+        ));
+    };
+    let (on, places) = crate::flat_corner::asks_on(asks, found.edges, corner);
+    let Blended {
+        done,
+        mut made,
+        fills,
+    } = blend_asked(&healed, &on, opts, pass, cx)?;
+    for m in &mut made {
+        m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
+        // the round in the two picks' place answers for the first (07 §12 rule 2)
+        if m.edge == corner {
+            m.edge = found.edges[0];
+        }
+    }
+    let first = deleted.changes.then(noted, &healed, |o| o);
+    let changes = first.then(done.changes, &done.body, |o| o);
+    let mut warnings = done.report.warnings;
+    warnings.push(crate::flat_corner::warning(found.flat));
+    let report = Report::new(
+        warnings,
+        Vec::new(),
+        Vec::new(),
+        done.report.work + deleted.report.work,
+    );
+    Ok(Blended::new(
+        Done::new(done.body, changes, report),
+        made,
+        fills,
+    ))
+}
+
 /// [`blend_with`], its corner refusals as the blend gives them.
 fn blend_asked(
     body: &Brep,
@@ -2381,6 +2450,13 @@ fn blend_asked(
     // a radius law on a closed edge that ends at another radius than it starts at, refused
     // before the edges are prepared (the pin's `refuse_law_ends_apart`)
     crate::law_split::ends_apart(body, asks)?;
+    // two picked edges of a narrow flat that are one corner, rounded as one across it (row
+    // `PF3962`), decided from closed forms before anything is read
+    if let Some(found) =
+        crate::flat_corner::find(body, asks, opts, cx.doc.resolution().approx().mm())
+    {
+        return flat_corner(body, asks, opts, pass, &found, cx);
+    }
     // the pin's refusal of a round too small to change the part or to build, before the
     // edges are prepared (`refuse_rounds_too_small`)
     if let Some(refused) =

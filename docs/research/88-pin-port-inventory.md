@@ -111943,3 +111943,95 @@ Check lines:
 - pin-shape: none.
 - solidcore bugs: the pin is short on the big side at 290-294 (247.4 at 290 against 274.6); it
   errors from 295 to 305; on the small side it builds about 76-81 against 137-143.
+
+## PF3962 as built (12-06, area-corner-round-1): two picks of a narrow flat are one corner
+
+**Ask** (the owner 12-14, Q1 on rule B): a 10 x 10 x 5 block whose vertical edge at (10, 10)
+is broken by a 1e-4 flat at 45 degrees, both flat edges rounded R1 in one ask. The user means
+"round this corner R1": one round tangent to the two side faces, taking the flat with it
+(truth 500 - 5 (1 - pi/4) = 498.927). Rule B's `A ∩ B` does not apply (the bands' other faces
+meet at 90 degrees, not parallel: the 12-14 Q1 (a) gate).
+
+**History (step 1).** Never built. The overflow test that holds the case
+(`two_rounds_swallowing_a_narrow_flat_are_refused_as_interacting`) came with BL36d (12-01,
+the crease trim of off-face rounds) asserting `Unrolled { Interacts }`, and its lines never
+changed after (`git log -L`): main refused it on every day from 12-01 to 12-14. No merge broke
+it, and no rule of 12-11..12-14 (sub-resolution, rule B, overflow, Prove/Sample) moved it; rule
+B as first landed (rule-b-land-2) would have built `A ∩ B` here, 499.906 (the red section in
+rule-b-land-3's flat.png), which is not the corner meant, and rule-b-land-3's parallel gate keeps
+that off. The pin (1dd23931a8) does not build it either: `BlendFailed` 1001 "a blend past its
+faces does not sew into the body along its creases and rails" for the corner cut back 1e-4
+and 0.1 along each side (flats 1.4e-4 and 0.14 wide), and `TooLarge { BandsOverlap }` for 0.3
+and 0.45 (flats 0.42 and 0.64, wider than the 0.414 bands). Nothing to port.
+
+**Route (step 2)** (`scx-blend` `flat_corner`, read in `blend_asked` before the size refusals):
+a plane face `F` with one loop of four edges, two opposite of which (`e1`, `e2`, straight,
+parallel, both convex) are asked as circular rounds of one radius `r`, the other two not asked;
+`A`, `B` the planes on their other sides; `F` narrower than either round's band on it (`w < r
+tan(α/2)` for the turn `α` between `F`'s and the side's outward normals); and the round of
+radius `r` tangent to `A` and `B` wholly behind `F` (its axis at least `r` inside `F`'s plane).
+Then `F` is deleted (`scx_local::delete_faces`, the four-neighbour collapse: `A` and `B` close
+to their sharp corner) and the corner's edge is rounded at `r` by the whole blend in the two
+picks' place; the result is the composition (`Changes::then`), the round's `MadeFace` answering
+for the first pick. The flat is reported: `FeatureRemoved { Rounded }` on `F` (a new
+`scx_brep::op::Removal::Rounded`, recorded as tag 3 `rounded` in scx-record) and a `Removed`
+record, area `w x length`, bound the sliver between `F` and the corner (`w x depth / 2 x
+length`), which the round takes with the rest.
+
+**Why exact.** In the section square to the edges the corner region the round takes is the
+triangle (corner, two feet) less the disk. The flat's line separates the corner from the disk
+(the axis is at least `r` behind it), so the sliver (corner, `e1`, `e2`) lies in that region,
+and the feet lie past `e1` and `e2`. So the body with the flat deleted, less the round's region,
+is the body less the round's region: no point added, the volume `V - L (cot(θ/2) - (π - θ)/2) r²`
+for the corner angle `θ` whatever `w` (tests: 90 degrees, flats 1.4e-4, 0.14 and 0.35 wide;
+60 degrees, flat 0.05). All decided from closed forms (planes, lines, one 3 x 3 solve) before anything is
+built: no build-and-check, no retry.
+
+**Defined as asked.**
+- Equal radii: built as above, in one ask or two asks of one radius (within the resolution).
+- Unequal radii: not taken; they answer as before (main: refused). No one corner radius is
+  meant. Rule B's larger-first reading would round the corner at the larger radius and drop the
+  smaller pick (the pin's own unequal build with the flat 0.42 drops one pick, `dropped [true, false]`,
+  499.620); that is the owner's call. Question in the hand-back.
+- Chamfers: excluded. A chamfer's setback is measured from its edge; across the corner there
+  is no picked edge to measure from (from the corner, or from each pick: they differ by the
+  flat's offset), so the chamfer meant is not one body. Question in the hand-back.
+- Rule B parallel cases (bar, wall, rib, block 21/25): unchanged; their other faces are parallel,
+  so no round is tangent to both and the read declines before anything else (the axis solve
+  has no corner; the containment fails).
+- Concave flats, curved faces, a flat with another edge asked, setbacks or turn rules on the
+  picks: not taken, answered as before.
+
+**Adversarial self-review.**
+1. *Is deleting `F` a retry or a hidden change?* No: the route is chosen up front from closed
+   forms, and the deletion is part of the one build; the removal is warned and recorded.
+2. *Could the result hold material outside the body?* Only if the sliver left the round's
+   region; the containment test (axis `r` behind `F`) is exactly the condition, with `tol`
+   on the safe side (`n_F · (x - q1) <= -r - tol`).
+3. *A flat wider than the trigger but still inside the corner region* (0.414 r <= w <= 0.828 r
+   here, e.g. 0.42 and 0.64): each band fits the flat, so the picks are two rounds; main and
+   the pin refuse them (`TooLarge`, the pin `BandsOverlap`); not taken here, answered as before
+   (tested at 0.42). The jump at w = 0.414 r (built corner below, refusal above) is the
+   trigger's edge; a question for the owner if wanted.
+4. *Ends.* The end faces are deleted's spokes (planes here); the round on the healed body ends
+   on them as any straight round does; the region is the same along the length, so the
+   containment holds at every section between the end faces.
+5. *Delete refused* (a gap the four-neighbour collapse does not close): `InsertError::FlatCorner`
+   with the local cause, a typed refusal (was `Unrolled`), never a fallback to the old route.
+6. *Naming.* The made round answers for the first pick (`MadeFace::edge` mapped back from the
+   healed body's corner edge); the second pick's intent carries to the same round (07 §12
+   rule 2), so no `PickNotHonoured`.
+
+**Cost** (instructions:u, op alone = run less body-only run, best of 3, one pinned core; scx
+in the test profile on one host, the pin release on another):
+
+| case | main | branch | pin |
+| --- | --- | --- | --- |
+| flat 1.4e-4, R1 (built; main refused Interacts, the pin BlendFailed) | 6.455M | 4.894M | 146.9M |
+| block, corner + top edge R1 (not a flat: the read declines) | 7.1456M | 7.1475M (+0.03%, noise) | - |
+
+retries: none. slow-downs: none measured; the flat corner's route (one `delete_faces` and one
+more draft finish for the record ahead of the blend) is cheaper than main's refusal, and the
+read on every other blend is a loop over the asked edges' faces (+0.03%, noise).
+sampled: none. pin-shape: none (nothing ported). solidcore bugs: none (the pin refuses the
+case, BlendFailed; no wrong body).
