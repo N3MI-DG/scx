@@ -4625,14 +4625,26 @@ impl Work<'_, '_> {
         // meet where they are one place, within the zone (the distance within which two
         // places are one; the Full check's vertex coincidence, `VerticesWithinCoincidence`),
         // not the section tolerance: an edge from one to two zones long has two ends, and
-        // refusing it dropped an open shell's cavity column that wide (row PF3361).
-        if !closed && p0.distance(p1) <= self.res.zone().mm() {
+        // refusing it dropped an open shell's cavity column that wide (row PF3361). A straight
+        // edge's span is the distance of its ends, so it is compared exactly (row PF3449), by
+        // the predicate scx-check's `DegenerateEdge` uses: an edge the zone long to the last bit
+        // is built where the check finds it a real edge and refused where it finds it
+        // degenerate. Another curve's ends are compared as places: an arc's span is not where
+        // its ends meet (an arc of most of a turn has ends one place apart and a span of its
+        // diameter, `t_offset_inputs::lenses_on_a_torus_rim_shell_as_the_pin`).
+        let zone = self.res.zone().mm();
+        let ivl = match Extent1d::new(t0, t1) {
+            Some(ivl) if t1 > t0 => ivl,
+            _ => return Err(gap(faces).into()),
+        };
+        let met = match curve.as_line().and_then(|_| curve.exact_span(&ivl)) {
+            Some(span) => span.within(zone),
+            None => p0.distance(p1) <= zone,
+        };
+        if !closed && met {
             return Err(gap(faces).into());
         }
-        match Extent1d::new(t0, t1) {
-            Some(ivl) if t1 > t0 => Ok((curve, ivl)),
-            _ => Err(gap(faces).into()),
-        }
+        Ok((curve, ivl))
     }
 }
 

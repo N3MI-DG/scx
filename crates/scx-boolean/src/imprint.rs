@@ -3385,19 +3385,31 @@ fn next(
         let tie = TIE + at.back_slack + x.out_slack;
         // Along the way back, the tangent decides nothing: the sign of `k_back - k_out`
         // (else the chord) says on which side of it the candidate leaves.
-        let tied = tan < tie
-            || tan > TAU - tie
-            || lens_touch(tan.min(TAU - tan), back_turn, out_turn, zone);
+        let along = tan < tie || tan > TAU - tie;
+        let tied = along || lens_touch(tan.min(TAU - tan), back_turn, out_turn, zone);
         // A lens whose curves are proved apart between its ends (PF3331): its side is the
         // one its middles stand on, not the end jets' (whose curvatures read it as a touch
         // that crosses back, putting the trace outside its rim).
         let apart = if tied { lens_apart(x, at) } else { None };
+        // Directions apart but read as a touch by the curvatures alone (`lens_touch`): the
+        // touch is that the curves cross again within the zone, which only the curvatures
+        // being constant that far makes so. Where they part past the zone, they are read
+        // there first (PF3393: an ellipse's branch leaving its vertex square to a rod's seam,
+        // its curvature 1.7e5 there, bends round within 6e-6 to run beside the seam, never
+        // crossing it; read by the curvatures, the walk was sent round the seam's far side).
+        let parted_first = || {
+            (!along)
+                .then(|| parted((x, true), (at, false)))
+                .flatten()
+                .map(|(xs, rs)| clockwise(n, rs, xs).unwrap_or(TAU))
+        };
         let tan = if let Some((xs, rs)) = apart {
             clockwise(n, rs, xs).unwrap_or(TAU)
         } else if tied {
-            match back_turn.zip(out_turn) {
-                Some((b, o)) if !turn_tie(b, o) && b > o => 0.0,
-                Some((b, o)) if !turn_tie(b, o) => TAU,
+            match (parted_first(), back_turn.zip(out_turn)) {
+                (Some(t), _) => t,
+                (None, Some((b, o))) if !turn_tie(b, o) && b > o => 0.0,
+                (None, Some((b, o))) if !turn_tie(b, o) => TAU,
                 _ => match parted((x, true), (at, false)) {
                     Some((xs, rs)) => clockwise(n, rs, xs).unwrap_or(TAU),
                     // A cut tied with a rim that nothing above parts (PF3844): the cut
@@ -3435,7 +3447,13 @@ fn next(
                     || lens_touch(tan - bt, out_turn, bo, zone) =>
             {
                 let b = halves.get(bi)?;
-                if let Some((xs, bs)) = lens_apart(x, b) {
+                let along = (tan - bt).abs() < TIE + x.out_slack + bs;
+                // Two candidates bounding a lens proved apart (PF3331): by their middles.
+                // Where the two are read as a touch by their curvatures alone, by where they
+                // part past the zone first, as against the way back above (PF3393).
+                let sides = lens_apart(x, b)
+                    .or_else(|| (!along).then(|| parted((x, true), (b, true))).flatten());
+                if let Some((xs, bs)) = sides {
                     let r = way_back();
                     clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
                 } else {

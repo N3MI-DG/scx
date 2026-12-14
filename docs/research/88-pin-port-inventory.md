@@ -111036,3 +111036,181 @@ retries: none. slow-downs: `record_reached`'s face scan now also runs in `finish
 (only when a vertex was widened), and `tightened` reads each tightened edge's end vertices
 (one certified gap per end); neither shows in the costs above. sampled: none. pin-shape:
 none. solidcore bugs: none.
+## PF3449 as built (12-14)
+
+Row PF3449 (tier S, shell-review-4 item 4): edges the zone long to one ulp of their coordinates
+left Full undecided (`DegenerateEdge`, `Why::Enclosure`), and the build's own at-zone test read
+the same edge on the vertex places, so check and build could disagree.
+
+- **One exact predicate.** `scx_curve::Curve::exact_span(interval) -> Option<ExactSpan>` (new
+  `scx-curve/src/span.rs`): the square of a curve's diameter over an interval as an exact quotient
+  of `Expansion`s of its stored doubles, for a line (`|d|^2 (b - a)^2`), a two-point degree-1
+  NURBS of one weight (`|q - p|^2 (b - a)^2 / (u1 - u0)^2`) and a circle over more than the
+  double `PI` (`(2 r)^2`; the double `PI` is under the true half turn, and the frame is
+  orthonormal by definition). `ExactSpan::within(allowance)` compares it with the allowance
+  exactly; `length()` encloses it. No new constant or tolerance.
+- **Check.** scx-check `gaps::degenerate` asks `exact_span` first: within the reach is a
+  `DegenerateEdge` finding, past it nothing; one budget unit, no samples or boxes. Other curves
+  (ellipses, shorter arcs, NURBS) keep the enclosure route unchanged.
+- **Build.** scx-local `replace::Work::edge` refuses `GapDoesNotClose` for an open straight edge
+  whose `exact_span` over the interval it made is within the zone (the check's predicate on the
+  stored edge; a straight edge's span is its ends' distance); other curves keep comparing the end
+  places (`p0.distance(p1) <= zone`, PF3361). Arcs are left out on purpose: an arc of most of a
+  turn has its ends one place apart but a span of its diameter, and reading the span there let
+  `t_offset_inputs::lenses_on_a_torus_rim_shell_as_the_pin` past this test into `SeamPassed`
+  (first CI run). The
+  route is chosen by curve kind up front: no fallback after a failure.
+- **"Within" stays inclusive** (`<=`, as Full's vertex coincidence and `Bracket::exceeds`): an
+  exact tie only happens where the stored doubles make it, and the 12-12 "at the zone stays"
+  cases (the slab cavity, the cube column, the riser) all stand a hair past the zone.
+
+Outcomes:
+- Cube column k 1 (open and closed), slab cavity at the zone, rod band rims at the zone, step
+  riser k 1 (`step_landing`): built as before, now Full clean with nothing undecided.
+- Riser at the zone and one ulp over (offset and move): built, decided. One ulp under: offset
+  lands the tread (6 faces, warning, PF3448); move refuses `GapDoesNotClose` as on main.
+- Rib drafted to a top the zone wide, angle swept in quarter-ulp-of-width steps: narrowing
+  builds (decided) up to one angle and refuses `GapDoesNotClose` from there on, one switch, no
+  flicker; widening builds decided throughout. The draft at the nominal k 1 refuses because its
+  stored top edges are within the zone exactly (the angle's rounding), the step and move at k 1
+  build because theirs are past it: both now by the same exact test, and the check agrees with
+  each built body.
+
+Tests:
+- `scx-curve span::tests::a_line_one_ulp_either_side_of_the_zone_is_decided`,
+  `a_two_point_nurbs_spans_its_share_of_the_chord`.
+- `scx-check gaps::tests::a_line_the_zone_long_to_one_ulp_is_decided`;
+  `a_circle_within_its_reach_is_degenerate` now runs its enclosure cases on a half circle over
+  `[0, PI]` and adds the whole turn at the allowance (finding) and one ulp over (none).
+- `scx-offset at_zone_edges::a_riser_the_zone_tall_to_one_ulp_builds_decided`,
+  `a_rib_drafted_to_a_top_the_zone_wide_builds_decided_or_refuses` (new).
+- Tightened (were allowed one undecided `DegenerateEdge`): `open_cube_column` k 1,
+  `sc_b11_shells` slab at the zone and `band`, `step_landing` k 1 now `sound`.
+- Removed: none.
+
+Census (scx-difftest `_progress` suites: rig, pin_tests/booleans corpus, fillets, bt fillets,
+blend replay): all pass against their blessed rows, so 0 built->refused and 0 clean->unclean; no
+corpus row moved (the knife cases are the tests above).
+
+Cost (instructions:u, one pinned core, best of 3, the test less a load-only run; test profile;
+main = the prepared main build 18d86f63b, branch = this tip):
+| test | main | branch | pin |
+|---|---|---|---|
+| `open_cube_column::an_open_cube_s_cavity_column_builds_where_the_closed_cube_s_does` | 162.3M | 117.4M | not run (the cube family refuses at 3034M, 88 PF3361) |
+| `step_landing::a_step_left_under_the_zone_is_gone_with_a_warning` (now also checks k 1) | 83.0M | 82.4M | not run |
+| `sc_b11_shells::a_flat_cavity_is_gone_only_under_the_zone` | 491.2M | 431.6M | not run |
+| `at_zone_edges` riser / rib (new) | - | 41.3M / 176.3M | not run |
+
+The check is cheaper on straight edges (one exact span instead of 9 samples, and up to three
+rounds of piece boxes at the knife). The build adds one exact span per open replaced edge
+(a few expansion products; under the noise of these tests).
+
+Retries: none. Slow-downs: none measured (all cases above cheaper or equal); added work is one
+`exact_span` per replaced open edge. Sampled: none. Pin-shape: none (the pin has no exact span;
+its degenerate-edge test is sampled at the tolerance). Solidcore bugs: none.
+
+## PF3393 as built (12-14, rod-block-1): a rod rising through a block's top from just under it
+
+Row PF3393: a block less a rod (radius 2, length 10 or 100) whose top ruling, the seam, stands a hair under the block's top at the near cap and rises along it. On main these were refused: `Defect(Trace)` for (-9e-6, 2e-5) at L10, and at L100 for rise 1.95e-5 and for (-5e-6, 1.6e-5); `Unsupported(LoopSense)` for (-1.05e-5, 1.5e-5) and (-1e-5, 1.5e-5) at L10 (`d0` is the seam's height over the top at the near cap, `rise` its rise over the rod's length).
+
+Sweep on main 06c44b137 (`d0` from -1.1e-5 to -4e-6 in steps of 5e-7 and `rise` from 1.4e-5 to 2.2e-5, at both lengths; then a wider sweep of `d0` -3e-5 to -1e-6 and `rise` 1e-5 to 1e-3; then `d0` within 1e-10 of -1e-5): `Defect(Trace)` wherever the seam's far end stands past the zone over the top and the crossing slope is under about zone/r; `Unsupported(LoopSense)` at L10 for `d0` <= -1e-5 with a low slope; `ThinnerThanResolution` for a seam a hair less than the zone under the top.
+
+Causes, and what was built:
+- `Defect(Trace)`: where the seam crosses the top, the slot's end is an ellipse of the top through the rod whose vertex is on the seam. The ellipse is nearly a line pair, with a curvature of 1.7e5 at its vertex. In `imprint::next`, `lens_touch` read the ellipse's branch leaving that vertex square to the seam as a lens touch: 90 degrees squared is under 2 x zone x 1.7e5. The curvature rule then sent the seam's halves round to the far side, and the cycle walk reused a half. A touch read by the curvatures alone holds only if the curvatures hold out to where the curves would cross again; this one falls to nothing within 6e-6 of the vertex. Now, where the directions are apart (not along each other) but `lens_touch` ties them, the side is read first where the two curves part past the zone (`parted`, the chords already used for a lens with no curvature). The curvatures decide only where that is not proved. The same order is used between two tied candidates. Pairs truly along each other keep the curvature rule as before.
+- `Unsupported(LoopSense)`: the same misread walk on the block's top. It builds once the walk is right, with no change of its own.
+- PF3420 (rod-contact-1, routed here): TT4 (PF3316 slice 1, 073f7a4c18) stopped `lens_touch` from tying curves past a right angle (`cos(angle) > 0`). That cleared the `Defect(Trace)` for directions past 90 degrees, but a square meeting reads `cos` a hair over 0. On main 8472ce51ed the walk then failed one stage later: `Defect(Seeds)` on the rod's face over most of the band, for example L10 (-3e-6, 1.5e-5), rise 1.5e-5 to 3e-5 at `d0` -5e-6 to -1e-7, and rise 1.2e-5 at -1e-6 and -1e-7. `Unsupported(LoopSense)` stayed at `d0` -1e-5. With this slice on top of TT4, rod-contact-1's L10 grid builds in full (`d0` -1e-5 to -1e-7, rise 5e-6 to 5e-5, 88 cases). The two changes work together: TT4 settles the obtuse meetings by direction, and this slice settles the square and acute ones where the curves part past the zone.
+- `ThinnerThanResolution`: `guard::line_bend` bounded a cylinder's wall bend along a line with `|w|^2 + NORMAL_ROUNDING`, where `w` is the line's direction less its axial part. For a line along a ruling, `w` is nought, but the bound stays the rounding itself: 1.6e-9 over L10 and 1.6e-7 over L100. A seam 9.999e-6 under the top was therefore not proved under the resolution. The bound is now `(|w| + NORMAL_ROUNDING)^2`, which also covers `|w|` near 1. The old form was short there by `2|w| NORMAL_ROUNDING - NORMAL_ROUNDING`.
+
+Results (branch, full sweeps): every case with the seam within the zone under the top at the near cap and past it over the top further on builds one solid. The wall between the seam and the top, up to the crossing, is pinched to an edge of four fins, with a FeatureRemoved warning and a record, and the slot past it is cut exactly. Lost volume is within the record's bound of the truth (truth: the rod less its segments over the top, integrated along it). Every case starting at or more than the zone under the top builds exactly, with no warning, no record and no four-fin edge. Volume against the truth is within the mass read's accuracy (1e-11 relative; under 5e-10 at L100). The Full check is clean on all of them, except where `d0 + rise` is exactly 1e-5 (the far cap's seam exactly the zone over the top). There it builds as on main, `FacesCross AtAllowance` undecided (the PF3733 knife-edge), and is not changed by this slice.
+
+Left: L100 with `d0` exactly -1e-5 refuses `ThinnerThanResolution` (and `Unsupported(NonManifold)` at rise 2e-5). The near cap's wall is exactly the zone, read 1.0000000127e-5, and the lying piece stage 4 makes there is not built as a wall. `d0` = -1.00001e-5 and -9.9999e-6 both build. This is a measure-zero knife-edge at the zone; a follow-up row is suggested in the hand-back. At L10 the same `d0` builds exactly.
+
+Pin (ba1011fe0d, probe of the same scene): builds every case of the first sweep exactly, with the sub-resolution wall kept (the pin has no zone ruling). Volume is at the truth to 1e-12, faces/edges/vertices [9, 19, 13]. In the wider sweeps it refuses 40 of 184 cases with `Status(1001)`, for example (-9e-6, 3e-5), (-5e-6, 3e-5) to 6e-5, (-1e-6, 2.2e-5) to 6e-5, and (-1.1e-5 to -3e-5, 5e-5) at both lengths. scx builds all of these.
+
+Tests: `crates/scx-boolean/tests/rod_under_top.rs`:
+- `a_rod_rising_through_a_blocks_top_from_within_the_zone_under_it_is_pinched_then_cut` (nine cases, L10 and L100, including the four refused rows and a seam 9.999e-6 under);
+- `a_rod_rising_through_a_blocks_top_from_the_zone_under_it_or_more_is_cut_exactly` (eight cases, including both LoopSense rows).
+
+PF3420's L10 cases (-3e-6, 1.5e-5), (-1e-7, 1.2e-5), (-8e-6, 2e-5), (-1e-5, 1.2e-5) and (-1e-5, 3e-5) are in the two lists. Both tests fail on main 8472ce51ed (with TT4).
+
+`thin_at_the_zone::a_rod_tilted_a_hair_under_a_blocks_top_opens_only_where_its_mouth_stays_within_the_zone` now Full-checks its pinched rods (PF3420): nothing found on any of them. Three are left undecided and named in the test: (-5e-6, 1.5e-5), the `d0 + rise` = zone knife-edge (`FacesCross` AtAllowance, PF3733); and (0, 1e-4) and (0, 1e-3), `RadialOrder` Tangent at the start of the four-fin edge, where the seam touches the top. These undecided readings are the same on main. They are not this slice's work; a follow-up row is suggested.
+
+Census (test profile; branch on 8472ce51ed): scx-boolean's tests all pass (963 in the test program, plus lib and doc tests). `pin_tests_booleans_progress`, `booleans_corpus_progress` and the rig's booleans (`SCX_RIG_ONLY=booleans/`) pass against their count files, so no case went from built to refused and none from clean to unclean.
+
+Cost (instructions:u, the op alone, best of 3 on one pinned core, with debug-assertions off; pin release probe):
+
+| case | main 8472ce51ed | branch | pin |
+|---|---|---|---|
+| L10 (-9e-6, 1.5e-5), pinched | 2.43M | 2.43M | 261.9M |
+| L10 (-1.1e-5, 1e-3), exact | 3.49M | 3.49M | 124.2M |
+| L100 (-9.5e-6, 1.5e-5), pinched | 2.46M | 2.46M | 294.1M |
+| L10 (-3e-6, 1.5e-5) | 2.57M, refused `Seeds` | 4.53M, built | 414.3M |
+| L10 (-1e-5, 1.5e-5) | 408.9M, refused `LoopSense` | 13.4M, built | 292.2M |
+
+The `parted` reading runs only where `lens_touch` ties two directions that are not along each other.
+
+retries: none. slow-downs: none (cases built on both sides unchanged; the newly built ones cost what their walk needs). sampled: none (`parted` and `line_bend` are closed forms already used for this order). solidcore bugs: none (the pin builds every case of the first sweep exactly; its `Status(1001)` refusals in the wider sweeps are refusals, not wrong answers). pin-shape: none.
+## PF3957 as built (12-06, area-thread-perf-1): the march keeps its strip answers
+
+Measured first, on scx main 86783602 and the pin 1dd23931a8 (the `rod_into_thread` thread, rod
+pushed in by dx along the seam; "plain" is the thread in its own frame, "turned" the same in a
+turned frame, which the pin's probe cannot build). User-mode instructions, op only (the run that
+builds the bodies subtracted), best of 3, one core, release probes; results (volume, findings) the
+same in every mode unless said.
+
+| case | pin | scx Prove | scx Defer | scx Sample |
+|---|---|---|---|---|
+| plain -1e-10, rod - thread | 3.58e9 | 10.81e9 | 9.56e9 | 2.24e9 |
+| plain -1e-10, rod u thread | 6.84e9 | 10.82e9 | 9.56e9 | 2.24e9 |
+| plain -1e-10, thread - rod | 6.87e9 | 13.26e9 | 11.99e9 | 2.94e9 |
+| turned -1e-10, rod - thread | - | 11.71e9 | 10.33e9 | 3.49e9 |
+| turned +1e-9, rod - thread | - | 6.84e9 | 5.40e9 | 3.56e9 |
+| plain 0, seam 2, rod - thread | 2.09e9 | 7.25e9 | 6.23e9 | 5.75e9 |
+| plain 0, seam 0, rod u thread | 2.11e9 | 9.53e9 | 8.49e9 | 8.02e9 |
+| plain 0, seam 0, thread - rod | 2.13e9 | 10.04e9 | 8.99e9 | 8.56e9 |
+
+Where it goes. Prove at -1e-10 (profile, LBR call graphs on one P-core): 55% or more under
+`compact::reproved`, the certified gap searches of PF2150's refit. Defer runs them too (the reproof
+decides whether the refit is adopted, so it is not a proof that can be put off); Sample does not
+and is under the pin. Filed as PF3971 (tier S: SolidCraft's
+display uses Defer). At dx 0 every mode is 2.7 to 4x the pin:
+31% in `March::certify` -> `walls_span` -> `strip_at` -> `strip_foot` -> `relative_bend` (both
+walls' Hessians enclosed over balls, asked again for the same vertex by each span either side of
+it, at each test round and again for the certificate's walls), 22% in the certified `Survey`,
+17% in the rims' `Work::search`.
+
+The change (`scx-ssi` `general/march.rs`): `March::strip_at` keeps each answer by the bits of the
+uv asked, for the march's life (its sides, coincidence and crossing curves never change), and
+reads it back: the same answer bit for bit. A march with no crossing stretch skips the lookup.
+`strip_at`, `strip_of` and `walls_span` take `&mut self` (no interior mutability). Cost: one
+`BTreeMap` per march.
+
+| case | mode | main | branch | change |
+|---|---|---|---|---|
+| plain 0, seam 0, rod u thread | Prove | 9.53e9 | 7.53e9 | -21% |
+| | Defer | 8.49e9 | 6.48e9 | -24% |
+| | Sample | 8.02e9 | 6.02e9 | -25% |
+| plain 0, seam 0, thread - rod | Prove | 10.04e9 | 8.05e9 | -20% |
+| | Defer | 8.99e9 | 7.00e9 | -22% |
+| | Sample | 8.56e9 | 6.56e9 | -23% |
+
+Every other case moved under 0.1%, results the same: plain -1e-10 (u, ut, tr, rt), turned -1e-10
+(u, tr, rt) and +1e-9 rt, plain 0 seam 2 rt, and the other thread cases in the probe set (square
+thread less a rod, 0.75 and 1 turn: 0.74e9 / 3.01e9 / 1.91e9 Sample; a coil with a leaning rod,
+union and common: 2.93e9 / 6.46e9 Prove, 1.37e9 / 4.90e9 Sample), all three modes. The pin cannot
+build the turned, square or coil cases.
+
+Left (docs/13, SD361): Sample at dx 0 is still 2.9x the pin on seam 0 (6.02e9 against 2.11e9) and
+2.75x on seam 2 (5.75e9 against 2.09e9), in the certified `Survey` (planned / examined, 27 to 34%),
+the rims' `Work::search` (17%) and the rim curves' pair answers. On seam 2 one face pair is surveyed
+twice (the march's survey, then `rim_curves::trace`'s `rest` on the same inputs when the certified
+route fails under Sample); keeping a survey's plan across the two needs plumbing between them. The
+pin traces this contact with its tangent tracer and no certified survey: a design change
+(PF3972), not a memo.
+
+Test: `general::march::strip_tests::a_strip_answer_is_kept_and_read_back_the_same` (a leaning
+NURBS wall over a floor, a crossing line with a strip: two asks give `strip_foot`'s own answers,
+asked again they read back the same and the march keeps two). No test removed.
+
+Check lines: sampled: none. retries: none. slow-downs: none (every case under 0.1% or faster).
+pin-shape: none. solidcore bugs: none.
