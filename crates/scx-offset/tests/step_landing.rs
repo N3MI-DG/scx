@@ -367,7 +367,7 @@ fn a_chamfer_left_under_the_zone_past_the_distance_is_gone_with_a_warning() {
             .warnings
             .iter()
             .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
-            .map(|w| (w.entity, w.kind.clone()))
+            .map(|w| (w.entity, w.kind))
             .collect();
         assert_eq!(
             named,
