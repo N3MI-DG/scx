@@ -61,7 +61,7 @@ use scx_surface::{
 use crate::corner::{At, CornerError};
 use crate::retried::Retried;
 use crate::rib_march::Miss;
-use crate::{BlendFace, Corner, CornerKind, FaceEnd, FaceRail, Plan, Rib, Run};
+use crate::{BlendFace, Corner, FaceEnd, FaceRail, Plan, Rib, Run};
 
 mod closing;
 mod sampled;
@@ -417,26 +417,6 @@ pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> boo
         && net
             .and_then(|e| run_of(plan, *e))
             .is_some_and(|r| r.blend().section() == Section::Circle)
-}
-
-/// Whether the turn at `corner` is a mitre of two net rounds (row `BL61b`): a sharp-1 turn
-/// of two circle-section nets, not every blended edge a line, whose side rails leave at one
-/// point ([`closes`]). Both rounds touch the shared support along their shared rails, so
-/// where those rails cross the two rounds are tangent to each other: the intersector cannot
-/// prove that end and the rib is the march's, sampled ([`marched_mitre`]). The case is
-/// sampled already, and its nets are built the pin's way, by its sampled fit
-/// (`Blend::to_nurbs_sampled`, [`Owed::MitreNet`]).
-pub(crate) fn round_mitre(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
-    let blended = corner.blended();
-    matches!(corner.kind(), CornerKind::Turn)
-        && corner.others().len() == 1
-        && blended.len() == 2
-        && blended.iter().all(|&e| {
-            run_of(plan, e)
-                .is_some_and(|r| r.exact().is_none() && r.blend().section() == Section::Circle)
-        })
-        && !crate::corner::all_lines(body, blended)
-        && closes(body, plan, corner)
 }
 
 /// The surface the general intersector reads for a net face (its net, which the face

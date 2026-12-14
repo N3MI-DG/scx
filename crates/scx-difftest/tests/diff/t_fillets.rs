@@ -3495,7 +3495,7 @@ fn chamfer_group_with_a_member_read_against_its_edge_builds_one_face() {
 
 /// Rows PF3808, PF3809: the pin's test case `pt-c74a6bf134757d2c` (and its twin
 /// `pt-df526fda97704212`, the same input and call), whose rounds meet at a mitre the pin
-/// refuses (`corner_edges_not_computed`) and scx builds (Sampled, `MitreNet`). Eight smooth
+/// refuses (`corner_edges_not_computed`) and scx builds on certified nets. Eight smooth
 /// joints between the blend's procedural faces (edges 40 to 47 of the body, a ring of faces 10
 /// to 17) were left undecided by the Full check: no count proved their bands through the
 /// edges, and a procedural pair without a band is refused before anything is asked. The two
