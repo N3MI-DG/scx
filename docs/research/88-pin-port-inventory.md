@@ -118944,6 +118944,64 @@ retries: none (the pick is decided once, from closed forms). slow-downs: the 12 
 that refused `Ambiguous` now refuse `PatchIntersectsFace` at +0.11M (+33%); nothing else
 measurable. sampled: none. pin-shape: none. solidcore bugs: none new.
 
+## PF4222 as built (12-06, area-tangent-join-1): two cones tangent along a shared generator, in closed form
+
+A rectangle swept along arcs in a row, each a bend it reaches past the axis of, is swept bend by bend by its sides
+(scx-make `bent`) and consecutive bends' sides united (`cornered::unite`). A profile line sweeps a cone about each
+bend's axis; at the joint both cones hold that line as a generator, and both axes lie in the profile's plane, so the
+cones are tangent all along it. Miller-Goldman (`analytic::quadric`) answers General for such a pair, so the union
+traced it and refused CornerJoin Cone/Cone: Uncertified in the drawing frame, Unresolved in the moved one (PF4203).
+The pin traces the pair too (its quadric intersector solves cones only on parallel axes) and builds it.
+
+New `scx-ssi::analytic::tangent_cones`, tried for Cone/Cone after `common_apex` and Miller-Goldman:
+- the class: `a`'s generator nearest the line of the apexes, `n` its normal there; the ideal `b'` has its apex on that
+  generator and its axis `+- (cos alpha_b d +- sin alpha_b n)` nearest `b`'s. Turning `b` onto that axis about its
+  apex and sliding the apex onto the generator moves no point of `b`'s extent by more than `turn * far + shift`; the
+  pair is the class when that is within the tolerance less the rounding (Miller-Goldman's move test);
+- the rest: the quartic holds the generator twice, so the rest is a conic, in closed form from the pencil of planes
+  through the generator (Levin): `P(t) = A + s N(t) / D(t)`, `D` quadratic, meeting the generator at
+  `A + s sigma d / (|k_a| Q)`;
+- the answer: the generator, `Tangent`, clipped to both extents; where the rest also has pieces inside both extents
+  (`generator::rest_spans`, now over a denominator polynomial and a degree: quadratic here, cubic and bit-for-bit
+  unchanged for the cone/cylinder rest of PF1996), `a`'s section by the rest's plane (`section::cone`), `Transversal`,
+  cut at the point where it meets the generator. Anything else stays General (traced as before).
+
+Results (sweep, Full check, volume to 1e-9 relative; pin 22ba5d37ce through SolidCraft's kernel sweep, one call per
+process):
+- fuzz family 1 seed 5 case 79: main refused CornerJoin Uncertified (drawing) / Unresolved (moved); tip builds 31
+  faces, 120.3797538629 in both frames, Solid, no findings, none undecided. Pin: 120.37975386294, 31 faces, both.
+- fuzz family 1 seed 4 case 188 (three bends; a joint's rest crosses inside both extents): main refused Uncertified
+  in both frames; tip builds 28 faces, 743.5502751802 in both frames, Solid, no findings (1 undecided drawn, 0 moved).
+  Pin: 743.5502751802, 28 faces drawn; moved it refuses ("SMLib sweep corner ... topology::brep::p6: no radial").
+- fuzz family 1 seed 6 case 214 (PF4127's split halves): unchanged, 14 faces, 1056.9156093873; the Full check's
+  undecided count falls from 2 to 0 in both frames.
+
+Costs (sweep op alone: run minus load-only, instructions:u, best of 3 on one core; scx in the dev/test profile with
+debug assertions off, main at 284c32fa63; the pin's release probe, one call per
+process):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| s5 k79, drawing | 5.405G, refused | 0.216G, built (-96%) | 7.360G, built |
+| s5 k79, moved | 28.247G, refused | 0.221G, built (-99%) | 8.611G, built |
+| s4 k188, drawing | 0.735G, refused | 0.248G, built (-66%) | 5.934G, built |
+| s4 k188, moved | 2.696G, refused | 0.242G, built (-91%) | 6.638G, refused |
+| s6 k214, drawing / moved | 11.110M / 10.710M | 11.107M / 10.711M (-0.03% / +0.003%) | not run |
+
+Tests:
+- scx-ssi `analytic::tangent_cones::tests`: `the_rest_lies_on_both_cones` (the closed-form rest on both cones to
+  1e-9 at sampled `t`); `arcs_in_a_row_touch_along_the_profile_line` (the generator alone, `Tangent`, clipped to
+  the line's extent; a lean of 1e-4 rad leaves the class); `arcs_in_a_row_wider_cross_along_their_rest_too` (the
+  generator split at the rest's meeting point plus the rest's arcs, `Transversal`, every point on both cones to 1e-9;
+  before: General, traced).
+- scx-make `sweep_tangent_bends`: both cases build in both frames at the pin's volume and face count, Solid, no
+  findings.
+- No pin test (the pin has no closed form for the pair). No test removed or re-expected.
+
+retries: none. slow-downs: none (the class test is a few dot products after Miller-Goldman for Cone/Cone pairs
+Miller-Goldman leaves General; s6 k214 moves under 0.03%). sampled: none (the rest is exact, its spans isolated by
+Bernstein roots as the cone/cylinder rest's are). pin-shape: none. solidcore bugs: none added. The pin refuses s4 k188
+in the moved frame ("no radial") while building it drawn; a refusal, so not a docs/12 entry by its rules.
 ## PF4202 as built (12-14, area-fin-tie-1): a section piece that starts on a rim edge and turns off it stays a section
 
 PF4177's census left U15 (the D on unequal legs 1 and 5), bar 400 refused, plain and mirrored (8 + 8 forward starts, `NonManifold{Edge}`). The triangle `[-w, 0], [w, 0], [0, 1.5]` at w = 400 has base corners 0.00375 rad sharp. The long leg's slanted side crosses the short leg's end plane in a line. That line starts on the short leg's base edge, at the long leg's corner, and leaves the edge at 0.00375 rad. At the short leg's base vertex 1.3e-3 along, it is only 4.7e-6 off the edge, under the resolution. The merge holds the line's first piece on the edge at both ends, and `judge`'s `line_on_line` branch (PF990) read the piece as the edge. The edge then bounded four fins: the end plane, the short leg's base on both sides (the long leg's base lies on it), and the long leg's side. The side leaves the edge in the base's own direction, because the two planes differ by a turn about the normal to the edge, so `Draft::radial_order` answered `Tied`.
@@ -120021,3 +120079,146 @@ The body is byte-identical to main's under Sample. Under Prove F21 asks no repea
 - `scx-curve` `property_truth::an_ellipses_radius_crossings_sampled_are_the_proved_ones` (new): the ellipse's Radius(1) and Speed(1.5) crossings, sampled against proved and against the closed form, to 1e-12.
 - `scx-curve` `property_truth::sampled_crossings_hold_off_the_guesses_and_three_on_zeros_are_a_stretch` (new): S-cubic plane crossings off the guesses match the proved ones. Zeros at its ends and middle read as the pin's Range, the piece's ends. A line's speed is a stretch, and a line has no radius crossings.
 - The existing `hell_rim_chamfer` F20/F21 tests and the `trace::tests` pass.
+## PF3736 hole-reentry-3 as built (12-06): a hole whose entry comes back after air keeps what stands above the entry's rise
+
+Site: `scx-prismatic` `hole.rs` run-on, on top of the PF3181/PF3182 sections above. No
+sampling; no new tolerance (the zone only).
+
+- PF3736. An entry lump that comes back after air at or above the entry's own rise R
+  (PF3181 review item 1) is now drilled only up to R: the run-on ends at R, not at the
+  re-entry height U >= R. Everything of the lump above R stays, the wall that joins the
+  entry to what comes back included. Pin route (SolidCraft's `hole_run_on_clearing` in
+  `doc/src/eval.rs`, read at 22ba5d37ce): for an entry lump with `entry_lump_reentry` Some,
+  it intersects the lump with the column above `rise + slack` and cuts that piece out of
+  its tools, so it keeps the same material. scx gets it with no Boolean: where no entry
+  lump stands above R, ending the run-on at R leaves exactly the column above R. Ported in
+  that form, not as the pin's intersect + subtract: that route measured 1.86G -> 6.65G on
+  the bore case for the same volume.
+- Unchanged: a re-entry below R keeps main's reading (drilled whole; the pin keeps the part
+  above R there too, PF3181 review item 1 ruling); another entry lump standing above R
+  still refuses `RunOnBlocked` as on main (the pin cuts the part above R out of its tools:
+  follow-up row asked). The pin's sampled `entry_lump_reentry` (65 rays) stays replaced by
+  the exact underside read (PF3181).
+
+Pin: SolidCraft's hole was read, not run (the pin's hole lives in SolidCraft's doc/engine
+crates, not solidcore, so the solidcore pin probe cannot call it; a SolidCraft build was not
+made). By its code the slotted case keeps the lump above `rise + slack` = everything above
+the lower plate's top: `pi 25 5`, as scx now.
+
+Tests (`tests/sc_b25_hole.rs`): `an_entry_that_comes_back_after_air_is_drilled_up_to_where_it_does`
+re-truthed on purpose and renamed `an_entry_that_comes_back_after_air_keeps_what_stands_above_its_rise`:
+the slotted part, Ø10 from a datum inside the lower plate at (8, 20, 3), 2 deep removes
+`pi 25 5` (was `pi 25 5 + 8 (25 acos 0.6 - 12)`, the wall strip x 3..5, z 6..14 gouged) and
+Through removes `pi 25 6`; the wall strip and the upper plate are solid. The bore test
+(`a_bore_wall_across_the_bore_from_the_entry_is_left`) is unchanged: there U = R (the bore's
+axis height), so the result is the same. No test removed.
+
+Costs (instructions:u, release, one host, one pinned core, best of 3, op only = hole run minus
+body-build run; main 2e1e1060f5 vs branch): slotted 2 deep 26.83M ->
+22.76M (-15.2%, less drilled); slotted through 27.32M -> 23.66M (-13.4%); bore (U = R)
+1861.43M -> 1862.94M (+0.08%); plain hole 10.956M -> 10.956M (0.0%). Pin: not run (above).
+The pin's own route (intersect + subtract), tried first on this branch: slotted 50.24M,
+bore 6654.06M (3.6x main), dropped for the cap.
+
+retries: none. slow-downs: bore +0.08% op-only (1861.43M -> 1862.94M), no added work. sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3677 as built (12-14, area-ph2-foot-seed slice 1): the sampled surface foot starts where the pin's global point solve starts
+
+**What.** The Sample arm of the surface foot (`scx_surface::nurbs_invert::sampled_invert`, Owed `SurfaceFoot`, decided at `DecisionSite::SurfaceFoot`) now follows the pin's `SurfPtGlobalSolver::solve` start order, ported in scx shape in `nurbs_invert_seed.rs`: the control net's nearest triangle placed by the Greville abscissae (`find_polygon_guess`); where the net is suspicious (rational, or not well behaved, `well_behaved_control_net`, kept with the patch tree as `scx_nurbs_surface::NetShape`) the better of that, the nearest control point refined along its legs, and the 7/5/3 grid with its stride steps (`check_bad_guess_stride`); three tangent-plane steps capped at a tenth of the domain (`refine_guess`); Newton; a 6x6 (then smaller) grid retry about the guess's control point where Newton stops off a stationary point or on a local maximum (`refine_guess_by_grid`); and up to 8 more starts in the net's local-minimum cells, nearest first (`nearer_net_minimum`, pruned for nets of 256+ points). The nearest cell is found by walking the patch tree, which gives the scan's answer (fallback to the scan where the spans do not cover the net). The pin's constants are ported by name (EFF_ZERO, EFF_ZERO_SQRT, BIG_DOUBLE, the 256-point prune, the cell pad 128 eps x scale, the cosine limits -0.61 / -0.80, the noise limit 1000 EFF_ZERO). The Prove arm and the default mode are unchanged.
+
+**Result.** On 4200 points on 105 random surfaces (tolerance 1e-5) the sampled foot is off the surface for 279 points (main's leaf-corner order: 2532; the pin on the same points, one call per process: 290, 264 of them shared with this tip). Test `a_sampled_foot_of_a_point_on_a_random_surface_misses_no_more_than_the_pins` holds this.
+
+**Costs** (instructions:u, one pinned core, release, debug assertions off, 3 processes within 0.1%, run less load):
+
+| case | main 10805eda12 | tip | pin |
+|---|---|---|---|
+| F24 (PF3327 operands, Subtract, Sample) | 8.658e9 | 8.664e9 (+0.06%) | 10.68e9 certify off, 23.60e9 on (foot-review-1's figures) |
+| one sampled foot, random surface (budget units, 4200 points) | 413k | 1.34M (3.2x) | 1.5-5.9M instructions per call (9 points) |
+
+F24's result is the same body in all three modes (Prove, Defer and Sample hashes unchanged from main). The foot itself does about 3.2x main's work, which is the pin's search; F24 does not notice it.
+
+- retries: the grid retry and the minimum starts are the pin's own (counted above), none new. slow-downs: sampled foot 3.2x main in budget units (pin-level); F24 +0.06%. sampled: no new site (Owed `SurfaceFoot` as before). pin-shape: the pin's seam checks (`CheckGuessForSeams` / `CheckSeams`) are not ported (partial). solidcore bugs: none new.
+- Not in this slice: PF2834 curve seeds (`global_curve_solve_in`, `sc_local_solve`), the pole normal (`evaluate_normal_at_singularity`), the `base_coincidence_check` grid, PF1146, SD147.
+## PF3649 as built (12-06, area-cone-flat-1): a flat past the axis of a whole cone deleted gives the cone
+
+A whole cone (radius 10 at z = 0, apex at z = 40) flatted at x = -3 cuts its apex away; the
+flat's cycle runs over two neighbours, the base plane and the cone, the base circle the one
+spoke at both junctions, no seam inside either run. scx refused it: the lens passed it on
+(`sa == sb`), the collapse refused NeighbourCount 2, and the extended-surface rebuild failed
+with Defect(Boundary) (its cone ring is grown round the axis by a quarter of the face's open
+turn and cannot close round; `sides` also reads no collapsed edge). Flats at x = -9 and
+-9.99 refused NotEnclosed; the cone apex down flatted at -3 gave Defect(Boundary).
+
+Pin route (probe at 22ba5d37ce): SolidCraft's `delete_faces` heals a curved neighbour beside a
+deleted plane by `solidcore_ops::trim::remove_extending_neighbours(_retrying)`, the
+extended-surface rebuild (`ext_surface_rebuild`); the first try builds. Its cone ring is the
+carrier's whole stored turn less the face (`analytic_extended_sides`: the open turn is
+`TURN - step_uv_domain().u_interval()`, nothing for a revolved cone), so the rings close round
+and the apex comes back. Volume 4188.790205, area 1609.471100, two faces, for x = 5, 0, -3, -9,
+-9.99 (x = 0: three faces).
+
+scx: `lens::whole_turn`. Each neighbour's loop is its run and the one spoke alone; the spoke
+runs on round its whole period from its start, where the other junction merges; a plane is
+then its disc, and a cone, the circle one of its parallels and the face on the apex's side of
+it, runs on round its whole turn to its apex along a new seam (the ruling through the merged
+vertex, a new collapsed edge at the apex), as `extended::pole` does for a lone whole-turn cone.
+Port, not a new route: the pin's rebuild relies on a stored whole-turn domain that scx's
+analytic surfaces do not carry; the lens closure is scx's existing closure for two-run cycles,
+and its module doc listed this case as owed. Exact: no sampled site.
+
+Built: x = -3, -9, -9.99 and the apex-down cone at -3, each the cone (pi 10^2 40 / 3, area
+pi (10 sqrt 1700 + 100), two faces); x = 5 already built. Left (pin builds, scx refuses):
+x = 0 (the flat through the apex, NonManifold), a cone with a second loop (a hole through the
+cut-away side: pin volume 4167.834156, four faces), a sphere toward its pole, and the
+extended ring's `sides` on a collapsed edge (Defect(Boundary) where a ring holds the apex).
+
+Tests: scx-local sc_b21_delete a_flat_past_the_axis_of_a_full_cone_deleted_gives_the_cone,
+flats_past_the_axis_of_a_full_cone_either_way_up_deleted_give_the_cone.
+## PF3673 as built (12-06, law-sweep-joint-1)
+
+**Case.** The rectangle `[-1, 3] x [-2, 2]` swept up 10 along z and on round a quarter arc of radius 10 (centre `(10, 0, 10)`, about y), by a quarter-turn twist or an end scale of a half, the profile drawn facing along the path or back against it. Main built the facing-along versions as one face per profile segment that failed Full `CurveShape` `Kink` at 10 on every vertex path, and refused the facing-back versions `Placement { tilt: 2 }` (PF3565 turns the laws about `t0`, but `along::build` read the tilt against `+t0` only).
+
+**Cause and truth.** At a line-arc joint the frame starts to turn, so a point off the path moves along it at `1 - a / R` of its rate (`a` its distance towards the centre) while the twist and the scale run on at theirs: the true path of a vertex turns a corner there (its velocity `t (1 - a / R) + theta' t x r` against `t + theta' t x r` on the line). The walls already record that kink (`Procedural::kinks_inside`, PF3424); the vertex path, one edge on the net's row, did not.
+
+**Fix (`sweep::along`).** (1) Each net-row vertex path is cut into one edge per smooth piece at the wall's turning kinks (`turning_kinks`: the surface's kinks less joints between two lines, where neither side's frame turns), a vertex at each cut, the edges sharing the row curve over their sub-intervals. The exact per-piece rails of a rigid motion are unchanged. (2) A profile square to the path facing back is accepted (tilt read against `-t0`) and its walls run with its loops (`with`), as a parallel or oblique profile's already do; bands (`on_line`) stay off such profiles.
+
+**Pin.** `sweep_controlled` (solidcore-ops) builds all four, one skin per smooth run, 6 faces, 12 edges, valid: volumes 400.164426 / 400.164418 (twist along / back), 232.568369 (scale, both), against the closed forms 400.1643428637 and 232.5680111282 (`int A (1 - a_c / 10)`, test doc): the skin's smoothing of the joint costs 2.1e-7 / 1.9e-7 / 1.5e-6 relatively. scx here is within 1e-15 of both. Not a catalogued bug (the pin's sampled skin, within its tolerance).
+
+**Costs** (instructions:u, best of 3, one pinned core; scx release profile with the op alone less a load-only run; the pin's probe release, op less load-only, on another host):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| twist, facing along | 631215139 (Full Kink) | 631495884 (+0.044%) | 1386414860 |
+| scale, facing along | 323053033 (Full Kink) | 323297794 (+0.076%) | 729026243 |
+| twist, facing back | 391826 (refused) | 631529794 | 1379411368 |
+| scale, facing back | 176448 (refused) | 323298324 | 714982085 |
+
+Built cases cost 0.46x the pin. The two facing-back cases now run the build main refused before it.
+
+**Tests.** scx-make `sweep_along::a_law_swept_profile_turns_its_vertex_paths_at_a_line_arc_joint` (four bodies: closed, Full clean, 6 faces, 12 vertices, 16 edges, volumes within 1e-7 of the closed forms; fails on main at the vertex count, then the facing-back refusal). The pin has no test of this case. scx-make + scx-paths `sweep` filter: 588 pass. Changed on purpose: scx-paths `sc_b16_sweep::a_tilted_profile_turns_and_grows_about_the_path_s_start` asserted the facing-back square (up a line, and up a line into a bend) refused `Placement` for PF3673; it now asserts both built, Full clean, at the plain and Pappus volumes. scx-offset `ec3_matrix::shaped_and_railed_sweeps_with_a_short_piece_are_named_or_true_across_the_band`: a twist through its short arc piece (1.19e-5 to 2.98e-5 long, zone 1e-5) cuts each vertex path at both joints, an edge a zone or a few long along which the faces-cross march of the two walls beside it stalls (`SsiRefused` `Stalled`, undecided, every twisted path of the band); main built one edge there that failed Full `Kink` at the joint (two findings, probed at 1.19e-5). The test accepts `Stalled` for its twisted frame only. Row asked: the march along a zone-long shared edge (Q).
+
+- retries: none. slow-downs: +0.044% / +0.076% on the built cases (the cut vertices and edges); none else. sampled: none. pin-shape: none. solidcore bugs: none.
+## PF4260 as built (12-14, area-sheet-thread-1-1): a crossing another point holds is not recorded on the anchor
+
+**Regression.** SolidCraft's modelled M5 thread in a 4.2 mm hole through a 2.5 mm sheet built at gate 840 and was refused at gate 866 by the check (`VerticesWithinCoincidence`, two vertices `4.5766e-5` apart against `4.5831e-5` allowed). Bisected over the first-parent merges to the CST3 merge, and within it to PF4150's commit (`points::merge` records `crossed` on an anchored point).
+
+**Cause.** The sheet's hole rim on the top face is two arcs meeting at a valence-2 vertex at angle 0. The groove (the thread's trapezoid swept about the hole's axis) has its upper flank pass through that vertex and cross the rim again `4.58e-5` along it, at the helix's grazing angle. The arc going on from the vertex finds that crossing at its own place, and a vertex is made there. The arc ending at the vertex also reads it, clamped at its end, so its contact merges into the vertex's point with the true crossing as a placed point `4.58e-5` away. PF4150 recorded that distance as the vertex's `crossed`, the vertex's record became `4.58e-5`, and its coincidence then held the second vertex. These are two distinct vertices, not one that should merge: before PF4150 the same topology (10 faces, 25 edges, 17 vertices) checked Full clean, and the only difference at 866 is the first vertex's record.
+
+**Fix (`points::merge`).** `crossed` is computed after all points are merged. A placed crossing past the anchor's coincidence is recorded only if no other point of the result holds it (within that point's gap or the zone's coincidence). PF4150's case (a crossing dropped with its edge and found nowhere else) still records. The other points are only asked for crossings already past the coincidence, so the added work is limited to the points PF4150 records on.
+
+**Pin.** SolidCraft on the pin (22ba5d37ce) builds the modelled thread (23 faces, 63 edges, 42 vertices, volume 14959.8026). With the fix, scx builds it again: 10 faces, 25 edges, 17 vertices, volume 14959.80262 (the pin's to the digits it gives).
+
+**Tests.** scx-make `tests/thread_at_hole_seam.rs`: `the_groove_crossing_the_split_rim_keeps_two_vertices` (the sheet with the rim split as SolidCraft's hole splits it and at its half, under Prove and Sample, cut by the groove made with `scx_make::screw`; Full clean, two vertices at the seam `4.58e-5` apart, each recorded under `1e-5`). On main both Prove cases are refused as SolidCraft's was; both Sample cases build. No test removed.
+
+**Costs:** instructions:u, least of 3 processes, one pinned core, release profile without debug assertions, on the SolidCraft boolean's two operands (read from their records). The op is the boolean alone (run less read-only run).
+
+| | main | fix |
+|---|---|---|
+| boolean | 7478541239 (built; Full check refuses) | 7479766929 (+0.016%; Full clean) |
+| boolean + Feature and Full checks | 28976695275 | 29554412624 (the check runs to the end of a clean body) |
+
+The pin cannot read scx records, so its op cost on these operands is not measured here; SolidCraft on the pin builds the same command.
+
+- retries: none. slow-downs: boolean +0.016% on the repro (measured); the added pass runs only for points PF4150 records on. sampled: none. pin-shape: none. solidcore bugs: none.
+- Other checks: scx-boolean 1384 tests pass; clippy scx-boolean scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
+
