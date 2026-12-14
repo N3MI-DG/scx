@@ -240,6 +240,9 @@ pub fn thicken(
     let stop = cx.stop;
     let mark = cx.scratch.owed_mark();
     let read = Read::of(sheet_body, how, &mut budget, stop)?;
+    for &e in &read.parted {
+        cx.scratch.owe(Owed::PartingSamples, Some(Entity::Edge(e)));
+    }
     let how = read.side(sheet_body, how, &mut budget, stop)?;
     let [lo, hi] = how.span();
     // A ruled rim wall's two sides are the rim and its image, the thickness apart all along:
@@ -474,6 +477,9 @@ struct Read {
     /// stations carried ([`near_tangent_meet`]), each with the widest its faces' offsets part
     /// across it.
     near: BTreeMap<EdgeId, f64>,
+    /// The edges whose kind, smooth or a near-G1 crease, was decided by the sampled
+    /// [`parting`] read (row `PF4188`): each owes [`Owed::PartingSamples`] on the result.
+    parted: Vec<EdgeId>,
     /// The farther layer's height the partings in `near` are read at.
     reach: f64,
 }
@@ -550,6 +556,11 @@ fn smooth_seam(e: scx_brep::Edge<'_>, interval: Extent1d) -> bool {
 /// other's, so the edge is a crease. Within the sector it is met as a near-G1 join
 /// ([`near_tangent_meet`]); past it, as a crease bent between tangent ends (row `PF1465`).
 /// An edge without two pcurves is read as before (smooth).
+///
+/// The result is the edge's parting as read, `None` where none was read (no two pcurves, or no
+/// normal): `Some` marks an edge whose kind rests on the sampled [`parting`] (smooth or crease,
+/// recorded [`Owed::PartingSamples`], row `PF4188`), and its parting is a near-G1 crease's only
+/// where it is more than the zone.
 fn near_g1(
     e: scx_brep::Edge<'_>,
     (curve, interval): (&Curve, Extent1d),
@@ -566,7 +577,7 @@ fn near_g1(
         return None;
     };
     let faces = [(ua.face().surface(), pa), (ub.face().surface(), pb)];
-    parting((curve, interval), faces, reach, zone).filter(|&(w, _)| w > zone)
+    parting((curve, interval), faces, reach, zone)
 }
 
 /// The sheet's spline faces, one group per surface in face order: the faces of a group share
@@ -593,6 +604,7 @@ impl Read {
         let reach = low.abs().max(high.abs());
         let zone = body.resolution().zone().mm();
         let mut near = BTreeMap::new();
+        let mut parted = Vec::new();
         let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
         one_way(body, &faces)?;
         let single_plane = faces.len() == 1
@@ -662,16 +674,21 @@ impl Read {
                             // tangent at the ends and the middle but parting between them
                             // by more than the zone once moved (row `PF4144`): a near-G1
                             // join, met as a crease tangent at its ends
-                            [true, true, true] => match near_g1(e, (curve, *interval), reach, zone)
-                            {
-                                None => Kind::Smooth(a.face),
-                                Some((wide, sector)) => {
-                                    if sector {
-                                        near.insert(id, wide);
-                                    }
-                                    Kind::Crease([a.face, b.face])
+                            [true, true, true] => {
+                                let read = near_g1(e, (curve, *interval), reach, zone);
+                                if read.is_some() {
+                                    parted.push(id);
                                 }
-                            },
+                                match read.filter(|&(w, _)| w > zone) {
+                                    None => Kind::Smooth(a.face),
+                                    Some((wide, sector)) => {
+                                        if sector {
+                                            near.insert(id, wide);
+                                        }
+                                        Kind::Crease([a.face, b.face])
+                                    }
+                                }
+                            }
                             // a crease tangent at its ends and bent between them (row
                             // `PF1465`, a loft's span seam): met by `station_meet`
                             [false, false, false] | [true, false, true] => {
@@ -726,6 +743,7 @@ impl Read {
             splines,
             one_surface,
             near,
+            parted,
             reach,
         };
         read.chains(body, budget, stop)?;
@@ -2036,7 +2054,8 @@ fn crease_extent(
 /// A NURBS `surface` extended ruled past each side by `reach` in length, keeping its
 /// parameters, with its parameter step each way: the base [`extended_offset`] offsets and
 /// [`Read::sweep`] sweeps. The step across a side is `reach` over the least speed across it
-/// along the side ([`least_speeds`]), so the ruled run on is at least `reach` long all along;
+/// along the side ([`least_speeds`], a Taylor-form enclosure on its one-point-wide boxes), so the
+/// ruled run on is at least `reach` long all along;
 /// where that speed is not proved above zero, `reach` over the side's chord across.
 ///
 /// Row `PF4144`: the chord alone made the run on short where the surface is slower at a side
@@ -2075,10 +2094,12 @@ fn extended_base(surface: &Surface, reach: f64) -> Option<(Surface, Vec2)> {
 
 /// The least speed of `n` across each pair of its sides, along them (`[u, v]`: `|S_u|` along
 /// the two sides `u` constant, `|S_v|` along the two `v` constant), each a proved lower bound:
-/// the smallest, over the side's knot spans, of the length's lower end of the Bernstein
-/// enclosure of the partial over the span
-/// ([`scx_nurbs_surface::NurbsSurface::partials_over_piece_tight`]), to the rounding of the
-/// length's sum. `None` for an axis whose enclosure is not available.
+/// the smallest, over the side's knot spans, of the length's lower end of the enclosure of the
+/// partial over the span ([`scx_nurbs_surface::NurbsSurface::partials_over_piece_tight`]), to
+/// the rounding of the length's sum. Each box is one point wide across its side, where the
+/// Bernstein form is not available, so the enclosure is the Taylor form's
+/// (`partials_over_piece_tight`'s fallback), not the Bernstein form's. `None` for an axis whose
+/// enclosure is not available.
 // perf: one first-order Bernstein enclosure per knot span of each of the four sides
 fn least_speeds(n: &scx_nurbs_surface::NurbsSurface<3>) -> [Option<f64>; 2] {
     use scx_num::interval::Ivl;

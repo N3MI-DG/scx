@@ -115510,6 +115510,34 @@ PF4182).
   and `near_tangent_meet`'s record (Owed::CreaseStations, the same proof owed as PF3961's
   tangent stretch; pin method: none, the pin raises the edge's accuracy). retries: none.
   slow-downs: none. solidcore bugs: none new. pin-shape: none.
+## PF4188 as built (12-06, area-parting-owed-1): the near-G1 parting read is recorded
+
+- **Cause.** `stations::parting` (PF4144) decides which patch-patch edges of a thickened sheet
+  are near-G1 creases from reads at the edge's breaks and span middles. That is sampled: a
+  one-span antisymmetric bump of the normals' difference (zero at t = 0, 1/2, 1) is not seen,
+  and the edge reads smooth. No `Owed` record said so. `Read::of` also owed nothing where it
+  read an edge smooth from `parting`.
+- **Built** (`thicken.rs`, `stations.rs`, `scx-num` `Owed::PartingSamples`, code 215, pin
+  method none). `near_g1` now returns the parting as read, `Read::parted` lists each edge whose
+  kind (smooth or crease) came from a `Some` read, and `thicken` records `Owed::PartingSamples`
+  on each such edge's entity before the result is settled, so it appears as a sampled warning
+  on the thicken result. Results are unchanged: the bodies are the same, only the record is
+  new. An edge read as before (no two pcurves, no normal) records nothing.
+- **Docs fixed.** `least_speeds` and `extended_base` said the least speed is a Bernstein
+  enclosure. Each box is one point wide across its side, where `partials_over_piece_tight` has
+  no Bernstein form, so the enclosure is the Taylor form's.
+- **Tests.** Added `open_box_thicken::the_open_box_thicken_owes_its_parting_samples` (
+  thicken -0.8 carries at least one `PartingSamples` warning). Removed: none.
+- **Cost.** One `Vec` push per edge read and one `owe` per recorded edge; no new geometric
+  work. Confirmed unchanged by construction: `parting` and the meets are untouched.
+- sampled: `thicken.rs (thicken, from Read::parted)` / `stations::parting`, Owed::PartingSamples,
+  arms pending (Prove runs the sampled read and carries the warning). Cases: SolidCraft's open
+  box (`open_box_thicken`). Proof owed, not built (tier L): an enclosure of the two faces'
+  normals' difference over each span between breaks, in Bernstein form as `least_speeds` is
+  (PF3975 option A), so an edge is smooth only where the enclosure's top is within the zone.
+  retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none (the pin has no such
+  read).
+
 ## PF4035 (area-lean-lens-1) as built (12-06): cylinders leaning a hair touch along a line
 
 **Was.** Two cylinders, B leaning `+-1e-6` or `3e-6` from A, overlapping under or near the

@@ -165,7 +165,8 @@ fn faces_moved(faces: [(&Surface, &scx_curve::Curve2); 2], h: f64, t: f64) -> Op
 /// ends and middle may part (SolidCraft's Forms box: patches near G1 only, their normals up to
 /// 1.9e-3 rad apart beside the ends). Sampled at the stations the meet would be fitted on (the
 /// spans' ends and middles), as [`tangent_start`] reads a stretch: a parting between them is
-/// not seen. With it, whether every read is within the pin's tangent sector
+/// not seen, so an edge read smooth from it, or a crease, owes [`Owed::PartingSamples`] (row
+/// `PF4188`; recorded by `thicken`, the caller). With it, whether every read is within the pin's tangent sector
 /// ([`crate::smooth::near_tangent`], `tol` the zone). `None` where a normal is not defined.
 pub(crate) fn parting(
     (curve, interval): (&Curve, Extent1d),
