@@ -112300,6 +112300,143 @@ Tests (`crates/scx-boolean/src/tests/tangent.rs`; the whole `tangent` module 7.1
 - `mouth::tests::a_selection_keeps_an_operands_walls_where_their_two_cells_differ` (new).
 
 retries: none. slow-downs: none under Prove; under Sample the fold adds up to +6.6M instructions on a cut beside a touch (+24%, still 0.62x the pin, which refuses). sampled: `WallsOrder` (Owed 212, decision; pin method none), `imprint::paired::sampled::paired`, Sample = the three-point read, Prove = no fold (whole-edge enclosure not built: not cheap); proof owed: the walls' leaving order holds over the whole edge. solidcore bugs: `cone-rod-touch-cut-drops-the-cone` (new); the empty far-side answer (fixed by 1dd23931a8, in "Fixed in solidcore"). pin-shape: none.
+
+## check-undecided-2 slice 1 as built (12-06): a ball at a crease's unbanded end (PF3031, PF3032)
+
+The Full check (`scx-check` `cross.rs`, `pair`) proved a corner ball at a vertex of a shared
+edge only where a tube dropped a run there, a band was short, or both faces were collapsed.
+Elsewhere the bands decide what lies near the joint. A crease (`Fold::Apart`, not smooth)
+whose bands are not proved leaves the pair asked whole up to the vertex. Where the crease
+closes to one tangent plane at that end (the rounded half ring's notch: a mitre between two
+rounds rolling on one flat face; the arc top and the front rounded one after the other), the
+two faces lie within the allowance of each other beside the vertex, so the asks refused and
+the pair was left undecided (`SsiRefused`, `FacesCross`). The change proves a ball at such an
+end as at a dropped run; its holes take the vertex's neighbourhood out of the asks. Smooth
+joints keep the old rule. A ball at a smooth joint's end (tried first, check-undecided-1)
+left a sliver along the joint, a cell or two of the asks wide, that the intersector does not
+resolve; touching_flat r11 and the narrow-tube rig case went undecided.
+
+Tried and dropped: reading the crease's fold at the vertex (`fold_at`, the middle's leaving
+test made at the edge's end) to try a ball only where the crease closes there. It saved
+little where balls cost most and made the half ring dearer (61.0e9 -> 68.4e9), so every
+unbanded crease end gets the ball.
+
+Census (`scx-check` tests, `scx-blend` sc suites incl. B5, `scx-blend` touching_flat,
+`scx-surfacing` sc suites; every check's undecided and findings counted, base 312496b9 vs
+branch): 4 undecided -> decided (the knife arc/front pair 2, the large thin ring 2) plus the
+two un-ignored tests' 8 checks now clean; nothing turned unclean, findings 792 -> 792, all
+tests pass. Check work units on the common checks 38.86M -> 37.23M (-4%).
+
+Cost (instructions:u, whole test process incl. the build, one pinned core, best of 3; base
+fails at its first undecided check where marked *):
+
+| test | base | branch |
+|---|---|---|
+| a_rounded_half_ring_checks_clean (R100, R500) | 20.20e9 * | 61.03e9 |
+| the_arc_top_and_the_front_rounded_in_turn_check_clean | 53.88e9 * | 84.71e9 |
+| a_small_round_on_a_large_thin_ring (now decided) | 46.35e9 | 44.46e9 |
+| fillet_mixed_arc_and_line_removed_volume_converges | 3.74e9 | 7.26e9 |
+| rounds_up_to_the_radius_named (sc_size) | 67.40e9 | 70.54e9 |
+| arc_wall rounds_together_in_any_order | 10.28e9 | 10.45e9 |
+
+The mixed arc-and-line rounds pay for 8 balls (about 10 ms each) at crease ends whose asks
+decided without them: +3.5e9. The pin has no counterpart to the Full check's crossing-pair
+proofs, so it cannot run these checks; the bodies are scx's own blends of SolidCraft's tests.
+
+PF3035 (the G2 corner patch set back 8) is not in this slice. The matched patch's edge 24 to
+the round is recorded Sampled (`MatchedFill`) at 2.60e-5 against an allowance of 2.602e-5, so
+the patch side's band depth cannot settle and the image link is out of reach (gap 2.58e-5 over
+the cap 2.0e-5). Bounding each side's image offset from the edge by a vector enclosure,
+adaptively cut, proves all three of the patch's bands. Three pairs are still refused at the
+corner, at the smooth joints' ends, where no ball is tried. Notes in the hand-off.
+
+retries: none. slow-downs: fillet_mixed_arc_and_line +94% (3.74e9 -> 7.26e9), sc_size +5%;
+filed in the hand-back. sampled: none new. pin-shape: none. solidcore bugs: none.
+## PF3958 as built (12-06, rod-bump-warn-1): a strip's lump goes the same way in either operand order
+
+Row PF3958: a rod (radius 2) under a block's top, its seam a hair under the top at the near cap and rising past it (L100, `d0` -1.1e-5, rise 1.5e-5; PF3393's scene). The rod's bump over the top is at most 4e-6 high. On the base (PF3393 ac0cc71a84):
+- block ∪ rod left the bump out with no warning and no record: a plain block of 6 faces, 2.3e-7 under the truth.
+- rod ∪ block kept it: 7 faces, Full clean, but the volume read failed (NaN).
+- block ∩ rod cut it at the top: 4 faces, exact.
+- rod ∩ block kept the rod's face whole: 3 faces, 2.3e-7 over the truth, `Sampled { owed: ScxRetry }`, no removal named.
+
+Cause: the bump and the top's piece under it are a strip (two pieces bounded by the same edges, within coincidence of each other all over, `Classes::strips`). Both are classed `On`, and `Labels::sides` gives `b`'s `On` pieces no cells, so `a`'s copy always stood for the pair. Which copy stood therefore depended on the operand order, and nothing recorded the lump between the copies.
+
+What was built (`removed::strip_copies`, read in `build::selected` before the selection):
+- The copy whose face goes on past the strip in the result stands, of either operand: another piece of that face, not in a strip, is kept by the rule. The other face's other pieces all go, so its copy would be a face of its own, a notch or crease under the resolution. Where both faces go on or neither does, `a`'s copy stands, as before. A copy of `b` standing takes `a`'s piece's cells, turned where `b`'s normal is against `a`'s.
+- The cells either side of the strip and between the copies are read at one point of `a`'s piece (`removed::offset`, `guard::slab`, as the PF3875 dents are). Where the standing copy is not the lump's own bound, the lump goes (Brett's 12-12 sub-resolution rule): left out where solid (`Removal::Opened`), filled where void (`Removal::Closed`, as a dent is, PF3875). The dropped copies are named `FeatureRemoved` and the result records the lumps of each face pair once, area summed (each piece's area over its uv box, the smaller of the pair), bound area x zone. Where a reading before it already named a removal on either face (a dent, a tangent strip or a corner sliver, PF3006, PF3279), it records nothing more.
+- Where `b`'s copy stands and `a`'s piece goes, `b`'s piece is also derived from `a`'s face in the result's lineage, as `a`'s copy of a coincident pair stands for `b`'s. Without it, a sweep whose stretch wall is one strip with the next bend's wall lost that wall (`CornerWallLost`: scx-make `sweep::a_disc_three_quarters_round_and_two_quarters_a_step_apart_are_clean`, the first CI run).
+- Coordinator's ruling (12-14): the void lump is filled rather than read exactly. Read exactly, it builds a notch under the resolution, and `strip_cubes`'s A less B (box A, the pin's answer) would become an 8-face notch.
+
+Results, rod family (L 10 and 100; `d0` -3e-5 to 5e-6; rise 5e-6 to 1e-2; mirrored and not; block less rod, block ∩ rod, block ∪ rod and the swapped orders, rod less block; 1296 runs): 24 changed, all on (L10, -1.1e-5, 1.5e-5), (L10, -1e-5, 1.5e-5) and (L100, -1.1e-5, 1.5e-5):
+- ∪, both orders: 6 faces, `FeatureRemoved { how: Opened }` on the bump's pieces, one record. Was silent block-first and NaN rod-first.
+- ∩, both orders: 3 faces, `FeatureRemoved { how: Closed }` on the top's pieces, one record, and `Sampled { owed: ScxRetry }` (the rod's seam spliced on a retry, as rod-first was on the base). Was 4 faces exact block-first.
+- No run went from built to refused or from clean to unclean. The six refused on both sides are L100 `d0` -1e-5, block less rod (PF3393's left knife-edge). Volume is within the record's bound of the truth on all 24.
+
+Left (not strips, so not this row; follow-up rows suggested in the hand-back):
+- The same family drops a sub-zone bump silently in ∩ and ∪, both orders, elsewhere: for example (L10, -5e-6, 1.5e-5), (L10, 0, 5e-6), (L10, 5e-6, 5e-6), (L100, -9e-6, 1.5e-5), (L100, 0, 5e-6), dv 1e-7 to 6e-6. These were silent on the base too.
+- ∪ reads its volume as NaN at rise 3e-5 for `d0` -1.1e-5 and -5e-6 (L10), and at (L100, -9.9e-6, 3e-5), (L100, -1e-6, 1.5e-5) and (L100, 0, 1.5e-5). The same holds for rod less block in those cases, and on the base.
+
+Pin (ba1011fe0d release probe, same scene): it reads the two orders apart as the base did. ∩ is [5, 8, 5] exact block-first and [3, 4, 3] with the bump rod-first. ∪ is [6, 12, 8] with the bump dropped block-first and [8, 17, 12] with the bump kept rod-first. The pin has no zone ruling, so it neither names nor records anything.
+
+Tests: `crates/scx-boolean/tests/rod_under_top.rs`:
+- `a_rods_bump_under_the_zone_over_a_blocks_top_reads_alike_both_ways`: three cases, both orders, ∩ and ∪, contract and Full-check clean, faces, warnings, records and volume against the truth within the bound. It fails on the base.
+- `strip_cubes` is unchanged, and its box A answers are the same. No test was removed.
+
+`Removal::Opened`'s doc now names a lump on a face left out.
+
+Cost (instructions:u, the op alone, best of 3 on one pinned core, debug-assertions off; pin release probe, one call per process):
+
+| case | base | branch | pin |
+|---|---|---|---|
+| L100 (-1.1e-5, 1.5e-5) block ∩ rod | 14.67M | 13.27M | 339.2M |
+| L100 (-1.1e-5, 1.5e-5) rod ∩ block | 12.69M | 13.35M | 967.8M |
+| L100 (-1.1e-5, 1.5e-5) block ∪ rod | 12.08M | 12.21M | 333.0M |
+| L100 (-1.1e-5, 1.5e-5) rod ∪ block | 14.55M | 12.78M | 170.3M |
+| L10 (-1e-5, 1.5e-5) block ∩ rod | 14.26M | 12.79M | 302.6M |
+| L10 (-1e-5, 1.5e-5) rod ∩ block | 12.21M | 12.88M | 747.0M |
+| L10 (-1e-5, 1.5e-5) block ∪ rod | 11.62M | 11.74M | 374.2M |
+| L10 (-1e-5, 1.5e-5) rod ∪ block | 14.12M | 12.31M | 138.8M |
+
+The new reading runs only where a strip bounds a solid: one foot per strip and the cells of the two faces' other pieces. The rise in the rod-first ∩ (+5%) is the record; the falls are the other copy's smaller splice.
+
+Check lines: retries: none added; block ∩ rod now carries rod ∩ block's existing `Sampled { owed: ScxRetry }` (the seam's splice). slow-downs: none (at most +5%, every case far under the pin). sampled: none (the offset and slab readings are PF3875's). solidcore bugs: the pin reads the bump apart by operand order (above), no catalogue entry made. pin-shape: none.
+
+## PF3958 fix round as built (12-06, rod-bump-fix-1): each strip lump named once, a split copy keeps its lineage
+
+Review findings on the PF3958 build above, and what changed:
+- Naming. A strip's lump was skipped where any warning named any piece of either face. A corner's sliver (PF3279) named on another piece of the same face then hid the lump: `strip_cubes`'s wider box A less B dropped its notch (a void lump) with no warning and no record. The lump is now skipped only where a reading above named one of the dropped copies (a dent, PF3875; a tangent strip, PF3006), or recorded the same pair of faces. The wider box A less B now names the notch `Closed` once, with one record, at each of the nine offsets from 1e-5 to 1.5e-6. The record's bound is the area times the zone, from 4e-9 down to 6e-10, and it covers the notch's volume (about 20.2 d²) at every offset. The hole and notch variants gain one `Closed` record each in A less B. Union and intersection are unchanged.
+- Lineage at a split. Where `one_loop` splits a piece of `b`'s on a closed surface, each new piece now takes the split piece's lineage (`Origin::Face`), not `b`'s face alone. A copy of `b`'s standing for a strip so keeps `a`'s face as well. No case in the test runs reaches this split: zero hits over strip_cubes, rod_under_top, interference, api_cases, screw_boolean and sc_corner_rounds. The gap is in coord test-gaps.
+- Duplicates. The new records in api_cases, interference and sc_corner_rounds are new; none repeats another reading's record. The face, edge and vertex counts are unchanged, and the base results had no record on those pairs: api_cases' one `Opened` 60.12 is the end face's strip, on another pair. Every lump has one record, and no later reading (lens, lump, wafer) records the same place.
+- One order differs in screw_boolean. `a_step_inside_the_resolution_is_recorded_and_closed` at (5, 1, 0.009): block-first adds an `Opened` record of area 0.009 on the step's strip. Thread-first has no strip lump there, because its corner-sliver records already name that piece (`Collapsed`). The sliver's bound, 2e-5, covers the lump's 9e-8. Both orders warn and bound the removal, but they name it differently. Follow-up suggested.
+- Bump bound. The bump over the top has the closed form (16/15)·H^{5/2}·l/rise, with H = d0 + rise: 2.2756e-8 at L10 and 2.2756e-7 at L100. `rod_under_top` now checks that the truth matches this form within 1%, and that the record's bound covers it in ∩ and ∪, both orders.
+
+Tests:
+- `strip_cubes::a_wider_box_less_the_strip_names_its_notch_once` is new. It fails before this round, at all nine offsets, with no warning and no record.
+- `rod_under_top::a_rods_bump_under_the_zone_over_a_blocks_top_reads_alike_both_ways` now checks the bump's bound.
+- No test was removed.
+
+Cost (instructions:u, the op alone, best of 3 on one pinned core, debug-assertions off). Main is c849028fe3; the pin's numbers are from the table above.
+
+| case | main | tip | pin |
+|---|---|---|---|
+| L100 (-1.1e-5, 1.5e-5) block ∩ rod | 14.70M | 13.30M | 339.2M |
+| L100 (-1.1e-5, 1.5e-5) rod ∩ block | 12.71M | 13.38M | 967.8M |
+| L100 (-1.1e-5, 1.5e-5) block ∪ rod | 12.10M | 12.24M | 333.0M |
+| L100 (-1.1e-5, 1.5e-5) rod ∪ block | 14.58M | 12.81M | 170.3M |
+| L10 (-1e-5, 1.5e-5) block ∩ rod | 14.28M | 12.82M | 302.6M |
+| L10 (-1e-5, 1.5e-5) rod ∩ block | 12.23M | 12.90M | 747.0M |
+| L10 (-1e-5, 1.5e-5) block ∪ rod | 11.64M | 11.77M | 374.2M |
+| L10 (-1e-5, 1.5e-5) rod ∪ block | 14.15M | 12.35M | 138.8M |
+
+This round adds at most 0.04M over the first build. The worst case is +5.5% over main (L10 rod ∩ block), and every case is far under the pin.
+
+Check lines:
+- retries: none added.
+- slow-downs: none.
+- sampled: none added.
+- solidcore bugs: none.
+- pin-shape: none.
 ## PF4011 (area-lens-bound-1) as built (12-06): the fix round's short lens records were the test's closed form
 
 **Was.** The PF3885 fix round's census (reviewer's probe, 12480 checks) read 28 common parts of
@@ -112392,3 +112529,201 @@ Tests (`crates/scx-boolean/src/tests/tangent.rs`):
 Prove arm for `WallsOrder`: not cheap, so the site stays as it was (Prove = no fold). It would need, over each part, an enclosure of the walls' angle clear of zero (opening parts) and of the lens tie with the bends enclosed (closing parts), before the fold, when the longer's wall has no pcurve on the kept section: the foot map from the kept section to the longer's wall must be enclosed too. `scx_check::radial`'s certificate does the first on a finished edge, but it is a check (an op may not self-check, 12-08) and only a dev-dependency of scx-boolean; moving it into a shared library crate and adding the foot-map and bend enclosures is several hours, not under one.
 
 retries: none. slow-downs: +2.52M instructions (+8.8%) on the turned cut's far side under Sample (now clean, was `ShellsTouch`); none elsewhere, none under Prove. sampled: `WallsOrder` (Owed 212, decision; pin method none), `imprint::paired::sampled::paired` (now also the halving's and parts' readings), arms: Prove = no fold, Sample = the read (unchanged classes); proof owed: the walls' order over each folded part. solidcore bugs: none. pin-shape: none.
+## PF3431 as built (12-06, area-rod-cross-1)
+
+**Cause.** PF3335's turn rule (`scx_ssi::analytic::generator::class`) calls a cone and a rod sharing a
+generator Tangent where turning the rod about the generator by `asin |mu_1|` stays within the tolerance, and
+then read the rest of the *turned* pair (`mu_1 = 0`, a conic). Where the rod's curvature across the generator
+nears the cone's (rod on the cone's inner side, near `s* = r mu_0 c / zeta`, where the turned conic meets the
+generator) the pair's own rest, a cubic, runs far off the generator: about twice the turn over the curvatures'
+difference. The cone r 0.5 to 0.05 over 9 with a rod of r 0.5 inside, turned 4.714e-6, crosses it 1.03e-4 off
+the ruling; the turned conic missed both extents, so the answer was Tangent with no crescent, and the cone less
+the rod refused `ThinnerThanResolution`.
+
+**Fix.** The turn rule now only names the contact where the rest misses both extents; the rest read is always
+the pair's own (`mu_1` kept). `shared`: rest missed -> the turn rule's contact; `Reach::Near` (within the
+slack, or a crescent no thicker than it: PF3410's band reading) -> Tangent with the crescent reported
+(`crescent_line` / `crescent_generator` no longer skip turn-Tangent pairs); further -> `Closed::General`
+(traced). Tangent is now answered only where the pair's own rest proves it.
+
+**ssi sweep** (45,120 pairs: tol 1e-5 and 1e-6, 6 cones, 4 rod radii, inside and outside, 5 positions, 47
+turns both signs; truth an independent sign-change search on the rod's circles, 400 stations): answer kinds
+NOT unchanged, as first written here (corrected by the fix round below, from rod-cross-review-1's 78,720-pair
+rerun): 340 pairs moved Tangent -> General and 18 General -> Tangent. Tangent with a true crossing past the tolerance and no crescent reported: main 236,
+branch 0 (all 11,384 such cases report a chord at or above the truth; worst 1.0289987948e-4 vs truth
+1.0289987582e-4). Crescent reporting newly on turn-Tangent pairs: 516 positive chords, 12,958 zero.
+
+**Boolean sweep** (264 cases x 4 ops, 4 cones, inside/outside, 3 positions, 11 turns to 1e-4; Full check on
+each; pin volumes): main -> branch 14 refused -> built Full clean at the pin's volume, 967 clean on both, 73
+refused on both, 1 volume difference on both, 1 Full finding on both. 0 built -> refused, 0 clean -> unclean.
+Fixed: the slender cone A-B at +-1e-6, +-3e-6, +-4.7e-6 (main `ThinnerThanResolution`); cone 1/0.3/5 rod 1
+inside A-B at +-3e-6; cone 4/-0.1/6 rod 3 inside A-B and B-A at +-1e-6, and at a second position
+A-B at +-1e-6.
+
+**Found, not fixed (rows asked of the coordinator):** refused on main and branch alike where the pin builds,
+mostly rods running past both cone ends: slender cone A-B `SsiPair` at several turns and
+`ThinnerThanResolution` at 1e-4; cone 1/0.3/5 A-B `Defect(Build)` at +-1e-6..4.7e-6 and B-A
+`ThinnerThanResolution`; U `NonManifold` at 3e-5 and 1e-4 on several cones; cone 4/-0.5/6 rod 1 inside B-A
+and cone 4/-0.1/6 rod 3 inside B-A at -3e-6, -4.7e-6 (`ThinnerThanResolution`).
+
+- Tests: added `an_osculating_rod_turned_inside_a_cone_reports_its_far_crossing` (scx-ssi: one Tangent piece
+  both orders, crescent chord within [1.0289987e-4, 1.03e-4] against truth 1.02899876e-4; main fails it) and
+  `a_rod_osculating_a_slender_cone_turned_about_its_ruling_builds_as_the_pin` (scx-boolean: all four ops at
+  the pin's volumes at turns 0, 1e-6, 3e-6, +-4.714e-6; A-B and B-A Full clean, only tangent radial orders
+  undecided; main refuses A-B). No test removed.
+- Cost (op alone: the op run less a run building the bodies only; best of 3, `instructions:u`, one core; scx
+  test profile with debug assertions, main 39d92043 vs branch; the pin release), slender cone at 4.714e-6:
+  U 18.02M vs 11.55M (pin 3,079.5M); A-B 12.87M (main refuses) vs 12.01M built (pin 2,970.4M).
+- retries: none. slow-downs: none measured (the cubic rest replaces the conic at the same span work; the
+  crescent is now read on turn-Tangent pairs; see costs). sampled: none. pin-shape: none. solidcore bugs: none.
+
+### PF3431 fix round as built (12-06, rod-cross-fix-1)
+
+**Review finding.** One built -> refused regression: the cone r 2 to 2.8 over 4 (widening) with a rod of radius
+`2.04 sqrt(1.04)` inside along its ruling from height 0.2, `0.4 sqrt(1.04)` long, osculating it at its start,
+turned 1e-7 to 2e-6. Main builds U, I and B-A Full clean (73.0525 / 5.5465 / empty); the branch refused all four
+`SsiPair` (12 built -> refused at w -1e-7, 3e-7, -1e-6, 2e-6). Cause: with the turned conic no longer read, the
+pair's own rest runs 0.054 to 0.148 off the ruling (truth), and the crescent bound adds the two sagittas, far too
+loose on the cone's inner side where both walls bend the same way, so reach said Off and the pair went General.
+The 340 Tangent -> General moves were the same class.
+
+**Fix.** Option (b) of the brief, not the sagitta difference: where the rest reaches further than the crescent
+bound allows, the turned conic still decides (`Generator::one_sided`). The contact is Tangent (turning the rod
+about the ruling onto the cone's normal moves it within the slack) and the turned pair's rest, a conic, misses
+both extents: the turned rod meets the cone there only along the ruling, so it lies on one side, and every point
+of this rod is within the slack of it, so the crescent parts the walls by no more than the slack wherever the
+pair's own rest runs. Proved, no sampling, no raised tolerance, no constant. The answer is Tangent with the
+rest's widest chord reported (`crescent_line`, as PF3410's band reading), so the build sees the crescent (the
+PF3431 slender-cone case keeps building). The sagitta-difference bound was tried first and dropped: the cone's
+curvature over the rest's feet (radius 2.04 to 2.12 for the rod's span, 2 to 2.8 over the cone's extent) still
+leaves 8e-6 to 6e-5 against a slack under 1e-5 on the regression case, where the true crescent is 1.4e-7.
+
+**ssi sweep** (the reviewer's 78,720 pairs, both orders read; main 2c856345 vs this tip; truth: the reviewer's
+independent search, `truth.py`, on every Tangent answer of the tip, 51,754):
+
+| | review branch | this tip |
+|---|---|---|
+| Tangent -> General (pairs) | 340 | 0 |
+| General -> Tangent (pairs) | 18 | 54 |
+| Tangent with the crescent thicker than the tolerance | 0 | 0 (worst 0.937 x res, as main) |
+| Tangent with the rest past the tolerance, no chord reported | 0 | 12 (w = 0 exact osculation only: the truth's "crossings" are its double root's noise, crescent 0; main and review alike) |
+
+The 54 General -> Tangent pairs are all rods inside, osculating at the rod's start (radius index 4; cones 2/0.2,
+10/-3, 1/2, 0.5/-0.05, 1/-0.3, 4/-0.1), turns 0 to 1.4e-8: turn-Tangent pairs whose own rest is near (now
+Tangent) or further than the bound with the turned conic missing (one-sided). Truth crescent at most 1.4e-10;
+every reported chord is at or above the truth's reach except at w = 0, where the truth's reach is its double
+root's noise (crescent 0).
+
+**Boolean cases** (the reviewer's `rcr_cost` cases 14 and 15, 12 turns x 4 ops, main vs tip; Full check):
+case 14 at every turn 1e-9 to 2e-6: U, I, B-A as main (clean), A-B main `NonManifold` -> built 67.505985967
+(= cone less rod) Full clean but one tangent radial order; 1e-5 `SsiPair` on both. Case 15 (cone 1 to 5 over 2,
+rod `4.4 sqrt(5)` inside past the top): 3e-7 U now clean on both (the review branch's RadialOrder undecided is
+gone; one edge fewer than main), I clean (two edges fewer); A-B `NonManifold` -> built at 3e-8, +-1e-7, +-3e-7
+(64.619091316, cone less the rod's part inside); B-A `ThinnerThanResolution` -> built 407.694082720 at 3e-8 and
+3e-7. No built -> refused, no clean -> unclean, no volume change. The pin (1dd23931a8) refuses all four at 0,
++-1e-7, 3e-7 (`NotOneFoot`), builds U and I at -1e-6 and +-2e-6 at the same volumes, A-B `Status(1001)`.
+
+- Tests: added `a_rod_osculating_a_widening_cone_from_within_turned_about_its_ruling_stays_a_touch`
+  (scx-boolean: w +-1e-7, +-2e-6, all four ops at closed-form volumes, Full clean but tangent radial orders;
+  the review branch refuses all; 11.5 s alone at six turns, most of it the Full check of A-B, so four turns)
+  and `a_rod_within_its_turn_of_one_sided_touches_however_far_its_rest_runs` (scx-ssi: one Tangent piece both
+  orders at +-2e-6, the chord within [0.147537911, 0.154] against the truth's reach 0.14753791). No test removed.
+- Cost (case 14, scx dev profile with debug assertions, one core, best of 3 of (3 reps - 1 rep) / 2,
+  each rep the op + volume + Full check; main 2c856345 vs tip): U 22.33M -> 20.66M, I 24.54M -> 22.50M, B-A
+  4.50M -> 2.60M at w 2e-6 (-1e-6 and 1e-7 alike, all cheaper). A-B, refused on main (4.26M), now built: the
+  op alone 5.70M (op only, 2 reps - 1 rep), volume about 25M, the Full check of the built body about 40.6G
+  (one tangent radial order undecided). The pin's op (release, op run less build-only run, best of 3, one
+  core): U 2,605.5M, I 3,033.4M at 2e-6; U 2,840.9M, I 2,841.1M at -1e-6; A-B refused.
+- retries: none (`one_sided` is a second reading of the same pair chosen from its geometry, not a retry after a
+  refusal). slow-downs: the turned conic's spans are read once more, only on turn-Tangent pairs whose own rest
+  reaches past the bound (every measured op cheaper, above); the newly built A-B body's Full check costs about
+  40.6G instructions (a check cost on a body main refused, not the op's). sampled: none. pin-shape: none. solidcore bugs: none.
+
+
+## PF3883 as built, not landed (12-14, fillet-net-2): centred Jacobian columns for the net's span test
+
+**Case.** pt-93fc (a round in a cylinder's wall of nearly its radius) costs 57.35G instructions in the op under Prove and Defer, against the pin's 1.81G with "Certify geometry" on (0.318G off). Ninety-nine per cent of it is one certified TurnNet net: 16,591 span certificates over 8,360 spans. The certificates at depths 0 to 10 fail at `station::over` `Miss::NoBox` and pass only at depth 11 (a run of about 1e-3, contraction about 3.5e-5). Ruling (a), 12-14: TurnNet stays a decision site that Defer certifies, so Defer costs what Prove does.
+
+**Cause read.** The station system's Jacobian column for the cylinder's `u`, `S_u + r m_u` (about 15.7 and -12.6), is enclosed term by term over the box. The two terms nearly cancel, so the plain enclosure is about 50 times the column's true change.
+
+**Tried: a centred (mean-value) column.** `columns_over` encloses each column as `J(m) + sum_k (dJ/dy_k)(Y)(Y_k - m_k)`, met with the plain enclosure, using the supports' third partials (`Patch::jet_moving`: a NURBS piece's `partials_over_piece::<3>`, an analytic kind's `BoxJet`) through the system in `D1<Ivl>`. The unit test (a rational NURBS boss, R 10, r 8) shows column 2 plain against centred: 1.81e-3/3.95e-5, 1.81e-2/4.50e-4 and 5.44e-2/1.73e-3 at box radii 1e-3, 1e-2 and 3e-2. The centred enclosure is 40 to 50 times tighter and contains the exact columns at the 16 corners.
+
+What it did:
+- **On the trace.** Reading the rails' `contraction_over` rate from the centred form broke pt-93fc under Prove: `trace_rail` refused "Krawczyk's test proves no box" on [0.5, 0.5268]. The trace's step rule takes the rate as growing in proportion to the box, as the plain enclosure's width does. The centred form's width grows faster past a small box (the slope's own width times the box), so the steps it asked for failed their box test. The rails keep the plain enclosure.
+- **On the net only, centred on every span.** Census Prove 7336.8G to 7468.4G (+1.79%); pt-93fc 57.35G to 51.84G. Certificates fell from 16,591 to 10,893 and spans from 8,360 to 5,536. Spans still fail at depths 0 to 10. At a run of about 1e-3 the first box's radius in `v1` is about 0.029. That is the root's real motion over the run, not overestimation. Column 2 is still 0.19 to 0.36 wide centred, so `C J`'s term grows as the box squared while the first sum grows as the box: a tighter enclosure gains only about one level.
+- **Net only, plain first, centred where plain fails.** Census Prove 7336.8G to 7450.6G (+1.55%), with 149 cases more than 2% worse. pt-93fc went 57.35G to 52.48G (-8.5%), Sample unchanged at 0.869G. Best: pt-6f3a/pt-b1e4 -34%, pt-3b55/pt-9c40 -28%. Worst: pt-2b540f49 27.7G to 49.2G (+77%), pt-c8f98506 +74%. On the worst cases the Krawczyk test now passes at a coarser depth, the series step (`span_solved`, `feet_series`) then fails the tolerance on the coarse span, and the span is halved anyway.
+
+All three count files were identical in every version. Not landed. The code is kept as a reference for PF3993 on branch `fnet2-wip` (eb4f06c2ef: `station::columns_over`, `Patch::jet_moving`, unit test `a_column_that_nearly_cancels_is_enclosed_in_centred_form`).
+
+**What would close the gap.**
+- **PF3993 (tier L): the pin's `gn_certify_span_reusing`.** A span's finest proved level of pieces is inherited by its halves, levels start from the neighbour's, and the feet are Taylor models (#14405). Each depth then does not repeat its parent's enclosures, which is where the pin's 1.81G comes from.
+- **PF3994 (tier S, after PF3977): certify only near the mitre's decision under Defer.**
+  - The mitre (`corner::mitre`) reads the TurnNet net through two things: the nets' general intersection, and the rails' feet on the shared support against the zone.
+  - Build the sampled net, which is within tol by sampling.
+  - Certify (`to_nurbs_across`) only the spans whose run holds the crossing's station, or a foot within about 2 tol of the zone's boundary, plus one span on each side. The rest stay `Basis::Deferred`.
+  - Defer's decisions are then made on certified geometry wherever a move of tol could turn them.
+  - Cost estimate: sample's 0.87G plus about 6.8M a certified span. With 5% of pt-93fc's 5.5k spans near, that is about 2 to 3G, about 1.5 times the pin. The 5% is a guess; measure the crossing's run first.
+
+Check lines: sampled: none. retries: none landed. slow-downs: none landed. pin-shape: none. solidcore bugs: none.
+
+
+## PF3430 as built (12-14, cone-seam-rod-1): a rod turned about the cone's seam ruling
+
+**Case.** The cone of `cylinder_on_a_cone_ruling` (radius 4 to 1 over 6 about `z`) and a radius-1 rod lying on its seam ruling, the one through `(4, 0, 0)` where the cone's face starts and ends (`u = 0`), turned about that ruling by `w`, at lengths 3, 2 and 1.5 (from 1.5, 0.2 and 4 along it). cross-review-1's sweep on 9cc0b689bb found every operation `Defect(Loops)` at `w` about +-6.2e-6 to 1e-5.
+
+**Cause.** Past the PF3390 slack (the rest of the quartic more than the tolerance less the moves off the ruling, about `2 r w`), the pair's closed form answered `General` and the pair was traced. The traced rest stands within a zone of the ruling inside both extents, and here the ruling is the seam of the cone's face, so the traced pieces lie on both ends of the face's `u` and the face's loop could not be written (`loops_error`). PF3410's band reading (CR1, the crescent touch) answers these pairs by the ruling alone, as it does on the mid ruling, so no traced piece is left beside the seam. Bisected over first-parent main 9cc0b689bb..c85789686b: first fixed commit e7c0613751 (merge of CR1, PF3410). No code change was needed. The fix is at the cause: the seam pair now takes the same closed-form route as the mid-ruling pair.
+
+**Sweep on main (c85789686b).** Lengths 3, 2 and 1.5, 30 values of `w` from -1e-4 to 3e-3 (0, 1e-9, +-1e-7, +-1e-6, +-6.2e-6, +-7e-6, +-1e-5, 7e-6, 8e-6 and the steps between), the four operations (360 results). All built, volumes equal to the closed forms (cone 42 pi, rod `len pi`, intersection empty) within 1e-9, Full clean (no findings, nothing undecided). The rod from -2 for 10 (through both of the cone's ends) is never a defect (its volumes are not checked here). At 3e-5, 1e-3 and 3e-3 its union is refused `Unsupported(NonManifold)`. That is a typed refusal outside PF3430's lengths, not a defect.
+
+**The pin (1dd23931a8).** Same cases, `make_cone` / `make_cylinder` moved onto the seam ruling. It builds every operation valid with the same volumes (union 7 faces), except the union at `w = 1e-4` at all three lengths: `Status(1001)`. scx builds those.
+
+**Tests.** `scx-boolean` `tests::tangent::a_rod_turned_about_the_cone_seam_ruling_builds_every_operation`: lengths 3, 2 and 1.5, `w` 0, 1e-9, 1e-6, 7e-6, 8e-6, 1e-5, 1e-4, -7e-6 and -1e-5. It asserts all four volumes and the union's one four-fin edge, plus a Full-clean check on the union and both differences, either operand order. Helper `rod_turned_on_the_cone_seam`. Removed: none.
+
+**Cost** (instructions:u, one pinned core on the same host, best of 3, op only = run with the op less the run without; scx in the test profile with debug assertions on, the pin release, one call per process). Union (1.5, 3) at 7e-6: scx 7.16M, pin 1156.8M. Rod less cone (1.5, 3) at 7e-6: 5.00M vs 1178.6M. Union (0.2, 2) at 8e-6: 7.55M vs 1144.9M. Union (4, 1.5) at 1e-5: 6.50M vs 1155.6M. Rod less cone (1.5, 3) at 1e-4: 6.30M vs 1309.5M. Main and tip are the same code (test-only slice).
+
+retries: none (no code change). slow-downs: none (no code change). sampled: none. pin-shape: none. solidcore bugs: the pin refuses the union at `w = 1e-4` (Status 1001) where the closed form is the sum (45/44/43.5 pi). Added to docs/12 `cone-ruling-turned-rod-loses-rod` (seam ruling bullet).
+## PF3969 weld-band-1 slice 1 as built (12-14): a seam's dip in a weld's band is not cut onto the circle
+
+PF3421 slice 1 held a weld whose circle runs across a ball's seam and back within the reach (`grazes_seam`). Past
+the reach, by 1.0 to 1.5 zones, the union still refused at every R (0.5, 5, 20) and depth (1e-7 to 9e-6): two balls
+`Unsupported(LoopSense)`, a ball on a block `ThinnerThanResolution` from `classify::welded` (the block's band
+flooded to its edge). Sweep at 2e-7 steps of the stretch: the band is (1.0e-5, 1.5e-5) everywhere.
+
+- **Cause.** The seam's dip (a stage-3 merged point: the seam's closest approach to the other face, inside the
+  circle) stands at the circle's own height, half way across the faces' parting, its gap that half parting (about
+  half the reach). `faceface::sections` cut every point onto a curve within `reach + p.gap` of it, so the dip was
+  cut onto the weld's circle at its apex whenever the stretch was under 1.5 reach. The circle's piece across the
+  seam then ran to a point off it and the loops were traced wrong (the block's disc joined to its outside piece,
+  the circle used twice in one loop). The comment there already said a band point is not on the curve.
+- **Fix (coordinator ruling 12-14: B alone).** For a weld's curve a point is cut onto it within the reach alone,
+  not the reach and its gap. Within the reach the circle grazes the seam and the touch is held before the curve is
+  made (`grazes_seam`, the same reach), so the two routes meet at one bound. No new tolerance or constant. Rejected:
+  (A) widening `grazes_seam` to the reach and the band point's gap (holds the same 60 cases as two solids instead of
+  one welded solid). The coordinator's first reading, the band box `hull + zone + |depth|` (1.01e-5), covers none of
+  the band. Other users of `reach + p.gap` in `sections` checked: the oblique retain (empty for welds: no oblique
+  cut on a weld's curve) and the scrap-piece test in `pieces` (pieces between cut points, not where a cut goes);
+  every other `on_curve.at` caller already reads `reach` alone.
+- **Fix round (weld-band-fix-1, 12-14).** The reach alone applies only to a point on a seam edge of its face
+  (`seams_only`: an edge the face uses twice), and only where the section is `welded`. Every other point keeps
+  `reach + p.gap`: a face boundary edge crossing the weld's circle by about a zone was cut onto the circle and built
+  unclean (undecided LoopsCross at k -1.0). Test `a_block_edge_crossing_a_weld_by_a_zone_is_never_built_unclean`.
+  Review sweeps (5916 runs, edge sweep k -1.02..-0.98): 0 unclean, 0 regressions. Added work: one seam scan per near
+  point of a welded section (not re-measured).
+- **Census, reviewer probe** (thin-res-review-1's: graze, ball on block, turned seams, near pole, clipped; R 0.5,
+  5, 20; U/S/I, both orders; 5760 ops) main 8f995474cd vs branch: 60 refused -> built (graze 30, ball-on-block 30,
+  all unions, one solid, Full clean, volume exact within 1e-9); 0 built -> refused, 0 clean -> unclean, nothing else
+  changed. Near pole (PF3970) unchanged: a different cause (the pole). Clipped stays refused (PF3939).
+- **Tests.** New `thin_lens::a_weld_passing_a_seam_by_up_to_half_again_the_reach_is_welded` (two balls and a ball on
+  a block, stretch 1.02/1.1/1.3/1.45 zones, o 1e-7 and 5e-6, both orders: welded, one Full-clean solid, exact
+  volume; every case refused on main). No test removed or re-expected. The pin has no test of this (the pin does not
+  weld: it builds the touch).
+- **Costs** (instructions:u, op minus load-only, best of 3, core 2, one host; scx the test profile (debug assertions
+  on), the pin a release probe of `solidcore_ops::boolean`; two balls R 5, o 1e-6; band = stretch 1.3 zones):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | ordinary weld (no seam graze) | 111.15M | 111.15M | 2901.6M |
+  | band case | 710.88M (refused LoopSense) | 92.36M (welded) | 2742.1M (two solids) |
+
+  The cut test reads one value less; no added work. The refused case now builds, cheaper than main's refusal.
+- sampled: none. retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none.

@@ -1197,7 +1197,10 @@ pub enum Undrafted {
 #[non_exhaustive]
 pub enum Removal {
     /// A wall between two voids, thinner than the resolution at every point, is opened: the
-    /// voids are one (a pocket's tool whose top lies a hair under the plate's top).
+    /// voids are one (a pocket's tool whose top lies a hair under the plate's top). Also a
+    /// lump on a solid's face, thinner than the resolution at every point, one strip with that
+    /// face: it is left out, the face kept where it stands (a rod's bump a hair over a block's
+    /// top, united; PF3958).
     Opened,
     /// A gap between two solids, thinner than the resolution at every point, is closed: the
     /// solids are one (two blocks a hair apart, united). Also a dent a subtraction would cut,
