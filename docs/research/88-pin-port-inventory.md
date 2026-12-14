@@ -113555,3 +113555,115 @@ retries: none. slow-downs: none. sampled: no new site; RoomCross's sample arm (O
 - **Costs.** Test-only: no kernel code changed, no case changes cost.
 - sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs: the pin's bar on the D's
   axis builds short of the swept set (above; volumes from the pin probe, truth by Pappus).
+
+## PF3845 remainder as built (12-06, thread-seam-3): the knee's joints, RadialOrder and AfterFoot traced
+
+Item 1, K2 (Kink, 10 rows: plain -1e-9 ut/tr, plain -1e-11 all four, turned -1e-11 all four).
+The march's certified sections on the thread's wall end in chords. About the knee they carry
+18 C0 joints of 1 to 7 degrees in 1.7e-4 of parameter. `compact`'s one Bezier through the
+merged window moved the curve 6.95e-6, past the 5e-6 bar, so the joints stayed and the check
+read a Kink. The pin has no route here: its `collapse_trace` runs only in
+`compact_refused_trim`, and the boolean's trace is not compacted (12-09 ruling: `compact` is
+scx's own).
+- `scx_nurbs::smooth_joints` gives each joint one first derivative on both sides,
+  `D = (h0^2 D- + h1^2 D+) / (h0^2 + h1^2)`. That is the least sum of squares of the two
+  legs' moves (`h0 / p |D - D-|`, `h1 / p |D - D+|`), with no constant chosen.
+  - On even spans it is Bessel's.
+  - Beside a much shorter span it keeps the long side's direction, so the short span takes
+    the turn. Plain Bessel moved compact's PF2836 test case (`bent`, a 1e-3 chord after a
+    1 mm one) by 6.7e-3, past its bar.
+  - Only the two legs about each joint move. Every member stays within its certified
+    distance of its source, and the bounds are proved again as before.
+- `smooth_trace` first applies the run and corner windows, as main does. Then every corner
+  that no window refitted (its window over the budget) gets the least-move derivative, all in
+  one step under the same budget. A first cut dropped the corner windows. CI's rig corpus then
+  read `shell/26766-shell-disc-with-slanted-flat-half-mm-wall` as a CurveShape Radius finding
+  (main: built truth), so the windows go first.
+- `image_speed` reads a box past a NURBS surface's bounded end on the end pieces continued
+  there (`no_width::partial_bounds_continued`). A box across a periodic cut is read copy by
+  copy. The thread's pcurve box dips 4e-8 below the wall's start, where the old reading had
+  no bound.
+- Result:
+  - plain -1e-9 ut and tr: Kink to Full clean;
+  - plain -1e-11, 4 rows: Kink to the knee's Radius/Sharp (K1). The record is 5.7e-6, and
+    8ak reaches 1.5 against the true knee's 3.1e-5 radius. That is the per-span record,
+    PF3855 (P), as the 12-13 ruling B2 says;
+  - turned -1e-11, 4 rows: as on main (a corner window takes part of the knee).
+
+Item 2, K3 (RadialOrder, turned +1e-9 rt and +1e-8 rt): traced, not fixed.
+- Edge 0 is the rod's rim circle, over [4.603, 7.752]. Its two fins are face 0 and face 7.
+- The faces leave the rim within 2.4e-3 rad of each other. `S` runs linearly from +4.9e-3 at
+  4.603 to -3.9e-3 at 4.80 (C about 2, margin 8e-5), and crosses zero at 4.7138, which is
+  3π/2 of the rim.
+- So the thread's wall truly crosses the rod's face tangentially there. The section's vertex
+  on the rim stands at 4.603, 0.11 rad before the crossing, and over [4.603, 4.714] the two
+  faces fold through each other by a wedge of at most 2.4e-3 rad.
+- The plain frame places the vertex at the crossing; the turned frame's rim stretch reads the
+  start of the proved stretch. This is PF3844's question of where on a near-tangent rim
+  stretch the section meets the rim. Suggested row below.
+
+Item 3, turned -1e-9 (4 rows, `Unsupported(Nurbs, AfterFoot)` after `Defect(Classify)`):
+traced, not fixed.
+- In rt, operand A's lone piece (face 3, the rod's cylinder) is a sliver 1.5e-5 wide in
+  height and 1.6e-3 long. Every one of its 17 inside points reads On the thread: on edge 2
+  (between the wall, a procedural face, and the rim's plane) or on face 0 (the wall).
+- So `across` finds no region. `on_edge_face` takes planes only, and `lies_on` has no bound
+  for a procedural `g`, so `point_class` returns `None`.
+- In ut the thread's wall piece (procedural) lies on the rod's rim edge: a cylinder and a
+  plane, also refused by `on_edge_face`'s plane-only rule.
+- The pin's `classify_remaining` leaves such a face unclassified and builds. scx needs a
+  certified piece-to-wall distance for a procedural `g` in `lies_on` (or the sub-resolution
+  sliver ruling, 12-12: removed with a warning). Suggested row below.
+
+Census (192-row rod matrix, seams 0-3, plain and turned, main daaeef4709 against the branch,
+the same host):
+- seams 0, 1 and 3: 48 clean each, unchanged;
+- seam 2: clean 17 to 19, unclean 27 to 25, refused 4 to 4;
+- 0 built to refused, 0 clean to unclean;
+- the plain -1e-11 rows stay unclean, Kink to Radius/Sharp (above);
+- every other row reads as on main. That includes turned -1e-10, whose knee is still passed
+  on its `Sampled` record, the edge listed unchecked.
+
+Costs (instructions:u, op only: op run minus load run, best of 3, one pinned core, the scx
+test profile; the pin a release probe of ba1011fe0d, one op per process; same host):
+
+| row | scx main | scx branch | pin |
+|---|---|---|---|
+| plain -1e-9 u | 5650M | 4871M | 7000M |
+| plain -1e-9 tr | 5723M | 5139M | 4781M |
+| plain -1e-9 rt | 4143M | 4013M | 6367M |
+| plain -1e-11 rt | 6282M | 5670M | 1888M |
+| plain -1e-11 u | 6333M | 5509M | 1899M |
+| plain +1e-9 rt | 5596M | 5590M | 3327M |
+| plain +1e-8 rt | 4529M | 4512M | 3624M |
+
+These were measured on the first cut, before the corner windows went back. The rows that
+change take the same route on both cuts. Not re-measured on the tip. The two scx runs were an
+hour apart, and the pin's own counts moved up to 3% between them
+(the main-run pin column is 2-3% higher). The branch is no costlier on any row. -1e-11 stays
+about 3x the pin: that is PF3957, the thread's cost, unchanged here.
+
+Tests:
+- `scx_nurbs::short_runs::tests::joints_given_their_least_move_derivative_are_smooth_within_their_bound`:
+  chords of a circle, 18 joints made C1. Each joint's point and everything outside the legs
+  are kept to the bit, every sample is within the bound, and the curve is nearer the circle.
+  The move is 7x less than one piece through the same joints. `None` for no joint, a degree
+  under 3, or a rational weight.
+- `scx-surface` `the_image_speed_reads_a_box_past_the_domain_as_the_surface_is_evaluated_there`:
+  the saddle past its bounded corner holds its true partials; a closed rational cylinder
+  over a box across `u = 0` bounds every chord across the cut.
+- `rod_into_thread::a_rod_moved_a_nanometre_back_across_the_rim_top_s_seam_turns_no_corner`:
+  plain -1e-9, four operations, Full clean (main: Kink on ut and tr). The contract's UvGap
+  and VertexOffEdge at 1e-5 are on main too, so they are not asserted.
+- `rod_into_thread::a_turned_rod_moved_back_reads_its_sampled_section_s_knee_unchecked`
+  (slice 1) is kept unchanged. No test is removed.
+- compact's `chords_turning_past_the_check_s_degree_are_refitted_smooth` (PF2836) passes
+  unchanged.
+
+Ledger: no key changes. `smooth_joints` and the continued bounds are scx's own; the pin's
+`surface_bound` stays mapped to `image_speed`.
+
+retries: none. slow-downs: none (no row costs more). The added work is one derivative pair
+per C0 joint the check would fail, and one more continued enclosure where a pcurve box leaves
+the domain; the `// perf:` line in `compact.rs` is unchanged. sampled: none new (the refit's
+bounds are certified, as before). pin-shape: none. solidcore bugs: none new.

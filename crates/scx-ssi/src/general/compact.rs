@@ -15,13 +15,16 @@
 //! C0 joint the body check's kink test does not pass ([`scx_curve::unsmooth_corners`], row
 //! PF2836: 26766#2's E22, the field path's chords about the tight bend of a hyperbola beside a
 //! saddle junction, spans of 3.4e-5 mm on a radius of about 5.7e-4 mm, each joint turning 2.7
-//! to 5.4 degrees; the two spans about each such joint are one window, not widened).
+//! to 5.4 degrees; such a joint is given one derivative, row PF3845).
 //!
 //! **What moves.** The 3D curve and both pcurves together
-//! ([`scx_surface::trace_refit::smooth_trace`]), each window one Bezier piece: `C^1` to the
-//! pieces kept at an inner end, free at the domain's end (a direction inside the run is not
-//! one the march determined), every member within its certified distance of its source (`e`
-//! in space for the 3D curve) and within the bar. The ends' points of every member are kept to
+//! ([`scx_surface::trace_refit::smooth_trace`]), each run's window one Bezier piece: `C^1` to
+//! the pieces kept at an inner end, free at the domain's end (a direction inside the run is
+//! not one the march determined); then each such joint outside the windows given the
+//! derivative that moves its legs least, only the two legs about it moving (PF3845: seam 2's knee, eighteen joints of 1
+//! to 7 degrees in `1.7e-4` of parameter, which one Bezier through them moved `6.95e-6`, past
+//! the bar); every member within its certified distance of its source (`e` in space for the
+//! 3D curve) and within the bar. The ends' points of every member are kept to
 //! the bit, so the branch's [`Ends`](super::traced::Ends), nodes and seams are unchanged.
 //!
 //! **The certificate.** Each pcurve's image against the curve and the curve against each
@@ -132,7 +135,8 @@ fn compact(
     // space than the bar (12-09 ruling): its parameter length under `floor_for`.
     let min_span = (SHORT_SHARE * (dom.max() - dom.min())).min(floor_for(&br.curve, bar)?);
     // A joint the body check's test 8 (or 6) does not pass where the trace's chords turn about
-    // a bend tighter than their spacing (PF2836): the smooth piece follows the bend. A joint
+    // a bend tighter than their spacing (PF2836): given one derivative, the spans carry the
+    // bend (PF3845). A joint
     // that is a corner of the curve (a knot line of a surface only continuous there) is
     // refitted only where every member stays within the bar and is proved again, as a run.
     // perf: two enclosed tangents per C0 joint of the branch (a march branch has none but at
