@@ -110915,6 +110915,127 @@ plane47 U non-manifold; the pin is invalid on plane39 and plane47 everywhere.
 
 Check lines: sampled: none. retries: none. slow-downs: none (see cost). pin-shape: none.
 solidcore bugs: none.
+
+
+## PF3406 as built (12-13, edge-acc-1): a made edge's end off its vertex is held by the vertex, and Full reads a record bridging it
+
+**The defect.** The rod running into the thread, seamed at the rim's top (`SEAMS[2]`), moved
+back `1e-10` to `3e-9` in x, built with the rod-wall section (edge 9) recording `3.4e-5` to
+`1.25e-4` on main, and Full passed it. At `-1e-9` and `-3e-9` the section is a `7e-6` NetGap
+curve that stops `7.2e-5` and `1.25e-4` below the near rim touch: the rod's wall and the
+thread's wall are tangent there (both normals `-x`), the moved rod splits the crossing of the
+section and the rim into two branches `~sqrt(dx)` apart, and stage 4 ends the section at the
+touch's merged point by an oblique cut (the pin's crossing region, held within the capture
+distance). Stage 5's `Build::reach` then raised the edge's record to the end's distance: a
+raise of a constructed edge (09 §6), and the check's gap allowances, which add the edge's
+reach, excused every gap read against it. `edge_need` on the stored geometry read `1.15e-4`,
+so the record was true but the edge was not within the zone.
+
+**As built.**
+
+- `scx-boolean` `Build::reach`: such an end widens the *vertex* (`Measured`, the gap plus
+  the points' rounding), the merged point standing for the region the curve ends in (09 §3:
+  the vertex ball covers every edge end the merge moves). The edge keeps its section's record.
+  Each widened vertex goes on `Imprint::reached`, and `build::record_reached` records its disc
+  removed (`Removal::Collapsed`, area `pi gap^2`, bound area times zone) with a
+  `FeatureRemoved` warning on the faces round it, as a tangent point's dip lens is (the 12-13
+  PF3545 ruling: a vertex held wider than the zone records at least its disc).
+- `scx-check` `Finding::LooseEdge` (Full and Feature; ratio limit unchanged): an edge whose
+  constructed record (any basis but `Stated`) is past the zone and one of whose curve ends
+  stands off its vertex past the zone plus the vertex's record and the rounding. Two curve
+  points per edge past the zone. A plain "record past the zone" test was tried first and
+  flagged every chamfer and blend edge (their `4e-5` is the construction's bound, 09 §3);
+  `Stated` import records are the importer's tube and are exempt (pin_tests imports whose
+  `4e-5` edges end `1.1e-5` to `2.6e-5` off their vertices). `scx-rig` treats it as a stored
+  finding an operand can pass on (kept or trimmed edge), as `WideEdge`.
+
+**Sweep** (frames plain, turned, far; seams 0 to 3; 26 moves; 4 operations): every Full
+count equal to main's; no refusal added. Records past the zone left: `+-1e-10` at seam 2,
+`TracedSpan` `3.4e-5` and `7.5e-5` (turned `3.3e-5`). These are the sampled span test's
+bounds; `edge_need` reads the stored geometry within the zone and the ends meet their
+vertices, so they are conservative records, not a gap a record covers (not this row).
+
+**Census** (difftest booleans, pin_tests booleans, fillets, pin_tests fillets, bt fillets,
+rig; this tip): `LooseEdge` hits 0 (main with the check: 3 booleans corpus results at
+`2.1e-5` and `5.8e-5` and 3 pin_tests results at up to `1.15e-3`, all gone with the `reach` change, now
+held by their vertices). Count files unchanged; `rig_count` unchanged (no `rig=pass` turned
+to fail). built->refused 0.
+
+**Pin.** The same cases build in the pin with the top edge's tolerance raised to `7.3e-5`
+(`-1e-10`), `9.0e-4` (`-1e-9`) and `3.2e-3` (`-3e-9`), and `CheckLevel::All` reports
+`CurveCusp` on 7 of the 12 runs; volumes agree with scx to `1e-9`.
+
+**Costs** (instructions:u, release, one process, seam 2 union rod first): `-3e-9` main
+3.92e9, this tip 3.93e9; `-1e-9` 3.72e9 and 3.72e9 (noise). The pin on the same cases: the
+measured 13-16e9 / 10-15e9 (corrected in the fix round below; the earlier `28.7e9` and
+`24.7e9` were not this case).
+
+**Tests.** `scx-check` `an_edge_past_the_zone_is_loose_where_its_curve_ends_off_its_vertex`
+(a block edge slid along itself, record and pcurves at the ratio: loose only past the zone
+plus the vertex, never for `Stated`, wide at the limit); `scx-make`
+`a_rod_moved_back_under_the_rim_top_seam_holds_its_section_within_the_zone` (`-1e-9`,
+`-3e-9`, four operations: every edge within the zone, no `LooseEdge`, the widened vertex's
+disc recorded and warned).
+
+## PF3406 fix round (12-13, edge-acc-fix-1): every reach path records its vertex, a narrowed vertex holds its end, the fold's balls read the vertex
+
+The 12-13 PF3406 review (edge-acc-review-1) ruled three fixes; built as ruled.
+
+- **FIX1, every `Build::reach` path warns and records.** The imprint operation (`Edges` and
+  `EdgesAndFaces`, either body the target) on the rod moved back `-1e-9` / `-3e-9` under the
+  rim-top seam widened the touch's vertex to `7.2e-5` / `1.25e-4` with nothing removed and no
+  warning: only the Boolean's build ran `record_reached`. It is now `Imprint::record_reached`
+  (scx-boolean `imprint.rs`), one helper, run by the Boolean's build on its selected faces and
+  by `imprint_op::finish_target` (the imprint, `split_faces` and `imprint_curves` operations)
+  on the target's faces after the tool's are gone; `finish_target`'s report carries the
+  warnings (it was `Report::empty`).
+- **FIX2, a narrowed edge's end is held by its vertex.** `scx_repair::narrowed` on a unit
+  block read with vertices at `1.5e-5` and edges and uses at `4e-5` (one edge's line slid
+  `2.6e-5` along itself; Full clean as read), against a `1.6e-4` cube (floor `2e-5`), wrote the
+  edge `2e-5` Measured and left its `1.5e-5` vertices (under the floor, not asked): Full read
+  `LooseEdge{EdgeId(0), 2e-5, 1e-5}`. `tightened` now raises each end vertex of a tightened
+  edge whose constructed record is past the zone, where the curve ends off it past the zone and
+  the vertex's accuracy, to the end's certified gap (`held_ends`), asked or not, under the
+  floor too. No exemption is carried through joins. This is the one accuracy `tightened` may
+  raise. Changed assertion: `a_stated_accuracy_over_a_real_gap_keeps_the_gap` (the corner moved
+  `1e-3`) asserted the vertex narrowed to the gap less the edges' need (`8.75e-4`); it is now
+  the gap itself (`1e-3`), and the test also asserts Full clean (with the old value Full read
+  those edges `LooseEdge`).
+- **FIX3, the fold's end balls read the shared vertex.** `doubled`'s triangle bound took the
+  section's record `sa` as holding its end; since PF3406 the vertex holds it. Each end ball is
+  now the coincidence of the piece's and section's records plus that vertex's record
+  (`Build::end_balls`), and `ends_bound` the largest ball, at least the old sum. The comment at
+  `b.reach()` in `imprint` now says the vertex holds the end.
+
+**Tests.** scx-make `an_imprint_of_a_rod_moved_back_under_the_rim_top_seam_records_its_widened_vertex`
+(FIX1: both moves, both imprint kinds, both targets: every vertex past the zone has its
+Collapsed disc and a FeatureRemoved warning); scx-repair
+`a_narrowed_edge_s_end_off_its_vertex_is_held_by_the_vertex` (FIX2 repro: edge `2e-5`
+Measured, both end vertices `2.6e-5`, Full clean); scx-boolean
+`a_section_ending_off_its_shared_vertex_past_its_record_still_folds` (FIX3: a lens section
+ending `A` off the shared vertices, its record `A / 2`, folds with the vertices at `A / 2`
+and not without). Changed: `a_stated_accuracy_over_a_real_gap_keeps_the_gap` (above).
+Removed: none.
+
+**Census** (branch with probe prints, LooseEdge counted in scx-check and Full run on every
+operand `narrowed` returns in the rig): booleans corpus, pin_tests booleans, fillets corpus,
+pin_tests fillets, bt fillets and rig corpus: LooseEdge 0, narrowed-operand loose 0; count
+files unchanged (built->refused 0, clean->unclean 0). The pin_tests fillets file moves
+`pt-c74a6bf134757d2c#0` and `pt-df526fda97704212#0` from `failed` to `built MISSED
+pin=refused owed=MitreNet`, the same on main (5c679bae) without this branch: a stale count on
+main, not this change; left unblessed.
+
+**Costs** (instructions:u, release, one process pinned to one core, best of 3, the op less
+the load-only run; seam 2 union): `-1e-9` thread first main 5.07e9, this tip 5.07e9; rod first
+3.82e9 and 3.71e9; `-3e-9` thread first 4.00e9 and 3.99e9; rod first 3.91e9 and 3.91e9. The
+pin, measured the same way (op only, no volume, record or check): `-1e-9` 6.99e9 / 6.56e9,
+`-3e-9` 9.49e9 / 6.99e9 (thread first / rod first); its whole process is the 13-16e9 /
+10-15e9 above.
+
+retries: none. slow-downs: `record_reached`'s face scan now also runs in `finish_target`
+(only when a vertex was widened), and `tightened` reads each tightened edge's end vertices
+(one certified gap per end); neither shows in the costs above. sampled: none. pin-shape:
+none. solidcore bugs: none.
 ## PF3449 as built (12-14)
 
 Row PF3449 (tier S, shell-review-4 item 4): edges the zone long to one ulp of their coordinates

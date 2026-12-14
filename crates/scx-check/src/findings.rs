@@ -28,6 +28,9 @@
 //!   [`Scope::Feature`], a vertex's accuracy past twice and an edge's at or past
 //!   [`MAX_ACCURACY_RATIO`](scx_num::consts::MAX_ACCURACY_RATIO) times the resolution (a
 //!   vertex from once to twice it is held by its clearance instead);
+//! - [`Finding::LooseEdge`]: under [`Scope::Full`] and [`Scope::Feature`], an edge whose
+//!   recorded accuracy is past the resolution but short of that limit, and whose curve ends
+//!   off its vertex past the zone and the vertex's record (`PF3406`);
 //!
 //! and, by vertex pairs ([`crate::clearance`], RP1):
 //!
@@ -172,7 +175,8 @@ pub enum Scope {
     Stitched,
     /// Everything: as [`Scope::Import`], the ratio limit of results of our own operations
     /// ([`Finding::WideVertex`] past twice it, a vertex from once to twice it held by its
-    /// clearance; [`Finding::WideEdge`]), faces crossing ([`Finding::FacesCross`], `CF3`),
+    /// clearance; [`Finding::WideEdge`]), an edge's record bridging its curve's end
+    /// ([`Finding::LooseEdge`], `PF3406`), faces crossing ([`Finding::FacesCross`], `CF3`),
     /// a face's own edges crossing ([`Finding::LoopsCross`], [`Finding::EdgesOverlap`], `PF776`)
     /// the shape of the NURBS UV trims ([`Finding::TrimShape`], `R10K1`) and of the edges'
     /// NURBS curves ([`Finding::CurveShape`], `PF1882`), a planar NURBS face folding over
@@ -313,6 +317,25 @@ pub enum Finding {
         accuracy: Length,
         /// The limit.
         limit: Length,
+    },
+    /// Under [`Scope::Full`] and [`Scope::Feature`]: the edge's recorded accuracy is past the
+    /// resolution (and short of the validity limit, past which it is [`Finding::WideEdge`]),
+    /// and an end of its curve stands off its vertex past the zone and the vertex's record,
+    /// row `PF3406`. An edge's record past the zone is legitimate as its construction's
+    /// bound (a blend traced to its tolerance, a section through nets, 09 §3), but a curve
+    /// that does not run to its vertex is a gap, and a record wide enough to reach across it
+    /// is a raise a constructed edge may not make (09 §6): it would excuse every gap the
+    /// check reads against the edge (the gaps' allowances add the edge's reach). Such an
+    /// edge is built to its vertex or its gap recorded; it never passes silently. An edge an
+    /// operation carries from an operand as it was (kept, or trimmed) inherits the operand's
+    /// finding (`scx-rig`'s `inherited`).
+    LooseEdge {
+        /// The edge.
+        edge: EdgeId,
+        /// Its accuracy.
+        accuracy: Length,
+        /// The resolution's zone.
+        zone: Length,
     },
     /// Two vertices lie within coincidence of each other (74 §3.3, 04's merged-points rule):
     /// their distance is within the larger of their reaches, so they are one point that the

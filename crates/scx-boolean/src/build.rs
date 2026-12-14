@@ -1633,6 +1633,7 @@ fn selected(
         record_film(&mut m, &kept, film, &mut warnings, &mut raised)?;
     }
     record_bridged(&mut m, doc, &mut warnings, &mut raised, budget, stop)?;
+    m.record_reached(doc, &mut warnings);
     record_mouth_corners(ops, ff, &mut m, doc, budget, stop)?;
     m.record_sampled();
     // PF3270: a lump the build kept as faces of its own, proved thinner than the resolution,

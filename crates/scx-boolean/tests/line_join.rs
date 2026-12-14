@@ -304,16 +304,20 @@ fn shared_area(r1: f64, r2: f64, d: f64) -> f64 {
     segment(r1, x1) + segment(r2, d - x1)
 }
 
-/// Checks a joined union `body`: one manifold solid, every removal closed, its volume the
-/// exact `want` plus no more than the recorded bound.
+/// Checks a joined union `body`: one manifold solid, every removal closed (or a vertex's
+/// disc collapsed), its volume the exact `want` plus no more than the recorded bound.
 fn assert_joined(body: &Brep, want: f64, what: &str) {
     assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
     contract(body, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e}"));
     assert!(body.edges().all(|e| e.fins().len() <= 2), "{what}");
     let removed = body.removed();
     assert!(!removed.is_empty(), "{what}: nothing recorded");
+    // Closed crevices, and the disc of a vertex holding a section's end (PF3406)
     assert!(
-        removed.iter().all(|r| r.how == Removal::Closed),
+        removed.iter().any(|r| r.how == Removal::Closed)
+            && removed
+                .iter()
+                .all(|r| matches!(r.how, Removal::Closed | Removal::Collapsed)),
         "{what}: {removed:?}"
     );
     let bound: f64 = removed.iter().map(|r| r.bound).sum();

@@ -24,6 +24,7 @@ use std::sync::Arc;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
+use scx_curve::{Curve, Line};
 use scx_make::Span;
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -211,9 +212,11 @@ fn an_operand_no_coarser_than_the_other_needs_comes_back_as_it_is() {
 
 /// A vertex whose stated accuracy covers a real gap keeps what the gap needs: the plate's
 /// corner moved 1e-3 off its edges' ends, against a prism over a triangle of 1e-3 legs
-/// (need an eighth of that, 1.25e-4), is narrowed to what that gap leaves past its edges'
-/// reach (the need), not past it, and the body still finishes (which checks every end
-/// against it).
+/// (need an eighth of that, 1.25e-4), is narrowed to the gap itself: its edges' narrowed
+/// records (the need, past the zone) are their construction's and never reach across their
+/// ends' gap, so the vertex holds it by itself (`PF3406` review; it was narrowed to what the
+/// gap leaves past the edges' reach, and Full then read those edges `LooseEdge`). The body
+/// still finishes (which checks every end against it) and is Full clean.
 #[test]
 fn a_stated_accuracy_over_a_real_gap_keeps_the_gap() {
     let read = plate(0.01);
@@ -231,10 +234,11 @@ fn a_stated_accuracy_over_a_real_gap_keeps_the_gap() {
     let acc = done.body.vertex(corner).unwrap().accuracy().unwrap();
     let zone = doc().resolution().zone().mm();
     let got = acc.acc.length().mm();
-    // the ends' gap is held by the two reaches added: the edges' (the need) and the vertex's
-    let need = 1e-3 / 8.0;
-    assert!((got + need - gap).abs() <= zone, "{got}");
+    // the ends' gap is held by the vertex alone, not by the edges' narrowed records
+    assert!(got >= gap && got - gap <= zone, "{got}");
     assert_eq!(acc.basis, Basis::Measured);
+    let found = run(|cx| scx_check::check(&done.body, cx, scx_check::Scope::Full)).unwrap();
+    assert!(found.is_clean(), "{found:?}");
 }
 
 /// The pin's test, both ways round and at both plate tolerances: narrowed, the union is
@@ -292,4 +296,68 @@ fn kept_as_stated_the_plates_face_no_longer_cuts_the_short_edge_twice() {
     assert_eq!(short, 2);
     let v = volume(&r);
     assert!((v - want).abs() <= 1e-9 * want, "{v} vs {want}");
+}
+
+/// PF3406 review FIX2: a unit block read with its vertices at 1.5e-5 and its edges and uses
+/// at 4e-5, one edge's line slid 2.6e-5 along itself, is clean as read: the stated tube is
+/// the importer's, and 4e-5 and 1.5e-5 together hold the ends. Narrowed against a 1.6e-4
+/// cube (floor an eighth of that, 2e-5), the edge's record comes down to 2e-5, measured,
+/// and its 1.5e-5 vertices (under the floor, so not asked) would leave each 2.6e-5 end to the
+/// edge's own record: `LooseEdge`. Each end vertex now holds its end by itself, raised to the
+/// end's gap, and the narrowed body is Full clean.
+#[test]
+fn a_narrowed_edge_s_end_off_its_vertex_is_held_by_the_vertex() {
+    let read = read_vertices_at(
+        &read_at(
+            &prism(
+                &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                [0.0, 1.0],
+            ),
+            8e-5,
+        ),
+        1.5e-5,
+    );
+    let slide = 2.6e-5;
+    let e = read.edges().next().unwrap().id();
+    let mut d = read.edit();
+    if let EdgeShape::Curve {
+        curve: Curve::Line(l),
+        ..
+    } = &mut d.edge_mut(e).unwrap().shape
+    {
+        let u = l.direction();
+        *l = Line::new(l.origin() + u * (slide / u.length()), u).unwrap();
+    } else {
+        panic!("a block's edge is a line");
+    }
+    let read = d.finish(&doc()).unwrap().0;
+    let before = run(|cx| scx_check::check(&read, cx, scx_check::Scope::Full)).unwrap();
+    assert!(before.is_clean(), "{before:?}");
+    let cube = prism(
+        &[[0.0, 0.0], [1.6e-4, 0.0], [1.6e-4, 1.6e-4], [0.0, 1.6e-4]],
+        [0.0, 1.6e-4],
+    );
+    let done = run(|cx| narrowed(&read, &cube, cx)).unwrap();
+    let edge = done.body.edge(e).unwrap();
+    let r = edge.accuracy().unwrap();
+    assert_eq!(r.basis, Basis::Measured);
+    assert!((r.acc.length().mm() - 2e-5).abs() <= 1e-12, "{r:?}");
+    for v in [edge.start(), edge.end()] {
+        let held = v.accuracy().unwrap();
+        assert_eq!(held.basis, Basis::Measured);
+        let got = held.acc.length().mm();
+        assert!(got >= slide && got < slide + 1e-9, "{got}");
+    }
+    let found = run(|cx| scx_check::check(&done.body, cx, scx_check::Scope::Full)).unwrap();
+    assert!(found.is_clean(), "{found:?}");
+}
+
+/// `b` with every vertex stated at `mm`.
+fn read_vertices_at(b: &Brep, mm: f64) -> Brep {
+    let mut d = b.edit();
+    let vs: Vec<_> = b.vertices().map(scx_brep::Vertex::id).collect();
+    for v in vs {
+        d.vertex_mut(v).unwrap().accuracy = Some(stated(mm));
+    }
+    d.finish(&doc()).unwrap().0
 }
