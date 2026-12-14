@@ -33,13 +33,17 @@
 //!. Anything else keeps its touch: a gap or an exact touch (`o` at or under
 //! rounding: two solids exactly), a lens the resolution deep or deeper (welded strictly under
 //! it), and every selection that is not a union's, including a union selected from a shared
-//! merge (no pinch is read there; two solids meeting at the point, as before). Refused by name
-//! ([`BooleanRefusal::ThinnerThanResolution`]): a weld whose curve a face's extent clips or
-//! whose band reaches a boundary of its face (W2-2 offsets the body there), a weld whose
-//! circle runs across a seam within the resolution of it, and welds whose
-//! bands meet ([`apart`]: each band is marked alone, never chained through another);
-//! [`BooleanRefusal::ShorterThanResolution`]: a weld whose circle crosses two seams less than
-//! the reach apart, not at one place (the piece between them would be an edge that short).
+//! merge (no pinch is read there; two solids meeting at the point, as before).
+//!
+//! Under the resolution, never refused (PF3421, Brett's 12-12 sub-resolution rule): a weld
+//! whose circle runs across a ball's seam and back within the coincidence of it is held at
+//! the touch, the neck removed, named and recorded ([`Welded::Held`]); one whose circle
+//! crosses the two balls' seams less than the reach apart is built, the circle's piece between
+//! the crossings gone into one point, named and recorded (`faceface`'s `weld_seams`).
+//! Refused by name ([`BooleanRefusal::ThinnerThanResolution`]; PF3939 owes them, each with no
+//! case yet built clean): a weld whose curve a face's extent clips or whose band reaches a
+//! boundary of its face (W2-2 offsets the body there), and welds whose bands meet ([`apart`]:
+//! each band is marked alone, never chained through another).
 
 use scx_brep::{Face, FaceId, FaceSide};
 use scx_num::units::{Accuracy, Length};
@@ -127,39 +131,60 @@ fn outside(face: Face<'_>, s: &Surface, p: Point3) -> Option<(f64, bool)> {
     }
 }
 
+/// What [`weld`] makes of a union's touch.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Welded {
+    /// No weld: the touch is as it was (no overlap under the resolution, or a pair the weld
+    /// does not move).
+    No,
+    /// The weld's curve takes the touch's place.
+    Weld(Weld),
+    /// The solids overlap under the resolution, but the weld's band cannot be built on these
+    /// faces (PF3421, Brett's 12-12 sub-resolution rule: removed with a warning, never
+    /// refused): its circle runs across a ball's seam within the coincidence of it
+    /// ([`grazes_seam`]). The touch is kept, the two solids
+    /// meeting at the point (the 12-12 ruling's (b): leftovers touching at a vertex build
+    /// valid and warn), and the neck under the resolution that joined them is removed: the
+    /// build names the pieces about the touch and records the weld's band
+    /// ([`Weld::area`], `Removal::Collapsed`, as a dip's lens at a point, PF3435). Decided
+    /// here from the closed form, before the pair's answer is written; not a retry.
+    Held(Weld),
+}
+
 /// The weld that takes the place of the pair's touch in `answer`, with the answer it gives
-/// (the weld's curve, crossing, `near` its gap), or `answer` as it is with no weld (module
-/// docs). `ua` and `ub` are the faces' uv boxes, `acc` their accuracies where they meet.
+/// (the weld's curve, crossing, `near` its gap), or `answer` as it is with no weld or a weld
+/// held at the touch ([`Welded`], module docs). `ua` and `ub` are the faces' uv boxes, `acc`
+/// their accuracies where they meet.
 ///
 /// # Errors
 ///
-/// [`BooleanRefusal::ThinnerThanResolution`] on the pair where the weld's curve is clipped by
-/// a face's extent (its band reaches the face's boundary); the moved surfaces' and the closed
-/// forms' errors.
+/// [`BooleanRefusal::ThinnerThanResolution`] where a face's surface cannot be moved, or the
+/// weld's curve is clipped by a face's extent (its band reaches the face's boundary); the
+/// moved surfaces' and the closed forms' errors.
 pub(crate) fn weld(
     ops: Operands<'_>,
     faces: [Face<'_>; 2],
     [ua, ub]: [&scx_num::extent2d::Extent2d; 2],
     acc: [Option<Accuracy>; 2],
     answer: Intersection,
-) -> Result<(Intersection, Option<Weld>), BooleanError> {
+) -> Result<(Intersection, Welded), BooleanError> {
     let Intersection::Pieces { curves, points } = &answer else {
-        return Ok((answer, None));
+        return Ok((answer, Welded::No));
     };
     let [p] = points.as_slice() else {
-        return Ok((answer, None));
+        return Ok((answer, Welded::No));
     };
     if !curves.is_empty() || p.contact != Contact::Tangent {
-        return Ok((answer, None));
+        return Ok((answer, Welded::No));
     }
     let at = p.point;
     let [fa, fb] = faces;
     let (sa, sb) = (fa.surface(), fb.surface());
     if matches!((sa, sb), (Surface::Plane(_), Surface::Plane(_))) {
-        return Ok((answer, None));
+        return Ok((answer, Welded::No));
     }
     let (Some((da, ca)), Some((db, cb))) = (outside(fa, sa, at), outside(fb, sb, at)) else {
-        return Ok((answer, None));
+        return Ok((answer, Welded::No));
     };
     // The sum of the two distances is constant along the common normal through the touch,
     // so the overlap there is read exactly at the touch the closed form gives.
@@ -173,7 +198,7 @@ pub(crate) fn weld(
     // approved ([`WELD_GAPS`]).
     let gap_side = WELD_GAPS && depth < -rounding && -depth < res;
     if !(ca && cb) || !(overlap || gap_side) || depth >= res {
-        return Ok((answer, None));
+        return Ok((answer, Welded::No));
     }
     let gap = 0.5 * ops.coincidence(acc[0], acc[1]);
     let moved = |face: Face<'_>, s: &Surface, uv: &scx_num::extent2d::Extent2d| {
@@ -200,7 +225,7 @@ pub(crate) fn weld(
         Ok::<_, BooleanError>(box_.map(|b| (m, b)))
     };
     let (Some((ma, ea)), Some((mb, eb))) = (moved(fa, sa, ua)?, moved(fb, sb, ub)?) else {
-        return Ok((answer, None));
+        return Ok((answer, Welded::No));
     };
     let Closed::Solved(Intersection::Pieces {
         curves: mut moved_curves,
@@ -214,32 +239,25 @@ pub(crate) fn weld(
         scx_ssi::analytic::Rims::default(),
     )?
     else {
-        return Ok((answer, None));
+        return Ok((answer, Welded::No));
     };
     // The moved surfaces read tangent too (or answer more than one curve): the touch as it
     // was.
     if !moved_points.is_empty() || moved_curves.len() != 1 {
-        return Ok((answer, None));
+        return Ok((answer, Welded::No));
     }
     let Some(mut c) = moved_curves.pop() else {
-        return Ok((answer, None));
+        return Ok((answer, Welded::No));
     };
     if c.contact != Contact::Transversal {
-        return Ok((answer, None));
+        return Ok((answer, Welded::No));
     }
     // The circle's own frame and radius: the band's radius is read from them. A plane and a
     // ball, or two balls, cross in a circle or not at all.
-    let (frame, semi) = match &c.curve {
-        scx_curve::Curve::Circle(k) => (*k.frame(), k.radius().mm()),
-        _ => return Ok((answer, None)),
+    let (frame, semi, circle) = match &c.curve {
+        scx_curve::Curve::Circle(k) => (*k.frame(), k.radius().mm(), *k),
+        _ => return Ok((answer, Welded::No)),
     };
-    if c.span.length() < FULL_TURN {
-        return Err(BooleanError::Refused(
-            BooleanRefusal::ThinnerThanResolution {
-                faces: [fa.id(), fb.id()],
-            },
-        ));
-    }
     // The farthest the circle reaches from `at`: with `h` the height of `at` over the circle's
     // plane and `rho` its distance from the circle's axis, no point of a circle of radius
     // `semi` is farther than `hypot(h, rho + semi)`.
@@ -259,6 +277,37 @@ pub(crate) fn weld(
     // closed form's `rounding`) and the 16 or so roundings reading `h`, `rho` and their
     // hypot from them, each relative to a length under `|d| + semi + radius`.
     let radius_rounding = rounding + scx_num::certified::gamma(16) * (d.length() + semi + radius);
+    let weld = Weld {
+        faces: [fa.id(), fb.id()],
+        at,
+        depth,
+        off,
+        radius,
+        rounding: radius_rounding,
+    };
+    // A circle clipped by a face's extent: the band reaches the face's boundary, where the
+    // other solid may cross a third face within the resolution too (a ball's touch a few
+    // thousandths from a block's top edge dips under its side face by up to 4e-6): held at
+    // the touch, the result keeps that crossing and fails the full check (`ShellsTouch`).
+    // Refused as before until that crossing is read too (PF3939).
+    if c.span.length() < FULL_TURN {
+        return Err(BooleanError::Refused(
+            BooleanRefusal::ThinnerThanResolution {
+                faces: [fa.id(), fb.id()],
+            },
+        ));
+    }
+    // A circle running across a ball's seam within the coincidence of it leaves a sliver of
+    // the face between them thinner than that, which the band cannot hold: the touch is held,
+    // the neck removed ([`Welded::Held`]).
+    // perf: per ball face of the pair, one closed-form test per seam edge (a few products
+    // and a square root), only where a weld is made.
+    if [(ops.a, fa), (ops.b, fb)]
+        .into_iter()
+        .any(|(body, f)| grazes_seam(body, f, &circle, 2.0 * gap))
+    {
+        return Ok((answer, Welded::Held(weld)));
+    }
     c.near = Length::from_mm(gap + rounding);
     c.pcurves = [None, None];
     Ok((
@@ -266,15 +315,65 @@ pub(crate) fn weld(
             curves: vec![c],
             points: Vec::new(),
         },
-        Some(Weld {
-            faces: [fa.id(), fb.id()],
-            at,
-            depth,
-            off,
-            radius,
-            rounding: radius_rounding,
-        }),
+        Welded::Weld(weld),
     ))
+}
+
+/// Whether the weld's `circle` runs across a seam of `face` (a ball's) and back within
+/// `reach` of the seam's half-plane: the piece of the face between the circle's stretch past
+/// the seam and the seam is then a sliver no wider than `reach`, which the weld's band
+/// cannot hold (PF3421: a ball's seam grazing the weld's circle, `thin_lens`'s
+/// `a_weld_grazing_a_seam_...`; it was refused as thinner than the resolution when the band
+/// was flooded). Closed form, as [`seam_crossings`]: with the circle `c + U cos t + V sin t`
+/// and the seam's half-plane normal `n` through the ball's centre `o`, the circle's signed
+/// distance from the plane is `d + a cos t + b sin t` (`a = n.U`, `b = n.V`, `d = n.(c -
+/// o)`), between `d - h` and `d + h` (`h = hypot(a, b)`): where `|d| < h` it crosses the plane
+/// and its stretch on the far side from `c` reaches `h - |d|` past it, at `t = atan2(b, a)`
+/// (or opposite). Only where that farthest point lies on the seam's side of the axis (the
+/// seam is a meridian, a half of the plane's trace). A face of any other kind, or a ball's
+/// face with no seam: false. `body` is the face's operand.
+fn grazes_seam(
+    body: &scx_brep::Brep,
+    face: Face<'_>,
+    circle: &scx_curve::Circle,
+    reach: f64,
+) -> bool {
+    use scx_num::fmath;
+    let Surface::Sphere(sphere) = face.surface() else {
+        return false;
+    };
+    let mut uses: Vec<scx_brep::EdgeId> = face
+        .loops()
+        .flat_map(|l| l.uses().map(|u| u.record().edge))
+        .collect();
+    uses.sort_unstable();
+    let f = sphere.frame();
+    let (o, z) = (f.origin(), f.z().as_vec());
+    let c = circle.frame().origin();
+    let u = circle.point(0.0) - c;
+    let v = circle.point(0.5 * core::f64::consts::PI) - c;
+    uses.array_windows::<2>()
+        .filter(|[x, y]| x == y)
+        .filter_map(|[e, _]| match body.edge(*e)?.shape() {
+            scx_brep::EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+            scx_brep::EdgeShape::Collapsed => None,
+        })
+        .any(|mid| {
+            let q = mid - o;
+            let radial = q - z * q.dot(z);
+            let Some(n) = z.cross(radial).normalized() else {
+                return false;
+            };
+            let n = n.as_vec();
+            let (a, b, d) = (n.dot(u), n.dot(v), n.dot(c - o));
+            let h = fmath::hypot(a, b);
+            if !h.is_finite() || d.abs() >= h || h - d.abs() > reach {
+                return false;
+            }
+            // The farthest point past the plane, on the side away from `c`.
+            let t = fmath::atan2(b, a) + if d > 0.0 { core::f64::consts::PI } else { 0.0 };
+            (circle.point(t) - o).dot(radial) > 0.0
+        })
 }
 
 /// Refuses welds whose bands meet or come within `zone` of each other: each weld's

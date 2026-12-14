@@ -110504,6 +110504,55 @@ the joint's frame, does not.
   37.90M; half at -1.2e-5 2.03M vs 2.03M (pin 210.2M); three-quarter at -1.4e-5 2.07M vs 2.07M (pin refuses).
 - retries: none. slow-downs: none (a mapping per warning; see costs). sampled: none. pin-shape: none.
   solidcore bugs: none.
+## PF3421 thin-res-6 slice 1 as built (12-14): welds the band cannot hold are held or merged, not refused
+
+Brett's 12-12 sub-resolution rule (removed with a warning, never refused; (b) leftovers touching at a vertex build
+valid and warn) applied to the weld refusals PF3319 left (thin-res-5 hand-off). Coordinator rulings 12-14: W4 merge,
+touch fallback for the rest where Full clean; L228 crevice closing is PF3938; the latent sites are PF3939.
+
+- **Census of the sites (step 1).** Every sub-resolution refusal in `weld.rs`, `faceface::weld_seams`,
+  `classify::welded` and `build/lens.rs` instrumented on e4d1b52116 and scx-boolean's whole program run (1305 pass).
+  The corpora count files (booleans, pin_tests, rig) hold none of these refusals. Live in tests:
+  `weld_seams` ShorterThanResolution (two turned seams), `classify::welded` (a seam grazing the band), `lenses`'
+  open crevice (the screw's crevice cut at its end or within its walls' records: PF3938). Every other site had no
+  case (PF3939).
+- **Seam graze: held at the touch (`weld::Welded::Held`, `grazes_seam`).** Where the weld's circle runs across a
+  ball's seam and back within the coincidence of its half-plane (closed form: the circle's signed distance from
+  the plane is `d + a cos t + b sin t`, its stretch past it reaches `h - |d|`, read only on the seam's side of the
+  axis), the piece of the face between them is a sliver the band cannot hold. `weld` decides this from the closed
+  form before the pair's answer is written (a route, not a retry), keeps the touch and returns the weld it would
+  have made; the build names the pieces about the touch `FeatureRemoved { Collapsed }` and records the weld's band
+  (`Weld::area`, x zone) through the PF3435 dip path. Two solids meeting at the point, Full clean, as the pin
+  builds them. Was refused `ThinnerThanResolution` (`classify::welded`).
+- **Two seams within the reach: merged (`weld_seams`).** Crossings on the two balls' seams within the reach that
+  are not one place now take the one-place branch (one point at the circle's middle between them, each seam's
+  foot proved within the reach there); the circle's piece between them is gone into that point, returned with the
+  crossings' distance (closed form) and named and recorded as a `DipLens` (Collapsed, `pi d^2`). One solid, Full
+  clean, exact union's volume within 1e-9. Was refused `ShorterThanResolution`. Two crossings on one face's seam
+  within the reach still refuse (none reach there: the graze test holds them first).
+- **Clipped by the face: still refused (PF3939).** Tried held: a ball's touch 3e-3 to 8e-3 from a block's top edge
+  (o 1e-6, 5e-6) built two solids, but where the ball dips under the block's side face (up to 4e-6) the full check
+  finds `ShellsTouch`, and elsewhere `VertexNotManifold`. Kept refused by name, as on main; test added.
+- **Tests.** `thin_lens::a_weld_crossing_two_turned_seams_within_the_reach_is_built_with_the_short_piece_named`
+  (was `..._is_built_or_refused_by_name`: every alpha now builds one clean solid; alpha 1e-4 to 1e-3 name and record
+  the short piece, 0 and >= 1.4e-3 name nothing), `thin_lens::a_weld_grazing_a_seam_is_built_or_held_at_the_touch`
+  (was `..._is_built_or_refused_by_name`: 0.999 held, two clean solids, named, volume within the record; the rest
+  welded), new `thin_lens::a_weld_clipped_by_its_face_is_refused_by_name_not_built_unclean`. Shared helper
+  `weld_or_held` replaces `weld_or_named`; `a_union_welded_in_any_frame_is_one_clean_solid` now asks for a weld, not
+  "not refused". No test removed. The pin has no test of these.
+- **Costs** (instructions:u, op minus load-only, best of 3, core 2, one host; scx test profile (debug assertions on),
+  the pin a release probe of `solidcore_ops::boolean`; R 5, o 1e-6):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | balls side by side, welded | 119.3M (op 122.75M) | 120.5M (op 122.79M, +0.03%) | 2879M, two solids |
+  | seam graze frac 0.999 | 87.3M refused | 8.2M held, named | 2809M, two solids |
+  | seams turned 5e-4 | 6.8M refused | 26.3M welded, named | 2871M, two solids |
+
+- retries: none (the held route is decided from the closed form before the answer is written). slow-downs: one
+  closed-form test per seam of each ball face where a weld is made (`// perf:` in `weld`); +0.03% on the plain
+  weld's op; the turned case does more because it builds where main refused. sampled: none. solidcore bugs:
+  `near-touch-union-two-lumps` (updated). pin-shape: none.
 
 ## PF3853 as built (12-13, area-tilt-touch-5-1): a hole leaning half the zone from a touch opens a slot
 
