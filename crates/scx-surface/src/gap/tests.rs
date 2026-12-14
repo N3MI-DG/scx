@@ -2073,7 +2073,7 @@ fn ppgap(p: Point3, c: &Curve, o: Extent1d) -> Bracket {
 /// allowance and past one 1e-13 short of the gap: the closed form is held to its
 /// rounding, where the search's bracket closes only to its width (`NEAR` of the
 /// allowance, about 2e-9) and left a sliver 1e-10 past the resolution undecided. A point
-/// whose foot lies past the segment's end is read by the search, at that end.
+/// whose foot lies past the segment's end is read at that end, in closed form too (PF4150).
 #[test]
 fn a_point_off_a_line_by_a_hair_past_the_allowance_is_decided() {
     let f = tilted();
@@ -2098,6 +2098,45 @@ fn a_point_off_a_line_by_a_hair_past_the_allowance_is_decided() {
         ppgap(at(&f, 32.0, 1e-5, 0.0), &c, over(0.0, 1.0)),
         (1.0 + 1e-10_f64).sqrt(),
     );
+}
+
+/// PF4150: two lines a zone apart, splaying from 1e-5 to 1.2e-5 along 5 mm at 125 mm from the
+/// origin (a sliver's rims beside a dipping corner), are decided in closed form at one
+/// unit: the one-sided gap is the larger of the ends' (convexity), past a 1.1e-5 allowance
+/// and within a 1.3e-5 one. Where `a` runs on past `b`'s end, its end reads `b`'s end.
+#[test]
+fn two_lines_a_zone_apart_are_decided_in_closed_form() {
+    let f = tilted();
+    let b = line(at(&f, 125.0, 0.0, 0.0), *f.x());
+    let a = line(at(&f, 125.0, 1e-5, 0.0), *f.x() + *f.y() * 4e-7);
+    let decide = |allowance: f64, a_over: Extent1d| {
+        let mut budget = Budget::new(100);
+        let aim = Aim::Decide {
+            allowance,
+            width: allowance / 4096.0,
+        };
+        let g = curve_curve_gap(
+            &a,
+            &a_over,
+            &b,
+            &over(0.0, 5.0),
+            aim,
+            &mut budget,
+            &Stop::new(),
+        );
+        (g.unwrap(), budget.used())
+    };
+    let (g, used) = decide(1.1e-5, over(0.0, 5.0));
+    assert_eq!(g.exceeds(1.1e-5), Some(true), "{g:?}");
+    assert_eq!(used, 1);
+    let (g, used) = decide(1.3e-5, over(0.0, 5.0));
+    assert_eq!(g.exceeds(1.3e-5), Some(false), "{g:?}");
+    assert_eq!(used, 1);
+    holds(g, 1.2e-5);
+    // Past `b`'s end by 3e-5: the far end is nearest `b`'s end.
+    let (g, _) = decide(1.0, over(0.0, 5.00003));
+    let far = a.point(5.00003) - b.point(5.0);
+    holds(g, far.length());
 }
 
 #[test]

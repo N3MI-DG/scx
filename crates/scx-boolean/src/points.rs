@@ -67,6 +67,11 @@ pub(crate) struct Point {
     /// (`Contact::banded`), or stands for a lens a lone touch holds (`faceface`'s
     /// `lone_lens`, PF3383): the vertex made here records `gap` (PF3261, PF3262).
     pub(crate) banded: bool,
+    /// The farthest a crossing merged here stands from `at`, in mm, where that is past the
+    /// anchor vertex's coincidence, else zero (PF4150): step 1 drops a crossing on an edge
+    /// whose end is a member, so `gap` does not hold it. Only the vertex made here records
+    /// it; the curves through the point read `gap` as before.
+    pub(crate) crossed: f64,
 }
 
 /// A union-find over contact indices; the root of a set is its lowest index.
@@ -1334,12 +1339,17 @@ pub(crate) fn merge(
             normalise(ops, touched, Side::A, of()),
             normalise(ops, touched, Side::B, of()),
         ];
-        drafts.push((on, tangent, banded));
+        // PF4150: every crossing's own place, the members step 1 drops with it.
+        let placed: Vec<Point3> = of()
+            .filter(|c| !c.tangent)
+            .flat_map(|c| c.members.map(|m| m.point))
+            .collect();
+        drafts.push((on, tangent, banded, placed));
     }
     // The order of the points does not depend on the order contacts were found in.
-    let mut points: Vec<(Point, [Vec<Member>; 2])> = drafts
+    let mut points: Vec<(Point, [Vec<Member>; 2], Vec<Point3>)> = drafts
         .into_iter()
-        .map(|(on, tangent, banded)| {
+        .map(|(on, tangent, banded, placed)| {
             let all: Vec<Point3> = on.iter().flatten().map(|m| m.point).collect();
             let mean = mean(&all);
             let point = Point {
@@ -1352,13 +1362,14 @@ pub(crate) fn merge(
                 ],
                 tangent,
                 banded,
+                crossed: 0.0,
             };
-            (point, on)
+            (point, on, placed)
         })
         .collect();
-    points.sort_by(|(p, _), (q, _)| order(p, q));
+    points.sort_by(|(p, _, _), (q, _, _)| order(p, q));
     let mut out = Vec::with_capacity(points.len());
-    for (mut point, [ma, mb]) in points {
+    for (mut point, [ma, mb], placed) in points {
         let va = vertices_of(ops, Side::A, &ma)?.first().copied();
         let vb = vertices_of(ops, Side::B, &mb)?.first().copied();
         let anchor = va
@@ -1375,6 +1386,24 @@ pub(crate) fn merge(
             .chain(&mb)
             .map(|m| m.point.distance(point.at))
             .fold(0.0, f64::max);
+        // PF4150: a crossing step 1 dropped with its edge (an end of the edge is a member)
+        // can stand past the point's coincidence: a corner dipping `9.6e-6` under a face,
+        // its edge crossing the face `1.2e-5` along at a grazing angle, both read as the
+        // corner. The vertex then stands for that crossing too, and records how far it is
+        // (`crossed`). Not `gap`: the curves traced through the point keep their reach.
+        let held = ops.coincidence(
+            anchor
+                .and_then(|(side, v)| ops.of(side).vertex(v))
+                .and_then(|v| recorded(v.accuracy())),
+            None,
+        );
+        let far = placed
+            .iter()
+            .map(|p| p.distance(point.at))
+            .fold(0.0, f64::max);
+        if anchor.is_some() && far > held {
+            point.crossed = far;
+        }
         out.push(point);
     }
     Ok(Merged {
