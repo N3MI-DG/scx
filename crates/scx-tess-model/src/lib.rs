@@ -37,7 +37,9 @@ pub use index::{EdgeIndex, FaceIndex};
 pub use mesh::{EdgePolyline, Mesh};
 pub use plan::{FacePlan, NodeMesh, PoleNode, PoleRule, SHADER_AGREEMENT, TessPlan};
 pub use preview::PreviewBudget;
-pub use spec::{MAX_MESH_MIN_ANGLE, MESH_MIN_ANGLE, SizeField, TessSpec};
+pub use spec::{
+    MAX_ANGLE_BOUNDARY, MAX_MESH_MIN_ANGLE, MAX_RELAX, MESH_MIN_ANGLE, SizeField, TessSpec,
+};
 pub use stats::{
     AveragedPole, PinchedSide, PlanStats, RefusedEdge, RefusedFace, ShapeLimit, Unshaped,
 };
