@@ -114641,3 +114641,58 @@ Both are left to a follow-up row.
 - No test removed.
 
 retries: none. slow-downs: none (every step costs less than main; the readings kept add a `uv` copy of a face's segments per mend). sampled: no new site; the sampled grid's held fold is the existing `Owed::SampledDisplayMesh` bound (sample arm; prove arm is the PF3866 proved rule). solidcore bugs: none. pin-shape: none.
+## PF3464, PF3487, PF3488 (area-bend-tip-1) as built (12-06): thin walls and tips at a lone bend's axis
+
+All three are lone bends: an open path that is one turn about one axis, with a cap at each end.
+
+**PF3464: a square short of the axis by a wall under the zone.** Short of the axis by `d`, a
+vertex between lines sweeps its inner edge as an arc of radius `d`, `2 d sin(turn / 2)` across.
+Under the zone (1 rad, `d` 1.01e-5 to 1.04e-5; half a radian, 1.5e-5; 0.3 rad, 3e-5), main
+refused it `ShortPiece`. The crease between that arc and the axis is a sector no wider than its
+chord, so it is thinner than the resolution at every point (12-12 ruling).
+- `walls::lone_short` widens the lone band short of the axis to `zone / chord`. It applies only
+  where the profile reaches that close by vertices between lines; arcs, other curves and holes
+  keep their own routes.
+- The vertices turn on the axis (`Removal::Collapsed`, warned), and the body is within the
+  records' bound of the truth `theta x 3 ((6 + d)^2 - d^2)`.
+- `turns` reads each such vertex's lines. A line whose far end stays moves by a sliver
+  `d |sin a|` thick; from the zone up the edge is refused `ShortPiece`, as before.
+- `Cap::Lone` now carries the run's turn.
+
+**PF3487: a standing fin in the far frame.** Already Full clean and testkit clean on main
+93c0b8a9de in every frame (radii 0.5, 2 and 1000; 1 rad by 1.19e-5 and 1.2e-5, `3 pi / 4` by
+1.42e-5). This slice adds tests only.
+
+**PF3488: a 53-degree tip past the axis.**
+- The cause of main's refusal: the cut along the axis (`scx_planar` arrangement, point test in
+  `arrange`) answers `Undecided`. The axis piece between the tip's crossings has its middle
+  within the zone of both of the tip's sides.
+- The tip itself is the triangle `p v q`, as wide as its inscribed circle (`4 area / perimeter`):
+  `0.62 e` across, under the zone at `e` 1.2e-5 and 1.4e-5. Every meridian section of its sweep
+  is that triangle, so the swept tip is thinner than the resolution too.
+- `bent::tips` therefore replaces the tip by the segment `p q` on the axis before the cut
+  (`Removal::Opened`, bound `turn x area x e`, warned). It applies only where the crossings are
+  at least the zone apart; nearer crossings keep bend-review-3 F3's route. `bent::resourced`
+  maps the cut's sources back to the profile's segments.
+- The body is the near side exactly.
+- A far cut left empty by this records nothing (`dropped` no longer pushes an empty record).
+- Still refused `BendCut(Undecided)`, as on main: real tips, where the triangle is over the zone
+  across (`e` 2e-5 with w 3, inscribed 1.24e-5; `e` 5e-5 with w 1). The planar cut cannot
+  decide them. Row suggested.
+
+**Pin (scx-pin-1dd23931a8, `kernel-solidcore::sweep`).**
+- It refuses every PF3464 and PF3487 square ("not a closed solid"), and also the square short by
+  1.1e-5, which main builds.
+- It builds the PF3488 tips but short of the truth: 414.689325 against 414.689439 (quarter turn,
+  1.2e-5), 414.689274 against 414.689307 (1.4e-5), 263.999424 against 263.999496 (1 rad).
+  scx gives the truth to 1e-13.
+
+**Tests** (`scx-make` `tests/sweep.rs`).
+- New:
+  - `a_square_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed`;
+  - `a_standing_fin_past_a_lone_bends_axis_is_full_clean_in_any_frame`;
+  - `a_tip_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone`.
+  All run in the plain and far frames.
+- Removed on purpose: the last case of
+  `a_fin_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone`. It asserted the
+  `ShortPiece` refusal 1.01e-5 short of the axis, which now builds; the first new test covers it.

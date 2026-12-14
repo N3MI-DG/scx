@@ -2854,6 +2854,46 @@ fn a_tip_past_a_lone_bends_axis_its_crossings_one_place_is_recorded() {
     }
 }
 
+/// PF3488: a 53-degree tip (edges 6 long, 3 off the axis's normal at their far ends)
+/// reaching `e` past a lone bend's axis, `e` 1.2e-5 and 1.4e-5: its crossings of the axis
+/// are `e` apart, over the zone, but the triangle past the axis is `0.62 e` across at its
+/// widest (its inscribed circle), under the zone, and so is its sweep (every meridian
+/// section of it is the triangle): gone (`Removal::Opened`, warned), the body exactly the
+/// near side's, its lines kept to the axis. Main refused `BendCut(Undecided)`: the cut along
+/// the axis cannot tell the tip's sides, within the zone of it, from it. A quarter turn,
+/// 1 rad and `3 pi / 4`, plain and far frames.
+#[test]
+fn a_tip_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone() {
+    let (rho, l, w) = (2.0, 6.0, 3.0);
+    for (k, frame) in plain_and_far().iter().enumerate() {
+        for theta in [FRAC_PI_2, 1.0, 0.75 * PI] {
+            for e in [1.2e-5, 1.4e-5] {
+                let a = rho + e;
+                let p = [
+                    [a - l, -w],
+                    [a, 0.0],
+                    [a - l, w],
+                    [a - l - 4.0, w],
+                    [a - l - 4.0, -w],
+                ];
+                let what = format!("frame {k} theta {theta} e {e:e}");
+                let m = lone_in(frame, &[polygon(&p)], rho, theta)
+                    .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                let truth = pappus(&p, rho, theta);
+                let how = scx_brep::op::Removal::Opened;
+                assert_recorded(&m.body, &m.faces, truth, how, &what);
+                let y = w * e / l;
+                let mut near = p.to_vec();
+                near.splice(1..2, [[rho, -y], [rho, y]]);
+                let want = pappus(&near, rho, theta);
+                let mass = measure_to(&m.body, 1e-13).unwrap();
+                let off = (mass.volume - want).abs();
+                assert!(off <= mass.error.volume + 1e-11, "{what}: off {off:e}");
+            }
+        }
+    }
+}
+
 /// The 40 x 20 rectangle `x` in `[0, 40]`, `z` in `[0, 20]`, only its corner at `(40, 20)`
 /// rounded to radius 2, from the origin heading `+z`.
 fn one_round_corner() -> Vec<Piece> {
