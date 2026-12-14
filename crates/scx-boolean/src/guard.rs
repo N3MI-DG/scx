@@ -1236,8 +1236,12 @@ fn line_bend(
                 let (rp, rq) = (radial(p), radial(q));
                 let rho = nearest(rp, rq - rp);
                 let w = d - z * d.dot(z);
-                // The square of `w`'s length, with the normal's rounding.
-                (w.dot(w) + NORMAL_ROUNDING) / rho
+                // The square of `w`'s length, the length off by at most the directions'
+                // rounding (PF3393: the rounding added to the square read a rod's seam, a
+                // ruling with `w` nought, as bent by it, so a seam a hair under the
+                // resolution below a block's top was not proved under it).
+                let w_most = w.length() + NORMAL_ROUNDING;
+                w_most * w_most / rho
             }
             Surface::Sphere(k) => {
                 let o = k.frame().origin();
