@@ -119991,3 +119991,33 @@ Phase 2 sample port, tessellation family (coord's ph2-tess list). The pin draws 
 **Tests.** scx-tess `nurbs.rs` `curve_samples_under_sample_bisect_a_nurbs_edge_and_say_so` (lofted fuselage at two specs and the bumped block: NURBS edges owe SampledEdgeChord, points on the curve in order, closed edges at least four segments, the curve read 32 times per segment stays within the chord; other kinds and Defer equal Prove bit for bit). The pin's `curve_points` tests: `a_curves_points_stay_within_the_tolerance_and_end_on_its_ends` and the closed-curve four-segment start are covered by this test and PF2886's; `a_straight_spline_is_one_chord_and_a_bad_interval_is_refused` and the closed periodic B-spline test stay not portable until a free-curve entry exists (PF3497; test-gaps line from PF2886). Removed: none.
 
 - retries: none. slow-downs: none (Prove/Defer paths unchanged; Sample is new and faster). sampled: `scx-tess/src/edge.rs` `sample_edge_curve` -> `bisected`, Owed::SampledEdgeChord (202), pending (the Prove arm is the existing proved count; a fork is PF3773). pin-shape: none. solidcore bugs: none.
+
+### PF4258 as built (12-06): the fold test's κ r = 1 crossings by samples under Sample, and asked once per link (area hell-perf-1)
+
+**Case.** SolidCraft round 16, hell.sc Fillet5 (F21): `blend_with` Radius(6.1) on three NURBS edges of a 45/108/61 body under `Proofs::Sample`, budget 2^30. It took 30.6 s in SolidCraft (615G instructions:u op-only here) against the pin's 281 ms. The result is 48/116/66, V 106717.807241 (the pin's 48 faces, V 106717.80759).
+
+**Cause.** 98% of the time is `trace::planes_may_fold`'s certified zero search for `κ r = 1` on edge 138: 806 knots, with `κ r` near 1 along most of its run, so each search refines thousands of pieces (6.3-11 s each). It was asked four times, and three of those were the same search (a later start of the same link: over [-12.579, 41.629], r 6.612206, tol 5e-6). The other two edges take about 2 ms.
+
+**Pin.** `curve::global_property_analysis` / `b_spline_curve` `global_property_analysis_run`: per Bezier span, `CurvePropertyGs::local_solve_branch_with_note` runs `local_property_analysis` (a `LocalSolve1d` Newton, desired accuracy EFF_ZERO_SQ, acceptable accuracy the caller's tolerance) from guesses at 0.5, 0, 1, 0.25 and 0.75 of the span. If the middle guess finds nothing it skips the span, and three guesses that are zeros themselves make a Range solution.
+
+**Fix.**
+- `scx-curve` `Curve::property_zeros_sampled` is the pin's local solve over the certified search's pieces. It takes the same five guesses and the same skip and Range rules. A sign change between neighbouring guesses is halved to the floats, so a crossing the Newton step jumps over is still found.
+- `scx-blend` `planes_may_fold` forks on the run's `SampledTrace` mark. The Sample arm (a run traced sampled, `pieces` false) calls `property_zeros_sampled`. Prove and Defer keep `property_zeros`.
+- In every mode, the trace's `Crossings` memo (per `trace_links`, keyed by edge, range, end, r, tol and arm) answers a repeated search from the first one. Exhausted and Stopped results are not kept.
+- This is part of `SampledTrace`'s (199) one fork, its sampled arm chosen from the run's mark as PF3872's Newton knots are. Site-lint L1 allows one fork per site, so a separate ledger site would need a new kind. The kind's doc (and docs/05's ledger entry) records it, with proof owed: the certified κ r = 1 crossings, which the Prove arm has.
+
+**Result.** F21 op-only instructions:u (pinned core, F21 minus load, best of 3):
+
+| mode | main | fix | pin |
+|---|---|---|---|
+| Sample | 615.0G (30.8-52.3 s wall) | 8.73G (0.70 s) | 281 ms |
+| Prove | 153.97G | 153.98G | |
+
+The body is byte-identical to main's under Sample. Under Prove F21 asks no repeated search, so the memo does not fire there. Fillet corpus census (fillets, fillets_bt and fillets_pin_tests progress; 2282 rows) against main under both modes:
+- Prove: the outcome tables are identical.
+- Sample: every route, verdict, owed tag and volume is identical. Work units change in 68 rows, falling 0.03-0.3% in total (2.28M, 3.34M and 14.53M against 2.28M, 3.34M and 14.58M). The 38 Sample failure lines are main's own, unchanged.
+
+**Tests.**
+- `scx-curve` `property_truth::an_ellipses_radius_crossings_sampled_are_the_proved_ones` (new): the ellipse's Radius(1) and Speed(1.5) crossings, sampled against proved and against the closed form, to 1e-12.
+- `scx-curve` `property_truth::sampled_crossings_hold_off_the_guesses_and_three_on_zeros_are_a_stretch` (new): S-cubic plane crossings off the guesses match the proved ones. Zeros at its ends and middle read as the pin's Range, the piece's ends. A line's speed is a stretch, and a line has no radius crossings.
+- The existing `hell_rim_chamfer` F20/F21 tests and the `trace::tests` pass.
