@@ -182,8 +182,9 @@ fn a_corner_of_45_degrees_loses_a_sixth_of_its_determinant() {
 }
 
 /// `vertex_chamfer.rs::what_is_not_a_plain_corner_is_refused`: distances not above 0 or not
-/// finite, one as long as its edge, a vertex twice, and two corners whose cuts meet on the
-/// 10 long edge between them (5 + 5) are refused; 4.9 + 4.9 builds, taking `2 * 4.9 / 6`.
+/// finite, one longer than its edge, a vertex twice, and two corners whose cuts overlap on
+/// the 10 long edge between them (5.1 + 5.1) are refused; 5 + 5 meets at the edge's middle and
+/// builds, as does 4.9 + 4.9 (the pin's #32097 moved both bounds from "reaches" to "exceeds").
 #[test]
 fn what_is_not_a_plain_corner_is_refused() {
     let b = the_block();
@@ -196,12 +197,21 @@ fn what_is_not_a_plain_corner_is_refused() {
             "{d:?}: {e:?}"
         );
     }
-    let e = refused(&[o], [10.0, 1.0, 1.0]);
+    let e = refused(&[o], [10.1, 1.0, 1.0]);
     assert!(matches!(e, VertexChamferRefusal::TooLong { .. }), "{e:?}");
     let e = refused(&[o, o], [1.0; 3]);
     assert!(matches!(e, VertexChamferRefusal::Twice { .. }), "{e:?}");
-    let e = refused(&[o, [10.0, 0.0, 0.0]], [5.0, 1.0, 1.0]);
+    let e = refused(&[o, [10.0, 0.0, 0.0]], [5.1, 1.0, 1.0]);
     assert!(matches!(e, VertexChamferRefusal::Overlap { .. }), "{e:?}");
+    let meeting = chamfered(&b, &[o, [10.0, 0.0, 0.0]], [5.0, 1.0, 1.0]).unwrap();
+    sound("two corners meeting on one edge", &meeting);
+    close(
+        vol(&b) - vol(&meeting),
+        2.0 * 5.0 / 6.0,
+        "two corners meeting on an edge",
+    );
+    let at = cuts(&b, &[o, [10.0, 0.0, 0.0]], [5.0, 1.0, 1.0]).unwrap();
+    assert_eq!(chamfer_areas(&meeting, &at).len(), 2);
     let both = chamfered(&b, &[o, [10.0, 0.0, 0.0]], [4.9, 1.0, 1.0]).unwrap();
     sound("two corners on one edge", &both);
     close(
@@ -247,4 +257,39 @@ fn a_convex_corner_of_a_large_body_loses_exactly_d_cubed_over_six() {
         chamfer_areas(&made, &cuts(&plate, &[[0.0; 3]], [1.0; 3]).unwrap()).len(),
         1
     );
+}
+
+/// The pin's `issue_32077_distance_equal_to_edge_length_cuts_the_corner_to_its_far_vertex`
+/// (#32097): a distance equal to its edge's length puts the cut through the edge's far vertex
+/// and takes the whole tetrahedron `d1 d2 d3 / 6`, one sound solid. A 60 x 40 x 25 block cut at
+/// its top far corner by 6, 4 and 25 (the whole height) loses 100; the 10 x 20 x 30 block cut
+/// at the origin by its three edges' lengths loses 1000; a cube of 10 with all eight corners
+/// cut by 5 is the cuboctahedron, 1000 * 5 / 6.
+#[test]
+fn a_distance_equal_to_its_edge_cuts_to_the_far_vertex() {
+    let b = block([0.0; 3], [60.0, 40.0, 25.0]);
+    let made = chamfered(&b, &[[60.0, 40.0, 25.0]], [6.0, 4.0, 25.0]).unwrap();
+    sound("one full edge", &made);
+    close(vol(&b) - vol(&made), 100.0, "one full edge");
+    let b = the_block();
+    let made = chamfered(&b, &[[0.0; 3]], [10.0, 20.0, 30.0]).unwrap();
+    sound("three full edges", &made);
+    close(
+        vol(&b) - vol(&made),
+        10.0 * 20.0 * 30.0 / 6.0,
+        "three full edges",
+    );
+    let cube = block([0.0; 3], [10.0; 3]);
+    let mut all = Vec::new();
+    for x in [0.0, 10.0] {
+        for y in [0.0, 10.0] {
+            for z in [0.0, 10.0] {
+                all.push([x, y, z]);
+            }
+        }
+    }
+    let made = chamfered(&cube, &all, [5.0; 3]).unwrap();
+    sound("cuboctahedron", &made);
+    close(vol(&made), 1000.0 * 5.0 / 6.0, "cuboctahedron");
+    assert_eq!(made.faces().count(), 14);
 }

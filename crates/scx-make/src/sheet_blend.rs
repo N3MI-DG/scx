@@ -47,7 +47,8 @@ pub use edges::{BlendSide, EdgeBlend, Seam, SeamGap, blend_edges};
 pub use error::{SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported};
 pub use fillet::{Contact, Fillet, FilletSheets, Round, fillet_sheets};
 pub use frames::{
-    open_section_turns, point_frames, section_frames, section_frames_across, section_frames_outward,
+    open_section_turns, point_frames, section_frames, section_frames_across,
+    section_frames_outward, section_positions,
 };
 
 #[cfg(test)]

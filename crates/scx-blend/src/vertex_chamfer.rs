@@ -119,7 +119,8 @@ pub enum VertexChamferRefusal {
         /// The distance.
         value: f64,
     },
-    /// A distance reaches the end of its edge.
+    /// A distance is longer than its edge (a distance equal to it, to rounding, cuts at the
+    /// edge's far vertex, pin #32097).
     TooLong {
         /// The vertex.
         at: Point3,
@@ -133,7 +134,8 @@ pub enum VertexChamferRefusal {
         /// The vertex.
         at: Point3,
     },
-    /// Two corners' cuts meet on the edge between them.
+    /// Two corners' cuts overlap on the edge between them (cuts that meet at one point are
+    /// kept, pin #32097).
     Overlap {
         /// The two vertices.
         at: [Point3; 2],
@@ -181,7 +183,7 @@ impl fmt::Display for VertexChamferRefusal {
                 length,
             } => write!(
                 f,
-                "the distance {distance} reaches the end of an edge at the vertex at {} \
+                "the distance {distance} is longer than an edge at the vertex at {} \
                  ({length} long)",
                 At(*at)
             ),
@@ -196,8 +198,8 @@ impl fmt::Display for VertexChamferRefusal {
                 length,
             } => write!(
                 f,
-                "the cuts at the vertices at {} and {} meet on the edge between them \
-                 ({d} + {e} reaches its length {length})",
+                "the cuts at the vertices at {} and {} overlap on the edge between them \
+                 ({d} + {e} is more than its length {length})",
                 At(*p),
                 At(*q)
             ),
@@ -287,6 +289,23 @@ fn side(a: Point3, b: Point3, c: Point3, inside: Point3) -> Option<(UnitVec3, f6
     Some((n, n.dot(a.to_vec())))
 }
 
+/// The rounding slack of a distance compared with the length `a.distance(b)` of the edge from
+/// `a` to `b` (the pin's `length_round_tol`, #32097, with its constants: 64 ulps of the
+/// coordinates' size along the edge's own direction, at most 1e-7 of the length). Each
+/// coordinate's size counts only as far as the edge runs along its axis, so a large coordinate
+/// across the edge (x = 1e8 on an edge along Z) does not widen it.
+fn length_round_tol(a: Point3, b: Point3, length: f64) -> f64 {
+    if length <= 0.0 {
+        return 0.0;
+    }
+    let d = b - a;
+    let along = d.x.abs() * a.x.abs().max(b.x.abs())
+        + d.y.abs() * a.y.abs().max(b.y.abs())
+        + d.z.abs() * a.z.abs().max(b.z.abs());
+    let scale = (along / length).max(length);
+    (64.0 * f64::EPSILON * scale).min(1e-7 * length)
+}
+
 /// One corner's cut, the distances already checked.
 fn cut(c: &VertexCorner) -> Result<VertexCut, VertexChamferRefusal> {
     let at = c.at;
@@ -308,14 +327,19 @@ fn cut(c: &VertexCorner) -> Result<VertexCut, VertexChamferRefusal> {
     let mut points = [at; 3];
     for (slot, (far, d)) in points.iter_mut().zip([(pa, d0), (pb, d1), (pk, d2)]) {
         let length = far.distance(at);
-        if d >= length {
+        if d > length + length_round_tol(at, far, length) {
             return Err(VertexChamferRefusal::TooLong {
                 at,
                 distance: d,
                 length,
             });
         }
-        *slot = at + (far - at) * (d / length);
+        // A distance of the whole edge, to rounding, cuts at the far vertex itself.
+        *slot = if d >= length {
+            far
+        } else {
+            at + (far - at) * (d / length)
+        };
     }
     let [p0, p1, p2] = points;
     let det = (p0 - at).dot((p1 - at).cross(p2 - at));
@@ -358,8 +382,8 @@ fn cut(c: &VertexCorner) -> Result<VertexCut, VertexChamferRefusal> {
 }
 
 /// The cut of each corner of `corners`, in order. Two corners on the two ends of one edge are
-/// refused where their distances along it reach each other (their sum is the edge's length or
-/// more).
+/// refused where their distances along it overlap (their sum is more than the edge's length,
+/// past rounding); cuts that meet at one point are kept (pin #32097).
 ///
 /// # Errors
 ///
@@ -392,7 +416,7 @@ pub fn corner_cuts(corners: &[VertexCorner]) -> Result<Vec<VertexCut>, VertexCha
                     continue;
                 };
                 let length = c.at.distance(theirs.at);
-                if mine + other >= length {
+                if mine + other > length + length_round_tol(c.at, theirs.at, length) {
                     return Err(VertexChamferRefusal::Overlap {
                         at: [theirs.at, c.at],
                         distances: [other, mine],
