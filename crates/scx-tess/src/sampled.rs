@@ -30,20 +30,20 @@ use scx_brep::Brep;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::fmath::hypot;
-use scx_num::hash::FixedState;
 use scx_num::jet::SurfaceJet;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::Surface;
+use scx_surface::{Surface, SurfaceJets};
 use scx_tess_model::{EdgePolyline, FaceIndex};
 
 use crate::cap::to_segment;
 use crate::curved::{Corners, middle};
 use crate::error::TessError;
 use crate::face::{Capture, plan_run};
+use crate::memo::WordState;
 use crate::{Mesh, PlanStats, TessSpec};
 
 /// How a mesh's NURBS and procedural faces are held to the chord.
@@ -427,7 +427,7 @@ pub(crate) struct Reads<'a> {
     axis: ParamAxis,
     ys: [f64; ACROSS as usize],
     /// The points read, by the parameter's bits and the iso-line.
-    points: HashMap<(u64, usize), Point3>,
+    points: HashMap<(u64, usize), Point3, WordState>,
 }
 
 impl<'a> Reads<'a> {
@@ -440,7 +440,7 @@ impl<'a> Reads<'a> {
             surface,
             axis,
             ys,
-            points: HashMap::new(),
+            points: HashMap::default(),
         }
     }
 
@@ -673,16 +673,33 @@ pub(crate) struct Sag {
 /// unread (its ends' gaps are read).
 #[cfg(test)]
 pub(crate) fn sag(surface: &Surface, t: &Corners) -> Option<Sag> {
-    sag_read(surface, t, None, None)
+    sag_read(surface, t, None, None, None)
 }
 
 /// The readings of the sides inside a face, each by its ends ([`side_key`]): a side is read
 /// once for the two triangles on it, and again by none while its ends stay (PF4133).
-pub(crate) type Sides = Mutex<HashMap<[u64; 10], Option<(f64, f64)>, FixedState>>;
+pub(crate) type Sides = Mutex<HashMap<[u64; 10], Option<(f64, f64)>, WordState>>;
+
+/// A face's jets read through one [`SurfaceJets`]: a NURBS face's basis in each direction is
+/// computed once per parameter, and every jet is [`Surface::jet`]'s bit for bit (PF4162: a
+/// sampled grid's sides lie along its lattice lines, so most of its readings share their `u` or
+/// their `v` with others).
+pub(crate) type Jets<'s> = Mutex<SurfaceJets<'s, 1>>;
+
+/// `surface`'s jet at `q` from above, through `jets` where given.
+pub(crate) fn jet_at(surface: &Surface, jets: Option<&Jets<'_>>, q: Point2) -> SurfaceJet<Vec3, 1> {
+    match jets {
+        Some(j) => j
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .jet(q, [Approach::Above; 2]),
+        None => surface.jet::<1>(q, [Approach::Above; 2]),
+    }
+}
 
 /// [`sag`], with the surface's jet at the triangle's middle where the caller has read it
 /// (`middle`, at [`middle`] of its corners from both sides above), and each inner side's
-/// readings kept in `kept`.
+/// readings kept in `kept`, each jet read through `jets` where given ([`jet_at`]).
 ///
 /// **A side read once** (the pin's `mesher::sag::refine` keeps each side's sag, `sag_of`). A
 /// side's readings are its ends' alone (their `uv`, poles, the surface's points and the mesh's
@@ -695,6 +712,7 @@ pub(crate) fn sag_read(
     t: &Corners,
     middle_jet: Option<&SurfaceJet<Vec3, 1>>,
     kept: Option<&Sides>,
+    jets: Option<&Jets<'_>>,
 ) -> Option<Sag> {
     let on = t.on.unwrap_or(t.at);
     let moved = on != t.at;
@@ -712,7 +730,13 @@ pub(crate) fn sag_read(
     let x = |[a, b, c]: [Point3; 3]| a + ((b - a) + (c - a)) / 3.0;
     let (bend, shown) = match middle_jet {
         Some(jet) => off_jet(jet, x(on), moved.then(|| x(t.at)))?,
-        None => off_both(surface, middle(t.uv, t.pole), x(on), moved.then(|| x(t.at)))?,
+        None => off_both(
+            surface,
+            jets,
+            middle(t.uv, t.pole),
+            x(on),
+            moved.then(|| x(t.at)),
+        )?,
     };
     most.bend = most.bend.max(bend);
     most.shown = most.shown.max(shown.unwrap_or(bend));
@@ -733,7 +757,7 @@ pub(crate) fn sag_read(
             let (ox, oy) = ends(on);
             if moved && (x != ox || y != oy) {
                 let q = along(p, q, on_x, on_y, 0.5);
-                if let Some((d, _)) = off_both(surface, q, x + (y - x) * 0.5, None) {
+                if let Some((d, _)) = off_both(surface, jets, q, x + (y - x) * 0.5, None) {
                     rims = rims.max(d);
                 }
             }
@@ -762,14 +786,14 @@ pub(crate) fn sag_read(
                     .get(&key)
                     .copied();
                 known.unwrap_or_else(|| {
-                    let r = side_sag(surface, a, b);
+                    let r = side_sag(surface, jets, a, b);
                     kept.lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .insert(key, r);
                     r
                 })
             }
-            None => side_sag(surface, a, b),
+            None => side_sag(surface, jets, a, b),
         }?;
         most.bend = most.bend.max(bend);
         most.shown = most.shown.max(shown);
@@ -811,14 +835,14 @@ fn side_key(a: &End, b: &End) -> [u64; 10] {
 /// there, read at [`SIDE_AT`] along it from the end of the lesser key ([`side_key`]), so the
 /// side reads the same whichever triangle asks. The sag shown is the bend's reading where
 /// neither end's mesh point is off the surface's.
-fn side_sag(surface: &Surface, a: End, b: End) -> Option<(f64, f64)> {
+fn side_sag(surface: &Surface, jets: Option<&Jets<'_>>, a: End, b: End) -> Option<(f64, f64)> {
     let (a, b) = if a.bits() <= b.bits() { (a, b) } else { (b, a) };
     let off = a.on != a.at || b.on != b.at;
     let (mut bend, mut shown) = (0.0_f64, 0.0_f64);
     for f in SIDE_AT {
         let q = along(a.uv, b.uv, a.pole, b.pole, f);
         let x = a.on + (b.on - a.on) * f;
-        let (d, s) = off_both(surface, q, x, off.then(|| a.at + (b.at - a.at) * f))?;
+        let (d, s) = off_both(surface, jets, q, x, off.then(|| a.at + (b.at - a.at) * f))?;
         bend = bend.max(d);
         shown = shown.max(s.unwrap_or(d));
     }
@@ -845,17 +869,18 @@ fn along(p: Point2, q: Point2, on_p: bool, on_q: bool, f: f64) -> Point2 {
 /// distance where it has none.
 #[cfg(test)]
 fn off(surface: &Surface, q: Point2, x: Point3) -> Option<f64> {
-    off_both(surface, q, x, None).map(|(d, _)| d)
+    off_both(surface, None, q, x, None).map(|(d, _)| d)
 }
 
-/// [`off`] of `x` and of `y`, the surface read once at `q`.
+/// [`off`] of `x` and of `y`, the surface read once at `q` (through `jets` where given).
 fn off_both(
     surface: &Surface,
+    jets: Option<&Jets<'_>>,
     q: Point2,
     x: Point3,
     y: Option<Point3>,
 ) -> Option<(f64, Option<f64>)> {
-    off_jet(&surface.jet::<1>(q, [Approach::Above; 2]), x, y)
+    off_jet(&jet_at(surface, jets, q), x, y)
 }
 
 /// [`off_both`] at the point whose jet is `jet`.
@@ -1102,11 +1127,11 @@ mod tests {
             Point2::new(0.0, 1.0),
             Point2::new(0.0, 0.0),
         ]);
-        let kept: Sides = Mutex::new(HashMap::with_hasher(FixedState));
-        let with_a = sag_read(&s, &a, None, Some(&kept)).unwrap();
+        let kept: Sides = Mutex::default();
+        let with_a = sag_read(&s, &a, None, Some(&kept), None).unwrap();
         let sides = kept.lock().unwrap().len();
         assert_eq!(sides, 3);
-        let with_b = sag_read(&s, &b, None, Some(&kept)).unwrap();
+        let with_b = sag_read(&s, &b, None, Some(&kept), None).unwrap();
         // Two sides new, the diagonal kept.
         assert_eq!(kept.lock().unwrap().len(), 5);
         for (with, t) in [(with_a, &a), (with_b, &b)] {
@@ -1129,7 +1154,10 @@ mod tests {
             at: s.point(q),
         };
         let (p, q) = (end(Point2::new(0.0, 0.0)), end(Point2::new(1.0, 1.0)));
-        let (pq, qp) = (side_sag(&s, p, q).unwrap(), side_sag(&s, q, p).unwrap());
+        let (pq, qp) = (
+            side_sag(&s, None, p, q).unwrap(),
+            side_sag(&s, None, q, p).unwrap(),
+        );
         assert_eq!(
             (pq.0.to_bits(), pq.1.to_bits()),
             (qp.0.to_bits(), qp.1.to_bits())
@@ -1137,7 +1165,7 @@ mod tests {
         assert!(pq.0 > 0.0);
         // The middle's jet given reads as the jet read at the middle.
         let jet = s.jet::<1>(middle(a.uv, a.pole), [Approach::Above; 2]);
-        let given = sag_read(&s, &a, Some(&jet), None).unwrap();
+        let given = sag_read(&s, &a, Some(&jet), None, None).unwrap();
         let read = sag(&s, &a).unwrap();
         assert_eq!(given.bend.to_bits(), read.bend.to_bits());
         assert_eq!(given.shown.to_bits(), read.shown.to_bits());

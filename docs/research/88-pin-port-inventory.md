@@ -115050,6 +115050,71 @@ Call 24 is now within SolidCraft's 5 s budget, but it still costs 7.3x the pin. 
   against the full table.
 - No test removed.
 
+## PF4162 as built (12-14, display-ladder-3): the display ladder's cut round, scoped as the pin scopes it
+
+PF4133 left call 24 on the PF3866 body at 7.3x the pin. A second whole pass made up about 40% of
+the cost, and the jets made up most of the rest. Four changes cut it in half. Every mesh is the
+same, bit for bit:
+- **Only the cut edges' faces are meshed again** (`parts`, `face::rounds`). The pin's
+  `mesher` re-plans only the faces of edges that took new nodes (its `again`, from `moved`).
+  scx had meshed every face again after each cut round. Now each face's part of a round is
+  recorded: its spans in the mesh and in `Points`, and its notes. After `cut_edges` (which now
+  returns each sample's new index), a face none of whose edges was cut is renumbered and put
+  back instead of meshed again. The argument for this: a face is meshed from its own edges'
+  polylines and its surface alone, and it compares mesh indices only by their order. A cut
+  keeps that order (the vertices, then each edge's samples in order). Three cases always mesh
+  again: a face meshed before all of `Points::unresolved` was known, every face once the mend
+  has run, and every face whose meshing failed in a way that ends the run.
+- **Each direction's basis is read once per parameter** (`sampled::Jets`, through
+  `Surface::jets`). A sampled grid's sides lie along its lattice lines, so most of its side
+  readings share their `u` or their `v`. `SurfaceJets` is `Surface::jet` bit for bit.
+- **First derivatives without the full table** (`scx_nurbs::basis::first_derivs`). `derivs_into`
+  at order 1 takes the same arithmetic as the general loop's k = 1 row, without the per-r
+  scratch rows.
+- **The memo tables hash with a cheaper hasher** (`memo::Words`). It uses one wide multiply per
+  word. `FixedState` takes a `SplitMix64` step per word plus two for an array's lengths, and a
+  ten-word side key paid that on every lookup. These tables are looked up and filled, never
+  walked, so their order never reaches a result.
+
+The jet reads per triangle are unchanged (the middle, plus `SIDE_AT` on each side). Reading
+fewer of them would change which triangles are held. At call 24 the middle never fails, so
+short-circuiting the side reads would save nothing.
+
+**Equal to a whole re-mesh.**
+- A run with a check in place re-meshed every face it put back and compared all of its spans
+  and notes. It covered all of scx-tess's tests (987 faces put back) and found no difference.
+- `parts::tests::faces_kept_between_rounds_mesh_as_meshed_again` keeps that comparison as a
+  test: a frustum shaped to 0.35 rad gives the same plan (mesh and stats, Debug-equal) with
+  parts kept and with none kept, and it checks that parts were kept.
+- On the PF3866 ladder (calls 5-24, Defer and Sample), every call's positions, triangles,
+  normals, face_of, chord bounds, stats and plan hash the same as main's.
+
+Cost, PF3866 body, server-class core (Ryzen), instructions:u less a load-only run (triangles,
+unchanged). Wall times are from a loaded host.
+
+| call | Defer main | Defer now | Sample main | Sample now | pin |
+|---|---|---|---|---|---|
+| 14 | 4.065G (62582) | 2.734G | 3.868G (63152) | 2.525G | 1.896G (54328), 106 ms |
+| 19 | 9.357G (156162) | 6.291G | 9.161G (156702) | 6.085G | 3.253G (111012), 195 ms |
+| 23 | 17.505G (265690) | 11.279G | 17.375G (267060) | 11.109G | 5.737G (207700), 337 ms |
+| 24 | 58.611G (460188), 2.9 s | 28.384G, 1.9 s | 58.212G (461360), 2.9 s | 27.884G | 7.809G (321208), 511 ms |
+
+Every call from 5 to 23 is cheaper, by 3.4-35.6% under Defer and 8.7-36.1% under Sample. Call
+24 is now 3.6x the pin (Defer). What remains:
+- the tensor jets: 15% of call 24, about 5 reads a triangle against the pin's 4;
+- exact predicates and the CDT: about 23%;
+- the refinement itself.
+
+`Prove` is not changed (PF4134).
+
+**Tests.**
+- New: `parts::tests::faces_kept_between_rounds_mesh_as_meshed_again` (described above).
+- New: `memo::tests::keys_one_bit_apart_hash_apart`. Every one-bit change of a four-word key
+  hashes apart. A plain 64-bit multiply failed this test: a flip in a word's top bit cancelled
+  a flip in the next word.
+- New: `basis::tests::first_derivatives_alone_are_the_full_tables_first_row_bit_for_bit`,
+  covering degrees 2 to MAX_DEGREE.
+- No test removed.
 ## PF4165 as built (12-14, mass-refit-1): volume and save no longer fit every sweep net again
 
 **The cause.** A record writer proves that a procedural face reads back to the bit before it writes it: `scx_record::sweep::built` (also used by the revolution and extrusion writers) builds the definition again with `Procedural::new` (for a placed path sweep, `Procedural::placed_path`, which fits the unplaced sweep and maps it) and compares. The mass memo keys a face by its record bytes (`scx_mass::memo`, only drafted walls had their own key, PF1689), so a volume or area paid the same proof. A path sweep's proof is a full `FT7` fit of its net. On the double-helical gear drop (722 faces, 720 path sweep walls, half of them placed) one volume cost 178G instructions and one save 176G; the integrals themselves are under 3G.
