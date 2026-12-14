@@ -3,8 +3,9 @@
 //! cylinder (the pin's slot ends, `solidcore-ops/tests/trim.rs`), onto a sphere and onto a
 //! ring torus, sampled densely: each fitted point within the approximation tolerance of the
 //! exact foot of the source's point at the same parameter, and on the surface. A whole circle
-//! drops to a closed curve that leaves and reaches its seam along one tangent. A curve through
-//! a cylinder's axis and a cone are refused.
+//! drops to a closed curve that leaves and reaches its seam along one tangent. Onto cones
+//! and a horn torus (PF4267), judged against the surface's own inversion. A curve through a
+//! cylinder's axis, one past a cone's apex and a NURBS surface are refused.
 
 #![allow(
     missing_docs,
@@ -17,10 +18,13 @@
 )]
 
 use core::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
@@ -57,7 +61,19 @@ fn circle(o: Point3, axis: Vec3, r: f64) -> Curve {
 }
 
 fn fit(c: &Curve, e: Extent1d, s: &Surface) -> Result<Projected, DropFitError> {
-    fit_drop(c, e, s, res(), &mut Budget::unlimited(), &Stop::new())
+    fit_drop(
+        c,
+        e,
+        s,
+        res(),
+        Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map(|(d, deferred)| {
+        assert_eq!(deferred, None, "proved under Prove");
+        d
+    })
 }
 
 /// The largest distance, over 2001 even parameters of `e`, between the fit's point and
@@ -157,22 +173,103 @@ fn a_line_drops_onto_a_ring_torus_on_its_meridians() {
     }
 }
 
-/// A circle through the cylinder's axis has no single foot there; a cone takes no fit here.
+/// A circle through the cylinder's axis has no single foot there; a NURBS surface (the cone's
+/// own image) takes no fit here.
 #[test]
-fn a_curve_through_the_axis_and_a_cone_are_refused() {
+fn a_curve_through_the_axis_and_a_nurbs_surface_are_refused() {
     let s = Surface::Cylinder(Cylinder::new(world(), mm(10.0), Sense::Forward).unwrap());
     let through = circle(p(3.0, 0.0, 5.0), Vec3::new(0.0, 1.0, 0.0), 3.0);
     assert_eq!(
         fit(&through, ext(0.0, TAU), &s),
         Err(DropFitError::NoSingleFoot)
     );
-    let cone = Surface::Cone(Cone::new(world(), mm(4.0), 0.3, Sense::Forward).unwrap());
+    let cone = Cone::new(world(), mm(4.0), 0.3, Sense::Forward).unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 20.0).unwrap();
+    let nurbs = Surface::Nurbs(Arc::new(cone.to_nurbs(&over).unwrap()));
     let c = circle(p(0.0, 20.0, 5.0), Vec3::new(0.0, -1.0, 0.0), 3.0);
     assert_eq!(
-        fit(&c, ext(0.0, PI), &cone),
+        fit(&c, ext(0.0, PI), &nurbs),
         Err(DropFitError::NoFitter {
             curve: CurveKind::Circle,
-            surface: SurfaceKind::Cone
+            surface: SurfaceKind::Nurbs
         })
     );
+}
+
+/// The foot of `q` on `s` by the surface's own closed-form inversion (each kind's
+/// `closest`), the oracle the fit is judged against.
+fn inverted(s: &Surface) -> impl Fn(Point3) -> Point3 + '_ {
+    move |q: Point3| {
+        let at = s
+            .invert(q, None, None, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .foot()
+            .at;
+        s.point(at)
+    }
+}
+
+/// PF4267: the pin drops a curve onto a cone by its march (`DropAndTrimCurve`); here the
+/// cone's foot is closed. A half circle and a skew line (the pin probe's, onto its
+/// `make_cone(0, 10, 4, 10)` wall) dropped onto cones opening up and narrowing: within the
+/// approximation tolerance of the cone's own inversion at every sampled parameter, and on
+/// the cone (`abs(rho - (r + k z)) cos(a)`, its distance from the cone, within the tolerance).
+#[test]
+fn curves_drop_onto_a_cone_within_the_approximation_tolerance() {
+    let aim = res().approx().mm();
+    for (r, angle) in [(4.0, 0.3), (10.0, -0.6f64.atan())] {
+        let cone = Cone::new(world(), mm(r), angle, Sense::Forward).unwrap();
+        let k = cone.slope();
+        let s = Surface::Cone(cone);
+        let curves = [
+            (
+                circle(p(0.0, 20.0, 5.0), Vec3::new(0.0, -1.0, 0.0), 3.0),
+                ext(0.0, PI),
+            ),
+            (
+                Line::new(p(12.0, -4.0, 2.0), Vec3::new(0.0, 8.0, 6.0))
+                    .unwrap()
+                    .into(),
+                ext(0.0, 1.0),
+            ),
+        ];
+        for (c, e) in curves {
+            let dropped = fit(&c, e, &s).unwrap();
+            let gap = worst(&c, e, &dropped, inverted(&s));
+            assert!(gap <= aim, "r {r} k {k}: {gap}");
+            for i in 0..=200 {
+                let q = dropped
+                    .curve
+                    .point(e.min() + e.length() * f64::from(i) / 200.0);
+                let off = (q.x.hypot(q.y) - (r + k * q.z)).abs() / k.hypot(1.0);
+                assert!(off <= aim, "{i}: {off}");
+            }
+        }
+    }
+}
+
+/// Where a cone's foot is its apex (a point past the line through the apex square to the
+/// generator), the drop is not a curve: a curve through that region is refused, as one
+/// through the axis.
+#[test]
+fn a_curve_past_a_cones_apex_is_refused() {
+    // apex at z = -10 (radius 4, slope 0.4); the line runs below it, off the axis
+    let s = Surface::Cone(Cone::new(world(), mm(4.0), 0.4f64.atan(), Sense::Forward).unwrap());
+    let c: Curve = Line::new(p(1.0, -5.0, -20.0), Vec3::new(0.0, 10.0, 0.0))
+        .unwrap()
+        .into();
+    assert_eq!(fit(&c, ext(0.0, 1.0), &s), Err(DropFitError::NoSingleFoot));
+}
+
+/// A horn torus (both radii 5) takes the near meridian circle's foot, as a ring torus does:
+/// a line beside it drops within the tolerance of the torus's own inversion.
+#[test]
+fn a_line_drops_onto_a_horn_torus() {
+    let s = Surface::Torus(Torus::horn(world(), mm(5.0), Sense::Forward).unwrap());
+    let c: Curve = Line::new(p(-6.0, 7.0, 3.0), Vec3::new(14.0, 2.0, -1.0))
+        .unwrap()
+        .into();
+    let e = ext(0.0, 1.0);
+    let dropped = fit(&c, e, &s).unwrap();
+    assert!(worst(&c, e, &dropped, inverted(&s)) <= res().approx().mm());
 }
