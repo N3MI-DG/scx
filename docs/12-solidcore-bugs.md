@@ -95,6 +95,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`offset-in-past-profile-no-effect`](#offset-in-past-profile-no-effect): a revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.
 - [`coons-spline-fold-missed-by-grid`](#coons-spline-fold-missed-by-grid): a control-net edit of a shallow dart-shaped plane face builds a folded face; raising its reflex corner gives a negative volume.
 - [`sheet-sweep-drops-leg-along-path`](#sheet-sweep-drops-leg-along-path): an L-shaped chain swept along a straight spline, in a plane a hair off holding the path, comes back as the band of one leg: the other leg, along the path, is dropped with no error.
+- [`d-bar-on-bend-axis-short`](#d-bar-on-bend-axis-short): a bar whose inner edge lies on the axis of the D's half turn is refused, or built about 3 short of the swept set.
 - [`tilted-touch-cut-fails-check`](#tilted-touch-cut-fails-check): a hole tilted a ten-millionth of a radian into a block's side, where untilted it would touch the side along a line, cuts the block into a body that fails solidcore's own check.
 - [`strip-corner-intersect-wrong-volume`](#strip-corner-intersect-wrong-volume): a box intersected with a triangular prism, the box's side a strip 1.5e-5 to 1.8e-5 wide, gives a body 10% too big.
 - [`pins-beside-block-union-turned-frame-wrong`](#pins-beside-block-union-turned-frame-wrong): two touching pins, a block 5e-6 beside one of them and the block they stand in, united, give a negative volume, a refusal or a volume 2.5e-3 off when the scene is turned in space, and fail solidcore's own check unturned.
@@ -3585,6 +3586,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (1dd23931a8, release): builds without a refusal, but 75.8 at 290, 78.2 at 295 and 81.0 at 300 (about 76 to 81 over 290 to 300).
 - scx: builds at the truth, Full clean, the corners named by `CornerNotMitred`.
 - Evidence: research 88, "PF3954 as built (area-sweep-295-1)".
+
+### `d-bar-on-bend-axis-short`
+
+**A pin bug (the sweep mitre): a bar whose inner edge lies on the axis of the D's half turn is refused or built well short of the swept set.**
+
+- Input: the D (a semicircle of radius 2 about `(2, 0, 0)` from the origin to `(4, 0, 0)` about `+y`, on legs of 0, 1 or 6 down, closed by the straight base), the bar `[-w, w]` 1 high swept round it, `w` = 2 and `2 +- 1e-9`, `2 +- 1e-6`, forward and back.
+- Truth: Pappus, the bar's area times the path's length, `2 w (4 + 2 legs) + 4 pi w` (41.133, 49.133, 89.133 at `w = 2`); the swept-set polygon union of the sweep-review harness agrees to 5e-6.
+- solidcore (1dd23931a8, release probe of `kernel-solidcore::sweep`): most inputs refused, "SMLib's result is not a closed solid"; the rest built short: 46.004 for legs 1 (`2 +- 1e-9`, `2 + 1e-6`), 86.004 for legs 6 (`2 + 1e-6`), 19.493 for legs 0 (`2 +- 1e-9`, forward).
+- scx: refused `TightArc` at the bend, up front (bars within the corner band of the axis); `w = 2 +- 1e-3` builds at the truth.
+- Evidence: research 88, "PF3460 as built".
+- Seen: pin 1dd23931a8.
 
 ### `step-bspline-pcurve-on-spline-refused`
 
