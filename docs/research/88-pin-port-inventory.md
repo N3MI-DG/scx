@@ -116530,3 +116530,50 @@ refuses `thinner_than_resolution` on main refuses the same at 3.17M against 2.92
 the first round's `contact` rim keep (unchanged here); the round-the-tube held union 7.50M against
 the first round's 4.98M refusal (main built it apart at 53.3M); none elsewhere. pin-shape: none.
 solidcore bugs: none.
+
+## PF3553 warnings round as built (12-14, seam-subres-fix-2): the lens the torus's touch reading leaves out is named
+
+The fix round met the outcome bar but not the warning bar: 48 intersections and 2 subtractions
+(the touch clipped off the block's face, `1e-3`..`8e-3` beside at `1e-7`..`9e-6`) gave the same
+body as main and lost main's `FeatureRemoved`, and subtractions with the touch on or just past
+the rim (`0`, `1e-5` round the tube) lost it too, where main built them with Full findings. The
+first round's touch reading (`scx-ssi` reads a plane cutting the torus's outer half under the
+resolution as one touch at the deepest point) left the lens out with nothing naming it: an
+intersection's lens was named only where the touch survived on both faces, a subtraction's dimple
+never (the PF4173 class, which main shares for balls).
+
+**What changed** (`scx-boolean`).
+- `weld::clipped_dip` (shared by the union's refusal, `clipped_torus_touch`, and the new reading):
+  the deepest point of a plane-torus pair whose touch is clipped off the plane face, its depth and
+  rounding. `weld::Neck` holds the neck's two closed-form bounds (the ball's, and the core-arc
+  tube's for line rims) and whether a rim reaches it; `torus_neck` keeps the union's refusal on it.
+- `weld::clipped_torus_lens`: where such a touch is clipped off, by the closed forms (the pair
+  answered empty) or by stage 4's place reading (the touch on or just past the face's rim, the
+  closed forms' clip within reach), and the lens past what the operands cannot tell apart (the
+  feet's rounding plus the faces' accuracies, not the union weld's reach) still reaches into the
+  plane face (a rim within its own neck, `deep` = depth + rounding + accuracies), the deepest point
+  is kept in `FaceFace::clipped`. The lens is convex, so with its middle off the face it meets the
+  face only across a rim.
+- `removed::lenses` reads `FaceFace::clipped` as it reads touches, and a plane-torus touch is a
+  dent like PF4035's leaning cylinders: a selection keeping one side of the lens and not the other
+  (a subtraction) fills it, named `FeatureRemoved { Closed }` with a `Removed` record; an
+  intersection drops it (`Opened`), as for a touch on the face. Unions are unchanged (held or
+  refused before).
+
+**Grid** (zz_ssfix, 3360 rows, against main a5af26fd0f): 0 rows lose a warning main gave except
+unions main built (with Full findings, or two solids silent) that the fix round refuses
+`thinner_than_resolution` (reviewed). Every torus subtraction and intersection now warns exactly
+where the lens truly reaches the face (closed form: `off <= 0`, or `off < sqrt(2 R d)` with `R`
+5.5 along the parallel, 1.5 round the tube): 1116 of the 1120 rows agree, all but `3e-3` round the
+tube at `3e-6`, where the lens's edge stands `1.5e-9` short of the rim and the bound (`d / s` past
+it) names it (4 rows). zz_seamrev and zz_ssr part A against the fix round: no outcome or volume
+moved; 15 and 36 subtraction rows gain the warning.
+
+Widens PF4173 for the torus only: torus subtractions (touch on the face, clipped off it, at the
+rim) are named; ball subtractions and ball clipped touches are not (unchanged, PF4173).
+
+Check lines: sampled: none (closed forms). retries: none. slow-downs: a few closed-form lengths
+per plane-torus pair answered empty or with a touch left off the faces, for every selection (the
+fix round ran them for unions only), and a rim walk where it overlaps under the resolution; the
+lens record's feet and curvatures for torus subtractions (cost table in the hand-back).
+pin-shape: none. solidcore bugs: none.
