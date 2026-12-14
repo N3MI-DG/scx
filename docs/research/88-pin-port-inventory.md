@@ -119841,3 +119841,30 @@ The check's open search at the apex was the 35.8G saved. The op does not reach t
 
 - retries: none. slow-downs: none measured (the op is unchanged; the check is 30% cheaper); work added: one definition enclosure per point or piece whose enclosure leaves a padded net's box, only on in-volume surfaces. sampled: none. pin-shape: none. solidcore bugs: none.
 - Mapping: `exact_pieces::eval_offset_allow_ext_oob` -> `scx_surface::gap::nurbs::PcurveOnNurbs::past_box` (partial: the in-volume definition past the box; an offset's extension net is not read); `exact_pieces::eval_offset_on_net` -> `scx_surface::gap::pcurve_edge_gap` (replaced; the clamp branch not ported, not a proof).
+## ph2-tess port slice 1 as built (12-06): the Sample arm of an edge's curve samples
+
+Phase 2 sample port, tessellation family (coord's ph2-tess list). The pin draws a curve with no face (`solidcore_tess::curve::curve_points`) by bisecting it until the sag measured at each segment's quarter points holds the chord (`mesher::edges::bisect`), with no enclosure of the curve. scx's `sample_edge_curve` (PF2886) had only the proved count, whose NURBS enclosures cost seconds on a long lofted rim (SD354).
+
+**Built.** `scx_tess::sample_edge_curve(edge, spec, proofs, budget, stop)` takes the mode. Under `Proofs::Sample` a NURBS curve goes through `edge::bisected`, the display plan's existing Sample arm of the edge chord (PF3519), so no new sampling code; lines and conics keep their closed forms; Prove and Defer are unchanged, bit for bit. `EdgeSamples::owed()` names `Owed::SampledEdgeChord` on sampled samples (their `chord()` is the largest sag measured, not a bound); it is `None` everywhere else. `sample_edge_for` takes how its NURBS curve is held (`Quality`) as an argument instead of reading it from the grids, so the curve-only call can choose it; the plan passes its grids' as before. The mode is read in `sample_edge_curve` (a second MODE_READERS listing beside `display_plan`'s, both on the pending site SampledEdgeChord 202; PF3773 forks them).
+
+**Callers.** Only callers of `sample_edge_curve` that pass `Proofs::Sample` reach the arm (none in scx today; SolidCraft's edge-name and save-stamp sampling once it passes its mode). The default is unchanged.
+
+**Mapping.**
+- `solidcore_tess::curve::curve_points -> scx_tess::edge::sample_edge_curve (partial: prove+sample, Sample arm pending; a free curve with no edge still has no entry, PF3497)`
+- `solidcore::curve::curve::p1::Curve::tessellate_base -> (no display port: kernel-internal curve sampling for trimming_tools, face p3, brep p1, each replaced in its own op)`
+- `solidcore::curve::curve::p1::Curve::approximate_curve -> (not tessellation: a curve fit, PT46; dropped from this family)`
+- `solidcore::surface::surface::p9::Surface::find_splits_at_depth`, `SurfaceCache::subdivide_by_block`, `SurfaceCache::test_against_tolerances -> (not this family: the SmSurfaceCache tree is the pin's subdivision tree for surface intersection, ray fire and blend, not its display mesh; any sampled gap there belongs to the intersection families)`
+
+**Cost** (instructions:u, one pinned core, least of 3, scx release profile, op = run less the loft-only run; SolidCraft's 28-section fuselage, scx loft 3 faces / 3 edges, `MeshTolerance::display_of(1045.79)`, all edges):
+
+| | op | segments |
+|---|---|---|
+| Prove (= main's path) | 4,905.7M | 123 |
+| Sample (this slice) | 0.560M | 127 |
+| pin `curve_points`, its loft of the same Bezier sections (54 faces, 156 edges) | 12.03M | |
+
+**Rows.** SD354: improved under Sample (4.906G -> 0.56M, the pin 12.0M for its 156 edges); Prove/Defer untouched, so the row stays open for those modes. PF3497, PF3773, PF3628, PF1539, SD286: untouched.
+
+**Tests.** scx-tess `nurbs.rs` `curve_samples_under_sample_bisect_a_nurbs_edge_and_say_so` (lofted fuselage at two specs and the bumped block: NURBS edges owe SampledEdgeChord, points on the curve in order, closed edges at least four segments, the curve read 32 times per segment stays within the chord; other kinds and Defer equal Prove bit for bit). The pin's `curve_points` tests: `a_curves_points_stay_within_the_tolerance_and_end_on_its_ends` and the closed-curve four-segment start are covered by this test and PF2886's; `a_straight_spline_is_one_chord_and_a_bad_interval_is_refused` and the closed periodic B-spline test stay not portable until a free-curve entry exists (PF3497; test-gaps line from PF2886). Removed: none.
+
+- retries: none. slow-downs: none (Prove/Defer paths unchanged; Sample is new and faster). sampled: `scx-tess/src/edge.rs` `sample_edge_curve` -> `bisected`, Owed::SampledEdgeChord (202), pending (the Prove arm is the existing proved count; a fork is PF3773). pin-shape: none. solidcore bugs: none.
