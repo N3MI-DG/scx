@@ -119310,3 +119310,52 @@ The pin refuses up to `1.4e-5` ("SMLib's result is not a closed solid") and buil
 retries: none. slow-downs: one planar difference per side past the axis past a half turn (`covered`). at_poles reads at most 143 pairs on the census (cap 3,392). The table shows the built cases cheaper than main's refusals and under the pin. sampled: none added in code; the wedge route reaches the existing `NurbsEdgeFoot` sampled site (warned) on 52 rows main built certified. solidcore bugs: none new (the pin refuses the small offsets, and its volumes are right where it builds). pin-shape: none.
 
 Found on the way: PF4225 (scx-surface `nurbs_hits` `Search::at_pole` clamps a loose reach stretch to `ts`, so two pole stretches join into a false overlap). It is not needed now, since the along-axis route takes these lines.
+
+## PF3544 fix round (12-14, area-bend-past-1): the far side past a half turn turns whole
+
+Review of PF3544 (bend-past-review-1) found three things.
+- **F1.** Every case main built certified past a half turn came out Sampled (two `NurbsEdgeFoot` feet from the wedge route).
+- **F2.** The pole band of `axis_touch` could take a crossing of the meridians for the touch.
+- **F3.** `across_axis` labelled a line along the axis that meets a cone's apex `Tangent`.
+
+As fixed:
+- **F1.** The side past a lone bend's axis is turned whole past a half turn. This is main's route and the pin's. It is turned as the wedge it adds only where it stands within the zone of one of the near side's caps. That is decided up front from its box (`thin_at_a_cap`), when either:
+  - the `turn - pi` sliver by the slab is within the zone (just past a half turn, where the union left it undecided); or
+  - the wedge of `2 pi - turn` is gone by `Fin::thin` (near a whole turn, which covers `Refusal::Turn`).
+
+  A half turn exactly is whole: its caps lie on the near side's. `Fin::rounding` and `Fin::thin` are split out of `Fin::of` for the shared bound.
+- **F2.** `axis_touch` keeps the `rho` order of the pairs it drops as apart, inside the pole band and outside it. Orders that disagree are a crossing of the meridians in the band, and go to the general intersector (`None`).
+- **F3.** The along-axis route takes its contact from `self.contact` (`Crossing`).
+
+**Grids.**
+- Reviewer's 480 grid (sizes 2:1, 100:5, 3:0.1; four frames; `e` 1.2e-5 to 0.5r; past a half turn), against main:
+  - C->C 192: every case main built certified is certified, with no sampled warning;
+  - R->C 189, R->S 44, R->U 28, R->R 25;
+  - R->B 2: `MASSERR` on 100:5 plain at `e` 1.2e-5, 3.15 and 3.5. Main refused these; the old tip was the same.
+- 1392-row census (sizes 2:1, 12 `e` from 1.05e-5 to 0.1, 29 bends, four frames; 1344 rows shared with main's logs), against main:
+  - C->C 248, R->C 622, R->S 67, R->U 291, R->R 112;
+  - C->S 4 is the half turn exactly at 0.1. Main's logs give a warning count only: main warns twice there and at no other bend, and the cost probe shows main's two warnings on that case. These are the existing `NurbsEdgeFoot` feet on caps lying on one another. Nothing else is worse than main.
+- Against the old tip on the census: S->C 288 and U->C 3. 55 rows are worse, all of them refused by main:
+  - 47 U->R and 3 S->R are `SsiPair { Plane, Procedural }` refusals in the turned frames at `e` up to 5e-5. The whole turn meets main's own refusal there; the wedge did not.
+  - 5 S->U (`RadialOrder` exhausted, turned frame, `e` 2e-4 and 3e-4).
+
+  These cannot be told from the box before the turn. A try-then-fallback would be a retry, so they stay with the 55-row residual class of PF3544.
+
+**PF4229 (coordinator ruling).** Rows that now build where main refused, with an undecided Full check, carry their findings on the caller's check: `scx_check::check(.., Scope::Full).undecided` lists `Undecided::RadialOrder { why: Exhausted }`. There are 291 such census rows. Ops do not self-check, so nothing is put on the body's warnings.
+
+**Costs** (op only, instructions:u, best of 3, one pinned core, debug assertions off; pin 22ba5d37ce release probe, plain frame, on the same case):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| a half turn, 0.1 | 210333895 | 189399967 | 350529173 |
+| 4.0, 0.1 | 377770773 | 347864525 | 507982281 |
+| three quarters, 0.1, turned frame | 595416554 | 475608321 | 372407050 (plain) |
+| pi + 0.01, 1e-3 | 680110839 (refused) | 157630503 | 889199704 |
+| 2 pi - 0.01, 1e-3 | 9763447 (refused) | 11296988 (wedge gone) | 937252376 (refused) |
+
+**Tests.**
+- New: `sweep::a_far_side_past_a_half_turn_turns_whole_unless_it_stands_within_the_zone_of_a_cap` and `axis_touch::a_meridian_crossing_the_other_inside_the_pole_band_is_not_taken` (the reviewer's kinked meridian).
+- `across_axis::a_line_along_the_axis_meets_the_cone_at_its_apex` now asserts `Crossing`.
+- No test removed.
+
+retries: none (the route is chosen up front). slow-downs: `thin_at_a_cap` reads the box of the cut (one pass over its pieces) for each lone side past the axis past a half turn. `covered` now runs only where that holds. The `axis_touch` order guard is two flags per dropped pair. sampled: none added; the wedge route keeps the existing `NurbsEdgeFoot` site, now reached only near a cap's zone. solidcore bugs: none new. pin-shape: none.
