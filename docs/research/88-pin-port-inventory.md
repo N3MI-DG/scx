@@ -119128,3 +119128,39 @@ one, and an inner note's entity id names the inner body, which the outer one ren
   change); a note it made reaches the result only when the op's outermost settle runs, so an op
   that neither settles nor is run inside one that does still leaves it in the scratch. After this
   change every public op the audit found with such a path settles.
+
+### PF3476 as built: census and tests (area-nested-notes-2)
+
+- **Census, main vs this branch, under Sample:** every result of the rig (602), booleans (113),
+  fillets (330) and blend replay (297) corpora, its Sampled and Decided warnings compared (1342
+  results each side). 22 results change, every change one note added at body level, none lost,
+  none doubled; on every result each note is warned on each entity whose record shows it, or
+  once at body level where none does, and no warning names a note the body does not list.
+
+  | suite | results changed | added at body level |
+  |---|---|---|
+  | rig | 14 | Decided CurveSurfaceSeeds 9, MarchCert 2, SampledTrace 1; Sampled ConvexFill 1, NurbsEdgeFoot 2 |
+  | booleans | 5 | Decided CurveSurfaceSeeds 5 |
+  | fillets | 3 | Decided MarchCert 2, SampledTrace 1 |
+  | blend replay | 0 | |
+
+  One class each: a decision an inner step took on an edge the outer op then merged, cut away or
+  dropped (the Boolean's curve-surface seeds on a trace it later joined, the march's decided
+  section on a blend edge `blend_dropping` drops, the sampled trace of a dropped crease, the
+  setback corner's convex fill), and a foot an inner step read on an edge it did not keep
+  (`NurbsEdgeFoot`, the chamfer beside a spline seam and the shell). Before, each vanished with
+  its edge; now the body lists it and the outer result warns of it once on the outside region.
+  Retries: 49 results carry `ScxRetry`, the same 49 on both sides, each on the edge it rebuilt
+  (no retry of these corpora is on an entity the outer op drops); none carries `PinRetry`.
+- **Real-geometry tests** (`t_nested_notes`): the rig's shell of a plate with a half-round side
+  and a bore drilled through it, under Sample, holds an inner `Decided MarchCert` (the trace where
+  the bore's offset meets the side), an inner retry (`Sampled ScxRetry`, on the seam it rebuilt)
+  and an inner `Sampled NurbsEdgeFoot` read on an edge it did not keep (stated at body level).
+  On that body: a face offset (the top raised, notes kept on their edges), a draft (the side's
+  tangent chain, a new decided trace of its own), a hole, a pattern of two holes and a path
+  sweep's cut, each across the retried seam (split in two, each piece still marked; the cut's
+  Boolean decides traces of its own). Each result states every note once and keeps the shell's
+  three.
+- **Found:** a path sweep's sampled skin (`PathSkin`) is reported only in `Made`'s faces
+  (`PathSwept::basis`); the tool body's records and list do not carry it, so a Boolean with the
+  tool drops it. Not a nested-note loss (the sweep never noted it): a row of its own.
