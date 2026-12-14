@@ -127,6 +127,14 @@ fn a_sculpted_refined_sheet_thickens_a_tenth_either_way() {
         let (got, want) = (vol(&made), steiner(0.1, up));
         assert!((got - want).abs() <= 12.5 * aim, "{how:?}: {got} vs {want}");
         assert!((got - 1.25).abs() < 0.01, "{how:?}: {got}");
+        // Adjacent rim walls that lie in one plane are one face (ruled 12-14, "thicken rim
+        // walls, final").
+        let counts = [
+            made.faces().len(),
+            made.edges().len(),
+            made.vertices().len(),
+        ];
+        assert_eq!(counts, [9, 19, 12], "{how:?}");
     }
 }
 

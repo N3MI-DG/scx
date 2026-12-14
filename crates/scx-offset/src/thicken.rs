@@ -933,16 +933,15 @@ impl Read {
         else {
             return Err(defect());
         };
-        // A run starts where the wall differs from the one before it (round the loop), and at
-        // every vertex an up edge can stand on (one up direction there): one wall face per rim
-        // edge, as the pin's side walls (one per edge use) and SolidCraft's open box (four
-        // walls round its rim, ruled 12-14). Only where sharp edges end inside a wall (no one
-        // up direction) do two rim edges share a wall face.
+        // A run starts where the wall differs from the one before it (round the loop): the
+        // walls of adjacent rim edges that lie in one plane are one planar face, so a flat end
+        // or a box's lip is one face, not one per rim edge as the pin builds them (ruled 12-14,
+        // "thicken rim walls, final").
         let mut breaks: Vec<usize> = Vec::new();
         if n > 1 {
             let mut before = last_wall;
-            for (i, (r, w)) in pairs.iter().enumerate() {
-                if !same_plane(before, w) || self.smooth_up(r.from).is_some() {
+            for (i, (_, w)) in pairs.iter().enumerate() {
+                if !same_plane(before, w) {
                     breaks.push(i);
                 }
                 before = w;

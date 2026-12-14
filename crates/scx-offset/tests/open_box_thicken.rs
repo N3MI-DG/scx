@@ -1,13 +1,16 @@
 // Written for solidcorex. Apache-2.0.
 //! An open box of five spline sides thickened into a closed wall (row PF3141; SolidCraft's
 //! `forms_prototype::a_finished_open_box_thickens_into_a_closed_wall`, #24961: a Forms box
-//! 40 x 40 x 40 of one segment, its top deleted, committed at 0.02 and thickened -0.8, a closed
-//! body of 14 faces, 28 edges and 16 vertices).
+//! 40 x 40 x 40 of one segment, its top deleted, committed at 0.02 and thickened -0.8; SolidCraft
+//! and the pin count 14 faces, 28 edges and 16 vertices).
 //!
-//! The thickened solid has one wall face per rim edge, as the pin builds one side wall per edge
-//! use (`create_edge_edge_blend`) and SolidCraft's test counts: four walls round the rim, not
-//! one planar ring (ruled 12-14). Its sides proved one to one only past the proof's pairs
-//! (`TopologyChanges` on face 0) until each box's frame was read in axes turned onto it.
+//! The thickened solid's lip is one planar ring face, 11/24/16: the four rim edges' walls lie in
+//! the one plane of the rim, and adjacent coplanar rim walls fold into one face, as the sharp
+//! cornered open box and a sheet's flat end (ruled 12-14, "thicken rim walls, final"). The pin
+//! builds one side wall per edge use (`create_edge_edge_blend`), four coplanar lip faces, and
+//! SolidCraft's test counts those (14/28/16); its count moves to 11/24/16 with the ruling. The
+//! sides proved one to one only past the proof's pairs (`TopologyChanges` on face 0) until each
+//! box's frame was read in axes turned onto it.
 //!
 //! Data: the committed sheet SolidCraft thickens (`data/open_box_form.scx.txt`), five bicubic
 //! patches whose knots bunch at the box's corners. Its patch-to-patch edges are near G1 only
@@ -72,10 +75,16 @@ fn full(b: &Brep) -> scx_check::Findings {
     scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full).unwrap()
 }
 
-/// SolidCraft's committed open box thickens -0.8 (inward) into 14 faces, 28 edges and 16
-/// vertices, its four rim walls planar, and +0.8 the same. The volumes are the pin's
-/// (1dd23931a8: 3231.8545 and 3451.2429) within the walls' approximation: each offset side is
-/// within the aim (5e-6) of the true offset over about 4 000 mm^2 of faces a side, 0.04 in all.
+/// SolidCraft's committed open box thickens -0.8 (inward) into 11 faces, 24 edges and 16
+/// vertices, its lip one planar ring (SolidCraft and the pin: 14/28/16, four coplanar lip
+/// faces; ruled 12-14, module docs), and +0.8 the same.
+///
+/// Volumes: the truths are the integrals of the normal sweep over the record's five patches,
+/// 3231.855647 (-0.8) and 3451.241992 (+0.8), computed independently by the PF3141(a) review
+/// (the pin, 1dd23931a8: 3231.8545 and 3451.2429). Each offset side is a fit within the
+/// resolution's aim (5e-6 mm) of the true offset over about 4 000 mm^2 a side, so the volume is
+/// within 2 x 4 000 x 5e-6 = 0.04 of the truth. The fits sit one side of the offset, so scx
+/// lies about 5.7e-6 relative (0.018 and 0.020) below the truth (row PF4045), inside that bound.
 /// Built unclean exactly as on main (row PF3975, module docs); main refused both, the
 /// proof's pairs spent (`TopologyChanges` on face 0 and 2).
 #[test]
@@ -89,15 +98,16 @@ fn a_finished_open_box_thickens_into_a_closed_wall() {
     .unwrap();
     assert_eq!(counts(&sheet), [5, 12, 8]);
     let inward = thick(&sheet, Thicken::In(Length::from_mm(0.8)));
-    assert_eq!(counts(&inward), [14, 28, 16]);
-    assert_eq!(planes(&inward), 4);
+    assert_eq!(counts(&inward), [11, 24, 16]);
+    assert_eq!(planes(&inward), 1);
     let v = vol(&inward);
-    assert!((v - 3231.8545).abs() < 0.04, "{v}");
+    assert!((v - 3231.855647).abs() < 0.04, "{v}");
     pf3975(&full(&inward));
     let outward = thick(&sheet, Thicken::Out(Length::from_mm(0.8)));
-    assert_eq!(counts(&outward), [14, 28, 16]);
+    assert_eq!(counts(&outward), [11, 24, 16]);
+    assert_eq!(planes(&outward), 1);
     let v = vol(&outward);
-    assert!((v - 3451.2429).abs() < 0.04, "{v}");
+    assert!((v - 3451.241992).abs() < 0.04, "{v}");
     pf3975(&full(&outward));
 }
 
@@ -230,18 +240,18 @@ fn rounded(a: f64, r: f64) -> f64 {
     4.0 * a * a - (4.0 - PI) * r * r
 }
 
-/// A hand-made band of four sides joined tangent, thickened 0.8 inward: one planar wall per
-/// rim edge (eight, where one ring a rim was built before), 16 faces, 32 edges and 16
-/// vertices, the volume of the rounded square less its offset (half width and radius 0.8
+/// A hand-made band of four sides joined tangent, thickened 0.8 inward: one planar ring wall
+/// per rim loop (the four rim edges' walls of each loop lie in one plane and fold into one
+/// face, ruled 12-14), 10 faces, 24 edges and 16 vertices, the volume of the rounded square less its offset (half width and radius 0.8
 /// less) times the height, Full clean.
 #[test]
-fn a_band_of_tangent_sides_thickens_with_a_wall_per_rim_edge() {
+fn a_band_of_tangent_sides_thickens_with_one_ring_wall_per_rim() {
     let (a, r, h, t) = (10.0, 4.0, 15.0, 0.8);
     let sheet = band(a, r, h);
     assert_eq!(counts(&sheet), [4, 12, 8]);
     let solid = thick(&sheet, Thicken::In(Length::from_mm(t)));
-    assert_eq!(counts(&solid), [16, 32, 16]);
-    assert_eq!(planes(&solid), 8);
+    assert_eq!(counts(&solid), [10, 24, 16]);
+    assert_eq!(planes(&solid), 2);
     let want = (rounded(a, r) - rounded(a - t, r - t)) * h;
     let v = vol(&solid);
     assert!((v - want).abs() < 1e-3, "{v} vs {want}");
