@@ -42,6 +42,11 @@
 //!   pieces, `D` keeps within the sum of the two edges' recorded accuracies on one side of
 //!   zero and ends clear on the other (`Pair::departs`, row `PF3041`: a round's sampled end
 //!   edge 7e-7 to the wrong side of the certified edge it leaves tangent);
+//! - read the same way in the frame turned a quarter about `T` (`N` along the normal), they
+//!   are clear: only the pieces' places in space decide a clear reading, and edges that
+//!   meet in space meet in either frame. Tried where the pieces lie further apart along the
+//!   normal than across it and cannot be read across (`Pair::clear_across`, row `PF3541`: a
+//!   spindle's meridians or a horn torus's rims leaving the axis in one plane through it);
 //! - `D` is clear of zero over the window, or is monotone with one sign at both ends;
 //! - `D` is monotone or bends one way, and the crossings that leaves are no deeper than the
 //!   allowance: the dip between two of them is within it (a tangent contact), or an edge

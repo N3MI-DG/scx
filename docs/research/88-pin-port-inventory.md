@@ -119144,3 +119144,37 @@ cut by it failed with Defect(Trace).
 
 retries: none. slow-downs: none on built cases; a refusal costs about 17M more than main's invalid
 build. sampled: none new. pin-shape: none. solidcore bugs: none new.
+
+## PF3541 as built (12-06, bend-loops-1)
+
+**Cause.** A half turn about an axis the profile reaches or passes leaves two edges of one face that meet at the axis and run side by side there: the start and end rims of a horn torus wall leave the axis tangent, and a spindle wall's two meridians (at 0 and at pi) leave the pole in one plane through the axis, about `2 sqrt(2e / r)` apart. In `Pair::search`'s frame (`N` across the face, `up` its normal) the two lie apart along `up` by less than the pair's allowance (2e-5 for two zone reaches) and on top of each other across it, so `D` stays about zero, every reading is `Cut`, and halving ends in `Precision` (or `Exhausted` from the budget near pi +- 1e-6). Main's frame happened to clear the plain cases; moved, turned and far frames did not.
+
+**Fix (scx-check `loops.rs`).** Where a pair of pieces reads `Cut` and their heights differ by more than the window's `D` (a guess that picks the pairs), the pieces are read again in the frame turned a quarter about `T` (`N := up`, `up := -N`), and dropped only if that reading is `Clear` (`Pair::clear_across`, 2 budget units). It never reports a crossing: a clear reading depends only on where the pieces lie in space, and edges that meet in space meet in either frame, so it is sound in any frame. Module doc's **Clear** list has the new rule. An arm-skew rule (two arms from the shared vertex with no chord along a chord of the other) was tried and dropped: the run within the allowance is too long (s up to 1.6 for R100 r5 at e 1e-10), and the tangent horn rims cannot pass it.
+
+**Tests.** scx-check `loops/tests.rs`: `edges_apart_along_the_normal_under_the_allowance_are_read_along_it` (rays 1e-5 apart along the normal and two circles bending opposite ways from one point, both orders: nothing found, nothing open; fails on main with `Precision`), `edges_crossing_along_the_normal_are_not_cleared` (a line passing through another across the normal is still found or left open). scx-make `tests/sweep.rs`: every PF3541 exception made `assert_full` (the turning-vertex, past-the-axis, short-of-the-axis horn torus and half-turn-then-corner tests, all frames); `a_half_turn_far_from_the_origin_past_the_axis_leaves_only_pf3541_open` renamed `a_half_turn_far_from_the_origin_past_the_axis_checks_clean`; helpers `assert_full_but_pf3541`, `meridians_of_a_spindle_wall`, `assert_no_findings` removed as unused. No test removed.
+
+**Census** (13 bend shapes x frames plain, moved, turned, far and the tests' moved frame x 5 sizes x 11 offsets e, 3575 cases; same build, only `loops.rs` differs):
+
+| | clean | undecided | finding | refused |
+|---|---|---|---|---|
+| main 60a7dcf278 | 2322 | 621 | 25 | 607 |
+| tip | 2930 | 13 | 25 | 607 |
+
+608 cases move undecided to clean (far 154, moved 174, tests' moved 172, turned 108), 6 more lose their `LoopsCross` and keep only an `SsiRefused`; nothing else changes (volumes, records, bounds, warnings bit for bit). The 13 left are all `SsiRefused` (corner and line-quarter-line shapes, main's too: not this row). The 25 findings are `VerticesWithinCoincidence` on 1.9 pi turns at e -1.2e-5, on both.
+
+**Costs:** instructions:u, `cpu_core` on one P-core, least of 3 processes; scx release profile for main 60a7dcf278 and the tip (Full check = build-and-check run less build-only run); pin 22ba5d37ce release (`validity`, the record check plus the SMLib check, = sweep-and-validity run less sweep-only run). Turn pi unless said.
+
+| case | main | tip | pin |
+|---|---|---|---|
+| far R100 r5 e 1e-9 | 2647202038 (undecided) | 846346869 | 331618316 (SMLib: suspicious edge near seam) |
+| far R2 r1 e 1e-7 | 2479316860 (undecided) | 738415729 | 358000623 (SMLib: pole approximation) |
+| far R20 r10 e 1e-8 | 2656366271 (undecided) | 867724274 | 188783307 (SMLib: suspicious edge near seam) |
+| tests' moved R100 r5 e 0 | 7499642696 (undecided) | 6945857668 | 539968513 (valid) |
+| tests' moved R100 r5 e 1e-14 | 7497832622 (undecided) | 6944898298 | 553564313 (valid) |
+| plain R2 r1 e -1e-9, turn 0.3 | 3485872079 | 3485877105 | 74202663 (valid) |
+| plain R2 r1 e -5e-6 | 4014901817 | 4015053781 | 1592388056 (SMLib: missing seam edge) |
+
+The tip is 68% cheaper where main ended undecided (it stopped halving at once), 7% cheaper on the moved cases, and the same within 0.004% on cases main already cleared (the new reading runs only on a `Cut` with the heights further apart than `D`). The pin has no `LoopsCross` check; its validity is no like-for-like, and its sweep builds these (scx's Full check on these bodies costs more than the pin's validity before and after this row: not this row's change).
+
+- retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs: none new (the pin's SMLib check rejects four of the far and plain half turns it builds; not filed, its validity is not a check scx ports).
+- Other checks: difftest `t_rig::rig_corpus_progress` passes (SCCACHE_RECACHE once); scx-check 413 tests, scx-make `sweep::` 136 pass.
