@@ -16,9 +16,11 @@ use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 
 use super::{loosened, pt, unit};
+use crate::contact::On;
 use crate::error::BooleanError;
 use crate::faceface::{Coincidence, RunProof, beside_its_edge, curve_failed, runs_along};
 use crate::geom::{Operands, Side, nurbs_at};
+use crate::points::Point;
 
 const R: f64 = 1.0;
 
@@ -174,4 +176,50 @@ fn a_piece_proved_off_its_edge_stands_beside_it_unless_the_other_face_lies_on_th
     for f in fins {
         assert!(!beside_its_edge(ops, Side::A, e, x, &[lying(f)]));
     }
+}
+
+/// An arc `8e-6` long, between two merged points on the cube's top front edge and within
+/// `8e-12` of it, runs along the open edge; closed at one merged point it is a loop, which no
+/// open edge holds.
+#[test]
+fn a_piece_shorter_than_the_reach_between_two_points_runs_along_an_open_edge() {
+    let doc = Document::default();
+    let (a, b) = (unit(doc), unit(doc));
+    let e = top_front(&a);
+    // radius 1 in the front face, tangent to the edge at x = 0.5: `(0.5 + sin s, 0, cos s)`
+    let frame = Frame::new(
+        pt([0.5, 0.0, 0.0]),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let curve = Curve::Circle(Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap());
+    let t = Extent1d::new(-4e-6, 4e-6).unwrap();
+    let point = |s: f64| Point {
+        at: curve.point(s),
+        anchor: None,
+        gap: 0.0,
+        on: [vec![On::Edge { edge: e, t: 0.5 }], Vec::new()],
+        tangent: false,
+        banded: false,
+        crossed: 0.0,
+    };
+    let (p, q) = (point(t.min()), point(t.max()));
+    let run = |ends: [Option<&Point>; 2]| {
+        runs_along(
+            Operands { a: &a, b: &b },
+            Side::A,
+            e,
+            &curve,
+            t,
+            ends,
+            None,
+            None,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    assert_eq!(run([Some(&p), Some(&q)]), RunProof::Proved);
+    assert_eq!(run([Some(&p), Some(&p)]), RunProof::Unproved);
 }
