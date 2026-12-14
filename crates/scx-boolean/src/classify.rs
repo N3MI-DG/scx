@@ -1624,30 +1624,21 @@ fn flat_gap(draft: &Draft, piece: FaceId, own: &Plane, to: &Plane) -> Option<(f6
 /// In a section square to the axis, the distance from `s` is monotone in the angle from one
 /// direction to its opposite (the plane's normal, or away from the other axis), so the
 /// farthest point of the strip's arc is an end of it or where it meets that line. An axis
-/// off `s` by an angle adds at most the angle's sine over the strip's length.
+/// off a plane by an angle adds at most the angle's sine over the strip's length.
+///
+/// Off a cylinder's axis by the angle `t` (PF4035: two cylinders leaning `1e-6`, their
+/// lens's strip 6 long, where the sine over the length, `1.55e-5`, passed the zone the
+/// strip lies well within), the arc is read at both ends of the strip instead: along each
+/// ruling the distance from the other axis is the root of a quadratic, convex, so between
+/// the ends it lies under their chord and over it by no more than `L^2 sin^2 t / (8 d)`
+/// (`L` the length, `d` the least distance from that axis); the section of the other wall
+/// by the arc's plane is an ellipse off its circle by up to `r_k (sec t - 1)`, and the arc's
+/// own extreme moves by as little, each within `2 (r + r_k) sin^2 t` here.
 pub(crate) fn strip_gap(c: &Cylinder, uv: &Extent2d, s: &Surface) -> Option<(f64, bool)> {
     let r = c.radius().mm();
     let mid = uv.mid();
-    let [p, q, at] = [uv.x_min(), uv.x_max(), mid.x].map(|u| c.point(Point2::new(u, mid.y)));
-    let half = p.distance(at).max(q.distance(at));
-    if half >= r {
-        return None;
-    }
     let axis = c.frame().z().as_vec();
     let square = |d: Vec3, z: Vec3| d - z * d.dot(z);
-    let foot = at - square(at - c.frame().origin(), axis);
-    let (from, lean, normal) = match s {
-        Surface::Plane(k) => {
-            let n = k.frame().z().as_vec();
-            (n, n.dot(axis).abs(), k.normal(mid).as_vec())
-        }
-        Surface::Cylinder(k) => {
-            let z = k.frame().z().as_vec();
-            let n = square(at - k.frame().origin(), z) * k.sense().sign();
-            (foot - k.frame().origin(), z.cross(axis).length(), n)
-        }
-        _ => return None,
-    };
     let far = |x: Point3| match s {
         Surface::Plane(k) => (x - k.frame().origin()).dot(k.frame().z().as_vec()).abs(),
         Surface::Cylinder(k) => {
@@ -1656,16 +1647,65 @@ pub(crate) fn strip_gap(c: &Cylinder, uv: &Extent2d, s: &Surface) -> Option<(f64
         }
         _ => f64::INFINITY,
     };
-    let from = square(from, axis);
-    let along = from * (r / from.length());
-    let gap = [foot + along, foot - along]
-        .into_iter()
-        .filter(|x| x.distance(at) <= half)
-        .chain([p, q])
-        .map(far)
-        .fold(0.0, f64::max);
+    // The farthest point of the strip's arc at height `y`: its ends, and where the line
+    // from the other surface through the axis crosses it.
+    let arc = |y: f64| -> Option<(f64, Point3)> {
+        let [p, q, at] = [uv.x_min(), uv.x_max(), mid.x].map(|u| c.point(Point2::new(u, y)));
+        let half = p.distance(at).max(q.distance(at));
+        if half >= r {
+            return None;
+        }
+        let foot = at - square(at - c.frame().origin(), axis);
+        let from = match s {
+            Surface::Plane(k) => k.frame().z().as_vec(),
+            // From the point of `k`'s axis nearest the foot, not `k`'s origin: with the
+            // axes skew and that origin far along its own axis, the origin's direction is off
+            // the nearest approach by about `s sin t / d` (PF4035 review: `s` 8000).
+            Surface::Cylinder(k) => square(foot - k.frame().origin(), k.frame().z().as_vec()),
+            _ => return None,
+        };
+        let from = square(from, axis);
+        let along = from * (r / from.length());
+        let gap = [foot + along, foot - along]
+            .into_iter()
+            .filter(|x| x.distance(at) <= half)
+            .chain([p, q])
+            .map(far)
+            .fold(0.0, f64::max);
+        Some((gap, at))
+    };
+    let (gap, at) = arc(mid.y)?;
+    let (lean, normal) = match s {
+        Surface::Plane(k) => {
+            let n = k.frame().z().as_vec();
+            (n.dot(axis).abs(), k.normal(mid).as_vec())
+        }
+        Surface::Cylinder(k) => {
+            let z = k.frame().z().as_vec();
+            let n = square(at - k.frame().origin(), z) * k.sense().sign();
+            (z.cross(axis).length(), n)
+        }
+        _ => return None,
+    };
+    let with = normal.dot(c.normal(mid).as_vec()) > 0.0;
     let long = 0.5 * uv.y_length() + r;
-    Some((gap + lean * long, normal.dot(c.normal(mid).as_vec()) > 0.0))
+    if let Surface::Cylinder(k) = s
+        && lean > 0.0
+    {
+        let rk = k.radius().mm();
+        let len = uv.y_length();
+        let ends = arc(uv.y_min())?.0.max(arc(uv.y_max())?.0);
+        // perf: two more arcs, only for a cylinder off the axis (PF4035: a leaned B ∩ A with
+        // the seams in the lens, 1.97M -> 2.25M instructions with the line read there).
+        // The least distance from the other axis over the strip, from the ends' gaps.
+        let least = rk - ends - lean * len;
+        if least > 0.5 * rk {
+            let sin2 = lean * lean;
+            let bow = len * len * sin2 / (8.0 * least) + 2.0 * (r + rk) * sin2;
+            return Some(((ends + bow).min(gap + lean * long), with));
+        }
+    }
+    Some((gap + lean * long, with))
 }
 
 /// Whether the operand's face `f` has its material behind it (on its back).

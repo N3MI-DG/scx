@@ -791,3 +791,63 @@ fn the_deep_jet_holds_the_cheaper_ones() {
         }
     }
 }
+
+/// What a record's proof knows from how a surface was made (row PF4165) gives the answer a
+/// build from nothing gives: a fitted sweep, it moved, mirrored, moved twice and read back
+/// as a record reads a placed sweep are known; a reversed one, and anything made from it, is
+/// not; and a placed sweep holding another net is refused with its base kept as without it.
+#[test]
+fn a_known_rebuild_answers_as_a_fresh_build() {
+    use std::sync::Arc;
+
+    use crate::procedural::Rebuilt;
+
+    let pa = path(&coil());
+    let c = ring(&pa);
+    let s = sweep_of(pa, &c, 0.5, 1.2);
+    let a = Affine::from_axes(
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(-2.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -2.0),
+        p(1.0, -3.0, 7.0),
+    );
+    let mirror = Affine::reflection(p(0.0, 0.0, 1.0), Vec3::Z).unwrap();
+    let (t, _) = s.transformed(&a).unwrap();
+    let (m, _) = s.transformed(&mirror).unwrap();
+    let (tm, _) = t.transformed(&mirror).unwrap();
+    let (r, _) = s.reversed(ParamAxis::U);
+    let (rm, _) = r.transformed(&mirror).unwrap();
+    let Definition::Sweep(sw) = t.definition() else {
+        unreachable!()
+    };
+    let (unplaced, place) = sw.unplaced().unwrap();
+    let read = Procedural::placed_path(unplaced, place, t.net().clone(), t.bound()).unwrap();
+    let other = Procedural {
+        net: Arc::clone(&m.net),
+        ..t.clone()
+    };
+    let forgotten = |q: &Procedural| Procedural {
+        rebuilt: Rebuilt::Unknown,
+        ..q.clone()
+    };
+    for (name, q, known, rebuilds) in [
+        ("fitted", &s, true, Some(true)),
+        ("moved", &t, true, Some(true)),
+        ("mirrored", &m, true, Some(true)),
+        ("moved twice", &tm, true, None),
+        ("read", &read, true, Some(true)),
+        ("reversed", &r, false, None),
+        ("reversed, mirrored", &rm, false, None),
+        ("another net", &other, true, Some(false)),
+    ] {
+        assert_eq!(!matches!(q.rebuilt, Rebuilt::Unknown), known, "{name}");
+        let fresh = forgotten(q).rebuilds_exactly();
+        assert_eq!(q.rebuilds_exactly(), fresh, "{name}");
+        if let Some(want) = rebuilds {
+            assert_eq!(fresh, want, "{name}");
+        }
+    }
+    // What is known is not part of the value.
+    assert_eq!(forgotten(&t), t);
+    assert_eq!(format!("{:?}", forgotten(&t)), format!("{t:?}"));
+}

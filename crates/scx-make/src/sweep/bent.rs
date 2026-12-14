@@ -153,7 +153,7 @@ fn reached(
             b.filter(|b| {
                 let cap = capped.get(b.piece).is_some_and(|c| c.any());
                 super::walls::past_band(b.radius - b.reach, b.near.past, cap)
-                    || (matches!(capped.get(b.piece), Some(super::walls::Cap::Lone))
+                    || (matches!(capped.get(b.piece), Some(super::walls::Cap::Lone { .. }))
                         && b.lens_under_zone(profile, zone))
             })
         })
@@ -569,7 +569,17 @@ fn sides(
         .iter()
         .map(|h| moved(h.segments()))
         .collect::<Result<Vec<_>, _>>()?;
-    let mapped = Region::new(moved(profile.outer().segments())?, holes, res)?;
+    let outer = moved(profile.outer().segments())?;
+    // PF3488: a lone bend's tip past the axis thinner than the resolution is gone (`tips`)
+    let (outer, slots) = if lone {
+        let (outer, slots, gone) = tips(&outer, turn, zone);
+        let slots = (!gone.is_empty()).then_some(slots);
+        removed.extend(gone);
+        (outer, slots)
+    } else {
+        (outer, None)
+    };
+    let mapped = Region::new(outer, holes, res)?;
     // the path lies at x = -radius: the near side is x < 0
     let size = core::iter::once(profile.outer())
         .chain(profile.holes())
@@ -607,12 +617,20 @@ fn sides(
             RegionBooleanError::Stopped => MakeError::Stopped(Stopped),
             e => MakeError::Unsupported(Unsupported::BendCut(e)),
         })?;
+        let cut = match &slots {
+            Some(slots) => resourced(cut, slots),
+            None => cut,
+        };
         // a lone bend's side past the axis, turned less than half way: a fin within its reach
         // of the axis, thinner than the resolution or a hair off the near side (`Fin`)
         // nothing past the axis is left by the cut: the arrangement read it all as within the
         // resolution of the axis (its crossings of the axis one place) and moved it there
+        // (with no part past the axis, as where `tips` took it, nothing is dropped)
         if !near && cut.is_empty() {
-            removed.push(dropped(&mapped, turn, zone)?);
+            let r = dropped(&mapped, turn, zone)?;
+            if r.area > 0.0 {
+                removed.push(r);
+            }
             continue;
         }
         // past a half turn a lone bend's fin under the zone is gone too: it lies within its
@@ -853,6 +871,109 @@ fn covered(
         e => MakeError::Unsupported(Unsupported::BendCut(e)),
     })?;
     Ok(left.is_empty())
+}
+
+/// PF3488: a lone bend's profile with a tip past the axis, one vertex `v` there between two
+/// lines from the near side, crossing the axis at `p` and `q`: the tip is the triangle
+/// `p v q`, as wide anywhere as its inscribed circle, `4 x area / perimeter` across. The
+/// meridian section through any point of its sweep is the triangle (or, past a half turn,
+/// the triangle and the near side opposite it), so a ball as wide as the zone fits in the
+/// swept tip only where a disc that wide fits in the triangle: under the zone the swept tip
+/// is thinner than the resolution at every point, gone (12-12 ruling; [`Removal::Opened`],
+/// warned). The cut along the axis could not have told the tip's sides from it (they are
+/// within the zone of the axis between the crossings: `Undecided`), so the profile's tip
+/// gives way to the segment `p q` on the axis before the cut, and the near side keeps its
+/// own lines as far as `p` and `q` exactly. Turned through `turn` at most `x` (`v`'s
+/// distance) from the axis, the tip sweeps at most `turn x area`: the record's bound, over
+/// the tip's `area`. Crossings within the zone of each other are one place on the axis,
+/// left to the cut and [`dropped`] (bend-review-3 F3). With the loop, for each of its
+/// segments the profile segment it lies on (`None`: on the axis) and whether it is the
+/// whole of it.
+fn tips(outer: &[Segment], turn: f64, zone: f64) -> (Vec<Segment>, Slots, Vec<Removed>) {
+    let n = outer.len();
+    let at = |j: usize| -> Option<(Point2, Point2, Removed)> {
+        let (Some(before @ Segment::Line { .. }), Some(after @ Segment::Line { .. })) =
+            (outer.get((j + n - 1) % n), outer.get(j))
+        else {
+            return None;
+        };
+        let (a, v, b) = (before.start(), after.start(), after.end());
+        if !(v.x > 0.0 && a.x < 0.0 && b.x < 0.0) {
+            return None;
+        }
+        // where the line from `u` on the near side to `v` crosses the axis
+        let cross = |u: Point2| Point2::new(0.0, u.y + (v.y - u.y) * (-u.x / (v.x - u.x)));
+        let (p, q) = (cross(a), cross(b));
+        let pq = (q.y - p.y).abs();
+        let side = |u: Point2| fmath::hypot(v.x - u.x, v.y - u.y);
+        let area = 0.5 * v.x * pq;
+        let across = 4.0 * area / (side(p) + side(q) + pq);
+        (pq >= zone && across < zone).then(|| {
+            let removed = Removed {
+                how: Removal::Opened,
+                area,
+                bound: turn * area * v.x,
+            };
+            (p, q, removed)
+        })
+    };
+    let found: Vec<_> = (0..n).map(at).collect();
+    let mut segs = Vec::with_capacity(n + 2);
+    let mut slots = Vec::with_capacity(n + 2);
+    let mut removed = Vec::new();
+    for (j, g) in outer.iter().enumerate() {
+        let next = found.get((j + 1) % n).and_then(Option::as_ref);
+        let here = found.get(j).and_then(Option::as_ref);
+        if let Some(&(p, q, r)) = here {
+            segs.push(Segment::line(p, q));
+            slots.push((None, false));
+            removed.push(r);
+        }
+        let start = here.map_or_else(|| g.start(), |&(_, q, _)| q);
+        let end = next.map_or_else(|| g.end(), |&(p, _, _)| p);
+        if here.is_some() || next.is_some() {
+            segs.push(Segment::line(start, end));
+            slots.push((Some(j), false));
+        } else {
+            segs.push(*g);
+            slots.push((Some(j), true));
+        }
+    }
+    (segs, slots, removed)
+}
+
+/// For each segment of a loop [`tips`] made, the profile segment it lies on (`None`: on the
+/// axis) and whether it is the whole of it.
+type Slots = Vec<(Option<usize>, bool)>;
+
+/// The cut's pieces with their sources on the profile's outer loop read through `slots`
+/// ([`tips`]): a segment on the axis comes from the other operand only.
+fn resourced(
+    cut: Vec<scx_planar::RegionPiece>,
+    slots: &[(Option<usize>, bool)],
+) -> Vec<scx_planar::RegionPiece> {
+    cut.into_iter()
+        .map(|mut piece| {
+            if let Some(src) = piece.sources.as_mut() {
+                for from in src.outer.iter_mut().chain(src.holes.iter_mut().flatten()) {
+                    from.retain_mut(|s| {
+                        if s.operand != Which::A || s.in_loop != LoopId::Outer {
+                            return true;
+                        }
+                        match slots.get(s.segment).copied() {
+                            Some((Some(k), whole)) => {
+                                s.segment = k;
+                                s.whole &= whole;
+                                true
+                            }
+                            _ => false,
+                        }
+                    });
+                }
+            }
+            piece
+        })
+        .collect()
 }
 
 /// What the cut leaves out where it keeps nothing of the profile past the axis (bend-review-3

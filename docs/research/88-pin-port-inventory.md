@@ -114727,6 +114727,104 @@ Both are left to a follow-up row.
 - No test removed.
 
 retries: none. slow-downs: none (every step costs less than main; the readings kept add a `uv` copy of a face's segments per mend). sampled: no new site; the sampled grid's held fold is the existing `Owed::SampledDisplayMesh` bound (sample arm; prove arm is the PF3866 proved rule). solidcore bugs: none. pin-shape: none.
+## PF3464, PF3487, PF3488 (area-bend-tip-1) as built (12-06): thin walls and tips at a lone bend's axis
+
+All three are lone bends: an open path that is one turn about one axis, with a cap at each end.
+
+**PF3464: a square short of the axis by a wall under the zone.** Short of the axis by `d`, a
+vertex between lines sweeps its inner edge as an arc of radius `d`, `2 d sin(turn / 2)` across.
+Under the zone (1 rad, `d` 1.01e-5 to 1.04e-5; half a radian, 1.5e-5; 0.3 rad, 3e-5), main
+refused it `ShortPiece`. The crease between that arc and the axis is a sector no wider than its
+chord, so it is thinner than the resolution at every point (12-12 ruling).
+- `walls::lone_short` widens the lone band short of the axis to `zone / chord`. It applies only
+  where the profile reaches that close by vertices between lines; arcs, other curves and holes
+  keep their own routes.
+- The vertices turn on the axis (`Removal::Collapsed`, warned), and the body is within the
+  records' bound of the truth `theta x 3 ((6 + d)^2 - d^2)`.
+- `turns` reads each such vertex's lines. A line whose far end stays moves by a sliver
+  `d |sin a|` thick; from the zone up the edge is refused `ShortPiece`, as before.
+- `Cap::Lone` now carries the run's turn.
+
+**PF3487: a standing fin in the far frame.** Already Full clean and testkit clean on main
+93c0b8a9de in every frame (radii 0.5, 2 and 1000; 1 rad by 1.19e-5 and 1.2e-5, `3 pi / 4` by
+1.42e-5). This slice adds tests only.
+
+**PF3488: a 53-degree tip past the axis.**
+- The cause of main's refusal: the cut along the axis (`scx_planar` arrangement, point test in
+  `arrange`) answers `Undecided`. The axis piece between the tip's crossings has its middle
+  within the zone of both of the tip's sides.
+- The tip itself is the triangle `p v q`, as wide as its inscribed circle (`4 area / perimeter`):
+  `0.62 e` across, under the zone at `e` 1.2e-5 and 1.4e-5. Every meridian section of its sweep
+  is that triangle, so the swept tip is thinner than the resolution too.
+- `bent::tips` therefore replaces the tip by the segment `p q` on the axis before the cut
+  (`Removal::Opened`, bound `turn x area x e`, warned). It applies only where the crossings are
+  at least the zone apart; nearer crossings keep bend-review-3 F3's route. `bent::resourced`
+  maps the cut's sources back to the profile's segments.
+- The body is the near side exactly.
+- A far cut left empty by this records nothing (`dropped` no longer pushes an empty record).
+- Still refused `BendCut(Undecided)`, as on main: real tips, where the triangle is over the zone
+  across (`e` 2e-5 with w 3, inscribed 1.24e-5; `e` 5e-5 with w 1). The planar cut cannot
+  decide them. Row suggested.
+
+**Pin (scx-pin-1dd23931a8, `kernel-solidcore::sweep`).**
+- It refuses every PF3464 and PF3487 square ("not a closed solid"), and also the square short by
+  1.1e-5, which main builds.
+- It builds the PF3488 tips but short of the truth: 414.689325 against 414.689439 (quarter turn,
+  1.2e-5), 414.689274 against 414.689307 (1.4e-5), 263.999424 against 263.999496 (1 rad).
+  scx gives the truth to 1e-13.
+
+**Tests** (`scx-make` `tests/sweep.rs`).
+- New:
+  - `a_square_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed`;
+  - `a_standing_fin_past_a_lone_bends_axis_is_full_clean_in_any_frame`;
+  - `a_tip_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone`.
+  All run in the plain and far frames.
+- Removed on purpose: the last case of
+  `a_fin_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone`. It asserted the
+  `ShortPiece` refusal 1.01e-5 short of the axis, which now builds; the first new test covers it.
+
+### PF3464, PF3488 fix round (bend-tip-fix-1, 12-06): no Defect where main refused by name
+
+bend-tip-review-1 found the widened routes turned named refusals into Defects: 40 darts
+(PF3464, `lone_short`, main `ShortPiece`) gave `Defect(Pcurve(NeedsFit))` in every frame, and 9
+thin tips (PF3488, main `BendCut(Undecided)`) gave `Defect(Pcurve(PoleNeedsEdge))` in some
+frames. Two causes, both fixed (the preferred route; PF4130 closes with it):
+
+- **The collapsed apex's walls** (`walls::wall`, `Turning::InPlace { foot }`). A vertex of a lone
+  bend that turns in place lies at its places' foot on the axis (`turns`). The wall of a line
+  ending there was the cone of the profile's line, which passes the foot by as much as the
+  vertex stood short of the axis; the rims met it only within their accuracy, and a slanted
+  line's cone ended off its own collapsed edge (`NeedsFit`). Main gave the same Defect under the
+  zone (PF4130: a dart 0.5 to 0.9 zones short). Now the wall is the line's own from the foot:
+  the cone with its apex on the axis there (the square's walls, perpendicular lines, were planes
+  either way, which is why only darts failed).
+- **The pcurve writer at a cone's apex** (`scx_brep::pcurve::turn_rounding`). A collapsed use at a
+  pole runs along `u` from where the loop arrives to where it leaves; a gap within the places'
+  rounding is read as no gap (a whole turn). The places' rounding was `gamma(8)` of the place's
+  own size, but a cone's place is `O + (r + k v) D(u) + v Z`, and by its apex `r + k v` cancels:
+  a flat cone's apex (half-angles 80 to 87 degrees, frame at the wide rim 6 to 17 out) was read
+  1e-14 off its axis at the origin and 5e-12 off at 2.3e3, over that rounding, so the apex
+  counted as a place beside the pole with an angle rounding of a sixth of a turn, larger than
+  the bend's own 0.05 to 0.1 rad; the loop was then closed a whole turn the wrong way. The
+  rounding now adds the sizes the cone's place is made of (frame origin, radius, `k v`, `v`)
+  within `gamma(24)` (the quarter arc, the radius and the frame sums). The same apex exactly on
+  the axis (the pin's #24715, a dart touching the axis) failed the same way on main in the plain
+  and turned frames; it builds now.
+
+Probe (bend-tip-review-1's `btr_probe`, 4 frames, 972 rows + 32 new exact-touch darts), main vs
+this tip: 216 + 40 `ShortPiece` -> built Collapsed, 107 `Defect(Pcurve)` -> built Collapsed
+(PF4130 and the review's 40), 104 `BendCut` -> built Opened, 5 testkit-unclean -> clean, nothing
+else changed; every built row Full clean, testkit clean except rows main has the same, no record
+bound broken. Against the reviewed tip (54bd8511d2) the 675 rows built on both are bit-identical
+(volume and bound); only the 89 Defects moved (80 Collapsed, 9 Opened).
+
+Tests (`scx-make` `tests/sweep.rs`, four frames: plain, turned, far, far 1.2e4 turned 2.1 rad):
+`a_dart_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed_in_any_frame` (turns 0.1, 0.3;
+phi 10/30/60 deg; 0 to 3 zones short), `a_thin_tip_past_a_lone_bends_axis_is_gone_in_any_frame`
+(w/l 0.05 and 0.5 at inscribed 0.98 zone, the notch 1.8 zones past; turns 0.05, 0.5). No test
+removed.
+
+Check lines: sampled: none. retries: none. pin-shape: none. solidcore bugs: none new.
 
 ## PF4074 as built (12-14, gear-ring-1): the double-helical gear's mirror union, and the writer's second gap search carried on
 
@@ -115319,3 +115417,873 @@ of exact volume) and `a_weld_along_a_seams_meridian_through_a_pole_is_held_in_bo
 Check lines: sampled: none. retries: none (the previous round's retry is removed).
 slow-downs: under 2% on held cases, +0.1% on the welded case. pin-shape: none. solidcore
 bugs: none.
+## PF4157 as built (12-14, gear-ring-2): the mirror union's re-searched wall uses
+
+**The case.** The double-helical gear's mirror union, as SolidCraft builds it: operand `a` is the gear (722 faces: two halves of 360 twisted path-sweep walls each, one half placed, and two caps), `b` is `a` mirrored across its top cap `z = 20`. The union builds the same body as before (1442 faces, volume 49022.89383202168).
+
+**Where the time went.** Profiled with frame pointers (scx test profile, debug assertions off), the union op was about 53% imprint, 31% interfere (stage 2's curve-against-face searches) and 14% face-face. In imprint, all 1360 searched procedural uses were `b`'s: one rim piece of each wall is shared with an `a` edge, so imprint rewrites the whole wall, and every use comes in as a given pcurve equal to the one written. The givens held no certificate. `Draft::transform` kept a certified use on a procedural face only as `Unproven`, so the writer could not keep it (`held`) and searched each again: 720 iso uses that stand near (`standing_off`, two gap searches each) and 640 exact ones (`between_bound`).
+
+**The fix.**
+
+- *The transform keeps a path sweep's certificates.* The image of a path sweep keeps its profile and motion, and its placement is composed with the map, `fl(A P)`. The image surface therefore stands from the exact image of the old surface by that product's rounding only. `placed_error` bounds it at the use's points: `γ_3 |A|_F |P|_F |x0|` plus `γ_4 (|A|_F |t_P| + |t_A|)`, with `|x0| <= (|x| + |t_P|) |P|_F² / (2 |det P|)`, all in intervals, rounded up. It is 0 for the identity placement, where `A I` is `A` exactly. The distance is carried by the map's scale as for every kind (a rigid motion or mirror leaves it as it was). The edge curve's rounding is the existing `Rounding` term at the curve's reach, and the surface's own error is added (`Reach::own`). The bound kept is `(b s + lin |x| + base) (1 + γ_3)`, plus `own`, rounded up. A screw sweep and the other procedural kinds still keep a certificate only as `Unproven`.
+- *The writer keeps a held certificate for an exact iso pcurve too.* An exact standing (on the surface at the samples) with a certified given of the same pcurve keeps that record, as a near standing already did (PF1107), instead of searching between the samples.
+
+**Record values.** The geometry and volume are unchanged. The bounds recorded on `b`'s rewritten wall uses are now the carried certificates (the source bound plus the map's rounding) where they were freshly searched ones; both are certified.
+
+**Costs** (instructions:u, one core, scx test profile with debug assertions and overflow checks off; union op = the run with the union less the load-only run, 172.68G; pin 22ba5d37ce release, the drop's two halves built and unioned, op = full less skip):
+
+| | scx main | scx PF4157 | pin |
+|---|---|---|---|
+| union op | 416.85G | 199.43G (-52%) | 118.8G |
+| union + volume of the union | 761.06G | 543.65G | n/a |
+
+**Left (interfere, about 69% of the remaining union).** Stage 2's `contact::ef` spends about 5.6 s of the union's 10 s in 1280 calls of about 4.4 ms each. Each one is a rim edge of one operand against the neighbour wall of its mirror image on the other. The two meet only at their shared end vertex, where the curve leaves the G1-joined wall tangentially, and `nurbs_hits` (Search: `foot_at`, `foot_tight`) cuts down to the floor near that tangent touch. Of each rim edge's two neighbours, one end takes about 0.1 ms and the other about 4.5 ms. Face-face (stage 4, `intersect_crossing_under`) is about 29%.
+
+- sampled: none (no new site). solidcore bugs: none. pin-shape: none. retries: none. slow-downs: none (the transform adds one interval bound per certified use on a placed path sweep).
+## PF4064 (sweep-tri-1, sweep-tri-2) as built (12-14): a triangle swept round a bend run whose leads are swept alone
+
+The PF3414 route (each lead of a bend run swept alone, then united) with a triangle swept by sides, `[-w, 0], [w, 0], [0, 1.5]`, failed uniting the parts: `CornerJoin(Defect(Trace))`.
+
+**Cause 1 (sweep-tri-1), `faceface::edge_end`.** A rim edge's stretch was read as lying on the other face where it lay only on that face's surface, past the face's boundary: the run's inner cone rim generator lies in a leg's end plane beyond the leg's section. The stretch made a point at the rim's own end vertex, a piece of no length, and the trace could not walk it. A stretch whose middle is not within the reach of the face itself (`contact::near_face`: its foot inside the face's region, or the face's rim within the reach) is now no stretch. A first form that refused every middle whose foot fell outside the region (`UvSide::Outside`) broke six crevice tests (`crevice_frames` four, `line_join` one, `zone_apart` one: `Defect(LooseSection)`), where a crevice's stretch runs along a wall's edge past its rim by less than the zone.
+
+**Cause 2 (sweep-tri-2), `imprint::next`.** At bar 400 the base corners are 0.0037 rad sharp. The cone's section on a leg's end plane (face 3) ends on the base 1.3e-3 from a corner and 4.7e-6 from the slanted side, so the merge holds its end vertex on both the base and the side. The corner is left as a lens: the side's piece and the base's piece join that vertex and the corner. At the vertex the two pieces' directions cross by the corner's angle (the side's own point there stands 4.7e-6 off the base), and their offset is under the zone, so the existing lens reading (`lens_ccw`, which needs an offset past the zone and a crevice's mouth) read nothing. The walk took the section for the lens's other side and walked it twice (`Defect(Trace{operand 0, face 3})`).
+
+- Fix (`Build::lines_lens`, used in both of `next`'s lens readings, plane faces only): two straight edges joining the same two vertices. One edge's offset across the other's line is linear along it. Where its two ends' offsets (its own end points) do not have opposite signs past their rounding (`gamma(32)` of the largest coordinate, not a tolerance), it cannot cross the other between the vertices, and it stands on the side of its middle. That side orders the two when their directions cross, as `lens_ccw` does. The corner, where the two meet exactly, decides the side.
+- Not PF4135.
+
+**Census** (`zz` probe, not committed: the D on legs 1 and 6, the V base, the D on legs 1 and 5 (U15); bars 2.5, 3, 4.1, 4.5, 6, 9, 20, 50, 100, 400; every start and every piece's middle, both ways; three frames: plain, mirrored, and sweep-lead-review-1's frame (0.7 rad about `(1, 2, 3)`, moved by `(10, -20, 30)`); volume against `swept_triangle_volume`, Full check, one solid). Built of all; every built body exact (1e-8 relative) and Full-clean, one solid, on both trees:
+
+| case | bars 2.5, 3 | bars 4.1-9 | bar 20 | bar 50 | bar 100 | bar 400 |
+|---|---|---|---|---|---|---|
+| legs 1, main | 48/48 | 10/48 | 8/48 | 0/48 | 0/48 | 0/48 |
+| legs 1, tip | 48/48 | 48/48 | 48/48 | 32/48 | 32/48 | 0/48 |
+| legs 6, main | 48/48 | 3/48 | 1/48 | 0/48 | 0/48 | 0/48 |
+| legs 6, tip | 48/48 | 48/48 | 48/48 | 48/48 | 32/48 | 32/48 |
+| V, main | 60/60 | 2/60 | 1/60 | 0/60 | 0/60 | 0/60 |
+| V, tip | 60/60 | 60/60 | 60/60 | 60/60 | 40/60 | 40/60 |
+| U15, main | 48/48 | 8-9/48 | 6/48 | 0/48 | 0/48 | 0/48 |
+| U15, tip | 48/48 | 48/48 | 48/48 | 40/48 | 32/48 | 16/48 |
+
+Every main build also builds on the tip. The D without legs is not in the census: `swept_triangle_volume` does not finish for it (the probe's truth, not the sweep).
+
+Still refused on the tip (each also refused on main):
+- In sweep-lead-review-1's frame, at bars 50 to 400 every start: `CornerJoin(Defect(Build))` (bars 50, 100), `CornerJoin(Unsupported(Pcurve{operand 1, face 1}))` (bar 400). The same on main where main gets that far. Plain and mirrored frames build there.
+- Legs 1, bar 400, plain and mirrored (16 + 16): `Defect(Trace{operand 1, face 4})`, the next layer after cause 2. The run's end plane (face 4) is coplanar with the leg's (face 3). There, the run's own corner piece from the section's other end to the corner is merged with its base piece into one edge used twice by the face, a spur of length 1.3e-3 and width under 4.7e-6 (the collapsed corner sliver). The walk orders it by its direction along the base, not as the side's continuation, and gives the section's half-edge twice. The fix is to remove the sliver as sub-resolution geometry with a warning (12-12 rule), or to walk the spur as the collapsed lens it is. Left to a new row.
+- U15, bar 400, plain and mirrored (8 + 8): `Unsupported(NonManifold{at: Edge})`, very likely the same collapsed corner (the edge used by four faces). The same new row.
+
+**Booleans suites** (`booleans_corpus_progress`, `pin_tests_booleans_progress`, `rig_corpus_progress`, re-blessed on the tip against main's count files): booleans corpus and pin tests unchanged. Rig: main and tip write the same rows. On this host both write the same three `check-fails` details differently from the count file (`26766-shell-disc-with-slanted-flat` 2 mm, 3 mm and both-edges-rounded 4 mm: `CurveShape:Radius` for the blessed `Kink`), so the host differs from the count file there, not the change. No changed outcome.
+
+**Costs** (`instructions:u`, best of 3, one pinned core, same host; scx: the test profile's opt level, op = run less a no-sweep run; pin 22ba5d37ce SolidCraft `kernel-solidcore` `sweep`, release, no volume, op = run less an empty run; M = millions):
+
+| case, start at piece 0, plain | main | tip | pin |
+|---|---|---|---|
+| legs 1, bar 2.5 | 139 | 139 | 1703 |
+| U15, bar 2.5 | 144 | 144 | 732 |
+| legs 1, bar 4.5 | 79 (refused) | 178 | 912 |
+| legs 6, bar 4.5 | 66 (refused) | 149 | 670 |
+| V, bar 4.5 | 66 (refused) | 191 | 741 |
+| U15, bar 4.5 | 63 (refused) | 150 | 768 |
+| legs 1, bar 400 | 62 (refused) | 186 (refused) | 2474 |
+| U15, bar 400 | 62 (refused) | 158 (refused) | 3590 |
+
+Cases main builds cost the same. Refused cases now build at 0.19-0.26x the pin. At bar 400 the tip gets further before refusing, so the refusal costs 2.5-3x main's refusal.
+
+The pin builds every case here with the wrong volume, e.g. legs 1 bar 2.5: 34.052 against truth 46.235; legs 6 bar 4.5: 98.915 against 148.277; legs 1 bar 400: 144557 against 289364. These are the PF3414 pin results (SolidCraft's sweep), not new.
+
+**Tests.**
+- New: scx-boolean `imprint::lens_tests::a_lens_at_a_sharp_corner_under_the_zone_is_walked_by_where_its_lines_stand`. This is a face's corner, its two lines joining a merged point 0.47 zones off the side and the corner, plus a section leaving the point within 1e-8 rad of the side. It runs either way round and with every curve run either way, and asserts the three cycles: the lens, the region under the section, and the sliver beside the side. Without the rule the walk fails, as the sweep's did. It also asserts `lines_lens` reads no side for lines that cross, and none for an edge with itself.
+- Extended: scx-make `a_bend_run_swept_by_a_triangle_with_its_leads_alone_unites_them` now also runs from every piece's middle and in sweep-lead-review-1's frame (`turned`, `from_middle`).
+- No test removed.
+
+sampled: none. retries: none. slow-downs: none on cases main builds (equal counts). The refused bar-400 cases spend 2.5-3x main's refusal before the next layer refuses. `lines_lens` costs two dot products per pair of lines joining the same two vertices at a traced plane-face vertex (`// perf:` line). solidcore bugs: none new (the pin's wrong volumes are the PF3414 entries). pin-shape: none.
+
+## PF4162 as built (12-14, display-ladder-3): the display ladder's cut round, scoped as the pin scopes it
+
+PF4133 left call 24 on the PF3866 body at 7.3x the pin. A second whole pass made up about 40% of
+the cost, and the jets made up most of the rest. Four changes cut it in half. Every mesh is the
+same, bit for bit:
+- **Only the cut edges' faces are meshed again** (`parts`, `face::rounds`). The pin's
+  `mesher` re-plans only the faces of edges that took new nodes (its `again`, from `moved`).
+  scx had meshed every face again after each cut round. Now each face's part of a round is
+  recorded: its spans in the mesh and in `Points`, and its notes. After `cut_edges` (which now
+  returns each sample's new index), a face none of whose edges was cut is renumbered and put
+  back instead of meshed again. The argument for this: a face is meshed from its own edges'
+  polylines and its surface alone, and it compares mesh indices only by their order. A cut
+  keeps that order (the vertices, then each edge's samples in order). Three cases always mesh
+  again: a face meshed before all of `Points::unresolved` was known, every face once the mend
+  has run, and every face whose meshing failed in a way that ends the run.
+- **Each direction's basis is read once per parameter** (`sampled::Jets`, through
+  `Surface::jets`). A sampled grid's sides lie along its lattice lines, so most of its side
+  readings share their `u` or their `v`. `SurfaceJets` is `Surface::jet` bit for bit.
+- **First derivatives without the full table** (`scx_nurbs::basis::first_derivs`). `derivs_into`
+  at order 1 takes the same arithmetic as the general loop's k = 1 row, without the per-r
+  scratch rows.
+- **The memo tables hash with a cheaper hasher** (`memo::Words`). It uses one wide multiply per
+  word. `FixedState` takes a `SplitMix64` step per word plus two for an array's lengths, and a
+  ten-word side key paid that on every lookup. These tables are looked up and filled, never
+  walked, so their order never reaches a result.
+
+The jet reads per triangle are unchanged (the middle, plus `SIDE_AT` on each side). Reading
+fewer of them would change which triangles are held. At call 24 the middle never fails, so
+short-circuiting the side reads would save nothing.
+
+**Equal to a whole re-mesh.**
+- A run with a check in place re-meshed every face it put back and compared all of its spans
+  and notes. It covered all of scx-tess's tests (987 faces put back) and found no difference.
+- `parts::tests::faces_kept_between_rounds_mesh_as_meshed_again` keeps that comparison as a
+  test: a frustum shaped to 0.35 rad gives the same plan (mesh and stats, Debug-equal) with
+  parts kept and with none kept, and it checks that parts were kept.
+- On the PF3866 ladder (calls 5-24, Defer and Sample), every call's positions, triangles,
+  normals, face_of, chord bounds, stats and plan hash the same as main's.
+
+Cost, PF3866 body, server-class core (Ryzen), instructions:u less a load-only run (triangles,
+unchanged). Wall times are from a loaded host.
+
+| call | Defer main | Defer now | Sample main | Sample now | pin |
+|---|---|---|---|---|---|
+| 14 | 4.065G (62582) | 2.734G | 3.868G (63152) | 2.525G | 1.896G (54328), 106 ms |
+| 19 | 9.357G (156162) | 6.291G | 9.161G (156702) | 6.085G | 3.253G (111012), 195 ms |
+| 23 | 17.505G (265690) | 11.279G | 17.375G (267060) | 11.109G | 5.737G (207700), 337 ms |
+| 24 | 58.611G (460188), 2.9 s | 28.384G, 1.9 s | 58.212G (461360), 2.9 s | 27.884G | 7.809G (321208), 511 ms |
+
+Every call from 5 to 23 is cheaper, by 3.4-35.6% under Defer and 8.7-36.1% under Sample. Call
+24 is now 3.6x the pin (Defer). What remains:
+- the tensor jets: 15% of call 24, about 5 reads a triangle against the pin's 4;
+- exact predicates and the CDT: about 23%;
+- the refinement itself.
+
+`Prove` is not changed (PF4134).
+
+**Tests.**
+- New: `parts::tests::faces_kept_between_rounds_mesh_as_meshed_again` (described above).
+- New: `memo::tests::keys_one_bit_apart_hash_apart`. Every one-bit change of a four-word key
+  hashes apart. A plain 64-bit multiply failed this test: a flip in a word's top bit cancelled
+  a flip in the next word.
+- New: `basis::tests::first_derivatives_alone_are_the_full_tables_first_row_bit_for_bit`,
+  covering degrees 2 to MAX_DEGREE.
+- No test removed.
+## PF4165 as built (12-14, mass-refit-1): volume and save no longer fit every sweep net again
+
+**The cause.** A record writer proves that a procedural face reads back to the bit before it writes it: `scx_record::sweep::built` (also used by the revolution and extrusion writers) builds the definition again with `Procedural::new` (for a placed path sweep, `Procedural::placed_path`, which fits the unplaced sweep and maps it) and compares. The mass memo keys a face by its record bytes (`scx_mass::memo`, only drafted walls had their own key, PF1689), so a volume or area paid the same proof. A path sweep's proof is a full `FT7` fit of its net. On the double-helical gear drop (722 faces, 720 path sweep walls, half of them placed) one volume cost 178G instructions and one save 176G; the integrals themselves are under 3G.
+
+**Fix.** A `Procedural` keeps what is known from how it was made, outside its value (`PartialEq` and `Debug` read the definition, net, bound and `ended` as before):
+- `Fitted`: the value is `Procedural::new`'s of its definition, to the bit (set by `new` only).
+- `Placed(base)`: a path sweep a map placed, holding the surface `new` built for its unplaced sweep (placement the identity's bits). Set by `transformed` from a `Fitted` unplaced sweep or from another `Placed`, and by `placed_path` (so a record read keeps it).
+- `Unknown`: everything else (a reversed surface, a drafted wall's placement, a placed sweep made by `new` directly).
+
+`Procedural::rebuilds_exactly` (new, public; `built` now calls it) answers from that: `Fitted` and unplaced is the value compared with itself (`new` is deterministic); `Placed` runs `placed_path`'s proof (`placed_over`, split out of `placed_path`) on the held base, mapping its net instead of fitting it; `Unknown` builds the definition again as before. The answer is the same either way, so every record byte and every memo key is unchanged. A transformed sweep holds its base by `Arc` (the net is shared; the extra memory is one definition per placed face).
+
+**Costs.** `instructions:u` of the step alone (perf `--control` around it), one host, scx test profile (optimised, debug assertions on), pin release (its volume is multi-threaded; counts summed over threads).
+
+| case | main 0ccdc5ee | tip | pin 22ba5d37ce |
+|---|---|---|---|
+| gear drop `a`, volume | 178.21G | 2.75G | 6.70G |
+| gear drop `b` (a mirrored), volume | 178.30G | 2.84G | 6.70G |
+| union of a and b, volume | 355.58G | 4.66G | not measured (union op only) |
+| gear drop `a`, save (text record) | 175.64G | 0.134G | 0.063G (`to_record` + JSON) |
+| gear drop `b`, save | 175.68G | 0.176G | 0.063G |
+| fresh twisted sweep (Z20 half), volume | 89.07G | 1.34G | 3.59G |
+| its mirror, volume | 89.16G | 1.42G | 3.59G |
+| fresh sweep, save | 87.81G | 0.053G | 0.035G |
+| its mirror, save | 87.85G | 0.097G | 0.035G |
+
+Volumes are equal to the last digit printed and the saved texts are byte-identical (same length and FNV hash) on main and tip. The pin's bodies are its own (`sweep_stations`), so its save sizes differ.
+
+Not changed (follow-up candidates): reading a path sweep record still fits each net (`take_sweep` -> `Procedural::new`, 178G for the drop: the record stores the definition, not the net); a reversed face's record proof and a drafted wall's (`scx_record::draft::reads_back`) still fit again; fillets are unaffected (blend records store their nets).
+
+**Tests.** New: `procedural::path::tests::a_known_rebuild_answers_as_a_fresh_build` (scx-surface): for a fitted sweep, it moved, mirrored, moved twice, read back by `placed_path`, reversed, reversed and mirrored, and a placed sweep holding another net, `rebuilds_exactly` with what is known equals it with nothing known, the known cases are exactly the expected ones, and what is known changes neither equality nor `Debug`. The scx-record sweep round-trip tests (byte-identical in text and binary) pass unchanged. No test removed.
+
+retries: none. slow-downs: none (one `Definition` clone and an `Arc` per transformed path sweep; `rebuilds_exactly` on a known value compares the value with itself, linear in the net). sampled: none. solidcore bugs: none. pin-shape: none.
+## PF4040 as built (12-06, area-mitre-arc-2, from mitre-arc-1): the sector past 285 degrees under a mitred bar
+
+**The fault.** The sector of PF3954 (radius 5) under a bar whose mitres at the arc's corners are
+defined, `[-1, 4.5]` or `[0, 4.5]` (4.5 on the loop's outside), 1 high. Past about 285 degrees the
+arc's two leads cross in the gap. The run then took the plain boxes, and each corner's box cut away
+the other corner's outer wedge: main came out short with no warning (239.99 for 254.38 at 296 under
+`[-1, 4.5]`), or refused (`CornerJoin(Seeds)` at 296 under `[0, 4.5]`, `CornerWallLost` at 305).
+The pin is as short up to 297 and errors from 298 (`[-1, 4.5]`) or 301 (`[0, 4.5]`):
+docs/12 `sector-mitred-bar-round-short`.
+
+**The route** (`sweep::cornered`), decided from the plan's geometry before any sweep:
+- **Crossing leads alone.** Where a run's two leads take each other's kept part past defined
+  mitres, and the section has no hole, each lead is swept alone and cut by its own cutter, as
+  PF3954 does at undefined mitres. The lead is marked `crossing`, and the run, ending square at
+  both corners, is cut by each mitre's cut (`LeadCut::run_cut`: the box's face past the mitre
+  plane, kept to the joint's half). Leads alone for any other reason keep main's cut.
+- **A line cutter counts within the line.** Another line's sweep is what lies between its two
+  ends' planes. So for a lead at a mitred corner, only the cutter's part inside those planes
+  (`piece_bounds`, `within_piece`, factored out of the PF3722 third-piece test) can hit the line.
+  At the sector's radii past 295 degrees, the cutter at one radius's arc corner reaches the other
+  radius's band only past the apex's mitre.
+- **Leaning on a mitre.** Both of those routes count on the corner's mitre staying defined
+  (`Routed::leans_on`). Where the neighbouring run leaves one of those corners undefined, the runs
+  are routed again with it known (PF3982's route there). At most one pass per corner, as before.
+- **Burying.** A run with a crossing lead joins `united_pieces`: its walls meet the alone lead's
+  part, and the union may merge them into it.
+- **Kept off:** holed sections (as PF3982), and a closed path started inside an arc
+  (`starts_in_arc`: its last and first pieces are one arc). There the split arc's run takes the
+  boxes. In mitre-arc-1's version, the radii run went alone beside it, which on the
+  undefined-corner bars `[-1.8, 4.5]` and `[-2.5, 4.8]` turned 88 `CornerWallLost` refusals into
+  short builds (24 of them with no warning) and dropped the `FeatureRemoved` warnings of 24 more.
+  Those starts keep main's answer (PF4039).
+- No new constant, tolerance, retry or Defect mapping.
+
+**Truth.** The mitre-trimmed body (PF3469: each section point runs along its piece's offset from
+where it first crosses its corner's mitre plane), 1 high, by scanline integration to 1e-8. Up to
+280 degrees it gives main's and the pin's own figures.
+
+| degrees | `[-1, 4.5]` truth | pin | `[0, 4.5]` truth | pin |
+|---|---|---|---|---|
+| 285 | 252.973284 | 250.477646 | 221.392582 | 221.392582 |
+| 290 | 253.808291 | 246.369370 | 221.709967 | 221.612666 |
+| 296 | 254.381421 | 239.992061 | 221.639672 | 218.734561 |
+| 302.5 | 254.311442 | error | 220.836759 | error |
+
+**Census** (mitre-arc-1's harness: 17864 sweeps; sectors 294 to 303 under 10 bars, every start,
+both ways, and the D, rectangle and segment families). Base: main a8c9d92ab1. The branch is
+checked against the mitre truth, and against the union truth on the undefined-corner bars.
+- Nothing changes outside the `[-1, 4.5]` and `[0, 4.5]` bars and their mirrors. The
+  `[-1.8, 4.5]` and `[-2.5, 4.8]` bars match main in every status, volume, shell count and warning.
+  So does every start inside the arc.
+- At the starts on a piece's start, and at the other mid-line starts: 189 short with no warning
+  become exact, and 41 refused become exact. All of them are Full clean with no warning.
+- 64 mid-line starts at 296 to 303 that main built short with no warning now refuse `MitresMeet`
+  (PF4062).
+- 4 at 294 and 295 (start in a radius at 1/4) are 0.011 high, each with a warning, where main was
+  12 short with none (PF4063).
+- The mid-arc starts stay short with no warning, as on main (113 cases, PF4039).
+
+**Cost** (op only, instructions:u, release build, best of 3 on one P-core; the pin's
+release probe is one call per process, minus a load-only run):
+
+| case (start p0) | pin | main | branch |
+|---|---|---|---|
+| 285 `[-1, 4.5]` | 503.1M | 122.8M (short) | 147.4M |
+| 290 `[-1, 4.5]` | 513.4M | 122.9M (short) | 148.0M |
+| 296 `[-1, 4.5]` | 513.8M | 119.4M (short) | 147.8M |
+| 302.5 `[-1, 4.5]` | 214.1M (error) | 119.1M (short) | 182.9M |
+| 285 `[0, 4.5]` | 446.2M | 95.4M (exact) | 95.4M |
+| 290 `[0, 4.5]` | 460.6M | 107.4M (short) | 125.7M |
+| 296 `[0, 4.5]` | 466.9M | 35.5M (refused) | 127.5M |
+| 302.5 `[0, 4.5]` | 228.0M (error) | 107.3M (short) | 127.0M |
+
+- Built cases cost 0.27 to 0.32 times the pin. They cost 1.17 to 1.54 times main's short answers:
+  each lead is now a body of its own in the union.
+- The new `MitresMeet` refusals cost less than main's short builds: 20.3M against 119.4M
+  (296 `[-1, 4.5]`, start 1/4 along a radius), and 17.7M against 109.2M (300 `[0, 4.5]`, start
+  1/2).
+
+**Tests.** `sweep::a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred`: 285, 296 and
+305 degrees under `[-1, 4.5]`, and 290, 296 and 302.5 under `[0, 4.5]`. Every piece start, both
+ways, at the truth within 1e-5, Full clean, with no `CornerNotMitred`. No tests were removed.
+No pin test to port: the pin builds these short or errors.
+
+- sampled: none. retries: none.
+- slow-downs: built cases 1.17 to 1.54 times main (main short), under 0.33 times the pin.
+- pin-shape: none.
+- solidcore bugs: `sector-mitred-bar-round-short`.
+- Open: PF4039 (starts inside the arc), PF4062 (mid-line starts refuse `MitresMeet`) and PF4063
+  (0.011 high at 294 and 295, warned).
+
+## PF4040 fix round as built (12-06, mitre-arc-fix-1): the crossing route only where the boxes take a lead's wedge
+
+Review (mitre-arc-review-3) FIX: 10 mid-line starts that main built exactly refused `MitresMeet`
+(sector R5 at 260 and 270 degrees under the wide bars `[0, 8]` and `[2, 7]`), and the sector at
+280 degrees under `[-1, 4.5]` cost 22% more for main's exact answer. Both came from the trigger:
+the leads' cutters reaching each other's padded `kept` part, which with wide bars, or at 280
+degrees, holds where the boxes take nothing of the body.
+
+**Rebased on main** (11cf3773b9, PF4039: a closed path started inside a piece is swept as from
+its first corner). Every mid-piece start is now the same sweep as a piece start, so the split
+radius of PF4062 no longer reaches the cornered route, and the 10 refusals are gone on the rebase
+alone. `starts_in_arc` (a closed path started inside an arc kept main's route) is dead there:
+the census with it disabled matched the census with it, case for case, so it is removed.
+
+**The trigger** (`sweep::cornered`). Each lead's cutter now carries its `wedge`: the lead's own
+part up to the mitre plane across the section's reach, unpadded (what the mitre-trimmed body
+keeps of the lead past the run's end). A run whose leads' cutters reach each other's padded part
+past defined mitres is routed as in PF4040 (leads alone, the run cut by both mitres), and records
+whether a lead's cutter takes the other lead's wedge (`Routed::takes_wedge`). Where no run of the
+sweep takes a wedge, those runs go back to main's boxes (leads, mitre cuts and leans cleared),
+which take nothing of the body there: main's answer at main's cost. The decision is per sweep,
+not per run, because one run on the boxes sends every run to the boxes (the existing rule); at
+302.5 degrees under `[-1, 4.5]` the arc's run takes a wedge while the radii's run only reaches the
+padded part, and both stay on the crossing route. Tried and dropped: wedge against wedge (or
+padded `kept` against `kept`) never meets at 285 to 305 degrees and lost every improvement; the
+wedge test per run alone lost 230 (158 back to short or refused, 72 stubs refused; one run on the
+boxes sends every run to the boxes); probing the
+cutter-hits loop as well found nothing more. No new constant, tolerance, retry or Defect mapping.
+
+**Census** (the reviewer's harness and truth: 9392 sweeps; main 11cf3773b9 against this tip,
+release, truth within 2e-3 as the review):
+- No exact or refused case becomes short; no exact case becomes refused; no body is Full-unclean
+  (0 on both sides).
+- 1978 short -> exact, 1230 unsupported -> exact, 178 refused -> exact (sector R5 and wide, R3,
+  R8, lassos, stubs, two sectors), as the reviewed tip.
+- 288 refused or unsupported -> built 10 high with `CornerNotMitred` (stubs at 286 and 296 under
+  `[-1, 4.5]`: the union with one corner unmitred, as the reviewed tip); 54 `CornerJoin(Seeds)`
+  -> `MitresMeet` (stubs under `[0, 4.5]`, refused both sides).
+- Against the reviewed tip (rebased): the same everywhere but 2 cases, the lasso at 280 degrees
+  under `[-1, 4.5]` forward (start p0, placed and far), which the tip built exact and which keep
+  main's `CornerWallLost` refusal here: no run takes a wedge, so the runs keep main's boxes, and
+  main's boxes lose a wall there. Open: PF row asked of the coordinator.
+- Every start, both ways, of the sector at 285 to 305 degrees under `[-1, 4.5]` and `[0, 4.5]`
+  builds the truth with no warning (782 cases); from 310 (`[-1, 4.5]`) and 320 (`[0, 4.5]`)
+  degrees `TightArc`, as main.
+
+**Cost** (op only, instructions:u, release, best of 3 on one P-core, one call per
+process minus the skip run; pin figures from the review's probe on the same host):
+
+| case (start p0 unless named) | pin | main | reviewed tip | this tip |
+|---|---|---|---|---|
+| sector 280 `[-1, 4.5]` | 483.8M | 120.9M | 148.4M | 121.0M |
+| sector 296 `[-1, 4.5]` | 517.0M | 119.8M (short) | 148.2M | 147.9M |
+| sector 296 `[0, 4.5]` | 469.8M | 37.2M (refused) | 127.6M | 127.9M |
+| sector 302.5 `[-1, 4.5]` | error | 119.5M (short) | 183.7M | 183.5M |
+| wide 270 `[0, 8]` | 429.8M | 102.8M | 104.7M | 104.8M |
+| wide 270 `[0, 8]` m0@0.50 | 636.2M | 104.5M | 104.8M | 106.3M |
+| stub0.3 296 `[-1, 4.5]` | error | 25.4M (refused) | 208.7M | 208.7M |
+| lasso 280 `[-1, 4.5]` (refused) | not run | 3.66-3.85M | 147.8M | 3.92-4.12M |
+| square `[0, 1]` | 280.2M | 1.21M | 1.21M | 1.24-1.26M |
+
+- The 280 degree slow-down of the review is gone (+0.1%, noise). The wide bars cost 1.7 to 1.9%
+  more than main for the same answer (the arc's run takes a wedge there, so the crossing route
+  stays). Small cases (square, lasso refusal) move within the probe's run-to-run spread on this
+  host (about 0.5M either way: lasso far measured 4.83M main, 4.26M tip); the added work is one
+  clip per lead and two prism tests per crossing run.
+
+**Tests.** `sweep::a_bar_round_a_sector_whose_boxes_take_no_lead_keeps_the_boxes_from_any_start`:
+280 degrees under `[-1, 4.5]` and 270 degrees under `[0, 8]`, both ways, each piece's start, each
+piece's middle and a quarter along the first line, at the truth within 1e-5, Full clean, no
+warning. `a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred` unchanged and passing.
+No tests removed.
+
+- Nits: the repeated comment in `cornered.rs` merged into one; docs/12
+  `sector-mitred-bar-round-short` now says every start (PF4039) builds the truth, and where
+  `TightArc` begins.
+- sampled: none. retries: none. pin-shape: none. solidcore bugs: `sector-mitred-bar-round-short`
+  (unchanged).
+- slow-downs: crossing cases as the reviewed tip (1.2 to 1.5 times main's short or refused
+  answers, under 0.33 times the pin); wide bars +1.7 to 1.9% for main's exact answer.
+
+## PF4142 as built (vase-defer, 12-14)
+
+**Cause.** 3366 (tapered vase, 3 mm chamfered rim, `#3`) under Defer built a folded face with its
+edges 6.6 mm off the blend (volume 78985.422831 against the pin's 78985.419143). The sampled net's
+end knot (`blend::net::sampled_knot`) read its central differences from stations solved at
+`t +- 1e-5`, each started from the rails' points there. Past a run's end the rail's last NURBS
+piece is 7e-16 wide and reads `-1.3e17`, so Newton found another root of the station system, the
+end knot's derivative was off by about 3.5e5, and every span over it was halved to the floor.
+
+**Fix.** The two stations a step either side are Newton's continuation of the knot's own station:
+`station_from_as` starts them at the knot's feet (`station::feet_from` when sampling,
+`station::solve_from` when proved). No new constant, no retry, no new site.
+
+**Guard.** `blend::net::tests::a_sampled_knot_at_a_run_s_end_reads_past_it_from_its_own_feet`
+(fails on base, passes on the fix).
+
+**Result.** The vase under Defer builds clean: V 78985.419062 (pin 78985.419143, 8e-5 off; base
+78985.422831). Branch CI (4e6538bc1, tree 7b30889d0acd) PASS: 18489 tests, difftest, rig, xplat.
+
+**Sweep** (base vs head, fillets, fillets_bt, booleans, pin-tests booleans and fillets progress
+suites, 3740 bodies, run under Prove and under Defer; fingerprint probe hashes every face and
+body):
+- Every suite exits 0 on head under both modes. On base, `bt_fillets_progress` under Defer fails
+  on the vase (a result that fails SolidCraft's check: Radius, EdgeOffFace, PcurveOffEdge,
+  RadialOrder, Folds, Sharp); under Prove base passes it.
+- Face/edge counts: identical on all 3740 bodies in both modes. Geometry hashes differ on 70
+  bodies under Prove and 341 under Defer, the cases whose net reads a station a step from a knot
+  (any sampled knot, run-end or not: Newton's continuation from the feet lands on the same root
+  to the last bits, not the same bits as a restart from the rails). Work counts (`w=`) move by
+  under 0.2% typically (up to a few % on a handful).
+- Outcomes with the work count removed: 0 differences in booleans, 0 under Prove in fillets and
+  fillets_bt; the rest under Defer is the vase (volume above) and 2+2 pin-tests volumes moving in
+  the 7th-9th digit: `pt-41de3c2bab6a72d4` and `pt-56eb6830a41015b6` by 1e-6 (pin's own gap is
+  1e-4), `pt-72731fcb88060fbd` (ThreeTwoRib, sampled) 367488.164734 -> .164853 (pin .184479,
+  closer by 1.2e-4) and `pt-7985d5007c939fb5` (ThreeTwoRib, sampled) 367485.559858 -> .559691
+  (pin .567713, farther by 1.7e-4; 5e-10 relative). Both ThreeTwoRib moves are sampled-net
+  changes of the same size as the pin gap's own noise; neither changes a verdict.
+- No outcome class (built/refused/sampled/owed) changed anywhere.
+
+**Costs** (instructions:u, vase op, release-equivalent probe): Defer 10.243G -> 10.134G,
+Prove 62.479G unchanged. The pin: certify off 0.780G, certify on 1.153G (a separate perf row,
+PF4182).
+## PF4144 as built (12-14, ft2-rim-1): near-G1 patch joins met on both offsets
+
+- **Cause.** SolidCraft's open box (`open_box_thicken`, five bicubic patches) thickened 0.8 with
+  8 `EdgeOffFace` (6.8e-4 at -0.8, 1.5e-3 at +0.8) and 8 `PcurveOffEdge` (up to 0.093) (row
+  PF3975). Each patch-patch edge is near G1 only. The faces' normals agree exactly at the
+  edge's ends and middle, but are up to 1.9e-3 rad apart near t = 0.012 and 0.988.
+  `Read::of` tests the normals at those three points, so it read the edge as smooth. A smooth
+  edge keeps one face's image of the edge on both new surfaces. Moved 0.8, the two faces'
+  images part by up to 1.5e-3, so the edge lay off the other face. PF4144 builds PF3975
+  (ruled option A: a crease meet as PF3961's).
+- **Built** (`thicken.rs`, `stations.rs`).
+  - `stations::parting` reads how far the two faces' moves part. It reads them at the edge's
+    breaks (`moved_breaks`) and at the middles of the spans between them, the stations a meet
+    is fitted on. This is sampled, as `tangent_start` reads a stretch.
+  - `Read::of` makes a `[true, true, true]` edge a crease when its parting at the farther
+    layer is more than the zone.
+    - Within the pin's tangent sector (`smooth::near_tangent` at every read) it is a near-G1
+      crease: `Read.near`, with its parting.
+    - Past the sector it takes PF1465's route, as a crease bent between tangent ends. No
+      case reaches it.
+  - `stations::near_tangent_meet` meets a near-G1 crease. It runs `station_meet_from` from
+    the moved start to the moved end, with PF3961's `carry` and `joints`.
+    - The solve runs on the faces' exact offsets, read past their sides on their end pieces
+      run on.
+    - A station where the moves agree to the zone is the edge moved (`carried_station`).
+    - Its record is the larger of the meet's own record and its distance from the two faces'
+      nets, read at the breaks and span middles. It is sampled, with `Owed::CreaseStations`.
+  - The meet lies past one offset's side or both, by up to half the parting. Each near-only
+    face's net (the plain offset, then `net_of`) is therefore run on ruled by the parting
+    (`Read::extension`, scaled to the layer's height; twice what is needed).
+  - The sweep is proved over a base grown by the same amount, not by `|h|`. With `|h|`,
+    `Read::sweep` refused `TopologyChanges [0]`.
+  - The meet is not solved on `extended_offset`, the offset of the base continued, as a
+    PF1465 crease's is. In a first cut, certifying that offset over a continuation a parting
+    wide cost 56 to 80 s a face (`Bernstein2::mul_within`, `Forms::halves`), 10 to 25 times
+    the face's own offset.
+  - `extended_base` read its parameter step from the side's chord. Where the surface is
+    slower at its side than on average, the run on was shorter than asked. At the box's
+    corners the knots bunch, and at +0.8 the meets lay up to 1.9e-4 past the nets' ends. The
+    pcurve fit then refused with `Fit OffSurface` 3.9e-4. The step is now `reach` over a
+    proved least speed across each side: per knot span of the side, the lower end of the
+    Bernstein enclosure of the partial (`least_speeds`). Where no speed is proved, it uses
+    the chord as before. This also lengthens PF1465's run-ons where they were short. The
+    scx-offset program is unchanged by it.
+- **Results** (the Full check). Before, -0.8 and +0.8 each had 16 findings. Now both build
+  11/24/16 with 1 plane, no findings, class Solid. The 8 undecided `SsiRefused` at the
+  corners (where three offset sides meet tangent) are unchanged.
+
+  | case | branch | findings | volume | truth |
+  |---|---|---|---|---|
+  | -0.8 | 11/24/16 | 0 (8 undecided) | 3231.854426 | 3231.855647 |
+  | +0.8 | 11/24/16 | 0 (8 undecided) | 3451.242943 | 3451.241992 |
+  | -0.3 | 11/24/16 | 0 (8 undecided) | 1237.308925 | - |
+  | +0.3 | 11/24/16 | 0 (8 undecided) | 1268.160923 | - |
+  | -1.5 | 11/24/16 | 0 (8 undecided) | 5884.818373 | - |
+  | +1.5 | 11/24/16 | 0 (8 undecided) | 6656.105483 | - |
+  | far -0.8 | 11/24/16 | 0 (8 undecided) | 3231.854599 | 3231.855647 |
+  | far +0.8 | 11/24/16 | 0 (8 undecided) | 3451.243059 | 3451.241992 |
+
+  The far frame is turned 0.7 about (1, 2, 3) and moved (8e3, -5e3, 3e3), as `step_frames`.
+  Every volume is within 0.0013 of the truth (the test's bound is 0.04).
+- **Tests.**
+  - `open_box_thicken::a_finished_open_box_thickens_into_a_closed_wall` now asserts the Full
+    check clean (no findings, class Solid, 8 undecided `SsiRefused`) for both sides. It used
+    to assert PF3975's 16 findings.
+  - Added `open_box_thicken::a_far_open_box_thickens_out_clean`: the far frame at +0.8, with
+    11/24/16, one plane, the volume within 0.04 of the truth and the check clean.
+  - Removed: none. scx-offset's whole program passes (956). t_rig `SCX_RIG_ONLY=thick`
+    passes.
+- **Cost.** instructions:u, test profile with debug assertions off, one P core.
+  - The open box rows are op-only and best of 3: a probe that reads the record and thickens
+    once, minus the same process without the thicken (14.9M).
+  - The suite rows are whole filtered runs of the scx-offset program, one thread.
+  - Main is dd18264b6f; it builds both sides with the 16 findings. Pin numbers
+    are the PF3141(a) section's (1dd23931a8, release, 14/28/16). The pin builds the case, so
+    the brief's "the pin refuses" does not hold for this record.
+
+  | case | main | tip | pin |
+  |---|---|---|---|
+  | -0.8 | 509.25G (16 findings) | 492.51G (-3.3%, clean) | 269.7G |
+  | +0.8 | 441.80G (16 findings) | 409.17G (-7.4%, clean) | 265.2G |
+  | thicken_spline:: | 614.87G | 615.02G (+0.02%) | - |
+  | thicken_hood:: | 69.14G | 65.26G (-5.6%) | - |
+  | thicken_past_bend::, thicken_creases::, thicken_closed_crease::, thicken_sculpted::, offset_thicken::, pf88_named::, thicken_mixed:: | 21.86G, 2.907G, 6.869G, 6.757G, 1.406G, 20.30G, 1.356G | each within +-0.05% | - |
+
+  Each near-G1 crease's meet costs about 0.25 s (8 a side). That is less than main spent on
+  the side images it replaces. `least_speeds` costs one first-order Bernstein enclosure per
+  side knot span (`// perf:`); it runs only where `extended_base` does (sweeps of creased
+  groups, PF1465 nets).
+- sampled: `stations::parting` (which edges are near-G1, read at the breaks and span middles)
+  and `near_tangent_meet`'s record (Owed::CreaseStations, the same proof owed as PF3961's
+  tangent stretch; pin method: none, the pin raises the edge's accuracy). retries: none.
+  slow-downs: none. solidcore bugs: none new. pin-shape: none.
+## PF4188 as built (12-06, area-parting-owed-1): the near-G1 parting read is recorded
+
+- **Cause.** `stations::parting` (PF4144) decides which patch-patch edges of a thickened sheet
+  are near-G1 creases from reads at the edge's breaks and span middles. That is sampled: a
+  one-span antisymmetric bump of the normals' difference (zero at t = 0, 1/2, 1) is not seen,
+  and the edge reads smooth. No `Owed` record said so. `Read::of` also owed nothing where it
+  read an edge smooth from `parting`.
+- **Built** (`thicken.rs`, `stations.rs`, `scx-num` `Owed::PartingSamples`, code 215, pin
+  method none). `near_g1` now returns the parting as read, `Read::parted` lists each edge whose
+  kind (smooth or crease) came from a `Some` read, and `thicken` records `Owed::PartingSamples`
+  on each such edge's entity before the result is settled, so it appears as a sampled warning
+  on the thicken result. Results are unchanged: the bodies are the same, only the record is
+  new. An edge read as before (no two pcurves, no normal) records nothing.
+- **Docs fixed.** `least_speeds` and `extended_base` said the least speed is a Bernstein
+  enclosure. Each box is one point wide across its side, where `partials_over_piece_tight` has
+  no Bernstein form, so the enclosure is the Taylor form's.
+- **Tests.** Added `open_box_thicken::the_open_box_thicken_owes_its_parting_samples` (
+  thicken -0.8 carries at least one `PartingSamples` warning). Removed: none.
+- **Cost.** One `Vec` push per edge read and one `owe` per recorded edge; no new geometric
+  work. Confirmed unchanged by construction: `parting` and the meets are untouched.
+- sampled: `thicken.rs (thicken, from Read::parted)` / `stations::parting`, Owed::PartingSamples,
+  arms pending (Prove runs the sampled read and carries the warning). Cases: SolidCraft's open
+  box (`open_box_thicken`). Proof owed, not built (tier L): an enclosure of the two faces'
+  normals' difference over each span between breaks, in Bernstein form as `least_speeds` is
+  (PF3975 option A), so an edge is smooth only where the enclosure's top is within the zone.
+  retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none (the pin has no such
+  read).
+
+## PF4035 (area-lean-lens-1) as built (12-06): cylinders leaning a hair touch along a line
+
+**Was.** Two cylinders, B leaning `+-1e-6` or `3e-6` from A, overlapping under or near the
+coincidence (the PF4011 census, 12408 checks): every leaned A ∩ B refused
+`Defect(LooseSection)` (450), 232 leaned B ∩ A came back empty with nothing named, 4 were
+recorded short (one 1.2e-9 vertex-disc record for a lens of 3.3e-7), and the rest refused
+`ThinnerThanResolution`, `Defect(Build)`, `Defect(Loops)` or built a lens under the resolution.
+
+**Cause.** Three places read the lean as if it were none or as rounding.
+
+1. `quadric::miller_goldman` formed the bisecting planes' normal as `g_a - g_b`, the
+   difference of the two axes. Its part along the axes, `1 - cos t`, is 5e-13 at `t = 1e-6`,
+   read from components of `1 - 5e-13`: a quarter of it wrong, which moved the ellipses
+   (semi-axis `r / sin(t/2)`, 2.5e7 mm) 3300 mm along their axis, 0.2 mm off both walls. A
+   first solved those ellipses (their ends on no edge: `LooseSection`); B first solved `Empty`.
+   `Polar` now keeps the axis's unit direction and its scale apart, and `Polar::less` reads
+   `u - v` as `(u + v) x (u x v) / (1 + u . v)`, every component a product.
+2. With the planes right the general trace found the lens's two edges a hair apart, a solid
+   under the resolution: `ThinnerThanResolution` in both orders. `quadric::leaning_touch`
+   (after `parallel`) reads two cylinders whose walls stay within the tolerance over every
+   shared height as one tangent line, as `parallel` reads a lens under the tolerance (the
+   12-12 depth ruling), its `near` the largest overlap or gap, the chord's sags and the
+   ellipse's excess. The lens then goes through `removed::lenses` as the parallel pair's does.
+3. Seams in the lens (A's on the ruling with B's inside it, or the reverse) still refused:
+   `seam_strip::on_ruling` matched the standoff to the depth within rounding only, and the
+   lean's `r (1 - cos t)` (6e-12) is past it; and `classify::strip_gap` bounded a strip
+   against a leaning wall by the sine over its length plus a radius (1.55e-5 at a height of 6),
+   past the zone the strip lies well within. `on_ruling` allows `(r_a + r_b / cos) sin^2 /
+   (1 + cos)`; `strip_gap` reads the arc at both ends of the strip against a cylinder off its
+   axis, with the bow between (`L^2 sin^2 / 8d`) and the ellipse's excess (`2 (r + r_k)
+   sin^2`), the old bound kept where smaller.
+
+**Census** (the same probe on main 97a74d24ed and on the tip, 17808 lines with r 12.5/5 and
+50/3 leaned sweeps added): every leaned case at `+-1e-6` (r 12.5/12.5, 12.5/5, 50/3; 2400
+intersections and differences) answers alike in both orders: the common part empty, named and
+recorded over the integrated closed form; each difference its operand. Outside the leaned
+cases the only moves are the 36 skew cases (B tilted 2e-6 about x) from `Unsupported(SsiPair)`
+to built or empty-ok, and 2 `ThinnerThanResolution` to empty-ok. Leaned unions: `LooseSection`
+gone; mostly one solid (main: mostly refused), not yet D5's two at a four-fin edge (row asked).
+Still open at a lean of 3e-6, where the overlap passes the coincidence at one end (a real lens
+tapering to nothing inside the height): `Defect(Trace)`, `Defect(Seeds)`, `Defect(Loops)` and
+some `ThinnerThanResolution` in both orders, as on main (row asked).
+
+**Pin** (1dd23931a8): order- and depth-dependent, docs/12 `leaning-cylinders-thin-lens-order-dependent`.
+
+**Costs** (instructions:u, op only (run less the operands' load), best of 3, core 5, main box;
+scx test program in release (no debug assertions); pin release probe, one call per process):
+
+| case (r2, depth, A's seam, f, lean, op) | main | tip | pin |
+|---|---|---|---|
+| 12.5, 5e-6, 0, 0, 1e-6, A ∩ B | 1.06M LooseSection | 1.87M empty, recorded | 4427M ResultBoundsNoMaterial |
+| same, B ∩ A | 1.84M empty, recorded | 1.85M same | 4584M ResultBoundsNoMaterial |
+| 12.5, 5e-6, quarter, 2, 1e-6, B ∩ A | 1.97M empty | 2.25M empty, recorded | 343M ResultBoundsNoMaterial |
+| 12.5, 1e-6, 0, 0.5, -1e-6, A ∩ B | 1.14M LooseSection | 2.61M empty, recorded | 1953M NotSolid |
+| 12.5, 5e-6, 0, 0, 1e-6, A - B | 1.06M LooseSection | 2.06M A | 4526M A |
+| same, B - A | 1.72M B | 1.73M B | 6341M B |
+| same, union | 1.06M LooseSection | 2.70M one solid | 4479M Status(1001) |
+| 5, 5e-6, 0, 0.5, 1e-6, A ∩ B | 3315M ThinnerThanResolution | 2.06M empty, recorded | 2561M ResultBoundsNoMaterial |
+| 12.5, 2e-6, 0, 0, 0 (parallel), A ∩ B | 3.46M | 3.46M | 11.7M |
+
+Check lines: retries: none. slow-downs: one, B ∩ A with A's seam a quarter turn off and B's
+at 2 beta, 1.97M -> 2.25M (+14%; not split further: the added reads are `leaning_touch`'s products,
+the strip's two more arcs and the seam/strip proofs now taken there);
+every other case main answered costs the same, the rest were refusals on main. sampled: none.
+pin-shape: none. solidcore bugs: `leaning-cylinders-thin-lens-order-dependent` (new).
+Tests: new `quadrics::equal_cylinders_leaning_a_hair_meet_on_both_walls`,
+`classify::tests::a_strip_against_a_wall_leaning_a_hair_is_read_at_its_ends`,
+`parallel_cylinders_seam::cylinders_leaning_a_hair_touch_along_a_line_in_either_order`; none
+removed. Ledger: no pin function (scx-only reads).
+
+## PF4035 fix round (lean-lens-fix-1, 12-06): review FIX 1-3
+
+**FIX 1, `classify::strip_gap`.** The extreme direction of a strip's arc against a cylinder
+was read from the cylinder's frame origin. With the axes skew and that origin far along its
+own axis (8000), the direction was off the nearest approach by about `s sin t / d` and the
+gap under-read by about `r delta^2`; the new end-read (`(ends + bow).min(old)`) no longer had
+the old `lean * long` slack to hide it. It is now read from the point of the other axis
+nearest the arc's foot. The reviewer's sampler (4 radius pairs, leans 1e-6..1e-2 in plane and
+across, origins at 0, 100, +-8000, 3 depths, 6 strip widths, 4 heights): main 10 under-reads,
+the first tip 749 (22 reading a real 1.2e-5 gap under the zone), this tip 0.
+
+**FIX 2, `quadric::leaning_touch`.** The ellipse term `e` came from the second operand's
+radius, so radii 50 and 3 crossed at 1e-3 read `e` 1.5e-6 one way and 2.5e-5 the other: a
+tangent line in one order, the general method in the other. Real: on the first tip the
+probe's 50/3 and 3/50 crossed-1e-3 and skew-3e-4 cases answered differently by order (one
+union built through the general route, the other refused; one intersection empty and named,
+the other `ThinnerThanResolution`). The pair is now read in the larger cylinder's sections
+(both orders take the smaller radius's `e`, the tighter enclosure); the line still runs along
+the first operand's axis.
+
+**FIX 3, the reviewer's boolean band-edge probe** (1008 cases x 6 ops: radii 12.5/12.5,
+12.5/5, 50/3, 3/50; in-plane leans 1e-6 (height 6, both signs), 1e-7 (height 60), 1e-5
+(height 0.5); crossed 1e-3, 1e-4 (height 60); skew 3e-4 (height 0.02); overlap 0.95/1.05/1.5
+zone, gap 0.95/1.05 zone, 3e-6 at mid; three seam placements; near and ~8e3 frames), run to
+completion on main ea2503263e, the first tip f0da5380d7 and this tip, each against the
+integrated closed form. Classes: ok (built within the record, or empty with the lens named
+over its volume), lens dropped (volume short by at most the lens, named or not), empty
+unnamed/short, unclean (Full check fails), refused. No build is off by more than the lens.
+
+| class (all ops) | main | first tip | this tip |
+|---|---|---|---|
+| ok | 3327 | 3807 | 3828 |
+| refused | 2081 | 1218 | 1186 |
+| lens dropped, unnamed | 334 | 608 | 608 |
+| lens dropped, named | 142 | 154 | 154 |
+| empty unnamed | 38 | 125 | 136 |
+| empty short | 24 | 24 | 24 |
+| unclean | 102 | 112 | 112 |
+| order disagreements (I/Ir, U/Ur) | 250 | 125 | 84 |
+
+Main -> this tip: 1149 outcomes better, 284 worse. The worse: built -> refused 142
+(unions of crossed 1e-3/1e-4 and skew 3e-4 leans with the lens removed refuse `NonManifold`,
+`Defect(Loops)` or `Defect(Build)`; S and I of crossed-1e-4 gap 0.95 / max 0.95 refuse
+`LoopSense`/`Loops`), union built one solid -> two solids missing the lens unrecorded (94,
+in-plane 12.5/5, 50/3, 3/50; PF4087's shape question), subtract lens kept whole but no longer
+named (16 + 18). First tip -> this tip (FIX 1-2 alone): 44 better, 12 worse; the 12 are
+order symmetry: unions at 50/3 crossed-1e-3 and skew-3e-4 that built in one order through the
+general route now refuse in both, as the other order did. Per-case lists are kept with the builder's notes.
+
+Not done: the optional cap of `on_ruling`'s lean allowance (`on_ruling` already gives none
+past 60 degrees, the same range `leaning_touch` accepts).
+
+Check lines: retries: none. slow-downs: not measured; FIX 1 adds one projection per arc read
+(three per strip), FIX 2 a comparison and a swap. sampled: none. pin-shape: none. solidcore
+bugs: none new. Tests: new
+`classify::tests::a_strip_against_a_skew_wall_far_along_its_axis_is_not_under_read`,
+`quadrics::unequal_cylinders_leaning_across_read_alike_in_either_order`; none removed.
+
+## PF4035 fix round 2 (lean-lens-fix-2, 12-06): no case worse than main
+
+**Fix 1, the drift gate (`quadric::leaning_touch`).** The touch line is a contact only where it
+stays on one ruling of each wall. With the axes crossed (B tilted across the line of centres)
+the touch points turn round the walls over the shared height, by `r1 turn`: 4.3e-3 for a lean of
+1e-4 over a height of 60 at a radius of 12.5. That line ran across both walls' rulings and
+through their seams at a grazing angle, so S and I refused `LoopSense`/`Loops` and unions
+refused `NonManifold`. `leaning_touch` now declines where `r1 turn` passes the tolerance, and
+those pairs take the general method again, as on main. In-plane leans (turn 0) and short skew
+overlaps keep the line.
+
+**Fix 2, unions keep the crossing; differences name the lens.**
+- `analytic::ThinLens` (`Touch`, the default, or `Cross`) is carried through
+  `intersect_lens` / `coaxial_lens` / `quadric::pair`. Stage 4 asks for `Cross` where the
+  pair's pinch says the selection is a union (`found.pinch.unites()`), so a union builds the
+  crossing as main does (the 12-14 ruling: S and I remove a sub-resolution lens, U keeps the
+  crossing). The 94 in-plane unions that went from one solid to two unrecorded are back to
+  main's answer or better.
+- `removed::lenses` reads a dent for leaning cylinders read as one touch line. Where the
+  selection keeps one side of the lens and not the other (a difference), the void is filled
+  and the lens is named and recorded (`Removal::Closed`), as a film's dent is (PF3875).
+  Before, a difference was named only over the strip between the line and a seam (bound
+  2.0e-6 for a lens of 3.6e-6) or not at all.
+- `removed::seam_lines`: where A's seam lies on the touch line, stage 4 reads the line along
+  the seam and keeps no section. The seam's lying piece now stands for the lens: once per
+  pair, and only for leaning cylinders with no tangent section of their own.
+
+**Fix 3, order symmetry and `e`.** Both choices were run over the whole probe:
+- `e` from the smaller radius (read in the larger's sections), kept: 10 worse than main,
+  1075 better.
+- `e` from the larger radius: 10 worse than main, 1023 better. Against the smaller choice it
+  is 52 worse (I and S of 3/50 and 50/3 skew-3e-4-veryshort at max 0.95/1.05, ok to refused)
+  and 0 better.
+
+With the drift gate, `e` matters only for very short skew overlaps.
+
+`leaning_touch` decides alike in both orders. Order disagreements (I/Ir or U/Ur in a
+different class):
+
+| | I | U |
+|---|---|---|
+| main | 127 | 129 |
+| round-1 tip | 46 | 46 |
+| this tip | 55 | 91 |
+
+The remaining disagreements are the general method's, mostly unions, which now take it as
+main does.
+
+**Probe** (the round-1 band-edge probe, 1008 cases x 6 ops against the integrated closed
+form; classes as in round 1):
+
+| class (all ops) | main | round-1 tip | this tip |
+|---|---|---|---|
+| ok | 3327 | 3828 | 4378 |
+| refused | 2081 | 1186 | 1309 |
+| lens dropped, unnamed | 334 | 608 | 141 |
+| lens dropped, named | 142 | 154 | 92 |
+| empty unnamed | 38 | 136 | 4 |
+| empty short | 24 | 24 | 12 |
+| unclean | 102 | 112 | 112 |
+
+Main to this tip: 1075 better, 10 worse. All 10 worse cases are B ∪ A, radii 12.5/12.5,
+in-plane leans, A's seam on the touch line and B's at 2 beta (inplane-6 and 6neg at max 0.95
+and mid 3e-6, inplane-long60 at max 0.95 and mid 3e-6; near and far frames). On main that
+union builds two solids with the lens missing and no record. Main's own A ∪ B refuses
+`LooseSection` on 6 of them. This tip refuses `Defect(Classify)` or `Defect(Build)` in both
+orders. Argued as no less correct: main's two solids are a silently wrong topology, since the
+true union is one solid. A row is asked to build these.
+
+Round-1 tip to this tip: 720 better, 275 worse. The 275 are crossed and skew pairs that are
+now main's again under the drift gate. None is worse than main.
+
+**Costs** (instructions:u, op only: (11 ops less 1) / 10 in one process, best of 3, core 6,
+server-class host. scx test program with debug assertions and overflow checks off. Pin
+22ba5d37ce release probe, one call less the load-only run. Cylinders of height 40):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| r 10/10 crossed 90°, union | 5.727M | 5.727M | 152.6M |
+| r 12.5/5 tee, A - B | 662.3M | 662.3M | 747.5M |
+| r 10/10 crossed 45°, union | 24.006M | 24.006M | 259.2M |
+| r 10/4 lean 20°, offset 3, A - B | 284.3M | 284.3M | 477.7M |
+| r 10/10 lean 5°, A ∩ B | 78.15M | 78.15M | 296.6M |
+
+Everyday pairs are unchanged to within 100 instructions.
+
+Check lines: retries: none. slow-downs: none measured. The drift gate is one comparison;
+`seam_lines` is one pass over the lying pieces per pair with a lens read; the dent arm is one
+more match arm. sampled: none. pin-shape: none. solidcore bugs: none new.
+
+Tests:
+- new `parallel_cylinders_seam::a_hair_leaning_lens_is_named_by_every_difference`
+- new `parallel_cylinders_seam::cylinders_crossed_past_a_ruling_are_no_touch_line`
+- new `quadrics::a_union_reads_a_hair_leaning_lens_as_a_crossing`
+- changed `quadrics::unequal_cylinders_leaning_across_read_alike_in_either_order`. The 1e-3
+  crossed lean is now asserted to read no touch line in either order, by the drift gate. A
+  1e-6 crossed lean keeps the one-line check. This is on purpose.
+- none removed.
+
+## PF4073 as built (12-14, sliver-check-fix-1): the edge turning round its bend in under a least piece
+
+T-4812's Fillet3 (round 2 on eight rim edges of a sliver cut) built under every mode, but under
+Sample `check_edit` took 941 s at Feature and 1,011 s at Full and reported three findings: the
+round on rim edge 57 folded (`SurfaceFlaw ... Folds`), with a 5 µm hairpin in its net.
+
+Cause: the edge's radius of curvature falls to about 1e-3 over a stretch about 2e-5 long
+(t 14.26165-14.26167 of a 29.955 run). There the centre lies far outside the bend:
+`φ = κ (x - c) · N` is -580 to -1,160, so the centre runs along the edge's planes at `1 - φ`
+times the edge's speed. The two probes beside the stretch read φ 0.37 and -0.43, under 1, so
+`planes_may_fold` kept the edge's own route. Under Prove no piece of that stretch is proved
+(the least piece is 1/65536 of the run, 4.6e-4, over twenty times the stretch), so row PF2688
+takes the centre route and the result is clean. Under Sample (`pieces` false, Newton knots,
+row PF3872) only the probes decide, and the net fitted in the edge's parameter cannot carry
+the centre's whole turn round the bend inside one knot span.
+
+The review round's rule (fold where φ ≥ 1 at either foot) is dropped: the planes do not fold
+there. The criterion as built (`planes_may_fold`): a probe between two crossings of `κ far`
+also takes the centre route when φ ≤ -1 there and the stretch between the crossings is shorter
+than the least piece, `LEAST_PIECE * (b - a)`. That is the condition under which Prove proves
+no piece and takes the centre route, so Sample now makes Prove's choice on it. A crossing probe
+(φ at most 1 in size there) and any stretch of a piece or longer keep the edge's route as
+before. The `κ near` undo is unchanged.
+
+An absolute rule (|φ| ≥ 1 anywhere) was tried and rejected: under Sample it moved 11 more
+decisions (φ -1.05 to -1.2 over long stretches) and raised work, for example
+4143-fillet-notch-rim-on-bspline-ramp#3 from 24,041 to 150,085 and pt-78afc52a6ea9eac8#0 from
+4,348 to 37,475, with no count change.
+
+Census, rule as built against main (same base), fillets corpus, pin fillet tests, bt fillets,
+blend replay and rig, under Sample, Prove and Defer: every count and outcome file identical.
+No probe in the census takes the new arm. FOLDFLIP (φ -2.45, near 8.52, far 8.55, run
+[0, 0.2605]) has a stretch of 0.26 against a least piece of 4e-6 and keeps the edge route, as
+on main.
+
+Fillet3 on the captured base (server-class host; `instructions:u` op less load, P-core):
+
+| mode | op main | op tip | Feature main | Feature tip | Full main | Full tip |
+|---|---|---|---|---|---|---|
+| Sample | 13.40G | 13.01G | 941 s, 3 findings | 0.27 s, clean | 1,011 s, 3 findings | 8.1 s, 0 findings, 5 undecided |
+| Prove | 54.19G | 54.17G | 0.64 s | 0.66 s | 10.5 s, 2 undecided | 12.1 s, 2 undecided |
+| Defer | 32.41G | 32.40G | 0.26 s | 0.27 s | 6.4 s, 4 undecided | 6.5 s, 4 undecided |
+| pin 22ba5d37ce | 68.58G (from STEP) | | `check(All)` 0.16-0.19 s, valid (busy host) | | | |
+
+The pin reads the cut from STEP and builds Fillet3 valid.
+
+Prove and Defer bodies are unchanged byte for byte. The Sample body now has the same topology
+and surface kinds as the Prove body; its volume (114290.945608) matches Prove's to 1.5e-14
+relative and the pin's to 4e-11. The nets differ only as the modes place knots. The main
+Sample result also owed `ScxRetry` on its volume; the tip's owes nothing.
+
+Tests:
+- New: `trace::tests::a_corner_shorter_than_the_least_piece_stretches_the_planes`, a cubic
+  spline turning through a corner over spans `e` long, centre 1 outside the corner, no pieces
+  proved. `e` 1e-4 (under the least piece) takes the centre route; `e` 1e-2 keeps the edge
+  route. It fails under main's rule.
+- No test removed.
+## PF4124 + PF4125 as built (12-06, area-sweep-star-1): stars match their truth; a line split a zone from a corner is one line far from the origin
+
+**PF4124, not reproduced.** The review gave a bar round a star {7/3} under `[-3, 0]` building 108.396 against a mitred-union truth of 96.735, with no radius, side or truth method, and its probe is on no host. An independent truth, the union of each line's band cut by its two corners' mitre lines, integrated exactly over vertical strips (the strip cover is linear between the x of every vertex and edge crossing; Simpson per strip), gives the star {7/3} of radius 10 under a bar 3 wide on its inner side (`[0, 3]` in `at_start`'s frame, the path going clockwise in `(x, z)`) 108.39592: what scx builds, Full clean, from every start, and what the pin (1dd23931a8) builds from a corner (108.39592). On the inner side of an {n/k} star the bands are triangles whose apexes meet at the centre, the lines passing `r cos(pi k / n)` from it, which is where each line's mitres meet. No radius 2 to 12, side or direction gives 96.735. Treated as not reproduced (coordinator, 12-14).
+
+**Star family census.** Stars {5/2}, {7/2}, {7/3}, {8/3}, {9/2}, {9/4} of radius 10, the triangle, the L, the 3-, 4- and 6-gons, under 8 bars (`[-3, 0]`, `[0, 3]`, `[-1, 1]`, `[-0.5, 0]`, `[0, 0.5]`, `[-6, 0]`, `[0, 6]`, `[-1.5, 3]`), both directions, 10 starts (each corner, three line middles, a third of a line, 1e-5 past a corner), at the origin and moved to `(1000, -700, 1300)`: 3904 cases. Every built case is the truth to 1e-6 and Full clean, on main and on the branch alike: no star case is short or over. Refused: 242 starts 1e-5 past a corner (`Path` refuses a piece no longer than the zone, `FrameError::Piece`), and the L under one-sided bars whose mitres meet (`MitresMeet` from every start, PF4021). The pin builds the truth from a corner and differs by start on lines (`lines-sweep-depends-on-start`).
+
+**PF4125, a line split a zone from a corner, far from the origin.** `started::joined` read two halves of a line as one only where their tangents agreed within G1 (1e-8). A half as short as the zone has a tangent known only to the coordinates' rounding over its length: turned 0.7 about `(1, 2, 3)` and moved to `(3000, 2000, -4000)`, the sector at 296 degrees under `[-1.8, 4.5]` started 1.00001e-5 along its first line has its short half about 1e-7 off, the restart is skipped, the split is a corner, and the sweep builds 241.259 for 275.807, Full clean, its only warnings two `FeatureRemoved { Collapsed }`. Two lines are now one where their joint lies within the zone of the line through their outer ends, both going its way (or within G1 as before): the joint's offset is the tangents' difference times the halves' length, so this is G1 read as the zone over the piece length, and it reads the same in any frame. Arcs keep the G1 rule (their tangents come from the centre and axis, not from a short chord).
+
+| set (sectors 296, 298, 302, both ways, 8 + 18 starts) | cases | main | branch |
+|---|---|---|---|
+| origin, 1e-5, 1.5e-5, 2e-5 past or short of each corner | 288 | exact or `Piece(Line)` | unchanged |
+| moved (1000, -700, 1300) | 144 | exact or `Piece(Line)` | unchanged |
+| turned and moved (3 frames), 1.00001e-5, 1.0001e-5, 1e-5 | 468 | 403 exact, 6 short (241.26 at 296, 239.03 and 239.60 at 298, 234.49 and 234.53 at 302), 5 `CornerJoint`, 40 `Placement`, 14 `Piece(Line)` | 414 exact, 40 `Placement`, 14 `Piece(Line)` |
+
+- Origin and far frames now agree wherever `Path` takes the piece. A piece exactly the zone long is at `Path`'s own threshold: refused by name (`FrameError::Piece`) at the origin, and either refused or built right far out, by the rounding of its length.
+- Open: started a zone *short of* a corner (the short half first), far out, the profile's plane, square to the exact tangent, is tilted 1.2e-8 from the short half's rounded one, past G1, and refused `Placement` by name (40 cases; at the origin these build). A plane taken from the path's own tangent is not tilted. Not changed here: the placement rule is shared by every sweep route.
+
+**Costs:** instructions:u, op only (the run with the sweep less the load-only run, no volume measure), least of 5 processes, `cpu_core` on one P-core; scx test profile (debug assertions on) for main and branch alike; the pin 1dd23931a8 release probe, one sweep per process less the load-only run, its counts including `volume_at(1e-10)`. Thousands:
+
+| case | main | branch | pin 1dd23931a8 |
+|---|---|---|---|
+| sector 296 `[-1.8, 4.5]`, from piece 0 | 178661 | 178660 | 217228 (error) |
+| same, 1.5e-5 along line 0 | 194061 | 194061 | not run |
+| same, middle of the arc | 169499 | 169498 | 760251 (273.775, short) |
+| same, turned and moved, 1.00001e-5 along line 0 | 181309 (241.259, short) | 184086 (exact) | 234021 (error) |
+| pentagram `[-1, 1]`, radius 10 | 175125 | 175125 | 618478 |
+| star {7/3} `[0, 3]`, radius 10 | 349010 | 349014 | 691741 |
+| square, radius 10, `[-1, 1]` | 1301 | 1272 | 307875 |
+
+The far case costs 1.5% more because it now builds the whole body (exact) where main built a short one. The square's -2% is run-to-run noise at 1.3M.
+
+- retries: none. slow-downs: none (`joined` adds a cross and two dots once per closed sweep started inside a line). sampled: none. pin-shape: none.
+- Tests: scx-make `tests/sweep.rs` `a_sector_started_a_zone_from_a_corner_builds_the_swept_set_far_from_the_origin` (both ways, origin and turned-and-moved, split 1.00001e-5 along line 0 and line 2 and 1.5e-5 along line 0: the swept set to 1e-5, Full clean; main built 241.259 far out); `started::tests::halves_of_a_line_are_one_line_by_where_their_joint_lies` (the far short half joins; a 1e-5 kink between two 2.5 lines, and a line going back, do not). No test removed.
+
+## PF4125 fix round (12-06, sweep-star-fix-1): two lines join only where one line was split, to the coordinates' rounding
+
+This supersedes the join rule of "PF4124 + PF4125 as built" above (review sweep-star-review-1, verdict FIX).
+
+**The zone rule's limit.** The first tip joined two lines wherever their joint lay within the zone of the line through their outer ends. For a short half that allows any turn up to about 90 degrees, and joining replaces two mitred corners by one: the square of side 10 with a chamfer 1.35e-5 long at 42 degrees across its first corner, `S = (-9e-6, 1e-5)`, path `S, A, B, C, D, S` (or started at `A`), built a sharp square, Full clean, unwarned, 16 faces for 20: under `[0, 3]` 156.000 for the truth 154.4619 (main and the pin 154.46189), under `[0, 6]` 384.0 for 377.85, and with `S = (9.9e-6, 5e-6)` 384.0 for 476.99. Over the reviewer's 112 chamfer cases, 35 that main builds exact and 34 that main refuses came out wrong. The same rule built a kink 9e-6 to 9.99e-6 off a side of two 5 mm lines sharp, 1.6e-5 to 1.8e-5 mm^3 off the truth, and a bowed side of 21 pieces turning 2e-6 each 4.5e-5 off, where main is exact.
+
+**The fix.** `started::joined` joins two lines only where their joint lies on the line through their outer ends to the coordinates' rounding, `off <= 16 eps max|coordinate|` (`ROUNDING`, the slack the volume map gives a turned line's points), both halves going its way, the chord longer than the zone; or, as on main, where their tangents agree within G1. Any larger offset is a real corner, however small, and is swept as stated, mitred: the path is a different path from the joined one. Over the reviewer's split cases (every start inside a line, 2617 of them, at the origin and in the far frames `F`, `T`, `U`) the joint lies at most 0.74 eps max|coordinate| off, a margin of 21; the smallest real corner in the sets lies 2.25e6 eps max|coordinate| off. PF4125's case (off about 1e-12 at 4000 mm) still joins.
+
+Rules weighed and not taken, each with a case: a turn invisible at the profile's reach, `reach |t_half - t_chord| <= zone` for both halves, joins the 9e-6 kink under `[0, 3]` (reach 3.16, each half 1.8e-6 off the chord, 5.7e-6 <= 1e-5), still 1.6e-5 off its volume; the full turn, `reach |t1 - t0| <= zone` (the rule of `Path::reaching`), refuses that kink but joins one 7e-6 off, built straight, 156.0, 1.26e-5 off its truth (the reviewer's truths for these kinks under `[0, 3]` are 156 - 1.8 off, for offsets 5e-6 to 2e-5: area times centroid offset times turn); `off <= zone min(len) / reach` joins the 9e-6 kink (bound 1.58e-5). Joining a real corner changes the swept volume by an amount that does not shrink with the zone, so only a split line is joined.
+
+**Census** (the reviewer's cases, independent truth: mytruth.py, a shapely union of each piece's band cut by its corners' mitre lines, gridded at 1e-12; main b856410c6 against the tip, built to 1e-5 and Full clean = exact):
+
+| set | cases | main | tip | worse than main |
+|---|---|---|---|---|
+| census (stars, polygons, the L, the triangle; 8 bars, starts, both ways, frames `O`, `T`, `U`) | 3371 | 2951 exact, 2 wrong, 2 not Full clean, 416 refused | 3210 exact, 161 refused | 0 |
+| sectors 296, 298, 302 | 192 | 152 exact, 40 refused | 165 exact, 27 refused | 0 |
+| chamfer squares | 112 | 52 exact, 4 not Full clean, 56 refused | the same, bit for bit | 0 |
+| kinks and bowed sides | 62 | 56 exact, 6 refused | the same, bit for bit | 0 |
+| PF4125 extras (`cases-e`) | 70 | 52 exact, 18 refused | the same, bit for bit | 0 |
+
+Every case the tip builds is exact except the 4 chamfer cases main builds the same way (right volume, one `undecided` in Full: `S = (9e-6, 1e-5)` and `(9.9e-6, 5e-6)`, start `S`, `[0, 3]` and `[0, 6]`, at the origin); not touched here. The 259 census and 13 sector cases the tip gains are starts 1e-5 to 1.5e-5 past a corner in the far frames (`g1001`, `g15`), main refusing (`MitresMeet`, `CornerJoin`) where the tip restarts from the corner.
+
+**PF4124, not reproduced (review).** The reviewer's own truth for the star {7/3} of radius 10 on its inner side is 108.39592, what the pin (22ba5d37ce) builds from its first corner, and constant for bar widths 2.5 to 3 (306 pin runs); 96.735 comes from no width, side or direction tried. scx builds 108.39592 from every start.
+
+**docs/12 `lines-sweep-depends-on-start`:** the L's 94.0 for 90.0 is the pin started in the middle of its third line, (10, 4) to (4, 4), under `[-6, 0]` (and `[0, 6]` the other way round), at 1dd23931a8 and 22ba5d37ce; from its first corner or the middle of its first or second line, 90.0. Seen at 22ba5d37ce (the reviewer's triangle figures, the L).
+
+**Costs:** instructions:u, op only (sweep run less load-only run, no volume measure), least of 5 processes, `cpu_core` on one P-core; scx test profile (debug assertions on) for main b856410c6 and the tip; the pin 22ba5d37ce release probe, one sweep per process less the load-only run, including `volume_at(1e-10)`. Thousands:
+
+| case | main | tip | pin 22ba5d37ce |
+|---|---|---|---|
+| sector 296 `[-1.8, 4.5]`, 1.00001e-5 along line 0, frame `T` | 250781 | 184258 | 236282 (error) |
+| star {7/3} `[0, 3]` reversed, first corner | 348513 | 348513 | 745352 |
+| chamfer square `S = (-9e-6, 1e-5)`, start `S`, `[0, 3]` | 1593 | 1593 | 912627 |
+| kink 9e-6, `[0, 3]`, frame `T` | 1606 | 1606 | 404715 (error) |
+| chamfer square, start `S`, `[0, 6]`, frame `T` | 2110 | 2110 | 69188 (error) |
+
+The sector is 27% cheaper on the tip: main builds it exact (with `FeatureRemoved` warnings) by the corner route from the given start; the tip restarts from the corner.
+
+- retries: none. slow-downs: none (`joined` takes a max over nine coordinates once per closed sweep started inside a line). sampled: none. pin-shape: none. solidcore bugs: `lines-sweep-depends-on-start` (Seen line and the L's start).
+- Tests: scx-make `tests/sweep.rs` `a_square_with_a_chamfer_a_zone_long_keeps_the_chamfer_from_either_start` (start `S` and `A`, `[0, 3]` and `[0, 6]`, origin and turned and moved: the truth to 1e-6, Full clean, five walls; the first tip built 156.0 and 384.0); `started::tests::halves_of_a_line_are_one_line_by_where_their_joint_lies` gains a kink whose joint lies 5e-6 off, within the zone, that does not join. No test removed.

@@ -143,18 +143,10 @@ pub(crate) fn flipped(p: &Procedural, [fu, fv]: [bool; 2], undo: bool) -> Proced
     q
 }
 
-/// Whether `q` is the surface its definition builds, to the bit.
+/// Whether `q` is the surface its definition builds, to the bit
+/// ([`Procedural::rebuilds_exactly`]: known without a fit where `q` was made by that build).
 pub(crate) fn built(q: &Procedural) -> bool {
-    let placed = match q.definition() {
-        Definition::Sweep(s) => s.unplaced().filter(|(_, place)| *place != Affine::IDENTITY),
-        _ => None,
-    };
-    match placed {
-        Some((s, place)) => {
-            Procedural::placed_path(s, place, q.net().clone(), q.bound()).is_ok_and(|b| b == *q)
-        }
-        None => Procedural::new(q.definition().clone()).is_ok_and(|b| b == *q),
-    }
+    q.rebuilds_exactly()
 }
 
 /// A screw sweep's face: the reversals that take it back to the surface its definition

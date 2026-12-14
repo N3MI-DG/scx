@@ -853,10 +853,32 @@ impl Pair<'_, '_> {
     /// sides. A far end on the bump's side is not read: the crossing may lie just past the
     /// window. A bump past `slack` on both sides of zero is read as before: a crossing once
     /// it is proved deeper than the allowance, else undecided.
-    fn departs(&self, f: Frame, pa: &Piece, pb: &Piece, budget: &mut Budget) -> bool {
+    ///
+    /// **Arms already proved** (row `PF4073`). The proof is of the two arms, not of the
+    /// pieces or the frame: no point of one arm passes through the other. So pieces that lie
+    /// within the arms of an earlier departure of this search (`proved`) depart as well, and
+    /// are not read again. The search cuts from the far end of a pair first, so along a run
+    /// where the edges lie within the accuracies of each other the first finest pair's arms
+    /// hold every later one; each was read from the vertex out before, so the reads grew as
+    /// the square of the run (a sliver's rim edges beside each other: 128 departures and
+    /// 25,698 pieces read over a 2 cm run, 4 times as many for each doubling).
+    fn departs(
+        &self,
+        f: Frame,
+        (pa, pb): (&Piece, &Piece),
+        proved: &mut Vec<Departed>,
+        budget: &mut Budget,
+    ) -> bool {
         let Some(slack) = self.slack else {
             return false;
         };
+        let within = |p: &Piece, [lo, hi]: [f64; 2]| lo <= p.lo && p.hi <= hi;
+        if proved
+            .iter()
+            .any(|(ra, rb)| within(pa, *ra) && within(pb, *rb))
+        {
+            return true;
+        }
         // The arm from end `i` past the far end of piece `p` by `k` times the piece.
         let arm = |e: &Bound<'_>, p: &Piece, i: usize, k: f64| {
             let w = k * (p.hi - p.lo);
@@ -903,7 +925,11 @@ impl Pair<'_, '_> {
                     // of zero on the other.
                     if far.lo > 0.0 || far.hi < 0.0 {
                         let up = far.lo > 0.0;
-                        return self.one_side(f, arms.0, &gb, [w.lo, w.hi], (up, slack), budget);
+                        let held = self.one_side(f, arms.0, &gb, [w.lo, w.hi], (up, slack), budget);
+                        if held {
+                            proved.push(arms);
+                        }
+                        return held;
                     }
                     k = if k == 0.0 { 1.0 } else { 2.0 * k };
                 }
@@ -1003,6 +1029,8 @@ impl Pair<'_, '_> {
         let mut found: Vec<(Point3, Bracket, Over)> = Vec::new();
         let mut open: Option<(Point3, Why)> = None;
         let mut stack = vec![*start];
+        // The arms proved a tangent departure so far (`Pair::departs`).
+        let mut proved: Vec<Departed> = Vec::new();
         let mut used = 0;
         // Read only once the first PIECES are spent (`Pair::most_pieces`).
         let mut most = PIECES;
@@ -1081,7 +1109,8 @@ impl Pair<'_, '_> {
                             // only while the pair holds no undecided entry: the first is kept,
                             // so a later answer could not change the result.
                             Settled::Open(_)
-                                if open.is_none() && self.departs(f, &pa, &pb, budget) =>
+                                if open.is_none()
+                                    && self.departs(f, (&pa, &pb), &mut proved, budget) =>
                             {
                                 continue;
                             }
@@ -1101,7 +1130,7 @@ impl Pair<'_, '_> {
                 // they get, and where a crossing is left open: elsewhere they are cut as before.
                 let mut departs = || {
                     Frame::new(self.surface, a, s, b, t)
-                        .is_some_and(|f| self.departs(f, &pa, &pb, budget))
+                        .is_some_and(|f| self.departs(f, (&pa, &pb), &mut proved, budget))
                 };
                 if shared.is_none() && !self.by_joint(&pa, &pb) && (open.is_some() || !departs()) {
                     open = open.or_else(|| Some((a.curve.point(s), Why::Precision)));
@@ -1540,6 +1569,10 @@ fn starved(f: Face<'_>, a: &Bound<'_>, b: &Bound<'_>, allowed: Length) -> Undeci
 
 /// The parameter ranges of the two edges one crossing was told over.
 type Over = [(f64, f64); 2];
+
+/// Two arms from a vertex the edges share that [`Pair::departs`] proved a tangent departure:
+/// the first edge's parameter range and the second's.
+type Departed = ([f64; 2], [f64; 2]);
 
 /// The crossings of a pair, and where and why it is undecided.
 type Told = (Vec<(Point3, Bracket)>, Option<(Point3, Why)>);

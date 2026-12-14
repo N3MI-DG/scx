@@ -148,6 +148,125 @@ pub(crate) fn station_meet(
     )
 }
 
+/// A source edge's faces `[(surface, pcurve); 2]` moved `h` along their natural normals at the
+/// edge's parameter `t`: each face's move there.
+fn faces_moved(faces: [(&Surface, &scx_curve::Curve2); 2], h: f64, t: f64) -> Option<(Vec3, Vec3)> {
+    let [(sa, pa), (sb, pb)] = faces;
+    let side = [Approach::Above; 2];
+    let na = sa.normal(pa.point(t), side)?.as_vec() * h;
+    let nb = sb.normal(pb.point(t), side)?.as_vec() * h;
+    Some((na, nb))
+}
+
+/// How far the two faces of an edge `(curve, interval)`, each moved `reach` along its natural
+/// normal, part across it, the widest where it is read (row `PF4144`): at the edge's breaks
+/// ([`moved_breaks`]: its knots, its pcurves' and the faces' knot lines crossed) and at the
+/// middles of the spans between them, where a smooth join of two patches that agrees at its
+/// ends and middle may part (SolidCraft's Forms box: patches near G1 only, their normals up to
+/// 1.9e-3 rad apart beside the ends). Sampled at the stations the meet would be fitted on (the
+/// spans' ends and middles), as [`tangent_start`] reads a stretch: a parting between them is
+/// not seen, so an edge read smooth from it, or a crease, owes [`Owed::PartingSamples`] (row
+/// `PF4188`; recorded by `thicken`, the caller). With it, whether every read is within the pin's tangent sector
+/// ([`crate::smooth::near_tangent`], `tol` the zone). `None` where a normal is not defined.
+pub(crate) fn parting(
+    (curve, interval): (&Curve, Extent1d),
+    faces: [(&Surface, &scx_curve::Curve2); 2],
+    reach: f64,
+    tol: f64,
+) -> Option<(f64, bool)> {
+    let (lo, hi) = (interval.min(), interval.max());
+    let breaks = moved_breaks(curve, faces, interval);
+    let cuts: Vec<f64> = core::iter::once(lo).chain(breaks).chain([hi]).collect();
+    let (mut widest, mut sector) = (0.0_f64, true);
+    for w in cuts.windows(2) {
+        let [a, b] = *w else {
+            continue;
+        };
+        for t in [a, 0.5 * (a + b)] {
+            let (ma, mb) = faces_moved(faces, reach, t)?;
+            widest = widest.max((ma - mb).length());
+            sector &= crate::smooth::near_tangent(ma, mb, tol);
+        }
+    }
+    Some((widest, sector))
+}
+
+/// The meet of the exact offsets `[sa, sb]` of two faces along an edge `(curve, interval)`
+/// whose faces `faces` (`[(surface, pcurve); 2]`, the source's) are tangent at its ends and
+/// part between them by more than the zone ([`parting`], row `PF4144`), the faces moved `h`:
+/// a near-G1 join of two patches. The meet runs from `from` (the start moved) to `to` (the end
+/// moved), solved at stations as [`station_meet`]'s, and fitted one cubic a span between the
+/// edge's breaks ([`moved_breaks`]) joined C0, as a tangent stretch of a crease (`PF3961`).
+/// Where the faces' moves agree to the zone the offsets touch and the solve across the crease
+/// is singular: such a station is carried, the edge moved ([`carried_station`]), as
+/// [`creases`] carries a stretch's.
+///
+/// The meet lies past one offset's side or both by up to half their parting: the exact
+/// offsets are read there on their bases' end pieces run on, and the faces' nets `nets`
+/// continued past their sides. The record is the meet's own (its stations' fit and the nets'
+/// gap `bound`) or, where larger, its distance from `nets` read at the edge's breaks and their
+/// spans' middles (sampled, as the fit is: `Owed::CreaseStations`), as [`smooth_image`]
+/// measures its stations off the faces' new surfaces (row PF3232).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn near_tangent_meet(
+    [sa, sb]: [&Surface; 2],
+    [na, nb]: [&Surface; 2],
+    bound: f64,
+    (curve, interval): (&Curve, Extent1d),
+    faces: [(&Surface, &scx_curve::Curve2); 2],
+    h: f64,
+    (from, to): (Point3, Point3),
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Stations>, OffsetError> {
+    let tol = res.zone().mm();
+    let breaks = moved_breaks(curve, faces, interval);
+    let carry = |t: f64| {
+        let (a, b) = faces_moved(faces, h, t)?;
+        if (a - b).length() > tol {
+            return None;
+        }
+        carried_station(curve.point(t), (a, b), tol).map(|(p, _)| p)
+    };
+    let Some(made) = station_meet_from(
+        [sa, sb],
+        bound,
+        (curve, interval),
+        (from, interval.min(), 0.0),
+        Far::At(to),
+        &breaks,
+        (None, Some(&carry)),
+        res,
+        budget,
+        stop,
+    )?
+    else {
+        return Ok(None);
+    };
+    // perf: two inversions at each break and span middle, onto the faces' nets
+    let (lo, hi) = (interval.min(), interval.max());
+    let cuts: Vec<f64> = core::iter::once(lo).chain(breaks).chain([hi]).collect();
+    let mut off = made.record.acc.length().mm();
+    let middles = cuts.windows(2).filter_map(|w| match *w {
+        [a, b] => Some(0.5 * (a + b)),
+        _ => None,
+    });
+    for t in cuts.iter().copied().chain(middles) {
+        let p = made.curve.point(t);
+        for s in [na, nb] {
+            let Ok(i) = s.invert(p, None, None, budget, stop) else {
+                return Ok(None);
+            };
+            off = off.max(i.foot().distance);
+        }
+    }
+    Ok(Some(Stations {
+        curve: made.curve,
+        record: sampled_record(off, Owed::CreaseStations)?,
+    }))
+}
+
 /// Where a crease's faces are tangent at its parameter `t` ([`station_meet_from`], row
 /// `PF3961`): the crease moved there, the mean of the faces' moves; `None` where they part by
 /// more than the zone. Only moves that agree to the zone are carried, so a carried station

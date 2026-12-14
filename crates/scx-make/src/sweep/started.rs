@@ -40,17 +40,52 @@ pub(super) struct Restart {
     start: f64,
 }
 
+/// The most a point stated in `f64` lies off the line through two others it was made on, as
+/// a multiple of the largest coordinate's magnitude among the three: each point carries its
+/// coordinates' rounding (a half ulp per rounded add or turn, a few for a point turned and
+/// moved), and the offset measured from them the rounding of one cross product. The slack
+/// the volume map gives a turned line's points (`16 eps (1 + |a|)`).
+const ROUNDING: f64 = 16.0 * f64::EPSILON;
+
 /// Whether pieces `a` and `b`, `b` going on from `a`, are the two halves of one piece: two
-/// lines, or two arcs of one circle turning the same way, `b`'s start tangent `a`'s end
-/// tangent within the frames' G1 rule. The joined piece; `None` otherwise.
+/// lines whose joint lies on the line through their outer ends to the coordinates' rounding
+/// ([`ROUNDING`]), both going its way (PF4125), or two arcs of one circle turning the same
+/// way; for either, `b`'s start tangent `a`'s end tangent within the frames' G1 rule does too.
+/// The joined piece; `None` otherwise.
+///
+/// Two lines are one line split, not by their tangents alone: a half as short as the zone has
+/// a tangent known only to the coordinates' rounding over its length, so far from the origin
+/// (4000 mm out, rounding about 1e-12 mm over a 1e-5 mm half) the G1 rule read the two halves
+/// of one line as a corner of about 1e-7, which the walls then built short. Where the joint
+/// lies off the line by more than the rounding, the two lines are a real corner, however
+/// small, and are swept as the path states them, mitred: joining them sweeps a different
+/// path. Joining wherever the joint is within the zone (the first PF4125 tip) built a
+/// 1.35e-5 chamfer at 42 degrees as a sharp corner (156.0 for 154.4619) and a kink 9e-6 off
+/// a 10 mm side straight (1.6e-5 off its volume); a turn invisible at the profile's reach
+/// (`reach |t1 - t0| <= zone`, [`smooth_within`](crate::smooth_within)) still moves
+/// the volume by the section's area times its centroid's offset times the turn, 1.3e-5 for a
+/// kink 7e-6 off a 10 mm side under a 3 by 1 bar.
 fn joined(a: &Piece, b: &Piece, zone: f64) -> Option<Piece> {
     let (_, ta) = a.tangents()?;
     let (tb, _) = b.tangents()?;
-    if (ta.as_vec() - tb.as_vec()).length() > G1_TANGENTS {
+    let g1 = (ta.as_vec() - tb.as_vec()).length() <= G1_TANGENTS;
+    if let (Piece::Line { from, to: joint }, Piece::Line { to, .. }) = (*a, *b) {
+        let chord = to - from;
+        let length = chord.length();
+        let (before, after) = (joint - from, to - joint);
+        let off = before.cross(chord).length() / length;
+        let along = before.dot(chord) > 0.0 && after.dot(chord) > 0.0;
+        let size = [from, joint, to]
+            .iter()
+            .flat_map(|p| [p.x, p.y, p.z])
+            .fold(0.0_f64, |m, c| m.max(c.abs()));
+        let split = off <= ROUNDING * size;
+        return (length > zone && along && (g1 || split)).then_some(Piece::Line { from, to });
+    }
+    if !g1 {
         return None;
     }
     match (*a, *b) {
-        (Piece::Line { from, .. }, Piece::Line { to, .. }) => Some(Piece::Line { from, to }),
         (
             Piece::Arc {
                 centre: ca,
@@ -303,6 +338,45 @@ mod tests {
 
     use super::*;
     use scx_num::vector3d::{Point3, Vec3};
+
+    /// PF4125: a line split a hair past the zone from its start, far from the origin, is one
+    /// line, though its short half's tangent is about 1e-7 off (rounding over 1e-5 mm, past
+    /// the G1 rule); a real kink is not, its joint past the zone or within it
+    /// (sweep-star-review-1: joining one moves the swept volume), nor a line going back.
+    #[test]
+    fn halves_of_a_line_are_one_line_by_where_their_joint_lies() {
+        let zone = 1e-5;
+        let o = Point3::new(3000.0, 2000.0, -4000.0);
+        let d = Vec3::new(0.3, -0.5, 0.8).normalized().unwrap().as_vec();
+        let (a, m, b) = (o, o + d * 1.000_01e-5, o + d * 5.0);
+        let short = Piece::Line { from: a, to: m };
+        let long = Piece::Line { from: m, to: b };
+        assert_eq!(
+            joined(&short, &long, zone),
+            Some(Piece::Line { from: a, to: b })
+        );
+        // two lines of 2.5 turning 1e-5 at their joint: it lies 1.25e-5 off the ends' line
+        let tip = a + d * 2.5;
+        let side = d
+            .cross(Vec3::new(0.0, 0.0, 1.0))
+            .normalized()
+            .unwrap()
+            .as_vec();
+        let first = Piece::Line { from: a, to: tip };
+        let kinked = Piece::Line {
+            from: tip,
+            to: tip + (d + side * 1e-5) * 2.5,
+        };
+        assert_eq!(joined(&first, &kinked, zone), None);
+        // turning 4e-6 instead: the joint lies 5e-6 off the ends' line, within the zone
+        let slight = Piece::Line {
+            from: tip,
+            to: tip + (d + side * 4e-6) * 2.5,
+        };
+        assert_eq!(joined(&first, &slight, zone), None);
+        let back = Piece::Line { from: tip, to: a };
+        assert_eq!(joined(&first, &back, zone), None);
+    }
 
     /// The square of side 10 in `y = 0`, started in the middle of its first side: given
     /// pieces `[after, side 1, side 2, side 3, before]`, restated `[side 1, side 2, side 3,

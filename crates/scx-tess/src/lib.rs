@@ -57,6 +57,8 @@ mod grid;
 mod guided;
 mod ids;
 mod iso;
+mod memo;
+mod parts;
 mod plan;
 mod sampled;
 mod shape;

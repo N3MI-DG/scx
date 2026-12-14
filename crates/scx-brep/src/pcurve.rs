@@ -997,10 +997,17 @@ impl Draft {
                                         re,
                                     )?,
                                 },
-                                // On it at the samples: a spline may leave it between them.
-                                Standing::Exact if bound.is_none() && proof.is_none() => {
-                                    between_bound(edge, surface, &pc, curve, interval, zone, re)?
-                                }
+                                // On it at the samples: a spline may leave it between them,
+                                // as far as a certified record of the same pcurve says, else
+                                // searched (row PF4157: a mirrored sweep's walls rewritten
+                                // whole for one shared rim piece).
+                                Standing::Exact if bound.is_none() && proof.is_none() => match held
+                                {
+                                    Some(r) => Some(r),
+                                    None => between_bound(
+                                        edge, surface, &pc, curve, interval, zone, re,
+                                    )?,
+                                },
                                 _ => bound,
                             };
                             (pc, false, bound, proof)
@@ -3130,8 +3137,21 @@ fn turn_rounding(surface: &Surface, ends: [Point2; 2], step: Vec2) -> f64 {
             .map(|k| k[0].abs().max(k[1].abs()))
             .filter(|k| *k > 0.0)
             .map_or(0.0, |k| 2.0 / k);
+        // A cone's place is `O + (r + k v) D(u) + v Z`: by its apex `r + k v` cancels, and
+        // the place rounds by the sizes it is made of, not its own (an apex read 5e-12 off
+        // the axis at 2.3e3 from the origin, PF3488). Bounded as the evaluation runs: the
+        // turn's rational quarter arc, the radius, and the frame's sums per coordinate (each
+        // axis's coordinates at most `sqrt 3 < 2` together), within `gamma(24)` of those.
+        let made = match surface {
+            Surface::Cone(c) => {
+                let o = c.frame().origin();
+                let along = c.radius().mm() + (c.slope() * at.y).abs() + at.y.abs();
+                scx_num::certified::gamma(24) * (o.x.abs() + o.y.abs() + o.z.abs() + 2.0 * along)
+            }
+            _ => 0.0,
+        };
         let size = p.x.abs().max(p.y.abs()).max(p.z.abs()) + bend;
-        let round = scx_num::certified::gamma(8) * size;
+        let round = scx_num::certified::gamma(8) * size + made;
         if r > round {
             tol = tol.max(round / r / core::f64::consts::TAU * step.length());
         }

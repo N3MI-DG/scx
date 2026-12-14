@@ -554,7 +554,20 @@ fn on_ruling(ops: Operands<'_>, l: &Lying, own: FaceId) -> Option<bool> {
         origin(p) + ra + rk,
         origin(oa).max(origin(ok)) + origin(centre),
     );
-    Some(standoff - depth <= rounding)
+    // Axes leaning by `t` (PF4035): `own`'s circle through `p` stands square to its own axis,
+    // not the wall's, so its nearest approach differs from `apart - ra` by up to
+    // `ra (1 - cos t)`, and the wall's section by its circle's plane is wider by up to
+    // `rk (sec t - 1)`; both read `sin^2 / (1 + cos)` (no cancellation), next to nothing
+    // beside the `t^2` growth off the ruling.
+    let cos = za.dot(zk).abs();
+    let sin2 = za.cross(zk).length_squared();
+    // Past 60 degrees the pair is no lean and gets none.
+    let lean = if cos >= 0.5 {
+        (ra + rk / cos) * sin2 / (1.0 + cos)
+    } else {
+        0.0
+    };
+    Some(standoff - depth <= rounding + lean)
 }
 
 /// Whether every entity `from` passes through is one `into` passes through, or bounded by

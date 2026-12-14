@@ -36,9 +36,14 @@
 //!   map, so the image of a point `x` is within `lin |x| + base` of `A x + t`. That is added
 //!   to the bound at the entity's reach (its farthest point from the origin, plus the origin
 //!   of the frame its kind is built on), and the bound's own scale is taken from above. A
-//!   certified use on a procedural face, whose definition's frames this does not reach, is
-//!   kept as `Unproven`. Under any other map, and for a pcurve made again, the certificate
-//!   read other geometry, so it is kept as `Unproven`, scaled.
+//!   certified use on a path sweep (row PF4157) keeps its certificate too: the image keeps
+//!   the profile and the motion, its placement composed with the map (`fl(A P)`), so the
+//!   image surface stands from the exact image of the old one by that product's rounding
+//!   alone, which is added at the use's points ([`placed_error`]); the distance itself is
+//!   carried by the scale as for any kind. A certified use on any other procedural face,
+//!   whose definition's frames this does not reach, is kept as `Unproven`. Under any other
+//!   map, and for a pcurve made again, the certificate read other geometry, so it is kept
+//!   as `Unproven`, scaled.
 //!
 //! - **Refit (04 row 128, FT6).** A cylinder, cone, sphere or torus under a map that is not
 //!   a similarity has no image of its kind. Its face becomes the exact NURBS image
@@ -79,7 +84,9 @@ use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
-use scx_surface::{PcurveError, Surface, SurfaceError, UvMap, pcurve_of};
+use scx_surface::{
+    Definition, Motion, PathMotion, PcurveError, Surface, SurfaceError, UvMap, pcurve_of,
+};
 
 use super::Draft;
 use crate::document::Document;
@@ -296,10 +303,74 @@ impl Rounding {
         }
     }
 
-    /// A kept bound `b` after the map, at an entity whose reach is `reach`: rounded up.
-    fn kept(&self, b: f64, reach: f64) -> f64 {
-        (b * self.scale + self.lin * reach + self.base) * (1.0 + gamma(3.0))
+    /// A kept bound `b` after the map, at an entity whose reach is `r.at`, plus the surface
+    /// image's own error `r.own`: rounded up.
+    fn kept(&self, b: f64, r: Reach) -> f64 {
+        let kept = (b * self.scale + self.lin * r.at + self.base) * (1.0 + gamma(3.0));
+        if r.own == 0.0 {
+            kept
+        } else {
+            (kept + r.own) * (1.0 + gamma(1.0))
+        }
     }
+}
+
+/// Where a kept certificate reads the map's arithmetic ([`Rounding::kept`]).
+#[derive(Debug, Clone, Copy)]
+struct Reach {
+    /// How far the geometry the images are built from reaches (module docs, Accuracy).
+    at: f64,
+    /// How far the image surface's own definition stands from the map's exact image of the
+    /// old one at the entity's points, past what `at` covers: 0 but for a placed path sweep,
+    /// whose placement is composed with the map ([`placed_error`]).
+    own: f64,
+}
+
+/// How far a placed path sweep's image, placed by `fl(A P)` (the map `a` composed with its
+/// placement `p` in floating point, as the surface's image is built), stands
+/// from the exact image `A (P x0 + t_P) + t_A` of the old surface at its points `x` within
+/// `near` of the origin, where `x = P x0 + t_P` (row PF4157). The unplaced point `x0` is
+/// evaluated alike on both sides, so the gap is the composition's rounding only:
+///
+/// - each column of the linear part is a three-term product, within `γ_3 |A| |p_j|`, so the
+///   whole is within `γ_3 |A|_F |P|_F |x0|`; the shift, `fl(A t_P) + t_A`, within
+///   `γ_4 (|A|_F |t_P| + |t_A|)`;
+/// - `|x0| <= |x - t_P| / σ_min(P)` and `σ_min >= |det P| / (σ_1 σ_2) >= 2 |det P| / |P|_F²`.
+///
+/// 0 for the identity placement (`A I` is `A` exactly); `None` where `P`'s determinant is not
+/// proved away from 0. Every sum and product is an interval, so the answer is rounded up.
+fn placed_error(a: &Affine, p: &Affine, near: f64) -> Option<f64> {
+    if *p == Affine::IDENTITY {
+        return Some(0.0);
+    }
+    let v = |w: Vec3| [Ivl::from(w.x), Ivl::from(w.y), Ivl::from(w.z)];
+    let dot = |x: [Ivl; 3], y: [Ivl; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    let frob = |m: &Affine| {
+        let axes = [m.x_axis(), m.y_axis(), m.z_axis()].map(v);
+        axes.iter()
+            .map(|&x| dot(x, x))
+            .fold(Ivl::from(0.0), |s, q| s + q)
+    };
+    let [px, py, pz] = [p.x_axis(), p.y_axis(), p.z_axis()].map(v);
+    let cross = [
+        py[1] * pz[2] - py[2] * pz[1],
+        py[2] * pz[0] - py[0] * pz[2],
+        py[0] * pz[1] - py[1] * pz[0],
+    ];
+    let det = dot(px, cross);
+    let det_lo = if det.lo > 0.0 {
+        det.lo
+    } else if det.hi < 0.0 {
+        -det.hi
+    } else {
+        return None;
+    };
+    let (af, pf2) = (frob(a).sqrt(), frob(p));
+    let tp = dot(v(p.translation_part()), v(p.translation_part())).sqrt();
+    let ta = dot(v(a.translation_part()), v(a.translation_part())).sqrt();
+    let x0 = pf2 * (Ivl::from(near) + tp) / (Ivl::from(2.0) * Ivl::from(det_lo));
+    let own = Ivl::from(gamma(3.0)) * af * pf2.sqrt() * x0 + Ivl::from(gamma(4.0)) * (af * tp + ta);
+    own.hi.is_finite().then_some(own.hi)
 }
 
 /// An edge's reach ([`curve_reach`] over its interval); `None` for a collapsed edge, which
@@ -331,7 +402,8 @@ fn curve_reach(curve: &Curve, over: Extent1d) -> f64 {
 
 /// How far the geometry a surface's image is built from reaches about points `near` from the
 /// origin: `near` plus the origin of an analytic kind's frame, or a NURBS surface's farthest
-/// control point. `None` for a procedural surface, whose definition's frames are not read here.
+/// control point; `near` for a path sweep, whose own error is apart ([`surface_own`]). `None`
+/// for any other procedural surface, whose definition's frames are not read here.
 fn surface_reach(surface: &Surface, near: f64) -> Option<f64> {
     let origin = |f: &scx_num::frame::Frame| f.origin().to_vec().length();
     let r = match surface {
@@ -346,9 +418,36 @@ fn surface_reach(surface: &Surface, near: f64) -> Option<f64> {
             .iter()
             .map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt())
             .fold(near, f64::max),
+        // A path sweep: the curve's rounding at `near`, its own image's error apart
+        // ([`surface_own`]).
+        Surface::Procedural(_) if path_motion(surface).is_some() => near,
         _ => return None,
     };
     Some(r * (1.0 + gamma(4.0)))
+}
+
+/// The surface image's own error at points within `near` of the origin ([`Reach::own`]): a
+/// placed path sweep's ([`placed_error`]), 0 for the kinds [`surface_reach`] covers; `None`
+/// for any other procedural surface, whose definition's frames are not read here.
+fn surface_own(surface: &Surface, a: &Affine, near: f64) -> Option<f64> {
+    match surface {
+        Surface::Procedural(_) => placed_error(a, path_motion(surface)?.place(), near),
+        _ => Some(0.0),
+    }
+}
+
+/// A path sweep's motion; `None` for any other surface.
+fn path_motion(surface: &Surface) -> Option<&PathMotion> {
+    let Surface::Procedural(q) = surface else {
+        return None;
+    };
+    match q.definition() {
+        Definition::Sweep(s) => match s.motion() {
+            Motion::Path(m) => Some(m),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The sign of the linear part's determinant, for a map proved regular.
@@ -401,7 +500,9 @@ impl Bounds {
         entity: Entity,
         reach: impl FnOnce() -> Option<f64>,
     ) -> Result<Option<Arc<Recorded>>> {
-        let image = self.map_use(rec, entity, Carried::Exact, reach)?;
+        let image = self.map_use(rec, entity, Carried::Exact, || {
+            reach().map(|at| Reach { at, own: 0.0 })
+        })?;
         let changed =
             rec.is_some_and(|r| self.grow != 1.0 || matches!(r.basis, Basis::Certified(_)));
         Ok(image.filter(|r| {
@@ -415,14 +516,15 @@ impl Bounds {
     /// A use's bound after the map, kept at any size: a use's `None` says its pcurve is exact
     /// (01 §2.1). A certificate stays one under a similarity where `carried` is
     /// [`Carried::Exact`] and `reach` gives the entity's reach (module docs): its bound then
-    /// takes the map's arithmetic ([`Rounding::kept`]). `reach` is read only for such a
-    /// certificate. `Overflow` naming `entity` where the scaled bound is not finite.
+    /// takes the map's arithmetic ([`Rounding::kept`]), and the surface image's own error
+    /// where its definition is rebuilt from mapped data ([`Reach::own`]). `reach` is read only
+    /// for such a certificate. `Overflow` naming `entity` where the scaled bound is not finite.
     fn map_use(
         &self,
         rec: Option<&Arc<Recorded>>,
         entity: Entity,
         carried: Carried,
-        reach: impl FnOnce() -> Option<f64>,
+        reach: impl FnOnce() -> Option<Reach>,
     ) -> Result<Option<Arc<Recorded>>> {
         let Some(rec) = rec else {
             return Ok(self.widened_zone.clone());
@@ -437,9 +539,9 @@ impl Bounds {
             return Ok(Some(Arc::clone(rec)));
         }
         let (acc, basis) = match (rec.basis, kept_at) {
-            (Basis::Certified(mut c), Some(at)) => {
-                c.bound = Length::from_mm(self.rounding.kept(c.bound.mm(), at));
-                let acc = self.rounding.kept(rec.acc.length().mm(), at);
+            (Basis::Certified(mut c), Some(r)) => {
+                c.bound = Length::from_mm(self.rounding.kept(c.bound.mm(), r));
+                let acc = self.rounding.kept(rec.acc.length().mm(), r);
                 (Length::from_mm(acc), Basis::Certified(c))
             }
             (Basis::Certified(mut c) | Basis::Unproven(mut c), _) => {
@@ -623,7 +725,17 @@ impl Draft {
                                                     edge_reach(self.t.edges.get(u.edge)?)?
                                                 }
                                             };
-                                            surface_reach(&f.surface, near)
+                                            // The surface's points at the use lie within
+                                            // the use's bound of the curve.
+                                            let off = u
+                                                .bound
+                                                .as_deref()
+                                                .map_or(0.0, |r| r.acc.length().mm());
+                                            let points = (near + off) * (1.0 + gamma(1.0));
+                                            Some(Reach {
+                                                at: surface_reach(&f.surface, near)?,
+                                                own: surface_own(&f.surface, a, points)?,
+                                            })
                                         };
                                         bounds.map_use(
                                             u.bound.as_ref(),

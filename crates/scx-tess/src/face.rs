@@ -37,6 +37,7 @@ use crate::grid::{Grid, Grids};
 use crate::guided::FaceGuides;
 use crate::ids::{edge_id, edge_index, face_id, face_index};
 use crate::mesh::{EdgePolyline, Mesh};
+use crate::parts::Parts;
 use crate::sampled::Quality;
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
 use crate::stats::{AveragedPole, PinchedSide, PlanStats, RefusedFace, Unshaped};
@@ -145,20 +146,26 @@ fn mesh_all(
     stop: &Stop,
 ) -> Result<Mesh, TessError> {
     let mut scratch = FaceScratch::default();
-    let meshed = |mesh: &mut Mesh, lines: &Lines<'_>, points: &mut Points, budget: &mut Budget| {
+    let meshed = |mesh: &mut Mesh,
+                  lines: &Lines<'_>,
+                  points: &mut Points,
+                  parts: &mut Parts,
+                  budget: &mut Budget| {
         for (face, work) in jobs {
             stop.check()?;
-            mesh_face(
-                mesh,
-                lines,
-                *face,
-                work,
-                &mut scratch,
-                points,
-                spec,
-                budget,
-                stop,
-            )?;
+            parts.face(mesh, points, face.id(), |mesh, points| {
+                mesh_face(
+                    mesh,
+                    lines,
+                    *face,
+                    work,
+                    &mut scratch,
+                    points,
+                    spec,
+                    budget,
+                    stop,
+                )
+            })?;
         }
         Ok(())
     };
@@ -199,7 +206,7 @@ fn mend_edges(
     stop: &Stop,
 ) -> Result<Option<Wire>, TessError> {
     let line_of = lines_of(body, &on.0);
-    let put = |on: &mut Wire, cuts: &[Cut]| cut_edges(body, &mut on.0, &mut on.1, cuts);
+    let put = |on: &mut Wire, cuts: &[Cut]| cut_edges(body, &mut on.0, &mut on.1, cuts).map(drop);
     Ok(repair(
         body,
         Reach::of(spec),
@@ -502,7 +509,11 @@ fn plan_all(
     stop: &Stop,
 ) -> Result<(Mesh, PlanStats, Captured, usize), TessError> {
     let mut scratch = FaceScratch::default();
-    let meshed = |mesh: &mut Mesh, lines: &Lines<'_>, points: &mut Points, budget: &mut Budget| {
+    let meshed = |mesh: &mut Mesh,
+                  lines: &Lines<'_>,
+                  points: &mut Points,
+                  parts: &mut Parts,
+                  budget: &mut Budget| {
         let mut round = PlanStats::default();
         let mut ids = Vec::with_capacity(jobs.len());
         for (face, work) in jobs {
@@ -527,17 +538,19 @@ fn plan_all(
                 mesh.face_of.truncate(t);
                 mesh.chord_bound.truncate(c);
             };
-            let mut made = mesh_face(
-                mesh,
-                lines,
-                *face,
-                work,
-                &mut scratch,
-                points,
-                spec,
-                budget,
-                stop,
-            );
+            let mut made = parts.face(mesh, points, face.id(), |mesh, points| {
+                mesh_face(
+                    mesh,
+                    lines,
+                    *face,
+                    work,
+                    &mut scratch,
+                    points,
+                    spec,
+                    budget,
+                    stop,
+                )
+            });
             // The pin's last resort (`plan_or_fill`): a face whose boundary still crosses
             // itself once the edges are mended is filled leniently, and named with its first
             // refusal.
@@ -758,7 +771,13 @@ fn rounds<T>(
     uv: Capture,
     on: &mut Wire,
     budget: &mut Budget,
-    mut run: impl FnMut(&mut Mesh, &Lines<'_>, &mut Points, &mut Budget) -> Result<T, TessError>,
+    mut run: impl FnMut(
+        &mut Mesh,
+        &Lines<'_>,
+        &mut Points,
+        &mut Parts,
+        &mut Budget,
+    ) -> Result<T, TessError>,
     mut finish: impl FnMut(&mut Run<T>, &mut Budget) -> Result<Vec<Again>, TessError>,
 ) -> Result<Run<T>, TessError> {
     let line_of = lines_of(body, &on.0);
@@ -769,6 +788,7 @@ fn rounds<T>(
     points.written = uv.written.then(Vec::new);
     points.corners = uv.corners.then(Vec::new);
     let (mut wire, mut params) = core::mem::take(on);
+    let mut parts = Parts::default();
     let mut cuts = 0;
     loop {
         // Unshaped and uncut, the faces are meshed onto the wireframe itself: it is the mesh's
@@ -794,7 +814,7 @@ fn rounds<T>(
         if let Some(k) = points.corners.as_mut() {
             k.clear();
         }
-        let out = match run(&mut mesh, &lines, &mut points, budget) {
+        let out = match run(&mut mesh, &lines, &mut points, &mut parts, budget) {
             Ok(out) => out,
             Err(e) => {
                 if cuts == 0 {
@@ -828,6 +848,8 @@ fn rounds<T>(
         }
         let asked = !(done.points.splits.is_empty() && done.points.stations.is_empty());
         if !asked || cuts >= CUT_ROUNDS {
+            // The mend may mesh faces again in place: every face is meshed in the next round.
+            parts.clear();
             let folds = finish(&mut done, budget)?;
             let Some(fold) = folds.first() else {
                 return Ok(done);
@@ -853,7 +875,7 @@ fn rounds<T>(
             }
         }
         let Run {
-            mesh,
+            mut mesh,
             params: p,
             points: q,
             ..
@@ -861,13 +883,28 @@ fn rounds<T>(
         (params, points) = (p, q);
         if first {
             wire = Mesh {
-                positions: mesh.positions.into_iter().take(wire_points).collect(),
-                edges: mesh.edges,
+                positions: mesh
+                    .positions
+                    .get(..wire_points)
+                    .unwrap_or_default()
+                    .to_vec(),
+                edges: core::mem::take(&mut mesh.edges),
                 ..Mesh::default()
             };
         }
         let halves = halves(&wire, &mut points.splits, &mut points.stations);
-        cut_edges(body, &mut wire, &mut params, &halves)?;
+        let moved = cut_edges(body, &mut wire, &mut params, &halves)?;
+        // Only the faces of the edges cut are meshed again (the pin's `again`); a cut keeps
+        // each polyline's place and edge.
+        parts.keep(
+            body,
+            &mesh,
+            &points,
+            &wire.edges,
+            halves.iter().map(|c| c.line),
+            &moved,
+            wire.positions.len(),
+        );
         cuts += 1;
     }
 }
@@ -941,12 +978,15 @@ fn halves(wire: &Mesh, splits: &mut Vec<Split>, stations: &mut Vec<Split>) -> Ve
 ///
 /// Two straight edges with one segment between the same points (one runs back along the other)
 /// keep one: the first one's point is the other's too.
+///
+/// Returns each old point's new index (`None` for a vertex, which keeps its own, and for a point
+/// on no polyline of a curve, which is dropped).
 fn cut_edges(
     body: &Brep,
     wire: &mut Mesh,
     params: &mut [Vec<f64>],
     cuts: &[Cut],
-) -> Result<(), TessError> {
+) -> Result<Vec<Option<u32>>, TessError> {
     let vertices = body.vertices().len();
     let mut positions: Vec<Point3> = wire.positions.get(..vertices).unwrap_or_default().to_vec();
     // The new index of each sample, and of each straight segment's cut by its ends and place.
@@ -1053,7 +1093,7 @@ fn cut_edges(
         }
     }
     wire.positions = positions;
-    Ok(())
+    Ok(moved)
 }
 
 /// The index of the point after `count`, refused past what a mesh indexes.

@@ -77,7 +77,6 @@ use scx_brep::{Brep, Face, UseGeom};
 use scx_num::budget::Budget;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
-use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet2;
 use scx_num::math::HALF_PI;
@@ -1024,9 +1023,11 @@ fn quarters(u0: f64, u1: f64, v0: f64, v1: f64) -> impl Iterator<Item = (Point2,
 pub(crate) struct OnFace<'g> {
     grid: &'g Grid,
     surface: &'g Surface,
-    boxes: Mutex<HashMap<[u64; 4], Option<Bend>, FixedState>>,
+    boxes: Mutex<HashMap<[u64; 4], Option<Bend>, crate::memo::WordState>>,
     /// A sampled grid's inner sides' readings ([`crate::sampled::sag_read`]).
     sides: crate::sampled::Sides,
+    /// A sampled grid's jets, each direction's basis read once per parameter.
+    jets: Option<crate::sampled::Jets<'g>>,
 }
 
 impl OnFace<'_> {
@@ -1034,7 +1035,13 @@ impl OnFace<'_> {
     /// and needs a point inside.
     pub(crate) fn bound(&self, t: &Corners) -> Option<Held> {
         self.grid
-            .bound_in(self.surface, t, &self.boxes, &self.sides)
+            .bound_in(
+                self.surface,
+                t,
+                &self.boxes,
+                &self.sides,
+                self.jets.as_ref(),
+            )
             .ok()
     }
 }
@@ -2381,8 +2388,10 @@ impl Grid {
         OnFace {
             grid: self,
             surface,
-            boxes: Mutex::new(HashMap::with_hasher(FixedState)),
-            sides: Mutex::new(HashMap::with_hasher(FixedState)),
+            boxes: Mutex::default(),
+            sides: Mutex::default(),
+            jets: (self.sampled && matches!(surface, Surface::Nurbs(_)))
+                .then(|| Mutex::new(surface.jets::<1>())),
         }
     }
 
@@ -2390,8 +2399,9 @@ impl Grid {
         &self,
         surface: &Surface,
         t: &Corners,
-        boxes: &Mutex<HashMap<[u64; 4], Option<Bend>, FixedState>>,
+        boxes: &Mutex<HashMap<[u64; 4], Option<Bend>, crate::memo::WordState>>,
         sides: &crate::sampled::Sides,
+        jets: Option<&crate::sampled::Jets<'_>>,
     ) -> Result<Held, &'static str> {
         let [a, b, c] = t.at;
         let n = (b - a).cross(c - a);
@@ -2399,7 +2409,7 @@ impl Grid {
         // A sampled NURBS face's sag reads the surface's jet at the middle too: read once, the
         // normal from it as [`Surface::normal`] makes it (PF4133).
         let jet = (self.sampled && matches!(surface, Surface::Nurbs(_)))
-            .then(|| surface.jet::<1>(g, [Approach::Above; 2]));
+            .then(|| crate::sampled::jet_at(surface, jets, g));
         let ns = match &jet {
             Some(j) => j
                 .get(1, 0)
@@ -2446,8 +2456,8 @@ impl Grid {
             // bend decides; the sag shown carries a boundary corner's edge gap, which no point
             // inside mends (PF3956, the pin's #18432), and the corners' own gaps, read whole
             // (PF4015).
-            let sag =
-                crate::sampled::sag_read(surface, t, jet.as_ref(), Some(sides)).ok_or("sag")?;
+            let sag = crate::sampled::sag_read(surface, t, jet.as_ref(), Some(sides), jets)
+                .ok_or("sag")?;
             let seen = |x: f64| x / crate::sampled::SEEN;
             // A fold held under the floor stands as it is, not leaning: it has nothing to
             // mend, and mended ([`crate::curved::refine`]'s unfold) the strips at a corner
