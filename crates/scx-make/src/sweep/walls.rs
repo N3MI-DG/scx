@@ -1190,6 +1190,12 @@ impl Plan {
         if let (false, Some(lp)) = (open, loops.first_mut()) {
             split_touches(lp, &axes);
         }
+        // a lone bend's whole circles seamed where their caps stand farthest apart (PF3540)
+        if let (Some(_), Some(a)) = (lone, axes.first()) {
+            for lp in &mut loops {
+                seam_away(lp, a.toward);
+            }
+        }
         // which joints the runs of `joins` keep, by the pin's rule: the checks below skip them
         mark_joins(&mut loops, &profile.stored_joins(joins));
         let outer: &[Segment] = loops.first().map_or(&[], |l| &l.segments);
@@ -3358,6 +3364,39 @@ fn split_touches(lp: &mut Lp, axes: &[AxisReach]) {
     lp.joined = vec![false; segments.len()];
     lp.segments = segments;
     lp.parts = parts;
+}
+
+/// PF3540: seams each whole circle of `lp` (one the axis touch left unsplit,
+/// [`split_touches`]) at its point farthest from a lone bend's axis, `toward` the unit
+/// direction to the axis in the profile's coordinates ([`AxisReach::toward`]). A circle's seam
+/// is where it puts its one vertex, and a lone bend turning `theta` puts a point `rho` from
+/// its axis on its two caps `2 rho |sin(theta / 2)|` apart: seamed nearest the axis (a
+/// circle short of it by `e`, turned near a whole turn), the caps' two vertices stood within
+/// coincidence of each other (`e` 1.4e-5 at `TAU - 0.01`: 1.4e-7 apart), one point the body
+/// held twice, where the swept point set has no vertex at all. Seamed farthest, they stand
+/// as far apart as any two places of the circle do (a turn whose opening is within the zone
+/// even there is refused by its room, [`Refusal::ArcTurn`]). The same point set: the circle,
+/// its wall and its caps are unchanged, only where its one edge starts (the pin builds these
+/// bodies, valid by its check).
+fn seam_away(lp: &mut Lp, toward: (f64, f64)) {
+    for (j, s) in lp.segments.iter_mut().enumerate() {
+        let Segment::Circle {
+            centre,
+            radius,
+            sense,
+            ..
+        } = *s
+        else {
+            continue;
+        };
+        let away = Point2::new(centre.x - toward.0, centre.y - toward.1);
+        if let Some(c) = Segment::circle_seamed_at(centre, radius, away, sense) {
+            *s = c;
+            if let Some(e) = lp.ends.get_mut(j) {
+                *e = c.end();
+            }
+        }
+    }
 }
 
 /// Marks each item of `loops` that goes on as one wall from the item before it (PF2611):

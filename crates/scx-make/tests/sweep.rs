@@ -5704,6 +5704,53 @@ fn a_circle_the_zone_short_of_a_lone_bends_axis_sweeps_its_ring_torus() {
     }
 }
 
+/// PF3540: a circle of radius 1 short of a lone bend's axis (radius 2) by `e`, from the zone
+/// to 1e-3, turned near a whole turn (`TAU - 0.01`, `TAU - 1e-4`) and a half turn. The
+/// circle's seam was where it is given, nearest the axis, and the turn put its two caps'
+/// vertices there `2 e |sin(theta / 2)|` apart (1.4e-7 at `TAU - 0.01`, `e` 1.4e-5): Full
+/// found them within coincidence (`VerticesWithinCoincidence`), one point the body held
+/// twice. The sweep now seams a lone bend's circles farthest from the axis
+/// (`walls::seam_away`): Full and testkit clean, no record or warning, the volume Pappus's
+/// `theta pi (1 + e)` (the pin builds these too, valid by its check). Four frames. Also a
+/// ring (a hole of radius 0.99 about the same centre, its nearest point 0.01 + e from the
+/// axis) at `TAU - 1e-4`, whose hole's vertices stood 1.1e-6 apart.
+#[test]
+fn a_circle_short_of_a_lone_bends_axis_near_a_whole_turn_is_full_clean() {
+    let check = |m: &scx_make::Made<SweepFaces>, truth: f64, what: &str| {
+        assert_full(&m.body, what);
+        let bad = violations(&m.body.edit(), Tolerance::default());
+        assert!(bad.is_empty(), "{what}: {bad:?}");
+        assert!(m.body.removed().is_empty(), "{what}");
+        assert!(m.faces.warnings.is_empty(), "{what}");
+        let mass = measure_to(&m.body, 1e-13).unwrap();
+        let off = (mass.volume - truth).abs();
+        assert!(
+            off <= mass.error.volume + 1e-12 * truth,
+            "{what}: volume {} vs {truth} (off {off:e})",
+            mass.volume
+        );
+    };
+    for (k, frame) in four_frames().iter().enumerate() {
+        for theta in [PI, TAU - 0.01, TAU - 1e-4] {
+            for e in [1.01e-5, 1.4e-5, 1e-3] {
+                let c = 2.0 - e - 1.0;
+                let what = format!("frame {k}, turn {theta}, circle short by {e:e}");
+                let m = lone_in(frame, &[vec![circle([c, 0.0], 1.0, true)]], 2.0, theta)
+                    .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                check(&m, theta * PI * (2.0 - c), &what);
+            }
+        }
+        let (theta, c) = (TAU - 1e-4, 2.0 - 1e-3 - 1.0);
+        let ring = [
+            vec![circle([c, 0.0], 1.0, true)],
+            vec![circle([c, 0.0], 0.99, false)],
+        ];
+        let what = format!("frame {k}, ring");
+        let m = lone_in(frame, &ring, 2.0, theta).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+        check(&m, theta * PI * (1.0 - 0.99 * 0.99) * (2.0 - c), &what);
+    }
+}
+
 /// PF3373: the triangle 1.5 zones short of the axis of a quarter bend between two lines,
 /// and of one ending the path. Its apex's line sweeps, on the bend, a cone whose apex is
 /// within the check's least pole reach of its rim, written as the revolution of the line;
