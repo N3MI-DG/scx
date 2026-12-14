@@ -994,3 +994,84 @@ fn a_rod_osculating_a_slender_cone_turned_about_its_ruling_builds_as_the_pin() {
         }
     }
 }
+
+/// The cone r 2 to 2.8 over 4 about z (widening) and a rod of radius `2.04 sqrt(1.04)` along
+/// its ruling from height 0.2, `0.4 sqrt(1.04)` slant long (to height 0.6), its axis on the
+/// cone's inner side turned about the ruling by `w` towards y: the rod's curvature across the
+/// ruling is the cone's at its start (it osculates there) and more above it.
+fn rod_osculating_a_widening_cone(w: f64, doc: Document) -> (Brep, Brep) {
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let radii = [Length::from_mm(2.0), Length::from_mm(2.8)];
+    let cone = scx_testkit::bodies::made::cone(&f, radii, Length::from_mm(4.0), &doc)
+        .unwrap()
+        .body;
+    let s = 1.04f64.sqrt();
+    let (d, n) = ([0.2 / s, 0.0, 1.0 / s], [1.0 / s, 0.0, -0.2 / s]);
+    let (sw, cw) = (scx_num::fmath::sin(w), scx_num::fmath::cos(w));
+    let side = [n[0] * cw, sw, n[2] * cw];
+    let r = 2.04 * s;
+    let o = [2.04 - r * side[0], -r * side[1], 0.2 - r * side[2]];
+    let x = [
+        side[1] * d[2] - side[2] * d[1],
+        side[2] * d[0] - side[0] * d[2],
+        side[0] * d[1] - side[1] * d[0],
+    ];
+    (cone, cyl(o, d, x, r, 0.4 * s, doc))
+}
+
+#[test]
+fn a_rod_osculating_a_widening_cone_from_within_turned_about_its_ruling_stays_a_touch() {
+    // PF3431 fix round (rod-cross-review-1): turned by 1e-7 to 2e-6 the rod lies within
+    // PF3335's turn bound of one lying on the cone's inner side, touching it only along the
+    // ruling, so the crescent between it and the cone is under the slack wherever their own
+    // rest runs. That rest runs far off the ruling near the rod's start (the curvatures equal
+    // there), past what the crescent bound (the two sagittas added) allows, and read as a
+    // crossing the pair refused `SsiPair` in all four operations, where main builds three.
+    // The union is the cone, the intersection the rod (closed forms), the rod less the cone
+    // empty, Full clean; the cone less the rod, which main refused `NonManifold`, is the
+    // cone less the rod, Full clean but for the tangent radial order along the ruling.
+    let doc = Document::default();
+    let s = 1.04f64.sqrt();
+    let vcone = PI * 4.0 / 3.0 * (4.0 + 2.0 * 2.8 + 2.8 * 2.8);
+    let vrod = PI * 2.04 * 2.04 * 1.04 * 0.4 * s;
+    for w in [1e-7, -1e-7, 2e-6, -2e-6] {
+        let (cone, rod) = rod_osculating_a_widening_cone(w, doc);
+        for (x, y, which, want) in [
+            (&cone, &rod, UNION, vcone),
+            (&cone, &rod, SUBTRACT, vcone - vrod),
+            (&cone, &rod, INTERSECT, vrod),
+            (&rod, &cone, SUBTRACT, 0.0),
+        ] {
+            let body = result(x, y, which, doc);
+            if want == 0.0 {
+                assert_eq!(body.faces().count(), 0, "{w} {which:?}: empty");
+                continue;
+            }
+            let got = volume(&body);
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "{w} {which:?}: {got} against {want}"
+            );
+            let found = full_check(&body, doc);
+            assert!(found.list.is_empty(), "{w} {which:?}: {found:?}");
+            assert!(
+                found.undecided.iter().all(|u| matches!(
+                    u,
+                    scx_check::Undecided::RadialOrder {
+                        why: scx_check::Why::Tangent,
+                        ..
+                    }
+                )),
+                "{w} {which:?}: {found:?}"
+            );
+        }
+    }
+}

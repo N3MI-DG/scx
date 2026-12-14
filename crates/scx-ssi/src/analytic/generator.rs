@@ -43,7 +43,16 @@
 //! runs far off the generator, about twice the turn over the curvatures' difference. A rod
 //! of radius 0.5 about the cone of radius 0.5 to 0.05 over 9, on its inner side, turned by
 //! 4.7e-6, crosses it 1.03e-4 off the ruling where the turned conic misses both extents. A
-//! rest that reaches both extents is read as below, whatever the turn.
+//! rest that reaches both extents is read as below, whatever the turn; where it is further
+//! off than the crescent bound allows, the turned conic still decides: missing both extents,
+//! the turned cylinder lies on one side of the cone there, touching it along the generator,
+//! and this one within the slack of it, so the crescent parts the walls by no more than the
+//! slack (proved one-sided, however far its own rest runs) and the pair is `Tangent` with the
+//! rest's widest chord reported. The crescent bound adds the two sagittas, far too loose on
+//! the cone's inner side where both walls bend the same way: a rod of radius `2.04 sqrt(1.04)`
+//! osculating the cone of radius 2 to 2.8 over 4 at height 0.2, turned by 1e-7 to 2e-6,
+//! crosses it 0.054 to 0.148 off the ruling, the crescent there 2.7e-9 to 1.5e-7 thick (an
+//! independent search on the rod's circles).
 //!
 //! **A rest that reaches both extents (PF3390, PF3410).** The rest stands `2 r |mu_0 cos phi +
 //! mu_1 sin phi|` off the generator at the angle `phi = atan t` (its part square to `d` is `2 r
@@ -123,6 +132,10 @@ pub(super) fn shared(
         // one place with it (Brett's 12-10 sub-resolution ruling, clause (a)), so the surfaces
         // touch along the generator and part on both sides of it.
         Reach::Near(_) => Tangent,
+        // Further off, but within the turn bound of a turned cylinder whose rest misses both
+        // extents (PF3431): that cylinder lies on one side of the cone, and this one within the
+        // slack of it, so the crescent between them parts the walls by no more than the slack.
+        Reach::Off if g.one_sided(clip) => Tangent,
         // Further off, and the crescent between them parting the walls by more than the
         // tolerance somewhere (module docs): a crossing the exact route resolves; traced.
         Reach::Off => return Closed::General,
@@ -155,8 +168,10 @@ pub(super) fn crescent_line(
         _ => return None,
     };
     let g = class(cone, cyl, tol)?;
-    match g.reach(&g.rest_spans(clip)?) {
+    let spans = g.rest_spans(clip)?;
+    match g.reach(&spans) {
         Reach::Near(wide) => Some((g.apex, g.d, wide)),
+        Reach::Off if g.one_sided(clip) => Some((g.apex, g.d, g.widest(&spans))),
         Reach::Missed | Reach::Off => None,
     }
 }
@@ -176,6 +191,7 @@ enum Reach {
 }
 
 /// The pair moved onto the class: the shared generator `apex + s d` and the rest's terms.
+#[derive(Clone, Copy)]
 struct Generator {
     apex: Point3,
     d: Vec3,
@@ -183,6 +199,9 @@ struct Generator {
     num: [Vec3; 4],
     /// `den(t) = den * (1 + t^2)`.
     den: f64,
+    /// Where the contact is [`Tangent`], the rest's numerator of the cylinder turned about the
+    /// generator onto the cone's normal (`mu_1 = 0`): a conic (PF3335, PF3431).
+    turned: Option<[Vec3; 4]>,
     /// How the surfaces meet along the generator: [`Tangent`] where the cylinder turned
     /// about it onto the cone's normal there stays within the tolerance (module docs).
     contact: Contact,
@@ -251,6 +270,14 @@ fn class(cone: &Revolution, cyl: &Revolution, tol: f64) -> Option<Generator> {
         (v2 * mu0 + v1 * mu1) * ry,
         v2 * (ry * mu1),
     ];
+    let turned = (contact == Tangent).then(|| {
+        [
+            v0 * (ry * mu0),
+            v1 * (ry * mu0),
+            v2 * (ry * mu0),
+            Vec3::ZERO,
+        ]
+    });
     let den = c * zeta;
     let [rho0, rho1] = cone.heights.map(|h| r + k * h);
     let least = if rho0 * rho1 > 0.0 {
@@ -263,6 +290,7 @@ fn class(cone: &Revolution, cyl: &Revolution, tol: f64) -> Option<Generator> {
         d,
         num,
         den,
+        turned,
         contact,
         chord,
         slack,
@@ -332,6 +360,43 @@ impl Generator {
             open = inside;
         }
         Some(out)
+    }
+
+    /// Whether the cylinder lies within its turn bound of one lying on one side of the cone
+    /// inside both extents (PF3431): the contact is [`Tangent`] (the cylinder turned about the
+    /// generator onto the cone's normal moves within the slack) and the turned pair's rest, a
+    /// conic, misses both extents, so the turned cylinder meets the cone there only along the
+    /// generator, tangent, and every point of this one is within the slack of it. Then the
+    /// crescent between this cylinder and the cone parts the walls by no more than the
+    /// slack, wherever its own rest runs (module docs).
+    fn one_sided(&self, clip: &Clip<'_>) -> bool {
+        let Some(num) = self.turned else {
+            return false;
+        };
+        let turned = Generator { num, ..*self };
+        turned
+            .rest_spans(clip)
+            .is_some_and(|spans| spans.is_empty())
+    }
+
+    /// The most the rest stands off the generator over `spans` ([`Self::rest_spans`]): the
+    /// moved cylinder's chord, at most `2 r` (as [`Self::reach`], the apex not excluded).
+    fn widest(&self, spans: &[[[f64; 2]; 2]]) -> f64 {
+        let [r, mu0, mu1] = self.chord;
+        let off = |[c, s]: [f64; 2]| (mu0 * c + mu1 * s) / fmath::hypot(c, s);
+        let cross = |[a, b]: [f64; 2], [c, d]: [f64; 2]| a * d - b * c;
+        let mut wide = 0.0_f64;
+        for &[p, q] in spans {
+            let (fp, fq) = (off(p), off(q));
+            let peak = |psi: [f64; 2]| cross(p, psi) >= 0.0 && cross(psi, q) >= 0.0;
+            let most = if peak([mu0, mu1]) || peak([-mu0, -mu1]) {
+                2.0 * r
+            } else {
+                2.0 * r * fp.abs().max(fq.abs())
+            };
+            wide = wide.max(most);
+        }
+        wide
     }
 
     /// Where the rest's pieces inside both extents, `spans` ([`Self::rest_spans`]), lie
@@ -722,6 +787,79 @@ mod tests {
                     .unwrap();
             assert!(
                 (1.028_998_7e-4..=1.03e-4).contains(&chord.mm()),
+                "{w}: {chord:?}"
+            );
+        }
+    }
+
+    /// The cone of radius 2 to 2.8 over heights 0 to 4 about `z` and a rod of radius `2.04
+    /// sqrt(1.04)` along its generator from height 0.2, `0.4 sqrt(1.04)` long, its axis on the
+    /// cone's inner side turned about the generator by `w`, as surfaces: the rod osculates
+    /// the cone at its start.
+    fn rod_osculating_a_widening_cone(w: f64) -> [(Surface, Extent2d); 2] {
+        let k = 0.2;
+        let cone = Cone::new(
+            Frame::new(
+                Point3::ORIGIN,
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+            Length::from_mm(2.0),
+            fmath::atan(k),
+            Sense::Forward,
+        )
+        .unwrap();
+        let s = fmath::hypot(1.0, k);
+        let d = *Vec3::new(k, 0.0, 1.0).normalized().unwrap();
+        let n = *Vec3::new(1.0, 0.0, -k).normalized().unwrap();
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        let side = n * fmath::cos(w) + y * fmath::sin(w);
+        let r = 2.04 * s;
+        let rod = Cylinder::new(
+            Frame::new(Point3::new(2.04, 0.0, 0.2) - side * r, d, side.cross(d)).unwrap(),
+            Length::from_mm(r),
+            Sense::Forward,
+        )
+        .unwrap();
+        let ce = Extent2d::spanning(Point2::new(0.0, 0.0), Point2::new(1.0, 4.0)).unwrap();
+        let re = Extent2d::spanning(
+            Point2::new(0.0, 0.0),
+            Point2::new(2.0 * core::f64::consts::PI * r, 0.4 * s),
+        )
+        .unwrap();
+        [(Surface::Cone(cone), ce), (Surface::Cylinder(rod), re)]
+    }
+
+    /// PF3431 fix round: turned by 2e-6 the pair's own rest crosses the cone 0.1475 off the
+    /// generator (an independent search on the rod's circles: 1.4753791e-1), past what the
+    /// crescent bound allows, but the rod lies within the turn bound of one whose rest (the
+    /// turned conic) misses both extents: one-sided, the crescent at most the slack (truth
+    /// 1.44e-7). One Tangent piece both orders, the widest chord reported at or above the
+    /// truth's reach (before: `General`, and the Boolean refused `SsiPair`).
+    #[test]
+    fn a_rod_within_its_turn_of_one_sided_touches_however_far_its_rest_runs() {
+        let a = Accuracy::new(Length::from_mm(1e-9)).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        for w in [2e-6, -2e-6] {
+            let [(c, ce), (r, re)] = rod_osculating_a_widening_cone(w);
+            for x in [
+                intersect(&c, &ce, &r, &re, [a, a], res),
+                intersect(&r, &re, &c, &ce, [a, a], res),
+            ] {
+                let Some(Intersection::Pieces { curves, .. }) = x.as_solved() else {
+                    panic!("{x:?}")
+                };
+                assert!(
+                    matches!(curves.as_slice(), [p] if p.contact == Contact::Tangent),
+                    "{curves:?}"
+                );
+            }
+            let (_, _, chord) =
+                super::super::crescent_generator((&c, &ce), (&r, &re), Length::from_mm(1e-5))
+                    .unwrap();
+            assert!(
+                (0.147_537_911..=0.154).contains(&chord.mm()),
                 "{w}: {chord:?}"
             );
         }

@@ -112379,7 +112379,8 @@ slack, or a crescent no thicker than it: PF3410's band reading) -> Tangent with 
 
 **ssi sweep** (45,120 pairs: tol 1e-5 and 1e-6, 6 cones, 4 rod radii, inside and outside, 5 positions, 47
 turns both signs; truth an independent sign-change search on the rod's circles, 400 stations): answer kinds
-identical main vs branch. Tangent with a true crossing past the tolerance and no crescent reported: main 236,
+NOT unchanged, as first written here (corrected by the fix round below, from rod-cross-review-1's 78,720-pair
+rerun): 340 pairs moved Tangent -> General and 18 General -> Tangent. Tangent with a true crossing past the tolerance and no crescent reported: main 236,
 branch 0 (all 11,384 such cases report a chord at or above the truth; worst 1.0289987948e-4 vs truth
 1.0289987582e-4). Crescent reporting newly on turn-Tangent pairs: 516 positive chords, 12,958 zero.
 
@@ -112406,3 +112407,66 @@ and cone 4/-0.1/6 rod 3 inside B-A at -3e-6, -4.7e-6 (`ThinnerThanResolution`).
   U 18.02M vs 11.55M (pin 3,079.5M); A-B 12.87M (main refuses) vs 12.01M built (pin 2,970.4M).
 - retries: none. slow-downs: none measured (the cubic rest replaces the conic at the same span work; the
   crescent is now read on turn-Tangent pairs; see costs). sampled: none. pin-shape: none. solidcore bugs: none.
+
+### PF3431 fix round as built (12-06, rod-cross-fix-1)
+
+**Review finding.** One built -> refused regression: the cone r 2 to 2.8 over 4 (widening) with a rod of radius
+`2.04 sqrt(1.04)` inside along its ruling from height 0.2, `0.4 sqrt(1.04)` long, osculating it at its start,
+turned 1e-7 to 2e-6. Main builds U, I and B-A Full clean (73.0525 / 5.5465 / empty); the branch refused all four
+`SsiPair` (12 built -> refused at w -1e-7, 3e-7, -1e-6, 2e-6). Cause: with the turned conic no longer read, the
+pair's own rest runs 0.054 to 0.148 off the ruling (truth), and the crescent bound adds the two sagittas, far too
+loose on the cone's inner side where both walls bend the same way, so reach said Off and the pair went General.
+The 340 Tangent -> General moves were the same class.
+
+**Fix.** Option (b) of the brief, not the sagitta difference: where the rest reaches further than the crescent
+bound allows, the turned conic still decides (`Generator::one_sided`). The contact is Tangent (turning the rod
+about the ruling onto the cone's normal moves it within the slack) and the turned pair's rest, a conic, misses
+both extents: the turned rod meets the cone there only along the ruling, so it lies on one side, and every point
+of this rod is within the slack of it, so the crescent parts the walls by no more than the slack wherever the
+pair's own rest runs. Proved, no sampling, no raised tolerance, no constant. The answer is Tangent with the
+rest's widest chord reported (`crescent_line`, as PF3410's band reading), so the build sees the crescent (the
+PF3431 slender-cone case keeps building). The sagitta-difference bound was tried first and dropped: the cone's
+curvature over the rest's feet (radius 2.04 to 2.12 for the rod's span, 2 to 2.8 over the cone's extent) still
+leaves 8e-6 to 6e-5 against a slack under 1e-5 on the regression case, where the true crescent is 1.4e-7.
+
+**ssi sweep** (the reviewer's 78,720 pairs, both orders read; main 2c856345 vs this tip; truth: the reviewer's
+independent search, `truth.py`, on every Tangent answer of the tip, 51,754):
+
+| | review branch | this tip |
+|---|---|---|
+| Tangent -> General (pairs) | 340 | 0 |
+| General -> Tangent (pairs) | 18 | 54 |
+| Tangent with the crescent thicker than the tolerance | 0 | 0 (worst 0.937 x res, as main) |
+| Tangent with the rest past the tolerance, no chord reported | 0 | 12 (w = 0 exact osculation only: the truth's "crossings" are its double root's noise, crescent 0; main and review alike) |
+
+The 54 General -> Tangent pairs are all rods inside, osculating at the rod's start (radius index 4; cones 2/0.2,
+10/-3, 1/2, 0.5/-0.05, 1/-0.3, 4/-0.1), turns 0 to 1.4e-8: turn-Tangent pairs whose own rest is near (now
+Tangent) or further than the bound with the turned conic missing (one-sided). Truth crescent at most 1.4e-10;
+every reported chord is at or above the truth's reach except at w = 0, where the truth's reach is its double
+root's noise (crescent 0).
+
+**Boolean cases** (the reviewer's `rcr_cost` cases 14 and 15, 12 turns x 4 ops, main vs tip; Full check):
+case 14 at every turn 1e-9 to 2e-6: U, I, B-A as main (clean), A-B main `NonManifold` -> built 67.505985967
+(= cone less rod) Full clean but one tangent radial order; 1e-5 `SsiPair` on both. Case 15 (cone 1 to 5 over 2,
+rod `4.4 sqrt(5)` inside past the top): 3e-7 U now clean on both (the review branch's RadialOrder undecided is
+gone; one edge fewer than main), I clean (two edges fewer); A-B `NonManifold` -> built at 3e-8, +-1e-7, +-3e-7
+(64.619091316, cone less the rod's part inside); B-A `ThinnerThanResolution` -> built 407.694082720 at 3e-8 and
+3e-7. No built -> refused, no clean -> unclean, no volume change. The pin (1dd23931a8) refuses all four at 0,
++-1e-7, 3e-7 (`NotOneFoot`), builds U and I at -1e-6 and +-2e-6 at the same volumes, A-B `Status(1001)`.
+
+- Tests: added `a_rod_osculating_a_widening_cone_from_within_turned_about_its_ruling_stays_a_touch`
+  (scx-boolean: w +-1e-7, +-2e-6, all four ops at closed-form volumes, Full clean but tangent radial orders;
+  the review branch refuses all; 11.5 s alone at six turns, most of it the Full check of A-B, so four turns)
+  and `a_rod_within_its_turn_of_one_sided_touches_however_far_its_rest_runs` (scx-ssi: one Tangent piece both
+  orders at +-2e-6, the chord within [0.147537911, 0.154] against the truth's reach 0.14753791). No test removed.
+- Cost (case 14, scx dev profile with debug assertions, one core, best of 3 of (3 reps - 1 rep) / 2,
+  each rep the op + volume + Full check; main 2c856345 vs tip): U 22.33M -> 20.66M, I 24.54M -> 22.50M, B-A
+  4.50M -> 2.60M at w 2e-6 (-1e-6 and 1e-7 alike, all cheaper). A-B, refused on main (4.26M), now built: the
+  op alone 5.70M (op only, 2 reps - 1 rep), volume about 25M, the Full check of the built body about 40.6G
+  (one tangent radial order undecided). The pin's op (release, op run less build-only run, best of 3, one
+  core): U 2,605.5M, I 3,033.4M at 2e-6; U 2,840.9M, I 2,841.1M at -1e-6; A-B refused.
+- retries: none (`one_sided` is a second reading of the same pair chosen from its geometry, not a retry after a
+  refusal). slow-downs: the turned conic's spans are read once more, only on turn-Tangent pairs whose own rest
+  reaches past the bound (every measured op cheaper, above); the newly built A-B body's Full check costs about
+  40.6G instructions (a check cost on a body main refused, not the op's). sampled: none. pin-shape: none. solidcore bugs: none.
+
