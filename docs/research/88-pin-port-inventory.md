@@ -113857,3 +113857,81 @@ both orders, the seam block against the quarter-turn control: 2 solids, one four
 counts but the seam's edge, volume `150 pi + 1` within 1e-9). No test removed. No kernel change, so no costs.
 
 - retries: none. slow-downs: none (tests only). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## offset-frame port slice 1 as built (12-14, offset-frame-1): PF4079
+
+**Cause.** The step of `step_landing` (riser 3 zones), its tread offset up past the top or its
+top offset down past the tread by 1.5 to 8 zones, builds by `scx-offset`'s planar winding route
+(the replacement refuses: the tread passes the top). The world frame built it exact; turned
+and moved, two readings in `planar` changed with the frame:
+
+- `arrange` called two segments parallel where the cross product of their directions was under
+  `1e-12` of their lengths' product, and otherwise cut them at their lines' crossing. The
+  riser's edge on the soup's plane is a few zones long, so its direction is good only to its
+  ends' rounding over its length (about 1e-11 here), far coarser than the side face's edge
+  along it. In the world frame the two are exactly parallel; turned, the test passed and the
+  crossing of two lines a rounding apart in direction cut the short edge 4.7e-6 from its
+  corner, a piece under the zone. The arrangement skipped it and reported the point moved, and
+  the route named the riser `FeatureRemoved` and recorded a removal of nothing (turned and far,
+  every case here; main's behaviour). Two segments now lie along one line where each one's ends
+  are within the tolerance of the other's line: a distance test, the same in every frame.
+- Each arranged piece was read (inside or out) at two points a quarter of the way to the
+  nearest other piece, beside its middle. The tread and the top past it project their edges
+  onto one line in the plane only to rounding; a piece whose middle lay under that seam had a
+  point on both polygons' edges or on neither, by the bits, and was counted on neither side:
+  a loop left open, `TopologyChanges` (turned at the origin, turned and moved by (10, 20, 30),
+  turned about (1, 1, 1): stepdn -1.5, stepup -3, stepdn -3, k -5). A piece is now read where
+  both points stand clear of the edges above by half the step (its middle first, then 0.3,
+  0.7, 0.2, 0.8 along it, at a quarter then an eighth of the way to the nearest piece); the
+  winding just above the plane changes only along the pieces, so any point of each side near
+  the piece reads it. Where none is clear the clearest is taken (no case here).
+
+**Probe** (the reviewer's step family, offset and move, k 3 to -5, in nine frames: world,
+turned 0.7 about (1, 2, 3) and moved by (3, -2, 5), the same unmoved and moved by (10, 20, 30)
+and (-7, 4, 1), turned about the z axis through (1, 2, 3), turned about (1, 1, 1), far
+(8e3, -5e3, 3e3) turned, and far unturned). Main -> tip: every frame now matches the world
+frame for every k off the knife (|k| = 1, below): k -1.5 to -5 offset builds 8 faces, no
+warning, no record, volume to 2e-13 (far) or 7e-16; was warned + recorded (turned, far) or
+`TopologyChanges` (four frames). No OK -> ERR; move unchanged (refuses `GapDoesNotClose` for
+k <= -1 in every frame: PF4043, open).
+
+**Left (the zone knife).** Within 1e-9 zones of k = +1 or -1 (the tread one zone short of or
+past the top: a riser exactly the zone tall) the frames still differ: the world builds 8 (or 6
+with the warning past -1), some turned frames refuse `TopologyChanges`, `WallsTouch` or
+`Defect(EdgeTooShort)` (offset), or `GapDoesNotClose` / `LoopCrossesItself` (move). These are
+typed refusals, not unclean bodies, at a height no frame's rounding tells apart from the zone;
+asked as a row.
+
+**Pin** (1dd23931a8, release probe): refuses every case. World: `OffsetRefused(Unsound(Check))`
+(also short of the top, k 1.5); turned and far: `Argument` (its offset declines the turned
+input).
+
+**Costs** (instructions:u, the op alone = case less load-only, best of 3, one pinned core; scx
+test profile, debug assertions on; pin release):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| world stepup -1.5 | 5.496M | 5.575M (+1.4%) | 818.8M refused |
+| world stepup -3 | 5.451M | 5.535M (+1.5%) | 813.2M refused |
+| world stepdn -3 | 5.357M | 5.435M (+1.5%) | 745.7M refused |
+| turned stepup -1.5 | 6.540M, warned | 6.611M (+1.1%) | 14.6M refused |
+| turned stepup -3 | 6.547M, warned | 6.620M (+1.1%) | 14.6M refused |
+| turned stepdn -3 | 6.407M, warned | 6.458M (+0.8%) | 14.6M refused |
+| far stepup -1.5 | 6.536M, warned | 6.635M (+1.5%) | 15.3M refused |
+| far stepup -3 | 6.520M, warned | 6.640M (+1.8%) | 15.3M refused |
+| far stepdn -3 | 6.370M, warned | 6.476M (+1.7%) | 15.3M refused |
+
+The added work is the side reading's distance from each sample to the edges of the polygons
+above (one pass over them per piece where the middle is clear) and the four distances of the
+collinear test per segment pair; only on the planar route.
+
+**Tests.** `step_frames::a_tread_offset_past_its_top_builds_the_same_step_in_every_frame`
+(new; seven frames, tread up and top down past by 1.5, 2, 3, 5, 8 zones: 8 faces, no warning,
+no record, Full clean, volume to 1e-10; fails on main).
+`planar::tests::segments_along_one_line_are_read_by_distance_in_any_frame` (a strip 1.5 zones
+wide with a long segment along its short end, turned eight ways: no point moved, five pieces;
+main moved 8.3e-6 at 0.3 rad). `planar::tests::a_piece_is_read_clear_of_the_edges_above_it`.
+No pin test covers the case. Removed tests: none.
+
+retries: none. slow-downs: +0.8% to +1.8% on the planar route (table). sampled: none.
+solidcore bugs: none (the pin refuses). pin-shape: none (scx-only code).
