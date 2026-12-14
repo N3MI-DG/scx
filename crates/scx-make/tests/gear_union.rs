@@ -13,11 +13,13 @@ use scx_check::{Class, Scope};
 use scx_make::{Path, PathFrame, Piece, Shape, cylinder, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Region;
+use scx_surface::Surface;
 use scx_teeth::InvoluteRack;
 use scx_teeth::section::outline_loop;
 
@@ -144,4 +146,50 @@ fn a_double_helical_gear_with_an_off_centre_bore_unions_its_mirrored_halves() {
     .unwrap()
     .body;
     doubles(&a);
+}
+
+/// Each use on a twisted wall of `b`: the count certified and the count in all.
+fn wall_certificates(b: &Brep) -> (usize, usize) {
+    let mut kept = 0;
+    let mut all = 0;
+    for f in b.faces() {
+        if !matches!(f.surface(), Surface::Procedural(_)) {
+            continue;
+        }
+        for u in f.loops().flat_map(|l| l.uses().collect::<Vec<_>>()) {
+            all += 1;
+            kept += usize::from(
+                u.bound()
+                    .is_some_and(|r| matches!(r.basis, Basis::Certified(_))),
+            );
+        }
+    }
+    (kept, all)
+}
+
+/// Row PF4157: a mirror, and a mirror placed again by a shift, keep every certificate a
+/// twisted wall's uses hold: the moved walls' placement is composed with the map, and each
+/// kept bound carries that composition's rounding at the use. The full check confirms each
+/// kept bound by its own search; the union then reads them instead of searching each use of
+/// the mirrored walls again.
+#[test]
+fn a_mirror_keeps_the_twisted_walls_certificates() {
+    let doc = Document::default();
+    let a = half(8, -15.0);
+    let (held, all) = wall_certificates(&a);
+    assert!(held > 0, "{held} of {all} certified on a");
+    let b = mirrored(&a);
+    let shift = Affine::translation(Vec3::new(30.0, -40.0, 50.0));
+    let mut d = b.edit();
+    d.transform(&shift, &doc).unwrap();
+    let c = d.finish(&doc).unwrap().0;
+    for (name, m) in [("mirrored", &b), ("mirrored and shifted", &c)] {
+        assert_eq!(wall_certificates(m), (held, all), "{name}");
+        let check = scx_check::check(m, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(
+            check.list.is_empty() && check.class == Class::Solid,
+            "{name}: {:?}",
+            check.list
+        );
+    }
 }

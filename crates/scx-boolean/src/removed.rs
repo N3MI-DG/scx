@@ -19,6 +19,7 @@ use scx_brep::{Face, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -430,7 +431,7 @@ pub(crate) fn area_over_cells(surface: &Surface, b: Extent2d) -> f64 {
     let (x, y) = (b.x_interval(), b.y_interval());
     // The cells share their computed sides, so they cover the box whatever the rounding.
     #[expect(clippy::cast_precision_loss, reason = "a small count")]
-    let at = |e: scx_num::extent1d::Extent1d, i: usize| {
+    let at = |e: Extent1d, i: usize| {
         if i == CELLS {
             e.max()
         } else {
@@ -644,6 +645,73 @@ pub(crate) struct Lens {
     pub(crate) area: f64,
 }
 
+/// Whether `a` and `b` are cylinders whose axes are not parallel.
+fn leaning(a: &Surface, b: &Surface) -> bool {
+    match (a, b) {
+        (Surface::Cylinder(ca), Surface::Cylinder(cb)) => {
+            ca.frame()
+                .z()
+                .as_vec()
+                .cross(cb.frame().z().as_vec())
+                .length()
+                > 0.0
+        }
+        _ => false,
+    }
+}
+
+/// A lens's line: a tangent section's curve over its piece, or a seam's that stands for one.
+struct Along<'a> {
+    curve: &'a Curve,
+    t: Extent1d,
+    section: Option<&'a Section>,
+}
+
+/// The seams lying on the other operand's face where two leaning cylinders touch along that
+/// seam (PF4035 lean-lens-fix-2): the closed form's touch line runs on the seam, stage 4 reads
+/// it along the edge and keeps no section, so the lens it stands for would go unnamed. Each is
+/// `a`'s face then `b`'s, the seam's curve and its piece's parameters. Where a tangent section
+/// of the pair is kept the lens is read from that.
+///
+/// perf: one pass over the lying pieces, reading edges only for a cylinder pair with leaning
+/// axes and no tangent section.
+fn seam_lines<'a>(
+    ops: Operands<'a>,
+    ff: &FaceFace,
+    tangent: &[&Section],
+) -> Vec<([FaceId; 2], &'a Curve, Extent1d)> {
+    let mut out: Vec<([FaceId; 2], &'a Curve, Extent1d)> = Vec::new();
+    for l in &ff.lying {
+        let Some(ed) = ops.of(l.side).edge(l.edge) else {
+            continue;
+        };
+        let mut fins = ed.fins().map(|f| f.face);
+        let (Some(own), Some(again)) = (fins.next(), fins.next()) else {
+            continue;
+        };
+        if own != again || fins.next().is_some() {
+            continue;
+        }
+        let faces = match l.side {
+            Side::A => [own, l.face],
+            Side::B => [l.face, own],
+        };
+        if tangent.iter().any(|s| s.faces == faces) || out.iter().any(|x| x.0 == faces) {
+            continue;
+        }
+        let (Some(fa), Some(fb)) = (ops.a.face(faces[0]), ops.b.face(faces[1])) else {
+            continue;
+        };
+        if !leaning(fa.surface(), fb.surface()) {
+            continue;
+        }
+        if let scx_brep::EdgeShape::Curve { curve, .. } = ed.shape() {
+            out.push((faces, curve, l.t));
+        }
+    }
+    out
+}
+
 /// Every touch point and tangent section of `ff` where the exact surfaces cross, leaving a
 /// lens between them thinner than the resolution, and the selection under `rule` leaves
 /// the lens out: a solid between two voids ([`Removal::Opened`]), or a void between two
@@ -681,13 +749,37 @@ pub(crate) fn lenses(
     stop: &Stop,
 ) -> Result<Vec<Lens>, BooleanError> {
     let touches = ff.touches.iter().map(|t| (t.faces, t.at, None));
-    let tangents = ff
+    let tangent: Vec<&Section> = ff
         .sections
         .iter()
         .filter(|s| s.contact == scx_ssi::analytic::Contact::Tangent)
-        .map(|s| (s.faces, s.curve.point(s.t.mid()), Some(s)));
+        .collect();
+    let tangents = tangent.iter().map(|s| {
+        (
+            s.faces,
+            s.curve.point(s.t.mid()),
+            Some(Along {
+                curve: &s.curve,
+                t: s.t,
+                section: Some(*s),
+            }),
+        )
+    });
+    let lying = seam_lines(ops, ff, &tangent);
+    let seams = lying.iter().map(|(faces, curve, t)| {
+        (
+            *faces,
+            curve.point(t.mid()),
+            Some(Along {
+                curve,
+                t: *t,
+                section: None,
+            }),
+        )
+    });
     let mut out = Vec::new();
-    for (faces, at, section) in touches.chain(tangents) {
+    for (faces, at, along) in touches.chain(tangents).chain(seams) {
+        let section = along.as_ref().and_then(|a| a.section);
         stop.check()?;
         let [fa, fb] = faces;
         let defect = || BooleanError::Defect(BooleanDefect::Build);
@@ -700,12 +792,18 @@ pub(crate) fn lenses(
         }
         let cells = labels.face_cells(ops.a, fa)?;
         let b_back = material_back(ops.b, fb)?;
+        // PF4035 (the 12-14 ruling on sub-resolution lenses by operation): two leaning
+        // cylinders read as one touch line leave their lens a dent where the selection keeps
+        // one side of it and not the other (a subtraction): the void it would make is filled,
+        // named and recorded as a film's dent is (PF3875).
+        let dents = along.is_some() && leaning(face_a.surface(), face_b.surface());
         let how = |s: f64, toward: bool| {
             let [below, between, above] = slab(labels, cells, b_back, s, toward);
             let solid = |m| (rule.solid)(m);
             match (solid(below), solid(between), solid(above)) {
                 (false, true, false) => Some(Removal::Opened),
                 (true, false, true) => Some(Removal::Closed),
+                (true, false, false) | (false, false, true) if dents => Some(Removal::Closed),
                 _ => None,
             }
         };
@@ -718,12 +816,12 @@ pub(crate) fn lenses(
         // Planes, spheres and cylinders say by closed forms at the contact, with no foot,
         // whether their surfaces could cross around it the way that leaves a lens out (a
         // union of balls standing apart cannot): the feet are taken only where they could.
-        let across = section.and_then(|sec| {
-            sec.curve
-                .tangent_dir(sec.t.mid(), Approach::Above)
+        let across = along.as_ref().and_then(|l| {
+            l.curve
+                .tangent_dir(l.t.mid(), Approach::Above)
                 .map(scx_num::math::UnitVec3::as_vec)
         });
-        if section.is_some() && across.is_none() {
+        if along.is_some() && across.is_none() {
             continue;
         }
         // PF3410: a cone and a cylinder read as one touch along their shared generator, the
@@ -783,7 +881,7 @@ pub(crate) fn lenses(
         let rel = |d: Vec3| -> Option<f64> {
             Some(sigma * bend(face_b, read.uv[1], d)? - bend(face_a, read.uv[0], d)?)
         };
-        let area = match section {
+        let area = match &along {
             None => {
                 let Some(t1) = square_to(read.na) else {
                     continue;

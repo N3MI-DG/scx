@@ -7034,7 +7034,8 @@ impl<'a> Tracer<'a> {
     /// row PF3872): only the trace the caller samples (`Owed::SampledTrace`, made by the
     /// decision site's sampled arm under `Proofs::Sample`). The pin's other sampled traces
     /// (across a seam, on a round, held by the contraction), which Prove mode takes too, keep
-    /// their proved knot stations.
+    /// their proved knot stations. A knot with a foot past its support's own domain is
+    /// proved there too (row PF4119, [`Tracer::knot_at_once`]).
     fn knots_by_newton(&self) -> bool {
         self.sampled == Some(Owed::SampledTrace)
     }
@@ -8639,16 +8640,32 @@ impl<'a> Tracer<'a> {
             return self.knot_aimed(cur, t1, first, budget);
         }
         // a sampled trace halves a span whose measured deviation passes the tolerance, as
-        // the pin's does (research 80 `SE1j`); a certified one aims its step
+        // the pin's does (research 80 `SE1j`); a certified one aims its step. A knot past a
+        // support's own domain whose station the proof does not read (row PF4119) is halved
+        // the same way, within the same tries, as the certified march shortens a step its
+        // proof does not read: the same test at each length, no looser terms
         let mut t1 = t1;
         for _ in 0..SAMPLED_HALVINGS {
-            let (knot, span) = self.knot_at_once(cur, t1, budget)?;
-            if worst(&span) <= self.tol {
-                return Ok((knot, span));
+            match self.knot_at_once(cur, t1, budget) {
+                Ok((knot, span)) if worst(&span) <= self.tol => return Ok((knot, span)),
+                Ok(_) => {}
+                Err(TraceError::Station { .. }) if self.past_domains(cur, t1) => {}
+                Err(err) => return Err(err),
             }
             t1 = 0.5 * (cur.t() + t1);
         }
         self.knot_at_once(cur, t1, budget)
+    }
+
+    /// Whether the trace the caller samples ([`Tracer::knots_by_newton`]) finds the knot at
+    /// `t1`, Newton from `cur`'s seed, with a foot past its support's own domain, where
+    /// [`Tracer::knot_at_once`] proves its station (row PF4119).
+    fn past_domains(&self, cur: &RailKnot, t1: f64) -> bool {
+        self.knots_by_newton()
+            && self
+                .blend
+                .feet_from(t1, cur.ahead(t1 - cur.t()))
+                .is_ok_and(|n| !self.blend.feet_in_domains(&n))
     }
 
     /// [`Tracer::knot_at`] of a certified trace. A step past the one the contraction's rows
@@ -8794,7 +8811,22 @@ impl<'a> Tracer<'a> {
                 .rail_knot_sampled_from(t1, seed)
                 .map_err(station)?;
             budget.charge(1)?;
-            knot
+            match knot {
+                // a foot past its support's own domain (row PF4119): the station is proved
+                // from the same seed (the same values where it answers), so the march goes
+                // no further on a support's continuation than the proof reads it, as the
+                // certified march's does; [`Tracer::knot_from`] halves a step the proof
+                // does not read. With Newton alone F21's rounds of edges 130 and 132 ran on
+                // to t -3.86 and 19.36 where the certified march stops at 0.67 and 18.80
+                // (the feet's residual from 1e-13 to 5e-8, the proof's enclosure of the
+                // system at the point past 1); the net of 132's round folded
+                Ok(k) if !self.blend.feet_in_domains(&k.near()) => {
+                    let st = self.blend.station_from(t1, seed).map_err(station)?;
+                    budget.charge(1)?;
+                    self.rail_knot(&st, side)
+                }
+                knot => knot,
+            }
         } else if self.sampled() {
             let st = self.blend.station_from(t1, seed).map_err(station)?;
             budget.charge(1)?;

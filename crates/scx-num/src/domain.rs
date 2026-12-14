@@ -177,6 +177,18 @@ impl ParamDomain {
         to.is_finite().then_some(Self::AtMost { to })
     }
 
+    /// Whether `x` lies in the direction's own range: any `x` in a periodic or endless
+    /// direction, else between its ends (ends included).
+    #[must_use]
+    pub fn holds(&self, x: f64) -> bool {
+        match *self {
+            Self::Bounded(e) => e.min() <= x && x <= e.max(),
+            Self::AtLeast { from } => x >= from,
+            Self::AtMost { to } => x <= to,
+            Self::Periodic { .. } | Self::Unbounded => true,
+        }
+    }
+
     /// The domain of the parameter negated, `t -> -t`: each end negated and the sides
     /// swapped, a period's start moved to `-(base + period)`. Exact: negation rounds
     /// nothing, so every end stays finite.
@@ -361,6 +373,18 @@ impl UvDomain {
 mod tests {
     use super::*;
     use crate::hash::Rng;
+
+    #[test]
+    fn holds_reads_each_kind_of_direction() {
+        let b = ParamDomain::Bounded(Extent1d::new(1.0, 2.0).unwrap());
+        assert!(b.holds(1.0) && b.holds(1.5) && b.holds(2.0));
+        assert!(!b.holds(0.999) && !b.holds(2.001) && !b.holds(f64::NAN));
+        let lo = ParamDomain::at_least(1.0).unwrap();
+        assert!(lo.holds(1.0) && lo.holds(1e300) && !lo.holds(0.5));
+        let hi = ParamDomain::at_most(1.0).unwrap();
+        assert!(hi.holds(1.0) && hi.holds(-1e300) && !hi.holds(1.5));
+        assert!(ParamDomain::TURN.holds(-100.0) && ParamDomain::Unbounded.holds(1e300));
+    }
 
     #[test]
     fn wrapped_takes_a_range_into_the_period() {

@@ -14,10 +14,13 @@
 //!
 //! Data: the committed sheet SolidCraft thickens (`data/open_box_form.scx.txt`), five bicubic
 //! patches whose knots bunch at the box's corners. Its patch-to-patch edges are near G1 only
-//! (the normals agree at the ends and middle of each, about 2e-3 apart near its ends), so the
-//! offset sides meet the rim walls and each other a little off: the Full check finds the same
-//! 8 `EdgeOffFace` (6.8e-4), 8 `PcurveOffEdge` and 8 undecided `SsiRefused` on main and here,
-//! row PF3975 (as PF3961's crease design).
+//! (the normals agree at the ends and middle of each, up to 1.9e-3 rad apart near its ends),
+//! so the offset sides part across each edge by up to 1.5e-3 mm at 0.8. Read as smooth, the
+//! edge kept one side's image and the Full check found 8 `EdgeOffFace` (6.8e-4) and 8
+//! `PcurveOffEdge` (row PF3975). Each such edge is now a near-G1 crease, met on both offsets
+//! (row PF4144): the Full check finds nothing, either side, at 0.3 to 1.5 and in a far frame.
+//! It leaves 8 corners undecided (`SsiRefused`, as before), where three offset sides meet
+//! tangent.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -26,15 +29,16 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{Class, Finding, Scope, Undecided};
+use scx_check::{Class, Scope, Undecided};
 use scx_curve::Curve;
 use scx_make::{BodyKind, SplineBody, SplineEdge, SplineFace};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::math::Affine;
 use scx_num::units::Length;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_offset::{Join, Thicken, thicken};
@@ -85,8 +89,7 @@ fn full(b: &Brep) -> scx_check::Findings {
 /// resolution's aim (5e-6 mm) of the true offset over about 4 000 mm^2 a side, so the volume is
 /// within 2 x 4 000 x 5e-6 = 0.04 of the truth. The fits sit one side of the offset, so scx
 /// lies about 5.7e-6 relative (0.018 and 0.020) below the truth (row PF4045), inside that bound.
-/// Built unclean exactly as on main (row PF3975, module docs); main refused both, the
-/// proof's pairs spent (`TopologyChanges` on face 0 and 2).
+/// Full-check clean (row PF4144, module docs); built with 16 findings before it (PF3975).
 #[test]
 fn a_finished_open_box_thickens_into_a_closed_wall() {
     let doc = Document::default();
@@ -102,29 +105,46 @@ fn a_finished_open_box_thickens_into_a_closed_wall() {
     assert_eq!(planes(&inward), 1);
     let v = vol(&inward);
     assert!((v - 3231.855647).abs() < 0.04, "{v}");
-    pf3975(&full(&inward));
+    clean(&full(&inward));
     let outward = thick(&sheet, Thicken::Out(Length::from_mm(0.8)));
     assert_eq!(counts(&outward), [11, 24, 16]);
     assert_eq!(planes(&outward), 1);
     let v = vol(&outward);
     assert!((v - 3451.241992).abs() < 0.04, "{v}");
-    pf3975(&full(&outward));
+    clean(&full(&outward));
 }
 
-/// The Full check's findings on the thickened Forms box, the same on main (-0.8, with the
-/// proof's pairs unbounded; main refuses +0.8) and here: 8 `EdgeOffFace` and 8
-/// `PcurveOffEdge` where the offset sides meet near G1, 8 undecided `SsiRefused` at the
-/// corners, class Solid (row PF3975).
-fn pf3975(found: &scx_check::Findings) {
+/// The box turned 0.7 about `(1, 2, 3)` and moved about 1e4 out thickens +0.8 as in the world
+/// frame (row PF4144): its near-G1 creases' meets lie past both offset sides there, on the
+/// nets continued past them, about 1e4 mm from the origin.
+#[test]
+fn a_far_open_box_thickens_out_clean() {
+    let doc = Document::default();
+    let sheet = scx_record::read_text(
+        include_str!("data/open_box_form.scx.txt"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let turn = Affine::rotation(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let far = Affine::translation(Vec3::new(8e3, -5e3, 3e3)) * turn;
+    let mut d = sheet.edit();
+    d.transform(&far, &doc).unwrap();
+    let sheet = d.finish(&doc).unwrap().0;
+    let outward = thick(&sheet, Thicken::Out(Length::from_mm(0.8)));
+    assert_eq!(counts(&outward), [11, 24, 16]);
+    assert_eq!(planes(&outward), 1);
+    let v = vol(&outward);
+    assert!((v - 3451.241992).abs() < 0.04, "{v}");
+    clean(&full(&outward));
+}
+
+/// The Full check on the thickened Forms box: no findings, class Solid (row PF4144; 8
+/// `EdgeOffFace` and 8 `PcurveOffEdge` before it, PF3975), and 8 undecided `SsiRefused` at
+/// the corners, where three offset sides meet tangent (as before).
+fn clean(found: &scx_check::Findings) {
     assert_eq!(found.class, Class::Solid);
-    let count = |want: fn(&Finding) -> bool| found.list.iter().filter(|f| want(f)).count();
-    let off_face = count(|f| matches!(f, Finding::EdgeOffFace { .. }));
-    let off_edge = count(|f| matches!(f, Finding::PcurveOffEdge { .. }));
-    assert_eq!(
-        (off_face, off_edge, found.list.len()),
-        (8, 8, 16),
-        "{found:?}"
-    );
+    assert!(found.list.is_empty(), "{:?}", found.list);
     assert!(
         found.undecided.len() == 8
             && found

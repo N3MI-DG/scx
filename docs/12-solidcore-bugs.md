@@ -29,6 +29,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`round-fit-inside-rolling-ball`](#round-fit-inside-rolling-ball): a round between a cylinder and a sphere is fitted up to 3.7e-5 inside the rolling-ball surface, so the body is a little too small.
 - [`rim-rounds-corner-joined-low`](#rim-rounds-corner-joined-low): rounds of a chamfer's inner rim that overlap past a nearly flat rib are joined in one section at each corner, so the body is 3.9e-4 too small.
 - [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
+- [`sector-sweep-depends-on-start`](#sector-sweep-depends-on-start): a bar swept round a 296 to 302 degree sector, the path started in the middle of its arc, builds about 2 short; started at a corner it is refused.
 - [`constant-law-corner-coons-patch`](#constant-law-corner-coons-patch): three rounds by constant radius laws at a block's corner meet in a Coons patch, not the corner ball.
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
@@ -101,6 +102,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`strip-corner-intersect-wrong-volume`](#strip-corner-intersect-wrong-volume): a box intersected with a triangular prism, the box's side a strip 1.5e-5 to 1.8e-5 wide, gives a body 10% too big.
 - [`pins-beside-block-union-turned-frame-wrong`](#pins-beside-block-union-turned-frame-wrong): two touching pins, a block 5e-6 beside one of them and the block they stand in, united, give a negative volume, a refusal or a volume 2.5e-3 off when the scene is turned in space, and fail solidcore's own check unturned.
 - [`offset-ball-and-landing-tread-drops-bar`](#offset-ball-and-landing-tread-drops-bar): offsetting a ball and a step's tread raised to just under its top, in one body, gives the ball alone: the bar is gone.
+- [`dipping-corner-wedge-intersect-empty`](#dipping-corner-wedge-intersect-empty): a cube corner dipping 1.01e-5 under a block's top by a nearly flat edge gives an empty intersection, though the wedge is 1.01e-5 deep at the corner.
+- [`dipping-corner-union-status-1001`](#dipping-corner-union-status-1001): the same dipping corner, flat 1e-6, united block-first fails with Status(1001).
+- [`sector-mitred-bar-round-short`](#sector-mitred-bar-round-short): a bar swept round a sector of 285 to 296 degrees, mitred at its arc's corners, comes out short with no warning; from 298 degrees the pin errors.
 
 **Wrong intersections, projections and sections**
 
@@ -1170,6 +1174,39 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Also: the bar with a sloped underside running on past the tread (research 88, "PF3839 fix round 2 as built"), the ball beyond its far end: one face, the ball alone, at every gap tried.
 - Evidence: research 88, "PF3839 as built".
 - Seen: pin ba1011fe0d.
+
+### `dipping-corner-wedge-intersect-empty`
+
+**A cube corner dipping 1.01e-5 under a block's top by a nearly flat edge gives an empty intersection, though the wedge is 1.01e-5 deep at the corner.**
+
+- Input: a block 20 x 20 x 10 and a cube of side 5 whose corner dips 1.01e-5 under the block's top, 2e-5 in from the top's edge; the cube is turned so one edge at that corner rises only 2e-6 (or 1e-6) a unit; both bodies in a turned, moved frame; block ∩ cube, both orders (row `PF4060`).
+- Truth: the wedge between the top plane and the cube's corner, 1.01e-5 deep at the corner and 1e-7 at the far end over 5 mm, in closed form: 1.7887e-10 (flat 2e-6), 3.1168e-10 (flat 1e-6). It is deeper than the resolution (1e-5) at the corner.
+- solidcore (release probe of `solidcore_ops::boolean`, PF4060 slice): the intersection is empty in all four cases.
+- scx: builds the wedge, one solid, Full clean, to the closed form within 1e-12, with the far end's sliver recorded, since PF4060.
+- Evidence: research 88, "PF4060 as built".
+- Seen: earlier pin.
+
+### `dipping-corner-union-status-1001`
+
+**The same dipping corner, flat 1e-6, united block-first fails with Status(1001).**
+
+- Input: as `dipping-corner-wedge-intersect-empty`, flat 1e-6; block ∪ cube (ab).
+- Truth: 4125 - w, with w the wedge above (3.1168e-10); the other order and flat 2e-6 build 4125 in the pin.
+- solidcore (release probe of `solidcore_ops::boolean`, PF4060 slice): `Status(1001)`.
+- scx: one solid, Full clean, 4125 - w, since PF4060.
+- Evidence: research 88, "PF4060 as built".
+- Seen: earlier pin.
+
+### `sector-mitred-bar-round-short`
+
+**A pin bug (the sweep mitre): a bar swept round a sector of 285 to 296 degrees whose mitres at the arc's corners are defined builds a body short of the mitre-trimmed one, with no warning; from 298 (or 301) degrees it errors.**
+
+- Input: the sector of `sector-295-bar-round-mitre-error` (radius 5 from the origin along `+x`, the arc about `-y`, the other radius back) under the bar `[-1, 4.5]` or `[0, 4.5]`, 1 high, its 4.5 on the loop's outside, swept with the plain frame.
+- Truth: the mitre-trimmed body (PF3469: each section point runs along its piece's offset from where it first crosses its corner's mitre plane), by scanline integration to 1e-8. It gives the pin's and scx main's own figures where both build the mitre, up to 280 degrees. `[-1, 4.5]`: 252.973284 at 285, 253.808291 at 290, 254.381421 at 296, 254.311442 at 302.5. `[0, 4.5]`: 221.392582 at 285, 221.709967 at 290, 221.639672 at 296, 220.836759 at 302.5.
+- solidcore (1dd23931a8, release): `[-1, 4.5]` 250.477646 at 285, 246.369370 at 290, 239.992061 at 296 (14.4 short), no warning; `[0, 4.5]` 221.392582 at 285 (the truth), 221.612666 at 290, 218.734561 at 296. 238.822163 at 297 under `[-1, 4.5]`, 216.183258 at 299 and 215.211292 at 300 under `[0, 4.5]`. It errors "SMLib sweep mitre" (`SmApiBoolean`, non-manifold merge) from 298 degrees under `[-1, 4.5]` (298, 299, 300, 302.5, 305 probed) and from 301 under `[0, 4.5]` (301, 302, 302.5, 303, 305 probed). Past about 285 degrees the arc's two leads cross in the gap, and each corner's box cuts away the other corner's outer wedge.
+- scx: builds the truth, Full clean, no warning, from every start both ways at 285 to 305 degrees (each piece's start, and inside a piece, which is swept as from its first corner, PF4039): each arc lead is swept alone and cut by its own mitre, the arc's run by both mitres (PF4040). From 310 degrees under `[-1, 4.5]` (320 under `[0, 4.5]`) it refuses `TightArc`, as scx main.
+- Evidence: `crates/scx-make/tests/sweep.rs::a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred`; research 88, "PF4040 as built".
+- Seen: pin 1dd23931a8.
 
 ## Wrong intersections, projections and sections
 
@@ -3611,6 +3648,28 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: research 88, "PF3460 as built".
 - Seen: pin 1dd23931a8.
 
+### `sector-sweep-depends-on-start`
+
+**A pin bug (the sweep mitre): the same closed path gives a different body depending on where it starts.**
+
+- Input: the sector of `sector-295-bar-round-mitre-error` at 296, 298 and 302 degrees under the bar `[-1.8, 4.5]`, the closed path started inside its arc (the arc split at a half and at a third of its angle) instead of at a corner.
+- Truth: the swept set's area by two harnesses (PF3954's polygon union and polar integration), 275.806533 at 296, 276.086808 at 298, 276.406819 at 302, 1 high. A closed path's swept set does not depend on where the path starts.
+- solidcore (1dd23931a8, release): started at a corner it is refused (`sector-295-bar-round-mitre-error`); started inside the arc it builds 273.775 (half) and 273.769 (third) at 296, 274.055 and 274.031 at 298, 274.375 and 274.296 at 302, about 2 short, with 16 to 20 faces.
+- scx: restates a closed path started inside a piece from its first corner, the piece whole, so every start builds the same body: the swept set, Full clean, both arc corners named by `CornerNotMitred` (PF4039).
+- Evidence: research 88, "PF4039 and PF4042 as built (area-sweep-wrong-1)".
+- Seen: pin 1dd23931a8.
+
+### `lines-sweep-depends-on-start`
+
+**A pin bug (the sweep mitre), as `sector-sweep-depends-on-start` but round closed paths of lines: the body depends on where the path starts.**
+
+- Input: a bar 1 high under the sections below, round the thin triangle (0, 0), (12, 0), (6, 1.5), the L (0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10), and the stars {5/2}, {7/3}, {8/3}, {9/4} of radius 10, each closed path started inside a line (its middle, a third of it, or 1e-5 past its start) instead of at a corner.
+- Truth: the union of each line's band cut by its two corners' mitre lines, by exact vertical-strip integration (research 88, "PF4124 + PF4125 as built"); it does not depend on the start: the triangle under the bar 3 or 6 wide on its inner side 9.0, under `[-1.5, 3]` 82.6705; the L under the bar 6 wide on its inner side 90.0; the stars under `[-1.5, 3]` 247.659, 303.789, 318.763, 371.364.
+- solidcore (1dd23931a8, release): from a corner it builds the truth; started inside a line, the triangle 11.685 to 25.270 for 9.0 and 83.011 to 86.881 for 82.6705, the L under `[-6, 0]` (`[0, 6]` the other way round) 94.0 for 90.0 started in the middle of its third line, from (10, 4) to (4, 4) (from its first corner, or the middle of its first or second line, 90.0), the stars 1e-5 past a corner 248.563, 305.640, 319.149, 373.989; and started 1e-5 past a corner it refuses many bars ("SMLib sweep mitre: nothing is left").
+- scx: restates a closed path started inside a line from its first corner (PF4039), so every start of the triangle and the stars builds the same body, the truth, Full clean; the L under a one-sided bar whose mitres meet is refused `MitresMeet` from every start (PF4021); a piece no longer than the zone is refused by `Path` (`FrameError::Piece`).
+- Evidence: research 88, "PF4124 + PF4125 as built (area-sweep-star-1)" and "PF4125 fix round (sweep-star-fix-1)".
+- Seen: pin 1dd23931a8; pin 22ba5d37ce (sweep-star-review-1: the triangle under `[-1.5, 3]`, the path reversed, 82.670451 from its first corner, the truth, 83.580 from the middle of its first line, 83.011 from a third of its second, 86.881 from 1e-5 past a corner; sweep-star-fix-1: the L 94.0 from the middle of its third line, both ways).
+
 ### `step-bspline-pcurve-on-spline-refused`
 
 **The pin's STEP reader refuses a valid body whose trims are B-spline curves on B-spline surfaces: it finds no exact pcurve for them.**
@@ -3620,4 +3679,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (1dd23931a8, `step` import): no solid, "pcurves failed on 3 of 7 faces ... not supported yet: no exact pcurve of a B-spline on a spline surface". So the pin cannot be run on the shell of this form.
 - scx: reads its own record; shell -0.1 builds 14/30/20 (research 88, "PF3961 as built").
 - Evidence: research 88, "PF3961 as built".
+- Seen: pin 1dd23931a8.
+
+### `leaning-cylinders-thin-lens-order-dependent`
+
+**The pin answers two cylinders leaning a hair, overlapping under the resolution all along, by the order and the depth: refused, empty-refused, or a lens of half its volume.**
+
+- Input: A, radius 12.5 on the z axis over z 0..10; B, radius 12.5 (or 5), height 6, its axis leaning `t` = 1e-6 about y (`(sin t, 0, cos t)`), its middle height on `(r1 + r2 - depth, 0, 5)`, so the overlap is `depth -+ 3e-6` at its ends; either seam on the ruling the two touch at or beside it (scx-boolean `parallel_cylinders_seam`, row `PF4035`).
+- Truth: the overlap stays under the resolution (1e-5) over the whole height: a touch along a line. The common part is gone (empty, named and recorded); the differences are the operands and the union the two cylinders, each within the lens (3.3e-7 at depth 5e-6, 6.0e-8 at 1e-6; closed form integrated over the height).
+- solidcore (1dd23931a8, release probe of `solidcore_ops::boolean`, B placed with `Body::transform`, one call per process): depth 5e-6: common part `ResultBoundsNoMaterial` in both orders, union `Status(1001)`; depth 1e-6, seams on the ruling: common part built in both orders, volume 2.94e-8 (half the lens, under the resolution), union 6 faces volume `va + vb`; r 12.5/5, depth 5e-6, B's seam at half the lens: A ∩ B `ResultBoundsNoMaterial`, B ∩ A `NotSolid`; depth 1e-6, A's seam a quarter turn off: `NotSolid` both orders. The differences build the operands.
+- scx: the common part empty, named and recorded with a bound over the lens in both orders, every seam on the grid; the differences the operands (research 88, "PF4035 as built").
+- Evidence: research 88, "PF4035 as built".
 - Seen: pin 1dd23931a8.

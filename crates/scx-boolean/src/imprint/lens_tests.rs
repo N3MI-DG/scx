@@ -360,3 +360,157 @@ fn lenses_apart_marks_no_pair_on_opposite_sides_or_crossing() {
         );
     }
 }
+
+/// The cycles the walk gives on a face's corner at `C = (len, 0)` between its base, along `y =
+/// 0`, and its slanted side, from `C` up through `(0, h)` to `T` over `(-10, 0)`, where a
+/// merged point `M` at the origin is held on both and a section leaves it (PF4064): the base
+/// runs `(-10, 0)` to `M` and `M` to `C`, the side `C` to `M` (its own point `(0, h)` there)
+/// and `M` on to `T`, the section (a cut) from `M` to `J` at `x = -5`, its direction within
+/// `1e-8` of the side's (as the sweep's cone section leaves it), and on to `K`, `3` zones below
+/// `T`, and the frame `T` to `K` to `(-10, 0)`. The corner's two lines join `M` and `C`, a lens
+/// whose ends stand `h` apart across the base at `M` and meet exactly at `C`. `mirror`
+/// reflects it in `y = 0` (the lens the other way round); `back` runs every edge's curve the
+/// other way. The face's cycles as sets of edges (`0` to `7` in that order), shortest first;
+/// `None` where the walk fails.
+fn corner_cycles(len: f64, h: f64, mirror: bool, back: bool) -> Option<Vec<Vec<usize>>> {
+    let doc = Document::default();
+    let zone = doc.resolution().zone().mm();
+    let (a, other) = (unit(doc), unit(doc));
+    let mut b = Build::new(Operands { a: &a, b: &other }, doc, Proofs::Prove);
+    let s = if mirror { -1.0 } else { 1.0 };
+    let pt = |x: f64, y: f64| Point3::new(x, s * y, 0.0);
+    let v = |b: &mut Build<'_>, p: Point3| (b.draft.add_vertex(VertexRecord::new(p)).unwrap(), p);
+    let top = h + 10.0 * h / len;
+    let w = v(&mut b, pt(-10.0, 0.0));
+    let m = v(&mut b, pt(0.0, 0.0));
+    let c = v(&mut b, pt(len, 0.0));
+    let t = v(&mut b, pt(-10.0, top));
+    let k = v(&mut b, pt(-10.0, top - 3.0 * zone));
+    let j = v(&mut b, pt(-5.0, (h + 5.0 * h / len) - h - 5.0e-8));
+    let run = |b: &mut Build<'_>, from: (VertexId, Point3), to: (VertexId, Point3)| {
+        let (from, to) = if back { (to, from) } else { (from, to) };
+        let l = Line::through(from.1, to.1).unwrap();
+        add(
+            b,
+            (Curve::Line(l), Extent1d::new(0.0, 1.0).unwrap()),
+            [from.0, to.0],
+        )
+    };
+    let side_at_m = (m.0, pt(0.0, h));
+    let rims = [
+        run(&mut b, w, m),
+        run(&mut b, m, c),
+        run(&mut b, c, side_at_m),
+        run(&mut b, side_at_m, t),
+        run(&mut b, t, k),
+        run(&mut b, k, w),
+    ];
+    let cuts = [run(&mut b, m, j), run(&mut b, j, k)];
+    let mut halves: Vec<Half> = Vec::new();
+    // The face's rims in its own sense (counter-clockwise about `+z`), the cuts both ways.
+    let own = if mirror == back {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    for x in rims {
+        halves.push(b.half(x, own, Role::Rim).unwrap());
+    }
+    for x in cuts {
+        for sense in [Sense::Forward, Sense::Reversed] {
+            halves.push(b.half(x, sense, Role::Cut).unwrap());
+        }
+    }
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    let got = b
+        .walked_cycles(
+            &plane,
+            &halves,
+            &BTreeMap::new(),
+            Operand::from_raw(0),
+            FaceId::from_raw(0),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()?;
+    let mut seen = vec![false; halves.len()];
+    for &x in got.iter().flatten() {
+        assert!(!seen[x], "half-edge {x} walked twice");
+        seen[x] = true;
+    }
+    let order: Vec<EdgeId> = rims.into_iter().chain(cuts).collect();
+    let mut cycles: Vec<Vec<usize>> = got
+        .iter()
+        .map(|c| {
+            let at = |&x: &usize| order.iter().position(|&e| e == halves[x].edge).unwrap();
+            let mut es: Vec<usize> = c.iter().map(at).collect();
+            es.sort_unstable();
+            es
+        })
+        .collect();
+    cycles.sort();
+    cycles.sort_by_key(Vec::len);
+    Some(cycles)
+}
+
+/// PF4064: a merged point near a sharp corner of a face (the base corner of a triangle 800
+/// wide and 1.5 high, 0.00375 rad), held on both of the corner's lines, leaves them a lens to
+/// the corner whose ends stand under the zone apart at the point: there the directions cross
+/// by the corner's angle (the side read the other way round) and the offset reads nothing, so
+/// the walk took the base's other piece for the lens's and failed (`Defect(Trace)`). The two
+/// lines meet exactly at the corner, so neither crosses the other between, and each stands on
+/// the side of its middle: the lens is walked as a cycle of its own, beside the triangle's
+/// region and the outside, either way round and each curve run either way. Lines that cross
+/// between their ends are no such lens ([`Build::lines_lens`]).
+#[test]
+fn a_lens_at_a_sharp_corner_under_the_zone_is_walked_by_where_its_lines_stand() {
+    let zone = Document::default().resolution().zone().mm();
+    // the sweep's figures: a section 4.7e-6 off the side at 1.26e-3 from the corner
+    let h = 0.47 * zone;
+    let len = h / 0.00375;
+    for mirror in [false, true] {
+        for back in [false, true] {
+            let got = corner_cycles(len, h, mirror, back)
+                .unwrap_or_else(|| panic!("mirror {mirror} back {back}: the walk gives none"));
+            // the lens, the region under the section, the sliver between it and the side
+            let want = [vec![1, 2], vec![0, 5, 6, 7], vec![3, 4, 6, 7]];
+            assert_eq!(got, want, "mirror {mirror} back {back}");
+        }
+    }
+    // two lines from one vertex to another that cross between them: no side is read
+    let doc = Document::default();
+    let (a, other) = (unit(doc), unit(doc));
+    let mut b = Build::new(Operands { a: &a, b: &other }, doc, Proofs::Prove);
+    let p = |b: &mut Build<'_>, x: f64, y: f64| {
+        b.draft
+            .add_vertex(VertexRecord::new(Point3::new(x, y, 0.0)))
+            .unwrap()
+    };
+    let (v0, v1) = (p(&mut b, 0.0, 0.0), p(&mut b, 1.0, 0.0));
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let lens = |b: &mut Build<'_>, [y0, y1]: [f64; 2]| {
+        let l = Line::through(Point3::new(0.0, y0, 0.0), Point3::new(1.0, y1, 0.0)).unwrap();
+        let e = add(
+            b,
+            (Curve::Line(l), Extent1d::new(0.0, 1.0).unwrap()),
+            [v0, v1],
+        );
+        b.half(e, Sense::Forward, Role::Rim).unwrap()
+    };
+    let base = lens(&mut b, [0.0, 0.0]);
+    let above = lens(&mut b, [h, 0.0]);
+    let below = lens(&mut b, [-h, 0.0]);
+    let across = lens(&mut b, [h, -h]);
+    assert_eq!(b.lines_lens(&above, &base, up), Some(true));
+    assert_eq!(b.lines_lens(&below, &base, up), Some(false));
+    assert_eq!(b.lines_lens(&base, &above, up), Some(false));
+    assert_eq!(b.lines_lens(&across, &base, up), None);
+    assert_eq!(b.lines_lens(&base, &base, up), None);
+}

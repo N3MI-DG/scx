@@ -22,6 +22,9 @@
 //!
 //! The closed forms: the lens is the circles' overlap (two circular segments) times the
 //! common height 6; the union, each difference and the common part follow from it.
+//!
+//! `B` leaning a hair (PF4035, [`leaned`]) keeps the touch a line where the overlap stays under
+//! the coincidence all along its height.
 
 #![allow(
     clippy::unwrap_used,
@@ -258,6 +261,262 @@ fn a_thin_lens_between_a_wide_and_a_narrow_cylinder_is_recorded_over_its_volume(
                         }
                     }
                     Ok(Ok(_)) => bad.push(format!("{tag}: built a lens under the resolution")),
+                    Ok(Err(e)) => bad.push(format!("{tag}: contract {e}")),
+                    Err(e) => bad.push(format!("{tag}: refused {e:?}")),
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} failures: {bad:#?}", bad.len());
+}
+
+/// `A`, and `B` leaning by `t` about the y axis (its axis `(sin t, 0, cos t)`, its middle
+/// height on `(d, 0, 5)`), with the lens's volume: the overlap's depth runs `depth - s sin t`
+/// a height `s` along `B`'s axis from its middle, each section's lens read as the parallel
+/// pair's ([`lens`]) and summed over the height (the midpoint rule, 600 slices; where the
+/// depth reaches 0 inside the height the lens ends there).
+fn leaned(r1: f64, r2: f64, depth: f64, sa: f64, f: f64, t: f64) -> (Brep, Brep, f64) {
+    let doc = Document::default();
+    let d = r1 + r2 - depth;
+    let beta = fmath::acos(((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2)).min(1.0));
+    let s = PI + f * beta;
+    let za = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(fmath::cos(sa), fmath::sin(sa), 0.0),
+    )
+    .unwrap();
+    let z = Vec3::new(fmath::sin(t), 0.0, fmath::cos(t));
+    let x0 = Vec3::new(fmath::cos(s), fmath::sin(s), 0.0);
+    let zb = Frame::new(
+        Point3::new(d, 0.0, 5.0) - z * (0.5 * HIGH),
+        z,
+        x0 - z * x0.dot(z),
+    )
+    .unwrap();
+    let a = made::cylinder(&za, Length::from_mm(r1), Length::from_mm(10.0), &doc)
+        .unwrap()
+        .body;
+    let b = made::cylinder(&zb, Length::from_mm(r2), Length::from_mm(HIGH), &doc)
+        .unwrap()
+        .body;
+    let n = 600;
+    let cap = (0..n)
+        .map(|i| {
+            let h = HIGH * ((f64::from(i) + 0.5) / f64::from(n) - 0.5);
+            lens(r1, r2, d + h * fmath::sin(t))
+        })
+        .sum::<f64>()
+        * HIGH
+        / f64::from(n);
+    (a, b, cap)
+}
+
+/// PF4035: two cylinders as above, `B` leaning `+-1e-6`, overlapping `1e-6` or `5e-6` deep
+/// at its middle height, so `3e-6` more or less at its ends and under the coincidence all
+/// along, either seam on the reviewer's grid (A's on the ruling, a quarter turn off, at half
+/// the lens's half angle or on a chord end; B's on the ruling, inside the lens, on a chord
+/// end or past it). The lens is a touch along a line, as the parallel pair's: the common
+/// part is gone, named and recorded with a bound no less than its closed form in both
+/// orders, and each difference is its operand within the lens. Before PF4035 the
+/// Miller-Goldman planes of so slight a lean were rounding (their ellipses 0.2 mm off the
+/// walls): `A` first refused `Defect(LooseSection)` every time, `B` first came back empty
+/// unnamed, short, refused `ThinnerThanResolution` or built.
+#[test]
+fn cylinders_leaning_a_hair_touch_along_a_line_in_either_order() {
+    let mut bad = Vec::new();
+    for r2 in [12.5, 5.0] {
+        for depth in [1e-6, 5e-6] {
+            let d = R1 + r2 - depth;
+            let alpha = fmath::acos(((d * d + R1 * R1 - r2 * r2) / (2.0 * d * R1)).min(1.0));
+            let seams = [
+                (0.0, [0.0, 0.5, -0.5, 1.0, 2.0, 3.0].as_slice()),
+                (FRAC_PI_2, [0.0, 1.0, 2.0, 3.0].as_slice()),
+                (0.5 * alpha, [0.0, -0.5].as_slice()),
+                (alpha, [0.0, -1.0].as_slice()),
+            ];
+            for t in [1e-6, -1e-6] {
+                for (sa, fs) in seams {
+                    for &f in fs {
+                        let (a, b, cap) = leaned(R1, r2, depth, sa, f, t);
+                        let (va, vb) = (vol(&a), vol(&b));
+                        let cases = [
+                            (&a, &b, BooleanOp::Subtract, va - cap, "a less b"),
+                            (&b, &a, BooleanOp::Subtract, vb - cap, "b less a"),
+                            (&a, &b, BooleanOp::Intersect, cap, "common"),
+                            (&b, &a, BooleanOp::Intersect, cap, "common flipped"),
+                        ];
+                        for (x, y, op, want, what) in cases {
+                            let tag =
+                                format!("r2 {r2} depth {depth:e} lean {t:e} sa {sa} f {f} {what}");
+                            match run(x, y, op, Contacts::Radial) {
+                                Ok(Ok(done)) if done.body.faces().next().is_none() => {
+                                    if op != BooleanOp::Intersect {
+                                        bad.push(format!("{tag}: empty"));
+                                    }
+                                    let bound = crate::x::removed_bound(&done);
+                                    if crate::x::removed_named(&done) == 0 || bound < cap {
+                                        bad.push(format!("{tag}: bound {bound:e} < {cap:e}"));
+                                    }
+                                }
+                                Ok(Ok(_)) if op == BooleanOp::Intersect => {
+                                    bad.push(format!("{tag}: built a lens under the resolution"));
+                                }
+                                Ok(Ok(done)) => {
+                                    let got = vol(&done.body);
+                                    if (got - want).abs() > cap + 1e-7 {
+                                        bad.push(format!("{tag}: {got}, want {want}"));
+                                    }
+                                }
+                                Ok(Err(e)) => bad.push(format!("{tag}: contract {e}")),
+                                Err(e) => bad.push(format!("{tag}: refused {e:?}")),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} failures: {bad:#?}", bad.len());
+}
+
+/// `A` (radius `r1`, height `ha`) and `B` (radius `r2`, height `hb`) leaning `t` towards
+/// `phi` from `A`'s axis (`phi` 0: in the plane of the axes; a quarter turn: across the line
+/// of centres), overlapping `depth` at `B`'s middle, with the lens's volume summed over `B`'s
+/// height as in [`leaned`] (2000 slices).
+fn tilted(
+    [r1, r2]: [f64; 2],
+    depth: f64,
+    t: f64,
+    phi: f64,
+    [ha, hb]: [f64; 2],
+    sa: f64,
+    f: f64,
+) -> (Brep, Brep, f64) {
+    let doc = Document::default();
+    let d = r1 + r2 - depth;
+    let beta = fmath::acos(((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2)).min(1.0));
+    let s = PI + f * beta;
+    let za = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(fmath::cos(sa), fmath::sin(sa), 0.0),
+    )
+    .unwrap();
+    let st = fmath::sin(t);
+    let z = Vec3::new(st * fmath::cos(phi), st * fmath::sin(phi), fmath::cos(t));
+    let x0 = Vec3::new(fmath::cos(s), fmath::sin(s), 0.0);
+    let mid = Point3::new(d, 0.0, 0.5 * ha);
+    let zb = Frame::new(mid - z * (0.5 * hb), z, x0 - z * x0.dot(z)).unwrap();
+    let a = made::cylinder(&za, Length::from_mm(r1), Length::from_mm(ha), &doc)
+        .unwrap()
+        .body;
+    let b = made::cylinder(&zb, Length::from_mm(r2), Length::from_mm(hb), &doc)
+        .unwrap()
+        .body;
+    let n = 2000;
+    let cap = (0..n)
+        .map(|i| {
+            let h = hb * ((f64::from(i) + 0.5) / f64::from(n) - 0.5);
+            let q = Vec3::new(d, 0.0, 0.0) + z * h;
+            lens(r1, r2, (q.x * q.x + q.y * q.y).sqrt())
+        })
+        .sum::<f64>()
+        * hb
+        / f64::from(n);
+    (a, b, cap)
+}
+
+/// PF4035 (lean-lens-fix-2): cylinders leaning a hair in the plane of their axes (1e-6 over a
+/// height of 6, 1e-7 over 60), radii 12.5/5, 3/50 and 50/3, overlapping 3e-6 at `B`'s middle,
+/// `A`'s seam on the touch line or a quarter turn off it. Each difference is its operand within
+/// the lens's bound and the lens is named: where `A`'s seam lies on the touch line no section
+/// is left to read it from, and the seam stands for it (`removed::seam_lines`); a difference
+/// keeps one side of the lens and not the other, a dent whose void is filled
+/// (`Removal::Closed`). The common part is gone, named, with a bound no less than the lens.
+/// Before, those differences came back unnamed, or named over a strip of the lens alone (a
+/// bound of 2.0e-6 for a lens of 3.6e-6).
+#[test]
+fn a_hair_leaning_lens_is_named_by_every_difference() {
+    let mut bad = Vec::new();
+    for (t, [ha, hb]) in [(1e-6, [10.0, 6.0]), (1e-7, [100.0, 60.0])] {
+        for radii in [[12.5, 5.0], [3.0, 50.0], [50.0, 3.0]] {
+            for sa in [0.0, FRAC_PI_2] {
+                let (a, b, cap) = tilted(radii, 3e-6, t, 0.0, [ha, hb], sa, 0.5);
+                let (va, vb) = (vol(&a), vol(&b));
+                let cases = [
+                    (&a, &b, BooleanOp::Subtract, va - cap, "a less b"),
+                    (&b, &a, BooleanOp::Subtract, vb - cap, "b less a"),
+                    (&a, &b, BooleanOp::Intersect, cap, "common"),
+                    (&b, &a, BooleanOp::Intersect, cap, "common flipped"),
+                ];
+                for (x, y, op, want, what) in cases {
+                    let tag = format!("lean {t:e} r {radii:?} sa {sa} {what}");
+                    match run(x, y, op, Contacts::Radial) {
+                        Ok(Ok(done)) => {
+                            let bound = crate::x::removed_bound(&done);
+                            let named = crate::x::removed_named(&done);
+                            let got = if done.body.faces().next().is_none() {
+                                0.0
+                            } else {
+                                vol(&done.body)
+                            };
+                            if named == 0 || (got - want).abs() > bound + 1e-7 {
+                                bad.push(format!(
+                                    "{tag}: {got}, want {want}, named {named} bound {bound:e}"
+                                ));
+                            }
+                        }
+                        Ok(Err(e)) => bad.push(format!("{tag}: contract {e}")),
+                        Err(e) => bad.push(format!("{tag}: refused {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} failures: {bad:#?}", bad.len());
+}
+
+/// PF4035 (lean-lens-fix-2): cylinders crossed 1e-4 across the line of centres over a height
+/// of 60, standing 0.95 of the coincidence apart at `B`'s middle. The touch points turn 4.3e-3
+/// round the walls over the height, past the tolerance, so no touch line is read (the general
+/// method's): the common part is empty and each difference its operand, in either order.
+/// Read as one line it ran across both walls' rulings and through their seams at a grazing
+/// angle: `LoopSense` and `Loops` refused.
+#[test]
+fn cylinders_crossed_past_a_ruling_are_no_touch_line() {
+    let mut bad = Vec::new();
+    for radii in [[12.5, 12.5], [12.5, 5.0], [3.0, 50.0]] {
+        for (sa, f) in [(0.0, 0.0), (FRAC_PI_2, 0.5)] {
+            let (a, b, _) = tilted(
+                radii,
+                -0.95 * COINCIDENCE,
+                1e-4,
+                FRAC_PI_2,
+                [100.0, 60.0],
+                sa,
+                f,
+            );
+            let (va, vb) = (vol(&a), vol(&b));
+            let cases = [
+                (&a, &b, BooleanOp::Subtract, va, "a less b"),
+                (&b, &a, BooleanOp::Subtract, vb, "b less a"),
+                (&a, &b, BooleanOp::Intersect, 0.0, "common"),
+                (&b, &a, BooleanOp::Intersect, 0.0, "common flipped"),
+            ];
+            for (x, y, op, want, what) in cases {
+                let tag = format!("r {radii:?} sa {sa} f {f} {what}");
+                match run(x, y, op, Contacts::Radial) {
+                    Ok(Ok(done)) => {
+                        let got = if done.body.faces().next().is_none() {
+                            0.0
+                        } else {
+                            vol(&done.body)
+                        };
+                        if (got - want).abs() > 1e-7 {
+                            bad.push(format!("{tag}: {got}, want {want}"));
+                        }
+                    }
                     Ok(Err(e)) => bad.push(format!("{tag}: contract {e}")),
                     Err(e) => bad.push(format!("{tag}: refused {e:?}")),
                 }

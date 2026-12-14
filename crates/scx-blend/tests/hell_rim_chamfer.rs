@@ -226,6 +226,12 @@ fn f21_rounds_the_chamfers_inner_rim_with_creases() {
 /// bar (54.52236 +- 3.1e-5, research 88 "PF3781 as built"), and each crease (the seam the
 /// meeting ends) records the sampled decision. F20 is built under Prove: under Sample it
 /// refuses `TooLarge` on this main (row PF4025).
+///
+/// Row PF4119: Full finds nothing wrong. The rounds of 130 and 132 run on past F20's net
+/// faces' own domains to where the plan settles them; Newton's knots alone (row PF3872) ran
+/// them on over the nets' continued end pieces to t -3.86 and 19.36, where the round of 132
+/// folded (`SurfaceFlaw` `Folds` on face 56) and F47's trim turned sharp (`TrimShape` on edge
+/// 138). Past a support's domain the knot's station is proved, as the certified march's is.
 #[test]
 fn f21_under_sample_meets_the_rail_as_the_pin_seeds_it() {
     let b = f20(&before_f20());
@@ -246,6 +252,9 @@ fn f21_under_sample_meets_the_rail_as_the_pin_seeds_it() {
     assert_eq!(counts(&body).0, counts(&b).0 + 3);
     let removed = vol(&b) - vol(&body);
     assert!((removed - 54.522_36).abs() <= 3.1e-5, "{removed}");
+    let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
+    assert!(found.undecided.is_empty(), "{found:?}");
     let mut creases = 0;
     for e in body.edges() {
         let faces: Vec<_> = e.fins().map(|f| f.face.raw()).collect();

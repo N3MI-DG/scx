@@ -4,7 +4,7 @@
 //! The kernels follow solidcore's `nurbs_crv::basis_eval_into` (A2.2) and
 //! `nurbs_crv::basis_derivs_into` (A2.3) at the pin, in the same arithmetic order, on scratch
 //! arrays of width `N` on the stack: [`SMALL`] for degrees below it, else
-//! [`MAX_DEGREE`]` + 1`. The pin fails where a knot difference is below `1e-24` and at the
+//! [`MAX_DEGREE`]` + 1` (the derivatives' square table [`MEDIUM`] wide below that). The pin fails where a knot difference is below `1e-24` and at the
 //! domain ends; here the kernels run everywhere and the caller checks that what they
 //! produced is finite, since a difference that rounds to zero divides into an infinity or a
 //! NaN that reaches every value it touches.
@@ -13,6 +13,11 @@ use crate::{Approach, KnotVector, MAX_DEGREE, MAX_ORDER, NurbsError, Result};
 
 /// The scratch width for degrees below it (the pin's `SMALL_DEGREE`).
 pub(crate) const SMALL: usize = 8;
+
+/// The width of [`derivs_into`]'s square scratch table for degrees from [`SMALL`] below it: the
+/// `FULL × FULL` table is 8 KiB to clear, `MEDIUM × MEDIUM` 2 KiB (PF4133: a degree 10 corner
+/// patch's jets spent a quarter of a display mesh clearing it).
+pub(crate) const MEDIUM: usize = 16;
 
 /// The scratch width for every degree.
 pub(crate) const FULL: usize = MAX_DEGREE + 1;
@@ -88,9 +93,13 @@ pub(crate) fn derivs_into<const N: usize>(
     values: &mut [f64; N],
     derivs: &mut [[f64; N]],
 ) -> Option<()> {
-    // As in `values_into`: a `FULL × FULL` table is 8 KiB to clear.
-    if window.1.len() < SMALL {
+    // As in `values_into`: a `FULL × FULL` table is 8 KiB to clear, so it is [`MEDIUM`]
+    // wide where that holds the degree (the same arithmetic on the same entries).
+    let p = window.1.len();
+    if p < SMALL {
         derivs_with::<SMALL, N>(window, u, values, derivs)
+    } else if p < MEDIUM && MEDIUM <= N {
+        derivs_with::<MEDIUM, N>(window, u, values, derivs)
     } else {
         derivs_with::<N, N>(window, u, values, derivs)
     }
@@ -139,6 +148,9 @@ fn derivs_with<const M: usize, const N: usize>(
     }
 
     let order = p.min(derivs.len());
+    if order == 1 {
+        return first_derivs(&ndu, p, derivs);
+    }
     for r in 0..=p {
         let mut rows = [[0.0; M]; 2];
         let [first, second] = &mut rows;
@@ -180,6 +192,38 @@ fn derivs_with<const M: usize, const N: usize>(
             *v *= f;
         }
         factor = factor.checked_mul(u128::try_from(p - k).ok()?)?;
+    }
+    Some(())
+}
+
+/// [`derivs_with`]'s first derivatives alone, from its table `ndu` for degree `p >= 1`: the
+/// same arithmetic in the same order as its loop at `k = 1` (`d` starts at zero and the second
+/// term is added to it, so a `-0` first term still sums to `+0`), without the two scratch rows
+/// that loop clears for every function (PF4162: a display mesh's surface jets are of order one,
+/// and clearing those rows was most of a degree 10 basis's cost past its table).
+fn first_derivs<const M: usize, const N: usize>(
+    ndu: &[[f64; M]; M],
+    p: usize,
+    derivs: &mut [[f64; N]],
+) -> Option<()> {
+    let row = derivs.first_mut()?;
+    let pk = p.checked_sub(1)?;
+    for r in 0..=p {
+        let mut d = 0.0;
+        if r >= 1 {
+            let v = 1.0 / at(ndu, p, r - 1)?;
+            d = v * at(ndu, r - 1, pk)?;
+        }
+        if r <= pk {
+            let v = -1.0 / at(ndu, p, r)?;
+            d += v * at(ndu, r, pk)?;
+        }
+        *row.get_mut(r)? = d;
+    }
+    // p! / (p - 1)! = p.
+    let f = u128::try_from(p).ok()? as f64;
+    for v in row.iter_mut().take(p + 1) {
+        *v *= f;
     }
     Some(())
 }
@@ -484,9 +528,61 @@ mod tests {
     }
 
     /// The narrow scratch below [`SMALL`] gives the bits of the `FULL`-wide one: values and
-    /// every derivative row, for each degree it serves, inside, at knots and outside.
+    /// every derivative row, for each degree it serves, inside, at knots and outside; and the
+    /// [`MEDIUM`] derivatives' table below its width.
+    #[test]
+    fn first_derivatives_alone_are_the_full_tables_first_row_bit_for_bit() {
+        // PF4162: order one takes `first_derivs`; two rows run the general loop.
+        for p in 2..=MAX_DEGREE {
+            let mut knots = vec![0.0; p + 1];
+            knots.extend([0.2, 0.45, 0.45, 0.8]);
+            knots.extend(vec![1.0; p + 1]);
+            let kv = KnotVector::new(p, knots).unwrap();
+            for u in [-0.3, 0.0, 0.1, 0.3, 0.45, 0.6, 0.9, 1.0, 1.4] {
+                for side in [Approach::Below, Approach::Above] {
+                    let window = kv.window(kv.span(u, side).unwrap()).unwrap();
+                    let (mut one, mut two) = ([0.0; FULL], [0.0; FULL]);
+                    let mut d1 = [[0.0; FULL]; 1];
+                    let mut d2 = [[0.0; FULL]; 2];
+                    derivs_into(window, u, &mut one, &mut d1).unwrap();
+                    derivs_into(window, u, &mut two, &mut d2).unwrap();
+                    assert_eq!(one.map(f64::to_bits), two.map(f64::to_bits), "p {p} u {u}");
+                    assert_eq!(
+                        d1[0].map(f64::to_bits),
+                        d2[0].map(f64::to_bits),
+                        "p {p} u {u}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn small_scratch_is_full_scratch_bit_for_bit() {
+        for p in SMALL..MEDIUM {
+            let mut knots = vec![0.0; p + 1];
+            knots.extend([0.2, 0.45, 0.45, 0.8]);
+            knots.extend(vec![1.0; p + 1]);
+            let kv = KnotVector::new(p, knots).unwrap();
+            for u in [-0.3, 0.0, 0.1, 0.45, 0.6, 1.0, 1.4] {
+                for side in [Approach::Below, Approach::Above] {
+                    let window = kv.window(kv.span(u, side).unwrap()).unwrap();
+                    let (mut medium, mut full) = ([0.0; FULL], [0.0; FULL]);
+                    let mut dm = [[0.0; FULL]; MAX_ORDER];
+                    let mut df = [[0.0; FULL]; MAX_ORDER];
+                    derivs_with::<MEDIUM, FULL>(window, u, &mut medium, &mut dm).unwrap();
+                    derivs_with::<FULL, FULL>(window, u, &mut full, &mut df).unwrap();
+                    assert_eq!(
+                        medium.map(f64::to_bits),
+                        full.map(f64::to_bits),
+                        "p {p} u {u}"
+                    );
+                    for (a, b) in dm.iter().zip(&df) {
+                        assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits), "p {p} u {u}");
+                    }
+                }
+            }
+        }
         for p in 1..SMALL {
             let mut knots = vec![0.0; p + 1];
             knots.extend([0.2, 0.45, 0.45, 0.8]);

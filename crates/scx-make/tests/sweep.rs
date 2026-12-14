@@ -3313,11 +3313,14 @@ fn a_sector_with_a_bend_past_its_centre_between_corners_is_filled() {
 /// corner, and the split is no end of the line: the slab 10 x 4 with its two top corners
 /// rounded to radius 1.5, a bar 1.5 each side, from the middle of its left side either way
 /// round. Its left side (2.5 long, its mitre at the sharp corner 1.5 along it) keeps room
-/// between its mitres, so no corner of it is cut, and the walls refuse the half next to the
-/// sharp corner (1.25 long) [`Refusal::MitresMeet`], as before. Before, that half was counted
-/// a line whose mitres meet (PF3073), and the cut runs came out 16.0 short of the 80.137.
+/// between its mitres, so no corner of it is cut. Before, that half was counted a line whose
+/// mitres meet (PF3073), and the cut runs came out 16.0 short of the 80.137; then the walls
+/// refused the half next to the sharp corner (1.25 long) [`Refusal::MitresMeet`] where every
+/// start at a piece built. PF4039: the path is swept as from its first corner, the left side
+/// whole, so every start builds the swept set, `13 x 7` with its top corners rounded to 3,
+/// less the `7 x 1` inside: `66 + 4.5 pi`.
 #[test]
-fn a_closed_path_split_mid_line_has_no_corner_at_the_split() {
+fn a_closed_path_split_mid_line_builds_as_from_its_first_corner() {
     let slab = vec![
         line(p3(0.0, 0.0, 1.25), p3(0.0, 0.0, 2.5)),
         corner(p3(1.5, 0.0, 2.5), p3(0.0, 0.0, 2.5)),
@@ -3327,12 +3330,23 @@ fn a_closed_path_split_mid_line_has_no_corner_at_the_split() {
         line(p3(10.0, 0.0, 0.0), Point3::ORIGIN),
         line(Point3::ORIGIN, p3(0.0, 0.0, 1.25)),
     ];
-    for (pieces, way) in [(slab.clone(), "forward"), (reversed(&slab), "reversed")] {
-        let e = refusal(&[across(1.5, 1.0)], &at_start(&pieces), &pieces);
-        assert!(
-            matches!(e, MakeError::Refused(Refusal::MitresMeet { .. })),
-            "{way}: {e:?}"
-        );
+    let want = 66.0 + 4.5 * PI;
+    for (round, way) in [(slab.clone(), "forward"), (reversed(&slab), "reversed")] {
+        for k in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(k);
+            let what = format!("{way}, from piece {k}");
+            let m = sweep(
+                &region(&[across(1.5, 1.0)]),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert_volume(&m.body, want, &what);
+            assert_full(&m.body, &what);
+        }
     }
 }
 
@@ -3374,6 +3388,279 @@ fn a_bend_run_whose_lead_would_cut_its_own_other_leg_sweeps_its_leads_alone() {
             }
         }
     }
+}
+
+/// Adaptive Simpson of `f` over `[a, b]`: each half refined until its two halves agree with
+/// it within `tol` (Richardson's 1/15), at most 40 halvings deep.
+fn simpson(f: &dyn Fn(f64) -> f64, a: f64, b: f64, tol: f64) -> f64 {
+    fn step(
+        f: &dyn Fn(f64) -> f64,
+        ab: [f64; 2],
+        fs: [f64; 3],
+        whole: f64,
+        tol: f64,
+        depth: u32,
+    ) -> f64 {
+        let ([a, b], [fa, fm, fb]) = (ab, fs);
+        let m = 0.5 * (a + b);
+        let (flm, frm) = (f(0.5 * (a + m)), f(0.5 * (m + b)));
+        let left = (m - a) / 6.0 * (fa + 4.0 * flm + fm);
+        let right = (b - m) / 6.0 * (fm + 4.0 * frm + fb);
+        let d = left + right - whole;
+        if depth == 0 || d.abs() <= 15.0 * tol {
+            return left + right + d / 15.0;
+        }
+        step(f, [a, m], [fa, flm, fm], left, tol / 2.0, depth - 1)
+            + step(f, [m, b], [fm, frm, fb], right, tol / 2.0, depth - 1)
+    }
+    let fs = [f(a), f(0.5 * (a + b)), f(b)];
+    step(
+        f,
+        [a, b],
+        fs,
+        (b - a) / 6.0 * (fs[0] + 4.0 * fs[1] + fs[2]),
+        tol,
+        40,
+    )
+}
+
+/// The volume of the triangle `[-w, 0], [w, 0], [0, 1.5]` swept by sides round a closed
+/// convex path in `y = 0`: the semicircle of radius 2 about `(2, 0, 0)` above `z = 0` and the
+/// line pieces `lines` (`(x, z)` ends) below it, whose corners' `tan(turn / 2)` sum to `tans`.
+/// At height `y` the section is the bar of half-width `h = w (1 - y / 1.5)`, whose swept area
+/// is the outline offset `h` with mitred corners, filled (`A + h P + h^2 (pi / 2 + tans)`),
+/// less the region eroded by `h` (the points farther than `h` inside every line and inside
+/// the circle of radius `2 - h`, none once `h` passes the inradius, at most 2): integrated by
+/// Simpson slices in `z`, then in `h`.
+fn swept_triangle_volume(lines: &[([f64; 2], [f64; 2])], tans: f64, w: f64) -> f64 {
+    let (mut twice, mut perimeter) = (0.0, 2.0 * PI);
+    for &(p, q) in lines {
+        twice += p[0] * q[1] - q[0] * p[1];
+        perimeter += fmath::hypot(q[0] - p[0], q[1] - p[1]);
+    }
+    let area = 0.5 * twice.abs() + 2.0 * PI;
+    // each line's inward unit normal `n` and offset `c`: inside is `n . p >= c`
+    let inner = [2.0, 0.5];
+    let planes: Vec<([f64; 2], f64)> = lines
+        .iter()
+        .map(|&(p, q)| {
+            let l = fmath::hypot(q[0] - p[0], q[1] - p[1]);
+            let mut n = [(p[1] - q[1]) / l, (q[0] - p[0]) / l];
+            if n[0] * (inner[0] - p[0]) + n[1] * (inner[1] - p[1]) < 0.0 {
+                n = [-n[0], -n[1]];
+            }
+            (n, n[0] * p[0] + n[1] * p[1])
+        })
+        .collect();
+    let low = lines
+        .iter()
+        .map(|l| l.0[1].min(l.1[1]))
+        .fold(0.0_f64, f64::min);
+    let eroded = |h: f64| -> f64 {
+        let across = |z: f64| -> f64 {
+            let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+            for &(n, c) in &planes {
+                let c = c + h;
+                if n[0] == 0.0 {
+                    if n[1] * z < c {
+                        return 0.0;
+                    }
+                } else if n[0] > 0.0 {
+                    lo = lo.max((c - n[1] * z) / n[0]);
+                } else {
+                    hi = hi.min((c - n[1] * z) / n[0]);
+                }
+            }
+            if z > 0.0 {
+                let r = 2.0 - h;
+                if z >= r {
+                    return 0.0;
+                }
+                let s = (r * r - z * z).sqrt();
+                lo = lo.max(2.0 - s);
+                hi = hi.min(2.0 + s);
+            }
+            (hi - lo).max(0.0)
+        };
+        if h >= 2.0 {
+            return 0.0;
+        }
+        simpson(&across, low, 0.0, 1e-12) + simpson(&across, 0.0, 2.0, 1e-12)
+    };
+    let slice = |h: f64| area + h * perimeter + h * h * (PI / 2.0 + tans) - eroded(h);
+    let top = w.min(2.0);
+    let filled = |h: f64| area * h + perimeter * h * h / 2.0 + (PI / 2.0 + tans) * h * h * h / 3.0;
+    1.5 / w * (simpson(&slice, 0.0, top, 1e-10) + filled(w) - filled(top))
+}
+
+/// sweep-lead-review-1's frame: a turn of 0.7 rad about `(1, 2, 3)` (Rodrigues), then a move
+/// by `(10, -20, 30)`. [`turned`] applies it to a path, [`turned_vec`] to a direction.
+fn turned_vec(v: Vec3) -> Vec3 {
+    let a = Vec3::new(1.0, 2.0, 3.0);
+    let a = a * (1.0 / f64::sqrt(a.dot(a)));
+    let (c, s) = (fmath::cos(0.7), fmath::sin(0.7));
+    v * c + a.cross(v) * s + a * (a.dot(v) * (1.0 - c))
+}
+
+/// The point `p` in sweep-lead-review-1's frame ([`turned_vec`]).
+fn turned_point(p: Point3) -> Point3 {
+    let v = turned_vec(p - Point3::ORIGIN);
+    p3(v.x + 10.0, v.y - 20.0, v.z + 30.0)
+}
+
+/// `pieces` (lines and arcs) in sweep-lead-review-1's frame, and the frame at its start whose
+/// `y` axis is the turned `+y` (the turned [`at_start`]).
+fn turned(pieces: &[Piece]) -> (Vec<Piece>, Frame) {
+    let moved: Vec<Piece> = pieces
+        .iter()
+        .map(|p| match *p {
+            Piece::Line { from, to } => line(turned_point(from), turned_point(to)),
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            } => {
+                let a = turned_vec(axis.as_vec());
+                Piece::Arc {
+                    centre: turned_point(centre),
+                    axis: unit(a.x, a.y, a.z),
+                    start: turned_point(start),
+                    angle,
+                }
+            }
+            Piece::Helix { .. } => unreachable!("lines and arcs"),
+        })
+        .collect();
+    let f = at_start(pieces);
+    let t = moved[0].tangents().unwrap().0.as_vec();
+    let up = turned_vec(Vec3::new(0.0, 1.0, 0.0));
+    let frame = Frame::new(turned_point(f.origin()), t, up.cross(t)).unwrap();
+    (moved, frame)
+}
+
+/// `pieces` (lines and arcs) started at the middle of its first piece.
+fn from_middle(pieces: &[Piece]) -> Vec<Piece> {
+    let (a, b) = match pieces[0] {
+        Piece::Line { from, to } => {
+            let m = p3(
+                0.5 * (from.x + to.x),
+                0.5 * (from.y + to.y),
+                0.5 * (from.z + to.z),
+            );
+            (line(m, to), line(from, m))
+        }
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } => {
+            let (v, ax) = (start - centre, axis.as_vec());
+            let h = 0.5 * angle;
+            let (c, s) = (fmath::cos(h), fmath::sin(h));
+            let m = centre + (v * c + ax.cross(v) * s + ax * (ax.dot(v) * (1.0 - c)));
+            (
+                Piece::Arc {
+                    centre,
+                    axis,
+                    start: m,
+                    angle: h,
+                },
+                Piece::Arc {
+                    centre,
+                    axis,
+                    start,
+                    angle: h,
+                },
+            )
+        }
+        Piece::Helix { .. } => unreachable!("lines and arcs"),
+    };
+    let mut out = vec![a];
+    out.extend_from_slice(&pieces[1..]);
+    out.push(b);
+    out
+}
+
+/// PF4064: the PF3414 route (each lead of a bend run swept alone) with a triangle by sides,
+/// `[-w, 0], [w, 0], [0, 1.5]`, so the leads' slanted walls cross each other and the run's
+/// inner cone passes its apex. Uniting the parts met an end plane of one leg holding the
+/// other part's rim generator past the leg's section: the Boolean took that rim's stretch on
+/// the plane's surface for a stretch on the face and failed tracing the face
+/// (`CornerJoin(Defect(Trace))`, from 12 to 16 of 16 starts and frames). The D on legs 1 and
+/// 6, the V base and the D on unequal legs 1 and 5, bars past the bend's centre, every start
+/// and every piece's middle both ways, in place and in sweep-lead-review-1's frame
+/// ([`turned`]): the swept points and each lead's mitred fill, exact against
+/// [`swept_triangle_volume`] (Simpson slices), one solid, Full-clean from the first piece.
+#[test]
+fn a_bend_run_swept_by_a_triangle_with_its_leads_alone_unites_them() {
+    let root2 = (2.0_f64).sqrt();
+    let mut unequal = d_with_legs(1.0, &[]);
+    unequal[2] = line(p3(4.0, 0.0, 0.0), p3(4.0, 0.0, -5.0));
+    unequal[3] = line(p3(4.0, 0.0, -5.0), p3(0.0, 0.0, -1.0));
+    // (name, path, sum of tan(turn / 2) at its corners, bars)
+    let cases: [(&str, Vec<Piece>, f64, &[f64]); 4] = [
+        ("legs 1", d_with_legs(1.0, &[]), 2.0, &[4.5]),
+        ("legs 6", d_with_legs(6.0, &[]), 2.0, &[4.5, 9.0]),
+        (
+            "V base",
+            d_with_legs(6.0, &[p3(2.0, 0.0, -8.0)]),
+            2.0 * (root2 - 1.0) + 1.0,
+            &[4.5],
+        ),
+        ("legs 1 and 5", unequal, 2.0 * root2, &[4.5]),
+    ];
+    for (name, d, tans, bars) in cases {
+        let lines: Vec<([f64; 2], [f64; 2])> = d
+            .iter()
+            .filter_map(|p| match *p {
+                Piece::Line { from, to } => Some(([from.x, from.z], [to.x, to.z])),
+                _ => None,
+            })
+            .collect();
+        for &w in bars {
+            let want = swept_triangle_volume(&lines, tans, w);
+            let triangle = region(&[polygon(&[[-w, 0.0], [w, 0.0], [0.0, 1.5]])]);
+            for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+                for k in 0..round.len() {
+                    let mut pieces = round.clone();
+                    pieces.rotate_left(k);
+                    let middle = from_middle(&pieces);
+                    let (moved, moved_frame) = turned(&pieces);
+                    let (moved_middle, moved_middle_frame) = turned(&middle);
+                    for (start, ps, frame) in [
+                        ("at", &pieces, at_start(&pieces)),
+                        ("mid", &middle, at_start(&middle)),
+                        ("at, moved", &moved, moved_frame),
+                        ("mid, moved", &moved_middle, moved_middle_frame),
+                    ] {
+                        let what = format!("{name}, bar {w}, {way}, {start} piece {k}");
+                        let m = sweep(
+                            &triangle,
+                            &frame,
+                            &path(ps),
+                            &PLAIN,
+                            &mut PlainCx::new().cx(&doc()),
+                        )
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                        assert_volume(&m.body, want, &what);
+                        assert_eq!(m.body.shells().len(), 2, "{what}");
+                        if k == 0 {
+                            assert_full(&m.body, &what);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // the reviewer's figure, D on legs 6, bar 4.5
+    let legs6: Vec<([f64; 2], [f64; 2])> = vec![
+        ([0.0, -6.0], [0.0, 0.0]),
+        ([4.0, 0.0], [4.0, -6.0]),
+        ([4.0, -6.0], [0.0, -6.0]),
+    ];
+    assert!((swept_triangle_volume(&legs6, 2.0, 4.5) - 148.277_466_669).abs() < 1e-8);
 }
 
 /// sweep-review-3 F3: the circular segment, an arc of radius 3 turning 120 degrees closed by
@@ -5745,6 +6032,855 @@ fn a_bar_round_a_sector_past_295_degrees_whose_bands_reach_the_other_radius_is_u
                     .filter(|x| matches!(x.kind, WarningKind::CornerNotMitred { .. }))
                     .count();
                 assert_eq!(unmitred, 2, "{what}");
+            }
+        }
+    }
+}
+
+/// `piece` split at the fraction `f` of its length: the part before and the part after.
+fn split_at(piece: &Piece, f: f64) -> (Piece, Piece) {
+    match *piece {
+        Piece::Line { from, to } => {
+            let mid = from + (to - from) * f;
+            (line(from, mid), line(mid, to))
+        }
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } => {
+            let (v, a) = (start - centre, axis.as_vec());
+            let (c, s) = (fmath::cos(angle * f), fmath::sin(angle * f));
+            let mid = centre + (v * c + a.cross(v) * s + a * (a.dot(v) * (1.0 - c)));
+            (
+                Piece::Arc {
+                    centre,
+                    axis,
+                    start,
+                    angle: angle * f,
+                },
+                Piece::Arc {
+                    centre,
+                    axis,
+                    start: mid,
+                    angle: angle * (1.0 - f),
+                },
+            )
+        }
+        Piece::Helix { .. } => unreachable!("lines and arcs"),
+    }
+}
+
+/// Closed path `round` started at the fraction `f` of its piece `k`: the part after, the
+/// pieces after `k` round to it, and the part before.
+fn started_inside(round: &[Piece], k: usize, f: f64) -> Vec<Piece> {
+    let (before, after) = split_at(&round[k], f);
+    let mut out = vec![after];
+    out.extend(round[k + 1..].iter().copied());
+    out.extend(round[..k].iter().copied());
+    out.push(before);
+    out
+}
+
+/// PF4039: the sectors of PF3982 (296, 298 and 302 degrees, the bar `[-1.8, 4.5]` forward and
+/// `[-4.5, 1.8]` reversed) started inside a piece. Started in the middle of the arc the sweep
+/// came out 33 to 45 short with no warning (240.418 for 275.807 at 296), and at a third of it
+/// refused `CornerWallLost`, where every start at a corner builds the swept set: the runs were
+/// planned from the pieces as given. A closed path started inside a piece is now swept from
+/// its first corner with that piece whole, so every start gives the same body: the swept set
+/// to 1e-5, Full clean, 2 shells, both arc corners named by `CornerNotMitred` (by the given
+/// path's corner numbers), and the two halves of the split piece naming the same walls.
+#[test]
+fn a_bar_round_a_sector_past_295_degrees_builds_the_same_body_from_any_start() {
+    for (deg, want) in [
+        (296.0_f64, 275.806_533),
+        (298.0, 276.086_808),
+        (302.0, 276.406_819),
+    ] {
+        let (radius, phi) = (5.0_f64, f64::to_radians(deg));
+        let start = p3(radius, 0.0, 0.0);
+        let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+        let sector = vec![
+            line(Point3::ORIGIN, start),
+            Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: unit(0.0, -1.0, 0.0),
+                start,
+                angle: phi,
+            },
+            line(end, Point3::ORIGIN),
+        ];
+        for (round, way, bar) in [
+            (sector.clone(), "forward", [-1.8, 4.5]),
+            (reversed(&sector), "reversed", [-4.5, 1.8]),
+        ] {
+            // the 8 starts: each piece's start, each piece's middle, a third of the way along
+            // the arc and a quarter of the way along the first line
+            let arc = (0..3)
+                .find(|&k| matches!(round[k], Piece::Arc { .. }))
+                .unwrap();
+            let mut starts: Vec<(String, Vec<Piece>, Option<usize>)> = (0..3)
+                .map(|s| {
+                    let mut p = round.clone();
+                    p.rotate_left(s);
+                    (format!("from piece {s}"), p, None)
+                })
+                .collect();
+            for (k, f) in [(0, 0.5), (1, 0.5), (2, 0.5), (arc, 1.0 / 3.0), (0, 0.25)] {
+                starts.push((
+                    format!("inside piece {k} at {f:.3}"),
+                    started_inside(&round, k, f),
+                    Some(k),
+                ));
+            }
+            for (from, pieces, split) in starts {
+                let what = format!("{deg} degrees, {way}, {from}");
+                let m = sweep(
+                    &region(&[polygon(&[
+                        [bar[0], 0.0],
+                        [bar[1], 0.0],
+                        [bar[1], 1.0],
+                        [bar[0], 1.0],
+                    ])]),
+                    &at_start(&pieces),
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap();
+                let got = measure_to(&m.body, 1e-9).unwrap().volume;
+                assert!((got - want).abs() <= 1e-5, "{what}: volume {got} vs {want}");
+                assert_full(&m.body, &what);
+                assert_eq!(m.body.shells().len(), 2, "{what}");
+                let mut unmitred: Vec<usize> = m
+                    .faces
+                    .warnings
+                    .iter()
+                    .filter_map(|x| match x.kind {
+                        WarningKind::CornerNotMitred { corner } => Some(corner),
+                        _ => None,
+                    })
+                    .collect();
+                unmitred.sort_unstable();
+                // the arc's two end corners, as the given path numbers its corners
+                let given = path(&pieces);
+                let mut arc_corners: Vec<usize> = Vec::new();
+                let mut corner = 0;
+                for (i, (p, _, c)) in given.joints().enumerate() {
+                    if c.is_some() {
+                        let before = &pieces[(i + pieces.len() - 1) % pieces.len()];
+                        if matches!(p, Piece::Arc { .. }) || matches!(before, Piece::Arc { .. }) {
+                            arc_corners.push(corner);
+                        }
+                        corner += 1;
+                    }
+                }
+                if split.is_none() {
+                    // a closed path started at a corner: its closing corner is the last
+                    let (first, last) = (&pieces[0], &pieces[pieces.len() - 1]);
+                    if matches!(first, Piece::Arc { .. }) || matches!(last, Piece::Arc { .. }) {
+                        arc_corners.push(corner);
+                    }
+                }
+                arc_corners.sort_unstable();
+                assert_eq!(unmitred, arc_corners, "{what}");
+                assert_eq!(m.faces.walls.len(), pieces.len(), "{what}");
+                if split.is_some() {
+                    assert_eq!(
+                        m.faces.walls[0],
+                        m.faces.walls[pieces.len() - 1],
+                        "{what}: the split piece's halves name its walls"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The swept set of a bar `[a, b]` wide (across the path, `+y x` the tangent, as
+/// [`at_start`] places it) and 1 high round the closed path of lines through `points` (in
+/// the plane `y = 0`, by `(x, z)`), mitred at every corner: the union of each line's band
+/// cut by its two corners' mitre lines, by the planar Boolean.
+fn mitred_lines_area(points: &[[f64; 2]], [a, b]: [f64; 2]) -> f64 {
+    let n = points.len();
+    let unit2 = |p: [f64; 2], q: [f64; 2]| {
+        let (dx, dz) = (q[0] - p[0], q[1] - p[1]);
+        let l = fmath::hypot(dx, dz);
+        [dx / l, dz / l]
+    };
+    let dot = |u: [f64; 2], v: [f64; 2]| u[0] * v[0] + u[1] * v[1];
+    // the strip of `poly` where `(q - at) . keep >= 0`
+    let clip = |poly: Vec<[f64; 2]>, at: [f64; 2], keep: [f64; 2]| {
+        let side = |q: [f64; 2]| dot([q[0] - at[0], q[1] - at[1]], keep);
+        let mut out = Vec::new();
+        for i in 0..poly.len() {
+            let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+            let (sp, sq) = (side(p), side(q));
+            if sp >= 0.0 {
+                out.push(p);
+            }
+            if (sp >= 0.0) != (sq >= 0.0) {
+                let t = sp / (sp - sq);
+                out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
+            }
+        }
+        out
+    };
+    let bands: Vec<Region> = (0..n)
+        .map(|i| {
+            let (p, q) = (points[i], points[(i + 1) % n]);
+            let t = unit2(p, q);
+            let tp = unit2(points[(i + n - 1) % n], p);
+            let tn = unit2(q, points[(i + 2) % n]);
+            // across: +y x (tx, 0, tz) = (tz, 0, -tx)
+            let w = [t[1], -t[0]];
+            let far = 100.0;
+            let at = |base: [f64; 2], s: f64, o: f64| {
+                [base[0] + t[0] * s + w[0] * o, base[1] + t[1] * s + w[1] * o]
+            };
+            let strip = vec![at(p, -far, a), at(q, far, a), at(q, far, b), at(p, -far, b)];
+            let n0 = [tp[0] + t[0], tp[1] + t[1]];
+            let n1 = [-(t[0] + tn[0]), -(t[1] + tn[1])];
+            let band = clip(clip(strip, p, n0), q, n1);
+            Region::new(
+                band.iter()
+                    .zip(band.iter().cycle().skip(1))
+                    .map(|(&u, &v)| Segment::line(Point2::from(u), Point2::from(v)))
+                    .collect(),
+                vec![],
+                doc().resolution(),
+            )
+            .unwrap()
+        })
+        .collect();
+    let rest: Vec<&Region> = bands[1..].iter().collect();
+    scx_planar::boolean(
+        &[&bands[0]],
+        &rest,
+        scx_planar::RegionOp::Union,
+        doc().resolution(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .iter()
+    .map(|r| r.region.area())
+    .sum()
+}
+
+/// PF4042: a bar round a pentagram (radius 8), a closed path of lines that crosses itself.
+/// The walls built one body passing through itself where the bands of lines that are not
+/// neighbours cross (the bar `[-1, 1]` 152.169 for 131.140, `[-8, 0]` 1593.535 for 1266.996,
+/// each with 20 to 30 Full findings). Such a path is now cut at every corner, each line its
+/// own run, and the runs united: the swept set mitred at every corner (by the planar Boolean
+/// of the mitred bands, and by the review's scanline harness: 131.13980, 1266.99568,
+/// 71.84448), Full clean, from a corner and from inside a line, both ways round. A bar on
+/// the inside (`[0, 3]`), whose mitres meet, builds the same as before.
+#[test]
+fn a_bar_round_a_pentagram_is_the_swept_set_mitred_at_every_corner() {
+    let star: Vec<[f64; 2]> = (0..5)
+        .map(|k| {
+            let a = TAU * f64::from(2 * k) / 5.0;
+            [8.0 * fmath::cos(a), -8.0 * fmath::sin(a)]
+        })
+        .collect();
+    let round: Vec<Piece> = (0..5)
+        .map(|k| {
+            let (p, q) = (star[k], star[(k + 1) % 5]);
+            line(p3(p[0], 0.0, p[1]), p3(q[0], 0.0, q[1]))
+        })
+        .collect();
+    for bar in [[-1.0, 1.0], [-8.0, 0.0], [0.0, 3.0]] {
+        let want = mitred_lines_area(&star, bar);
+        for (pieces, from) in [
+            (round.clone(), "from a corner"),
+            (started_inside(&round, 2, 0.5), "from inside a line"),
+            (reversed(&round), "reversed"),
+        ] {
+            // reversed, the bar's sides swap: the same set is `[-b, -a]`
+            let bar = if from == "reversed" {
+                [-bar[1], -bar[0]]
+            } else {
+                bar
+            };
+            let what = format!("pentagram, bar {bar:?}, {from}");
+            let m = sweep(
+                &region(&[polygon(&[
+                    [bar[0], 0.0],
+                    [bar[1], 0.0],
+                    [bar[1], 1.0],
+                    [bar[0], 1.0],
+                ])]),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
+            let got = measure_to(&m.body, 1e-10).unwrap().volume;
+            assert!(
+                (got - want).abs() <= 1e-6 * want,
+                "{what}: volume {got} vs {want}"
+            );
+            assert_full(&m.body, &what);
+        }
+    }
+}
+
+/// PF4039 on a path of lines: the thin triangle `(0, 0)`, `(12, 0)`, `(6, 1.5)` under bars
+/// about as wide as its short sides' mitres allow. From a corner it builds (each line its own
+/// run where its mitres meet, PF3982); started inside a line, the route was chosen for the
+/// given pieces, so the walls took the path and refused one half of the split line
+/// `MitresMeet`. The path is now restated from its first corner before the route is chosen:
+/// every start builds the same body, the swept set mitred at every corner, Full clean.
+#[test]
+fn a_bar_round_a_thin_triangle_builds_the_same_body_from_any_start() {
+    let corners = [[0.0, 0.0], [12.0, 0.0], [6.0, 1.5]];
+    let round: Vec<Piece> = (0..3)
+        .map(|k| {
+            let (p, q) = (corners[k], corners[(k + 1) % 3]);
+            line(p3(p[0], 0.0, p[1]), p3(q[0], 0.0, q[1]))
+        })
+        .collect();
+    for bar in [[-0.5, 0.5], [0.0, 0.5], [-0.5, 0.0], [-0.6, 0.5]] {
+        let want = mitred_lines_area(&corners, bar);
+        let mut starts: Vec<(String, Vec<Piece>)> = (0..3)
+            .map(|s| {
+                let mut p = round.clone();
+                p.rotate_left(s);
+                (format!("from corner {s}"), p)
+            })
+            .collect();
+        for (k, f) in [(0, 0.5), (1, 0.5), (2, 0.5), (1, 1.0 / 3.0), (0, 0.25)] {
+            starts.push((
+                format!("inside line {k} at {f:.3}"),
+                started_inside(&round, k, f),
+            ));
+        }
+        for (from, pieces) in starts {
+            let what = format!("thin triangle, bar {bar:?}, {from}");
+            let m = sweep(
+                &region(&[polygon(&[
+                    [bar[0], 0.0],
+                    [bar[1], 0.0],
+                    [bar[1], 1.0],
+                    [bar[0], 1.0],
+                ])]),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let got = measure_to(&m.body, 1e-10).unwrap().volume;
+            assert!(
+                (got - want).abs() <= 1e-6 * want,
+                "{what}: volume {got} vs {want}"
+            );
+            assert_full(&m.body, &what);
+            assert_eq!(m.faces.walls.len(), pieces.len(), "{what}");
+        }
+    }
+}
+
+/// PF4125: the sector at 296 degrees under the bar `[-1.8, 4.5]`, started a hair more than the
+/// zone along its first line, both ways round, placed at the origin and far from it (turned
+/// 0.7 about `(1, 2, 3)` and moved to `(3000, 2000, -4000)`). The short half of the split
+/// line has a tangent known only to the coordinates' rounding over its length: far out it
+/// came out about 1e-7 off the long half's, past the G1 rule, so the split was read as a
+/// corner and the sweep built 241.259 for 275.807, Full clean. The halves are now one line
+/// where their joint lies on the line through their ends to the coordinates' rounding, in any
+/// frame: every placement builds the swept set to 1e-5, Full clean, as the corner start does.
+#[test]
+fn a_sector_started_a_zone_from_a_corner_builds_the_swept_set_far_from_the_origin() {
+    let (radius, phi) = (5.0_f64, f64::to_radians(296.0));
+    let start = p3(radius, 0.0, 0.0);
+    let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+    let sector = vec![
+        line(Point3::ORIGIN, start),
+        Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: unit(0.0, -1.0, 0.0),
+            start,
+            angle: phi,
+        },
+        line(end, Point3::ORIGIN),
+    ];
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let far = Vec3::new(3000.0, 2000.0, -4000.0);
+    let place = |p: Point3, moved: bool| {
+        if moved {
+            turned_about(p, Point3::ORIGIN, axis, 0.7) + far
+        } else {
+            p
+        }
+    };
+    let placed = |pieces: &[Piece], moved: bool| -> Vec<Piece> {
+        pieces
+            .iter()
+            .map(|p| match *p {
+                Piece::Line { from, to } => line(place(from, moved), place(to, moved)),
+                Piece::Arc {
+                    centre,
+                    axis: a,
+                    start,
+                    angle,
+                } => {
+                    let tip = turned_about(Point3::ORIGIN + a.as_vec(), Point3::ORIGIN, axis, 0.7);
+                    Piece::Arc {
+                        centre: place(centre, moved),
+                        axis: if moved {
+                            (tip - Point3::ORIGIN).normalized().unwrap()
+                        } else {
+                            a
+                        },
+                        start: place(start, moved),
+                        angle,
+                    }
+                }
+                Piece::Helix { .. } => unreachable!("lines and arcs"),
+            })
+            .collect()
+    };
+    let want = 275.806_533;
+    for (round, way, bar) in [
+        (sector.clone(), "forward", [-1.8, 4.5]),
+        (reversed(&sector), "reversed", [-4.5, 1.8]),
+    ] {
+        for moved in [false, true] {
+            for (k, gap) in [(0, 1.000_01e-5), (2, 1.000_01e-5), (0, 1.5e-5)] {
+                let f = gap / 5.0;
+                let pieces = placed(&started_inside(&round, k, f), moved);
+                let what = format!("{way}, line {k} at {gap}, moved {moved}");
+                // the bar's thickness along `+y` as placed
+                let up = if moved {
+                    turned_about(p3(0.0, 1.0, 0.0), Point3::ORIGIN, axis, 0.7) - Point3::ORIGIN
+                } else {
+                    Vec3::new(0.0, 1.0, 0.0)
+                };
+                let t = pieces[0].tangents().unwrap().0.as_vec();
+                let Piece::Line { from, .. } = pieces[0] else {
+                    unreachable!("a line first")
+                };
+                let frame = Frame::new(from, t, up.cross(t)).unwrap();
+                let m = sweep(
+                    &region(&[polygon(&[
+                        [bar[0], 0.0],
+                        [bar[1], 0.0],
+                        [bar[1], 1.0],
+                        [bar[0], 1.0],
+                    ])]),
+                    &frame,
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let got = measure_to(&m.body, 1e-10).unwrap().volume;
+                assert!((got - want).abs() <= 1e-5, "{what}: volume {got} vs {want}");
+                assert_full(&m.body, &what);
+            }
+        }
+    }
+}
+
+/// sweep-star-review-1 (PF4125): the square of side 10 in `(x, z)` with a chamfer 1.35e-5 long
+/// at 42 degrees cut across its first corner, from `S = (-9e-6, 1e-5)` to the corner `A`, the
+/// path started at `S` (the chamfer first) or at `A` (the chamfer last), under the bars
+/// `[0, 3]` and `[0, 6]`, at the origin and turned 0.7 about `(1, 2, 3)` and moved to
+/// `(3000, 2000, -4000)`. The side into `S` and the chamfer, or the chamfer and the side out
+/// of `A`, join within the zone of the line through their outer ends; the first PF4125 tip
+/// joined them, sweeping a sharp square (156.0 for 154.4619 under `[0, 3]`, 384.0 for
+/// 377.8475 under `[0, 6]`), Full clean. Two lines join only where their joint is on that
+/// line to the coordinates' rounding, so the chamfer stays a piece and every placement builds
+/// the swept set (an independent truth: the union of each piece's band cut by its corners'
+/// mitre lines, integrated exactly), Full clean, as main and the pin do.
+#[test]
+fn a_square_with_a_chamfer_a_zone_long_keeps_the_chamfer_from_either_start() {
+    let corners = [
+        [-9e-6, 1e-5],
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+    ];
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let far = Vec3::new(3000.0, 2000.0, -4000.0);
+    let place = |q: [f64; 2], moved: bool| {
+        let p = p3(q[0], 0.0, q[1]);
+        if moved {
+            turned_about(p, Point3::ORIGIN, axis, 0.7) + far
+        } else {
+            p
+        }
+    };
+    for (bar, want) in [
+        ([0.0, 3.0], 154.461_892_596_702_2),
+        ([0.0, 6.0], 377.847_549_665_043_2),
+    ] {
+        for (start, from) in [("S", 0), ("A", 1)] {
+            for moved in [false, true] {
+                let pieces: Vec<Piece> = (0..corners.len())
+                    .map(|k| {
+                        let i = (from + k) % corners.len();
+                        let j = (i + 1) % corners.len();
+                        line(place(corners[i], moved), place(corners[j], moved))
+                    })
+                    .collect();
+                let what = format!("bar {bar:?}, from {start}, moved {moved}");
+                let up = if moved {
+                    turned_about(p3(0.0, 1.0, 0.0), Point3::ORIGIN, axis, 0.7) - Point3::ORIGIN
+                } else {
+                    Vec3::new(0.0, 1.0, 0.0)
+                };
+                let t = pieces[0].tangents().unwrap().0.as_vec();
+                let frame = Frame::new(place(corners[from], moved), t, up.cross(t)).unwrap();
+                let m = sweep(
+                    &region(&[polygon(&[
+                        [bar[0], 0.0],
+                        [bar[1], 0.0],
+                        [bar[1], 1.0],
+                        [bar[0], 1.0],
+                    ])]),
+                    &frame,
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let got = measure_to(&m.body, 1e-10).unwrap().volume;
+                assert!((got - want).abs() <= 1e-6, "{what}: volume {got} vs {want}");
+                assert_full(&m.body, &what);
+                assert_eq!(m.faces.walls.len(), pieces.len(), "{what}");
+            }
+        }
+    }
+}
+
+/// What a refusal names along its path: its kind, the pieces, the corners and the
+/// fractions of the path it gives.
+fn refusal_names(e: &MakeError) -> (&'static str, Vec<usize>, Vec<usize>, Vec<f64>) {
+    match *e {
+        MakeError::Refused(Refusal::TightArc { piece, .. }) => {
+            ("TightArc", vec![piece], vec![], vec![])
+        }
+        MakeError::Refused(Refusal::MitresMeet { piece }) => {
+            ("MitresMeet", vec![piece], vec![], vec![])
+        }
+        MakeError::Refused(Refusal::ShortPiece { piece, .. }) => {
+            ("ShortPiece", vec![piece], vec![], vec![])
+        }
+        MakeError::Refused(Refusal::ArcTurn { piece, .. }) => {
+            ("ArcTurn", vec![piece], vec![], vec![])
+        }
+        MakeError::Refused(Refusal::MitreCrossing { corner, .. }) => {
+            ("MitreCrossing", vec![], vec![corner], vec![])
+        }
+        MakeError::Refused(Refusal::MeetsItself { first, second }) => {
+            ("MeetsItself", vec![], vec![], vec![first, second])
+        }
+        MakeError::Unsupported(Unsupported::CornerWallLost { piece }) => {
+            ("CornerWallLost", vec![piece], vec![], vec![])
+        }
+        MakeError::Unsupported(Unsupported::EndsWallLost { piece }) => {
+            ("EndsWallLost", vec![piece], vec![], vec![])
+        }
+        MakeError::Unsupported(Unsupported::CornerOnArc { corner }) => {
+            ("CornerOnArc", vec![], vec![corner], vec![])
+        }
+        _ => panic!("a refusal this test does not read: {e:?}"),
+    }
+}
+
+/// The point of `path` at its fraction `f`.
+fn point_at(path: &Path, f: f64) -> Point3 {
+    scx_make::frames(path, &[scx_make::Stop::At(f)]).unwrap()[0].at
+}
+
+/// A refusal case: its name, the closed path, the section's loops.
+type RefusalCase = (&'static str, Vec<Piece>, Vec<Vec<Seg>>);
+
+/// PF4039 review item 1: a closed path started inside a piece is swept as from its first
+/// corner, the piece whole; where that sweep is refused, the refusal names the pieces,
+/// corners and fractions of the path as given, as the faces of a built sweep do. Each case
+/// is refused from the corner after the split (the restated path, given as such); started
+/// inside piece `k` of `round`, the refusal is of the same kind and names the same pieces
+/// (either half names the split piece), the same corners (each by the piece it starts) and
+/// the same points of the path: `TightArc` (sectors at 296 and 303 degrees, both ways),
+/// `MeetsItself` (a holed bar round the pentagram) and `MitresMeet` (a holed bar round an
+/// L), from the middle and a third of the way along every piece. Before, the restated path's
+/// numbers came back as they were:
+/// the sector at 296 degrees under the bar `[-4.5, 1.8]`, started in the middle of its arc,
+/// was refused `TightArc` naming piece 2, the line from the origin, where the arc's halves
+/// are pieces 0 and 3.
+#[test]
+fn a_refused_sweep_started_inside_a_piece_names_the_given_pieces() {
+    let bar = |a: f64, b: f64| polygon(&[[a, 0.0], [b, 0.0], [b, 1.0], [a, 1.0]]);
+    let (radius, phi) = (5.0_f64, f64::to_radians(296.0));
+    let start = p3(radius, 0.0, 0.0);
+    let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+    let sector = vec![
+        line(Point3::ORIGIN, start),
+        Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: unit(0.0, -1.0, 0.0),
+            start,
+            angle: phi,
+        },
+        line(end, Point3::ORIGIN),
+    ];
+    let star: Vec<Piece> = (0..5)
+        .map(|k| {
+            let at = |j: usize| {
+                let a = TAU * f64::from(u32::try_from(2 * j).unwrap()) / 5.0;
+                p3(8.0 * fmath::cos(a), 0.0, -8.0 * fmath::sin(a))
+            };
+            line(at(k), at(k + 1))
+        })
+        .collect();
+    let ell: Vec<Piece> = {
+        let c = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 4.0],
+            [4.0, 4.0],
+            [4.0, 10.0],
+            [0.0, 10.0],
+        ];
+        (0..6)
+            .map(|k| {
+                line(
+                    p3(c[k][0], 0.0, c[k][1]),
+                    p3(c[(k + 1) % 6][0], 0.0, c[(k + 1) % 6][1]),
+                )
+            })
+            .collect()
+    };
+    let sector303 = {
+        let phi = f64::to_radians(303.0);
+        let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+        vec![
+            line(Point3::ORIGIN, start),
+            Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: unit(0.0, -1.0, 0.0),
+                start,
+                angle: phi,
+            },
+            line(end, Point3::ORIGIN),
+        ]
+    };
+    let hole = |a: f64, b: f64| polygon(&[[a, 0.25], [a, 0.75], [b, 0.75], [b, 0.25]]);
+    let cases: Vec<RefusalCase> = vec![
+        (
+            "sector 296, bar [-4.5, 1.8]",
+            sector.clone(),
+            vec![bar(-4.5, 1.8)],
+        ),
+        (
+            "sector 296 reversed, bar [-1.8, 4.5]",
+            reversed(&sector),
+            vec![bar(-1.8, 4.5)],
+        ),
+        (
+            "pentagram, holed bar",
+            star,
+            vec![bar(-1.0, 1.0), hole(-0.5, 0.5)],
+        ),
+        (
+            "sector 303, bar [-1.8, 4.5]",
+            sector303,
+            vec![bar(-1.8, 4.5)],
+        ),
+        (
+            "L, holed bar [-3, 3]",
+            ell,
+            vec![bar(-3.0, 3.0), hole(-1.0, 1.0)],
+        ),
+    ];
+    for (name, round, loops) in cases {
+        let n = round.len();
+        for k in 0..n {
+            for f in [0.5, 1.0 / 3.0] {
+                let what = format!("{name}, inside piece {k} at {f:.3}");
+                let mut restated = round.clone();
+                restated.rotate_left(k + 1);
+                let given = started_inside(&round, k, f);
+                let want = refusal(&loops, &at_start(&restated), &restated);
+                let got = refusal(&loops, &at_start(&given), &given);
+                let (wk, wp, wc, wf) = refusal_names(&want);
+                let (gk, gp, gc, gf) = refusal_names(&got);
+                assert_eq!(gk, wk, "{what}: {got:?} vs {want:?}");
+                // each piece by its index in `round`
+                let of_given = |g: usize| if g == 0 || g == n { k } else { (k + g) % n };
+                let of_restated = |q: usize| (k + 1 + q) % n;
+                assert_eq!(
+                    gp.iter().map(|&g| of_given(g)).collect::<Vec<_>>(),
+                    wp.iter().map(|&q| of_restated(q)).collect::<Vec<_>>(),
+                    "{what}: pieces, {got:?} vs {want:?}"
+                );
+                // each corner by the piece of `round` it starts
+                assert_eq!(
+                    gc.iter().map(|&j| (k + 1 + j) % n).collect::<Vec<_>>(),
+                    wc.iter().map(|&c| (k + 2 + c) % n).collect::<Vec<_>>(),
+                    "{what}: corners, {got:?} vs {want:?}"
+                );
+                let (gpath, rpath) = (path(&given), path(&restated));
+                assert_eq!(gf.len(), wf.len(), "{what}");
+                assert!(gf.windows(2).all(|w| w[0] <= w[1]), "{what}: {got:?}");
+                let mut gpts: Vec<Point3> = gf.iter().map(|&x| point_at(&gpath, x)).collect();
+                let mut wpts: Vec<Point3> = wf.iter().map(|&x| point_at(&rpath, x)).collect();
+                // the pair is kept in order along each path, so compare as a set
+                let key = |p: &Point3| (p.x, p.z);
+                gpts.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap());
+                wpts.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap());
+                for (g, w) in gpts.iter().zip(&wpts) {
+                    assert!(g.distance(*w) <= 1e-9, "{what}: fraction at {g:?} vs {w:?}");
+                }
+            }
+        }
+    }
+}
+
+/// PF4040: the sector of PF3954 (radius 5) under a bar mitred at its arc's corners, the bar
+/// `[-1, 4.5]` or `[0, 4.5]` (4.5 on the loop's outside), opened past 285 degrees. The arc's
+/// two leads cross in the gap there, so the boxes took each corner's outer wedge from the
+/// other: main (as the pin) came out short with no warning (239.99 for 254.38 at 296 and
+/// `[-1, 4.5]`), refused `CornerWallLost` at 305 and failed `Seeds` at 296 under `[0, 4.5]`.
+/// Each lead is now swept alone and the arc's run cut by both mitres; the radii's leads keep
+/// their mitre cuts, which reach the other radius's band only past the apex's mitre. The
+/// truth is the mitre-trimmed body (each section point running along its piece's offset from
+/// where it first crosses the corner's mitre plane), 1 high, by scanline integration (to 1e-8;
+/// it gives main's own figures where main builds the mitre, up to 280 degrees): no corner is
+/// unmitred.
+#[test]
+fn a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred() {
+    for (deg, bar, want) in [
+        (285.0_f64, [-1.0, 4.5], 252.973_284),
+        (296.0, [-1.0, 4.5], 254.381_421),
+        (305.0, [-1.0, 4.5], 254.040_537),
+        (290.0, [0.0, 4.5], 221.709_967),
+        (296.0, [0.0, 4.5], 221.639_672),
+        (302.5, [0.0, 4.5], 220.836_759),
+    ] {
+        let (radius, phi) = (5.0_f64, f64::to_radians(deg));
+        let start = p3(radius, 0.0, 0.0);
+        let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+        let sector = vec![
+            line(Point3::ORIGIN, start),
+            Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: unit(0.0, -1.0, 0.0),
+                start,
+                angle: phi,
+            },
+            line(end, Point3::ORIGIN),
+        ];
+        for (round, way, bar) in [
+            (sector.clone(), "forward", bar),
+            (reversed(&sector), "reversed", [-bar[1], -bar[0]]),
+        ] {
+            for s in 0..round.len() {
+                let mut pieces = round.clone();
+                pieces.rotate_left(s);
+                let what = format!("{deg} degrees, {bar:?}, {way}, from piece {s}");
+                let m = sweep(
+                    &region(&[polygon(&[
+                        [bar[0], 0.0],
+                        [bar[1], 0.0],
+                        [bar[1], 1.0],
+                        [bar[0], 1.0],
+                    ])]),
+                    &at_start(&pieces),
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap();
+                let got = measure_to(&m.body, 1e-9).unwrap().volume;
+                assert!((got - want).abs() <= 1e-5, "{what}: volume {got} vs {want}");
+                assert_full(&m.body, &what);
+                let unmitred = m
+                    .faces
+                    .warnings
+                    .iter()
+                    .filter(|x| matches!(x.kind, WarningKind::CornerNotMitred { .. }))
+                    .count();
+                assert_eq!(unmitred, 0, "{what}");
+            }
+        }
+    }
+}
+
+/// PF4040 fix round (mitre-arc-fix-1): the leads of a run past defined mitres may reach each
+/// other's padded part while the boxes take nothing of the body: the sector at 280 degrees
+/// under `[-1, 4.5]` (4.5 on the loop's outside), and at 270 degrees under the wide bar
+/// `[0, 8]`. There the run keeps main's boxes, as main builds it, from every start: each
+/// piece's start, the middle of each piece and a quarter along the first line, both ways.
+/// The first PF4040 route swept those leads alone too, 22% dearer at 280 degrees and, at
+/// 270 degrees under `[0, 8]` started inside a radius, refused `MitresMeet` where main built
+/// the truth. The truth is the mitre-trimmed body, 1 high, by scanline integration (to 1e-8),
+/// as in `a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred`.
+#[test]
+fn a_bar_round_a_sector_whose_boxes_take_no_lead_keeps_the_boxes_from_any_start() {
+    for (deg, bar, want) in [
+        (280.0_f64, [-1.0, 4.5], 251.879_352),
+        (270.0, [0.0, 8.0], 483.292_013),
+    ] {
+        let (radius, phi) = (5.0_f64, f64::to_radians(deg));
+        let start = p3(radius, 0.0, 0.0);
+        let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+        let sector = vec![
+            line(Point3::ORIGIN, start),
+            Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: unit(0.0, -1.0, 0.0),
+                start,
+                angle: phi,
+            },
+            line(end, Point3::ORIGIN),
+        ];
+        for (round, way, bar) in [
+            (sector.clone(), "forward", bar),
+            (reversed(&sector), "reversed", [-bar[1], -bar[0]]),
+        ] {
+            let mut starts: Vec<(String, Vec<Piece>)> = (0..round.len())
+                .map(|s| {
+                    let mut p = round.clone();
+                    p.rotate_left(s);
+                    (format!("from piece {s}"), p)
+                })
+                .collect();
+            for (k, f) in [(0, 0.5), (1, 0.5), (2, 0.5), (0, 0.25)] {
+                starts.push((
+                    format!("inside piece {k} at {f}"),
+                    started_inside(&round, k, f),
+                ));
+            }
+            for (from, pieces) in starts {
+                let what = format!("{deg} degrees, {bar:?}, {way}, {from}");
+                let m = sweep(
+                    &region(&[polygon(&[
+                        [bar[0], 0.0],
+                        [bar[1], 0.0],
+                        [bar[1], 1.0],
+                        [bar[0], 1.0],
+                    ])]),
+                    &at_start(&pieces),
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap();
+                let got = measure_to(&m.body, 1e-9).unwrap().volume;
+                assert!((got - want).abs() <= 1e-5, "{what}: volume {got} vs {want}");
+                assert_full(&m.body, &what);
+                assert!(
+                    m.faces.warnings.is_empty(),
+                    "{what}: {:?}",
+                    m.faces.warnings
+                );
             }
         }
     }

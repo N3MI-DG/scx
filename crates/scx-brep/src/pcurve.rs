@@ -71,9 +71,9 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, Definition, GapError, GapRoute, PcurveAim, PcurveError, PcurveFitError, Pole,
-    Short, Standing, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_gap_route,
-    pcurve_gap_under, pcurve_of_projection, pcurve_seen_gap, pcurve_standing, ruling_past_apex,
-    spline_off_plane, spline_pcurve, standing_of,
+    Short, Standing, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_edge_gap_then,
+    pcurve_gap_route, pcurve_gap_under, pcurve_of_projection, pcurve_seen_gap, pcurve_standing,
+    ruling_past_apex, spline_off_plane, spline_pcurve, standing_of,
 };
 
 use crate::check::jumps;
@@ -979,10 +979,17 @@ impl Draft {
                                         re,
                                     )?,
                                 },
-                                // On it at the samples: a spline may leave it between them.
-                                Standing::Exact if bound.is_none() && proof.is_none() => {
-                                    between_bound(edge, surface, &pc, curve, interval, zone, re)?
-                                }
+                                // On it at the samples: a spline may leave it between them,
+                                // as far as a certified record of the same pcurve says, else
+                                // searched (row PF4157: a mirrored sweep's walls rewritten
+                                // whole for one shared rim piece).
+                                Standing::Exact if bound.is_none() && proof.is_none() => match held
+                                {
+                                    Some(r) => Some(r),
+                                    None => between_bound(
+                                        edge, surface, &pc, curve, interval, zone, re,
+                                    )?,
+                                },
                                 _ => bound,
                             };
                             (pc, false, bound, proof)
@@ -1972,12 +1979,21 @@ fn standing_off(
     let work = gap_work(pc, curve);
     let spline = matches!(curve, Curve::Nurbs(_))
         || matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
+    let read = |got: Result<Bracket, GapError>| match got {
+        Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => Ok(gap),
+        Err(cause) => Err(PcurveWriteError::Gap { edge, cause }),
+    };
     let search = |aim| {
         let (mut budget, stop) = (Budget::new(work), Stop::new());
-        match pcurve_edge_gap(surface, pc, curve, &interval, aim, &mut budget, &stop) {
-            Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => Ok(gap),
-            Err(cause) => Err(PcurveWriteError::Gap { edge, cause }),
-        }
+        read(pcurve_edge_gap(
+            surface,
+            pc,
+            curve,
+            &interval,
+            aim,
+            &mut budget,
+            &stop,
+        ))
     };
     let fine = zone / 64.0;
     // A surface held by its definition is read through its net, so no bracket of its gap is
@@ -2009,21 +2025,59 @@ fn standing_off(
             Err(PcurveWriteError::PastReach { edge, gap })
         };
     }
-    let mut gap = search(if spline {
-        Aim::Against(zone)
-    } else {
-        Aim::Width(zone / 1024.0)
-    })?;
-    if spline && gap.width() > fine {
-        // perf: a second search of a spline's gap, to `fine`, wherever the first left a bracket
-        // wider than that (PF2795; it was run only where the first straddled the reach).
-        let narrow = search(Aim::Width(fine))?;
-        if let Some(both) = Bracket::new(
+    if !spline {
+        let gap = search(Aim::Width(zone / 1024.0))?;
+        return if gap.upper() <= zone || (gap.lower() <= re && gap.width() <= fine) {
+            Ok(Length::from_mm(gap.upper()))
+        } else {
+            Err(PcurveWriteError::PastReach { edge, gap })
+        };
+    }
+    // perf: a second search of a spline's gap, to `fine`, wherever the first left a bracket
+    // wider than that (PF2795; it was run only where the first straddled the reach). Read by
+    // the definition's formula, the first search is carried on to `fine`, not started again
+    // (row PF4074): on one budget of `work`, as the second search alone had, it ends where
+    // that one ends. A first search short of its aim is followed by a fresh second, as before.
+    let wide = |g: Bracket| g.width() > fine;
+    let (mut gap, narrow) = {
+        let (mut budget, stop) = (Budget::new(work), Stop::new());
+        let both = (Aim::Against(zone), Aim::Width(fine));
+        let once = pcurve_edge_gap_then(
+            surface,
+            pc,
+            curve,
+            &interval,
+            both,
+            wide,
+            &mut budget,
+            &stop,
+        );
+        if let Some((first, then)) = once {
+            let carried = first.is_ok();
+            let gap = read(first)?;
+            let narrow = match then {
+                Some(t) => Some(read(t)?),
+                None if !carried && wide(gap) => Some(search(Aim::Width(fine))?),
+                None => None,
+            };
+            (gap, narrow)
+        } else {
+            let gap = search(Aim::Against(zone))?;
+            let narrow = if wide(gap) {
+                Some(search(Aim::Width(fine))?)
+            } else {
+                None
+            };
+            (gap, narrow)
+        }
+    };
+    if let Some(narrow) = narrow
+        && let Some(both) = Bracket::new(
             gap.lower().max(narrow.lower()),
             gap.upper().min(narrow.upper()),
-        ) {
-            gap = both;
-        }
+        )
+    {
+        gap = both;
     }
     if gap.upper() <= zone || (gap.lower() <= re && gap.width() <= fine) {
         Ok(Length::from_mm(gap.upper()))
