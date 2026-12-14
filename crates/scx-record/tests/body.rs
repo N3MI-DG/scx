@@ -398,6 +398,7 @@ fn with_removed(base: &Brep) -> Brep {
         (Removal::Opened, 16.0, 1.6e-4),
         (Removal::Closed, 25.000_000_000_000_004, 2.5e-4),
         (Removal::Collapsed, 0.0, 3.0e-9),
+        (Removal::Rounded, 0.75, 0.0),
         (Removal::Opened, 0.5, -0.0),
     ] {
         d.note_removed(Removed { how, area, bound });
@@ -411,16 +412,16 @@ fn with_removed(base: &Brep) -> Brep {
 fn removed_features_round_trip_in_order() {
     for kind in [Kind::Block, Kind::Cylinder, Kind::Holed] {
         let b = with_removed(&body(kind, 2, 1));
-        assert_eq!(b.removed().len(), 4);
+        assert_eq!(b.removed().len(), 5);
         round_trip(&b, kind.name());
         let back = dec(&encode(&b).unwrap()).unwrap();
         assert_eq!(back.removed(), b.removed(), "{}", kind.name());
-        assert_eq!(back.removed()[3].bound.to_bits(), (-0.0f64).to_bits());
+        assert_eq!(back.removed()[4].bound.to_bits(), (-0.0f64).to_bits());
         let text = write_text(&b).unwrap();
         assert!(
             text.ends_with(
-                "\n4\nopened 16 0.00016\nclosed 25.000000000000004 0.00025\n\
-                 collapsed 0 0.000000003\nopened 0.5 -0\n"
+                "\n5\nopened 16 0.00016\nclosed 25.000000000000004 0.00025\n\
+                 collapsed 0 0.000000003\nrounded 0.75 0\nopened 0.5 -0\n"
             ),
             "{text}"
         );
@@ -485,19 +486,19 @@ fn a_removed_feature_that_bounds_nothing_is_refused() {
     // The last record: tag, area, bound (1 + 8 + 8 bytes).
     let tag = bytes.len() - 17;
     let mut x = bytes.clone();
-    x[tag] = 3;
+    x[tag] = 4;
     assert_eq!(
         dec(&x).unwrap_err().cause,
         ReadCause::BadTag {
             record: "removal",
-            found: 3
+            found: 4
         }
     );
     let mut x = bytes.clone();
     x[tag + 1..tag + 9].copy_from_slice(&f64::NAN.to_le_bytes());
     assert_eq!(dec(&x).unwrap_err().cause, ReadCause::NonFinite);
-    let list = bytes.len() - 4 * 17 - 4;
-    assert_eq!(bytes[list..list + 4], 4u32.to_le_bytes());
+    let list = bytes.len() - 5 * 17 - 4;
+    assert_eq!(bytes[list..list + 4], 5u32.to_le_bytes());
     for len in list..bytes.len() {
         assert!(dec(&bytes[..len]).is_err(), "truncated at {len}");
     }

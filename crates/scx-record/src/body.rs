@@ -157,6 +157,7 @@ tags! {
         Opened = 0, "opened";
         Closed = 1, "closed";
         Collapsed = 2, "collapsed";
+        Rounded = 3, "rounded";
     }
 }
 
@@ -271,6 +272,7 @@ fn put_removed<S: Sink>(w: &mut S, r: &Removed) -> Result<(), WriteError> {
         Removal::Opened => RemovalKind::Opened,
         Removal::Closed => RemovalKind::Closed,
         Removal::Collapsed => RemovalKind::Collapsed,
+        Removal::Rounded => RemovalKind::Rounded,
         // A way out added to `scx-brep` after this format.
         _ => {
             return Err(WriteError::new(
@@ -594,6 +596,7 @@ fn take_removed<R: Source>(r: &mut R) -> Result<Removed, ReadError> {
         RemovalKind::Opened => Removal::Opened,
         RemovalKind::Closed => Removal::Closed,
         RemovalKind::Collapsed => Removal::Collapsed,
+        RemovalKind::Rounded => Removal::Rounded,
     };
     let at = r.at();
     let (area, bound) = (r.f64()?, r.f64()?);

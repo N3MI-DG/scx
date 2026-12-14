@@ -136,7 +136,8 @@ pub struct Mass {
     /// The most, in mm³, that [`Mass::volume`] may stand from the exact body's volume
     /// because operations left out features thinner than the resolution: the sum of
     /// `Removed::bound` over `Brep::removed` (12-10 sub-resolution ruling (d), PF2791).
-    /// Zero for a body nothing was left out of. It is separate from [`Mass::error`], the
+    /// Zero for a body nothing was left out of; a flat a round took whole
+    /// (`Removal::Rounded`) adds nothing, its result being exact. It is separate from [`Mass::error`], the
     /// integration's own error: the exact volume lies within `error.volume + removed` of
     /// `volume`. It bounds the volume only; the moments are not widened.
     pub removed: f64,

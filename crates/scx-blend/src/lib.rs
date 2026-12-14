@@ -104,6 +104,7 @@ mod fill;
 mod fill_past_rim;
 mod fit;
 mod flat;
+mod flat_corner;
 mod foot;
 mod free_cap;
 mod geom;
