@@ -115049,3 +115049,113 @@ Call 24 is now within SolidCraft's 5 s budget, but it still costs 7.3x the pin. 
 - Extended: `basis::tests::small_scratch_is_full_scratch_bit_for_bit` now covers degrees 8-15
   against the full table.
 - No test removed.
+
+## PF3997 as built (12-06, weld-pole-3): a weld through or beside a ball's pole builds one solid
+
+PF3970 held as two solids at the point every union whose weld circle passes a ball's pole
+within the pole zone (the resolution's zone and the reach, 2e-5); the pin builds one solid
+there, valid at the exact volume, on all 540 nearpole unions. Weld-pole-1 found that cutting
+the circle at the pole welds R 5 and R 20, but the arcs ending at the pole then fail the
+body's `pole_check` (`DogLeg`): the circle stands off the ball by the weld's gap, so it is
+`NotOnSurface` and its pcurve is a projection or a fit of the chart's uv, whose `u` turns by
+up to a quarter turn over the last few micrometres before the pole, while the check holds
+every sample within `tol` (the use's bound and its edge's reach) of the pole to the end's
+`u` within `tol / R`. The check is right: a pcurve whose `u` turns there runs along the
+pole's line in uv (a dog-leg), which the pin's control-polygon test reads the same way at its
+end segments. It is unchanged; the pcurve is made to reach the pole along one meridian.
+
+Fix:
+- `scx-surface` `fit_pcurve` (`UvSource`): an end on the axis (within `HOLD` = 3 aims of
+  it, the check's reach: bound, edge accuracy, the lift's own distance off the curve) holds
+  one `u` over its pole stretch (the curve within that distance of the axis, `pole_stretch`:
+  dense samples then a fixed number of halvings), the chart's `u` where the stretch begins.
+  The stretch is fitted as its own piece (a corner kink), so a span never mixes held and
+  chart `u`. Holding `u` moves the lift of a point `rho` off the axis by the chord
+  `2 rho sin(phi / 2)`, up to `sqrt(2)` times the distance the curve passes the pole at;
+  where the end itself stands off the axis past the approximation (a weld circle cut beside
+  the pole, 5e-6 off), `v` on the stretch is taken to the held meridian's foot
+  (`Meridian`: `v' = v_pole + (v - v_pole) cos(phi)`), which stands `rho sin(phi)` off,
+  within the aim. Without it the fit's knots collapsed toward the end (111 s, Missed). The
+  old `limit_u` (the tangent's azimuth at the pole) is gone: the held `u` is the chart's at
+  the stretch's far end, within the turn of the chord over the stretch of the tangent's.
+- `scx-brep` `pcurve`: where a curve ends within the use's reach of a pole, an exact or
+  projected chart form that the check reads as a dog-leg there (`check::dog_legs`: the
+  check's own samples and rule, `pole_check` with no pass zone) is not taken
+  (`NoClosedForm` in `item`; `None` from `Fitter::certified`, before the form is kept for
+  the edge), so the use is fitted.
+- `scx-boolean` `faceface`: the circle is cut at the pole's foot (`weld_seams` pole marks,
+  `Cuts::at` within the pole zone; a seam crossing within the zone of a pole the seam ends
+  at is that pole's), and `pole_points` is not run on a weld; `classify::welded` does not
+  flood across a collapsed edge (pieces meeting at a pole only touch).
+- `scx-boolean` `weld::passes_pole` (the PF3970 hold) now holds only where the band cannot
+  pass: (a) the pole inside the circle as the ball's centre sees it, nearer the axis than
+  the rim's foot on the pole's sphere (`r R / hypot(k, r)`, past rounding; `rho < r` alone
+  read a pole on the rim's foot as inside, the circle being off the ball by the gap), or
+  (b) the circle crossing the face's seam within the zone of the pole while its cut stands
+  past the pole's coincidence. Held -> built is a widening: fresh review asked.
+
+Nearpole probe (540 unions: radii 0.5, 5, 20; overlaps 1e-6, 5e-6; p 0.5 to 1.01; five
+azimuths; both orders; one solid = Full clean at the closed-form volume within the bound,
+held = two solids meeting at the point, named and recorded; pin: its probe, check valid,
+exact volume):
+
+| p | main | tip | pin |
+|---|---|---|---|
+| 0.5, 0.9 | one 120 | one 120 | one 120 |
+| 0.99 | one 48, one undecided 12 | one 48, one undecided 12 | one 60 |
+| 0.999 | held 60 | held 60 | one 60 |
+| 0.9999 | held 60 | held 60 | one 60 |
+| 1 | held 60 | one 60 | one 60 |
+| 1.0001 | held 60 | one 60 | one 60 |
+| 1.001 | held 48, one 12 | held 14, one 46 | one 60 |
+| 1.01 | one 48, one undecided 12 | one 48, one undecided 12 | one 60 |
+
+Held -> one solid: 154; clean to worse: 0; the 1080 subtract and intersect lines and the
+graze, turned, block and clipped probes (1410 unions) unchanged. Still held (the hold's
+two rules): p 0.999 and 0.9999, the pole inside the circle (120); at 1.001, the seam crossed
+within the zone with the cut past the pole's coincidence: R 20 at azimuth 0 and pi, R 5 at
+overlap 5e-6 at 0, pi/4 and pi (14). With the hold off (a probe toggle, not in the branch), 52 of the 120 inside-the-pole unions
+build one clean solid and the rest fail: the band's flood runs from the cap's piece out along
+the seam between the pole and the crossing (ThinnerThanResolution; order-dependent, so a
+real bug of the flood, not of the geometry), `RadialOrder` undecided (R 5 and R 20 at
+0.999, psi 0 and pi), `Defect(Build)` (R 20, 0.999, pi/4) and `Unsupported(LoopSense)` (R
+20, 0.999, 3pi/2); the 14 seam cases fail ThinnerThanResolution. The rule cannot yet tell
+the 52 from the rest, so all 120 stay held. PF4085 (S) follows up the 120, the 14 seam
+cases and these blockers. The 24 undecided at 0.99 and 1.01 pi/4 (past the zone; main too) are
+unchanged.
+
+Cost (instructions:u, whole test process with the Full check after the union, test
+profile, one pinned core, best of 3, one host; main is 52f796a0c5, the branch rebased on
+it; pin: its probe process, release, one union a process, both core types summed):
+
+| case (R, o, p, psi) | main | branch | pin |
+|---|---|---|---|
+| 5, 1e-6, 1, 0 | 18.9M, held | 183.4M, one solid | 3.76e9, one solid |
+| 0.5, 1e-6, 1, pi/4 | 16.2M, held | 181.4M, one solid | 3.21e9, one solid |
+| 20, 1e-6, 1, 0 | 18.9M, held | 220.9M, one solid | 3.93e9, one solid |
+| 20, 1e-6, 1.001, pi/2 | 481.3M, one solid | 486.0M, one solid (+1.0%) | 3.22e9, one solid |
+| 5, 1e-6, 0.99, 0 (past the zone) | 516.2M, one solid | 522.0M, one solid (+1.1%) | 3.76e9, one solid |
+| 5, 1e-6, 0.999, 0 | 19.0M, held | 22.9M, held | 3.76e9, one solid |
+| load only | 1.5M | 2.5M | 0.17e9 |
+
+The built cases cost what a weld costs (the hold was cheap because it built nothing). On a
+weld not at a pole the branch adds about 1%, of which the load-only process accounts for
+1M. A first cut ran the dog-leg test at both of a sphere's poles, where at the far one
+`pole_pass` searched its 256 pieces (+38% at 0.99); `dog_legs` now asks only about a pole
+an end lifts within `tol` of.
+
+Tests: `scx-surface` `pole_stretch` (new: an arc ending at a pole at three tilts holds one
+`u` within 1e-12 over its stretch, at samples halving toward the pole; an arc of a weld
+circle cut 5e-6 beside a pole fits within the aim with `u` held near the pole, where the
+chart's own uv swung through a quarter turn and the fit never ended);
+`fit_pcurve::tests::a_circle_through_a_sphere_pole_fits_each_side` now reads the held `u`
+against the tangent's azimuth within the turn of the chord over the stretch (it read the
+tangent's azimuth to 1e-9); `scx-boolean` `thin_lens`
+`a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch` expects one clean solid at 1
+and at 1.001 except the 14 seam cases (held), held at 0.999, and the merged-seam cases
+(R 0.5 and 5 at 1e-6, psi 0 and pi) welded with the collapsed piece named. No test removed.
+
+Check lines: sampled: none. retries: none. slow-downs: about 1% on a weld of two balls
+not at a pole (two lifts per pole per use written; 1M of it in the load-only process);
+held cases +3.9M (+20% of a 19M process: the pole marks and seam crossings read before the
+hold). pin-shape: none. solidcore bugs: none.
