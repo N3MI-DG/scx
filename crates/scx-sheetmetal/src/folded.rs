@@ -9,10 +9,14 @@
 //! surface's natural normal, so a folded face reverses them and is used against that normal. A
 //! plane's flat lies on one frame in space ([`flat_frame`]). On a cylinder a flat line folds to
 //! a ruling when its angle span is within the tolerance, and to a parallel when its height span
-//! is; any other line is a helix, an arc is not a circle of the surface, and both belong to the
-//! certified fold, which this refuses ([`FoldRefusal::NoExactImage`]). A developable's offset
-//! has the same rulings, so the fold at a depth is the same construction on the coaxial
-//! cylinder.
+//! is; any other line folds to a helix. The fold of a cylinder's chart is the bend about the
+//! cylinder's axis whose neutral layer is the chart's ([`ChartBend`]): a chart point lies in
+//! the bend's frame in the plane at the folded radius, and the bend takes it to its lift. A
+//! slanted line's image is the bend's helix (`scx_surface::Bend::helix_image`), whose edge is
+//! the bend's certified fit of it within half the tolerance (`VolumeMap::image_curve`); a body
+//! folded whole is the bend of the flat sheet (`crate::fold_region`). An arc is not a circle of
+//! the surface and is refused here ([`FoldRefusal::NoExactImage`]). A developable's offset has
+//! the same rulings, so the fold at a depth is the same construction on the coaxial cylinder.
 //!
 //! | pin (`develop/fold.rs`) | here |
 //! |---|---|
@@ -30,19 +34,21 @@
 //! H. Pottmann, J. Wallner, *Computational Line Geometry* (2001), §6.1; N. J. Higham,
 //! *Accuracy and Stability of Numerical Algorithms* (2002), §3.1 (`γ_n`).
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 use core::fmt;
 
 use scx_curve::{Circle, Curve, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::motion2::Rigid2;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
-use scx_surface::{Cylinder, Surface};
+use scx_surface::{Bend, CurveImage, CurveNot, Cylinder, Surface, VolumeMap};
 
 use crate::face_chart::{ChartRefusal, FaceChart};
 
@@ -113,6 +119,8 @@ pub enum FoldRefusal {
     EdgeNoLength,
     /// The chart refused.
     Chart(ChartRefusal),
+    /// The helix a slanted line folds to is not fitted within half the tolerance.
+    Helix(CurveNot),
 }
 
 impl fmt::Display for FoldRefusal {
@@ -132,6 +140,7 @@ impl fmt::Display for FoldRefusal {
             } => write!(f, "loop {loop_index} opens {gap} before edge {edge}"),
             Self::EdgeNoLength => f.write_str("an edge has no length"),
             Self::Chart(c) => write!(f, "{c}"),
+            Self::Helix(c) => write!(f, "the helix of a slanted line is not fitted: {c:?}"),
         }
     }
 }
@@ -152,8 +161,85 @@ impl From<ChartRefusal> for FoldRefusal {
 }
 
 /// `R`: the mirror `(x, y) -> (x, -y)` when `mirrored`.
-fn mirror(p: Point2, mirrored: bool) -> Point2 {
+pub(crate) fn mirror(p: Point2, mirrored: bool) -> Point2 {
     if mirrored { Point2::new(p.x, -p.y) } else { p }
+}
+
+/// The fold of a cylinder's chart onto the coaxial cylinder of radius `r_at`, as a volume
+/// map: the bend about the cylinder's axis whose neutral layer is the chart's (at `neutral`
+/// from the axis), its frame's x at the chart angle `mid`. A chart point `(x, y)` (angle
+/// `x / neutral`, height `y` along the axis times the cylinder's sense) lies in the bend's
+/// frame at `(r_at, x - neutral mid, sense y)`, and the bend takes it to the cylinder point
+/// at that angle and height: [`fold_point`]'s lift. The bend is one to one where
+/// `|x / neutral - mid| <= pi`.
+pub(crate) struct ChartBend {
+    /// The bend.
+    pub(crate) map: VolumeMap,
+    frame: Frame,
+    sense: f64,
+    neutral: f64,
+    r_at: f64,
+    mid: f64,
+}
+
+impl ChartBend {
+    /// The fold of `cylinder`'s chart of neutral radius `neutral` onto radius `r_at`, about the
+    /// chart angle `mid`.
+    ///
+    /// # Errors
+    /// [`FoldRefusal::NeutralRadius`] for a radius not above 0; [`FoldRefusal::NotFinite`] for
+    /// an angle that gives no frame.
+    pub(crate) fn new(
+        cylinder: &Cylinder,
+        neutral: f64,
+        r_at: f64,
+        mid: f64,
+    ) -> Result<Self, FoldRefusal> {
+        if r_at.is_nan() || r_at <= 0.0 {
+            return Err(FoldRefusal::NeutralRadius { radius: r_at });
+        }
+        let f = cylinder.frame();
+        let (s, c) = fmath::sin_cos(mid);
+        let x = f.x().as_vec() * c + f.y().as_vec() * s;
+        let frame = Frame::new(f.origin(), f.z().as_vec(), x).ok_or(FoldRefusal::NotFinite)?;
+        let bend = Bend::new(frame, Length::from_mm(neutral))
+            .map_err(|_| FoldRefusal::NeutralRadius { radius: neutral })?;
+        Ok(Self {
+            map: VolumeMap::Bend(bend),
+            frame,
+            sense: cylinder.sense().sign(),
+            neutral,
+            r_at,
+            mid,
+        })
+    }
+
+    /// The chart angle a bend about the chart angles `[lo, hi]` turns its frame's x to: none
+    /// where they lie within half a turn of the cylinder's own x, so the folded cylinder keeps
+    /// the laid one's frame; else their middle, which carries any span under a whole turn
+    /// within the bend's domain.
+    pub(crate) fn mid_for(lo: f64, hi: f64) -> f64 {
+        if -PI <= lo && hi <= PI {
+            0.0
+        } else {
+            0.5 * (lo + hi)
+        }
+    }
+
+    /// The point of the bend's frame that chart point `c` lies at.
+    pub(crate) fn local(&self, c: Point2) -> Point3 {
+        let f = &self.frame;
+        f.origin()
+            + f.x().as_vec() * self.r_at
+            + f.y().as_vec() * (c.x - self.neutral * self.mid)
+            + f.z().as_vec() * (self.sense * c.y)
+    }
+
+    /// The direction of the bend's frame that chart direction `d` runs along.
+    pub(crate) fn along(&self, d: Vec2) -> Vec3 {
+        let f = &self.frame;
+        f.y().as_vec() * d.x + f.z().as_vec() * (self.sense * d.y)
+    }
 }
 
 /// The point of the surface `at` along its natural normal that the flat point `p` of `chart`,
@@ -201,16 +287,18 @@ pub fn flat_frame(
 
 /// The loops of a flat region (outer counter-clockwise in the flat) on a cylinder chart, placed
 /// by `placement` and `mirrored` or not, folded onto the cylinder at depth `at`: each edge a
-/// ruling or a parallel within half the `tolerance` (the convention of an exact pcurve), and
-/// each join within half of it in space.
+/// ruling or a parallel within half the `tolerance` (the convention of an exact pcurve), or
+/// else the bend's certified fit of its helix within half of it ([`ChartBend`]), and each join
+/// within half of it in space.
 ///
 /// # Errors
 /// [`FoldRefusal::NotFinite`], [`FoldRefusal::NoLoops`], [`FoldRefusal::NeutralRadius`],
 /// [`FoldRefusal::VertexGap`], [`FoldRefusal::EdgeNoLength`]; [`FoldRefusal::NoExactImage`]
-/// for a surface that is no cylinder, a segment that is no line, a line that is neither ruling
-/// nor parallel, or a region round the whole cylinder. A mirrored loop's edges are counted in
-/// its reversed order.
-#[allow(clippy::too_many_lines)] // one construction, kept whole as the pin's
+/// for a surface that is no cylinder, a segment that is no line, or a region round the whole
+/// cylinder; [`FoldRefusal::Helix`] where a helix's fit does not come within half the
+/// tolerance (its budget or stop among them). A mirrored loop's edges are counted in its
+/// reversed order.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // one construction, kept whole as the pin's
 pub fn fold_face(
     chart: &FaceChart,
     placement: &Rigid2,
@@ -218,6 +306,8 @@ pub fn fold_face(
     loops: &[Vec<Segment>],
     at: f64,
     tolerance: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<FoldedFace, FoldRefusal> {
     if !(at.is_finite() && tolerance.is_finite() && tolerance > 0.0) {
         return Err(FoldRefusal::NotFinite);
@@ -341,6 +431,27 @@ pub fn fold_face(
                     forward,
                     bound: dv.abs() * g,
                 }
+            } else if du.abs() < TAU {
+                let mid = ChartBend::mid_for(ua.min(ub), ua.max(ub));
+                let fold = ChartBend::new(cylinder, neutral, r_at, mid)?;
+                let line = Line::through(fold.local(a), fold.local(b))
+                    .map_err(|_| FoldRefusal::EdgeNoLength)?;
+                let span = Extent1d::new(0.0, 1.0).ok_or(FoldRefusal::NotFinite)?;
+                let fit = match fold
+                    .map
+                    .image_curve(&Curve::Line(line), span, half, budget, stop)
+                {
+                    Ok(CurveImage::Fitted(fit)) => fit,
+                    Ok(_) => return Err(FoldRefusal::NoExactImage),
+                    Err(e) => return Err(FoldRefusal::Helix(e)),
+                };
+                FoldedEdge {
+                    curve: fit.curve,
+                    interval: [fit.over.min(), fit.over.max()],
+                    vertices: [s, e],
+                    forward: true,
+                    bound: fit.bound,
+                }
             } else {
                 return Err(FoldRefusal::NoExactImage);
             };
@@ -366,8 +477,7 @@ pub fn fold_face(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::f64::consts::FRAC_PI_2;
-    use scx_num::vector3d::Vec3;
+    use core::f64::consts::{FRAC_PI_2, PI};
     use scx_surface::Plane;
 
     /// The pin's bend: a cylinder of radius 5 about the axis through (0, 20, 5) along -y, its
@@ -409,6 +519,8 @@ mod tests {
             &[rect(5.5 * FRAC_PI_2, 20.0)],
             at,
             1e-6,
+            &mut Budget::unlimited(),
+            &Stop::new(),
         )
     }
 
@@ -479,7 +591,7 @@ mod tests {
     #[test]
     fn a_placed_flat_folds_where_its_placement_puts_it() {
         let chart = FaceChart::of(&bend(), 0.5).unwrap();
-        let pl = Rigid2::IDENTITY.shifted(scx_num::vector2d::Vec2::new(30.0, 0.0));
+        let pl = Rigid2::IDENTITY.shifted(Vec2::new(30.0, 0.0));
         let l: Vec<Segment> = rect(5.5 * FRAC_PI_2, 20.0)
             .iter()
             .map(|s| match *s {
@@ -490,7 +602,17 @@ mod tests {
                 _ => unreachable!(),
             })
             .collect();
-        let f = fold_face(&chart, &pl, false, &[l], 0.0, 1e-6).unwrap();
+        let f = fold_face(
+            &chart,
+            &pl,
+            false,
+            &[l],
+            0.0,
+            1e-6,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         let want = [
             [0.0, 20.0, 0.0],
             [5.0, 20.0, 5.0],
@@ -504,33 +626,103 @@ mod tests {
         assert!(near(p, [0.0, 20.0, 0.0]));
     }
 
-    /// A slanted line, an arc and a plane chart are the certified fold's, refused here.
+    /// A slanted line across half the bend (angle pi, rise 12 on the neutral radius 5.5)
+    /// folds at depths 0, 0.5 and 1 to the helix of radius `5 + at` about the bend's axis,
+    /// `o + z 12 t + (x cos(pi (1 - t)) + y sin(pi (1 - t))) (5 + at)`: the edge is a certified
+    /// fit within half the tolerance of it, its ends the triangle's corners.
     #[test]
-    fn a_slanted_line_and_an_arc_are_the_certified_folds() {
+    fn a_slanted_line_folds_to_its_helix_within_half_the_tolerance() {
         let chart = FaceChart::of(&bend(), 0.5).unwrap();
-        let w = 5.5 * FRAC_PI_2;
+        let Surface::Cylinder(c) = bend() else {
+            unreachable!()
+        };
+        let (o, x, y, z) = (
+            c.frame().origin(),
+            c.frame().x().as_vec(),
+            c.frame().y().as_vec(),
+            c.frame().z().as_vec(),
+        );
+        let w = 5.5 * PI;
         let line = |a: (f64, f64), b: (f64, f64)| Segment::Line {
             start: Point2::new(a.0, a.1),
             end: Point2::new(b.0, b.1),
         };
         let tri = vec![
             line((0.0, 0.0), (w, 0.0)),
-            line((w, 0.0), (0.0, 20.0)),
-            line((0.0, 20.0), (0.0, 0.0)),
+            line((w, 0.0), (0.0, 12.0)),
+            line((0.0, 12.0), (0.0, 0.0)),
         ];
+        let tol = 1e-6;
+        for at in [0.0, 0.5, 1.0] {
+            let r = 5.0 + at;
+            let helix = |t: f64| {
+                let (sn, cs) = fmath::sin_cos(PI * (1.0 - t));
+                o + z * (12.0 * t) + (x * cs + y * sn) * r
+            };
+            let f = fold_face(
+                &chart,
+                &Rigid2::IDENTITY,
+                false,
+                core::slice::from_ref(&tri),
+                at,
+                tol,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(matches!(f.edges[0].curve, Curve::Circle(_)));
+            assert!(matches!(f.edges[2].curve, Curve::Line(_)));
+            let e = &f.edges[1];
+            assert!(matches!(e.curve, Curve::Nurbs(_)), "{:?}", e.curve);
+            assert!(e.bound <= tol / 2.0, "at {at}: {}", e.bound);
+            assert_eq!(e.interval, [0.0, 1.0]);
+            // the closed form's own rounding, for a point of size 25
+            let slack = 1e-13;
+            for k in 0..=1000 {
+                let t = f64::from(k) / 1000.0;
+                let off = e.curve.point(t).distance(helix(t));
+                assert!(
+                    off <= e.bound + slack,
+                    "at {at}, t {t}: {off} > {}",
+                    e.bound
+                );
+            }
+            assert!(f.vertices[1].distance(helix(0.0)) <= slack);
+            assert!(f.vertices[2].distance(helix(1.0)) <= slack);
+        }
+    }
+
+    /// An arc and a plane chart are not folded here.
+    #[test]
+    fn an_arc_and_a_plane_chart_are_refused() {
+        let chart = FaceChart::of(&bend(), 0.5).unwrap();
         let id = Rigid2::IDENTITY;
-        assert_eq!(
-            fold_face(&chart, &id, false, &[tri], 0.0, 1e-6),
-            Err(FoldRefusal::NoExactImage)
-        );
         let circle = Segment::circle(Point2::ORIGIN, 1.0, Sense::Forward);
         assert_eq!(
-            fold_face(&chart, &id, false, &[vec![circle]], 0.0, 1e-6),
+            fold_face(
+                &chart,
+                &id,
+                false,
+                &[vec![circle]],
+                0.0,
+                1e-6,
+                &mut Budget::unlimited(),
+                &Stop::new()
+            ),
             Err(FoldRefusal::NoExactImage)
         );
         let pc = FaceChart::of(&Surface::Plane(Plane::new(Frame::WORLD)), 0.0).unwrap();
         assert_eq!(
-            fold_face(&pc, &id, false, &[rect(1.0, 1.0)], 0.0, 1e-6),
+            fold_face(
+                &pc,
+                &id,
+                false,
+                &[rect(1.0, 1.0)],
+                0.0,
+                1e-6,
+                &mut Budget::unlimited(),
+                &Stop::new()
+            ),
             Err(FoldRefusal::NoExactImage)
         );
     }
@@ -549,7 +741,7 @@ mod tests {
         assert!(near(f.origin(), [1.5, 2.0, 3.0]));
         assert!(near(f.x().to_point(), [0.0, 1.0, 0.0]));
         assert!(near(f.y().to_point(), [0.0, 0.0, 1.0]));
-        let turned = Rigid2::new(FRAC_PI_2, scx_num::vector2d::Vec2::ZERO).unwrap();
+        let turned = Rigid2::new(FRAC_PI_2, Vec2::ZERO).unwrap();
         let f = flat_frame(&chart, &turned, false, 0.5).unwrap();
         assert!(near(f.x().to_point(), [0.0, 0.0, -1.0]));
         assert!(near(f.y().to_point(), [0.0, 1.0, 0.0]));
@@ -570,7 +762,16 @@ mod tests {
             end: Point2::new(0.0, 0.1),
         };
         assert!(matches!(
-            fold_face(&chart, &Rigid2::IDENTITY, false, &[l], 0.0, 1e-6),
+            fold_face(
+                &chart,
+                &Rigid2::IDENTITY,
+                false,
+                &[l],
+                0.0,
+                1e-6,
+                &mut Budget::unlimited(),
+                &Stop::new()
+            ),
             Err(FoldRefusal::VertexGap {
                 loop_index: 0,
                 edge: 0,
@@ -590,7 +791,16 @@ mod tests {
             end: Point2::new(0.001 * FRAC_PI_2, 0.0),
         };
         // 2.5e-7 in the flat is 2.5e-4 of angle, about 1.25e-3 on the cylinder of radius 5.
-        let r = fold_face(&chart, &Rigid2::IDENTITY, false, &[l], 0.0, 1e-6);
+        let r = fold_face(
+            &chart,
+            &Rigid2::IDENTITY,
+            false,
+            &[l],
+            0.0,
+            1e-6,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
         assert!(
             matches!(r, Err(FoldRefusal::VertexGap { loop_index: 0, edge: 0, gap }) if gap > 1e-3),
             "{r:?}"
