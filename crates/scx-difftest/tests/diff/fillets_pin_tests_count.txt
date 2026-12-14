@@ -318,7 +318,7 @@ pt-32fe0714ec7fa1d5#0 built - pin=built -
 pt-332ee5e8e20781ab#0 built - pin=built -
 pt-336d7769c9e58844#0 built - pin=built -
 pt-337d09fba7e71a94#0 built - pin=built -
-pt-341ca86fce90dddb#0 unsupported - pin=input trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
+pt-341ca86fce90dddb#0 unsupported - pin=built trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
 pt-34cddf181f10efca#0 built - pin=built -
 pt-34d9b975e8e893d6#0 unsupported - pin=refused BL16: blend_unrolled Concave
 pt-34e1163148df3b25#0 built - pin=built -
@@ -659,7 +659,7 @@ pt-6354e707a18c257a#0 built - pin=built -
 pt-6386c742fdf3d780#0 built - pin=built -
 pt-63936ff742666b68#0 built - pin=built -
 pt-63b3a26ffac56e55#0 built sampled pin=built owed=TraceContraction
-pt-63c65455e70ebc7e#0 built - pin=input -
+pt-63c65455e70ebc7e#0 built - pin=built -
 pt-63c9730d5caefe57#0 built - pin=built -
 pt-63e1ba784c0bce65#0 built sampled pin=built owed=RibTangentEnd
 pt-6400d41748114592#0 built - pin=built -
@@ -1164,7 +1164,7 @@ pt-ad9da5cf23e47e21#0 built - pin=built -
 pt-ada47aa355502601#0 built sampled pin=built owed=RailBand
 pt-ae4bfc9b91e2d579#0 built - pin=built -
 pt-ae6e8a27b7ff1ae4#0 refused - pin=refused blend_too_large
-pt-ae75c87bdd9fbd64#0 built - pin=input -
+pt-ae75c87bdd9fbd64#0 built - pin=built -
 pt-aec88a536b1f0980#0 built - pin=built -
 pt-af0e34452d1f8730#0 built - pin=built -
 pt-af7acf2c9e8ea045#0 built - pin=built -
