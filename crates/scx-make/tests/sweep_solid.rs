@@ -10,14 +10,15 @@
 //!   along `v` (Cauchy-Cavalieri): for a cylinder at angle `g` to `v`, the shadow is
 //!   `pi r^2 |cos g| + 2 r h sin g`.
 //! - A non-convex U profile moved along its opening closes the gap: the swept area is
-//!   `7 + 5 d` for `d <= 1` and `15` at `d = 2`.
+//!   `7 + 5 d` for `d <= 1` and `15` at `d = 2`; a hair short of `d = 1`, the gap the union
+//!   closes is warned and recorded (`PF4223`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean_all};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Outcome, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_make::{
@@ -332,6 +333,42 @@ fn u_block_along_its_opening_closes_the_gap() {
         assert_eq!(s.route, Route::Planar);
         is_solid(&s.body);
         close(volume(&s.body), area * h);
+    }
+}
+
+/// The U block slid along its opening a hair short of closing it: the swept arm stops a
+/// hair from the other arm, and the union of the pieces closes that gap. The sweep warns it
+/// ([`WarningKind::FeatureRemoved`], `Closed`) as the union does (row `PF4223`; main kept
+/// only the union's body and said nothing), and records it on the body.
+#[test]
+fn u_block_slid_a_hair_short_warns_the_gap_closed() {
+    let h = 1.25;
+    let body = u_block(h);
+    for g in [1e-6, 5e-6] {
+        let s = sweep(&body, Vec3::new(1.0 - g, 0.0, 0.0)).unwrap();
+        assert_eq!(s.route, Route::Planar);
+        is_solid(&s.body);
+        let closed: Vec<_> = Outcome::warnings(&s)
+            .iter()
+            .filter(|w| {
+                matches!(
+                    w.kind,
+                    WarningKind::FeatureRemoved {
+                        how: Removal::Closed
+                    }
+                )
+            })
+            .copied()
+            .collect();
+        assert!(!closed.is_empty(), "gap {g}: {:?}", s.warnings);
+        assert!(!s.body.removed().is_empty(), "gap {g}: no record");
+        let want = 12.0 * h;
+        let bound: f64 = s.body.removed().iter().map(|r| r.bound).sum();
+        let got = volume(&s.body);
+        assert!(
+            (got - want).abs() <= 1e-7 * want + bound,
+            "gap {g}: volume {got} against {want}, bound {bound}"
+        );
     }
 }
 

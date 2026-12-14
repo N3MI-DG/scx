@@ -167,6 +167,7 @@ pub(crate) fn split_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         .map(|d| Ran {
             body: d.body,
             work: d.report.work,
+            warnings: d.report.warnings,
         })
         .map_err(|e| landed(e.kind(), e.name()))
 }
@@ -177,10 +178,12 @@ pub(crate) fn split_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
 fn parts(sides: Sides, cx: &Cx<'_>) -> Result<Outputs, Land> {
     let Sides { done, front, back } = sides;
     let work = done.report.work;
+    let warnings = done.report.warnings;
     if front.is_empty() || back.is_empty() {
         return Ok(Outputs {
             bodies: vec![done.body],
             work,
+            warnings,
         });
     }
     let bodies = back
@@ -193,7 +196,11 @@ fn parts(sides: Sides, cx: &Cx<'_>) -> Result<Outputs, Land> {
                 .map_err(|e| landed(e.kind(), e.name()))
         })
         .collect::<Result<Vec<Brep>, Land>>()?;
-    Ok(Outputs { bodies, work })
+    Ok(Outputs {
+        bodies,
+        work,
+        warnings,
+    })
 }
 
 /// `split_body` of one operand by its traced `tool`.
