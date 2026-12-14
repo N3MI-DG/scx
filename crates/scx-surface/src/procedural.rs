@@ -104,6 +104,7 @@ mod path;
 mod revolved;
 mod same_revolution;
 mod screw;
+mod screwed;
 mod series;
 
 use base::{Depth, Top};
@@ -125,6 +126,10 @@ pub use revolved::{
 };
 pub use same_revolution::same_revolution;
 pub use screw::{RadialLaw, Screw};
+pub use screwed::{
+    NetScrew, RECOGNISED as SCREW_RECOGNISED, ScrewedError, ScrewedOffset, as_screw, net_screw,
+    offset_screwed,
+};
 
 /// The turn about a revolution's axis, and a conic generator's angle: four quarter arcs over
 /// `[0, 1]`.

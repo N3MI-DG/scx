@@ -1,0 +1,480 @@
+// Written for solidcorex. Apache-2.0.
+//! The offset of a screw sweep as the screw sweep of its offset generator
+//! ([`offset_screwed`]), and a NURBS net read as a screw sweep ([`net_screw`]).
+//!
+//! **The offset.** A screw sweep `S(u, v) = M(theta(u)) G(v)`, `M(theta)` the rigid screw
+//! motion (a turn by `theta` about the axis through `o` along the unit `k`, a lift of
+//! `lambda theta` along it, `lambda = pitch / 2 pi`, no radial law), carries its normal with
+//! it: the motion is rigid, so the normal at `(u, v)` is `M(theta)`'s rotation of the normal
+//! at `(theta = 0, v)`. With `S_u = theta' (lambda k + k x (S - o))` and `S_v = M G'`, and
+//! `theta' > 0` on every span, that normal is `n(v) = V / |V|`,
+//! `V = (lambda k + k x (G - o)) x G'(v)`. The offset by `d` is therefore
+//! `M(theta(u)) C(v)` with `C = G + d n`: the screw sweep of the offset generator, about the
+//! same axis with the same pitch (Patrikalakis, Maekawa and Cho, *Shape Interrogation for
+//! Computer Aided Design and Manufacturing*, §11.3.1; the pin's `screw_offset`, #14683,
+//! whose `ScrewOffsetSection` is this `C` for a line generator). `C` is not rational: it is
+//! fitted by FT3's certified fit ([`fit_within_under`]) within the aim at the generator's own
+//! parameter, so the surface's `v` is the source's. The fit's distance from `C` is the
+//! surface's distance from the exact offset at every point, the motion being rigid.
+//!
+//! The offset's screw keeps the source's stations, so its `uv` is the source's: the point at
+//! `(u, v)` is the source's point there moved by `d` along its normal, to the fit's bound. The
+//! offset's net stands from its definition by the same quadratic lift's gap as the source's
+//! net does ([`Procedural::bound`]), which the caller reads off the surface.
+//!
+//! Not checked here: the offset's fold (`1 - k d` on the face, which [`super::Offset::fold_on`]
+//! decides over a face's own box), and two far parts of the offset meeting.
+//!
+//! **A net read as a screw** ([`net_screw`]). The pin builds a screw sweep's face on the
+//! definition's net and keeps the definition as a label beside it; a record read in scx keeps
+//! the net alone (`scx-import-sc`, `Why::Sweep`). That net is the one [`Procedural::new`]
+//! builds of the definition: rational quadratic in `u` with a double knot at each station
+//! `t_i` (radians), the station rows the profile's control points moved by `M(t_i)`, and each
+//! span's middle row moved by `M(m)` with its radial part divided by `cos(w / 2)` and its
+//! weights multiplied by it (`m`, `w` the span's middle and width; [`Screw`]'s module docs).
+//! The reading finds the screw from the net and builds that net again from it:
+//!
+//! - for a span, `P_0 + P_2 - 2 Q` (the two station points and the middle control point of
+//!   one column) is `2 (cos(w / 2) - 1 / cos(w / 2)) M(m)` of the profile point's radial part:
+//!   square to the axis. Two spans' cross product is the axis, right handed where the second
+//!   middle turns less than half a turn past the first;
+//! - `(P_0 + P_2) / 2 - cos(w / 2) R` (`R` that radial part, turned to `m`) is a point of the
+//!   axis; the lift per radian is the rise of one column from its first station to its last
+//!   over the turn;
+//! - the profile is the first station's row moved back by `M(-t_0)`.
+//!
+//! The net is read as the screw's only where the net built of the definition so found has the
+//! same knots and the same control points within [`RECOGNISED`] of the net's size and the
+//! same weights within [`RECOGNISED`] of themselves: every row, station and middle, is then
+//! proved the screw's (to that slack), never sampled. The gap allowed between the net and the
+//! definition is the built net's certified bound ([`Procedural::bound`]: the quadratic lift's
+//! gap and the net's rounding) plus that slack and what the weights' slack moves a convex
+//! combination by. That gap is the input's, not the offset's: on SolidCraft's threads the lift
+//! stands up to `2.34e-4` off the screw (a pitch of 2.5 at stations `pi / 8` apart), past a
+//! body tolerance of `2e-5`; the pin offsets the definition and leaves that gap with the
+//! input's net, and so does this (ruled 12-14, research 88 "PF3907 as built").
+//!
+//! Deviations: the pin reads the label (`kept_sweep`), scx reads the net. A net whose turn
+//! runs along `v` is not read.
+
+use std::fmt;
+use std::sync::Arc;
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Proofs};
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath::{cos, sin, sin_cos};
+use scx_num::trig::Trig;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within_under};
+use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+
+use super::dual::D1;
+use super::{Definition, Generator, Motion, Procedural, ProceduralError, Profile, Screw, Sweep};
+use crate::Surface;
+
+/// How far, as a fraction of the net's size, a control point of a net read as a screw may
+/// stand from the one built of the definition, and a weight from its own (relatively).
+pub const RECOGNISED: f64 = 1.0e-10;
+
+/// The least sine of the turn between the two spans the axis is read from: below it the two
+/// radial directions are too near one line for their cross product to hold the axis.
+const AXIS_SINE: f64 = 0.25;
+
+/// The degree of the fitted offset generator.
+const DEGREE: usize = 3;
+
+/// A NURBS net read as a screw sweep ([`net_screw`]).
+#[derive(Debug, Clone)]
+pub struct NetScrew {
+    /// The screw sweep whose net the net is, on the net's own `uv`.
+    pub surface: Surface,
+    /// How far, in mm, the net may stand from the definition at the same `uv`.
+    pub gap: f64,
+}
+
+/// `n` read as a screw sweep turning along `u` (module docs); `None` for any other net. One
+/// net built of the definition found and compared with `n`; nothing is fitted or sampled.
+#[must_use]
+pub fn net_screw(n: &NurbsSurface<3>) -> Option<NetScrew> {
+    if n.degree(ParamAxis::U) != 2 {
+        return None;
+    }
+    let weights = n.weights()?;
+    let pts = n.points();
+    let (rows, cols) = (pts.nrows(), pts.ncols());
+    if rows < 5 || rows % 2 == 0 || cols < 2 {
+        return None;
+    }
+    let stations = stations_of(n.knots(ParamAxis::U), (rows - 1) / 2)?;
+    let at = |i: usize, j: usize| pts.get(i, j).map(|p| Point3::from_array(*p));
+    let wt = |i: usize, j: usize| weights.get(i, j).copied();
+    let size = pts
+        .points()
+        .iter()
+        .map(|p| Vec3::from_array(*p).length())
+        .fold(0.0_f64, f64::max)
+        .max(f64::MIN_POSITIVE);
+    // The reference column: the one whose first span bows most (the farthest from the axis).
+    let bow = |i: usize, j: usize| -> Option<Vec3> {
+        let (p0, q, p2) = (at(2 * i, j)?, at(2 * i + 1, j)?, at(2 * i + 2, j)?);
+        Some((p0 - q) + (p2 - q))
+    };
+    let jr = (0..cols).max_by(|&a, &b| {
+        let l = |j| bow(0, j).map_or(0.0, Vec3::length);
+        l(a).total_cmp(&l(b))
+    })?;
+    let st = |i: usize| stations.get(i).copied().unwrap_or(f64::NAN);
+    let middle = |i: usize| 0.5 * (st(i) + st(i + 1));
+    let spans = stations.len() - 1;
+    let turned = |i: usize| sin(middle(i) - middle(0));
+    let second = (1..spans).max_by(|&a, &b| turned(a).total_cmp(&turned(b)))?;
+    if turned(second).is_nan() || turned(second) < AXIS_SINE {
+        return None;
+    }
+    let k = bow(0, jr)?.cross(bow(second, jr)?).normalized()?;
+    let kv = k.as_vec();
+    // A point of the axis from the first span.
+    let ch = cos(0.5 * (st(1) - st(0)));
+    let c = bow(0, jr)?;
+    let radial = c * (1.0 / (2.0 * (ch - 1.0 / ch)));
+    let (p0, p2) = (at(0, jr)?, at(2, jr)?);
+    let origin = p0 + (p2 - p0) * 0.5 - radial * ch;
+    let first = at(0, jr)?;
+    let last = at(rows - 1, jr)?;
+    let turn = st(spans) - st(0);
+    let lambda = (last - first).dot(kv) / turn;
+    let pitch = lambda * core::f64::consts::TAU;
+    if !(origin.to_array().iter().all(|x| x.is_finite()) && pitch.is_finite()) {
+        return None;
+    }
+    // The profile: the first station's row moved back by `M(-t_0)`.
+    let t0 = st(0);
+    let back = |p: Point3| -> Point3 {
+        if t0 == 0.0 {
+            return p;
+        }
+        let w = p - origin;
+        let along = w.dot(kv);
+        let r = w - kv * along;
+        let (s, c) = sin_cos(-t0);
+        origin + kv * (along - lambda * t0) + r * c + kv.cross(r) * s
+    };
+    let profile_pts: Vec<[f64; 3]> = (0..cols)
+        .map(|j| at(0, j).map(|p| back(p).to_array()))
+        .collect::<Option<_>>()?;
+    let profile_w: Vec<f64> = (0..cols).map(|j| wt(0, j)).collect::<Option<_>>()?;
+    let rational = profile_w.iter().any(|&w| w != 1.0);
+    let profile = NurbsCurve::new(
+        n.knot_vector(ParamAxis::V).clone(),
+        profile_pts,
+        rational.then_some(profile_w),
+    )
+    .ok()?;
+    let range = profile.domain();
+    let screw = Screw::stationed(origin, k, pitch, None, stations).ok()?;
+    let sweep = Sweep::from_generator(&Generator::Nurbs(Arc::new(profile)), range, screw).ok()?;
+    let built = Procedural::new(Definition::Sweep(sweep)).ok()?;
+    let slack = same_net(n, built.net(), size)?;
+    let gap = built.bound() + slack;
+    gap.is_finite().then(|| NetScrew {
+        surface: Surface::Procedural(Arc::new(built)),
+        gap,
+    })
+}
+
+/// The stations of a screw net's `u` knots: the ends three times, every station inside twice,
+/// `spans` spans each of positive width at most `pi / 4` ([`Screw`]'s spans).
+fn stations_of(knots: &[f64], spans: usize) -> Option<Vec<f64>> {
+    if knots.len() != 2 * spans + 4 {
+        return None;
+    }
+    let (&a, &b) = (knots.first()?, knots.last()?);
+    if knots.get(..3)? != [a; 3] || knots.get(knots.len() - 3..)? != [b; 3] {
+        return None;
+    }
+    let mut stations = Vec::with_capacity(spans + 1);
+    stations.push(a);
+    for &[x, y] in knots.get(3..knots.len() - 3)?.as_chunks::<2>().0 {
+        if x != y {
+            return None;
+        }
+        stations.push(x);
+    }
+    stations.push(b);
+    let ok = stations.array_windows::<2>().all(|&[a, b]| {
+        let width = b - a;
+        width.is_finite() && width > 0.0 && width <= super::screw::MAX_HALF_ANGLE * 2.0
+    });
+    ok.then_some(stations)
+}
+
+/// The slack within which `built` is `n`: the same knots, control points within
+/// [`RECOGNISED`] of `size`, and weights (each net's scaled by its first) within
+/// [`RECOGNISED`] of themselves; the largest distance a point of the surfaces may move for
+/// it (a convex combination moved by the points' slack and, for the weights', by `2 eps / (1 -
+/// eps)` of the points' size). `None` where the nets differ past it.
+fn same_net(n: &NurbsSurface<3>, built: &NurbsSurface<3>, size: f64) -> Option<f64> {
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        if n.degree(axis) != built.degree(axis) || n.knots(axis) != built.knots(axis) {
+            return None;
+        }
+    }
+    let (a, b) = (n.points(), built.points());
+    if a.nrows() != b.nrows() || a.ncols() != b.ncols() {
+        return None;
+    }
+    let tol = RECOGNISED * size;
+    let mut moved = 0.0_f64;
+    for (p, q) in a.points().iter().zip(b.points()) {
+        let d = (Vec3::from_array(*p) - Vec3::from_array(*q)).length();
+        if d.is_nan() || d > tol {
+            return None;
+        }
+        moved = moved.max(d);
+    }
+    let (wa, wb) = (n.weights()?, built.weights()?);
+    let (&a0, &b0) = (wa.points().first()?, wb.points().first()?);
+    let mut eps = 0.0_f64;
+    for (&x, &y) in wa.points().iter().zip(wb.points()) {
+        let (x, y) = (x / a0, y / b0);
+        let e = (x - y).abs() / x.abs();
+        if e.is_nan() || e > RECOGNISED {
+            return None;
+        }
+        eps = eps.max(e);
+    }
+    // The ratios are read in f64: four roundings of each is within the slack's own reach.
+    let eps = eps + 4.0 * f64::EPSILON;
+    Some(moved + 2.0 * eps / (1.0 - eps) * size)
+}
+
+/// A screw sweep's offset ([`offset_screwed`]).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ScrewedOffset {
+    /// The screw sweep of the fitted offset generator, on the source's stations and `uv`.
+    pub surface: Surface,
+    /// The bound of the gap between the surface and the exact offset of the source's
+    /// definition (the generator's fit; the motion is rigid); under [`Proofs::Defer`] the fit's
+    /// sampled estimate ([`Self::deferred`]).
+    pub bound: f64,
+    /// Where the source was a NURBS net read as a screw ([`net_screw`]), the gap between the
+    /// net and the definition offset: the input's, left with it.
+    pub recognised: Option<f64>,
+    /// `None` where the fit is certified; under [`Proofs::Defer`] the basis its estimate
+    /// carries ([`Basis::Deferred`] owing `Owed::FitWithin`).
+    pub deferred: Option<Basis>,
+}
+
+/// Why a screw sweep's offset is not built ([`offset_screwed`]): a kind, a stable name and a
+/// one-frame Display (research 62 §10).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum ScrewedError {
+    /// The offset generator's fit failed. A context frame: the cause through
+    /// [`std::error::Error::source`].
+    Fit(FitError),
+    /// The fit stopped past its aim (a normal the fit's enclosures could not prove defined
+    /// gives no finite bound). `Exhausted`.
+    NotWithin {
+        /// The fit's bound when it stopped.
+        bound: f64,
+        /// Why the search stopped.
+        ended: Ended,
+    },
+    /// The offset sweep could not be built. A context frame.
+    Built(ProceduralError),
+    /// The budget ran out. `Exhausted`.
+    Exhausted,
+    /// The caller stopped the offset. `Cancelled`.
+    Stopped,
+}
+
+impl ScrewedError {
+    /// The kind (62 §10).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Fit(e) => e.kind(),
+            Self::Built(e) => e.kind(),
+            Self::NotWithin { .. } | Self::Exhausted => ErrorKind::Exhausted,
+            Self::Stopped => ErrorKind::Cancelled,
+        }
+    }
+
+    /// The stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Fit(_) => "screwed_fit",
+            Self::NotWithin { .. } => "screwed_not_within",
+            Self::Built(_) => "screwed_built",
+            Self::Exhausted => "screwed_exhausted",
+            Self::Stopped => "screwed_stopped",
+        }
+    }
+}
+
+impl fmt::Display for ScrewedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fit(_) => f.write_str("the offset generator could not be fitted"),
+            Self::NotWithin { bound, ended } => write!(
+                f,
+                "the offset generator's fit stopped ({ended}) at {bound}, past its aim"
+            ),
+            Self::Built(_) => f.write_str("the offset screw sweep could not be built"),
+            Self::Exhausted => f.write_str("the budget ran out"),
+            Self::Stopped => f.write_str("the offset was stopped"),
+        }
+    }
+}
+
+impl std::error::Error for ScrewedError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Fit(e) => Some(e),
+            Self::Built(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+/// `surface` as a screw sweep with no radial law: a procedural one as it is (gap `None`), a
+/// NURBS net read as one ([`net_screw`], with the gap it allows); `None` otherwise.
+#[must_use]
+pub fn as_screw(surface: &Surface) -> Option<(Surface, Option<f64>)> {
+    match surface {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Sweep(s)
+                if s.screw()
+                    .is_some_and(|m| m.law().is_none_or(super::RadialLaw::is_nought)) =>
+            {
+                Some((surface.clone(), None))
+            }
+            _ => None,
+        },
+        Surface::Nurbs(n) => net_screw(n).map(|r| (r.surface, Some(r.gap))),
+        _ => None,
+    }
+}
+
+/// The offset of `surface` by `d` along its natural normal as the screw sweep of its offset
+/// generator fitted within `within`, on the source's stations and `uv` (module docs): `None`
+/// where `surface` is no screw sweep [`as_screw`] reads.
+///
+/// The work charged is the fit's (one unit per evaluation of the generator). `proofs` is the
+/// caller's: under [`Proofs::Defer`] the fit takes its sampled estimate in place of each span's
+/// certificate ([`ScrewedOffset::deferred`]).
+///
+/// # Errors
+///
+/// [`ScrewedError`]: the fit's refusals and its stop past the aim, the sweep's, the budget and
+/// the stop.
+pub fn offset_screwed(
+    surface: &Surface,
+    d: f64,
+    within: f64,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<ScrewedOffset>, ScrewedError> {
+    let Some((base, recognised)) = as_screw(surface) else {
+        return Ok(None);
+    };
+    let Surface::Procedural(p) = &base else {
+        return Ok(None);
+    };
+    let Definition::Sweep(sweep) = p.definition() else {
+        return Ok(None);
+    };
+    let Some(screw) = sweep.screw() else {
+        return Ok(None);
+    };
+    let source = OffsetGenerator {
+        profile: &sweep.profile,
+        origin: screw.origin(),
+        axis: screw.axis().as_vec(),
+        lambda: screw.pitch() / core::f64::consts::TAU,
+        d,
+        range: sweep.range(),
+        breaks: super::revolved::breaks(&sweep.profile, sweep.range()),
+    };
+    let aim = FitAim {
+        within,
+        degree: DEGREE,
+        start: None,
+        end: None,
+    };
+    let fitted = fit_within_under(&source, &aim, proofs, budget, stop).map_err(|e| match e {
+        FitError::Stopped(_) => ScrewedError::Stopped,
+        FitError::Exhausted(_) => ScrewedError::Exhausted,
+        e => ScrewedError::Fit(e),
+    })?;
+    if fitted.ended != Ended::Within || !fitted.bound.is_finite() {
+        return Err(ScrewedError::NotWithin {
+            bound: fitted.bound,
+            ended: fitted.ended,
+        });
+    }
+    let moved = Screw::stationed(
+        screw.origin(),
+        screw.axis(),
+        screw.pitch(),
+        None,
+        screw.stations().to_vec(),
+    )
+    .map_err(ScrewedError::Built)?;
+    let range = fitted.curve.domain();
+    let made = Sweep::from_generator(
+        &Generator::Nurbs(Arc::new(fitted.curve)),
+        range,
+        Motion::Screw(moved),
+    )
+    .and_then(|s| Procedural::new(Definition::Sweep(s)))
+    .map_err(ScrewedError::Built)?;
+    Ok(Some(ScrewedOffset {
+        surface: Surface::Procedural(Arc::new(made)),
+        bound: fitted.bound,
+        recognised,
+        deferred: fitted.deferred,
+    }))
+}
+
+/// The offset generator `C = G + d V / |V|` of a screw sweep (module docs), as the fit's source.
+struct OffsetGenerator<'a> {
+    profile: &'a Profile,
+    origin: Point3,
+    axis: Vec3,
+    lambda: f64,
+    d: f64,
+    range: Extent1d,
+    breaks: Vec<f64>,
+}
+
+impl CurveFn<3> for OffsetGenerator<'_> {
+    fn domain(&self) -> Extent1d {
+        self.range
+    }
+
+    fn breaks(&self) -> &[f64] {
+        &self.breaks
+    }
+
+    fn eval<T: Trig>(&self, s: T) -> [T; 3] {
+        let (lo, hi) = s.ends();
+        let g = self
+            .profile
+            .point_on(D1::u(s), 0.5 * (lo + hi), Approach::Above);
+        let p = g.map(|c| c.v);
+        let dp = g.map(|c| c.du).to_vec();
+        let k = self.axis.map(T::lift);
+        let w = k * T::lift(self.lambda) + k.cross(p - self.origin.map(T::lift));
+        let v = w.cross(dp);
+        let len = (v.x.sqr() + v.y.sqr() + v.z.sqr()).sqrt();
+        (p + v * (T::lift(self.d) / len)).to_array()
+    }
+}
