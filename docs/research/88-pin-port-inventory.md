@@ -119368,3 +119368,134 @@ The tip builds at 0.46 of the pin. Where main already builds, the added work is 
 **Booleans suites** (`booleans_corpus_progress`, `pin_tests_booleans_progress`, `rig_corpus_progress` limited to sweep cases): pass on the tip, so no case lands worse than its count line.
 
 retries: none. slow-downs: none outside noise (pin Boolean tests -2.9% to +2.8% whole-process, both signs; see costs). sampled: none. solidcore bugs: `sweep-bend-at-corner-cut-short` (new evidence, pin 22ba5d37ce). pin-shape: none.
+## PF3907 as built (12-14, area-offset-thread-1): a thread flank's offset as the screw of its offset generator
+
+Row PF3907: offsetting a modelled thread's faces at a sketch-extruded shoulder (the five
+`31237-offset-tilted-*` cases, pin #31238). SolidCraft stores the thread flank as a screw sweep.
+The pin keeps that definition as a label beside the face's net and offsets the definition (#14683
+`screw_offset`, #29873/#30105 `screw_reach`). scx-import-sc keeps the net alone (`Why::Sweep`,
+PF1270), so scx sent the flank to the general NURBS route. That route failed two ways:
+
+- the corner reach at the round and cap corners grew the net by up to 5.8 mm, past the axis
+  (Unbounded);
+- with that reach capped, the refit halved its `u` breaks at one station (13 pi) down to
+  7e-15 wide and stopped on the Greville defect.
+
+**Ruled 12-14 (coordinator), for review: read the screw from the net (B).**
+
+- The flank's net is read back as its screw sweep (`net_screw`), following the
+  `net_revolution` / `RECOGNISED` precedent. No brep or record data is added.
+- (a) The reading is proved, not sampled. The definition found from the net is built again, and
+  every control point must match within `1e-10` of the net's size (weights within `1e-10`
+  relative). Every row is then the screw's: the station rows are rigid screw images, and the
+  middle rows are its quadratic lift.
+- (b) The gap between the net and the screw is the built net's certified bound plus that slack.
+  It is enclosed, and recorded on the result as the input's (`ScrewedOffset::recognised`), not
+  folded into the offset's bound.
+  - Measured on SolidCraft's flank (pitch 2.5, stations pi/8 apart): the lift stands up to
+    2.34e-4 off the screw, against the body tolerance of 2e-5.
+  - The pin leaves that same gap with its input's net.
+- A net that is not the screw's lift goes to the general route (C). This covers a span with one
+  middle control point moved by 1e-6.
+- A face that scx's own ops make as a procedural screw sweep takes the route directly.
+- Rejected, (A): labels on the brep naming the face's sweep. This was rejected because it adds
+  brep data, and the reading works on nets from any source.
+
+**Slice 1 (scx-surface).**
+
+- `net_screw` reads the net.
+- `offset_screwed` builds the offset as the screw sweep, about the same axis with the same
+  pitch, of the fitted offset generator `C = G + d n(v)`. Here
+  `n = normalize((lambda k + k x (G - o)) x G')` (the pin's `ScrewOffsetSection`).
+  - The fit is the certified `fit_within_under` at the generator's own `v`.
+  - Because the motion is rigid, the fit's bound is the surface's distance from the exact
+    offset.
+- Tests in `scx-surface/tests/screwed.rs`:
+  - a flank's net reads back as its screw, from a first station at zero and off it;
+  - one perturbed middle control point is no screw;
+  - the flank offset by -0.2 and +0.05 is within its bound of the exact offset at 61 x 11
+    angle/profile points.
+- The offset keeps the source's stations, so its `uv` is the source's (as `offset_revolved`'s
+  is): the face's box and margins read on it unchanged.
+- Measured on `31237-offset-tilted-rounded-thread-moved-cap`'s face 11:
+  - read as its screw with gap 2.347e-4;
+  - offset by -0.2 and +0.05 in about 1 ms each, with fit bounds 4.7e-7 and 8.6e-7 (aim 2e-6).
+- **(C) diagnosis, for the later slice.** The general route's refit halves its `u` breaks at
+  `u = 13 pi`, down to 7e-15, and stops on the Greville defect after 50 fits.
+- Slice 2 (scx-offset) routes recognised nets and procedural screws through it.
+
+## PF4240 as built (12-06, area-slant-hang-1): a translated sweep along a straight line is the linear sweep
+
+**Case.** The rig's `sweep` with `frame: translate` sweeps a profile of two 5 x 5 squares
+`3e-5` apart along the slant `(10, 0, 1)`. Their facing walls stand about `3e-6` apart. The
+sweep did not finish in minutes. With the squares 1 apart it took 0.8 s.
+
+**Cause.** The rig sweeps each region on its own and unions them. A profile kept parallel
+along a smooth open path went to the procedural walls (module `along`), even along one
+straight line. The union of two prisms meeting on near-coplanar procedural walls went to
+the general SSI, whose march over that pair did not finish. The pin's `sweep_placed` reads
+a straight path as a line (`path_as_line`) and sweeps it with `create_linear_sweep`. That
+gives a plane for each line of the profile, whatever the frame.
+
+**Change** (`scx-make` `sweep::joined_region`). A profile with no pinches, kept parallel
+with no twist or scale, along one straight line and starting on it, is now swept with
+`Shape::PLAIN` on the plain walls (`ends::plain`, a plane for each line). This is the pin's
+linear sweep. The line's crossing of the profile's plane is still read against
+`least_crossing`, as `along::carry` reads it, and refused with `LawFault::Crossing` at its
+start when it is too shallow. With twist, along a curved path, or for a profile with any
+curved segment, the sweep stays on the procedural walls. A curved profile is left there
+because the oblique plain wall has no form for a whole circle (`walls::oblique_wall`): the
+rig's translated disc along a slant (sweeps/1269) answered `segment_kind` on that route. The union of the two prisms now meets planes in closed form, in 1-2 ms.
+
+**Results over the gap and the slant** (rig `sweep`, translate, path `(10, 0, dz)`):
+- Gap at most 1e-5: the profile finder joins the squares into one region, giving one body
+  and no warning.
+- dz 0.1, gaps 3e-5 to 1e-3: refused `spread_past_coincidence`.
+- dz 1, gaps 3e-5 and 1e-4: refused `spread_past_coincidence`.
+- dz 1, gaps 3e-4 and 1e-3: two bodies, each its prism.
+- dz 10, gaps from 3e-5 up: two bodies, each its prism.
+
+The refusals are where the facing walls lie within the coincidence, but their edges in the
+caps stand the gap apart, more than twice the coincidence. That is the 12-10 sub-resolution
+ruling, clause (f) (PF2789). It is kept, as ruled for this row. Closing such an oblique
+film with a warning is boolean work, not sweep work.
+
+The pin does not union: one `sweep_placed` sweeps both loops into one body. On every input
+above, it builds two lumps (counts `[12, 24, 16]`) and passes `check`, with the walls
+`3e-6` apart in the `3e-5`, dz 1 case (volume 49.99985). So where scx refuses, the pin
+returns two lumps closer than the resolution.
+
+**Cost** (instructions:u, op alone = the run less a load-only run, best of 3, one pinned
+core):
+- scx: the rig `sweep` call with debug assertions off, main and the tip on one host.
+- pin: one `sweep_placed` per process, release build.
+
+On main the `3e-5` cases did not finish within the 120 s cap.
+
+| gap, dz | main | tip | pin |
+| --- | --- | --- | --- |
+| 3e-5, 1 | did not finish | 10.41M, refused | 59.97M, two lumps |
+| 3e-5, 0.1 | did not finish | 10.44M, refused | not run |
+| 3e-4, 1 | 3494.8M | 12.23M (-99.6%) | 59.85M |
+| 1, 1 | 3229.1M | 12.23M (-99.6%) | 59.94M |
+| 1, 10 | 2338.8M | 12.14M (-99.5%) | 57.93M |
+
+**Tests:**
+- `scx-rig` `tests/ops.rs`: `two_squares_a_hair_apart_translated_along_a_slant_finish` is
+  new. The `3e-5` case did not finish on main; it is now refused `spread_past_coincidence`.
+  Gaps `3e-4` and `1` give two prisms of planes, with the volume as computed.
+- `scx-make` `tests/sweep_along.rs`:
+  `a_parallel_square_along_a_slanted_line_is_the_oblique_prism` now asserts six planes when
+  untwisted. With twist it still asserts four procedural walls and two plane caps.
+- The `scx-make` and `scx-rig` programs pass whole, including the translated disc along a
+  slant (sweeps/1269), which stays procedural. `t_rig` passes against its counts.
+- No test is removed.
+
+**Left open: PF4251** (arc variant). The same profile is translated along an arc in the
+`x, z` plane (radius 20). Its two `y = 0` walls are procedural, coplanar and side by side.
+The field path leaves the whole piece unresolved, `touch_end` proves no contact, and the
+march over the coplanar pair does not finish. `coincide::routed` turns the pair away
+because its uv is affine. The pin refuses this case (`VolumeNegative`).
+
+retries: none. slow-downs: none (every case shared with main is about 99.5% cheaper).
+sampled: none. pin-shape: none. solidcore bugs: none new.
