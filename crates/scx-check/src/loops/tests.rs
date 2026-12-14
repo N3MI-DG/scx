@@ -242,18 +242,27 @@ const X0: f64 = 2.5e-3;
 
 /// [`departure`] for any height `y(x)` of the polyline over the line.
 fn departing(y: impl Fn(f64) -> f64, slack: Option<f64>) -> Told {
-    const LONG: f64 = 2e-2;
-    const SPANS: u32 = 200;
-    let along = |i: u32| LONG * f64::from(i) / f64::from(SPANS);
-    let xy: Vec<[f64; 2]> = (0..=SPANS)
+    departing_over(y, slack, (2e-2, 200), &mut Budget::new(1 << 24))
+}
+
+/// [`departing`] over a polyline `long` from the vertex in `spans` equal spans, searched
+/// under `budget`.
+fn departing_over(
+    y: impl Fn(f64) -> f64,
+    slack: Option<f64>,
+    (long, spans): (f64, u32),
+    budget: &mut Budget,
+) -> Told {
+    let along = |i: u32| long * f64::from(i) / f64::from(spans);
+    let xy: Vec<[f64; 2]> = (0..=spans)
         .map(|i| {
             let x = along(i);
             [x, y(x)]
         })
         .collect();
     let knots: Vec<f64> = core::iter::once(0.0)
-        .chain((0..=SPANS).map(along))
-        .chain(core::iter::once(LONG))
+        .chain((0..=spans).map(along))
+        .chain(core::iter::once(long))
         .collect();
     let poly = Curve::Nurbs(Arc::new(
         NurbsCurve::<3>::new(
@@ -277,15 +286,15 @@ fn departing(y: impl Fn(f64) -> f64, slack: Option<f64>) -> Told {
     let bound = |curve: &'static Curve, uv: &'static Curve2, stated: f64| Bound {
         id: e,
         curve,
-        spans: Rc::new(Spans::new(curve, 0.0, LONG)),
+        spans: Rc::new(Spans::new(curve, 0.0, long)),
         uv: vec![(0, uv)],
         lo: 0.0,
-        hi: LONG,
+        hi: long,
         ends: [v, v],
-        bx: Curve::enclose_over(curve, 0.0, LONG),
+        bx: Curve::enclose_over(curve, 0.0, long),
         reach: 1e-5,
         stated,
-        smooth: smooth(curve, 0.0, LONG),
+        smooth: smooth(curve, 0.0, long),
         stops: [false; 2],
     };
     let (a, b) = (
@@ -311,7 +320,7 @@ fn departing(y: impl Fn(f64) -> f64, slack: Option<f64>) -> Told {
         end: 4e-5,
         slack,
     };
-    pair.search(&(a.whole(), b.whole()), &mut Budget::new(1 << 24))
+    pair.search(&(a.whole(), b.whole()), budget)
 }
 
 /// The accuracies' sum.
@@ -376,4 +385,27 @@ fn a_deep_crossing_past_the_departure_window_is_still_found() {
         let (found, _) = departing(past_window, slack);
         assert_eq!(found.len(), 1, "{slack:?}: {found:?}");
     }
+}
+
+/// Row `PF4073`: along a run where the edges lie within the accuracies of each other, the
+/// arms of one tangent departure hold the later finer pairs, which are not read again. A
+/// polyline wiggling 4.2e-6 about the line (inside the accuracies' sum) over 2 cm from their
+/// shared vertex, then leaving it: no crossing and nothing open, under a budget of 10,000.
+/// Each departure read from the vertex out cost the search 55,772 (4 times as much for each
+/// doubling of the run); with the arms kept it costs 4,808 (twice).
+#[test]
+fn a_run_within_the_accuracies_reads_each_departure_once() {
+    const L: f64 = 2e-2;
+    const WAVE: f64 = 5e-4;
+    let rise = 2e-4 / (L * L);
+    let y = move |x: f64| {
+        if x < L {
+            0.8 * 5.25e-6 * fmath::sin(core::f64::consts::TAU * x / WAVE)
+        } else {
+            rise * (x - L) * (x - L)
+        }
+    };
+    let (found, open) = departing_over(y, SLACK, (2.0 * L, 1600), &mut Budget::new(10_000));
+    assert!(found.is_empty(), "{found:?}");
+    assert!(open.is_none(), "{open:?}");
 }
