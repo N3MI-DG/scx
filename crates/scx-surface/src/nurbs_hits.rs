@@ -2416,6 +2416,15 @@ impl<'a> Search<'a> {
             ((d + Ivl::from(self.tol)) * b / Ivl::from(sine)).hi
         };
         let r = self.range;
+        // The stretch is clamped to `ts`, the box's `t` grown by its width each way, not to
+        // the box's own `t`: a loose `reach` can carry it a box width past the box. Two such
+        // stretches about distinct points could in principle join into one run read as an
+        // overlap (PF4225). No case was found that reaches it (a pole root lies within `tol`
+        // of `P`): over circles through one or both poles of the exact sphere, circles
+        // dipping past a pole, small circles about one and lines out of a cone's apex,
+        // stretches clamped to the box's own `t` gave the same hits as these (research 88
+        // "PF4225 as built"; `tests/pole_reach.rs` keeps the pole circles). Clamp them to
+        // the box's `t` if a case ever shows the join.
         let (lo, hi) = ((s - reach).max(ts.lo), (s + reach).min(ts.hi));
         if hi < r.lo || lo > r.hi {
             return true;
