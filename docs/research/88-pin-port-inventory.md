@@ -115374,3 +115374,46 @@ No tests removed.
   (unchanged).
 - slow-downs: crossing cases as the reviewed tip (1.2 to 1.5 times main's short or refused
   answers, under 0.33 times the pin); wide bars +1.7 to 1.9% for main's exact answer.
+
+## PF4142 as built (vase-defer, 12-14)
+
+**Cause.** 3366 (tapered vase, 3 mm chamfered rim, `#3`) under Defer built a folded face with its
+edges 6.6 mm off the blend (volume 78985.422831 against the pin's 78985.419143). The sampled net's
+end knot (`blend::net::sampled_knot`) read its central differences from stations solved at
+`t +- 1e-5`, each started from the rails' points there. Past a run's end the rail's last NURBS
+piece is 7e-16 wide and reads `-1.3e17`, so Newton found another root of the station system, the
+end knot's derivative was off by about 3.5e5, and every span over it was halved to the floor.
+
+**Fix.** The two stations a step either side are Newton's continuation of the knot's own station:
+`station_from_as` starts them at the knot's feet (`station::feet_from` when sampling,
+`station::solve_from` when proved). No new constant, no retry, no new site.
+
+**Guard.** `blend::net::tests::a_sampled_knot_at_a_run_s_end_reads_past_it_from_its_own_feet`
+(fails on base, passes on the fix).
+
+**Result.** The vase under Defer builds clean: V 78985.419062 (pin 78985.419143, 8e-5 off; base
+78985.422831). Branch CI (4e6538bc1, tree 7b30889d0acd) PASS: 18489 tests, difftest, rig, xplat.
+
+**Sweep** (base vs head, fillets, fillets_bt, booleans, pin-tests booleans and fillets progress
+suites, 3740 bodies, run under Prove and under Defer; fingerprint probe hashes every face and
+body):
+- Every suite exits 0 on head under both modes. On base, `bt_fillets_progress` under Defer fails
+  on the vase (a result that fails SolidCraft's check: Radius, EdgeOffFace, PcurveOffEdge,
+  RadialOrder, Folds, Sharp); under Prove base passes it.
+- Face/edge counts: identical on all 3740 bodies in both modes. Geometry hashes differ on 70
+  bodies under Prove and 341 under Defer, the cases whose net reads a station a step from a knot
+  (any sampled knot, run-end or not: Newton's continuation from the feet lands on the same root
+  to the last bits, not the same bits as a restart from the rails). Work counts (`w=`) move by
+  under 0.2% typically (up to a few % on a handful).
+- Outcomes with the work count removed: 0 differences in booleans, 0 under Prove in fillets and
+  fillets_bt; the rest under Defer is the vase (volume above) and 2+2 pin-tests volumes moving in
+  the 7th-9th digit: `pt-41de3c2bab6a72d4` and `pt-56eb6830a41015b6` by 1e-6 (pin's own gap is
+  1e-4), `pt-72731fcb88060fbd` (ThreeTwoRib, sampled) 367488.164734 -> .164853 (pin .184479,
+  closer by 1.2e-4) and `pt-7985d5007c939fb5` (ThreeTwoRib, sampled) 367485.559858 -> .559691
+  (pin .567713, farther by 1.7e-4; 5e-10 relative). Both ThreeTwoRib moves are sampled-net
+  changes of the same size as the pin gap's own noise; neither changes a verdict.
+- No outcome class (built/refused/sampled/owed) changed anywhere.
+
+**Costs** (instructions:u, vase op, release-equivalent probe): Defer 10.243G -> 10.134G,
+Prove 62.479G unchanged. The pin: certify off 0.780G, certify on 1.153G (a separate perf row,
+PF4182).
