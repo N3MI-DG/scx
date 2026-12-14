@@ -3868,7 +3868,11 @@ fn curved_cap(
 /// stays. The pin builds the same body another way: the round on the body cut down to the
 /// face, less the wall's foot carried down, taken off the body, with wedges built on local
 /// models at the touch points; here the region's Boolean is the whole of it. `None` where
-/// [`EndWall::turned`] does not take the end.
+/// [`EndWall::turned`] does not take the end, or where `g` does not cover every angle about
+/// the wall's axis at which the region meets the solid ([`EndWall::covers_turn`]): there
+/// another face stands over the band (a plane running on from the wall: the solid would
+/// undercut it), or `g` is no wall (the side face of a disc the round's own face tops).
+/// Carrying such a wall's real foot is row PF4003.
 fn turned_end_wall(
     r: &Round,
     t: &Turned,
@@ -3877,12 +3881,18 @@ fn turned_end_wall(
     at: Point3,
     tol: f64,
 ) -> Option<Cut> {
-    let s = body.face(g).map(scx_brep::Face::surface)?;
+    let face = body.face(g)?;
     let near = turned_section(r, t, t.angle(r, v))?;
     if (near.0 - at).length() > tol {
         return None;
     }
-    let wall = EndWall::turned(s, t.axis, near, tol)?;
+    let wall = EndWall::turned(face.surface(), face.uv_extent()?, t.axis, near, tol)?;
+    // the wall's face over every angle where the region meets its solid (the 12-14 guard)
+    let (o, out, [lo, hi]) = turned_section(r, t, 0.0)?;
+    let rho = (o - t.centre).dot(out);
+    if !wall.covers_turn(t.centre, out, t.axis, t.sweep, [rho + lo, rho + hi], tol) {
+        return None;
+    }
     let (d, _, _) = at_end(r, v);
     Some(Cut {
         at,
@@ -3920,8 +3930,9 @@ fn turned_section(r: &Round, t: &Turned, angle: f64) -> Option<(Point3, Vec3, [f
 /// wall where the arc ends, as the pin's `chain_of` takes it) is taken less that solid too,
 /// as one round ended on the wall. Taken where that round is straight and every line of its
 /// region runs on away from the wall's axis from that vertex ([`EndWall::moves_off`]): the
-/// solid then takes only the part next to the vertex, the arc's own continued. Any other
-/// such end is [`RollWhy::Crowded`].
+/// solid then takes only the part next to the vertex, the arc's own continued, and where the
+/// wall's face covers every angle at which that region meets the solid
+/// ([`EndWall::covers_hull`]). Any other such end is [`RollWhy::Crowded`].
 fn carry_wall_on(
     body: &Brep,
     rounds: &[Round],
@@ -3968,6 +3979,13 @@ fn carry_wall_on(
                 ]);
             }
             if !wall.moves_off(&pts, d) {
+                return Err(crowded);
+            }
+            // the wall's face over every angle where that region meets its solid
+            let other = o.ends.iter().find(|&&e| e != far_v).ok_or(crowded)?;
+            let run = body.vertex(*other).ok_or(crowded)?.point() - at;
+            let ends: Vec<Point3> = pts.iter().flat_map(|&p| [p, p + run]).collect();
+            if !wall.covers_hull(&ends, tol) {
                 return Err(crowded);
             }
             let kk = usize::from(o.ends.first() != Some(&far_v));

@@ -38,14 +38,18 @@
 //! tube's inner half (where the tube is saddle shaped) is `None`, as is a NURBS face, which
 //! does not continue as itself in the pin either: the end stays crowded.
 
+use core::f64::consts::{PI, TAU};
+
 use scx_brep::Brep;
 use scx_brep::op::Cx;
 use scx_make::MakeError;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Cylinder, Surface};
 
 use crate::crease::unit;
 
@@ -406,6 +410,9 @@ pub(crate) struct EndWall {
     hull: [Vec3; 4],
     /// How far along `d` from `at` the region's end plane stands.
     plane: f64,
+    /// For a turned round's end on a wall ([`EndWall::turned`]), the angles the wall's face
+    /// covers about its axis: the solid stands for the wall only there.
+    cover: Option<WallCover>,
 }
 
 impl EndWall {
@@ -460,6 +467,7 @@ impl EndWall {
                 d,
                 hull,
                 plane,
+                cover: None,
             },
             plane,
         ))
@@ -479,15 +487,18 @@ impl EndWall {
     /// circle), each such arc holds the end, so the region less the solid keeps on every
     /// circle exactly its part before the cylinder, whatever the plane through the axis at the
     /// vertex the turn stops on: the round ended on the wall carried on down through it.
+    /// `uv` is the end face's extent in the cylinder's uv: the angles it covers, read by
+    /// [`EndWall::covers_turn`] and [`EndWall::covers_hull`].
     /// `None` for any other surface, an axis not along the turn's, or an end section not so.
     pub(crate) fn turned(
         s: &Surface,
+        uv: Extent2d,
         axis: Vec3,
         near: (Point3, Vec3, [f64; 2]),
         tol: f64,
     ) -> Option<Self> {
         let solid = EndSolid::of(s)?;
-        let EndSolid::Cylinder { axis: a, .. } = solid else {
+        let (EndSolid::Cylinder { axis: a, .. }, Surface::Cylinder(c)) = (solid, s) else {
             return None;
         };
         if a.cross(axis).length() > 1e-12 {
@@ -506,7 +517,38 @@ impl EndWall {
             d: out,
             hull: [Vec3::new(0.0, 0.0, 0.0); 4],
             plane: 0.0,
+            cover: Some(WallCover::of(c, uv)),
         })
+    }
+
+    /// Whether the end face of a wall ([`EndWall::turned`]) covers every angle about its axis
+    /// at which a turned region meets its solid (row PF3898's wall guard): the region turns
+    /// about `centre` and the unit `axis` (along the wall's) by `sweep` from its start, where
+    /// the unit `start` points from the axis square to it, and reaches `[lo, hi]` from the
+    /// turn's axis. Where it does not, another face (a plane running on from the wall, a face
+    /// the wall's cylinder only bounds below the top) stands over part of the band the solid
+    /// would take, and the solid is not the wall there. False for any other end.
+    pub(crate) fn covers_turn(
+        &self,
+        centre: Point3,
+        start: Vec3,
+        axis: Vec3,
+        sweep: f64,
+        [lo, hi]: [f64; 2],
+        tol: f64,
+    ) -> bool {
+        self.cover.is_some_and(|c| {
+            c.holds(
+                &c.meets_turn(centre, start, axis, sweep, [lo, hi], tol),
+                tol,
+            )
+        })
+    }
+
+    /// [`EndWall::covers_turn`] for a straight region: the convex hull of `pts`.
+    pub(crate) fn covers_hull(&self, pts: &[Point3], tol: f64) -> bool {
+        self.cover
+            .is_some_and(|c| c.holds(&c.meets_hull(pts, tol), tol))
     }
 
     /// Whether a section lying in a plane that holds the solid's axis (`o` a point of it, the
@@ -574,6 +616,184 @@ impl EndWall {
                     .is_some_and(|[_, hi]| t < hi)
             })
     }
+}
+
+/// The angles a wall's face covers about its cylinder's axis (row PF3898's wall guard), and
+/// the angles at which a region's projection along the axis meets the cylinder's disc. All in
+/// the plane square to the axis through the frame's origin, angles from the frame's x towards
+/// its y, as the cylinder's own (`scx_surface::Cylinder::to_step`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WallCover {
+    o: Point3,
+    x: Vec3,
+    y: Vec3,
+    radius: f64,
+    /// The face's angles, from `from` to `to`: a whole turn or more for a face all round.
+    from: f64,
+    to: f64,
+}
+
+impl WallCover {
+    /// The cover of a face of the cylinder `c` whose region reaches `uv` in its uv.
+    fn of(c: &Cylinder, uv: Extent2d) -> Self {
+        let f = c.frame();
+        Self {
+            o: f.origin(),
+            x: *f.x(),
+            y: *f.y(),
+            radius: c.radius().mm(),
+            from: c.to_step(uv.min()).x,
+            to: c.to_step(uv.max()).x,
+        }
+    }
+
+    /// `p` in the plane square to the axis.
+    fn local(&self, p: Point3) -> [f64; 2] {
+        let d = p - self.o;
+        [d.dot(self.x), d.dot(self.y)]
+    }
+
+    /// The angles of the points where the annular sector about `centre` (radii `[lo, hi]`, from
+    /// the unit `start` turned by `sweep` about the unit `axis`) and the disc meet, at least
+    /// one at each extreme of the angle over their common part: that part's boundary is the
+    /// sector's arcs and radial sides within the disc, and the disc's circle within the
+    /// sector. On a side (a segment) and on the circle the angle moves one way, so its extremes
+    /// are their ends; on an arc they are its ends and where a line from the origin touches it.
+    fn meets_turn(
+        &self,
+        centre: Point3,
+        start: Vec3,
+        axis: Vec3,
+        sweep: f64,
+        [lo, hi]: [f64; 2],
+        tol: f64,
+    ) -> Vec<f64> {
+        let c = self.local(centre);
+        let [sx, sy] = [start.dot(self.x), start.dot(self.y)];
+        let a0 = fmath::atan2(sy, sx);
+        // the turn about the axis runs anticlockwise in the plane where the axis is the frame's z
+        let up = if axis.dot(self.x.cross(self.y)) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let (sign, span) = if sweep < 0.0 {
+            (-up, -sweep)
+        } else {
+            (up, sweep)
+        };
+        let whole = span >= TAU;
+        let within = |b: f64| whole || (sign * (b - a0)).rem_euclid(TAU) <= span;
+        let at = |rho: f64, b: f64| {
+            let (s, co) = fmath::sin_cos(b);
+            [c[0] + rho * co, c[1] + rho * s]
+        };
+        let r = self.radius + tol;
+        let inside = |p: [f64; 2]| p[0] * p[0] + p[1] * p[1] <= r * r;
+        let mut pts: Vec<[f64; 2]> = Vec::new();
+        let d = (c[0] * c[0] + c[1] * c[1]).sqrt();
+        let gamma = fmath::atan2(c[1], c[0]);
+        for rho in [lo, hi] {
+            // the arc's ends; where the circle `r` crosses it (`|c + rho u| = r`: the angle
+            // about `c` at `gamma +- acos(-k)`); where a line from the origin touches it
+            // (`(p - c) . p = 0`: at `gamma + pi +- acos(rho / d)`)
+            let mut bs: Vec<f64> = Vec::new();
+            if !whole {
+                bs.extend([a0, a0 + sign * span]);
+            }
+            if d > 0.0 && rho > 0.0 {
+                let k = (rho * rho + d * d - r * r) / (2.0 * rho * d);
+                if k.abs() <= 1.0 {
+                    let w = fmath::acos(-k);
+                    bs.extend([gamma - w, gamma + w]);
+                }
+                if rho < d {
+                    let w = fmath::acos(rho / d);
+                    bs.extend([gamma + PI - w, gamma + PI + w]);
+                }
+            }
+            pts.extend(bs.into_iter().filter(|&b| within(b)).map(|b| at(rho, b)));
+        }
+        if !whole {
+            // the radial sides, where the circle crosses them
+            for b in [a0, a0 + sign * span] {
+                pts.extend(crossings(at(lo, b), at(hi, b), r).into_iter().flatten());
+            }
+        }
+        angles(pts.into_iter().filter(|&p| inside(p)))
+    }
+
+    /// The angles where the convex hull of `pts` and the disc meet, the extremes among them:
+    /// the points within the disc and where the circle crosses a segment between two points
+    /// (every side of the hull is one; the others lie within it).
+    fn meets_hull(&self, pts: &[Point3], tol: f64) -> Vec<f64> {
+        let r = self.radius + tol;
+        let q: Vec<[f64; 2]> = pts.iter().map(|&p| self.local(p)).collect();
+        let mut out: Vec<[f64; 2]> = q
+            .iter()
+            .copied()
+            .filter(|p| p[0] * p[0] + p[1] * p[1] <= r * r)
+            .collect();
+        for (i, &a) in q.iter().enumerate() {
+            for &b in q.iter().skip(i + 1) {
+                out.extend(crossings(a, b, r).into_iter().flatten());
+            }
+        }
+        angles(out.into_iter())
+    }
+
+    /// Whether the face covers the least arc that holds every angle of `angles` (none: the
+    /// region misses the solid). An arc of half a turn or more needs a face all round.
+    fn holds(&self, angles: &[f64], tol: f64) -> bool {
+        let mut a: Vec<f64> = angles.iter().map(|x| x.rem_euclid(TAU)).collect();
+        a.sort_by(f64::total_cmp);
+        let (Some(&first), Some(&last)) = (a.first(), a.last()) else {
+            return true;
+        };
+        // the widest gap between neighbours (the last back round to the first) is left out
+        let (mut gap, mut start) = (first + TAU - last, first);
+        for w in a.windows(2) {
+            if let [p, n] = *w
+                && n - p > gap
+            {
+                (gap, start) = (n - p, n);
+            }
+        }
+        let width = TAU - gap;
+        let slack = tol / self.radius;
+        if self.to - self.from >= TAU - slack {
+            return true;
+        }
+        if width >= PI {
+            return false;
+        }
+        // the arc's start in the face's turn
+        let s = self.from + (start - self.from + slack).rem_euclid(TAU) - slack;
+        s + width <= self.to + slack
+    }
+}
+
+/// Where the circle of radius `r` about the origin crosses the segment from `a` to `b`.
+fn crossings(a: [f64; 2], b: [f64; 2], r: f64) -> [Option<[f64; 2]>; 2] {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let qa = d[0] * d[0] + d[1] * d[1];
+    let qb = 2.0 * (a[0] * d[0] + a[1] * d[1]);
+    let qc = a[0] * a[0] + a[1] * a[1] - r * r;
+    let disc = qb * qb - 4.0 * qa * qc;
+    if !(qa > 0.0 && disc >= 0.0) {
+        return [None, None];
+    }
+    let sq = disc.sqrt();
+    [(-qb - sq) / (2.0 * qa), (-qb + sq) / (2.0 * qa)].map(|t| {
+        (0.0..=1.0)
+            .contains(&t)
+            .then(|| [a[0] + t * d[0], a[1] + t * d[1]])
+    })
+}
+
+/// The angles of `pts` about the origin.
+fn angles(pts: impl Iterator<Item = [f64; 2]>) -> Vec<f64> {
+    pts.map(|p| fmath::atan2(p[1], p[0])).collect()
 }
 
 #[cfg(test)]

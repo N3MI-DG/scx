@@ -112029,3 +112029,27 @@ Check lines: sampled: none (exact planes, cylinder, torus; the Boolean certifies
 | case | pin | scx | scx/pin |
 |---|---|---|---|
 | fillets `24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5` | 7.376 G | 3.180 G | 0.43 |
+
+**Wall guard (12-14 ruling, review fix).** The review found two ends the first cut took on a face that is not the whole wall: a D-wall (the 42 cylinder running on as its tangent plane from 42∠a0 for 3 mm) built 5.4e-3 mm3 over truth at a0 68.5, r 1 (the infinite cylinder's solid undercut the plane), and a cylinder of radius 41.9 inside the arm's back arc, where the face at the touch point is the arm's own side face (0 to 2 high), built 0.128 under truth at r 1. Now `turned_end_wall` takes the face `g` as the wall only where it covers every angle about its axis at which the round's region meets the solid (`EndWall::covers_turn`), and `carry_wall_on` asks the same of the straight round it carries the wall onto (`EndWall::covers_hull`); else the end is refused as before (`NotPlane` on `g`, `Crowded` at the far vertex). The face's angles are its uv extent read through the cylinder's angle (`crease_end::WallCover`). The region's angles are found exactly: its projection along the axis is an annular sector about the turn's centre (or the convex hull of the straight round's section run along its edge), and the extremes of the angle over its part in the disc lie at the sector's corners, where the circle crosses its arcs and sides, and where a line from the axis touches an arc; an arc of half a turn or more needs a face all round. The pin builds the D-wall (9.510652280 at a0 68.5, r 1; 9.515551573 at 67°) by carrying the wall's real foot: row PF4003.
+
+Probes (the review's, against the same numeric truth, which reads 6.8e-5 over the closed form at r 1; branch before the guard / after):
+
+| case | before | after |
+|---|---|---|
+| wall cylinder 42, r 0.3 to 1.9 (10 radii) | built | built, identical volumes, Full clean |
+| taller walls 2.5, 3, 50 (r 1) | built 9.515955459 | identical |
+| walls 1.5, 2 and no wall (r 1, 0.5) | built (no wall over the top) | identical |
+| crossing ends rw 42.05, 42.1, 42.3 (r 0.5, 1) | built | identical |
+| tilted 3D placement (r 1, 0.5) | built | identical |
+| splits [0.2, 0.4] (r 1, 1.5) | built | identical |
+| D-wall a0 68.5 (r 0.5, 1) | built +2.7e-4, +5.4e-3 over truth | refused NotPlane |
+| D-wall a0 67 (r 0.5, 1) | built +1.5e-5, +4.7e-4 | refused NotPlane |
+| D-wall a0 66, 4 long (r 0.5 / r 1) | built at truth / +8.8e-5 | built identical / refused NotPlane |
+| rw 41.9 (r 1 / r 0.5) | built -0.128 under truth / refused RibNeedsGeneral | refused NotPlane / unchanged |
+| splits [0.2], [0.1, 0.2, 0.35], [1.0]; sectors 67, 68.5, 69.5; tilted split | refused | unchanged (PF4004) |
+
+Tests (`wall_carried_down.rs`, new): `a_round_whose_wall_runs_on_as_a_plane_over_the_band_is_refused` (a0 68.5 and 67, r 0.5 and 1), `a_round_whose_end_face_is_the_arms_own_side_is_refused` (rw 41.9, r 0.5 and 1), `a_round_under_a_whole_cylinder_wall_still_builds_with_the_guard` (a 50-high wall at the closed form to 1e-6; rw 42.05, 42.1, 42.3 at r 0.5 and 1 built and Full clean). The first two fail without the guard (both built). No test removed.
+
+Guard cost (instructions:u, one pinned core, best of 3, the whole test in the test profile: body, round, volumes, Full check): r 1 test 5.4651G before, 5.4649G after; r 0.5 and 0.3 test 19.7452G before, 19.7445G after: below noise (under 0.01%). No case changes class in the census (fillets, fillets pin_tests, fillets_bt, rig: no count line moves).
+
+Check lines (guard): sampled: none. retries: none. slow-downs: none measurable. pin-shape: none. solidcore bugs: none.
