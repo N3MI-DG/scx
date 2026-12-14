@@ -61,14 +61,21 @@
 //!
 //! **Not taken** (the blend answers as before): a round on one edge and a chamfer on the other,
 //! unequal chamfers, conic chamfers, concave flats, curved faces, a flat with other edges
-//! asked, turn rules or setbacks on the picks, curved end edges, or a corner whose sliver
+//! asked, turn rules or setbacks on the picks, or a corner whose sliver
 //! another face reaches into deeper than the deletion's section tolerance, twice the resolution
 //! (row `PF4058`; shallower, the deletion closes the corner over it). An end face the flat
 //! stands on (a concave end, as a column on a base) is taken, square to the edges or not: the
 //! deletion closes the corner on it, or refuses by name where its patches run into the base
 //! (as on main from about 0.1 rad of slope), never the silent normal path. A curved end face
 //! the flat stands in (a trough bending up toward it, or a curved face not read in closed
-//! form) is not taken: the deletion's patches run into the base it rises to.
+//! form) is not taken: the deletion's patches run into the base it rises to. A flat whose end
+//! edge is a curve (its end face curved across the flat: a column on a hump not running along
+//! the flat, or under a dome, row `PF4148`) is taken as one with straight ends: the sliver's
+//! end there reaches the edge's farthest point along the edges, and the record's area is
+//! enclosed by the flat's width times its reach. Declined, the hump corner went down the
+//! normal path to a Full-clean wrong body with no warning (`th 45`, R1/1.5, rel 1.9e-3 to
+//! 3.2e-3). An end face that collapses to a point over the corner (a sphere's pole, a cone's
+//! apex) is not taken: the deletion cannot carry a face through it.
 
 use scx_brep::op::{Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide};
@@ -235,11 +242,6 @@ fn flat_at(
     if caps.iter().any(|c| [flat, sa, sb].contains(c)) {
         return None;
     }
-    // the end edges straight, so the flat is the quadrilateral of its four vertices: the
-    // record's area and the sliver's end planes read it so
-    for e in ends {
-        line(body, e, tol)?;
-    }
     if sa == sb || sa == flat || sb == flat || share_edge(body, sa, sb)? {
         return None;
     }
@@ -340,11 +342,29 @@ fn flat_at(
     if sliver.met(body, [flat, sa, sb, caps[0], caps[1]])? {
         return None;
     }
+    // a curved end face that collapses to a point over the corner (a sphere's pole or a
+    // cone's apex above `K`): the deletion's face carried over the sliver would run through
+    // that point, which it cannot bound (`PoleNeedsEdge`, a defect), so the read declines and
+    // the picks are answered as on main (row PF4148)
+    for cap in caps {
+        if poles(body.face(cap)?.surface())
+            .into_iter()
+            .any(|p| sliver.over(p))
+        {
+            return None;
+        }
+    }
+    let straight = ends.iter().all(|&e| line(body, e, tol).is_some());
     let removed = Removed {
         how: Removal::Rounded,
         // a trapezoid (its two asked edges parallel, its ends lines), its ends square to
-        // them or not
-        area: w * (len1 + len2) / 2.0,
+        // them or not; with a curved end (on a hump or under a dome, row PF4148) at most
+        // its width times its reach along the edges, which encloses it
+        area: if straight {
+            w * (len1 + len2) / 2.0
+        } else {
+            w * (sliver.span.1 - sliver.span.0)
+        },
         // exact: the sliver between the flat and the corner is inside what the blend
         // takes, so the volume stands nowhere off the exact one
         bound: 0.0,
@@ -400,7 +420,7 @@ enum Corner {
 /// The sliver between a narrow flat and its virtual corner (row `PF4058`): the prism over the
 /// triangle of the flat's two asked edges' lines and the corner line, between the end planes
 /// (each an end face's plane, or the plane square to the edges through the flat's farthest
-/// vertex that way where the end face is curved), as half-spaces `n . x <= h`.
+/// point that way where the end face is curved), as half-spaces `n . x <= h`.
 struct Sliver {
     /// The half-spaces: `A`'s and `B`'s planes, the flat's (outside it), the two ends'.
     sides: [(Vec3, f64); 5],
@@ -425,12 +445,16 @@ struct Sliver {
     /// name deeper); only a face reaching in deeper meets the sliver (fix round 4 of row
     /// PF4057).
     reach: f64,
+    /// The flat's reach along the edges from `K`, least and most (`t . (x - K)` over its
+    /// boundary): its vertices', and a curved end edge's enclosure (row `PF4148`).
+    span: (f64, f64),
 }
 
 impl Sliver {
     /// The sliver of the flat `(flat, n_f)` whose asked edges' lines are `(q, n)` (a point and
     /// their side face's outward normal) and whose virtual corner is `(k, t)`, its end edges
-    /// `ends` (lines); `None` where an end face is parallel to the edges.
+    /// `ends` (lines, or curves on a curved end face); `None` where an end face is parallel
+    /// to the edges or a curved end edge cannot be enclosed.
     fn new(
         body: &Brep,
         (flat, n_f): (FaceId, Vec3),
@@ -452,6 +476,9 @@ impl Sliver {
             .fold(Vec3::ZERO, |a, p| a + (*p - Point3::ORIGIN))
             / 4.0;
         let mid = Point3::ORIGIN + mid;
+        let frame = Frame::new(k, t, n_f)?;
+        let local = frame.to_affine().inverse()?;
+        let span = span(body, flat, &local, tol)?;
         let mut planes = [(Vec3::ZERO, 0.0); 2];
         for (plane, end) in planes.iter_mut().zip(ends) {
             let cap = side(body, flat, end)?;
@@ -467,14 +494,15 @@ impl Sliver {
                     return None;
                 }
                 // the end face curved: the plane square to the edges through the flat's
-                // farthest vertex on this end's side (the end edges are lines, so the
-                // vertices hold the flat)
-                let way = if along(q) >= along(mid) { t } else { -t };
-                let h = verts
-                    .iter()
-                    .map(|p| way.dot(*p - Point3::ORIGIN))
-                    .fold(f64::NEG_INFINITY, f64::max);
-                (way, h)
+                // farthest point on this end's side, its vertices or a curved end edge's
+                // (on a hump, or under a dome whose edge bulges past its vertices: row
+                // PF4148)
+                let at_k = along(k);
+                if along(q) >= along(mid) {
+                    (t, at_k + span.1)
+                } else {
+                    (-t, -(at_k + span.0))
+                }
             };
             // a concave end (the flat stands on the end face, as a column on a base): the
             // face's outward normal points into the sliver, so the sliver keeps the other
@@ -494,8 +522,6 @@ impl Sliver {
             }
         }
         let face = |n: Vec3, p: Point3| (n, n.dot(p - Point3::ORIGIN));
-        let frame = Frame::new(k, t, n_f)?;
-        let local = frame.to_affine().inverse()?;
         Some(Self {
             sides: [
                 face(n_a, q1),
@@ -510,7 +536,17 @@ impl Sliver {
             zone,
             tol,
             reach,
+            span,
         })
+    }
+
+    /// Whether `p` lies over the sliver's triangle, at any height along the edges: inside
+    /// `A`'s, `B`'s and the flat's planes, grown by the zone.
+    fn over(&self, p: Point3) -> bool {
+        self.sides
+            .iter()
+            .take(3)
+            .all(|&(n, h)| n.dot(p - Point3::ORIGIN) <= h + self.zone)
     }
 
     /// The signed area, about `n`, of the polygon `pts` clipped to the sliver shrunk by
@@ -598,6 +634,25 @@ impl Sliver {
                     return Some(true);
                 }
             } else {
+                // a plane face with curved edges keeps out where the sliver's corners all lie
+                // strictly on one side of its plane (the sliver is their hull), however its box
+                // falls: a slab's side wall 20 mm off, turned 45 degrees to the sliver's frame,
+                // has a box over the whole sliver (row PF4148, a column on an R60 hump)
+                if let Surface::Plane(plane) = face.surface() {
+                    let n = Vec3::from(plane.frame().z());
+                    let h = n.dot(plane.frame().origin() - Point3::ORIGIN);
+                    let d = self
+                        .corners
+                        .iter()
+                        .flatten()
+                        .map(|c| n.dot(*c - Point3::ORIGIN) - h);
+                    let (lo, hi) = d.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                        (lo.min(x), hi.max(x))
+                    });
+                    if lo > 0.0 || hi < 0.0 {
+                        continue;
+                    }
+                }
                 // perf: one surface carried into the sliver's frame and enclosed per face read
                 // by its box (row PF4058 fix), only on the flat-corner read
                 // a box overlap under four zones is below the resolution, as the deletion's
@@ -680,6 +735,46 @@ fn trough(body: &Brep, cap: FaceId, end: EdgeId, mid: Point3, n_f: Vec3) -> Opti
     }
     let bend = s.normal_curvature(at, ABOVE, n_f - n * n_f.dot(n))?;
     Some(bend.along * sign > 0.0)
+}
+
+/// The least and most `z` over the boundary of `flat` in the frame `local` maps into (`z` along
+/// the flat's edges): a line edge's ends, a curved edge's enclosure carried there exactly
+/// ([`scx_curve::Curve::transformed`], [`scx_curve::Curve::enclose_over`]). `None` where an
+/// edge or its image is missing.
+fn span(body: &Brep, flat: FaceId, local: &Affine, tol: f64) -> Option<(f64, f64)> {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for l in body.face(flat)?.loops() {
+        for u in l.uses() {
+            let edge = u.edge();
+            let z = |p: Point3| local.apply(p).z;
+            let (a, b) = if line(body, edge.id(), tol).is_some() {
+                let (a, b) = (z(edge.start().point()), z(edge.end().point()));
+                (a.min(b), a.max(b))
+            } else {
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    return None;
+                };
+                let (image, shift) = curve.transformed(local).ok()?;
+                let over = shift.extent(*interval)?;
+                let p = image.enclose_over(over.min(), over.max());
+                (p.z.lo, p.z.hi)
+            };
+            lo = lo.min(a);
+            hi = hi.max(b);
+        }
+    }
+    (lo <= hi).then_some((lo, hi))
+}
+
+/// The points where `s` collapses: a sphere's poles, a cone's apex, a horn or spindle torus's
+/// pole; none for any other kind.
+fn poles(s: &Surface) -> Vec<Point3> {
+    match s {
+        Surface::Sphere(x) => x.poles().iter().map(|p| p.point).collect(),
+        Surface::Cone(x) => vec![x.pole().point],
+        Surface::Torus(x) => x.pole().map(|p| p.point).into_iter().collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Whether boxes `a` and `b` keep apart, or overlap by no more than `zone`, along some axis.
