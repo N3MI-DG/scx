@@ -115049,3 +115049,94 @@ Call 24 is now within SolidCraft's 5 s budget, but it still costs 7.3x the pin. 
 - Extended: `basis::tests::small_scratch_is_full_scratch_bit_for_bit` now covers degrees 8-15
   against the full table.
 - No test removed.
+
+## PF4040 as built (12-06, area-mitre-arc-2, from mitre-arc-1): the sector past 285 degrees under a mitred bar
+
+**The fault.** The sector of PF3954 (radius 5) under a bar whose mitres at the arc's corners are
+defined, `[-1, 4.5]` or `[0, 4.5]` (4.5 on the loop's outside), 1 high. Past about 285 degrees the
+arc's two leads cross in the gap. The run then took the plain boxes, and each corner's box cut away
+the other corner's outer wedge: main came out short with no warning (239.99 for 254.38 at 296 under
+`[-1, 4.5]`), or refused (`CornerJoin(Seeds)` at 296 under `[0, 4.5]`, `CornerWallLost` at 305).
+The pin is as short up to 297 and errors from 298 (`[-1, 4.5]`) or 301 (`[0, 4.5]`):
+docs/12 `sector-mitred-bar-round-short`.
+
+**The route** (`sweep::cornered`), decided from the plan's geometry before any sweep:
+- **Crossing leads alone.** Where a run's two leads take each other's kept part past defined
+  mitres, and the section has no hole, each lead is swept alone and cut by its own cutter, as
+  PF3954 does at undefined mitres. The lead is marked `crossing`, and the run, ending square at
+  both corners, is cut by each mitre's cut (`LeadCut::run_cut`: the box's face past the mitre
+  plane, kept to the joint's half). Leads alone for any other reason keep main's cut.
+- **A line cutter counts within the line.** Another line's sweep is what lies between its two
+  ends' planes. So for a lead at a mitred corner, only the cutter's part inside those planes
+  (`piece_bounds`, `within_piece`, factored out of the PF3722 third-piece test) can hit the line.
+  At the sector's radii past 295 degrees, the cutter at one radius's arc corner reaches the other
+  radius's band only past the apex's mitre.
+- **Leaning on a mitre.** Both of those routes count on the corner's mitre staying defined
+  (`Routed::leans_on`). Where the neighbouring run leaves one of those corners undefined, the runs
+  are routed again with it known (PF3982's route there). At most one pass per corner, as before.
+- **Burying.** A run with a crossing lead joins `united_pieces`: its walls meet the alone lead's
+  part, and the union may merge them into it.
+- **Kept off:** holed sections (as PF3982), and a closed path started inside an arc
+  (`starts_in_arc`: its last and first pieces are one arc). There the split arc's run takes the
+  boxes. In mitre-arc-1's version, the radii run went alone beside it, which on the
+  undefined-corner bars `[-1.8, 4.5]` and `[-2.5, 4.8]` turned 88 `CornerWallLost` refusals into
+  short builds (24 of them with no warning) and dropped the `FeatureRemoved` warnings of 24 more.
+  Those starts keep main's answer (PF4039).
+- No new constant, tolerance, retry or Defect mapping.
+
+**Truth.** The mitre-trimmed body (PF3469: each section point runs along its piece's offset from
+where it first crosses its corner's mitre plane), 1 high, by scanline integration to 1e-8. Up to
+280 degrees it gives main's and the pin's own figures.
+
+| degrees | `[-1, 4.5]` truth | pin | `[0, 4.5]` truth | pin |
+|---|---|---|---|---|
+| 285 | 252.973284 | 250.477646 | 221.392582 | 221.392582 |
+| 290 | 253.808291 | 246.369370 | 221.709967 | 221.612666 |
+| 296 | 254.381421 | 239.992061 | 221.639672 | 218.734561 |
+| 302.5 | 254.311442 | error | 220.836759 | error |
+
+**Census** (mitre-arc-1's harness: 17864 sweeps; sectors 294 to 303 under 10 bars, every start,
+both ways, and the D, rectangle and segment families). Base: main a8c9d92ab1. The branch is
+checked against the mitre truth, and against the union truth on the undefined-corner bars.
+- Nothing changes outside the `[-1, 4.5]` and `[0, 4.5]` bars and their mirrors. The
+  `[-1.8, 4.5]` and `[-2.5, 4.8]` bars match main in every status, volume, shell count and warning.
+  So does every start inside the arc.
+- At the starts on a piece's start, and at the other mid-line starts: 189 short with no warning
+  become exact, and 41 refused become exact. All of them are Full clean with no warning.
+- 64 mid-line starts at 296 to 303 that main built short with no warning now refuse `MitresMeet`
+  (PF4062).
+- 4 at 294 and 295 (start in a radius at 1/4) are 0.011 high, each with a warning, where main was
+  12 short with none (PF4063).
+- The mid-arc starts stay short with no warning, as on main (113 cases, PF4039).
+
+**Cost** (op only, instructions:u, release build, best of 3 on one P-core, main box; the pin's
+release probe is one call per process, minus a load-only run):
+
+| case (start p0) | pin | main | branch |
+|---|---|---|---|
+| 285 `[-1, 4.5]` | 503.1M | 122.8M (short) | 147.4M |
+| 290 `[-1, 4.5]` | 513.4M | 122.9M (short) | 148.0M |
+| 296 `[-1, 4.5]` | 513.8M | 119.4M (short) | 147.8M |
+| 302.5 `[-1, 4.5]` | 214.1M (error) | 119.1M (short) | 182.9M |
+| 285 `[0, 4.5]` | 446.2M | 95.4M (exact) | 95.4M |
+| 290 `[0, 4.5]` | 460.6M | 107.4M (short) | 125.7M |
+| 296 `[0, 4.5]` | 466.9M | 35.5M (refused) | 127.5M |
+| 302.5 `[0, 4.5]` | 228.0M (error) | 107.3M (short) | 127.0M |
+
+- Built cases cost 0.27 to 0.32 times the pin. They cost 1.17 to 1.54 times main's short answers:
+  each lead is now a body of its own in the union.
+- The new `MitresMeet` refusals cost less than main's short builds: 20.3M against 119.4M
+  (296 `[-1, 4.5]`, start 1/4 along a radius), and 17.7M against 109.2M (300 `[0, 4.5]`, start
+  1/2).
+
+**Tests.** `sweep::a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred`: 285, 296 and
+305 degrees under `[-1, 4.5]`, and 290, 296 and 302.5 under `[0, 4.5]`. Every piece start, both
+ways, at the truth within 1e-5, Full clean, with no `CornerNotMitred`. No tests were removed.
+No pin test to port: the pin builds these short or errors.
+
+- sampled: none. retries: none.
+- slow-downs: built cases 1.17 to 1.54 times main (main short), under 0.33 times the pin.
+- pin-shape: none.
+- solidcore bugs: `sector-mitred-bar-round-short`.
+- Open: PF4039 (starts inside the arc), PF4062 (mid-line starts refuse `MitresMeet`) and PF4063
+  (0.011 high at 294 and 295, warned).

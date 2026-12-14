@@ -104,6 +104,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`offset-ball-and-landing-tread-drops-bar`](#offset-ball-and-landing-tread-drops-bar): offsetting a ball and a step's tread raised to just under its top, in one body, gives the ball alone: the bar is gone.
 - [`dipping-corner-wedge-intersect-empty`](#dipping-corner-wedge-intersect-empty): a cube corner dipping 1.01e-5 under a block's top by a nearly flat edge gives an empty intersection, though the wedge is 1.01e-5 deep at the corner.
 - [`dipping-corner-union-status-1001`](#dipping-corner-union-status-1001): the same dipping corner, flat 1e-6, united block-first fails with Status(1001).
+- [`sector-mitred-bar-round-short`](#sector-mitred-bar-round-short): a bar swept round a sector of 285 to 296 degrees, mitred at its arc's corners, comes out short with no warning; from 298 degrees the pin errors.
 
 **Wrong intersections, projections and sections**
 
@@ -1195,6 +1196,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: one solid, Full clean, 4125 - w, since PF4060.
 - Evidence: research 88, "PF4060 as built".
 - Seen: earlier pin.
+
+### `sector-mitred-bar-round-short`
+
+**A pin bug (the sweep mitre): a bar swept round a sector of 285 to 296 degrees whose mitres at the arc's corners are defined builds a body short of the mitre-trimmed one, with no warning; from 298 (or 301) degrees it errors.**
+
+- Input: the sector of `sector-295-bar-round-mitre-error` (radius 5 from the origin along `+x`, the arc about `-y`, the other radius back) under the bar `[-1, 4.5]` or `[0, 4.5]`, 1 high, its 4.5 on the loop's outside, swept with the plain frame.
+- Truth: the mitre-trimmed body (PF3469: each section point runs along its piece's offset from where it first crosses its corner's mitre plane), by scanline integration to 1e-8. It gives the pin's and scx main's own figures where both build the mitre, up to 280 degrees. `[-1, 4.5]`: 252.973284 at 285, 253.808291 at 290, 254.381421 at 296, 254.311442 at 302.5. `[0, 4.5]`: 221.392582 at 285, 221.709967 at 290, 221.639672 at 296, 220.836759 at 302.5.
+- solidcore (1dd23931a8, release): `[-1, 4.5]` 250.477646 at 285, 246.369370 at 290, 239.992061 at 296 (14.4 short), no warning; `[0, 4.5]` 221.392582 at 285 (the truth), 221.612666 at 290, 218.734561 at 296. 238.822163 at 297 under `[-1, 4.5]`, 216.183258 at 299 and 215.211292 at 300 under `[0, 4.5]`. It errors "SMLib sweep mitre" (`SmApiBoolean`, non-manifold merge) from 298 degrees under `[-1, 4.5]` (298, 299, 300, 302.5, 305 probed) and from 301 under `[0, 4.5]` (301, 302, 302.5, 303, 305 probed). Past about 285 degrees the arc's two leads cross in the gap, and each corner's box cuts away the other corner's outer wedge.
+- scx: builds the truth, Full clean, no warning, from every piece start both ways at 285 to 305 degrees: each arc lead is swept alone and cut by its own mitre, the arc's run by both mitres (PF4040). A closed path started inside the arc keeps scx main's answer, short with no warning as the pin's (PF4039).
+- Evidence: `crates/scx-make/tests/sweep.rs::a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred`; research 88, "PF4040 as built".
+- Seen: pin 1dd23931a8.
 
 ## Wrong intersections, projections and sections
 
