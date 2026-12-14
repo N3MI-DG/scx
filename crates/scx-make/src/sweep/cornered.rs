@@ -56,9 +56,9 @@
 //!   at both corners (PF3440, PF3954: the arc's two leads of the 295 degree sector cross in
 //!   its gap, so swept with the arc they make one body overlapping itself). Where those
 //!   leads cross past defined mitres, they are swept alone too, each cut by its cutter, and
-//!   the run by each mitre's cut (PF4040: the sector past 285 degrees under a bar mitred at
-//!   its arc's corners; the boxes took each corner's wedge from the other), but on a closed
-//!   path started inside an arc, which keeps main's route there. A run
+//!   the run by each mitre's cut, where some run's boxes would take a lead's part up to
+//!   its mitre (PF4040: the sector past 285 degrees under a bar mitred at its arc's
+//!   corners; the boxes took each corner's wedge from the other). A run
 //!   swept by sides (module `bent`) is cut by its leads' parts alone, the swept points'
 //!   union at its corners, with no warning; where one lead's part would reach the other
 //!   lead's kept corner or the run's own other line pieces (a bar wider than the piece
@@ -1285,11 +1285,20 @@ impl Section<'_> {
             at(0.0, hi),
         ];
         kept = clipped(&kept, 0.0, -1.0, 0.0);
+        // the lead's own part up to the mitre plane, the section's reach across (no pad): what
+        // the mitre-trimmed body keeps of the lead past the run's end (PF4040)
+        let wedge = clipped(
+            &[at(0.0, a_lo), at(lead, a_lo), at(lead, a_hi), at(0.0, a_hi)],
+            0.0,
+            -1.0,
+            0.0,
+        );
         let frame = Frame::new(m.at + u * u0, u, v).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
         Ok(LeadCut {
             frame,
             cut,
             kept,
+            wedge,
             height: du,
             alone: false,
             crossing: false,
@@ -1596,6 +1605,10 @@ struct Routed {
     /// The corners whose mitre kept a lead's cutter off another line's sweep (PF4040): where
     /// a neighbouring run leaves one of them unmitred, the run is routed again.
     leans_on: Vec<usize>,
+    /// For a run whose leads cross in the gap past defined mitres (PF4040), whether the boxes
+    /// would take a lead's wedge ([`LeadCut::wedge`]); where no run's would, those runs keep
+    /// main's boxes.
+    takes_wedge: Option<bool>,
 }
 
 /// The mitre's cut of a run at a corner, in its lead cutter's frame (PF3469).
@@ -1610,12 +1623,15 @@ struct MitreCut {
 }
 
 /// A lead's cutter ([`Section::lead_cutter`]): in `frame` (`z` the corner's axis), the outline
-/// `cut` takes from the run and the outline `kept` bounding what the lead keeps, each
-/// extruded `height` along `z`.
+/// `cut` takes from the run, the outline `kept` bounding what the lead keeps and its unpadded
+/// `wedge`, each extruded `height` along `z`.
 struct LeadCut {
     frame: Frame,
     cut: Vec<Point2>,
     kept: Vec<Point2>,
+    /// The lead's own part up to the mitre plane across the section's reach, unpadded: what
+    /// the mitre-trimmed body keeps of the lead past the run's end (PF4040).
+    wedge: Vec<Point2>,
     height: f64,
     /// Whether the lead is swept on its own and cut by this cutter alone, its corner's outer
     /// wedge a part of its own (PF3954): the run's two leads side by side past corners whose
@@ -2261,14 +2277,6 @@ fn swept(
     };
     let pieces: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
     let n = pieces.len();
-    // a closed path started inside an arc (its last and first pieces one arc, `one_piece`)
-    // keeps main's route where a run's leads cross past defined mitres (PF4040): there the
-    // split arc's run takes the boxes, and its neighbours keep the boxes' answer and warnings
-    let starts_in_arc = path.is_closed(res)
-        && matches!(
-            (pieces.last(), pieces.first()),
-            (Some((a @ Piece::Arc { .. }, _)), Some((b, _))) if one_piece(a, b, zone)
-        );
     // the stations at each piece's start (a corner's leaving side): the profile's place there
     let stops: Vec<Stop> = pieces.iter().map(|&(_, f)| Stop::At(f)).collect();
     let stations = frames(path, &stops).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
@@ -2627,6 +2635,9 @@ fn swept(
         // square plane) is apart
         let mut takes_kept = false;
         let mut leans_on = Vec::new();
+        // past defined mitres, where the run's leads cross in the gap (PF4040): whether the
+        // boxes would take a lead's wedge
+        let mut takes_wedge = None;
         if let [a, b] = &leads_past[..] {
             let shares = |c: &LeadCut, k: &LeadCut| {
                 !prisms_apart(
@@ -2648,27 +2659,41 @@ fn swept(
                 && mitre_cuts
                     .iter()
                     .all(|m| m.undefined || known.contains(&m.corner));
-            // Past defined mitres the same leads crossing in the gap are swept alone too, each
-            // cut by its mitre, and the run, ending square at both corners, by both mitres
-            // (PF4040: a bar round the sector past 285 degrees, its arc's leads crossing in
-            // the gap; the boxes took each other's corner wedge, short with no warning). A
-            // holed section keeps main's route there, as at a corner a neighbouring run
-            // leaves unmitred (PF3982), and so does a closed path started inside an arc
-            // (`starts_in_arc`)
-            if takes_kept && !by_sides && (undefined || (!holed && !starts_in_arc)) {
+            if takes_kept && !by_sides && undefined {
                 for c in &mut leads_past {
                     c.alone = true;
                 }
                 takes_kept = false;
-                // past defined mitres the route leans on them: where the neighbouring run
-                // leaves one undefined, the run is routed again (PF3982's route there)
-                if !undefined {
-                    for c in &mut leads_past {
-                        c.crossing = true;
-                    }
-                    leans_on.extend(mitre_cuts.iter().map(|m| m.corner));
-                }
+            } else if takes_kept && !by_sides && !holed {
+                // Past defined mitres the same leads, crossing in the gap, are swept alone
+                // too, each cut by its mitre, and the run, ending square at both corners, by
+                // both mitres (PF4040: a bar round the sector past 285 degrees; the boxes
+                // took each corner's wedge from the other, short with no warning). The boxes
+                // are wrong only where a lead's cutter takes the other lead's own part up to
+                // its mitre (its `wedge`, unpadded); where no run's does, the runs keep
+                // main's boxes, which take nothing of the body there (`takes_wedge`,
+                // mitre-arc-fix-1: the padded `kept` reaches past the wedge, the sector at
+                // 280 degrees, the wide bars). A holed section keeps main's route, as at a
+                // corner a neighbouring run leaves unmitred (PF3982)
+                let takes = |c: &LeadCut, k: &LeadCut| {
+                    !prisms_apart(
+                        prism(&c.frame, &c.cut, c.height),
+                        prism(&k.frame, &k.wedge, k.height),
+                        zone,
+                    )
+                };
+                takes_kept = false;
+                takes_wedge = Some(takes(a, b) || takes(b, a));
             }
+        }
+        if takes_wedge.is_some() {
+            for c in &mut leads_past {
+                c.alone = true;
+                c.crossing = true;
+            }
+            // past defined mitres the route leans on them: where the neighbouring run leaves
+            // one undefined, the run is routed again (PF3982's route there)
+            leans_on.extend(mitre_cuts.iter().map(|m| m.corner));
         }
         // a cutter that takes the sweep of its own arc of more than a half turn, not kept
         // short of the arc's far end, takes it on either route (the box holds the cutter):
@@ -2697,16 +2722,14 @@ fn swept(
                     // the cutter's part beyond them takes none of it (PF4040: the sector's
                     // radii past 295 degrees, the cutter at one radius's arc corner reaching
                     // the other's band only past the apex's mitre)
-                    // (only at a corner the run mitres: at an unmitred one the lead is swept
-                    // alone where its cutter reaches the line at all, PF3982)
                     let mitred = |e: &Mitre| {
                         !known.contains(&e.corner)
                             && !mitre_cuts
                                 .iter()
                                 .any(|u| u.undefined && u.corner == e.corner)
                     };
-                    // (only at a corner the run mitres: at an unmitred one the lead is swept
-                    // alone where its cutter reaches the line at all, PF3982). Where that
+                    // Only at a corner the run mitres: at an unmitred one the lead is swept
+                    // alone where its cutter reaches the line at all (PF3982). Where that
                     // keeps the cutter off the line, the run leans on those mitres, and is
                     // routed again where a neighbouring run leaves one unmitred
                     let (cut, leans) = match (piece, lead_at.get(j)) {
@@ -2826,6 +2849,7 @@ fn swept(
             short,
             mitre_cuts,
             leans_on,
+            takes_wedge,
         })
     };
     // every run routed up front: a run whose leads' cutters would take a part of the sweep
@@ -2847,10 +2871,22 @@ fn swept(
     let mut known: Vec<usize> = Vec::new();
     let (planned, mut prepared) = loop {
         let planned = plan(&c)?;
-        let prepared = planned
+        let mut prepared = planned
             .iter()
             .map(|p| routed(p, &known))
             .collect::<Result<Vec<Routed>, MakeError>>()?;
+        // runs whose leads cross in the gap past defined mitres (PF4040) keep main's boxes
+        // unless some run's boxes would take a lead's wedge: those boxes take nothing of the
+        // body, and every run then keeps the boxes (below), main's answer and cost
+        if !prepared.iter().any(|r| r.takes_wedge == Some(true)) {
+            for r in prepared.iter_mut().filter(|r| r.takes_wedge.is_some()) {
+                r.leads_past.clear();
+                r.mitre_cuts.clear();
+                r.leans_on.clear();
+                r.short = false;
+                r.takes_wedge = None;
+            }
+        }
         // the corners whose mitre a run's cut leaves undefined: each run at such a corner
         // keeps the swept points there (PF3722), its neighbour's included
         let found: Vec<usize> = prepared
@@ -3082,6 +3118,7 @@ fn swept(
             short,
             mitre_cuts: _,
             leans_on: _,
+            takes_wedge: _,
         } = routed;
         // a lead swept alone (PF3954) is no part of the run's route: the run then ends square
         // at that corner, the lead its own part, cut by its cutter alone

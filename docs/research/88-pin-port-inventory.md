@@ -115109,7 +115109,7 @@ checked against the mitre truth, and against the union truth on the undefined-co
   12 short with none (PF4063).
 - The mid-arc starts stay short with no warning, as on main (113 cases, PF4039).
 
-**Cost** (op only, instructions:u, release build, best of 3 on one P-core, main box; the pin's
+**Cost** (op only, instructions:u, release build, best of 3 on one P-core; the pin's
 release probe is one call per process, minus a load-only run):
 
 | case (start p0) | pin | main | branch |
@@ -115140,3 +115140,84 @@ No pin test to port: the pin builds these short or errors.
 - solidcore bugs: `sector-mitred-bar-round-short`.
 - Open: PF4039 (starts inside the arc), PF4062 (mid-line starts refuse `MitresMeet`) and PF4063
   (0.011 high at 294 and 295, warned).
+
+## PF4040 fix round as built (12-06, mitre-arc-fix-1): the crossing route only where the boxes take a lead's wedge
+
+Review (mitre-arc-review-3) FIX: 10 mid-line starts that main built exactly refused `MitresMeet`
+(sector R5 at 260 and 270 degrees under the wide bars `[0, 8]` and `[2, 7]`), and the sector at
+280 degrees under `[-1, 4.5]` cost 22% more for main's exact answer. Both came from the trigger:
+the leads' cutters reaching each other's padded `kept` part, which with wide bars, or at 280
+degrees, holds where the boxes take nothing of the body.
+
+**Rebased on main** (11cf3773b9, PF4039: a closed path started inside a piece is swept as from
+its first corner). Every mid-piece start is now the same sweep as a piece start, so the split
+radius of PF4062 no longer reaches the cornered route, and the 10 refusals are gone on the rebase
+alone. `starts_in_arc` (a closed path started inside an arc kept main's route) is dead there:
+the census with it disabled matched the census with it, case for case, so it is removed.
+
+**The trigger** (`sweep::cornered`). Each lead's cutter now carries its `wedge`: the lead's own
+part up to the mitre plane across the section's reach, unpadded (what the mitre-trimmed body
+keeps of the lead past the run's end). A run whose leads' cutters reach each other's padded part
+past defined mitres is routed as in PF4040 (leads alone, the run cut by both mitres), and records
+whether a lead's cutter takes the other lead's wedge (`Routed::takes_wedge`). Where no run of the
+sweep takes a wedge, those runs go back to main's boxes (leads, mitre cuts and leans cleared),
+which take nothing of the body there: main's answer at main's cost. The decision is per sweep,
+not per run, because one run on the boxes sends every run to the boxes (the existing rule); at
+302.5 degrees under `[-1, 4.5]` the arc's run takes a wedge while the radii's run only reaches the
+padded part, and both stay on the crossing route. Tried and dropped: wedge against wedge (or
+padded `kept` against `kept`) never meets at 285 to 305 degrees and lost every improvement; the
+wedge test per run alone lost 230 (158 back to short or refused, 72 stubs refused; one run on the
+boxes sends every run to the boxes); probing the
+cutter-hits loop as well found nothing more. No new constant, tolerance, retry or Defect mapping.
+
+**Census** (the reviewer's harness and truth: 9392 sweeps; main 11cf3773b9 against this tip,
+release, truth within 2e-3 as the review):
+- No exact or refused case becomes short; no exact case becomes refused; no body is Full-unclean
+  (0 on both sides).
+- 1978 short -> exact, 1230 unsupported -> exact, 178 refused -> exact (sector R5 and wide, R3,
+  R8, lassos, stubs, two sectors), as the reviewed tip.
+- 288 refused or unsupported -> built 10 high with `CornerNotMitred` (stubs at 286 and 296 under
+  `[-1, 4.5]`: the union with one corner unmitred, as the reviewed tip); 54 `CornerJoin(Seeds)`
+  -> `MitresMeet` (stubs under `[0, 4.5]`, refused both sides).
+- Against the reviewed tip (rebased): the same everywhere but 2 cases, the lasso at 280 degrees
+  under `[-1, 4.5]` forward (start p0, placed and far), which the tip built exact and which keep
+  main's `CornerWallLost` refusal here: no run takes a wedge, so the runs keep main's boxes, and
+  main's boxes lose a wall there. Open: PF row asked of the coordinator.
+- Every start, both ways, of the sector at 285 to 305 degrees under `[-1, 4.5]` and `[0, 4.5]`
+  builds the truth with no warning (782 cases); from 310 (`[-1, 4.5]`) and 320 (`[0, 4.5]`)
+  degrees `TightArc`, as main.
+
+**Cost** (op only, instructions:u, release, best of 3 on one P-core, one call per
+process minus the skip run; pin figures from the review's probe on the same host):
+
+| case (start p0 unless named) | pin | main | reviewed tip | this tip |
+|---|---|---|---|---|
+| sector 280 `[-1, 4.5]` | 483.8M | 120.9M | 148.4M | 121.0M |
+| sector 296 `[-1, 4.5]` | 517.0M | 119.8M (short) | 148.2M | 147.9M |
+| sector 296 `[0, 4.5]` | 469.8M | 37.2M (refused) | 127.6M | 127.9M |
+| sector 302.5 `[-1, 4.5]` | error | 119.5M (short) | 183.7M | 183.5M |
+| wide 270 `[0, 8]` | 429.8M | 102.8M | 104.7M | 104.8M |
+| wide 270 `[0, 8]` m0@0.50 | 636.2M | 104.5M | 104.8M | 106.3M |
+| stub0.3 296 `[-1, 4.5]` | error | 25.4M (refused) | 208.7M | 208.7M |
+| lasso 280 `[-1, 4.5]` (refused) | not run | 3.66-3.85M | 147.8M | 3.92-4.12M |
+| square `[0, 1]` | 280.2M | 1.21M | 1.21M | 1.24-1.26M |
+
+- The 280 degree slow-down of the review is gone (+0.1%, noise). The wide bars cost 1.7 to 1.9%
+  more than main for the same answer (the arc's run takes a wedge there, so the crossing route
+  stays). Small cases (square, lasso refusal) move within the probe's run-to-run spread on this
+  host (about 0.5M either way: lasso far measured 4.83M main, 4.26M tip); the added work is one
+  clip per lead and two prism tests per crossing run.
+
+**Tests.** `sweep::a_bar_round_a_sector_whose_boxes_take_no_lead_keeps_the_boxes_from_any_start`:
+280 degrees under `[-1, 4.5]` and 270 degrees under `[0, 8]`, both ways, each piece's start, each
+piece's middle and a quarter along the first line, at the truth within 1e-5, Full clean, no
+warning. `a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred` unchanged and passing.
+No tests removed.
+
+- Nits: the repeated comment in `cornered.rs` merged into one; docs/12
+  `sector-mitred-bar-round-short` now says every start (PF4039) builds the truth, and where
+  `TightArc` begins.
+- sampled: none. retries: none. pin-shape: none. solidcore bugs: `sector-mitred-bar-round-short`
+  (unchanged).
+- slow-downs: crossing cases as the reviewed tip (1.2 to 1.5 times main's short or refused
+  answers, under 0.33 times the pin); wide bars +1.7 to 1.9% for main's exact answer.

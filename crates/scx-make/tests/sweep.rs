@@ -6083,3 +6083,76 @@ fn a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred() {
         }
     }
 }
+
+/// PF4040 fix round (mitre-arc-fix-1): the leads of a run past defined mitres may reach each
+/// other's padded part while the boxes take nothing of the body: the sector at 280 degrees
+/// under `[-1, 4.5]` (4.5 on the loop's outside), and at 270 degrees under the wide bar
+/// `[0, 8]`. There the run keeps main's boxes, as main builds it, from every start: each
+/// piece's start, the middle of each piece and a quarter along the first line, both ways.
+/// The first PF4040 route swept those leads alone too, 22% dearer at 280 degrees and, at
+/// 270 degrees under `[0, 8]` started inside a radius, refused `MitresMeet` where main built
+/// the truth. The truth is the mitre-trimmed body, 1 high, by scanline integration (to 1e-8),
+/// as in `a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred`.
+#[test]
+fn a_bar_round_a_sector_whose_boxes_take_no_lead_keeps_the_boxes_from_any_start() {
+    for (deg, bar, want) in [
+        (280.0_f64, [-1.0, 4.5], 251.879_352),
+        (270.0, [0.0, 8.0], 483.292_013),
+    ] {
+        let (radius, phi) = (5.0_f64, f64::to_radians(deg));
+        let start = p3(radius, 0.0, 0.0);
+        let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+        let sector = vec![
+            line(Point3::ORIGIN, start),
+            Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: unit(0.0, -1.0, 0.0),
+                start,
+                angle: phi,
+            },
+            line(end, Point3::ORIGIN),
+        ];
+        for (round, way, bar) in [
+            (sector.clone(), "forward", bar),
+            (reversed(&sector), "reversed", [-bar[1], -bar[0]]),
+        ] {
+            let mut starts: Vec<(String, Vec<Piece>)> = (0..round.len())
+                .map(|s| {
+                    let mut p = round.clone();
+                    p.rotate_left(s);
+                    (format!("from piece {s}"), p)
+                })
+                .collect();
+            for (k, f) in [(0, 0.5), (1, 0.5), (2, 0.5), (0, 0.25)] {
+                starts.push((
+                    format!("inside piece {k} at {f}"),
+                    started_inside(&round, k, f),
+                ));
+            }
+            for (from, pieces) in starts {
+                let what = format!("{deg} degrees, {bar:?}, {way}, {from}");
+                let m = sweep(
+                    &region(&[polygon(&[
+                        [bar[0], 0.0],
+                        [bar[1], 0.0],
+                        [bar[1], 1.0],
+                        [bar[0], 1.0],
+                    ])]),
+                    &at_start(&pieces),
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap();
+                let got = measure_to(&m.body, 1e-9).unwrap().volume;
+                assert!((got - want).abs() <= 1e-5, "{what}: volume {got} vs {want}");
+                assert_full(&m.body, &what);
+                assert!(
+                    m.faces.warnings.is_empty(),
+                    "{what}: {:?}",
+                    m.faces.warnings
+                );
+            }
+        }
+    }
+}
