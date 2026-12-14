@@ -118529,3 +118529,74 @@ edge, and the plane skip replaces a surface carry with a dot product.
 
 retries: none. slow-downs: none (shared cases within ±0.05% of main). sampled: none.
 pin-shape: none. solidcore bugs: none new (the pin refuses every case here).
+
+## PF4140 as built (12-06, area-corner-up-1): a narrow-flat corner whose top rises away from the flat
+
+A narrow flat across a corner whose end face rises away from the flat (the corner-round-3 probe's
+`up` rows, 24 of 30) refused `FlatCorner { Unsupported(Delete(Ambiguous)) }`, as main. Deleting
+the flat is a four-run collapse (sides `A`, `B`, top, bottom). The sides meet at the sharp
+corner; the top and the bottom are not parallel, so they meet too, far past the corner. Both
+opposite pairs closed (`meet_edge` for `t` 0 and 1), and two candidates were `Ambiguous`.
+
+**The rule** (`scx-local` `delete.rs`, `met_first`). Each spoke, run on from its junction, lies
+on its two runs' faces until it meets the first far face. The other pair's meet lies past that,
+so its patch crosses the first pair's faces: the top and the bottom meeting beyond the corner
+would carry `A` and `B` through each other. Of two closing pairs, the collapse takes the one
+whose candidate moves every junction the shorter way along its spoke, in the same direction as
+the other candidate, read on the spokes' own parameters. It stays `Ambiguous` where the spokes
+disagree, a junction does not move, the two move it opposite ways, or a spoke is periodic. It
+applies only to the plain four-run collapse (no stack, wrap, kept junction, ridge or carried
+seam). No constant; nothing else in the deletion changes, and only collapses that refused
+`Ambiguous` before reach it.
+
+This goes beyond the pin: the pin has no narrow-flat corner (`TooLarge` / `BlendFailed` on these
+bodies) and no four-run tie-break.
+
+**Sweep** (the corner-round-3 probe's `tilts` and `spikes` and the corner-round-review-4 probe
+`zzcrr4`, main against the tip, one tree, one host, test profile). Every row that changes was
+`Ambiguous` on main; nothing else moves.
+
+| group | rows | main -> tip |
+| --- | --- | --- |
+| `tilts` `up` | 24 of 30 | `FlatCorner { Ambiguous }` -> the corner, rounds and chamfers; volume = the pointed twin's, rel <= 4e-16, Full clean |
+| `sw_world`, `sw_far` | 80 each of 858 | `FlatCorner { Ambiguous }` -> exact corners (bottoms tilted toward the flat); volume = the closed form, Full clean |
+| `near_sq_big` | 17 of 72 | `FlatCorner { Ambiguous }` -> exact corners (`tiltbis` 1e-1) |
+| `based` | 12 of 108 | `FlatCorner { Ambiguous }` -> `FlatCorner { Refused(Delete(PatchIntersectsFace)) }` (a column on a base sloping 0.18 rad toward the corner: the corner's patch runs into the base, the refusal by name the other steep bases already give) |
+| `spikes`, `rod`, `zone_touch`, `spike_touch`, `near_sq`, `holed`, `dome`, `ceil`, `curved_base` | 905 | the same |
+
+`scx-local` and `scx-blend` tests pass whole; the difftest groups `t_fillets`, `t_booleans`,
+`t_defeature_replay`, `t_local`, `t_blend_replay`, `t_blend_inputs`, `t_boolean_inputs` and
+`t_rig` pass with their count files unchanged.
+
+**Cost** (instructions:u, op alone = the blend run less the body-only run, best of 3, one pinned
+core; scx in release, main and the tip on one host; the pin's release probe `cu1-pinprobe` on the
+same host; the 10 x 10 x 5 block, corner cut back `c`, top through (10, 10, 4) with normal
+(0.15, 0.1, 1)):
+
+| case | main | tip | pin |
+| --- | --- | --- | --- |
+| up c 0.3 R1/1 | 0.323M `Ambiguous` | 4.116M corner | 522.7M `TooLarge` |
+| up c 0.1 R1/1 | 0.323M `Ambiguous` | 4.121M corner | 171.1M `BlendFailed` 1001 |
+| up c 0.3 R1/1.5 | 0.323M `Ambiguous` | 4.113M corner | 160.9M, built with the R1 pick dropped |
+| up c 0.3 C1 | 0.321M `Ambiguous` | 2.048M corner | 118.5M `TooLarge` |
+| square c 0.3 R1 (control) | 4.2126M | 4.2144M (+0.04%) | - |
+| level base c 0.3 R1 (control) | 4.2008M | 4.2015M (+0.02%) | - |
+| based slope th 45 R1/1 (refused) | 0.335M `Ambiguous` | 0.445M `PatchIntersectsFace` (+33%) | not run |
+| based slope th 45 C1 (refused) | 0.329M `Ambiguous` | 0.442M `PatchIntersectsFace` (+34%) | not run |
+
+The tie-break itself is four curve inversions per candidate, only where two pairs close. The 12
+`based` rows refuse later than on main (+0.11M each): the deletion now builds the corner's patch
+and finds it running into the base. That is a refused case costing more than main, declared
+here; an early test would have to predict the patch's crossing with the base before building
+it.
+
+**Tests** (`scx-blend` `tests/corner_flat.rs`):
+- `a_corner_whose_top_rises_away_from_the_flat_is_rounded_as_its_pointed_twin` (new): the
+  block's corner cut back 0.3 and 0.1, the top rising away from the flat (once the bottom cut
+  too), R1/1, R1/1.5 and an equal chamfer C1: Full clean, the flat reported gone, the volume the
+  sharp twin's cut alike (round at the larger radius; chamfer set back `c + d` from the corner).
+- No test removed or re-truthed.
+
+retries: none (the pick is decided once, from closed forms). slow-downs: the 12 steep-base rows
+that refused `Ambiguous` now refuse `PatchIntersectsFace` at +0.11M (+33%); nothing else
+measurable. sampled: none. pin-shape: none. solidcore bugs: none new.
