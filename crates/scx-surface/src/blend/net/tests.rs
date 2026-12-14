@@ -97,6 +97,15 @@ fn bent(r: f64) -> Curve {
 /// rounded by 0.3 on the circle spine its centre runs on; its surface is the torus about
 /// the bore's axis of major radius 5.3 and minor 0.3, centred at height 9.7.
 fn rim() -> Blend {
+    // the reversed bore's height runs down its axis, and its u is arc length round the bore
+    // (radius 5), not the angle
+    rim_on(Curve2::Line(
+        Line2::new(Point2::new(0.0, -9.7), Vec2::new(5.0, 0.0)).unwrap(),
+    ))
+}
+
+/// [`rim`] with the bore's rail `bore_rail`.
+fn rim_on(bore_rail: Curve2) -> Blend {
     let z = Vec3::new(0.0, 0.0, 1.0);
     let axis = Point3::new(15.0, 15.0, 0.0);
     let bore = Surface::Cylinder(Cylinder::new(frame(axis, z), mm(5.0), Sense::Reversed).unwrap());
@@ -117,13 +126,7 @@ fn rim() -> Blend {
                 Side::Back,
                 Curve2::Circle(Circle2::new(Frame2::WORLD, mm(5.0), Sense::Forward).unwrap()),
             ),
-            Support::new(
-                Arc::new(bore),
-                Side::Back,
-                // the reversed bore's height runs down its axis, and its u is arc length
-                // round the bore (radius 5), not the angle
-                Curve2::Line(Line2::new(Point2::new(0.0, -9.7), Vec2::new(5.0, 0.0)).unwrap()),
-            ),
+            Support::new(Arc::new(bore), Side::Back, bore_rail),
         ],
         spine,
         Size::Constant(mm(0.3)),
@@ -277,6 +280,58 @@ fn a_sampled_station_is_the_proved_one_without_its_proof() {
             let sampled = super::sampled(&b, n.layout, &sa, &sz, &mut memo, super::How::Sampled);
             assert_eq!(proved.to_bits(), sampled.to_bits());
         }
+    }
+}
+
+/// Row PF4142 (3366's tapered vase, its chamfered rim under `Proofs::Defer`): a sampled knot
+/// at the run's end reads the station a step past it as its own station's continuation, not
+/// from the rails there. The bore's rail here is [`rim`]'s, on `0..1`, as a cubic NURBS
+/// whose last piece is a sliver of a few roundings (as the vase's traced rails end): read
+/// 1e-5 past the end its polynomial is far off, no seed. Seeded there, Newton found another
+/// station or none, and the end knot's derivative was off with it; every span over it was
+/// halved to the floor and kept off the round. Read from the knot's own feet, the sampled
+/// derivative is the proved one's (the series) to the difference's own error.
+#[test]
+fn a_sampled_knot_at_a_run_s_end_reads_past_it_from_its_own_feet() {
+    // the bore's rail of [`rim`], `u = 5 t` at the height `-9.7`, as a cubic on `0..1` whose
+    // last piece is a sliver
+    let a = 0.999_999_999_999_999_3;
+    let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, a, a, a, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let u = |t: f64| [5.0 * t, -9.7];
+    let points = vec![
+        u(0.0),
+        u(a / 3.0),
+        u(2.0 * a / 3.0),
+        u(a),
+        u(a),
+        u(1.0),
+        u(1.0),
+    ];
+    let rail = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, points, None).unwrap()));
+    let past = rail.point(1.0 + 1e-5);
+    assert!(
+        past.x.abs() > 1e6,
+        "past its end the rail is no seed: {past:?}"
+    );
+    let b = rim_on(rail);
+    let layout = b.layout();
+    let mut memo = super::SectionMemo::new();
+    let proved = super::knot(&b, layout, 1.0, &mut memo, super::How::Certified).unwrap();
+    for how in [super::How::Sampled, super::How::Deferred] {
+        let k = super::knot(&b, layout, 1.0, &mut memo, how).unwrap();
+        let near = |a: &[[f64; 4]], b: &[[f64; 4]], tol: f64| {
+            a.iter()
+                .zip(b)
+                .all(|(s, p)| s.iter().zip(p).all(|(x, y)| (x - y).abs() <= tol))
+        };
+        assert!(
+            near(&k.q, &proved.q, 1e-9),
+            "{how:?}: {:?} against {:?}",
+            k.q,
+            proved.q
+        );
+        let (dq, want) = (&k.after.dq, &proved.after.dq);
+        assert!(near(dq, want, 1e-5), "{how:?}: {dq:?} against {want:?}");
     }
 }
 
