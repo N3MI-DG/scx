@@ -287,9 +287,14 @@ const DIFFERS: [(&str, &str); 7] = [
 /// 561.216717781 and 571.876557235. A volume listed here comes before the case's expected
 /// refusal too.
 ///
+/// `pt-f38950df50bcefe4#0` (row `PF3953`, rule B for chamfers, ruled by the owner 12-14): the
+/// same wall's top edges chamfered 1.5 (the pin's
+/// `a_chamfer_too_large_is_refused_with_the_distance_that_builds`, `TooLarge` naming 1) build
+/// the two chamfers' `A ∩ B`, a ridge along the top's middle: `600 - 30 (1.5² - 1² / 4)` = 540.
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 22] = [
+const TRUTHS: [(&str, usize, f64, f64); 23] = [
     (
         "4365-fillet-top-outline-chain-ending-at-boss",
         3,
@@ -367,6 +372,7 @@ const TRUTHS: [(&str, usize, f64, f64); 22] = [
     ),
     ("pt-390d2b9d8eb655cf", 0, 561.216717781, ACCURACY),
     ("pt-bd0da9f55677d1b6", 0, 571.876557235, ACCURACY),
+    ("pt-f38950df50bcefe4", 0, 540.0, ACCURACY),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
 /// step and its one blend (blend-track's stand-ins; each entry read from the case's `what`,

@@ -258,7 +258,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`wall-fold-largest-overstated`](#wall-fold-largest-overstated): the pin's `WallFolds.largest`, documented as the largest wall that works, is only the wall at which the face's offset folds; walls under it are refused too.
 - [`repeated-pick-refused`](#repeated-pick-refused): a round listed twice in a fillet removal is refused in solidcore and taken as one pick in scx.
-- [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
+- [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
 
 **Suspected**
 
@@ -2394,6 +2394,10 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - solidcore: `TooLarge` at 7.5, 1.0 and 10 respectively (at 21 and 25 on the block, `BlendFailed` 1001).
 - scx: `A ∩ B`, Full-clean; t_fillets `TRUTHS` and t_rig `RETRUTHED` hold these volumes in place of the case's expected refusal. Equal bands that cross over only part of their length (the #871 part's window edge beside the top's side) build together, as before.
 - Evidence: research 88, "PF3326 as built"; scx-blend `short_edge_mitre.rs`. Current pin.
+- Extended 12-14 (owner's rulings; research 88, "PF3326 / PF3953 rule B land as built"):
+  - Every equal pair on the two parallel edges of one plane face, past half its width, builds `A ∩ B`: a crease along the face's middle (a pointed arch on a bar's end). This includes #199's 14 x 6 x 10 bar's four uprights past 3, #1073's post, WR-542's 10-wide end at 6, the 80 x 15 x 20 box's end at 10, the 30 x 2 x 10 wall and the 40 x 4 x 20 rib's top edges. SolidCraft's fit-report tests that expected `TooLarge` naming the half width now expect the closed form `l (w h − U)`, where `U` is the union of the two corner sections (scx-blend `tests/x`, `crossing_corners`).
+  - Equal chord chamfers do the same (row `PF3953`): a sharp ridge where the two chamfer planes meet. The section loses `d² − (2d − w)² / 4`. Examples: the wall at 1.5 gives 540 (`pt-f38950df50bcefe4`, the pin's `a_chamfer_too_large_is_refused_with_the_distance_that_builds`), and the rib at 3 gives 2880. The pin refuses both, `TooLarge` naming the half width.
+  - Only where the two bands' other faces face apart (parallel): where they meet at an angle, one corner round tangent to both is what is meant. The 1e-4 flat across a block's corner, both its edges at 1, keeps main's `Interacts` refusal; building that corner round is row `PF3962`.
 
 ## Suspected
 

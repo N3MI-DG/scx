@@ -2,8 +2,10 @@
 //! A size too large or too small is refused naming the size that fits (rows `BL42`, `BL43`):
 //!
 //! - a 30 x 2 x 10 wall with both top edges chamfered or rounded 1.5: the two bands meet on
-//!   the 2-wide top at 1 each, so the fit is 1 and, chamfered at it, each edge loses the
-//!   prism of the right triangle of side 1 along the wall's 30 (`30 d²` in all);
+//!   the 2-wide top at 1 each. The pin refuses naming 1; rule B (rows `PF3326`, `PF3953`)
+//!   builds the two blends' `A ∩ B` (a crease or a ridge along the top's middle). Chamfered
+//!   at 1, each edge loses the prism of the right triangle of side 1 along the wall's 30
+//!   (`30 d²` in all);
 //! - the corner of a 40 x 30 x 20 block chamfered 1, 1, 3: the mitre point of the three planes
 //!   is inside the corner while the third chamfer is under `1 + 1`, so the fit is 2 (open);
 //!   chamfered 1, 2, 3 the third is as wide as the other two together, so the fit is 3 (open);
@@ -39,6 +41,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+use crate::x;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -120,26 +124,56 @@ fn wall() -> (Brep, [EdgeId; 2]) {
     (b, es)
 }
 
+/// The wall's two top edges chamfered 1.5 each, past half its 2-wide top. The pin refuses
+/// naming 1 (`TooLarge`); rule B for chamfers (row `PF3953`, ruled by the owner 12-14,
+/// re-truthed on purpose, docs/12 `equal-crossing-rounds-built-a-and-b`) builds the two
+/// chamfers' `A ∩ B`, a sharp ridge along the top's middle: the wall less the union of the two
+/// triangles, `30 (1.5² − 1² / 4)` = 60 (`x::crossing_chamfers`). At the old fit, 1, the two
+/// chamfers meet at one line and take `30 d²`, as before.
 #[test]
-fn a_chamfer_too_wide_for_a_wall_names_the_distance_that_builds() {
+fn a_chamfer_past_half_a_wall_builds_a_ridge() {
     let (b, es) = wall();
-    let (_, fits) =
-        too_large(&run(&b, &[chamfer(&es, 1.5)], &BlendOptions::default()).unwrap_err());
-    assert!(fits <= 1.0 && fits > 1.0 - 1e-3, "{fits}");
-    let built = run(&b, &[chamfer(&es, fits)], &BlendOptions::default()).unwrap();
-    let removed = vol(&b) - vol(&built);
+    let built = run(&b, &[chamfer(&es, 1.5)], &BlendOptions::default()).unwrap();
+    full_clean(&built);
+    let want = 600.0 - 30.0 * x::crossing_chamfers(1.5, 2.0);
     assert!(
-        (removed - 30.0 * fits * fits).abs() <= 1e-8 * removed,
-        "{removed}"
+        (vol(&built) - want).abs() < 1e-8,
+        "{} vs {want}",
+        vol(&built)
     );
+    let built = run(&b, &[chamfer(&es, 1.0)], &BlendOptions::default()).unwrap();
+    let removed = vol(&b) - vol(&built);
+    assert!((removed - 30.0).abs() <= 1e-8 * removed, "{removed}");
 }
 
+/// The wall's two top edges rounded 1.5 each, past half its 2-wide top: the pin's
+/// `a_round_larger_than_its_faces_is_refused_with_the_size_that_fits` (`pt-bd0da9f55677d1b6`).
+/// The pin refuses naming 1 (`TooLarge`); rule B (row `PF3326`, ruled by the owner 12-13,
+/// re-truthed on purpose, docs/12 `equal-crossing-rounds-built-a-and-b`) builds the two rounds'
+/// `A ∩ B`, a crease along the top's middle: 571.876557235 (`x::crossing_corners`, as `t_fillets`
+/// `TRUTHS`). The old fit, 1, builds too.
 #[test]
-fn a_round_too_big_for_a_wall_names_the_radius_that_builds() {
+fn a_round_past_half_a_wall_builds_a_and_b() {
     let (b, es) = wall();
-    let (_, fits) = too_large(&run(&b, &[round(&es, 1.5)], &BlendOptions::default()).unwrap_err());
-    assert!(fits <= 1.0 && fits > 0.99, "{fits}");
-    run(&b, &[round(&es, fits)], &BlendOptions::default()).unwrap();
+    let built = run(&b, &[round(&es, 1.5)], &BlendOptions::default()).unwrap();
+    full_clean(&built);
+    let want = 600.0 - 30.0 * x::crossing_corners(1.5, 2.0);
+    assert!(
+        (vol(&built) - want).abs() < 1e-8,
+        "{} vs {want}",
+        vol(&built)
+    );
+    assert!((want - 571.876_557_235).abs() < 1e-8, "{want}");
+    run(&b, &[round(&es, 1.0)], &BlendOptions::default()).unwrap();
+}
+
+/// `b` checks Full-clean.
+fn full_clean(b: &Brep) {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(b, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
 }
 
 /// Where a refusal's fit is bound (#24997).
@@ -161,20 +195,24 @@ fn top(b: &Brep, es: [EdgeId; 2]) -> FaceId {
         .unwrap()
 }
 
-/// The refusals name where the bound is (the pin's `BandFit`): two chamfers' bands meet on
-/// the wall's top, at the line between them (y = 1); two rounds' bands meet on it, found by a
-/// search of radii, which names no point. (A rail off its face, the pin's `FaceFit`, is
-/// `fit::tests`.)
+/// The refusals name where the bound is (the pin's `BandFit`): the bands of two chamfers of
+/// different setbacks (1.5 and 1.2) meet on the wall's top, at a point between the edges; a
+/// round's band and a chamfer's (1.5 each) meet on it, found by a search of sizes, which names
+/// no point. (Equal chamfers or equal rounds there build `A ∩ B` under rule B, rows `PF3326`,
+/// `PF3953`, [`a_chamfer_past_half_a_wall_builds_a_ridge`]; a rail off its face, the pin's
+/// `FaceFit`, is `fit::tests`.)
 #[test]
 fn a_fit_names_the_face_and_point_where_the_bands_meet() {
     let (b, es) = wall();
     let face = top(&b, es);
-    let near = |p: Point3, y: f64| (p.y - y).abs() < 1e-6 && (p.z - 10.0).abs() < 1e-6;
-    let s = site(&run(&b, &[chamfer(&es, 1.5)], &BlendOptions::default()).unwrap_err());
+    let on_top = |p: Point3| p.y > 0.0 && p.y < 2.0 && (p.z - 10.0).abs() < 1e-6;
+    let asks = [chamfer(&es[..1], 1.5), chamfer(&es[1..], 1.2)];
+    let s = site(&run(&b, &asks, &BlendOptions::default()).unwrap_err());
     assert_eq!(s.face, face);
     let at = s.at.unwrap();
-    assert!(near(at, 1.0) && at.x > 0.0 && at.x < 30.0, "{at:?}");
-    let s = site(&run(&b, &[round(&es, 1.5)], &BlendOptions::default()).unwrap_err());
+    assert!(on_top(at) && at.x > 0.0 && at.x < 30.0, "{at:?}");
+    let asks = [round(&es[..1], 1.5), chamfer(&es[1..], 1.5)];
+    let s = site(&run(&b, &asks, &BlendOptions::default()).unwrap_err());
     assert_eq!((s.face, s.at), (face, None));
 }
 

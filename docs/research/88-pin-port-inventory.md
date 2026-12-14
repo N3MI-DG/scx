@@ -112744,3 +112744,85 @@ builds only the body and picks; scx test profile with debug assertions off, one 
   `carry_swallowed`, as before).
 - sampled: none. pin-shape: none. solidcore bugs: none (difference by choice
   `equal-crossing-rounds-built-a-and-b`).
+
+## PF3326 / PF3953 rule B land as built (12-14, rule-b-land-3): equal chamfers too, ties only between parallel faces
+
+**Rulings** (owner, 12-14): equal crossing chord chamfers build `A ∩ B` too (row `PF3953`, a
+sharp ridge). Every test that expected a refusal for an equal pair past half a face's width is
+re-truthed on purpose to the closed-form `A ∩ B`, Full-clean, and renamed where its name
+claimed a refusal. Question 1, answer (a): a tie only where the two bands' other faces face
+apart. The narrow flat (a 1e-4 flat at 45 degrees across a block's corner, both edges at 1)
+keeps main's `Interacts` refusal; the corner round the user means there is row `PF3962`.
+Question 2: #199's bar past 3 builds `A ∩ B` (a pointed arch).
+
+**Change.** `crossing_bands` reads chord chamfers with equal setbacks on straight plane-plane
+edges: each face's rail is `d` back from the edge, square to it. They tie only, with no
+larger-first, and never pair with a round. `bands_before` (the pin's
+`refuse_overlapping_bands`) used to refuse before the plan was read. Now it reads the overlap
+again without the chamfer edges `crossing_bands` would carry, and refuses only what still
+overlaps. The plan is read there only where two or more edges sit in equal chord chamfer asks,
+so other refusals cost what they did on main. The tie gate `other_faces_parallel`: the two
+bands' faces other than the shared one must be planes with opposite outward normals within the
+tolerance over the edges' length. This holds for the bar, wall, rib and plate sides and for the
+block's floor and top (the 21/25 re-truths stand). It fails for the flat, whose other faces
+meet at 90 degrees.
+
+**Closed forms** (scx-blend `tests/x`): rounds `l (w h − U)`, with `U = 2 r² (1 − π/4) − o`;
+`o` is the overlap of the two corner sections, `2 (r − h)(r − u0) − 2 (F(r) − F(u0))`, where
+`h = w/2`, `u0 = √(r² − (r − h)²)` and `F(u) = (u √(r² − u²) + r² asin(u/r)) / 2`. Chamfers
+take `d² − (2d − w)² / 4` from the section. On the skewed top (#21417), with a skew under the
+zone, they take `540 + 142.5 skew`.
+
+| test | old answer | new answer (volume, faces) |
+|---|---|---|
+| bands_cross `wr_542_…` → `…rounds_wider_than_half_the_end_build_a_and_b` | TooLarge | 8000 − 20 U(6, 10) = 7692.089143, Full-clean |
+| bands_cross `issue_1073_…` → `…rounds_past_half_the_posts_end_build_a_and_b` (3.03, 3.0625, 3.5, 4, law 3.5) | TooLarge | 840 − 20 U(r, 6): 761.190539 / 759.491311 / 735.083930 / 704.337476 |
+| too_large wall rounds → `a_round_past_half_a_wall_builds_a_and_b` | TooLarge (fits 1) | 571.876557, Full-clean |
+| too_large wall chamfers → `a_chamfer_past_half_a_wall_builds_a_ridge` | TooLarge (fits 1) | 540, Full-clean |
+| too_large `a_fit_names_the_face_and_point…` | equal pairs | sites from unequal chamfers 1.5 + 1.2 and round + chamfer 1.5 (still refused) |
+| sc/b5 pocket → `chamfers_crossing_each_other_build_a_ridge` (rib 40 x 4 x 20, 3) | TooLarge | chamfer 2880, round 3050.008305, Full-clean |
+| sc_blend_fit → `blends_crossing_each_other_build_a_and_b` | TooLarge | chamfer 2880, round 3050.008305 |
+| sc_blend_fit → `a_round_past_a_full_round_builds_a_and_b` (bar, 3.001 / 3.5) | TooLarge fits 3 | 762.691826 / 735.083930 |
+| sc_blend_fit → `oversized_rounds_past_half_an_end_build_a_and_b_and_the_old_fits_build` | TooLarge fits 3 / 7.5 | bar 3.5: 735.083930; 80 x 15 x 20 at 10: 23152.109225 |
+| full_round → `a_round_past_half_the_bar_s_width_builds_a_and_b` (3.001, 3.5) | TooLarge | 762.691826 / 735.083930, 8 faces, Full-clean |
+| sc_kernel_rounds `fillet_consuming_a_side_face_makes_a_full_round` (3.001, 3.5) | TooLarge | 762.691826 / 735.083930, 8 faces |
+| chamfer_band_scale → `an_equal_chamfer_past_where_the_bands_meet_builds_a_ridge` (wall, 1.5) | TooLarge fits 1 | 540, 7 faces |
+| chamfer_band_scale → `chamfering_two_edges_of_a_plate_past_its_width_builds_a_ridge` (100 x 4, 3) | TooLarge fits 2 | 3200, 7 faces |
+| chamfer_band_scale `opposing_chamfers_on_a_skewed…` (skew 1e-14, 1e-6) | TooLarge | 540 + 142.5 skew, 7 faces (1e-3, 0.5 still refused) |
+| overflow `two_rounds_swallowing_a_narrow_flat_are_refused_as_interacting` | Interacts | unchanged (gate) |
+| t_fillets `pt-f38950df50bcefe4` (pin's `a_chamfer_too_large…`, wall 1.5) | refused | 540 (`TRUTHS`) |
+| t_blend_replay `a_chamfer_too_large…#asked` | refused | `Want::Volume(540)` |
+
+The pin refuses every one of these (`TooLarge`, naming the half width).
+
+**Census** (fillets corpus, fillets pin tests, bt fillets and blend replay under Prove,
+blessed; Defer and Sample against the count files; rig `fillet` and `chamfer` cases by
+`SCX_RIG_ONLY`): built → refused 0, clean → unclean 0. Moves, all refused → built:
+- `pt-f38950df50bcefe4` and the blend replay's `a_chamfer_too_large…#asked` (the wall at 1.5,
+  540, held as truth);
+- bt `20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge#3`: SolidCraft's own
+  analytic truth, 6600 (the 40 x 20 x 10 plate's end chamfered 6 top and bottom, "the two
+  chamfers meet in a ridge"), now met (`built truth`). Its `#9` (5.001, past the old fit 5)
+  builds, with no truth listed.
+
+Sample fails only on main's own `BandCutSections` rows.
+
+**Measured** (instructions:u, one P-core, best of 3, the blend alone: the run minus the run that
+only builds the body and picks; scx test profile with debug assertions off, one tree, main =
+`insert.rs` of main; pin = release probe, one call per process):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| wall 30 x 2 x 10, chamfers 1.5 | 7.54M (TooLarge) | 35.05M (built) | 115.38M (TooLarge) |
+| wall, rounds 1.5 | 136.37M (TooLarge) | 46.54M (built) | 456.58M (TooLarge) |
+| wall, chamfers 1.5 + 1.2 | 0.71M (TooLarge) | 0.71M (TooLarge) | 44.85M (TooLarge) |
+| bar 14 x 6 x 10, rounds 3.5 | 278.49M (TooLarge) | 100.68M (built) | 1073.17M (TooLarge) |
+| block 50 x 50 x 20, two top edges chamfered 5 | 6.51M | 6.51M | 84.71M |
+| block, two top edges rounded 5 | 7.43M | 7.42M | 48.43M |
+
+- retries: none (ties are read from the plan before anything is built).
+- slow-downs: none on refusals or ordinary cases. Equal chamfers that now build pay one blend
+  and one Boolean per carried edge, plus one plan read in `bands_before` (`// perf:` in
+  `without_tied_chamfers`).
+- sampled: none. pin-shape: none. solidcore bugs: none (difference by choice
+  `equal-crossing-rounds-built-a-and-b`, extended).

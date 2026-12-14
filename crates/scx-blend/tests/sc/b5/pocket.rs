@@ -34,15 +34,6 @@ const EDGE: [f64; 3] = [40.0, 10.0, 20.0];
 /// The pocketed block's volume: 16000 less the 1000 mm³ pocket.
 const POCKETED: f64 = 15000.0;
 
-/// The size a too-large refusal names as fitting.
-fn too_large(r: Result<Brep, InsertError>) -> f64 {
-    match r {
-        Err(InsertError::TooLarge { fits, .. }) => fits,
-        Err(e) => panic!("refused, but not as too large: {e:?}"),
-        Ok(_) => panic!("a blend that runs into another was accepted"),
-    }
-}
-
 /// `issue_1080_tests.rs::chamfer_into_a_pocket_is_cut_by_it`. The 6 mm chamfer runs 2 mm past
 /// the pocket's rim at x = 36: its triangle (40 − x) + (20 − z) <= 6, area 18 along the 20 mm
 /// edge, less its part over the pocket (x in [34, 36], z >= 54 − x: area 2, along the pocket's
@@ -101,21 +92,33 @@ fn fillet_into_a_pocket_is_cut_by_it_and_one_that_fits_builds() {
 }
 
 /// `issue_1080_tests.rs::chamfers_crossing_each_other_are_refused`. A rib 4 mm wide: chamfers of
-/// its two top edges meet in the middle of its top face at 2 mm; past that they would cross.
-/// Neither reaches the far side's face below 4 mm, so only the two blends clash: refused as too
-/// large, the largest that fits 2 mm. Below half the width both build: two triangles, or two
-/// rounds each taking (1 − π/4)·1.5² of section, along 40.
+/// its two top edges meet in the middle of its top face at 2 mm; past that they cross.
+/// Neither reaches the far side's face below 4 mm, so only the two blends clash. SolidCraft and
+/// the pin refused them as too large, naming 2 mm; rule B (rows `PF3326` rounds, `PF3953`
+/// chamfers, ruled by the owner 12-13 and 12-14, re-truthed on purpose, docs/12
+/// `equal-crossing-rounds-built-a-and-b`) builds the two blends' `A ∩ B`: at 3 a ridge along
+/// the top's middle, `40 (3² − 2² / 4)` taken, or a crease, the corner sections' union along
+/// 40 (`crate::x`). Below half the width both build: two triangles, or two rounds each taking
+/// (1 − π/4)·1.5² of section, along 40.
 #[test]
-fn chamfers_crossing_each_other_are_refused() {
+fn chamfers_crossing_each_other_build_a_ridge() {
     let rib = block([0.0, 0.0, 0.0], [40.0, 4.0, 20.0]);
     let edges = [p3(20.0, 0.0, 20.0), p3(20.0, 4.0, 20.0)];
-    for (what, fits) in [
-        ("chamfer 3", too_large(chamfer(&rib, &edges, 3.0))),
-        ("round 3", too_large(fillet(&rib, &edges, 3.0))),
+    for (what, b, want) in [
+        (
+            "chamfer 3",
+            chamfer(&rib, &edges, 3.0),
+            3200.0 - 40.0 * crate::x::crossing_chamfers(3.0, 4.0),
+        ),
+        (
+            "round 3",
+            fillet(&rib, &edges, 3.0),
+            3200.0 - 40.0 * crate::x::crossing_corners(3.0, 4.0),
+        ),
     ] {
-        // SolidCraft's search (`chamfer_max`, `fillet_max`) found 2 on its grid; the
-        // refusal names the size that fits directly, the half width less the fit margin.
-        assert!(fits <= 2.0 && fits > 1.99, "{what}: fits {fits}");
+        let b = b.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        full_clean(&b, what);
+        close_abs(vol(&b), want, 1e-8, what);
     }
     let b = chamfer(&rib, &edges, 1.5).unwrap();
     full_clean(&b, "chamfers 1.5");

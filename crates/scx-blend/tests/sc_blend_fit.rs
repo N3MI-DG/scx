@@ -84,10 +84,12 @@ fn side_frame() -> scx_num::frame::Frame {
 }
 
 /// `blend_fit.rs::a_round_past_a_full_round_is_refused_naming_the_largest_that_fits_and_its_edge`:
-/// #199's bar, 14 x 6 x 10, its four upright edges rounded past a full round of its 6 mm ends
-/// is refused, naming 3 mm and the edge it was found for.
+/// #199's bar, 14 x 6 x 10, its four upright edges rounded past a full round of its 6 mm ends.
+/// SolidCraft expected a refusal naming 3 mm and the edge; rule B (row `PF3326`, the owner's
+/// ruling 12-14, re-truthed on purpose, docs/12 `equal-crossing-rounds-built-a-and-b`) builds
+/// each end's `A ∩ B`, a pointed arch, Full-clean.
 #[test]
-fn a_round_past_a_full_round_is_refused_naming_the_largest_that_fits_and_its_edge() {
+fn a_round_past_a_full_round_builds_a_and_b() {
     let bar = block([14.0, 0.0, 0.0], [14.0, 6.0, 10.0]);
     let uprights = edges_at(
         &bar,
@@ -99,12 +101,10 @@ fn a_round_past_a_full_round_is_refused_naming_the_largest_that_fits_and_its_edg
         ],
     );
     for r in [3.001, 3.5] {
-        let e = refused(round(&bar, &uprights, r));
-        let InsertError::TooLarge { edge, fits, .. } = e else {
-            panic!("{r}: {e:?}");
-        };
-        assert!((2.999..=3.0 + 1e-9).contains(&fits), "{r}: {fits}");
-        assert!(uprights.contains(&edge), "{r}: {edge:?}");
+        let b = round(&bar, &uprights, r).unwrap_or_else(|e| panic!("{r}: {e:?}"));
+        sound("past a full round", &b);
+        let want = 840.0 - 2.0 * 10.0 * crate::x::crossing_corners(r, 6.0);
+        assert!((vol(&b) - want).abs() < 1e-8, "{r}: {} vs {want}", vol(&b));
     }
 }
 
@@ -142,16 +142,30 @@ fn an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits(
 }
 
 /// `blend_fit.rs::blends_crossing_each_other_are_refused_naming_the_largest_that_fits`: a rib
-/// 4 wide; blends of its two top edges meet in its top's middle at 2 mm, and are refused past
-/// that naming 2 mm.
+/// 4 wide; blends of its two top edges meet in its top's middle at 2 mm. SolidCraft expected a
+/// refusal past that naming 2 mm; rule B (rows `PF3326` rounds, `PF3953` chamfers, re-truthed
+/// on purpose 12-14, docs/12 `equal-crossing-rounds-built-a-and-b`) builds the two blends'
+/// `A ∩ B` at 3: a ridge (chamfers) or a crease (rounds) along the top's middle, Full-clean.
 #[test]
-fn blends_crossing_each_other_are_refused_naming_the_largest_that_fits() {
+fn blends_crossing_each_other_build_a_and_b() {
     let b = block([0.0; 3], [40.0, 4.0, 20.0]);
     let edges = edges_at(&b, &[[20.0, 0.0, 20.0], [20.0, 4.0, 20.0]]);
-    let d = fits(&refused(chamfer(&b, &edges, 3.0)));
-    assert!((d - 2.0).abs() < 1e-4, "chamfer: {d}");
-    let r = fits(&refused(round(&b, &edges, 3.0)));
-    assert!((r - 2.0).abs() < 1e-4, "round: {r}");
+    let c = chamfer(&b, &edges, 3.0).unwrap_or_else(|e| panic!("chamfer: {e:?}"));
+    sound("chamfer 3", &c);
+    let want = 3200.0 - 40.0 * crate::x::crossing_chamfers(3.0, 4.0);
+    assert!(
+        (vol(&c) - want).abs() < 1e-8,
+        "chamfer: {} vs {want}",
+        vol(&c)
+    );
+    let r = round(&b, &edges, 3.0).unwrap_or_else(|e| panic!("round: {e:?}"));
+    sound("round 3", &r);
+    let want = 3200.0 - 40.0 * crate::x::crossing_corners(3.0, 4.0);
+    assert!(
+        (vol(&r) - want).abs() < 1e-8,
+        "round: {} vs {want}",
+        vol(&r)
+    );
 }
 
 /// The volume both chamfers of size `d` would take at the plate's corner by the hole at
@@ -398,11 +412,14 @@ fn edge_contact_round_under_a_curved_top_face() {
 }
 
 /// `blend_fit.rs::oversized_fillet_reports_smlib_fit_size_that_applies_cleanly` (#10849): an
-/// oversized round names its largest fitting radius in the refusal, and that radius builds.
+/// oversized round named its largest fitting radius in the refusal, and that radius builds.
 /// The 14 x 6 x 10 bar's four uprights fit 3 (the full round); the 80 x 15 x 20 bar's two
-/// uprights on its 15 mm end fit just below 7.5.
+/// uprights on its 15 mm end fit just below 7.5. Rule B (row `PF3326`, the owner's ruling
+/// 12-14, re-truthed on purpose, docs/12 `equal-crossing-rounds-built-a-and-b`) builds the
+/// oversized asks (3.5, 10) as each end's `A ∩ B` instead, Full-clean; the old fits still
+/// build as before.
 #[test]
-fn oversized_fillet_reports_smlib_fit_size_that_applies_cleanly() {
+fn oversized_rounds_past_half_an_end_build_a_and_b_and_the_old_fits_build() {
     let bar = block([14.0, 0.0, 0.0], [14.0, 6.0, 10.0]);
     let uprights = edges_at(
         &bar,
@@ -413,8 +430,15 @@ fn oversized_fillet_reports_smlib_fit_size_that_applies_cleanly() {
             [28.0, 6.0, 5.0],
         ],
     );
-    let fit = fits(&refused(round(&bar, &uprights, 3.5)));
-    assert!((fit - 3.0).abs() < 1e-9, "{fit}");
+    let over = round(&bar, &uprights, 3.5).unwrap_or_else(|e| panic!("3.5: {e:?}"));
+    sound("3.5", &over);
+    let want = 840.0 - 2.0 * 10.0 * crate::x::crossing_corners(3.5, 6.0);
+    assert!(
+        (vol(&over) - want).abs() < 1e-8,
+        "3.5: {} vs {want}",
+        vol(&over)
+    );
+    let fit = 3.0;
     let full = round(&bar, &uprights, fit).unwrap_or_else(|e| panic!("{fit}: {e:?}"));
     let want = 840.0 - (4.0 - PI) * 9.0 * 10.0;
     assert!(
@@ -425,8 +449,15 @@ fn oversized_fillet_reports_smlib_fit_size_that_applies_cleanly() {
 
     let bar = block([0.0; 3], [80.0, 15.0, 20.0]);
     let ends = edges_at(&bar, &[[80.0, 0.0, 10.0], [80.0, 15.0, 10.0]]);
-    let fit = fits(&refused(round(&bar, &ends, 10.0)));
-    assert!(fit > 7.4 && fit <= 7.5, "{fit}");
+    let over = round(&bar, &ends, 10.0).unwrap_or_else(|e| panic!("10: {e:?}"));
+    sound("10", &over);
+    let want = 24000.0 - 20.0 * crate::x::crossing_corners(10.0, 15.0);
+    assert!(
+        (vol(&over) - want).abs() < 1e-7,
+        "10: {} vs {want}",
+        vol(&over)
+    );
+    let fit = 7.5;
     let done = round(&bar, &ends, fit).unwrap_or_else(|e| panic!("{fit}: {e:?}"));
     // the two quarter rounds' corners off the end: (4 - pi) fit^2 / 4 each, over 20
     let want = 24000.0 - 2.0 * (4.0 - PI) / 4.0 * fit * fit * 20.0;

@@ -111,9 +111,9 @@
 20515-chamfer-plate-end-four-edges-at-half-thickness-d5#36 built - pin=built -
 20515-chamfer-plate-end-four-edges-at-half-thickness-d5#39 built - pin=built -
 20515-chamfer-plate-end-four-edges-at-half-thickness-d5#42 built - pin=built -
-20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge#3 refused - pin=refused blend_too_large
+20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge#3 built truth pin=refused -
 20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge#6 built - pin=built -
-20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge#9 refused - pin=refused blend_too_large
+20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge#9 built - pin=refused -
 20515-chamfer-pocket-floor-edges-beside-a-slot-d1-5#7 unsupported - pin=refused BL16: blend_unrolled Concave
 20515-chamfer-pocket-floor-edges-beside-a-slot-d1-5#10 built - pin=built -
 20515-chamfer-pocket-floor-edges-beside-a-slot-d1-5#13 built - pin=built -
