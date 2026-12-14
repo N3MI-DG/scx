@@ -112665,6 +112665,85 @@ All three count files were identical in every version. Not landed. The code is k
   - Cost estimate: sample's 0.87G plus about 6.8M a certified span. With 5% of pt-93fc's 5.5k spans near, that is about 2 to 3G, about 1.5 times the pin. The 5% is a guess; measure the crossing's run first.
 
 Check lines: sampled: none. retries: none landed. slow-downs: none landed. pin-shape: none. solidcore bugs: none.
+
+## PF4015 / PF4016 as built (12-06, area-tess-sag-1): a face's shown bound holds its mesh off the surface in every mode
+
+A plan's `chord_bound` for a face is what the mesh shows as its distance from the surface. On a
+face whose edges stand off it (an import's stated gap; the bumped block with its top lowered or
+raised `gap` under its edges, `bumped_below`), it under-reported in every mode (review of PF3956):
+
+- **Defer / Sample (PF4015).** `sampled::sag` read the triangle's middle and its inner sides at
+  their quarters and middle; a boundary corner's gap reaches those only in part (3/4 at the
+  nearest quarter), and boundary sides were not read at all. Shown 0.81-0.99 of the gap with the
+  mesh the whole gap off at the corners (gap 0.01: chord 4e-3 shown 9.95e-3, chord 1e-3 shown
+  8.63e-3). The pin's `mesher::sag::worst` reads all three sides' middles.
+- **Prove (PF4016).** The proved sag bounds the surface's distance from the triangle through the
+  surface's own points at the corners' `uv`; the boundary corners are the edge points, so the
+  gap was left out (gap 0.01, chord 1e-3: shown 9.98e-4).
+
+Fix (scx-tess only, no decision changed):
+- `sampled::Sag` gains `edge`: each boundary corner's gap (edge point to the surface point at
+  its `uv`, already read once per point for the bend, `Points::surface_point`) and the middle of
+  each boundary side with an end off the surface (the pin's `worst`), read whole. `Grid::bound_in`
+  holds `max(shown / SEEN, edge)`. The bend that decides is unchanged, so are the triangles.
+- `curved::Reader::read`, for a proved bound, adds the triangle's farthest boundary corner gap to
+  the proved sag: the mesh's boundary corners are the edge points, so it lies within the proved
+  sag plus that gap. Surface points are now kept for every face's refinement, not only sampled
+  grids' (one read per boundary point per face).
+
+Results (`a_planned_faces_shown_bound_holds_its_mesh_off_its_surface_in_every_mode`, 45 points
+per triangle, nearest surface point; triangles identical to main in every row):
+
+| gap | chord | mode | main shown | tip shown | measured |
+|---|---|---|---|---|---|
+| 0.01 | 4e-3 | Defer/Sample | 9.949e-3 | 1.000e-2 | 1.000e-2 |
+| 0.01 | 4e-3 | Prove | 3.984e-3 | 1.398e-2 | 1.000e-2 |
+| -0.01 | 4e-3 | Defer/Sample | 1.431e-2 | 1.431e-2 | 1.341e-2 |
+| -0.01 | 4e-3 | Prove | 3.984e-3 | 1.398e-2 | 1.247e-2 |
+| 0.002 | 4e-3 | Defer/Sample | not measured | 3.988e-3 | 3.733e-3 |
+| 0.002 | 4e-3 | Prove | 3.984e-3 (tip less the gap) | 5.984e-3 | 2.507e-3 |
+| 0.01 | 1e-3 | Defer/Sample | 8.631e-3 | 1.000e-2 | 1.000e-2 |
+| 0.01 | 1e-3 | Prove | 9.978e-4 | 1.095e-2 | 1.000e-2 |
+
+Prove's bound is a bound (sag + gap), so it can stand up to the chord over the measured distance
+(gap 0.002: 5.98e-3 shown, 2.51e-3 measured); the sampled modes show what they read.
+
+The 71-body display corpus (SolidCraft display tolerance, release, op-only instructions:u summed,
+one pinned core each; triangle counts and unmeshed faces identical on every body in all three
+modes; shown bounds identical except Prove's on 015-corner-g2-patch, 0.061558 to 0.061563, its
+edges' gap):
+
+| mode | main | tip | pin |
+|---|---|---|---|
+| Defer | 5.1026G | 5.1228G (+0.40%) | 3.7133G |
+| Sample | 2.3699G | 2.3908G (+0.88%) | 3.7133G |
+| Prove | 31.0873G | 31.1250G (+0.12%) | no proved mode |
+
+No body moved past +1.9% (002-flange, all modes; the pattern-of-holes bodies next at +1.7-1.8%):
+the added work is the surface point read at each boundary point once per face for faces whose
+bound is not sampled (cylinders, cones and the like, now in every mode) and the boundary sides'
+middles on sampled faces with an edge off the surface.
+
+Tests: `sampled::tests::a_boundary_side_off_the_surface_is_read_at_its_middle` (a cylinder, a
+boundary side both ends inside by g: its middle the gap and the side's chord sag, read whole),
+`a_boundary_corners_gap_is_shown_but_not_bent` and
+`grid::tests::a_boundary_corner_off_the_surface_holds_by_the_bend_alone` now check the corner's
+gap read whole, and `nurbs::a_planned_faces_shown_bound_holds_its_mesh_off_its_surface_in_every_mode`
+(the table above: shown at least the measured distance, at most it plus the chord; the nearest
+point by a local search from each point's `uv`, checked against `Surface::invert` on every
+sixteenth triangle; 3.6 s). The last fails on main in all three modes. No test removed. The
+pin's tests of `worst`: `sag_refinement_keeps_a_displaced_flat_boundary_without_splitting`
+measures the whole offset of a displaced flat boundary; its scx port (PF3956,
+`a_boundary_corners_gap_is_shown_but_not_bent`) could check only 3/4 of it and now checks the
+whole (`Sag::edge`). The other (a display body's sag within the chord, none unmeasured) is
+covered by `nurbs::a_sampled_display_mesh_across_a_nurbs_seam_is_closed`.
+
+Check lines: sampled: no new site (`Owed::SampledDisplayMesh` as before; the readings added are
+not decisions). retries: none (a boundary side's middle that does not evaluate is left unread,
+its ends' gaps still read; not a fallback). slow-downs: corpus Defer +0.40%, Sample +0.88%,
+Prove +0.12%, worst body +1.9% (above). pin-shape: none. solidcore bugs: none (the pin's
+`worst` reads the boundary sides' middles but not the corners themselves; it reads them after
+meshing, not per triangle).
 ## PF3281 as built (12-06, r20-band-3): the larger of two crossing parallel bands goes first
 
 **Case.** The 50 x 50 x 20 block, its floor front edge rounded at R and its top front edge at

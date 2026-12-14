@@ -627,8 +627,13 @@ pub(crate) struct Sag {
     /// triangle holds.
     pub(crate) bend: f64,
     /// Read from its corners where the mesh has them: `bend`, with the gap of a boundary
-    /// corner whose edge point lies off the surface carried in. The sag the mesh shows.
+    /// corner whose edge point lies off the surface carried in. The sag the mesh shows inside.
     pub(crate) shown: f64,
+    /// Where the mesh's boundary lies off the surface (PF4015): the farthest a boundary
+    /// corner's edge point lies from the surface's own point at its `uv`, and a boundary side's
+    /// middle where an end stands off. Held by the edges (their gap and sampling), not by the
+    /// triangle, and read whole: no share of it lies between the points read.
+    pub(crate) edge: f64,
 }
 
 /// The farthest the triangle `t` lies from `surface` at its middle and at its sides' middles,
@@ -651,13 +656,29 @@ pub(crate) struct Sag {
 /// the edge point where it does not (the pin's `mesher::sag::refine`, `surface_corner`,
 /// #18432). The edge point still gives the triangle's shape and the sag shown. Each point is
 /// read once for both: a triangle whose corners all lie on the surface reads the same for each.
+///
+/// **Where the boundary lies** (PF4015). The mesh is off the surface by a boundary corner's
+/// whole gap at the corner, and at the middle of a boundary side between such corners by about
+/// the mean of its ends' gaps plus the edge's own chord sag; read only inside, the sag shown was
+/// 0.81 to 0.99 of the gap on a face whose edges stand off it. So [`Sag::edge`] holds the
+/// corners' own gaps (each the distance from the edge point to the surface's point, already
+/// read for the bend) and the middle of each boundary side with an end off the surface, as the
+/// pin's `mesher::sag::worst` reads every side's middle. Neither is read for the bend: no point
+/// put inside the triangle moves them. A boundary side's middle that does not evaluate is left
+/// unread (its ends' gaps are read).
 pub(crate) fn sag(surface: &Surface, t: &Corners) -> Option<Sag> {
     let on = t.on.unwrap_or(t.at);
     let moved = on != t.at;
     let mut most = Sag {
         bend: 0.0,
         shown: 0.0,
+        edge: 0.0,
     };
+    if moved {
+        for (a, o) in t.at.iter().zip(on) {
+            most.edge = most.edge.max(a.distance(o));
+        }
+    }
     // `x` of the corners `on` (the bend) and of the corners `at` (shown), read at `q`.
     let mut read = |q: Point2, x: &dyn Fn([Point3; 3]) -> Point3| -> Option<()> {
         let (bend, shown) = off_both(surface, q, x(on), moved.then(|| x(t.at)))?;
@@ -672,6 +693,8 @@ pub(crate) fn sag(surface: &Surface, t: &Corners) -> Option<Sag> {
     let [pa, pb, pc] = t.pole;
     let [ra, rb, rc] = t.rim;
     let ends: [Ends; 3] = [|[a, b, _]| (a, b), |[_, b, c]| (b, c), |[a, _, c]| (c, a)];
+    // The boundary sides' middles, read for [`Sag::edge`] alone.
+    let mut rims = 0.0_f64;
     let sides = [
         (ra, qa, qb, pa, pb),
         (rb, qb, qc, pb, pc),
@@ -679,6 +702,14 @@ pub(crate) fn sag(surface: &Surface, t: &Corners) -> Option<Sag> {
     ];
     for ((rim, p, q, on_x, on_y), ends) in sides.into_iter().zip(ends) {
         if rim {
+            let (x, y) = ends(t.at);
+            let (ox, oy) = ends(on);
+            if moved && (x != ox || y != oy) {
+                let q = along(p, q, on_x, on_y, 0.5);
+                if let Some((d, _)) = off_both(surface, q, x + (y - x) * 0.5, None) {
+                    rims = rims.max(d);
+                }
+            }
             continue;
         }
         for f in SIDE_AT {
@@ -688,6 +719,7 @@ pub(crate) fn sag(surface: &Surface, t: &Corners) -> Option<Sag> {
             })?;
         }
     }
+    most.edge = most.edge.max(rims);
     Some(most)
 }
 
@@ -964,9 +996,46 @@ mod tests {
         let got = sag(&s, &t).unwrap();
         assert!(got.bend <= 1e-15, "{got:?}");
         assert!((got.shown - 0.75 * gap).abs() <= 1e-15, "{got:?}");
+        assert!((got.edge - gap).abs() <= 1e-15, "{got:?}");
         let inner = sag(&s, &Corners { on: None, ..t }).unwrap();
         assert_eq!(inner.bend, got.shown);
         assert_eq!(inner.shown, got.shown);
+        assert_eq!(inner.edge, 0.0);
+    }
+
+    /// PF4015: a boundary side whose ends stand off the surface is read at its middle for the
+    /// boundary's place ([`Sag::edge`]; the pin's `mesher::sag::worst` reads every side's
+    /// middle), not for the bend. On a cylinder of radius `r` with both ends `g` inside it, the
+    /// side's middle is `r - (r - g) cos a` off (its half angle `a`): the gap and the side's own
+    /// chord sag, more than either corner's gap. Read only inside, the sag shown misses it.
+    #[test]
+    fn a_boundary_side_off_the_surface_is_read_at_its_middle() {
+        let r = 10.0;
+        let s = quarter_cylinder(r);
+        let uv = [
+            Point2::new(0.4, 0.2),
+            Point2::new(0.6, 0.2),
+            Point2::new(0.5, 0.3),
+        ];
+        let g = 0.01;
+        let on = uv.map(|q| s.point(q));
+        let inside = |p: Point3| Point3::new(p.x * (r - g) / r, p.y * (r - g) / r, p.z);
+        let at = [inside(on[0]), inside(on[1]), on[2]];
+        let t = Corners {
+            uv,
+            at,
+            pole: [false; 3],
+            rim: [true, false, false],
+            on: Some(on),
+        };
+        let got = sag(&s, &t).unwrap();
+        let want = r - hypot(at[0].x + at[1].x, at[0].y + at[1].y) / 2.0;
+        assert!(want > 1.5 * g, "{want}");
+        assert!((got.edge - want).abs() <= 1e-12, "{got:?} {want}");
+        assert!(got.shown < want && got.bend < want, "{got:?} {want}");
+        // Its ends on the surface: the side is the edge's, its sag the edge's own, unread.
+        let exact = sag(&s, &Corners { at: on, ..t }).unwrap();
+        assert_eq!(exact.edge, 0.0);
     }
 
     /// PF2912: on a paraboloid (a definite second form) the points [`sag`] reads see at least

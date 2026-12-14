@@ -2421,11 +2421,12 @@ impl Grid {
             // points read see [`crate::sampled::SEEN`] of the most at least, so that much of
             // the chord is what they may read, and the sag held is the reading over it. The
             // bend decides; the sag shown carries a boundary corner's edge gap, which no point
-            // inside mends (PF3956, the pin's #18432).
+            // inside mends (PF3956, the pin's #18432), and the corners' own gaps, read whole
+            // (PF4015).
             let sag = crate::sampled::sag(surface, t).ok_or("sag")?;
             let seen = |x: f64| x / crate::sampled::SEEN;
             return (seen(sag.bend) <= self.chord * (1.0 + SLACK))
-                .then(|| held(seen(sag.shown)))
+                .then(|| held(seen(sag.shown).max(sag.edge)))
                 .ok_or("sag");
         }
         let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
@@ -4178,18 +4179,19 @@ mod tests {
         let held = Some([surface.point(uv[0]), at[1], at[2]]);
         let on = grid.on_face(&surface);
         let h = on.bound(&t(held)).expect("held by its bend");
-        // The sag held is what the points read see off the edge point, over what they see:
-        // about 3/4 of the gap (the side from the lifted corner is read at its quarter), less
-        // the side's own chord sag across the cylinder (about 1%).
-        let read = crate::sampled::sag(&surface, &t(None)).unwrap();
-        assert_eq!(read.bend, read.shown);
-        assert_eq!(h.sag, read.shown / crate::sampled::SEEN);
+        // What the points read see off the edge point, over what they see, is about 3/4 of the
+        // gap (the side from the lifted corner is read at its quarter), less the side's own
+        // chord sag across the cylinder (about 1%); the sag held is the corner's whole gap,
+        // read at the corner (PF4015).
+        let read = crate::sampled::sag(&surface, &t(held)).unwrap();
         let quarter = 0.75 * gap / crate::sampled::SEEN;
+        let shown = read.shown / crate::sampled::SEEN;
         assert!(
-            (h.sag - quarter).abs() <= 0.02 * quarter,
-            "{} {quarter}",
-            h.sag
+            (shown - quarter).abs() <= 0.02 * quarter,
+            "{shown} {quarter}"
         );
+        assert!((read.edge - gap).abs() <= 1e-15, "{read:?}");
+        assert_eq!(h.sag, read.edge);
         assert!(h.sag > chord);
         assert!(on.bound(&t(None)).is_none());
     }
