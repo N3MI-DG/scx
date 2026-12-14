@@ -165,15 +165,17 @@ pub(crate) fn turn(
     // case, 73.5G before the front was joined); the creased bar now builds (231G, refused
     // at 13.2G before). The geometry that decides it is not read up front yet.
     let refs: Vec<&Brep> = pieces.iter().collect();
-    let body = if refs.is_empty() {
-        body.clone()
+    let (body, warnings) = if refs.is_empty() {
+        (body.clone(), Vec::new())
     } else {
-        boolean_all(body, &refs, BooleanOp::Union, cx)?.body
+        let done = boolean_all(body, &refs, BooleanOp::Union, cx)?;
+        (done.body, done.report.warnings)
     };
     Ok(Swept {
         body,
         route: Route::TurnFaces,
         pieces: count,
+        warnings,
     })
 }
 

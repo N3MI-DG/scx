@@ -52,6 +52,9 @@ pub struct Reconstructed {
     /// The two-sided proof against the mesh: [`Proof::Proven`] within the fit, or
     /// [`Proof::Unproven`], stating no deviation.
     pub proof: Proof,
+    /// What the form's joins said ([`Parted::warnings`](crate::Parted) for shoulder parts,
+    /// row `PF4223`); empty for the other forms.
+    pub warnings: Vec<scx_brep::op::Warning>,
 }
 
 impl Outcome for Reconstructed {
@@ -64,10 +67,10 @@ impl Outcome for Reconstructed {
         Cow::Owned(Changes::made(&self.body))
     }
 
-    /// Made from nothing, so nothing to say but the body's own Sampled and Decided records
-    /// ([`marked`](scx_brep::op::marked)), read when asked.
+    /// What the form's joins said ([`Reconstructed::warnings`]) and the body's own Sampled
+    /// and Decided records ([`marked`](scx_brep::op::marked)), read when asked.
     fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
-        Cow::Owned(scx_brep::op::marked(Vec::new(), &self.body))
+        Cow::Owned(scx_brep::op::marked(self.warnings.clone(), &self.body))
     }
 
     fn into_body(self) -> Brep {
@@ -188,6 +191,7 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
                 },
                 faces,
                 proof: e.proof,
+                warnings: Vec::new(),
             });
         }
         Recognised::NotRecognised { why } => why,
@@ -204,6 +208,7 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
                 },
                 faces,
                 proof: p.proof,
+                warnings: p.warnings,
             });
         }
         Recognised::NotRecognised { why } => why,
@@ -220,6 +225,7 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
                 },
                 faces,
                 proof: c.proof,
+                warnings: Vec::new(),
             });
         }
         Recognised::NotRecognised { why } => why,
@@ -237,6 +243,7 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
                 },
                 faces,
                 proof: v.proof,
+                warnings: Vec::new(),
             });
         }
         Recognised::NotRecognised { why } => why,
@@ -255,6 +262,7 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
                 },
                 faces,
                 proof: m.proof,
+                warnings: Vec::new(),
             });
         }
         Recognised::NotRecognised { why } => why,
@@ -271,5 +279,6 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
         },
         faces: f.made.faces.faces,
         proof: f.proof,
+        warnings: Vec::new(),
     })
 }

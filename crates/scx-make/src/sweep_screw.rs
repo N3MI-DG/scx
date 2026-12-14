@@ -252,8 +252,8 @@ fn planes(body: &Brep, h: &Helical, cx: &mut Cx<'_>) -> Result<Swept, SweepSolid
     }
     let count = pieces.len();
     let refs: Vec<&Brep> = pieces.iter().collect();
-    let body = if refs.is_empty() {
-        body.clone()
+    let (body, warnings) = if refs.is_empty() {
+        (body.clone(), Vec::new())
     } else {
         // perf: the whole sweep is about 10x the pin's instructions on the bbench bars
         // (564.8e9 against 56.2e9 partway up the rod, 1001.8e9 against 93.9e9 through it; the
@@ -261,12 +261,14 @@ fn planes(body: &Brep, h: &Helical, cx: &mut Cx<'_>) -> Result<Swept, SweepSolid
         // procedural screw walls is not yet profiled (PF1577, ssi47).
         // The prisms' walls over the edges' own intervals with hull-read checks (shared with
         // curved faces) cost the box 1.05x and the bar 1.01x what the straight-edge prisms did.
-        boolean_all(body, &refs, BooleanOp::Union, cx)?.body
+        let done = boolean_all(body, &refs, BooleanOp::Union, cx)?;
+        (done.body, done.report.warnings)
     };
     Ok(Swept {
         body,
         route: Route::ScrewFaces,
         pieces: count,
+        warnings,
     })
 }
 
