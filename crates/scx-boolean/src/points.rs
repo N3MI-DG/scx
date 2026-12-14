@@ -64,7 +64,8 @@ pub(crate) struct Point {
     /// Whether an edge touches a surface here without crossing it.
     pub(crate) tangent: bool,
     /// Whether a member vertex is held on a face past its own coincidence in a plane band
-    /// (`Contact::banded`): the vertex made here records `gap` (PF3261, PF3262).
+    /// (`Contact::banded`), or stands for a lens a lone touch holds (`faceface`'s
+    /// `lone_lens`, PF3383): the vertex made here records `gap` (PF3261, PF3262).
     pub(crate) banded: bool,
 }
 

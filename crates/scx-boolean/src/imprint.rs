@@ -735,7 +735,9 @@ impl Build<'_> {
             // coincidence (a cap's corner in a plane band, at its measured distance:
             // `contact::vf`, PF3261, PF3262) records how far: the face's loops are written
             // to it ([`met`]'s ends gap), as at an unanchored point. Only there: elsewhere
-            // an anchored point keeps its vertex's record.
+            // an anchored point keeps its vertex's record. A lens a lone touch holds at the
+            // point is recorded the same way (PF3383: a rim's seam vertex at a dip's lowest
+            // point, whose gap `faceface`'s lone lens raised to the lens's extent).
             if p.banded && p.anchor.is_some() {
                 let rec = self
                     .draft
