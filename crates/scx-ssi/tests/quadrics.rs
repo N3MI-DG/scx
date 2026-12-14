@@ -1890,3 +1890,83 @@ fn an_opened_mouths_records_hold_every_point_of_its_curves() {
         }
     }
 }
+
+/// PF3853: a plane along a pin leaning half the zone over the plane face's half length from a
+/// pivot at its end (the tangent ruling on the plane at one end of the face, the zone off at
+/// the other: the knife edge between the mouth's lines and no mouth). The lines would stand
+/// the zone off at the far end and on the plane at the near one, their width closed to
+/// rounding; the wall under the zone is the conic region about the near end. The mouth is a
+/// slot instead: two lines from the near end, standing the zone off the plane at the slot's
+/// top, two thirds of the way along (`L = 2 zone / (3 g)`), and the pin's circle there between
+/// them. Each curve's record holds every point of it and is the zone within its rounding;
+/// the circle's arc ends at the lines' ends, which are the two corners the answer lists.
+#[test]
+fn a_plane_along_a_pin_leaning_half_the_zone_opens_a_slot() {
+    let zone = 1e-5;
+    let acc = Accuracy::new(Length::from_mm(zone)).unwrap();
+    let res = Resolution::new(Length::from_mm(zone)).unwrap();
+    let r = 3.7;
+    for (pivot, sign) in [(-9.0, 1.0), (9.0, -1.0)] {
+        let name = format!("pivot {pivot}");
+        // the axis along x leaning `t` toward +z; its gap over the plane z = 0 is 0 at `pivot`
+        // and `18 t / sqrt(1 + t^2)` = the zone at the far end
+        let t = sign * zone / (18.0 * 18.0 - zone * zone).sqrt();
+        let c = 1.0 / (1.0 + t * t).sqrt();
+        let oz = (r - pivot * t) * c;
+        let pin = cylinder(
+            frame(p(0.0, 0.0, oz), v(c, 0.0, t * c), v(0.0, 1.0, 0.0)),
+            r,
+            Sense::Forward,
+            [0.0, TAU],
+            [-9.0, 9.0],
+        );
+        let flat = plane_side(world(), [-9.0, 9.0], [-20.0, 20.0]);
+        let ans = analytic::opened(
+            &pin.surface,
+            &pin.extent,
+            &flat.surface,
+            &flat.extent,
+            [acc, acc],
+            res,
+        )
+        .unwrap_or_else(|| panic!("{name}: no mouth"));
+        let (curves, points) = pieces(&name, ans);
+        let lines = curves
+            .iter()
+            .filter(|c| matches!(c.curve, Curve::Line(_)))
+            .count();
+        let arcs = curves
+            .iter()
+            .filter(|c| matches!(c.curve, Curve::Circle(_)))
+            .count();
+        assert_eq!((lines, arcs, curves.len()), (2, 1, 3), "{name}: {curves:?}");
+        assert_eq!(points.len(), 2, "{name}: the corners {points:?}");
+        for q in &points {
+            let ends = curves
+                .iter()
+                .flat_map(|c| [c.span.min(), c.span.max()].map(|s| c.curve.point(s)))
+                .filter(|e| e.distance(q.point) < 1e-9)
+                .count();
+            assert_eq!(ends, 2, "{name}: a line and the arc end at {q:?}");
+        }
+        // the slot's top, two thirds of the way from the pivot, on the axis
+        let top = pivot + sign * 12.0;
+        for c in &curves {
+            let near = c.near.mm();
+            assert!(near <= zone * (1.0 + 1e-9), "{name}: record {near}");
+            let (t0, t1) = (c.span.min(), c.span.max());
+            for i in 0..=400 {
+                let q = c.curve.point(t0 + (t1 - t0) * f64::from(i) / 400.0);
+                for s in [&pin.surface, &flat.surface] {
+                    let d = miss(s, q);
+                    assert!(d <= near, "{name}: a point {d} off past the record {near}");
+                }
+                // the circle lies across the leaning axis: `r t` along x either side of `top`
+                assert!(
+                    (q.x - pivot).abs() <= (top - pivot).abs() + r * t.abs() * (1.0 + 1e-6),
+                    "{name}: {q:?} past the slot's top {top}"
+                );
+            }
+        }
+    }
+}
