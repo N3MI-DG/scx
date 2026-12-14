@@ -680,3 +680,56 @@ fn a_traced_edge_over_its_pcurve_is_its_lift() {
         holds(pgap(&plane, &pcurve, &edge, over(0.0, 1.0)), h);
     }
 }
+
+/// Row PF3550: [`Aim::Bound`] asks the allowance's question and, within it, the bound to
+/// record. A torus's meridian seam (the circle of radius 1.5 about `(4, 0, 0)` in `y = 0`)
+/// across a drill's wall (a cylinder of radius 0.5 along `x`, its axis at `y = 0.5 - 1e-5`,
+/// `z = 0.6`) stands off the wall at most `0.5 - 0.49999`, at `z = 0.6`: the zone plus
+/// the rounding of `0.49999`, `1.000000000001e-5`. A bracket the zone's 64th wide states
+/// it up to 1.56e-7 high (1.0039e-5 in the drill); asked [`Aim::bound_at`] with an allowance
+/// over the gap, the search ends within the allowance at most the bound's width wide about
+/// it, and with an allowance under the gap, at once, past it.
+#[test]
+fn a_bound_within_its_allowance_is_held_to_the_search_resolution() {
+    let seam = Circle::new(
+        Frame::new(Point3::new(4.0, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap(),
+        Length::from_mm(1.5),
+        Sense::Forward,
+    )
+    .unwrap();
+    let axis = 0.5 + -1e-5;
+    let wall = scx_surface::Cylinder::new(
+        Frame::new(Point3::new(0.0, axis, 0.6), Vec3::X, Vec3::Y).unwrap(),
+        Length::from_mm(0.5),
+        Sense::Forward,
+    )
+    .unwrap();
+    let (c, s) = (Curve::Circle(seam), Surface::Cylinder(wall));
+    let top = fmath::asin(0.4);
+    let o = over(top - 2e-3, top + 2e-3);
+    assert!((c.point(top).z - 0.6).abs() < 1e-15);
+    let truth = 0.5 - axis;
+    let stop = Stop::new();
+    let mut budget = Budget::new(50_000_000);
+    let coarse =
+        curve_surface_gap(&c, &o, &s, Aim::Width(1e-5 / 64.0), &mut budget, &stop).unwrap();
+    assert!(
+        coarse.lower() <= truth && truth <= coarse.upper(),
+        "{coarse:?}"
+    );
+    let Aim::Bound { width, .. } = Aim::bound_at(1.5e-5, 5.5) else {
+        panic!("a bound");
+    };
+    let held =
+        curve_surface_gap(&c, &o, &s, Aim::bound_at(1.5e-5, 5.5), &mut budget, &stop).unwrap();
+    assert_eq!(held.exceeds(1.5e-5), Some(false), "{held:?}");
+    assert!(held.width() <= width, "{held:?} {width}");
+    assert!(
+        held.lower() <= truth + 1e-15 && truth <= held.upper() + 1e-15,
+        "{held:?} {truth}"
+    );
+    assert!(held.upper() < 1e-5 + 1e-10, "{held:?}");
+    let past =
+        curve_surface_gap(&c, &o, &s, Aim::bound_at(0.9e-5, 5.5), &mut budget, &stop).unwrap();
+    assert_eq!(past.exceeds(0.9e-5), Some(true), "{past:?}");
+}

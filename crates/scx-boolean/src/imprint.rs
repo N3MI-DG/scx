@@ -1474,36 +1474,48 @@ impl Build<'_> {
                 continue;
             }
             let shape = self.draft.edge(edge).map(|v| v.geometry().shape.clone());
-            let gap = match shape {
-                Some(EdgeShape::Curve { curve, interval }) => {
-                    let aim = Aim::Width(self.doc.resolution().zone().mm() / 64.0);
-                    // A bracket that still straddles the coincidence at that width is carried
-                    // on in the same search until it decides it (PF2681: a hole's rim circle
-                    // on a pin's wall whose axis is the zone itself off, 1e-5 to the float,
-                    // its first bracket 2.3e-15 over a reach the rounding of copies sets
-                    // 3.6e-14 past the zone). One search, not a second one.
-                    // perf: only a bracket straddling `within` searches on.
-                    let straddles = |b: Bracket| b.lower() <= within && b.upper() > within;
-                    match curve_surface_gap_then(
-                        &curve,
-                        &interval,
-                        surface,
-                        aim,
-                        Aim::Against(within),
-                        straddles,
-                        budget,
-                        stop,
-                    ) {
-                        Ok((first, then)) => Some(then.unwrap_or(first)),
-                        Err(GapError::Undecided {
-                            why: Short::Stopped,
-                            ..
-                        }) => return Err(BooleanError::Cancelled),
-                        Err(GapError::Undecided { reached, .. }) => Some(reached),
-                        Err(_) => None,
-                    }
-                }
-                _ => None,
+            let Some(EdgeShape::Curve { curve, interval }) = shape else {
+                return Err(if miss > within {
+                    loops_error(&e, operand, f)
+                } else {
+                    refused
+                });
+            };
+            let zone = self.doc.resolution().zone().mm();
+            let aim = Aim::Width(zone / 64.0);
+            // A bracket that still straddles the coincidence at that width is carried on in
+            // the same search until it decides it (PF2681: a hole's rim circle on a pin's
+            // wall whose axis is the zone itself off, 1e-5 to the float, its first bracket
+            // 2.3e-15 over a reach the rounding of copies sets 3.6e-14 past the zone). So is
+            // one that straddles the zone (PF3550): its upper end, recorded, would state the
+            // zone raised by up to that width (a torus seam's piece across a drill's dip,
+            // 1e-5 + 1e-17 off the wall, recorded 1.0039e-5), so the search runs on to the
+            // bound's own resolution at the edge's scale ([`Aim::bound_at`]), which decides
+            // the coincidence as `Aim::Against` does. One search, not a second one.
+            // perf: only a bracket straddling `within` or the zone searches on.
+            let scale = [interval.min(), interval.max()]
+                .map(|t| curve.point(t))
+                .iter()
+                .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+                .fold(0.0, f64::max);
+            let straddles = |b: Bracket, at: f64| b.lower() <= at && b.upper() > at;
+            let (gap, carried) = match curve_surface_gap_then(
+                &curve,
+                &interval,
+                surface,
+                aim,
+                Aim::bound_at(within, scale),
+                |b| straddles(b, within) || straddles(b, zone),
+                budget,
+                stop,
+            ) {
+                Ok((first, then)) => (Some(then.unwrap_or(first)), then.is_some()),
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => return Err(BooleanError::Cancelled),
+                Err(GapError::Undecided { reached, .. }) => (Some(reached), false),
+                Err(_) => (None, false),
             };
             // The writer's `miss` is one sample, rounded: a few units in the last place past
             // the coincidence it cannot tell which side the edge lies (`PF1022`: two straight
@@ -1531,9 +1543,94 @@ impl Build<'_> {
             } else {
                 gap.upper()
             };
-            self.record_gap(edge, mm)?;
+            let held = carried && gap.lower() <= zone;
+            match self.on_own_faces(edge, &curve, interval, mm, held, budget, stop)? {
+                Some(cert) => self.record_cert(edge, cert)?,
+                None => self.record_gap(edge, mm)?,
+            }
             recorded.push(edge);
         }
+    }
+
+    /// The certificate of a draft `edge` the loops writer found `mm` off a face, its bracket
+    /// `held`: carried on to the search's own resolution, from the zone or under it
+    /// ([`Build::write_loops`], PF3550). [`Claim::CurveOnSurfaces`] at `mm`, where the
+    /// curve's certified gap from the surface of each face of each operand edge it is a
+    /// piece of is proved within `mm` too ([`Aim::Against`]: those faces are the edge's own,
+    /// its gap from them a few units of rounding, decided by the first brackets; a width
+    /// asked of a gap that small on a NURBS face ran the budget out, `pt-4d096c8568aa7860`),
+    /// as the mouth's corners record theirs (`build::record_mouth_corners`, PF3159). `None`
+    /// (the gap recorded `Measured`, as before) where the bracket was not carried on, the
+    /// edge has a record of its own, it is no piece of an operand edge, or a gap is not
+    /// proved within `mm`.
+    // perf: one certified curve-surface gap per face of the operand edge, only for an edge
+    // the writer found off a face the zone to the search's width (PF3550).
+    #[allow(clippy::too_many_arguments)]
+    fn on_own_faces(
+        &self,
+        edge: EdgeId,
+        curve: &Curve,
+        interval: Extent1d,
+        mm: f64,
+        held: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Cert>, BooleanError> {
+        if !held || self.draft.edge(edge).is_none_or(|g| g.accuracy().is_some()) {
+            return Ok(None);
+        }
+        let mut faces: Vec<&Surface> = Vec::new();
+        for (&(side, e), ps) in &self.edges {
+            if !ps.iter().any(|p| p.edge == edge) {
+                continue;
+            }
+            let Some(own) = self.ops.of(side).edge(e) else {
+                return Ok(None);
+            };
+            for fin in own.fins() {
+                let Some(face) = self.ops.of(side).face(fin.face) else {
+                    return Ok(None);
+                };
+                faces.push(face.surface());
+            }
+        }
+        if faces.is_empty() {
+            return Ok(None);
+        }
+        for s in faces {
+            match scx_surface::curve_surface_gap(
+                curve,
+                &interval,
+                s,
+                Aim::Against(mm),
+                budget,
+                stop,
+            ) {
+                Ok(gap) if gap.exceeds(mm) == Some(false) => {}
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => return Err(BooleanError::Cancelled),
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound: Length::from_mm(mm),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }))
+    }
+
+    /// Records `cert` as the draft `edge`'s accuracy ([`stated_record`]).
+    fn record_cert(&mut self, edge: EdgeId, cert: Cert) -> Result<(), BooleanError> {
+        let r = stated_record(cert)?;
+        let g = self
+            .draft
+            .edge_mut(edge)
+            .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+        g.accuracy = Some(r);
+        Ok(())
     }
 
     /// The coincidence of the draft's `edge` with `operand`'s face `f` ([`met`]).

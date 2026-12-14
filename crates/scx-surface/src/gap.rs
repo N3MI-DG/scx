@@ -175,6 +175,20 @@ pub enum Aim {
         /// The width at which a straddling bracket ends the search.
         width: f64,
     },
+    /// As [`Aim::Against`], but a bracket under the allowance ends the search only once it is
+    /// at most `width` wide: the check's question and, where the gap is within the
+    /// allowance, the bound to record, in one search (row PF3550: a loops writer's record
+    /// of an edge the zone to rounding off a face, asked to [`Aim::finest`]'s width rather
+    /// than the share of the zone that decided it). A bracket past the allowance ends it
+    /// at once; a gap equal to the allowance ends, as for [`Aim::Against`], only on the
+    /// budget or on [`Short::Precision`]. `allowance` finite and not negative, `width`
+    /// finite and above zero.
+    Bound {
+        /// The allowance.
+        allowance: f64,
+        /// The width a bracket under the allowance ends at.
+        width: f64,
+    },
 }
 
 impl Aim {
@@ -221,28 +235,50 @@ impl Aim {
         Self::Width(4.0 * point_floor(scale))
     }
 
+    /// [`Aim::Bound`] for `allowance` at [`Aim::finest`]'s width at `scale`: the check's
+    /// question, and where the gap is within the allowance, the bracket to the search's own
+    /// resolution, so the bound a caller records is past the gap by at most that width.
+    #[must_use]
+    pub fn bound_at(allowance: f64, scale: f64) -> Self {
+        Self::Bound {
+            allowance,
+            width: 4.0 * point_floor(scale),
+        }
+    }
+
     fn check(self) -> Result<Self, GapError> {
         match self {
             Self::Width(w) if w.is_finite() && w > 0.0 => Ok(self),
             Self::Against(a) if a.is_finite() && a >= 0.0 => Ok(self),
-            Self::Decide { allowance, .. } if !(allowance.is_finite() && allowance >= 0.0) => {
+            Self::Decide { allowance, .. } | Self::Bound { allowance, .. }
+                if !(allowance.is_finite() && allowance >= 0.0) =>
+            {
                 Err(GapError::BadAim { value: allowance })
             }
-            Self::Decide { width, .. } if !(width.is_finite() && width > 0.0) => {
+            Self::Decide { width, .. } | Self::Bound { width, .. }
+                if !(width.is_finite() && width > 0.0) =>
+            {
                 Err(GapError::BadAim { value: width })
             }
-            Self::Decide { .. } => Ok(self),
+            Self::Decide { .. } | Self::Bound { .. } => Ok(self),
             Self::Width(value) | Self::Against(value) => Err(GapError::BadAim { value }),
         }
     }
 
-    fn met(self, b: Bracket) -> bool {
+    /// Whether the bracket `b` meets the aim: the search ends there.
+    #[must_use]
+    pub fn met(self, b: Bracket) -> bool {
         match self {
             Self::Width(w) => b.width() <= w,
             Self::Against(a) => b.exceeds(a).is_some(),
             Self::Decide { allowance, width } => {
                 b.exceeds(allowance).is_some() || b.width() <= width
             }
+            Self::Bound { allowance, width } => match b.exceeds(allowance) {
+                Some(true) => true,
+                Some(false) => b.width() <= width,
+                None => false,
+            },
         }
     }
 
@@ -256,7 +292,7 @@ impl Aim {
     fn point_gap(self) -> f64 {
         match self {
             Self::Width(w) => 0.125 * w,
-            Self::Against(_) | Self::Decide { .. } => 0.0,
+            Self::Against(_) | Self::Decide { .. } | Self::Bound { .. } => 0.0,
         }
     }
 
@@ -273,6 +309,10 @@ impl Aim {
                 allowance,
                 width: round_up(width + by),
             },
+            Self::Bound { allowance, width } => Self::Bound {
+                allowance,
+                width: round_up(width + by),
+            },
         }
     }
 
@@ -285,7 +325,9 @@ impl Aim {
     fn reach(self) -> f64 {
         match self {
             Self::Width(w) => w,
-            Self::Against(a) | Self::Decide { allowance: a, .. } => a,
+            Self::Against(a)
+            | Self::Decide { allowance: a, .. }
+            | Self::Bound { allowance: a, .. } => a,
         }
     }
 
@@ -296,7 +338,9 @@ impl Aim {
         match self {
             Self::Width(w) => w,
             Self::Against(a) => a,
-            Self::Decide { allowance, width } => allowance.max(width),
+            Self::Decide { allowance, width } | Self::Bound { allowance, width } => {
+                allowance.max(width)
+            }
         }
     }
 
@@ -306,7 +350,7 @@ impl Aim {
     /// net cannot answer and a definition's own formula is read instead (row PF1756).
     fn precision(self) -> f64 {
         match self {
-            Self::Width(w) | Self::Decide { width: w, .. } => w,
+            Self::Width(w) | Self::Decide { width: w, .. } | Self::Bound { width: w, .. } => w,
             Self::Against(a) => a,
         }
     }
@@ -317,7 +361,9 @@ impl Aim {
         match self {
             Self::Width(w) => (w / 4.0).max(floor),
             Self::Against(a) => (a * 1e-3).max(floor),
-            Self::Decide { allowance, width } => (allowance * 1e-3).min(width / 4.0).max(floor),
+            Self::Decide { allowance, width } | Self::Bound { allowance, width } => {
+                (allowance * 1e-3).min(width / 4.0).max(floor)
+            }
         }
     }
 }
@@ -3428,7 +3474,7 @@ pub fn point_curve_gap(
     let p = [Ivl::from(point.x), Ivl::from(point.y), Ivl::from(point.z)];
     let width = match aim {
         Aim::Width(w) => w,
-        Aim::Against(_) | Aim::Decide { .. } => {
+        Aim::Against(_) | Aim::Decide { .. } | Aim::Bound { .. } => {
             aim.inner(point.x.abs().max(point.y.abs()).max(point.z.abs()))
         }
     };

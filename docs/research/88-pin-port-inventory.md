@@ -117106,3 +117106,67 @@ Cost (A1 F0 `all(blk; p1, p2)`, op only, instructions:u, best of 3 on one core, 
 
 Tests: `removed_features::boolean_all_warns_every_gap_its_steps_close` (fold route: the warnings equal the chain's exactly; composed route: both gaps warn; records and volumes as the chain's; fails on main with no warning). No pin test (the pin has no warnings). No test removed.
 Retries: none. Slow-downs: +0.013% on the measured case (report composition). Sampled: none. Pin-shape: none. Solidcore bugs: none.
+
+## PF3550 as built (12-06, area-seam-measure-1): a seam piece's gap recorded to the search's resolution
+
+Cause. The torus-seam drill at `d = -1e-5` (meridian and outer equator, either side): the
+seam's two pieces between the wall's crossings stand off the drill's wall by at most `|d|`,
+at the dip's middle. In floats that is `0.5 - 0.49999 = 1.000000000001e-5`, the zone plus
+the rounding of the drill's offset: the seam is past the zone of the wall by 1e-17, so
+the pieces need a record, and no seam piece can be within the zone. The loops writer
+(`Build::write_loops`) read the piece off the wall (`miss` 1.000000000001e-5, its own
+reading exact) and recorded the upper end of a certified bracket asked a 64th of the zone
+wide: `[9.99999998e-6, 1.0039e-5]`, recorded `Measured` 1.0039e-5. Neither the seam's
+split, its pcurve fit nor the section curve put it there: the seam pieces are exact circles,
+and the record overstated their gap by 3.9e-8 (the bracket's width) and called a certified
+bracket a measurement.
+
+Fix. (a) `scx-surface`: a new `Aim::Bound { allowance, width }` (with `Aim::bound_at`):
+as `Aim::Against`, but a bracket under the allowance ends only once at most `width` wide,
+so one search asks the coincidence's question and gives the bound to record. `Aim::met` is
+public, and `scx-bodyq`'s contact search calls it instead of its own copy. (b)
+`write_loops`: a first bracket that straddles the zone (or, as before, the coincidence) is
+carried on in the same search to `Aim::bound_at(within, scale)`, the search's own
+resolution at the edge's scale (`Aim::finest`'s width, as PF3159's mouth corners). Where it
+was carried on, from the zone or under it, and the edge had no record, the record is
+`Certified` `Claim::CurveOnSurfaces` at the wall's gap, where the curve's certified gaps
+from the faces of each operand edge it is a piece of (its own faces, a few units of
+rounding) are proved within it too (`Build::on_own_faces`, `Aim::Against` of the record:
+asked to `Aim::finest`, a near-zero gap on a NURBS face ran the 5e6-unit budget out on
+`pt-4d096c8568aa7860` and `pt-5da7659bf1ee9337`, CI run 1). Elsewhere the record is
+`Measured` as before. No bound moved, the zone
+did not move.
+
+Result (sweep of `seam_drill.rs`'s 5 operands x 11 offsets x 2 sides, 110 differences,
+every edge record listed): before, 8 records `Measured` 1.003908e-5 to 1.003914e-5 (the two
+seam pieces of the torus meridian and equator at `d = -1e-5`, both sides), 184 Certified;
+after, those 8 are `Certified` 1.0000009547e-5 to 1.0000009722e-5 (past the gap by under
+the search width, 2.6e-11), 192 Certified, none Measured. Topology, volumes and every
+other record unchanged. The pin gives the same pieces tolerance 4e-5 (2e-5 elsewhere).
+
+Costs (op alone, instructions:u, best of 3, one core, test profile with debug assertions,
+one call minus the operands-only run):
+| case | main | branch | pin (release, one call per process) |
+|---|---|---|---|
+| torus meridian d -1e-5 side +1 | 309.69 M | 311.47 M (+0.57%) | 720.6 M |
+| torus meridian d -1e-5 side -1 | 274.99 M | 276.77 M (+0.65%) | 764.2 M |
+| torus meridian d -5e-6 side +1 (no carry) | 290.68 M | 290.68 M (first version) | not measured |
+| torus meridian d -5e-6 side -1 (no carry) | 261.11 M | 261.11 M (first version) | not measured |
+
+The `d -5e-6` rows were measured on the slice's first version (own faces asked to
+`Aim::finest`); that path is not reached there (no bracket straddles the zone), unchanged
+since.
+
+Tests: `seam_drill::a_torus_seam_piece_across_a_drills_dip_records_its_gap_to_the_search_resolution`
+(meridian and equator, both sides: no Measured record; the two seam pieces Certified
+`CurveOnSurfaces` under `1e-5 + 1e-10`); `gap_truth::a_bound_within_its_allowance_is_held_to_the_search_resolution`
+(the seam circle against the wall: a zone/64 bracket holds the truth; `Aim::bound_at` over
+the gap ends within it at most its width wide about the truth, under the gap ends at once
+past it). Pin tests: none (no pin PR). Removed: none.
+
+retries: none (the carried search is one search; its aim is chosen up front).
+slow-downs: +0.57% / +0.65% on the two cases above (the search carried to its resolution
+and one certified gap per face of the seam's operand edge, `// perf:` at both sites); none
+on cases that do not straddle the zone. Case-cost: not run (per gate batch, by the
+coordinator). sampled: none. pin-shape: none. solidcore bugs: none.
+Mapping: none (no pin function; the pin records these pieces by its own sampled tolerance).

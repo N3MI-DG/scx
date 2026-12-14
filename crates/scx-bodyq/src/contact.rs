@@ -377,7 +377,7 @@ fn check_aim(aim: Aim) -> Result<(), BodyqError> {
     let ok = match aim {
         Aim::Width(w) => w.is_finite() && w > 0.0,
         Aim::Against(t) => t.is_finite() && t >= 0.0,
-        Aim::Decide { allowance, width } => {
+        Aim::Decide { allowance, width } | Aim::Bound { allowance, width } => {
             allowance.is_finite() && allowance >= 0.0 && width.is_finite() && width > 0.0
         }
     };
@@ -388,13 +388,9 @@ fn check_aim(aim: Aim) -> Result<(), BodyqError> {
     }
 }
 
-/// Whether `br` meets `aim`.
+/// Whether `br` meets `aim` ([`Aim::met`]).
 fn met(aim: Aim, br: &Bracket) -> bool {
-    match aim {
-        Aim::Width(w) => br.width() <= w,
-        Aim::Against(t) => br.exceeds(t).is_some(),
-        Aim::Decide { allowance, width } => br.exceeds(allowance).is_some() || br.width() <= width,
-    }
+    aim.met(*br)
 }
 
 /// An error met inside the search or the interiors test, with what was reached: the
