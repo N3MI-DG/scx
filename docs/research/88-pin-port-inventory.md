@@ -113826,3 +113826,34 @@ PF4069 (checked at the coordinator's ask): the PF3866 body under `Defer` at chor
 0.0085/16 (scx's `tess_corner_patches` ladder) meshes every face in 0.05-0.5 s, identically on main and branch
 (25932 and 208446 triangles at the k4 rungs). The fix neither touches that case nor reproduces SolidCraft's
 failure: their ladder's chords or build differ, and PF4069 stays open.
+
+## PF3552 as built (12-14, seam-fins-1): the four-fin unions are D5 bodies, and the seam does not change them
+
+The row: a cylinder unioned with a block 1e-5 off its seam line, and a ball unioned with a block lying in its seam
+plane sunk 1e-5, returned NonManifoldEdge{fins: 4} with 2 solids, which the review read as a body its own contract
+refuses.
+
+What the census shows (offsets 0, +-1e-9, +-1e-6, +-5e-6, +-1e-5, +-2e-5; Union, Subtract and Intersect in both
+orders, on main and the pin):
+
+- **The bodies pass their contract.** A face within the zone of a wall along a line touches it there (12-12 depth
+  ruling), and that line is the only link, so the union is two solids at one edge of four fins (D5, PF3404). D5
+  bodies are checked under `Contacts::Radial`, and they pass. The review checked them under `Contacts::Refused`.
+- **The seam does not change the result.** The same block turned a quarter turn off the cylinder's seam builds the
+  same solids, faces, vertices and volume at every offset in both orders. The seam's edge is the one extra edge.
+  The pin builds the same counts (10/19/12) for every offset under the zone. At +1e-5 it calls the solids apart
+  (9/15/10). The float gap there is 9.999999999621e-6, under the zone, so scx keeps the touch.
+- **The ball's case is the clip, not the seam.** With the ball's seam turned away (`ballrot`), the block's edge still
+  crosses the lens. Main then refuses that union `Unsupported(NonManifold)` at -1e-5 to -1e-9; on the seam it
+  refuses `ThinnerThanResolution` (weld.rs's clipped circle, PF3939). The off-edge control (`ballmid`) welds into
+  one solid named `FeatureRemoved{Closed}`. The fix is a weld across the block's edge, PF4075 (W2-2), left as WIP
+  for a successor.
+- Found here and filed by the coordinator as separate rows: Intersect at -1e-5 refuses `ThinnerThanResolution`
+  (cyl, cylY, ballmid); Subtract at offsets in (-zone, 0) drops the dent with no warning (the pin drops it too);
+  the D5 edge records no accuracy (`None`) while it stands up to 5e-6 off each operand.
+
+Tests: new `seam_fins::a_block_touching_a_cylinder_along_its_seam_builds_as_off_the_seam` (offsets -1e-5 to 1e-5,
+both orders, the seam block against the quarter-turn control: 2 solids, one four-fin edge, Radial contract, the same
+counts but the seam's edge, volume `150 pi + 1` within 1e-9). No test removed. No kernel change, so no costs.
+
+- retries: none. slow-downs: none (tests only). sampled: none. pin-shape: none. solidcore bugs: none.
