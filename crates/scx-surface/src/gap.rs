@@ -238,12 +238,17 @@ impl Aim {
     /// [`Aim::Bound`] for `allowance` at [`Aim::finest`]'s width at `scale`: the check's
     /// question, and where the gap is within the allowance, the bracket to the search's own
     /// resolution, so the bound a caller records is past the gap by at most that width.
+    /// `None` where that width is not under `under` (the width the caller's own aim already
+    /// asks: a far frame's resolution, `scale` 1e5, is 4e-7, wider than a 64th of the zone,
+    /// row PF3550), or where `surface` is not of an analytic kind: a NURBS or procedural
+    /// surface's point is a search of its own whose bracket is about that width wide, so a
+    /// search to it may never end (a rational quarter cylinder of radius 5 at the zone off a
+    /// line, its bracket held at 2.82e-11 against a width of 2.8e-11 through 5e7 units).
+    /// There the caller asks [`Aim::Against`] the allowance.
     #[must_use]
-    pub fn bound_at(allowance: f64, scale: f64) -> Self {
-        Self::Bound {
-            allowance,
-            width: 4.0 * point_floor(scale),
-        }
+    pub fn bound_at(allowance: f64, scale: f64, surface: &Surface, under: f64) -> Option<Self> {
+        let width = 4.0 * point_floor(scale);
+        (width < under && kind_of(surface).is_some()).then_some(Self::Bound { allowance, width })
     }
 
     fn check(self) -> Result<Self, GapError> {
@@ -699,6 +704,29 @@ struct Search<F: Field> {
     /// watched aim from the start ends at, as the pieces are cut in the same order whatever
     /// the aim.
     watch: Option<(Aim, Option<(Bracket, f64)>)>,
+    /// Where set, a carried run's check that its bracket narrows ([`Narrowing`]).
+    narrowing: Option<Narrowing>,
+}
+
+/// A carried run's guard ([`staged`], row PF3550): each time the work since the search
+/// began has doubled, the bracket must be narrower than it was the last time, else the run
+/// ends [`Short::Precision`]. A bracket held by its points' own enclosures (a NURBS point's
+/// distance is a search of its own, its lower end padded by its rounding) narrows no
+/// further however its pieces are cut: a rational quarter cylinder the zone off a line held
+/// its bracket at 2.82e-11 against an asked 2.8e-11 through 5e7 units. A bracket that is
+/// narrowing does so as its top pieces are cut, which costs no more than the work that
+/// made them, so a doubling of the work narrows it. Only a run carried to an
+/// [`Aim::Bound`] is guarded: that aim's width is the search's own resolution, where a
+/// bracket may stop; a run carried to [`Aim::Against`] or [`Aim::Width`] ends as before (on
+/// its aim, the budget or [`Short::Precision`]), so its callers' answers do not move.
+#[derive(Clone, Copy)]
+struct Narrowing {
+    /// The budget's units used when the search began.
+    began: u64,
+    /// The budget's units used at which the bracket is next compared.
+    next: u64,
+    /// The bracket's width when it was last compared.
+    width: f64,
 }
 
 impl<F: Field> Search<F> {
@@ -769,6 +797,7 @@ impl<F: Field> Search<F> {
             stuck,
             heap,
             watch: None,
+            narrowing: None,
         })
     }
 
@@ -787,6 +816,7 @@ impl<F: Field> Search<F> {
             stuck,
             heap,
             watch,
+            narrowing,
         } = self;
         loop {
             let top = heap
@@ -808,6 +838,16 @@ impl<F: Field> Search<F> {
                 return Ok((now, lower.1));
             }
             let undecided = |why| GapError::Undecided { reached: now, why };
+            if let Some(n) = narrowing
+                && budget.used() >= n.next
+            {
+                if now.width() >= n.width {
+                    return Err(undecided(Short::Precision));
+                }
+                let used = budget.used();
+                n.width = now.width();
+                n.next = used.saturating_add((used - n.began).max(1));
+            }
             let Some(p) = heap.pop() else {
                 return Err(undecided(Short::Precision));
             };
@@ -1982,6 +2022,7 @@ fn staged<F: Field>(
     stop: &Stop,
 ) -> Result<(Bracket, Option<Bracket>), GapError> {
     let done = |r| widened(distance(r), pad);
+    let began = budget.used();
     let mut s = match Search::start(field, &[cuts], None, budget, stop) {
         Ok(s) => s,
         Err(e) => return done(Err(e)).map(|b| (b, None)),
@@ -1991,9 +2032,19 @@ fn staged<F: Field>(
     if !carry_on(a) {
         return Ok((a, None));
     }
-    let b = match s.watch.and_then(|(_, seen)| seen) {
-        Some(seen) => done(Ok(seen))?,
-        None => done(s.run(then, budget, stop))?,
+    let b = if let Some(seen) = s.watch.and_then(|(_, seen)| seen) {
+        done(Ok(seen))?
+    } else {
+        // perf: none; a guard that ends a carried run to a bound whose bracket stopped
+        // narrowing ([`Narrowing`]), not later on the budget.
+        if matches!(then, Aim::Bound { .. }) {
+            s.narrowing = Some(Narrowing {
+                began,
+                next: budget.used(),
+                width: f64::INFINITY,
+            });
+        }
+        done(s.run(then, budget, stop))?
     };
     Ok((a, Some(b)))
 }

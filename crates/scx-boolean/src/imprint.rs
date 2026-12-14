@@ -1491,25 +1491,39 @@ impl Build<'_> {
             // zone raised by up to that width (a torus seam's piece across a drill's dip,
             // 1e-5 + 1e-17 off the wall, recorded 1.0039e-5), so the search runs on to the
             // bound's own resolution at the edge's scale ([`Aim::bound_at`]), which decides
-            // the coincidence as `Aim::Against` does. One search, not a second one.
-            // perf: only a bracket straddling `within` or the zone searches on.
+            // the coincidence as `Aim::Against` does: where that resolution is finer than
+            // `aim` and the surface's distance reaches it (an analytic kind's). One search,
+            // not a second one.
+            // perf: only a bracket straddling `within`, or the zone where it is bound,
+            // searches on.
             let scale = [interval.min(), interval.max()]
                 .map(|t| curve.point(t))
                 .iter()
                 .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
                 .fold(0.0, f64::max);
+            let bound = Aim::bound_at(within, scale, surface, zone / 64.0);
             let straddles = |b: Bracket, at: f64| b.lower() <= at && b.upper() > at;
             let (gap, carried) = match curve_surface_gap_then(
                 &curve,
                 &interval,
                 surface,
                 aim,
-                Aim::bound_at(within, scale),
-                |b| straddles(b, within) || straddles(b, zone),
+                bound.unwrap_or(Aim::Against(within)),
+                |b| straddles(b, within) || (bound.is_some() && straddles(b, zone)),
                 budget,
                 stop,
             ) {
-                Ok((first, then)) => (Some(then.unwrap_or(first)), then.is_some()),
+                // Both brackets hold the gap, so their common part does: the carried one is
+                // the first bracket that met `then`, which may have been met on the way, before
+                // `first` was, and be the wider at an end.
+                Ok((first, Some(then))) => (
+                    Bracket::new(
+                        first.lower().max(then.lower()),
+                        first.upper().min(then.upper()),
+                    ),
+                    bound.is_some(),
+                ),
+                Ok((first, None)) => (Some(first), false),
                 Err(GapError::Undecided {
                     why: Short::Stopped,
                     ..
