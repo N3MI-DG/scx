@@ -432,7 +432,9 @@ fn a_circle_off_the_spindle_rim_keeps_the_net() {
 /// PF3544: a line along the cone's axis, through its apex, meets the face at the apex only,
 /// whatever turn the face covers: every turned generator stands one distance from an axis
 /// point, so the line is read against the generator at the face's first `u`. The surface's
-/// net collapses there and cannot place a foot of an axis point.
+/// net collapses there and cannot place a foot of an axis point. The line crosses the cone
+/// there (PF3544 review: it does not pass from the generator to its mirror, as a curve in a
+/// half-plane does at the pole, so its tangent and the generator's decide: a crossing).
 #[test]
 fn a_line_along_the_axis_meets_the_cone_at_its_apex() {
     let c: Curve = Line::new(Point3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 3.0))
@@ -452,9 +454,10 @@ fn a_line_along_the_axis_meets_the_cone_at_its_apex() {
         )
         .unwrap();
         assert_eq!(h.len(), 1, "{turn:?}: {h:?}");
-        let CurveSurfaceHit::Point { t, .. } = h[0] else {
+        let CurveSurfaceHit::Point { t, contact, .. } = h[0] else {
             panic!("{turn:?}: {h:?}");
         };
         assert!((t - 2.0 / 3.0).abs() * 3.0 <= TOL, "{turn:?}: {t}");
+        assert_eq!(contact, Contact::Crossing, "{turn:?}");
     }
 }

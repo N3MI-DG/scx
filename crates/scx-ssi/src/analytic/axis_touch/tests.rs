@@ -219,3 +219,30 @@ fn lenses_crossing_off_the_axis_are_not_taken() {
     let (far, fe) = turned(far, Vec3::Y, [0.0, 3.5]);
     assert_eq!(at_poles(&near, &ne, &far, &fe, TOL), None);
 }
+
+/// PF3544 review: a far meridian with a kink inside the pole band (out past the near one
+/// within a few tolerances of the pole, then back in) crosses the near wall there, where the
+/// turns overlap: a meeting off the pole that the band alone would read as the pole's touch.
+/// The pairs parted in the band stand in the other order from the walls' elsewhere: not taken.
+#[test]
+fn a_meridian_crossing_the_other_inside_the_pole_band_is_not_taken() {
+    let (near, ne) = turned(lens(-1.0), Vec3::Y, [0.0, FRAC_PI_2]);
+    for t in [1e-5, 1.2e-5] {
+        let far = NurbsCurve::new(
+            KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap(),
+            vec![
+                [15.0, 0.0, 20.0],
+                [15.0 + 6.0 * t, 2.0 * t, 20.0],
+                [15.0 + 0.5 * t, 5.0 * t, 20.0],
+                [15.5, 4.5, 20.0],
+                [15.0, 9.0, 20.0],
+            ],
+            None,
+        )
+        .unwrap();
+        let (far, fe) = turned(far, Vec3::Y, [0.0, 3.5]);
+        for [(x, xe), (y, ye)] in [[(&near, &ne), (&far, &fe)], [(&far, &fe), (&near, &ne)]] {
+            assert_eq!(at_poles(x, xe, y, ye, TOL), None, "kink {t:e}");
+        }
+    }
+}

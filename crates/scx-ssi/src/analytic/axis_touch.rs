@@ -41,6 +41,11 @@
 //!   neither parts nor reaches a shared pole (a crossing of the meridians, or a generator
 //!   running along the axis) within a double's precision of halving, or more pairs than
 //!   [`MOST_PAIRS`], is the general intersector's (`None`).
+//! - **Orders in the band.** Where the turns overlap, a pair parted by `rho` at one height
+//!   says which wall stands outside there. A pair in a pole's band read in the other order
+//!   from the walls' elsewhere (or in both orders there) has meridians that cross inside the
+//!   band, a meeting off the pole that the band would take for its touch: `None` (PF3544
+//!   review).
 //!
 //! Taken up front when both surfaces are procedural revolutions on one axis (the second's
 //! axis within the rounding of the first's over the pair's reach) with planar generators each
@@ -137,6 +142,10 @@ pub(super) fn at_poles(
         .collect();
     let apart = tol + slack;
     let mut touches: Vec<Point3> = Vec::new();
+    // Where the turns overlap, the orders of `rho` (whether the first's piece stands outside
+    // the second's) of pairs parted by `rho` at one height ([`Orders`]): in a pole's band, and
+    // elsewhere.
+    let (mut in_band, mut outside) = (Orders::default(), Orders::default());
     let mut stack = vec![(
         Piece::of(a.generator.clone(), &a, axis, o),
         Piece::of(b.generator.clone(), &b, axis, o),
@@ -149,12 +158,20 @@ pub(super) fn at_poles(
             return None;
         }
         let far = pa.rho[0].max(pb.rho[0]) * spread;
-        if pa.rho[0] > pb.rho[1] + apart
-            || pb.rho[0] > pa.rho[1] + apart
-            || pa.h[0] > pb.h[1] + apart
-            || pb.h[0] > pa.h[1] + apart
-            || far > apart
-        {
+        let (a_out, b_out) = (pa.rho[0] > pb.rho[1] + apart, pb.rho[0] > pa.rho[1] + apart);
+        if a_out || b_out || pa.h[0] > pb.h[1] + apart || pb.h[0] > pa.h[1] + apart || far > apart {
+            // parted by `rho` at one height (their heights overlap by more than the rounding)
+            // where the turns overlap: note which stands outside, in a pole's band or not
+            if spread == 0.0
+                && (a_out || b_out)
+                && pa.h[0] < pb.h[1] - slack
+                && pb.h[0] < pa.h[1] - slack
+            {
+                let band = shared
+                    .iter()
+                    .any(|(_, h)| pa.near(*h, POLE_BAND * tol) && pb.near(*h, POLE_BAND * tol));
+                if band { &mut in_band } else { &mut outside }.note(a_out);
+            }
             continue;
         }
         let (wa, wb) = (pa.wide(), pb.wide());
@@ -185,6 +202,13 @@ pub(super) fn at_poles(
             stack.push((pa, r, depth + 1));
         }
     }
+    // A pair parted in a pole's band in the other order from the walls' elsewhere (or in
+    // both orders there) has meridians that cross inside the band, a meeting off the pole the
+    // band would read as its touch (PF3544 review: a kinked meridian crossing the other
+    // within a few tolerances of the pole): the general intersector's.
+    if in_band.crosses(outside) {
+        return None;
+    }
     if touches.is_empty() {
         return Some(Intersection::Empty);
     }
@@ -198,6 +222,33 @@ pub(super) fn at_poles(
             })
             .collect(),
     })
+}
+
+/// The orders seen of pairs of pieces parted by `rho` at one height: the first's piece
+/// outside the second's, and inside it.
+#[derive(Clone, Copy, Default)]
+struct Orders {
+    outside: bool,
+    inside: bool,
+}
+
+impl Orders {
+    /// Notes one pair's order (`a_out`: the first's piece outside).
+    fn note(&mut self, a_out: bool) {
+        if a_out {
+            self.outside = true;
+        } else {
+            self.inside = true;
+        }
+    }
+
+    /// Whether these orders (in a pole's band) show the meridians crossing: both orders, or
+    /// one that `elsewhere` (out of every band) never shows while it shows the other.
+    fn crosses(self, elsewhere: Self) -> bool {
+        (self.outside && self.inside)
+            || (self.outside && elsewhere.inside && !elsewhere.outside)
+            || (self.inside && elsewhere.outside && !elsewhere.inside)
+    }
 }
 
 /// A piece of a generator with the box of its control points' `(rho, h)` about the axis.

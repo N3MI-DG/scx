@@ -382,7 +382,9 @@ impl<'a> AcrossAxis<'a> {
                             continue;
                         }
                         let end = t == ce.min() || t == ce.max();
-                        let contact = if axis && !end {
+                        // a line along the axis does not pass from the turned generator to
+                        // its mirror there: its tangents decide (PF3544 review)
+                        let contact = if axis && !end && !self.along {
                             Contact::Tangent
                         } else {
                             self.contact(&turned, t, v)

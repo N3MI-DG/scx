@@ -4497,6 +4497,60 @@ fn a_circle_past_a_lone_bends_axis_sweeps_its_lens_once_at_every_bend() {
     }
 }
 
+/// PF3544 review (F1): past a half turn the side past a lone bend's axis turns whole
+/// (main's route, the pin's) wherever it stands more than the zone off both of the near
+/// side's caps, so a circle past the axis by a tenth is certified Full clean, no sampled
+/// warning, as main built it, in every frame. It is turned as the wedge it adds only where
+/// it stands within the zone of a cap (`bent`'s `thin_at_a_cap`): a thousandth past, just
+/// past a half turn (the sliver by the near side's start cap, which the union left
+/// undecided), Full clean; and just short of a whole turn (its revolve whole refused,
+/// `Refusal::Turn`), where the wedge is thinner than the resolution and gone (`Opened`,
+/// warned). The true volume within the record's bound each time.
+#[test]
+fn a_far_side_past_a_half_turn_turns_whole_unless_it_stands_within_the_zone_of_a_cap() {
+    let sampled = |w: &[scx_brep::op::Warning]| {
+        w.iter()
+            .any(|w| matches!(w.kind, WarningKind::Sampled { .. }))
+    };
+    for (k, frame) in four_frames().iter().enumerate() {
+        for angle in [3.5, 4.0, 1.5 * PI, 5.5, 6.2] {
+            let what = format!("frame {k}, bend {angle}, past by 0.1");
+            let m = touching_made_in(frame, [2.0, 1.0], 0.1, angle)
+                .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            assert_full(&m.body, &what);
+            assert!(
+                !sampled(&m.faces.warnings),
+                "{what}: {:?}",
+                m.faces.warnings
+            );
+            assert!(
+                m.body.removed().is_empty(),
+                "{what}: {:?}",
+                m.body.removed()
+            );
+            assert_true_volume(&m.body, touching_circle_true(0.1, angle), &what);
+        }
+    }
+    for (angle, gone) in [(PI + 0.01, false), (TAU - 0.01, true)] {
+        let what = format!("bend {angle}, past by 1e-3");
+        let m = touching_made_in(&plain(), [2.0, 1.0], 1e-3, angle)
+            .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+        assert_full(&m.body, &what);
+        assert_warned_per_record(&m.body, &m.faces.warnings, &what);
+        let hows: Vec<_> = m.body.removed().iter().map(|r| r.how).collect();
+        assert_eq!(
+            hows,
+            if gone {
+                vec![scx_brep::op::Removal::Opened]
+            } else {
+                Vec::new()
+            },
+            "{what}"
+        );
+        assert_true_volume(&m.body, touching_circle_true(1e-3, angle), &what);
+    }
+}
+
 /// PF3544: as [`a_circle_past_a_lone_bends_axis_sweeps_its_lens_once_at_every_bend`], in a
 /// turned frame, far from the origin, and both (`four_frames`), from a thousandth past.
 #[test]
