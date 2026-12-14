@@ -112667,6 +112667,109 @@ All three count files were identical in every version. Not landed. The code is k
 Check lines: sampled: none. retries: none landed. slow-downs: none landed. pin-shape: none. solidcore bugs: none.
 
 
+## PF3982 as built (12-06, area-sweep-meet-1): the sector past 295 degrees, and PF3073's square
+
+**The fault.** The PF3954 family (radius 5, the bar `R[-1.8, 4.5]` forward or `R[-4.5, 1.8]` round the
+reversed sector) at 296 to 302.5 degrees took main's boxes and came out 35 to 44 short, with no
+warning (240.418 against 275.807 at 296). Below a 65 degree gap, each radius's band (4.5 wide on the
+gap side) reaches the other radius's arc corner (5 sin(gap) < 4.5). So the cutter at one arc corner
+takes the other radius's sweep, and the radii run took the boxes.
+
+**The route** (`sweep::cornered`).
+- **A neighbour's unmitred corner counts.** The arc run's cut leaves both arc corners' mitres
+  undefined (PF3722). When a run would otherwise take the boxes, the runs are routed again with
+  those corners known.
+  - A lead of the radii run at a known corner, whose cutter reaches another piece's sweep, is swept
+    alone and cut by its own cutter (PF3954), rather than the run taking the boxes.
+  - Two leads side by side there are both alone, as at an undefined corner of the run's own.
+  - Alone leads take nothing of the run's sweep, so the tight-arc check skips them.
+- **The apex is cut (PF3073's route).** With both leads alone, the radii run ends square at both arc
+  corners. Its two lines' mitre at the apex then reaches past their far ends: on the gap side
+  4.5 / tan(gap / 2) > 5, the walls' `MitresMeet`. `square_meets` reads that from
+  `walls::mitres_meet` on the run's own pieces. Those lines are cut at their corners too, as
+  SolidCraft's `cornered` cuts every corner, and the runs are planned again. Each radius is now its
+  own run, with its mitre cut at the apex, and the parts are united as before.
+- **The sharp square (PF3073).** `meets_cut` widens the meet route from mirrored sections to any
+  section without a hole, but only on a closed path of lines that turns one way at every corner,
+  where every line between two corners has meeting mitres. Every corner is then cut and every line
+  is its own run. Outside that class nothing changes:
+  - a section to one side round a dart, or round a path with arcs, still came out off the swept set
+    (the kite: 77.85 against 91.23 with buried walls);
+  - a D refused `TightArc`;
+  - so those keep main's refusal (sweep-review-4 FIX 2).
+- **Holed sections keep main's route** at a neighbour's unmitred corner. Holed bars round the
+  300 degree sector came out 2 to 4 short in 4 to 10 shells.
+- Every pass is decided from the plan's geometry, before any sweep. At most one pass per corner.
+- No new constant, tolerance, retry or Defect mapping.
+
+**Truth.** The swept set (the union of the bands, the annulus sector and the corners' mitred outer
+wedges), 1 high, from two independent harnesses:
+- the polygon union (p295);
+- a polar integration over rays from the origin (8-point Gauss over 8000 spans).
+
+They agree to 4e-6:
+
+| degrees | truth |
+|---|---|
+| 296 | 275.806533 |
+| 298 | 276.086808 |
+| 302 | 276.406819 |
+
+The branch builds 296 to 302.5 exactly from every piece start, both ways: Full clean, 2 shells,
+2 `CornerNotMitred`. That does not hold from every start:
+- A start in the middle of the arc (the arc split at 1/2) still comes out 33 to 45 short with no
+  warning, on main too (296: 240.418 against 275.807; PF4039). A start at 1/3 refuses
+  `CornerWallLost`.
+- Bars `[-1,4.5]` and `[0,4.5]` (mitred line-arc corners) at 285 to 302.5 degrees are unverified:
+  the volume falls as the sector opens while the swept set grows, and there is no truth yet for a
+  mitred line-arc corner (PF4040).
+- Related review findings: PF4041 (the `meets_cut` class: a mid-side start builds where corner
+  starts refuse; `convex` checks only the turn sign) and PF4042 (a self-intersecting closed path,
+  the pentagram, builds a Full-invalid body on main too). 303 and up are still refused `TightArc`, as on main. The pin (1dd23931a8) errors
+from 296 to 302 ("SMLib sweep mitre", non-manifold Boolean). The sc_b14 sharp square builds 3528
+(2 x 42^2), as the pin does.
+
+**Census** (p295 harness, base 9b74ba25e5 against the branch, both checked against the union truth
+and the mitre truth):
+- **sr3** (10078 cases: D family, rectangles, sectors and segments, tight, every start, both ways):
+  0 built to refused; 0 changed in volume, status, Full or shells. 4 refused cases now build exactly
+  (sector 300, Tri4, reversed).
+- **sr7, closed paths of lines** (new; 2480 cases: square 10, rectangles 10x4 and 40x20, triangle,
+  sharp L, kite; bars 1.5 to 6 and the profile set): 1528 unchanged. 176 refused cases now build:
+  - 86 exact to the union;
+  - 90 exact to the mitre truth (one-sided bars inside sharp corners: PF3469's mitre-trimmed body).
+  - 0 off both. The L and the kite stay refused.
+- **Angle sweep** (280 to 310): the 64 big-side cases from 296 to 302.5 went from 35 to 44 short to
+  exact; the other 208 are unchanged.
+
+**Costs:** instructions:u for one sweep, best of 3 on a pinned core. Builds have debug assertions and overflow checks off. The load-only process is subtracted. In millions:
+
+| case | main (9b74ba25e5) | branch | pin 1dd23931a8 |
+|---|---|---|---|
+| sector 294, R[-1.8,4.5] | 147.32 (exact) | 147.25 | 595.6 (built 242.79, 33 short) |
+| sector 295 | 143.42 | 143.40 | - |
+| sector 296 | 120.17 (36 short) | 166.04 (exact) | 217.2 (error) |
+| sector 298 | 121.41 (short) | 165.06 (exact) | 218.9 (error) |
+| sector 302 | 115.79 (short) | 164.99 (exact) | 214.8 (error) |
+| sector 300, R[-2,2] | 140.18 | 140.18 | - |
+| sq 10, R[1.8,6] | refused, 0.05 | 113.87 (exact to the mitre truth) | - |
+| sc_b14 sharp square | refused | builds 3528 | 287.0 (built 3528) |
+| sq 10, R[-1.5,1.5] | 1.21 | 1.21 | - |
+| D legs 1, R[-1.5,1.5] | 98.42 | 98.46 | - |
+| kite / D legs 1, one side (refused) | 0.046 / 0.049 | 0.060 / 0.064 | - |
+
+- On 296 to 302 the branch costs 38 to 42% more than main, but main's result was wrong. The extra work is the second planning pass plus each radius swept and cut as its own run. The branch is still 24% below the pin, which errors there.
+- Every other case is unchanged within 0.05%. Refusals pay about 15k more for the `meets_cut` convexity check.
+- slow-downs: the second planning pass is declared in code (`// perf: PF3982`). It runs only on the widened cases.
+
+**Tests:**
+- `scx-make` `tests/sweep.rs`, new:
+  `a_bar_round_a_sector_past_295_degrees_whose_bands_reach_the_other_radius_is_united` covers 296,
+  298 and 302, both bars, every start: the swept set to 1e-5, Full, 2 shells and 2 CNM.
+- `scx-paths` `tests/sc_b14.rs`: `a_sweep_round_a_sharp_closed_path_whose_sides_meet_comes_out_filled`
+  is un-ignored.
+- The two rounded sc_b14 cases are still refused `TightArc` (PF3469) and stay ignored.
+- No test removed.
 ## PF3430 as built (12-14, cone-seam-rod-1): a rod turned about the cone's seam ruling
 
 **Case.** The cone of `cylinder_on_a_cone_ruling` (radius 4 to 1 over 6 about `z`) and a radius-1 rod lying on its seam ruling, the one through `(4, 0, 0)` where the cone's face starts and ends (`u = 0`), turned about that ruling by `w`, at lengths 3, 2 and 1.5 (from 1.5, 0.2 and 4 along it). cross-review-1's sweep on 9cc0b689bb found every operation `Defect(Loops)` at `w` about +-6.2e-6 to 1e-5.
