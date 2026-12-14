@@ -148,6 +148,7 @@ mod tilt_area;
 mod tilted_bore;
 mod tilted_film;
 mod tilted_touch_split;
+mod torus_circle_touch;
 mod torus_run_on;
 mod torus_slab;
 mod torus_subres;

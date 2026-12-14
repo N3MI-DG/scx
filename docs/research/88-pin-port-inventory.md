@@ -119340,6 +119340,45 @@ The two far cases cost what main does within 0.15% (the reading is tried only at
 - retries: none. slow-downs: far R100 r5 e 1e-9 +0.12%, far R2 r1 e 1e-7 +0.14%, plain R2 r1 e -5e-6 +0.0039% over main (measured, all under 0.5%); none else. sampled: none. pin-shape: none. solidcore bugs: none new.
 - Other checks: difftest `t_rig::rig_corpus_progress` passes (SCCACHE_RECACHE once); scx-check `loops::` 11 tests, scx-make `sweep::` 136 pass; clippy scx-check scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
 
+## PF3797 as built (12-06, area-torus-slit-1): a torus touching a plane or cylinder along a circle
+
+Row `PF3797`. A torus lying on a slab (R 20, r 5, touching along its lower parallel) and a torus
+ringed round a cylinder (its inner equator on the wall) made a union with a Slit on the torus face
+and a VertexNotManifold vertex. PF3805 (merged in AS1) fixed that: after `one_loop` joins a face's
+two loops by whole periods, it now takes out the seam piece brought to one place. Both cases build
+on main, 9/16/10 and 6/8/4 in both orders as the pin does. The Full check still left the touch
+circle undecided, though: `RadialOrder { why: Tangent }` on its 4-fin edge, in every operation.
+
+- scx-check `radial::sections`: `tie_angles` read only line edges. A circle edge whose faces are
+  all surfaces of revolution about the circle's axis (a plane square to the axis, or a coaxial
+  cylinder, cone, sphere or torus) is now read in the meridian plane through the edge's middle
+  point. `e1` points away from the axis and `e2 = t x e1`. In that plane the sections are lines and
+  circles that are the same all round the circle, so one read holds along the whole edge, as it
+  does for a line edge's planes and cylinders (`revolved_section`). A surface axis that leans off
+  the circle's by more than `AXIS_LEAN` is not read. A parallel axis that stands off the circle's
+  (with its lean over the reach) becomes the new `Cut::off`, and goes into the pair bound as a
+  curve's deviation does. A plane's offset along its own normal does not count.
+- The pin does not read these this way: it reads the ties by WR-540's sampled directions, which
+  are not ported. This read is closed form, so it is Prove, with no Owed.
+- Tests: `torus_circle_touch` (scx-boolean) covers both cases in all six op orders (a+t, t+a,
+  a-t, t-a, a*t, t*a). The touch is exact, 1e-6 apart, 1e-6 into the other solid, and 1e-4 apart.
+  The frames are world, turned (0.7 about (1,2,3)) and far, with the torus spun 0, 0.3 and pi/2
+  about its axis. Every result is Full clean, body and parts, and each volume is within 1e-9 of
+  closed form. In scx-check: `a_circle_edges_faces_of_revolution_are_read_in_the_plane_through_its_axis`,
+  `a_face_not_turned_about_the_circles_axis_is_not_read` and
+  `a_torus_on_a_plane_along_a_circle_is_read_past_its_band`.
+- Pin, same sweep (288 ops): every exact and gap case builds valid or empty. The unions overlapping
+  by 1e-6 are refused (Status 1001; in the far frame NotSolid or ResultBoundsNoMaterial). scx
+  builds them clean, so that part is beyond pin.
+- Cost (instructions:u, op only, best of 3): the op does not run the check, so main and the tip
+  are the same. scx: slab U ab 10.3M, U ba 10.9M, S ba 9.9M; ring U ab 12.0M, U ba 12.1M, S ba
+  11.1M. Pin: slab U ab 41.8M, U ba 20.9M, S ba 345M; ring U ab 53.3M, U ba 60.3M, S ba 355M.
+  Full check of the result: main 8.42M (slab U) and 10.87M (ring U), both left undecided; tip
+  8.52M and 10.98M, decided (+1%). The differences' checks are unchanged (4.27M, 3.27M).
+
+retries: none. slow-downs: none in the op; the Full check of a circle tie costs about 0.1M more,
+because it now decides where main gave up. sampled: none (closed form). pin-shape: none. solidcore
+bugs: none new; the pin refuses the 1e-6 overlap unions (beyond pin).
 ## PF4266 far-frame line contacts as built (line-join-14, 12-14)
 
 A grid of the line-join cases was measured on main and on the pin: a cylinder beside a block's
