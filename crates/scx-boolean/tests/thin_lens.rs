@@ -903,6 +903,56 @@ fn a_weld_passing_a_seam_by_up_to_half_again_the_reach_is_welded() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// PF3969 review: a ball on a block whose top edge crosses the weld's circle by about one zone
+/// (the contact `r + k` zones from the edge, k from -1.006 to -0.991, r the circle's radius).
+/// The circle then meets a face boundary edge that is no seam of the face, and a point there
+/// is read with its gap as anywhere else: read against the reach alone (as a seam's dip is) the
+/// edge's crossing was left off the circle and the union built unclean, an undecided
+/// `LoopsCross` (221 of the review's cases). A weld on a seam of the ball (the one case that
+/// is read within the reach) stays welded: the test above. Both orders; whatever is built is
+/// clean (`weld_or_held` checks), and the ball's seam turned away from and toward the edge.
+#[test]
+fn a_block_edge_crossing_a_weld_by_a_zone_is_never_built_unclean() {
+    let res = 1e-5;
+    let doc = doc(res);
+    let bv = 4.0 / 3.0 * PI * R * R * R;
+    let mut wrong = Vec::new();
+    for o in [1e-6, 5e-6, 9.5e-6] {
+        let r = (2.0 * R * (res + o)).sqrt();
+        for k in [-1.006, -1.0, -0.998, -0.995, -0.991, -0.5, 0.0] {
+            for az in [0.0_f64, 1.0, 2.5] {
+                // The block's +x top edge `r + k` zones from the contact; top at z = 0.
+                let e = r + k * res;
+                let block = block(
+                    &Frame::new(
+                        Point3::new(e - 100.0, -50.0, -50.0),
+                        Vec3::new(0.0, 0.0, 1.0),
+                        Vec3::new(1.0, 0.0, 0.0),
+                    )
+                    .unwrap(),
+                    [100.0, 100.0, 50.0].map(Length::from_mm),
+                    &doc,
+                )
+                .unwrap()
+                .body;
+                let ball = framed_ball(
+                    Point3::new(0.0, 0.0, R - o),
+                    R,
+                    Vec3::new(0.0, 1.0, 0.0),
+                    Vec3::new(az.cos(), 0.0, az.sin()),
+                    doc,
+                );
+                let want = 100.0 * 100.0 * 50.0 + bv - cap(R, o);
+                for (order, (x, y)) in [(&block, &ball), (&ball, &block)].into_iter().enumerate() {
+                    let at = format!("edge o {o} k {k} seam {az} order {order}");
+                    weld_or_held(x, y, want, doc, &mut wrong, &at);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A seeded generator for the frames below (a linear congruential step; fixed, so each run
 /// asks the same cases).
 struct Seeded(u64);
