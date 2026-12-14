@@ -95,18 +95,18 @@ fn unequal_distances_go_along_x_y_and_z() {
 type Ask<'a> = (&'a [([f64; 3], [f64; 3])], &'a str);
 
 /// `vertex_chamfer_tests.rs::what_cannot_be_cut_is_refused_and_leaves_the_block`: a distance
-/// reaching the end of its edge, a vertex asked twice, two corners whose cuts meet on their
-/// edge, and a distance not above zero are refused, and the block is left as it was. (A pick
+/// past the end of its edge, a vertex asked twice, two corners whose cuts overlap on their
+/// edge (#32097: reaching the end, or meeting, now builds), and a distance not above zero are refused, and the block is left as it was. (A pick
 /// off every vertex is the app's; here a vertex is an id.)
 #[test]
 fn what_cannot_be_cut_is_refused_and_leaves_the_block() {
     let b = the_block();
     let o = [0.0; 3];
     let cases: [Ask<'_>; 5] = [
-        (&[(o, [10.0; 3])], "reaches the end"),
+        (&[(o, [11.0; 3])], "reaches the end"),
         (&[(o, [1.0; 3]), (o, [1.0; 3])], "twice"),
         (
-            &[(o, [20.0, 1.0, 1.0]), ([40.0, 0.0, 0.0], [20.0, 1.0, 1.0])],
+            &[(o, [21.0, 1.0, 1.0]), ([40.0, 0.0, 0.0], [21.0, 1.0, 1.0])],
             "meet on the edge",
         ),
         (&[(o, [0.0, 1.0, 1.0])], "distance"),

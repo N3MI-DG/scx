@@ -5524,6 +5524,7 @@ pub(crate) fn mitre(
                 res,
                 budget,
                 stop,
+                proofs,
             )
             .map(|()| None);
         }
@@ -5564,8 +5565,19 @@ pub(crate) fn mitre(
                 proofs,
             );
         }
-        return crate::turn::stepped_mitre(body, plan, all, v, [a, b], reach, res, budget, stop)
-            .map(|()| None);
+        return crate::turn::stepped_mitre(
+            body,
+            plan,
+            all,
+            v,
+            [a, b],
+            reach,
+            res,
+            budget,
+            stop,
+            proofs,
+        )
+        .map(|()| None);
     }
     // two analytic chamfers, or two analytic rounds on one curved support (rows `PF901`,
     // `NP1`), or two tori on one plane support (row `PF1595`, [`crate::turn::exact_turn`])

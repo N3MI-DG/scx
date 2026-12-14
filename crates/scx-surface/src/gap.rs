@@ -193,6 +193,22 @@ impl Aim {
         }
     }
 
+    /// [`Aim::near`] for `allowance`, its width no finer than [`Aim::finest`]'s at `scale` (the
+    /// largest coordinate the search reads): a claim of a gap a few times the search's own
+    /// resolution is asked again (a refitted curve's claim kept where its moved spans are
+    /// proved within it, PF3845) without asking for a width the points' searches never give.
+    #[must_use]
+    pub fn near_at(allowance: f64, scale: f64) -> Self {
+        let floor = 4.0 * point_floor(scale);
+        match Self::near(allowance) {
+            Self::Decide { allowance, width } => Self::Decide {
+                allowance,
+                width: width.max(floor),
+            },
+            other => other,
+        }
+    }
+
     /// [`Aim::Width`] at four times the floor of a point's own distance search at `scale`
     /// (the largest coordinate the search reads), `1e-12 (1 + scale)`: the finest width whose
     /// inner searches still aim at a quarter of it, so a narrower width is met, where it is,

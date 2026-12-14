@@ -618,7 +618,8 @@ fn swept(
             }),
         ) => {
             let p = scx_make::sweep_path(&path.pieces()?, region, res).map_err(PathCause::from)?;
-            match scx_make::carry_back(region, plane, &p, zone)? {
+            // a region beside the path stays where it lies here, as before PF3443
+            match scx_make::carry_back(region, plane, &p, zone, scx_make::Beside::Stays)? {
                 Some(moved) => {
                     joins = scx_make::stored_joins(region, &joins);
                     carried = moved;
@@ -1434,8 +1435,11 @@ impl<'a> Walk<'a> {
         let offset = plane.origin().distance(p0);
         let sections = scx_make::Sections {
             reach: reach + offset,
-            off: n0.dot(p0 - plane.origin()).abs(),
+            // no tighter in-plane reading here: the reach itself
+            width: reach + offset,
+            off: n0.dot(p0 - plane.origin()),
             lean: n0.dot(t0.as_vec()).abs(),
+            spread: None,
         };
         let normal = |p: &Placed| {
             p.x.cross(p.y)

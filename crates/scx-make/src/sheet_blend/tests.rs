@@ -1150,3 +1150,96 @@ fn a_planar_nurbs_corner_rounds_and_a_curved_one_is_refused() {
         SheetBlendError::Unsupported(SheetBlendUnsupported::NurbsSheet)
     );
 }
+
+/// A section held by position alone takes the stations `section_frames` reads, point for point,
+/// leaves along the unit of `leave` and bends nowhere; along a sheet's own normal, where
+/// `section_frames` has no face to leave in, the stations are still given (the pin's
+/// `section_positions_take_the_frames_stations_and_read_no_face`, #23379).
+#[test]
+fn section_positions_take_the_frames_stations_and_read_no_face() {
+    let c = crate::cylinder(
+        &Frame::WORLD,
+        Length::from_mm(5.0),
+        Length::from_mm(10.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let rim = c
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                (curve.point(interval.min()).z - 10.0).abs() < 1e-9
+                    && (curve.point(interval.max()).z - 10.0).abs() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    let down = v(0.0, 0.0, -1.0);
+    let frames = section_frames(&c, &[rim], down, 9, 0.5).unwrap();
+    let held = section_positions(&c, &[rim], v(0.0, 0.0, -5.0), 9).unwrap();
+    assert_eq!(held.len(), 9);
+    for (h, f) in held.iter().zip(&frames) {
+        assert_eq!(h.p, f.p);
+        assert_eq!(h.leave, down);
+        assert_eq!((h.bend, h.bend_change), (Vec3::ZERO, Vec3::ZERO));
+    }
+    // A flat sheet's edge along y at x = 0, left along the sheet's normal.
+    let sheet = flat(p(0.0, 0.0, 0.0), Vec3::Z, Vec3::X, [0.0, 4.0], [-1.0, 1.0]);
+    let edge = edge_at(&sheet, p(0.0, 0.0, 0.0));
+    assert!(section_frames(&sheet, &[edge], Vec3::Z, 5, 0.5).is_err());
+    let held = section_positions(&sheet, &[edge], Vec3::Z, 5).unwrap();
+    assert_eq!(held.len(), 5);
+    let mut ys: Vec<f64> = held.iter().map(|h| h.p.y).collect();
+    ys.sort_by(f64::total_cmp);
+    for (i, (h, y)) in held.iter().zip(&ys).enumerate() {
+        assert!(h.p.x.abs() < 1e-12 && h.p.z.abs() < 1e-12, "{:?}", h.p);
+        #[allow(clippy::cast_precision_loss)] // a station count
+        let want = -1.0 + 0.5 * i as f64;
+        assert!((y - want).abs() < 1e-9, "{ys:?}");
+        assert_eq!(h.leave, Vec3::Z);
+        assert_eq!((h.bend, h.bend_change), (Vec3::ZERO, Vec3::ZERO));
+    }
+}
+
+/// The refusals of a section held by position: its station count, a `leave` not finite or of
+/// no length, a chain that is empty or does not join (the pin's
+/// `malformed_position_queries_are_refused`, #23379).
+#[test]
+fn malformed_position_queries_are_refused() {
+    let b = block(
+        &Frame::WORLD,
+        [20.0, 10.0, 5.0].map(Length::from_mm),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let top_front = edge_at(&b, p(10.0, 0.0, 5.0));
+    let bottom_back = edge_at(&b, p(10.0, 10.0, 0.0));
+    let refused = |r| SheetBlendError::Refused(r);
+    assert_eq!(
+        section_positions(&b, &[top_front], Vec3::Y, 1),
+        Err(refused(SheetBlendRefusal::Stations { count: 1 }))
+    );
+    for bad in [
+        v(f64::NAN, 0.0, 1.0),
+        v(f64::INFINITY, 0.0, 0.0),
+        Vec3::ZERO,
+    ] {
+        assert_eq!(
+            section_positions(&b, &[top_front], bad, 5),
+            Err(refused(SheetBlendRefusal::NotFinite))
+        );
+    }
+    assert_eq!(
+        section_positions(&b, &[], Vec3::Y, 5),
+        Err(refused(SheetBlendRefusal::NoChain))
+    );
+    assert!(matches!(
+        section_positions(&b, &[top_front, bottom_back], Vec3::Y, 5),
+        Err(SheetBlendError::Refused(
+            SheetBlendRefusal::NotChained { .. }
+        ))
+    ));
+}

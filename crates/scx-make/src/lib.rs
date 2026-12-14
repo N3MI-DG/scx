@@ -134,7 +134,7 @@ pub use sheet_blend::{
     BlendSide, Contact, EdgeBlend, Fillet, FilletCrossing, FilletSheets, Round, Seam, SeamGap,
     SectionBlendDefinition, SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, SheetSide,
     blend_edges, fillet_crossing, fillet_sheets, open_section_turns, point_frames, section_frames,
-    section_frames_across, section_frames_outward,
+    section_frames_across, section_frames_outward, section_positions,
 };
 pub use sheet_side::{SideError, face_by_profile, turned_about_y};
 pub use sphere::{SphereFaces, sphere};
@@ -147,12 +147,13 @@ pub use sweep::skin::{
     MapFault, chain_skin_runs, halves, halves_chain, mapped, run_form, section_frame, skin_runs,
 };
 pub use sweep::{
-    CornerFaces, LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame,
-    Placement, Rail, RailFault, RailFit, RailGuide, Rails, RailsAt, Sections, Shape, Straightened,
-    Stretches, SweepFaces, carry_back, chain_reach, collapsed_wall, facing_on, facing_on_chain,
-    fractions, has_region_walls, has_walls, merged_straight, placement_at, placement_at_corner,
-    placements, profile_reach, re_origin, re_origin_chain, square_chain, stored_joins, sweep,
-    sweep_joined, sweep_open, sweep_open_joined, sweep_path, sweep_path_reaching,
+    Beside, CornerFaces, LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation,
+    PathFrame, Placement, Rail, RailFault, RailFit, RailGuide, Rails, RailsAt, Sections, Shape,
+    Spread, Straightened, Stretches, SweepFaces, carry_back, chain_reach, collapsed_wall,
+    facing_on, facing_on_chain, fractions, has_region_walls, has_walls, merged_straight,
+    placement_at, placement_at_corner, placements, profile_reach, re_origin, re_origin_chain,
+    square_chain, stored_joins, sweep, sweep_joined, sweep_open, sweep_open_joined, sweep_path,
+    sweep_path_reaching,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
 pub use sweep_selected::{Selection, sweep_selected};

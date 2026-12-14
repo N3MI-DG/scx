@@ -1030,6 +1030,19 @@ impl Blend {
         station::feet_from(self, t, [p.x, p.y, q.x, q.y])
     }
 
+    /// [`Self::feet_from`] with Newton run on while the station's system still falls, as the
+    /// pin's plane solve iterates to its residual (row `PF3837`): from a start where Newton's
+    /// second step is longer than its first it goes on toward the root, where
+    /// [`Self::feet_from`] stops after that one step. The band check's sampled sections.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::feet_from`].
+    pub fn feet_settled_from(&self, t: f64, seed: [Point2; 2]) -> Result<FeetNear, StationError> {
+        let [p, q] = seed;
+        station::feet_settled_from(self, t, [p.x, p.y, q.x, q.y])
+    }
+
     /// The feet at `t` (Newton from `seed`, [`Blend::feet_from`]) and their derivative along
     /// `t`, the spine read from `side`, in `f64` with no proof: the middle of the station's
     /// series at the point where its box test holds there ([`Blend::rail_knot`]'s derivative,

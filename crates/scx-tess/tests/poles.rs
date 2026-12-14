@@ -25,7 +25,8 @@ use scx_nurbs_surface::{CollapseCause, Net, NurbsSurface, NurbsSurfaceError, Par
 use scx_record::{Limits, read_text};
 use scx_surface::{Plane, Surface};
 use scx_tess::{
-    Mesh, MeshTolerance, PlanStats, TessSpec, display_mesh, display_plan, extent, plan, tessellate,
+    Mesh, MeshTolerance, PlanStats, TessSpec, display_mesh, display_plan, extent, face_id, plan,
+    tessellate,
 };
 use scx_testkit::mesh as oracle;
 
@@ -250,15 +251,17 @@ fn a_sampled_display_mesh_lays_about_the_pins_triangles() {
 /// both faces of an edge, and of a straight edge running back along another, meet on the same
 /// nodes (PF2633): the notched block of corpus 1080 and the full round, whose rails each run
 /// along a plane's edge, mesh with no crack, and no triangle on the notched block's cylinders
-/// is longer than the pin's longest there, 4.421 (its display plan of the replayed body; the
-/// uncapped edges left 40 mm sides, a rail's whole length).
+/// is longer than 1.5 times their faces' display size (3.719; the uncapped edges left 40 mm
+/// sides, a rail's whole length), nor sags off them more than it did before PF4069.
 #[test]
 fn a_sampled_display_mesh_caps_an_edge_at_its_faces_size() {
     for (name, text, longest) in [
         (
             "rails",
             include_str!("data/rails_run_along_each_other.txt"),
-            Some(4.421),
+            // The pin's longest there is 4.421; the ruled chart squeezed along the rulings
+            // (PF4069) joins rows a size apart across a step and a half: 5.22.
+            Some((1.5 * 3.719, SAG)),
         ),
         (
             "full round",
@@ -279,7 +282,10 @@ fn a_sampled_display_mesh_caps_an_edge_at_its_faces_size() {
         };
         let bad = oracle::violations(&o, oracle::Limits::default());
         assert!(bad.is_empty(), "{name}: {bad:?}");
-        let Some(longest) = longest else { continue };
+        let Some((longest, most_sag)) = longest else {
+            continue;
+        };
+        let mut sag = 0.0f64;
         let curved: Vec<bool> = body
             .faces()
             .map(|f| !matches!(f.surface(), Surface::Plane(_)))
@@ -289,6 +295,17 @@ fn a_sampled_display_mesh_caps_an_edge_at_its_faces_size() {
                 continue;
             }
             let p = t.map(|i| d.positions()[i as usize]);
+            if let Surface::Cylinder(c) = body.face(face_id(*f)).unwrap().surface() {
+                let off = |q: Point3| {
+                    let l = c.frame().to_local(q);
+                    (c.radius().mm() - (l.x * l.x + l.y * l.y).sqrt()).abs()
+                };
+                let mid = |a: Point3, b: Point3| a + (b - a) * 0.5;
+                let centre = p[0] + ((p[1] - p[0]) + (p[2] - p[0])) * (1.0 / 3.0);
+                for q in [mid(p[0], p[1]), mid(p[1], p[2]), mid(p[2], p[0]), centre] {
+                    sag = sag.max(off(q));
+                }
+            }
             for k in 0..3 {
                 let side = (p[(k + 1) % 3] - p[k]).length();
                 assert!(
@@ -297,8 +314,12 @@ fn a_sampled_display_mesh_caps_an_edge_at_its_faces_size() {
                 );
             }
         }
+        assert!(sag <= most_sag, "{name}: sag {sag} past {most_sag}");
     }
 }
+
+/// The most the rails' cylinders sagged off their display mesh before PF4069 (0.0616652).
+const SAG: f64 = 0.061_666;
 
 /// The bodies' scale (mm), the pin's `L`.
 const L: f64 = 10.0;

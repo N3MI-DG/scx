@@ -155,6 +155,43 @@ pub fn open_section_turns(
     Ok(out)
 }
 
+/// The frames of a section held by position alone (an interior section, or an end at G0): the
+/// chain `chain` of `body` at the stations [`section_frames`] puts on it (the same walk, the
+/// same arc lengths), each the station's point leaving along `leave` made a unit vector, with
+/// no bend (the pin's `section_positions`, #23379). No face is read, so `leave` may lie in none.
+///
+/// # Errors
+///
+/// [`SheetBlendRefusal::Stations`] for fewer than two stations;
+/// [`SheetBlendRefusal::NotFinite`] for a `leave` that is not finite or of no length; the
+/// chain's refusals ([`SheetBlendRefusal::NoChain`], [`SheetBlendRefusal::NotEdge`],
+/// [`SheetBlendRefusal::NotChained`]).
+pub fn section_positions(
+    body: &Brep,
+    chain: &[EdgeId],
+    leave: Vec3,
+    stations: usize,
+) -> Result<Vec<SectionFrame>, SheetBlendError> {
+    if stations < MIN_STATIONS {
+        return Err(refused(SheetBlendRefusal::Stations { count: stations }));
+    }
+    if !finite(leave) {
+        return Err(refused(SheetBlendRefusal::NotFinite));
+    }
+    let leave = leave
+        .normalized()
+        .map(Vec3::from)
+        .ok_or(refused(SheetBlendRefusal::NotFinite))?;
+    Ok(Walk::new(body, chain)?
+        .stations(stations)?
+        .iter()
+        .map(|s| SectionFrame {
+            leave,
+            ..SectionFrame::at(s.p)
+        })
+        .collect())
+}
+
 /// The frames of a section that is the edge chain `chain` of `body`, leaving along `leave`:
 /// at `stations` stations of even arc length, the chain's point and the shape of the support
 /// face's curve along `leave` projected into its tangent plane.
