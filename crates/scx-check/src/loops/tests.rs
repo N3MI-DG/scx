@@ -409,3 +409,146 @@ fn a_run_within_the_accuracies_reads_each_departure_once() {
     assert!(found.is_empty(), "{found:?}");
     assert!(open.is_none(), "{open:?}");
 }
+
+/// Two edges of a plane face `z = 0` from a vertex at the origin, each over `[0, long]`, the
+/// first ends shared, searched as a pair reaching the zone 1e-5 each (allowance 2e-5): the
+/// crossings found and what is left open.
+fn in_the_normal_plane(a: Curve, b: Curve, long: f64) -> Told {
+    let mut d = Draft::new();
+    let v = d
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
+        .unwrap();
+    let e = d.add_edge_pending([v, v]).unwrap();
+    let uv: &'static Curve2 = Box::leak(Box::new(Curve2::Line(
+        Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
+    )));
+    let bound = |curve: &'static Curve| Bound {
+        id: e,
+        curve,
+        spans: Rc::new(Spans::new(curve, 0.0, long)),
+        uv: vec![(0, uv)],
+        lo: 0.0,
+        hi: long,
+        ends: [v, v],
+        bx: Curve::enclose_over(curve, 0.0, long),
+        reach: 1e-5,
+        stated: 1e-5,
+        smooth: smooth(curve, 0.0, long),
+        stops: [false; 2],
+    };
+    let (a, b) = (bound(Box::leak(Box::new(a))), bound(Box::leak(Box::new(b))));
+    let surface = Surface::Plane(Plane::new(Placed::WORLD));
+    let pair = Pair {
+        surface: &surface,
+        a: &a,
+        b: &b,
+        joint: START,
+        allowed: 2e-5,
+        same: 1e-5,
+        end: 4e-5,
+        slack: Some(2e-5),
+    };
+    pair.search(&(a.whole(), b.whole()), &mut Budget::new(1 << 24))
+}
+
+/// A line from the origin along `dir`.
+fn ray(dir: Vec3) -> Curve {
+    Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), dir).unwrap())
+}
+
+/// The circle of radius 5 through the origin, along `x` there, its centre `(0, 0, 5 up)`.
+fn bending(up: f64) -> Curve {
+    let frame = Placed::new(
+        Point3::new(0.0, 0.0, 5.0 * up),
+        Vec3::new(0.0, -up, 0.0),
+        Vec3::new(0.0, 0.0, -up),
+    )
+    .unwrap();
+    Curve::Circle(
+        scx_curve::Circle::new(frame, Length::from_mm(5.0), scx_num::frame::Sense::Forward)
+            .unwrap(),
+    )
+}
+
+/// Row `PF3541`: two edges of a face that lie in one plane through the surface's normal and
+/// leave a shared vertex apart along that normal by less than the allowance, so that read
+/// across the surface (the frame's `y`) `D` is zero to rounding: a spindle wall's two
+/// meridians leaving its pole `1e-5` apart in angle (two lines `x +- 5e-6 z`, within the
+/// allowance of each other for their whole length 1), and a horn torus wall's start and end
+/// rims leaving the axis tangent (two circles of radius 5 bending apart, within it over 0.01).
+/// They were halved to [`Why::Precision`]; read along the normal they are clear. Each the other
+/// way round too.
+#[test]
+fn edges_apart_along_the_normal_under_the_allowance_are_read_along_it() {
+    let pairs = [
+        (
+            ray(Vec3::new(1.0, 0.0, 5e-6)),
+            ray(Vec3::new(1.0, 0.0, -5e-6)),
+            1.0,
+        ),
+        (bending(1.0), bending(-1.0), 0.1),
+    ];
+    for (k, (a, b, long)) in pairs.into_iter().enumerate() {
+        for (a, b) in [(a.clone(), b.clone()), (b, a)] {
+            let (found, open) = in_the_normal_plane(a, b, long);
+            assert!(
+                found.is_empty() && open.is_none(),
+                "{k}: {found:?} {:?}",
+                open.map(|o| o.1)
+            );
+        }
+    }
+}
+
+/// The reading along the normal clears only what is clear: a line crossing another in the
+/// plane through the normal, 1e-3 up at its start and down past it, is not cleared (it is
+/// found or left open), however it is read.
+#[test]
+fn edges_crossing_along_the_normal_are_not_cleared() {
+    let a = ray(Vec3::new(1.0, 0.0, 0.0));
+    let b =
+        Curve::Line(Line::new(Point3::new(0.0, 0.0, 1e-3), Vec3::new(1.0, 0.0, -2e-3)).unwrap());
+    let mut d = Draft::new();
+    let v = d
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
+        .unwrap();
+    let w = d
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 1e-3)))
+        .unwrap();
+    let e = d.add_edge_pending([v, v]).unwrap();
+    let f = d.add_edge_pending([w, w]).unwrap();
+    let uv: &'static Curve2 = Box::leak(Box::new(Curve2::Line(
+        Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
+    )));
+    let bound = |id, end, curve: &'static Curve| Bound {
+        id,
+        curve,
+        spans: Rc::new(Spans::new(curve, 0.0, 1.0)),
+        uv: vec![(0, uv)],
+        lo: 0.0,
+        hi: 1.0,
+        ends: [end, end],
+        bx: Curve::enclose_over(curve, 0.0, 1.0),
+        reach: 1e-5,
+        stated: 1e-5,
+        smooth: true,
+        stops: [false; 2],
+    };
+    let (a, b) = (
+        bound(e, v, Box::leak(Box::new(a))),
+        bound(f, w, Box::leak(Box::new(b))),
+    );
+    let surface = Surface::Plane(Plane::new(Placed::WORLD));
+    let pair = Pair {
+        surface: &surface,
+        a: &a,
+        b: &b,
+        joint: FREE,
+        allowed: 2e-5,
+        same: 1e-5,
+        end: 2e-5,
+        slack: Some(2e-5),
+    };
+    let (found, open) = pair.search(&(a.whole(), b.whole()), &mut Budget::new(1 << 24));
+    assert!(!found.is_empty() || open.is_some());
+}

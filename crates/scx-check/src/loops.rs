@@ -336,6 +336,16 @@ impl Frame {
         })
     }
 
+    /// The frame turned a quarter about `t`: `n` along the surface's normal (`Pair::clear_across`).
+    const fn across(&self) -> Self {
+        Self {
+            o: self.o,
+            t: self.t,
+            n: self.up,
+            up: Vec3::new(-self.n.x, -self.n.y, -self.n.z),
+        }
+    }
+
     fn at(&self, dir: Vec3, p: Point3<Ivl>) -> Ivl {
         along(
             dir,
@@ -1015,6 +1025,32 @@ impl Pair<'_, '_> {
         true
     }
 
+    /// Whether the two pieces, read as graphs in the frame `g` (the search's frame turned so
+    /// that `y` runs along the surface's normal, [`Frame::across`]), are [`Look::Clear`]: the
+    /// rules of the module doc's **Clear** list ask only where the pieces lie in space, so they
+    /// hold in any frame over whose `x` both are graphs (row `PF3541`). Two edges a face
+    /// takes round opposite sides of a needle point lie in one plane through its axis, the
+    /// gap between them along the surface's normal and under the allowance: a spindle wall's
+    /// two meridians leaving its pole `2 sqrt(2 e / r)` apart, a horn torus wall's start and
+    /// end rims leaving the axis tangent. Read across the surface, `D` is zero to rounding and
+    /// halving ended at the precision; read along the normal, it is their gap.
+    ///
+    /// One unit for each of the two graphs.
+    fn clear_across(&self, g: Frame, (pa, pb): (&Piece, &Piece), budget: &mut Budget) -> bool {
+        let (a, b) = (self.a, self.b);
+        if budget.charge(2).is_err() {
+            return false;
+        }
+        let Some(ga) = Graph::new(a, pa.lo, pa.hi, pa.ends, g) else {
+            return false;
+        };
+        let Some(gb) = Graph::new(b, pb.lo, pb.hi, pb.ends, g) else {
+            return false;
+        };
+        Window::new(&ga, &gb)
+            .is_none_or(|w| matches!(look(&w, self.allowed, self.end), Look::Clear))
+    }
+
     /// The most piece pairs this pair's search is cut into: [`PIECES`] for each run of the
     /// edge of more runs.
     fn most_pieces(&self) -> u32 {
@@ -1120,6 +1156,15 @@ impl Pair<'_, '_> {
                             }
                             Settled::Open(_) => {}
                         }
+                    }
+                    // Apart along the surface's normal more than across it: read the pieces
+                    // across that normal too (a guess picks the pairs; only a clear reading
+                    // is taken, never a crossing).
+                    Look::Cut
+                        if (ga.z - gb.z).mid().abs() > w.all.mag()
+                            && self.clear_across(f.across(), (&pa, &pb), budget) =>
+                    {
+                        continue;
                     }
                     Look::Cut => {}
                 }
