@@ -17,6 +17,7 @@ mod cone_copies;
 mod cone_line_contact;
 mod cone_run_on;
 mod corner_ball;
+mod corner_sliver;
 mod counterbore_off_axis;
 mod crevice_frames;
 mod cross_bore;
