@@ -114641,3 +114641,34 @@ Both are left to a follow-up row.
 - No test removed.
 
 retries: none. slow-downs: none (every step costs less than main; the readings kept add a `uv` copy of a face's segments per mend). sampled: no new site; the sampled grid's held fold is the existing `Owed::SampledDisplayMesh` bound (sample arm; prove arm is the PF3866 proved rule). solidcore bugs: none. pin-shape: none.
+
+## PF4074 as built (12-14, gear-ring-1): the double-helical gear's mirror union, and the writer's second gap search carried on
+
+**The case.** SolidCraft's `gear.edit` of a double-helical Z20 M2 gear unions the twisted sweep (722 faces, z 0 to 20) with its mirror across its top face, z = 20. At gate 789 the union was refused in 60.8 s ("edge on surface"). At 817 the test ran past 300 s.
+- Rebuilt from the dropped operand `a` (`b` = `a` mirrored across z = 20) in a local probe (Prove, PlainCx), main 80ce0e0a builds the union.
+  - Volume 49022.89383202 = twice `a`'s 24511.44691601. The contract check (`Contacts::Refused`) passes.
+  - Wall time 24 to 57 s on a loaded host.
+- Stage times on main: interfere 7 to 9 s, face-face 1 to 2 s (120 pairs traced, all near-zero), imprint 16 to 49 s, classify 0.02 s.
+- In imprint, the rim edges' `standing_off` (`Draft::fitted_loops`, 720 uses on the procedural walls) takes 21 to 35 s. Each use runs two gap searches by the sweep's formula (PF1739): `Against(zone)`, then `Width(zone / 64)` (PF2795). The second search cut every piece the first had cut again.
+- The 300 s in SolidCraft did not reproduce here. The probe's `b` is built by `edit().transform`, where SolidCraft's comes from `solid.mirror` after `squeezed_operands`, and SolidCraft's run also holds the gear's insert and the rest of the edit. A capture of `b` would settle which.
+
+**Fix (perf): `scx_surface::pcurve_edge_gap_then`.** When a gap is read by the definition's formula at both aims' precisions, the gap is searched once.
+- The search's points and pieces are kept, and the search runs on from where `first` met to where `then` meets (SD157's `Search::run`).
+- The pieces are cut in the same order whatever the aim. So each bracket equals the one-aim search's bracket exactly, and one budget of the second search's `work` ends where that search ends.
+- `None` on any other route (through a net, analytic). A first search short of its aim leaves the second unasked.
+- `standing_off` uses it for a spline's two searches. On `None`, or after a first search short of its aim, it runs the fresh second search as before.
+
+**Costs.** `instructions:u` of the union alone: the probe run minus the same run without the union (178.40G).
+
+| | union | wall (loaded host) |
+|---|---|---|
+| main 80ce0e0a | 1013.6G | 24 s |
+| tip | 958.2G (-5.5%) | 30 s |
+| pin 1dd23931a8 (`sweep_stations`, 16 stations, release) | 71.1G | 3.7 s unloaded |
+
+- The pin builds the same profile and twist through `sweep_stations` (`sweep_controlled` refuses the C1-merged cubic skin, `screw_sweep` refuses with Argument). Its body is mirrored by stations (`Body::transform` refuses the reflection). Its union volume is 49022.89383281.
+- The remaining 14x gap to the pin is mostly in imprint and interfere on the 720 procedural walls, and is left to a follow-up row.
+
+**Tests.** New: `gap::tests::a_formula_gap_is_carried_on_to_a_second_aim_as_a_fresh_search_ends` (scx-surface). On a screw wall read by its formula, both brackets equal the one-aim searches' and the budget used equals the second search's alone. A first bracket not carried on leaves the second unasked, and a first aim through the net carries nothing. No test removed.
+
+retries: none. slow-downs: none (one search in place of two; brackets unchanged). sampled: no new site. solidcore bugs: none. pin-shape: none.
