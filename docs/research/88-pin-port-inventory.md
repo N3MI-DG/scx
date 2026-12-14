@@ -113493,3 +113493,30 @@ flooded to its edge). Sweep at 2e-7 steps of the stretch: the band is (1.0e-5, 1
   and 5 refused TightArc). Census: scx-make whole 1818 pass; t_rig `SCX_RIG_ONLY=sweep` passes.
 - sampled: none. retries: none. slow-downs: none (refused cases now build at 0.33-0.37x the pin). pin-shape:
   none. solidcore bugs: `sweep-bend-at-corner-cut-short` (extended with these cases).
+## PF3460 as built (12-14, dprofile-1)
+
+- **Row.** sweep-reach-4 saw `Defect(Curve(NotFinite(Direction)))` sweeping a bar `w` each side round the D family
+  (D legs 0/1/6, D slant, V base; half turn of radius 2) at `w = 2`, the bar's inner edge on the arc's axis.
+- **Finding: already fixed on main.** PF3537 (a vertex on a half turn's axis stands at its place) and
+  sweep-review-5 FIX 1 (`bent::on_axis`: a section in the corner band of a bend's axis is refused `TightArc`
+  before the cut runs) removed the Defect. Census on main 80e0e45151 (sweep-review harness, D family and V base,
+  8 profiles, every start both ways, bars `2`, `2 +- 1e-9`, `2 +- 1e-6`, `2 +- 1e-3`: 2688 sweeps): 0 Defects;
+  every `R[-w, w]` bar from `2 - 1e-6` to `2 + 1e-6` refused `TightArc`; `2 +- 1e-3` builds exact (D slant
+  `2.001` refused `TightArc`, 2 D slant and 1 V base starts at `1.999` refused `MitresMeet`, as for other bars).
+  The 173 off-truth bodies of that census are the one-sided bars `[-0.8 w, w]`, the triangle, trapezium and holed
+  bars at `1.999` as much as at `2`: not this degeneracy (the pin builds the same 39.9128 for D legs 0
+  `R[-2, 0.8]` f0), so left to the sweep-wrong rows.
+- **Build or refuse.** The truth (the swept set's area times the height) is well defined at `w = 2`: Pappus,
+  `2 w (4 + 2 legs) + 4 pi w` (41.133, 49.133, 89.133). The pin (1dd23931a8 `kernel-solidcore::sweep`) refuses most
+  of these inputs ("SMLib's result is not a closed solid") and builds the rest short of the swept set (legs 1:
+  46.004; legs 6: 86.004; legs 0 `R[-2, 2]` at `+-1e-9`: 19.493). Building the bar on the axis through the cut
+  runs (an edge turning in place on a cut run, the walls' horn bend) goes past the pin: kept as the typed
+  `TightArc` refusal, a post-parity row suggested to the coordinator.
+- **Tests.** New `sweep::a_bar_on_the_d_s_bend_axis_is_refused_and_just_inside_builds` (D legs 0, 1, 6 forward and
+  back: `TightArc` at radius 2 for bars `2`, `2 +- 1e-9`; bar `1.999` builds check-clean, legs 6 to Pappus's volume
+  to 1e-9, legs 0 and 1, whose inner band runs over itself, to the harness's polygon-union truth to 1e-5).
+  Extends `a_bar_reaching_to_a_bends_axis_round_a_closed_path_is_refused` (legs 1 forward, V base back) to the legs
+  0 and 6 and both senses. No test removed. The pin has no test of this.
+- **Costs.** Test-only: no kernel code changed, no case changes cost.
+- sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs: the pin's bar on the D's
+  axis builds short of the swept set (above; volumes from the pin probe, truth by Pappus).
