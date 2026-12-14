@@ -42,7 +42,6 @@ use crate::size::{Chamfer, Size, SizeError};
 use crate::unroll;
 
 mod ball_regular;
-pub(crate) use ball_regular::section_at;
 mod centre;
 mod joined_run;
 mod neighbour;

@@ -4,8 +4,9 @@
 //! edge (the trace's first station at its middle, or at the station nearest it that has one,
 //! read as the Prove arm reads its stations: [`blend_of`]), and each station's section is the
 //! pin's `f64` section solve on it, `ball_section_at` (the edge's point dropped on each
-//! support, Newton from there, the last section's contacts where a drop finds none:
-//! [`section_at`]). Where the section found takes all of the part between its rails, it is
+//! support, support 1's carried from support 0's as the pin's solver loads them, Newton from
+//! there, and again from the last section's contacts where that finds none: `solve`, row
+//! `PF3837`). Where the section found takes all of the part between its rails, it is
 //! solved again from the section before alone and the one nearer the edge's point judged (the
 //! pin's `keeps_material_nearest`, T-4812). Each function takes the arm's licence, so none can
 //! be called from the Prove arm.
@@ -23,14 +24,16 @@
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Unproved};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_nurbs::Approach;
+use scx_surface::SurfaceError;
 use scx_surface::blend::{Blend, FeetNear, Section, Size as DefSize};
 
 use super::{Ball, Judge, Station, foot_past_a_pole, judge, sections_read};
-use crate::trace::{SETTLED, section_at};
+use crate::trace::SETTLED;
 use crate::{BlendAsk, InsertError, PlanError, Size, TraceError};
 
 /// [`super::cuts_the_part`]'s sampled arm: the judgement with the sections of this module.
@@ -132,21 +135,127 @@ fn blend_of(
     Ok(first.map(|c| (c.blend, c.section.faces, c.section.near.uv)))
 }
 
-/// The pin's section solve at `t` on `blend` ([`section_at`]), `near` the guess where a drop
-/// finds no foot.
+/// The pin's section solve at `t` on `blend` (its `ball_section_solved` and `solve_section`,
+/// row `PF3837`): Newton started at [`seeds`]' contacts (the drops started at `near`'s), and
+/// where a drop fails or Newton finds no section from them, started again at the section
+/// before's, `previous` (the pin's second plane solve, from its `guess`, which it has only
+/// once a section is found). `None` where neither finds one, or Newton leaves more than
+/// [`SETTLED`] of the tolerance of its system (not judged). A section only the second solve
+/// finds after the first found none is the pin's retry, noted on the judgement ([`Judge`]'s
+/// `retried`, owed as `PinRetry`, RD93).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
 fn solve(
-    _licence: &Licence<'_>,
-    j: &Judge<'_, '_, '_>,
+    licence: &Licence<'_>,
+    j: &mut Judge<'_, '_, '_>,
     (blend, e): (&Blend, EdgeId),
     t: f64,
-    near: [Point2; 2],
+    (near, previous): ([Point2; 2], Option<[Point2; 2]>),
     budget: &mut Budget,
 ) -> Result<Option<FeetNear>, InsertError> {
-    section_at(blend, t, near, j.tolerance.mm(), budget, j.stop).map_err(|cause| match cause {
+    let tol = j.tolerance.mm();
+    let settled = |seed| {
+        blend
+            .feet_settled_from(t, seed)
+            .ok()
+            .filter(|n: &FeetNear| n.residual <= SETTLED * tol)
+    };
+    let seeded = seeds(licence, blend, t, near, budget, j.stop).map_err(|cause| match cause {
         TraceError::Exhausted(x) => InsertError::Exhausted(x),
         TraceError::Stopped => InsertError::Stopped,
         cause => InsertError::Plan(PlanError::Read { edge: e, cause }),
-    })
+    })?;
+    if let Some(n) = seeded.and_then(settled) {
+        return Ok(Some(n));
+    }
+    let Some(previous) = previous else {
+        return Ok(None);
+    };
+    budget.charge(1).map_err(InsertError::Exhausted)?;
+    let again = settled(previous);
+    // sampled (PinRetry, RD93): the pin's second plane solve, from the section before, where
+    // the one from the dropped seeds finds none. Proof owed: the section at `t` proved unique
+    // in the band's reach, so that one solve decides it. Pin method:
+    // solidcore::blend::fillet_executive::session::ball_regular::solve_section
+    j.retried |= seeded.is_some() && again.is_some();
+    Ok(again)
+}
+
+/// Newton's start for the pin's section at `t` on `blend` (its `seed_guesses`, then its
+/// solver's `LoadInitialValues`, row `PF3837`): the edge's point there dropped on each
+/// support (Newton's drop started at `near`'s contact), then on support 1 the foot of the
+/// centre of the ball standing on support 0's contact where it lies within the two offsets
+/// ([`carried`]). The pin's plane solve loads its first rail's guess alone and carries that
+/// rail's offset point onto the other's offset surface. `None` where a drop finds no foot:
+/// the pin then solves from its guess alone.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn seeds(
+    licence: &Licence<'_>,
+    blend: &Blend,
+    t: f64,
+    near: [Point2; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Point2; 2]>, TraceError> {
+    let p = blend.spine().point(t);
+    let mut seed = near;
+    for (s, slot) in blend.supports().iter().zip(&mut seed) {
+        budget.charge(1)?;
+        match s.surface().invert(p, Some(*slot), None, budget, stop) {
+            Ok(f) => *slot = f.foot().at,
+            Err(SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
+            Err(_) => return Ok(None),
+        }
+    }
+    let [first, dropped] = seed;
+    let second = carried(licence, blend, first, dropped, budget, stop)?.unwrap_or(dropped);
+    Ok(Some([first, second]))
+}
+
+/// The pin's `constant_radius_load_initial_values` for a ball: support 1's contact of the
+/// ball standing on support 0 at `uv`, the foot on support 1 of the ball's centre (Newton's
+/// drop started at `guess`), kept where it lies nearer the centre than the two offsets
+/// together. `None` for a size with no offsets of its own, a contact with no normal, or a
+/// drop that finds no foot or lies farther.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn carried(
+    _licence: &Licence<'_>,
+    blend: &Blend,
+    uv: Point2,
+    guess: Point2,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point2>, TraceError> {
+    let [r0, r1] = match blend.size() {
+        DefSize::Constant(l) => [l.mm(); 2],
+        DefSize::Offsets([a, b]) => [a.mm(), b.mm()],
+        // the pin's chord width solves as a ball of the width's half-diagonal
+        DefSize::ChordWidth(l) => [l.mm() * core::f64::consts::FRAC_1_SQRT_2; 2],
+        _ => return Ok(None),
+    };
+    let [s0, s1] = blend.supports();
+    let Some(n) = s0.surface().normal(uv, [Approach::Above; 2]) else {
+        return Ok(None);
+    };
+    let centre = s0.surface().point(uv) + n.as_vec() * (s0.side().sign() * r0);
+    budget.charge(1)?;
+    let foot = match s1.surface().invert(centre, Some(guess), None, budget, stop) {
+        Ok(f) => f.foot().at,
+        Err(SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let reach = (s1.surface().point(foot) - centre).length();
+    Ok((reach < r0.abs() + r1.abs()).then_some(foot))
 }
 
 /// The pin's `ball_section_from`: the section at `t` solved from `near` alone.
@@ -189,7 +298,7 @@ fn keeps_nearest(
         j,
         (blend, e),
         s.t,
-        previous.unwrap_or(fallback),
+        (previous.unwrap_or(fallback), previous),
         budget,
     )?
     else {
@@ -306,4 +415,93 @@ pub(super) fn keeps_at(
     station.reach = reach;
     station.near = near;
     Ok(keeps == Some(true))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_curve::{Curve, Curve2, Line, Line2};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{DecisionSite, Licence, Proofs};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::blend::{Blend, Section, Side, Size, Support};
+    use scx_surface::{Plane, Surface};
+
+    use super::{carried, seeds};
+
+    /// `f` run as the Sample arm of the band check's section site, with its licence.
+    fn sampled<T>(f: impl for<'f> FnOnce(&Licence<'f>) -> T) -> T {
+        let d = Proofs::Sample.fork_decision(
+            DecisionSite::BandSectionSolve,
+            &mut 0_u8,
+            (),
+            |_, ()| -> Result<_, core::convert::Infallible> { unreachable!("Sample runs its arm") },
+            |_, licence, ()| Ok(licence.unproved(f(licence))),
+        );
+        let d = d.unwrap_or_else(|e| match e {});
+        assert!(d.is_sampled());
+        d.settle_with(|_| {})
+    }
+
+    /// The square wedge between the floor `z = 0` and the wall `y = 0` along the x axis, a
+    /// ball of radius `r` in `y, z > 0`: its centre `(t, r, r)`, its contacts `(t, r)` on each
+    /// (the wall's parameters are `(x, z)`).
+    fn wedge(r: f64) -> Blend {
+        let o = Point3::ORIGIN;
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let floor = Surface::Plane(Plane::new(
+            Frame::new(o, Vec3::new(0.0, 0.0, 1.0), x).unwrap(),
+        ));
+        let wall = Surface::Plane(Plane::new(
+            Frame::new(o, Vec3::new(0.0, -1.0, 0.0), x).unwrap(),
+        ));
+        let edge = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        Blend::new(
+            [
+                Support::new(Arc::new(floor), Side::Front, edge.clone()),
+                Support::new(Arc::new(wall), Side::Back, edge),
+            ],
+            Curve::Line(Line::new(o, x).unwrap()),
+            Size::Constant(Length::from_mm(r)),
+            Section::Circle,
+        )
+        .unwrap()
+    }
+
+    /// Row `PF3837` (the pin's `constant_radius_load_initial_values`): the ball standing on
+    /// the floor's contact puts its centre `r` above it, and the wall's foot of that centre is
+    /// the wall's contact; a floor point farther out than the two radii carries nothing.
+    #[test]
+    fn the_carried_contact_is_the_balls_foot_on_the_other_support() {
+        let b = wedge(1.5);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let far = Point2::new(-7.0, 9.0);
+        let on = sampled(|l| carried(l, &b, Point2::new(2.0, 1.5), far, &mut budget, &stop));
+        let on = on.unwrap().unwrap();
+        assert!((on - Point2::new(2.0, 1.5)).length() < 1e-12, "{on:?}");
+        // the centre (2, 5, 1.5) lies 5 off the wall, past the two radii (3)
+        let off = sampled(|l| carried(l, &b, Point2::new(2.0, 5.0), far, &mut budget, &stop));
+        let off = off.unwrap();
+        assert_eq!(off, None);
+    }
+
+    /// Row `PF3837` (the pin's `seed_guesses` then `LoadInitialValues`): the edge's point drops
+    /// to the edge on the floor, and the wall's seed is carried from there, the foot of the
+    /// centre `r` above the edge, not the edge's own point dropped on the wall.
+    #[test]
+    fn the_seeds_drop_on_the_first_support_and_carry_onto_the_second() {
+        let b = wedge(1.5);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let near = [Point2::new(0.0, 4.0), Point2::new(0.0, 4.0)];
+        let seeded = sampled(|l| seeds(l, &b, 3.0, near, &mut budget, &stop));
+        let [s0, s1] = seeded.unwrap().unwrap();
+        assert!((s0 - Point2::new(3.0, 0.0)).length() < 1e-12, "{s0:?}");
+        assert!((s1 - Point2::new(3.0, 1.5)).length() < 1e-12, "{s1:?}");
+    }
 }

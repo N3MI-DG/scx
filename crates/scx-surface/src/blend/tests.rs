@@ -706,3 +706,76 @@ fn a_box_past_a_nurbs_patch_runs_past_its_domain_and_an_analytic_never_does() {
     ));
     assert!(!breaks::past_domain(&cyl, beyond, Ivl::new(-1e9, 1e9)));
 }
+
+/// Row `PF3837`: a ball of radius 1 inside the sphere of radius 5 about `(0, 0, 10)` and
+/// on the plane `y = 0` (pt-31c4's third edge), Newton started where the band check's sampled
+/// arm starts it: the edge's point dropped on the sphere (its seam, `u = 0`) and the foot on
+/// the plane of the centre of the ball standing there. Its second step is longer than its
+/// first, so [`Blend::feet_from`] stops after one step, 0.14 off the system;
+/// [`Blend::feet_settled_from`] goes on to the ball, 1 off the plane and 4 from the sphere's
+/// centre, as the pin's plane solve does.
+#[test]
+fn a_solve_settled_on_its_residual_reaches_the_ball_a_stop_on_the_step_does_not() {
+    use scx_num::budget::{Budget, Stop};
+
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let c = Point3::new(0.0, 0.0, 10.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let sphere = Surface::Sphere(
+        crate::Sphere::new(Frame::new(c, z, x).unwrap(), mm(5.0), Sense::Forward).unwrap(),
+    );
+    let wall = Surface::Plane(Plane::new(
+        Frame::new(Point3::new(-10.0, 0.0, -10.0), Vec3::new(0.0, 1.0, 0.0), z).unwrap(),
+    ));
+    let spine = Curve::Circle(
+        scx_curve::Circle::new(
+            Frame::new(c, Vec3::new(0.0, -1.0, 0.0), x).unwrap(),
+            mm(5.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let edge = rail(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0));
+    let b = Blend::new(
+        [
+            Support::new(Arc::new(sphere.clone()), Side::Back, edge.clone()),
+            Support::new(Arc::new(wall.clone()), Side::Front, edge),
+        ],
+        spine,
+        Size::Constant(mm(1.0)),
+        Section::Circle,
+    )
+    .unwrap();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    for t in [0.0222, 0.1, 0.3] {
+        let p = b.spine().point(t);
+        let on = sphere
+            .invert(p, None, None, &mut budget, &stop)
+            .unwrap()
+            .foot()
+            .at;
+        assert!(on.x.abs() < 1e-12, "{on:?}");
+        let n = Vec3::from(sphere.normal(on, ABOVE).unwrap());
+        let centre = sphere.point(on) - n;
+        let carried = wall
+            .invert(centre, None, None, &mut budget, &stop)
+            .unwrap()
+            .foot()
+            .at;
+        let seed = [on, carried];
+        let stopped = b.feet_from(t, seed).unwrap();
+        assert!(stopped.residual > 0.1, "{}", stopped.residual);
+        let settled = b.feet_settled_from(t, seed).unwrap();
+        assert!(settled.residual < 1e-13, "{}", settled.residual);
+        assert!(
+            (settled.centre.y - 1.0).abs() < 1e-13,
+            "{:?}",
+            settled.centre
+        );
+        assert!(
+            (settled.centre.distance(c) - 4.0).abs() < 1e-13,
+            "{:?}",
+            settled.centre
+        );
+    }
+}

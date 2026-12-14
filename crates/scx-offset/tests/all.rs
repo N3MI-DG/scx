@@ -128,6 +128,7 @@ mod shell_under_g2_corner;
 mod slant_cut_round;
 mod split_pocket;
 mod step_fillet;
+mod step_frames;
 mod step_landing;
 mod swept_bar_shell;
 mod thicken_closed;

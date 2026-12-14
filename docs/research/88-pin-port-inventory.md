@@ -113857,3 +113857,178 @@ both orders, the seam block against the quarter-turn control: 2 solids, one four
 counts but the seam's edge, volume `150 pi + 1` within 1e-9). No test removed. No kernel change, so no costs.
 
 - retries: none. slow-downs: none (tests only). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## offset-frame port slice 1 as built (12-14, offset-frame-1): PF4079
+
+**Cause.** The step of `step_landing` (riser 3 zones), its tread offset up past the top or its
+top offset down past the tread by 1.5 to 8 zones, builds by `scx-offset`'s planar winding route
+(the replacement refuses: the tread passes the top). The world frame built it exact; turned
+and moved, two readings in `planar` changed with the frame:
+
+- `arrange` called two segments parallel where the cross product of their directions was under
+  `1e-12` of their lengths' product, and otherwise cut them at their lines' crossing. The
+  riser's edge on the soup's plane is a few zones long, so its direction is good only to its
+  ends' rounding over its length (about 1e-11 here), far coarser than the side face's edge
+  along it. In the world frame the two are exactly parallel; turned, the test passed and the
+  crossing of two lines a rounding apart in direction cut the short edge 4.7e-6 from its
+  corner, a piece under the zone. The arrangement skipped it and reported the point moved, and
+  the route named the riser `FeatureRemoved` and recorded a removal of nothing (turned and far,
+  every case here; main's behaviour). Two segments now lie along one line where each one's ends
+  are within the tolerance of the other's line: a distance test, the same in every frame.
+- Each arranged piece was read (inside or out) at two points a quarter of the way to the
+  nearest other piece, beside its middle. The tread and the top past it project their edges
+  onto one line in the plane only to rounding; a piece whose middle lay under that seam had a
+  point on both polygons' edges or on neither, by the bits, and was counted on neither side:
+  a loop left open, `TopologyChanges` (turned at the origin, turned and moved by (10, 20, 30),
+  turned about (1, 1, 1): stepdn -1.5, stepup -3, stepdn -3, k -5). A piece is now read where
+  both points stand clear of the edges above by half the step (its middle first, then 0.3,
+  0.7, 0.2, 0.8 along it, at a quarter then an eighth of the way to the nearest piece); the
+  winding just above the plane changes only along the pieces, so any point of each side near
+  the piece reads it. Where none is clear the clearest is taken (no case here).
+
+**Probe** (the reviewer's step family, offset and move, k 3 to -5, in nine frames: world,
+turned 0.7 about (1, 2, 3) and moved by (3, -2, 5), the same unmoved and moved by (10, 20, 30)
+and (-7, 4, 1), turned about the z axis through (1, 2, 3), turned about (1, 1, 1), far
+(8e3, -5e3, 3e3) turned, and far unturned). Main -> tip: every frame now matches the world
+frame for every k off the knife (|k| = 1, below): k -1.5 to -5 offset builds 8 faces, no
+warning, no record, volume to 2e-13 (far) or 7e-16; was warned + recorded (turned, far) or
+`TopologyChanges` (four frames). No OK -> ERR; move unchanged (refuses `GapDoesNotClose` for
+k <= -1 in every frame: PF4043, open).
+
+**Left (the zone knife).** Within 1e-9 zones of k = +1 or -1 (the tread one zone short of or
+past the top: a riser exactly the zone tall) the frames still differ: the world builds 8 (or 6
+with the warning past -1), some turned frames refuse `TopologyChanges`, `WallsTouch` or
+`Defect(EdgeTooShort)` (offset), or `GapDoesNotClose` / `LoopCrossesItself` (move). These are
+typed refusals, not unclean bodies, at a height no frame's rounding tells apart from the zone;
+asked as a row.
+
+**Pin** (1dd23931a8, release probe): refuses every case. World: `OffsetRefused(Unsound(Check))`
+(also short of the top, k 1.5); turned and far: `Argument` (its offset declines the turned
+input).
+
+**Costs** (instructions:u, the op alone = case less load-only, best of 3, one pinned core; scx
+test profile, debug assertions on; pin release):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| world stepup -1.5 | 5.496M | 5.575M (+1.4%) | 818.8M refused |
+| world stepup -3 | 5.451M | 5.535M (+1.5%) | 813.2M refused |
+| world stepdn -3 | 5.357M | 5.435M (+1.5%) | 745.7M refused |
+| turned stepup -1.5 | 6.540M, warned | 6.611M (+1.1%) | 14.6M refused |
+| turned stepup -3 | 6.547M, warned | 6.620M (+1.1%) | 14.6M refused |
+| turned stepdn -3 | 6.407M, warned | 6.458M (+0.8%) | 14.6M refused |
+| far stepup -1.5 | 6.536M, warned | 6.635M (+1.5%) | 15.3M refused |
+| far stepup -3 | 6.520M, warned | 6.640M (+1.8%) | 15.3M refused |
+| far stepdn -3 | 6.370M, warned | 6.476M (+1.7%) | 15.3M refused |
+
+The added work is the side reading's distance from each sample to the edges of the polygons
+above (one pass over them per piece where the middle is clear) and the four distances of the
+collinear test per segment pair; only on the planar route.
+
+**Tests.** `step_frames::a_tread_offset_past_its_top_builds_the_same_step_in_every_frame`
+(new; seven frames, tread up and top down past by 1.5, 2, 3, 5, 8 zones: 8 faces, no warning,
+no record, Full clean, volume to 1e-10; fails on main).
+`planar::tests::segments_along_one_line_are_read_by_distance_in_any_frame` (a strip 1.5 zones
+wide with a long segment along its short end, turned eight ways: no point moved, five pieces;
+main moved 8.3e-6 at 0.3 rad). `planar::tests::a_piece_is_read_clear_of_the_edges_above_it`.
+No pin test covers the case. Removed tests: none.
+
+retries: none. slow-downs: +0.8% to +1.8% on a single step (table); about +8% on larger planar soups (review: 20-step stairs 80.50M -> 87.37M world, 99.29M -> 107.43M turned; 20-tooth comb 153.8M -> 166.6M world, 235.5M -> 250.8M turned), because sampled's clear() scans every edge of every polygon above; a per-polygon box reject is PF4120. sampled: none.
+solidcore bugs: none (the pin refuses). pin-shape: none (scx-only code).
+## PF3837 as built (12-14, band-sections-1): the band check's sections solved as the pin solves them
+
+PF3746 left 65 Sample builds owing `BandCutSections` because the band check's sampled arm found no
+section at stations. PF3837 asked whether our port misses sections the pin finds. It does. Run
+station by station on the same inputs (76 owed cases over the three fillet corpora, the pin
+instrumented at `band_sections` and `solve_section`), the pin found 6363 sections and missed 133.
+scx's Sample arm found 6233 and missed 743. The 133 the pin misses are the four `851-*-knife-edge-tip`
+cases, where it finds none of 32: neither its seeded solve nor its solve from the guess finds one
+(and it has no guess, having found no section before). They are pin parity and stay owed.
+
+scx missed the rest in three ways, each of which the pin's `ball_section_solved` does differently:
+
+- Seeds. The pin drops the edge's point on both faces (`seed_guesses`), but its plane solve
+  (`point_on_plane_solve`) loads only the first rail's guess. It then carries that rail's
+  offset point onto the other's offset surface (`constant_radius_load_initial_values`) and keeps
+  that foot where it lies within the two offsets. scx dropped the point on both supports and
+  started Newton there. Where the edge point lies far from the second contact (a chamfer slot,
+  rims on a sphere), that start leads nowhere. The pin also uses no dropped seed when a drop
+  fails (its `dropped`): it solves from its guess alone.
+- Settling. scx's `Blend::feet_from` stops Newton when the step no longer shrinks
+  (`Settle::Step`). From a start where the second step is longer than the first, it stops after
+  one step, off the system. The pin's plane solve iterates to its residual. On pt-31c4's sphere
+  rim (the twin below) the carried seed is a better start than the dropped one, yet the step
+  rule stops 0.14 off the system.
+- The second solve. Where the seeded solve finds none, the pin solves again from the section
+  before (`solve_section`'s second `point_on_plane_solve`, from `guess`). On
+  `17224-...-r6`, 21 of the pin's sections come only from that second solve.
+
+The Sample arm (`band_cut::sampled::solve`, with `seeds` and `carried`) now does all three:
+
+- The seeds are both drops. A drop that finds no foot leaves no seeds.
+- Support 1's seed is the foot of the centre of the ball standing on support 0's contact, kept
+  within the two offsets (chord width: the half-diagonal, as the pin's approximate radius).
+- Newton runs on while the system still falls: `Blend::feet_settled_from`, which is
+  `newton_until(Settle::Residual)` (new in scx-surface, used only here).
+- Where the seeded solve finds none, the section before solves again. This is the pin's
+  retry, RD93: the judgement owes `PinRetry` where it found a section.
+
+The trace's own scan (`trace::section_at`, all modes) is unchanged. Prove and Defer do not
+reach the sampled arm.
+
+Not ported here, and still differing on the cases left:
+
+- the pin's seam-wrapped and extended domains (`SeamDomain`, `setup_offset_extension`)
+- `edge_support_guess` and the rollover `section_seeds`
+- the pin's solver holding the edge's own faces where scx's blend comes from the trace's first
+  station (`18823-*`: on the edge running on into the round the pin's second rail is a
+  different face)
+
+Twins:
+
+- `band_cut::sampled::tests::the_carried_contact_is_the_balls_foot_on_the_other_support`
+- `the_seeds_drop_on_the_first_support_and_carry_onto_the_second` (a square wedge)
+- scx-surface `blend::tests::a_solve_settled_on_its_residual_reaches_the_ball_a_stop_on_the_step_does_not`
+  (pt-31c4's sphere and plane: the step rule stops 0.14 off the system, the residual rule
+  reaches the ball 1 off the plane and 4 from the sphere's centre)
+
+Stations, the 76 cases (pin / base / tip, found and missed):
+
+| | found | missed |
+|---|---|---|
+| pin | 6363 | 133 (all four 851 cases) |
+| scx base | 6233 | 743 |
+| scx tip | 6550 | 426 |
+
+No case misses more stations than on base. 54 of the 76 now find every station the pin finds.
+Still missing: the eleven `18823-*` cases (16 to 21 each), `pt-230b` (9), `pt-31c4` (2, was 4),
+`pt-97156` and `pt-d9128` (16 each), `pt-ef57` (12), and the two `17224` rim cases (6 and 18,
+were 24 and 62). The tip finds more than the pin only on cases where the pin runs no band check
+at all (`pt-4d1a`, `pt-5f64`, `pt-68829`, `pt-e2e8`: no constant ball by its rules). That was so
+on base too.
+
+Corpus (the three fillet corpora, 2282 calls, Sample, base = main at the branch's parent):
+
+- No outcome changes: no built->refused, no category change, no volume change, and the same
+  total plan work.
+- Owed changes: 50 calls go from `BandCutSections` to none. 9 go from `BandCutSections` to
+  `PinRetry`, the least owed shown: 4 of them find every station and owe only the retry, and 5
+  still miss stations. 5 go from `ScxRetry` to `PinRetry`, the retry being their least owed now.
+- Prove and Defer: the changed code is reached only from the Sample arm of
+  `DecisionSite::BandSectionSolve`, so they are unchanged by construction.
+
+Cost (instructions:u, Sample, one pinned core, each run less a run matching no case; the test
+profile (optimised, debug assertions on) for both scx and the pin's recorder, so scx's figure
+is its whole call (op, contract check, judging), an upper bound on the op):
+
+| case | scx base | scx tip | change | pin |
+|---|---|---|---|---|
+| pt-31c4 | 1.850G | 1.852G | +0.07% | 2.288G |
+| pt-a284 | 6.152G | 6.157G | +0.08% | 1.506G |
+| pt-0b3b | 19.687G | 19.779G | +0.47% | 19.068G |
+| 18823-chamfer-slot-wall | 5.262G | 5.268G | +0.11% | 0.866G |
+| 17224-...-r6 | 8.762G | 8.819G | +0.64% | 64.393G |
+
+The added work is the carry's one inversion per station, the Newton steps the residual rule
+adds, and the second solve where the first finds none. It is under 1% on each case. The gaps
+to the pin on pt-a284 and the 18823 case were there on base and are not changed here.
