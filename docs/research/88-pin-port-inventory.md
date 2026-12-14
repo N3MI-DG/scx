@@ -114696,3 +114696,46 @@ chord, so it is thinner than the resolution at every point (12-12 ruling).
 - Removed on purpose: the last case of
   `a_fin_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone`. It asserted the
   `ShortPiece` refusal 1.01e-5 short of the axis, which now builds; the first new test covers it.
+
+### PF3464, PF3488 fix round (bend-tip-fix-1, 12-06): no Defect where main refused by name
+
+bend-tip-review-1 found the widened routes turned named refusals into Defects: 40 darts
+(PF3464, `lone_short`, main `ShortPiece`) gave `Defect(Pcurve(NeedsFit))` in every frame, and 9
+thin tips (PF3488, main `BendCut(Undecided)`) gave `Defect(Pcurve(PoleNeedsEdge))` in some
+frames. Two causes, both fixed (the preferred route; PF4130 closes with it):
+
+- **The collapsed apex's walls** (`walls::wall`, `Turning::InPlace { foot }`). A vertex of a lone
+  bend that turns in place lies at its places' foot on the axis (`turns`). The wall of a line
+  ending there was the cone of the profile's line, which passes the foot by as much as the
+  vertex stood short of the axis; the rims met it only within their accuracy, and a slanted
+  line's cone ended off its own collapsed edge (`NeedsFit`). Main gave the same Defect under the
+  zone (PF4130: a dart 0.5 to 0.9 zones short). Now the wall is the line's own from the foot:
+  the cone with its apex on the axis there (the square's walls, perpendicular lines, were planes
+  either way, which is why only darts failed).
+- **The pcurve writer at a cone's apex** (`scx_brep::pcurve::turn_rounding`). A collapsed use at a
+  pole runs along `u` from where the loop arrives to where it leaves; a gap within the places'
+  rounding is read as no gap (a whole turn). The places' rounding was `gamma(8)` of the place's
+  own size, but a cone's place is `O + (r + k v) D(u) + v Z`, and by its apex `r + k v` cancels:
+  a flat cone's apex (half-angles 80 to 87 degrees, frame at the wide rim 6 to 17 out) was read
+  1e-14 off its axis at the origin and 5e-12 off at 2.3e3, over that rounding, so the apex
+  counted as a place beside the pole with an angle rounding of a sixth of a turn, larger than
+  the bend's own 0.05 to 0.1 rad; the loop was then closed a whole turn the wrong way. The
+  rounding now adds the sizes the cone's place is made of (frame origin, radius, `k v`, `v`)
+  within `gamma(24)` (the quarter arc, the radius and the frame sums). The same apex exactly on
+  the axis (the pin's #24715, a dart touching the axis) failed the same way on main in the plain
+  and turned frames; it builds now.
+
+Probe (bend-tip-review-1's `btr_probe`, 4 frames, 972 rows + 32 new exact-touch darts), main vs
+this tip: 216 + 40 `ShortPiece` -> built Collapsed, 107 `Defect(Pcurve)` -> built Collapsed
+(PF4130 and the review's 40), 104 `BendCut` -> built Opened, 5 testkit-unclean -> clean, nothing
+else changed; every built row Full clean, testkit clean except rows main has the same, no record
+bound broken. Against the reviewed tip (54bd8511d2) the 675 rows built on both are bit-identical
+(volume and bound); only the 89 Defects moved (80 Collapsed, 9 Opened).
+
+Tests (`scx-make` `tests/sweep.rs`, four frames: plain, turned, far, far 1.2e4 turned 2.1 rad):
+`a_dart_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed_in_any_frame` (turns 0.1, 0.3;
+phi 10/30/60 deg; 0 to 3 zones short), `a_thin_tip_past_a_lone_bends_axis_is_gone_in_any_frame`
+(w/l 0.05 and 0.5 at inscribed 0.98 zone, the notch 1.8 zones past; turns 0.05, 0.5). No test
+removed.
+
+Check lines: sampled: none. retries: none. pin-shape: none. solidcore bugs: none new.

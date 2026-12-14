@@ -2894,6 +2894,136 @@ fn a_tip_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone() {
     }
 }
 
+/// The plain frame, one turned off every axis at the origin, the far frame of the PF3569
+/// tests, and one turned 2.1 rad about the same axis 1.2e4 from the origin: the frames
+/// bend-tip-review-1 found the lone bend's apex walls fail in (each in some, never all).
+fn four_frames() -> [Frame; 4] {
+    let n = 14.0_f64.sqrt();
+    let k = Vec3::new(1.0 / n, 2.0 / n, 3.0 / n);
+    let turned = |angle: f64, at: Point3| {
+        let (s, c) = fmath::sin_cos(angle);
+        let r = |v: Vec3| v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c));
+        Frame::new(at, r(Vec3::new(0.0, 0.0, 1.0)), r(Vec3::new(1.0, 0.0, 0.0))).unwrap()
+    };
+    let [plain, far] = plain_and_far();
+    let rot = turned(0.7, Point3::ORIGIN);
+    let far8k = turned(2.1, p3(8123.5, -5345.25, 6987.125));
+    [plain, rot, far, far8k]
+}
+
+/// PF3464, PF4130: a dart pointing at a lone bend's axis, its edges `phi` off the axis's
+/// normal, its apex short of the axis by `e` under `zone / (2 sin(theta / 2))` (its inner
+/// edge, an arc of radius `e` over the turn, under the zone across) and `e sin(phi)` (the
+/// sliver each edge moves by) under the zone: the apex turns on the axis
+/// (`Removal::Collapsed`, warned), each edge's wall the cone from there to its far end, the
+/// body within the record's bound of the truth. Main refused these `ShortPiece` from the zone
+/// on and gave `Defect(Pcurve(NeedsFit))` under it (PF4130): the walls were the cones of the
+/// profile's edges, which pass the turned apex by `e`. Also the dart's apex on the axis
+/// exactly (the pin's #24715), Full clean in every frame; in the plain and turned frames the
+/// pcurve writer read the cone's apex, 1e-14 off its axis by rounding, as a place beside it
+/// (`Defect(Pcurve(PoleNeedsEdge))`). Four frames, turns 0.1 and 0.3.
+#[test]
+fn a_dart_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed_in_any_frame() {
+    let (rho, zone) = (2.0, 1e-5);
+    for (k, frame) in four_frames().iter().enumerate() {
+        for theta in [0.1_f64, 0.3] {
+            let short = zone / (2.0 * fmath::sin(0.5 * theta));
+            for phi in [10.0_f64, 30.0, 60.0] {
+                let phi = phi.to_radians();
+                let h = 3.0 / fmath::tan(phi);
+                for f in [0.0, 0.5, 0.9, 1.5, 3.0] {
+                    let e = f * zone;
+                    if e >= short || e * fmath::sin(phi) >= zone {
+                        continue;
+                    }
+                    let a = rho - e;
+                    let p = [
+                        [a, 0.0],
+                        [a - h, 3.0],
+                        [a - h - 6.0, 3.0],
+                        [a - h - 6.0, -3.0],
+                        [a - h, -3.0],
+                    ];
+                    let what = format!("frame {k} theta {theta} phi {phi} short by {e:e}");
+                    let m = lone_in(frame, &[polygon(&p)], rho, theta)
+                        .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                    let truth = pappus(&p, rho, theta);
+                    if e == 0.0 {
+                        assert_full(&m.body, &what);
+                        let bound: f64 = m.body.removed().iter().map(|r| r.bound).sum();
+                        let mass = measure_to(&m.body, 1e-13).unwrap();
+                        let off = (mass.volume - truth).abs();
+                        assert!(
+                            off <= bound + mass.error.volume + 1e-10,
+                            "{what}: off {off:e}"
+                        );
+                    } else {
+                        let how = scx_brep::op::Removal::Collapsed;
+                        assert_recorded(&m.body, &m.faces, truth, how, &what);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// PF3488: tips past a lone bend's axis whose triangle past it is under the zone across (its
+/// inscribed circle 0.98 of the zone): a sharp one (half as wide as long over 10, `e`
+/// 1.03e-4, its crossings 1.03 zones apart) and a blunt one (`w / l` 1/2, `e` 1.59e-5), and a
+/// notch's apex 1.8 zones past the axis of a profile that crosses it. Each is gone
+/// (`Removal::Opened`, warned), the body the near side's exactly, in every frame. With the
+/// tip gone the near side meets the axis at two apexes of flat cones (half-angles to 87
+/// degrees); the pcurve writer read such an apex, up to 5e-12 off its axis by rounding, as a
+/// place beside it and refused `Defect(Pcurve(PoleNeedsEdge))` in some frames (main refused
+/// all `BendCut(Undecided)`). Turns 0.05 and 0.5.
+#[test]
+fn a_thin_tip_past_a_lone_bends_axis_is_gone_in_any_frame() {
+    let (rho, zone) = (2.0_f64, 1e-5);
+    let tip = |t: f64, w: f64| {
+        let k = 2.0 * t / (t + fmath::hypot(1.0, t));
+        let e = 0.98 * zone / k;
+        let (a, l) = (rho + e, w / t);
+        let p = vec![
+            [a - l, -w],
+            [a, 0.0],
+            [a - l, w],
+            [a - l - 4.0, w],
+            [a - l - 4.0, -w],
+        ];
+        let y = w * e / l;
+        let mut near = p.clone();
+        near.splice(1..2, [[rho, -y], [rho, y]]);
+        (p, near)
+    };
+    let e = 1.8 * zone;
+    let notch = vec![
+        [rho - 6.0, -3.0],
+        [rho + 2.0, -3.0],
+        [rho + 2.0, 3.0],
+        [rho - 6.0, 3.0],
+        [rho - 6.0, 2.0],
+        [rho + e, 0.0],
+        [rho - 6.0, -2.0],
+    ];
+    let cases = [tip(0.05, 0.3), tip(0.5, 3.0), (notch.clone(), notch)];
+    for (k, frame) in four_frames().iter().enumerate() {
+        for theta in [0.05, 0.5] {
+            for (j, (p, near)) in cases.iter().enumerate() {
+                let what = format!("frame {k} theta {theta} case {j}");
+                let m = lone_in(frame, &[polygon(p)], rho, theta)
+                    .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                let how = scx_brep::op::Removal::Opened;
+                assert_recorded(&m.body, &m.faces, pappus(p, rho, theta), how, &what);
+                if j < 2 {
+                    let mass = measure_to(&m.body, 1e-13).unwrap();
+                    let off = (mass.volume - pappus(near, rho, theta)).abs();
+                    assert!(off <= mass.error.volume + 1e-10, "{what}: off {off:e}");
+                }
+            }
+        }
+    }
+}
+
 /// The 40 x 20 rectangle `x` in `[0, 40]`, `z` in `[0, 20]`, only its corner at `(40, 20)`
 /// rounded to radius 2, from the origin heading `+z`.
 fn one_round_corner() -> Vec<Piece> {

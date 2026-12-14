@@ -1473,8 +1473,18 @@ impl Plan {
                             // zone of the axis that is not kept exact)
                             Turning::Snapped
                         } else if on(i) || on(i + 1) {
-                            // the piece, where an end turns in place about its axis (`touch`)
-                            Turning::InPlace(p)
+                            // the piece, where an end turns in place about its axis (`touch`);
+                            // on a lone bend such an end is its places' foot on the axis
+                            // (`turns`), the wall's own point there (PF3464, PF4130)
+                            let foot = |j: usize| {
+                                lone.is_some()
+                                    && on(j)
+                                    && on_axis.iter().all(|f| f.get(j % m.max(1)) == Some(&true))
+                            };
+                            Turning::InPlace {
+                                piece: p,
+                                foot: [foot(i), foot(i + 1)],
+                            }
                         } else {
                             Turning::No
                         };
@@ -1693,6 +1703,17 @@ fn wall(
             match (*s, arc2(s)) {
                 (Segment::Line { start: a, end: b }, _) => {
                     let ((ra, ha), (rb, hb)) = (rh(a), rh(b));
+                    // PF3464, PF4130: an end that turns in place on a lone bend is its places'
+                    // foot on the axis (`turns`), where the end's rims meet: the wall is the
+                    // line's own from there (a cone's apex on the axis, a plane's centre), not
+                    // the profile line's, which passes the foot by as much as the end stood
+                    // short of the axis (a slanted line's cone ended off its rims there)
+                    let on_foot = match turning {
+                        Turning::InPlace { foot, .. } => foot,
+                        _ => [false; 2],
+                    };
+                    let ra = if on_foot[0] { 0.0 } else { ra };
+                    let rb = if on_foot[1] { 0.0 } else { rb };
                     let seg = s;
                     // The outward normal of the line in the profile's plane.
                     let out = place.dir((b.y - a.y, a.x - b.x));
@@ -1771,7 +1792,7 @@ fn wall(
                     // inclusive: an arc ending exactly at that point holds it too
                     let off = (fmath::atan2(toward.1, toward.0) - g.a0).rem_euclid(TAU);
                     let holds = g.sweep >= TAU || off <= g.sweep;
-                    let ring = (matches!(turning, Turning::InPlace(_))
+                    let ring = (matches!(turning, Turning::InPlace { .. })
                         || (matches!(turning, Turning::No) && holds))
                         && keeps_off_axis(
                             cr - r,
@@ -1803,7 +1824,7 @@ fn wall(
                         // An end on the axis would be the revolution's pole, which this
                         // wall's loop does not pass (only a torus's, sphere's or cone's).
                         Err(MakeError::Unsupported(Unsupported::SpindleTorus { at }))
-                    } else if let Turning::InPlace(piece) = turning {
+                    } else if let Turning::InPlace { piece, .. } = turning {
                         // A circle past the axis by more than the zone at a vertex that turns
                         // in place there (PF3346): the profile's lens past the axis turns the
                         // other way round it, through what the rest of the profile sweeps (on
@@ -2653,8 +2674,14 @@ pub(super) fn past_band(gap: f64, near: f64, capped: bool) -> bool {
 enum Turning {
     /// Neither end turns in place there.
     No,
-    /// An end turns in place about piece `.0`'s axis (`touch`).
-    InPlace(usize),
+    /// An end turns in place about `piece`'s axis (`touch`); `foot` says which ends are a
+    /// lone bend's foot on the axis (`turns`), which the wall then passes exactly.
+    InPlace {
+        /// The arc piece.
+        piece: usize,
+        /// Whether the start and the end are a lone bend's foot on the axis.
+        foot: [bool; 2],
+    },
     /// `turns` snapped the wall at that end to the horn torus (`Snaps`, PF3346).
     Snapped,
 }
