@@ -117801,6 +117801,93 @@ The load-only run also fell 0.3% (175.99G to 175.46G), from the surface memo's h
 
 - sampled: none (no new site). solidcore bugs: none. pin-shape: none. retries: none (a memo hit is the value already asked; a held lock asks afresh, the same value). slow-downs: none measured; each miss adds a hash and an insert (on the union 0.46M misses against 1.68M hits).
 
+## PF4171 as built (12-06, area-pole-defect-1): a ball's radial order beside its pole is read from the ball
+
+A weld's circle that passes a ball's pole a little past the zone (the pole 1.03e-5 to 1.3e-5
+off the circle, the resolution 1e-5) is cut at its point nearest the pole (`pole_points`), so
+the use's first piece lifts within a few zones of the pole and its box in space holds the
+ball's axis. Its exact chart pcurve's enclosure over such a piece has an unbounded `u` (the
+angle is not enclosed about the axis). The radial-order certificate (scx-check `radial.rs`)
+read the face normal only from a uv box, so it read none there, halved the piece
+`MAX_MISSES` times (still holding the axis at 1/128 of a turn) and left the edge undecided:
+`RadialOrder ... Enclosure`. The union was built, one solid, but the full check was not clean.
+On main that was every ball on a block in the review grid with the pole 9e-6 or more beside the
+block's weld (R 0.5, 5 and 20, every frame, psi 0.7 and pi+0.05), and two balls (R 5 and 20)
+with the second ball's pole beside the circle (psi pi+0.05) in the tilted and far frames: 892
+lines.
+
+Fix: `leg_normal` reads a sphere's normal without a uv box where the piece's `u` is unbounded
+(`ball_normal_about_axis`): the surface's box `B` over the use's `v` band at every `u` holds
+every point the piece lifts to, and the ball's normal at a point `p` is `sense (p - o) / r`, so
+`sense (B - o)` holds a positive multiple of `S_u x S_v` at each of them (and its limit at the
+pole). The order reads only the leavings' directions against a margin scaled by their lengths,
+so a positive multiple serves. Proved, not sampled: the box is a rounded-outward enclosure.
+Other surfaces, and spheres whose piece has a bounded `u`, read as before.
+
+Census (the review probe: balls and ball on block at R 0.5, 5, 20; overlaps 1e-9, 1e-6, 5e-6;
+the pole 0 to 1.2e-5 beside the circle; psi 0, 0.7, pi+0.05; both orders; frames up, tilt,
+far, far2, vfar; 38,610 lines), 892 lines move from built undecided to built clean; the lens family at R 0.5, 5 and 20
+(5,904 lines), 232 move the same way. None worse, no other outcome changed. thin_lens, lens_near_pole,
+pole_ball_union, pole_on_rims, dipped_ball, close_balls, the scx-check radial tests, the
+booleans difftest and t_rig: unchanged.
+
+Not fixed here: R 0.5 two balls (the second's axis a quarter turn, psi pi+0.05) with the pole
+1.03e-5 to 1.3e-5 off the circle still end `Defect(Build)` (56 lines over the five frames, as
+on main). The cause is the use's end at the circle's point nearest the pole, which lies within
+the body check's pole reach (two zones, `least_pole_reach`) of the pole, so the check asks that
+the pcurve hold its `u` near that end (`DogLeg`). The exact chart form turns its `u` there; the
+fit that holds it (PF3997) cannot, because the circle runs up to about 1.7e-5 off the pole's
+meridian plane inside that reach, past the fit's tolerance (worst 1.067e-5 against 1.0e-5 at
+R 0.5, and the end 1.0023e-5 off the axis past the `CLOSE` limit 8.75e-6). At R 5 and 20 the
+same geometry passes only because the check's samples and probes fall outside the reach
+there. Not cutting the circle there is refused by name (`SectionBesidePole`, every such line);
+cutting it at the pole's vertex instead takes the arc past the fit's tolerance. Each remaining
+answer (hold the two balls at the touch, a wider recorded bound on the use, or a check rule
+that reads `DogLeg` by the lift's travel, not the end's distance) changes a rule shared with
+other cases and needs a ruling: filed for the coordinator.
+
+Cost (instructions:u, best of 3, one pinned core; scx: the union, its volume where named and
+the full check, test-profile binary; the pin: union and `check(All)`, release):
+
+| case | scx main | scx tip | pin 22ba5d37ce |
+|---|---|---|---|
+| block R 5, o 1e-9, s 9e-6, psi 0.7, up | 275.9M (undecided) | 289.7M (clean) | 1.46G (valid) |
+| block R 0.5, o 5e-6, s 1.2e-5, psi 0.7, vfar | 230.3M (undecided) | 366.3M (clean) | 1.61G (valid) |
+| balls R 5, o 1e-6, s 9e-6, psi pi+0.05, vfar, volume too | 39.37G (undecided) | 39.72G (clean) | 2.97G (valid) |
+| balls R 5, same, up (clean on both, the arm not taken) | 1.3204G | 1.3204G | |
+
+The added work is the order decided where main gave up: one surface box per piece whose `u` is
+unbounded, and the order's usual pieces after it. A use whose `u` is bounded costs nothing more.
+
+Tests:
+- New: scx-check `radial::tests::a_balls_normal_about_its_axis_holds_the_normal_of_the_band`
+  (the box holds the ball's normal over bands at both poles and the equator, both senses, a far
+  frame).
+- New: scx-boolean `thin_lens::a_weld_passing_a_pole_just_past_the_zone_has_its_radial_order_decided`
+  (two balls R 5 and 20, a ball on a block R 0.5 and 5, near and vfar frames, both orders: one
+  clean solid). Its cases are undecided on main (the census lines).
+- No test removed.
+
+## PF4171 review fix as built (12-06, area-pole-defect-1, pole-defect-fix-1): an axis-read normal is never compared by length
+
+**The finding** (pole-defect-review-1 F1). `leg_normal` reads a ball's normal about its axis, `sense (B - o)`, about `r` long, where a piece's chart angle is unbounded; the chart's `S_u x S_v` is about `2 pi^2 r^2 cos(lat)` long (the ball's `u` and `v` are fractions of a turn and a half turn). `Edgewise::excused` compared the piece's normal length with `SMALL` (`2^-16`) of the chart normal at the middle. Past about `R` 3300 / `cos(lat)` the axis reading fell under that, so on a cap of a ball of `R` 9000 or 10000, its axis tilted 5° and cut at latitude 60°, the ring's two half-turn runs were excused whole, and a disc passing through the ball along the ring checked clean (main finds the swap, `RadialOrder{edge 0, fins [ball, disc], at ~5.4624}`).
+
+**The fix** (`crates/scx-check/src/radial.rs`). A normal now carries how it was read, `Normal::Chart` or `Normal::Ball`. Every place that compares lengths, or adds or divides `S` values from different reads, takes only chart reads:
+- `excused`: only a chart read is excused by its length or (at the floor) by holding zero, against the chart's normal at the middle (`0` where the middle is not read on the chart, as on main). An axis-read normal is never degenerate (`|p - o| = r`), so it excuses nothing: it is decided or halved.
+- `centred` adds `S(c)`, the slope (chart scale) and the margin of the piece's box: it declines a piece or middle whose fin was read about the axis.
+- `tie_stretch` divides `|S(e)|` by the chart slope: an end read about the axis proves no stretch.
+- Unchanged, each self-consistent within one read: `Leaves::parts`/`test` (`S`, `C` and margin all scale with the same normals), `parted` (a sign), `swap`/`side` and `kink` (signs past each read's own margin).
+The reviewer's other option, scaling the axis reading to `S_u x S_v` (times `2 pi^2 r cos(lat)` over the band), was not taken: near the pole that factor's interval reaches 0, every component of the box then holds zero and the order reads nothing, which loses the PF4171 gains.
+
+**Census** (the review grid of the first round, rebuilt on main 49f4278c07 and this tip, scx-boolean test profile; Full check on every result): balls/block 38610 lines, 892 better (built undecided -> built clean), 0 worse; lens family 5904 lines, 232 better, 0 worse. The same gains as the first round's tip.
+
+**Cost** (instructions:u, best of 3, one pinned core).
+- Check of the cap alone (scx-check test profile with debug assertions and overflow checks off; check run less the build-only run), main / first tip / this tip: R 10000 tilt 5 valid 1349.6M / 1345.2M / 1350.8M; bumped 5019.8M / 5001.7M / 5021.3M (the first tip cheaper by missing the swap); untilted valid 4.2M all; untilted bumped 3448.4M all; R 10 tilt 5 valid 178.7M / 180.1M / 179.9M; bumped 555.9M / 557.7M / 557.4M. Pin (22ba5d37ce release, the same cap built as ball ∩ box, `check(All)`, op = with check less without): R 10000 tilt 5 535M, untilted 448M, R 10 tilt 5 150M. scx's cap check is 2.5x the pin's at R 10000 tilt 5 on main already; this round adds nothing (+0.1%).
+- Union + Full check of a weld beside the pole (scx-boolean test profile; the delta is the check's), main / first tip / this tip: far R 20 o 1e-9 s 9e-6 psi pi+0.05: 415.3M / 2144.0M / 2142.1M; tilt R 0.5 o 5e-6 s 1.2e-5 psi pi+0.05: 240.2M / 703.6M / 702.2M. Main is cheap there because the check stops at the first undecided piece (`Enclosure`); the tip certifies the whole weld circle. For scale, a weld main already certifies (far R 20 s 0 psi 0.7) is 1220.2M on main and 1220.8M on the tip. Pin on the same far R 20 weld: union 86.4M, check 347.2M. The check's cost on a decided weld circle is the first round's (declared here: about 5x the pin's union + check); this round changes it by -0.1%.
+
+Tests: `radial_order_pole::a_disc_passing_through_a_ball_beside_its_axis_is_found_on_any_ball` (new): the valid cap is clean and the bumped cap's swap is found at R 10, 5000, 8000, 9000 and 10000, tilted 0° and 5°. On the first round's tip it fails at R 9000 and 10000 tilted (the swap not found). No test removed.
+
+Check lines: sampled: none. retries: none. slow-downs: none this round (+0.1% or less); the first round's check cost on newly decided welds is stated above. pin-shape: none. solidcore bugs: none.
 ## PF3589 as built (12-06, area-blend-foot-1/2): a leave past an end drops on the edge interval
 
 `scx_blend::plan::beyond_end_section` is the pin's second test of `leaves_past_an_end`
