@@ -112650,3 +112650,151 @@ Check lines: sampled: none. retries: none landed. slow-downs: none landed. pin-s
 **Cost** (instructions:u, one pinned core on the same host, best of 3, op only = run with the op less the run without; scx in the test profile with debug assertions on, the pin release, one call per process). Union (1.5, 3) at 7e-6: scx 7.16M, pin 1156.8M. Rod less cone (1.5, 3) at 7e-6: 5.00M vs 1178.6M. Union (0.2, 2) at 8e-6: 7.55M vs 1144.9M. Union (4, 1.5) at 1e-5: 6.50M vs 1155.6M. Rod less cone (1.5, 3) at 1e-4: 6.30M vs 1309.5M. Main and tip are the same code (test-only slice).
 
 retries: none (no code change). slow-downs: none (no code change). sampled: none. pin-shape: none. solidcore bugs: the pin refuses the union at `w = 1e-4` (Status 1001) where the closed form is the sum (45/44/43.5 pi). Added to docs/12 `cone-ruling-turned-rod-loses-rod` (seam ruling bullet).
+
+## PF4027, PF4028, PF4029 as built (12-06, area-corner-round-2-1): the narrow-flat corner, extended
+
+**Ask** (the owner's 12-14 rulings on the PF3962 questions, rulings "narrow-flat corner round
+extensions"): picks on both edges of a narrow flat cut across a corner.
+- Q1 (`PF4027`): rounds of two radii: one corner round at the larger radius, the smaller pick
+  named in a warning.
+- Q2 (`PF4028`): equal chamfers: one chamfer set back the asked distance from the flat's own
+  edges (reading A), not from the cut-off sharp corner.
+- Q3 (`PF4029`): flats from 0.41 r to 0.83 r (refused `TooLarge` on main): one round, going
+  smoothly into two rounds at 0.83 r, no refused width.
+
+Nothing to port: the pin refuses the corner cases (`BlendFailed` 1001 under 0.414 r,
+`TooLarge { BandsOverlap }` or `NoRoom` above; chamfers `TooLarge { BandsOverlap }`), builds two
+rounds once the bands fit, and builds 1/1.2 on the 0.42 flat by dropping the R1 pick
+(`dropped [true, false]`, 499.620).
+
+**Route** (`scx-blend` `flat_corner`, the PF3962 read, widened):
+- **The trigger is the bands' overlap.** The old `w < r tan(α/2)` at each edge (neither round
+  fits the flat) becomes `w < r1 tan(α1/2) + r2 tan(α2/2)` (the two rounds cannot be cut side
+  by side), and `w < 2d` for chamfers. Where the bands fit, the picks are two blends, answered
+  as before (the read declines).
+- **Rounds.** Built at `r = max(r1, r2)`. At equal radii the overlap and the containment (the
+  corner round's axis at least `r` inside `F`'s plane) are one condition: the three centres (the
+  two edge rounds' and the corner round's) are one point at the width where the bands just
+  meet, `2 r tan(α/2)` (0.828 r on a 45 degree flat at a square corner), and both conditions
+  flip there. So the corner round runs exactly up to the width where the two rounds meet as one
+  round. The two closed forms agree there: corner `r² (tan α - α)`, two rounds `w²/(4 tan(θ/2)) + 2
+  r² (tan(α/2) - α/2)` at `w = 2 r tan(α/2)`, equal by `tan α (1 - t²) = 2t` (`t = tan(α/2)`,
+  `α = (π - θ)/2`). With unequal radii the overlap of the asked bands implies the overlap at the
+  larger radius, so the containment holds a fortiori. The containment is still read (it now only
+  guards rounding: `n_F · (x - q1) <= -r + tol`; the overlap gives it exactly). The feet gate
+  (PF3962 fix round) is unchanged, at the larger radius.
+- **Unequal radii.** The larger pick's ask takes the corner edge (`edges[0]`, its `MadeFace`),
+  the smaller pick is named: `PickNotHonoured { CornerAtLarger { by, asked, built } }` on its
+  edge, a new `scx_brep::op::NotHonoured` kind, with the radii in a new `op::Mm` (an `f64` held
+  by bits so `WarningKind` stays `Eq`/`Ord`/`Hash`). Within `tol` the radii are equal (no
+  warning, as PF3962).
+- **Chamfers.** Equal chord chamfers (`Chamfer::Equal`, within `tol`). The corner `K` and each
+  edge's distance `s` from it along its side (square to the edges) are closed forms (the same 3 x
+  3 solve); the corner edge is chamfered `Chamfer::Distances { first: s_A + d, second: s_B + d,
+  along: A }`, its feet `d` past the flat's edges. Its plane cuts off the triangle (`K`, feet),
+  which holds the sliver (`K`, `e1`, `e2`), so the flat goes whole at any width with the bands
+  overlapping; the feet gate is the same strip test. Where the corner's size differs from the
+  ask's (always, for a chamfer), `asks_on` puts the corner in its own ask in the ask's place.
+- **Record.** `Removal::Rounded`, bound 0, for rounds and chamfers alike (its doc widened to
+  name the chamfer): no format change.
+- **Not taken:** a round and a chamfer, unequal chamfers, conic chamfers, and everything PF3962
+  did not take.
+
+**Defined as asked, and one built case that moves.** The owner's Q1 picture is a 0.14 flat
+(main refuses). Main also *builds* 1/1.2 on the 0.42 flat (cut back 0.3: R1's band 0.414 fits,
+R1.2's 0.497 does not), larger-first, 8 faces, 499.5346 with no warning (the pin: 499.6204,
+dropping R1). With the overlap trigger it is now the R1.2 corner, 498.4549, R1 named. Taken
+on purpose: the only other trigger, "each band past the flat", would leave the 0.42..0.91
+band of 1/1.2 to main's mix of a silent larger-first build (c 0.3) and `BandsCross`
+refusals (c 0.5), against Q3's "no refused width". Unequal radii keep a jump at the overlap's
+edge (the corner at R against two rounds r1, r2), as Q1 asks.
+
+**Chamfer jump.** Past `w = 2d` the two chamfers fit and are cut as asked, so at `w = 2d` the
+result jumps from reading A's one plane (legs `w/√2 + d` from `K` at a square corner) to two
+chamfer planes: chamfer 1 on the square corner at `w = 2` (c 1.414), 485.4289 one plane against
+491.4645 two planes (closed forms). That is reading A as ruled ("measure from what is there");
+a round has no such jump (Q3).
+
+**Probe** (scx-blend probe, not checked in; base = main f43e033d44; Full check `Solid` on every
+built body; truth = closed forms; |V - truth| <= 5.7e-14 on all 284 tip rows):
+
+| group | cases | built on main | built at tip |
+| --- | --- | --- | --- |
+| wedges 30/45/60/90/120/150 deg, R1, w/w2 0.02 .. 1.45 (15 widths) | 90 | 63 | 90 |
+| square corner, 45 deg flat, R1, w = 0.01 r .. 1.20 r step 0.01 | 120 | 79 (0.42-0.82 TooLarge) | 120 |
+| unequal 1/1.2, 1.2/1, 1.5/1.2, 1.5/1.5001, c 1e-4 .. 1.2 | 36 | 17 | 36 |
+| equal chamfers d 0.5/1/2, c 1e-4 .. 1.5 | 30 | 4 (two chamfers) | 30 |
+| asymmetric chamfer flats (c1 != c2) | 3 | 0 | 3 |
+| asymmetric round flats (c1 != c2), R1 | 5 | 0 | 5 |
+
+Selected rows (V = volume; truth one = corner round, two = two rounds):
+
+| case | main | tip | truth | pin |
+| --- | --- | --- | --- | --- |
+| 90 deg w 0.42 r (c 0.3) R1 | TooLarge | corner 498.926991 | 498.926991 | TooLarge BandsOverlap |
+| 90 deg w 0.64 r (c 0.45) R1 | TooLarge | corner 498.926991 | 498.926991 | TooLarge BandsOverlap |
+| 90 deg w 0.82 r R1 | TooLarge | corner 498.926991 | 498.926991 | - |
+| 90 deg w 0.83 r R1 | two 498.923730 | two 498.923730 | 498.923730 | - |
+| wedge 90, w = w2 (1 - 1e-6) | two (7 faces) 123.926993 | corner 123.926991 | 123.926991 | - |
+| wedge 90, w = w2 | two (7 faces) 123.926991 | corner 123.926991 | one = two 123.926991 | - |
+| wedge 90, w = w2 (1 + 1e-6) | two 123.926989 | two 123.926989 | 123.926989 | - |
+| c 0.5858 (w = w2 at 90 deg) R1, pin | - | - | 498.926991 | two 498.926951 (valid) |
+| wedge 30, f 0.5 | Interacts | corner 454.391082 | 454.391082 | - |
+| 1/1.2 c 1e-4 | Interacts | corner R1.2 498.454867, R1 named | 498.454867 | BlendFailed |
+| 1/1.2 c 0.3 | built 8 faces 499.534610 | corner R1.2 498.454867, R1 named | 498.454867 | 499.620352 (R1 dropped) |
+| 1/1.2 c 0.5 | BandsCross | corner R1.2 498.454867 | 498.454867 | NoRoom |
+| 1/1.2 c 0.7 | two 498.512523 | two 498.512523 | 498.512523 | two 498.512523 |
+| 1.5/1.5001 c 0.8 | BandsCross | corner R1.5001 497.585407 | 497.585407 | NoRoom |
+| chamfer 1 c 1e-4 | TooLarge | 497.499500 | 497.499500 | TooLarge BandsOverlap |
+| chamfer 1 c 0.3 | TooLarge | 495.775000 | 495.775000 | TooLarge BandsOverlap |
+| chamfer 1 c 1.0 (w 1.41 < 2) | TooLarge | 490.000000 | 490.000000 | - |
+| chamfer 1 c 1.5 (w 2.12 > 2) | two 490.839466 | two 490.839466 | 490.839466 | two 490.839466 |
+| chamfer 1 c 0.02/0.2 | TooLarge | 496.940000 | 496.940000 | TooLarge BandsOverlap |
+
+**Cost** (instructions:u, op alone = the blend run less the body-only run, best of 3, one
+pinned core; scx in release (debug assertions off) on one host, main and tip from the same
+tree; the pin release (probe `blend` alone less body-only) on another host):
+
+| case | main | tip | pin |
+| --- | --- | --- | --- |
+| R1, flat 1.4e-4 (corner on both) | 4.452M | 4.446M | 144.5M BlendFailed |
+| R1, flat 0.42 (c 0.3) | 137.2M TooLarge | 4.448M corner | 531.5M TooLarge |
+| R1, flat 0.64 (c 0.45) | 137.3M TooLarge | 4.453M corner | 493.7M TooLarge |
+| R1, flat 1.13 (c 0.8; two rounds, the read declines) | 6.817M | 6.807M (-0.1%, noise) | 54.07M two rounds |
+| 1/1.2, flat 0.14 | 6.308M Interacts | 4.470M corner R1.2 | 144.9M BlendFailed |
+| 1/1.2, flat 0.42 | 50.66M built (8 faces) | 4.462M corner R1.2 | 162.2M built (R1 dropped) |
+| 1.5/1.2, flat 0.71 | 4.485M BandsCross | 4.431M corner R1.5 | 47.88M NoRoom |
+| chamfer 1, flat 0.42 | 7.693M TooLarge | 2.358M corner | 105.7M TooLarge |
+| chamfer 1, flat 1.4e-4 | 1.110M TooLarge | 2.359M corner | 53.37M TooLarge |
+| chamfer 1, flat 2.12 (two chamfers, the read declines) | 7.054M | 7.044M (-0.1%, noise) | 78.65M two chamfers |
+
+Every newly built case costs at most 0.05x the pin's refusal; no case refused at the tip.
+Census (local, server lane): `fillets_corpus_progress`, `pin_tests_fillets_progress`,
+`bt_fillets_progress`, `blend_replay_progress`, `rig_corpus_progress` pass on the tip with no
+count-file line moved (no corpus case has a narrow flat with both edges asked).
+
+**Tests** (`scx-blend` `tests/corner_flat.rs`):
+- `the_corner_round_runs_on_until_the_two_rounds_meet_as_one` (new, PF4029): wedges at 30, 60,
+  90, 120 and 150 degrees, widths 0.02, 0.6, 0.99, 1.01, 1.2 of `w2`: the corner below `w2`, two
+  rounds above, each against its closed form, Full clean; the two closed forms equal at `w2`.
+- `unequal_radii_on_a_narrow_flat_round_the_corner_at_the_larger` (new, PF4027): 1/1.2,
+  1.5/1.2, 1.5/1.5001 at flats 1.4e-4, 0.14, 0.71: the R corner's volume, the one
+  `CornerAtLarger` warning on the smaller pick with the asked and built radii, the made round
+  on the larger pick; and 1/1.2 on a 1.13 flat: two rounds, nothing named.
+- `equal_chamfers_on_a_narrow_flat_set_back_from_its_edges` (new, PF4028): chamfer 1 on flats
+  1.4e-4 and 0.42, 1.25 on 1.70, 1 on the asymmetric 0.02/0.2 flat, against `(c1 + d)(c2 + d)/2`;
+  and chamfer 1 on a 2.12 flat: two chamfers.
+- `mixed_or_unequal_chamfer_picks_on_a_narrow_flat_are_not_one_corner` (new): a round with a
+  chamfer, and chamfers 1/1.2, are not taken.
+- `a_flat_narrower_than_both_bands_is_one_corner_at_any_width`: its 0.42-flat `TooLarge`
+  assertion re-truthed on purpose to the corner (and a 0.64 flat added).
+- Removed on purpose: `unequal_radii_and_chamfers_on_a_narrow_flat_are_not_one_corner` (it
+  proved unequal rounds and equal chamfers on a 1.4e-4 flat were not taken; the rulings now
+  take them, and the new tests assert the built bodies).
+
+retries: none (the route is chosen up front from closed forms; no fallback). slow-downs: none
+measured (the read declines at +-0.1% noise; built cases cost less than main's refusals). The
+read now also reads chamfer asks' flats (one `pick_of` per asked edge, as rounds before).
+sampled: none. pin-shape: none (nothing ported). solidcore bugs: none new (the pin refuses the
+corner cases; its 1/1.2 build on the 0.42 flat drops the R1 pick silently, `dropped [true,
+false]`, which the owner's Q1 answers differently, not a wrong body).

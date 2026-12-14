@@ -2375,8 +2375,9 @@ fn seams_across(blended: Blended, cx: &Cx<'_>) -> Result<Blended, InsertError> {
     Ok(Blended::new(Done::new(body, changes, report), made, fills))
 }
 
-/// The blend of `asks` with the narrow flat `found` deleted and its corner rounded in its two
-/// edges' place ([`crate::flat_corner`], row `PF3962`): the flat reported gone with its record.
+/// The blend of `asks` with the narrow flat `found` deleted and its corner rounded or
+/// chamfered in its two edges' place ([`crate::flat_corner`], rows `PF3962`, `PF4027`-`PF4029`):
+/// the flat reported gone with its record, a smaller round's pick named.
 // perf: the flat's deletion and one more finish (its record) ahead of the blend, only where a
 // flat corner is found (a refusal on main)
 fn flat_corner(
@@ -2400,7 +2401,7 @@ fn flat_corner(
             sides: found.sides,
         });
     };
-    let (on, places) = crate::flat_corner::asks_on(asks, found.edges, corner);
+    let (on, places) = crate::flat_corner::asks_on(asks, found, corner);
     let Blended {
         done,
         mut made,
@@ -2408,7 +2409,8 @@ fn flat_corner(
     } = blend_asked(&healed, &on, opts, pass, cx)?;
     for m in &mut made {
         m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
-        // the round in the two picks' place answers for the first (07 §12 rule 2)
+        // the blend in the two picks' place answers for the first, the larger round's
+        // (07 §12 rule 2)
         if m.edge == corner {
             m.edge = found.edges[0];
         }
@@ -2416,7 +2418,7 @@ fn flat_corner(
     let first = deleted.changes.then(noted, &healed, |o| o);
     let changes = first.then(done.changes, &done.body, |o| o);
     let mut warnings = done.report.warnings;
-    warnings.push(crate::flat_corner::warning(found.flat));
+    warnings.extend(crate::flat_corner::warnings(found));
     let report = Report::new(
         warnings,
         Vec::new(),
