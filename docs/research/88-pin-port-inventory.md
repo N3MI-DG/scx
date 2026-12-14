@@ -118688,3 +118688,60 @@ it.
 retries: none (the pick is decided once, from closed forms). slow-downs: the 12 steep-base rows
 that refused `Ambiguous` now refuse `PatchIntersectsFace` at +0.11M (+33%); nothing else
 measurable. sampled: none. pin-shape: none. solidcore bugs: none new.
+
+## PF4237 as built (12-06, area-flat-corner-harden-1): flat_corner read hardening
+
+Two hardenings of the narrow-flat corner read (`scx-blend` `src/flat_corner.rs`), from the
+dome-corner-review-1 review of PF4148.
+
+**As built:**
+- (a) `span()` now also reads the flat's boundary across the edges (`y` in the sliver's
+  frame). It declines when that enclosure reaches past the strip between the asked edges'
+  lines by more than the rounding share. A curved end edge's enclosure is the same exact one
+  as before (`Curve::transformed`, `enclose_over`). Why: the record's area with a curved end
+  (width times reach) and the sliver's prism both assume the flat stays in the strip. The
+  reviewer's coin, a disk merged into the flat's plane over its top, broke that: true area
+  6.11 against a bound of about 3.8. On main the read took it and the deletion refused it by
+  name (`FlatCorner`: `MeetsOtherFaces`, `PatchIntersectsFace`). At the 45 degree corner it
+  failed with `Defect(Pcurves(Winds))` instead. Declined, the picks are answered as before
+  PF4148: `RunOut`, `Unrolled` or `TooLarge`, with no defect.
+- (b) The pole test reads `Surface::pole_lines()`, not a local Sphere/Cone/Torus list. A
+  procedural revolution's generator end on its axis is now a pole too. No input reaches it
+  today. A procedural end face is declined first by the trough read, which takes any curved
+  face not read in closed form as a trough. The change guards the class for when that read
+  learns procedural faces.
+
+**Probe** (the reviewer's zzdcr, debug assertions off, main and tip on one host):
+- hump (180 rows), dome (240) and poles (432) are byte-identical to main. The 180, 130 and
+  106 taken rows are all still taken, with the same volumes and areas.
+- coin (90 rows over three frames): on main, 84 rows are `FlatCorner` refusals, and 26 of
+  those are `Defect(Pcurves(Winds))`. On the tip all 84 are declined at the span and answered
+  as the normal path answers (`RunOut`, `Unrolled`, `TooLarge`). There are no defects and none
+  is built. The other 6 rows are unchanged.
+
+**Tests** (`scx-blend` `tests/corner_flat.rs`):
+- `a_flat_whose_curved_end_bulges_past_its_edges_answers_as_before` is new and fails on main.
+  It covers a coin of rho 0.5 and 1 at depths 0.5 and 3, and checks there is no `FlatCorner`
+  and no flat removed.
+- `a_revolved_dome_whose_pole_stands_over_the_corner_answers_as_before` is new. It is a
+  procedural revolution with its pole over the corner and is declined. It also passes on
+  main, because the trough read declines it first. It guards the class.
+- No test is removed.
+
+**Cost** (instructions:u, op alone = the blend run less the body-only run, best of 3, one
+pinned core). scx: the zzcrr4 harness, test profile with debug assertions off, main and tip
+on one host. pin: the PF4148 figures (release `crf4-pinprobe`), not re-run.
+
+| case | main | tip | pin |
+| --- | --- | --- | --- |
+| square c 0.3 R1 (corner) | 4.8107M | 4.8106M | 519.9M TooLarge |
+| th 45 R1/1.5 on a hump R20 along the flat | 113.100M | 113.102M | 208.4M BlendFailed |
+| th 45 R1/1.5 on a hump R60 along the flat | 83.812M | 83.813M | 203.0M BlendFailed 1001 |
+| th 45 R1/1.5 on a hump R20 along x (curved ends) | 108.018M | 108.018M | 262.8M BlendFailed 1001 |
+| c 0.3 R1 under a dome R20 along x (curved ends) | 62.667M | 62.665M | 2341.4M TooLarge |
+
+The across read reuses the points and enclosures the span already computes, so it adds no
+work. Every case is within 0.003% of main.
+
+retries: none. slow-downs: none (shared cases within 0.003% of main; no added pass).
+sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses every case here).
