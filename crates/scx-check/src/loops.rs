@@ -1046,9 +1046,19 @@ impl Pair<'_, '_> {
     /// is their gap.
     ///
     /// `D` here is the gap along the normal, which on a face sloped across the edges is a
-    /// fraction of the gap across it, so of [`look`]'s readings only those that say the
-    /// pieces do not meet hold as they are: `D` clear of zero, monotone with one strict sign
-    /// at both ends, or bending one way with both ends strictly on the side it bends from.
+    /// fraction of the gap across it. Of [`look`]'s readings, three say only that the
+    /// pieces do not meet in space: `D` clear of zero, monotone with one strict sign at both
+    /// ends, or bending one way with both ends strictly on the side it bends from. They say
+    /// nothing of the face: below the allowance along the normal two edges can cross in the
+    /// face while apart in space, and a crossing whose arms leave the window is then lost,
+    /// the windows beside it reading clear across (review: `y = s x + c x^3 / 6` and
+    /// `y = 0`, `2h` apart along the normal, `an_offset_crossing_in_the_face_is_not_cleared_along_the_normal`).
+    /// So they are taken only where the search frame's window bounds the crossings in the
+    /// face: its `D` has one strict sign at both ends (an even number of crossings, each
+    /// loop no deeper than `across`, which keeps within the allowance), or one end is a
+    /// stop at a shared vertex with `hypot(D over the window, across)` within the end's
+    /// allowance (every crossing's arms back to the vertex keep within it).
+    ///
     /// The two that bound a crossing's depth by `D` (an edge ending within the allowance of
     /// the other; a dip within it) bound nothing in the face, and are taken only with the gap
     /// across the face too: `across`, `D` over the search frame's window, which has the same
@@ -1072,15 +1082,33 @@ impl Pair<'_, '_> {
     /// A crossing deeper than the allowance across the face makes `across` pass it, so
     /// neither reading clears it (`a_double_crossing_on_a_sloped_face_is_not_cleared_along_the_normal`).
     ///
-    /// One unit for each of the two graphs.
+    /// One unit for each of the two graphs, spent only where some reading can hold: the
+    /// search frame's ends one strict sign, or both pieces ending at a shared vertex.
     fn clear_across(
         &self,
         g: Frame,
         (pa, pb): (&Piece, &Piece),
-        across: f64,
+        search: &Window,
         budget: &mut Budget,
     ) -> bool {
         let (a, b) = (self.a, self.b);
+        let across = search.all.mag();
+        // Within `room` in space: `d` along the normal, at most `across` across the face.
+        let within = |d: f64, room: f64| {
+            let far = round_up(round_up(d * d) + round_up(across * across));
+            round_up(round_up(far.sqrt()) * (1.0 + FRAME)) <= room
+        };
+        // The search frame's window bounds the crossings in the face (above).
+        let (sl, sr) = (search.left.0, search.right.0);
+        let even = ((sl.lo > 0.0 && sr.lo > 0.0) || (sl.hi < 0.0 && sr.hi < 0.0))
+            && within(0.0, self.allowed);
+        // Every other reading needs both pieces to end at a vertex their edges share.
+        let ([a0, a1], [b0, b1]) = (pa.ends, pb.ends);
+        let [[j00, j01], [j10, j11]] = self.joint;
+        let joined = (a0 && ((j00 && b0) || (j01 && b1))) || (a1 && ((j10 && b0) || (j11 && b1)));
+        if !(even || joined) {
+            return false;
+        }
         if budget.charge(2).is_err() {
             return false;
         }
@@ -1093,9 +1121,6 @@ impl Pair<'_, '_> {
         let Some(w) = Window::new(&ga, &gb) else {
             return true;
         };
-        if clear(w.all) {
-            return true;
-        }
         // Which end of each edge's piece lies at the window's left or right.
         let end_of = |e: [bool; 2], last: bool| {
             let [first, other] = e;
@@ -1106,24 +1131,31 @@ impl Pair<'_, '_> {
             let [j0, j1] = self.joint;
             end_of(pa.ends, ka) && end_of(pb.ends, kb) && end_of(if ka { j1 } else { j0 }, kb)
         };
-        // Within `room` in space: `d` along the normal, at most `across` across the face.
-        let within = |d: f64, room: f64| {
-            let far = round_up(round_up(d * d) + round_up(across * across));
-            round_up(round_up(far.sqrt()) * (1.0 + FRAME)) <= room
-        };
         let stops =
             |(d, e): (Ivl, bool), left: bool| e && shared(left) && within(d.mag(), self.end);
         let (l, r) = (w.left, w.right);
+        // The frame-free readings hold in the face only where the search frame's window
+        // bounds its crossings (above).
+        let in_face = || {
+            let vertex = |e: bool, left: bool| e && shared(left) && within(w.all.mag(), self.end);
+            even || vertex(l.1, true) || vertex(r.1, false)
+        };
+        if clear(w.all) {
+            return in_face();
+        }
         if clear(w.slope) {
             let same = (l.0.lo > 0.0 && r.0.lo > 0.0) || (l.0.hi < 0.0 && r.0.hi < 0.0);
-            return same || stops(l, true) || stops(r, false);
+            return (same && in_face()) || stops(l, true) || stops(r, false);
         }
         w.bend.filter(|c| clear(*c)).is_some_and(|c| {
             // Bends up: look at it upside down where it bends down.
             let flip = |(d, e): (Ivl, bool)| if c.lo > 0.0 { (d, e) } else { (-d, e) };
             let (l, r, all) = (flip(l), flip(r), if c.lo > 0.0 { w.all } else { -w.all });
             let (below_l, below_r) = (l.0.hi < 0.0, r.0.hi < 0.0);
-            if (below_r && (below_l || stops(l, true))) || (below_l && stops(r, false)) {
+            if (below_l && below_r && in_face())
+                || (below_r && stops(l, true))
+                || (below_l && stops(r, false))
+            {
                 return true;
             }
             let (stop_l, stop_r) = (stops(l, true), stops(r, false));
@@ -1243,7 +1275,7 @@ impl Pair<'_, '_> {
                     // is taken, never a crossing).
                     Look::Cut
                         if (ga.z - gb.z).mid().abs() > w.all.mag()
-                            && self.clear_across(f.across(), (&pa, &pb), w.all.mag(), budget) =>
+                            && self.clear_across(f.across(), (&pa, &pb), &w, budget) =>
                     {
                         continue;
                     }

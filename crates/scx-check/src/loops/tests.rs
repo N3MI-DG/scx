@@ -611,53 +611,92 @@ fn a_double_crossing_on_a_sloped_face_is_not_cleared_along_the_normal() {
         }
         let x = (0.1 - xa) / 2.0;
         let up = Vec3::new(-(2.0 * q * x + c * (k * x * x - dip)), -(c * (x + l)), 1.0);
-        let mut d = Draft::new();
-        let v = d
-            .add_vertex(VertexRecord::new(Point3::new(9.0, 0.0, 0.0)))
-            .unwrap();
-        let w = d
-            .add_vertex(VertexRecord::new(Point3::new(-9.0, 0.0, 0.0)))
-            .unwrap();
-        let e = d.add_edge_pending([v, v]).unwrap();
-        let f = d.add_edge_pending([w, w]).unwrap();
-        let uv: &'static Curve2 = Box::leak(Box::new(Curve2::Line(
-            Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
-        )));
-        let bound = |id, end, curve: &'static Curve| Bound {
-            id,
-            curve,
-            spans: Rc::new(Spans::new(curve, 0.0, 1.0)),
-            uv: vec![(0, uv)],
-            lo: 0.0,
-            hi: 1.0,
-            ends: [end, end],
-            bx: Curve::enclose_over(curve, 0.0, 1.0),
-            reach: 1e-5,
-            stated: 1e-5,
-            smooth: smooth(curve, 0.0, 1.0),
-            stops: [false; 2],
-        };
-        let (a, b) = (
-            bound(e, v, Box::leak(Box::new(a))),
-            bound(f, w, Box::leak(Box::new(b))),
-        );
-        let surface = Surface::Plane(Plane::new(
-            Placed::new(Point3::new(0.0, 0.0, 0.0), up, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
-        ));
-        let pair = Pair {
-            surface: &surface,
-            a: &a,
-            b: &b,
-            joint: FREE,
-            allowed: 2e-5,
-            same: 1e-5,
-            end: 2e-5,
-            slack: Some(2e-5),
-        };
-        let (found, open) = pair.search(&(a.whole(), b.whole()), &mut Budget::new(1 << 24));
+        let (found, open) = on_a_plane(a, b, up);
         assert!(
             !found.is_empty() || open.is_some(),
             "a dip of {dip} was cleared"
         );
     }
+}
+
+/// Two edges `a`, `b` over `[0, 1]` of the plane face through the origin with normal `up`,
+/// ending at vertices of their own, searched as a pair reaching the zone 1e-5 each (allowance
+/// 2e-5): the crossings found and what is left open.
+fn on_a_plane(a: Curve, b: Curve, up: Vec3) -> Told {
+    let mut d = Draft::new();
+    let v = d
+        .add_vertex(VertexRecord::new(Point3::new(9.0, 0.0, 0.0)))
+        .unwrap();
+    let w = d
+        .add_vertex(VertexRecord::new(Point3::new(-9.0, 0.0, 0.0)))
+        .unwrap();
+    let e = d.add_edge_pending([v, v]).unwrap();
+    let f = d.add_edge_pending([w, w]).unwrap();
+    let uv: &'static Curve2 = Box::leak(Box::new(Curve2::Line(
+        Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
+    )));
+    let bound = |id, end, curve: &'static Curve| Bound {
+        id,
+        curve,
+        spans: Rc::new(Spans::new(curve, 0.0, 1.0)),
+        uv: vec![(0, uv)],
+        lo: 0.0,
+        hi: 1.0,
+        ends: [end, end],
+        bx: Curve::enclose_over(curve, 0.0, 1.0),
+        reach: 1e-5,
+        stated: 1e-5,
+        smooth: smooth(curve, 0.0, 1.0),
+        stops: [false; 2],
+    };
+    let (a, b) = (
+        bound(e, v, Box::leak(Box::new(a))),
+        bound(f, w, Box::leak(Box::new(b))),
+    );
+    let surface = Surface::Plane(Plane::new(
+        Placed::new(Point3::new(0.0, 0.0, 0.0), up, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    ));
+    let pair = Pair {
+        surface: &surface,
+        a: &a,
+        b: &b,
+        joint: FREE,
+        allowed: 2e-5,
+        same: 1e-5,
+        end: 2e-5,
+        slack: Some(2e-5),
+    };
+    pair.search(&(a.whole(), b.whole()), &mut Budget::new(1 << 24))
+}
+
+/// Row `PF3541`, the reading along the normal (review 3): on the plane `z = 0`, `a` =
+/// `(x, s x + c x^3 / 6, h)` and `b` = `(x, 0, -h)` cross once in the face, at `x = 0`, and
+/// part monotonically past the allowance across it at both arms' ends, while in space they
+/// keep `2h` (under the allowance) apart along the normal. Read along the normal they never
+/// meet, so that reading alone would drop the windows round the crossing, and the windows
+/// beside them read clear across: the crossing must be found or left open, never cleared
+/// (the reviewed tip cleared 125 of these 480).
+#[test]
+fn an_offset_crossing_in_the_face_is_not_cleared_along_the_normal() {
+    let mut cleared = Vec::new();
+    for s in [1e-5, 3e-5, 1e-4, 3e-4, 1e-3, 3e-3] {
+        for c in [0.1, 0.3, 1.0, 3.0, 10.0] {
+            for h in [1e-6, 3e-6, 6e-6, 9e-6] {
+                for (fa, fb) in [(0.37, 0.61), (0.5, 0.5), (0.41, 0.29), (0.3, 0.7)] {
+                    let x = [0.0, 1.0, 0.0, 0.0, 0.0];
+                    let a = quartic(
+                        [x, [0.0, s, 0.0, c / 6.0, 0.0], [h, 0.0, 0.0, 0.0, 0.0]],
+                        -fa,
+                        1.0 - fa,
+                    );
+                    let b = quartic([x, [0.0; 5], [-h, 0.0, 0.0, 0.0, 0.0]], -fb, 1.0 - fb);
+                    let (found, open) = on_a_plane(a, b, Vec3::new(0.0, 0.0, 1.0));
+                    if found.is_empty() && open.is_none() {
+                        cleared.push((s, c, h, fa, fb));
+                    }
+                }
+            }
+        }
+    }
+    assert!(cleared.is_empty(), "{} cleared: {cleared:?}", cleared.len());
 }

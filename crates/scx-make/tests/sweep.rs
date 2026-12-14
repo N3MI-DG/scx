@@ -22,7 +22,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
-use scx_brep::{Brep, Document, EdgeShape, FaceId, FaceSide};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, FaceSide};
 use scx_curve::Curve;
 use scx_make::{
     LawFault, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Unsupported, Wall,
@@ -2181,6 +2181,79 @@ fn assert_full(b: &Brep, what: &str) {
         scx_check::check(b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
     assert!(found.list.is_empty(), "{what}: {:?}", found.list);
     assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+}
+
+/// scx's Full check finds nothing and leaves undecided at most one thing: the spindle wall's
+/// own start and end meridians crossing (`LoopsCross`, for precision or, a hair off the half
+/// turn, its budget spent). That is a half turn past a lone bend's axis in a frame far from
+/// the origin, whose two meridians leave the pole in one plane a hair apart (PF3541, widened
+/// 12-13; read along the wall's normal they are clear in space, but that reading is taken
+/// only where the frame across the face bounds the crossings there, and across it their gap
+/// is zero to rounding). Read from the build: the face is a surface of revolution; the two
+/// edges are distinct curves with the same two ends (the poles, each also the vertex of one of the
+/// face's collapsed edges), each bounding that face and one plane cap, the two caps two.
+fn assert_full_but_pf3541(b: &Brep, what: &str) {
+    let found =
+        scx_check::check(b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+    assert!(found.undecided.len() <= 1, "{what}: {:?}", found.undecided);
+    for u in &found.undecided {
+        let scx_check::Undecided::LoopsCross {
+            face,
+            a,
+            b: other,
+            why: scx_check::Why::Precision | scx_check::Why::Exhausted,
+            ..
+        } = u
+        else {
+            panic!("{what}: {u:?}");
+        };
+        assert!(
+            meridians_of_a_spindle_wall(b, *face, [*a, *other]),
+            "{what}: {u:?}"
+        );
+    }
+}
+
+/// Whether `edges` are the start and end meridians of the surface of revolution `face`
+/// ([`assert_full_but_pf3541`]).
+fn meridians_of_a_spindle_wall(b: &Brep, face: FaceId, edges: [EdgeId; 2]) -> bool {
+    let Some(f) = b.face(face) else {
+        return false;
+    };
+    let revolution = matches!(f.surface(), Surface::Procedural(p)
+        if matches!(p.definition(), scx_surface::Definition::Revolution(_)));
+    // the vertices of the face's collapsed edges: its poles
+    let poles: Vec<_> = f
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(scx_brep::Use::edge)
+        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+        .map(|e| e.start().id())
+        .collect();
+    let mut caps = Vec::new();
+    for id in edges {
+        let Some(e) = b.edge(id) else {
+            return false;
+        };
+        let ends = [e.start().id(), e.end().id()];
+        let faces: Vec<FaceId> = e.fins().map(|fin| fin.face).collect();
+        let cap = faces.iter().copied().find(|&g| g != face);
+        let on_plane = cap
+            .and_then(|g| b.face(g))
+            .is_some_and(|g| matches!(g.surface(), Surface::Plane(_)));
+        if !(matches!(e.shape(), EdgeShape::Curve { .. })
+            && ends.iter().all(|v| poles.contains(v))
+            && ends[0] != ends[1]
+            && faces.len() == 2
+            && faces.contains(&face)
+            && on_plane)
+        {
+            return false;
+        }
+        caps.push(cap);
+    }
+    revolution && edges[0] != edges[1] && caps[0] != caps[1]
 }
 
 /// Both caps named, each a set of plane faces of the body, no face in both.
@@ -4513,9 +4586,10 @@ fn a_turning_vertex_records_its_reach_over_the_inner_circle() {
     // torus) builds exact, as main did in the far frame; in frames 0 and 1 it is no worse
     // than main's Defect(Winds) there. Crossing the axis by 1e-10 has its lens cut off and
     // the rest swept exact (PF3400: the spindle torus's outer arc, no longer the horn torus
-    // snapped by `e / 2`). Full decides every frame clean (PF3541: in the far frame the
-    // wall's two meridians leave the pole in one plane, and in the moved frame the horn
-    // wall's two rims leave the axis tangent, each read along the wall's normal).
+    // snapped by `e / 2`). Full decides frames 0 and 1 clean (PF3541: in the moved frame the
+    // horn wall's two rims leave the axis tangent, read along the wall's normal); in the far
+    // frame the spindle wall's two meridians leave the pole in one plane through the normal,
+    // a `LoopsCross` left undecided (PF3541, still open there).
     let moved = Frame::new(
         p3(3.0, -1.0, 2.0),
         Vec3::new(1.0, 2.0, 3.0),
@@ -4527,7 +4601,11 @@ fn a_turning_vertex_records_its_reach_over_the_inner_circle() {
             let what = format!("frame {k}, half turn R100 r5 past by {e:e}");
             match touching_sized_in(frame, [100.0, 5.0], e, PI) {
                 Ok(b) => {
-                    assert_full(&b, &what);
+                    if k == 2 && e > 1e-12 {
+                        assert_full_but_pf3541(&b, &what);
+                    } else {
+                        assert_full(&b, &what);
+                    }
                     let v = measure_to(&b, 1e-13).unwrap().volume;
                     let want = PI * PI * 25.0 * (5.0 - e);
                     // the horn torus's snap moves the tube by `e / 2` (to 1e-14 past); past by
@@ -4725,9 +4803,8 @@ fn assert_warned_per_record(b: &Brep, warnings: &[scx_brep::op::Warning], what: 
 /// gave `Defect(Pcurve(NeedsFit))` from 5e-6. The swept volume is the truth less the
 /// lens's: Pappus over the circle with the lens counted once, `angle (pi r^2 (r - e) + 2 M)`
 /// to a half turn and `angle pi r^2 (r - e) + (angle + pi) M` past it (`M` the lens's moment
-/// about the axis), within the records' bound. Plain and far frames, each Full clean (a half
-/// turn in the far frame left its spindle wall's `LoopsCross` undecided for precision before
-/// PF3541).
+/// about the axis), within the records' bound. Plain and far frames; a half turn in the far
+/// frame leaves its spindle wall's `LoopsCross` undecided, no finding (PF3541).
 #[test]
 fn a_circle_past_a_lone_bend_s_axis_under_the_zone_is_removed_with_a_warning() {
     let far = Frame::new(
@@ -4753,9 +4830,14 @@ fn assert_past_the_axis(frame: &Frame, k: usize, [big, r]: [f64; 2], e: f64, ang
     let what = format!("frame {k}, bend {angle} R{big} r{r} past by {e:e}");
     let made =
         touching_made_in(frame, [big, r], e, angle).unwrap_or_else(|x| panic!("{what}: {x:?}"));
-    // a half turn in the far frame too (PF3541: its spindle wall's meridians are read along
-    // the wall's normal)
-    assert_full(&made.body, &what);
+    // the half turn in the far frame leaves its spindle wall's `LoopsCross` undecided (PF3541:
+    // read along the wall's normal, the meridians lie in one plane through it, so the frame
+    // across the face cannot bound their crossings there)
+    if k == 1 && (angle - PI).abs() < 1e-3 {
+        assert_full_but_pf3541(&made.body, &what);
+    } else {
+        assert_full(&made.body, &what);
+    }
     assert_removed_as_warned(&made, &what);
     let bound: f64 = made.body.removed().iter().map(|r| r.bound).sum();
     let v = measure_to(&made.body, 1e-13).unwrap().volume;
@@ -4843,8 +4925,8 @@ fn past_axis_truth(r: f64, e: f64, angle: f64) -> f64 {
 /// the circle cut along the axis (PF3400), so they meet only along it. Past by 9e-6 and
 /// 9.99e-6 (under the zone 1e-5), a half turn and a turn a hair either side of it (`pi -+
 /// 1e-6`, the caps a hair off coplanar), plain and far frames, three sizes: built, Full clean
-/// (since PF3541 the far half turns too), warned, the volume within the records' bound of the
-/// truth.
+/// (the far half turns leave the spindle wall's `LoopsCross` undecided at most, PF3541),
+/// warned, the volume within the records' bound of the truth.
 #[test]
 fn a_half_turn_past_the_axis_near_the_zone_has_caps_meeting_only_at_it() {
     let far = Frame::new(
@@ -6244,11 +6326,13 @@ fn a_circle_past_a_lone_bend_s_axis_either_side_of_the_zone() {
 /// (`pi -+ 1e-6`) in the far frame, past the axis by 1e-10 to 1e-7, four sizes: the lens cut
 /// off and the rest swept exact, as `a_circle_past_a_lone_bend_s_axis_either_side_of_the_zone`
 /// (main swept the horn torus `e / 2` off). The spindle wall's start and end meridians leave
-/// its pole in one plane about `2 sqrt(2 e / r)` apart, along the wall's normal there; the
-/// Full check left them undecided (`LoopsCross`, for precision or its budget spent) until
-/// PF3541 read them along that normal: Full clean.
+/// its pole in one plane through the wall's normal about `2 sqrt(2 e / r)` apart, which the
+/// Full check leaves undecided (`LoopsCross`, for precision or its budget spent): that one
+/// entry is allowed, nothing else (PF3541: read along the normal they are clear in space,
+/// but the frame across the face, its gap there zero to rounding, cannot bound crossings in
+/// the face).
 #[test]
-fn a_half_turn_far_from_the_origin_past_the_axis_checks_clean() {
+fn a_half_turn_far_from_the_origin_past_the_axis_leaves_only_pf3541_open() {
     let far = Frame::new(
         p3(137.0, 251.0, -93.0),
         Vec3::new(-0.3, 0.7, 0.2),
