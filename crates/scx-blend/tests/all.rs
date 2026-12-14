@@ -10,6 +10,7 @@ mod arm_foot_corner;
 mod ball_regular;
 mod ball_wider;
 mod band_cut;
+mod band_strip;
 mod bands_cross;
 mod bands_past_end;
 mod bands_rolled_off;
