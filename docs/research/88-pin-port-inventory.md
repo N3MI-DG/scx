@@ -118944,6 +118944,64 @@ retries: none (the pick is decided once, from closed forms). slow-downs: the 12 
 that refused `Ambiguous` now refuse `PatchIntersectsFace` at +0.11M (+33%); nothing else
 measurable. sampled: none. pin-shape: none. solidcore bugs: none new.
 
+## PF4222 as built (12-06, area-tangent-join-1): two cones tangent along a shared generator, in closed form
+
+A rectangle swept along arcs in a row, each a bend it reaches past the axis of, is swept bend by bend by its sides
+(scx-make `bent`) and consecutive bends' sides united (`cornered::unite`). A profile line sweeps a cone about each
+bend's axis; at the joint both cones hold that line as a generator, and both axes lie in the profile's plane, so the
+cones are tangent all along it. Miller-Goldman (`analytic::quadric`) answers General for such a pair, so the union
+traced it and refused CornerJoin Cone/Cone: Uncertified in the drawing frame, Unresolved in the moved one (PF4203).
+The pin traces the pair too (its quadric intersector solves cones only on parallel axes) and builds it.
+
+New `scx-ssi::analytic::tangent_cones`, tried for Cone/Cone after `common_apex` and Miller-Goldman:
+- the class: `a`'s generator nearest the line of the apexes, `n` its normal there; the ideal `b'` has its apex on that
+  generator and its axis `+- (cos alpha_b d +- sin alpha_b n)` nearest `b`'s. Turning `b` onto that axis about its
+  apex and sliding the apex onto the generator moves no point of `b`'s extent by more than `turn * far + shift`; the
+  pair is the class when that is within the tolerance less the rounding (Miller-Goldman's move test);
+- the rest: the quartic holds the generator twice, so the rest is a conic, in closed form from the pencil of planes
+  through the generator (Levin): `P(t) = A + s N(t) / D(t)`, `D` quadratic, meeting the generator at
+  `A + s sigma d / (|k_a| Q)`;
+- the answer: the generator, `Tangent`, clipped to both extents; where the rest also has pieces inside both extents
+  (`generator::rest_spans`, now over a denominator polynomial and a degree: quadratic here, cubic and bit-for-bit
+  unchanged for the cone/cylinder rest of PF1996), `a`'s section by the rest's plane (`section::cone`), `Transversal`,
+  cut at the point where it meets the generator. Anything else stays General (traced as before).
+
+Results (sweep, Full check, volume to 1e-9 relative; pin 22ba5d37ce through SolidCraft's kernel sweep, one call per
+process):
+- fuzz family 1 seed 5 case 79: main refused CornerJoin Uncertified (drawing) / Unresolved (moved); tip builds 31
+  faces, 120.3797538629 in both frames, Solid, no findings, none undecided. Pin: 120.37975386294, 31 faces, both.
+- fuzz family 1 seed 4 case 188 (three bends; a joint's rest crosses inside both extents): main refused Uncertified
+  in both frames; tip builds 28 faces, 743.5502751802 in both frames, Solid, no findings (1 undecided drawn, 0 moved).
+  Pin: 743.5502751802, 28 faces drawn; moved it refuses ("SMLib sweep corner ... topology::brep::p6: no radial").
+- fuzz family 1 seed 6 case 214 (PF4127's split halves): unchanged, 14 faces, 1056.9156093873; the Full check's
+  undecided count falls from 2 to 0 in both frames.
+
+Costs (sweep op alone: run minus load-only, instructions:u, best of 3 on one core; scx in the dev/test profile with
+debug assertions off, main at 284c32fa63; the pin's release probe, one call per
+process):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| s5 k79, drawing | 5.405G, refused | 0.216G, built (-96%) | 7.360G, built |
+| s5 k79, moved | 28.247G, refused | 0.221G, built (-99%) | 8.611G, built |
+| s4 k188, drawing | 0.735G, refused | 0.248G, built (-66%) | 5.934G, built |
+| s4 k188, moved | 2.696G, refused | 0.242G, built (-91%) | 6.638G, refused |
+| s6 k214, drawing / moved | 11.110M / 10.710M | 11.107M / 10.711M (-0.03% / +0.003%) | not run |
+
+Tests:
+- scx-ssi `analytic::tangent_cones::tests`: `the_rest_lies_on_both_cones` (the closed-form rest on both cones to
+  1e-9 at sampled `t`); `arcs_in_a_row_touch_along_the_profile_line` (the generator alone, `Tangent`, clipped to
+  the line's extent; a lean of 1e-4 rad leaves the class); `arcs_in_a_row_wider_cross_along_their_rest_too` (the
+  generator split at the rest's meeting point plus the rest's arcs, `Transversal`, every point on both cones to 1e-9;
+  before: General, traced).
+- scx-make `sweep_tangent_bends`: both cases build in both frames at the pin's volume and face count, Solid, no
+  findings.
+- No pin test (the pin has no closed form for the pair). No test removed or re-expected.
+
+retries: none. slow-downs: none (the class test is a few dot products after Miller-Goldman for Cone/Cone pairs
+Miller-Goldman leaves General; s6 k214 moves under 0.03%). sampled: none (the rest is exact, its spans isolated by
+Bernstein roots as the cone/cylinder rest's are). pin-shape: none. solidcore bugs: none added. The pin refuses s4 k188
+in the moved frame ("no radial") while building it drawn; a refusal, so not a docs/12 entry by its rules.
 ## PF4202 as built (12-14, area-fin-tie-1): a section piece that starts on a rim edge and turns off it stays a section
 
 PF4177's census left U15 (the D on unequal legs 1 and 5), bar 400 refused, plain and mirrored (8 + 8 forward starts, `NonManifold{Edge}`). The triangle `[-w, 0], [w, 0], [0, 1.5]` at w = 400 has base corners 0.00375 rad sharp. The long leg's slanted side crosses the short leg's end plane in a line. That line starts on the short leg's base edge, at the long leg's corner, and leaves the edge at 0.00375 rad. At the short leg's base vertex 1.3e-3 along, it is only 4.7e-6 off the edge, under the resolution. The merge holds the line's first piece on the edge at both ends, and `judge`'s `line_on_line` branch (PF990) read the piece as the edge. The edge then bounded four fins: the end plane, the short leg's base on both sides (the long leg's base lies on it), and the long leg's side. The side leaves the edge in the base's own direction, because the two planes differ by a turn about the normal to the edge, so `Draft::radial_order` answered `Tied`.
