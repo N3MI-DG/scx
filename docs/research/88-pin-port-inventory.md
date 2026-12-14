@@ -119011,3 +119011,37 @@ fails the check".
 `a_new_failure_or_a_mended_known_one_fails_the_suite` still cover the list).
 
 retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF4238 as built (12-14, area-sample-859a-8): the room check's per-face reads kept with the intersector's cells
+
+Follows "PF3955 as built (12-14, sample-859a-7 slice 5)". Its three next cuts on pt-859a under Sample, each a read of one face that the general intersector made again for every pair the face is in:
+
+- **(a) Bernstein nets** (`scx-ssi` `pieces.rs`, `SideCells::nets`). The field-sign proof (`field::apart`, from `Candidates::prove`) made the rational Bernstein net of the other side's piece (`Net::of` -> `Surface::to_nurbs` -> `restrict`) for every pair. For a piece that is a whole cell (`Piece::whole`, the index in its side's `SideCells`) the net is now made at the first proof that reads the cell and kept with the cell, so `KeptCells` keeps it for the face's later pairs on the same surface over the same extent in the same frame. `field::apart` takes the net instead of the surface and uv. Halved pieces still make theirs.
+- **(b) Boundary planes** (`plane.rs`). The net cut to the clip (`plane::cut`) is kept in the same store (`CellStore::cuts`, keyed as the cells), and with it each side's rim plane and how the patch stands on it (`Cut::own`, `Patch::own`). The other patch's stand on a plane is still read per pair, but its pass now ends at the first point of the patch on the plane's own side (`Patch::stand`'s `facing`): such a stand was dropped after its full pass before (`sb.sign == sa.sign`), so the answer is the same.
+- **Range forms** (`SideCells::alongs`, found in the profile after (a)): a whole cell's `along_form(...).single()` (none for an analytic kind, worked out and dropped each time) is kept with the cell too.
+
+All are caches of reads that depend only on the surface, the extent (or the cell) and the frame, kept in the store that already keeps the cells, so the answer, the work charged and where a budget cut falls are those of a fresh read, in every mode; the early end of `stand` returns `None` exactly where the old pass's result was dropped. Nothing sampled, no fork, no Owed tag.
+
+Why less than the slice 5 estimate: the store keys a moved surface by its frame (`local::Local::of`, from the pair's joint box), and on pt-859a many of a face's pairs are asked in different frames, so about half of the nets and a third of the cuts are still made again (profile: `Net::of` 2.65% -> 1.28%, `plane::cut` 1.26% -> `kept_cut` 0.89%). Sharing across frames would need a net moved exactly, which a translation in `f64` is not.
+
+**(c) not built.** The 76 stalled pairs are discarded by the room check, but their cost is the intersector's survey (`Candidates::new_kept`, `leaf_seeds`; the march itself is 0.4% of the op), which runs before the march and is the only proof scx has that a pair cannot meet. No cheaper sound reason that such a pair cannot cross was found: the room check would need a contact reading of the pair (both faces tangent along a shared rim, say) proved before the survey, which is new design beyond the pin (the pin has no room check). Not built; no cap added.
+
+Tests: `scx-ssi` `general::tests::kept_cells_keep_the_nets_and_range_forms_as_made_afresh` (a NURBS sphere against a plane and `tpipe`, three asks on one store: the pairs and the work of a call that keeps nothing, and every kept net and range form equal to one made afresh), `general::tests::plane::kept_cuts_give_the_answer_of_cuts_made_afresh` (two bands cut by a halving clip, three asks in each order on one store: `boundary_plane`'s answer as without a store, one cut kept per band). No test removed.
+
+Costs (op instructions:u, one core, release difftest build; main = 4edc38b9d0; one run each, pt-6c56 and pt-bbc2 Sample best of 3 on both sides; pin as in slice 5):
+
+| case | Prove main -> branch | Defer main -> branch | Sample main -> branch | pin on / off |
+|---|---|---|---|---|
+| pt-859a | 326.74 -> 322.88G | 107.17 -> 106.11G | 42.16 -> 40.82G | 285.0 / 34.5G (pin refuses) |
+| pt-a424 | 4.42 -> 4.42G | 3.58 -> 3.58G | 1.18 -> 1.18G | 4.59 / 3.16G |
+| pt-6c56 | 21.02 -> 20.98G | 16.22 -> 16.23G | 5.87 -> 5.87G | 17.90 / 2.99G |
+| pt-bbc2 | 54.00 -> 53.94G | 49.14 -> 49.14G | 19.37 -> 19.37G | 20.81 / 5.65G |
+| pt-2ed1 | 27.46 -> 27.46G | 27.46 -> 27.46G | 1.09 -> 1.09G | 0.95G (pin refuses) |
+| pt-c968 | 219.49 -> 219.49G | 219.49 -> 219.49G | 0.75 -> 0.75G | 0.89G (pin refuses) |
+| pt-13a2 | 170.10 -> 170.10G | 170.10 -> 170.20G | 0.10 -> 0.10G | (pin refuses) |
+
+One-run differences of 0.06% (pt-6c56 Defer, pt-13a2 Defer) are run-to-run noise of the probe: single runs of pt-6c56 and pt-bbc2 Sample read 5.87 -> 5.89G and 19.31 -> 19.41G, and best of 3 equal on both sides. By step on pt-859a Sample: nets and cuts kept 42.16 -> 41.26G, own stands kept and the facing stand ended early 40.91G, range forms kept 40.82G. Over 1.5x the pin (certify on) as on main: pt-bbc2 Prove and Defer; none is made worse.
+
+Census (fillets, fillets pin_tests, bt, rig and blend replay under Prove, Defer and Sample, every count line, main vs branch): all 15 count files identical. Under Sample, main and the branch stop at the same `checks::KNOWN` assert (1207-fillet-bar-top-edge-after-boss-arc-round#3 no longer fails its check); that assert comes after the counts are written, and it is not from this row.
+
+Check lines: retries: none. slow-downs: none (every case equal or cheaper, table above). sampled: none. pin-shape: none. solidcore bugs: none.

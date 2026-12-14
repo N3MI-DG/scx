@@ -891,7 +891,8 @@ fn traced_here(
     // those rims, when the proof of the pin's boundary plane test closes (row PF693): the
     // route is taken from the nets, before the survey, as the pin asks it first.
     let tol = coincident(res, acc[0], acc[1]).mm();
-    if let Some(t) = plane::boundary_plane([a, b], [ae, be], tol, swap, budget, stop)? {
+    let planes = keep.as_mut().map(|(st, ids)| (&mut **st, *ids));
+    if let Some(t) = plane::boundary_plane([a, b], [ae, be], tol, swap, planes, budget, stop)? {
         return Ok(t);
     }
     let survey = Survey::new_kept(
