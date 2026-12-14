@@ -119991,3 +119991,28 @@ Phase 2 sample port, tessellation family (coord's ph2-tess list). The pin draws 
 **Tests.** scx-tess `nurbs.rs` `curve_samples_under_sample_bisect_a_nurbs_edge_and_say_so` (lofted fuselage at two specs and the bumped block: NURBS edges owe SampledEdgeChord, points on the curve in order, closed edges at least four segments, the curve read 32 times per segment stays within the chord; other kinds and Defer equal Prove bit for bit). The pin's `curve_points` tests: `a_curves_points_stay_within_the_tolerance_and_end_on_its_ends` and the closed-curve four-segment start are covered by this test and PF2886's; `a_straight_spline_is_one_chord_and_a_bad_interval_is_refused` and the closed periodic B-spline test stay not portable until a free-curve entry exists (PF3497; test-gaps line from PF2886). Removed: none.
 
 - retries: none. slow-downs: none (Prove/Defer paths unchanged; Sample is new and faster). sampled: `scx-tess/src/edge.rs` `sample_edge_curve` -> `bisected`, Owed::SampledEdgeChord (202), pending (the Prove arm is the existing proved count; a fork is PF3773). pin-shape: none. solidcore bugs: none.
+
+## PF4260 as built (12-14, area-sheet-thread-1-1): a crossing another point holds is not recorded on the anchor
+
+**Regression.** SolidCraft's modelled M5 thread in a 4.2 mm hole through a 2.5 mm sheet built at gate 840 and was refused at gate 866 by the check (`VerticesWithinCoincidence`, two vertices `4.5766e-5` apart against `4.5831e-5` allowed). Bisected over the first-parent merges to the CST3 merge, and within it to PF4150's commit (`points::merge` records `crossed` on an anchored point).
+
+**Cause.** The sheet's hole rim on the top face is two arcs meeting at a valence-2 vertex at angle 0. The groove (the thread's trapezoid swept about the hole's axis) has its upper flank pass through that vertex and cross the rim again `4.58e-5` along it, at the helix's grazing angle. The arc going on from the vertex finds that crossing at its own place, and a vertex is made there. The arc ending at the vertex also reads it, clamped at its end, so its contact merges into the vertex's point with the true crossing as a placed point `4.58e-5` away. PF4150 recorded that distance as the vertex's `crossed`, the vertex's record became `4.58e-5`, and its coincidence then held the second vertex. These are two distinct vertices, not one that should merge: before PF4150 the same topology (10 faces, 25 edges, 17 vertices) checked Full clean, and the only difference at 866 is the first vertex's record.
+
+**Fix (`points::merge`).** `crossed` is computed after all points are merged. A placed crossing past the anchor's coincidence is recorded only if no other point of the result holds it (within that point's gap or the zone's coincidence). PF4150's case (a crossing dropped with its edge and found nowhere else) still records. The other points are only asked for crossings already past the coincidence, so the added work is limited to the points PF4150 records on.
+
+**Pin.** SolidCraft on the pin (22ba5d37ce) builds the modelled thread (23 faces, 63 edges, 42 vertices, volume 14959.8026). With the fix, scx builds it again: 10 faces, 25 edges, 17 vertices, volume 14959.80262 (the pin's to the digits it gives).
+
+**Tests.** scx-make `tests/thread_at_hole_seam.rs`: `the_groove_crossing_the_split_rim_keeps_two_vertices` (the sheet with the rim split as SolidCraft's hole splits it and at its half, under Prove and Sample, cut by the groove made with `scx_make::screw`; Full clean, two vertices at the seam `4.58e-5` apart, each recorded under `1e-5`). On main both Prove cases are refused as SolidCraft's was; both Sample cases build. No test removed.
+
+**Costs:** instructions:u, least of 3 processes, one pinned core, release profile without debug assertions, on the SolidCraft boolean's two operands (read from their records). The op is the boolean alone (run less read-only run).
+
+| | main | fix |
+|---|---|---|
+| boolean | 7478541239 (built; Full check refuses) | 7479766929 (+0.016%; Full clean) |
+| boolean + Feature and Full checks | 28976695275 | 29554412624 (the check runs to the end of a clean body) |
+
+The pin cannot read scx records, so its op cost on these operands is not measured here; SolidCraft on the pin builds the same command.
+
+- retries: none. slow-downs: boolean +0.016% on the repro (measured); the added pass runs only for points PF4150 records on. sampled: none. pin-shape: none. solidcore bugs: none.
+- Other checks: scx-boolean 1384 tests pass; clippy scx-boolean scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
+
