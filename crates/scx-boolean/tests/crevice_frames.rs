@@ -306,3 +306,60 @@ fn a_pin_and_its_beside_block_united_last_close_both_crevices_in_every_frame() {
         assert!(hi - lo <= 1e-9, "{name}: {vols:?}");
     }
 }
+
+/// Two cylinders standing side by side, touching along a line (`p1` of radius 1.5 and `p2`
+/// of radius 1), and a block `B` whose bottom face stands `g` (+-5e-6, half the zone) off
+/// `p2`'s side and cuts into `p1` (PF3558). `p2` is joined to the rest by its lines only, so
+/// by the sole-link rule every order is two solids with the lines' four-fin edges, nothing
+/// removed, and the exact volume. Main refused five orders at `g` 5e-6 and three at -5e-6 in
+/// the far frame (`Unsupported(Pcurve)`): `p2`'s line, the tolerance itself under the block's
+/// face, read within it at every sample but off it from its lifted projection, which the
+/// pcurve writer sent to a spline fit that could not come within the tolerance.
+#[test]
+fn two_touching_cylinders_under_a_block_keep_their_lines_far_off() {
+    let seg = |r: f64, d: f64| r * r * scx_num::fmath::acos(d / r) - d * (r * r - d * d).sqrt();
+    let axis = [("axis", Turned::axis())];
+    let frames = turned();
+    for (name, t) in axis.iter().chain(frames.iter()) {
+        for g in [5e-6, -5e-6] {
+            let want =
+                2.0 * core::f64::consts::PI * (1.5 * 1.5 + 1.0) + 24.0 - 2.0 * seg(1.5, 1.0 + g);
+            let p1 = t.cylinder([-0.5, 0.0, 0.0], 1.5, 2.0);
+            let p2 = t.cylinder([2.0, 0.0, 0.0], 1.0, 2.0);
+            let b = t.block([-2.5, 1.0 + g, 0.0], [6.0, 2.0, 2.0]);
+            let pair = union(&p1, &p2, name);
+            let all = {
+                let doc = Document::default();
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                boolean_all(&b, &[&p1, &p2], BooleanOp::Union, &mut cx)
+                    .unwrap_or_else(|e| panic!("{name} g {g:e} all: {e:?}"))
+                    .body
+            };
+            for (what, body) in [
+                ("(p1 u p2) u B", union(&pair, &b, name)),
+                ("B u (p1 u p2)", union(&b, &pair, name)),
+                ("(p1 u B) u p2", in_turn(&[&p1, &b, &p2], name)),
+                ("(p2 u B) u p1", in_turn(&[&p2, &b, &p1], name)),
+                ("boolean_all(B; p1, p2)", all),
+            ] {
+                let what = format!("{name} g {g:e} {what}");
+                assert_eq!(solids(&body), 2, "{what}");
+                assert_eq!(
+                    body.edges().filter(|e| e.fins().len() == 4).count(),
+                    2,
+                    "{what}"
+                );
+                assert!(body.removed().is_empty(), "{what}");
+                contract(&body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let full = contract(&body, Contacts::Refused).unwrap_err();
+                assert!(full.contains("NonManifoldEdge"), "{what}: {full}");
+                let got = volume(&body);
+                assert!(
+                    (got - want).abs() <= 1e-9 * want,
+                    "{what}: {got} against {want}"
+                );
+            }
+        }
+    }
+}

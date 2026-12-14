@@ -4911,6 +4911,16 @@ fn past_tangent_seam(
         if m.abs() > tol && o.abs() > l.bound() + tol && (m > 0.0) != (o > 0.0))))
 }
 
+/// Bisections of a stretch of the rail: to the spine's rounding from any start.
+const BISECTIONS: u32 = 60;
+
+/// Samples of the rail's distance from a side edge past an end's section, before the golden
+/// section refines the least.
+const TOUCH_SAMPLES: usize = 32;
+
+/// The golden section's ratio, for the least distance to the side edge.
+const PHI: f64 = 0.618_033_988_749_894_8;
+
 /// The pin's second test of `leaves_past_an_end` (`beyond_end_section`,
 /// `fillet_solver/p5/rails_fit.rs`) and the End's rail vertex after it (`calc_rail_int_edgeuse`,
 /// `fillet_geom/p2.rs`): where leave `l` of `run`'s rail lies on or beyond the cross section
@@ -4927,20 +4937,19 @@ fn past_tangent_seam(
 /// bottom edge past the end (the ball's centre path dips to z = r - 0.1 there) and runs on
 /// above it to leave across the face's far side.
 ///
+/// Row `PF3589`: the leave's foot is dropped on the edge's interval, as the pin's drop is
+/// ([`dropped`]): a leave far past the end's section is past it, not only one within the
+/// tolerance of it; the side edge's nearest point is read on its interval too, never on its
+/// curve's extension. A rail that comes to the side edge only at its far vertex (the face's
+/// corner there, as the #19092 chamfer's rail along the notch's top edge) does not cross it:
+/// its leave is judged as it is, as on main, where it builds exact with the pin's volume
+/// (the pin trims the rail at that vertex, `side_edge_ends` reading a leave through a side
+/// edge's vertex as across it, to the same body).
+///
 /// Sampled, owed [`scx_num::cert::Owed::RailEnd`] (the pin's `calc_rail_x_edge_with_ops`): the meeting is the
 /// least of the rail's distances to the side edge at samples past the section, refined by
 /// golden section, within the tolerance; a tangent meeting has no change of side to bisect,
 /// and no proof that it is the only one is made.
-/// Bisections of a stretch of the rail: to the spine's rounding from any start.
-const BISECTIONS: u32 = 60;
-
-/// Samples of the rail's distance from a side edge past an end's section, before the golden
-/// section refines the least.
-const TOUCH_SAMPLES: usize = 32;
-
-/// The golden section's ratio, for the least distance to the side edge.
-const PHI: f64 = 0.618_033_988_749_894_8;
-
 fn beyond_end_section(
     body: &Brep,
     run: &Run,
@@ -4961,10 +4970,9 @@ fn beyond_end_section(
     let past_end = |p: Point3, budget: &mut Budget| -> Result<Option<f64>, PlanError> {
         // a failed inversion is the step's refusal, not no foot (row `PF1555`; the pin
         // refuses it too, `LeavePointDoesNotDropOnEdge`)
-        let (scx_curve::Inversion::Inside(f) | scx_curve::Inversion::Outside(f)) =
+        let inversion =
             crate::foot::on_curve(curve.invert_within(p, Some(interval), budget, stop))?;
-        let foot = f;
-        let at = curve.point(foot.at);
+        let at = curve.point(dropped(curve, interval, p, inversion));
         let reach = (at - p).length();
         let [e0, e1] = [interval.min(), interval.max()].map(|t| (curve.point(t) - p).length());
         let nearer = |away: f64| away < reach - tol;
@@ -5030,9 +5038,10 @@ fn beyond_end_section(
     let gap = |t: f64, budget: &mut Budget| -> Result<Option<(f64, f64, Point3)>, PlanError> {
         let p = rail(t);
         match side_curve.invert_within(p, Some(&side_interval), budget, stop) {
-            Ok(scx_curve::Inversion::Inside(f) | scx_curve::Inversion::Outside(f)) => {
-                let q = side_curve.point(f.at);
-                Ok(Some(((q - p).length(), f.at, q)))
+            Ok(inversion) => {
+                let at = dropped(&side_curve, &side_interval, p, inversion);
+                let q = side_curve.point(at);
+                Ok(Some(((q - p).length(), at, q)))
             }
             Err(scx_curve::CurveError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
             Err(scx_curve::CurveError::Stopped) => Err(PlanError::Stopped),
@@ -5081,6 +5090,10 @@ fn beyond_end_section(
     if d.is_nan() || d > tol {
         return Ok(None);
     }
+    // only at the side edge's far vertex: past the face's corner, not across its side edge
+    if [side_interval.min(), side_interval.max()].contains(&at) && (on_edge - end).length() > tol {
+        return Ok(None);
+    }
     Ok(Some(Leave {
         rail: l.rail(),
         end: l.end(),
@@ -5097,6 +5110,31 @@ fn beyond_end_section(
         slight: false,
         owed: Some(scx_num::cert::Owed::RailEnd),
     }))
+}
+
+/// The parameter of the point of `curve` over `interval` nearest `p`, from `curve`'s
+/// inversion of `p` on `interval`: the pin drops a point on an edge over its interval, and its
+/// drop stays in it (`Curve::drop_point`, the line's `drop_point_fast` clamping the foot to
+/// the interval). A foot outside the interval (the curve's nearest point lies past an end) is
+/// the end nearer `p`: over an interval that holds no local least distance the least lies
+/// at an end (row `PF3589`).
+fn dropped(
+    curve: &Curve,
+    interval: &scx_num::extent1d::Extent1d,
+    p: Point3,
+    inversion: scx_curve::Inversion,
+) -> f64 {
+    match inversion {
+        scx_curve::Inversion::Inside(f) => f.at,
+        scx_curve::Inversion::Outside(_) => {
+            let [lo, hi] = [interval.min(), interval.max()];
+            if (curve.point(lo) - p).length() <= (curve.point(hi) - p).length() {
+                lo
+            } else {
+                hi
+            }
+        }
+    }
 }
 
 /// Rows `BL16-cove` and `PF953`: whether leave `l`, at end vertex `v`, is its rail's run past
@@ -5660,12 +5698,80 @@ fn one_side(body: &Brep, edges: [EdgeId; 2], sizes: [&Size; 2]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{BTreeMap, EdgeId, HIGHEST_ORDER, height_series, turn_of_two};
+    use super::{BTreeMap, EdgeId, HIGHEST_ORDER, dropped, height_series, turn_of_two};
     use scx_brep::Document;
+    use scx_curve::{Circle, Curve, Line};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
     use scx_num::frame::Frame;
+    use scx_num::frame::Sense;
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made;
+
+    /// `curve`'s point over `interval` nearest `p`, as `beyond_end_section` drops it.
+    fn drop_on(curve: &Curve, interval: &Extent1d, p: Point3) -> Point3 {
+        let mut budget = Budget::unlimited();
+        let inversion = curve
+            .invert_within(p, Some(interval), &mut budget, &Stop::new())
+            .unwrap();
+        curve.point(dropped(curve, interval, p, inversion))
+    }
+
+    /// Row `PF3589`: the pin drops a leave on its edge over the edge's interval, and its drop
+    /// stays in it (the line's `drop_point_fast` clamps the foot). A point far past a line
+    /// edge's end, in a turned frame, drops on that end, not on the line's extension; a point
+    /// beside the edge drops square onto it; and past an arc of more than a half turn, the
+    /// point drops on the end it is nearer, the pin's #16654 reading.
+    #[test]
+    fn a_point_past_an_edge_s_end_drops_on_that_end() {
+        let turned = Frame::new(
+            Point3::new(3.0, -2.0, 7.0),
+            Vec3::new(1.0, 2.0, 2.0),
+            Vec3::new(2.0, -2.0, 1.0),
+        )
+        .unwrap();
+        let (o, d) = (turned.origin(), turned.x().as_vec());
+        let line = Curve::Line(Line::new(o, d).unwrap());
+        let edge = Extent1d::new(0.0, 4.0).unwrap();
+        let side = turned.y().as_vec();
+        // far past the end at 4, off to the side: the end itself
+        for (along, off) in [(4.5, 0.0), (40.0, 3.0), (1e3, -25.0)] {
+            let p = o + d * along + side * off;
+            let at = drop_on(&line, &edge, p);
+            assert!(
+                (at - (o + d * 4.0)).length() < 1e-12,
+                "{along} {off}: {at:?}"
+            );
+        }
+        // far before the start: the start
+        let at = drop_on(&line, &edge, o - d * 30.0 + side * 2.0);
+        assert!((at - o).length() < 1e-12, "{at:?}");
+        // beside the edge: square onto it
+        let at = drop_on(&line, &edge, o + d * 1.5 + side * 2.0);
+        assert!((at - (o + d * 1.5)).length() < 1e-12, "{at:?}");
+
+        // an arc of radius 5 over 1.5 turns of a half (0 to 3 pi / 2) in the turned frame
+        let arc = Curve::Circle(Circle::new(turned, Length::from_mm(5.0), Sense::Forward).unwrap());
+        let sweep = Extent1d::new(0.0, 1.5 * core::f64::consts::PI).unwrap();
+        let (x, y) = (turned.x().as_vec(), turned.y().as_vec());
+        let on = |a: f64| o + (x * scx_num::fmath::cos(a) + y * scx_num::fmath::sin(a)) * 5.0;
+        // past the end at 3 pi / 2, nearer it than the start: the end
+        let at = drop_on(&arc, &sweep, on(1.6 * core::f64::consts::PI));
+        assert!(
+            (at - on(1.5 * core::f64::consts::PI)).length() < 1e-9,
+            "{at:?}"
+        );
+        // past it toward the start (at 1.9 pi): the start
+        let at = drop_on(&arc, &sweep, on(1.9 * core::f64::consts::PI));
+        assert!((at - on(0.0)).length() < 1e-9, "{at:?}");
+        // inside the arc: its own foot
+        let at = drop_on(&arc, &sweep, on(0.7 * core::f64::consts::PI));
+        assert!(
+            (at - on(0.7 * core::f64::consts::PI)).length() < 1e-9,
+            "{at:?}"
+        );
+    }
 
     /// A block's corner is a turn of two asked rounds (row `PF3781`) unless it is a link of
     /// one chain, where the two run on into each other: a stall toward the join there is not

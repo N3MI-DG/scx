@@ -117986,3 +117986,354 @@ The load-only run also fell 0.3% (175.99G to 175.46G), from the surface memo's h
   inside a near-line bow); not measured on its own (the A cases read one per inner rail, within
   their loft's cost). sampled: none.
   pin-shape: none. solidcore bugs: none new.
+
+## PF4171 as built (12-06, area-pole-defect-1): a ball's radial order beside its pole is read from the ball
+
+A weld's circle that passes a ball's pole a little past the zone (the pole 1.03e-5 to 1.3e-5
+off the circle, the resolution 1e-5) is cut at its point nearest the pole (`pole_points`), so
+the use's first piece lifts within a few zones of the pole and its box in space holds the
+ball's axis. Its exact chart pcurve's enclosure over such a piece has an unbounded `u` (the
+angle is not enclosed about the axis). The radial-order certificate (scx-check `radial.rs`)
+read the face normal only from a uv box, so it read none there, halved the piece
+`MAX_MISSES` times (still holding the axis at 1/128 of a turn) and left the edge undecided:
+`RadialOrder ... Enclosure`. The union was built, one solid, but the full check was not clean.
+On main that was every ball on a block in the review grid with the pole 9e-6 or more beside the
+block's weld (R 0.5, 5 and 20, every frame, psi 0.7 and pi+0.05), and two balls (R 5 and 20)
+with the second ball's pole beside the circle (psi pi+0.05) in the tilted and far frames: 892
+lines.
+
+Fix: `leg_normal` reads a sphere's normal without a uv box where the piece's `u` is unbounded
+(`ball_normal_about_axis`): the surface's box `B` over the use's `v` band at every `u` holds
+every point the piece lifts to, and the ball's normal at a point `p` is `sense (p - o) / r`, so
+`sense (B - o)` holds a positive multiple of `S_u x S_v` at each of them (and its limit at the
+pole). The order reads only the leavings' directions against a margin scaled by their lengths,
+so a positive multiple serves. Proved, not sampled: the box is a rounded-outward enclosure.
+Other surfaces, and spheres whose piece has a bounded `u`, read as before.
+
+Census (the review probe: balls and ball on block at R 0.5, 5, 20; overlaps 1e-9, 1e-6, 5e-6;
+the pole 0 to 1.2e-5 beside the circle; psi 0, 0.7, pi+0.05; both orders; frames up, tilt,
+far, far2, vfar; 38,610 lines), 892 lines move from built undecided to built clean; the lens family at R 0.5, 5 and 20
+(5,904 lines), 232 move the same way. None worse, no other outcome changed. thin_lens, lens_near_pole,
+pole_ball_union, pole_on_rims, dipped_ball, close_balls, the scx-check radial tests, the
+booleans difftest and t_rig: unchanged.
+
+Not fixed here: R 0.5 two balls (the second's axis a quarter turn, psi pi+0.05) with the pole
+1.03e-5 to 1.3e-5 off the circle still end `Defect(Build)` (56 lines over the five frames, as
+on main). The cause is the use's end at the circle's point nearest the pole, which lies within
+the body check's pole reach (two zones, `least_pole_reach`) of the pole, so the check asks that
+the pcurve hold its `u` near that end (`DogLeg`). The exact chart form turns its `u` there; the
+fit that holds it (PF3997) cannot, because the circle runs up to about 1.7e-5 off the pole's
+meridian plane inside that reach, past the fit's tolerance (worst 1.067e-5 against 1.0e-5 at
+R 0.5, and the end 1.0023e-5 off the axis past the `CLOSE` limit 8.75e-6). At R 5 and 20 the
+same geometry passes only because the check's samples and probes fall outside the reach
+there. Not cutting the circle there is refused by name (`SectionBesidePole`, every such line);
+cutting it at the pole's vertex instead takes the arc past the fit's tolerance. Each remaining
+answer (hold the two balls at the touch, a wider recorded bound on the use, or a check rule
+that reads `DogLeg` by the lift's travel, not the end's distance) changes a rule shared with
+other cases and needs a ruling: filed for the coordinator.
+
+Cost (instructions:u, best of 3, one pinned core; scx: the union, its volume where named and
+the full check, test-profile binary; the pin: union and `check(All)`, release):
+
+| case | scx main | scx tip | pin 22ba5d37ce |
+|---|---|---|---|
+| block R 5, o 1e-9, s 9e-6, psi 0.7, up | 275.9M (undecided) | 289.7M (clean) | 1.46G (valid) |
+| block R 0.5, o 5e-6, s 1.2e-5, psi 0.7, vfar | 230.3M (undecided) | 366.3M (clean) | 1.61G (valid) |
+| balls R 5, o 1e-6, s 9e-6, psi pi+0.05, vfar, volume too | 39.37G (undecided) | 39.72G (clean) | 2.97G (valid) |
+| balls R 5, same, up (clean on both, the arm not taken) | 1.3204G | 1.3204G | |
+
+The added work is the order decided where main gave up: one surface box per piece whose `u` is
+unbounded, and the order's usual pieces after it. A use whose `u` is bounded costs nothing more.
+
+Tests:
+- New: scx-check `radial::tests::a_balls_normal_about_its_axis_holds_the_normal_of_the_band`
+  (the box holds the ball's normal over bands at both poles and the equator, both senses, a far
+  frame).
+- New: scx-boolean `thin_lens::a_weld_passing_a_pole_just_past_the_zone_has_its_radial_order_decided`
+  (two balls R 5 and 20, a ball on a block R 0.5 and 5, near and vfar frames, both orders: one
+  clean solid). Its cases are undecided on main (the census lines).
+- No test removed.
+
+## PF4171 review fix as built (12-06, area-pole-defect-1, pole-defect-fix-1): an axis-read normal is never compared by length
+
+**The finding** (pole-defect-review-1 F1). `leg_normal` reads a ball's normal about its axis, `sense (B - o)`, about `r` long, where a piece's chart angle is unbounded; the chart's `S_u x S_v` is about `2 pi^2 r^2 cos(lat)` long (the ball's `u` and `v` are fractions of a turn and a half turn). `Edgewise::excused` compared the piece's normal length with `SMALL` (`2^-16`) of the chart normal at the middle. Past about `R` 3300 / `cos(lat)` the axis reading fell under that, so on a cap of a ball of `R` 9000 or 10000, its axis tilted 5° and cut at latitude 60°, the ring's two half-turn runs were excused whole, and a disc passing through the ball along the ring checked clean (main finds the swap, `RadialOrder{edge 0, fins [ball, disc], at ~5.4624}`).
+
+**The fix** (`crates/scx-check/src/radial.rs`). A normal now carries how it was read, `Normal::Chart` or `Normal::Ball`. Every place that compares lengths, or adds or divides `S` values from different reads, takes only chart reads:
+- `excused`: only a chart read is excused by its length or (at the floor) by holding zero, against the chart's normal at the middle (`0` where the middle is not read on the chart, as on main). An axis-read normal is never degenerate (`|p - o| = r`), so it excuses nothing: it is decided or halved.
+- `centred` adds `S(c)`, the slope (chart scale) and the margin of the piece's box: it declines a piece or middle whose fin was read about the axis.
+- `tie_stretch` divides `|S(e)|` by the chart slope: an end read about the axis proves no stretch.
+- Unchanged, each self-consistent within one read: `Leaves::parts`/`test` (`S`, `C` and margin all scale with the same normals), `parted` (a sign), `swap`/`side` and `kink` (signs past each read's own margin).
+The reviewer's other option, scaling the axis reading to `S_u x S_v` (times `2 pi^2 r cos(lat)` over the band), was not taken: near the pole that factor's interval reaches 0, every component of the box then holds zero and the order reads nothing, which loses the PF4171 gains.
+
+**Census** (the review grid of the first round, rebuilt on main 49f4278c07 and this tip, scx-boolean test profile; Full check on every result): balls/block 38610 lines, 892 better (built undecided -> built clean), 0 worse; lens family 5904 lines, 232 better, 0 worse. The same gains as the first round's tip.
+
+**Cost** (instructions:u, best of 3, one pinned core).
+- Check of the cap alone (scx-check test profile with debug assertions and overflow checks off; check run less the build-only run), main / first tip / this tip: R 10000 tilt 5 valid 1349.6M / 1345.2M / 1350.8M; bumped 5019.8M / 5001.7M / 5021.3M (the first tip cheaper by missing the swap); untilted valid 4.2M all; untilted bumped 3448.4M all; R 10 tilt 5 valid 178.7M / 180.1M / 179.9M; bumped 555.9M / 557.7M / 557.4M. Pin (22ba5d37ce release, the same cap built as ball ∩ box, `check(All)`, op = with check less without): R 10000 tilt 5 535M, untilted 448M, R 10 tilt 5 150M. scx's cap check is 2.5x the pin's at R 10000 tilt 5 on main already; this round adds nothing (+0.1%).
+- Union + Full check of a weld beside the pole (scx-boolean test profile; the delta is the check's), main / first tip / this tip: far R 20 o 1e-9 s 9e-6 psi pi+0.05: 415.3M / 2144.0M / 2142.1M; tilt R 0.5 o 5e-6 s 1.2e-5 psi pi+0.05: 240.2M / 703.6M / 702.2M. Main is cheap there because the check stops at the first undecided piece (`Enclosure`); the tip certifies the whole weld circle. For scale, a weld main already certifies (far R 20 s 0 psi 0.7) is 1220.2M on main and 1220.8M on the tip. Pin on the same far R 20 weld: union 86.4M, check 347.2M. The check's cost on a decided weld circle is the first round's (declared here: about 5x the pin's union + check); this round changes it by -0.1%.
+
+Tests: `radial_order_pole::a_disc_passing_through_a_ball_beside_its_axis_is_found_on_any_ball` (new): the valid cap is clean and the bumped cap's swap is found at R 10, 5000, 8000, 9000 and 10000, tilted 0° and 5°. On the first round's tip it fails at R 9000 and 10000 tilted (the swap not found). No test removed.
+
+Check lines: sampled: none. retries: none. slow-downs: none this round (+0.1% or less); the first round's check cost on newly decided welds is stated above. pin-shape: none. solidcore bugs: none.
+## PF3589 as built (12-06, area-blend-foot-1/2): a leave past an end drops on the edge interval
+
+`scx_blend::plan::beyond_end_section` is the pin's second test of `leaves_past_an_end`
+(`beyond_end_section`, `fillet_solver/p5/rails_fit.rs`). The pin drops the leave point on the
+filleted edge over its interval (`Curve::drop_point`; the line's `drop_point_fast` clamps the foot
+to the interval). On main, scx read the inversion's foot even when it lay `Outside` the interval,
+on the curve's extension: a leave far past the end's section was then near its foot, and was not
+taken as past the end unless it was within the tolerance of it.
+
+As built:
+- New helper `plan::dropped`. An `Inside` foot is kept. An `Outside` foot becomes the interval
+  end nearer the point: over an interval that holds no local least distance, the least lies at an
+  end. The #16654 guard (an end nearer than the foot) is unchanged.
+- The side edge's nearest point in the meeting search (`gap`) is read on the side edge's interval
+  through `dropped` too. A bare clamp on the leave alone failed 19 scx-blend tests: they read an
+  `Outside` foot on a side curve's infinite extension as a meeting.
+- A meeting found only at the side edge's far end vertex (away from `v`) is not a crossing. The
+  rail reaches the face's corner there, not its side edge. The leave is judged as on main. The
+  #19092 notch chamfer (`pt-7d05f127790bac42#0`) keeps main's exact route and the pin's volume
+  (6500). Without this rule it would owe `RailEnd` on the sampled meeting. The pin trims the rail
+  at that vertex (`side_edge_ends` reads a leave through a side edge's vertex as across it) and
+  gets the same body. This is a deliberate route difference with the same result, so it is not a
+  solidcore bug.
+- Doc fix: `beyond_end_section`'s doc comment sat on the `BISECTIONS` const. The consts now come
+  before it.
+
+Mapping: `solidcore::blend::fillet_solver::p5::rails_fit::beyond_end_section ->
+scx_blend::plan::beyond_end_section (whole)`. Ledger row updated.
+
+**Tests:**
+- `plan::tests::a_point_past_an_edge_s_end_drops_on_that_end` (unit). A line in a turned frame:
+  points far past either end drop on that end, and a point beside the edge drops square onto it.
+  An arc of 1.5 pi: past its end it drops on the nearer end (the #16654 reading); inside, it drops
+  on its own foot.
+- `pin_move_pm1_3a::a_chamfer_whose_rail_passes_the_notch_corner_builds_exact`. The #19092 first
+  step: chamfer 10 of the notched stock, in the world frame and a turned one. Solid, volume 6500,
+  nothing owed.
+- No pin test is attached to the row (it came from a test gap). No test was removed or re-truthed.
+
+**Cost** (instructions:u, one P-core, best of 3, release; pin = recorder with the row removed
+minus recorded; scx = difftest case minus none, less the recorder's load):
+
+| case | pin op | scx main | scx branch | branch vs main | branch/pin |
+|---|---|---|---|---|---|
+| pt-7d05f127790bac42#0 (#19092 chamfer) | 0.084G | 0.0790G | 0.0793G | +0.44% | 0.94 |
+| 16654 drum rim beside a boss r0.5 #12 | 4.680G | 8.6849G | 8.6849G | +0.00% | 1.86 (as on main) |
+| 16654 drum rim under a box r4 #12 | 4.517G | 4.0153G | 4.0153G | +0.00% | 0.89 |
+| 1080 notched block top outline r7 #3 | 0.408G | 0.2813G | 0.2814G | +0.04% | 0.69 |
+| 1557 vertical corners after bottom rounds #3 | 0.607G | 0.8885G | 0.8885G | -0.01% | 1.46 |
+| 1668 both sides of a thin wall #3 | 0.295G | 0.0746G | 0.0747G | +0.12% | 0.25 |
+
+Everyday fillets cost +0.12% at most, under the 1% bar, so no early reject was added. More leaves
+now reach the side-edge search: about 2000 leaves in the scx-blend tests run the 60-step
+bisection and the 32-sample search, and 10 of them find a meeting. Where this costs anything, it
+is the `+0.44%` on the #19092 chamfer. The drum at 1.86x the pin is as on main (not this row).
+
+retries: none. slow-downs: up to +0.44% (above). sampled: none new (the meeting search is the
+existing PF1144 site, `Owed::RailEnd`, pending). pin-shape: none. solidcore bugs: none.
+## PF3558 as built (12-06, crevice-far-1): a curve the tolerance off its face takes the projection
+
+Carries PF3530. Cause. In the B1 scene (cylinders `p1` r 1.5 and `p2` r 1 touching along a
+line, block `B` whose bottom face stands `g` = +-5e-6 off `p2`'s side and cuts into `p1`),
+eight far-frame unions (turned by 0.7 about (1, 2, 3), 1e5 off the origin) refused
+`Unsupported(Pcurve)`: `(p1 u p2) u B`, `B u (p1 u p2)`, `(p1 u B) u p2`, `(p2 u B) u p1`,
+`boolean_all(B; p1, p2)` at g 5e-6, and `B u (p1 u p2)`, `(p2 u B) u p1`, `boolean_all` at -5e-6.
+`p2`'s line on `B`'s bottom face stands exactly half the zone (the approximation
+tolerance) off the plane. The exact writer reads it in one of two ways by rounding alone: in
+the axis, z30 and near frames a sample reads 5.0000000014e-6 off (`NotOnSurface`), and the
+fitting writer takes PF46's route, the projection's exact form certified within D10's sum
+(gap 5.0000000007e-6); in the far frame every sample reads within 5e-6 but the lifted
+projection misses by 5.00000045e-6 (`Inexact`), and the writer sent that cause straight to the
+spline fit, aimed at 5e-6, which cannot come within a curve 5e-6 off: every span's bound
+infinite, `Missed { NoRoom }`. Not a fit tolerance or scale problem: a route chosen from a
+cause that rounding picked.
+
+Fix (scx-brep pcurve.rs, the fitting writer's route): `Inexact` takes the projection route as
+`NotOnSurface` does. The projection's exact form is accepted only on its certified gap within
+D10's sum, else the fit runs as before. Every far-frame row now builds what F0 builds: two
+solids, the two lines' four-fin edges, nothing removed, Contacts::Radial clean, Full fails only
+NonManifoldEdge (the D5 sole-link form, PF3404), volume the exact union's to 5e-12 relative
+(42.871633569136 for 42.871633568913 at g 5e-6).
+
+Census (crevice probes c2, c3, c4, cj4 seam, p6, r4 stand-off and splits, rv: 1028 rows, four
+frames, test profile, server lane), main 4a813e5b vs tip: refused -> built 8 (the rows above),
+every other row and its warning and record lines identical; 0 worse.
+
+Pin (22ba5d37ce, same scene, release): builds every order in F0 and the far frame as one shell
+(counts [15, 31, 18] F0; 12-15 faces far off, varying by order), its check clean, volume the
+exact union's. The pin closes `p2`'s crevice where scx keeps the sole-link lines (scx's
+accepted D5 rule, crevice-review-3); volumes agree.
+
+Cost (op only, instructions:u, server lane, core 7, best of 3, one union minus the operands'
+build; scx test profile with debug assertions off, pin release), far frame:
+
+| row | pin | main (refused) | tip (built) |
+| --- | --- | --- | --- |
+| g 5e-6 (p1 u p2) u B | 170.1M | 1742.3M | 31.4M |
+| g 5e-6 B u (p1 u p2) | 227.2M | 1740.4M | 30.8M |
+| g 5e-6 (p1 u B) u p2 | 496.5M | 1728.9M | 18.5M |
+| g 5e-6 (p2 u B) u p1 | 224.8M | (refused in p2 u B) | 37.1M |
+| g 5e-6 B, p1, p2 / boolean_all | 499.1M | 1727.3M | 18.4M |
+| g -5e-6 B u (p1 u p2) | 427.9M | 418.4M | 31.2M |
+| g -5e-6 (p2 u B) u p1 | 354.8M | (refused in p2 u B) | 39.1M |
+| g -5e-6 B, p1, p2 / boolean_all | 264.3M | 402.2M | 18.7M |
+
+Every built row is 0.04-0.18x the pin. Main's refusals spent 0.4-1.7G in the spline fit that
+could not come within the aim; the projection is one certified gap search.
+
+Tests: new `crevice_frames::two_touching_cylinders_under_a_block_keep_their_lines_far_off`
+(axis and both turned frames, g +-5e-6, the five orders: two solids, two four-fin edges, nothing
+removed, Radial clean, NonManifoldEdge only, exact volume); fails on main far off. No pin test to
+port (scx's own writer route). None removed.
+
+Check lines: retries: none (the route is picked from the exact writer's cause up front, as
+PF46's; `projected` then the fit is the existing order for `NotOnSurface`, now also for
+`Inexact`). slow-downs: a curve the exact writer reads `Inexact` now first builds its
+projection and searches its gap (one certified gap search) before any fit; measured only on the
+rows above (each cheaper); corpus not measured here (case-cost by the coordinator per gate).
+sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3558 fix round (12-06, crevice-far-fix-1): the chart's form only through a flat chart
+
+Review crevice-far-review-2 kept the route's correctness (313 `Inexact` sites, records never
+looser, the eight B1 far-frame builds) and asked for one cost fix. F1: a ball R 20 (axis z,
+res 1e-5) and a block 80^3 with its corner at (e, 0, -40), e 1.3e-5 and 1.6e-5, subtract,
+intersect and union both orders (`thin_lens::a_block_edge_beside_a_balls_pole_builds_clean`).
+The block's face `x = e` cuts the ball in a circle the meridian misses by `e`; the exact
+writer reads it `Inexact`, and the first tip took `pcurve_of_projection`, whose form there is
+the sphere chart's `OnChart`. Profile (perf, F1 union order 0 with the Full check): the tip's
+top frames are `scx_mass::tseries::Ser<55>::product` (16%), interval products,
+`Arcs::direction_series` and `OnChart::chart_jet`, the volume's series through the sphere's
+chart; with the fix they are the fit's NURBS evaluation, as on main. A line beside a cone's
+ruling (`tests::tangent`) took the cone chart's form too: its certified gap search alone was
+about 7x the fit there.
+
+Fix (scx-surface `flat_projection`, scx-brep `Fitter::projected` takes the projection asked):
+an `Inexact` curve takes the projection's closed forms, and the chart's form only where the
+chart is an isometry, a plane's (affine uv) or a cylinder's (unrolled at its radius). On a
+sphere, cone or torus it fits, as main does. `NotOnSurface` (PF46) keeps
+`pcurve_of_projection` unchanged. The cases that gained on the first tip are all through plane
+or cylinder forms (a rod's circle under a block's top, a tilted bore's line, two cylinders'
+shared line), so the gains stay; the losses were all through a sphere's or cone's chart.
+
+Census (crevice-far-1's 1028-row crevice probes, test profile): fix identical to the first tip
+on every row, record and warning; against main (49f4278c) refused -> built 8 (the B1 far-frame
+rows), nothing else differs.
+
+Cost (instructions:u, one core, scx with debug assertions off, pin 22ba5d37ce release probe one
+call per process). F1 op = union run minus operands only, scx best of 9 (counts are bimodal run
+to run by about 3%), pin best of 3:
+
+| F1 row | pin | main | first tip | fix |
+| --- | --- | --- | --- | --- |
+| e 1.3e-5 subtract ball-block | 2611.4M | 1235.1M | 3293.4M | 1228.3M |
+| e 1.3e-5 subtract block-ball | 970.0M | 1172.0M | 2157.2M | 1172.1M |
+| e 1.3e-5 intersect ball-block | 2072.1M | 1329.9M | 5750.0M | 1329.9M |
+| e 1.3e-5 intersect block-ball | 1015.8M | 1417.1M | 3600.6M | 1417.2M |
+| e 1.3e-5 union ball-block | 2499.6M | 1162.3M | 2786.8M | 1162.3M |
+| e 1.3e-5 union block-ball | 1646.0M | 1178.0M | 2166.0M | 1178.0M |
+| e 1.6e-5 subtract ball-block | 2556.7M | 1201.1M | 3307.8M | 1201.1M |
+| e 1.6e-5 subtract block-ball | 969.9M | 1151.2M | 2150.2M | 1151.2M |
+| e 1.6e-5 intersect ball-block | 2082.3M | 1327.6M | 6082.0M | 1327.6M |
+| e 1.6e-5 intersect block-ball | 1025.6M | 1397.9M | 3574.5M | 1397.9M |
+| e 1.6e-5 union ball-block | 2499.8M | 1131.7M | 2785.5M | 1131.7M |
+| e 1.6e-5 union block-ball | 1645.8M | 1157.2M | 2165.9M | 1157.2M |
+
+Fix minus main on each row: +13k to +15k (the closed form's sample checks), one row lower by
+the bimodal noise. Fix over the pin: 0.45-1.39x (worst intersect block-ball, 1.39x at 1.3e-5).
+The Full check after each op is main's to within +2.3k on eleven rows; on the first the two
+differ by the bimodal noise (main's op read 6.8M high there, its check 5.8M low).
+
+Whole tests (best of 3, same build), main / first tip / fix:
+`thin_lens::a_block_edge_beside_a_balls_pole_builds_clean` 25004.4M / 47151.2M / 25004.6M;
+`line_join::two_free_cylinders_side_by_side_within_the_resolution_share_their_line` 10127.1M /
+5836.0M / 5836.0M; `rod_under_top` rising 655.6M / 620.5M / 620.5M and bump 374.8M / 325.5M /
+325.5M; `tilted_bore` stepped 2148.2M / 1956.5M / 1956.5M, past 255.2M / 231.4M / 231.4M,
+thinner 376.7M / 305.7M / 305.7M; `crevice_frames::two_touching_cylinders_under_a_block_keep_their_lines_far_off`
+5023.7M / 4975.8M / 4975.8M; `interference` tilted screw 1350.3M / 1271.8M / 1271.8M;
+`zone_apart` two pins 53355.3M / 53249.5M / 53249.7M; `point_dip` pin beside the lens
+23525.1M / 23504.2M / 23504.3M; `sliver` pie slices 380.8M / 380.2M / 380.2M;
+`tests::tangent` cone fold 7210.3M / 7419.8M / 7210.8M (+0.008% on main), turned rod's union
+36492.7M / 37029.4M / 36494.2M (+0.004%), sampled fold 846.6M / 855.3M / 846.6M.
+
+B1 far-frame rows (op only, best of 3; pin and main as in the section above), fix: 31.5M,
+30.9M, 18.5M, 37.1M, 18.4M at g 5e-6 and 31.3M, 39.1M, 18.7M at -5e-6, as the first tip's.
+
+Tests: scx-surface `pcurve::tests::a_flat_projection_takes_the_chart_form_only_on_a_flat_chart`
+(a cylinder's chart form kept as `pcurve_of_projection` gives it; the F1 circle on a sphere
+refused `Inexact` where `pcurve_of_projection` gives `OnChart`). No pin test (scx's own writer
+route). None removed.
+
+Check lines: retries: none (the forms are picked from the surface kind up front; `projected`
+then the fit is the existing order). slow-downs: an `Inexact` curve on a sphere, cone or torus
+now first asks the projection's closed form (sample checks, +13-15k on each F1 op, +0.004% and
++0.008% on two cone tests) before the fit; corpus not measured here (case-cost by the
+coordinator per gate). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF4203 as built (12-06, area-crit-hang-2): the valley search reaches a contact on the pieces' sides
+
+A swept rectangle's corner join (fuzz family 1, seed 5, case 79: `L8.783 A7.560/0.379/0.116 L0.441 A4.603/0.498/2.114
+A4.856/1.294/4.702 L9.064`, rectangle centre (-3.789, -4.070), 0.540 x 8.314) holds two cones of consecutive swept arcs
+that meet G1 along their common section. Turned 1.234 rad about (0.3, -0.7, 0.648) and moved by (812.5, -377.25, 1093),
+one pair of their pieces touches along the line of the first's side u = 1 and the second's side u = 0.0813 (gap about
+2e-13 mm, normals parallel to 1e-16). `Survey::valley`'s search, `descend`, ran Gauss-Newton with a `1e-12` Levenberg
+term, the four critical equations in their own units (two lengths; two products of three derivatives, about 1e3 times
+larger here) and each coordinate clamped into the pieces. Its first step left the pieces and the clamp stopped it in a
+corner 0.84 mm off the contact, so no valley was proved and the critical solve swept the contact line box by box
+(2^22 boxes in 52 s, more than an hour unlimited). In the drawing frame the search failed the same way on the matching
+pair, which main halved (298 units) and settled on smaller pairs (3.3 s for the sweep).
+
+`descend` is now Levenberg-Marquardt bounded to the pieces:
+- each equation weighed once, at the start, by the inverse length of its row of the Jacobian with unit columns (an
+  equation no variable moves, such as a plane's normal along a cylinder's rulings, is not weighed);
+- Marquardt's damping (each diagonal entry raised by `λ` times itself, `λ` from 1e-3, times or over 10: Numerical
+  Recipes §15.5), a step taken only when it lowers the residual;
+- a variable at a side whose descent leaves it is held there for the step (active set), so a contact along the pieces'
+  common edge is reached along that side;
+- it stops at a zero to rounding (every equation's enclosure holds 0), after `PATIENCE` steps that fail to halve the
+  residual, at a step that does not move, or after `DESCENT` evaluations, one budget unit each. Proofs are unchanged:
+  the point is still only judged by `valley` and `critical_gap`.
+
+On the moved pair the search reaches the contact in 9 evaluations; the pair is a valley of order 2 in 335 units (the race
+of halving and the 256-box trial solve first). The drawing frame's pair is a valley in 24 units.
+
+Results:
+- s5 k79 (the PF4203 row): main base frame refused CornerJoin Cone/Cone Uncertified in 3.3 s, moved frame hung; tip
+  refuses CornerJoin Uncertified in 0.29 s (base) and CornerJoin Unresolved in 1.3-2.5 s (moved: the valley refusal is followed
+  by the sampled route's tangent trace, which stops Unresolved). The pin builds both (120.37975, 31 faces). Building it is
+  PF4222.
+- Fam 1 seed 4 case 188 and seed 6 case 214 drawn on turning 0 to pi: unchanged against main in both frames (k188
+  refuses CornerJoin Uncertified; k214 builds 14 faces, 461.90093, the pin's volume).
+- PF4127 (area-bend-axis-1, rebased on this tip, its sweep.rs tests left out of the probe build): the unions of split
+  halves that hung there (fam 1 seed 4 case 188 and seed 6 case 214, turning pi to 1.9 pi) now finish: k188 refuses
+  CornerJoin Cone/Cone Uncertified in 0.4 s (base) and 0.6 s (moved), as PF4222 records; k214 builds 14 faces, volume
+  1056.9156093873 in both frames (the pin's 1056.9156093873), Solid with 2 undecided in the Full check.
+
+Census, main c2cb95cfb's code against the tip: scx-ssi (682 tests) and scx-make (1851) pass; the Boolean corpus and pin
+tests count files (blessed on the tip) move no line; the rig count file moves 3 lines,
+`shell/26766-shell-disc-with-slanted-flat-{2-mm,3-mm,both-edges-rounded-4-mm}-wall` check-fails `CurveShape:Kink` ->
+`CurveShape:Radius`, and main's own code reads `Radius` there too (`SCX_RIG_ONLY`), so the committed lines are stale,
+not moved by this change; they are left as committed.
+
+Costs (sweep op alone: run minus load-only, instructions:u, best of 3 on one core; scx in the test profile with debug
+assertions off; the pin's release probe, one call per process):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| s5 k79, drawing frame | 67.55G, refused | 5.86G, refused (-91%) | 7.36G, built |
+| s5 k79, moved | unfinished (2^22 boxes in 52 s, over 1 h unlimited) | 29.16G, refused (1.4 s) | 8.61G, built |
+| fam 1 s4 k188, 0..pi, drawing / moved | 0.5876G / 1.1198G | same (-0.002%) | not run |
+| fam 1 s6 k214, 0..pi, drawing / moved | 10.12M / 8.61M | same (+0.004% / -0.005%) | not run |
+
+The moved refusal costs 3.4x the pin's build of the same sweep; the build is PF4222.
+
+Tests (scx-ssi, `general::loops::tests`):
+- `a_tangent_corner_join_moved_far_is_a_valley_found_on_the_pieces_sides`: the moved pair is one valley of order 2 in at
+  most 512 units (335). Main: budget of 2^20 exhausted.
+- `a_tangent_corner_join_in_its_own_frame_is_a_valley`: the drawing frame's pair is one valley in at most 64 units (24).
+  Main: halved (298 units), no valley.
+- No pin test (the pin has no such search). No test removed or re-expected.
+
+retries: none (a rejected Marquardt step is the method's own line search, decided by the residual, not a retry after a
+refusal). slow-downs: none on the measured cases (the refused s5 k79 falls 91% in its drawing frame and finishes in
+the moved one; the other cases move under 0.005%); the search takes at most `DESCENT` evaluations as before. sampled: none. pin-shape: none. solidcore bugs: none.
