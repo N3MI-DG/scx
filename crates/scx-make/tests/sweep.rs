@@ -1636,8 +1636,10 @@ fn a_profile_drawn_on_a_closed_path_is_carried_back_from_the_crossing_nearest_it
     assert_within(got.area, got.error.area, want.area, "area");
 }
 
-/// A profile whose plane misses the path is not carried (SolidCraft carries it from the
-/// path's nearest point to travel beside it; the walls need the plane through the start).
+/// A profile whose plane misses a path with a corner is carried back from the path's nearest
+/// point (PF3443, SolidCraft's `at_path_start`), here the corner, but the walls round a corner
+/// need the plane through the start: refused. SolidCraft refuses it too (the carried profile
+/// "lies along the path where the sweep starts").
 #[test]
 fn a_profile_whose_plane_misses_a_cornered_path_is_refused() {
     let pieces = polyline(&[
@@ -1649,6 +1651,28 @@ fn a_profile_whose_plane_misses_a_cornered_path_is_refused() {
     assert!(
         matches!(e, MakeError::Refused(Refusal::Placement { .. })),
         "{e:?}"
+    );
+}
+
+/// PF3443 (SolidCraft's `at_path_start`): a profile square to a line but past its end, its
+/// plane missing the path, is carried back from the path's nearest point (the end), so it
+/// travels with the path and ends where it lies: the body the triangle drawn at the start
+/// sweeps, 5 further on (volume and area the same, the first moment moved 5 along +y). The
+/// pin (1dd23931a8) builds the box y = -10..20, volume 240; carried from where it lies it
+/// would run y = 20..50.
+#[test]
+fn a_profile_past_a_lines_end_travels_with_the_line() {
+    let pieces = [line(p3(-20.0, -15.0, 0.0), p3(-20.0, 15.0, 0.0))];
+    let at_start = measure_to(&triangle_at(-15.0, &pieces).unwrap(), 1e-9).unwrap();
+    let past = triangle_at(20.0, &pieces).unwrap();
+    let got = measure_to(&past, 1e-9).unwrap();
+    assert_within(got.volume, got.error.volume, 240.0, "volume");
+    assert_within(got.area, got.error.area, at_start.area, "area");
+    let moved = at_start.first + Vec3::new(0.0, 5.0 * at_start.volume, 0.0);
+    assert!(
+        (got.first - moved).length() <= 1e-9 * moved.length(),
+        "first moment {:?} vs {moved:?}",
+        got.first
     );
 }
 

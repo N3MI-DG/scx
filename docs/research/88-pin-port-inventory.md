@@ -113471,3 +113471,67 @@ flooded to its edge). Sweep at 2e-7 steps of the stretch: the band is (1.0e-5, 1
 - **Costs.** Test-only: no kernel code changed, no case changes cost.
 - sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs: the pin's bar on the D's
   axis builds short of the swept set (above; volumes from the pin probe, truth by Pappus).
+
+## PF3443 as built (12-06, sweep-beside-1): a profile beside the path is carried back from the path's nearest point
+
+Site: `scx-make` `sweep/placed.rs` (`carried_back`, new `nearest_on_path`, `Beside`), `sweep/clear.rs`
+(the self-clearance guard: `Sections::width`, `Sections::spread`/`Spread`, "Feet apart", tighter "Local",
+"Planes apart" and "Bent window" reads), `sweep/along.rs` (`clear_of_itself` gives the width and spread).
+Test: `sc_b15::sweeps::a_sweep_from_a_profile_beside_the_path_travels_ahead_of_it` un-ignored.
+
+**Was the crossing law right?** Yes, for the placement it was given. The profile on x = -10 (normal -x) was
+not carried back (KC-2 ported only "plane crosses the path"), so the oblique route carried it from where
+it lies: the first leg (+y) moves it within its own plane, which sweeps nothing, and `crosses_one_way`
+refuses that correctly. The missing piece was the placement, not the law: the pin's `at_path_start`
+(kernel-solidcore `smlib_sweeps.rs`) carries a profile whose plane misses the path altogether back from
+the path's point nearest the profile's middle ("it travels beside the whole path, square to it, keeping
+its distance and side"). Here that point is the arc's end, and the carried profile stands on y = -10,
+5 ahead of the start, square to the path.
+
+**Placement.** `carried_back` now falls back to `nearest_on_path` when no crossing exists, for a region
+swept plainly along a smooth open path (`Beside::Carried`, a new argument of `carry_back`). Elsewhere
+(`Beside::Stays`: shape laws, `scx_paths::sweep_path`, paths with corners or closed) the walls refuse a
+profile off the start or carry it from where it lies, as before; the pin was not checked for laws. Nearest point per piece in closed form (a line's clamped
+foot; an arc's point at the target's angle about the axis, else its nearer end); the first piece wins a tie,
+as the pin's `nearest_piece` keeps the first. The pin samples 64 points a piece and narrows by ternary
+search. A chain keeps `Beside::Stays`: the pin's sheet sweep (`surfaces.rs swept_sheet`) sweeps a chain
+where it lies and never calls `at_path_start`. A helix piece gives no nearest point (unchanged: refused or
+skinned before placement matters).
+
+**Guard.** Carried back, the triangle then refused `MeetsItself`: the guard's balls have radius
+R = 6.7 (the profile's farthest point from the path's start, including the 5 lead), over the arc's
+radius 5, so the "Local" and "Bent window" rules could not settle the joint and the balls could not part
+the far pairs. The body is clean (checked by hand: each arc section's points lie at polar angles about the
+axis below the line sections' for the same radius; Full check clean, volume exact). Four proved
+tightenings, each read only where it is tighter (the old bound is kept otherwise):
+- `W` (the width): the profile's farthest in-plane offset from the start's foot on its plane, at most
+  `sqrt(R^2 - o^2)`. "Local": `|(B x n(s)) . (X - p(s))| <= W + o min(kappa L, 1) + D` (the normals'
+  turn over the stretch bounds `(B x n(s)) . n(s1)`).
+- "Feet apart" (new): section `s` lies in the ball of radius `W` about its foot `p(s) + o' n(s)`; two
+  parts whose feet boxes (the path box moved by `o' n`, widened by `|o'| min(turn, 2)`) are over `2W`
+  apart cannot meet. Along lines and arcs in one plane, `W` is read as the offsets' most square to `B`.
+- "Planes apart": `W sin(psi)` for `R sin(psi)`; along lines and arcs in one plane,
+  `|(B x n0) . w| sin(theta) + |B . n0| W (1 - cos theta)`, `sin(theta/2) = sin(psi/2)/sqrt(1 - (B . n0)^2)`.
+- "Bent window": along lines and arcs in one plane, `f` at a section is exactly `(B x n0) . w`, so the
+  leading `R` is read as its most over the offsets' box (`Spread`); `H`'s `R` is unchanged.
+`scx_paths` gives `width = reach`, `spread: None`: its guard is unchanged. No new constant or tolerance.
+
+**Truth.** Pappus: the triangle (area 8) moved 30 along the line, then a quarter turn about the arc's axis
+with its centroid 17/3 along the plane from the axis's foot: `8 (30 + (pi/2) 17/3) = 311.2094334814`. The
+pin (1dd23931a8, a release probe of `solidcraft_kernel_solidcore::sweep`) builds 311.20943348136865 and the
+box the test asserts; scx builds it Full clean, volume within 1e-9, same box.
+
+**Other cases.** A profile past a line's end (plane y = 20, path y -15..15) was swept from where it lies
+on main (y 20..50); now carried back from the end, y -10..20, volume 240, as the pin builds it (probe:
+240.0, box y -10..20). New test `sweep::a_profile_past_a_lines_end_travels_with_the_line`. The cornered
+beside case (`sweep::a_profile_whose_plane_misses_a_cornered_path_is_refused`) still refuses Placement;
+the pin refuses it too ("the profile lies along the path where the sweep starts": its nearest point is
+the corner, and its sampled search lands a hair past it, turning the profile through the corner).
+Census: every scx-make and scx-paths test passes (1986 run, the commit before the planes-apart fix;
+the sweep/stretch/clear tests again on the tip); none changed outcome or was re-expected.
+
+**Costs** (instructions:u, best of 3, the op minus the same binary doing nothing; scx = the test profile
+with debug assertions, one thread; pin = 1dd23931a8 release probe): beside, main refused 0.25M, now
+built 368.7M, pin 270.2M; start of the same path (the profile drawn on it) 229.8M main, 229.5M now, pin 148.1M (scx 1.55x there, 1.36x beside: the carried case adds no gap of its own); line
+past its end 2.341M main, 2.352M now (+0.5%, the nearest-point search), pin 15.8M; cornered beside,
+refused, unchanged (path not carried, 0.045M), pin 0.08M. No retries; no sampled fallback.
