@@ -9606,6 +9606,7 @@ fn once_routed(
         ribs: Vec::new(),
         splits: Vec::new(),
         gone: Vec::new(),
+        pieces: Vec::new(),
         collapsed: Vec::new(),
         kept: Vec::new(),
         bared: Vec::new(),
@@ -10450,6 +10451,9 @@ struct Insert<'a> {
     /// Each support a pole's rail took the last edge of (row `BL31b`), or a blend consumed
     /// (row `BL33`), removed.
     gone: Vec<FaceId>,
+    /// Each edge split where a rail touches it or it touches an edge (row `PF3143`), with
+    /// the piece split off ([`Insert::touch_edges_across`]).
+    pieces: Vec<(EdgeId, EdgeId)>,
     /// Each edge whose two ends re-ended at one point (row `BL33`): the face between a rail
     /// and the edge across is consumed.
     collapsed: Vec<EdgeId>,
@@ -11589,6 +11593,14 @@ impl Insert<'_> {
         for (face, v) in pinched {
             self.pinch(face, v)?;
         }
+        let rail_edges: Vec<EdgeId> = rails
+            .iter()
+            .flatten()
+            .flatten()
+            .flatten()
+            .map(|p| p.0)
+            .collect();
+        self.touch_edges_across(&rail_edges, &mut touched, &mut new_edges, budget)?;
         for face in touched {
             self.fit_face(face, &new_edges)?;
         }
@@ -12653,6 +12665,219 @@ impl Insert<'_> {
             }
         }
         Ok(knots)
+    }
+
+    /// Row `PF3143`: a rail that touches another edge of its support at one point inside
+    /// both, within the reach, leaves the support pinched there to a point: a chamfer as
+    /// deep as its pocket's wall where the wall is lowest (the rail tangent to the rim from
+    /// below, as at the end of a debossed slot wrapped round a cylinder). The touch is made a
+    /// vertex of both edges, each split there, and the support's boundary passes through it
+    /// twice: where one loop does and both pieces bound a region of their own, the support
+    /// is two faces, one each side of the touch; where two loops do, they are one
+    /// ([`Insert::pinch`]). Without it the support's loop touched itself at a point no vertex
+    /// marks, which a boolean against the rim's other face read as a non-manifold touch.
+    ///
+    /// Only the rails' meetings with the support's old edges are asked (two rails' are
+    /// [`crate::touch`]'s; a seam's, which the support uses twice, are crossings the seam
+    /// cuts handle), each pair first by the curves' certified boxes. A meeting the
+    /// curves do not prove ([`scx_curve::Meetings::proved`]) owes [`Owed::RailMeetings`] at
+    /// its vertex, as the rails' own do.
+    // perf: one box pair per rail and old support edge, and a meetings search where the
+    // boxes come within the reach (row PF3143)
+    fn touch_edges_across(
+        &mut self,
+        rails: &[EdgeId],
+        touched: &mut Vec<FaceId>,
+        new_edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let reach = self.reach;
+        let curve_of = |draft: &Draft, e: EdgeId| match draft.edge(e).map(|g| &g.geometry().shape) {
+            Some(EdgeShape::Curve { curve, interval }) => Some((curve.clone(), *interval)),
+            _ => None,
+        };
+        let ends_of = |draft: &Draft, e: EdgeId| -> Vec<Point3> {
+            draft.edge(e).map_or_else(Vec::new, |g| {
+                g.ends()
+                    .iter()
+                    .filter_map(|&v| draft.vertex(v).map(scx_brep::Vertex::point))
+                    .collect()
+            })
+        };
+        let boxed = |c: &Curve, over: Extent1d| {
+            let p = c.enclose_over(over.min(), over.max());
+            [p.x, p.y, p.z].map(|i| (i.lo, i.hi))
+        };
+        // (rail, its parameter, edge, its parameter, gap, proved, support)
+        let mut found: Vec<(EdgeId, f64, EdgeId, f64, f64, bool, FaceId)> = Vec::new();
+        for &r in rails {
+            let Some((rc, ri)) = curve_of(self.draft, r) else {
+                continue;
+            };
+            let mut faces: Vec<FaceId> = self
+                .draft
+                .edge(r)
+                .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect());
+            faces.sort_unstable();
+            faces.dedup();
+            let rb = boxed(&rc, ri);
+            let rail_ends = ends_of(self.draft, r);
+            for face in faces {
+                let Some(rec) = self.draft.face(face).map(|f| f.record().clone()) else {
+                    continue;
+                };
+                let mut others: Vec<EdgeId> = rec
+                    .loops
+                    .iter()
+                    .flat_map(|l| l.uses.iter().map(|u| u.edge))
+                    .filter(|e| *e != r && !new_edges.contains(e))
+                    .collect();
+                others.sort_unstable();
+                // a seam (used twice by the face) bounds no region: a rail crosses it
+                let seams: Vec<EdgeId> = others
+                    .windows(2)
+                    .filter_map(|w| match w {
+                        [a, b] if a == b => Some(*a),
+                        _ => None,
+                    })
+                    .collect();
+                others.dedup();
+                others.retain(|e| !seams.contains(e));
+                for e in others {
+                    budget.charge(1)?;
+                    let Some((ec, ei)) = curve_of(self.draft, e) else {
+                        continue;
+                    };
+                    let eb = boxed(&ec, ei);
+                    let apart = rb
+                        .iter()
+                        .zip(&eb)
+                        .any(|(a, b)| a.0 - b.1 > reach || b.0 - a.1 > reach);
+                    if apart {
+                        continue;
+                    }
+                    let met = match rc.meetings(ri, &ec, ei, reach, budget, self.stop) {
+                        Ok(m) => m,
+                        Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                        Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                        Err(_) => continue,
+                    };
+                    let edge_ends = ends_of(self.draft, e);
+                    for m in met.meets {
+                        let scx_curve::Meeting::Point { t: [tr, te], gap } = m else {
+                            continue;
+                        };
+                        let point = ec.point(te);
+                        let near = |q: &Point3| (point - *q).length() <= reach;
+                        if rail_ends.iter().chain(&edge_ends).any(near) {
+                            continue;
+                        }
+                        found.push((r, tr, e, te, gap, met.proved, face));
+                    }
+                }
+            }
+        }
+        for (r, tr, e, te, gap, proved, face) in found {
+            let (Some(rp), Some(ep)) = (self.piece_at(r, tr), self.piece_at(e, te)) else {
+                continue;
+            };
+            let bad = InsertError::Loop { face };
+            let (vr, nr) = self.draft.split_edge(rp, tr).map_err(|_| bad.clone())?;
+            let (ve, ne) = self.draft.split_edge(ep, te).map_err(|_| bad.clone())?;
+            self.pieces.push((r, nr));
+            self.pieces.push((e, ne));
+            new_edges.push(nr);
+            self.merge_vertex(vr, ve)?;
+            if !proved {
+                self.owe(ve, gap, Owed::RailMeetings);
+            }
+            let faces: Vec<FaceId> = self.draft.vertex(ve).map_or_else(Vec::new, |v| {
+                v.edges().flat_map(|g| g.fins().map(|f| f.face)).collect()
+            });
+            let mut faces = faces;
+            faces.sort_unstable();
+            faces.dedup();
+            for &f in &faces {
+                self.part_at(f, ve, touched)?;
+            }
+            touched.extend(faces);
+        }
+        Ok(())
+    }
+
+    /// The piece of edge `e` (or of an edge split from it by
+    /// [`Insert::touch_edges_across`]) whose interval holds `t` inside.
+    fn piece_at(&self, e: EdgeId, t: f64) -> Option<EdgeId> {
+        let inside = |x: EdgeId| match self.draft.edge(x).map(|g| &g.geometry().shape) {
+            Some(EdgeShape::Curve { interval, .. }) => interval.min() < t && t < interval.max(),
+            _ => false,
+        };
+        core::iter::once(e)
+            .chain(self.pieces.iter().filter(|(o, _)| *o == e).map(|p| p.1))
+            .find(|&x| inside(x))
+    }
+
+    /// `face` where its boundary passes through `v` twice (row `PF3143`): two loops through
+    /// `v` are made one ([`Insert::pinch`]); one loop through it twice whose two parts each
+    /// bound a region is split there, the second part a new face on the same surface and
+    /// sides. A face with other loops is left one face.
+    fn part_at(
+        &mut self,
+        face: FaceId,
+        v: VertexId,
+        touched: &mut Vec<FaceId>,
+    ) -> Result<(), InsertError> {
+        let bad = InsertError::Loop { face };
+        let Some(rec) = self.draft.face(face).map(|f| f.record().clone()) else {
+            return Ok(());
+        };
+        let ends = self.use_ends(&rec);
+        let starts: Vec<(usize, usize)> = ends
+            .iter()
+            .enumerate()
+            .flat_map(|(l, uses)| {
+                uses.iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.is_some_and(|[s, _]| s == v))
+                    .map(move |(k, _)| (l, k))
+            })
+            .collect();
+        match starts.as_slice() {
+            [(la, _), (lb, _)] if la != lb => self.pinch(face, v),
+            [(l, ka), (_, kb)] if rec.loops.len() == 1 => {
+                let Some(lp) = rec.loops.get(*l) else {
+                    return Err(bad);
+                };
+                let (ka, kb) = (*ka, *kb);
+                let a: Vec<EdgeUse> = lp.uses.get(ka..kb).ok_or_else(|| bad.clone())?.to_vec();
+                let mut b: Vec<EdgeUse> = lp.uses.get(kb..).ok_or_else(|| bad.clone())?.to_vec();
+                b.extend(
+                    lp.uses
+                        .get(..ka)
+                        .ok_or_else(|| bad.clone())?
+                        .iter()
+                        .cloned(),
+                );
+                let (la, lb) = (LoopRecord::new(a), LoopRecord::new(b));
+                if la.is_outer(&rec.surface) != Some(true)
+                    || lb.is_outer(&rec.surface) != Some(true)
+                {
+                    return Ok(());
+                }
+                self.draft
+                    .edit_face(face, |r| r.loops = vec![la])
+                    .ok_or_else(|| bad.clone())?;
+                let id = self.draft.add_face(FaceRecord::new(
+                    rec.surface.clone(),
+                    rec.sides,
+                    vec![lb],
+                ))?;
+                self.draft.derive(id, Origin::Face(face))?;
+                touched.push(id);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// `face`'s two loops through `v`, where two blends' rails meet (row `LP1-NG7`), made
