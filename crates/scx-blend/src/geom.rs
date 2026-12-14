@@ -115,7 +115,7 @@ use crate::closed::{Pole, constant2, constant3};
 use crate::cone_join::Conic;
 use crate::corner::{CornerError, OpenEnd};
 use crate::plan::Seam;
-use crate::rib_march::Miss;
+use crate::rib_march::{Miss, Touch};
 use crate::{CornerKind, EndKind, JoinKind, Leave, Plan, Run, TraceEnd};
 
 /// The stations an analytic rail is checked at against the traced one.
@@ -342,6 +342,10 @@ pub struct Rib {
     /// face is up to `|lambda0|` off its curve, past the body's resolution where the standoff
     /// is, so both uses record the rib's sampled accuracy, which holds it. `None` otherwise.
     pub(crate) standoff: Option<f64>,
+    /// Where a run-on's rib across the material it takes off turns its corner
+    /// ([`crate::rib_march::Marched::corner`], row `PF4137`): its edge is split there, into the
+    /// foot along the rail line and the cut. `None` otherwise.
+    pub(crate) corner: Option<f64>,
 }
 
 impl Rib {
@@ -4536,6 +4540,7 @@ impl Ctx<'_> {
             sampled: None,
             stands: None,
             standoff: None,
+            corner: None,
         })
     }
 
@@ -4574,6 +4579,7 @@ impl Ctx<'_> {
                 p,
                 OnFace::Extended,
                 self.march(),
+                None,
                 None,
                 budget,
             )? {
@@ -4702,6 +4708,7 @@ impl Ctx<'_> {
             sampled: None,
             stands: None,
             standoff: None,
+            corner: None,
         })
     }
 
@@ -4753,6 +4760,7 @@ impl Ctx<'_> {
             sampled,
             stands: None,
             standoff: None,
+            corner: None,
         })
     }
 
@@ -4928,6 +4936,7 @@ impl Ctx<'_> {
                 sampled: None,
                 stands: None,
                 standoff: None,
+                corner: None,
             })
         };
         let (lo, hi) = (piece(o.min(), tq)?, piece(tq, o.max())?);
@@ -5562,10 +5571,30 @@ impl Ctx<'_> {
             .filter(|b| b.off)
             .map(|b| (b.surface.clone(), b.grown));
         let net = matches!(surface, Surface::Nurbs(_));
+        // a run-on past material it takes off within the zone (row PF4137): its rib runs from
+        // the touch along the rail line to where the cut leaves it, then on the cut
+        // ([`crate::rib_march::between_touching`]), decided here from the plan's reading of
+        // the vertex before any cut; the cut through both rail ends is not that rib
+        let touch = if net || crate::rib_march::contact_order(self.run.blend()) != Some(2) {
+            None
+        } else {
+            self.run_on_touch(at, f, budget)?
+        };
+        if let Some(touch) = touch {
+            let past = past.as_ref().map(|(s, g)| (s.as_ref(), *g));
+            return self
+                .marched_rib(surface, re, f, p, on, march, past, Some(touch), budget)?
+                .ok_or_else(|| GeomError::RibTrace {
+                    edge: self.edge(),
+                    face: f,
+                    cause: SsiError::Untraced { at: p[0] },
+                });
+        }
         if let Some((s, g)) = past.as_ref().filter(|_| !net) {
             let (edge, face) = (self.edge(), f);
+            let past = Some((s.as_ref(), *g));
             return self
-                .marched_rib(surface, re, f, p, on, march, Some((s.as_ref(), *g)), budget)?
+                .marched_rib(surface, re, f, p, on, march, past, None, budget)?
                 .ok_or(GeomError::RibTrace {
                     edge,
                     face,
@@ -5580,7 +5609,7 @@ impl Ctx<'_> {
             Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. }))
                 if past.is_none() =>
             {
-                self.marched_rib(surface, re, f, p, on, march, None, budget)?
+                self.marched_rib(surface, re, f, p, on, march, None, None, budget)?
                     .ok_or(refused)
             }
             found => found,
@@ -5730,6 +5759,50 @@ impl Ctx<'_> {
             .fold(0.0, f64::max)
     }
 
+    /// The [`Touch`] of the round's cut on end face `f` at its end vertex `at` (row
+    /// `PF4137`): where the round runs on past `at` along an edge of `f` that continues the
+    /// round's edge there and bends under it by no more than the zone
+    /// ([`crate::plan::run_on_fin`]), the fin between them, which the run-on takes off,
+    /// where it is deeper than half the accuracy. `None` elsewhere.
+    fn run_on_touch(
+        &self,
+        at: Option<VertexId>,
+        f: FaceId,
+        budget: &mut Budget,
+    ) -> Result<Option<Touch>, GeomError> {
+        let Some(v) = at.and_then(|v| self.body.vertex(v)) else {
+            return Ok(None);
+        };
+        let e = self.edge();
+        for o in v.edges().map(scx_brep::Edge::id).filter(|&o| o != e) {
+            let on_f = self
+                .body
+                .edge(o)
+                .is_some_and(|x| x.fins().any(|g| g.face == f));
+            if !on_f || !crate::plan::continues_at(self.body, e, o, v.id()) {
+                continue;
+            }
+            let reach = crate::plan::Reach::of_run(self.run);
+            match crate::plan::run_on_fin(self.body, v.id(), e, o, reach, budget, self.stop) {
+                // a fin within half the accuracy the cut closes across (its rib stands off
+                // the fin by the fin's depth and its own sag, together within the accuracy,
+                // row PF4046); deeper, up to the zone, the rib turns its corner where the cut
+                // meets the rail line again
+                Ok(Some(fin)) if fin.depth > 0.5 * self.res.approx().mm() => {
+                    return Ok(Some(Touch {
+                        depth: fin.depth,
+                        length: fin.length,
+                    }));
+                }
+                Err(crate::PlanError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                Err(crate::PlanError::Stopped) => return Err(GeomError::Stopped),
+                // the plan read the same edges where it ran the round on
+                Ok(_) | Err(_) => {}
+            }
+        }
+        Ok(None)
+    }
+
     /// The rib of the round `surface` and end face `f` marched from rail end `p[0]` to
     /// `p[1]` (row `BL7r`), where the certified cut gave none, or on an end face's
     /// continuation, the route chosen there before any cut (PF1256); `None` where the march
@@ -5745,6 +5818,7 @@ impl Ctx<'_> {
         on: OnFace,
         march: March,
         past: Option<(Option<&Surface>, Option<Extent2d>)>,
+        touch: Option<Touch>,
         budget: &mut Budget,
     ) -> Result<Option<Rib>, GeomError> {
         let Some(face) = self.body.face(f) else {
@@ -5800,19 +5874,29 @@ impl Ctx<'_> {
         }
         let reach = 4.0 * self.tol + self.run.bound();
         let tol = march.tol;
-        // a tangent end's rib is solved from that end outward (row `PT11d`), else marched
+        // a tangent end's rib is solved from that end outward (row `PT11d`), else marched; a
+        // run-on's cut past the material it takes off runs from the touch along the rail line
+        // to where the cut leaves it, then on the cut (row PF4137, [`Touch`])
         let order = crate::rib_march::contact_order(self.run.blend());
-        let allow = self.seam_allowance(face);
-        let solved = order.map_or(Err(Miss::Declined), |k| {
-            crate::rib_march::from_tangent_end(
-                surface, fs, dom, re, k, ends, tol, reach, allow, budget, self.stop,
-            )
-        });
-        let got = match solved {
-            Err(Miss::Declined) => {
-                crate::rib_march::between(surface, fs, dom, ends, tol, reach, budget, self.stop)
+        let got = if let Some(touch) = touch {
+            order.map_or(Err(Miss::Declined), |k| {
+                crate::rib_march::between_touching(
+                    surface, fs, dom, re, k, ends, tol, reach, touch, budget, self.stop,
+                )
+            })
+        } else {
+            let allow = self.seam_allowance(face);
+            let solved = order.map_or(Err(Miss::Declined), |k| {
+                crate::rib_march::from_tangent_end(
+                    surface, fs, dom, re, k, ends, tol, reach, allow, budget, self.stop,
+                )
+            });
+            match solved {
+                Err(Miss::Declined) => {
+                    crate::rib_march::between(surface, fs, dom, ends, tol, reach, budget, self.stop)
+                }
+                got => got,
             }
-            got => got,
         };
         match got {
             Ok(m) => {
@@ -5837,7 +5921,13 @@ impl Ctx<'_> {
                 // surfaces are proved within the tolerance, the claim a tangent section
                 // makes (on both surfaces, nothing of where they cross)
                 // (a rib at a standoff is off the end surface by it: no such claim)
-                let on_both = if m.tangent_end && march.owed.is_none() && m.standoff.is_none() {
+                // (a touch's rib's foot is off the end surface by the material's depth: no
+                // such claim)
+                let on_both = if m.tangent_end
+                    && march.owed.is_none()
+                    && m.standoff.is_none()
+                    && m.corner.is_none()
+                {
                     on_surfaces(
                         &[(surface, &on_blend), (fs, &on_face)],
                         &m.curve,
@@ -5871,6 +5961,7 @@ impl Ctx<'_> {
                     sampled: Some(record),
                     stands: None,
                     standoff: m.standoff,
+                    corner: m.corner,
                 }))
             }
             Err(Miss::Exhausted(x)) => Err(GeomError::Exhausted(x)),
@@ -6003,6 +6094,7 @@ impl Ctx<'_> {
                 grown,
                 stands: piece.stands,
                 standoff: None,
+                corner: None,
             });
         }
         Err(general)
@@ -6809,6 +6901,7 @@ impl Ctx<'_> {
                 sampled: None,
                 stands: None,
                 standoff: None,
+                corner: None,
             })
         };
         // a group member's (`group`): the shared net's box cut back to this face's own part

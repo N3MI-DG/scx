@@ -114,8 +114,8 @@ pub use point_solve::{DropTo, Dropped, Pick, PointAnswer, PointQuery};
 pub use projected::{ProjectedCurve, Projection, ProjectionError};
 pub use property::{Extreme, Measure, Property, PropertyError, Zero};
 pub use shape_check::{
-    COSINE_TOL, EndSupport, INNER_POLE_ZONE, ShapeCheck, ShapeTest, ShapeVerdict, unsmooth_corners,
-    zero_speed_stretch,
+    BOUNDED_SCALE_PARTS, COSINE_TOL, EndSupport, INNER_POLE_ZONE, ShapeCheck, ShapeTest,
+    ShapeVerdict, unsmooth_corners, zero_speed_stretch,
 };
 pub use sharp_ends::{SHARP_END_CUTS, sharp_end_cut, split_sharp_ends, turn_near_end_cut};
 pub use span::ExactSpan;

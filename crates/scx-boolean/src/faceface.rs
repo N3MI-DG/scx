@@ -416,6 +416,11 @@ pub(crate) struct FaceFace {
     /// tangent point stands for (PF3435, [`Dip::Under`]): the build names the pieces beside
     /// each and records it as removed.
     pub(crate) dips: Vec<DipLens>,
+    /// The deepest points of plane-torus pairs overlapping under the resolution whose touch
+    /// the plane face's extent clipped out while its lens still reaches into the face
+    /// ([`crate::weld::clipped_torus_lens`], PF3553): the build names and records each lens
+    /// the selection leaves out, as a touch's (`removed::lenses`).
+    pub(crate) clipped: Vec<([FaceId; 2], Point3)>,
     /// A union's face pairs whose crossing line, read whole across a lying hole's crossings
     /// ([`lying_crossings`]), had a piece across them dropped (PF3631): the build refuses
     /// the union unless the pair's film is recorded closed there, the dropped piece then the
@@ -5588,6 +5593,15 @@ fn pairs(
                 closed = Closed::Solved(answer);
             }
         }
+        // PF3553: a plane-torus pair answered empty whose touch the plane face's extent
+        // clipped out, its lens under the resolution still reaching into the face: the touch
+        // reading leaves that lens out, so the build names it (a union refused above).
+        if matches!(closed, Closed::Solved(Intersection::Empty))
+            && let Some(at) =
+                crate::weld::clipped_torus_lens(ops, [face_a, face_b], [pa_acc, pb_acc])
+        {
+            out.clipped.push(([fa, fb], at));
+        }
         let found_here = if let Closed::Solved(answer) = closed {
             match Found::closed(answer) {
                 Some(f) => f,
@@ -5957,6 +5971,13 @@ fn pairs(
                     at: p,
                     point,
                 });
+            } else if let Some(at) =
+                crate::weld::clipped_torus_lens(ops, [face_a, face_b], [pa_acc, pb_acc])
+            {
+                // PF3553: a plane-torus touch the place reading leaves off the faces (on or
+                // just past the plane face's rim, the closed forms' clip within reach) whose
+                // lens still reaches into the face: named as one clipped by the closed forms.
+                out.clipped.push(([fa, fb], at));
             }
         }
     }

@@ -398,10 +398,11 @@ pub enum LoftRefusal {
         /// Which station.
         station: usize,
     },
-    /// Sections on parallel planes whose skin at their chord lengths leaves the slab beside an
-    /// end section and comes back through that section's inside, so the wall would cross the end
-    /// face, while the skin at the planes' heights swings farther out of the slab or the
-    /// sections' box than it.
+    /// Sections on parallel planes whose skin at their chord lengths (with free ends, its ends
+    /// leaving toward their neighbours where its net goes behind an end plane) leaves the slab
+    /// beside an end section and comes back through that section's inside, so the wall would
+    /// cross the end face, while the skin at the planes' heights swings farther out of the slab
+    /// or the sections' box than it.
     BackThroughEnd,
     /// A loft to a point's apex is not past the last section's plane along the loft: within
     /// the resolution of it, or behind it ([`loft_to_point`](super::loft_to_point)).

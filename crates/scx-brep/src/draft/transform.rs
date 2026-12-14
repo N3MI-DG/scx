@@ -44,6 +44,20 @@
 //!   whose definition's frames this does not reach, is kept as `Unproven`. Under any other
 //!   map, and for a pcurve made again, the certificate read other geometry, so it is kept
 //!   as `Unproven`, scaled.
+//! - **What a kept certificate reads (row PF4190).** Every claim is a distance between two
+//!   images the map rounds on its own: a use's curve and surface, a vertex's point and its
+//!   edges' curve ends, and an edge's curve and each of its faces' surfaces. So the rounding
+//!   is taken twice, at the farther reach of the two, and an edge's bound reads its faces'
+//!   surfaces as a use's does (their frames' origins, a NURBS face's control points, a placed
+//!   path sweep's own error); an edge on any other procedural face keeps its certificate as
+//!   `Unproven`. A pcurve mapped by a `UvMap` whose products round (a scale not a power of
+//!   two) is moved by that rounding, which no bound here reads, so its use keeps a
+//!   certificate as `Unproven`, as for a pcurve made again. An intersection claim
+//!   ([`Claim::CurveToIntersection`]) says where two surfaces meet, which moves by their
+//!   images' rounding over the sine of their angle; no bound here reads that angle. So it is
+//!   kept only where both faces' images are exact (a signed permutation whose shift adds to
+//!   every frame origin, control point or placement exactly, [`exact_image`]), and is
+//!   otherwise kept as the claim on each surface ([`Claim::CurveOnSurfaces`]), certified.
 //!
 //! - **Refit (04 row 128, FT6).** A cylinder, cone, sphere or torus under a map that is not
 //!   a similarity has no image of its kind. Its face becomes the exact NURBS image
@@ -66,6 +80,7 @@
 //! [`Draft::finish`] reports every moved record as `replaced` with `Touch::Geometry`.
 
 use core::fmt;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_curve::arcs::Arcs;
@@ -73,7 +88,7 @@ use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, BoostLine2, Circle2, Curve, Curve2, CurveError, Ellipse2,
     Hyperbola2, Line2, ParamShift,
 };
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -304,9 +319,14 @@ impl Rounding {
     }
 
     /// A kept bound `b` after the map, at an entity whose reach is `r.at`, plus the surface
-    /// image's own error `r.own`: rounded up.
+    /// image's own error `r.own`: rounded up. A claim is a distance between two images (row
+    /// PF4190): an edge's curve and each of its faces' surfaces, a vertex's point and its
+    /// edges' curve ends, a use's curve and its surface at the pcurve (a pcurve the map
+    /// carried exactly, [`Carried::Exact`]). Each is rounded on its own, within `lin at + base`
+    /// of its exact image, so the distance takes that twice.
     fn kept(&self, b: f64, r: Reach) -> f64 {
-        let kept = (b * self.scale + self.lin * r.at + self.base) * (1.0 + gamma(3.0));
+        let rounded = 2.0 * (self.lin * r.at + self.base);
+        let kept = (b * self.scale + rounded) * (1.0 + gamma(4.0));
         if r.own == 0.0 {
             kept
         } else {
@@ -450,6 +470,96 @@ fn path_motion(surface: &Surface) -> Option<&PathMotion> {
     }
 }
 
+/// Whether the linear part is a signed permutation: each axis's image a world axis or its
+/// negation, each world axis taken once. Its products and sums are then exact (each
+/// coordinate of `A x` is one of `x`'s, maybe negated), so only the shift can round.
+fn signed_permutation(a: &Affine) -> bool {
+    let axes = [a.x_axis(), a.y_axis(), a.z_axis()].map(|v| [v.x, v.y, v.z]);
+    let mut taken = [false; 3];
+    axes.iter().all(|v| {
+        let mut ones = v.iter().enumerate().filter(|(_, x)| **x != 0.0);
+        match (ones.next(), ones.next()) {
+            (Some((i, x)), None) if x.abs() == 1.0 => {
+                let fresh = taken.get(i).is_some_and(|t| !t);
+                if let Some(t) = taken.get_mut(i) {
+                    *t = true;
+                }
+                fresh
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Whether `a` moves `x` (a point, or a placement's shift) exactly: `A x + t` with no
+/// rounding, for a signed permutation `a`, whose `A x` is exact. Each coordinate's sum is
+/// checked by its error term (Knuth's two-sum), which is 0 only for an exact sum.
+fn moves_exactly(a: &Affine, x: Vec3) -> bool {
+    let (ax, t) = (a.apply_vec(x), a.translation_part());
+    [(ax.x, t.x), (ax.y, t.y), (ax.z, t.z)]
+        .iter()
+        .all(|&(p, q)| {
+            let s = p + q;
+            let bb = s - p;
+            s.is_finite() && (p - (s - bb)) + (q - bb) == 0.0
+        })
+}
+
+/// Whether the face's surface image under the signed permutation `a` is the exact image of
+/// the old one (row PF4190): the frame an analytic kind is built on moved exactly (its axes
+/// are, [`Frame::transformed`](scx_num::frame::Frame::transformed)'s exact path), every
+/// control point of a polynomial NURBS surface moved exactly (a rational one's homogeneous
+/// points are formed again from the moved points, so only an unshifted map keeps them), a
+/// path sweep's placement shift moved exactly (`A P`'s columns are). False for any other
+/// procedural surface, whose definition's frames are not read here.
+fn exact_image(surface: &Surface, a: &Affine) -> bool {
+    let unshifted = a.translation_part() == Vec3::ZERO;
+    let frame = |f: &scx_num::frame::Frame| moves_exactly(a, f.origin().to_vec());
+    match surface {
+        Surface::Plane(s) => frame(s.frame()),
+        Surface::Cylinder(s) => frame(s.frame()),
+        Surface::Cone(s) => frame(s.frame()),
+        Surface::Sphere(s) => frame(s.frame()),
+        Surface::Torus(s) => frame(s.frame()),
+        Surface::Nurbs(n) if n.weights().is_some() => unshifted,
+        Surface::Nurbs(n) => n
+            .points()
+            .points()
+            .iter()
+            .all(|p| moves_exactly(a, Vec3::new(p[0], p[1], p[2]))),
+        _ => path_motion(surface).is_some_and(|m| moves_exactly(a, m.place().translation_part())),
+    }
+}
+
+/// An edge's record with its intersection claim kept as the claim on each surface (row
+/// PF4190, as a face moved under the edge keeps it, `scx-blend`'s `farther`); any other
+/// record as it is.
+fn on_surfaces(rec: Arc<Recorded>) -> Arc<Recorded> {
+    let demoted = |c: Cert| match c.claim {
+        Claim::CurveToIntersection => Some(Cert {
+            claim: Claim::CurveOnSurfaces,
+            ..c
+        }),
+        _ => None,
+    };
+    let basis = match rec.basis {
+        Basis::Certified(c) => demoted(c).map(Basis::Certified),
+        Basis::Unproven(c) => demoted(c).map(Basis::Unproven),
+        Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. } => None,
+    };
+    match basis {
+        Some(basis) => Arc::new(Recorded {
+            acc: rec.acc,
+            basis,
+        }),
+        None => rec,
+    }
+}
+
 /// The sign of the linear part's determinant, for a map proved regular.
 fn mirrors(a: &Affine) -> bool {
     let (x, y, z): (Vec3, Vec3, Vec3) = (a.x_axis(), a.y_axis(), a.z_axis());
@@ -466,6 +576,8 @@ struct Bounds {
     widened_zone: Option<Arc<Recorded>>,
     /// What the map's arithmetic adds to a kept certificate.
     rounding: Rounding,
+    /// The linear part is a signed permutation ([`signed_permutation`]).
+    permutes: bool,
 }
 
 impl Bounds {
@@ -487,6 +599,7 @@ impl Bounds {
             zone,
             widened_zone,
             rounding,
+            permutes: signed_permutation(a),
         })
     }
 
@@ -498,11 +611,9 @@ impl Bounds {
         &self,
         rec: Option<&Arc<Recorded>>,
         entity: Entity,
-        reach: impl FnOnce() -> Option<f64>,
+        reach: impl FnOnce() -> Option<Reach>,
     ) -> Result<Option<Arc<Recorded>>> {
-        let image = self.map_use(rec, entity, Carried::Exact, || {
-            reach().map(|at| Reach { at, own: 0.0 })
-        })?;
+        let image = self.map_use(rec, entity, Carried::Exact, reach)?;
         let changed =
             rec.is_some_and(|r| self.grow != 1.0 || matches!(r.basis, Basis::Certified(_)));
         Ok(image.filter(|r| {
@@ -600,6 +711,28 @@ impl Draft {
         let zone = doc.resolution().zone();
         let bounds = Bounds::new(a, zone).ok_or(TransformError::MapNotFinite)?;
 
+        // The faces that use an edge, as its radial fins name them.
+        let faces_of = |e: EdgeId| {
+            self.t
+                .adjacency
+                .get(e)
+                .into_iter()
+                .flat_map(|adj| adj.fins.iter().map(|fin| fin.face))
+        };
+
+        // The faces whose images are exact, read once each (only a signed permutation has
+        // any).
+        let exact_faces: BTreeSet<FaceId> = if bounds.permutes {
+            self.t
+                .faces
+                .iter()
+                .filter(|(_, f)| exact_image(&f.surface, a))
+                .map(|(id, _)| id)
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+
         // Make every new record first: nothing is written unless all are made.
         let vertices = self
             .t
@@ -615,11 +748,10 @@ impl Draft {
                 let reach = || {
                     let point = v.point.to_vec().length() * (1.0 + gamma(4.0));
                     let edges = self.t.edges.iter().filter(|(_, g)| g.ends.contains(&id));
-                    Some(
-                        edges
-                            .filter_map(|(_, g)| edge_reach(g))
-                            .fold(point, f64::max),
-                    )
+                    let at = edges
+                        .filter_map(|(_, g)| edge_reach(g))
+                        .fold(point, f64::max);
+                    Some(Reach { at, own: 0.0 })
                 };
                 let accuracy = bounds.map(v.accuracy.as_ref(), id.into(), reach)?;
                 Ok((id, point, accuracy))
@@ -641,9 +773,35 @@ impl Draft {
                     }
                     EdgeShape::Collapsed => (EdgeShape::Collapsed, ParamShift::NONE),
                 };
-                // A collapsed edge has no curve to build: nothing of it is rounded.
-                let reach = || Some(edge_reach(g).unwrap_or(0.0));
+                // The edge's claim reads its curve and its faces' surfaces near it (row PF4190):
+                // both images' reach, and each surface image's own error. A collapsed edge has
+                // no curve to build; its faces are read at its vertex.
+                let reach = || {
+                    let near = edge_reach(g).or_else(|| {
+                        let v = self.t.vertices.get(g.ends[0])?;
+                        Some(v.point.to_vec().length() * (1.0 + gamma(4.0)))
+                    })?;
+                    let off = g.accuracy.as_deref().map_or(0.0, |r| r.acc.length().mm());
+                    let points = (near + off) * (1.0 + gamma(1.0));
+                    let mut r = Reach { at: near, own: 0.0 };
+                    for f in faces_of(id) {
+                        let surface = &self.t.faces.get(f)?.surface;
+                        r.at = r.at.max(surface_reach(surface, points)?);
+                        r.own = r.own.max(surface_own(surface, a, points)?);
+                    }
+                    Some(r)
+                };
                 let accuracy = bounds.map(g.accuracy.as_ref(), id.into(), reach)?;
+                // Where the two surfaces meet moves by up to their images' error over the
+                // sine of their angle there, which no bound here reads: an intersection claim
+                // holds only where both images are exact (row PF4190), and is otherwise kept
+                // as the claim on each surface, which the bound above covers.
+                let exact = bounds.permutes && faces_of(id).all(|f| exact_faces.contains(&f));
+                let accuracy = if exact {
+                    accuracy
+                } else {
+                    accuracy.map(on_surfaces)
+                };
                 Ok(EdgeImage {
                     id,
                     shape,
@@ -733,7 +891,7 @@ impl Draft {
                                                 .map_or(0.0, |r| r.acc.length().mm());
                                             let points = (near + off) * (1.0 + gamma(1.0));
                                             Some(Reach {
-                                                at: surface_reach(&f.surface, near)?,
+                                                at: surface_reach(&f.surface, points)?,
                                                 own: surface_own(&f.surface, a, points)?,
                                             })
                                         };
@@ -744,7 +902,7 @@ impl Draft {
                                             reach,
                                         )?
                                     }
-                                    Carried::Remade => remade,
+                                    Carried::Remade | Carried::Rounded => remade,
                                 };
                                 let mut out = EdgeUse::new(u.edge, u.sense, geom);
                                 out.bound = bound;
@@ -802,8 +960,13 @@ impl Draft {
 /// How a use's pcurve came through the map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Carried {
-    /// Kept, or mapped by the `UvMap` (or onto the moved parameter): `S'(p'(t)) = A S(p(t))`.
+    /// Kept, or mapped by a `UvMap` that multiplies exactly ([`exact_uv`]) (or onto the
+    /// moved parameter): `S'(p'(t)) = A S(p(t))`.
     Exact,
+    /// Mapped by a `UvMap` whose products round (a scale that is not a power of two): the
+    /// pcurve's coefficients moved by their rounding, which no bound here covers (row
+    /// PF4190), so a certificate is kept as for a pcurve made again.
+    Rounded,
     /// Made again by `pcurve_of` on the moved curve and surface.
     Remade,
 }
@@ -818,8 +981,15 @@ pub(super) fn use_image(
     res: Resolution,
 ) -> Result<(UseGeom, Carried)> {
     let kind = || TransformError::PcurveKind { face, edge: u.edge };
+    // A pcurve or point mapped by `uv` is its exact image where `uv` multiplies exactly
+    // (row PF4190); otherwise its coefficients are rounded, by a part this does not bound.
+    let mapped_by = if exact_uv(uv) {
+        Carried::Exact
+    } else {
+        Carried::Rounded
+    };
     let (curve, interval) = match &u.geom {
-        UseGeom::Point(p) => return Ok((UseGeom::Point(uv.apply(*p)), Carried::Exact)),
+        UseGeom::Point(p) => return Ok((UseGeom::Point(uv.apply(*p)), mapped_by)),
         UseGeom::Pcurve { curve, interval } => (curve, *interval),
     };
     let unshifted = edge.shift == ParamShift::NONE;
@@ -842,7 +1012,7 @@ pub(super) fn use_image(
                 curve: Curve2::Line(line),
                 interval,
             },
-            Carried::Exact,
+            mapped_by,
         ));
     }
     if unshifted && let Some(mapped) = mapped(curve, uv, &surface.domain()) {
@@ -851,7 +1021,7 @@ pub(super) fn use_image(
                 curve: mapped,
                 interval,
             },
-            Carried::Exact,
+            mapped_by,
         ));
     }
     let EdgeShape::Curve {
@@ -995,6 +1165,16 @@ fn rescaled(arcs: Arcs, scale: f64, shift: f64, period: Option<f64>) -> Option<A
     }
     let period = period?;
     ((scale * arcs.length() - period).abs() <= SIMILAR * period).then(|| Arcs::turn(period))
+}
+
+/// Whether `uv` maps every coordinate exactly: no shear and no offset, and each scale a
+/// signed power of two, so every coefficient it multiplies is moved to the bit. (A product
+/// under the smallest normal number can round, by at most `2^-1074`, which the doubled
+/// rounding of [`Rounding::kept`] covers many times over.)
+fn exact_uv(uv: &UvMap) -> bool {
+    let [[p, q], [r, s]] = uv.matrix();
+    let power_of_two = |x: f64| x.is_normal() && x.abs().to_bits() & ((1_u64 << 52) - 1) == 0;
+    q == 0.0 && r == 0.0 && uv.offset() == [0.0, 0.0] && power_of_two(p) && power_of_two(s)
 }
 
 /// Whether `uv` is the identity to [`SIMILAR`]: a rigid motion's, whose scale is the mean

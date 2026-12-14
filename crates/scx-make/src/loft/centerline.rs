@@ -431,7 +431,14 @@ fn skin_along(
         p.n = s.turn.apply(p.n);
     }
     let compatible = CompatibleCurves::from_curves(&wires).map_err(LoftError::from)?;
-    let (_, skin) = skinned(&compatible, None, true, zone, |v| plan.skin(&compatible, v))?;
+    let (_, skin) = skinned(
+        &compatible,
+        None,
+        true,
+        zone,
+        |v| plan.skin(&compatible, v),
+        None,
+    )?;
     Ok(Skin {
         plan,
         surface: skin.surface,

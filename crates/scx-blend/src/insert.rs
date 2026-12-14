@@ -76,7 +76,8 @@ use std::sync::Arc;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::need::Unsettled;
 use scx_brep::op::{
-    Cx, Done, NotHonoured, Outcome, Report, Warning, WarningKind, record_owed, sampled_warnings,
+    Cx, Done, NotHonoured, Outcome, Removal, Removed, Report, Warning, WarningKind, record_owed,
+    sampled_warnings,
 };
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
@@ -1824,16 +1825,71 @@ fn blend_picked_once(
     let opts = honoured.as_ref().unwrap_or(opts);
     // rounds whose chain passes a vertex where two plane faces only touch: the round between
     // those faces cut first, then the chain on what it left (row `PF2082`, pin #26813)
-    let mut made = match crate::touching_faces::first(body, asks, opts, cx)? {
+    let made = match crate::touching_faces::first(body, asks, opts, cx)? {
         Some(made) => made,
         None => blend_past_touching(body, asks, opts, cx)?,
     };
+    let mut made = fins_noted(body, asks, made, cx)?;
     if !unhonoured.is_empty() {
         let warnings = &mut made.done.report.warnings;
         warnings.extend(unhonoured);
         warnings.sort();
     }
     Ok(made)
+}
+
+/// `made`, the blend of `asks` on `body`, with each fin its rounds' run-ons took off
+/// recorded and named (row `PF4136`, rules 12-10 (d) and 12-12): material under a round run
+/// on past its edge's end no deeper than the zone is one place with the round's support
+/// continued, and the run-on takes it off ([`crate::plan::run_on_fins`]). Each is a
+/// [`Removal::Opened`] record ([`Brep::removed`]) and a [`WarningKind::FeatureRemoved`]
+/// warning on the face it is of. Its area is bounded by its length past the vertex times the
+/// ball's width (twice the size's scale), its volume by that area times the resolution.
+// perf: each asked edge's ends read for an edge continuing it (the plan's reading again),
+// and one more finish only where a fin is taken off
+fn fins_noted(
+    body: &Brep,
+    asks: &[BlendAsk],
+    made: Blended,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let mut budget = cx.budget();
+    let fins =
+        crate::plan::run_on_fins(body, asks, &mut budget, cx.stop).map_err(InsertError::Plan)?;
+    if fins.is_empty() {
+        return Ok(made);
+    }
+    let Blended { done, made, fills } = made;
+    let resolution = body.resolution().zone().mm();
+    let mut draft = done.body.edit();
+    let mut warnings = done.report.warnings;
+    for f in &fins {
+        let area = f.fin.length * 2.0 * f.scale;
+        draft.note_removed(Removed {
+            how: Removal::Opened,
+            area,
+            bound: area * resolution,
+        });
+        warnings.push(Warning {
+            entity: Entity::Face(f.face),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Opened,
+            },
+        });
+    }
+    let (out, noted) = draft
+        .finish(cx.doc)
+        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+    let changes = done.changes.then(noted, &out, |o| o);
+    warnings.sort();
+    warnings.dedup();
+    let report = Report::new(
+        warnings,
+        Vec::new(),
+        Vec::new(),
+        done.report.work + budget.used(),
+    );
+    Ok(Blended::new(Done::new(out, changes, report), made, fills))
 }
 
 /// The asks of a request with each edge picked once ([`one_pick_each`]), and the given
@@ -9284,6 +9340,7 @@ fn once_routed(
         retried: Vec::new(),
         stood: Vec::new(),
         held: Vec::new(),
+        cornered: Vec::new(),
         joined: Vec::new(),
         planar: Vec::new(),
         stepped: Vec::new(),
@@ -10161,6 +10218,9 @@ struct Insert<'a> {
     /// Each standoff rib's edge with its sampled record ([`Rib::standoff`]), recorded on its
     /// uses once the faces are written.
     held: Vec<(EdgeId, Arc<Recorded>)>,
+    /// Each rib's edge that turns a corner ([`Rib::corner`], row `PF4137`), split there once
+    /// the faces are written.
+    cornered: Vec<(EdgeId, f64)>,
     /// The shared sections of plain Joins ([`FaceEnd::Join`]): each blend face ends on its
     /// own rib's iso, which the pin's Join holds within the intersection tolerance of the
     /// one section both share (row `PF115`, [`Insert::owe_between`]).
@@ -11274,6 +11334,19 @@ impl Insert<'_> {
         }
         for (id, rec) in core::mem::take(&mut self.held) {
             self.bound_all(id, &rec)?;
+        }
+        // a run-on's rib across the material it takes off: the foot along the rail line and
+        // the cut, two edges at the corner (row PF4137); each keeps the rib's record
+        for (id, t) in core::mem::take(&mut self.cornered) {
+            // an edge a later step replaced or removed has no corner left
+            let Some(vertex) = self.draft.edge(id).map(|e| e.ends()[0]) else {
+                continue;
+            };
+            let (_, piece) = self
+                .draft
+                .split_edge(id, t)
+                .map_err(|_| InsertError::Rib { vertex })?;
+            new_edges.push(piece);
         }
         self.owe_between(&new_edges)?;
         for f in all.iter().flatten() {
@@ -14885,6 +14958,9 @@ impl Insert<'_> {
         }
         if let (Some(_), Some(rec)) = (rib.standoff, rib.sampled.as_ref()) {
             self.held.push((id, Arc::clone(rec)));
+        }
+        if let Some(t) = rib.corner {
+            self.cornered.push((id, t));
         }
     }
 

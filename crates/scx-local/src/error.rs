@@ -671,6 +671,9 @@ impl fmt::Display for DraftUnsupported {
             Self::Roof { .. } => {
                 f.write_str("the roof the drafted sides of a prism make failed its check")
             }
+            Self::RimRebuilt { .. } => f.write_str(
+                "the round bar rebuilt for a flat drafted past its rim failed its check",
+            ),
         }
     }
 }

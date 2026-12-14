@@ -27,11 +27,11 @@ use scx_num::trig::{Ranged, Trig};
 /// The coefficients held: `sigma^0` to `sigma^5`. The cubic Hermite remainder reads the
 /// fourth over a span, bounded from the ends' series and the last over the span (row
 /// `BL7n-tm`).
-pub(in crate::blend) const K: usize = 6;
+pub(crate) const K: usize = 6;
 
 /// A truncated series in `sigma` with interval coefficients (module docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Ser {
+pub(crate) struct Ser {
     pub(super) c: [Ivl; K],
     /// The coefficients held: `c[n..]` are not taken (zero), and every operation keeps the
     /// fewer of its operands' (a series only needed to a lower order is run to it).
@@ -44,14 +44,14 @@ fn zero() -> Ivl {
 
 impl Ser {
     /// The constant enclosed by `x`.
-    pub(super) fn constant(x: Ivl) -> Self {
+    pub(crate) fn constant(x: Ivl) -> Self {
         let mut c = [zero(); K];
         c[0] = x;
         Self { c, n: K }
     }
 
     /// The series of the given coefficients.
-    pub(super) const fn of(c: [Ivl; K]) -> Self {
+    pub(crate) const fn of(c: [Ivl; K]) -> Self {
         Self { c, n: K }
     }
 
@@ -86,7 +86,7 @@ impl Ser {
     }
 
     /// The coefficient `k`: the whole line past those held.
-    pub(super) fn at(&self, k: usize) -> Ivl {
+    pub(crate) fn at(&self, k: usize) -> Ivl {
         if k < self.n {
             self.c.get(k).copied().unwrap_or_else(zero)
         } else {

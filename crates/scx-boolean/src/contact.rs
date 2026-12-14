@@ -2410,6 +2410,42 @@ fn inside_own_ball(
     })
 }
 
+/// PF3553: whether the other side's straight edge `x` at `t` stands inside the ball of a
+/// sphere the edge `ed` lies on by less than the resolution's zone, past the rounding of
+/// copies at its coordinates: the closed-form depth `R - |q - c|`. `false` for any other
+/// curve or surface.
+// perf: one distance per sphere face of `ed`, only where a tangent hit's rim edge is inside
+// that ball between its crossings.
+fn shallow_in_own_ball(
+    ops: Operands<'_>,
+    side: Side,
+    ed: scx_brep::Edge<'_>,
+    x: EdgeId,
+    t: f64,
+) -> bool {
+    let Some(xe) = ops.of(side.other()).edge(x) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, .. } = xe.shape() else {
+        return false;
+    };
+    if !matches!(curve, Curve::Line(_)) {
+        return false;
+    }
+    let q = curve.point(t);
+    let zone = ops.a.resolution().zone().mm();
+    ed.fins().any(|fin| {
+        ops.of(side).face(fin.face).is_some_and(|w| {
+            let Surface::Sphere(k) = w.surface() else {
+                return false;
+            };
+            let c = k.frame().origin();
+            let depth = k.radius().mm() - q.distance(c);
+            depth + rounding_of_copies(size_of(&[q, c])).mm() < zone
+        })
+    })
+}
+
 /// PF1745: whether the other side's straight edge `x`, within `reach` of `p` (a point of an
 /// edge or vertex of `side` whose planar walls are `walls`), crosses one of those walls
 /// inside it, at a point of `x` farther than `reach` from `p`. The edge then meets the
@@ -3012,7 +3048,21 @@ fn ef(
                 // walls inside it farther than the reach from the point is apart from it there.
                 if let Near::Edges(list) = &mut near {
                     list.retain(|x| !pierces_apart(ops, side, &walls, point, x.0, reach));
-                    list.retain(|x| !inside_own_ball(ops, side, ed, x.0, x.1, reach));
+                    // PF3553: but for a tangent hit on a rim edge dipping surely under the
+                    // resolution into the ball. The depth rule reads the edge's pass through the
+                    // face no deeper than the coincidence as one touch at its deepest point;
+                    // within the coincidence of a rim edge that the edge runs along there (a
+                    // sphere's seam 3e-6 over a block's rim edge, which dips 3e-6 into the ball),
+                    // the touch is the rim's, as for any hit there (module docs), so the merge
+                    // cuts the rim where it cuts the seam. Dropped, the touch was the face's
+                    // alone, the seam's run along the rim was cut at it and the rim's was not
+                    // (`imprint_piece`). A rim at the resolution's depth or deeper is dropped as
+                    // before (12-10 (e)).
+                    let tangent = contact == HitContact::Tangent;
+                    list.retain(|x| {
+                        !inside_own_ball(ops, side, ed, x.0, x.1, reach)
+                            || (tangent && shallow_in_own_ball(ops, side, ed, x.0, x.1))
+                    });
                 }
                 if matches!(&near, Near::Edges(list) if list.is_empty()) {
                     near = Near::Clear;

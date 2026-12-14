@@ -128,6 +128,9 @@ pub(crate) struct Marched {
     /// ([`Standoff`]), `None` for the rib of the surfaces as they are. [`Self::gap`] then
     /// holds it: the pcurve on the end surface is up to `|lambda0|` from the curve.
     pub(crate) standoff: Option<f64>,
+    /// Where the rib turns a corner, a knot of full multiplicity: a [`Touch`]'s rib's `M`
+    /// ([`between_touching`]), which the caller makes two edges. `None` elsewhere.
+    pub(crate) corner: Option<f64>,
 }
 
 impl Marched {
@@ -627,6 +630,438 @@ pub(crate) fn between(
     }
 }
 
+/// An end of a rib the caller has ruled one place with the end surface though the two
+/// surfaces part there (row `PF4137`): a round run on past a vertex whose next edge bends
+/// under the round's edge continued by no more than the zone ([`crate::plan::run_on_fin`]).
+/// The material between them, `depth` deep and `length` long, is one place with the round's
+/// support continued (12-10 (a)) and goes with the run-on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Touch {
+    /// How deep the material the rib runs across is, in mm.
+    pub(crate) depth: f64,
+    /// How far past the vertex it runs along the round's edge continued, in mm.
+    pub(crate) length: f64,
+}
+
+/// The rib of the round `a` (over `round`, its section's contact order `order`) and end
+/// surface `b` between its rails' ends `ends`, where one end is a [`Touch`]: the end at which
+/// the surfaces lie flatter (the smaller angle between their normals; the other end leaves
+/// along a direction). Row `PF4137`.
+///
+/// The end surface leaves the round's support at the touch and comes back to it past the
+/// material it takes off: the two surfaces' cut meets the round's rail line at the touch (the
+/// section parameter at the touch's, the iso line the rail runs on) a second time, at `M`,
+/// the fin's length past it, and there the cut leaves the rail line square to it, as a
+/// tangent end's rib does (the section's circle lies in the end surface's tangent plane at
+/// `M` to the first order). So the rib is two pieces with a corner at `M`:
+/// - the foot, from the touch to `M` along the rail line, on the round exactly and off the
+///   end surface by at most the material's depth (the rib's curve halfway, each surface half
+///   that from it, recorded in [`Marched::gap`]);
+/// - the cut, from `M` to the other end, solved section by section from `M` as a tangent
+///   end's rib ([`from_tangent_end`]), on both surfaces.
+///
+/// The rib's curve and pcurves are one cubic each with a knot of full multiplicity at `M`,
+/// [`Marched::corner`]; the caller makes the two pieces two edges at it. The rib is held
+/// between its rails on the round (the section parameter between the ends' own): past the
+/// rail the cut goes on off the round.
+///
+/// # Errors
+///
+/// As [`from_tangent_end`]'s, and [`Miss::Declined`] where `a` has no section parameter, the
+/// touch is not the flatter end, the rail line does not come back to the end surface between
+/// the ends, or the foot's fit is not within the tolerance of its points.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn between_touching(
+    a: &Surface,
+    b: &Surface,
+    dom: [Option<Extent2d>; 2],
+    round: &Extent2d,
+    order: u32,
+    ends: [(Point3, [Point2; 2]); 2],
+    tol: f64,
+    reach: f64,
+    touch: Touch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Marched, Miss> {
+    if !(touch.depth >= 0.0 && touch.length > 0.0) {
+        return Err(Miss::Declined);
+    }
+    let mut ends = ends;
+    ends[1].1[0] = turned_to(a, ends[0].1[0], ends[1].1[0]);
+    let section = section_of(a, round, ends[0].1[0], ends[1].1[0]).ok_or(Miss::Declined)?;
+    let split = move |uv: Point2| {
+        if section == 0 {
+            (uv.x, uv.y)
+        } else {
+            (uv.y, uv.x)
+        }
+    };
+    let join = move |sigma: f64, alpha: f64| {
+        if section == 0 {
+            Point2::new(sigma, alpha)
+        } else {
+            Point2::new(alpha, sigma)
+        }
+    };
+    let mut dom = dom;
+    if dom[0].is_none() {
+        let d = a.domain();
+        let (s0, a0) = split(ends[0].1[0]);
+        let (s1, a1) = split(ends[1].1[0]);
+        // along the rib, the along parameter's run is free: a period, or the whole line
+        let period = if section == 0 {
+            d.v.period()
+        } else {
+            d.u.period()
+        };
+        let along = match period {
+            Some(p) => (a0.min(a1) - p, a0.max(a1) + p),
+            None => (f64::MIN, f64::MAX),
+        };
+        let lo = join(s0.min(s1), along.0);
+        let hi = join(s0.max(s1), along.1);
+        dom[0] = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y);
+        if dom[0].is_none() {
+            return Err(Miss::Declined);
+        }
+    }
+    let pair = Pair {
+        s: [a, b],
+        dom,
+        tol,
+    };
+    let start = pair.state(ends[0].1).ok_or(Miss::Declined)?;
+    let fin = pair.state(ends[1].1).ok_or(Miss::Declined)?;
+    let flat = |s: &State| s.turn().map(Vec3::length);
+    let k = match (flat(&start), flat(&fin)) {
+        (Some(x), Some(y)) if x <= y => 0,
+        (Some(_), Some(_)) => 1,
+        _ => return Err(Miss::Declined),
+    };
+    let [(p_t, at_t), (p_o, at_o)] = if k == 0 { ends } else { [ends[1], ends[0]] };
+    touching(&pair, if k == 0 { start } else { fin }, p_t, reach)?;
+    let (sigma, alpha_t) = split(at_t[0]);
+    let (_, alpha_o) = split(at_o[0]);
+    budget.charge(1)?;
+    stop.check()?;
+    let m = rail_meets(&pair, sigma, alpha_t, alpha_o, at_t[1], touch, &join)?;
+    let (_, alpha_m) = split(m.uv[0]);
+    // the cut, from `M` (its tangent end) to the other end
+    let cut = from_tangent_end_at(
+        a,
+        b,
+        dom,
+        round,
+        order,
+        [(m.p, m.uv), (p_o, at_o)],
+        tol,
+        reach,
+        0.0,
+        Some(0),
+        budget,
+        stop,
+    )?;
+    let foot = foot_run(
+        &pair, sigma, alpha_t, alpha_m, at_t[1], p_t, &m, &join, budget, stop,
+    )?;
+    let (Curve::Nurbs(c3), [Curve2::Nurbs(cf), Curve2::Nurbs(ce)]) = (&cut.curve, &cut.on) else {
+        return Err(Miss::Declined);
+    };
+    // each piece on its own length (its control polygon's), so that the rib's parameter
+    // runs at about its speed in space on both sides of the corner
+    let (lf, lc) = (polygon(&foot.0), polygon(c3));
+    let (Some(j3), Some(jf), Some(je)) = (
+        joined(&foot.0, c3, lf, lc),
+        joined(&foot.1, cf, lf, lc),
+        joined(&foot.2, ce, lf, lc),
+    ) else {
+        return Err(Miss::Declined);
+    };
+    let corner = lf;
+    let (j3, jf, je, corner) = if k == 0 {
+        (j3, jf, je, corner)
+    } else {
+        let d = j3.domain();
+        let back = d.min() + d.max() - corner;
+        (j3.reversed(), jf.reversed(), je.reversed(), back)
+    };
+    Ok(Marched {
+        over: j3.domain(),
+        curve: Curve::Nurbs(Arc::new(j3)),
+        on: [Curve2::Nurbs(Arc::new(jf)), Curve2::Nurbs(Arc::new(je))],
+        gap: cut.gap.max(foot.3),
+        tangent_end: true,
+        owed: None,
+        close_turn: None,
+        standoff: None,
+        corner: Some(corner),
+    })
+}
+
+/// The section parameter of the round `a` over `round` (0 or 1), from the ends' parameters
+/// on it `f0` and `f1` (the second on the first's turn): a cylinder's first, a torus's
+/// second, and of any other the one across which the ends lie on the two sides of `round`.
+fn section_of(a: &Surface, round: &Extent2d, f0: Point2, f1: Point2) -> Option<usize> {
+    let across = |x: f64, y: f64, lo: f64, hi: f64| {
+        let slack = 1e-6 * (hi - lo).abs().max(1.0);
+        ((x - lo).abs() <= slack && (y - hi).abs() <= slack)
+            || ((x - hi).abs() <= slack && (y - lo).abs() <= slack)
+    };
+    if matches!(a, Surface::Cylinder(_)) {
+        Some(0)
+    } else if matches!(a, Surface::Torus(_)) {
+        Some(1)
+    } else if across(f0.x, f1.x, round.x_min(), round.x_max()) {
+        Some(0)
+    } else if across(f0.y, f1.y, round.y_min(), round.y_max()) {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// `M` of [`between_touching`]: where the round's rail line through the touch (section
+/// parameter `sigma`, from `alpha_t` toward the other end's `alpha_o`) comes back to the end
+/// surface past the material the touch runs across. The line's signed distance from the end
+/// surface has one sign over that material (read `touch.length` past the touch, halved
+/// toward it until it has) and the other at `alpha_o`; `M` is the zero between, by
+/// bisection. `guess` is the touch's parameters on the end surface.
+fn rail_meets(
+    pair: &Pair<'_>,
+    sigma: f64,
+    alpha_t: f64,
+    alpha_o: f64,
+    guess: Point2,
+    touch: Touch,
+    join: &dyn Fn(f64, f64) -> Point2,
+) -> Result<State, Miss> {
+    // the signed distance of the line at `alpha` from the end surface, with its feet
+    let off = |alpha: f64, guess: Point2| -> Option<(f64, State)> {
+        let on = join(sigma, alpha);
+        let ea = pair.eval(0, on)?;
+        let (uv, eb) = pair.nearest(1, guess, ea.p)?;
+        let n = eb.su.cross(eb.sv);
+        let len = n.length();
+        if len.is_nan() || len <= 0.0 {
+            return None;
+        }
+        let st = State {
+            uv: [on, uv],
+            p: ea.p.midpoint(eb.p),
+            at: [ea, eb],
+        };
+        Some(((ea.p - eb.p).dot(n) / len, st))
+    };
+    let (beyond, _) = off(alpha_o, guess).ok_or(Miss::Declined)?;
+    if beyond.is_nan() || beyond == 0.0 {
+        return Err(Miss::Declined);
+    }
+    // the touch's length in the along parameter, from the line's speed at the touch
+    let speed = {
+        let e = pair.eval(0, join(sigma, alpha_t)).ok_or(Miss::Declined)?;
+        let (s0, s1) = (e.su.length(), e.sv.length());
+        if join(0.0, 1.0).x == 0.0 { s1 } else { s0 }
+    };
+    if speed.is_nan() || speed <= 0.0 {
+        return Err(Miss::Declined);
+    }
+    let way = (alpha_o - alpha_t).signum();
+    let mut step = way * touch.length / speed;
+    let mut inside = None;
+    for _ in 0..16 {
+        let alpha = alpha_t + 0.5 * step;
+        if (alpha - alpha_t) * (alpha_o - alpha) > 0.0
+            && let Some((d, _)) = off(alpha, guess)
+            && d * beyond < 0.0
+        {
+            inside = Some(alpha);
+            break;
+        }
+        step *= 0.5;
+    }
+    let mut lo = inside.ok_or(Miss::Declined)?;
+    let mut hi = alpha_o;
+    let mut at = guess;
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if !(mid != lo && mid != hi) {
+            break;
+        }
+        let (d, st) = off(mid, at).ok_or(Miss::Declined)?;
+        at = st.uv[1];
+        if d * beyond < 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let (_, st) = off(hi, at).ok_or(Miss::Declined)?;
+    let [ea, eb] = st.at;
+    if (ea.p - eb.p).length() > 1e-2 * pair.tol {
+        return Err(Miss::Declined);
+    }
+    Ok(st)
+}
+
+/// The foot of [`between_touching`]: from the touch (`alpha_t`) to `m` along the rail line
+/// (section parameter `sigma`), as cubics on `t` in `[0, 1]` in space, on the round and on
+/// the end surface, and the largest distance of the curve from either surface. Each station
+/// is the line's point and its foot on the end surface, the curve halfway between; the
+/// spans are doubled from 8 to [`MAX_SPANS`] until each span's middle is within `tol` of the
+/// exact one. The curve starts at the touch as given, `p_t`, and ends at `m`.
+#[allow(clippy::too_many_arguments)]
+fn foot_run(
+    pair: &Pair<'_>,
+    sigma: f64,
+    alpha_t: f64,
+    alpha_m: f64,
+    guess: Point2,
+    p_t: Point3,
+    m: &State,
+    join: &dyn Fn(f64, f64) -> Point2,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(NurbsCurve<3>, NurbsCurve<2>, NurbsCurve<2>, f64), Miss> {
+    let station = |alpha: f64, guess: Point2| -> Option<State> {
+        let on = join(sigma, alpha);
+        let ea = pair.eval(0, on)?;
+        let (uv, eb) = pair.nearest(1, guess, ea.p)?;
+        Some(State {
+            uv: [on, uv],
+            p: ea.p.midpoint(eb.p),
+            at: [ea, eb],
+        })
+    };
+    let tol = pair.tol;
+    let mut spans = 8_u32;
+    while spans as usize <= MAX_SPANS {
+        budget.charge(u64::from(spans))?;
+        stop.check()?;
+        let mut at: Vec<State> = Vec::with_capacity(spans as usize + 1);
+        let mut g = guess;
+        for j in 0..=spans {
+            let f = f64::from(j) / f64::from(spans);
+            let st = if j == spans {
+                *m
+            } else {
+                let mut st = station(alpha_t + (alpha_m - alpha_t) * f, g).ok_or(Miss::Declined)?;
+                // the touch is the rail's end as given
+                if j == 0 {
+                    st.p = p_t;
+                }
+                st
+            };
+            g = st.uv[1];
+            at.push(st);
+        }
+        let ts: Vec<f64> = (0..=spans)
+            .map(|j| f64::from(j) / f64::from(spans))
+            .collect();
+        let xyz: Vec<[f64; 3]> = at.iter().map(|s| [s.p.x, s.p.y, s.p.z]).collect();
+        let fil: Vec<[f64; 2]> = at.iter().map(|s| [s.uv[0].x, s.uv[0].y]).collect();
+        let end: Vec<[f64; 2]> = at.iter().map(|s| [s.uv[1].x, s.uv[1].y]).collect();
+        let (Some(c3), Some(cf), Some(ce)) = (cubic(&xyz, &ts), cubic(&fil, &ts), cubic(&end, &ts))
+        else {
+            return Err(Miss::Declined);
+        };
+        // each span's middle against the exact station there, and the pcurves against the
+        // curve in space all along
+        let mut gap: f64 = 0.0;
+        let mut fits = true;
+        for (w, s0) in ts.windows(2).zip(&at) {
+            let [t0, t1] = w else {
+                return Err(Miss::Declined);
+            };
+            let t = 0.5 * (t0 + t1);
+            let exact =
+                station(alpha_t + (alpha_m - alpha_t) * t, s0.uv[1]).ok_or(Miss::Declined)?;
+            let (Ok(q3), Ok(qf), Ok(qe)) = (
+                c3.point(t, Approach::Above),
+                cf.point(t, Approach::Above),
+                ce.point(t, Approach::Above),
+            ) else {
+                return Err(Miss::Declined);
+            };
+            let (Some(on_a), Some(on_b)) = (
+                pair.eval(0, Point2::new(qf[0], qf[1])),
+                pair.eval(1, Point2::new(qe[0], qe[1])),
+            ) else {
+                return Err(Miss::Declined);
+            };
+            let [xa, xb] = exact.at;
+            let d = (Point3::new(q3[0], q3[1], q3[2]) - exact.p)
+                .length()
+                .max((on_a.p - xa.p).length())
+                .max((on_b.p - xb.p).length());
+            if d.is_nan() || d > tol {
+                fits = false;
+                break;
+            }
+            let apart = pair
+                .apart(&c3, [&cf, &ce], (*t0, *t1), None)
+                .ok_or(Miss::Declined)?;
+            gap = gap.max(apart);
+        }
+        if fits {
+            return Ok((c3, cf, ce, gap));
+        }
+        spans *= 2;
+    }
+    Err(Miss::Declined)
+}
+/// `uv` on the turn of `to` of each periodic parameter of `s`.
+fn turned_to(s: &Surface, to: Point2, uv: Point2) -> Point2 {
+    let d = s.domain();
+    let turn = |p: Option<f64>, to: f64, x: f64| p.map_or(x, |p| x + p * ((to - x) / p).round());
+    Point2::new(
+        turn(d.u.period(), to.x, uv.x),
+        turn(d.v.period(), to.y, uv.y),
+    )
+}
+
+/// The cubic `a` on `[0, la]` then `b` on `[la, la + lb]` (each taken there from its own
+/// domain, affinely), `b` from `a`'s last point: one curve with a knot of full multiplicity
+/// (a corner) where they meet. `None` unless both are non-rational clamped cubics on domains
+/// of some length and `la`, `lb` are lengths.
+fn joined<const N: usize>(
+    a: &NurbsCurve<N>,
+    b: &NurbsCurve<N>,
+    la: f64,
+    lb: f64,
+) -> Option<NurbsCurve<N>> {
+    if a.degree() != 3 || b.degree() != 3 || a.is_rational() || b.is_rational() {
+        return None;
+    }
+    let (da, db) = (a.domain(), b.domain());
+    if !(la > 0.0 && lb > 0.0 && da.length() > 0.0 && db.length() > 0.0) {
+        return None;
+    }
+    let on_a = |x: f64| (x - da.min()) / da.length() * la;
+    let on_b = |x: f64| la + (x - db.min()) / db.length() * lb;
+    let (ka, kb) = (a.knots(), b.knots());
+    let mut knots: Vec<f64> = ka
+        .get(..ka.len().checked_sub(1)?)?
+        .iter()
+        .map(|&x| on_a(x))
+        .collect();
+    knots.extend(kb.get(4..)?.iter().map(|&x| on_b(x)));
+    let mut points = a.points().to_vec();
+    points.extend_from_slice(b.points().get(1..)?);
+    NurbsCurve::new(KnotVector::new(3, knots).ok()?, points, None).ok()
+}
+
+/// The length of `c`'s control polygon: at least its own.
+fn polygon(c: &NurbsCurve<3>) -> f64 {
+    c.points()
+        .windows(2)
+        .map(|w| match w {
+            [p, q] => Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]).length(),
+            _ => 0.0,
+        })
+        .sum()
+}
+
 /// The most spans [`from_tangent_end`] solves its rib at: from 8, halved (the pin's).
 const MAX_SPANS: usize = 1024;
 
@@ -678,6 +1113,28 @@ pub(crate) fn from_tangent_end(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Marched, Miss> {
+    from_tangent_end_at(
+        a, b, dom, round, order, ends, tol, reach, allow, None, budget, stop,
+    )
+}
+
+/// [`from_tangent_end`], the tangent end `ends[k]` where `tangent` is `Some(k)` (a
+/// [`Touch`]'s `M`, [`between_touching`]), however far its normals stand apart.
+#[allow(clippy::too_many_arguments)]
+fn from_tangent_end_at(
+    a: &Surface,
+    b: &Surface,
+    dom: [Option<Extent2d>; 2],
+    round: &Extent2d,
+    order: u32,
+    ends: [(Point3, [Point2; 2]); 2],
+    tol: f64,
+    reach: f64,
+    allow: f64,
+    tangent: Option<usize>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Marched, Miss> {
     let pair = Pair {
         s: [a, b],
         dom,
@@ -691,19 +1148,20 @@ pub(crate) fn from_tangent_end(
     }
     let start = pair.state(uv0).ok_or(Miss::Declined)?;
     let fin = pair.state(uv1).ok_or(Miss::Declined)?;
-    let reverse = match (start.tangent(chord), fin.tangent(chord)) {
-        (None, Some(_)) => false,
-        (Some(_), None) => true,
+    let reverse = match (tangent, start.tangent(chord), fin.tangent(chord)) {
+        (Some(k), _, _) => k == 1,
+        (None, None, Some(_)) => false,
+        (None, Some(_), None) => true,
         // a rib so short that the surfaces have hardly turned apart at its other end (row
         // `PF947`): the flatter end is the tangent one, and the stations and the gap say
         // whether the rib is one
-        (None, None) => {
+        (None, None, None) => {
             let (Some(a), Some(b)) = (start.turn(), fin.turn()) else {
                 return Err(Miss::Declined);
             };
             b.length() < a.length()
         }
-        (Some(_), Some(_)) => return Err(Miss::Declined),
+        (None, Some(_), Some(_)) => return Err(Miss::Declined),
     };
     let (tan, other, p_tan, p_other) = if reverse {
         (fin, start, p1, p0)
@@ -730,12 +1188,6 @@ pub(crate) fn from_tangent_end(
             Some(Standoff::at(&pair, order, p_tan, tan.uv[1], allow).ok_or(miss)?)
         }
     };
-    // the section parameter: the ends on the round's two rails across it
-    let across = |x: f64, y: f64, lo: f64, hi: f64| {
-        let slack = 1e-6 * (hi - lo).abs().max(1.0);
-        ((x - lo).abs() <= slack && (y - hi).abs() <= slack)
-            || ((x - hi).abs() <= slack && (y - lo).abs() <= slack)
-    };
     // the other end on the tangent end's turn of a periodic surface (a round's section and the
     // piece of its end are each less than half a turn)
     let turned = |k: usize, to: Point2, uv: Point2| -> Point2 {
@@ -752,17 +1204,7 @@ pub(crate) fn from_tangent_end(
     let f0 = tan.uv[0];
     let f1 = turned(0, f0, other.uv[0]);
     // an analytic round's box is wider than its rails: its section is the circle it turns by
-    let section = if matches!(a, Surface::Cylinder(_)) {
-        0
-    } else if matches!(a, Surface::Torus(_)) {
-        1
-    } else if across(f0.x, f1.x, round.x_min(), round.x_max()) {
-        0
-    } else if across(f0.y, f1.y, round.y_min(), round.y_max()) {
-        1
-    } else {
-        return Err(Miss::Declined);
-    };
+    let section = section_of(a, round, f0, f1).ok_or(Miss::Declined)?;
     let split = |uv: Point2| {
         if section == 0 {
             (uv.x, uv.y)
@@ -836,7 +1278,23 @@ pub(crate) fn from_tangent_end(
     let knee = slant.is_some_and(|s| s.adaptive);
     // a zero-speed rib's end conditions at the tangent end, and its spans halved where off
     let start = if zero_speed {
-        Some(zero_speed_ends(&pair, section, sigma1 - sigma0, f0, end0).ok_or(Miss::Declined)?)
+        let (d3, df, de) =
+            zero_speed_ends(&pair, section, sigma1 - sigma0, f0, end0).ok_or(Miss::Declined)?;
+        Some((Lead::Zero(d3), Lead::Zero(df), Lead::Zero(de)))
+    } else if tangent.is_some() {
+        // a touch's M, where the surfaces cross at the fin's slant: the rib leaves it along
+        // their tangent planes' crossing (the section moving at its rate, the along parameter
+        // not at all: the cut leaves the rail line square) and turns there as the crossing
+        // does, the fit's first and second derivatives, so that its corner at M is the
+        // crossing's, not the fit's (the plan's step reads that corner's radius,
+        // [`crate::plan::Reach`])
+        let ((a3, b3), (af, bf), (ae, be)) =
+            crossing_jet(&pair, section, sigma1 - sigma0, f0, end0).ok_or(Miss::Declined)?;
+        Some((
+            Lead::Turning(a3, b3),
+            Lead::Turning(af, bf),
+            Lead::Turning(ae, be),
+        ))
     } else {
         None
     };
@@ -1041,6 +1499,7 @@ pub(crate) fn from_tangent_end(
             owed: None,
             close_turn: None,
             standoff: lambda0,
+            corner: None,
         });
     }
     Err(Miss::Declined)
@@ -1396,17 +1855,86 @@ fn other_end_rate(
     Some(([d.x, d.y, d.z], on_round, [du, dv]))
 }
 
-/// The cubic through `data` at the parameters `t` with the derivative `d` at the last; with
-/// `zero` also zero speed at the first, its second derivative `zero` there (the first two
-/// control points are then one: [`zero_speed_ends`]).
+/// The first and second derivatives, in `t`, of the two surfaces' crossing through the round's
+/// `on` and the end surface's `uv` (one point), the round's section parameter moving at `rate`
+/// and its along parameter as the crossing makes it: of the point, on the round and on the
+/// end surface. From `f(s, a) = e(u, v)` differentiated twice, `s'' = 0`: the along
+/// parameter's `a''` from the part along the end surface's normal, then the end surface's
+/// `(u'', v'')` from the rest. `None` where the round's along direction lies in the end
+/// surface's tangent plane (the crossing is not a curve there) or a jet does not evaluate.
+fn crossing_jet(
+    pair: &Pair<'_>,
+    section: usize,
+    rate: f64,
+    on: Point2,
+    uv: Point2,
+) -> Option<Jets> {
+    let (d3, df, de) = other_end_rate(pair, section, rate, on, uv)?;
+    let jet = |k: usize, at: Point2| pair.s.get(k).map(|s| s.jet::<2>(at, [Approach::Above; 2]));
+    let (f, e) = (jet(0, on)?, jet(1, uv)?);
+    // the round's partials along and twice across (the section), across and along, twice along
+    let (fa, fss, fsa, faa) = if section == 0 {
+        (f.get(0, 1)?, f.get(2, 0)?, f.get(1, 1)?, f.get(0, 2)?)
+    } else {
+        (f.get(1, 0)?, f.get(0, 2)?, f.get(1, 1)?, f.get(2, 0)?)
+    };
+    let (eu, ev) = (e.get(1, 0)?, e.get(0, 1)?);
+    let (euu, euv, evv) = (e.get(2, 0)?, e.get(1, 1)?, e.get(0, 2)?);
+    let a1 = if section == 0 { df[1] } else { df[0] };
+    let (u1, v1) = (de[0], de[1]);
+    let k = fss * (rate * rate) + fsa * (2.0 * rate * a1) + faa * (a1 * a1)
+        - (euu * (u1 * u1) + euv * (2.0 * u1 * v1) + evv * (v1 * v1));
+    let n = eu.cross(ev);
+    let det = fa.dot(n);
+    if det.is_nan() || det.abs() <= 1e-12 * fa.length() * eu.length() * ev.length() {
+        return None;
+    }
+    let a2 = -k.dot(n) / det;
+    let rest = k + fa * a2;
+    let nn = n.dot(n);
+    let (u2, v2) = (rest.cross(ev).dot(n) / nn, eu.cross(rest).dot(n) / nn);
+    let p2 = fss * (rate * rate) + fsa * (2.0 * rate * a1) + faa * (a1 * a1) + fa * a2;
+    let on2 = if section == 0 { [0.0, a2] } else { [a2, 0.0] };
+    let all = [p2.x, p2.y, p2.z];
+    all.iter()
+        .chain(&on2)
+        .chain(&[u2, v2])
+        .all(|x| x.is_finite())
+        .then_some(((d3, all), (df, on2), (de, [u2, v2])))
+}
+
+/// A crossing's first and second derivatives: of the point, on the round, on the end surface
+/// ([`crossing_jet`]).
+type Jets = (
+    ([f64; 3], [f64; 3]),
+    ([f64; 2], [f64; 2]),
+    ([f64; 2], [f64; 2]),
+);
+
+/// How a rib leaves its tangent end ([`cubic_to`]).
+#[derive(Debug, Clone, Copy)]
+enum Lead<const N: usize> {
+    /// At zero speed, with this second derivative (the first two control points are then
+    /// one: [`zero_speed_ends`]).
+    Zero([f64; N]),
+    /// With these first and second derivatives.
+    Turning([f64; N], [f64; N]),
+}
+
+/// The cubic through `data` at the parameters `t` with the derivative `d` at the last, and
+/// leaving the first as `lead` says where it says.
 fn cubic_to<const N: usize>(
     data: &[[f64; N]],
     t: &[f64],
-    zero: Option<[f64; N]>,
+    lead: Option<Lead<N>>,
     d: [f64; N],
 ) -> Option<NurbsCurve<N>> {
     use scx_nurbs::fit::{End, interpolate};
-    let first = zero.map_or(End::Point, |d2| End::Curvature { d1: [0.0; N], d2 });
+    let first = match lead {
+        None => End::Point,
+        Some(Lead::Zero(d2)) => End::Curvature { d1: [0.0; N], d2 },
+        Some(Lead::Turning(d1, d2)) => End::Curvature { d1, d2 },
+    };
     interpolate(data, t, 3, &first, &End::Tangent { d1: d })
         .ok()?
         .into_curve()
@@ -1851,6 +2379,7 @@ fn polyline(rib: &Rib, tangent_end: bool) -> Option<Marched> {
         owed: rib.retried.map(|_| scx_num::cert::Owed::ScxRetry),
         close_turn: rib.retried,
         standoff: None,
+        corner: None,
     })
 }
 

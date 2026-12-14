@@ -18,7 +18,10 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_tess::{PlanSurface, SHADER_AGREEMENT, TessPlan, TessSpec, display_plan, plan};
+use scx_tess::{
+    MESH_MIN_ANGLE, MeshTolerance, PlanSurface, SHADER_AGREEMENT, TessPlan, TessSpec, display_plan,
+    plan,
+};
 use scx_testkit::bodies::made::{block, cone, cylinder, sphere, torus};
 
 fn mm(v: f64) -> Length {
@@ -511,5 +514,48 @@ fn a_thin_ramps_rims_are_meshed_once_under_sampled_faces() {
         };
         assert_eq!(oracle::violations(&plain, limits), vec![], "{proofs:?}");
         assert!(used < proved, "{proofs:?}: work {used}, proved {proved}");
+    }
+}
+
+/// PF4207: SolidCraft's mesh export at its three qualities (a chord of 2e-4, 5e-5 and 1e-5 of
+/// the body's size, at least 1 µm, no turning bound, shaped to [`MESH_MIN_ANGLE`]) through
+/// the sampled display plan, on a cylinder 40 across and 10 high: each finer quality lays more
+/// triangles than the last, and none more than the proved mesh lays at the same spec. The
+/// display chart's squeeze along a ruled face's rulings (PF4069), applied to a shaped mesh, laid
+/// 7150 / 846864 / 531030 at the box diagonal's chords (now 3454 / 12588 / 31326 at the
+/// extent's; the proved mesh 3492 / 12672 / 31526, the pin's mesh path 3422 / 13784 / 45636 at
+/// the diagonal's).
+#[test]
+fn export_qualities_lay_more_triangles_each_and_no_more_than_proved() {
+    let d = Document::default();
+    let axis = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let body = cylinder(&axis, mm(20.0), mm(10.0), &d).unwrap().body;
+    let size = scx_tess::extent(&body);
+    let mut last = 0;
+    for share in [2e-4, 5e-5, 1e-5] {
+        let chord = (size * share).max(1e-3);
+        let spec = MeshTolerance { chord, angle: None }
+            .spec(size, body.resolution())
+            .unwrap()
+            .with_min_angle(MESH_MIN_ANGLE)
+            .unwrap();
+        let (sampled, stats) = display_plan(
+            &body,
+            &spec,
+            scx_num::cert::Proofs::Sample,
+            &mut Budget::new(1 << 32),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(stats.unmeshed.is_empty(), "{share}: {stats:?}");
+        let (proved, _) = plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let n = sampled.mesh.triangles.len();
+        assert!(n > last, "{share}: {n} triangles, not more than {last}");
+        assert!(
+            n <= proved.triangles.len(),
+            "{share}: {n} triangles, the proved mesh {}",
+            proved.triangles.len()
+        );
+        last = n;
     }
 }

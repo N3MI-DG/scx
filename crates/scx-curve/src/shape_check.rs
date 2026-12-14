@@ -103,6 +103,11 @@ use crate::cubic::{Undecided, dot, point_sized, polygon_box, within, within_stri
 use crate::property::{charge_units, piece_units};
 use crate::{Curve, Property, PropertyError, Zero};
 
+/// The parts of a curve's average speed below which tests 12 and 14 read it slow or tight: the
+/// pin's `bounded_scale` tolerance is the control box's diagonal over the parameter length over
+/// this.
+pub const BOUNDED_SCALE_PARTS: f64 = 10_000.0;
+
 /// Cosine of the pin's `SM_CONTINUITY_ANGLE` (one degree), as `AssertValid` writes it.
 pub const COSINE_TOL: f64 = 0.999_847_695_156_391_3;
 
@@ -349,7 +354,7 @@ impl ShapeCheck {
 
             // Tests 12 and 14, run by run.
             let size = box_diagonal(c, lo, hi);
-            let tol = (size / domain.length()) / 10_000.0;
+            let tol = (size / domain.length()) / BOUNDED_SCALE_PARTS;
             let edge = EFF_ZERO * (1.0 + domain.length());
             let breaks: Vec<f64> = distinct_inner(c.knots()).copied().collect();
             for w in cuts.windows(2) {
