@@ -1065,25 +1065,12 @@ impl UvSource {
         // bound off the curve.
         let hold = HOLD * within;
         // An end is on the axis where the check would read it at the pole: within `hold`.
-        let on_axis = [axis && off_axis(lo) <= hold, axis && off_axis(hi) <= hold];
-        let mut stretch = [
-            on_axis[0].then(|| pole_stretch(&off_axis, &ts, hold, Approach::Above)),
-            on_axis[1].then(|| pole_stretch(&off_axis, &ts, hold, Approach::Below)),
-        ];
-        // Both ends at the axis and the stretches meeting: one `u` throughout, the chart's
-        // at the middle.
-        if let [Some(s0), Some(s1)] = stretch
-            && s0 >= s1
-        {
-            let m = 0.5 * (lo + hi);
-            stretch = [Some(m), Some(m)];
-        }
-        let (a, b) = (stretch[0].unwrap_or(lo), stretch[1].unwrap_or(hi));
+        let mut on_axis = [axis && off_axis(lo) <= hold, axis && off_axis(hi) <= hold];
+        let poles = surface.pole_lines();
         // Each stretch's meridian: through its far end's point, about the pole its end is at.
         // Only for an end off the axis past `tol`: one on it is the pole already, its curve
         // leaving along the meridian (the loop meets the pole there, at the chart's `v`).
-        let poles = surface.pole_lines();
-        let meridian = [(stretch[0], lo), (stretch[1], hi)].map(|(s, end)| {
+        let meridian_of = |s: Option<f64>, end: f64| {
             let s = s.filter(|_| off_axis(end) > tol)?;
             let (x, y, _) = axes.local(curve.point(s));
             let r = fmath::hypot(x, y);
@@ -1098,7 +1085,70 @@ impl UvSource {
                 along: (x / r, y / r),
                 pole_v: pole.v,
             })
-        });
+        };
+        let (stretch, meridian) = loop {
+            let mut stretch = [
+                on_axis[0].then(|| pole_stretch(&off_axis, &ts, hold, Approach::Above)),
+                on_axis[1].then(|| pole_stretch(&off_axis, &ts, hold, Approach::Below)),
+            ];
+            // Both ends at the axis and the stretches meeting: one `u` throughout, the
+            // chart's at the middle.
+            if let [Some(s0), Some(s1)] = stretch
+                && s0 >= s1
+            {
+                let m = 0.5 * (lo + hi);
+                stretch = [Some(m), Some(m)];
+            }
+            let meridian = [(stretch[0], lo), (stretch[1], hi)].map(|(s, end)| meridian_of(s, end));
+            // An end off the axis past `tol` (read on the axis only since PF3997) is held only
+            // where the held source stays within the aim of the curve: a curve ending
+            // `m` off the axis puts the held meridian's point up to `m sin(phi)` off its
+            // own, which past the aim no fit can meet (the review's small circles ending
+            // 1.2e-5 to 2.5e-5 off a pole, aim 1e-5: knots collapsing, no end). Such an end
+            // keeps the chart's own `u`, as before PF3997; the check does not read it at the
+            // pole unless the use's reach covers it, and a use that cannot hold `u` there
+            // cannot be written either way. Decided from the curve before any fit (the
+            // dense samples on the stretch and halvings into the end), not by a failed fit.
+            // perf: at most 64 + 8 lifts per end held past `tol`.
+            let fails = [(0, lo), (1, hi)].map(|(k, end)| {
+                let (Some(Some(s)), true) = (stretch.get(k), off_axis(end) > tol) else {
+                    return false;
+                };
+                // An end within [`CLOSE`] of the aim off the axis keeps the chart's `u`
+                // too: the held meridian there leaves the fit no room, and a closed use
+                // so held beside a pole (a weld's circle a coincidence off it, far frame)
+                // was written but its face could not be integrated (`StepControl`).
+                if off_axis(end) > (1.0 - CLOSE) * within {
+                    return true;
+                }
+                let (from, to) = if k == 0 { (end, *s) } else { (*s, end) };
+                let u = chart.inverse(curve.point(*s)).x;
+                let m = meridian.get(k).and_then(Option::as_ref);
+                let off = |t: f64| {
+                    let q = curve.point(t);
+                    let raw = chart.inverse(q);
+                    let v = m.map_or(raw.y, |m| m.v(t, raw.y));
+                    surface.point(Point2::new(u, v)).distance(q)
+                };
+                let probes = (1..=POLE_APPROACH).map(|i| end + (*s - end) * fmath::powi(0.5, i));
+                let worst = ts
+                    .iter()
+                    .copied()
+                    .filter(|&t| from <= t && t <= to)
+                    .chain(core::iter::once(end))
+                    .chain(probes)
+                    .map(off)
+                    .fold(0.0_f64, |a, d| if d.is_nan() { f64::NAN } else { a.max(d) });
+                worst.is_nan() || worst > within
+            });
+            if fails == [false, false] {
+                break (stretch, meridian);
+            }
+            for (on, f) in on_axis.iter_mut().zip(fails) {
+                *on = *on && !f;
+            }
+        };
+        let (a, b) = (stretch[0].unwrap_or(lo), stretch[1].unwrap_or(hi));
         let first = chart.inverse(curve.point(a));
         let mut start = [first.x, first.y];
         for ((s, w), p) in start.iter_mut().zip(windows).zip(periods) {

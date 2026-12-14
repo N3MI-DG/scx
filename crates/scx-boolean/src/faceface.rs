@@ -4227,16 +4227,19 @@ fn stage(
     let mut pole_joined = Vec::new();
     let (mut out, added, spreads) = loop {
         let (mut added, mut spreads, mut joins) = (Vec::new(), Vec::new(), Vec::new());
-        let (out, made) = pairs(
+        let mut released = false;
+        let paired = pairs(
             ops,
             found,
-            (&mut added, &mut spreads, &mut joins),
+            (&mut added, &mut spreads, &mut joins, &mut released),
             &seeds,
             (sampled, proofs),
             &mut asked,
             budget,
             stop,
-        )?;
+        );
+        found.poles.released |= released;
+        let (out, made) = paired?;
         if let Some(first) = joins.first() {
             // A pass after the join finds none: the joined point is one cut.
             if joined {
@@ -5383,15 +5386,17 @@ pub(crate) fn widened(acc: Option<Accuracy>, bound: f64) -> Result<Option<Accura
 }
 
 /// [`stage`], the branch points made merged points into `added` (numbered after
-/// `found`'s).
+/// `found`'s); `released` set where a weld the hold before PF3997 held was built
+/// ([`crate::weld::PoleHolds`]), even where the pass then fails.
 #[expect(clippy::too_many_lines, reason = "one pass over the pairs")]
 fn pairs(
     ops: Operands<'_>,
     found: &Interference,
-    (added, spreads, joins): (
+    (added, spreads, joins, released): (
         &mut Vec<Point>,
         &mut Vec<Spreading>,
         &mut Vec<pole_join::Join>,
+        &mut bool,
     ),
     seeds: &[EdgeEnd],
     (sampled, proofs): (bool, Proofs),
@@ -5566,8 +5571,14 @@ fn pairs(
                 && let Closed::Solved(answer) = closed
             {
                 // PF2785: a union's touch where the solids overlap is its weld's curve.
-                let (answer, weld) =
-                    crate::weld::weld(ops, [face_a, face_b], [&ua, &ub], [pa_acc, pb_acc], answer)?;
+                let (answer, weld) = crate::weld::weld(
+                    ops,
+                    [face_a, face_b],
+                    [&ua, &ub],
+                    [pa_acc, pb_acc],
+                    answer,
+                    (found.poles.held, &mut *released),
+                )?;
                 match weld {
                     crate::weld::Welded::Weld(w) => {
                         welded = true;
@@ -5762,7 +5773,12 @@ fn pairs(
             budget,
             stop,
         )?;
-        if !welded {
+        // A weld's circle is cut at a pole of its faces only within the resolution's zone over
+        // `sqrt 2` ([`weld_seams`], as `weld`'s `passes_pole` builds it); a circle passing
+        // farther off has its pole points read as before PF3997.
+        let mark_within = core::f64::consts::FRAC_1_SQRT_2 * res.zone().mm();
+        let marks_pole = welded && weld_passes_pole(ops, &of, &found_here.curves, mark_within);
+        if !marks_pole {
             pole_points(
                 &of,
                 &found_here.curves,
@@ -5791,7 +5807,7 @@ fn pairs(
                 ops,
                 &of,
                 &found_here.curves,
-                (reach, res.zone().mm() + reach),
+                (reach, res.zone().mm() + reach, mark_within),
                 budget,
                 stop,
             )? {
@@ -6093,6 +6109,33 @@ enum Mark<'a> {
     Pole(VertexId, Point3),
 }
 
+/// Whether a weld's circle among `curves` passes a pole of one of the faces (the vertex of a
+/// collapsed edge a ball's face uses) within `within`: [`weld_seams`] cuts it there.
+fn weld_passes_pole(
+    ops: Operands<'_>,
+    of: &[Of<'_>; 2],
+    curves: &[(IntersectionCurve, bool)],
+    within: f64,
+) -> bool {
+    curves.iter().any(|(c, _)| {
+        let Curve::Circle(_) = &c.curve else {
+            return false;
+        };
+        let cuts = Cuts::new(&c.curve, &c.span);
+        of.iter().any(|o| {
+            let body = ops.of(o.side);
+            matches!(o.face.surface(), Surface::Sphere(_))
+                && o.face
+                    .loops()
+                    .flat_map(|l| l.uses().map(|u| u.record().edge))
+                    .filter_map(|e| body.edge(e))
+                    .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+                    .filter_map(|e| body.vertex(e.ends()[0]))
+                    .any(|v| cuts.at(v.point(), within).is_some())
+        })
+    })
+}
+
 /// The points where a weld's curve ([`crate::weld`]) passes a seam of either face, each a new
 /// merged point on the seam's edge and inside the other face. The curve stands off both
 /// surfaces by half the reach, so no stage-3 point marks where it crosses a seam, as one
@@ -6118,6 +6161,11 @@ enum Mark<'a> {
 ///   seam for less than the resolution, an edge as short. [`crate::weld::weld`] holds the
 ///   touch for such a circle before it is made (its `grazes_seam`), so none reaches here.
 ///
+/// A pole of a face the circle passes within `mark_within` (the resolution's zone over
+/// `sqrt 2`, the most `weld`'s `passes_pole` builds a cut at) is a mark too: the circle is
+/// cut at its point nearest the pole, on the pole's vertex (PF3997); a seam crossing within
+/// `pole_zone` of it is that pole's.
+///
 /// Each point is returned with that distance where its crossings were two places, else
 /// `None`.
 ///
@@ -6131,7 +6179,7 @@ fn weld_seams(
     ops: Operands<'_>,
     of: &[Of<'_>; 2],
     curves: &[(IntersectionCurve, bool)],
-    (reach, pole_zone): (f64, f64),
+    (reach, pole_zone, mark_within): (f64, f64, f64),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(Point, Option<f64>)>, BooleanError> {
@@ -6148,7 +6196,7 @@ fn weld_seams(
             continue;
         };
         // Every mark: the face's index, what it marks (a seam's crossing, or a pole of the
-        // face's ball the circle passes within `pole_zone` of), the circle's parameter and
+        // face's ball the circle passes within `mark_within` of), the circle's parameter and
         // the circle's point there.
         let mut marks: Vec<(usize, Mark<'_>, f64, Point3)> = Vec::new();
         for (k, o) in of.iter().enumerate() {
@@ -6185,7 +6233,7 @@ fn weld_seams(
                 {
                     continue;
                 }
-                if let Some(t) = cuts.at(pole, pole_zone) {
+                if let Some(t) = cuts.at(pole, mark_within) {
                     marks.push((k, Mark::Pole(v, pole), t, c.curve.point(t)));
                 }
             }

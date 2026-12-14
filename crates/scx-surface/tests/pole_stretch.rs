@@ -164,3 +164,68 @@ fn an_arc_cut_beside_a_pole_fits_within_the_aim_holding_u() {
         }
     }
 }
+
+/// The review's small circles (weld-pole-review-1): a circle of radius `rcf R` on the ball
+/// moved out by `off`, ending at its nearest point to the axis `m` off the pole, 1.2 to 2.5
+/// aims (aim 1e-5). Held from the end, the meridian's point stands up to `m sin(phi)` off the
+/// curve's, past the aim, and the fit never ended (knots collapsing toward the end, over
+/// 30 s); such an end keeps the chart's own `u` (as before PF3997) and fits within the aim
+/// at once, on short and long arcs either side of the end.
+#[test]
+fn an_arc_ending_more_than_the_aim_off_a_pole_fits_with_the_charts_u() {
+    let within = 1e-5;
+    for rr in [0.5, 5.0, 20.0] {
+        let ball = Sphere::new(
+            Frame::new(
+                Point3::ORIGIN,
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+            Length::from_mm(rr),
+            Sense::Forward,
+        )
+        .unwrap();
+        let surface = Surface::Sphere(ball);
+        for (rcf, off, m) in [
+            (1.5e-3, 0.0, 1.2e-5),
+            (1e-2, 1e-6, 1.8e-5),
+            (0.2, 5e-6, 2.5e-5),
+        ] {
+            let (rc, rp) = (rcf * rr, rr + off);
+            let theta = fmath::asin(rc / rp) + m / rr;
+            let n = Vec3::new(fmath::sin(theta), 0.0, fmath::cos(theta));
+            let c = Point3::ORIGIN + n * (rp * rp - rc * rc).sqrt();
+            let x = Vec3::new(-fmath::cos(theta), 0.0, fmath::sin(theta));
+            let circle = Curve::Circle(
+                Circle::new(
+                    Frame::new(c, n, x).unwrap(),
+                    Length::from_mm(rc),
+                    Sense::Forward,
+                )
+                .unwrap(),
+            );
+            for (lo, hi) in [(0.0, 1.0), (-1.0, 0.0), (0.0, 0.01), (-0.003, 0.0)] {
+                let over = Extent1d::new(lo, hi).unwrap();
+                let at = format!("R {rr} rc {rc} off {off} m {m} over ({lo}, {hi})");
+                let fit = spline_pcurve(
+                    &circle,
+                    &surface,
+                    over,
+                    PcurveAim::within(within),
+                    Resolution::default(),
+                    &mut Budget::new(2_000_000_000),
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                assert!(fit.bound <= within, "{at}: {} > {within}", fit.bound);
+                for i in 0..=200 {
+                    let t = lo + (hi - lo) * f64::from(i) / 200.0;
+                    let [u, v] = fit.pcurve.point(t, Approach::Above).unwrap();
+                    let gap = surface.point(Point2::new(u, v)).distance(circle.point(t));
+                    assert!(gap <= fit.bound * (1.0 + 1e-9), "{at}: {gap} at {t}");
+                }
+            }
+        }
+    }
+}

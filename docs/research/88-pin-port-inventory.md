@@ -115159,3 +115159,81 @@ Check lines: sampled: none. retries: none. slow-downs: about 1% on a weld of two
 not at a pole (two lifts per pole per use written; 1M of it in the load-only process);
 held cases +3.9M (+20% of a 19M process: the pole marks and seam crossings read before the
 hold). pin-shape: none. solidcore bugs: none.
+
+## PF3997 fix round (12-06, weld-pole-fix-1): review weld-pole-review-1's two findings
+
+1. The pole stretch held ends the curve leaves well off the axis. `UvSource::new` now holds
+   an end off the axis past `tol` only where the held source stays within the aim of the
+   curve over the stretch (64 dense samples and 8 halvings into the end) and the end is
+   within `(1 - CLOSE)` of the aim off the axis; otherwise that end keeps the chart's own
+   `u`, as before PF3997. Decided from the curve before any fit. The review's small circles
+   ending 1.2e-5 to 2.5e-5 off a pole (135 hangs) fit again, and the R 20 ball less a block
+   whose vertical edge stands 1.3e-5 off the pole builds clean in all three operations,
+   both orders (it refused `Unsupported(Pcurve)`).
+2. The narrowed hold built wrong bodies where the old hold held. Three changes:
+   - `passes_pole` also holds where the old rule held and the pole stands more than
+     `res / sqrt 2` (7.07e-6 at resolution 1e-5) from the circle. Measured, not derived:
+     every failure of the review's probe at a pole past that (far frame R 20 at 7.2e-6, R 5
+     at 8.7e-6, radial order undecided and NaN volume; near frame azimuth pi + 0.05 loops
+     closed wrong) is held again; every pole within it built clean.
+   - `weld_seams` cuts the circle at a pole only within that same distance (it was the pole
+     zone, 2e-5), and a welded pair whose circle passes no pole within it reads its pole
+     points as before PF3997. A circle 1e-5 off a pole in the far frame, not held by
+     either rule, was anchored on the pole's vertex and its face could not be integrated
+     (`StepControl`); it is now as on main.
+   - A union whose stage 4 built a weld the old rule held and then failed with a defect or a
+     refusal is asked again with the old hold (`stages_holding_poles`, from the merged
+     points stage 3 found). Owed::ScxRetry, declared in the code, not recorded on the
+     result: the second pass's answer is the old hold's own. It catches the far frame's
+     sporadic failures at a pole on the rim's foot (`ThinnerThanResolution`, `Loops`; one
+     operand order, d 5e-6), which no geometric reading separated from the ~1400 clean
+     builds with the same readings.
+
+Probes (review's `zz_rv` np/far/blockedge, 14742 lines, and `zz_ps`, 2340 fits; main
+704ea7612a vs the tip, server-built test profile):
+
+| transition (main -> tip) | lines |
+|---|---|
+| one -> one | 6499 |
+| held -> held | 4414 |
+| held -> one solid, clean, exact volume | 2648 |
+| held -> one solid with the collapsed piece named | 120 |
+| Defect(Build) -> one | 34 |
+| two solids -> two solids (subtract and intersect answers) | 436 |
+| unchanged failures, main the same (undecided 423, VOLWRONG 116, Defect(Build) 40, unclean 12) | 591 |
+| worse than main | 0 |
+
+`zz_ps`: 2340 ok on both, 0 timeouts. The first fix round's gain was 2904 held -> one; 256 of
+those (poles past `res / sqrt 2`) are held again, which is main's answer, and 40 of its 74
+Defect(Build) -> one are Defect(Build) again (as main). Not this row's,
+same on main: far frame, the circle passing 1e-5 or more off the pole (past the
+coincidence, never held) leaves the radial order undecided (67 lines with NaN volume, 349
+without); a block edge 8e-6 and 1.1e-5 off an upright ball's pole gives a sharp trim at the
+pole (`TrimShape`).
+
+Cost (instructions:u, whole test process, union only, test profile, one pinned core, best
+of 3, one host; main 704ea7612a):
+
+| case | main | tip |
+|---|---|---|
+| weld of two balls, no pole | 110.56M | 110.87M (+0.3%) |
+| ball welded on a block | 54.89M | 55.03M (+0.2%) |
+| ball less a block over its cap | 8.85M | 9.00M (+1.7%) |
+| two balls overlapping | 45.45M | 45.75M (+0.7%) |
+
+Pin on the weld case of the earlier table (R 20, 1.001, pi/2): 3.22e9 against 486M. The
+retry costs nothing unless a pass fails after building a weld the old rule held; a union
+copies its merged points once.
+
+Tests: `thin_lens` `a_weld_beside_a_pole_in_a_far_tilted_frame_is_welded_or_held` (new: the
+pole family upright and far out, tilted, R 0.5/5/20, both orders, never refused, a defect,
+undecided or of wrong volume; over 150 welded) and `a_block_edge_beside_a_balls_pole_builds_clean`
+(new: R 20, edge 1.3e-5 and 1.6e-5 off, three operations, both orders, clean);
+`a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch` holds R 5 at overlap 1e-6 and
+R 20 at azimuth pi/4 beside the pole again (as main). `pole_stretch`
+`an_arc_ending_more_than_the_aim_off_a_pole_fits_with_the_charts_u` (new: the review's three
+small circles at three radii, four spans each). No test removed.
+
+Check lines: sampled: none. retries: one, the old hold after a failed pass (Owed::ScxRetry,
+declared, not recorded). slow-downs: under 2% on the cost cases. pin-shape: none. solidcore
+bugs: none.

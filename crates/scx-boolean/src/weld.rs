@@ -151,10 +151,23 @@ pub(crate) enum Welded {
     Held(Weld),
 }
 
+/// How a union's stage 4 holds welds passing a ball's pole (PF3997, [`passes_pole`]): by the
+/// narrowed rule, building one clean solid where the hold before it removed the pole's
+/// neighbourhood; or, asked again after a pass that built such a weld failed, by the hold
+/// before it (`boolean`'s `stages_holding_poles`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PoleHolds {
+    /// Every weld the hold before PF3997 held is held.
+    pub(crate) held: bool,
+    /// A pass built a weld the hold before PF3997 held.
+    pub(crate) released: bool,
+}
+
 /// The weld that takes the place of the pair's touch in `answer`, with the answer it gives
 /// (the weld's curve, crossing, `near` its gap), or `answer` as it is with no weld or a weld
 /// held at the touch ([`Welded`], module docs). `ua` and `ub` are the faces' uv boxes, `acc`
-/// their accuracies where they meet.
+/// their accuracies where they meet; `held` whether every weld the hold before PF3997 held is
+/// held ([`PoleHolds`]), and `released` set where one such is built.
 ///
 /// # Errors
 ///
@@ -167,6 +180,7 @@ pub(crate) fn weld(
     [ua, ub]: [&scx_num::extent2d::Extent2d; 2],
     acc: [Option<Accuracy>; 2],
     answer: Intersection,
+    (held, released): (bool, &mut bool),
 ) -> Result<(Intersection, Welded), BooleanError> {
     let Intersection::Pieces { curves, points } = &answer else {
         return Ok((answer, Welded::No));
@@ -308,12 +322,24 @@ pub(crate) fn weld(
     // The allowance the body's check gives a vertex of the circle against the pole's: the
     // zone, or the circle's own record where that is wider (`c.near` below).
     let coincident = res.max(gap + rounding);
+    let mut built = false;
     if [(ops.a, fa), (ops.b, fb)].into_iter().any(|(body, f)| {
-        grazes_seam(body, f, &circle, 2.0 * gap)
-            || passes_pole(body, f, &circle, pole_zone, (coincident, radius_rounding))
+        if grazes_seam(body, f, &circle, 2.0 * gap) {
+            return true;
+        }
+        let (narrow, before) = passes_pole(
+            body,
+            f,
+            &circle,
+            pole_zone,
+            (res, coincident, radius_rounding),
+        );
+        built |= before && !narrow;
+        narrow || (held && before)
     }) {
         return Ok((answer, Welded::Held(weld)));
     }
+    *released |= built;
     c.near = Length::from_mm(gap + rounding);
     c.pcurves = [None, None];
     Ok((
@@ -389,26 +415,35 @@ fn grazes_seam(
 ///   wrong; nearpole probes at 0.999 and 0.9999 of the weld radius);
 /// - the circle crosses the face's seam within `zone` of the pole while its cut stands past
 ///   `coincident` from the pole's vertex (not merged with it): the seam between the pole and
-///   the crossing is a stub within the zone, which the band's flood reads past its box.
+///   the crossing is a stub within the zone, which the band's flood reads past its box;
+/// - the hold before PF3997 held it (the pole within `coincident` of the circle or inside
+///   it, `rho <= r`, or the face's seam crossed anywhere) and the pole stands more than
+///   `res / sqrt 2` (`res` the resolution's zone) from the circle. Measured, not derived (PF3997
+///   review probe): in a frame tilted and moved far from the origin the circle cut at a
+///   pole 7.2e-6 off (R 20; 8.7e-6 at R 5, resolution 1e-5) builds a body whose radial order
+///   is undecided and whose volume is NaN, and the near frame's crossing at azimuth
+///   `pi + 0.05` closes its loops wrong from the same distance; every pole within
+///   `res / sqrt 2` of the circle built clean there.
 ///
-/// Otherwise the weld is built. A face of any other kind, or a ball's face with no pole:
+/// Otherwise the weld is built. Returns that, and whether the hold before PF3997 held it
+/// (for [`PoleHolds`]). A face of any other kind, or a ball's face with no pole: false,
 /// false. `body` is the face's operand.
 fn passes_pole(
     body: &scx_brep::Brep,
     face: Face<'_>,
     circle: &scx_curve::Circle,
     zone: f64,
-    (coincident, rounding): (f64, f64),
-) -> bool {
+    (res, coincident, rounding): (f64, f64, f64),
+) -> (bool, bool) {
     let Surface::Sphere(sphere) = face.surface() else {
-        return false;
+        return (false, false);
     };
     let f = circle.frame();
     let (c, z) = (f.origin(), f.z().as_vec());
     let r = circle.radius().mm();
     let o = sphere.frame().origin();
     let k = (c - o).dot(z);
-    let near: Vec<(f64, f64, Point3)> = face
+    let near: Vec<NearPole> = face
         .loops()
         .flat_map(|l| l.uses().map(|u| u.record().edge))
         .filter_map(|e| body.edge(e))
@@ -422,11 +457,16 @@ fn passes_pole(
             // The rim's foot on the pole's sphere about the ball's centre (along the ray
             // from it), its distance from the axis.
             let foot = r * (v.point() - o).length() / scx_num::fmath::hypot(k, r);
-            (d <= zone).then_some((d, foot - rho, v.point()))
+            (d <= zone).then_some(NearPole {
+                d,
+                rho,
+                inside: foot - rho,
+                pole: v.point(),
+            })
         })
         .collect();
     if near.is_empty() {
-        return false;
+        return (false, false);
     }
     let span = scx_num::extent1d::Extent1d::new(0.0, core::f64::consts::TAU);
     let crossings: Vec<Point3> = span.map_or_else(Vec::new, |span| {
@@ -447,9 +487,30 @@ fn passes_pole(
             .flatten()
             .collect()
     });
-    near.iter().any(|&(d, inside, pole)| {
-        inside > rounding || (d > coincident && crossings.iter().any(|x| x.distance(pole) <= zone))
-    })
+    // As before PF3997: the pole within the coincidence of the circle, inside it, or the
+    // seam crossed anywhere.
+    let before = near.iter().any(|n| n.d <= coincident || n.rho <= r)
+        || grazes_seam(body, face, circle, f64::INFINITY);
+    let narrow = near.iter().any(|n| {
+        n.inside > rounding
+            || (n.d > coincident && crossings.iter().any(|x| x.distance(n.pole) <= zone))
+    }) || (before
+        && near
+            .iter()
+            .any(|n| n.d > core::f64::consts::FRAC_1_SQRT_2 * res));
+    (narrow, before)
+}
+
+/// A pole of the face within the zone of the weld's circle ([`passes_pole`]).
+struct NearPole {
+    /// Its distance from the circle.
+    d: f64,
+    /// Its distance from the circle's axis.
+    rho: f64,
+    /// How far it lies inside the rim's foot on its sphere (negative outside).
+    inside: f64,
+    /// The pole.
+    pole: Point3,
 }
 
 /// The middle of each seam of `face` (an edge both of whose uses are the face's), for the

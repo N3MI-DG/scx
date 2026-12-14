@@ -526,7 +526,7 @@ pub(crate) fn meet_sampling(
     found.tangent = given.tangent_pairs();
     found.pinch = pinch;
     let (mut ff, mut imprinted, mut classes) =
-        stages_4_to_6(ops, &given, &mut found, doc, proofs, budget, stop)?;
+        stages_holding_poles(ops, &given, &mut found, doc, proofs, budget, stop)?;
     // PF3057: an exact line touch whose wall the mouth would open is kept at its tangent
     // answer on this pass (`ff.touching`), and so is a two cylinders' crevice (PF3356). Its
     // line is read on this arrangement: where it is the sole link between the material
@@ -545,7 +545,7 @@ pub(crate) fn meet_sampling(
         if links != ff.touching {
             found.links = Some(links);
             (ff, imprinted, classes) =
-                stages_4_to_6(ops, &given, &mut found, doc, proofs, budget, stop)?;
+                stages_holding_poles(ops, &given, &mut found, doc, proofs, budget, stop)?;
         }
     }
     let met = Meet {
@@ -556,6 +556,42 @@ pub(crate) fn meet_sampling(
         sampled: sampling.take(),
     };
     Ok((met, found))
+}
+
+/// [`stages_4_to_6`], and again with every weld passing a ball's pole within the
+/// coincidence held at its touch where the first pass built such a weld and was refused or
+/// failed a defect (PF3997 review): the narrowed hold ([`crate::weld::PoleHolds`]) builds
+/// most of those welds as one clean solid, but the build of a circle cut at a pole within the
+/// resolution still fails on some placements (a ball's pole on the rim's foot in a far,
+/// tilted frame, one operand order), where the touch held as before builds. `Owed::ScxRetry`
+/// (declared, not recorded on the result: the second pass's answer is the hold's own, which
+/// the first would have given before PF3997).
+// perf: stages 4 to 6 twice, only where a weld beside a pole was built and the pass failed;
+// a union copies its merged points once.
+fn stages_holding_poles(
+    ops: Operands<'_>,
+    given: &Given,
+    found: &mut Interference,
+    doc: Document,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(FaceFace, Imprint, Classes), BooleanError> {
+    // Stage 4 adds to the merged points; the second pass starts from those stage 3 found,
+    // as the hold before PF3997 did. Only a union welds.
+    let points = (!found.poles.held && found.pinch.is_some_and(crate::mouth::Pinch::unites))
+        .then(|| found.points.clone());
+    match stages_4_to_6(ops, given, found, doc, proofs, budget, stop) {
+        Err(BooleanError::Defect(_) | BooleanError::Refused(_))
+            if found.poles.released
+                && let Some(points) = points =>
+        {
+            found.points = points;
+            found.poles.held = true;
+            stages_4_to_6(ops, given, found, doc, proofs, budget, stop)
+        }
+        r => r,
+    }
 }
 
 /// Stages 4 to 6 over `ops`, after stages 1 to 3 found `found`.
@@ -613,6 +649,10 @@ pub(crate) struct Interference {
     /// their tangent answer, every other opened. `None` on the first ask, which keeps
     /// every such touch at its tangent answer ([`FaceFace::touching`]).
     pub(crate) links: Option<BTreeSet<[FaceId; 2]>>,
+    /// Whether stage 4 holds every weld whose circle passes a ball's pole within the
+    /// coincidence (as before PF3997), and whether a pass built one such weld it did not hold
+    /// ([`crate::weld::PoleHolds`]).
+    pub(crate) poles: crate::weld::PoleHolds,
     /// The crossings stage 2 read as an end vertex's touch and left out of the contacts
     /// (PF3279, [`crate::points::face_touch_of_vertex`]).
     pub(crate) touches: Vec<crate::points::VertexTouch>,
@@ -731,5 +771,6 @@ pub(crate) fn interfere_pairs(
         tangent: Vec::new(),
         pinch: None,
         links: None,
+        poles: crate::weld::PoleHolds::default(),
     })
 }
