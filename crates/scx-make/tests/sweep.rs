@@ -3108,6 +3108,178 @@ fn a_bend_run_whose_lead_would_cut_its_own_other_leg_sweeps_its_leads_alone() {
     }
 }
 
+/// Adaptive Simpson of `f` over `[a, b]`: each half refined until its two halves agree with
+/// it within `tol` (Richardson's 1/15), at most 40 halvings deep.
+fn simpson(f: &dyn Fn(f64) -> f64, a: f64, b: f64, tol: f64) -> f64 {
+    fn step(
+        f: &dyn Fn(f64) -> f64,
+        ab: [f64; 2],
+        fs: [f64; 3],
+        whole: f64,
+        tol: f64,
+        depth: u32,
+    ) -> f64 {
+        let ([a, b], [fa, fm, fb]) = (ab, fs);
+        let m = 0.5 * (a + b);
+        let (flm, frm) = (f(0.5 * (a + m)), f(0.5 * (m + b)));
+        let left = (m - a) / 6.0 * (fa + 4.0 * flm + fm);
+        let right = (b - m) / 6.0 * (fm + 4.0 * frm + fb);
+        let d = left + right - whole;
+        if depth == 0 || d.abs() <= 15.0 * tol {
+            return left + right + d / 15.0;
+        }
+        step(f, [a, m], [fa, flm, fm], left, tol / 2.0, depth - 1)
+            + step(f, [m, b], [fm, frm, fb], right, tol / 2.0, depth - 1)
+    }
+    let fs = [f(a), f(0.5 * (a + b)), f(b)];
+    step(
+        f,
+        [a, b],
+        fs,
+        (b - a) / 6.0 * (fs[0] + 4.0 * fs[1] + fs[2]),
+        tol,
+        40,
+    )
+}
+
+/// The volume of the triangle `[-w, 0], [w, 0], [0, 1.5]` swept by sides round a closed
+/// convex path in `y = 0`: the semicircle of radius 2 about `(2, 0, 0)` above `z = 0` and the
+/// line pieces `lines` (`(x, z)` ends) below it, whose corners' `tan(turn / 2)` sum to `tans`.
+/// At height `y` the section is the bar of half-width `h = w (1 - y / 1.5)`, whose swept area
+/// is the outline offset `h` with mitred corners, filled (`A + h P + h^2 (pi / 2 + tans)`),
+/// less the region eroded by `h` (the points farther than `h` inside every line and inside
+/// the circle of radius `2 - h`, none once `h` passes the inradius, at most 2): integrated by
+/// Simpson slices in `z`, then in `h`.
+fn swept_triangle_volume(lines: &[([f64; 2], [f64; 2])], tans: f64, w: f64) -> f64 {
+    let (mut twice, mut perimeter) = (0.0, 2.0 * PI);
+    for &(p, q) in lines {
+        twice += p[0] * q[1] - q[0] * p[1];
+        perimeter += fmath::hypot(q[0] - p[0], q[1] - p[1]);
+    }
+    let area = 0.5 * twice.abs() + 2.0 * PI;
+    // each line's inward unit normal `n` and offset `c`: inside is `n . p >= c`
+    let inner = [2.0, 0.5];
+    let planes: Vec<([f64; 2], f64)> = lines
+        .iter()
+        .map(|&(p, q)| {
+            let l = fmath::hypot(q[0] - p[0], q[1] - p[1]);
+            let mut n = [(p[1] - q[1]) / l, (q[0] - p[0]) / l];
+            if n[0] * (inner[0] - p[0]) + n[1] * (inner[1] - p[1]) < 0.0 {
+                n = [-n[0], -n[1]];
+            }
+            (n, n[0] * p[0] + n[1] * p[1])
+        })
+        .collect();
+    let low = lines
+        .iter()
+        .map(|l| l.0[1].min(l.1[1]))
+        .fold(0.0_f64, f64::min);
+    let eroded = |h: f64| -> f64 {
+        let across = |z: f64| -> f64 {
+            let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+            for &(n, c) in &planes {
+                let c = c + h;
+                if n[0] == 0.0 {
+                    if n[1] * z < c {
+                        return 0.0;
+                    }
+                } else if n[0] > 0.0 {
+                    lo = lo.max((c - n[1] * z) / n[0]);
+                } else {
+                    hi = hi.min((c - n[1] * z) / n[0]);
+                }
+            }
+            if z > 0.0 {
+                let r = 2.0 - h;
+                if z >= r {
+                    return 0.0;
+                }
+                let s = (r * r - z * z).sqrt();
+                lo = lo.max(2.0 - s);
+                hi = hi.min(2.0 + s);
+            }
+            (hi - lo).max(0.0)
+        };
+        if h >= 2.0 {
+            return 0.0;
+        }
+        simpson(&across, low, 0.0, 1e-12) + simpson(&across, 0.0, 2.0, 1e-12)
+    };
+    let slice = |h: f64| area + h * perimeter + h * h * (PI / 2.0 + tans) - eroded(h);
+    let top = w.min(2.0);
+    let filled = |h: f64| area * h + perimeter * h * h / 2.0 + (PI / 2.0 + tans) * h * h * h / 3.0;
+    1.5 / w * (simpson(&slice, 0.0, top, 1e-10) + filled(w) - filled(top))
+}
+
+/// PF4064: the PF3414 route (each lead of a bend run swept alone) with a triangle by sides,
+/// `[-w, 0], [w, 0], [0, 1.5]`, so the leads' slanted walls cross each other and the run's
+/// inner cone passes its apex. Uniting the parts met an end plane of one leg holding the
+/// other part's rim generator past the leg's section: the Boolean took that rim's stretch on
+/// the plane's surface for a stretch on the face and failed tracing the face
+/// (`CornerJoin(Defect(Trace))`, from 12 to 16 of 16 starts and frames). The D on legs 1 and
+/// 6, the V base and the D on unequal legs 1 and 5, bars past the bend's centre, every start
+/// both ways: the swept points and each lead's mitred fill, exact against
+/// [`swept_triangle_volume`] (Simpson slices), one solid, Full-clean.
+#[test]
+fn a_bend_run_swept_by_a_triangle_with_its_leads_alone_unites_them() {
+    let root2 = (2.0_f64).sqrt();
+    let mut unequal = d_with_legs(1.0, &[]);
+    unequal[2] = line(p3(4.0, 0.0, 0.0), p3(4.0, 0.0, -5.0));
+    unequal[3] = line(p3(4.0, 0.0, -5.0), p3(0.0, 0.0, -1.0));
+    // (name, path, sum of tan(turn / 2) at its corners, bars)
+    let cases: [(&str, Vec<Piece>, f64, &[f64]); 4] = [
+        ("legs 1", d_with_legs(1.0, &[]), 2.0, &[4.5]),
+        ("legs 6", d_with_legs(6.0, &[]), 2.0, &[4.5, 9.0]),
+        (
+            "V base",
+            d_with_legs(6.0, &[p3(2.0, 0.0, -8.0)]),
+            2.0 * (root2 - 1.0) + 1.0,
+            &[4.5],
+        ),
+        ("legs 1 and 5", unequal, 2.0 * root2, &[4.5]),
+    ];
+    for (name, d, tans, bars) in cases {
+        let lines: Vec<([f64; 2], [f64; 2])> = d
+            .iter()
+            .filter_map(|p| match *p {
+                Piece::Line { from, to } => Some(([from.x, from.z], [to.x, to.z])),
+                _ => None,
+            })
+            .collect();
+        for &w in bars {
+            let want = swept_triangle_volume(&lines, tans, w);
+            let triangle = region(&[polygon(&[[-w, 0.0], [w, 0.0], [0.0, 1.5]])]);
+            for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+                for k in 0..round.len() {
+                    let mut pieces = round.clone();
+                    pieces.rotate_left(k);
+                    let what = format!("{name}, bar {w}, {way}, from piece {k}");
+                    let m = sweep(
+                        &triangle,
+                        &at_start(&pieces),
+                        &path(&pieces),
+                        &PLAIN,
+                        &mut PlainCx::new().cx(&doc()),
+                    )
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_volume(&m.body, want, &what);
+                    assert_eq!(m.body.shells().len(), 2, "{what}");
+                    if k == 0 {
+                        assert_full(&m.body, &what);
+                    }
+                }
+            }
+        }
+    }
+    // the reviewer's figure, D on legs 6, bar 4.5
+    let legs6: Vec<([f64; 2], [f64; 2])> = vec![
+        ([0.0, -6.0], [0.0, 0.0]),
+        ([4.0, 0.0], [4.0, -6.0]),
+        ([4.0, -6.0], [0.0, -6.0]),
+    ];
+    assert!((swept_triangle_volume(&legs6, 2.0, 4.5) - 148.277_466_669).abs() < 1e-8);
+}
+
 /// sweep-review-3 F3: the circular segment, an arc of radius 3 turning 120 degrees closed by
 /// its chord, a bar 3 each side (its inner edge on the arc's axis). The chord's mitres meet
 /// inside the section (PF3073), and the corner boxes take most of the arc's run, which the
