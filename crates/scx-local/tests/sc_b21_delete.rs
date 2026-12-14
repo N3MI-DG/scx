@@ -899,3 +899,42 @@ fn a_stack_with_a_nurbs_piece_is_the_neighbour_counts() {
         }
     }
 }
+
+/// PF3649, the frustum's case run on to the apex (the pin's `delete_faces` builds it, volume
+/// 4188.790205): a full cone, radius 10 at z = 0 to its apex at z = 40, flatted at x = -3
+/// (past the axis, the apex cut away), its flat deleted: the cone back, `pi 10^2 40 / 3`, its
+/// area the side `pi 10 sqrt(10^2 + 40^2)` and the base `pi 10^2`, two faces.
+#[test]
+fn a_flat_past_the_axis_of_a_full_cone_deleted_gives_the_cone() {
+    let cone = turned(&[[0.0, 0.0], [10.0, 0.0], [0.0, 40.0]]);
+    let flatted = minus(&cone, &block([-3.0, -11.0, -1.0], [13.0, 11.0, 41.0]));
+    let flat = on_plane(&flatted, [1.0, 0.0, 0.0], -3.0);
+    assert_eq!(flat.len(), 1, "{flat:?}");
+    let back = healed("cone flat at -3", &flatted, &flat, PI * 4000.0 / 3.0);
+    close(
+        "cone flat at -3 area",
+        total_area(&back),
+        PI * (10.0 * 1700f64.sqrt() + 100.0),
+    );
+    assert_eq!(back.faces().len(), 2);
+}
+
+/// PF3649 on: flats nearer the rim (the pin builds each, volume 4188.790205), and the cone
+/// apex down, the flat's run on the base plane at its top: the cone back each time.
+#[test]
+fn flats_past_the_axis_of_a_full_cone_either_way_up_deleted_give_the_cone() {
+    let up = turned(&[[0.0, 0.0], [10.0, 0.0], [0.0, 40.0]]);
+    let down = turned(&[[0.0, 0.0], [10.0, 40.0], [0.0, 40.0]]);
+    for (name, cone, x) in [("up", &up, -9.0), ("up", &up, -9.99), ("down", &down, -3.0)] {
+        let flatted = minus(cone, &block([x, -11.0, -1.0], [13.0, 11.0, 41.0]));
+        let flat = on_plane(&flatted, [1.0, 0.0, 0.0], x);
+        assert_eq!(flat.len(), 1, "{name} {x}: {flat:?}");
+        let back = healed(
+            &format!("cone {name} flat at {x}"),
+            &flatted,
+            &flat,
+            PI * 4000.0 / 3.0,
+        );
+        assert_eq!(back.faces().len(), 2, "{name} {x}");
+    }
+}

@@ -168,6 +168,7 @@ mod screw_plane;
 mod section;
 mod spindle;
 mod swept;
+mod tangent_cones;
 mod touch;
 mod turned;
 mod twin;

@@ -22,3 +22,16 @@ where any link of a chain is kept certified so is every link, so that no sampled
 joined to a certified one.
 Owed: none beyond the Prove arm, which scx has (the certified march); a re-run under
 `Proofs::Prove` replaces the sampled rails.
+The same arm (row PF4258, as PF3872's Newton knots): the fold test before a link is traced (`trace::planes_may_fold`)
+finds where the round's radius of curvature meets its radius on the edge (`κ r = 1`). Under
+`Proofs::Sample`, for a trace the plan samples, it finds them by the pin's local solve
+(`Curve::property_zeros_sampled`: per piece Newton from the span's middle, ends and quarters,
+sign changes between them halved to the floats, three guesses on zeros a stretch; the pin's
+`CurvePropertyGs::local_solve_branch_with_note` / `local_property_analysis` under
+`curve::global_property_analysis`), in place of the certified zero search
+(`Curve::property_zeros`). Under `Proofs::Prove` and `Proofs::Defer` the certified search runs.
+A crossing the samples miss (two between neighbouring guesses) leaves a fold untested, decided
+by the sampled read like the march's own.
+Owed for this part: the certified `κ r = 1` crossings, which scx has under Prove (the
+certified search); a re-run under `Proofs::Prove` replaces them.
+Twin: scx-curve::property_truth::an_ellipses_radius_crossings_sampled_are_the_proved_ones
