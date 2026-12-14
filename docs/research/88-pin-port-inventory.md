@@ -110505,3 +110505,65 @@ Tests (`crates/scx-make/tests/rod_into_thread.rs`):
 `next_tests` builds its half-edges as cuts (unchanged behaviour).
 
 retries: none. slow-downs: none measured (see cost). sampled: none new; a sampled record's knee is now read and its edge listed unchecked owing `TracedSpan`. pin-shape: none. solidcore bugs: none new (the pin refuses plain +1e-9/+1e-10 u and tr with status 1001; scx builds them).
+## PF3450 dome tack slice 1 as built (dome-tack-1, 12-06)
+
+**Cause.** A cylinder whose wall grazes a NURBS dome's seam within the resolution (the tack
+sweep's `y2`, `y4`: the wall `1e-9` and `1e-7` mm past the seam's plane) gives a section that
+touches the seam there; the vertex merged on the seam records an accuracy, and PF801's
+`Draft::end_at_one_uv` moves the section's NURBS pcurve end onto the seam line's end
+(`pcurve::common_ends`, the teapot rule). The section's cut left a stub of a span (`7.7e-8`
+long) behind the end, and `end_moved` moved only the end control point: the trim turned
+within the stub, to a mapped radius of `1e-7..1e-10` mm, and `TrimShape Sharp` fired on the
+union and the cut (16 cases in the reviewer's run).
+
+**Fix.** `end_moved` (NURBS arm) moves every control point by a share of the move falling off
+linearly, by Greville abscissa, from the end (all of it) to the second breakpoint in (none of
+it), reproducing the move exactly where the curve is polynomial. Where those two spans reach
+the use's other end, the curve is cut there too so that end's control point is held; where
+that end is no clamped end (an unclamped domain end) the end point moves alone, as before.
+Each curve point still moves by a share of the move in `[0, 1]`, so `lifted`'s bound and the
+widening it gives hold unchanged. Docs of `common_ends`, `end_moved` updated. No constant, no
+tolerance, no retry.
+
+**Sweep** (tack+, tack-, diag, mirror, shear; 52 planes and 24 cylinders each, U/S/I;
+the review sweep with a 180 s stop per op), main 5c679bae4 -> branch: 1125 outcomes: 26 Full-dirty
+built bodies now build Full clean (tack+/tack- cyl z0=0.6/0.95 y2/y4 U/S; diag and mirror cyl
+z0=0.6 y2/y4 U/S; shear plane47 S/I), 948 clean stay clean, 136 refusals stay refused, 15
+dirty stay dirty (all outside this cause, below). 0 built -> refused, 0 clean -> unclean, built
+volumes unchanged.
+
+**Pin** (probe `dometack-pinprobe`, ba1011fe0d, the sweep's cases): the 18 fixed cases build
+valid on the pin at the branch's volumes to 12 digits (e.g. tack+ cyl z0=0.6 y2: U
+1161.097281360, S 385.395391585, I 28.312282962).
+
+**Test** `scx-boolean/tests/dome_seam_graze.rs`: the tack dome and its flipped twin, each cut
+by a cylinder grazing the seam (`1e-9`), U/S/I Full clean and S + I = the dome's volume to
+`1e-9`; both fail on main (Sharp). No test removed.
+
+**Census**: `booleans_corpus_progress`, `pin_tests_booleans_progress`,
+`rig_corpus_progress` pass against the committed count files with no row moved: 0 built ->
+refused, 0 clean -> unclean.
+
+**Cost**: instructions:u, one pinned core, best of 3, the U, S and I ops alone (the sweep
+run less the same run with no op; test profile): tack+ cyl z0=0.6 y2 2.0144G -> 2.0163G
+(+0.09%), tack- cyl z0=0.95 y4 2.3121G -> 2.3125G (+0.02%), diag cyl z0=0.6 y2 1.8272G ->
+1.8276G (+0.02%), diag cyl z0=0.6 y1 (no end moved) 1.72255G -> 1.72256G. The pin (release,
+the same three ops, construction included): 3.14G, 2.75G, 3.35G. The added work is one more
+cut and one pass over the control points per NURBS end moved.
+
+**Left** (rows filed by the coordinator; the pin's answers from `dometack-pinprobe`):
+PF3940 a plane within `1e-9..1e-7` of the seam's plane, or tilted `1e-9..1e-7` off it, refuses
+in the SSI (`a region of size 0 ... neither proved apart nor loop-free`, from the field solve,
+or `a span ... could not be certified`; 81 outcomes); the pin builds them all, valid on tack and
+shear, invalid on diag/mirror plane37/38/45/49. PF3941 diag/mirror planes 37, 38, 45, 49 run
+past 180 s an op (24 outcomes, stopped). PF3942 a cylinder grazing the seam from inside
+(`-1e-9`, z0 0 and 0.6) refuses `a section ... ends at no merged point` (18); the pin builds
+them, U/S invalid at z0=0.6. PF3943 the plane `1e-9` under the tip: tack refuses `a piece could
+not be placed`, diag/mirror/shear U build with Sharp on the cap's ellipse (radius of curvature
+`5e-5` mm), their I refuse ThinnerThanResolution; the pin builds U/S valid and I empty.
+PF3944 planes within `1e-5` of the poles: plane47 InnerPoles (tack+, diag, mirror), shear
+plane39 Sharp near the pole, shear plane40 `the pcurve writer refused a traced loop`, shear
+plane47 U non-manifold; the pin is invalid on plane39 and plane47 everywhere.
+
+Check lines: sampled: none. retries: none. slow-downs: none (see cost). pin-shape: none.
+solidcore bugs: none.
