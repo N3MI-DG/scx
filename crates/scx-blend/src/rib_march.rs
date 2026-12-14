@@ -263,6 +263,9 @@ struct Pair<'a> {
     /// Bounded domains the march stays inside, with `slack` in parameter.
     dom: [Option<Extent2d>; 2],
     tol: f64,
+    /// How far the two surfaces may stand apart, beyond `tol`, on a close onto a tangent end
+    /// the caller ruled one place with the end surface ([`Touch`]); 0 elsewhere.
+    touch: f64,
 }
 
 impl Pair<'_> {
@@ -321,6 +324,7 @@ impl Pair<'_> {
             s: self.s,
             dom,
             tol: self.tol,
+            touch: self.touch,
         }
     }
 
@@ -573,10 +577,112 @@ pub(crate) fn between(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Marched, Miss> {
+    between_at(a, b, dom, ends, tol, reach, None, budget, stop)
+}
+
+/// An end of a rib the caller has ruled one place with the end surface though the two
+/// surfaces part there (row `PF4137`): a round run on past a vertex whose next edge bends
+/// under the round's edge continued by no more than the zone ([`crate::plan::run_on_fin`]).
+/// The material between them, `depth` deep, is one place with the round's support
+/// continued (12-10 (a)), so the rib's end there is a tangent end whatever the angle between
+/// the surfaces' normals, and its close onto that end may stand off either surface by the
+/// depth beyond the tolerance. The rib records the distance it measured
+/// ([`Marched::gap`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Touch {
+    /// How deep the material the rib closes across is, in mm.
+    pub(crate) depth: f64,
+}
+
+/// [`between`] where one end is a [`Touch`]: the end at which the surfaces lie flatter (the
+/// smaller angle between their normals; the other end leaves along a direction). `a` is the
+/// round, and `ends` are its rails' ends: on an analytic round (a cylinder's or a torus's)
+/// the rib is held between its rails, its section parameter between the ends' own (a
+/// cylinder's first, a torus's second, as [`from_tangent_end`] reads them). Past the rail at
+/// the touch the cut of the two surfaces goes on off the round, around the material it
+/// crosses, and the march would follow it there; held, it closes onto the touch across that
+/// material instead.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn between_touching(
+    a: &Surface,
+    b: &Surface,
+    dom: [Option<Extent2d>; 2],
+    ends: [(Point3, [Point2; 2]); 2],
+    tol: f64,
+    reach: f64,
+    touch: Touch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Marched, Miss> {
+    let section = match a {
+        Surface::Cylinder(_) => Some(0),
+        Surface::Torus(_) => Some(1),
+        _ => None,
+    };
+    let mut dom = dom;
+    if let (Some(section), None) = (section, dom[0]) {
+        let d = a.domain();
+        // the other end on the first's turn of a periodic parameter
+        let u0 = ends[0].1[0];
+        let u1 = turned_to(a, u0, ends[1].1[0]);
+        // along the rib, the section's run is free: a period, or the whole line
+        let free = |p: Option<f64>, x0: f64, x1: f64| match p {
+            Some(p) => (x0.min(x1) - p, x0.max(x1) + p),
+            None => (f64::MIN, f64::MAX),
+        };
+        let (x, y) = if section == 0 {
+            (
+                (u0.x.min(u1.x), u0.x.max(u1.x)),
+                free(d.v.period(), u0.y, u1.y),
+            )
+        } else {
+            (
+                free(d.u.period(), u0.x, u1.x),
+                (u0.y.min(u1.y), u0.y.max(u1.y)),
+            )
+        };
+        dom[0] = Extent2d::from_bounds(x.0, y.0, x.1, y.1);
+        if dom[0].is_none() {
+            return Err(Miss::Declined);
+        }
+    }
+    let mut ends = ends;
+    ends[1].1[0] = turned_to(a, ends[0].1[0], ends[1].1[0]);
+    between_at(a, b, dom, ends, tol, reach, Some(touch), budget, stop)
+}
+
+/// `uv` on the turn of `to` of each periodic parameter of `s`.
+fn turned_to(s: &Surface, to: Point2, uv: Point2) -> Point2 {
+    let d = s.domain();
+    let turn = |p: Option<f64>, to: f64, x: f64| p.map_or(x, |p| x + p * ((to - x) / p).round());
+    Point2::new(
+        turn(d.u.period(), to.x, uv.x),
+        turn(d.v.period(), to.y, uv.y),
+    )
+}
+
+/// [`between`], with `touch` the flatter end's [`Touch`] where given.
+#[allow(clippy::too_many_arguments)]
+fn between_at(
+    a: &Surface,
+    b: &Surface,
+    dom: [Option<Extent2d>; 2],
+    ends: [(Point3, [Point2; 2]); 2],
+    tol: f64,
+    reach: f64,
+    touch: Option<Touch>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Marched, Miss> {
+    let depth = touch.map_or(0.0, |t| t.depth);
+    if depth.is_nan() || depth < 0.0 {
+        return Err(Miss::Declined);
+    }
     let pair = Pair {
         s: [a, b],
         dom,
         tol,
+        touch: depth,
     };
     let [(p0, uv0), (p1, uv1)] = ends;
     let chord = p1 - p0;
@@ -587,8 +693,18 @@ pub(crate) fn between(
     let start = pair.state(uv0).ok_or(Miss::Declined)?;
     let fin = pair.state(uv1).ok_or(Miss::Declined)?;
     // A tangent end (row `BL7s`) has no direction: the march runs from the other end
-    // toward it and closes on it (see [`march`]); two tangent ends decline.
-    match (start.tangent(chord), fin.tangent(chord)) {
+    // toward it and closes on it (see [`march`]); two tangent ends decline. A touch is the
+    // flatter end's, a tangent end however far its normals stand apart.
+    let (mut t0, mut t1) = (start.tangent(chord), fin.tangent(chord));
+    if touch.is_some() {
+        let flat = |s: &State| s.turn().map(Vec3::length);
+        match (flat(&start), flat(&fin)) {
+            (Some(x), Some(y)) if x <= y => t0 = None,
+            (Some(_), Some(_)) => t1 = None,
+            _ => return Err(Miss::Declined),
+        }
+    }
+    match (t0, t1) {
         (Some(t0), Some(t1)) => {
             // the ends corrected, each inside the domains or just past a side of one, within
             // `reach` of the given points, and the domains widened to hold them (#23575)
@@ -682,6 +798,7 @@ pub(crate) fn from_tangent_end(
         s: [a, b],
         dom,
         tol,
+        touch: 0.0,
     };
     let [(p0, uv0), (p1, uv1)] = ends;
     let chord = p1 - p0;
@@ -1539,7 +1656,8 @@ fn close_pieces(pair: &Pair<'_>, cur: &State, end: &State, left: u64) -> Option<
 /// tolerance of each other: near a tangent end the surfaces lie together, and the chord's
 /// sag off them is what the pieces cut down), and each
 /// piece's pcurves' straight runs map within the tolerance of its own chord at [`PARTS`]
-/// parts, with [`ROOM`].
+/// parts, with [`ROOM`]. Onto a [`Touch`] both are within the tolerance and its depth: the
+/// chord crosses material that deep, one place with the end surface (row `PF4137`).
 ///
 /// With `along`, the pieces run on the quadratic arc from `cur` along that unit tangent to
 /// `end` (its middle pole half the chord's length out along it) rather than on the chord.
@@ -1566,7 +1684,7 @@ fn close_in(
             let (ua, a) = pair.nearest(0, prev.uv[0], x)?;
             let (ub, b) = pair.nearest(1, prev.uv[1], x)?;
             let apart = (a.p - b.p).length();
-            if apart.is_nan() || apart > pair.tol {
+            if apart.is_nan() || apart > pair.tol + pair.touch {
                 return None;
             }
             let st = State {
@@ -1584,7 +1702,7 @@ fn close_in(
                 let (u0, u1) = (prev.uv.get(k)?, next.uv.get(k)?);
                 let uv = Point2::new(u0.x + (u1.x - u0.x) * f, u0.y + (u1.y - u0.y) * f);
                 let off = (pair.eval(k, uv)?.p - q).length() * ROOM;
-                if off.is_nan() || off > pair.tol {
+                if off.is_nan() || off > pair.tol + pair.touch {
                     return None;
                 }
                 gap = gap.max(off);
@@ -1945,6 +2063,7 @@ mod tests {
             s: [&ball, &flat],
             dom: [None, None],
             tol: TOL,
+            touch: 0.0,
         };
         let guess = feet(&flat, &flat, Point3::new(8.0, 2.5, 5.0)).1[0];
         let at = section_point(&pair, 0, 0.3, 0.6, guess, None).unwrap();
@@ -2446,6 +2565,7 @@ mod tests {
             s: [&round, &end],
             dom: [None, None],
             tol: TOL,
+            touch: 0.0,
         };
         let (f0, e0) = (start.1[0], start.1[1]);
         let (f1, _) = (far.1[0], far.1[1]);
@@ -2514,6 +2634,7 @@ mod tests {
             s: [&chamfer, &end],
             dom: [None, None],
             tol: TOL,
+            touch: 0.0,
         };
         let (f0, e0, f1) = (ends[0].1[0], ends[0].1[1], ends[1].1[0]);
         let ts = transverse_start(&pair, 0, 1, f0, e0, f1.x - f0.x, f1.y - f0.y).unwrap();
@@ -2570,6 +2691,7 @@ mod tests {
             s: [&round, &end],
             dom: [None, None],
             tol: TOL,
+            touch: 0.0,
         };
         let (_, [f0, e0]) = feet(&round, &end, Point3::new(10.0, 0.0, 0.0));
         assert!(transverse_start(&pair, 0, 2, f0, e0, 1.2, 0.5).is_none());
@@ -2832,6 +2954,7 @@ mod tests {
             s: [&round, &end],
             dom: [None, None],
             tol: TOL,
+            touch: 0.0,
         };
         assert!(
             zero_speed_ends(&pair, 0, 1.0, Point2::new(0.0, 0.0), Point2::new(0.0, 0.5)).is_none()
@@ -2842,6 +2965,7 @@ mod tests {
             s: [&round, &flat],
             dom: [None, None],
             tol: TOL,
+            touch: 0.0,
         };
         let (x2, on, uv) = zero_speed_ends(
             &pair,

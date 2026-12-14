@@ -57,6 +57,7 @@ use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_num::tol::within_contact_tol;
 use scx_num::units::Length;
 use scx_surface::blend::{Section, Side};
 
@@ -4128,29 +4129,16 @@ fn ends_past_bend(
     })
 }
 
-/// Whether the round of `e`, run on past `v` along `o` (an edge not asked that continues `e`
-/// tangentially there, of its convexity), runs out of the part (row `BL41`): `o` turns into
-/// the face `A` the two share, away from `e` continued and toward the round's side (an
-/// earlier round's end arc does). The part then falls away from the round run on, which
-/// takes off (concave: fills) what is left of its corner and runs out of the part: the
-/// rolling ball's run-on, built as an end on the faces past `v`. Otherwise (`o` straight past
-/// a curved `e`, `o` along `e` continued, one face round `v`) the round would follow `o`, and
-/// the cap at the smooth vertex holds.
-///
-/// The two curves are compared as heights `c1 x + c2 x^2 + c3 x^3` over the distance `x`
-/// past `v` along `e`'s tangent, in `A`'s direction into itself square to `e` at `v`, from
-/// their derivatives there, over the shorter of the two edges' chords from `v`, against the
-/// resolution: first the bend (`o` leaving under `e` continued, deeper than the tolerance,
-/// keeps the part across the run-on and the cap), then the second orders where they differ
-/// more than both third orders, else `o`'s third order.
-pub(crate) fn run_on_leaves(
-    body: &Brep,
+/// [`run_on_leaves`]'s reading ([`RunOnRead`]); `None` where it reads nothing to compare
+/// (one face round the vertex, no shared face, a curve with no speed there, no span).
+fn run_on_read<'a>(
+    body: &'a Brep,
     v: VertexId,
     e: EdgeId,
     o: EdgeId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, PlanError> {
+) -> Result<Option<RunOnRead<'a>>, PlanError> {
     let read_err = |edge: EdgeId| move |cause: TraceError| PlanError::Read { edge, cause };
     let faces = |x: EdgeId| -> Result<Vec<FaceId>, PlanError> {
         let edge = body.edge(x).ok_or(PlanError::Read {
@@ -4162,11 +4150,11 @@ pub(crate) fn run_on_leaves(
     let (fe, fo) = (faces(e)?, faces(o)?);
     // one face round the vertex: the round run on would follow the edge
     if fe.iter().all(|f| fo.contains(f)) {
-        return Ok(false);
+        return Ok(None);
     }
     let shared: Vec<FaceId> = fe.iter().copied().filter(|f| fo.contains(f)).collect();
     let [a] = shared.as_slice() else {
-        return Ok(false);
+        return Ok(None);
     };
     let (ce, [e0, e1]) = curve_of(body, e).map_err(read_err(e))?;
     let (co, [o0, o1]) = curve_of(body, o).map_err(read_err(o))?;
@@ -4181,7 +4169,7 @@ pub(crate) fn run_on_leaves(
         .zip(reading.into)
         .find_map(|(f, into)| (f == a).then_some(into))
     else {
-        return Ok(false);
+        return Ok(None);
     };
     // past v along e's tangent (e continued), which o leaves v along
     let side = |start: bool| {
@@ -4195,7 +4183,7 @@ pub(crate) fn run_on_leaves(
     let along = if e_start { -je.d[0] } else { je.d[0] };
     let len = along.length();
     if len.is_nan() || len <= 0.0 {
-        return Ok(false);
+        return Ok(None);
     }
     let along = along / len;
     // (c1, c2, c3): the height over the distance past v, differentiated by the distance
@@ -4219,11 +4207,11 @@ pub(crate) fn run_on_leaves(
         ])
     };
     let jo = co.jet::<3>(to, side(o_start));
-    let (Some([e1c, e2c, e3c]), Some([o1c, o2c, o3c])) = (
+    let (Some(eh), Some(oh)) = (
         heights(je.d[0], je.d[1], je.d[2]),
         heights(jo.d[0], jo.d[1], jo.d[2]),
     ) else {
-        return Ok(false);
+        return Ok(None);
     };
     // over the shorter of the two edges' chords from v
     let at = body
@@ -4243,29 +4231,95 @@ pub(crate) fn run_on_leaves(
         }
     }
     if !(span > 0.0 && span.is_finite()) {
-        return Ok(false);
+        return Ok(None);
     }
-    // half the part's approximation accuracy: the run-on's cut (its rib's march, `rib_march`)
-    // stands off the faces it trims by at most the accuracy, and its chord across material
-    // left under the run-on stands off by that material's depth and its own sag together,
-    // so the material may take half (row PF4046: a wall kinked by `eps` past a radius-10
-    // arc's tangent end leaves a fin `5 eps^2` deep, whose cut a round of radius 1 missed at
-    // 0.81 of the accuracy, eps 9e-4). Material that thin is gone with the run-on; deeper,
-    // the cap keeps it. The pin reads the zone (`zone_tol3d` in `run_on_leaves_the_part`),
-    // four times this, and its run-on's trim refuses (`TrimLeaks`) from far below it.
-    let tol = 0.5 * body.resolution().approx().mm();
+    Ok(Some(RunOnRead {
+        e: eh,
+        o: oh,
+        span,
+        ce,
+        te,
+        e_start,
+        co,
+        to,
+        o_start,
+        along,
+        d,
+    }))
+}
+
+/// What [`run_on_leaves`] reads of `e` and `o` at their vertex: their heights' first three
+/// terms over the distance past the vertex along `e`'s tangent, into the face they share, the
+/// span they are read over, and the curves for the higher orders.
+struct RunOnRead<'a> {
+    e: [f64; 3],
+    o: [f64; 3],
+    span: f64,
+    ce: &'a Curve,
+    te: f64,
+    e_start: bool,
+    co: &'a Curve,
+    to: f64,
+    o_start: bool,
+    along: Vec3,
+    d: Vec3,
+}
+
+/// Whether the round of `e`, run on past `v` along `o` (an edge not asked that continues `e`
+/// tangentially there, of its convexity), runs out of the part (row `BL41`): `o` turns into
+/// the face `A` the two share, away from `e` continued and toward the round's side (an
+/// earlier round's end arc does). The part then falls away from the round run on, which
+/// takes off (concave: fills) what is left of its corner and runs out of the part: the
+/// rolling ball's run-on, built as an end on the faces past `v`. Otherwise (`o` straight past
+/// a curved `e`, `o` along `e` continued, one face round `v`) the round would follow `o`, and
+/// the cap at the smooth vertex holds.
+///
+/// The two curves are compared as heights `c1 x + c2 x^2 + c3 x^3` over the distance `x`
+/// past `v` along `e`'s tangent, in `A`'s direction into itself square to `e` at `v`, from
+/// their derivatives there, over the shorter of the two edges' chords from `v`, against the
+/// resolution: first the bend (`o` leaving under `e` continued, deeper than the tolerance,
+/// keeps the part across the run-on and the cap), then the second orders where they differ
+/// more than both third orders, else `o`'s third order.
+pub(crate) fn run_on_leaves(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    o: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    Ok(run_on_read(body, v, e, o, budget, stop)?.is_some_and(|r| leaves(body, &r)))
+}
+
+/// [`run_on_leaves`] from its reading.
+fn leaves(body: &Brep, r: &RunOnRead<'_>) -> bool {
+    let ([e1c, e2c, e3c], [o1c, o2c, o3c], span) = (r.e, r.o, r.span);
+    let side = |start: bool| {
+        if start {
+            Approach::Above
+        } else {
+            Approach::Below
+        }
+    };
+    // the zone (the pin's `zone_tol3d` in `run_on_leaves_the_part`, row PF4137): material
+    // under the run-on no deeper than this is one place with the round's support continued
+    // (12-10 (a)), so the run-on takes it off, reported as removed ([`run_on_fin`], row
+    // PF4136), and its cut closes across it ([`crate::rib_march::Touch`]); deeper, the cap
+    // keeps it (a wall kinked by `eps` past a radius-10 arc's tangent end leaves a fin
+    // `5 eps^2` deep: run on to eps 1.41e-3, capped from 1.42e-3)
+    let tol = body.resolution().zone().mm();
     // the bend: o leaving under e continued, deeper than the tolerance, keeps the part
     // across the round run on
     if depth_under(o1c - e1c, o2c - e2c, span) > tol {
-        return Ok(false);
+        return false;
     }
     let second = (o2c - e2c) * span * span;
     if second.abs() > (o3c.abs() + e3c.abs()) * span * span * span {
-        return Ok(second > tol);
+        return second > tol;
     }
     let third = o3c * span * span * span;
     if third.abs() > tol {
-        return Ok(third > tol);
+        return third > tol;
     }
     // o flat to its third order at v: the edge of a Gⁿ round, which meets its support with
     // contact of order n + 1 (a G2 front round's end profile, row PF2002). The first higher
@@ -4273,20 +4327,132 @@ pub(crate) fn run_on_leaves(
     // where it turns, as the orders above do; none (o along e continued to every order read,
     // as one circle's two arcs), and the cap stays
     let series = |c: &Curve, t: f64, start: bool| {
-        height_series(&c.jet::<HIGHEST_ORDER>(t, side(start)).d, along, d)
+        height_series(&c.jet::<HIGHEST_ORDER>(t, side(start)).d, r.along, r.d)
     };
-    let (Some(co_k), Some(ce_k)) = (series(co, to, o_start), series(ce, te, e_start)) else {
-        return Ok(false);
+    let (Some(co_k), Some(ce_k)) = (series(r.co, r.to, r.o_start), series(r.ce, r.te, r.e_start))
+    else {
+        return false;
     };
     let mut reach = span * span * span;
     for (ok, ek) in co_k.iter().zip(ce_k).skip(4) {
         reach *= span;
         let term = (ok - ek) * reach;
         if term.abs() > tol {
-            return Ok(term > tol);
+            return term > tol;
         }
     }
-    Ok(false)
+    false
+}
+
+/// The material a round of `e` run on past `v` along `o` takes off, where
+/// [`run_on_leaves`] holds and `o` bends under `e` continued (row `PF4136`): the fin between
+/// `o`'s face and `e`'s support continued, as deep as the bend takes `o` under `e` continued
+/// (at most the zone there, or the run-on does not leave the part), and as long as `o` stays
+/// under it, over the span. `None` where the run-on does not leave the part or takes nothing.
+pub(crate) fn run_on_fin(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    o: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Fin>, PlanError> {
+    let Some(r) = run_on_read(body, v, e, o, budget, stop)? else {
+        return Ok(None);
+    };
+    if !leaves(body, &r) {
+        return Ok(None);
+    }
+    let (first, second) = (r.o[0] - r.e[0], r.o[1] - r.e[1]);
+    let depth = depth_under(first, second, r.span);
+    // none at all where the depth is the vertex's rounding (a tangent edge read in a far,
+    // tilted frame)
+    let size = body.vertex(v).map_or(0.0, |x| x.point().max_dimension());
+    if depth.is_nan() || within_contact_tol(depth, Length::ZERO, size) {
+        return Ok(None);
+    }
+    // `o` stands `first x + second x^2` over `e` continued: under it until that is zero again
+    let length = if second > 0.0 {
+        (-first / second).min(r.span)
+    } else {
+        r.span
+    };
+    Ok(Some(Fin { depth, length }))
+}
+
+/// Each fin a blend of `asks` takes off `body` where a round runs on past an end of its edge
+/// (row `PF4136`): at an asked edge's end that no other asked edge reaches, each edge not
+/// asked that continues it there ([`continues_at`]) with a fin ([`run_on_fin`]). Each with the
+/// face of that edge the asked edge has not (the fin is of it) and the ask's size's scale.
+///
+/// # Errors
+///
+/// The reading's ([`run_on_fin`]) and the budget's.
+pub(crate) fn run_on_fins(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<RunOnFin>, PlanError> {
+    let asked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let mut out = Vec::new();
+    for ask in asks {
+        for &e in &ask.edges {
+            let [a, b] = ends(body, e)?;
+            for v in if a == b { vec![a] } else { vec![a, b] } {
+                let vertex = body.vertex(v).ok_or(PlanError::NoVertex { vertex: v })?;
+                let at: Vec<EdgeId> = vertex.edges().map(scx_brep::Edge::id).collect();
+                if at.iter().any(|&x| x != e && asked.contains(&x)) {
+                    continue;
+                }
+                for &o in at.iter().filter(|&&o| o != e) {
+                    if !continues_at(body, e, o, v) {
+                        continue;
+                    }
+                    let Some(fin) = run_on_fin(body, v, e, o, budget, stop)? else {
+                        continue;
+                    };
+                    let of_e =
+                        |f: FaceId| body.edge(e).is_some_and(|x| x.fins().any(|g| g.face == f));
+                    let Some(face) = body
+                        .edge(o)
+                        .and_then(|x| x.fins().map(|g| g.face).find(|&f| !of_e(f)))
+                    else {
+                        continue;
+                    };
+                    out.push(RunOnFin {
+                        vertex: v,
+                        face,
+                        fin,
+                        scale: ask.size.scale().mm(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A fin a blend's run-on takes off ([`run_on_fins`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RunOnFin {
+    /// The vertex the round runs on past.
+    pub(crate) vertex: VertexId,
+    /// The face the fin is of.
+    pub(crate) face: FaceId,
+    /// The fin.
+    pub(crate) fin: Fin,
+    /// The round's size's scale ([`Size::scale`]), in mm.
+    pub(crate) scale: f64,
+}
+
+/// A fin a run-on takes off ([`run_on_fin`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Fin {
+    /// How deep it is, square to `e` continued, in mm.
+    pub(crate) depth: f64,
+    /// How far past the vertex it runs, along `e`'s tangent, in mm.
+    pub(crate) length: f64,
 }
 
 /// The highest order [`run_on_leaves`] reads an edge's height to: a G4 round's edge, the
