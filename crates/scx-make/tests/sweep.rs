@@ -6286,3 +6286,146 @@ fn a_refused_sweep_started_inside_a_piece_names_the_given_pieces() {
         }
     }
 }
+
+/// PF4040: the sector of PF3954 (radius 5) under a bar mitred at its arc's corners, the bar
+/// `[-1, 4.5]` or `[0, 4.5]` (4.5 on the loop's outside), opened past 285 degrees. The arc's
+/// two leads cross in the gap there, so the boxes took each corner's outer wedge from the
+/// other: main (as the pin) came out short with no warning (239.99 for 254.38 at 296 and
+/// `[-1, 4.5]`), refused `CornerWallLost` at 305 and failed `Seeds` at 296 under `[0, 4.5]`.
+/// Each lead is now swept alone and the arc's run cut by both mitres; the radii's leads keep
+/// their mitre cuts, which reach the other radius's band only past the apex's mitre. The
+/// truth is the mitre-trimmed body (each section point running along its piece's offset from
+/// where it first crosses the corner's mitre plane), 1 high, by scanline integration (to 1e-8;
+/// it gives main's own figures where main builds the mitre, up to 280 degrees): no corner is
+/// unmitred.
+#[test]
+fn a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred() {
+    for (deg, bar, want) in [
+        (285.0_f64, [-1.0, 4.5], 252.973_284),
+        (296.0, [-1.0, 4.5], 254.381_421),
+        (305.0, [-1.0, 4.5], 254.040_537),
+        (290.0, [0.0, 4.5], 221.709_967),
+        (296.0, [0.0, 4.5], 221.639_672),
+        (302.5, [0.0, 4.5], 220.836_759),
+    ] {
+        let (radius, phi) = (5.0_f64, f64::to_radians(deg));
+        let start = p3(radius, 0.0, 0.0);
+        let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+        let sector = vec![
+            line(Point3::ORIGIN, start),
+            Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: unit(0.0, -1.0, 0.0),
+                start,
+                angle: phi,
+            },
+            line(end, Point3::ORIGIN),
+        ];
+        for (round, way, bar) in [
+            (sector.clone(), "forward", bar),
+            (reversed(&sector), "reversed", [-bar[1], -bar[0]]),
+        ] {
+            for s in 0..round.len() {
+                let mut pieces = round.clone();
+                pieces.rotate_left(s);
+                let what = format!("{deg} degrees, {bar:?}, {way}, from piece {s}");
+                let m = sweep(
+                    &region(&[polygon(&[
+                        [bar[0], 0.0],
+                        [bar[1], 0.0],
+                        [bar[1], 1.0],
+                        [bar[0], 1.0],
+                    ])]),
+                    &at_start(&pieces),
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap();
+                let got = measure_to(&m.body, 1e-9).unwrap().volume;
+                assert!((got - want).abs() <= 1e-5, "{what}: volume {got} vs {want}");
+                assert_full(&m.body, &what);
+                let unmitred = m
+                    .faces
+                    .warnings
+                    .iter()
+                    .filter(|x| matches!(x.kind, WarningKind::CornerNotMitred { .. }))
+                    .count();
+                assert_eq!(unmitred, 0, "{what}");
+            }
+        }
+    }
+}
+
+/// PF4040 fix round (mitre-arc-fix-1): the leads of a run past defined mitres may reach each
+/// other's padded part while the boxes take nothing of the body: the sector at 280 degrees
+/// under `[-1, 4.5]` (4.5 on the loop's outside), and at 270 degrees under the wide bar
+/// `[0, 8]`. There the run keeps main's boxes, as main builds it, from every start: each
+/// piece's start, the middle of each piece and a quarter along the first line, both ways.
+/// The first PF4040 route swept those leads alone too, 22% dearer at 280 degrees and, at
+/// 270 degrees under `[0, 8]` started inside a radius, refused `MitresMeet` where main built
+/// the truth. The truth is the mitre-trimmed body, 1 high, by scanline integration (to 1e-8),
+/// as in `a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred`.
+#[test]
+fn a_bar_round_a_sector_whose_boxes_take_no_lead_keeps_the_boxes_from_any_start() {
+    for (deg, bar, want) in [
+        (280.0_f64, [-1.0, 4.5], 251.879_352),
+        (270.0, [0.0, 8.0], 483.292_013),
+    ] {
+        let (radius, phi) = (5.0_f64, f64::to_radians(deg));
+        let start = p3(radius, 0.0, 0.0);
+        let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+        let sector = vec![
+            line(Point3::ORIGIN, start),
+            Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: unit(0.0, -1.0, 0.0),
+                start,
+                angle: phi,
+            },
+            line(end, Point3::ORIGIN),
+        ];
+        for (round, way, bar) in [
+            (sector.clone(), "forward", bar),
+            (reversed(&sector), "reversed", [-bar[1], -bar[0]]),
+        ] {
+            let mut starts: Vec<(String, Vec<Piece>)> = (0..round.len())
+                .map(|s| {
+                    let mut p = round.clone();
+                    p.rotate_left(s);
+                    (format!("from piece {s}"), p)
+                })
+                .collect();
+            for (k, f) in [(0, 0.5), (1, 0.5), (2, 0.5), (0, 0.25)] {
+                starts.push((
+                    format!("inside piece {k} at {f}"),
+                    started_inside(&round, k, f),
+                ));
+            }
+            for (from, pieces) in starts {
+                let what = format!("{deg} degrees, {bar:?}, {way}, {from}");
+                let m = sweep(
+                    &region(&[polygon(&[
+                        [bar[0], 0.0],
+                        [bar[1], 0.0],
+                        [bar[1], 1.0],
+                        [bar[0], 1.0],
+                    ])]),
+                    &at_start(&pieces),
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap();
+                let got = measure_to(&m.body, 1e-9).unwrap().volume;
+                assert!((got - want).abs() <= 1e-5, "{what}: volume {got} vs {want}");
+                assert_full(&m.body, &what);
+                assert!(
+                    m.faces.warnings.is_empty(),
+                    "{what}: {:?}",
+                    m.faces.warnings
+                );
+            }
+        }
+    }
+}
