@@ -81,8 +81,9 @@ fn halves(
         });
     }
     if super::bent::takes(profile, plane, path, res.zone().mm(), path.is_closed(res))? {
-        // round a closed path only a mirrored section is taken ([`super::bent::mirror_symmetric`]):
-        // there its stretches' walls may be buried; on an open path the unions are strict
+        // round a closed path (no corner, no hole: [`super::bent::takes`]) the parts are the
+        // swept point set, so its stretches' walls may be buried; on an open path the unions
+        // are strict
         return super::bent::plain(profile, joins, plane, path, path.is_closed(res), cx);
     }
     if super::cornered::takes_region(profile, plane, path, res)? {
