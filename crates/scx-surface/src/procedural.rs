@@ -1932,7 +1932,7 @@ fn build(
 
 /// A procedural surface: its [`Definition`] and the definition's exact net, built once
 /// (research 75 §13.27). See the module docs for which calls read which.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct Procedural {
     def: Definition,
     /// Shared with the definition's own net where it holds one (an offset, in-volume or
@@ -1940,6 +1940,67 @@ pub struct Procedural {
     net: Arc<NurbsSurface<3>>,
     bound: f64,
     ended: Ended,
+    /// What building the definition again is known to give ([`Procedural::rebuilds_exactly`]).
+    rebuilt: Rebuilt,
+}
+
+/// The surface's value: its definition, net, bound and how its fit ended. What is known
+/// about building it again ([`Rebuilt`]) is knowledge about the value, not part of it.
+impl PartialEq for Procedural {
+    fn eq(&self, other: &Self) -> bool {
+        self.def == other.def
+            && self.net == other.net
+            && self.bound == other.bound
+            && self.ended == other.ended
+    }
+}
+
+/// What [`Procedural::rebuilds_exactly`] knows from how the value was made, so it need not fit
+/// the definition again (row PF4165: a record writer's proof, and so a mass memo's key, fitted
+/// every path sweep's net again). Each case holds to the bit: it is set only where the value
+/// is the construction's own output.
+#[derive(Clone)]
+enum Rebuilt {
+    /// Nothing known: the proof builds the definition again.
+    Unknown,
+    /// The value is [`Procedural::new`]'s of its definition, to the bit.
+    Fitted,
+    /// A path sweep a map placed: the surface held is [`Procedural::new`]'s of its unplaced
+    /// sweep, to the bit (its placement the identity's bits), so the placed proof maps that
+    /// net and does not fit it again.
+    Placed(Arc<Procedural>),
+}
+
+/// The value's fields, as [`PartialEq`] reads them: the same text as before [`Rebuilt`] was
+/// kept, which is not part of the value.
+#[allow(clippy::missing_fields_in_debug)]
+impl fmt::Debug for Procedural {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Procedural")
+            .field("def", &self.def)
+            .field("net", &self.net)
+            .field("bound", &self.bound)
+            .field("ended", &self.ended)
+            .finish()
+    }
+}
+
+/// Whether `a` is the identity map to the bit (no negative zero), as
+/// [`PathMotion::unplaced`] states it.
+fn identity_bits(a: &Affine) -> bool {
+    let id = Affine::IDENTITY;
+    [
+        (a.x_axis(), id.x_axis()),
+        (a.y_axis(), id.y_axis()),
+        (a.z_axis(), id.z_axis()),
+        (a.translation_part(), id.translation_part()),
+    ]
+    .iter()
+    .all(|(p, q)| {
+        [(p.x, q.x), (p.y, q.y), (p.z, q.z)]
+            .iter()
+            .all(|(x, y)| x.to_bits() == y.to_bits())
+    })
 }
 
 /// How far a procedural surface's net is from its definition ([`Procedural::proof`]).
@@ -2012,6 +2073,7 @@ impl Procedural {
                 net: Arc::new(net),
                 bound,
                 ended,
+                rebuilt: Rebuilt::Fitted,
             }
             .with_net_periods());
         }
@@ -2022,6 +2084,7 @@ impl Procedural {
                 net: Arc::new(net),
                 bound,
                 ended,
+                rebuilt: Rebuilt::Fitted,
             }
             .with_net_periods());
         }
@@ -2043,6 +2106,7 @@ impl Procedural {
             net,
             bound,
             ended,
+            rebuilt: Rebuilt::Fitted,
         }
         .with_net_periods())
     }
@@ -2073,6 +2137,14 @@ impl Procedural {
         net: NurbsSurface<3>,
         bound: f64,
     ) -> Result<Self, ProceduralError> {
+        let placed = Self::placed_sweep(&sweep, place, bound)?;
+        let base = Self::new(sweep)?;
+        Self::placed_over(placed, Arc::new(base), &place, net, bound)
+    }
+
+    /// [`Self::placed_path`]'s checks of `sweep`, `place` and `bound`, and `sweep` placed by
+    /// `place`.
+    fn placed_sweep(sweep: &Sweep, place: Affine, bound: f64) -> Result<Sweep, ProceduralError> {
         let not_path = ProceduralError::Generator {
             kind: "path sweep that is placed or reversed",
         };
@@ -2085,13 +2157,25 @@ impl Procedural {
         if !(place.is_finite() && bound.is_finite() && bound >= 0.0) {
             return Err(ProceduralError::NotFinite);
         }
-        let placed = Sweep {
+        Ok(Sweep {
             profile: sweep.profile.clone(),
             motion: Motion::Path(m.with_place(place)),
-        };
-        let base = Self::new(sweep)?;
+        })
+    }
+
+    /// [`Self::placed_path`]'s proof: `placed` (checked by [`Self::placed_sweep`]) with `net`
+    /// and `bound`, where `base` is [`Self::new`]'s surface of the unplaced sweep. The result
+    /// keeps `base` for a later proof ([`Rebuilt::Placed`]) where `base` is that surface to the
+    /// bit: made by [`Self::new`], its placement the identity's bits.
+    fn placed_over(
+        placed: Sweep,
+        base: Arc<Self>,
+        place: &Affine,
+        net: NurbsSurface<3>,
+        bound: f64,
+    ) -> Result<Self, ProceduralError> {
         let (mapped, grown) =
-            base::mapped_net(&base.net, base.bound, &place).map_err(|e| match e {
+            base::mapped_net(&base.net, base.bound, place).map_err(|e| match e {
                 SurfaceError::Procedural(e) => e,
                 SurfaceError::Nurbs(e) => ProceduralError::Net(e),
                 _ => ProceduralError::NotFinite,
@@ -2141,12 +2225,64 @@ impl Procedural {
                 bound: needed,
             });
         }
+        let keep = matches!(base.rebuilt, Rebuilt::Fitted)
+            && matches!(&base.def, Definition::Sweep(s)
+                if s.path().is_some_and(|m| identity_bits(m.place())));
         Ok(Self {
             def: Definition::Sweep(placed),
             net: Arc::new(net),
             bound,
             ended: base.ended,
+            rebuilt: if keep {
+                Rebuilt::Placed(base)
+            } else {
+                Rebuilt::Unknown
+            },
         })
+    }
+
+    /// Whether the surface is the one its definition builds again, to the bit, as a record
+    /// reads it back: [`Self::new`]'s surface of the definition, or for a path sweep a map
+    /// placed, [`Self::placed_path`]'s of its unplaced sweep, its placement, its net and its
+    /// bound. Where the value is known to be that construction's output (it was made by it, or
+    /// placed from a surface made by it) the answer follows without fitting the definition
+    /// again (row PF4165); otherwise the definition is built again and compared. Either way
+    /// the answer is the comparison's.
+    #[must_use]
+    pub fn rebuilds_exactly(&self) -> bool {
+        let placed = match &self.def {
+            Definition::Sweep(s) => s.unplaced().filter(|(_, place)| *place != Affine::IDENTITY),
+            _ => None,
+        };
+        let Some((s, place)) = placed else {
+            return match self.rebuilt {
+                // `new` is deterministic, so building the definition again gives these bits:
+                // the comparison is the value's with itself (false only for a value not
+                // equal to itself).
+                Rebuilt::Fitted => PartialEq::eq(self, self),
+                _ => Self::new(self.def.clone()).is_ok_and(|b| b == *self),
+            };
+        };
+        let Ok(swept) = Self::placed_sweep(&s, place, self.bound) else {
+            return false;
+        };
+        let base = match &self.rebuilt {
+            Rebuilt::Placed(b) if matches!(&b.def, Definition::Sweep(bs) if *bs == s) => {
+                Arc::clone(b)
+            }
+            _ => match Self::new(s) {
+                Ok(b) => Arc::new(b),
+                Err(_) => return false,
+            },
+        };
+        Self::placed_over(
+            swept,
+            base,
+            &place,
+            NurbsSurface::clone(&self.net),
+            self.bound,
+        )
+        .is_ok_and(|b| b == *self)
     }
 
     /// The surface with its net's period recorded along each axis where the definition's
@@ -3144,6 +3280,7 @@ impl Procedural {
             net: Arc::new(self.net.reversed(axis)),
             bound: self.bound,
             ended: self.ended,
+            rebuilt: Rebuilt::Unknown,
         };
         (s, UvMap::negating(axis))
     }
@@ -3200,11 +3337,20 @@ impl Procedural {
                     profile: profile.clone(),
                     motion: Motion::Path(m.transformed(a)),
                 });
+                // The unplaced sweep's surface, where this one is it to the bit or holds it.
+                let rebuilt = match &self.rebuilt {
+                    Rebuilt::Fitted if !m.flipped() && identity_bits(m.place()) => {
+                        Rebuilt::Placed(Arc::new(self.clone()))
+                    }
+                    Rebuilt::Placed(b) => Rebuilt::Placed(Arc::clone(b)),
+                    _ => Rebuilt::Unknown,
+                };
                 let s = Self {
                     def,
                     net: Arc::new(net),
                     bound,
                     ended: self.ended,
+                    rebuilt,
                 };
                 return Ok((s, UvMap::IDENTITY));
             }
@@ -3236,6 +3382,7 @@ impl Procedural {
                     net: Arc::new(net),
                     bound,
                     ended: self.ended,
+                    rebuilt: Rebuilt::Unknown,
                 };
                 return Ok((s, UvMap::IDENTITY));
             }

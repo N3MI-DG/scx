@@ -115050,6 +115050,38 @@ Call 24 is now within SolidCraft's 5 s budget, but it still costs 7.3x the pin. 
   against the full table.
 - No test removed.
 
+## PF4165 as built (12-14, mass-refit-1): volume and save no longer fit every sweep net again
+
+**The cause.** A record writer proves that a procedural face reads back to the bit before it writes it: `scx_record::sweep::built` (also used by the revolution and extrusion writers) builds the definition again with `Procedural::new` (for a placed path sweep, `Procedural::placed_path`, which fits the unplaced sweep and maps it) and compares. The mass memo keys a face by its record bytes (`scx_mass::memo`, only drafted walls had their own key, PF1689), so a volume or area paid the same proof. A path sweep's proof is a full `FT7` fit of its net. On the double-helical gear drop (722 faces, 720 path sweep walls, half of them placed) one volume cost 178G instructions and one save 176G; the integrals themselves are under 3G.
+
+**Fix.** A `Procedural` keeps what is known from how it was made, outside its value (`PartialEq` and `Debug` read the definition, net, bound and `ended` as before):
+- `Fitted`: the value is `Procedural::new`'s of its definition, to the bit (set by `new` only).
+- `Placed(base)`: a path sweep a map placed, holding the surface `new` built for its unplaced sweep (placement the identity's bits). Set by `transformed` from a `Fitted` unplaced sweep or from another `Placed`, and by `placed_path` (so a record read keeps it).
+- `Unknown`: everything else (a reversed surface, a drafted wall's placement, a placed sweep made by `new` directly).
+
+`Procedural::rebuilds_exactly` (new, public; `built` now calls it) answers from that: `Fitted` and unplaced is the value compared with itself (`new` is deterministic); `Placed` runs `placed_path`'s proof (`placed_over`, split out of `placed_path`) on the held base, mapping its net instead of fitting it; `Unknown` builds the definition again as before. The answer is the same either way, so every record byte and every memo key is unchanged. A transformed sweep holds its base by `Arc` (the net is shared; the extra memory is one definition per placed face).
+
+**Costs.** `instructions:u` of the step alone (perf `--control` around it), one host, scx test profile (optimised, debug assertions on), pin release (its volume is multi-threaded; counts summed over threads).
+
+| case | main 0ccdc5ee | tip | pin 22ba5d37ce |
+|---|---|---|---|
+| gear drop `a`, volume | 178.21G | 2.75G | 6.70G |
+| gear drop `b` (a mirrored), volume | 178.30G | 2.84G | 6.70G |
+| union of a and b, volume | 355.58G | 4.66G | not measured (union op only) |
+| gear drop `a`, save (text record) | 175.64G | 0.134G | 0.063G (`to_record` + JSON) |
+| gear drop `b`, save | 175.68G | 0.176G | 0.063G |
+| fresh twisted sweep (Z20 half), volume | 89.07G | 1.34G | 3.59G |
+| its mirror, volume | 89.16G | 1.42G | 3.59G |
+| fresh sweep, save | 87.81G | 0.053G | 0.035G |
+| its mirror, save | 87.85G | 0.097G | 0.035G |
+
+Volumes are equal to the last digit printed and the saved texts are byte-identical (same length and FNV hash) on main and tip. The pin's bodies are its own (`sweep_stations`), so its save sizes differ.
+
+Not changed (follow-up candidates): reading a path sweep record still fits each net (`take_sweep` -> `Procedural::new`, 178G for the drop: the record stores the definition, not the net); a reversed face's record proof and a drafted wall's (`scx_record::draft::reads_back`) still fit again; fillets are unaffected (blend records store their nets).
+
+**Tests.** New: `procedural::path::tests::a_known_rebuild_answers_as_a_fresh_build` (scx-surface): for a fitted sweep, it moved, mirrored, moved twice, read back by `placed_path`, reversed, reversed and mirrored, and a placed sweep holding another net, `rebuilds_exactly` with what is known equals it with nothing known, the known cases are exactly the expected ones, and what is known changes neither equality nor `Debug`. The scx-record sweep round-trip tests (byte-identical in text and binary) pass unchanged. No test removed.
+
+retries: none. slow-downs: none (one `Definition` clone and an `Arc` per transformed path sweep; `rebuilds_exactly` on a known value compares the value with itself, linear in the net). sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF4040 as built (12-06, area-mitre-arc-2, from mitre-arc-1): the sector past 285 degrees under a mitred bar
 
 **The fault.** The sector of PF3954 (radius 5) under a bar whose mitres at the arc's corners are
