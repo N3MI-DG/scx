@@ -153,7 +153,7 @@ fn reached(
             b.filter(|b| {
                 let cap = capped.get(b.piece).is_some_and(|c| c.any());
                 super::walls::past_band(b.radius - b.reach, b.near.past, cap)
-                    || (matches!(capped.get(b.piece), Some(super::walls::Cap::Lone))
+                    || (matches!(capped.get(b.piece), Some(super::walls::Cap::Lone { .. }))
                         && b.lens_under_zone(profile, zone))
             })
         })

@@ -2550,9 +2550,8 @@ fn assert_recorded(
 /// point, so it is gone (`Removal::Opened`, warned), the body the near side exactly
 /// (`theta x 3 (6 - e)^2`), its record's bound covering the fin `theta x 6 e^2 / 2` (Pappus).
 /// Before, the fin built and Full found its edges within the zone (`EdgeAlongChain`,
-/// `DegenerateEdge`). At `zone / sin 1` on it stands, exactly the truth. Short of the axis by
-/// `1.01e-5` the inner wall's edges are `9.68e-6` across (an arc of 1 rad at that radius):
-/// refused by name, `ShortPiece`, as at the zone.
+/// `DegenerateEdge`). At `zone / sin 1` on it stands, exactly the truth. Short of the axis
+/// see [`a_square_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed`].
 #[test]
 fn a_fin_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone() {
     for rho in [0.5, 2.0] {
@@ -2582,13 +2581,126 @@ fn a_fin_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone() {
                 );
             }
         }
-        let a = rho - 1.01e-5;
-        let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
-        let err = refusal(&[sq], &plain(), &lone_arc(rho, 1.0));
-        assert!(
-            matches!(err, MakeError::Refused(Refusal::ShortPiece { .. })),
-            "rho {rho}: {err:?}"
-        );
+    }
+}
+
+/// The lone arc of [`lone_arc`] (radius `rho`, turning `theta`) placed by `frame`, sweeping
+/// `loops` drawn in the frame's plane.
+fn lone_in(
+    frame: &Frame,
+    loops: &[Vec<Seg>],
+    rho: f64,
+    theta: f64,
+) -> Result<scx_make::Made<SweepFaces>, MakeError> {
+    let w = |p: Point3| frame.to_world(p);
+    let y = (w(p3(0.0, 1.0, 0.0)) - w(Point3::ORIGIN))
+        .normalized()
+        .unwrap();
+    let arc = Piece::Arc {
+        centre: w(p3(rho, 0.0, 0.0)),
+        axis: y,
+        start: w(Point3::ORIGIN),
+        angle: theta,
+    };
+    sweep(
+        &region(loops),
+        frame,
+        &path(&[arc]),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+}
+
+/// The plain frame, and the far frame of the PF3569 tests (turned off every axis).
+fn plain_and_far() -> [Frame; 2] {
+    let far = Frame::new(
+        p3(137.0, 251.0, -93.0),
+        Vec3::new(-0.3, 0.7, 0.2),
+        Vec3::new(1.0, 1.0, 0.0),
+    )
+    .unwrap();
+    [plain(), far]
+}
+
+/// PF3464: the 6 x 6 square short of a lone bend's axis by `d`, where the inner wall's arcs
+/// (`2 d sin(theta / 2)` across, `d theta` long) are under the zone though the square is not:
+/// 1 rad short by 1.01e-5 to 1.04e-5 (chords 9.68e-6 to 9.97e-6), half a radian short by
+/// 1.5e-5, 0.3 rad short by 3e-5. The wall between the inner corners is thinner than the
+/// resolution at every point (the sector between the axis and it is at most its chord
+/// across), so its corners turn on the axis (`Removal::Collapsed`, warned), the body within
+/// the records' bound of the truth `theta x 3 ((6 + d)^2 - d^2)`. Main refused `ShortPiece`.
+/// Plain and far frames, three radii; past the chord the square builds with no record.
+#[test]
+fn a_square_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed() {
+    let cases = [
+        (1.0, 1.01e-5, true),
+        (1.0, 1.04e-5, true),
+        (1.0, 1.1e-5, false),
+        (0.5, 1.5e-5, true),
+        (0.5, 2.05e-5, false),
+        (0.3, 3e-5, true),
+    ];
+    for (k, frame) in plain_and_far().iter().enumerate() {
+        for rho in [0.5, 2.0, 1000.0] {
+            for (theta, d, thin) in cases {
+                let a = rho - d;
+                let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+                let what = format!("frame {k} rho {rho} theta {theta} short by {d:e}");
+                let m =
+                    lone_in(frame, &[sq], rho, theta).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let truth = theta * 3.0 * ((6.0 + d) * (6.0 + d) - d * d);
+                if thin {
+                    let how = scx_brep::op::Removal::Collapsed;
+                    assert_recorded(&m.body, &m.faces, truth, how, &what);
+                } else {
+                    assert_full(&m.body, &what);
+                    assert!(m.body.removed().is_empty(), "{what}");
+                    let mass = measure_to(&m.body, 1e-13).unwrap();
+                    let off = (mass.volume - truth).abs();
+                    assert!(off <= mass.error.volume + 1e-11, "{what}: off {off:e}");
+                }
+            }
+        }
+    }
+}
+
+/// PF3487: the 6 x 6 square past a lone bend's axis by a fin that stands (`e sin(theta)`
+/// and, past a quarter turn, `e sin(pi - theta)` at or over the zone): 1 rad by 1.19e-5 and
+/// 1.2e-5, half a radian by 2.1e-5, a quarter turn by 1.2e-5, `3 pi / 4` by 1.42e-5. In the
+/// far frame these built with a `Full` undecided; Full clean now, testkit clean, no record,
+/// the volume the truth `theta x 3 (r1^2 + e^2)`. Radii 0.5 and 2 in the plain and far
+/// frames, 1000 in the plain (far, its volume reads 1e-10 off on main as here: rounding).
+#[test]
+fn a_standing_fin_past_a_lone_bends_axis_is_full_clean_in_any_frame() {
+    let cases = [
+        (1.0, 1.19e-5),
+        (1.0, 1.2e-5),
+        (0.5, 2.1e-5),
+        (FRAC_PI_2, 1.2e-5),
+        (0.75 * PI, 1.42e-5),
+    ];
+    for (k, frame) in plain_and_far().iter().enumerate() {
+        for rho in [0.5, 2.0, 1000.0]
+            .into_iter()
+            .take(if k == 0 { 3 } else { 2 })
+        {
+            for (theta, e) in cases {
+                let a = rho + e;
+                let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+                let what = format!("frame {k} rho {rho} theta {theta} past by {e:e}");
+                let m =
+                    lone_in(frame, &[sq], rho, theta).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                assert_full(&m.body, &what);
+                let bad = violations(&m.body.edit(), Tolerance::default());
+                assert!(bad.is_empty(), "{what}: {bad:?}");
+                assert!(m.body.removed().is_empty(), "{what}");
+                let r1 = 6.0 - e;
+                let truth = theta * 3.0 * (r1 * r1 + e * e);
+                let mass = measure_to(&m.body, 1e-13).unwrap();
+                let off = (mass.volume - truth).abs();
+                assert!(off <= mass.error.volume + 1e-11, "{what}: off {off:e}");
+            }
+        }
     }
 }
 
