@@ -118459,6 +118459,50 @@ Tests (scx-ssi, `general::loops::tests`):
 retries: none (a rejected Marquardt step is the method's own line search, decided by the residual, not a retry after a
 refusal). slow-downs: none on the measured cases (the refused s5 k79 falls 91% in its drawing frame and finishes in
 the moved one; the other cases move under 0.005%); the search takes at most `DESCENT` evaluations as before. sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3564 as built (12-06, area-reach-cap-1): a cut edge's record is raised only within its merge's reach
+
+- **What main did.** `imprint::reaching` (PF3538, capped by PF3575) raised the record of every cut operand edge
+  piece and every section edge at any end standing off its curve past the zone, within the zone past that end
+  vertex's own record. An end at an operand's own uncut vertex counted, and so did an end at a merged point whose
+  vertex records more than the merge holds (an operand vertex's record): the edge took the vertex's slack as its own
+  record, though no merge moved the end there.
+- **Fix.** An end is read only at a merged point (`Build::merged`: each merged point's vertex and the merge's own
+  reach, its gap or a crossing it holds, PF4150), and only within the zone past the smaller of that reach and the
+  vertex's record. Ends elsewhere keep the piece's own fit bound. The raise is therefore at most zone + merge reach +
+  rounding. Nothing is raised that main did not raise, and where both raise the record is the same. No new
+  constant, no tolerance changed.
+- **Record census** (every `reaching` call, main's rule and the tip's side by side on the tip's run):
+  - scx-boolean tests: 2501 edges read, 2133 raised on main, 2126 on the tip. The 7 that drop are all in the new
+    tests below. Max raise 9.96e-3 on both.
+  - booleans difftest (corpus, pin tests and the t_booleans unit tests): 447 edges read, 360 raised on main, 110 on
+    the tip. 250 drop back to their own record (none rises):
+    - 236 at a merged point past the merge's reach but inside the vertex's record: 96 in the grooved-target
+      wedge tests and 140 in pin_tests. Off 2.49e-5 against a merge gap of 1.32e-5 and a vertex record of 4e-5, so
+      2.49e-5 -> 4.2e-7..2.4e-6.
+    - 14 at non-merged vertices, e.g. pt-2eec13b2 1.57e-3 -> 4.06e-4.
+  - Max raise: 1.571e-3 on main, 1.118e-4 on the tip.
+  - Every outcome is unchanged: scx-boolean 1369/1369, t_booleans 10/10 (count files unchanged), t_rig `booleans/`
+    11/11. Every crevice test keeps its result, and no refusal appears.
+- **Far merge under a big record (constructed; none found in the corpora).** A 10 mm block's corner is moved 2e-5
+  along the diagonal with a record of 1e-4, so its edges' curves end 3.46e-5 off it. A 0.2 block turned along the
+  diagonal has its corner set exactly on that vertex, so the merge has no width. On main, the two sections crossing
+  the corner's faces raise to 2e-5 and 2.19e-5 on the vertex's record alone. On the tip they stay exact. Both build
+  Full clean, so main's raise held nothing. The variants turned (1,-3,-2), (-1,3,2) and (-1,-1,-1) refuse
+  `Defect(LooseSpan)` on main and tip alike: reported, not this row's.
+- **Tests (scx-boolean tests/reach_cap.rs, new).** Both fail under main's rule.
+  - `a_cut_edge_keeps_its_own_record_at_an_uncut_loose_vertex`: the loose block united with a block across its x
+    edge. The piece from the loose corner to the cut stays exact (main 3.46e-5). Full clean and the closed-form
+    volume, both orders.
+  - `a_merged_corner_widens_no_edge_past_its_merge`: the case above. With the loose block first, every edge at the
+    corner is exact. Both orders are Full clean, with one volume.
+  - None removed or re-expected.
+- **Cost** of crevice_frames `(lie u side) u bridge` in the near turned frame, `instructions:u` of the op alone
+  (release, one pinned P-core, best of 3, the run minus a load-only run): main 37.73M, tip 37.74M (+0.02%, noise),
+  pin 22ba5d37ce 76.7M (the pin builds it: 19/47/30, check clean; scx 18/48/32). Tip/pin 0.49.
+- retries: none. slow-downs: none measured (+0.02% on the case above). The added work is one map lookup per piece
+  end, and a curve point is now taken only at merged ends. sampled: none (the record stays Measured). pin-shape:
+  none. solidcore bugs: none.
 ## PF3143 as built (12-06, area-band-deboss-1): a chamfer rail that touches its wall's rim splits the wall there
 
 - Case: SolidCraft #28719 (`cutting_revolved_band_with_debossed_pocket_chamfer_meeting_rim`). A slot is debossed 0.2 deep into a cylinder of radius 22, and its floor edges are chamfered by 0.2 and by 0.2 - 1e-12. A band (r 21..22, z 4..10) less that sleeve is the piece filling the pocket. Before: on main the subtract refused `NonManifold` at the apex of a round end, a's outer face touching b's end wall at (0, 22, 8.4999993). Earlier (c99cc426f) it built 10 faces, with 6 undecided in the check. The sleeve itself left 4 undecided (end walls against their chamfers at the allowance, the end walls' loops crossing near the apex).
@@ -118614,3 +118658,73 @@ the pole and the closed-form second meeting `tan(t/2) = -(o . y) / (o_z - 1 + rh
 they keep the class. No pin test (the pin answers these on its NURB, `Surface::global_curve_intersect`). No test removed.
 
 retries: none. slow-downs: none (comment and tests only). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF4140 as built (12-06, area-corner-up-1): a narrow-flat corner whose top rises away from the flat
+
+A narrow flat across a corner whose end face rises away from the flat (the corner-round-3 probe's
+`up` rows, 24 of 30) refused `FlatCorner { Unsupported(Delete(Ambiguous)) }`, as main. Deleting
+the flat is a four-run collapse (sides `A`, `B`, top, bottom). The sides meet at the sharp
+corner; the top and the bottom are not parallel, so they meet too, far past the corner. Both
+opposite pairs closed (`meet_edge` for `t` 0 and 1), and two candidates were `Ambiguous`.
+
+**The rule** (`scx-local` `delete.rs`, `met_first`). Each spoke, run on from its junction, lies
+on its two runs' faces until it meets the first far face. The other pair's meet lies past that,
+so its patch crosses the first pair's faces: the top and the bottom meeting beyond the corner
+would carry `A` and `B` through each other. Of two closing pairs, the collapse takes the one
+whose candidate moves every junction the shorter way along its spoke, in the same direction as
+the other candidate, read on the spokes' own parameters. It stays `Ambiguous` where the spokes
+disagree, a junction does not move, the two move it opposite ways, or a spoke is periodic. It
+applies only to the plain four-run collapse (no stack, wrap, kept junction, ridge or carried
+seam). No constant; nothing else in the deletion changes, and only collapses that refused
+`Ambiguous` before reach it.
+
+This goes beyond the pin: the pin has no narrow-flat corner (`TooLarge` / `BlendFailed` on these
+bodies) and no four-run tie-break.
+
+**Sweep** (the corner-round-3 probe's `tilts` and `spikes` and the corner-round-review-4 probe
+`zzcrr4`, main against the tip, one tree, one host, test profile). Every row that changes was
+`Ambiguous` on main; nothing else moves.
+
+| group | rows | main -> tip |
+| --- | --- | --- |
+| `tilts` `up` | 24 of 30 | `FlatCorner { Ambiguous }` -> the corner, rounds and chamfers; volume = the pointed twin's, rel <= 4e-16, Full clean |
+| `sw_world`, `sw_far` | 80 each of 858 | `FlatCorner { Ambiguous }` -> exact corners (bottoms tilted toward the flat); volume = the closed form, Full clean |
+| `near_sq_big` | 17 of 72 | `FlatCorner { Ambiguous }` -> exact corners (`tiltbis` 1e-1) |
+| `based` | 12 of 108 | `FlatCorner { Ambiguous }` -> `FlatCorner { Refused(Delete(PatchIntersectsFace)) }` (a column on a base sloping 0.18 rad toward the corner: the corner's patch runs into the base, the refusal by name the other steep bases already give) |
+| `spikes`, `rod`, `zone_touch`, `spike_touch`, `near_sq`, `holed`, `dome`, `ceil`, `curved_base` | 905 | the same |
+
+`scx-local` and `scx-blend` tests pass whole; the difftest groups `t_fillets`, `t_booleans`,
+`t_defeature_replay`, `t_local`, `t_blend_replay`, `t_blend_inputs`, `t_boolean_inputs` and
+`t_rig` pass with their count files unchanged.
+
+**Cost** (instructions:u, op alone = the blend run less the body-only run, best of 3, one pinned
+core; scx in release, main and the tip on one host; the pin's release probe `cu1-pinprobe` on the
+same host; the 10 x 10 x 5 block, corner cut back `c`, top through (10, 10, 4) with normal
+(0.15, 0.1, 1)):
+
+| case | main | tip | pin |
+| --- | --- | --- | --- |
+| up c 0.3 R1/1 | 0.323M `Ambiguous` | 4.116M corner | 522.7M `TooLarge` |
+| up c 0.1 R1/1 | 0.323M `Ambiguous` | 4.121M corner | 171.1M `BlendFailed` 1001 |
+| up c 0.3 R1/1.5 | 0.323M `Ambiguous` | 4.113M corner | 160.9M, built with the R1 pick dropped |
+| up c 0.3 C1 | 0.321M `Ambiguous` | 2.048M corner | 118.5M `TooLarge` |
+| square c 0.3 R1 (control) | 4.2126M | 4.2144M (+0.04%) | - |
+| level base c 0.3 R1 (control) | 4.2008M | 4.2015M (+0.02%) | - |
+| based slope th 45 R1/1 (refused) | 0.335M `Ambiguous` | 0.445M `PatchIntersectsFace` (+33%) | not run |
+| based slope th 45 C1 (refused) | 0.329M `Ambiguous` | 0.442M `PatchIntersectsFace` (+34%) | not run |
+
+The tie-break itself is four curve inversions per candidate, only where two pairs close. The 12
+`based` rows refuse later than on main (+0.11M each): the deletion now builds the corner's patch
+and finds it running into the base. That is a refused case costing more than main, declared
+here; an early test would have to predict the patch's crossing with the base before building
+it.
+
+**Tests** (`scx-blend` `tests/corner_flat.rs`):
+- `a_corner_whose_top_rises_away_from_the_flat_is_rounded_as_its_pointed_twin` (new): the
+  block's corner cut back 0.3 and 0.1, the top rising away from the flat (once the bottom cut
+  too), R1/1, R1/1.5 and an equal chamfer C1: Full clean, the flat reported gone, the volume the
+  sharp twin's cut alike (round at the larger radius; chamfer set back `c + d` from the corner).
+- No test removed or re-truthed.
+
+retries: none (the pick is decided once, from closed forms). slow-downs: the 12 steep-base rows
+that refused `Ambiguous` now refuse `PatchIntersectsFace` at +0.11M (+33%); nothing else
+measurable. sampled: none. pin-shape: none. solidcore bugs: none new.

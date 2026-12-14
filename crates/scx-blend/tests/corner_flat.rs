@@ -684,6 +684,85 @@ fn a_corner_whose_ends_slope_is_rounded_as_its_pointed_twin() {
     }
 }
 
+#[test]
+fn a_corner_whose_top_rises_away_from_the_flat_is_rounded_as_its_pointed_twin() {
+    // row PF4140: the 10 x 10 x 5 block's corner cut back 0.3 (and once 0.1), its top cut by
+    // a plane rising away from the flat along both sides (and, once, its bottom too). Deleting
+    // the flat, the two sides meet at the sharp corner and the top and the bottom only far
+    // past it, beyond the sides' meet: both pairs close, and the one the spokes meet first
+    // is the corner (main refused `Ambiguous`). Rounds and equal chamfers build the pointed
+    // twin's body, Full clean
+    let top = (Point3::new(10.0, 10.0, 4.0), Vec3::new(0.15, 0.1, 1.0));
+    let bottom = (Point3::new(10.0, 10.0, 1.0), Vec3::new(-0.1, 0.2, -1.0));
+    let z_top = |x: f64, y: f64| 4.0 - 0.15 * (x - 10.0) - 0.1 * (y - 10.0);
+    for (c, size, both) in [
+        (0.3, [Size::Radius(mm(1.0)), Size::Radius(mm(1.0))], false),
+        (0.1, [Size::Radius(mm(1.0)), Size::Radius(mm(1.0))], false),
+        (0.3, [Size::Radius(mm(1.0)), Size::Radius(mm(1.5))], false),
+        (0.3, [Size::Radius(mm(1.0)), Size::Radius(mm(1.0))], true),
+        (
+            0.3,
+            [
+                Size::Chamfer(Chamfer::Equal(mm(1.0))),
+                Size::Chamfer(Chamfer::Equal(mm(1.0))),
+            ],
+            false,
+        ),
+    ] {
+        let label = format!("c {c} {size:?} both {both}");
+        let cut = |b: Brep| {
+            let b = cut_past(&b, top.0, top.1);
+            if both {
+                cut_past(&b, bottom.0, bottom.1)
+            } else {
+                b
+            }
+        };
+        let body = cut(corner_body(c));
+        let mid = |x: f64, y: f64| Point3::new(x, y, z_top(x, y) / 2.0 + 0.5);
+        let e1 = edge_at(&body, mid(10.0, 10.0 - c));
+        let e2 = edge_at(&body, mid(10.0 - c, 10.0));
+        let (asks, twin_size) = match size {
+            [Size::Chamfer(_), _] => (
+                vec![BlendAsk {
+                    edges: vec![e1, e2],
+                    size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+                    section: Section::Chord,
+                }],
+                // set back from the flat's own edges: c + d from the sharp corner
+                Size::Chamfer(Chamfer::Equal(mm(c + 1.0))),
+            ),
+            [Size::Radius(ra), Size::Radius(rb)] => (
+                one_each([e1, e2], size, Section::Circle),
+                Size::Radius(mm(ra.mm().max(rb.mm()))),
+            ),
+            _ => unreachable!(),
+        };
+        let got = run(&body, &asks).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        sound(&got.done.body);
+        assert!(!got.done.body.removed().is_empty(), "{label}");
+        let twin = cut(prism(
+            &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            5.0,
+        ));
+        let k = edge_at(&twin, Point3::new(10.0, 10.0, 2.0));
+        let section = match twin_size {
+            Size::Chamfer(_) => Section::Chord,
+            _ => Section::Circle,
+        };
+        let sharp = run(
+            &twin,
+            &[BlendAsk {
+                edges: vec![k],
+                size: twin_size,
+                section,
+            }],
+        )
+        .unwrap();
+        close(vol(&got.done.body), vol(&sharp.done.body));
+    }
+}
+
 /// The C-shaped plate of a spike under an arm: an arm 30 x 5 at `y` 25..30, joined at
 /// `x` 25..30 to the base `y` 0..`top - 6`, with a spike of apex angle `theta` rising from the
 /// base to a flat `w` wide at `y = top`, centred at `x` 12; 5 thick; the flat's two edges and
