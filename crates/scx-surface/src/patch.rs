@@ -220,6 +220,19 @@ impl<'s> Patch<'s> {
         j.is_finite().then_some(j)
     }
 
+    /// The jet over `u x v` of the surface mapped by the linear map `m`
+    /// ([`scx_nurbs_surface::NurbsSurface::partials_over_piece_mapped`]): a NURBS piece's
+    /// only, `None` for any other kind or where the Bernstein form is not available.
+    pub fn jet_mapped(&self, u: Ivl, v: Ivl, m: &[[f64; 3]; 3]) -> Option<Jet> {
+        let j = match (self.surface, self.home) {
+            (Surface::Nurbs(n), Home::Span(span)) => {
+                jet_of(&n.partials_over_piece_mapped::<2>(span, [u, v], m)?)?
+            }
+            _ => return None,
+        };
+        j.is_finite().then_some(j)
+    }
+
     /// [`Patch::jet1`] as [`Patch::jet_tight`] tightens [`Patch::jet`].
     // perf: as `jet_tight`, 3.2x to 6.6x for the first partials (PF1554).
     pub fn jet1_tight(&self, u: Ivl, v: Ivl) -> Option<Jet1> {
