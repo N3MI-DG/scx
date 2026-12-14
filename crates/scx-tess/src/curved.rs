@@ -129,6 +129,11 @@ pub(crate) struct Rules {
     /// [`crate::sampled::cap_at`] of its sharpest bend ([`Rules::spacing`]), as the pin's
     /// `mesher::size::face_size` sizes every curved face. No triangle is held to it.
     most: f64,
+    /// Whether the mesh is shaped to a smallest angle ([`TessSpec::with_min_angle`]): its
+    /// shaping flips and places points by their angles in space, so a display mesh's ruled
+    /// chart stays isometric ([`scale`]) and its rows are a chord step apart ([`lattice`],
+    /// PF4207).
+    shaped: bool,
 }
 
 impl Rules {
@@ -199,6 +204,7 @@ impl Rules {
             edge: spec.edge_length().map(Length::mm),
             ask: spec.ask(),
             most: f64::INFINITY,
+            shaped: spec.min_angle().is_some(),
         })
     }
 
@@ -3618,9 +3624,10 @@ fn scale(rules: &Rules, lo: Point2, hi: Point2) -> Option<(f64, f64)> {
             // Isometric, a fine chord on a wide face made the rows bands many steps tall, and
             // each round's centroids ran fronts along them that never closed: 32 rounds and
             // `Defect(Refinement)` (PF4069, a disc r 29.8 at chord 0.0074). Squeezed, a
-            // triangle may join rows across a step and a half: sides up to 1.5 `e`.
+            // triangle may join rows across a step and a half: sides up to 1.5 `e`. Not a shaped
+            // mesh's: its rows are a step apart and it shapes in space ([`lattice`], PF4207).
             let ratio = match rules.spacing([lo.y, hi.y]) {
-                Some(e) if rules.most.is_finite() => {
+                Some(e) if rules.most.is_finite() && !rules.shaped => {
                     let rho_max = (r0 + slope * lo.y).abs().max((r0 + slope * hi.y).abs());
                     (SIDE * e / (rules.ruled_step(rho_max) * rho_max)).max(1.0)
                 }
@@ -3687,6 +3694,17 @@ fn lattice(
     let mut rows: Vec<(f64, f64, f64)> = Vec::new();
     match rules.kind {
         Kind::Ruled { r0, slope, slant } => {
+            // A display mesh shaped to a smallest angle (an export's, PF4207): rows a chord step
+            // apart in an isometric chart ([`cylinder_rows`], [`scale`]), as the proved mesh
+            // lays where its first triangulation fails. Shaping places its points by their angles
+            // in space, so rows the face's size apart in a chart squeezed along the rulings
+            // (PF4069) left it triangles many steps long to split: 846864 triangles on a cylinder
+            // 40 across at chord 0.0029, 2933580 on the PF3866 body at 0.0032 (80 s). Rows the
+            // face's size apart in an isometric chart are bands many steps tall, whose centroid
+            // fronts never close (PF4069's `Defect(Refinement)` on that body's wall at 0.001).
+            if rules.shaped && rules.most.is_finite() {
+                return cylinder_rows(rules, surface, lo, hi, scale, s);
+            }
             let Some(e) = rules.spacing([lo.y, hi.y]) else {
                 cone_rows(rules, r0, slope, lo.y, hi.y, &mut rows);
                 // A cone with rows of its own, shaped to a smallest angle: rows about

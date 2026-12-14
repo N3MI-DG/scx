@@ -116409,3 +116409,43 @@ retries: none (no fallback shapes in the diff). slow-downs: none added: the meas
 **Tests.** New: `sweep::a_fin_whose_ball_is_at_the_zone_in_a_far_frame_is_not_gone` (the review's far frame, turns 0.3, 1.3, 3 pi / 4, 2.8, rho 0.5 and 7, ball zone x (1 + 1e-12 / 1e-9 / 1e-8): built, nothing `Opened`, Full clean) and `sweep::a_fin_within_the_rounding_of_the_zone_by_its_ball_is_read_by_its_slab` (1.3 rad, rho 1000, ball zone x (1 -+ 1e-6): standing, Full clean, Pappus volume; 1 - 1e-4: gone, within the bound). Re-expected on purpose: `sweep::a_standing_fin_past_a_lone_bends_axis_is_full_clean_in_any_frame` (PF3487). Its 1 rad 1.19e-5 / 1.2e-5, 0.5 rad 2.1e-5 and quarter 1.2e-5 fins hold no ball as wide as the zone, so they are gone (`Opened`, Full clean, within the bound); the first PF3489 tip failed this test after the rebase. It gains standing cases past each edge (1 rad 1.6e-5, 0.5 rad 2.6e-5, quarter 1.25e-5), so it still proves the PF3487 far-frame standing fins clean. No test removed. scx-make's whole test program passes (1847).
 
 retries: none (no fallback shapes; the band takes main's measure as a route chosen up front from the reading, not after a failure). slow-downs: none: the band cases cost main's (table above); the rounding is now computed once before the gone test instead of after it. sampled: none. solidcore bugs: none (the pin refuses every one of these sweeps). pin-shape: none.
+
+## PF4207 as built (12-06, export-tri-1): export qualities through the sampled display plan
+
+- **Cause.** Bisected to `acb342fe4c` (PF4069). SolidCraft's mesh export calls `display_plan` under `Proofs::Sample`
+  with `MeshTolerance { chord, angle: None }`'s spec shaped to `MESH_MIN_ANGLE`. PF4069 squeezes a display ruled
+  face's chart along its rulings (`curved::scale`) so that rows the face's size apart stand to the chord's steps.
+  Shaping flips and places points by their angles in space, so in a squeezed chart it had to split rows many steps
+  long. A d40 x h10 cylinder (chord = diagonal x 2e-4 / 5e-5 / 1e-5, at least 0.001) gave 1994 / 7322 / 22780
+  triangles before and 7150 / 846864 / 531030 after (fine took 27 s). The PF3866 body gave 1885044 / 2933580 /
+  2209508 (21 s / 80 s / 37 s). The proved `plan` was never affected.
+- **Fix.** A shaped display mesh (`Rules::shaped`, the spec's smallest angle) keeps the isometric chart (`scale`) and
+  lays a ruled face's rows a chord step apart (`cylinder_rows`). That is what the proved mesh lays where its first
+  triangulation fails, and what a shaped cone already took (PF3167). Unshaped display meshes, including the whole
+  display ladder, are unchanged.
+- **Why not isometric alone.** Turning off the squeeze for shaped meshes restored the old counts exactly on the
+  cylinder. On the PF3866 body at 0.001, though, the wall came back as PF4069's `Defect(Refinement)`: rows the
+  face's size apart are bands many steps tall in an isometric chart. Rows a step apart close.
+- **Counts and op cost** on the cylinder, with chords from the box diagonal 57.45 as the pin's probe uses. Triangles,
+  then `instructions:u` for the op alone (release, one pinned core, best of 3, the run minus a load-only run):
+
+  | quality | before acb342fe4c | main a3a679c6 | tip | pin 22ba5d37ce `mesh` |
+  |---|---|---|---|---|
+  | standard 0.01149 | 1994, 0.073G | 7150, 0.167G | 3010, 0.130G | 3422, 0.373G |
+  | fine 0.00287 | 7322, 0.446G | 846864, 191.3G | 11456, 0.650G | 13784, 1.794G |
+  | finest 0.001 | 22780, 1.810G | 531030, 25.08G | 31326, 2.317G | 45636, 8.221G |
+
+  With the chords from scx's `extent` (51.88), the tip lays 3454 / 12588 / 31326 and the proved plan 3492 / 12672 /
+  31526. The tip's counts sit between the old ones and the pin's, close to the proved plan's. Against the code before
+  `acb342fe4c` they are 1.4-1.6x the triangles at 1.3-1.8x the cost: each finer quality now takes the chord step's
+  rows, and shaping no longer has to split them. Every quality stays under the pin's cost. The PF3866 body lays 27702 /
+  81952 / 221830 (extent chords; 0.3 / 2.3 / 9.0 s release), every face meshed, no violation.
+- **Tests.**
+  - New `display_plan::export_qualities_lay_more_triangles_each_and_no_more_than_proved` (scx-tess): counts strictly
+    rise across the three qualities, none above the proved mesh.
+  - New `tess_corner_patches::the_finest_export_meshes_every_face` (scx-blend): the PF3866 body at the finest quality
+    meshes every face, closed, with no fold, under 500k triangles (main 2.2M).
+  - No test removed or re-expected. PF4069's tests pass unchanged.
+- sampled: none new (the display plan's existing Sample arms). retries: none. slow-downs: against the code before
+  `acb342fe4c`, 1.3-1.8x per export op on the cylinder (more rows, above); against main, 1.3x to 294x faster.
+  pin-shape: none. solidcore bugs: none.
