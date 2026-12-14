@@ -118459,6 +118459,50 @@ Tests (scx-ssi, `general::loops::tests`):
 retries: none (a rejected Marquardt step is the method's own line search, decided by the residual, not a retry after a
 refusal). slow-downs: none on the measured cases (the refused s5 k79 falls 91% in its drawing frame and finishes in
 the moved one; the other cases move under 0.005%); the search takes at most `DESCENT` evaluations as before. sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3564 as built (12-06, area-reach-cap-1): a cut edge's record is raised only within its merge's reach
+
+- **What main did.** `imprint::reaching` (PF3538, capped by PF3575) raised the record of every cut operand edge
+  piece and every section edge at any end standing off its curve past the zone, within the zone past that end
+  vertex's own record. An end at an operand's own uncut vertex counted, and so did an end at a merged point whose
+  vertex records more than the merge holds (an operand vertex's record): the edge took the vertex's slack as its own
+  record, though no merge moved the end there.
+- **Fix.** An end is read only at a merged point (`Build::merged`: each merged point's vertex and the merge's own
+  reach, its gap or a crossing it holds, PF4150), and only within the zone past the smaller of that reach and the
+  vertex's record. Ends elsewhere keep the piece's own fit bound. The raise is therefore at most zone + merge reach +
+  rounding. Nothing is raised that main did not raise, and where both raise the record is the same. No new
+  constant, no tolerance changed.
+- **Record census** (every `reaching` call, main's rule and the tip's side by side on the tip's run):
+  - scx-boolean tests: 2501 edges read, 2133 raised on main, 2126 on the tip. The 7 that drop are all in the new
+    tests below. Max raise 9.96e-3 on both.
+  - booleans difftest (corpus, pin tests and the t_booleans unit tests): 447 edges read, 360 raised on main, 110 on
+    the tip. 250 drop back to their own record (none rises):
+    - 236 at a merged point past the merge's reach but inside the vertex's record: 96 in the grooved-target
+      wedge tests and 140 in pin_tests. Off 2.49e-5 against a merge gap of 1.32e-5 and a vertex record of 4e-5, so
+      2.49e-5 -> 4.2e-7..2.4e-6.
+    - 14 at non-merged vertices, e.g. pt-2eec13b2 1.57e-3 -> 4.06e-4.
+  - Max raise: 1.571e-3 on main, 1.118e-4 on the tip.
+  - Every outcome is unchanged: scx-boolean 1369/1369, t_booleans 10/10 (count files unchanged), t_rig `booleans/`
+    11/11. Every crevice test keeps its result, and no refusal appears.
+- **Far merge under a big record (constructed; none found in the corpora).** A 10 mm block's corner is moved 2e-5
+  along the diagonal with a record of 1e-4, so its edges' curves end 3.46e-5 off it. A 0.2 block turned along the
+  diagonal has its corner set exactly on that vertex, so the merge has no width. On main, the two sections crossing
+  the corner's faces raise to 2e-5 and 2.19e-5 on the vertex's record alone. On the tip they stay exact. Both build
+  Full clean, so main's raise held nothing. The variants turned (1,-3,-2), (-1,3,2) and (-1,-1,-1) refuse
+  `Defect(LooseSpan)` on main and tip alike: reported, not this row's.
+- **Tests (scx-boolean tests/reach_cap.rs, new).** Both fail under main's rule.
+  - `a_cut_edge_keeps_its_own_record_at_an_uncut_loose_vertex`: the loose block united with a block across its x
+    edge. The piece from the loose corner to the cut stays exact (main 3.46e-5). Full clean and the closed-form
+    volume, both orders.
+  - `a_merged_corner_widens_no_edge_past_its_merge`: the case above. With the loose block first, every edge at the
+    corner is exact. Both orders are Full clean, with one volume.
+  - None removed or re-expected.
+- **Cost** of crevice_frames `(lie u side) u bridge` in the near turned frame, `instructions:u` of the op alone
+  (release, one pinned P-core, best of 3, the run minus a load-only run): main 37.73M, tip 37.74M (+0.02%, noise),
+  pin 22ba5d37ce 76.7M (the pin builds it: 19/47/30, check clean; scx 18/48/32). Tip/pin 0.49.
+- retries: none. slow-downs: none measured (+0.02% on the case above). The added work is one map lookup per piece
+  end, and a curve point is now taken only at merged ends. sampled: none (the record stays Measured). pin-shape:
+  none. solidcore bugs: none.
 ## PF3143 as built (12-06, area-band-deboss-1): a chamfer rail that touches its wall's rim splits the wall there
 
 - Case: SolidCraft #28719 (`cutting_revolved_band_with_debossed_pocket_chamfer_meeting_rim`). A slot is debossed 0.2 deep into a cylinder of radius 22, and its floor edges are chamfered by 0.2 and by 0.2 - 1e-12. A band (r 21..22, z 4..10) less that sleeve is the piece filling the pocket. Before: on main the subtract refused `NonManifold` at the apex of a round end, a's outer face touching b's end wall at (0, 22, 8.4999993). Earlier (c99cc426f) it built 10 faces, with 6 undecided in the check. The sleeve itself left 4 undecided (end walls against their chamfers at the allowance, the end walls' loops crossing near the apex).
