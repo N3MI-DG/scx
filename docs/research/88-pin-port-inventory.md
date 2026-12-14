@@ -118676,6 +118676,44 @@ edge, and the plane skip replaces a surface carry with a dot product.
 retries: none. slow-downs: none (shared cases within ±0.05% of main). sampled: none.
 pin-shape: none. solidcore bugs: none new (the pin refuses every case here).
 
+## PF4210 as built (12-14, corner-sliver-1): the corner wedge under the resolution, gone from its operand
+
+**The case.** PF4177's two-prism corner: a triangle prism `[-396, 0], [404, 0], [4, h]` whose base corner stands on another prism's base, where that prism's vertex stands `f` of the resolution under the triangle's side (heights 0.4, 1.5, 6; f 0.1, 0.47, 0.9, 0.999; frames plain, turned, far). PF4177 built the union both ways round; the differences both ways round and the intersection left the edges between the corner's two walls with one face (`Defect(Build)`), 108 of the 180 grid cases. The imprint merges the vertex with the side, so the triangle's corner from its tip to the vertex is a wedge whose two walls (a piece of the side and a piece of the base) are bounded by the same edges, the end faces' lenses read as one edge, and both lie on the other prism's base, one with its normal and one against it. The selection kept an odd number of them for every operation but the union.
+
+**The change** (`build::wedge`, read in `build::selected` before the selection):
+
+- A side's two planar pieces bounded by the same edges (a lens's two edges read as one), standing apart less than the resolution, are a wedge. Only where the draft has a lens or a folded spur (`Imprint::spurs`) is the reading made.
+- The wedge is gone from its operand, which is then the operand cut at the vertex. Its walls and its end faces' lenses leave the draft. The other operand's pieces in its place (the same edges) are classed out of it, in the void beside its base wall's face. Each operation then builds its own answer: the union and the triangle's difference are the closed form, the intersection loses the wedge, and the other difference keeps the other prism's base where it stood.
+- One warning per lens (`FeatureRemoved`, `Collapsed`). One record per wedge: the base wall's area (over its uv box) times the most a vertex of either wall stands off the other's plane. The brief's warning holds: a cap's area times the lens's width understates it. The distance between two planes is linear over a polygon, so the widest is at a vertex. Recorded bound = 2x the wedge's volume on every case, since the wedge is a triangle under a rectangle.
+- A spur folded at a wedge's end is that wedge's (its PF4177 record is replaced by the wedge's). The face pairs the wedge lies between are held by its record: the guard's solid read lost between them (PF3173) and a strip's lump there (PF3958) are not recorded a second time. Before that hold, the intersection also recorded an `Opened` removal bounded 4e-5, a pair's whole face area times the zone.
+
+**Results** (the grid, scx test profile; base = main c2cb95cfb):
+
+- 108 refused (S, I, Sr x 36) now build. Each is one solid, Full-clean, and within the record's bound of the closed form: I and Sr are off by exactly the wedge (1.33e-10 at h1.5 f0.1), and S is the closed form.
+- U and Ur are unchanged in volume. They now carry the wedge's one record (bound 2.7e-10 at h1.5 f0.1) where PF4177's spur record bounded 5e-16.
+- f >= 1.001 (no wedge) and the probe's crack, slit and corners families: every line identical to main. The 7 refusals left there are `UndecidedSpan` (PF4211's).
+
+**Pin** (22ba5d37ce, same grid): S builds clean; I builds an invalid body (check 4 failures, volume the closed form with the wedge); Sr refuses `ResultBoundsNoMaterial`; U refuses `Status(1001)`; Ur builds clean.
+
+**Tests.** scx-boolean `corner_spur::a_corner_wedge_under_the_resolution_is_gone_from_the_differences_and_the_intersection`: f 0.1 and 0.9, in place and turned and moved, the difference and the intersection both ways round. Each is checked for one solid, volume against the closed form within the recorded bound, a record whose bound holds the wedge's closed-form volume, and Full-clean. The PF4177 union test and scx-make `a_bend_run_swept_by_a_wide_triangle_leaves_its_corner_sliver_out` pass unchanged.
+
+**Costs** (instructions:u, M = millions, best of 3, one pinned core, plain frame; op = run less a run that builds the operands only. scx: test profile with debug assertions and overflow checks off. Pin: release.)
+
+| case | scx main | scx PF4210 | pin |
+|---|---|---|---|
+| h1.5 f0.1 S | 17.9 (refused) | 18.6 | 53.1 |
+| h1.5 f0.1 I | 16.7 (refused) | 17.2 | 56.0 (invalid) |
+| h1.5 f0.1 Sr | 16.6 (refused) | 20.5 | 35.1 (refused) |
+| h1.5 f0.1 U | 20.6 | 20.5 | 48.0 (refused) |
+| h1.5 f0.9 S | 19.5 (refused) | 18.4 | 28.8 |
+| h1.5 f0.9 I | 17.6 (refused) | 18.4 | 29.7 (invalid) |
+| h1.5 f0.9 Sr | 16.4 (refused) | 18.6 | 35.0 (refused) |
+| h6 f0.47 Sr | 16.5 (refused) | 20.3 | 35.0 (refused) |
+| h1.5 f3 I (no wedge) | 17.8 | 17.8 | 26.2 |
+
+These runs vary by up to 2M between repeats. In the f3 row the best of 5 is shown, and main equals the tip.
+
+retries: none. slow-downs: none measured; the reading is skipped where the draft has no lens and no spur (one look at each piece's loops), and is a map insert a planar piece where it has one. sampled: none (every reading is a plane distance at vertices or an edge-set comparison). pin-shape: none. solidcore bugs: on this corner the pin's intersection is invalid (4 check failures), its reversed difference refuses `ResultBoundsNoMaterial` and its union refuses `Status(1001)`; for the catalogue.
 ## PF4127 as built (12-06, area-bend-axis-1): a square sweep whose path comes back through its own tube is swept in halves and united
 
 Site: `scx-make` `sweep/ends.rs` (`plain` -> `halves`, new `sections_apart`), `sweep/along.rs`
