@@ -110,6 +110,7 @@ mod sc_b8;
 mod sc_b9_bores;
 mod sc_cuts;
 mod sc_sheet_cuts;
+mod scaled_trace;
 mod seam_drill;
 mod seam_fins;
 mod seam_hair;
