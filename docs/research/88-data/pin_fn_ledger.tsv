@@ -40690,10 +40690,10 @@ solidcore::mass::enclosure::Work::net_partials_lk1	solidcore-kernel	mass/enclosu
 solidcore::mass::enclosure::Work::g_part	solidcore-kernel	mass/enclosure.rs	4910	8	mass	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::mass::enclosure::Work::cut_sum	solidcore-kernel	mass/enclosure.rs	4940	23	mass	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::mass::enclosure::Work::net_partials_pair	solidcore-kernel	mass/enclosure.rs	5000	36	mass	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
-solidcore::nurbs::basis_basic::compatible_knot_vectors_resolved	solidcore-kernel	nurbs/basis_basic.rs	507	6	nurbs	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
-solidcore::nurbs::crv_tool::p2::make_compatible_knots_resolved_mapped	solidcore-kernel	nurbs/crv_tool/p2.rs	1478	6	nurbs	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
+solidcore::nurbs::basis_basic::compatible_knot_vectors_resolved	solidcore-kernel	nurbs/basis_basic.rs	507	6	nurbs	not-needed		JUDGED	PF4095	new at pin 22ba5d37ce (repin5); merges knots closer than EFF_ZERO_PARAM; scx CompatibleCurves::from_curves is exact by design (research 77 s4.2), no merge
+solidcore::nurbs::crv_tool::p2::make_compatible_knots_resolved_mapped	solidcore-kernel	nurbs/crv_tool/p2.rs	1478	6	nurbs	not-needed		JUDGED	PF4095	new at pin 22ba5d37ce (repin5); as compatible_knot_vectors_resolved: scx compatible curves are exact by design
 solidcore::offset::construction::sheets::is_exact_bilinear_triangle	solidcore-kernel	offset/construction/sheets.rs	197	7	offset	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
-solidcore::primitive::primitive_creation::p3::construct::SectionPlanes::behind	solidcore-kernel	primitive/primitive_creation/p3/construct.rs	664	17	make	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
+solidcore::primitive::primitive_creation::p3::construct::SectionPlanes::behind	solidcore-kernel	primitive/primitive_creation/p3/construct.rs	664	17	make	ported	scx_make::loft::slab::Slab::behind	JUDGED	PF4095	new at pin 22ba5d37ce (repin5); interior columns of the net against both end planes, no tolerance; NaN or w <= 0 counts both
 solidcore::query::api_queries::material_points	solidcore-kernel	query/api_queries.rs	946	43	bodyq	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::query::api_queries::material_step	solidcore-kernel	query/api_queries.rs	992	41	bodyq	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::query::curve_surface_gap::surface_bisection_depth	solidcore-kernel	query/curve_surface_gap.rs	90	7	surface	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
@@ -40708,7 +40708,7 @@ solidcore::surface::face_evaluation::principal_curvatures	solidcore-kernel	surfa
 solidcore::surface::normal_cone::intersection_reach_at_point	solidcore-kernel	surface/normal_cone.rs	814	33	surface	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::surface::surface::assert_valid::revolution_generator_samples	solidcore-kernel	surface/surface/assert_valid.rs	1944	61	surface	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::sweep::section_blend::Walk::station_points	solidcore-kernel	sweep/section_blend.rs	1255	6	make	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
-solidcore::sweep::skin_ends::skinned_surface_with_chord_ends	solidcore-kernel	sweep/skin_ends.rs	521	84	make	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
+solidcore::sweep::skin_ends::skinned_surface_with_chord_ends	solidcore-kernel	sweep/skin_ends.rs	521	84	make	ported	scx_make::loft::build::skin_chord_ends	JUDGED	PF4095	new at pin 22ba5d37ce (repin5); #29644 chord ends: held homogeneous end derivatives (neighbour less end over dt), degree min(k + count); typed LoftChordEnd* refusals as NoSide/NotFinite
 solidcore::blend::fillet_exact::contact_uv	solidcore-blend	blend/fillet_exact.rs	339	7	blend	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::blend::fillet_exact::focal_at	solidcore-blend	blend/fillet_exact.rs	353	9	blend	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)
 solidcore::blend::fillet_executive::session::ball_regular::ball_zone	solidcore-blend	blend/fillet_executive/session/ball_regular.rs	851	22	blend	unmapped			PI-ledger	new at pin 22ba5d37ce (repin5)

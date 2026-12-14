@@ -116409,3 +116409,66 @@ retries: none (no fallback shapes in the diff). slow-downs: none added: the meas
 **Tests.** New: `sweep::a_fin_whose_ball_is_at_the_zone_in_a_far_frame_is_not_gone` (the review's far frame, turns 0.3, 1.3, 3 pi / 4, 2.8, rho 0.5 and 7, ball zone x (1 + 1e-12 / 1e-9 / 1e-8): built, nothing `Opened`, Full clean) and `sweep::a_fin_within_the_rounding_of_the_zone_by_its_ball_is_read_by_its_slab` (1.3 rad, rho 1000, ball zone x (1 -+ 1e-6): standing, Full clean, Pappus volume; 1 - 1e-4: gone, within the bound). Re-expected on purpose: `sweep::a_standing_fin_past_a_lone_bends_axis_is_full_clean_in_any_frame` (PF3487). Its 1 rad 1.19e-5 / 1.2e-5, 0.5 rad 2.1e-5 and quarter 1.2e-5 fins hold no ball as wide as the zone, so they are gone (`Opened`, Full clean, within the bound); the first PF3489 tip failed this test after the rebase. It gains standing cases past each edge (1 rad 1.6e-5, 0.5 rad 2.6e-5, quarter 1.25e-5), so it still proves the PF3487 far-frame standing fins clean. No test removed. scx-make's whole test program passes (1847).
 
 retries: none (no fallback shapes; the band takes main's measure as a route chosen up front from the reading, not after a failure). slow-downs: none: the band cases cost main's (table above); the rounding is now computed once before the gone test instead of after it. sampled: none. solidcore bugs: none (the pin refuses every one of these sweeps). pin-shape: none.
+
+## PF4095 as built (2026-12-14, repin5-ports-1): chord ends for a loft that goes behind its end plane
+
+**Pin.** #29644 (merge 3069029760): in `create_skin_from_faces_traced`, a loft whose ends are free
+and whose chord-length net has an interior control row strictly behind an end plane
+(`SectionPlanes::behind`: across the sections, no tolerance; a weight that is not positive or a
+distance that is not a number counts as both ends) is skinned by `skinned_surface_with_chord_ends`
+at those ends: each such end leaves toward its neighbouring section, its derivative the neighbour's
+control point less the end's over the parameter step, homogeneously. The heights skin still wins
+where it is closer, and ends that are not free keep the chord skin.
+
+**scx.** `scx_make::loft::build::skin_chord_ends` (held tangents per end, `Edge::Homogeneous` for
+rational sections, `Edge::Held` otherwise; degree `min(degree, count + held - 1)`), chosen in
+`slab::skinned` after the heights decision through a `ChordEnds` callback; `Slab::behind` is the
+pin's `behind`. Solid lofts take it from both writers: `build.rs` (plane sections) and `sheet.rs`'s
+`written` for a capped loft with no leaves, corners or square ends (`free_sheet`'s `chord_ends`;
+the rig's #15863 sections are closed splines and go that way). Sheets and centerline lofts keep the
+chord skin, as the pin's wire lofts do. The pin's `compatible_knot_vectors_resolved` (knots closer
+than `EFF_ZERO_PARAM` merged) is not ported: `CompatibleCurves::from_curves` is exact by design
+(research 77 s4.2); sections changed by a hair still build within 1e-6 of the unchanged loft.
+
+**Crossing check.** The chord-end skin is still checked by `Slab::crosses`. That check missed a
+crossing on the end's side of a part outside the slab (an isocurve that rises above the last plane
+and comes back down through the last section before reaching it): `back` now also bisects between
+the outside point and the first point back inside nearer the end (`leaving`, `cross`), and either
+crossing inside the section refuses. Four squares (the docs/12 case) build in the pin with gaps of
+0.018 against 1e-5 in its own check; scx refuses them (`BackThroughEnd`), and the Full check of the
+body built without that refusal proves `FacesCross` through the last cap.
+
+**Results.**
+- Rig 15863 (closed spline sections, 4 off centre): built, Full-clean, and the rig's 3 faces and volume 16086.28851 (the pin's).
+- Three squares (0,0,10,0), (8,1,8,2), (8,0,10,10) and upside down: 750.2288720960281 and
+  ...279, the pin 750.2288720960278 and ...277 (degree 3); Full-clean and proved.
+- The flare above the first square: 10313.57831395218, the pin's to the bit.
+- scx's own off-centre ovals at 17, 16, 15 (and reversed, and both ends): Full-clean, walls within
+  the end planes to 1e-9, within 1% of the centred loft.
+
+**Tests.** `loft_slab_tp.rs`: `a_small_end_section_moved_off_centre_stays_between_its_end_planes`,
+`small_sections_off_centre_at_both_ends_stay_between_their_end_planes`,
+`a_small_end_section_off_centre_with_a_section_changed_by_a_hair_stays_between_its_end_planes`,
+`a_loft_that_dips_beside_its_first_section_leaves_toward_the_flare` (was "keeps its chord-length
+shape", 9828.27: the pin now leaves toward the flare), `lofts_that_would_cross_their_own_ends_leave_toward_their_neighbours`
+(was "are refused"); `loft_sheet.rs::a_closed_sheet_is_the_solid_loft_s_walls` (three squares: the
+solid builds, the sheet is refused). Pin tests not ported: `a_small_end_section_near_centre_keeps_its_chord_length_skin`
+(the pin's interpolated ovals; scx's own ovals differ, so its 17 takes chord ends), the knot-merge
+tests (not needed), and the three `skin_ends` unit tests (coord test gaps).
+
+**Cost** (instructions:u, best of 3, one pinned core; scx test profile with debug assertions off,
+the op's test less a sections-only test; the pin a release probe less its load-only run):
+
+| case | scx tip | pin |
+|---|---|---|
+| three squares, chord end at the first | 3.71M | 327.2M |
+
+Slow-downs: a loft whose chord net goes behind an end plane makes a second skin (the chord-end
+one) and checks it (the pin makes it too); the crossing check reads up to `HALVINGS` more points
+per isocurve and end, only for skins that leave the slab (`// perf:`). Not measured against main:
+main refused the cases that take the route, except lofts like the flare, which main built on the
+chord skin alone.
+
+Check lines: sampled: none. retries: none. slow-downs: as above. pin-shape: none (the pin's
+knot merge left out by design). solidcore bugs: `loft-crosses-its-own-end` (fixed in pin
+22ba5d37ce for three sections, not four).
