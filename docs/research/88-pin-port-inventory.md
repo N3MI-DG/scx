@@ -112360,3 +112360,35 @@ Check lines: retries: none. slow-downs: none (tests only); main's common/differe
 pin noted above. sampled: none. pin-shape: none. solidcore bugs: none. Tests: new
 `parallel_cylinders_seam::a_thin_lens_between_a_wide_and_a_narrow_cylinder_is_recorded_over_its_volume`;
 none removed. Ledger: no pin function.
+
+## PF3996 as built (12-06, area-cone-walls-1): a fold where the walls turn through each other
+
+The scene of "PF3945 + PF3976 as built": the rod turned by `w = 3e-3` about the cone's ruling, through both the cone's ends (-2, 10) or through its base (-1, 9), cut by a box whose face stands `d = 2e-3` off the ruling on the side the rod is turned to (inside the crescent, whose far edge stands at `2 w / K`, 3.2e-3 to 4.9e-3). The two sections lie within the coincidence all along (2.2e-6 to 3.6e-6 apart), but the angle between the walls' directions off them is about `K d - w`, `K = 1 + cos(a) / r` the summed curvatures across the ruling (1.22 at the cone's base to 1.89 at its top): it passes zero where the cone's radius is about 1.8, so the walls turn through each other along the edge. PF3976 left both sides of that cut unfolded: the touch's side refused `Defect(Seeds)`, the other was two shells (`ShellsTouch`).
+
+Why one fold fails: the finish's check (`scx_check::radial`) reads each pair's angle at the edge's middle. Where the middle's directions agree with the bends it certifies the directions over the whole interval and finds them crossing (`RadialOrder`, the touch's side folded whole); where they disagree it orders the pair by its bends under the lens rule (`lens_theta`, middle only), so the other side folded whole reads clean only by where its middle falls. The walls' true order is the bends' all along (where the directions disagree they part by a lens of `a^2 / 2b`, at most 3e-7 here, far under the reach), so one order holds over the edge; only the readers' certificate needs no zero of the angle inside an edge whose middle agrees.
+
+**The split** (`imprint::paired`, `Build::turn`): where the samples' angles (untied ones, in the kept section's order) change sign and the selection keeps a closing side's walls, the kept section is cut between each two readings of opposite sign, by halving toward the zero from the opening end (`kept` false: the directions order the walls as their bends do) and stopping at the first reading past the walls' spread by at most the spread. So the opening part's angle stays clear of zero up to its end, tied there at most (the check's end tie, PF2437), though the check reads the angle by the folded edge's pcurves, which moves its zero by about 2e-3 along the edge from this reading's (a split at the zero itself left the check `Precision`-undecided at its own zero 2e-3 inside the opening part); the closing part holds the short stretch past the zero, read by its bends at its middle. Each part is read at its middle too, and must keep its ends' sign. The longer section is cut at the feet of the kept one's ends and splits (the feet must run along it one way), and each piece folded into its part; the split's vertex records its gap to the longer's foot (as stage 4's meeting points do). Halving: five readings on these cuts, plus one per part.
+
+Census (test profile, Sample, the PF3976 matrix: 4 places, w 0, +-1e-5, 1e-4, 1e-3, 3e-3, all four sides; d 1e-3 and 2e-3 with Full, 192 cases; d 4e-3 and 1e-2 volumes only, 192 cases): against main, exactly PF3996's four move: (-2, 10) and (-1, 9) at w 3e-3, d 2e-3, the touch's side `Defect(Seeds)` -> built, Full clean, and the other side `ShellsTouch` -> Full clean, two four-fin edges end to end on each; their two volumes add to the union's (163.362817987, 160.221225333) to 1e-12. The other 380 are the same to the printed digit (volumes, faces, fins, findings). Under Prove nothing changes (the fork's Prove arm makes no fold): the touch's side still refuses `Seeds`, the other is `ShellsTouch`.
+
+Pin (1dd23931a8): from w 1e-3 its union of the cone and the turned rod is not a solid (88 "PF3945 + PF3976 as built"), so it cannot run these cuts.
+
+Costs (test profile, `instructions:u` on one pinned core, best of 3: the probe with the cut minus the probe without it; main's behaviour by the same binary with the split off):
+
+| case | main (Sample) | branch (Sample) | Prove (main = branch) | pin |
+|---|---|---|---|---|
+| (-2, 10) w 3e-3 d 2e-3, the touch's side | 5.75M, refuses `Seeds` | 34.27M, built clean | (refuses `Seeds`) | union not a solid |
+| (-2, 10) w 3e-3 d 2e-3, the other side | 28.81M, `ShellsTouch` | 31.33M (+2.52M, +8.8%), clean | 28.68M / 28.68M | union not a solid |
+| (1.5, 3) w 0 d 2e-3, far side (no turn) | 34.64M | 34.64M | | refuses `LoopLeftOpen` |
+
+The refused case now builds (its cost is a built cut's, as the other folded near sides, 35-38M). The +2.5M on the other side is the halving's readings, the parts' middles and the second fold.
+
+Tests (`crates/scx-boolean/src/tests/tangent.rs`):
+- `a_cut_where_the_walls_turn_through_each_other_folds_each_part` (new): both places, both sides under Sample: built, the `WallsOrder` warning only, two folded four-fin edges sharing a vertex, Full clean, the volumes adding to the union's; under Prove the touch's side refuses `Seeds` and the other is `ShellsTouch` unwarned.
+- `a_cut_away_from_a_rods_touch_with_a_cone_folds_its_two_sections_into_one_edge`: PF3996's skip removed on purpose (those cuts now fold); two four-fin edges there, one elsewhere, each with its record.
+- `a_cut_beside_a_turned_rods_four_fin_edge_splits_the_union`: the turning exception (`Seeds` below, `ShellsTouch` above) removed on purpose: both sides now build, add up, Full clean.
+- Owed doc `WallsOrder.md` updated (the split, and the proof owed per part).
+
+Prove arm for `WallsOrder`: not cheap, so the site stays as it was (Prove = no fold). It would need, over each part, an enclosure of the walls' angle clear of zero (opening parts) and of the lens tie with the bends enclosed (closing parts), before the fold, when the longer's wall has no pcurve on the kept section: the foot map from the kept section to the longer's wall must be enclosed too. `scx_check::radial`'s certificate does the first on a finished edge, but it is a check (an op may not self-check, 12-08) and only a dev-dependency of scx-boolean; moving it into a shared library crate and adding the foot-map and bend enclosures is several hours, not under one.
+
+retries: none. slow-downs: +2.52M instructions (+8.8%) on the turned cut's far side under Sample (now clean, was `ShellsTouch`); none elsewhere, none under Prove. sampled: `WallsOrder` (Owed 212, decision; pin method none), `imprint::paired::sampled::paired` (now also the halving's and parts' readings), arms: Prove = no fold, Sample = the read (unchanged classes); proof owed: the walls' order over each folded part. solidcore bugs: none. pin-shape: none.
