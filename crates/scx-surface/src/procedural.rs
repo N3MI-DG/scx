@@ -2142,8 +2142,8 @@ impl Procedural {
         Self::placed_over(placed, Arc::new(base), &place, net, bound)
     }
 
-    /// [`Self::placed_path`]'s checks of `sweep`, `place` and `bound`, and `sweep` placed by
-    /// `place`.
+    /// [`Self::placed_path`]'s and [`Self::path_written`]'s checks of `sweep`, `place` and
+    /// `bound`, and `sweep` placed by `place`.
     fn placed_sweep(sweep: &Sweep, place: Affine, bound: f64) -> Result<Sweep, ProceduralError> {
         let not_path = ProceduralError::Generator {
             kind: "path sweep that is placed or reversed",
@@ -2239,6 +2239,57 @@ impl Procedural {
                 Rebuilt::Unknown
             },
         })
+    }
+
+    /// A path sweep as a record holds it with its net (row PF4175): `sweep` (a path sweep with
+    /// no placement and not reversed) placed by `place` (the identity for one never moved),
+    /// its net the one given (already placed), said to be within `stated` of the definition,
+    /// its fit having stopped as `ended`. The net is not made again from the definition (a fit
+    /// is what the record saves its reader), and the bound is not taken on the writer's word:
+    /// the net is proved against the placed definition by the certificate the fit accepts its
+    /// own net by, on the net's own cells, as an offset's record is ([`Offset::from_written`]).
+    /// The surface keeps `stated` and `ended` where that proof comes within `stated`; elsewhere
+    /// its bound is the proof's and its fit [`Ended::Floor`]: what is written can only take a
+    /// certificate away, never give one.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::Generator`] for a sweep that is not a path sweep, or is reversed or
+    /// placed; [`ProceduralError::NotFinite`] for a place or a bound not finite and
+    /// non-negative; [`ProceduralError::NotAsStated`] for a net whose domain is not the
+    /// sweep's box, or with a point surely farther than `stated` from the definition;
+    /// [`ProceduralError::Fit`] over the certificate's refusals.
+    pub fn path_written(
+        sweep: &Sweep,
+        place: Affine,
+        net: NurbsSurface<3>,
+        stated: f64,
+        ended: Ended,
+    ) -> Result<Self, ProceduralError> {
+        let placed = Self::placed_sweep(sweep, place, stated)?;
+        let Some(m) = placed.path() else {
+            return Err(ProceduralError::Generator { kind: "path sweep" });
+        };
+        let proved = path::net_bound(&placed.profile, &placed.motion, m, &net, stated)?;
+        if proved.past {
+            return Err(ProceduralError::NotAsStated {
+                stated,
+                bound: proved.bound,
+            });
+        }
+        let (bound, ended) = if proved.bound <= stated {
+            (stated, ended)
+        } else {
+            (proved.bound, Ended::Floor)
+        };
+        Ok(Self {
+            def: Definition::Sweep(placed),
+            net: Arc::new(net),
+            bound,
+            ended,
+            rebuilt: Rebuilt::Unknown,
+        }
+        .with_net_periods())
     }
 
     /// Whether the surface is the one its definition builds again, to the bit, as a record

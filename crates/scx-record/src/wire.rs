@@ -61,7 +61,12 @@ use crate::tag::{SlotKind, Tag};
 /// - 16: adds the removal tag 3, `rounded` (row PF3962: a narrow flat a round asked across
 ///   it took whole, `Removal::Rounded`). Earlier versions wrote none (no such removal
 ///   existed), so their layout is the same.
-pub const FORMAT_VERSION: u16 = 16;
+/// - 17: adds the path sweep's net form (`path_net`, row PF4175): a path sweep, placed or
+///   not, written with its placement, net, bound and why its fit stopped, the net proved on
+///   read rather than fitted again. Earlier versions wrote a path sweep as its definition
+///   (`path`) or, placed, with its placed net (`placed_path`); both still read, so the
+///   layout of what they wrote is the same.
+pub const FORMAT_VERSION: u16 = 17;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

@@ -58,6 +58,7 @@ pub use close::TangentClose;
 pub use exact::{ExactRound, SpindleRound, Still, linear, sections_exact};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use lead::{EndTurn, Lead};
+pub(crate) use net::Ser;
 pub use net::{
     BALLS_FOLD_BASIS, BlendNet, ExtrusionRound, Leader, NetError, NetFit, NetParts, PartsCause,
     SpanBound, SpanClaim, SpanProof, Undecided,

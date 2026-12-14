@@ -21,14 +21,23 @@
 //! rule and its pieces (each one's tag and data). The path, the motion and the net are built
 //! again by [`Path::with_smooth`], [`PathMotion::carried`] and [`Procedural::new`].
 //!
-//! A path sweep a transform has placed (a moved or patterned body's face, row `PF1484`) is
-//! the same record under its own motion tag, then the placement (the map's three axes and
-//! translation) and the placed net and its bound. Its net is the unplaced net mapped, once
-//! or by each move in turn, which a rebuild by one map need not give to the bit, so it is
-//! kept; the reader fits the unplaced sweep again and takes the net given only where it is
-//! as near that one's image as the bound allows ([`Procedural::placed_path`]). A placed face
-//! whose bound is less than that proof needs, as any face whose definition, built again,
-//! does not give the same bits, is
+//! A path sweep is written with its net (row PF4175, format 17): the same record under the
+//! motion tag `path_net`, then the placement (the map's three axes and translation; the
+//! identity's for a sweep never moved), the net (already placed), its bound and why its fit
+//! stopped. Building the net again is a full fit (178G instructions to read the gear drop of
+//! PF4165 before this), so the reader takes the net given and proves it against the
+//! definition instead, by the certificate the fit accepts its own net by
+//! ([`Procedural::path_written`], as an offset's record is proved): the bound written is
+//! kept only where that proof comes within it, and a net surely farther is refused. A path
+//! sweep's net whose bound is not finite has nothing to prove and is written as before.
+//!
+//! Earlier versions wrote a path sweep as its definition alone (the tag `path`), fitted again
+//! on read, and a placed one (the tag `placed_path`, row `PF1484`) as that record, then the
+//! placement and the placed net and its bound. Both still read, neither is written while the
+//! bound is finite: the first is fitted again, the second's net proved as a net form's is (the
+//! bound written certified where that proof comes within it), not compared with the
+//! image of the unplaced sweep fitted again ([`Procedural::placed_path`]), which a fit that has
+//! changed since need not give. A face whose definition, built again, does not give the same bits is
 //! [`WriteCause::NoRecord`](crate::WriteCause::NoRecord).
 
 use std::sync::Arc;
@@ -41,13 +50,14 @@ use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::frames::{Path, Piece};
 use scx_surface::{
-    Carry, Definition, Generator, Motion, PathMotion, Procedural, ProceduralError, RadialLaw,
-    Screw, Surface, SurfaceError, Sweep,
+    Carry, Definition, Ended, Generator, Motion, NetProof, PathMotion, Procedural, ProceduralError,
+    RadialLaw, Screw, Surface, SurfaceError, Sweep,
 };
 
+use crate::binary::{Reader, Writer};
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::geom::{Record, put_all, surface_at, take_n};
-use crate::offset::{put_place, take_place};
+use crate::offset::{ended_of, ended_tag, put_place, take_place};
 use crate::tag::Tag;
 use crate::tags;
 use crate::wire::{Sink, Source};
@@ -68,6 +78,7 @@ tags! {
         Screw = 0, "screw";
         Path = 1, "path";
         PlacedPath = 2, "placed_path";
+        PathNet = 3, "path_net";
     }
 }
 
@@ -155,6 +166,12 @@ pub(crate) fn built(q: &Procedural) -> bool {
 /// [module](self) docs. A face no reversal takes back is [`WriteCause::NoRecord`]: nothing
 /// is written that would not read back to the bit.
 pub(crate) fn put_face<S: Sink>(w: &mut S, p: &Procedural) -> Result<(), WriteError> {
+    if let Definition::Sweep(s) = p.definition()
+        && matches!(s.motion(), Motion::Path(_))
+        && p.bound().is_finite()
+    {
+        return put_path_net(w, p);
+    }
     let base = FLIPS
         .iter()
         .find_map(|&f| Some((f, flipped(p, f, false))).filter(|(_, q)| built(q)));
@@ -169,19 +186,110 @@ pub(crate) fn put_face<S: Sink>(w: &mut S, p: &Procedural) -> Result<(), WriteEr
     put_sweep(w, s, &q)
 }
 
+/// A path sweep's face with its net (row PF4175): the reversals that take it to a sweep whose
+/// motion runs forward and whose definition its record states to the bit ([`net_form`]), then
+/// that definition, its placement, its net, bound and why its fit stopped, as described in
+/// the [module](self) docs. A face no reversal takes there is [`WriteCause::NoRecord`].
+fn put_path_net<S: Sink>(w: &mut S, p: &Procedural) -> Result<(), WriteError> {
+    let found = FLIPS
+        .iter()
+        .find_map(|&f| Some((f, flipped(p, f, false))).filter(|(_, q)| net_form(q)));
+    let Some(([fu, fv], q)) = found else {
+        return Err(no_record(w, "sweep"));
+    };
+    let Definition::Sweep(s) = q.definition() else {
+        return Err(no_record(w, "sweep"));
+    };
+    let Motion::Path(m) = s.motion() else {
+        return Err(no_record(w, "sweep"));
+    };
+    w.bool(fu);
+    w.bool(fv);
+    put_path_definition(w, s, m)?;
+    w.line();
+    q.net().put(w)?;
+    w.f64(q.bound())?;
+    w.tag(ended_tag(ended(&q), false));
+    w.line();
+    Ok(())
+}
+
+/// Why `q`'s fit stopped ([`Procedural::proof`]).
+fn ended(q: &Procedural) -> Ended {
+    match q.proof() {
+        NetProof::Unproven { ended, .. } => ended,
+        _ => Ended::Within,
+    }
+}
+
+/// A path sweep's definition in its net form: the generator and its range, the motion under
+/// the tag `path_net` and the placement.
+fn put_path_definition<S: Sink>(w: &mut S, s: &Sweep, m: &PathMotion) -> Result<(), WriteError> {
+    put_generator(w, s)?;
+    put_path(w, m, MotionTag::PathNet)?;
+    put_place(w, m.place())
+}
+
+/// Whether `q` is a path sweep whose motion runs forward and whose definition reads back from
+/// its record to the bit, sweep and placement: the writer's choice among the reversals and the
+/// reader's test of it. Reading the definition builds its path and motion, not its net.
+fn net_form(q: &Procedural) -> bool {
+    let Definition::Sweep(s) = q.definition() else {
+        return false;
+    };
+    let Motion::Path(m) = s.motion() else {
+        return false;
+    };
+    let Some((unplaced, place)) = s.unplaced() else {
+        return false;
+    };
+    if m.flipped() {
+        return false;
+    }
+    let mut w = Writer::new();
+    if put_path_definition(&mut w, s, m).is_err() {
+        return false;
+    }
+    let bytes = w.finish();
+    let mut r = Reader::new(&bytes);
+    let Ok((read, at)) = take_path_definition(&mut r, 0) else {
+        return false;
+    };
+    read == unplaced && same_bits(&at, &place)
+}
+
+/// Whether two maps are the same to the bit.
+fn same_bits(a: &Affine, b: &Affine) -> bool {
+    [
+        (a.x_axis(), b.x_axis()),
+        (a.y_axis(), b.y_axis()),
+        (a.z_axis(), b.z_axis()),
+        (a.translation_part(), b.translation_part()),
+    ]
+    .iter()
+    .all(|(p, q)| {
+        [(p.x, q.x), (p.y, q.y), (p.z, q.z)]
+            .iter()
+            .all(|(x, y)| x.to_bits() == y.to_bits())
+    })
+}
+
 fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
     WriteError::new(w.at(), WriteCause::NoRecord { record })
 }
 
-/// The face [`put_face`] wrote: its definition built, then reversed as the record says. A
-/// record that states reversals an earlier choice of [`FLIPS`] would also have reached is
-/// not the writer's ([`ReadCause::NonCanonical`]).
+/// The face [`put_face`] wrote: its definition built (a path sweep's net form proved with the
+/// net it holds), then reversed as the record says. A record that states reversals an earlier
+/// choice of [`FLIPS`] would also have reached is not the writer's
+/// ([`ReadCause::NonCanonical`]).
 pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
     let flips = [r.bool()?, r.bool()?];
-    let base = take_sweep(r, at)?;
+    let (base, with_net) = take_sweep(r, at)?;
     let p = flipped(&base, flips, true);
+    // a net form's choice is [`net_form`]'s, the others' [`built`]'s
+    let chosen = |q: &Procedural| if with_net { net_form(q) } else { built(q) };
     for &f in FLIPS.iter().take_while(|&&f| f != flips) {
-        if built(&flipped(&p, f, false)) {
+        if chosen(&flipped(&p, f, false)) {
             return Err(ReadError::new(
                 at,
                 ReadCause::NonCanonical { record: "sweep" },
@@ -345,9 +453,95 @@ fn put_screw<S: Sink>(w: &mut S, screw: &Screw) -> Result<(), WriteError> {
     put_f64s(w, screw.stations())
 }
 
-/// The surface of the definition [`put_sweep`] wrote, its screw, sweep and net built and
-/// checked again.
-fn take_sweep<R: Source>(r: &mut R, at: usize) -> Result<Procedural, ReadError> {
+/// The surface of the definition [`put_sweep`] or [`put_path_net`] wrote, and whether it is
+/// the net form: its screw, sweep and net built and checked again, or for the net form its
+/// sweep built and the net given proved against it ([`Procedural::path_written`]).
+fn take_sweep<R: Source>(r: &mut R, at: usize) -> Result<(Procedural, bool), ReadError> {
+    let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
+    let (generator, range) = take_generator(r, at)?;
+    let at_motion = r.at();
+    let mut placed = None;
+    let motion: Motion = match r.tag()? {
+        MotionTag::Screw => take_screw(r, at_motion, at)?.into(),
+        MotionTag::Path => Motion::Path(take_path(r, at_motion, at)?),
+        MotionTag::PlacedPath => {
+            let m = take_path(r, at_motion, at)?;
+            let place = take_place(r)?;
+            // the writer puts a path with no placement under the other tag
+            if place == Affine::IDENTITY {
+                return Err(ReadError::new(
+                    at_motion,
+                    ReadCause::NonCanonical {
+                        record: MotionTag::RECORD,
+                    },
+                ));
+            }
+            r.line();
+            let net = NurbsSurface::take(r)?;
+            let bound = r.f64()?;
+            r.line();
+            placed = Some((place, net, bound));
+            Motion::Path(m)
+        }
+        MotionTag::PathNet => {
+            let m = take_path(r, at_motion, at)?;
+            let place = take_place(r)?;
+            r.line();
+            let net = NurbsSurface::take(r)?;
+            let stated = r.f64()?;
+            let (ended, deferred) = ended_of(r.tag()?);
+            r.line();
+            // a path sweep's fit is never deferred
+            if deferred {
+                return Err(ReadError::new(
+                    at_motion,
+                    ReadCause::NonCanonical {
+                        record: MotionTag::RECORD,
+                    },
+                ));
+            }
+            let sweep =
+                Sweep::from_generator(&generator, range, Motion::Path(m)).map_err(refused)?;
+            return Procedural::path_written(&sweep, place, net, stated, ended)
+                .map(|p| (p, true))
+                .map_err(refused);
+        }
+    };
+    let sweep = Sweep::from_generator(&generator, range, motion).map_err(refused)?;
+    match placed {
+        None => Procedural::new(sweep),
+        // an earlier version's placed net, proved as a net form's is: refitting the unplaced
+        // sweep to compare need not give the net it was mapped from (the fit has changed since)
+        Some((place, net, bound)) => {
+            Procedural::path_written(&sweep, place, net, bound, Ended::Within)
+        }
+    }
+    .map(|p| (p, false))
+    .map_err(refused)
+}
+
+/// The definition [`put_path_definition`] wrote: the unplaced sweep and the placement, the
+/// path and motion built, no net.
+fn take_path_definition<R: Source>(r: &mut R, at: usize) -> Result<(Sweep, Affine), ReadError> {
+    let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
+    let (generator, range) = take_generator(r, at)?;
+    let at_motion = r.at();
+    let MotionTag::PathNet = r.tag()? else {
+        return Err(ReadError::new(
+            at_motion,
+            ReadCause::NonCanonical {
+                record: MotionTag::RECORD,
+            },
+        ));
+    };
+    let m = take_path(r, at_motion, at)?;
+    let place = take_place(r)?;
+    let sweep = Sweep::from_generator(&generator, range, Motion::Path(m)).map_err(refused)?;
+    Ok((sweep, place))
+}
+
+/// The generator and its range [`put_generator`] wrote.
+fn take_generator<R: Source>(r: &mut R, at: usize) -> Result<(Generator, Extent1d), ReadError> {
     let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
     let generator = match r.tag()? {
         GeneratorTag::Line => Generator::Line {
@@ -390,37 +584,7 @@ fn take_sweep<R: Source>(r: &mut R, at: usize) -> Result<Procedural, ReadError> 
     r.line();
     let range = Extent1d::new(lo, hi)
         .ok_or_else(|| refused(ProceduralError::Range { min: lo, max: hi }))?;
-    let at_motion = r.at();
-    let mut placed = None;
-    let motion: Motion = match r.tag()? {
-        MotionTag::Screw => take_screw(r, at_motion, at)?.into(),
-        MotionTag::Path => Motion::Path(take_path(r, at_motion, at)?),
-        MotionTag::PlacedPath => {
-            let m = take_path(r, at_motion, at)?;
-            let place = take_place(r)?;
-            // the writer puts a path with no placement under the other tag
-            if place == Affine::IDENTITY {
-                return Err(ReadError::new(
-                    at_motion,
-                    ReadCause::NonCanonical {
-                        record: MotionTag::RECORD,
-                    },
-                ));
-            }
-            r.line();
-            let net = NurbsSurface::take(r)?;
-            let bound = r.f64()?;
-            r.line();
-            placed = Some((place, net, bound));
-            Motion::Path(m)
-        }
-    };
-    let sweep = Sweep::from_generator(&generator, range, motion).map_err(refused)?;
-    match placed {
-        None => Procedural::new(sweep),
-        Some((place, net, bound)) => Procedural::placed_path(sweep, place, net, bound),
-    }
-    .map_err(refused)
+    Ok((generator, range))
 }
 
 /// A unit vector kept to the bit ([`UnitVec3::checked`]); one a constructor would
