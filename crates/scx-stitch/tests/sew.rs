@@ -967,10 +967,12 @@ fn cut_ring(r0: f64, r1: f64, cut: f64) -> Brep {
 }
 
 /// The ring cut along a line is sewn into one face (PF1467, the pin's `StitchFaces` within
-/// one face): its two cut vertex pairs are one vertex each, its two cut edges one seam the
-/// face uses twice, so its free edges are the two circles; area pi (r1^2 - r0^2), closed form.
+/// one face): its two cut vertex pairs are one vertex each, and its two cut edges, joined, are
+/// a slit the one face uses twice at one place of the plane, so the join is taken out (PF3689)
+/// and the face runs on across the cut: its loops are the two circles, area pi (r1^2 - r0^2),
+/// closed form.
 #[test]
-fn a_ring_cut_along_a_line_is_sewn_into_one_face_with_a_seam() {
+fn a_ring_cut_along_a_line_is_sewn_into_one_face_across_the_cut() {
     let zone = 1.0e-5;
     // A cut exactly closed, one within coincidence, and one within the rig case's gap only.
     for (cut, gap) in [
@@ -986,24 +988,26 @@ fn a_ring_cut_along_a_line_is_sewn_into_one_face_with_a_seam() {
         })
         .unwrap_or_else(|e| panic!("cut {cut}: {e:?}"));
         let b = &s.done.body;
-        assert_eq!(counts(b), [1, 1, 3, 2], "cut {cut}");
+        assert_eq!(counts(b), [1, 1, 2, 2], "cut {cut}");
         assert_eq!(s.open.len(), 2, "cut {cut}: the two circles");
-        let seam: Vec<_> = b.edges().filter(|e| e.fins().len() == 2).collect();
-        assert_eq!(seam.len(), 1, "cut {cut}");
-        assert!(matches!(
-            seam[0].shape(),
-            EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
-            }
-        ));
-        let f = b.faces().next().unwrap();
-        assert_eq!(
-            f.uses().filter(|u| u.record().edge == seam[0].id()).count(),
-            2
+        assert!(b.edges().all(|e| e.fins().len() == 1), "cut {cut}");
+        assert!(
+            b.edges().all(|e| matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            )),
+            "cut {cut}"
         );
+        let f = b.faces().next().unwrap();
+        assert_eq!(f.loops().count(), 2, "cut {cut}: the outside and the hole");
         assert_eq!(s.report.identified.len(), 2, "cut {cut}");
-        assert_eq!(s.report.joined.len(), 1, "cut {cut}");
+        assert!(
+            s.report.joined.is_empty(),
+            "cut {cut}: the join is taken out"
+        );
         close(surface_area(b), PI * (225.0 - 100.0), "ring area");
         // A sheet: the check's stitched scope (the contract is a solid's).
         let found = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Stitched)).unwrap();
@@ -1026,13 +1030,14 @@ fn a_ring_cut_wider_than_coincidence_is_left_open() {
 }
 
 /// Each sheet's own pass runs before the sheets are stitched, the second sheet's too: its
-/// merged vertices and its seam are named in the result's ids, under its operand.
+/// merged vertices are named in the result's ids, under its operand, and its cut is taken out
+/// (PF3689): each ring one face bounded by its two circles.
 #[test]
 fn each_sheets_own_cut_is_sewn_and_named_in_the_result() {
     let (a, b) = (cut_ring(10.0, 15.0, 0.0), cut_ring(20.0, 25.0, 0.0));
     let s = with_cx(|cx| stitch(&[&a, &b], Want::Sheets, cx)).unwrap();
     let body = &s.done.body;
-    assert_eq!(counts(body), [2, 2, 6, 4]);
+    assert_eq!(counts(body), [2, 2, 4, 4]);
     assert_eq!(s.report.identified.len(), 4);
     for (k, id) in s.report.identified.iter().enumerate() {
         let operand = Operand::from_raw(u32::from(k >= 2));
@@ -1040,10 +1045,8 @@ fn each_sheets_own_cut_is_sewn_and_named_in_the_result() {
         assert_eq!(id.members.len(), 2);
         assert!(body.vertex(id.vertex).is_some());
     }
-    assert_eq!(s.report.joined.len(), 2);
-    for j in &s.report.joined {
-        assert_eq!(body.edge(j.edge).unwrap().fins().len(), 2);
-    }
+    assert!(s.report.joined.is_empty());
+    assert!(body.faces().all(|f| f.loops().count() == 2));
     close(
         surface_area(body),
         PI * (225.0 - 100.0 + 625.0 - 400.0),

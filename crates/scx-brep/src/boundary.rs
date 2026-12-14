@@ -44,7 +44,7 @@ use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 
 use crate::cells::parts;
-use crate::record::{FaceRecord, UseGeom};
+use crate::record::{EdgeUse, FaceRecord, LoopRecord, UseGeom};
 
 /// Where a uv point lies against a face's region, as far as the enclosures prove.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -276,6 +276,28 @@ impl Seed {
 /// The bits of the centre of `hull` that the area parts are about.
 fn centre(hull: Option<Extent2d>) -> Option<u64> {
     hull.map(|h| h.mid().x.to_bits())
+}
+
+/// The sign of the signed area in `rec`'s uv of each of `loops` alone (on `rec`'s surface),
+/// the enclosures refined until it shows, as [`Boundary`] decides a face's region: `Greater`
+/// for a loop counter-clockwise about the natural normal (an outer loop), `Less` for a
+/// clockwise one (a hole); `None` where it does not show (no area, a piece not enclosed).
+pub(crate) fn loop_signs(rec: &FaceRecord, loops: &[&[EdgeUse]]) -> Vec<Option<Ordering>> {
+    loops
+        .iter()
+        .map(|uses| {
+            let one = FaceRecord::new(
+                rec.surface.clone(),
+                rec.sides,
+                vec![LoopRecord::new(uses.to_vec())],
+            );
+            let mut tree = Tree::build(&one, None)?;
+            if tree.runs.is_empty() {
+                return None;
+            }
+            tree.area_sign(&one, None)
+        })
+        .collect()
 }
 
 impl Boundary {
@@ -1303,7 +1325,7 @@ fn pcurve(rec: &FaceRecord, lp: u32, us: u32) -> Option<&Curve2> {
 }
 
 /// The enclosures of where a use starts and ends, in its sense.
-fn use_ends(u: &crate::record::EdgeUse) -> Option<(P, P)> {
+fn use_ends(u: &EdgeUse) -> Option<(P, P)> {
     match &u.geom {
         UseGeom::Pcurve { curve, interval } => {
             let (lo, hi) = (at(curve, interval.min())?, at(curve, interval.max())?);

@@ -9,6 +9,7 @@
 //! | `do_stitching_body`: every coincident vertex pair glued, whatever face or sheet it lies on | [`identify_own`]: each component of "within coincidence" of one sheet is one vertex, kept by the merged-points rule |
 //! | `glue_or_squeeze`: a common edge shorter (its 10-segment polygon) than twice the pair's distance is squeezed away when it is the pair's only short edge and lamina or wire; neither glued nor squeezed when it is manifold or a second short edge joins the pair | [`short`]: the same rule and length, decided up front; the squeezed edge leaves its loops (or its shell's wires) and the merged vertex's accuracy is grown, as `Measured`, to the certified farthest point of the squeezed curve. A pair the pin leaves unglued, a squeeze in a group of three or more, or one that would empty a loop, is refused, [`StitchRefusal::VerticesWithinCoincidence`] |
 //! | `glue_edges_at_vertex`: edges with the same glued ends, a 5-sample distance | the edge stage's join, its candidates two open edges of the sheet, the gap certified |
+//! | the joined edge kept, used twice by its one face, where the two edges named one place of a plane (a slit: `stitch-own-cut-left-as-slit`) | a join one face uses twice at one place of its surface is taken out of the face ([`Draft::take_out_slits`](scx_brep::Draft::take_out_slits)): the face runs on across the cut, a cut from its outside to a hole parting them by their areas |
 //!
 //! Sheet 0's pass is composed into the result's changes; another sheet's pass keeps the
 //! ids it does not merge, so the copy's lineage names its entities, and the vertices and
@@ -116,7 +117,13 @@ pub(crate) fn own(
         b.vertices()?;
         let (mut warnings, mut raised, identified) = b.accuracy(zone, budget, stop)?;
         squeeze(b, s, &squeezed, zone, budget, &mut warnings, &mut raised)?;
-        let edges = b.edges(zone, doc, budget, stop, &mut warnings, &mut raised)?;
+        let mut edges = b.edges(zone, doc, budget, stop, &mut warnings, &mut raised)?;
+        // A join whose two edges bounded one face at one place of its surface (a sheet cut
+        // open and sewn back along the cut) is a slit, not a seam: the face runs on across it.
+        let gone = b.draft.take_out_slits(edges.joined.iter().map(|j| j.edge));
+        edges
+            .joined
+            .retain(|j| gone.binary_search(&j.edge).is_err());
         Ok::<_, StitchError>((warnings, raised, identified, edges))
     };
     let (warnings, raised, identified, edges) =
