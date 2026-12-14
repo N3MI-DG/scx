@@ -118874,6 +118874,63 @@ retries: none (the pick is decided once, from closed forms). slow-downs: the 12 
 that refused `Ambiguous` now refuse `PatchIntersectsFace` at +0.11M (+33%); nothing else
 measurable. sampled: none. pin-shape: none. solidcore bugs: none new.
 
+## PF4202 as built (12-14, area-fin-tie-1): a section piece that starts on a rim edge and turns off it stays a section
+
+PF4177's census left U15 (the D on unequal legs 1 and 5), bar 400 refused, plain and mirrored (8 + 8 forward starts, `NonManifold{Edge}`). The triangle `[-w, 0], [w, 0], [0, 1.5]` at w = 400 has base corners 0.00375 rad sharp. The long leg's slanted side crosses the short leg's end plane in a line. That line starts on the short leg's base edge, at the long leg's corner, and leaves the edge at 0.00375 rad. At the short leg's base vertex 1.3e-3 along, it is only 4.7e-6 off the edge, under the resolution. The merge holds the line's first piece on the edge at both ends, and `judge`'s `line_on_line` branch (PF990) read the piece as the edge. The edge then bounded four fins: the end plane, the short leg's base on both sides (the long leg's base lies on it), and the long leg's side. The side leaves the edge in the base's own direction, because the two planes differ by a turn about the normal to the edge, so `Draft::radial_order` answered `Tied`.
+
+- **`faceface::turns_off` and `faceface::settle_turns`** (ruling (b): no section piece folded onto a rim it turns off; not a radial rule). In `judge`'s `line_on_line` branch, a section piece that the others keep, read along no stretch, is judged `Verdict::Turns` (not `Along(e)`) when all three hold:
+  - one of its ends stands on `e`'s line within `points::own_accuracies` of `e` against the other face;
+  - its offset from the line changes between its ends by more than that;
+  - it is longer than the zone ball's diameter (twice the zone).
+  The section then settles it (`settle_turns`, after every piece of the section is judged): kept only where the piece next along the section past its end off the line is kept and stands past the zone at its far end. Then the section crosses `e` there and goes on, and the piece is part of it; else it is read as `e`, as before. In U15 the crossing carries on past the short leg's base vertex.
+- **Fix round (fin-tie-fix-1, after fin-tie-review-1).** The first cut's fourth condition carried the piece's line on to `e`'s ends and asked whether it stood past the zone there. That tests `e`'s length, not the section. A piece that stays in `e`'s zone its whole length and stops there, at a vertex or edge of the other operand, passed whenever `e` was long, was kept, and the trace could not close the face. Three classes refused where main builds:
+  - a wedge's top running into a box's side (box [0,10]^3; prism over x in [5,15], profile `[-1,0], [L,0], [L,10-sL], [-1,10+s]`): s 3.75e-3, L 1.3e-3 refused `Defect(Trace)` in all 6 ops, plain, turned and far. 142 of 1134 grid ops regressed (s 2e-6 to 1e-4, L 1.3e-3 to 4; s 1e-6 at L 12).
+  - a cylinder of radius 2 touching the box's side x = 10 along a ruling through (10, 0, 10), leaning at slope s: s 1e-5, h 0, L 1 refused `Defect(Trace)` in all 6 ops. 126 regressions (s 1e-6 to 1e-5, h 0 and 1e-3).
+  - sc_weld_tack's `an_oblique_vertex_beside_an_unrelated_crossing_keeps_its_cut`: the rule fired 218 times, keeping 2e-4 to 5e-4 pieces on A's roof edge, and the intersect refused.
+  The rule now asks the section itself and never extrapolates the line. The reviewer's three grids (wedge 1134 ops, cylinder 1350, scale k = 1e-3, 1, 1e3: 216) are now identical to main, case by case: outcome, volume, and Full findings. Weld tack passes.
+- **Still read as the edge:**
+  - pieces parallel to `e` (PF1159);
+  - near-parallel pieces off `e` at both ends (`tilted_film`, `corner_sliver`'s flat corners: neither end on the line);
+  - pieces whose section stops in the zone, or turns away there (the wedge, the cylinder ruling, the weld tack's roof edge; `parallel_cylinders_seam`: cylinders leaning 1e-7, touching along a line);
+  - pieces no longer than the zone ball (`point_dip`'s corner tip at the zone, `corner_sliver`'s steep tips: a point).
+  The first cut's first try, which kept any piece whose offset changed past its own accuracies, failed `tilted_film`, `corner_sliver`, `point_dip` and `parallel_cylinders_seam`. All four pass with the rule as it is now.
+
+**Tests.** scx-make `a_bend_run_on_unequal_legs_swept_by_a_wide_triangle_keeps_its_end_plane_crossing` covers U15, bar 400: every start both ways, at the piece and from its middle, in place and mirrored across x = 0. Each is exact against `swept_triangle_volume` (tan sum 2√2), has 2 shells, and is Full-clean from the first piece. On main it fails at the first case (`NonManifold`). A two-prism scx-boolean reduction (the two legs as plain prisms) builds on main as well, so it does not guard the cause. It is not added; the cause needs the legs' mitred ends. Fix round: scx-boolean `rim_turn` guards the two refusing classes, plain and turned in space, every op both ways round, against the closed form within the removed bound: `a_wedge_top_running_into_a_box_side_under_the_zone_keeps_the_rim` (s 3.75e-3, L 1.3e-3) and `a_cylinder_ruling_crossing_a_box_rim_at_a_hair_slope_only_touches` (s 1e-5, L 1: union keeps both, intersection empty). Both refused `Defect(Trace)` on the first cut.
+
+**Census** (sweep-tri-review-1's probe, not committed, 3400 cases: legs 1, legs 6, V, U15; bars 2.5 to 400; every start and middle both ways; frames plain, mirrored, far, far mirrored, tilt; main and tip on one base). 0 cases worse. 18 newly built:
+- U15 bar 400, plain 8/8 and mirrored 8/8: volume 357347.2662024230 ± 3e-10, the reversed runs' value; 2 shells, Full-clean.
+- 2 of 8 tilt starts: Full-clean.
+The other 6 tilt starts went from `NonManifold` to `Defect(Build)`, a later layer, and are still refused. Every other case gives the same outcome and volume as main. The two unclean bodies (V bar 9 far, rs3 and rs4) are the same on main.
+
+**Costs** (`instructions:u`, best of 3, one pinned core; test profile; per start, the 16 plain starts less a no-sweep run; main = the tip with the rule switched off on the same build; pin from PF4064's table):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| legs 1, bar 4.5 | 299 | 299 | 912 |
+| U15, bar 4.5 | 276 | 276 | 768 |
+| legs 1, bar 400 | 1205 | 1205 | 2474 |
+| U15, bar 400 | 326 (8 of 16 refused) | 519 (16 built) | 3590 |
+
+No added work where main already built. U15 bar 400 builds at 0.14 of the pin.
+
+Fix round costs (`instructions:u`, best of 3, core 5 of the main box; scx test profile with debug assertions off, which the pin probe matches (release); main = the fix-round tip with the rule switched off on the same build; sweep per start as above; booleans op = the op run less an operands-only run; pin: U15 and legs 1 from PF4064's table (22ba5d37ce), the wedge op as the fix round's pin probe measured it, op less operands only):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| U15, bar 400 | 289 (8 of 16 refused) | 464 (16 built) | 3590 |
+| legs 1, bar 400 | 1139 | 1139 | 2474 |
+| wedge s 3.75e-3, L 1.3e-3, union | 11 | 11 | 22 |
+| wedge s 3.75e-3, L 1.3e-3, intersect | 8 | 8 | 18 |
+| wedge s 1e-4, L 0.01, union | 11 | 11 | 24 |
+| wedge s 1e-4, L 0.01, intersect | 8 | 8 | 18 |
+
+Judging every piece of a section before acting on any (`settle_turns`) holds one verdict per piece; it adds no counted work where main builds. U15 bar 400 builds at 0.13 of the pin. The pin builds every wedge op but `Sr` (wedge minus box: `Status(1001)`), with the closed-form volumes.
+
+**Booleans suites** (fix round, `booleans_corpus_progress`, `pin_tests_booleans_progress`, `rig_corpus_progress`, blessed on the tip and again with the rule switched off): no count file changes on either.
+
+**Census** (fix round, same probe, 3400 cases): 18 better than main (U15 bar 400, plain 8/8, mirrored 8/8, tilt 2/8), 0 worse, 6 differently refused (U15 bar 400 tilt: main `NonManifold{Edge}`, tip `CornerJoin(Defect(Build))`, as the first cut; PF4239), every other case the same outcome and volume.
+
+retries: none. slow-downs: none. sampled: none. solidcore bugs: none new. pin-shape: none.
 ## PF4237 as built (12-06, area-flat-corner-harden-1): flat_corner read hardening
 
 Two hardenings of the narrow-flat corner read (`scx-blend` `src/flat_corner.rs`), from the

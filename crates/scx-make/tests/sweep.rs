@@ -3973,6 +3973,61 @@ fn a_bend_run_swept_by_a_wide_triangle_leaves_its_corner_sliver_out() {
     }
 }
 
+/// PF4202: the triangle by sides, `[-w, 0], [w, 0], [0, 1.5]`, w = 400, round the D on
+/// unequal legs 1 and 5 (U15). Where the long leg's slanted side crosses the short leg's end
+/// plane, the crossing leaves the short leg's base at the base corner's 0.00375 rad, 4.7e-6
+/// off it (under the resolution) at the vertex 1.3e-3 along. The union of the parts read
+/// that crossing's first piece as the base edge: the edge then bounded the end plane, the
+/// base twice and the long leg's side, which leaves it in the base's own direction, and
+/// the radial order tied (`NonManifold`, 8 of 8 starts forward in place and mirrored; the
+/// reversed runs built). Kept as the section it is: each start both ways, at the piece and
+/// from its middle, in place and mirrored across x = 0, exact against
+/// [`swept_triangle_volume`], one solid, Full-clean from the first piece.
+#[test]
+fn a_bend_run_on_unequal_legs_swept_by_a_wide_triangle_keeps_its_end_plane_crossing() {
+    let w = 400.0;
+    let mut d = d_with_legs(1.0, &[]);
+    d[2] = line(p3(4.0, 0.0, 0.0), p3(4.0, 0.0, -5.0));
+    d[3] = line(p3(4.0, 0.0, -5.0), p3(0.0, 0.0, -1.0));
+    let lines: Vec<([f64; 2], [f64; 2])> = d
+        .iter()
+        .filter_map(|p| match *p {
+            Piece::Line { from, to } => Some(([from.x, from.z], [to.x, to.z])),
+            _ => None,
+        })
+        .collect();
+    let want = swept_triangle_volume(&lines, 2.0 * (2.0_f64).sqrt(), w);
+    let triangle = region(&[polygon(&[[-w, 0.0], [w, 0.0], [0.0, 1.5]])]);
+    for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+        for k in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(k);
+            let middle = from_middle(&pieces);
+            for (start, ps) in [
+                ("at", pieces.clone()),
+                ("mid", middle.clone()),
+                ("at, mirrored", mirrored(&pieces)),
+                ("mid, mirrored", mirrored(&middle)),
+            ] {
+                let what = format!("bar {w}, {way}, {start} piece {k}");
+                let m = sweep(
+                    &triangle,
+                    &at_start(&ps),
+                    &path(&ps),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_volume(&m.body, want, &what);
+                assert_eq!(m.body.shells().len(), 2, "{what}");
+                if k == 0 {
+                    assert_full(&m.body, &what);
+                }
+            }
+        }
+    }
+}
+
 /// `pieces` mirrored across the plane x = 0 (an arc's axis reversed with it, so it turns
 /// the mirrored way).
 fn mirrored(pieces: &[Piece]) -> Vec<Piece> {
