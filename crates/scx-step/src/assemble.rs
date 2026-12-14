@@ -2208,10 +2208,15 @@ impl<'a> Assembler<'a> {
 
     /// A sheet's edge that more than two face uses share (sheets standing on one edge): no
     /// material lies on either side of any of its faces, so there are no wedges to pair
-    /// across. The first two uses, in face order, keep the edge and every further use runs on
-    /// a copy of its own, the same curve over the same interval between the same vertices, so
-    /// the sheet is one open body whose extra uses are boundary edges (the pin's
-    /// `split_touching` in solidcore-convert's record, row PF3094). Each such edge is noted
+    /// across. Two uses keep the edge and every further use runs on a copy of its own, the
+    /// same curve over the same interval between the same vertices, so the sheet is one open
+    /// body whose extra uses are boundary edges (the pin's `split_touching` in
+    /// solidcore-convert's record, row PF3094). The kept two are the first use in face order
+    /// and the first later use that runs the other way about its face's normal, else the
+    /// second use (row PF3604): the pin keeps the first two in face order, which is the same
+    /// pair wherever those run opposite, but a same-sense pair is a join [`Self::orient`]
+    /// must turn a face for, and on some face orders those turns close an odd cycle and the
+    /// sheet is refused, not orientable. Each such edge is noted
     /// ([`Note::SheetEdgeCopied`]). An edge whose file wrote copies of it ([`Self::add_edge`])
     /// keeps the copies' own reading.
     fn sheet_copies(&mut self) -> Result<()> {
@@ -2266,7 +2271,28 @@ impl<'a> Assembler<'a> {
                 edge.ends,
                 edge.owed,
             );
-            for &(fi, li, p) in at.iter().skip(2) {
+            // The first use keeps the edge, with the first later use running the other way
+            // about its face's normal, else the second use (row PF3604).
+            let sense_at = |&(fi, li, p): &(usize, usize, usize)| {
+                self.faces
+                    .get(fi)
+                    .and_then(|f| f.loops.get(li))
+                    .and_then(|l| l.get(p))
+                    .map(|u| u.1)
+            };
+            let first = at.first().and_then(sense_at);
+            let partner = at
+                .iter()
+                .skip(1)
+                .position(|u| sense_at(u).is_some_and(|s| Some(s) != first))
+                .map_or(1, |k| k + 1);
+            let moved: Vec<(usize, usize, usize)> = at
+                .iter()
+                .enumerate()
+                .filter(|&(k, _)| k != 0 && k != partner)
+                .map(|(_, &u)| u)
+                .collect();
+            for (fi, li, p) in moved {
                 let copy = self.draft.add_edge(EdgeGeom::new(
                     EdgeShape::Curve {
                         curve: curve.clone(),

@@ -4791,3 +4791,161 @@ fn a_2d_context_beside_the_3d_one_does_not_hide_its_units() {
     full_clean(&b);
     near(sheet_area(&b), 31.5);
 }
+
+/// A fin standing on a floor split along its foot and a back wall split along its back edge,
+/// with a front skirt joining the floor's halves, every face oriented consistently: the
+/// floor's and the wall's split lines each have three uses. The kept two at each are the
+/// first use and the first later one running the other way, so every one of the 720 face
+/// orders builds one sheet of six faces, 19 edges and area 4 (row PF3604). Keeping the first two in face order (the pin's
+/// rule) refused the order F, B2, W1, B1, W2, Fr as not orientable: F and B2 run the same
+/// way at the floor line, and the turns round B2, Fr, B1, W1, F close an odd cycle.
+#[test]
+fn every_face_order_of_a_fin_on_split_sheets_builds_one_sheet() {
+    let polys: [&[V]; 6] = [
+        // 0 B1, 1 B2: the floor's halves, facing +z.
+        &[
+            [0.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [0.5, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ],
+        &[
+            [0.5, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.5, 1.0, 0.0],
+        ],
+        // 2 W1, 3 W2: the back wall's halves, facing -y.
+        &[
+            [0.0, 1.0, 0.0],
+            [0.5, 1.0, 0.0],
+            [0.5, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ],
+        &[
+            [0.5, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [0.5, 1.0, 1.0],
+        ],
+        // 4 F: the fin on both split lines.
+        &[
+            [0.5, 1.0, 1.0],
+            [0.5, 1.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [0.5, 0.0, 1.0],
+        ],
+        // 5 Fr: the front skirt below the floor.
+        &[
+            [1.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, -1.0],
+        ],
+    ];
+    let fin = |order: &[usize]| {
+        let mut w = W::default();
+        // Corners in tenths, so equal points are one key.
+        let key = |p: V| p.map(|c| (c * 10.0).round() as i64);
+        let mut verts = std::collections::BTreeMap::new();
+        let mut edges = std::collections::BTreeMap::new();
+        let mut faces = Vec::new();
+        for &i in order {
+            let poly = polys[i];
+            let mut oes = Vec::new();
+            for k in 0..poly.len() {
+                let (a, c) = (poly[k], poly[(k + 1) % poly.len()]);
+                let va = *verts.entry(key(a)).or_insert_with(|| w.vertex(a));
+                let vc = *verts.entry(key(c)).or_insert_with(|| w.vertex(c));
+                let (ka, kc) = (key(a), key(c));
+                let (e, start) = *edges
+                    .entry((ka.min(kc), ka.max(kc)))
+                    .or_insert_with(|| (w.line_edge((va, a), (vc, c), true), ka));
+                oes.push(w.oe(e, start == ka));
+            }
+            let bound = w.bound(&oes, true, true);
+            // Newell's normal.
+            let mut n = [0.0f64; 3];
+            for k in 0..poly.len() {
+                let (p, q) = (poly[k], poly[(k + 1) % poly.len()]);
+                n[0] += (p[1] - q[1]) * (p[2] + q[2]);
+                n[1] += (p[2] - q[2]) * (p[0] + q[0]);
+                n[2] += (p[0] - q[0]) * (p[1] + q[1]);
+            }
+            let x = sub3(poly[1], poly[0]);
+            let unit = |v: V| {
+                let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                v.map(|c| c / l)
+            };
+            let plane = w.plane(poly[0], unit(n), unit(x));
+            faces.push(w.face(&[bound], plane, true));
+        }
+        let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        try_built(&w.file(&[model]))
+    };
+    // Every permutation of the six faces (Heap's algorithm).
+    let mut order = [0usize, 1, 2, 3, 4, 5];
+    let mut c = [0usize; 6];
+    let mut seen = 0;
+    let mut look = |order: &[usize]| {
+        let b = fin(order).unwrap_or_else(|e| panic!("order {order:?}: {e} ({})", e.name()));
+        assert_eq!(b.kind, SolidOrSheet::Sheet, "order {order:?}");
+        assert_eq!(counts(&b)[2..], [6, 19, 12], "order {order:?}");
+        assert_eq!(
+            b.notes
+                .iter()
+                .filter(|n| matches!(n, Note::SheetEdgeCopied { uses: 3, .. }))
+                .count(),
+            2,
+            "order {order:?}: {:?}",
+            b.notes
+        );
+        assert!(b.findings.undecided.is_empty(), "order {order:?}");
+        near(sheet_area(&b), 4.0);
+        // The defects are the non-manifold meeting itself, named: the two kept joins and
+        // their copies lie within the coincidence, and one to three vertices where the
+        // sheets meet are not manifold, by which uses keep each edge (no geometric pair is
+        // right: no material lies on either side).
+        let mut kinds: Vec<String> = b
+            .findings
+            .list
+            .iter()
+            .map(|f| {
+                let d = format!("{f:?}");
+                d.split(|c: char| !c.is_alphanumeric())
+                    .next()
+                    .unwrap_or("")
+                    .to_owned()
+            })
+            .collect();
+        kinds.sort();
+        let vertices = kinds.iter().filter(|k| *k == "VertexNotManifold").count();
+        assert!((1..=3).contains(&vertices), "order {order:?}: {kinds:?}");
+        assert_eq!(
+            kinds.len() - vertices,
+            kinds
+                .iter()
+                .filter(|k| *k == "EdgesWithinCoincidence")
+                .count(),
+            "order {order:?}: {kinds:?}"
+        );
+        assert_eq!(kinds.len() - vertices, 2, "order {order:?}: {kinds:?}");
+        seen += 1;
+    };
+    look(&order);
+    let mut i = 0;
+    while i < 6 {
+        if c[i] < i {
+            order.swap(if i % 2 == 0 { 0 } else { c[i] }, i);
+            look(&order);
+            c[i] += 1;
+            i = 0;
+        } else {
+            c[i] = 0;
+            i += 1;
+        }
+    }
+    assert_eq!(seen, 720);
+}
