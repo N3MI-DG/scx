@@ -114115,6 +114115,48 @@ PF4069 (checked at the coordinator's ask): the PF3866 body under `Defer` at chor
 0.0085/16 (scx's `tess_corner_patches` ladder) meshes every face in 0.05-0.5 s, identically on main and branch
 (25932 and 208446 triangles at the k4 rungs). The fix neither touches that case nor reproduces SolidCraft's
 failure: their ladder's chords or build differ, and PF4069 stays open.
+## PF4046 slice 1 as built (12-14, kink-end-1): a kinked wall past a round's arc end
+
+**Case.** An L plate (top 2) with a concave R10 arc from J1 (20,10) to J2 (10,20), round r on the arc's top
+edge, the wall past J1 turned by eps. scx built some eps silently invalid (a 2.1 degree corner on the run-on
+cut's rib at eps 4e-4) and refused others.
+
+**The step, and the truth on each side.** run_on_leaves now reads half the accuracy (2.5e-6), not the pin's
+zone. A wall turned out of the part leaves a fin inside the arc's circle about 5 eps^2 deep. Up to eps 7.07e-4
+the fin is within that and the round runs on past J1, taking the fin with it: removed = quarter + p0 +
+past(eps) + r fin(eps), faces +1. Past it the round is capped at J1 and the fin kept: removed = quarter + p0,
+faces +2. Both are the closed form for what was built. The zone made the run-on rib refuse (RibNeedsGeneral)
+for eps 1e-3..1.41e-3. At the full accuracy, r 1 refused at 9e-4: the cut's chord stands off by the fin's
+depth plus sag. The pin reads the zone and its run-on refuses there (TrimLeaks, 1e-4..1e-3 at r 0.3 and
+1e-5..1e-3 at r 1).
+
+**(B) fix: the rib's tangent-end close (rib_march::close).** A straight closing chord turned off the march's
+tangent by up to CLOSE_TURN, leaving a polyline corner past Full's one degree. Where the chord holds and its
+corner is past TURN, the quadratic arc leaving along the tangent is taken instead, in pieces each turning
+under TURN. A one-piece close whose chord fails is still declined, so the march steps on as before. Taking the
+arc there instead changed the round surfaces of torus_corner and the oval-notch mitre, which then refused
+Uncertified. Where the march would refuse (STEPS, or the last Bound close failing), it cuts back to the
+newest of up to 4 closes it passed over (turn in (TURN, CLOSE_TURN)) whose arc holds, and closes by that arc.
+This is declared as part of RD53's last close (Owed::ScxRetry, rib.retried).
+
+**runs_on_past.** Like the pin (`blend_runs_out_past_vertex` passes `&[]` to continuing_edges), it does not
+skip an edge of an earlier pass's round. This is recorded in a comment; no test.
+
+- Tests: tests/kinked_wall_past_arc.rs. `the_truths_hold_the_pin_s_answers` (r0.3 0.3459830451 / 0.3257011233,
+  r1 4.2793548578 / 3.8628045066). `a_wall_kinked_in_runs_on` (-1e-6 both radii; r1 -4e-4, -1e-3, -1e-2;
+  both -3e-3, -5e-2, where the pin refuses). `a_wall_kinked_out_runs_on_within_half_the_accuracy_and_is_cut_past_it`
+  (run-on 1e-6..7e-4, cut 7.2e-4..5e-2, both radii). All are Full clean and within 1e-8 of the truth. No
+  test removed. scx-blend whole program 2443/2443 on the branch.
+- Still owed: PF4051 (r0.3 eps -1e-5..-1e-2: scx-ssi general certify keeps a loose Krawczyk bound past
+  NODE_DEPTH, then the dense-cubic fallback's knots turn past 1 degree). PF4052 (r1 eps -1e-5, -1e-4:
+  shape-check test 14's tolerance is size over domain length, so it depends on the parametrisation; splitting
+  the rib at the bend only helps with each piece reparametrised).
+- retries: the arc rescue extends RD53's last close (declared, Owed::ScxRetry). It runs only where the march
+  would refuse, so a rib that closed before is unchanged. slow-downs: a bowed close costs about 2*corner/TURN
+  nearest-point pairs (about 3-13), only where the chord holds with a corner past 0.9 degree; the rescue
+  costs up to 4 arc tries on the refusal path. Not measured in instructions (WIP hand-back). Pin op-alone,
+  r1, release instructions:u: eps 4e-4 4.25G (refuses), 7e-4 4.26G (refuses), 3e-3 5.39G.
+  sampled: none. pin-shape: none. solidcore bugs: none.
 
 ## PF3552 as built (12-14, seam-fins-1): the four-fin unions are D5 bodies, and the seam does not change them
 

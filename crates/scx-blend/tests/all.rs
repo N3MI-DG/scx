@@ -120,6 +120,7 @@ mod join_across_edges;
 mod join_setback;
 mod keep_edge;
 mod keep_features;
+mod kinked_wall_past_arc;
 mod knife_chamfer;
 mod knife_edge;
 mod knife_tip_loop;

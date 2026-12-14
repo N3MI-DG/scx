@@ -1460,10 +1460,36 @@ fn close(
         at: [a, b],
     };
     let n = match pieces {
-        Pieces::One => 1,
+        Pieces::One | Pieces::Arc => 1,
         Pieces::Bound { left } => close_pieces(pair, cur, &end, left)?,
     };
-    close_in(pair, cur, &end, n)
+    // The close leaves `cur` along the march's tangent (row PF4046): a straight chord turns
+    // from the last step by as much as it stands off `t`, up to [`CLOSE_TURN`], a corner of
+    // the polyline past Full's one degree (a kinked wall's run-on cut, 2.1 degrees at eps
+    // 4e-4). Where that corner is past a step's [`TURN`], the arc that leaves along `t` is
+    // taken instead: it turns by twice the corner over its length, cut into pieces each
+    // turning less than [`TURN`]. A smaller corner, or an arc that strays off a surface,
+    // keeps the chord. A one-piece close the chord does not hold is declined as before, so
+    // the march steps on and closes from nearer; the arc stands in for a failed chord in the
+    // march's last close ([`Pieces::Bound`]) and where the march would otherwise refuse
+    // ([`Pieces::Arc`]).
+    let straight = match pieces {
+        Pieces::Arc => None,
+        _ => close_in(pair, cur, &end, n, None),
+    };
+    let corner = turn_of(cur, last, t);
+    if corner > TURN && (straight.is_some() || !matches!(pieces, Pieces::One)) {
+        // `2 corner / TURN` is finite and above one here; the cast saturates
+        let bent = (2.0 * corner / TURN).ceil() as usize;
+        let room = match pieces {
+            Pieces::One | Pieces::Arc => true,
+            Pieces::Bound { left } => u64::try_from(bent.max(n)).is_ok_and(|k| k <= left),
+        };
+        if room && let Some(run) = close_in(pair, cur, &end, bent.max(n), Some(t)) {
+            return Some(run);
+        }
+    }
+    straight
 }
 
 /// The angle between the march's tangent `t` at `cur` and the chord from `cur` to `last`.
@@ -1480,6 +1506,9 @@ enum Pieces {
     /// As many as [`close_pieces`]'s sag bound asks, at most `left`: the march's steps left
     /// ([`STEPS`] less the rib's states).
     Bound { left: u64 },
+    /// The arc alone, never the chord: a close the march passed over, taken where it would
+    /// otherwise refuse ([`march`]).
+    Arc,
 }
 
 /// The pieces a closing chord from `cur` to `end` needs, from its sag bound: a pcurve's
@@ -1511,15 +1540,29 @@ fn close_pieces(pair: &Pair<'_>, cur: &State, end: &State, left: u64) -> Option<
 /// sag off them is what the pieces cut down), and each
 /// piece's pcurves' straight runs map within the tolerance of its own chord at [`PARTS`]
 /// parts, with [`ROOM`].
-fn close_in(pair: &Pair<'_>, cur: &State, end: &State, n: usize) -> Option<Vec<(State, f64)>> {
+///
+/// With `along`, the pieces run on the quadratic arc from `cur` along that unit tangent to
+/// `end` (its middle pole half the chord's length out along it) rather than on the chord.
+fn close_in(
+    pair: &Pair<'_>,
+    cur: &State,
+    end: &State,
+    n: usize,
+    along: Option<Vec3>,
+) -> Option<Vec<(State, f64)>> {
     let c = end.p - cur.p;
+    let pole = along.map(|t| cur.p + t * (0.5 * c.length()));
+    let at = |f: f64| match pole {
+        Some(m) => cur.p.lerp(m, f).lerp(m.lerp(end.p, f), f),
+        None => cur.p + c * f,
+    };
     let mut out: Vec<(State, f64)> = Vec::with_capacity(n);
     let mut prev = *cur;
     for i in 1..=n {
         let (next, mut gap) = if i == n {
             (*end, 0.0)
         } else {
-            let x = cur.p + c * (i as f64 / n as f64);
+            let x = at(i as f64 / n as f64);
             let (ua, a) = pair.nearest(0, prev.uv[0], x)?;
             let (ub, b) = pair.nearest(1, prev.uv[1], x)?;
             let apart = (a.p - b.p).length();
@@ -1578,6 +1621,9 @@ fn march(
         retried: None,
     };
     let mut run = 0.0;
+    // the closes the march passed over, newest last: where it would refuse, it closes by the
+    // arc from the nearest of them that holds ([`Pieces::Arc`], row PF4046)
+    let mut passed: Vec<Passed> = Vec::new();
     // the last chord's direction, for [`CHORD_COS`]
     let mut was: Option<Vec3> = None;
     let bends = |was: Option<Vec3>, a: Point3, b: Point3| {
@@ -1590,7 +1636,7 @@ fn march(
         budget.charge(1)?;
         stop.check()?;
         if rib.states.len() as u64 > STEPS || run > LONG * len {
-            return Err(Miss::Declined);
+            return arc_rescue(pair, rib, &passed, &last, budget);
         }
         let to_end = last.p - cur.p;
         if tangent && to_end.length() <= 1.5 * h {
@@ -1598,6 +1644,7 @@ fn march(
                 rib.close_with(cur, run);
                 break;
             }
+            pass_over(&mut passed, &rib, cur, &last, t);
             // a tangent end is often where two branches of the cut cross: step short of
             // it so the march does not jump the crossing, and close from nearer
             if to_end.dot(t) > 0.0 {
@@ -1672,6 +1719,9 @@ fn march(
                 rib.retried = Some(turn_of(&cur, &last, t));
                 break;
             }
+            if near {
+                pass_over(&mut passed, &rib, cur, &last, t);
+            }
             h *= 0.5;
             if h.is_nan() || h <= tol {
                 let left = STEPS.saturating_sub(rib.states.len() as u64);
@@ -1682,11 +1732,69 @@ fn march(
                     rib.retried = Some(turn_of(&cur, &last, t));
                     break;
                 }
-                return Err(Miss::Declined);
+                return arc_rescue(pair, rib, &passed, &last, budget);
             }
         }
     }
     Ok(rib)
+}
+
+/// A one-piece close toward a tangent end the march passed over where its chord did not
+/// hold: the rib's states and largest distance there, and the march's place and tangent.
+#[derive(Debug, Clone, Copy)]
+struct Passed {
+    states: usize,
+    gap: f64,
+    cur: State,
+    t: Vec3,
+}
+
+/// The most closes [`march`] keeps passed over: the newest, nearest the end.
+const PASSED: usize = 4;
+
+/// Keeps the close from `cur` the march passes over, if its chord turns off `t` past
+/// [`TURN`] and within [`CLOSE_TURN`] (only such a close can be taken as an arc, [`close`]).
+fn pass_over(passed: &mut Vec<Passed>, rib: &Rib, cur: State, last: &State, t: Vec3) {
+    let turn = turn_of(&cur, last, t);
+    if !(turn > TURN && turn < CLOSE_TURN) {
+        return;
+    }
+    if passed.len() == PASSED {
+        passed.remove(0);
+    }
+    passed.push(Passed {
+        states: rib.states.len(),
+        gap: rib.gap,
+        cur,
+        t,
+    });
+}
+
+/// Where the march toward a tangent end would refuse, the rib cut back to the nearest close
+/// it passed over whose arc holds ([`Pieces::Arc`]), closed by that arc, else refused.
+/// Retry, declared (RD53's last close, [`Owed::ScxRetry`] on the rib, row PF4046): the arc
+/// is the close the march declined while its chord did not hold, taken only where the march
+/// finds no other; a march that closes is unchanged.
+fn arc_rescue(
+    pair: &Pair<'_>,
+    mut rib: Rib,
+    passed: &[Passed],
+    last: &State,
+    budget: &mut Budget,
+) -> Result<Rib, Miss> {
+    for p in passed.iter().rev() {
+        if let Some(run) = close(pair, &p.cur, last, p.t, Pieces::Arc) {
+            // each piece is charged as the step it stands for
+            budget.charge(run.len() as u64)?;
+            rib.states.truncate(p.states);
+            rib.middles.truncate(p.states.saturating_sub(1));
+            rib.gap = p.gap;
+            rib.close_with(p.cur, run);
+            rib.retried = Some(turn_of(&p.cur, last, p.t));
+            return Ok(rib);
+        }
+    }
+    Err(Miss::Declined)
 }
 
 /// The middles of a step whose pcurves run straight ([`close`]).
