@@ -905,7 +905,7 @@ place leaves that table in the change that does.
 ### `UvGridStart`
 
 - Proof owed: the grid is a sample of starts, so a point within the reach that no start leads to is not ruled out (the triangle is given up where the search finds none), and the point taken is a local closest point, not proved the closest; a certified foot (a subdivided distance bound over the net) would decide up front.
-- Pin method: `solidcore::eval::plan::uv::project_with` (`solidcore-kernel/src/eval/plan/uv.rs:299`)
+- Pin method: `solidcore_nurbs::plan::uv::project_with` (`solidcore-kernel/src/eval/plan/uv.rs:299`)
 - Sites: 1: `scx-tess/src/face.rs (plan_all)`
 - Cases: none
 
