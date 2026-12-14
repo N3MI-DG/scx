@@ -120222,3 +120222,75 @@ The pin cannot read scx records, so its op cost on these operands is not measure
 - retries: none. slow-downs: boolean +0.016% on the repro (measured); the added pass runs only for points PF4150 records on. sampled: none. pin-shape: none. solidcore bugs: none.
 - Other checks: scx-boolean 1384 tests pass; clippy scx-boolean scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
 
+
+## PF3850 as built (12-06, area-bent-zone-1): bends past the axis beyond the pin's band, by sides as the pin
+
+**Case.** stretch-band-review-1's grid (the 6-wide square reaching `e` past or short of the
+axis of bends of radius 2 and 1000, turning 0.05 to 3.1 rad between two stretches, and round
+closed paths: the rounded square from a side's start and from halfway round a bend, a whole
+turn, a path with corners, a U and a bend before a corner), 408 cases, run through the pin
+(SolidCraft's `sweep`, then `check_kept`, volume against the truth) and through scx (Full,
+testkit, volume against the truth).
+
+**Pin first.** The pin builds 275 cases check-clean. It fails 133 (108 refused, 25 failed by
+its check). Every case of the row as filed fails in the pin too (2.2 to 2.9 rad at `e`
+1.2e-5; radius 1000 at 0.7 and 1 rad; radius 2 at 0.3 rad `Turn` and 0.5 rad
+`EdgeTooShort`): beyond the pin, filed as PF4277 (X), 17 cases still bad in scx, the list in
+the builder's notes.
+
+**Cause.** Three gaps where the pin builds right and scx refused (`TightArc`):
+- Radius 1000, 2.7 to 3.1 rad, `e` 2e-5 to 1.3e-4 (within the pin's band 1.41e-4). The walls
+  kept the pin's band past the axis and turned the vertex in place; near a half turn the
+  walls' meeting `e tan(theta / 2)` runs further than `turns`' spread test allows
+  (`4 e sin(theta / 2) + zone`), so `turns` refused. The pin takes every bend reached past its
+  axis by sides (`bends_reached`, `> radius + 1e-9 (1 + radius)`).
+- Closed paths with no corner, radius 2, `e` 5e-5 and 1e-4 (past the pin's band 1.41e-5): the
+  square is not mirrored about the path, so `bent::takes` (sweep-review-4 FIX 1-2) left
+  it to the walls, which refused it past their band. The rounded square from halfway round a
+  bend (a bend at each side of the start) and a whole turn were left to the walls too.
+- `bent::reached` read a closed path's bends as an open path's (`capped(.., false, ..)`): the
+  last bend took an end's band, the zone, so a mirrored section 1.2e-5 past swept that bend
+  by sides while the walls turned the others in place, and the union failed (`CornerJoin`,
+  `LooseSection`) once the mirror gate was lifted.
+
+**Change** (`scx-make` `sweep::walls::band`, `sweep::bent`).
+- `band`, `Cap::Walls`: past the axis the band is the reach where `turns`' spread test stops
+  passing, `zone / (tan(theta / 2) - 4 sin(theta / 2))`, when that is positive (past about
+  2.64 rad), never under the zone nor over the pin's band; beyond it the bend sweeps by sides.
+- `bent::takes`, closed paths: no corner, a smooth close and no hole; any section. Round a
+  path with no corner each side turned sweeps what the whole section turned sweeps there, so
+  the sides and stretches are the swept point set. Paths with corners stay mirrored-only in
+  `cornered` (sweep-review-4 FIX 1-2's failures were all there). A bend split by the start
+  is taken (its halves' sides meet face to face across the start, as `swept_run` joins its
+  lead to the last group); a whole turn is its two sides, each turned whole (`Turn::Full`), as
+  `swept_run` revolves by `turn.min(TAU)`.
+- `bent::reached` takes `closed` and reads the bends with walls at both ends, as the walls do.
+
+**Results.** 28 cases moved from refusal to Full and testkit clean, each within the records'
+bound of the truth; the 23 the pin builds equal its volume (1e-12; radius 1000 2.3e-10, the
+pin alike). Five of them the pin fails (radius 1000 at 2.7 rad `e` 2e-5 and 3e-5, 2.9 rad
+`e` 2e-5, 3.1 rad 1.2e-5; radius 2 at 3.1 rad 1.2e-5). Two beyond-pin refusals changed kind (`TightArc` to
+`CornerJoin`: open 2.9 rad `e` 1.2e-5, radius 2 and 1000). No case clean on main changed.
+Left, where the pin builds right: paths with corners past the band (PF4274), 3.1 rad with
+`|e|` under the zone (PF4275), radius 2 at 0.3 / 0.5 rad with testkit `UvGap` /
+`VertexOffEdge` (PF4276). The by-sides near-half-turn bend warns its one `Closed` record on
+three faces, as on main (PF4278).
+
+Tests: `sweep::a_closed_path_past_its_bends_axes_beyond_the_pins_band_sweeps_by_sides`,
+`sweep::a_bend_near_a_half_turn_past_the_spread_test_sweeps_by_sides`.
+
+Mapping: SolidCraft `kernel-solidcore` `smlib_sweeps::swept_run` (closed, any section,
+lead to the last group, `turn.min(TAU)`) -> `scx_make::sweep::bent::{takes, plain, sides}`;
+`smlib_sweeps::bends_reached` -> `scx_make::sweep::bent::reached` (closed caps) with
+`scx_make::sweep::walls::band` (past band). These are SolidCraft functions: no
+`pin_fn_ledger.tsv` row (the ledger lists solidcore's).
+
+Costs (instructions:u, op only, best of 3, one pinned core, release build; main / fix / pin):
+open r1000 2.9 rad `e` 1e-4 0.11M (refused) / 63.9M / 2505M; rounded square r2 `e` 1e-4
+0.14M (refused) / 269M / 4950M; the same from mid-bend 0.16M (refused) / 296M / 8397M; whole
+turn r2 `e` 1e-4 0.10M (refused) / 8.4M / 3137M. Unchanged routes: open r2 quarter `e` 5e-5
+66.56M / 66.55M / 2156M; rounded square r2 `e` 1.2e-5 4.53M / 4.55M / 524M; open r1000
+quarter `e` 5e-5 1.60M / 1.60M / 2163M.
+
+retries: none. slow-downs: none (moved cases were refusals; unchanged routes within 0.4%).
+sampled: none. pin-shape: none. solidcore bugs: none new.
