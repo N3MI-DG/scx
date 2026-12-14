@@ -86,7 +86,7 @@ impl Jet {
         }
     }
 
-    fn is_finite(&self) -> bool {
+    pub(crate) fn is_finite(&self) -> bool {
         [self.p, self.su, self.sv, self.suu, self.suv, self.svv]
             .iter()
             .all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite())

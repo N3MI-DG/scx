@@ -63,10 +63,10 @@
 //! body has room for: a face's surface collapsing (a cylinder's radius) names that face and its
 //! radius less two zones, a wall that builds (a cavity within half the zone of its axis is gone
 //! and one within the zone is not built, so the radius itself and anything within a zone of it
-//! do not build; row PF3061, `room`); a fold's is the wall at or past which it folds, an upper
-//! bound on any wall that builds (the pin's sampled search, `Owed::FoldWall`); a convex body of
-//! planes whose offsets miss each other gives the reach's overshoot. A wall under a fold's room
-//! can still be refused where the face's continuation the meets need is undefined at it:
+//! do not build; row PF3061, `room`); a fold's is the largest wall the fold check proves
+//! clear, to within the approximation tolerance, a wall that builds as far as folding goes
+//! (the pin's `certify_regular` sizing); a convex body of planes whose offsets miss each other
+//! gives the reach's overshoot. A wall under a fold's room can still be refused where the face's continuation the meets need is undefined at it:
 //! [`OffsetError::ContinuationUndefined`], naming the face and the wall. A rod whose wall
 //! leaves its cavity a diameter under the zone has no cavity at the resolution: it is gone, the
 //! body returned with a warning on each open face, or on the rod's wall where none is open (row
@@ -201,7 +201,9 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///   zone to two zones, not built);
 ///   [`OffsetError::NoSolid`] when the cavity vanishes where the room is not measured (a
 ///   body that is not convex, or one read in a plane whose faces are not all planes: a
-///   prism with an arc in its section, PF1699); [`OffsetError::VoidsTouch`] with no face
+///   prism with an arc in its section, PF1699) and no thinner wall is proved to build, else
+///   [`OffsetError::WallTooThin`] with the largest one that is ([`no_room`]);
+///   [`OffsetError::VoidsTouch`] with no face
 ///   open, where a dome's inset ball would touch the main cavity at one point
 ///   ([`crate::thin`]);
 /// - [`OffsetError::Unsupported`]: [`ShellWhy`], and every refusal of [`offset_faces`](crate::offset_faces)
@@ -220,7 +222,86 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// after `Clearance::Holes`), taken here only where a seam may cause the refusal; a shell it
 /// builds owes [`Owed::PinRetry`], recorded on the result (RD51, PF1259). A shell built by a
 /// route taken after the faces' offset refused owes [`Owed::ScxRetry`] (RD54, PF1221).
+///
+/// An inward shell refused [`OffsetError::NoSolid`] (its cavity vanishes where the room is not
+/// measured) is refused [`OffsetError::WallTooThin`] instead where a thinner wall is proved to
+/// build, naming the largest such wall [`no_room`] finds.
 pub fn shell(
+    body: &Brep,
+    open: &[FaceId],
+    thickness: Length,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
+    match shell_at(body, open, thickness, join, cx) {
+        Err(OffsetError::NoSolid) if thickness.mm() < 0.0 => {
+            Err(no_room(body, open, thickness, join, cx)?)
+        }
+        made => made,
+    }
+}
+
+/// An inward shell's refusal where its cavity vanishes and the route measured no room
+/// ([`OffsetError::NoSolid`]), naming a wall proved to leave room (the pin's `NoRoom` sizing,
+/// `room_sizing::largest_wall_with_room`): no quantity of the refused build bounds the walls
+/// that would build (the cavity is another region at each wall), so the room is found as a
+/// fold's is ([`scx_surface::MAX_WALL_PROBES`]), by bisection of `(0, |thickness|)` to the
+/// zone, each probe the whole shell built again at that wall ([`shell_at`], which never
+/// sizes). A probe that builds proves room and raises the lower end; one refused because the
+/// wall does not fit ([`OffsetError::NoSolid`], [`OffsetError::WallTooThin`],
+/// [`OffsetError::Collapses`]) lowers the upper end; any other refusal, or the budget, ends the
+/// bisection, and a cancellation is returned. [`OffsetError::WallTooThin`] with the largest
+/// wall built, or [`OffsetError::NoSolid`] where none was. Room is not proved monotone in the
+/// wall (each edge is mitred, the cavity is no erosion by a ball), so a larger wall may fit.
+/// What the probes noted owing is dropped with their bodies.
+///
+/// # Errors
+///
+/// A probe's cancellation.
+// perf: refusal path only, at most MAX_WALL_PROBES shells.
+fn no_room(
+    body: &Brep,
+    open: &[FaceId],
+    thickness: Length,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<OffsetError, OffsetError> {
+    let asked = thickness.mm().abs();
+    let width = body.resolution().zone().mm();
+    let mark = cx.scratch.owed_mark();
+    let (mut lo, mut hi) = (None::<f64>, asked);
+    for _ in 0..scx_surface::MAX_WALL_PROBES {
+        let low = lo.unwrap_or(0.0);
+        let mid = low + 0.5 * (hi - low);
+        if hi - low <= width || !(low < mid && mid < hi) {
+            break;
+        }
+        match shell_at(body, open, Length::from_mm(-mid), join, cx) {
+            Ok(_) => lo = Some(mid),
+            Err(
+                OffsetError::NoSolid
+                | OffsetError::WallTooThin { .. }
+                | OffsetError::Collapses { .. },
+            ) => hi = mid,
+            Err(e) if e.kind() == ErrorKind::Cancelled => {
+                let _ = cx.scratch.take_owed(mark);
+                return Err(e);
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = cx.scratch.take_owed(mark);
+    Ok(
+        lo.map_or(OffsetError::NoSolid, |w| OffsetError::WallTooThin {
+            face: None,
+            room: Length::from_mm(w),
+            asked: Length::from_mm(asked),
+        }),
+    )
+}
+
+/// [`shell`] at `thickness`, its `NoSolid` refusal not sized.
+fn shell_at(
     body: &Brep,
     open: &[FaceId],
     thickness: Length,
@@ -260,7 +341,7 @@ pub fn shell(
             .copied()
             .filter(|&f| whole.face(f).is_some())
             .collect();
-        let done = shell(&whole, &left, thickness, join, cx)?;
+        let done = shell_at(&whole, &left, thickness, join, cx)?;
         let changes = joined.then(done.changes, &done.body, |o| o);
         return Ok(Done::new(done.body, changes, done.report));
     }
@@ -1101,7 +1182,7 @@ pub(crate) const fn collapses(e: &OffsetError) -> bool {
 ///
 /// A face's collapse names the distance `at` where its collapsing size (a radius, a tube's,
 /// a round's, a radius of curvature) reaches zero, and the room is [`room`] of it; a fold's
-/// room is `at` itself, unshifted (an upper bound, PF3342).
+/// room is `at` itself, the largest wall its fold check proves clear.
 pub(crate) fn wall(e: OffsetError, thickness: Length, body: &Brep) -> OffsetError {
     let asked = Length::from_mm(thickness.mm().abs());
     match e {
@@ -1115,8 +1196,8 @@ pub(crate) fn wall(e: OffsetError, thickness: Length, body: &Brep) -> OffsetErro
             cause: OffsetSurfaceError::Collapses { part, at, .. },
         }) => OffsetError::WallTooThin {
             face: Some(face),
-            // A fold's room is the wall at which it folds, an upper bound (PF3342, sampled);
-            // a collapse's is a wall that builds, `at` less two zones (PF3061).
+            // A fold's room is the largest wall proved clear of folds; a collapse's is a wall
+            // that builds, `at` less two zones (PF3061).
             room: if matches!(part, Part::Fold { .. }) {
                 Length::from_mm(at.abs())
             } else {

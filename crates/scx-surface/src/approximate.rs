@@ -325,6 +325,51 @@ pub trait SurfaceFnF64<const D: usize> {
     fn eval(&self, u: f64, v: f64) -> [f64; D];
 }
 
+/// The point and partials to order 2 of `f` over every `(u, v)` in `uv`, certified: the box
+/// cut at `f`'s breaks inside it ([`SurfaceFn::breaks`], where it may fail to be three times
+/// differentiable), each part's partials enclosed ([`SurfaceFn::partials_over`]), the hull of
+/// the parts. `None` where a part's enclosure is not finite.
+pub(crate) fn jet_of<F: SurfaceFn<3>>(f: &F, uv: Extent2d) -> Option<crate::patch::Jet> {
+    let cuts = |axis: ParamAxis, lo: f64, hi: f64| {
+        let mut c = vec![lo];
+        c.extend(f.breaks(axis).iter().copied().filter(|&k| lo < k && k < hi));
+        // A box of no width along `axis` (a point's) is one part of no width.
+        c.push(hi);
+        c
+    };
+    let (lo, hi) = (uv.min(), uv.max());
+    let (cu, cv) = (
+        cuts(ParamAxis::U, lo.x, hi.x),
+        cuts(ParamAxis::V, lo.y, hi.y),
+    );
+    let mut out: Option<crate::patch::Jet> = None;
+    for u in cu.windows(2) {
+        for v in cv.windows(2) {
+            let (&[u0, u1], &[v0, v1]) = (u, v) else {
+                continue;
+            };
+            let j = f.partials_over(Ivl::new(u0, u1), Ivl::new(v0, v1));
+            let at = |i, k| {
+                j.get(i, k)
+                    .map(|[x, y, z]| scx_num::vector3d::Vec3::new(x, y, z))
+            };
+            let part = crate::patch::Jet {
+                p: at(0, 0)?,
+                su: at(1, 0)?,
+                sv: at(0, 1)?,
+                suu: at(2, 0)?,
+                suv: at(1, 1)?,
+                svv: at(0, 2)?,
+            };
+            if !part.is_finite() {
+                return None;
+            }
+            out = Some(out.map_or(part, |o| o.hull(&part)));
+        }
+    }
+    out
+}
+
 /// What an approximation is asked for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceAim {

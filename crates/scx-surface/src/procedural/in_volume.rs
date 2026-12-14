@@ -123,6 +123,13 @@ impl InVolume {
     ///
     /// [`ProceduralError::Fit`] over the fit's refusals (a box not finite or with no width, a
     /// definition not finite on it).
+    /// The point and partials to order 2 over every `(u, v)` in `uv`, certified, from the
+    /// definition cut at its base's breaks (the fit's own enclosures,
+    /// [`crate::approximate::jet_of`]); `None` where a part is not enclosed.
+    pub(crate) fn defining_jet(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
+        crate::approximate::jet_of(&Source::new(self.def(), uv), uv)
+    }
+
     pub(crate) fn fit_over(
         &self,
         over: Extent2d,

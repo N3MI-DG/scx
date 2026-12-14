@@ -714,6 +714,17 @@ impl<'a> Source<'a> {
     }
 }
 
+/// `profile` carried by `motion`: its point and partials to order 2 over every `(u, v)` in
+/// `uv`, certified, from the definition cut at its breaks (the fit's own enclosures,
+/// [`crate::approximate::jet_of`]); `None` where a part is not enclosed.
+pub(super) fn defining_jet(
+    profile: &Profile,
+    motion: &Motion,
+    uv: Extent2d,
+) -> Option<crate::patch::Jet> {
+    approximate::jet_of(&Source::new(profile, motion, uv), uv)
+}
+
 /// A motion's joints in `u` (a path's pieces', a screw's inner stations) and those of them
 /// where `S_u` steps ([`SurfaceFn::kinks`]), increasing.
 pub(super) fn motion_joints(motion: &Motion) -> (Vec<f64>, Vec<f64>) {

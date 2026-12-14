@@ -283,12 +283,11 @@ fn a_band_of_tangent_sides_thickens_with_one_ring_wall_per_rim() {
     );
 }
 
-/// The thickened open box carries `Owed::PartingSamples` (row PF4188): which of its patch edges
-/// are near G1 is read from the faces' moves at the edges' breaks and span middles
-/// (`stations::parting`), sampled, so each such edge's decision is recorded on the result as a
-/// sampled warning on an edge.
+/// Which of the open box's patch edges are near G1 is proved over each whole edge
+/// (`stations::parting`, row PF4188): the thickened box owes nothing for it, only its crease
+/// meets' stations (`Owed::CreaseStations`).
 #[test]
-fn the_open_box_thicken_owes_its_parting_samples() {
+fn the_open_box_thicken_proves_its_partings() {
     let doc = Document::default();
     let sheet = scx_record::read_text(
         include_str!("data/open_box_form.scx.txt"),
@@ -298,16 +297,16 @@ fn the_open_box_thicken_owes_its_parting_samples() {
     .unwrap();
     let how = Thicken::In(Length::from_mm(0.8));
     let made = thick(&sheet, how);
-    let parted = scx_brep::op::sampled_warnings(&made)
+    let owed: Vec<_> = scx_brep::op::sampled_warnings(&made)
         .into_iter()
         .filter(|w| {
-            matches!(
+            !matches!(
                 w.kind,
                 scx_brep::op::WarningKind::Sampled {
-                    owed: scx_num::cert::Owed::PartingSamples
+                    owed: scx_num::cert::Owed::CreaseStations
                 }
             )
         })
-        .count();
-    assert!(parted >= 1, "{how:?}: no PartingSamples on the result");
+        .collect();
+    assert!(owed.is_empty(), "{how:?}: {owed:?}");
 }

@@ -414,10 +414,11 @@ fn reversed_and_transformed_map_every_point() {
     check_jet(&t, Point2::new(0.18, 0.45));
 }
 
-/// An offset past the least radius of curvature is refused by the fold check, with the
-/// radius: a sphere moved inward past its centre (everted: both factors negative, the area
-/// element's product positive), a torus's tube moved inward past its axis circle (one factor
-/// negative), and the cusp `d = -r` itself.
+/// An offset past the least radius of curvature is refused by the fold check, naming the
+/// largest wall it proves to build, below the radius: a sphere moved inward past
+/// its centre (everted: both factors negative, the area element's product positive), a
+/// torus's tube moved inward past its axis circle (one factor negative), and the cusp
+/// `d = -r` itself.
 #[test]
 fn offsets_past_the_least_radius_are_refused() {
     let s = Surface::Sphere(Sphere::new(tilted(), Length::from_mm(1.0), Sense::Forward).unwrap());
@@ -438,7 +439,9 @@ fn offsets_past_the_least_radius_are_refused() {
         };
         assert_eq!(e.kind(), ErrorKind::Refused);
         assert!(over.contains_point(at, 0.0));
-        assert!((radius - 1.0).abs() <= 1e-6, "{d}: {radius}");
+        assert!(0.9 < radius && radius < 1.0, "{d}: {radius}");
+        let built = try_offset(base, -radius, over, AIM).unwrap();
+        assert_eq!(built.proof(), OffsetProof::Certified, "{d}: {radius}");
     }
     // Facing in, the sphere refuses an outward move past its radius instead.
     let inward =
@@ -1357,9 +1360,9 @@ fn a_smooth_pole_offsets_both_ways_and_folds_past_its_radius() {
     let ProceduralError::SelfIntersecting { radius, .. } = e else {
         panic!("{e:?}");
     };
-    // A witness of the fold: a radius of curvature between the least (about 1.3406) and the
-    // move (the pin names its own largest certified distance, between 1.3 and 1.4).
-    assert!(1.34 < radius && radius < 1.5, "{radius}");
+    // The largest wall proved clear, below the least radius of curvature (about 1.3406), as
+    // the pin names its own largest certified distance (between 1.3 and 1.4).
+    assert!(1.3 < radius && radius < 1.3406, "{radius}");
     // Turned 0.9 rad about (1, 2, 3) and moved to (120, -85, 40).
     let a = Affine::rotation(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 2.0, 3.0), 0.9).unwrap();
     let a = Affine::translation(Vec3::new(120.0, -85.0, 40.0)) * a;
@@ -1682,9 +1685,10 @@ fn the_offset_of_a_smoothly_closed_net_is_fitted_closed_across_its_seam() {
 /// The pin's `a_bend_that_tightens_between_the_samples_names_a_wall_less_than_the_distance`
 /// (`sheets.rs`, #26282): a quadratic by linear spline whose `v = 1` profile has two control
 /// points at one place (its bend tightens to a crease between the 9 x 9 samples of a span),
-/// its `v = 0` profile rounded there by 300. Moved 5 into the bend it folds, and the radius
-/// the refusal names is a wall thinner than the move; the fold is on the tight corner. Each
-/// move it refuses for a fold names a wall thinner than itself.
+/// its `v = 0` profile rounded there by 300. Moved 5 into the bend it folds, on the tight
+/// corner. At `v = 1` the doubled control point is a corner, of radius of curvature 0, so no
+/// move into the bend is clear: the wall named is 0. Each move it refuses for a fold names a
+/// wall thinner than itself.
 #[test]
 fn a_bend_that_tightens_between_the_samples_names_a_wall_less_than_the_distance() {
     let profile = |c: f64| {
@@ -1718,11 +1722,10 @@ fn a_bend_that_tightens_between_the_samples_names_a_wall_less_than_the_distance(
     ));
     let over = boxed(0.0, 0.0, 1.0, 1.0);
     let e = try_offset(&s, -5.0, over, AIM).unwrap_err();
-    let ProceduralError::SelfIntersecting { at, radius, owed } = e else {
+    let ProceduralError::SelfIntersecting { at, radius } = e else {
         panic!("a -5 offset folds where the bend tightens: {e:?}");
     };
-    assert!(radius < 5.0, "{radius}");
-    assert_eq!(owed, Some(Owed::FoldWall));
+    assert_eq!(radius.to_bits(), 0.0_f64.to_bits());
     let p = s.point(at);
     assert!(
         p.x > 600.0
@@ -1740,13 +1743,14 @@ fn a_bend_that_tightens_between_the_samples_names_a_wall_less_than_the_distance(
     }
 }
 
-/// The wall a fold names is the least radius of curvature over the box, not the radius where
-/// the fold check first proves the fold: an elliptic cylinder (semi-axes 2 and 1, the
-/// rational ellipse extruded 1 along z) moved 0.8 into its bend folds about the ends of its
-/// major axis, where the radius of curvature `b^2 / a` is 0.5, its least; the refusal names
-/// 0.5 (the pin's `largest_wall_among`, owed `FoldWall`).
+/// The wall a fold names is the largest that builds over the box, proved by the fold check
+/// itself, not a sampled least radius (which, attained, only collapses): an elliptic cylinder
+/// (semi-axes 2 and 1, the rational ellipse extruded 1 along z) moved 0.8 into its bend folds
+/// about the ends of its major axis, where the radius of curvature `b^2 / a` is 0.5, its
+/// least. The refusal names a wall below 0.5, as near it as the fold check proves, and the
+/// offset by it is certified (the pin's `certify_regular` sizing).
 #[test]
-fn a_fold_names_the_least_radius_over_the_box() {
+fn a_fold_names_the_largest_wall_that_builds_below_the_least_radius() {
     let c = core::f64::consts::FRAC_1_SQRT_2;
     let ring = [
         (2.0, 0.0, 1.0),
@@ -1783,10 +1787,11 @@ fn a_fold_names_the_least_radius_over_the_box() {
     let mut folds = 0;
     for d in [0.8, -0.8] {
         match try_offset(&s, d, over, AIM) {
-            Err(ProceduralError::SelfIntersecting { radius, owed, .. }) => {
+            Err(ProceduralError::SelfIntersecting { radius, .. }) => {
                 folds += 1;
-                assert!((radius - 0.5).abs() <= 1e-9, "{d}: {radius}");
-                assert_eq!(owed, Some(Owed::FoldWall));
+                assert!(0.45 < radius && radius < 0.5, "{d}: {radius}");
+                let built = try_offset(&s, radius.copysign(d), over, AIM).unwrap();
+                assert_eq!(built.proof(), OffsetProof::Certified, "{d}: {radius}");
             }
             Ok(o) => assert_eq!(o.proof(), OffsetProof::Certified, "{d}"),
             Err(e) => panic!("{d}: {e:?}"),

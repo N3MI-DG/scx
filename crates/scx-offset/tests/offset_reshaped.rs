@@ -296,8 +296,9 @@ fn a_ledge_frustum_tangent_to_its_walls_shells_with_a_vertex_cap() {
     // The box's side planes are tangent to the cylinder along a ruling and to the cone's foot
     // at a point: at the foot's vertex the four faces' offsets have no common point, and the
     // replace caps it with a small plane face as the pin's `step_gaps::cap_vertex_gaps` does
-    // (row `PT16c`, Sampled `VertexGapCap`; research 80 `OF15` refused it before). Closed
-    // form: the body less its cavity, the cone's part by its slices' radius cubed.
+    // (row `PT16c`; research 80 `OF15` refused it before), every side proved on its face and
+    // on the cap plane, so nothing is owed. Closed form: the body less its cavity, the cone's
+    // part by its slices' radius cubed.
     use std::f64::consts::PI;
     let (tan, cos) = (0.017_455_064_928_217_585_f64, 0.999_847_695_156_391_3_f64);
     let (r0, h, len) = (27.5, 30.0, 69.94);
@@ -336,15 +337,9 @@ fn a_ledge_frustum_tangent_to_its_walls_shells_with_a_vertex_cap() {
         assert!((v - want).abs() <= 1e-6 * want, "{t}: {v} != {want}");
         let owed = scx_brep::op::sampled_warnings(&got)
             .into_iter()
-            .filter_map(|w| match w.kind {
-                scx_brep::op::WarningKind::Sampled { owed } => Some(owed),
-                _ => None,
-            })
+            .map(|w| w.kind)
             .collect::<Vec<_>>();
-        assert!(
-            owed.contains(&scx_num::cert::Owed::VertexGapCap),
-            "{t}: {owed:?}"
-        );
+        assert!(owed.is_empty(), "{t}: {owed:?}");
     }
 }
 

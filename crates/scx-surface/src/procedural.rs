@@ -114,8 +114,8 @@ pub use in_volume::InVolume;
 use meridian::Meridian;
 pub use meridian::SectionFault;
 pub use offset::{
-    FaceRegion, Fold, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS, Offset, OffsetProof, OffsetWritten,
-    Place, WholeBox,
+    FaceRegion, Fold, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS, MAX_WALL_PROBES, Offset, OffsetProof,
+    OffsetWritten, Place, WholeBox,
 };
 pub use path::{Carry, PathMotion, RailPiece};
 pub(crate) use revolved::revolution_offset;
@@ -229,13 +229,10 @@ pub enum ProceduralError {
     SelfIntersecting {
         /// The middle of the piece where the fold was found.
         at: Point2,
-        /// The least radius of curvature on the offset's side: at `at`, or, for an offset's
-        /// fold, the least the pin's wall search reached over the box (the wall a move must
-        /// stay under).
+        /// For a drafted wall, the radius of curvature at `at`; for an offset's fold, the
+        /// largest move on its side the fold check proves clear over the box (a wall that
+        /// builds, [`Offset`]).
         radius: f64,
-        /// The proof `radius` owes: `Some` where it is sampled, not a certified minimum
-        /// (an offset's wall search, `FoldWall`).
-        owed: Option<scx_num::cert::Owed>,
     },
     /// An offset's base has no normal at `at` (the base's uv), a corner of its box or of a
     /// piece of the fold check: its partials there are parallel or zero (a pole), so the
@@ -3165,6 +3162,23 @@ impl Procedural {
         let vq = cover(ParamAxis::V, over.y_interval(), d.v, have.y_interval())?;
         let (n, _) = build(&self.def, uq, vq).map_err(SurfaceError::Procedural)?;
         crate::to_nurbs::restrict(&n, over)
+    }
+
+    /// The point and partials to order 2 over every `(u, v)` in `uv`, certified, read from the
+    /// definition itself (not its net): a sweep, a drafted wall, an in-volume surface or an
+    /// offset, each cut at its breaks and enclosed as its certified fit encloses it. `None` for
+    /// a revolution, an extrusion and a blend (their enclosures are
+    /// [`Surface::swept_jet_over`](crate::Surface::swept_jet_over)'s and their exact nets'),
+    /// and where a part is not enclosed.
+    #[must_use]
+    pub fn defining_jet_over(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
+        match &self.def {
+            Definition::Sweep(s) => path::defining_jet(&s.profile, &s.motion, uv),
+            Definition::DraftWall(w) => draft::defining_jet(w, uv),
+            Definition::InVolume(iv) => iv.defining_jet(uv),
+            Definition::Offset(o) => o.defining_jet(uv),
+            Definition::Revolution(_) | Definition::Extrusion(_) | Definition::Blend(_) => None,
+        }
     }
 
     /// A NURBS image of the definition over `over`, in the same uv, and the certified bound of

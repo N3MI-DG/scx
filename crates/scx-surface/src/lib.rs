@@ -235,12 +235,12 @@ pub use pcurve::{
 pub use plane::Plane;
 pub use procedural::{
     BlendSurface, Carry, Definition, DraftWall, Extrusion, FaceRegion, Fold, Generator, InVolume,
-    MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS, Motion, NetProof,
-    NetRevolution, NetScrew, Offset, OffsetProof, OffsetWritten, PathMotion, Place, Procedural,
-    ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, RailPiece, Revolution,
-    RevolvedError, RevolvedOffset, SCREW_RECOGNISED, Screw, ScrewedError, ScrewedOffset,
-    SectionFault, Sweep, WholeBox, as_screw, collapses_everywhere, net_revolution, net_screw,
-    offset_revolved, offset_screwed, revolution_axis, same_revolution,
+    MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS, MAX_WALL_PROBES,
+    Motion, NetProof, NetRevolution, NetScrew, Offset, OffsetProof, OffsetWritten, PathMotion,
+    Place, Procedural, ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, RailPiece,
+    Revolution, RevolvedError, RevolvedOffset, SCREW_RECOGNISED, Screw, ScrewedError,
+    ScrewedOffset, SectionFault, Sweep, WholeBox, as_screw, collapses_everywhere, net_revolution,
+    net_screw, offset_revolved, offset_screwed, revolution_axis, same_revolution,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as};

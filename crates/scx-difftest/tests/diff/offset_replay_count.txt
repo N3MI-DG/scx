@@ -25,9 +25,9 @@ cut-ball-cap-moves-out-25-past-the-sphere truth=refuse scx=refused:PastSide pin=
 cone-side-broken-by-a-hole-shell-in-2-open-bottom truth=vol scx=truth pin=truth
 slotted-frustum-lens-shell-in-1-closed truth=vol scx=truth pin=truth built sampled owed=ScxRetry
 slotted-frustum-lens-shell-in-0.1-closed truth=vol scx=truth pin=truth
-frustum-on-ledge-shell-in-0.5-open-end-and-lid truth=vol scx=truth pin=truth built sampled owed=VertexGapCap
-frustum-on-ledge-shell-in-1-open-end-and-lid truth=vol scx=truth pin=truth built sampled owed=VertexGapCap
-frustum-on-ledge-shell-in-2-open-end-and-lid truth=vol scx=truth pin=truth built sampled owed=VertexGapCap
+frustum-on-ledge-shell-in-0.5-open-end-and-lid truth=vol scx=truth pin=truth
+frustum-on-ledge-shell-in-1-open-end-and-lid truth=vol scx=truth pin=truth
+frustum-on-ledge-shell-in-2-open-end-and-lid truth=vol scx=truth pin=truth
 countersink-cone-moves-in-2 truth=vol scx=truth pin=truth
 countersink-cone-moves-out-1 truth=vol scx=truth pin=truth
 countersink-cone-moves-out-1.4 truth=vol scx=truth pin=truth
