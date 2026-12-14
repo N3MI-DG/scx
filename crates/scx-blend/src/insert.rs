@@ -11559,10 +11559,14 @@ impl Insert<'_> {
                         self.owe(id, 0.0, Owed::RailEnd);
                     }
                 }
-                // a rail end found at samples (row PF1144)
+                // a rail end found at samples (row PF1144), or decided by the leave's Sample
+                // arm (the decision site `LeaveCross`, row PF3955: recorded `Decided`)
                 let owed_ends = f.ends_owed.get(j).copied().unwrap_or([None; 2]);
                 for (id, owed) in [first, last].into_iter().zip(owed_ends) {
-                    if let Some((owed, gap)) = owed {
+                    let Some((owed, gap)) = owed else { continue };
+                    if let Some(site) = owed.site() {
+                        mark_vertex(self.draft, id, gap, site.basis());
+                    } else {
                         self.owe(id, gap, owed);
                     }
                 }

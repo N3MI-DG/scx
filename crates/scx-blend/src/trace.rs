@@ -11,7 +11,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide, VertexId};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::{DecisionSite, Owed};
+use scx_num::cert::{DecisionSite, Owed, Proofs};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -198,6 +198,8 @@ pub struct Run {
     closes: [Option<TangentClose>; 2],
     past: [bool; 2],
     sampled: Option<Owed>,
+    /// The proofs it was traced under ([`Run::proofs`]).
+    proofs: Proofs,
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
     /// extension or a law's held span ([`past_end`]).
     lims: [f64; 2],
@@ -321,6 +323,21 @@ impl Run {
     #[must_use]
     pub const fn sampled(&self) -> Option<Owed> {
         self.sampled
+    }
+
+    /// The proofs the plan traced this run under ([`closed::Rims::proofs`]): the decision
+    /// sites read off the run take their fork under them (the leave's `LeaveCross`).
+    #[must_use]
+    pub const fn proofs(&self) -> Proofs {
+        self.proofs
+    }
+
+    /// This run with the decision sites read off it ([`crate::leaves`]'s `LeaveCross`)
+    /// taken under `proofs`; its traced rails are kept.
+    #[must_use]
+    pub const fn under(mut self, proofs: Proofs) -> Self {
+        self.proofs = proofs;
+        self
     }
 
     /// The blend, its rails the traced ones.
@@ -3347,6 +3364,9 @@ struct Tracer<'a> {
     settles: bool,
     /// Why the trace is the pin's sampled one ([`Tracer::sampled`]); `None` for certified.
     sampled: Option<Owed>,
+    /// The proofs the plan traces under ([`closed::Rims::proofs`]), carried to the run
+    /// ([`Run::proofs`]).
+    proofs: Proofs,
 }
 
 /// The run's own edge, for a rail toward a vanishing end ([`Tracer::approach`]): there the
@@ -3969,6 +3989,7 @@ fn run<R: Reach>(
                 || reading.faces.iter().any(|&f| laps_cut(body, e, f)))
             .then_some(Owed::TraceAtSeam)
         },
+        proofs: rims.proofs(),
     };
 
     let speed = |t: f64| spine.jet::<1>(t, Approach::Above).d[0].length();
@@ -4195,6 +4216,7 @@ fn run<R: Reach>(
                 closes,
                 past: [false; 2],
                 sampled: m.sampled,
+                proofs: tracer.proofs,
                 lims: m.lims,
                 tol,
                 swapped: [None; 2],
@@ -5721,6 +5743,7 @@ fn march_run<R: Reach>(
         closes: [bwd.close, fwd.close],
         past: tracer.past,
         sampled: tracer.sampled,
+        proofs: tracer.proofs,
         lims,
         tol: tracer.tol,
         swapped: tracer.swapped,
@@ -10082,6 +10105,7 @@ mod tests {
             swapped: [None; 2],
             zeros: [None; 2],
             sampled: None,
+            proofs: Proofs::Prove,
         }
     }
 
@@ -10845,6 +10869,7 @@ mod tests {
             runs_out: [false; 2],
             settles: false,
             sampled: None,
+            proofs: Proofs::Prove,
         };
         // the run's leg up the edge, and on past its closing piece until what is left is under
         // the resolution

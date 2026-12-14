@@ -66,7 +66,7 @@ type Columns = [[Ivl; 3]; 3];
 /// The certified crossing of the rail with the NURBS or procedural surface `across` of
 /// candidate `c` (module docs); `None` where no root is near this edge.
 pub(super) fn root(
-    lv: &Leaver<'_>,
+    lv: &Leaver<'_, '_>,
     c: &Candidate<'_>,
     across: &Surface,
     bracket: [f64; 2],
@@ -84,11 +84,19 @@ pub(super) fn root(
     let width = (t_out - t_in).abs().max(f64::EPSILON * (1.0 + t_in.abs()));
     let t0 = 0.5 * (t_in + t_out);
 
-    // 1. the seed
-    let Some(s0) = soft(lv.station(t0, budget))? else {
-        return Ok(None);
-    };
-    let p0 = s0.feet().get(lv.j).copied().ok_or_else(|| lv.unproved())?;
+    // 1. the seed (the Sample arm's from the rail's feet, no proof)
+    let p0 = if let Some(lic) = lv.licence {
+        let Some(f0) = soft(lv.feet(lic, t0, budget))? else {
+            return Ok(None);
+        };
+        f0.feet.get(lv.j).copied()
+    } else {
+        let Some(s0) = soft(lv.station(t0, budget))? else {
+            return Ok(None);
+        };
+        s0.feet().get(lv.j).copied()
+    }
+    .ok_or_else(|| lv.unproved())?;
     budget.charge(1)?;
     let ab = match across.invert(p0, None, None, budget, stop) {
         Ok(inv) => inv.foot().at,
@@ -113,7 +121,11 @@ pub(super) fn root(
                 return Ok(None);
             }
             last = None;
-            let l = linearised(lv, across, home, y, budget)?;
+            let l = if let Some(lic) = lv.licence {
+                lv.linearised_sampled(lic, across, home, y, budget)?
+            } else {
+                linearised(lv, across, home, y, budget)?
+            };
             last = l.map(|(f, _)| (y, f));
             Ok::<_, TraceError>(l)
         })?
@@ -168,7 +180,9 @@ pub(super) fn root(
         return Ok(None);
     }
 
-    // 4. the proof
+    // 4. the proof, in both arms: a crossing Krawczyk does not prove (a smooth seam's double
+    // root) is read across the edge's fence by the caller, the decision the Sample arm must
+    // make as the certified one does
     let Some((_, columns)) = linearised(lv, across, home, y, budget)? else {
         return Err(undecided);
     };
@@ -203,7 +217,7 @@ pub(super) fn root(
 /// through the support's partials, against the surface's point and partials there; `None`
 /// where a station, a knot or a patch fails.
 fn linearised(
-    lv: &Leaver<'_>,
+    lv: &Leaver<'_, '_>,
     across: &Surface,
     home: Point2,
     y: [f64; 3],
@@ -243,7 +257,7 @@ fn linearised(
 
 /// `F` enclosed at the point box `x`: the station's proved foot less the surface's point.
 fn value(
-    lv: &Leaver<'_>,
+    lv: &Leaver<'_, '_>,
     across: &Surface,
     home: Point2,
     x: [Ivl; 3],
@@ -272,7 +286,7 @@ fn value(
 /// `F'` enclosed over the box `x` (by columns), with the rail's sweep over its window;
 /// `None` where `A x B` leaves the home span or a station, knot, sweep or patch fails.
 fn jacobian(
-    lv: &Leaver<'_>,
+    lv: &Leaver<'_, '_>,
     across: &Surface,
     home: Point2,
     x: [Ivl; 3],
@@ -310,7 +324,7 @@ fn jacobian(
 /// The rail's sweep over the window `t`: knots at its ends and the sweep between (a
 /// station and a knot each end, and the sweep, charged two as the analytic path's).
 pub(super) fn sweep(
-    lv: &Leaver<'_>,
+    lv: &Leaver<'_, '_>,
     t: Ivl,
     budget: &mut Budget,
 ) -> Result<Option<RailSweep>, TraceError> {
@@ -336,7 +350,7 @@ pub(super) fn sweep(
 
 /// A station or knot that fails is no answer at that point (`None`); the budget's and the
 /// stop's stay errors.
-fn soft<T>(r: Result<T, TraceError>) -> Result<Option<T>, TraceError> {
+pub(super) fn soft<T>(r: Result<T, TraceError>) -> Result<Option<T>, TraceError> {
     match r {
         Ok(x) => Ok(Some(x)),
         Err(TraceError::Station { .. } | TraceError::Rail { .. }) => Ok(None),
@@ -346,7 +360,7 @@ fn soft<T>(r: Result<T, TraceError>) -> Result<Option<T>, TraceError> {
 
 /// The point and first partials of `s` at `at` through its patch homed at `home`, at their
 /// middles.
-fn point_jet(s: &Surface, home: Point2, at: Point2) -> Option<(Point3, Vec3, Vec3)> {
+pub(super) fn point_jet(s: &Surface, home: Point2, at: Point2) -> Option<(Point3, Vec3, Vec3)> {
     let j = Patch::at(s, home)?.jet1(Ivl::from(at.x), Ivl::from(at.y))?;
     let mid = |w: Vec3<Ivl>| Vec3::new(w.x.mid(), w.y.mid(), w.z.mid());
     Some((j.mid(), mid(j.su), mid(j.sv)))

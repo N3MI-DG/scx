@@ -116409,3 +116409,40 @@ retries: none (no fallback shapes in the diff). slow-downs: none added: the meas
 **Tests.** New: `sweep::a_fin_whose_ball_is_at_the_zone_in_a_far_frame_is_not_gone` (the review's far frame, turns 0.3, 1.3, 3 pi / 4, 2.8, rho 0.5 and 7, ball zone x (1 + 1e-12 / 1e-9 / 1e-8): built, nothing `Opened`, Full clean) and `sweep::a_fin_within_the_rounding_of_the_zone_by_its_ball_is_read_by_its_slab` (1.3 rad, rho 1000, ball zone x (1 -+ 1e-6): standing, Full clean, Pappus volume; 1 - 1e-4: gone, within the bound). Re-expected on purpose: `sweep::a_standing_fin_past_a_lone_bends_axis_is_full_clean_in_any_frame` (PF3487). Its 1 rad 1.19e-5 / 1.2e-5, 0.5 rad 2.1e-5 and quarter 1.2e-5 fins hold no ball as wide as the zone, so they are gone (`Opened`, Full clean, within the bound); the first PF3489 tip failed this test after the rebase. It gains standing cases past each edge (1 rad 1.6e-5, 0.5 rad 2.6e-5, quarter 1.25e-5), so it still proves the PF3487 far-frame standing fins clean. No test removed. scx-make's whole test program passes (1847).
 
 retries: none (no fallback shapes; the band takes main's measure as a route chosen up front from the reading, not after a failure). slow-downs: none: the band cases cost main's (table above); the rounding is now computed once before the gone test instead of after it. sampled: none. solidcore bugs: none (the pin refuses every one of these sweeps). pin-shape: none.
+
+## PF3955 as built (12-14, sample-859a-6 slice 4): the leave's crossings narrowed at samples (decision site `LeaveCross`, Owed 214)
+
+After slice 3, `leave_fenced` was about a tenth of pt-859a under Sample, all of it certified: a proved slope and interval Newton on certified stations (`by_forms`, `patch::root`, Krawczyk). The pin finds the same crossings with its rail classification (`solidcore::query::face::p2::curve_on_classify_cached`, through `SurfaceSurfaceSession::classify_rail`), at `f64` feet.
+
+The fix is a named Prove|Sample fork, `DecisionSite::LeaveCross` (Owed 214, class `decision`), in `scx-blend` `leave::leave_fenced`:
+- The Prove arm is the certified leave, unchanged; Prove and Defer take it.
+- The Sample arm runs the same read (`leave_read`) with the crossings narrowed at the rail's `f64` feet (`leave/sampled.rs`). Feet come from `Blend::feet_settled_from`, Newton run on while it still falls: `feet_from`'s early stop left feet about 1e-6 off.
+  - An analytic face's, a fence's or an iso line's crossing: regula falsi (Illinois, bisection where the window did not halve) on the form's value inside the proved bracket, up to 128 steps or 4 ulp.
+  - A NURBS face's crossing: the seed and the Newton system from those feet (`linearised_sampled`).
+- Which boundaries are crossed is decided as the Prove arm decides it, in both arms: the bracket's signs stay proved, and the Krawczyk test about Newton's root stays.
+  - Reading the signs at `f64` feet was tried first. At a smooth seam's double root a rounding sign change crossed a boundary the certified path reads across the edge's fence. It changed four answers under Sample: pt-97156f8c built -> trace_stalled, pt-cf738cf7 built -> blend_rib, bt 24318 r2 #9 setback -> failed, and corpus 21936's fit number.
+  - With the proved signs kept, all 238 leaves on those four cases and pt-859a meet the certified ones: same crossing, at most 2e-12 apart.
+- A leave the arm made carries `Owed::LeaveCross` (`Leave::owed`). The run's end vertex is marked `Basis::Decided` (`insert.rs`, the ends' owed loop), not owed.
+- `Run` and `Tracer` carry the rims' `Proofs`, so the leave reads the mode.
+- Test: `scx-blend` `leave::sampled_leaves_meet_the_certified_ones` (block, slanted prism, arc extrusion, NURBS block).
+  - Prove and Defer leaves are identical.
+  - Sample leaves cross the same rail end and boundary. Each lies within the certified bound + 1e-9 and is marked.
+  - A closed-form run makes its leaves with its rails, so they are certified in every mode.
+
+Costs (op instructions:u, one core; main = eb042257ab; pin certify on / off as in slice 3):
+
+| case | Prove main -> branch | Defer main -> branch | Sample main -> branch | pin on / off |
+|---|---|---|---|---|
+| pt-859a | 329.32 -> 329.32G | 107.96 -> 107.97G | 45.45 -> 43.89G | 285.0 / 34.5G (pin refuses) |
+| pt-a424 | 4.42 -> 4.42G | 3.58 -> 3.58G | 1.24 -> 1.19G | 4.59 / 3.16G |
+| pt-6c56 | 20.66 -> 20.66G | 15.86 -> 15.85G | 5.39 -> 5.37G | 17.90 / 2.99G |
+| pt-bbc2 | 46.47 -> 46.48G | 41.66 -> 41.65G | 12.81 -> 12.79G | 20.81 / 5.65G |
+| pt-2ed1 | 27.34 -> 27.34G | 27.34 -> 27.34G | 1.12 -> 1.09G | 0.95G (pin refuses) |
+| pt-c968 | 218.43 -> 218.42G | 218.43 -> 218.42G | 0.77 -> 0.75G | 0.89G (pin refuses) |
+| pt-13a2 | 169.24 -> 169.24G | 169.24 -> 169.24G | 0.12 -> 0.10G | (pin refuses) |
+
+Census (fillets, fillets pin_tests, bt, rig and blend replay under Prove, Defer and Sample, every count line, main vs branch): identical.
+- One Sample run of fillets pin_tests at four threads, with the rig running beside it, wrote pt-93fc87e4 as `built - -` instead of `built sampled owed=RailBand`. Run again alone, main and branch both write the recorded line.
+- The rig census needs one test at a time (four threads OOM at 16G). Under Defer it OOMs at 16G even on main; at 24G, main and branch both finish.
+
+The room check (`cross::pair`, about 27% of pt-859a under Sample) is next.
