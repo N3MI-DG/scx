@@ -263,6 +263,17 @@ fn a_rods_bump_under_the_zone_over_a_blocks_top_reads_alike_both_ways() {
         let (blk, rod) = case(l, d0, rise);
         let (vb, vr, tk) = (volume(&blk), volume(&rod), taken(l, d0, rise));
         assert!(vr - tk > 0.0, "a bump");
+        // The bump over the top, `H = d0 + rise` high at the far cap: the segment of height
+        // `h` is `(4/3) sqrt(2 R) h^(3/2)` to first order, an upper bound, summed along the
+        // rod as `h` rises from 0, `(16/15) H^(5/2) l / rise` for `R = 2` (L10 2.2756e-8,
+        // L100 2.2756e-7 at H = 4e-6). Each record's bound covers it.
+        let high = d0 + rise;
+        let bump = 16.0 / 15.0 * (high * high * high.sqrt()) * l / rise;
+        assert!(
+            (PI * R * R * l - tk - bump).abs() <= 0.01 * bump,
+            "the bump, summed {} vs {bump}",
+            PI * R * R * l - tk
+        );
         let whole = (l + 10.0) * 200.0;
         for (a, b, way) in [(&blk, &rod, "block, rod"), (&rod, &blk, "rod, block")] {
             let tag = format!("l {l} d0 {d0} rise {rise} {way}");
@@ -270,6 +281,7 @@ fn a_rods_bump_under_the_zone_over_a_blocks_top_reads_alike_both_ways() {
             removed_as(&got, Removal::Closed, true, &tag);
             assert_eq!(got.body.faces().count(), 3, "{tag}: int faces");
             let bound = crate::x::removed_bound(&got);
+            assert!(bound >= bump, "{tag}: int bound {bound} < bump {bump}");
             assert!(
                 (v - tk).abs() <= bound,
                 "{tag}: int {v}, want {tk}, bound {bound}"
@@ -282,6 +294,7 @@ fn a_rods_bump_under_the_zone_over_a_blocks_top_reads_alike_both_ways() {
             removed_as(&got, Removal::Opened, false, &tag);
             assert_eq!(got.body.faces().count(), 6, "{tag}: uni faces");
             let (want, bound) = (vb + vr - tk, crate::x::removed_bound(&got));
+            assert!(bound >= bump, "{tag}: uni bound {bound} < bump {bump}");
             assert!(
                 (v - want).abs() <= bound,
                 "{tag}: uni {v}, want {want}, bound {bound}"

@@ -112349,3 +112349,39 @@ Cost (instructions:u, the op alone, best of 3 on one pinned core, debug-assertio
 The new reading runs only where a strip bounds a solid: one foot per strip and the cells of the two faces' other pieces. The rise in the rod-first ∩ (+5%) is the record; the falls are the other copy's smaller splice.
 
 Check lines: retries: none added; block ∩ rod now carries rod ∩ block's existing `Sampled { owed: ScxRetry }` (the seam's splice). slow-downs: none (at most +5%, every case far under the pin). sampled: none (the offset and slab readings are PF3875's). solidcore bugs: the pin reads the bump apart by operand order (above), no catalogue entry made. pin-shape: none.
+
+## PF3958 fix round as built (12-06, rod-bump-fix-1): each strip lump named once, a split copy keeps its lineage
+
+Review findings on the PF3958 build above, and what changed:
+- Naming. A strip's lump was skipped where any warning named any piece of either face. A corner's sliver (PF3279) named on another piece of the same face then hid the lump: `strip_cubes`'s wider box A less B dropped its notch (a void lump) with no warning and no record. The lump is now skipped only where a reading above named one of the dropped copies (a dent, PF3875; a tangent strip, PF3006), or recorded the same pair of faces. The wider box A less B now names the notch `Closed` once, with one record, at each of the nine offsets from 1e-5 to 1.5e-6. The record's bound is the area times the zone, from 4e-9 down to 6e-10, and it covers the notch's volume (about 20.2 d²) at every offset. The hole and notch variants gain one `Closed` record each in A less B. Union and intersection are unchanged.
+- Lineage at a split. Where `one_loop` splits a piece of `b`'s on a closed surface, each new piece now takes the split piece's lineage (`Origin::Face`), not `b`'s face alone. A copy of `b`'s standing for a strip so keeps `a`'s face as well. No case in the test runs reaches this split: zero hits over strip_cubes, rod_under_top, interference, api_cases, screw_boolean and sc_corner_rounds. The gap is in coord test-gaps.
+- Duplicates. The new records in api_cases, interference and sc_corner_rounds are new; none repeats another reading's record. The face, edge and vertex counts are unchanged, and the base results had no record on those pairs: api_cases' one `Opened` 60.12 is the end face's strip, on another pair. Every lump has one record, and no later reading (lens, lump, wafer) records the same place.
+- One order differs in screw_boolean. `a_step_inside_the_resolution_is_recorded_and_closed` at (5, 1, 0.009): block-first adds an `Opened` record of area 0.009 on the step's strip. Thread-first has no strip lump there, because its corner-sliver records already name that piece (`Collapsed`). The sliver's bound, 2e-5, covers the lump's 9e-8. Both orders warn and bound the removal, but they name it differently. Follow-up suggested.
+- Bump bound. The bump over the top has the closed form (16/15)·H^{5/2}·l/rise, with H = d0 + rise: 2.2756e-8 at L10 and 2.2756e-7 at L100. `rod_under_top` now checks that the truth matches this form within 1%, and that the record's bound covers it in ∩ and ∪, both orders.
+
+Tests:
+- `strip_cubes::a_wider_box_less_the_strip_names_its_notch_once` is new. It fails before this round, at all nine offsets, with no warning and no record.
+- `rod_under_top::a_rods_bump_under_the_zone_over_a_blocks_top_reads_alike_both_ways` now checks the bump's bound.
+- No test was removed.
+
+Cost (instructions:u, the op alone, best of 3 on one pinned core, debug-assertions off). Main is c849028fe3; the pin's numbers are from the table above.
+
+| case | main | tip | pin |
+|---|---|---|---|
+| L100 (-1.1e-5, 1.5e-5) block ∩ rod | 14.70M | 13.30M | 339.2M |
+| L100 (-1.1e-5, 1.5e-5) rod ∩ block | 12.71M | 13.38M | 967.8M |
+| L100 (-1.1e-5, 1.5e-5) block ∪ rod | 12.10M | 12.24M | 333.0M |
+| L100 (-1.1e-5, 1.5e-5) rod ∪ block | 14.58M | 12.81M | 170.3M |
+| L10 (-1e-5, 1.5e-5) block ∩ rod | 14.28M | 12.82M | 302.6M |
+| L10 (-1e-5, 1.5e-5) rod ∩ block | 12.23M | 12.90M | 747.0M |
+| L10 (-1e-5, 1.5e-5) block ∪ rod | 11.64M | 11.77M | 374.2M |
+| L10 (-1e-5, 1.5e-5) rod ∪ block | 14.15M | 12.35M | 138.8M |
+
+This round adds at most 0.04M over the first build. The worst case is +5.5% over main (L10 rod ∩ block), and every case is far under the pin.
+
+Check lines:
+- retries: none added.
+- slow-downs: none.
+- sampled: none added.
+- solidcore bugs: none.
+- pin-shape: none.

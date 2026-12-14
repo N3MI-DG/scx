@@ -1472,9 +1472,10 @@ fn selected(
     }
     // PF3958 (the 12-12 sub-resolution rule): each strip's lump goes, a solid one left out
     // and a void one filled ([`crate::removed::strip_copies`]). Where no reading above named
-    // a removal on either face (a dent's, PF3875, a tangent strip's or corner sliver's,
-    // PF3006, PF3279), the dropped copies are named and the result records the lumps of each
-    // pair of faces once, their areas summed, bound area x zone.
+    // a dropped copy (a dent's, PF3875, a tangent strip's, PF3006) or recorded the same pair
+    // of faces, the dropped copies are named and the result records the lumps of each pair of
+    // faces once, their areas summed, bound area x zone. A removal named on another piece of
+    // either face (a corner's sliver, PF3279) does not stand for the lump.
     let mut lumps: BTreeMap<([FaceId; 2], Removal), (f64, Vec<FaceId>)> = BTreeMap::new();
     for copy in &strip_copies {
         let Some(how) = copy.how else {
@@ -1490,14 +1491,10 @@ fn selected(
         lump.1.push(goes);
     }
     for ((faces, how), (area, goes)) in lumps {
-        let named = |side: Side, of: FaceId| {
-            m.pieces
-                .get(&(side, of))
-                .into_iter()
-                .flatten()
-                .any(|p| warnings.iter().any(|w| w.entity == Entity::Face(*p)))
-        };
-        if named(Side::A, faces[0]) || named(Side::B, faces[1]) {
+        let named = goes
+            .iter()
+            .any(|p| warnings.iter().any(|w| w.entity == Entity::Face(*p)));
+        if named || recorded.iter().any(|(pair, _)| *pair == faces) {
             continue;
         }
         warnings.extend(goes.iter().map(|&p| Warning {
@@ -3315,9 +3312,13 @@ fn one_loop(
                     .draft
                     .add_face(FaceRecord::new(surface, sides, loops))
                     .map_err(|_| defect())?;
-                m.draft
-                    .derive(new, Origin::Operand(k.side.operand(), Entity::Face(k.of)))
-                    .map_err(|_| defect())?;
+                // A piece of `b`'s takes the lineage of the piece it is split from, which is
+                // `b`'s face and, where it stands for a strip, `a`'s face too (PF3958).
+                let from = match k.side {
+                    Side::A => Origin::Operand(k.side.operand(), Entity::Face(k.of)),
+                    Side::B => Origin::Face(f),
+                };
+                m.draft.derive(new, from).map_err(|_| defect())?;
                 kept.insert(new, k);
             } else if !shared.is_empty() {
                 // PF3805: an edge the two loops shared, used once by each a period apart (a
