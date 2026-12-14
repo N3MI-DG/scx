@@ -99,7 +99,7 @@ use scx_ssi::SsiError;
 use scx_surface::blend::Blend;
 use scx_surface::certificate::SpanBound;
 use scx_surface::{
-    Aim, GapError, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short, Surface,
+    Aim, GapError, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short, Surface, SurfaceError,
     curve_curve_gap, is_projection, pcurve_gap_under, pcurve_of, spline_pcurve, vertex_curve_gap,
 };
 
@@ -390,6 +390,61 @@ impl MadeFace {
     pub const fn blend(&self) -> &MadeBlend {
         &self.blend
     }
+}
+
+/// A rail's meeting with another edge of its support within the coincidence
+/// ([`Insert::touch_edges_across`], rows `PF3143`, `PF4241`).
+struct Hit {
+    /// The rail's parameter.
+    tr: f64,
+    /// The edge's parameter.
+    te: f64,
+    edge: EdgeId,
+    curve: Curve,
+    interval: Extent1d,
+    gap: f64,
+    proved: bool,
+    /// Inside both curves: beyond the reach from all four ends.
+    inside: bool,
+}
+
+/// Which side of `hit`'s edge, on support `surface`, the rail's point at `t` lies (row
+/// `PF4241`): the sign of its offset from its foot on the edge along the surface's normal
+/// crossed with the edge's tangent there. Only the two answers at a meeting's two sides are
+/// compared, so the orientation of either does not matter. `t` lies between two meetings (or a
+/// meeting and the rail's end) that [`Curve::meetings`] gives apart, so the rail is past the
+/// reach from the edge there. `None` where the foot is not inside the edge, or the side is not
+/// read (no normal, an offset of zero, a NaN).
+fn side_of(
+    rail: &Curve,
+    t: f64,
+    hit: &Hit,
+    surface: &Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, InsertError> {
+    let p = rail.point(t);
+    let foot = match hit
+        .curve
+        .invert_within(p, Some(&hit.interval), budget, stop)
+    {
+        Ok(Inversion::Inside(f)) => f,
+        Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+        Ok(Inversion::Outside(_)) | Err(_) => return Ok(None),
+    };
+    let tangent = hit.curve.jet::<1>(foot.at, Approach::Above).d[0];
+    let uv = match surface.invert(foot.point, None, None, budget, stop) {
+        Ok(inv) => inv.foot().at,
+        Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let Some(n) = surface.normal(uv, [Approach::Above; 2]) else {
+        return Ok(None);
+    };
+    let offset = (p - foot.point).dot(n.as_vec().cross(tangent));
+    Ok((offset != 0.0 && offset.is_finite()).then_some(offset > 0.0))
 }
 
 /// Where a fit's bound is ([`InsertError::TooLarge`]): the face it is on and, where named,
@@ -728,6 +783,19 @@ pub enum InsertError {
         /// The face the rail leaves.
         face: FaceId,
     },
+    /// A rail that crosses another edge of its support partway along, inside both (row
+    /// `PF4241`): past the crossing it runs off its face (a chamfer of a debossed slot's floor
+    /// deeper than the slot's wall where the wall is lowest, the rail over the rim). The pin
+    /// refuses the size (`RailLeavesFace`). Answered as [`InsertError::TooLarge`] where the
+    /// rails' fit on their faces names the size that keeps them on ([`blend`]).
+    LeavesFace {
+        /// The support the rail leaves.
+        face: FaceId,
+        /// The support's edge it crosses.
+        across: EdgeId,
+        /// Where it crosses.
+        at: Point3,
+    },
     /// The convexity of the edge a convex round's rail leaves its face across (the
     /// [`InsertError::IntoMaterial`] test) could not be read: the query's own answer, as the
     /// pin propagates `is_concave_edge_at`'s error (PF1375).
@@ -913,6 +981,7 @@ impl InsertError {
             | Self::TooLarge { .. }
             | Self::TooSmall { .. }
             | Self::IntoMaterial { .. }
+            | Self::LeavesFace { .. }
             // a setback with no corner to set back is the caller's to fix
             | Self::ViaSetback {
                 why: SetbackWhy::AtEnd,
@@ -1048,6 +1117,7 @@ impl InsertError {
             Self::Trim { .. } => "blend_trim",
             Self::PastFace { .. } => "blend_past_face",
             Self::IntoMaterial { .. } => "blend_into_material",
+            Self::LeavesFace { .. } => "blend_rail_leaves_face",
             Self::Consumed { .. } => "blend_consumed",
             Self::Ring { .. } => "blend_ring",
             Self::Strip { .. } => "blend_strip",
@@ -1306,6 +1376,10 @@ impl fmt::Display for InsertError {
             Self::IntoMaterial { .. } => write!(
                 f,
                 "a round's rail leaves its face into the body's material, beyond a wall"
+            ),
+            Self::LeavesFace { .. } => write!(
+                f,
+                "a rail crosses another edge of its face partway along and runs off the face"
             ),
             Self::Joint { cause, .. } => write!(
                 f,
@@ -3999,7 +4073,9 @@ fn blend_turned(
         // a rail that rolls over a smooth edge of its face partway along, onto a face the
         // march does not roll on (the pin's
         // rollover failing, then `refuse_rollover_past_its_fit`, #15767): refused as too large
-        // where its fit on its own faces names a size, else as it is (row `PF1143`)
+        // where its fit on its own faces names a size, else as it is (row `PF1143`); a rail that
+        // crosses another edge of its support partway along (row `PF4241`, the pin's
+        // `RailLeavesFace`) the same way
         Err(
             e @ (InsertError::Plan(PlanError::Trace {
                 cause: crate::TraceError::RollOn { .. },
@@ -4008,7 +4084,8 @@ fn blend_turned(
             | InsertError::Geom {
                 cause: GeomError::MidRun { .. },
                 ..
-            }),
+            }
+            | InsertError::LeavesFace { .. }),
         ) => Err(match faces_fit(body, asks, cx, FitScope::All) {
             Ok(Some(refused)) => refused,
             Ok(None) => e,
@@ -12733,6 +12810,9 @@ impl Insert<'_> {
                 let Some(rec) = self.draft.face(face).map(|f| f.record().clone()) else {
                     continue;
                 };
+                // every meeting of the rail with the face's other edges within the
+                // coincidence, near an end or not: the neighbours a touch is read between
+                let mut hits: Vec<Hit> = Vec::new();
                 let mut others: Vec<EdgeId> = rec
                     .loops
                     .iter()
@@ -12795,11 +12875,47 @@ impl Insert<'_> {
                             continue;
                         }
                         let near = |q: &Point3| (point - *q).length() <= reach;
-                        if rail_ends.iter().chain(&edge_ends).any(near) {
-                            continue;
-                        }
-                        found.push((r, tr, e, te, gap, met.proved, face));
+                        let inside = !rail_ends.iter().chain(&edge_ends).any(near);
+                        hits.push(Hit {
+                            tr,
+                            te,
+                            edge: e,
+                            curve: ec.clone(),
+                            interval: ei,
+                            gap,
+                            proved: met.proved,
+                            inside,
+                        });
                     }
+                }
+                // row PF4241: a meeting inside both is a touch only where the rail keeps to
+                // one side of the edge on both sides of it; one it crosses leaves the face
+                for h in hits.iter().filter(|h| h.inside) {
+                    let before = hits
+                        .iter()
+                        .map(|o| o.tr)
+                        .filter(|&t| t < h.tr)
+                        .fold(ri.min(), f64::max);
+                    let after = hits
+                        .iter()
+                        .map(|o| o.tr)
+                        .filter(|&t| t > h.tr)
+                        .fold(ri.max(), f64::min);
+                    let sides = [0.5 * (before + h.tr), 0.5 * (h.tr + after)]
+                        .map(|t| side_of(&rc, t, h, &rec.surface, budget, self.stop));
+                    if let [Ok(Some(a)), Ok(Some(b))] = sides
+                        && a != b
+                    {
+                        return Err(InsertError::LeavesFace {
+                            face,
+                            across: h.edge,
+                            at: h.curve.point(h.te),
+                        });
+                    }
+                    for s in sides {
+                        s?;
+                    }
+                    found.push((r, h.tr, h.edge, h.te, h.gap, h.proved, face));
                 }
             }
         }
