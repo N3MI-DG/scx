@@ -13,13 +13,16 @@
 
 use core::f64::consts::FRAC_PI_4;
 use scx_brep::{Brep, Document};
-use scx_local::{Motion, move_faces};
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces};
 use scx_num::fmath::{acos, asin, sin};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, offset_faces};
+use scx_planar::{Segment, Sense};
 
-use crate::sc_b11::{block, common, cylinder, face_at, mm, sound, vol, with_cx};
+use crate::sc_b11::{
+    block, common, cylinder, extrude_xy, face_at, fillet, mm, p2, sound, vol, with_cx,
+};
 
 const R: f64 = 10.0;
 const F: f64 = 8.0;
@@ -103,6 +106,88 @@ fn an_arc_between_two_moved_flats_closes_on_the_way_in_any_frame() {
                 let v = vol(body);
                 assert!(
                     ((v - truth) / truth).abs() < 1e-11,
+                    "{case}: {v} against {truth}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn flats_moved_past_a_fillet_keep_it_a_round() {
+    // A 20 x 20 x 10 block, the corner at (20, 20) (or all four) filleted `rf`, or the same
+    // corner rounded in the profile; the two flats beside it moved in past where an arc
+    // between them would close (rf (1/sqrt 2 - 1)). Before the review: a sharp box, Full
+    // clean, no warning: the user's fillet gone.
+    let zone = Document::default().resolution().zone().mm();
+    let b0 = block([0.0; 3], [20.0, 20.0, H]);
+    let corners = [
+        [0.0, 0.0, 5.0],
+        [20.0, 0.0, 5.0],
+        [20.0, 20.0, 5.0],
+        [0.0, 20.0, 5.0],
+    ];
+    let rounded = |rf: f64| {
+        let c = 20.0 - rf;
+        extrude_xy(
+            vec![
+                Segment::line(p2(0.0, 0.0), p2(20.0, 0.0)),
+                Segment::line(p2(20.0, 0.0), p2(20.0, c)),
+                Segment::arc(p2(c, c), p2(20.0, c), p2(c, 20.0), Sense::Forward),
+                Segment::line(p2(c, 20.0), p2(0.0, 20.0)),
+                Segment::line(p2(0.0, 20.0), p2(0.0, 0.0)),
+            ],
+            0.0,
+            H,
+        )
+    };
+    let turn = Affine::rotation(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let turned = Affine::translation(Vec3::new(3.0, -2.0, 5.0)) * turn;
+    for (name, body, rf, rounds) in [
+        ("one 3", fillet(&b0, &corners[2..3], 3.0), 3.0, Some(1.0)),
+        ("one 0.5", fillet(&b0, &corners[2..3], 0.5), 0.5, Some(1.0)),
+        ("four 3", fillet(&b0, &corners, 3.0), 3.0, Some(4.0)),
+        ("profile 3", rounded(3.0), 3.0, None),
+    ] {
+        let closing = rf * (core::f64::consts::FRAC_1_SQRT_2 - 1.0);
+        for (frame, a) in [("world", Affine::IDENTITY), ("turned", turned)] {
+            let b = mapped(&body, &a);
+            let at = |p: [f64; 3]| a.apply(Point3::new(p[0], p[1], p[2])).to_array();
+            let flats = [
+                face_at(&b, at([20.0, 10.0, 5.0])),
+                face_at(&b, at([10.0, 20.0, 5.0])),
+            ];
+            for d in [1.5 * closing, closing - 3.0 * zone, 0.5 * closing] {
+                let case = format!("{name} {frame} d {d}");
+                let mv = with_cx(|cx| move_faces(&b, &flats, Motion::Offset(mm(d)), cx));
+                assert!(
+                    matches!(
+                        mv,
+                        Err(LocalError::Refused(LocalRefusal::Move(
+                            MoveRefusal::TouchesBlend { .. }
+                        )))
+                    ),
+                    "{case}: move {:?}",
+                    mv.map(|x| x.body.faces().len())
+                );
+                // The offset keeps the round: the one between the two flats offset with them
+                // (radius rf + d, tangent to both), the others as they were (main's answer).
+                let Some(n) = rounds else { continue };
+                let asks = [(flats[0], mm(d)), (flats[1], mm(d))];
+                let of = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))
+                    .unwrap_or_else(|e| panic!("{case}: offset {e:?}"));
+                assert_eq!(
+                    of.body.faces().len(),
+                    if n > 1.0 { 10 } else { 7 },
+                    "{case}"
+                );
+                sound(&case, &of.body);
+                let s = 20.0 + d;
+                let corners = (rf + d) * (rf + d) + (n - 1.0) * rf * rf;
+                let truth = H * (s * s - (1.0 - FRAC_PI_4) * corners);
+                let v = vol(&of.body);
+                assert!(
+                    ((v - truth) / truth).abs() < 1e-9,
                     "{case}: {v} against {truth}"
                 );
             }

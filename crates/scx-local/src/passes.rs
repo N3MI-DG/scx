@@ -67,6 +67,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
+use crate::motion::TANGENT_ANGLE;
 use crate::{LocalError, delete_faces};
 
 /// A moved plane: its point and outward unit normal.
@@ -340,8 +341,14 @@ pub fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId, stop: &Stop) ->
     };
     levels.iter().any(|&(f, l)| {
         face.uses().any(|u| u.edge().fins().any(|x| x.face == f))
-            && closes_at_any(body, c, l, &moved, tol, stop)
-                .is_some_and(|k| !k.meets_staying() && k.height * distance > 0.0)
+            && closes_at_any(body, c, l, &moved, tol, stop).is_some_and(|k| {
+                !k.meets_staying()
+                    && k.height * distance > 0.0
+                    // An arc between two moved planes closes only where the move reaches
+                    // its closing, as `squeezed` takes it (`told` 0, [`Across::Between`]).
+                    && (!matches!(k.across, Across::Between)
+                        || k.height.abs() - distance.abs() <= k.told)
+            })
     })
 }
 
@@ -1107,7 +1114,11 @@ fn arc_across(
 /// (both lie the same way along the move, the corner starting outside). Deleted there, the
 /// two planes extended meet at the corner, which the whole move carries inside the circle:
 /// the arc closed on the way. The height is the distance the corner reaches the circle at,
-/// along each plane's normal alike. `None` for any other face. A move short of the closing
+/// along each plane's normal alike. `None` for any other face, and for an arc tangent to
+/// either plane along its line ([`tangent_along`]: a fillet between two flats, or a rounded
+/// profile's corner): the planes moved in cut that round rather than close an arc, and the
+/// move refuses it as a blend's (`TouchesBlend`, ruling F) where the offset reblends it, as
+/// before this reading (row PF4078 review). A move short of the closing
 /// leaves the arc for the replacement ([`Across::Between`]); the closing is taken only at or
 /// short of the distance (`told` 0), so the decision is the solve's own reading at its
 /// rounding, either side of which the corner lies within it of the circle.
@@ -1140,14 +1151,22 @@ fn arc_between(
             .collect();
         match e.shape() {
             EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
+                curve: line @ Curve::Line(_),
+                interval,
             } => {
                 let [g] = beside[..] else { return None };
                 if planes.iter().any(|&(h, _)| h == g) {
                     return None;
                 }
-                planes.push((g, outward_plane(body, g)?));
+                let plane = outward_plane(body, g)?;
+                // A plane tangent to the cylinder along the line (a blend's rail, or a
+                // rounded profile's tangent edge) does not cut it: moved in, it cuts the
+                // round, which is the round's, not a closing arc's (the move's blend check,
+                // the offset's reblend).
+                if tangent_along(o, axis, line.point(interval.min()), plane.normal) {
+                    return None;
+                }
+                planes.push((g, plane));
             }
             EdgeShape::Curve {
                 curve: curve @ Curve::Circle(_),
@@ -1210,6 +1229,21 @@ fn arc_between(
         merges: true,
         across: Across::Between,
     })
+}
+
+/// Whether a plane of unit normal `n` along the axis `axis` through `o` is tangent to the
+/// cylinder about it at its ruling through `x`: the normal along the radius there, within
+/// [`TANGENT_ANGLE`] (the angle the move reads a blend's tangent edge at,
+/// [`crate::move_faces`]) and the rounding of the radius's direction. The plane and the
+/// cylinder are along one ruling, so the angle is the same all along it.
+fn tangent_along(o: Point3, axis: Vec3, x: Point3, n: Vec3) -> bool {
+    let d = x - o;
+    let radial = d - axis * axis.dot(d);
+    let (rho, err) = axis_distance(o, axis, x);
+    if rho <= err {
+        return false;
+    }
+    radial.cross(n).length() <= rho * (TANGENT_ANGLE + gamma(8)) + err
 }
 
 /// The chord of a circle of `radius` from the point at `far` above its centre (along the
