@@ -1025,13 +1025,17 @@ pub(crate) struct OnFace<'g> {
     grid: &'g Grid,
     surface: &'g Surface,
     boxes: Mutex<HashMap<[u64; 4], Option<Bend>, FixedState>>,
+    /// A sampled grid's inner sides' readings ([`crate::sampled::sag_read`]).
+    sides: crate::sampled::Sides,
 }
 
 impl OnFace<'_> {
     /// The bound on triangle `t`'s distance from the surface, or `None` when it fails a test
     /// and needs a point inside.
     pub(crate) fn bound(&self, t: &Corners) -> Option<Held> {
-        self.grid.bound_in(self.surface, t, &self.boxes).ok()
+        self.grid
+            .bound_in(self.surface, t, &self.boxes, &self.sides)
+            .ok()
     }
 }
 
@@ -2378,6 +2382,7 @@ impl Grid {
             grid: self,
             surface,
             boxes: Mutex::new(HashMap::with_hasher(FixedState)),
+            sides: Mutex::new(HashMap::with_hasher(FixedState)),
         }
     }
 
@@ -2386,14 +2391,24 @@ impl Grid {
         surface: &Surface,
         t: &Corners,
         boxes: &Mutex<HashMap<[u64; 4], Option<Bend>, FixedState>>,
+        sides: &crate::sampled::Sides,
     ) -> Result<Held, &'static str> {
         let [a, b, c] = t.at;
         let n = (b - a).cross(c - a);
         let g = middle(t.uv, t.pole);
-        let ns = surface
-            .normal(g, [Approach::Above; 2])
-            .ok_or("normal")?
-            .as_vec();
+        // A sampled NURBS face's sag reads the surface's jet at the middle too: read once, the
+        // normal from it as [`Surface::normal`] makes it (PF4133).
+        let jet = (self.sampled && matches!(surface, Surface::Nurbs(_)))
+            .then(|| surface.jet::<1>(g, [Approach::Above; 2]));
+        let ns = match &jet {
+            Some(j) => j
+                .get(1, 0)
+                .zip(j.get(0, 1))
+                .and_then(|(su, sv)| su.cross(sv).normalized()),
+            None => surface.normal(g, [Approach::Above; 2]),
+        }
+        .ok_or("normal")?
+        .as_vec();
         let up = n.dot(ns);
         // A triangle that folds over or leans off its surface is held only where it bends
         // less than the angle floor (PF3866): a fold is the normal turned past a right angle,
@@ -2431,7 +2446,8 @@ impl Grid {
             // bend decides; the sag shown carries a boundary corner's edge gap, which no point
             // inside mends (PF3956, the pin's #18432), and the corners' own gaps, read whole
             // (PF4015).
-            let sag = crate::sampled::sag(surface, t).ok_or("sag")?;
+            let sag =
+                crate::sampled::sag_read(surface, t, jet.as_ref(), Some(sides)).ok_or("sag")?;
             let seen = |x: f64| x / crate::sampled::SEEN;
             // A fold held under the floor stands as it is, not leaning: it has nothing to
             // mend, and mended ([`crate::curved::refine`]'s unfold) the strips at a corner
