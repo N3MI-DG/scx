@@ -115318,3 +115318,97 @@ No tests removed.
   (unchanged).
 - slow-downs: crossing cases as the reviewed tip (1.2 to 1.5 times main's short or refused
   answers, under 0.33 times the pin); wide bars +1.7 to 1.9% for main's exact answer.
+
+## PF4144 as built (12-14, ft2-rim-1): near-G1 patch joins met on both offsets
+
+- **Cause.** SolidCraft's open box (`open_box_thicken`, five bicubic patches) thickened 0.8 with
+  8 `EdgeOffFace` (6.8e-4 at -0.8, 1.5e-3 at +0.8) and 8 `PcurveOffEdge` (up to 0.093) (row
+  PF3975). Each patch-patch edge is near G1 only. The faces' normals agree exactly at the
+  edge's ends and middle, but are up to 1.9e-3 rad apart near t = 0.012 and 0.988.
+  `Read::of` tests the normals at those three points, so it read the edge as smooth. A smooth
+  edge keeps one face's image of the edge on both new surfaces. Moved 0.8, the two faces'
+  images part by up to 1.5e-3, so the edge lay off the other face. PF4144 builds PF3975
+  (ruled option A: a crease meet as PF3961's).
+- **Built** (`thicken.rs`, `stations.rs`).
+  - `stations::parting` reads how far the two faces' moves part. It reads them at the edge's
+    breaks (`moved_breaks`) and at the middles of the spans between them, the stations a meet
+    is fitted on. This is sampled, as `tangent_start` reads a stretch.
+  - `Read::of` makes a `[true, true, true]` edge a crease when its parting at the farther
+    layer is more than the zone.
+    - Within the pin's tangent sector (`smooth::near_tangent` at every read) it is a near-G1
+      crease: `Read.near`, with its parting.
+    - Past the sector it takes PF1465's route, as a crease bent between tangent ends. No
+      case reaches it.
+  - `stations::near_tangent_meet` meets a near-G1 crease. It runs `station_meet_from` from
+    the moved start to the moved end, with PF3961's `carry` and `joints`.
+    - The solve runs on the faces' exact offsets, read past their sides on their end pieces
+      run on.
+    - A station where the moves agree to the zone is the edge moved (`carried_station`).
+    - Its record is the larger of the meet's own record and its distance from the two faces'
+      nets, read at the breaks and span middles. It is sampled, with `Owed::CreaseStations`.
+  - The meet lies past one offset's side or both, by up to half the parting. Each near-only
+    face's net (the plain offset, then `net_of`) is therefore run on ruled by the parting
+    (`Read::extension`, scaled to the layer's height; twice what is needed).
+  - The sweep is proved over a base grown by the same amount, not by `|h|`. With `|h|`,
+    `Read::sweep` refused `TopologyChanges [0]`.
+  - The meet is not solved on `extended_offset`, the offset of the base continued, as a
+    PF1465 crease's is. In a first cut, certifying that offset over a continuation a parting
+    wide cost 56 to 80 s a face (`Bernstein2::mul_within`, `Forms::halves`), 10 to 25 times
+    the face's own offset.
+  - `extended_base` read its parameter step from the side's chord. Where the surface is
+    slower at its side than on average, the run on was shorter than asked. At the box's
+    corners the knots bunch, and at +0.8 the meets lay up to 1.9e-4 past the nets' ends. The
+    pcurve fit then refused with `Fit OffSurface` 3.9e-4. The step is now `reach` over a
+    proved least speed across each side: per knot span of the side, the lower end of the
+    Bernstein enclosure of the partial (`least_speeds`). Where no speed is proved, it uses
+    the chord as before. This also lengthens PF1465's run-ons where they were short. The
+    scx-offset program is unchanged by it.
+- **Results** (the Full check). Before, -0.8 and +0.8 each had 16 findings. Now both build
+  11/24/16 with 1 plane, no findings, class Solid. The 8 undecided `SsiRefused` at the
+  corners (where three offset sides meet tangent) are unchanged.
+
+  | case | branch | findings | volume | truth |
+  |---|---|---|---|---|
+  | -0.8 | 11/24/16 | 0 (8 undecided) | 3231.854426 | 3231.855647 |
+  | +0.8 | 11/24/16 | 0 (8 undecided) | 3451.242943 | 3451.241992 |
+  | -0.3 | 11/24/16 | 0 (8 undecided) | 1237.308925 | - |
+  | +0.3 | 11/24/16 | 0 (8 undecided) | 1268.160923 | - |
+  | -1.5 | 11/24/16 | 0 (8 undecided) | 5884.818373 | - |
+  | +1.5 | 11/24/16 | 0 (8 undecided) | 6656.105483 | - |
+  | far -0.8 | 11/24/16 | 0 (8 undecided) | 3231.854599 | 3231.855647 |
+  | far +0.8 | 11/24/16 | 0 (8 undecided) | 3451.243059 | 3451.241992 |
+
+  The far frame is turned 0.7 about (1, 2, 3) and moved (8e3, -5e3, 3e3), as `step_frames`.
+  Every volume is within 0.0013 of the truth (the test's bound is 0.04).
+- **Tests.**
+  - `open_box_thicken::a_finished_open_box_thickens_into_a_closed_wall` now asserts the Full
+    check clean (no findings, class Solid, 8 undecided `SsiRefused`) for both sides. It used
+    to assert PF3975's 16 findings.
+  - Added `open_box_thicken::a_far_open_box_thickens_out_clean`: the far frame at +0.8, with
+    11/24/16, one plane, the volume within 0.04 of the truth and the check clean.
+  - Removed: none. scx-offset's whole program passes (956). t_rig `SCX_RIG_ONLY=thick`
+    passes.
+- **Cost.** instructions:u, test profile with debug assertions off, one P core.
+  - The open box rows are op-only and best of 3: a probe that reads the record and thickens
+    once, minus the same process without the thicken (14.9M).
+  - The suite rows are whole filtered runs of the scx-offset program, one thread.
+  - Main is dd18264b6f; it builds both sides with the 16 findings. Pin numbers
+    are the PF3141(a) section's (1dd23931a8, release, 14/28/16). The pin builds the case, so
+    the brief's "the pin refuses" does not hold for this record.
+
+  | case | main | tip | pin |
+  |---|---|---|---|
+  | -0.8 | 509.25G (16 findings) | 492.51G (-3.3%, clean) | 269.7G |
+  | +0.8 | 441.80G (16 findings) | 409.17G (-7.4%, clean) | 265.2G |
+  | thicken_spline:: | 614.87G | 615.02G (+0.02%) | - |
+  | thicken_hood:: | 69.14G | 65.26G (-5.6%) | - |
+  | thicken_past_bend::, thicken_creases::, thicken_closed_crease::, thicken_sculpted::, offset_thicken::, pf88_named::, thicken_mixed:: | 21.86G, 2.907G, 6.869G, 6.757G, 1.406G, 20.30G, 1.356G | each within +-0.05% | - |
+
+  Each near-G1 crease's meet costs about 0.25 s (8 a side). That is less than main spent on
+  the side images it replaces. `least_speeds` costs one first-order Bernstein enclosure per
+  side knot span (`// perf:`); it runs only where `extended_base` does (sweeps of creased
+  groups, PF1465 nets).
+- sampled: `stations::parting` (which edges are near-G1, read at the breaks and span middles)
+  and `near_tangent_meet`'s record (Owed::CreaseStations, the same proof owed as PF3961's
+  tangent stretch; pin method: none, the pin raises the edge's accuracy). retries: none.
+  slow-downs: none. solidcore bugs: none new. pin-shape: none.
