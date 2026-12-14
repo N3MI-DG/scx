@@ -3,18 +3,26 @@
 //! (`solidcore_step::topology_tests`), on a closed `u` of period `2 pi` from 0: a rectangle in
 //! uv whose seam side lies at or past the seam, the sides beside it ending at `to`.
 
-#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::float_cmp,
+    clippy::panic,
+    clippy::disallowed_methods
+)]
 
 use core::f64::consts::TAU;
 
 use scx_brep::UseGeom;
-use scx_curve::Curve2;
+use scx_curve::arcs::Arcs;
+use scx_curve::{AngleAxis, AngleLine2, Curve2, Line2};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use std::sync::Arc;
 
-use super::{Closed, seated};
+use super::{Closed, Seated, seated};
 
 const CLOSED: [Closed; 1] = [Closed {
     k: 0,
@@ -22,6 +30,20 @@ const CLOSED: [Closed; 1] = [Closed {
     period: TAU,
 }];
 const HI: f64 = TAU;
+
+/// Every use [`seated`] moved, NURBS and tilted, in order.
+fn flat(s: Seated) -> Vec<usize> {
+    let mut all = s.moved;
+    all.extend(s.tilts.into_iter().flatten());
+    all.sort_unstable();
+    all
+}
+
+/// The pin's cases: no edge twice in the loop, so the base period is the seam.
+fn seat(uses: &mut [(Sense, UseGeom)]) -> Vec<usize> {
+    let twin = vec![None; uses.len()];
+    flat(seated(uses, &twin, &CLOSED, &cylinder_chord, 0.0, 0.0))
+}
 
 fn side(a: [f64; 2], b: [f64; 2]) -> (Sense, UseGeom) {
     let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
@@ -50,22 +72,22 @@ fn a_pcurve_past_a_closed_seam_by_its_rounding_is_put_on_it() {
     // 2.5e-9 of a turn past: on the seam.
     let past = 2.5e-9 * TAU;
     let mut uses = rectangle(HI + past, HI);
-    assert_eq!(seated(&mut uses, &CLOSED), vec![1]);
+    assert_eq!(seat(&mut uses), vec![1]);
     assert_eq!(uses, rectangle(HI, HI));
     // Half a billionth of a turn past: the base period holds it.
     let near = rectangle(HI + 0.5e-9 * TAU, HI);
     let mut uses = near.clone();
-    assert!(seated(&mut uses, &CLOSED).is_empty());
+    assert!(seat(&mut uses).is_empty());
     assert_eq!(uses, near);
     // The loop runs on 0.5 past the seam, its sides meeting there: it crosses the seam.
     let across = rectangle(HI + 0.5, HI + 0.5);
     let mut uses = across.clone();
-    assert!(seated(&mut uses, &CLOSED).is_empty());
+    assert!(seat(&mut uses).is_empty());
     assert_eq!(uses, across);
     // A loop of one use has no neighbour to be put beside.
     let alone = vec![side([HI - 1.0, 0.2], [HI + past, 0.2])];
     let mut uses = alone.clone();
-    assert!(seated(&mut uses, &CLOSED).is_empty());
+    assert!(seat(&mut uses).is_empty());
     assert_eq!(uses, alone);
 }
 
@@ -83,7 +105,7 @@ fn a_loop_lifted_past_the_seam_is_no_rounding() {
         side([HI - 1.0, 0.8], [HI - 1.0, 0.2]),
     ];
     let mut uses = lifted.clone();
-    assert!(seated(&mut uses, &CLOSED).is_empty());
+    assert!(seat(&mut uses).is_empty());
     assert_eq!(uses, lifted);
     let mixed = vec![
         side([HI - 1.0, 0.2], [HI, 0.2]),
@@ -92,7 +114,7 @@ fn a_loop_lifted_past_the_seam_is_no_rounding() {
         side([HI - 1.0, 0.8], [HI - 1.0, 0.2]),
     ];
     let mut uses = mixed.clone();
-    assert!(seated(&mut uses, &CLOSED).is_empty());
+    assert!(seat(&mut uses).is_empty());
     assert_eq!(uses, mixed);
 }
 
@@ -108,9 +130,251 @@ fn a_use_beside_the_other_side_of_the_seam_misses_it_by_nothing() {
         side([1.0, 0.8], [1.0, 0.2]),
     ];
     // Its end misses the next use's start (0.0, the seam's other side) by `past`: moved.
-    assert_eq!(seated(&mut uses, &CLOSED), vec![0]);
+    assert_eq!(seat(&mut uses), vec![0]);
     let UseGeom::Pcurve { curve, .. } = &uses[0].1 else {
         panic!()
     };
     assert_eq!(curve.point(1.0).x, HI);
+}
+
+/// A unit cylinder's places in its NURBS-compatible uv (`u` the quarter arcs' parameter of a
+/// turn of `2 pi`, `v` the height).
+fn on_cylinder(p: Point2) -> [f64; 3] {
+    let a = Arcs::turn(TAU).angle(p.x);
+    [a.cos(), a.sin(), p.y]
+}
+
+fn cylinder_chord(a: Point2, b: Point2) -> f64 {
+    let (p, q) = (on_cylinder(a), on_cylinder(b));
+    ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+}
+
+/// A straight use from `a` to `b` over `[0, 1]`.
+fn line(a: [f64; 2], b: [f64; 2]) -> (Sense, UseGeom) {
+    let (a, b) = (Point2::new(a[0], a[1]), Point2::new(b[0], b[1]));
+    (
+        Sense::Forward,
+        UseGeom::Pcurve {
+            curve: Curve2::Line(Line2::new(a, b - a).unwrap()),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        },
+    )
+}
+
+/// A rim at height `v`, its angle `t` from `from` round to `to`, run `sense` in the loop.
+fn rim(v: f64, sense: Sense, from: f64, to: f64) -> (Sense, UseGeom) {
+    let l = AngleLine2::new(Arcs::turn(TAU), AngleAxis::U, 0.0, Sense::Forward, v, 0.0).unwrap();
+    (
+        sense,
+        UseGeom::Pcurve {
+            curve: Curve2::AngleLine(l),
+            interval: Extent1d::new(from, to).unwrap(),
+        },
+    )
+}
+
+fn ends(u: &(Sense, UseGeom)) -> (Point2, Point2) {
+    let (sense, UseGeom::Pcurve { curve, interval }) = u else {
+        panic!()
+    };
+    let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+    if *sense == Sense::Forward {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+/// A rod's side (PF4226): the bottom rim from the seam, the seam edge up at `HI`, the top
+/// rim's uses `top` back round, and the seam edge down at 0. The seam edge's uses are twins.
+fn rod(top: Vec<(Sense, UseGeom)>) -> (Vec<(Sense, UseGeom)>, Vec<Option<usize>>) {
+    let mut uses = vec![
+        rim(0.2, Sense::Forward, 0.0, TAU),
+        line([HI, 0.2], [HI, 0.8]),
+    ];
+    uses.extend(top);
+    uses.push(line([0.0, 0.8], [0.0, 0.2]));
+    let n = uses.len();
+    let mut twin = vec![None; n];
+    twin[1] = Some(n - 1);
+    twin[n - 1] = Some(1);
+    (uses, twin)
+}
+
+/// A whole top rim whose vertex stands `d` round from the seam runs `d` past it. The rim stays
+/// exact; the seam edge's two uses are tilted at the top onto its ends, so the loop covers one
+/// period at every height. Past the allowance nothing moves.
+#[test]
+fn the_seam_edge_is_tilted_onto_a_whole_rim_a_hair_round_from_it() {
+    let d = 1e-3;
+    let (written, twin) = rod(vec![rim(0.8, Sense::Reversed, d, TAU + d)]);
+    let mut uses = written.clone();
+    assert_eq!(
+        flat(seated(
+            &mut uses,
+            &twin,
+            &CLOSED,
+            &cylinder_chord,
+            0.0,
+            0.01
+        )),
+        vec![1, 3]
+    );
+    assert_eq!(uses[2], written[2]);
+    // The seam's uses now meet the rim's ends (its uv place of the angle `d`), and keep their
+    // other ends on the seam.
+    let (up, down, top) = (ends(&uses[1]), ends(&uses[3]), ends(&uses[2]));
+    assert_eq!((up.0.x, down.1.x), (HI, 0.0));
+    assert!((up.1 - top.0).length() < 1e-12 && (down.0 - top.1).length() < 1e-12);
+    assert!(top.0.x > HI && top.1.x > 0.0);
+    // Its chord, 2 sin(d / 2), past the allowance: nothing moves.
+    let chord = 2.0 * (0.5 * d).sin();
+    let mut uses = written.clone();
+    assert!(
+        flat(seated(
+            &mut uses,
+            &twin,
+            &CLOSED,
+            &cylinder_chord,
+            0.0,
+            0.5 * chord
+        ))
+        .is_empty()
+    );
+    assert_eq!(uses, written);
+    // Within the zone, nothing needs moving.
+    let mut uses = written.clone();
+    assert!(
+        flat(seated(
+            &mut uses,
+            &twin,
+            &CLOSED,
+            &cylinder_chord,
+            2.0 * chord,
+            0.01
+        ))
+        .is_empty()
+    );
+    assert_eq!(uses, written);
+}
+
+/// A top rim in two pieces (a split rim, as a cylinder cut by an inclined plane has): the piece
+/// beside the seam runs past it; the seam edge is tilted onto both pieces' far ends the same.
+#[test]
+fn the_seam_edge_is_tilted_onto_a_rim_in_pieces() {
+    let d = 1e-3;
+    let (written, twin) = rod(vec![
+        rim(0.8, Sense::Reversed, 3.0, TAU + d),
+        rim(0.8, Sense::Reversed, d, 3.0),
+    ]);
+    let mut uses = written.clone();
+    assert_eq!(
+        flat(seated(
+            &mut uses,
+            &twin,
+            &CLOSED,
+            &cylinder_chord,
+            0.0,
+            0.01
+        )),
+        vec![1, 4]
+    );
+    assert!((ends(&uses[1]).1 - ends(&uses[2]).0).length() < 1e-12);
+    assert!((ends(&uses[4]).0 - ends(&uses[3]).1).length() < 1e-12);
+    // The seam's other side ends past the period, but no rim beside it does: one past
+    // on the top's far side is no vertex off the seam (both sides do not agree).
+    let (mut odd, twin) = rod(vec![
+        rim(0.8, Sense::Reversed, 3.0, TAU + d),
+        rim(0.8, Sense::Reversed, 2.0 * d, 3.0),
+    ]);
+    let before = odd.clone();
+    assert!(flat(seated(&mut odd, &twin, &CLOSED, &cylinder_chord, 0.0, 0.01)).is_empty());
+    assert_eq!(odd, before);
+}
+
+/// A loop written a turn below the base period (as the second half of a spring's tube is): its
+/// seam edge gives its period, and its spline rim a hair past it is put on it, as in the base.
+#[test]
+fn a_loop_a_turn_below_the_base_period_is_seated_in_its_own() {
+    let d = 1e-3;
+    let mut uses = vec![
+        side([-TAU, 0.2], [0.0, 0.2]),
+        line([0.0, 0.2], [0.0, 0.8]),
+        side([d, 0.8], [-TAU + d, 0.8]),
+        line([-TAU, 0.8], [-TAU, 0.2]),
+    ];
+    let twin = vec![None, Some(3), None, Some(1)];
+    assert_eq!(
+        flat(seated(
+            &mut uses,
+            &twin,
+            &CLOSED,
+            &cylinder_chord,
+            0.0,
+            0.01
+        )),
+        vec![2]
+    );
+    let (s, e) = ends(&uses[2]);
+    assert_eq!((s.x, e.x), (0.0, -TAU + d));
+    // Seen against the base period alone, it ran a turn past it and stayed (as on main).
+    let mut uses = vec![
+        side([-TAU, 0.2], [0.0, 0.2]),
+        line([0.0, 0.2], [0.0, 0.8]),
+        side([d, 0.8], [-TAU + d, 0.8]),
+        line([-TAU, 0.8], [-TAU, 0.2]),
+    ];
+    assert!(seat(&mut uses).is_empty());
+}
+
+/// The top rim's vertex `d` round the other way: the rim starts inside the period and only
+/// ends past it, where the seam's next use starts on the seam. The check reads each use from
+/// its start, so the loop covers one period as written (main imports it): nothing moves.
+#[test]
+fn a_rim_that_only_ends_past_the_seam_is_left_as_written() {
+    let d = 1e-3;
+    let (written, twin) = rod(vec![rim(0.8, Sense::Reversed, -d, TAU - d)]);
+    let mut uses = written.clone();
+    assert_eq!(
+        seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 0.0, 0.01),
+        Seated::default()
+    );
+    assert_eq!(uses, written);
+}
+
+/// A tilt's uses come back as one group, for the caller to keep or drop whole on their
+/// certified gaps.
+#[test]
+fn a_tilt_comes_back_as_one_group() {
+    let d = 1e-3;
+    let (mut uses, twin) = rod(vec![rim(0.8, Sense::Reversed, d, TAU + d)]);
+    assert_eq!(
+        seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 0.0, 0.01),
+        Seated {
+            moved: Vec::new(),
+            tilts: vec![vec![1, 3]],
+        }
+    );
+}
+
+/// A rim written a turn past the seam besides its hair: the same place on the surface, but
+/// not a hair off in uv. The seam is not tilted a turn round (its chord at the ends would
+/// read only the hair).
+#[test]
+fn a_rim_written_a_turn_off_does_not_tilt_the_seam_a_turn() {
+    let d = 1e-3;
+    let (written, twin) = rod(vec![rim(0.8, Sense::Reversed, TAU + d, 2.0 * TAU + d)]);
+    let mut uses = written.clone();
+    assert!(
+        flat(seated(
+            &mut uses,
+            &twin,
+            &CLOSED,
+            &cylinder_chord,
+            0.0,
+            0.01
+        ))
+        .is_empty()
+    );
+    assert_eq!(uses, written);
 }
