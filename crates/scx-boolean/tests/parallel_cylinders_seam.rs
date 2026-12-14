@@ -61,19 +61,45 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
-/// The area two circles of radii `r1`, `r2` with centres `d` apart share.
+/// `t - sin t cos t`: a circular segment's area over the radius squared, `t` its half angle.
+/// Under half a radian it is summed as its series, `sum (-1)^(k+1) 4^k t^(2k+1) / (2k+1)!`
+/// (from `2/3 t^3`), whose terms fall by at least `t^2 / 5` each: the direct difference
+/// cancels all but `2/3 t^2` of `t`, which at the thin depths here (`t` near 1e-5) leaves
+/// nothing of the segment.
+fn segment(t: f64) -> f64 {
+    if t > 0.5 {
+        return t - fmath::sin(t) * fmath::cos(t);
+    }
+    let (mut sum, mut term, mut k) = (0.0_f64, 2.0 / 3.0 * t * t * t, 1.0);
+    while term.abs() > f64::EPSILON * sum.abs() {
+        sum += term;
+        term *= -4.0 * t * t / ((2.0 * k + 2.0) * (2.0 * k + 3.0));
+        k += 1.0;
+    }
+    sum
+}
+
+/// The area two circles of radii `r1`, `r2` with centres `d` apart share (each centre on its
+/// own side of the common chord, as for every pair here): two segments of half width `w`,
+/// `w^2 = h (d + r1 - r2) (d - r1 + r2) (d + r1 + r2) / (2d)^2` with `h = r1 + r2 - d` the
+/// lens's depth, each half angle `asin(w / r)`. Read from `h` and the segments' series, not
+/// as the difference of the sectors and the kite: at r 50/3 and depth 1e-7 that difference
+/// (two terms near 0.04 for a lens of 1e-10) kept only rounding, 2.3e-7 for a lens volume of
+/// 6.0e-10 (lens-bound-1, PF4011).
 fn lens(r1: f64, r2: f64, d: f64) -> f64 {
-    let a1 = r1 * r1 * fmath::acos((d * d + r1 * r1 - r2 * r2) / (2.0 * d * r1));
-    let a2 = r2 * r2 * fmath::acos((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2));
-    let k = 0.5 * ((-d + r1 + r2) * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2)).sqrt();
-    a1 + a2 - k
+    let h = r1 + r2 - d;
+    if h <= 0.0 {
+        return 0.0;
+    }
+    let w = (h * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2)).sqrt() / (2.0 * d);
+    r1 * r1 * segment(fmath::asin(w / r1)) + r2 * r2 * segment(fmath::asin(w / r2))
 }
 
 /// `A`, `B` and the lens's volume.
-fn operands(r2: f64, depth: f64, sa: f64, f: f64) -> (Brep, Brep, f64) {
+fn operands(r1: f64, r2: f64, depth: f64, sa: f64, f: f64) -> (Brep, Brep, f64) {
     let doc = Document::default();
-    let d = R1 + r2 - depth;
-    let beta = fmath::acos(((d * d + r2 * r2 - R1 * R1) / (2.0 * d * r2)).min(1.0));
+    let d = r1 + r2 - depth;
+    let beta = fmath::acos(((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2)).min(1.0));
     let s = PI + f * beta;
     let za = Frame::new(
         Point3::ORIGIN,
@@ -87,13 +113,13 @@ fn operands(r2: f64, depth: f64, sa: f64, f: f64) -> (Brep, Brep, f64) {
         Vec3::new(fmath::cos(s), fmath::sin(s), 0.0),
     )
     .unwrap();
-    let a = made::cylinder(&za, Length::from_mm(R1), Length::from_mm(10.0), &doc)
+    let a = made::cylinder(&za, Length::from_mm(r1), Length::from_mm(10.0), &doc)
         .unwrap()
         .body;
     let b = made::cylinder(&zb, Length::from_mm(r2), Length::from_mm(HIGH), &doc)
         .unwrap()
         .body;
-    (a, b, lens(R1, r2, d) * HIGH)
+    (a, b, lens(r1, r2, d) * HIGH)
 }
 
 fn run(
@@ -141,7 +167,7 @@ fn parallel_cylinders_touching_beside_a_seam_read_alike_wherever_the_seams_stand
                     // A's seam inside the lens with B's elsewhere inside it: the union is PF3978's
                     // (main's answers kept, not this row's); every other op is held here
                     let open = sa != 0.0 && sa != FRAC_PI_2 && f != mirror && f != 3.0;
-                    let (a, b, cap) = operands(r2, depth, sa, f);
+                    let (a, b, cap) = operands(R1, r2, depth, sa, f);
                     let (va, vb) = (vol(&a), vol(&b));
                     // a lens thinner than the coincidence is a touch: the union holds the line
                     // as an edge of four fins (strict radial order), and every volume stands
@@ -197,6 +223,43 @@ fn parallel_cylinders_touching_beside_a_seam_read_alike_wherever_the_seams_stand
                             Err(e) => bad.push(format!("{tag}: refused {e:?}")),
                         }
                     }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} failures: {bad:#?}", bad.len());
+}
+
+/// PF4011: a wide cylinder (r 50) and a narrow one (r 3) overlapping 1e-7 deep, either seam
+/// anywhere on the reviewer's grid (A's on the ruling, a quarter turn off, at half the lens's
+/// half angle or on a chord end; B's on the ruling, inside the lens, on a chord end or past
+/// it): the common part is the lens alone, gone, named, and recorded with a bound no less
+/// than its closed form, 6.0e-10 (in both orders). The fix round read 28 of these records as
+/// short of 2.3e-7: that figure was the sectors-less-kite difference's rounding, not the lens
+/// ([`lens`]); the records (area times the zone, about 1.0e-7..1.4e-7 with A's seam a quarter
+/// turn off, 3.5e-3 with it on the ruling) hold it.
+#[test]
+fn a_thin_lens_between_a_wide_and_a_narrow_cylinder_is_recorded_over_its_volume() {
+    let (r1, r2, depth): (f64, f64, f64) = (50.0, 3.0, 1e-7);
+    let d = r1 + r2 - depth;
+    let alpha = fmath::acos(((d * d + r1 * r1 - r2 * r2) / (2.0 * d * r1)).min(1.0));
+    let mut bad = Vec::new();
+    for sa in [0.0, FRAC_PI_2, 0.5 * alpha, alpha, -alpha] {
+        for f in [0.0, 0.25, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.0, 3.0] {
+            let (a, b, cap) = operands(r1, r2, depth, sa, f);
+            assert!(cap > 5.9e-10 && cap < 6.1e-10, "lens {cap}");
+            for (x, y, what) in [(&a, &b, "common"), (&b, &a, "common flipped")] {
+                let tag = format!("r 50/3 depth 1e-7 sa {sa} f {f} {what}");
+                match run(x, y, BooleanOp::Intersect, Contacts::Radial) {
+                    Ok(Ok(done)) if done.body.faces().next().is_none() => {
+                        let bound = crate::x::removed_bound(&done);
+                        if crate::x::removed_named(&done) == 0 || bound < cap {
+                            bad.push(format!("{tag}: bound {bound:e} < {cap:e}"));
+                        }
+                    }
+                    Ok(Ok(_)) => bad.push(format!("{tag}: built a lens under the resolution")),
+                    Ok(Err(e)) => bad.push(format!("{tag}: contract {e}")),
+                    Err(e) => bad.push(format!("{tag}: refused {e:?}")),
                 }
             }
         }
