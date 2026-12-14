@@ -113443,3 +113443,53 @@ flooded to its edge). Sweep at 2e-7 steps of the stretch: the band is (1.0e-5, 1
   horn snap, ruled) where the pin is exact; lone bends at 3.2 short by 1e-6 / 5e-6 carry testkit PcurveOffEdge /
   VertexOffEdge though Full clean.
 - sampled: none. retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none.
+
+## PF3414 (sweep-lead-1) as built (12-06): a bend run whose lead cutters reach too far sweeps its leads alone
+
+- **What was refused.** Round a closed path swept in its smooth runs (PF3072, PF3357), a run swept by sides
+  (module `bent`) is cut by each lead's part past its mitre (`Section::lead_cutter`). Where one lead's part
+  would take the other lead's kept outer corner (a bar wider than the piece between the run's corners: the D
+  on legs with bar 4.1 or 4.5, sweep-reach-3) or the run's own other line piece (the D on unequal legs 1 and
+  5, sweep-review-3 F1), the run was refused `Refusal::TightArc` at its bend (`bent::tight`), up front.
+- **Fix** (`sweep::cornered`, `routed`). Such a run's leads are both swept alone, each cut by its own part past
+  its mitre alone (the `LeadCut::alone` route PF3954 built for leads side by side past undefined mitres), and
+  the run ends square at both corners. No cutter then meets another lead or the run, so the body is the run's
+  swept points and each lead's part short of its mitre, united with the other runs: exact by construction.
+  Decided from the same up-front tests (`prisms_apart` lead against lead, and against the run's line bands);
+  only the outcome changes, refusal to the alone route. Nothing is refused there any more, so `bent::tight`
+  is gone. Cases that built before take the same route as before.
+- **Probe table** (volume; truth `A + w P + w^2 (pi/2 + sum tan(turn/2))`, the path's convex outline offset
+  with mitred corners, filled, since every bar here is past the outline's inradius 2; scx = truth on every
+  start both ways, Full clean, one solid; main refuses all `TightArc`; pin 1dd23931a8 SolidCraft
+  `kernel-solidcore` `sweep`, release):
+
+  | case | bar | truth = scx | pin |
+  |---|---|---|---|
+  | D | 4.1 / 4.5 / 6 | 108.469 / 124.866 / 196.531 | 51.337 / 59.194 / 93.756 |
+  | D on legs 1 | 4.1 / 4.5 / 6 | 120.669 / 137.866 / 212.531 | 72.669 / 78.680 / 107.713 |
+  | D on legs 6 | 4.1 / 4.5 / 6 | 181.669 / 202.866 / 292.531 | 133.659 / 143.602 / 185.606 |
+  | V base | 4.1 / 4.5 / 6 | 189.578 / 210.848 / 300.295 | 181.169 / 199.329 / 272.799 |
+  | D on legs 1 and 5 | 2.5 / 3 / 4 | 90.628 / 111.696 / 160.431 | 77.344 / 89.235 / 121.745 |
+
+- **Cost** (instructions:u, one pinned core, best of 3, op = run less load-only run, same host; scx with debug
+  assertions off, the test profile's opt level; pin release, no volume; M = millions):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | D bar 4.5 | 0.16 (refused) | 144.8 | 393.6 |
+  | D on legs 6, bar 4.5 | 0.16 (refused) | 160.9 | 482.7 |
+  | D on legs 6, bar 6 | 0.16 (refused) | 168.3 | 483.0 |
+  | V base, bar 4.5 | 0.19 (refused) | 200.2 | 535.8 |
+  | D on legs 1 and 5, bar 3 | 0.16 (refused) | 152.6 | 445.4 |
+  | D on legs 1 and 5, bar 4 | 0.17 (refused) | 162.2 | 434.9 |
+
+  Built cases 0.33-0.37x the pin. No case main builds changes route, so no slow-down.
+- **Tests** (scx-make `tests/sweep.rs`): `a_bend_run_whose_leads_would_cut_each_others_corners_sweeps_its_leads_alone`
+  (D on legs 0, 1, 6 and the V base, bars 4.1, 4.5, 6, every start both ways: volume, Full, one solid, walls)
+  and `a_bend_run_whose_lead_would_cut_its_own_other_leg_sweeps_its_leads_alone` (D on legs 1 and 5, bars 2.5,
+  3, 4). Removed on purpose, each replaced by the test above it turned to a build:
+  `a_bend_run_whose_leads_would_cut_each_others_corners_is_refused` (proved bars 4.1, 4.5 on the D on legs 6
+  refused TightArc) and `a_bend_run_whose_lead_would_cut_its_own_other_leg_is_refused` (proved the D on legs 1
+  and 5 refused TightArc). Census: scx-make whole 1818 pass; t_rig `SCX_RIG_ONLY=sweep` passes.
+- sampled: none. retries: none. slow-downs: none (refused cases now build at 0.33-0.37x the pin). pin-shape:
+  none. solidcore bugs: `sweep-bend-at-corner-cut-short` (extended with these cases).
