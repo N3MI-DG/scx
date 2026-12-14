@@ -4023,6 +4023,94 @@ fn a_bend_run_on_unequal_legs_swept_by_a_wide_triangle_keeps_its_end_plane_cross
     }
 }
 
+/// PF4239: the run of [`a_bend_run_on_unequal_legs_swept_by_a_wide_triangle_keeps_its_end_plane_crossing`]
+/// turned 0.31 rad about x (the section's up turned with it). The bend past its axis sweeps
+/// a cone nearly flat (half-angle 89.8 degrees), and the long leg's mitre plane, parallel to
+/// its axis 0.066 off it, cuts it in a hyperbola never nearer the apex than 5.4. Turned, the
+/// hyperbola's pcurve enclosure took the chart of a world box that no longer hugs it, its
+/// `v` range some 250 times its own, so the pole check halved to its cap and refused the
+/// body (`PoleNotVertex`, 8 of 8 starts reversed) and the boundary's uv test spent its budget
+/// beside it (`UvUndecided`, 2 of them once the pole check passed). Each start both ways, at
+/// the piece and from its middle: exact against [`swept_triangle_volume`], one solid,
+/// Full-clean.
+#[test]
+fn a_turned_bend_run_on_unequal_legs_swept_by_a_wide_triangle_finishes_clean() {
+    let w = 400.0;
+    let mut d = d_with_legs(1.0, &[]);
+    d[2] = line(p3(4.0, 0.0, 0.0), p3(4.0, 0.0, -5.0));
+    d[3] = line(p3(4.0, 0.0, -5.0), p3(0.0, 0.0, -1.0));
+    let lines: Vec<([f64; 2], [f64; 2])> = d
+        .iter()
+        .filter_map(|p| match *p {
+            Piece::Line { from, to } => Some(([from.x, from.z], [to.x, to.z])),
+            _ => None,
+        })
+        .collect();
+    let want = swept_triangle_volume(&lines, 2.0 * (2.0_f64).sqrt(), w);
+    let triangle = region(&[polygon(&[[-w, 0.0], [w, 0.0], [0.0, 1.5]])]);
+    let (x, turn) = (Vec3::new(1.0, 0.0, 0.0), 0.31);
+    let up = turned_about(p3(0.0, 1.0, 0.0), Point3::ORIGIN, x, turn) - Point3::ORIGIN;
+    let turned = |ps: &[Piece]| -> Vec<Piece> {
+        let p = |q: Point3| turned_about(q, Point3::ORIGIN, x, turn);
+        ps.iter()
+            .map(|piece| match *piece {
+                Piece::Line { from, to } => line(p(from), p(to)),
+                Piece::Arc {
+                    centre,
+                    axis,
+                    start,
+                    angle,
+                } => {
+                    let a = p(Point3::ORIGIN + axis.as_vec()) - Point3::ORIGIN;
+                    Piece::Arc {
+                        centre: p(centre),
+                        axis: unit(a.x, a.y, a.z),
+                        start: p(start),
+                        angle,
+                    }
+                }
+                Piece::Helix { .. } => unreachable!("lines and arcs"),
+            })
+            .collect()
+    };
+    for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+        for k in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(k);
+            for (start, ps) in [
+                ("at", turned(&pieces)),
+                ("mid", turned(&from_middle(&pieces))),
+            ] {
+                let what = format!("bar {w}, turned, {way}, {start} piece {k}");
+                let t = ps[0].tangents().unwrap().0.as_vec();
+                let from = match ps[0] {
+                    Piece::Line { from, .. } => from,
+                    Piece::Arc { start, .. } | Piece::Helix { start, .. } => start,
+                };
+                let m = sweep(
+                    &triangle,
+                    &Frame::new(from, t, up.cross(t)).unwrap(),
+                    &path(&ps),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                // The integrator's bound on the turned, nearly flat cone stays near 3e-3
+                // (under 1e-8 of the volume) at any asked accuracy; the value is within 1e-9.
+                let mass = measure_to(&m.body, 1e-9).unwrap();
+                assert!(
+                    (mass.volume - want).abs() <= 1e-9 * want && mass.error.volume <= 1e-8 * want,
+                    "{what}: {} (estimated error {}) vs {want}",
+                    mass.volume,
+                    mass.error.volume
+                );
+                assert_eq!(m.body.shells().len(), 2, "{what}");
+                assert_full(&m.body, &what);
+            }
+        }
+    }
+}
+
 /// `pieces` mirrored across the plane x = 0 (an arc's axis reversed with it, so it turns
 /// the mirrored way).
 fn mirrored(pieces: &[Piece]) -> Vec<Piece> {

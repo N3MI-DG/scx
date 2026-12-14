@@ -119339,6 +119339,35 @@ The two far cases cost what main does within 0.15% (the reading is tried only at
 
 - retries: none. slow-downs: far R100 r5 e 1e-9 +0.12%, far R2 r1 e 1e-7 +0.14%, plain R2 r1 e -5e-6 +0.0039% over main (measured, all under 0.5%); none else. sampled: none. pin-shape: none. solidcore bugs: none new.
 - Other checks: difftest `t_rig::rig_corpus_progress` passes (SCCACHE_RECACHE once); scx-check `loops::` 11 tests, scx-make `sweep::` 136 pass; clippy scx-check scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
+
+## PF4239 as built (12-14, area-pole-vertex-1): a mitre hyperbola beside a flat cone's apex is proved off the pole
+
+U15 (the D on unequal legs 1 and 5) under the triangle `[-400, 0], [400, 0], [0, 1.5]`, the path turned 0.31 rad about x (the census's tilt frame). On main the 8 reversed starts were refused `CornerJoin(Defect(Build))`: `Draft::finish` raised `Geometry(PoleNotVertex)`. With PF4202 on main, the 8 forward starts reach the same refusal (6 of them; 2 built).
+
+- **What the check saw.** The bend past its axis sweeps a cone nearly flat: radius 398, half-angle 89.8 degrees (slope 267). The long leg's mitre plane is parallel to the cone's axis, 0.066 off it, so it cuts the cone in a hyperbola that never comes nearer the apex than 5.4. No pass through the pole. `check::geometry::pole_pass` halves the pcurve until each piece's lift is clear of the apex, up to `POLE_PIECES` (256), and reads running out as a pass. The pcurve is an `OnChart`: its enclosure is the chart of the 3-D curve's world box. Turned, that box no longer hugs the curve, and the cone's chart magnifies its height 267 times in `v`: over a piece 0.05 long the `v` range was 0.055, 7 of radius, so only pieces under 0.01 in `t` cleared, about 500 of them. The halving stopped at `t` 6.17.
+- **`pole_pass`.** A piece whose plain box does not clear is tried again with the mean value form about its middle: the point at the middle plus the derivative's enclosure over the piece times the half-width, every step rounded outward, lifted through `Surface::box_over`. Either box alone encloses the lift, so either clearing proves the piece clear. Its width falls with the piece's length squared, so the turned hyperbola clears in a few pieces.
+- **`boundary::halve`.** With the pole check passing, 2 of the 16 starts (reversed, middle of piece 0 and start of piece 1) were refused `UvUndecided` on the cone: the edge-hit uv test (`contains_uv`) beside the same hyperbola spent its 4096-box budget for the same reason. An `OnChart` pcurve's box that still meets the ray after `CENTRED_FROM` (8) halvings is met with the same mean value form (`Seg::centred`) before it is halved further. The meet of two enclosures holds the pcurve. Above depth 8 the plain box decides almost every query; tried from the top, the extra form cost 4% on the pin's heaviest Boolean check (`pt-182c7bc96c8b3461`). From depth 8 down it was within run-to-run noise, and the U15 queries decide from depth 8, 12, 16 or 24 alike.
+- **Not changed.** `OnChart::enclose_over` itself: charting the curve in the cone's own frame would make `v` along a mitre hyperbola exact, but it is a wider scx-curve change, and both readers above are fixed without it.
+
+**Truth.** `swept_triangle_volume` (the established formula of the U15 test, tan sum 2√2): 357347.2662024217. Turning the path does not change the volume.
+
+**Results.** All 16 tilt starts build at 357347.26620234 to .26620248, error bound under 3.1e-3, Full clean, 2 shells. Census (sweep-tri-review-1's probe, not committed, 3400 cases: legs 1, legs 6, V, U15; bars 2.5 to 400; every start and middle both ways; frames plain, mirrored, far, far mirrored, tilt): 226 newly built, 0 worse, every other case the same outcome and volume. The 226 were all refused `CornerJoin(Defect(Build))` on main: V at bar 100 (far, far mirrored) and 400 (tilt); legs 1 at bar 50 (far), 100 (far, far mirrored) and 400 (tilt); legs 6 at bar 100 (far, far mirrored) and 400 (tilt); U15 at bar 50 (far), 100 (far, far mirrored) and 400 (tilt). Each is at the volume of the same case in the other frames, Full clean, 2 shells. Still refused: bar 400 in the far frames (`CornerJoin(Unsupported(Pcurve))`, 136 cases) and one legs 6 bar 50 far start (`Defect(Trace)`), as on main.
+
+**Pin** (22ba5d37ce, release probe of `kernel-solidcore::sweep`, the 16 tilt starts): 2 build the truth, 13 build 214483.4 to 341450.5, one is refused ("SMLib sweep bend"). Recorded under `sweep-bend-at-corner-cut-short` in docs/12.
+
+**Tests.** scx-make `a_turned_bend_run_on_unequal_legs_swept_by_a_wide_triangle_finishes_clean`: the 16 tilt starts, exact against `swept_triangle_volume`, 2 shells, Full clean. On main it fails at the first reversed start. scx-brep `a_hyperbola_off_a_flat_cones_apex_is_proved_clear_of_it`: the hyperbola 0.0657 off the apex over `t` 5.1 to 9.4, in the cone's own frame and turned 0.31 rad, is passed by `pole_pass` (the turned one fails without the centred form); the same hyperbola 1e-7 off the apex over `t = 0` is not.
+
+**Costs** (`instructions:u`, best of 3, core 2 of the main box, atom and core counts summed; scx test profile with debug assertions off, the pin's probe release; op-only = the 16 tilt starts swept less a run that only builds the paths, per start; pin 22ba5d37ce on the same 16 inputs):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| U15, bar 400, tilt (16 starts) | refused (16 of 16) | 1262M | 2747M (1 of 16 refused) |
+
+The tip builds at 0.46 of the pin. Where main already builds, the added work is the centred form on boxes that fail the plain test: in `pole_pass` only on pieces the first box does not clear (rare outside poles), and in `halve` only on `OnChart` pcurves past 8 halvings. The pin's own Boolean tests, one process on one core, the case alone (`SCX_BOOLEANS_ONLY`), best of 2, whole test process, G instructions, main (the tip with both forms switched off) / tip: `pt-182c7bc96c8b3461` 204.96 / 204.88, `pt-41b7c420ee6619db` 204.75 / 206.59, `pt-0d5823703a2fb650` 115.45 / 118.63, `pt-17818fcbacce8cb4` 114.45 / 111.18: within the run-to-run noise of these runs, both signs. Tried on every box that meets the ray (no depth floor), the first case cost 213.2 (+4%); hence `CENTRED_FROM`.
+
+**Booleans suites** (`booleans_corpus_progress`, `pin_tests_booleans_progress`, `rig_corpus_progress` limited to sweep cases): pass on the tip, so no case lands worse than its count line.
+
+retries: none. slow-downs: none outside noise (pin Boolean tests -2.9% to +2.8% whole-process, both signs; see costs). sampled: none. solidcore bugs: `sweep-bend-at-corner-cut-short` (new evidence, pin 22ba5d37ce). pin-shape: none.
 ## PF3907 as built (12-14, area-offset-thread-1): a thread flank's offset as the screw of its offset generator
 
 Row PF3907: offsetting a modelled thread's faces at a sketch-extruded shoulder (the five
