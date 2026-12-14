@@ -120098,3 +120098,52 @@ The pin cannot read scx records, so its op cost on these operands is not measure
 - retries: none. slow-downs: boolean +0.016% on the repro (measured); the added pass runs only for points PF4150 records on. sampled: none. pin-shape: none. solidcore bugs: none.
 - Other checks: scx-boolean 1384 tests pass; clippy scx-boolean scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
 
+
+## stitch-gap port slice 2 as built (12-14, area-ph2-stitch-gap): PF3766 (edge stage), SD393
+
+**Pin functions ported.** The join test of `solidcore::heal::stitch::p2::Stitch::do_stitching_body`
+(its five-point and precise `CurveMaxDistanceBetween` checks against the tolerance, with
+`max_needed`), prove+sample; `scx_surface::sampled_curve_curve_gap` gains the pin's
+`max_needed` (`enough`: the first distance past it is returned at once).
+
+**Site.** `DecisionSite::JoinMatch` (`Owed::JoinMatch`, 218, decision) in scx-stitch
+`edges::join_test`: whether a curved pair of sheet edges is joined. Prove (and Defer) keep
+`proved_test`, both directed `curve_curve_gap`s against the allowance as before; two pieces of
+one curve are always tested by it (`fork_decision_when`: their same-curve bound is closed
+form). Sample takes `sampled::join_test`: the test edge's curve sampled onto the lead's, five
+points then the precise check, each stopping past the allowance, as the pin does; then, beyond
+the pin, the precise check the other way, so the test is of the symmetric gap Prove tests.
+Within: the larger precise gap, which is then the joined pair's reported gap (the JoinedGap arm
+takes it as known, so it is not sampled twice). Where a sample cannot be read (share run out,
+distance not finite, a curve the foot search refuses) the pair is tested by `proved_test`: a
+fallback, not a pin retry. Marks: a joined pair's on its edge (with JoinedGap, which then goes
+on an end, one owed proof an entity); a sampled test that joined nothing on the body.
+
+**Tests.** scx-stitch `gap_tp::a_sampled_stitch_reports_each_conics_gap_and_owes_its_proof`
+(now also: under Sample the curved edge records `JoinMatch` decided, under Defer not; one
+`JoinedGap` owed) and `gap_tp::a_sampled_stitch_keeps_curves_past_the_allowance_apart` (a half
+circle and a skewed parabola on its ends that passes the midpoint candidate test but leaves the
+circle by about 0.3: neither arm joins them, the chords are joined alike, the Sample body
+records the decision). scx-surface `gap::sampled::tests::a_distance_past_enough_is_returned_at_once`.
+
+**Census** (side-channel only: both arms run on every curved join test of the tests of
+scx-stitch, scx-surfacing, scx-step, scx-repair, scx-make and scx-sheetmetal): 550 tests, 542
+the same decision; the 8 others all in `stitch::a_join_no_share_decides_is_left_undecided` at
+its small budget limits, where Prove runs out and leaves the pair open and Sample joins at
+9.0e-6 (the truth, 0.9 of the zone). No pair changes between joined and apart.
+
+**Costs** (instructions:u, release, debug assertions off, one pinned core, two runs each):
+
+| #3458 cylinders bridge | blend + stitch | stitch |
+|---|---|---|
+| Prove (main's code) | 364.68G | 296.04G |
+| Sample, slice 1 | 133.76G | 65.12G |
+| Sample, slice 2 | 69.13G | 0.49G |
+| pin (whole case) | 13.43G | |
+
+The stitch is now a small part; the rest of the case is the blend (68.64G, its
+`bridge::boundary_gap` gap searches; row PF4288).
+
+retries: none; one declared fallback (an unreadable sample is tested by the certified test).
+slow-downs: none (Prove unchanged). sampled: JoinMatch prove+sample, JoinedGap prove+sample.
+pin-shape: none. solidcore bugs: none new.

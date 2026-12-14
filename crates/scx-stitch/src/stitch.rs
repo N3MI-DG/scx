@@ -10,7 +10,7 @@ use scx_brep::{
     VertexId,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Proofs, Recorded};
+use scx_num::cert::{Basis, Mark, Proofs, Recorded};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 
@@ -249,6 +249,7 @@ pub(crate) fn stitched(
         gap,
         own: false,
         proofs: cx.settings.proofs,
+        marks: Vec::new(),
     };
     b.vertices()?;
     let (mut warnings, mut raised, identified) = b.accuracy(zone, &mut budget, cx.stop)?;
@@ -281,11 +282,19 @@ pub(crate) fn stitched(
     }
     identified.sort_by_key(|x| x.vertex);
     joined.sort_by_key(|x| x.edge);
-    // A joined pair's sampled gap (`Owed::JoinedGap`) is owed on its edge.
+    // A joined pair's sampled test and gap (`Owed::JoinMatch`, `Owed::JoinedGap`) are owed
+    // on its edge, a sampled test that joined nothing on the body.
     for j in &joined {
-        if let Some(m) = j.mark {
+        for &m in &j.marks {
             cx.settle_mark(m, Some(Entity::Edge(j.edge)));
         }
+    }
+    let own_marks = sewn_own
+        .iter()
+        .flatten()
+        .flat_map(|o| o.marks.iter().copied());
+    for m in own_marks.chain(b.marks.iter().copied()).collect::<Vec<_>>() {
+        cx.settle_mark(m, None);
     }
     let edges = Edges {
         split: edges.split,
@@ -418,6 +427,7 @@ pub(crate) fn gathered(bodies: &[&Brep], cx: &mut Cx<'_>) -> Result<Done<NoItems
         gap: None,
         own: false,
         proofs: cx.settings.proofs,
+        marks: Vec::new(),
     };
     b.vertices()?;
     b.copy(&mut budget, cx.stop)?;
@@ -482,8 +492,11 @@ pub(crate) struct Build<'a> {
     /// merged in place, and whose own open edges are joined; nothing is cut.
     pub(crate) own: bool,
     /// The operation's proofs: which arm of a joined pair's reported gap runs
-    /// ([`Owed::JoinedGap`](scx_num::cert::Owed::JoinedGap)).
+    /// ([`Owed::JoinedGap`](scx_num::cert::Owed::JoinedGap)) and of whether a curved pair
+    /// is joined ([`Owed::JoinMatch`](scx_num::cert::Owed::JoinMatch)).
     pub(crate) proofs: Proofs,
+    /// The marks of sampled join tests that joined no pair: the body owes them.
+    pub(crate) marks: Vec<Mark>,
 }
 
 /// What [`Build::accuracy`] gives: the warnings, the raises and the report's entries.
