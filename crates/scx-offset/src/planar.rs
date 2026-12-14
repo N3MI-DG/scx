@@ -914,7 +914,7 @@ impl Soup {
         let flat = |p: Vec3| Point2::new((p - o).dot(x), (p - o).dot(y));
         let lift = |q: Point2| o + x * q.x + y * q.y;
         let mut cop: Vec<(Vec<Point2>, bool, Src)> = Vec::new();
-        let mut above: Vec<Vec<Point2>> = Vec::new();
+        let mut above: Vec<Cover> = Vec::new();
         let mut segs: Vec<[Point2; 2]> = Vec::new();
         let mut moved = Moved {
             by: 0.0,
@@ -963,7 +963,7 @@ impl Soup {
                     segs.push([flat(a), flat(b)]);
                 }
                 if keep_above && !square && clipped.len() >= 3 {
-                    above.push(clipped.iter().map(|&p| flat(p)).collect());
+                    above.push(Cover::new(clipped.iter().map(|&p| flat(p)).collect()));
                 }
             }
         }
@@ -975,7 +975,7 @@ impl Soup {
         budget
             .charge((pieces.len() * (segs.len() + 1)) as u64)
             .map_err(exhausted)?;
-        let w_plus = |q: Point2| above.iter().map(|p| wind(p, q)).sum::<i32>();
+        let w_plus = |q: Point2| above.iter().map(|p| wind(&p.pts, q)).sum::<i32>();
         let w_minus = |q: Point2| w_plus(q) + cop.iter().map(|p| wind(&p.0, q)).sum::<i32>();
         let solid_below = |q: Point2| w_minus(q) >= 1 && w_plus(q) <= 0;
         let solid_above = |q: Point2| w_plus(q) >= 1 && w_minus(q) <= 0;
@@ -1470,17 +1470,23 @@ fn arrange(
         (verts.len() - 1, 0.0)
     };
     let mut pairs: Vec<(usize, usize)> = Vec::new();
+    // each segment's direction and length, read once for all the segments it is set against
+    let dirs: Vec<(Vec2, f64)> = segs
+        .iter()
+        .map(|&[c, d]| {
+            let s = d - c;
+            (s, s.length())
+        })
+        .collect();
     for (i, &[a, b]) in segs.iter().enumerate() {
         spend(budget, stop, segs.len())?;
         let r = b - a;
         let rl = r.length();
         let mut ts = vec![0.0, 1.0];
-        for (j, &[c, d]) in segs.iter().enumerate() {
+        for ((j, &[c, d]), &(s, sl)) in segs.iter().enumerate().zip(&dirs) {
             if i == j {
                 continue;
             }
-            let s = d - c;
-            let sl = s.length();
             // Two segments lie along one line where each one's ends are within `tol` of the
             // other's line (row PF4079). Read by distances, not by the angle between them:
             // a segment a few zones long has its direction only to the rounding of its ends
@@ -1568,15 +1574,19 @@ fn sampled(
     pieces: &[[Point2; 2]],
     k: usize,
     [a, b]: [Point2; 2],
-    above: &[Vec<Point2>],
+    above: &[Cover],
 ) -> (Point2, Point2) {
     let len = (b - a).length();
     let left = Vec2::new(-(b.y - a.y), b.x - a.x) * (1.0 / len);
-    // how far `q` stands from the nearest projected edge of a polygon above
-    let clear = |q: Point2| {
+    // how far `q` stands from the nearest projected edge of a polygon above, where that is
+    // within `cap`; a value over `cap` where it is not. A polygon whose box lies over `cap`
+    // from `q` has every edge so far, so its edges are not read (row PF4120).
+    let clear = |q: Point2, cap: f64| {
         above
             .iter()
-            .flat_map(|p| {
+            .filter(|c| c.gap_sq(q) <= cap * cap)
+            .flat_map(|c| {
+                let p = &c.pts;
                 let n = p.len();
                 (0..n).map(move |i| {
                     seg_distance(
@@ -1600,8 +1610,10 @@ fn sampled(
         for part in [0.25, 0.125] {
             let delta = part * near;
             let (l, r) = (at + left * delta, at - left * delta);
-            let c = clear(l).min(clear(r));
-            if c > 0.5 * delta {
+            // a `c` over the cap is taken at once, so only a `c` within it is read exactly
+            let cap = 0.5 * delta;
+            let c = clear(l, cap).min(clear(r, cap));
+            if c > cap {
                 return (l, r);
             }
             if c > best.0 {
@@ -1610,6 +1622,37 @@ fn sampled(
         }
     }
     best.1
+}
+
+/// A polygon above the plane, projected, with its bounding box.
+struct Cover {
+    pts: Vec<Point2>,
+    lo: Point2,
+    hi: Point2,
+}
+
+impl Cover {
+    fn new(pts: Vec<Point2>) -> Self {
+        let fold = |f: fn(f64, f64) -> f64, init: f64, g: fn(&Point2) -> f64| {
+            pts.iter().map(g).fold(init, f)
+        };
+        let lo = Point2::new(
+            fold(f64::min, f64::INFINITY, |p| p.x),
+            fold(f64::min, f64::INFINITY, |p| p.y),
+        );
+        let hi = Point2::new(
+            fold(f64::max, f64::NEG_INFINITY, |p| p.x),
+            fold(f64::max, f64::NEG_INFINITY, |p| p.y),
+        );
+        Self { pts, lo, hi }
+    }
+
+    /// The squared distance from `q` to the box, no more than that to any edge.
+    fn gap_sq(&self, q: Point2) -> f64 {
+        let dx = (self.lo.x - q.x).max(q.x - self.hi.x).max(0.0);
+        let dy = (self.lo.y - q.y).max(q.y - self.hi.y).max(0.0);
+        dx * dx + dy * dy
+    }
 }
 
 /// The distance from `q` to the segment `a b`.
@@ -2458,7 +2501,10 @@ mod tests {
             [Point2::new(20.0, 10.0), Point2::new(0.0, 10.0)],
             [Point2::new(0.0, 10.0), Point2::new(0.0, 0.0)],
         ];
-        let above = [square(0.0, 10.0), square(10.0 + 1e-15, 20.0)];
+        let above = [
+            Cover::new(square(0.0, 10.0)),
+            Cover::new(square(10.0 + 1e-15, 20.0)),
+        ];
         let (l, r) = sampled(&pieces, 0, pieces[0], &above);
         for q in [l, r] {
             assert!((q.x - 10.0).abs() > 1.0, "{q:?}");
@@ -2467,6 +2513,48 @@ mod tests {
         let (l, r) = sampled(&pieces, 1, pieces[1], &above);
         assert_eq!((l.y, r.y), (5.0, 5.0));
         assert!(l.x < 20.0 && r.x > 20.0, "{l:?} {r:?}");
+    }
+
+    /// A polygon whose box lies farther from a sample than the cap is not read (PF4120): the
+    /// samples of a piece are the same with polygons far from it added, and a box is no
+    /// nearer to a point than any edge of its polygon.
+    #[test]
+    fn polygons_far_from_a_piece_do_not_change_where_it_is_read() {
+        let square = |x0: f64, x1: f64, y0: f64| {
+            vec![
+                Point2::new(x0, y0),
+                Point2::new(x1, y0),
+                Point2::new(x1, y0 + 10.0),
+                Point2::new(x0, y0 + 10.0),
+            ]
+        };
+        let pieces = [
+            [Point2::new(0.0, 0.0), Point2::new(20.0, 0.0)],
+            [Point2::new(20.0, 0.0), Point2::new(20.0, 10.0)],
+            [Point2::new(20.0, 10.0), Point2::new(0.0, 10.0)],
+            [Point2::new(0.0, 10.0), Point2::new(0.0, 0.0)],
+        ];
+        let near = [
+            Cover::new(square(0.0, 10.0, 0.0)),
+            Cover::new(square(10.0 + 1e-15, 20.0, 0.0)),
+        ];
+        let with_far = [
+            Cover::new(square(0.0, 10.0, 0.0)),
+            Cover::new(square(10.0 + 1e-15, 20.0, 0.0)),
+            Cover::new(square(100.0, 110.0, 100.0)),
+            Cover::new(square(-90.0, -80.0, 50.0)),
+        ];
+        for k in 0..pieces.len() {
+            assert_eq!(
+                sampled(&pieces, k, pieces[k], &near),
+                sampled(&pieces, k, pieces[k], &with_far),
+                "piece {k}"
+            );
+        }
+        let c = Cover::new(square(0.0, 10.0, 0.0));
+        assert_eq!(c.gap_sq(Point2::new(5.0, 5.0)), 0.0);
+        assert_eq!(c.gap_sq(Point2::new(13.0, 14.0)), 25.0);
+        assert_eq!(c.gap_sq(Point2::new(-3.0, 5.0)), 9.0);
     }
 
     /// The arrangement charges each segment the segments it is cut against, before the
