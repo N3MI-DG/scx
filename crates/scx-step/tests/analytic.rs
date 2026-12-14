@@ -4791,3 +4791,266 @@ fn a_2d_context_beside_the_3d_one_does_not_hide_its_units() {
     full_clean(&b);
     near(sheet_area(&b), 31.5);
 }
+
+/// A file of one open shell of planar faces, each the polygon's corners in turn (the
+/// winding is the face's sense), its edges shared by equal corner pairs, built.
+fn planar_sheet(polys: &[&[V]]) -> Result<Built, BuildError> {
+    let mut w = W::default();
+    // Corners in millionths, so equal points are one key.
+    let key = |p: V| p.map(|c| (c * 1e6).round() as i64);
+    let mut verts = std::collections::BTreeMap::new();
+    let mut edges = std::collections::BTreeMap::new();
+    let mut faces = Vec::new();
+    for poly in polys {
+        let mut oes = Vec::new();
+        for k in 0..poly.len() {
+            let (a, c) = (poly[k], poly[(k + 1) % poly.len()]);
+            let va = *verts.entry(key(a)).or_insert_with(|| w.vertex(a));
+            let vc = *verts.entry(key(c)).or_insert_with(|| w.vertex(c));
+            let (ka, kc) = (key(a), key(c));
+            let (e, start) = *edges
+                .entry((ka.min(kc), ka.max(kc)))
+                .or_insert_with(|| (w.line_edge((va, a), (vc, c), true), ka));
+            oes.push(w.oe(e, start == ka));
+        }
+        let bound = w.bound(&oes, true, true);
+        // Newell's normal.
+        let mut n = [0.0f64; 3];
+        for k in 0..poly.len() {
+            let (p, q) = (poly[k], poly[(k + 1) % poly.len()]);
+            n[0] += (p[1] - q[1]) * (p[2] + q[2]);
+            n[1] += (p[2] - q[2]) * (p[0] + q[0]);
+            n[2] += (p[0] - q[0]) * (p[1] + q[1]);
+        }
+        let x = sub3(poly[1], poly[0]);
+        let unit = |v: V| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            v.map(|c| c / l)
+        };
+        let plane = w.plane(poly[0], unit(n), unit(x));
+        faces.push(w.face(&[bound], plane, true));
+    }
+    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    try_built(&w.file(&[model]))
+}
+
+/// A fin standing on a floor split along its foot and a back wall split along its back edge,
+/// with a front skirt joining the floor's halves, every face oriented consistently: the
+/// floor's and the wall's split lines each have three uses. The kept two at each are the
+/// first use and the first later one running the other way, so every one of the 720 face
+/// orders builds one sheet of six faces, 19 edges and area 4 (row PF3604). Keeping the first two in face order (the pin's
+/// rule) refused the order F, B2, W1, B1, W2, Fr as not orientable: F and B2 run the same
+/// way at the floor line, and the turns round B2, Fr, B1, W1, F close an odd cycle.
+#[test]
+fn every_face_order_of_a_fin_on_split_sheets_builds_one_sheet() {
+    let polys: [&[V]; 6] = [
+        // 0 B1, 1 B2: the floor's halves, facing +z.
+        &[
+            [0.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [0.5, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ],
+        &[
+            [0.5, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.5, 1.0, 0.0],
+        ],
+        // 2 W1, 3 W2: the back wall's halves, facing -y.
+        &[
+            [0.0, 1.0, 0.0],
+            [0.5, 1.0, 0.0],
+            [0.5, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ],
+        &[
+            [0.5, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [0.5, 1.0, 1.0],
+        ],
+        // 4 F: the fin on both split lines.
+        &[
+            [0.5, 1.0, 1.0],
+            [0.5, 1.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [0.5, 0.0, 1.0],
+        ],
+        // 5 Fr: the front skirt below the floor.
+        &[
+            [1.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, -1.0],
+        ],
+    ];
+    let fin = |order: &[usize]| planar_sheet(&order.iter().map(|&i| polys[i]).collect::<Vec<_>>());
+    // Every permutation of the six faces (Heap's algorithm).
+    let mut order = [0usize, 1, 2, 3, 4, 5];
+    let mut c = [0usize; 6];
+    let mut seen = 0;
+    let mut look = |order: &[usize]| {
+        let b = fin(order).unwrap_or_else(|e| panic!("order {order:?}: {e} ({})", e.name()));
+        assert_eq!(b.kind, SolidOrSheet::Sheet, "order {order:?}");
+        assert_eq!(counts(&b)[2..], [6, 19, 12], "order {order:?}");
+        assert_eq!(
+            b.notes
+                .iter()
+                .filter(|n| matches!(n, Note::SheetEdgeCopied { uses: 3, .. }))
+                .count(),
+            2,
+            "order {order:?}: {:?}",
+            b.notes
+        );
+        assert!(b.findings.undecided.is_empty(), "order {order:?}");
+        near(sheet_area(&b), 4.0);
+        // The defects are the non-manifold meeting itself, named: the two kept joins and
+        // their copies lie within the coincidence, and one to three vertices where the
+        // sheets meet are not manifold, by which uses keep each edge (no geometric pair is
+        // right: no material lies on either side).
+        let mut kinds: Vec<String> = b
+            .findings
+            .list
+            .iter()
+            .map(|f| {
+                let d = format!("{f:?}");
+                d.split(|c: char| !c.is_alphanumeric())
+                    .next()
+                    .unwrap_or("")
+                    .to_owned()
+            })
+            .collect();
+        kinds.sort();
+        let vertices = kinds.iter().filter(|k| *k == "VertexNotManifold").count();
+        assert!((1..=3).contains(&vertices), "order {order:?}: {kinds:?}");
+        assert_eq!(
+            kinds.len() - vertices,
+            kinds
+                .iter()
+                .filter(|k| *k == "EdgesWithinCoincidence")
+                .count(),
+            "order {order:?}: {kinds:?}"
+        );
+        assert_eq!(kinds.len() - vertices, 2, "order {order:?}: {kinds:?}");
+        seen += 1;
+    };
+    look(&order);
+    let mut i = 0;
+    while i < 6 {
+        if c[i] < i {
+            order.swap(if i % 2 == 0 { 0 } else { c[i] }, i);
+            look(&order);
+            c[i] += 1;
+            i = 0;
+        } else {
+            c[i] = 0;
+            i += 1;
+        }
+    }
+    assert_eq!(seen, 720);
+}
+
+/// A Moebius band of 18 triangles with a fin B standing on its closing rung, the band's two
+/// triangles there A and C: in a band the two run the same way along the rung once every
+/// triangle is turned to agree with its neighbours, so A and C cannot be the rung's kept pair
+/// (that pair closes the band, which has no orientation). The kept pair is the first use with
+/// the first later one that runs the other way once turned, else one on a face no join ties
+/// to the first's (row PF3604): in all 24 files (each order of A, B and C first, C and B
+/// each as written or flipped) the rung keeps B with A or C, the other runs on a copy, and
+/// the sheet builds open, 19 faces, 40 edges, 20 vertices, its area the triangles' and the
+/// fin's. Keeping the first two (the pin's rule) refused the 8 files with A and C first;
+/// comparing the uses as written, unturned (the first rule of PF3604), refused 8 files, 6 of
+/// them with C flipped. The band with no fin has no pair to choose and stays refused.
+#[test]
+fn a_fin_on_a_moebius_bands_closing_rung_keeps_the_band_open() {
+    let (n, r) = (9, 3.0);
+    let at = |i: usize, v: f64| -> V {
+        let u = 2.0 * PI * i as f64 / f64::from(n);
+        let w = r + v * fmath::cos(u / 2.0);
+        [
+            w * fmath::cos(u),
+            w * fmath::sin(u),
+            v * fmath::sin(u / 2.0),
+        ]
+    };
+    let mut tris: Vec<Vec<V>> = Vec::new();
+    for i in 0..n as usize {
+        let (lo0, hi0, lo1, hi1) = (at(i, -0.5), at(i, 0.5), at(i + 1, -0.5), at(i + 1, 0.5));
+        tris.push(vec![lo0, lo1, hi1]);
+        tris.push(vec![lo0, hi1, hi0]);
+    }
+    let area: f64 = tris
+        .iter()
+        .map(|t| {
+            let (a, b) = (sub3(t[1], t[0]), sub3(t[2], t[0]));
+            let c = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
+            (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt() / 2.0
+        })
+        .sum();
+    // A is the band's first triangle and C its last: both on the rung at u = 0.
+    let (a, c) = (1, tris.len() - 2);
+    let (lo, hi) = (at(0, -0.5), at(0, 0.5));
+    let fin: Vec<V> = vec![lo, hi, [hi[0], 0.0, 1.0], [lo[0], 0.0, 1.0]];
+    let flip = |p: &[V], f: bool| -> Vec<V> {
+        let mut p = p.to_vec();
+        if f {
+            p.reverse();
+        }
+        p
+    };
+    for c_flip in [false, true] {
+        let rest: Vec<Vec<V>> = tris
+            .iter()
+            .enumerate()
+            .filter(|&(k, _)| k != a && k != c)
+            .map(|(_, t)| t.clone())
+            .collect();
+        for b_flip in [false, true] {
+            let abc = [tris[a].clone(), flip(&fin, b_flip), flip(&tris[c], c_flip)];
+            for order in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                let faces: Vec<&[V]> = order
+                    .iter()
+                    .map(|&k| abc[k].as_slice())
+                    .chain(rest.iter().map(Vec::as_slice))
+                    .collect();
+                let case = format!("order {order:?}, C flipped {c_flip}, B flipped {b_flip}");
+                let b =
+                    planar_sheet(&faces).unwrap_or_else(|e| panic!("{case}: {e} ({})", e.name()));
+                assert_eq!(b.kind, SolidOrSheet::Sheet, "{case}");
+                assert_eq!(counts(&b), [1, 1, 19, 40, 20], "{case}");
+                assert!(
+                    b.notes
+                        .iter()
+                        .any(|n| matches!(n, Note::SheetEdgeCopied { uses: 3, .. })),
+                    "{case}: {:?}",
+                    b.notes
+                );
+                assert!(b.findings.undecided.is_empty(), "{case}");
+                near(sheet_area(&b), area + 1.0);
+            }
+        }
+        // With no fin, the band.
+        let mut band: Vec<Vec<V>> = tris.clone();
+        band[c] = flip(&tris[c], c_flip);
+        let faces: Vec<&[V]> = band.iter().map(Vec::as_slice).collect();
+        let e = planar_sheet(&faces).err();
+        assert!(
+            matches!(e, Some(BuildError::NotOrientable { .. })),
+            "C flipped {c_flip}: {e:?}"
+        );
+    }
+}
