@@ -113636,3 +113636,93 @@ retries: none. slow-downs: none. sampled: no new site; RoomCross's sample arm (O
 - **Costs.** Test-only: no kernel code changed, no case changes cost.
 - sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs: the pin's bar on the D's
   axis builds short of the swept set (above; volumes from the pin probe, truth by Pappus).
+
+## PF3141(a) as built (12-06, area-forms-thicken-2-1): the open box thickens, one wall per rim edge
+
+SolidCraft's committed Forms open box (a 40 mm box of one segment, top deleted, committed at
+0.02: five bicubic patches, 19 x 19 nets whose knots bunch at the corners, 5/12/8) was refused
+`TopologyChanges` on face 0 for -0.8 and on face 2 for +0.8. The pin builds both, 14/28/16, as
+SolidCraft's `forms_prototype::a_finished_open_box_thickens_into_a_closed_wall` expects.
+
+Cause: the one-to-one proof (`sweep::Sweep::proved`) ran past its pairs (`PAIRS`, 1 << 15).
+Near a corner the knot spans are 0.00625 wide and the second partials change by about a third
+across a cell (third partials near 5 000). The cell's frame is read from a Bernstein hull of its
+jet in the sheet's own axes, and that hull spreads the tangential change over every component:
+the normal's enclosure was +-0.6 against a true spread of 5e-3, its turns +-94 against 1.1. So
+the sibling pairs never parted. With the cap lifted to count, main asked 36 403 pairs on each
+side face and 72 959 on the bottom.
+
+Fix (`sweep::Sweep::aligned`, `sweep/aligned.rs`): each cell's frame is also read from the sheet
+mapped by a similarity `M = lambda R` that turns the cell middle's tangent onto x and its normal
+onto z. `M` comes from an integer quaternion whose components are below 2^25, so its entries
+(sums of four squares, twice differences of two products) are below 2^52 and exact. The mapped
+jet is the Bernstein form of `M` times the net (`NurbsSurface::partials_over_piece_mapped`,
+`Surface::jet_over_mapped`), and the sums' rounding is carried in `Bounded`. The normal there is
+near z, so it is narrowed by `Frame::upright`: `N_z` is met with `sqrt(1 - N_x^2 - N_y^2)` and the
+turns' z part with `-(N_x t_x + N_y t_y) / N_z`, both identities of a unit vector. The frame maps
+back by `M^T / lambda^2` (tangents) and `M^T / lambda` (normal, turns), in intervals. It is then
+met with the box's own frame, so the enclosure is never wider than before and is still one
+wherever `R` is off. Pairs asked now (-0.8): 2 699 to 2 753 per side, 5 539 on the bottom;
+(+0.8): 1 875 to 1 881 per side, 3 651 on the bottom. `PAIRS` is unchanged and no constant is
+new: `BITS` is the largest exact width, asserted against the double's mantissa.
+
+Rim walls (`thicken::Read::cut`): a run of rim edges now breaks at every rim vertex that has one
+up direction (`smooth_up`), as well as where the wall changes. The box's four rim edges lie on
+one plane, so on main they made one planar ring wall (11/24/16). Now there is one wall face per
+rim edge, 14/28/16, as the pin's side walls (one per edge use) and as ruled 12-14 (rulings.md).
+Every other scx-offset test keeps its result; the full suite passes unchanged.
+
+Results:
+
+| case | main | branch | pin 1dd23931a8 |
+|---|---|---|---|
+| -0.8 | refused TopologyChanges [0] | 14/28/16, vol 3231.83814 | 14/28/16, vol 3231.85449 |
+| +0.8 | refused TopologyChanges [2] | 14/28/16, vol 3451.22245 | 14/28/16, vol 3451.24294 |
+
+Volumes differ from the pin by 5e-6 relative. Each offset side is within the aim of the true
+offset over about 4 000 mm^2.
+
+Left as on main (row PF3975): the source's patch-to-patch edges are near G1 only. Their normals
+agree at the ends and the middle, but are up to 2e-3 apart near the ends. The Full check
+therefore finds 8 `EdgeOffFace` (6.8e-4 at -0.8, 1.5e-3 at +0.8), 8 `PcurveOffEdge` and 8
+undecided `SsiRefused` near the corners, with class Solid. For -0.8 these findings are the same
+as main's with its cap lifted. Main refuses +0.8, so that side has no main result to compare.
+
+Cost (instructions:u, release, one P core, whole test process including the record read; pin:
+whole probe process including its STEP read, 0.22G):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| -0.8 | 73.3G (refused) | 500.0G | 269.7G |
+| +0.8 | 195.1G (refused) | 432.8G | 265.2G |
+| scx-offset thicken_spline (16 tests) | 591.8G | 590.3G | - |
+| scx-offset offset_thicken (12 tests) | 414.80G | 414.88G | - |
+| scx-offset sheet (43 tests) | 451.34G | 452.73G | - |
+
+The aligned frame costs one more Bernstein jet per cell (`// perf:` at `Sweep::aligned`). It is
+paid back in fewer pairs: the other thicken suites move -0.3% to +0.3%. In the branch's -0.8
+case the proof is 26% of cycles and the offset surfaces' fits (`offset::Source::fit`) are 53%.
+The gap to the pin (1.85x at -0.8, 1.63x at +0.8) is mostly those fits, which this slice does
+not touch (follow-up row).
+
+Tests:
+- `sweep::tests::a_frame_read_in_turned_axes_encloses_the_box_and_is_five_times_tighter`: a
+  bicubic patch bunched at a corner and turned off the axes. The aligned frame holds every
+  sampled frame and is 6.7x (normal) and 7.7x (turns) narrower than the box's own frame met with
+  its model.
+- `sweep::tests::a_patch_bunched_at_its_corner_is_proved_one_to_one`: the same patch at -0.7 is
+  proved within the pairs (7 255 asked). Main stops past them (32 603) and refuses.
+- `sweep::aligned::tests::*`: `M M^T = lambda^2 I`, the turn onto the axes, the enclosure of the
+  map back, and the bit width.
+- `open_box_thicken::a_finished_open_box_thickens_into_a_closed_wall`: SolidCraft's test on its
+  committed record (`tests/data/open_box_form.scx.txt`, 127 KB: five 19 x 19 nets, which cannot
+  be cut or derived from one another), -0.8 and +0.8, with counts, volumes and the PF3975 findings.
+- `open_box_thicken::a_band_of_tangent_sides_thickens_with_a_wall_per_rim_edge`: four rounded
+  sides made in the test and joined tangent, thickened -0.8 to 16/32/16 with 8 planar walls, the
+  closed-form volume and Full clean. Main gives 10/24/16. A flat bottom would add vertices that
+  mix a crease and smooth edges, which `thicken` refuses (`Corner`) on main and here.
+
+No test was removed.
+
+Check lines: sampled: none. retries: none. slow-downs: one Bernstein jet more per sweep cell
+(thicken suites within +-0.3%). pin-shape: none. solidcore bugs: none.
