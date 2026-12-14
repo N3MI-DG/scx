@@ -141,4 +141,5 @@ owed_kinds! {
     BandSectionSolve = 203, "band_section_solve", "solidcore::blend::fillet_executive::session::ball_regular::ball_section_at", decision;
     CrossPairs = 209, "cross_pairs", "none", bound(in_place);
     RoomCross = 210, "room_cross", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::trace_curve", decision;
+    StallFit = 211, "stall_fit", "solidcore::blend::blend_corner::end::fit_of_end_past_side_edges", decision;
 }

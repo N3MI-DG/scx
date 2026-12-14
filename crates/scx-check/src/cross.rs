@@ -646,6 +646,12 @@ pub(crate) fn run_pairs_marched(
     // Each face's other uses' pcurve boxes as the tubes read them ([`band::KeptBoxes`], row
     // PF3710), kept for its other edges and pairs.
     let mut boxes = band::KeptBoxes::default();
+    // Each face's boundary edges and their boxes ([`bounds`]), read at its first pair and kept
+    // for the rest (row PF3955: the edges' enclosures were read again for every pair).
+    let mut edges = BTreeMap::new();
+    // Each face's narrow ends ([`narrow::ends`]) by the room they are read at, with the work
+    // they cost, kept for its other pairs at the same room (row PF3955).
+    let mut ends = NarrowEnds::default();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let (a, b) = (a.min(b), a.max(b));
@@ -665,6 +671,8 @@ pub(crate) fn run_pairs_marched(
             &mut kept_speeds,
             &mut cells,
             &mut boxes,
+            &mut edges,
+            &mut ends,
             &mut sub,
             stop,
             &mut out,
@@ -698,6 +706,38 @@ pub(crate) fn pairs(body: &Brep) -> Vec<(FaceId, FaceId)> {
         }
     }
     set.into_iter().collect()
+}
+
+/// Each face's narrow ends ([`narrow::ends`]) as read at a room, and the work they cost,
+/// for the face's other pairs: its net and uv box are the face's own in every pair, so the
+/// same room reads the same ends. A pair given them is charged the same work, so its budget
+/// runs as if it had read them; ends read where the budget ran out are not kept.
+#[derive(Default)]
+struct NarrowEnds(BTreeMap<(FaceId, u64), (Vec<Extent2d>, u64)>);
+
+impl NarrowEnds {
+    fn ends(
+        &mut self,
+        face: Face<'_>,
+        surface: &Surface,
+        uv: Extent2d,
+        room: f64,
+        budget: &mut Budget,
+    ) -> Vec<Extent2d> {
+        let key = (face.id(), room.to_bits());
+        if let Some((kept, work)) = self.0.get(&key)
+            && budget.remaining() >= *work
+            && budget.charge(*work).is_ok()
+        {
+            return kept.clone();
+        }
+        let before = budget.used();
+        let read = narrow::ends(face, surface, uv, room, budget);
+        if budget.remaining() > 0 {
+            self.0.insert(key, (read.clone(), budget.used() - before));
+        }
+        read
+    }
 }
 
 /// A boundary edge of a face: its curve, interval and certified box, and its pcurve on the
@@ -1274,11 +1314,14 @@ fn pair<'b>(
     kept_speeds: &mut band::KeptSpeeds,
     cells: &mut general::KeptCells<'b>,
     boxes: &mut band::KeptBoxes,
+    edges: &mut BTreeMap<FaceId, Option<Vec<Bound<'b>>>>,
+    narrows: &mut NarrowEnds,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
 ) -> Result<(), CheckError> {
     let (ia, ib) = (a.id(), b.id());
+    let mut kept_bounds = |f: Face<'b>| edges.entry(f.id()).or_insert_with(|| bounds(f)).clone();
     // Each face's accuracy joined with the records of the rim edges and vertices near where
     // the two may meet ([`records_near`]): the pair may cross by such an entity's miss.
     let near = records_near(a, b, body.resolution().zone().mm());
@@ -1310,7 +1353,8 @@ fn pair<'b>(
         allowed: Length::from_mm(allowed),
         why,
     };
-    let (Some(ea), Some(eb), Some(ba), Some(bb)) = (a.uv_box(), b.uv_box(), bounds(a), bounds(b))
+    let (Some(ea), Some(eb), Some(ba), Some(bb)) =
+        (a.uv_box(), b.uv_box(), kept_bounds(a), kept_bounds(b))
     else {
         out.undecided.push(open(Why::Enclosure));
         return Ok(());
@@ -1592,7 +1636,7 @@ fn pair<'b>(
         // Each face's narrow ends (module doc, "Narrow ends"), decided from the geometry
         // before anything is asked: no common point with its parameters there crosses.
         let ends = [(a, &nets[0], ea, on_net[0]), (b, &nets[1], eb, on_net[1])]
-            .map(|(f, net, bx, acc)| narrow::ends(f, net, bx, (allowed - acc).max(0.0), budget));
+            .map(|(f, net, bx, acc)| narrows.ends(f, net, bx, (allowed - acc).max(0.0), budget));
         // Each face's speeds over its box, as asked (the same net and box in every pair).
         let face_speeds = [(a, &nets[0], ea), (b, &nets[1], eb)].map(|(f, net, bx)| {
             *speeds
@@ -5796,6 +5840,42 @@ mod tests {
         );
         assert!(cut.is_some_and(|e| face.surface().to_nurbs(&e).is_ok()));
         assert!(cut.is_some_and(|e| e.x_max() - e.x_min() >= p * (1.0 - 4.0 * f64::EPSILON)));
+    }
+
+    /// Row PF3955: a face's narrow ends kept for its other pairs ([`NarrowEnds`]) are the
+    /// ends read afresh, and a pair given them is charged the work reading them costs; ends
+    /// read where the budget ran out are not kept, so a later pair with room reads them whole.
+    #[test]
+    fn kept_narrow_ends_are_the_ends_read_and_cost_the_same_work() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        for face in body.faces() {
+            let Some(uv) = face.uv_box() else {
+                panic!("a face has a box")
+            };
+            let (net, _) = as_asked(face.surface());
+            for room in [1e-6, 1e-3, 0.5] {
+                let mut fresh = Budget::unlimited();
+                let read = narrow::ends(face, &net, uv, room, &mut fresh);
+                let mut kept = NarrowEnds::default();
+                let mut first = Budget::unlimited();
+                assert_eq!(kept.ends(face, &net, uv, room, &mut first), read);
+                let mut again = Budget::unlimited();
+                assert_eq!(kept.ends(face, &net, uv, room, &mut again), read);
+                assert_eq!((first.used(), again.used()), (fresh.used(), fresh.used()));
+                if fresh.used() > 1 {
+                    let mut short = NarrowEnds::default();
+                    let mut cut = Budget::new(fresh.used() - 1);
+                    let _ = short.ends(face, &net, uv, room, &mut cut);
+                    let mut whole = Budget::unlimited();
+                    assert_eq!(short.ends(face, &net, uv, room, &mut whole), read);
+                    assert_eq!(whole.used(), fresh.used());
+                }
+            }
+        }
     }
 
     /// A point too far from a face's edges for them to settle its piece names none to

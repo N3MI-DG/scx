@@ -2296,6 +2296,33 @@ fn a_stalled_march_lands_the_same_every_run_and_on_any_worker_count() {
     }
 }
 
+/// Row PF3955: two pin tests the pin refuses as too large before any run is traced
+/// (`fit_of_end_past_side_edges`, "builds at a Radius of 3.970440963887304" and "at a Distance
+/// of 0.9774168909669765"). Under Sample their trace is the pin's sampled one, which stalls or
+/// loses its rail where the certified pieces would have chosen the centre curve's route; the
+/// refusal is named by the same fit the pin asks, so it lands as the pin's, too large at its
+/// fit (the class the count lines record), not unsupported.
+#[test]
+fn a_sampled_trace_that_stalls_is_refused_by_the_pins_past_side_fit() {
+    use scx_brep::op::Proofs;
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    for case in ["pt-2ed1184276428415", "pt-c968874193b59312"] {
+        let cs = calls_in(&dir, |n| n == case);
+        let c = cs.first().expect("the case is in the pin tests' corpus");
+        let land = scx_built_under(c, Proofs::Sample, |_, _, _, _, _, _| ())
+            .expect_err("the pin refuses it");
+        assert!(
+            matches!(land, Land::Refused(_)) && land.why().contains("blend_too_large"),
+            "{case}: {} {}",
+            land.category(),
+            land.why()
+        );
+    }
+}
+
 /// blend-track's issue stand-ins, scx beside the pin's recorded landing and against each
 /// case's hand-derived truth ([`side_progress`]).
 #[test]

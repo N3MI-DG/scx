@@ -111350,3 +111350,34 @@ Check lines: sampled: none. retries: none added; one removed in effect (the ScxR
 no longer reached on conic slivers; its code is unchanged). slow-downs: +0.3% on the slope-1e-4
 union's mass (0.922M -> 0.925M); the rod family's total falls 0.17%. pin-shape: none. solidcore
 bugs: `rod-sliver-over-top-dropped`.
+## PF3955 as built (12-14, sample-859a-3 slice 1): the room check's sampled march left uncompacted, kept face reads, and the pin's past-side fit under Sample
+
+After PF3871/PF3872, pt-859a cost 76.1G under Sample (pin 34.5G certify off, refused). The room check's pairs (503 on 859a, all found apart: 348 cylinder against blend, 115 NURBS against blend) went through `general::moved`: the field path (`field::trace_by`, `zeros::Trace`) about 14%, then `compact::compacted` (the refit of short spans, re-proved through `shape_check::unsmooth_corners`) about 7%, the survey (`Candidates::new_kept`) about 4%; per pair `cross::bounds` read every edge's enclosure again (3.6%) and `narrow::ends` every face's narrow ends again (5.3% after the rest).
+
+Tried and dropped: the pin's route for the whole pair (every pair marched, the field path skipped) under `March::sampled`: 76.1 -> 149.2G. scx's sampled seeding still runs the certified critical-point search (`loops::Crit`, 52% of that run); the pin's seeding is its box subdivision. Left for a later slice (it is the sampled seeding, row PF3757's ground).
+
+Fix:
+- `scx-ssi` `general`: `Rule::queried(lic)`, the sampled rule for an answer only read. `March::sampled` (the room check's sampled arm, RoomCross) now makes it; `moved` skips `compact::compacted` under it. The pin collapses a trace's short spans where it writes the edge use (`collapse_trace` from `topology::edgeuse::p3`), never in its intersector, and the room check writes nothing. The Boolean's sampled rule (`Rule::sampled`, MarchCert) and `Rule::CERTIFIED` compact as before.
+- `scx-check` `cross`: each face's boundary edges and boxes (`bounds`) and its narrow ends by room (`NarrowEnds`) are read at its first pair and kept for the run's other pairs. A pair given kept ends is charged the work reading them cost, and ends read where the budget ran out are not kept, so every pair's budget runs as before.
+- `scx-blend` `geom`: `NetFeet::rail` lifts each trace node to the support once, not once per net knot it is compared with (bit-identical; every mode).
+- `scx-blend` `insert` (the refusal class): a new decision site `StallFit` (Owed 211, class decision; pin method `fit_of_end_past_side_edges`). Prove and Defer arm: the trace's own refusal. Sample arm (`insert::sampled::stall_fit`): a trace refused `Stalled` or `Rail` (the pin's sampled trace, SampledTrace's arm, whose route is the probes' and never the centre curve the certified pieces choose) is named by the fit the pin asks before any trace, `fit_of_end_past_side_edges` (`ends_past_side_before_trace`, the asked ball through `runout::past_side::fit_before_trace`): too large where an End's rail runs past its side edge at a smaller ball. Then the pin's one build at the named fit (`fit_named_if_built`). Only a refusal is renamed.
+
+Costs (op instructions:u, one P-core, release with line tables; main = 53f8ed5f6b; pin certify on / off from docs/88 PF3856 as built, same pin):
+
+| case | Prove main -> branch | Defer main -> branch | Sample main -> branch | pin on / off |
+|---|---|---|---|---|
+| pt-859a | 367.15 -> 331.40G | 118.43 -> 109.25G | 76.06 -> 61.63G | 285.0 / 34.5G (pin refuses) |
+| pt-a424 | 4.49 -> 4.49G | 3.64 -> 3.64G | 1.33 -> 1.33G | 4.59 / 3.16G |
+| pt-6c56 | 20.83 -> 20.75G | 15.92 -> 15.91G | 5.61 -> 5.60G | 17.90 / 2.99G |
+| pt-bbc2 | 46.63 -> 46.56G | 41.74 -> 41.73G | 13.20 -> 13.19G | 20.81 / 5.65G |
+| pt-2ed1 | 27.68 -> 27.68G | 27.68 -> 27.68G | 0.46 -> 1.47G | 0.95G (pin refuses) |
+| pt-c968 | 220.56 -> 220.53G | 220.56 -> 220.53G | 0.22 -> 1.04G | 0.89G (pin refuses) |
+| pt-13a2 | 170.74 -> 170.71G | 170.74 -> 170.71G | 0.16 -> 0.16G | (pin refuses) |
+
+Left on pt-859a under Sample (61.6G): the room check (`cross::pair`) about 17% (field path 7%, survey 6%); Newton's feet (`feet_from`) 12%; `geom::Ctx::on_support`'s rail feet (`feet_jet`, the series' box test per node) 8%; the march's knots 6%; `leave::leaves_read` 5%.
+
+Census (fillets, fillets pin_tests, bt, rig, blend replay; Prove, Defer, Sample; every count line main vs branch): Prove and Defer identical. Sample: pt-2ed1184276428415 unsupported `trace_stalled` -> refused `blend_too_large`, and pt-c968874193b59312 unsupported `trace_rail` -> refused `blend_too_large`: both are the pin's own class ("too large: it builds at a Radius of 3.970440963887304" and "a Distance of 0.9774168909669765"). No other line changes; nothing built changes to refused.
+
+Tests: `scx-ssi` `general::tests::a_queried_sampled_march_is_the_sampled_one_left_uncompacted` (tpipe on its cylinders, through the field path, and as NURBS, and the NURBS sphere against a plane: the queried rule traces the same branches as the compacting one, on the curve, with at least its knots; only `Rule::queried` does not compact); `scx-check` `cross::tests::kept_narrow_ends_are_the_ends_read_and_cost_the_same_work` (a cylinder's faces at three rooms: kept ends equal those read afresh and charge the same work; ends cut short by the budget are not kept); `scx-difftest` `t_fillets::a_sampled_trace_that_stalls_is_refused_by_the_pins_past_side_fit` (both pin tests under Sample land refused `blend_too_large`). No test removed.
+
+retries: none. slow-downs: Sample pt-2ed1184276428415 0.46 -> 1.47G and pt-c968874193b59312 0.22 -> 1.04G (pin 0.95G, 0.89G): the pin's fit and its one build at the fit, on the refusal only (`// perf:` at the arm). Everything else equal or cheaper. sampled: new site `StallFit` (Owed 211, decision), arms prove (the trace's refusal stands) + sample (the pin's pre-trace fit names it), proof owed: the certified trace's route, settled by a re-run under Prove; `Rule::queried` adds no site (RoomCross's sampled arm). pin-shape: none. solidcore bugs: none.
