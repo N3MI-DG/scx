@@ -4551,6 +4551,51 @@ fn a_far_side_past_a_half_turn_turns_whole_unless_it_stands_within_the_zone_of_a
     }
 }
 
+/// PF3544 fix round 2: a circle of radius 5 past the axis of a bend of radius 100 by
+/// 1.2e-5, just over the zone, just past a half turn (`pi + 0.01`, 3.5): its side past the
+/// axis stands within the zone of the near side's start cap (`bent`'s `thin_at_a_cap`), so
+/// it turns as the wedge it adds (two `NurbsEdgeFoot` feet, warned). Main refused these
+/// (`SsiPair` unresolved at the axis); the pin builds them, 5 faces, its volume within
+/// 1.3e-11 of the truth. Full clean, testkit clean, the true volume in every frame. In the
+/// plain frame the measure gives up (`StepControl`) on the wedge's face at `1e-10` relative
+/// and below, and meets `1e-9` within 1e-11 of the truth: the measure's limit, not the
+/// body's, so the ladder here goes on to `1e-9`.
+#[test]
+fn a_large_bends_far_side_just_past_a_half_turn_by_just_over_the_zone_is_true() {
+    let (e, r) = (1.2e-5, 5.0);
+    let l = r * r * r * lens_moment(e / r);
+    for (k, frame) in four_frames().iter().enumerate() {
+        for angle in [PI + 0.01, 3.5] {
+            let what = format!("frame {k}, bend {angle}, 100:5 past by {e:e}");
+            let m = touching_made_in(frame, [100.0, r], e, angle)
+                .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            assert_full(&m.body, &what);
+            let bad = violations(&m.body.edit(), Tolerance::default());
+            assert!(bad.is_empty(), "{what}: {bad:?}");
+            assert_warned_per_record(&m.body, &m.faces.warnings, &what);
+            assert!(
+                m.body.removed().is_empty(),
+                "{what}: {:?}",
+                m.body.removed()
+            );
+            // Pappus, the lens back over `angle` and again over the `2 pi - angle` it
+            // sweeps outside the near side's (`touching_circle_true`)
+            let truth = angle * PI * r * r * (r - e) + TAU * l;
+            let mass = [1e-13, 1e-12, 1e-11, 1e-10, 1e-9]
+                .into_iter()
+                .find_map(|a| measure_to(&m.body, a).ok())
+                .unwrap_or_else(|| panic!("{what}: no measure"));
+            let off = (mass.volume - truth).abs();
+            assert!(
+                off <= mass.error.volume + 1e-12 * truth,
+                "{what}: {} (error {:e}) vs {truth}",
+                mass.volume,
+                mass.error.volume
+            );
+        }
+    }
+}
+
 /// PF3544: as [`a_circle_past_a_lone_bends_axis_sweeps_its_lens_once_at_every_bend`], in a
 /// turned frame, far from the origin, and both (`four_frames`), from a thousandth past.
 #[test]
