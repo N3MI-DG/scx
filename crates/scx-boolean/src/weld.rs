@@ -298,14 +298,20 @@ pub(crate) fn weld(
         ));
     }
     // A circle running across a ball's seam within the coincidence of it leaves a sliver of
-    // the face between them thinner than that, which the band cannot hold: the touch is held,
-    // the neck removed ([`Welded::Held`]).
-    // perf: per ball face of the pair, one closed-form test per seam edge (a few products
-    // and a square root), only where a weld is made.
-    if [(ops.a, fa), (ops.b, fb)]
-        .into_iter()
-        .any(|(body, f)| grazes_seam(body, f, &circle, 2.0 * gap))
-    {
+    // the face between them thinner than that, which the band cannot hold; one passing a
+    // ball's pole within the pole zone (the resolution's zone plus the reach, as
+    // `faceface`'s `beside_pole` reads it) where the band cannot pass it ([`passes_pole`],
+    // PF3970). Either way the touch is held, the neck removed ([`Welded::Held`]).
+    // perf: per ball face of the pair, one closed-form test per seam edge and per pole
+    // vertex (a few products and a square root each), only where a weld is made.
+    let pole_zone = res + 2.0 * gap;
+    // The allowance the body's check gives a vertex of the circle against the pole's: the
+    // zone, or the circle's own record where that is wider (`c.near` below).
+    let coincident = res.max(gap + rounding);
+    if [(ops.a, fa), (ops.b, fb)].into_iter().any(|(body, f)| {
+        grazes_seam(body, f, &circle, 2.0 * gap)
+            || passes_pole(body, f, &circle, pole_zone, coincident)
+    }) {
         return Ok((answer, Welded::Held(weld)));
     }
     c.near = Length::from_mm(gap + rounding);
@@ -374,6 +380,60 @@ fn grazes_seam(
             let t = fmath::atan2(b, a) + if d > 0.0 { core::f64::consts::PI } else { 0.0 };
             (circle.point(t) - o).dot(radial) > 0.0
         })
+}
+
+/// Whether the weld's `circle` passes within `zone` of a pole of `face` (a ball's) that the
+/// face holds (the vertex of a collapsed edge it uses) where the band cannot pass it
+/// (PF3970). With the circle's centre `c`, axis `z` and radius `r`, a point `q` stands
+/// `hypot(h, rho - r)` from it (`h = z.(q - c)`, `rho` its distance from the axis): closed
+/// form, no sampling. Within the zone the circle is cut at the pole's foot (`faceface`'s
+/// `beside_pole`), and the band fails there when
+/// - the pole is within `coincident` of the circle: the cut's vertex stands within the
+///   coincidence of the pole's (the body's check, `VerticesWithinCoincidence`), or the use
+///   runs through the pole;
+/// - the pole lies inside the circle (`rho <= r`): the cap the weld removes holds the pole
+///   within the zone of its rim, and the use beside it can neither pass the pole nor end at
+///   it straight;
+/// - the circle crosses the face's seam ([`grazes_seam`] with no reach): the seam leaves
+///   the pole into the circle's stretch beside it, and the cut on the seam stands within
+///   the zone of the pole, a stub under the resolution.
+///
+/// Otherwise (the pole outside the circle, past the coincidence of it, and the seam not
+/// crossed) the circle is a loop of its own beside the pole, which the weld builds as one
+/// clean solid. A face of any other kind, or a ball's face with no pole: false. `body` is
+/// the face's operand.
+fn passes_pole(
+    body: &scx_brep::Brep,
+    face: Face<'_>,
+    circle: &scx_curve::Circle,
+    zone: f64,
+    coincident: f64,
+) -> bool {
+    if !matches!(face.surface(), Surface::Sphere(_)) {
+        return false;
+    }
+    let f = circle.frame();
+    let (c, z) = (f.origin(), f.z().as_vec());
+    let r = circle.radius().mm();
+    let mut near = face
+        .loops()
+        .flat_map(|l| l.uses().map(|u| u.record().edge))
+        .filter_map(|e| body.edge(e))
+        .filter(|e| matches!(e.shape(), scx_brep::EdgeShape::Collapsed))
+        .filter_map(|e| body.vertex(e.ends()[0]))
+        .filter_map(|v| {
+            let q = v.point() - c;
+            let h = q.dot(z);
+            let rho = (q - z * h).length();
+            let d = scx_num::fmath::hypot(h, rho - r);
+            (d <= zone).then_some((d, rho))
+        })
+        .peekable();
+    if near.peek().is_none() {
+        return false;
+    }
+    near.any(|(d, rho)| d <= coincident || rho <= r)
+        || grazes_seam(body, face, circle, f64::INFINITY)
 }
 
 /// Refuses welds whose bands meet or come within `zone` of each other: each weld's
