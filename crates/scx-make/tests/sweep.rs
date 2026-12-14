@@ -3617,8 +3617,9 @@ fn a_half_turn_short_of_the_axis_under_the_zone_snaps_to_the_horn_torus() {
 
 /// What a sweep says it removed: each warning but the body's Sampled records' (a retry the
 /// sweep took, row PF3740) a `FeatureRemoved` of a record's kind on a live entity of the body,
-/// one per record (a lens past a lone bend's axis is `Opened`, PF3400; the horn's slivers
-/// `Collapsed`), and at least one.
+/// one per record, and at least one; every record `Collapsed` (a side past a lone bend's axis
+/// the cut left empty, `bent::dropped`, mostly; the horn's slivers) or `Opened` (a fin past
+/// it, PF3400).
 fn assert_removed_as_warned(made: &scx_make::Made<SweepFaces>, what: &str) {
     let b = &made.body;
     assert!(!b.removed().is_empty(), "{what}: no record");
@@ -3630,6 +3631,14 @@ fn assert_removed_as_warned(made: &scx_make::Made<SweepFaces>, what: &str) {
         .filter(|w| matches!(w.kind, WarningKind::Sampled { .. }))
         .collect();
     assert_eq!(owed, sampled.iter().collect::<Vec<_>>(), "{what}");
+    assert!(
+        b.removed().iter().all(|r| matches!(
+            r.how,
+            scx_brep::op::Removal::Collapsed | scx_brep::op::Removal::Opened
+        )),
+        "{what}: {:?}",
+        b.removed()
+    );
     assert_warned_per_record(b, &made.faces.warnings, what);
 }
 
@@ -3724,6 +3733,49 @@ fn assert_past_the_axis(frame: &Frame, k: usize, [big, r]: [f64; 2], e: f64, ang
     );
     // the bound is the sliver's, not the tube's
     assert!(bound <= 100.0 * e * want / r, "{what}: bound {bound}");
+}
+
+/// PF3400 fix round (sweep-bend-review-1 FIX 2): the lens past a lone bend's axis on a
+/// mirrored bend (the centre at `-x`, the axis `-y`, the circle at `-(big - r + e)` and
+/// starting on its side away from the axis). The far side's cut there comes back empty, and
+/// the record read only vertices past the axis: `Collapsed`, bound 0, while the lens lost
+/// 6e-14 to 3.7e-13 mm^3. It now bounds a curve by its box past the axis
+/// (`bent::dropped`): every record `Collapsed` or `Opened`, warned, the volume within the
+/// records' bound of the truth ([`past_axis_truth`]).
+#[test]
+fn a_circle_past_a_mirrored_lone_bend_s_axis_records_its_lens() {
+    for [big, r] in [[2.0, 1.0], [100.0, 5.0]] {
+        for angle in [0.3, FRAC_PI_2, 2.4, PI] {
+            for e in [1e-9, 1e-7, 5e-6] {
+                let what = format!("mirrored bend {angle} R{big} r{r} past by {e:e}");
+                let arc = Piece::Arc {
+                    centre: p3(-big, 0.0, 0.0),
+                    axis: unit(0.0, -1.0, 0.0),
+                    start: Point3::ORIGIN,
+                    angle,
+                };
+                let made = sweep(
+                    &region(&[vec![circle([-(big - r + e), 0.0], r, true)]]),
+                    &plain(),
+                    &path(&[arc]),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                assert_full(&made.body, &what);
+                assert_removed_as_warned(&made, &what);
+                let bound: f64 = made.body.removed().iter().map(|r| r.bound).sum();
+                let v = measure_to(&made.body, 1e-13).unwrap().volume;
+                let want = past_axis_truth(r, e, angle);
+                let lost = want - v;
+                assert!(
+                    lost.abs() <= bound + 1e-12 * want.max(1.0),
+                    "{what}: lost {lost:e}, bound {bound:e}"
+                );
+                assert!(bound > 0.0, "{what}: a lens lost with no bound");
+            }
+        }
+    }
 }
 
 /// The volume a circle of radius `r` whose centre is `r - e` from a lone bend's axis sweeps
@@ -4832,6 +4884,120 @@ fn a_lone_bend_in_two_arcs_off_one_axis_by_rounding_is_one_bend() {
                 assert!(made.faces.warnings.is_empty(), "{what}");
                 let v = measure_to(&made.body, 1e-13).unwrap().volume;
                 assert!((v - want).abs() <= 1e-12 * want, "{what}: {v} vs {want}");
+            }
+        }
+    }
+}
+
+/// `p` turned by `angle` right-handed about the line through `centre` along `axis`.
+fn turned_about(p: Point3, centre: Point3, axis: Vec3, angle: f64) -> Point3 {
+    let k = axis.normalized().unwrap().as_vec();
+    let v = p - centre;
+    let (s, c) = fmath::sin_cos(angle);
+    centre + (v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c)))
+}
+
+/// Where a section's place `p` at the start of the arcs `pieces` lies at their end: turned
+/// by each arc about its own axis line, and at each joint by the turn taking the arc before's
+/// end tangent to the next one's start tangent (the path's kink, about their common normal
+/// through the joint).
+fn along_arcs(p: Point3, pieces: &[Piece]) -> Point3 {
+    let mut p = p;
+    let mut before: Option<Vec3> = None;
+    for piece in pieces {
+        let Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } = *piece
+        else {
+            continue;
+        };
+        let k = axis.as_vec();
+        let tangent = |at: Point3| k.cross(at - centre).normalized().unwrap().as_vec();
+        if let Some(t) = before {
+            let n = t.cross(tangent(start));
+            if n.length() > 1e-15 {
+                p = turned_about(p, start, n, fmath::atan2(n.length(), t.dot(tangent(start))));
+            }
+        }
+        p = turned_about(p, centre, k, angle);
+        before = Some(tangent(turned_about(start, centre, k, angle)));
+    }
+    p
+}
+
+/// PF3388 fix round (sweep-bend-review-1 FIX 1): two arcs are one run only while the places
+/// the second sweeps stay within the coincidence reach of where the first's axis would turn
+/// them, the drifts summed along the run (`walls::drift`, `walls::one_axis_run`). The first
+/// test, the centre's distance plus the tilt times the lever unscaled, let a half turn about
+/// a centre 0.99 zone off land the end cap 1.98 zone off the path (and 1.53 zone with the
+/// axis tilted by as much at the lever; main refused that one). A square past the axis by
+/// 1.2e-5 or short of it by half its width, swept a quarter turn and then a half turn whose
+/// centre is moved along x or z, or whose axis is tilted in x or z, by 0.5 and 0.99 zone (at
+/// the lever): built, the end cap's far corners lie where the path's own turns put them
+/// ([`along_arcs`], each arc about its own axis, the kink at the joint between), within the
+/// zone and the rounding at the pieces' size; or refused by name, as main.
+#[test]
+fn a_half_turn_off_the_first_arc_s_axis_by_most_of_the_zone_keeps_its_end_cap_on_the_path() {
+    let zone = doc().resolution().zone().mm();
+    let reach = scx_num::tol::zone_reach_3d(Length::from_mm(zone), 8.0).mm();
+    let rho = 2.0;
+    let (w, h) = (6.0, 3.0);
+    let (t1, t2) = (FRAC_PI_2, PI);
+    for e in [-0.5 * w, 1.2e-5] {
+        let a = rho + e;
+        let corners = [[a - w, -h], [a, -h], [a, h], [a - w, h]];
+        let sq = polygon(&corners);
+        let lever = rho + fmath::hypot(w, h);
+        for kind in 0..4 {
+            for m in [0.5, 0.99] {
+                let d = m * zone;
+                let (dc, tilt) = match kind {
+                    0 => ([d, 0.0, 0.0], [0.0; 2]),
+                    1 => ([0.0, 0.0, d], [0.0; 2]),
+                    2 => ([0.0; 3], [d / lever, 0.0]),
+                    _ => ([0.0; 3], [0.0, d / lever]),
+                };
+                let what = format!("past by {e:e}, second arc moved {kind} by {m} zone");
+                let pieces = [
+                    coaxial_arc(rho, 0.0, t1, [0.0; 3], [0.0; 2]),
+                    coaxial_arc(rho, t1, t2, dc, tilt),
+                ];
+                let made = match sweep(
+                    &region(std::slice::from_ref(&sq)),
+                    &plain(),
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                ) {
+                    Ok(made) => made,
+                    Err(x) => {
+                        assert!(
+                            matches!(x, MakeError::Unsupported(_) | MakeError::Refused(_)),
+                            "{what}: {x:?}"
+                        );
+                        continue;
+                    }
+                };
+                // the far corners from the axis: the near ones (past it, or within the drift of
+                // the second arc's axis) turned a half turn lie inside the swept solid
+                let worst = corners
+                    .iter()
+                    .filter(|c| c[0] < a - 1.0)
+                    .map(|c| {
+                        let p = along_arcs(p3(c[0], c[1], 0.0), &pieces);
+                        made.body
+                            .vertices()
+                            .map(|v| (v.point() - p).length())
+                            .fold(f64::INFINITY, f64::min)
+                    })
+                    .fold(0.0, f64::max);
+                assert!(
+                    worst <= reach,
+                    "{what}: an end corner {worst:e} off the path"
+                );
             }
         }
     }

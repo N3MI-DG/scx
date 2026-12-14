@@ -111357,14 +111357,13 @@ bugs: `rod-sliver-over-top-dropped`.
 for bit (`capped` alone had a closed path's own zone test for its wrap-round run). A lone bend
 split in two arcs whose second centre was moved, or whose axis was tilted, by 1e-15 was then
 not one run: main refused (`Pcurve(OffSurface)`) or swept the two arcs as two bends with
-records. Now one test, `walls::one_axis`, serves all three. It takes the second centre's
-distance off the first axis line, plus the angle between the axes times the lever the section
-reaches (the arc's radius, plus the distance between the centres, plus the profile's farthest
-point from the path). That sum is compared with `scx_num::tol::zone_reach_3d` (the zone plus
-the rounding of copies at the pieces' size), the proved coincidence reach of two places held
-to the zone. No new constant. Every place the two turns sweep then lies within that reach of
-where one turn about the first axis puts it. `coaxial` also needs the turns to go the same way
-(the axes signed by the angles point the same way).
+records. Now one test, `walls::one_axis_run`, serves all three (as corrected by the fix round
+below: each piece's `walls::drift` from the run's first axis, summed along the run). The sum
+is compared with `scx_num::tol::zone_reach_3d` (the zone plus the rounding of copies at the
+pieces' size), the proved coincidence reach of two places held to the zone. No new constant.
+Every place the run sweeps then lies within that reach of where its turns about the first
+axis put it. `bent::run_through` also needs the turns to go the same way (the axes signed by
+the angles point the same way).
 
 - **Test:** `sweep::a_lone_bend_in_two_arcs_off_one_axis_by_rounding_is_one_bend`. A square past
   the axis by 1.2e-5 and by 1e-3, swept round two eighth turns of radius 2. The second arc's
@@ -111405,8 +111404,11 @@ revolve keeps `Lens::Horn`, main's snap. The first CI run made it the default, a
 `a_napkin_ring_grown_by_exactly_its_rims_radius_builds` then refused at 3 + 1e-6: the rim's
 round, a tube grown past the axis by 1e-6, reads the horn downstream (`Collapses { Radius }`).
 
-The far side is a fin thinner than the resolution, gone and recorded (`Opened`, bound
-`e h e sin(min(turn, pi/2))`). It is warned once, on a cap (PF3374). The rest is swept exact. The lens
+The far side is gone and recorded, and warned once, on a cap (PF3374). Mostly the cut leaves
+nothing past the axis (the lens is thinner than the resolution), and `bent::dropped` records
+it `Collapsed`; where the cut keeps the lens, it is a fin thinner than the resolution,
+`Opened`, bound `e h e sin(min(turn, pi/2))` (see the fix round below for the counts and the
+bound on a mirrored bend). The rest is swept exact. The lens
 moment `M` is in the truth used: `angle (pi r^2 (r - e)) + 2 angle M` up to a half turn, and
 `+ (angle + pi) M` past it. The result is Pappus `+ angle M` (or `+ pi M`), off the truth by at
 most the record's bound.
@@ -111464,3 +111466,103 @@ most the record's bound.
 - **retries:** none. **slow-downs:** the lens cut, about 2x main's horn op (`// perf:` in
   `bent::sides`). **sampled:** none. **pin-shape:** none. **solidcore bugs:** none (the pin
   refuses these).
+
+## PF3388 and PF3400 fix round as built (12-06, sweep-bend-fix-1): drifts summed and scaled by the turn; a lens's record bounded by its box
+
+The fresh review found one wrong body and one untrue record.
+
+**FIX 1 (a wrong body).** `walls::one_axis` held `off + tilt * lever` to the coincidence
+reach. A turn of `theta` about the wrong axis line moves a place by up to
+`2 sin(min(theta, pi) / 2)` times that, so twice as much at a half turn. Also each piece was
+compared only with the first, so the errors added up along a run. A quarter turn followed by a
+half turn whose centre was 0.99 zone off built Full clean, with its end corners 1.98 zone off
+the path. Main builds that one exactly as two bends.
+
+Now `walls::drift(a, b, reach)` bounds how far piece `b`'s turn can put a swept place from
+where the same turn about `a`'s axis line puts it:
+`2 sin(min(theta_b, pi) / 2) (|c - d| off y + |y - x| (|start_b - d| + |c - d| + reach))`.
+Here `x` is signed to whichever way is nearer `y`.
+- It follows from `R_y(q - d) + d - R_x(q - c) - c = (R_y - R_x)(q - c) + (R_y - I)(c - d)`.
+- It uses `|R_y(phi) - R_x(phi)| <= 2 sin(phi / 2) |y - x|`, which was checked numerically
+  over 20000 random axis pairs and angles (largest ratio 1.00000000005).
+
+`walls::one_axis_run(first, rest, zone, reach)` sums the drifts of `rest` from `first`'s axis
+along the run and stops at the first piece whose running sum passes
+`zone_reach_3d(zone, size)`. Each turn is rigid and starts where the one before left the
+place, so the drifts add. Three callers use it:
+- `lone_axis`;
+- `capped`, for each run and for a closed path's joined run through its start (summed from the
+  last run's first piece across the wrap);
+- `bent::run_through`, which replaces `coaxial`'s pairwise chain and still needs every turn to
+  go the same way as the first.
+
+No new constant.
+
+**FIX 2 (an untrue record).** Take a mirrored bend: centre at `-x`, axis `-y`, the circle
+starting on its side away from the axis. There the far cut comes back empty, and
+`bent::dropped` read only vertices past the axis. So it recorded `Collapsed` with bound 0,
+while the lens lost 6e-14 to 3.7e-13 mm^3.
+
+`dropped` now reads a curve by its box: wherever its box reaches past the axis by `x` (an end
+there or not), it counts one sliver at most `x` thick, as long as the box's diagonal, turned
+at most `x` plus its box's farther side from the axis. A line is read as before.
+
+Most far sides are `Collapsed`, not `Opened`. In the reviewer's lens probe on this tip, the
+built cases' records are:
+- 540 all `Collapsed`;
+- 6 `Opened`, the cases where the cut keeps the lens.
+
+`assert_removed_as_warned` again checks each record's kind: `Collapsed` or `Opened`.
+
+- **Tests (scx-make `sweep.rs`):**
+  - New `a_half_turn_off_the_first_arc_s_axis_by_most_of_the_zone_keeps_its_end_cap_on_the_path`.
+    - The setup: a square past the axis by 1.2e-5, or short of it by half its width, swept a
+      quarter turn and then a half turn. The second centre is moved along x or z, or its axis
+      tilted in x or z, by 0.5 and 0.99 zone at the lever.
+    - The check: a refusal must be by name. A build must put the end cap's far corners within
+      `zone_reach_3d` of where the path puts them. `along_arcs` gives that place: each arc turns
+      about its own axis, with the path's kink at the joint in between.
+    - The near corners turned a half turn past the second axis lie inside the solid, so they
+      are not checked.
+  - New `a_circle_past_a_mirrored_lone_bend_s_axis_records_its_lens`: R2 r1 and R100 r5, turns
+    0.3 to pi, e 1e-9 to 5e-6. Each case must be Full clean and warned, every record
+    `Collapsed` or `Opened`, the bound over 0, and the volume within the bound of
+    `past_axis_truth`.
+  - `assert_removed_as_warned`: the kind check is back.
+  - No test removed.
+- **Probes (the reviewer's, main `0710529617` vs this tip, same build).**
+  - **one_axis (216 cases) and one_axis_long (96 cases):** 6 differ.
+    - 3 refused on main now build clean: 2 `Finish(EdgeTooShort)` at scale 50, tilt 0.5 zone;
+      1 `ChainCutTwice` at a quarter turn plus a half turn, tilt 0.5 zone.
+    - 2 built with records and oracle flags on main now build clean, with nothing removed.
+    - 1 left undecided on main now builds clean.
+  - **Kink-aware end corners (`zzk`, 96 cases):** the far corners on this tip are at most 1.000
+    zone off. That case is a centre 0.5 zone off on a half turn, whose drift is exactly the
+    budget. Every case main builds as two bends is the same here.
+    - The near corners of the e 1.2e-5 cases read up to 3.7 zone off on main and on this tip
+      alike. They are corners turned inside the solid, not wrong places.
+    - The reviewer's 1.98 zone (centre) and 1.53 zone (tilt) cases now go as on main: two
+      bends, or refused by name.
+  - **Lens bound (768 cases, two frames, four senses):**
+    - 546 built, all with the loss within the records' bound, and every bound over 0
+      (mirrored included).
+    - 192 are negative-angle paths, which `Path::new` refuses (the probe's sense 2).
+    - 24 are `CornerJoin(Nurbs)` at 1e-5 and above, and 6 are `Turn` refusals at 1.9 pi.
+    - The only open entries are the far frame's half turns: PF3541, and the horn-route
+      R2 r1 e 4e-11 case with 2 undecided, as before this round.
+- **Cost** (instructions:u, op alone, best of 3, one pinned core, test profile; the previous
+  tip `9012ab7109` vs this tip):
+  - square tilt 1e-12 (s1): 18.435M -> 18.435M;
+  - square tilt 0: 18.434M -> 18.436M;
+  - R100 r5 pi e 1e-7: 9.478M -> 9.476M;
+  - R2 r1 2.4 e 5e-6: 8.529M -> 8.526M;
+  - R2 r1 pi e 1e-8 far: 9.335M -> 9.333M;
+  - R2 r1 pi/2 e 1.2e-5 (refused): 784.7M -> 784.7M;
+  - the mirrored R100 r5 pi: 9.463M -> 9.466M;
+  - the quarter plus half turn 0.99 zone off (now two bends): 3.591M -> 3.593M.
+
+  All are within 0.04%. The pin's figures are those above at `ba1011fe0d` (1158M on s1;
+  it refuses the circles). It was not re-measured at the moved pin, since this round adds no
+  work.
+- **retries:** none. **slow-downs:** none measurable (a sine and a sum per arc pair).
+  **sampled:** none. **pin-shape:** none. **solidcore bugs:** none.
