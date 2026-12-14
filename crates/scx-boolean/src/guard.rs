@@ -1468,12 +1468,24 @@ pub(crate) fn within_plane(of: &Surface, f: scx_brep::Face<'_>, zone: f64) -> Op
 /// bounded by circle arcs, is read too (PF3435, [`plane_off`]): a cylinder's end rim
 /// leaning `2e-6`, `1e-6` under a block's top, intersected, drops the lens's wall piece and
 /// its cap piece, bounded by the rim's arc.
+///
+/// A cylinder's piece across a parallel cylinder's face is read by the bound the strips are
+/// read by ([`crate::classify::strip_gap`] over the piece's uv enclosure, PF3885): two
+/// parallel cylinders overlapping 2e-6, intersected with a seam beside the touch's line, drop
+/// the lens's two strips, each within that bound of the other's wall, so the lens is proved
+/// under the zone and gone, as with the seam anywhere else.
 pub(crate) fn piece_within_plane(
     of: &Surface,
     f: scx_brep::Face<'_, scx_brep::Drafting<'_>>,
     zone: f64,
 ) -> Option<f64> {
-    plane_off(of, f.surface(), drafted_edges(f), zone, true)
+    plane_off(of, f.surface(), drafted_edges(f), zone, true).or_else(|| {
+        let (Surface::Cylinder(c), Surface::Cylinder(_)) = (f.surface(), of) else {
+            return None;
+        };
+        let (gap, _) = crate::classify::strip_gap(c, &f.uv_enclosure()?, of)?;
+        (gap < zone).then_some(gap)
+    })
 }
 
 /// The edges bounding the draft face `f`, each `None` where it has no shape.

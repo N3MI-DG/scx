@@ -111351,6 +111351,132 @@ no longer reached on conic slivers; its code is unchanged). slow-downs: +0.3% on
 union's mass (0.922M -> 0.925M); the rod family's total falls 0.17%. pin-shape: none. solidcore
 bugs: `rod-sliver-over-top-dropped`.
 
+
+
+## PF3885 (area-seam-strip-2) as built (12-06): a seam beside two parallel cylinders' touch line is no second line
+
+**Was.** Two parallel cylinders overlapping under the coincidence (A r 12.5 on the z axis, its
+seam on the ruling the two touch at; B r 12.5 or 5 over z 2..8, `depth` 2e-6, 6e-6, 9e-6 into A;
+seam-strip-review-1's probe) built by B's seam. On the ruling or past the coincidence: D5 (two
+solids at an edge of four fins). Inside the lens or on a chord end: the union one solid, 3e-7
+over the two operands' sum, and the common part refused `ThinnerThanResolution` where other
+seams give empty. Just outside the lens (1.5 beta, 2 beta at 2e-6): the union `Defect(Build)`.
+PF3445's `touch_strip` never ran: here the touch has no section. A's seam lies on B's wall along
+the ruling and stands for it (a lying piece of the held pair); B's seam lies on A's wall beside
+it, with (inside the lens or on a chord end) B's rim stretches from the line's ends to its own.
+`seam_strips` reads only sections.
+
+**Now.**
+- `seam_strip::seam_lines`: for a held pair (`FaceFace::touching`) whose line is one cylinder's
+  seam lying on the other's wall, the other's seam lying beside it is read by `touch_strip` as
+  for a section's line. Of two seams lying on each other's walls, the line is the one on the
+  ruling, where the walls come nearest (`on_ruling`: the piece's middle stands into the other's
+  wall by the pair's own depth there, `r1 + r2 - |axes|` for two convex walls, within the
+  closed forms' rounding, `guard::coords_rounding`), and the other seam is off it. Both on it:
+  one line, nothing dropped. Neither on it (both seams beside the ruling, e.g. at mirror points
+  inside the lens at near-equal depths): no line, nothing dropped, main's route (fix round).
+- `touch_strip` takes the line (`Line::Section` / `Line::Seam`) and returns the `ff.lying`
+  indices it drops (the seam piece and the stretches, found as lying pieces between each
+  pair's ends). Guard (the row's lying.retain item): the stretches go
+  with the seam both or neither; one alone leaves `None` (nothing dropped). Neither is the 1.5 /
+  2 beta case (the rim there is read on neither wall): the seam alone goes, which gives D5. The
+  old `retain` matched any lying piece by its ends; it now drops only those indices.
+  Step 5 (`covered`) stays for a section's line; for a seam's line the stretches, where there
+  are any, are themselves lying pieces on the wall.
+- `guard::piece_within_plane`: a dropped cylinder piece across a cylinder face is proved by
+  `classify::strip_gap` over its uv enclosure (the bound `strips` reads), so the common part's
+  lens (two strips) is proved under the zone and gone, named and recorded, as at other seams.
+
+**Result.** Scope: A's seam on the ruling or off the lens (a quarter turn); A's seam inside the
+lens with B's beside the ruling too is PF3978 (not this row), where this row keeps main's
+answers. (closed forms; `parallel_cylinders_seam`) at depth 2e-6, 6e-6, 9e-6, radii 12.5/12.5
+and 12.5/5, A's seam on the ruling or a quarter turn off, B's seam at 0, +-beta/2, +-beta,
+1.5 beta, 2 beta, 3 beta: union D5 both orders, volume va + vb; common part empty, recorded,
+both orders; differences the operands. A's seam at alpha/2, +-alpha (inside the lens / a chord
+end) with B's at -1/2, -1, +1, 3 beta: as main (see the fix round). At 2e-5 (a real lens) every op builds its closed form.
+On main the same test fails 184 of 768 checks (common refused 108, union one solid 48, union
+Defect(Build) 12, union volume 16).
+
+The pin (ba1011fe0d, release probe, B turned by `Body::transform`): f 0 two lumps; f 0.5..2
+union `Status(1001)`; common empty. docs/12 `parallel-cylinders-near-touch-union-refused-off-seam`.
+
+Tests: new `parallel_cylinders_seam::parallel_cylinders_touching_beside_a_seam_read_alike_wherever_the_seams_stand`
+(768 booleans). `strip_plane_cylinder` unchanged and passing. None removed.
+
+**Costs** (instructions:u, op only (run minus the operands' load), best of 3, one core; scx release
+test binary, pin release probe; A r 12.5, B r 12.5, depth 2e-6, B's seam at f beta):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| union f 0 | 4.35M (D5) | 4.35M (D5) | 56.8M (two lumps) |
+| union f 0.5 | 41.5M (one solid) | 5.09M (D5) | 236.9M (refused) |
+| union f 1 | 42.5M (one solid) | 5.15M (D5) | 241.3M (refused) |
+| union f 1.5 | 3.74M (Defect) | 5.04M (D5) | 301.1M (refused) |
+| union f 2 | 3.43M (Defect) | 4.86M (D5) | 894.3M (refused) |
+| common f 1 | 7.04M (refused) | 7.05M (empty) | 105.5M (empty) |
+| A - B f 1 | 7.59M | 7.59M | 159.6M |
+| union f 1, 2e-5 (no touch) | 714.6M | 714.6M | |
+
+The 1.5 / 2 beta rises are refusals that now build; inside the lens the union no longer builds
+the split strip. Not held: unchanged (`seam_lines` returns at an empty `touching`).
+
+**Census** (branch tip, blessed): `pin_tests_booleans_progress`, `booleans_corpus_progress`,
+`rig_corpus_progress` pass and no count file changes: 0 moves (0 built->refused, 0
+clean->unclean). scx-boolean's whole program passes (1306).
+
+Check lines: retries: none (route chosen up front). slow-downs: none (held touches beside a
+seam only; table above). sampled: none. pin-shape: none. solidcore bugs: `parallel-cylinders-near-touch-union-refused-off-seam` (new).
+Ledger: no pin function (the pin has no held touch).
+
+### PF3885 fix round (seam-strip-fix-1, 12-06)
+
+The review (seam-strip-review-1) found the line chosen by `standoff` alone: with both seams off
+the ruling at near-equal depths (A's at alpha/2, alpha, -alpha with B's at the mirror point,
+f -1/2, -1, +1), the shallower one was dropped and the union built one solid ~3.7e-7 over
+va + vb where main builds D5 (158 checks, every thin depth, all radius pairs, both orders;
+~5M -> ~41M instructions).
+- `seam_lines` takes a seam as the line only where `on_ruling` proves it on the ruling (its
+  standoff is the pair's own depth within `guard::coords_rounding`) and the other seam off it.
+  Neither on it: nothing dropped.
+- At those mirror points the two seams stand together (their ends merged), and the section's
+  own read (`seam_strips`, PF3445's path) found one of them: dropped alone, the other stayed a
+  second line (D5 with two four-fin edges). `touch_strip` now drops every lying piece between
+  the seam piece's two points, as main's match by ends did: D5 with one line, as main.
+- `parallel_cylinders_seam` adds A's seam at alpha/2, alpha, -alpha with B's at -1/2, -1, +1,
+  3 beta (all six ops, both orders): the mirror pairs and 3 beta held to D5; the other inside-
+  the-lens unions are PF3978's (main's answers kept, unasserted), their other ops held.
+
+Census (reviewer's probe `probe_ssr2`, 12480 checks over r 12.5/12.5, 12.5/5, 5/12.5, 50/3,
+depth 1e-7..1.01e-5, skew and lean; main c95056c36c vs this tip): 0 built-correct -> built-wrong.
+Moves: union s1 (wrong) -> D5 186 + 138 (volume off), Defect -> D5 16, D5 with two four-fin
+edges -> one 50 (A's seam on the ruling, B's 1.5..3 beta); common part refused -> empty 1874
+(28 of them, r 50/3 depth 1e-7, record a bound 1.35e-7 short of the lens's 2.3e-7: open, see
+below). At depth exactly the coincidence (1e-5, 60 checks) the union moves from one solid
+(Full clean, 6.3e-7 short of va + vb, neither answer) to D5 at va + vb (the touch answer;
+Radial clean, not Full): the depth ruling's boundary, for review.
+
+Costs (instructions:u, op only, best of 3, core 5, main box; scx test binary without debug
+assertions; pin 1dd23931a8 release probe; r 12.5/12.5, depth 2e-6; A's seam at k alpha, B's at
+f beta):
+
+| case (k, f) | main | branch | pin |
+|---|---|---|---|
+| union (0, 0) | 4.73M D5 | 4.74M D5 | 54.8M two lumps |
+| union (0, 0.5) | 42.5M one solid | 5.51M D5 | 159.8M Status(1001) |
+| union (0, 1) | 43.4M one solid | 5.58M D5 | 160.6M Status(1001) |
+| union (0, 2) | 5.95M D5, 2 lines | 5.27M D5 | 706.6M Status(1001) |
+| union (1/2, -1/2) | 6.03M D5 | 6.04M D5 | 93.5M LoopLeftOpen |
+| union (1, -1) | 6.88M D5 | 6.88M D5 | 873.0M two lumps |
+| union (-1, 1) | 7.06M D5 | 7.06M D5 | 865.1M two lumps |
+| union (1/2, 1) (PF3978) | 53.66M one solid | 54.33M one solid | 90.2M built |
+| common (0, 1) | 7.49M refused | 7.57M empty | 67.8M empty |
+| A - B (0, 1) | 8.06M | 8.07M | 123.6M |
+| union (0, 1), 2e-5 | 720.15M | 720.15M | |
+
+Slow-downs: union (1/2, 1) +1.2% (PF3978 case, wrong on main too: the ruling reads and the
+section's touch_strip), common (0, 1) +1.1% (refused -> built). Retries: none. Sampled: none.
+pin-shape: none. Open: the r 50/3 depth 1e-7 common part's record bound (1.35e-7) is short of
+the lens it removes (2.3e-7); main refused it.
 ## PF3388 as built (12-06, sweep-bend-1): a lone bend's arcs are one axis within the coincidence reach
 
 `walls::lone_axis`, `walls::capped` and `bent::coaxial` compared two arcs' centres and axes bit
