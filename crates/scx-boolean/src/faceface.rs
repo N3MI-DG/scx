@@ -6092,6 +6092,7 @@ fn pole_points(
                 on,
                 tangent: false,
                 banded: false,
+                crossed: 0.0,
             });
         }
     }
@@ -6399,6 +6400,7 @@ fn weld_seams(
                     // A pole's vertex held on the other face and the circle past its own
                     // coincidence records how far, as a band's corner does.
                     banded: anchor.is_some(),
+                    crossed: 0.0,
                 },
                 short_by,
             ));
@@ -6563,6 +6565,7 @@ fn branches(
             on,
             tangent: false,
             banded: false,
+            crossed: 0.0,
         });
     }
     Ok(())
@@ -9289,6 +9292,7 @@ fn mouth_ends(
                         on,
                         tangent: false,
                         banded: false,
+                        crossed: 0.0,
                     },
                     spans: Vec::new(),
                 },
@@ -9879,6 +9883,7 @@ fn edge_end(
                         on,
                         tangent: false,
                         banded: false,
+                        crossed: 0.0,
                     },
                     spans: pieces
                         .into_iter()

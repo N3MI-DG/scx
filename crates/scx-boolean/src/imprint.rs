@@ -734,11 +734,15 @@ impl Build<'_> {
             // A point at an operand's vertex held on a face past that vertex's own
             // coincidence (a cap's corner in a plane band, at its measured distance:
             // `contact::vf`, PF3261, PF3262) records how far: the face's loops are written
-            // to it ([`met`]'s ends gap), as at an unanchored point. Only there: elsewhere
-            // an anchored point keeps its vertex's record. A lens a lone touch holds at the
-            // point is recorded the same way (PF3383: a rim's seam vertex at a dip's lowest
-            // point, whose gap `faceface`'s lone lens raised to the lens's extent).
-            if p.banded && p.anchor.is_some() {
+            // to it ([`met`]'s ends gap), as at an unanchored point. A lens a lone touch
+            // holds at the point is recorded the same way (PF3383: a rim's seam vertex at a
+            // dip's lowest point, whose gap `faceface`'s lone lens raised to the lens's
+            // extent), and so is a crossing merged into the vertex past its coincidence
+            // (PF4150: `points::merge`'s `crossed`; unbanded too, as a cube's corner
+            // dipping under a top that its edge crosses further along: that crossing's
+            // distance alone). Elsewhere the gap is within the vertex's record, which it
+            // keeps.
+            if p.anchor.is_some() && (p.banded || p.crossed > 0.0) {
                 let rec = self
                     .draft
                     .vertex_mut(v)
@@ -746,10 +750,18 @@ impl Build<'_> {
                 let held = self
                     .ops
                     .coincidence(crate::geom::recorded(rec.accuracy.as_deref()), None);
-                if p.gap.is_nan() || p.gap > held {
+                // A NaN gap stays NaN (recorded, refused).
+                let gap = if !p.banded {
+                    p.crossed
+                } else if p.gap.is_nan() {
+                    p.gap
+                } else {
+                    p.gap.max(p.crossed)
+                };
+                if gap.is_nan() || gap > held {
                     scx_brep::op::rewrite(
                         &mut rec.accuracy,
-                        Some(measured(p.gap).ok_or_else(unbounded)?),
+                        Some(measured(gap).ok_or_else(unbounded)?),
                     );
                 }
             }
