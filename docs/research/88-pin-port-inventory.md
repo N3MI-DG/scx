@@ -115445,3 +115445,102 @@ Check lines: retries: none. slow-downs: not measured; FIX 1 adds one projection 
 bugs: none new. Tests: new
 `classify::tests::a_strip_against_a_skew_wall_far_along_its_axis_is_not_under_read`,
 `quadrics::unequal_cylinders_leaning_across_read_alike_in_either_order`; none removed.
+
+## PF4035 fix round 2 (lean-lens-fix-2, 12-06): no case worse than main
+
+**Fix 1, the drift gate (`quadric::leaning_touch`).** The touch line is a contact only where it
+stays on one ruling of each wall. With the axes crossed (B tilted across the line of centres)
+the touch points turn round the walls over the shared height, by `r1 turn`: 4.3e-3 for a lean of
+1e-4 over a height of 60 at a radius of 12.5. That line ran across both walls' rulings and
+through their seams at a grazing angle, so S and I refused `LoopSense`/`Loops` and unions
+refused `NonManifold`. `leaning_touch` now declines where `r1 turn` passes the tolerance, and
+those pairs take the general method again, as on main. In-plane leans (turn 0) and short skew
+overlaps keep the line.
+
+**Fix 2, unions keep the crossing; differences name the lens.**
+- `analytic::ThinLens` (`Touch`, the default, or `Cross`) is carried through
+  `intersect_lens` / `coaxial_lens` / `quadric::pair`. Stage 4 asks for `Cross` where the
+  pair's pinch says the selection is a union (`found.pinch.unites()`), so a union builds the
+  crossing as main does (the 12-14 ruling: S and I remove a sub-resolution lens, U keeps the
+  crossing). The 94 in-plane unions that went from one solid to two unrecorded are back to
+  main's answer or better.
+- `removed::lenses` reads a dent for leaning cylinders read as one touch line. Where the
+  selection keeps one side of the lens and not the other (a difference), the void is filled
+  and the lens is named and recorded (`Removal::Closed`), as a film's dent is (PF3875).
+  Before, a difference was named only over the strip between the line and a seam (bound
+  2.0e-6 for a lens of 3.6e-6) or not at all.
+- `removed::seam_lines`: where A's seam lies on the touch line, stage 4 reads the line along
+  the seam and keeps no section. The seam's lying piece now stands for the lens: once per
+  pair, and only for leaning cylinders with no tangent section of their own.
+
+**Fix 3, order symmetry and `e`.** Both choices were run over the whole probe:
+- `e` from the smaller radius (read in the larger's sections), kept: 10 worse than main,
+  1075 better.
+- `e` from the larger radius: 10 worse than main, 1023 better. Against the smaller choice it
+  is 52 worse (I and S of 3/50 and 50/3 skew-3e-4-veryshort at max 0.95/1.05, ok to refused)
+  and 0 better.
+
+With the drift gate, `e` matters only for very short skew overlaps.
+
+`leaning_touch` decides alike in both orders. Order disagreements (I/Ir or U/Ur in a
+different class):
+
+| | I | U |
+|---|---|---|
+| main | 127 | 129 |
+| round-1 tip | 46 | 46 |
+| this tip | 55 | 91 |
+
+The remaining disagreements are the general method's, mostly unions, which now take it as
+main does.
+
+**Probe** (the round-1 band-edge probe, 1008 cases x 6 ops against the integrated closed
+form; classes as in round 1):
+
+| class (all ops) | main | round-1 tip | this tip |
+|---|---|---|---|
+| ok | 3327 | 3828 | 4378 |
+| refused | 2081 | 1186 | 1309 |
+| lens dropped, unnamed | 334 | 608 | 141 |
+| lens dropped, named | 142 | 154 | 92 |
+| empty unnamed | 38 | 136 | 4 |
+| empty short | 24 | 24 | 12 |
+| unclean | 102 | 112 | 112 |
+
+Main to this tip: 1075 better, 10 worse. All 10 worse cases are B ∪ A, radii 12.5/12.5,
+in-plane leans, A's seam on the touch line and B's at 2 beta (inplane-6 and 6neg at max 0.95
+and mid 3e-6, inplane-long60 at max 0.95 and mid 3e-6; near and far frames). On main that
+union builds two solids with the lens missing and no record. Main's own A ∪ B refuses
+`LooseSection` on 6 of them. This tip refuses `Defect(Classify)` or `Defect(Build)` in both
+orders. Argued as no less correct: main's two solids are a silently wrong topology, since the
+true union is one solid. A row is asked to build these.
+
+Round-1 tip to this tip: 720 better, 275 worse. The 275 are crossed and skew pairs that are
+now main's again under the drift gate. None is worse than main.
+
+**Costs** (instructions:u, op only: (11 ops less 1) / 10 in one process, best of 3, core 6,
+server-class host. scx test program with debug assertions and overflow checks off. Pin
+22ba5d37ce release probe, one call less the load-only run. Cylinders of height 40):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| r 10/10 crossed 90°, union | 5.727M | 5.727M | 152.6M |
+| r 12.5/5 tee, A - B | 662.3M | 662.3M | 747.5M |
+| r 10/10 crossed 45°, union | 24.006M | 24.006M | 259.2M |
+| r 10/4 lean 20°, offset 3, A - B | 284.3M | 284.3M | 477.7M |
+| r 10/10 lean 5°, A ∩ B | 78.15M | 78.15M | 296.6M |
+
+Everyday pairs are unchanged to within 100 instructions.
+
+Check lines: retries: none. slow-downs: none measured. The drift gate is one comparison;
+`seam_lines` is one pass over the lying pieces per pair with a lens read; the dent arm is one
+more match arm. sampled: none. pin-shape: none. solidcore bugs: none new.
+
+Tests:
+- new `parallel_cylinders_seam::a_hair_leaning_lens_is_named_by_every_difference`
+- new `parallel_cylinders_seam::cylinders_crossed_past_a_ruling_are_no_touch_line`
+- new `quadrics::a_union_reads_a_hair_leaning_lens_as_a_crossing`
+- changed `quadrics::unequal_cylinders_leaning_across_read_alike_in_either_order`. The 1e-3
+  crossed lean is now asserted to read no touch line in either order, by the drift gate. A
+  1e-6 crossed lean keeps the one-line check. This is on purpose.
+- none removed.

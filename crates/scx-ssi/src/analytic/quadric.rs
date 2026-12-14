@@ -66,10 +66,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Surface};
 
 use super::Contact::{Tangent, Transversal};
-use super::Intersection;
 use super::clip::{Clip, Raw, Shape};
 use super::coaxial::{Form, Meet, Revolution, circles};
 use super::section::{self, Found};
+use super::{Intersection, ThinLens};
 
 /// Two curved surfaces off one axis (module docs), `ra` and `rb` their revolutions and
 /// `clip` their extents: `General` for every other pair.
@@ -79,11 +79,14 @@ pub(super) fn pair(
     [ra, rb]: [&Revolution; 2],
     clip: &Clip<'_>,
     tol: f64,
+    lens: ThinLens,
 ) -> Closed<Intersection> {
     if let Some(answer) = parallel([a, b], ra, rb, clip, tol) {
         return answer;
     }
-    if let Some(answer) = leaning_touch(ra, rb, clip, tol) {
+    if lens == ThinLens::Touch
+        && let Some(answer) = leaning_touch(ra, rb, clip, tol)
+    {
         return answer;
     }
     if let Some(answer) = parallel_walls(ra, rb, clip, tol) {
@@ -346,6 +349,16 @@ fn leaning_touch(
     };
     let ((p0, u0), (p1, u1)) = (touch(c0, d0, low), touch(c1, d1, high));
     let turn = fmath::atan2(u0.x * u1.y - u0.y * u1.x, u0.dot(u1)).abs();
+    // The line is the contact only where it stays on one ruling of each wall: the touch
+    // points move round the walls by up to `r1 turn`. Axes crossed past that (B tilted
+    // square to the line of centres, PF4035 lean-lens-fix-2: 1e-4 over a height of 60 moves
+    // the touch 4.3e-3 round a radius of 12.5) leave a line that runs across both walls'
+    // rulings, through their seams at a grazing angle no loop can order (`LoopSense`,
+    // `Loops`), and a lens whose edges stand its width (`2 sqrt(2 r h)`, 1e-2 at a depth of
+    // 3e-6) apart over its whole height: the general method's, which traces both.
+    if r1 * turn > tol {
+        return None;
+    }
     let near = 0.5 * most.abs().max(least.abs())
         + r1 * turn * turn / 8.0
         + len2 / (8.0 * dmin)

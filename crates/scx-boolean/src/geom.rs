@@ -176,9 +176,27 @@ impl<'a> Operands<'a> {
         q: Option<Accuracy>,
         rims: analytic::Rims,
     ) -> Result<Closed<Intersection>, BooleanError> {
+        self.closed_form_lens([a, b], [ae, be], p, q, rims, analytic::ThinLens::Touch)
+    }
+
+    /// [`Self::closed_form`], a lens under the tolerance between two leaning cylinders read
+    /// as `lens` says ([`analytic::ThinLens`]: a union keeps it as their crossing).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::closed_form`].
+    pub(crate) fn closed_form_lens(
+        self,
+        [a, b]: [&Surface; 2],
+        [ae, be]: [&Extent2d; 2],
+        p: Option<Accuracy>,
+        q: Option<Accuracy>,
+        rims: analytic::Rims,
+        lens: analytic::ThinLens,
+    ) -> Result<Closed<Intersection>, BooleanError> {
         let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
             .ok_or_else(crate::imprint::unbounded)?;
-        Ok(analytic::intersect_rims(
+        Ok(analytic::intersect_lens(
             a,
             ae,
             b,
@@ -186,6 +204,7 @@ impl<'a> Operands<'a> {
             [reach, reach],
             self.a.resolution(),
             rims,
+            lens,
         ))
     }
 }
