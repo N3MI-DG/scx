@@ -340,33 +340,6 @@ pub(super) fn reaches_a_bend(
         .any(Option::is_some))
 }
 
-/// [`Refusal::TightArc`] at the first bend of `path` the profile placed in `plane` reaches
-/// past the axis of (as the walls refuse it), for a route that takes this way but cannot be
-/// cut whole (module `cornered`'s leads that would take each other's kept parts).
-///
-/// # Errors
-///
-/// A [`Defect`] when a station does not place, or when no bend is reached.
-pub(super) fn tight(
-    profile: &Region,
-    plane: &Frame,
-    path: &Path,
-    zone: f64,
-) -> Result<MakeError, MakeError> {
-    reached(profile, plane, path, zone)?
-        .into_iter()
-        .flatten()
-        .next()
-        .map(|b| {
-            MakeError::Refused(Refusal::TightArc {
-                piece: b.piece,
-                radius: b.radius,
-                reach: b.reach,
-            })
-        })
-        .ok_or(MakeError::Defect(Defect::Interval))
-}
-
 /// Whether `profile`, placed in `plane` at the start of planar `path`, has no hole and an
 /// outer loop mirrored about the path: the reflection of the section across the plane
 /// through the path's start spanned by its tangent and the normal of the path's plane maps
