@@ -1134,3 +1134,58 @@ fn the_room_checks_sampled_march_seeds_at_the_pins_start_points() {
         }
     }
 }
+
+/// The nets the field proof reads of whole cells, and the range forms of cells with no hull
+/// (none, for an analytic kind), are kept with the cells (row PF4238) and are those made
+/// afresh, bit for bit: a NURBS sphere's nets against a plane's field and the cylinders'
+/// range forms of `tpipe`, each
+/// pair asked three times on one store, give the pairs and the work of a call that keeps
+/// nothing each time.
+#[test]
+fn kept_cells_keep_the_nets_and_range_forms_as_made_afresh() {
+    use super::net::Net;
+    use super::pieces::{Candidates, CellStore, SideId};
+    let mut kinds = [false; 2];
+    for [(a, ae), (b, be)] in [nurbs_sphere_and_plane(), tpipe()] {
+        let new = |budget: &mut Budget| {
+            Candidates::new(&a, &ae, &b, &be, acc(), res(), budget, &Stop::new()).unwrap()
+        };
+        let fresh = new(&mut Budget::unlimited());
+        let ids = [0, 1].map(|at| SideId { at, frame: [0; 3] });
+        let mut store = CellStore::default();
+        for _ in 0..3 {
+            let mut plain = Budget::unlimited();
+            new(&mut plain);
+            let mut used = Budget::unlimited();
+            let kept = Candidates::new_kept(
+                &a,
+                &ae,
+                &b,
+                &be,
+                acc(),
+                res(),
+                Some((&mut store, ids)),
+                &mut used,
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(kept.pairs(), fresh.pairs());
+            assert_eq!(used.used(), plain.used());
+        }
+        for (id, uv, kept) in store.nets() {
+            let s = if id.at == 0 { &a } else { &b };
+            if let Some(kept) = kept.strip_prefix("along ") {
+                let along = s
+                    .along_form(uv)
+                    .as_ref()
+                    .and_then(scx_surface::AlongForm::single);
+                assert_eq!(kept, format!("{along:?}"));
+                kinds[1] = true;
+            } else {
+                assert_eq!(kept, format!("{:?}", Net::of(s, &uv)));
+                kinds[0] = true;
+            }
+        }
+    }
+    assert_eq!(kinds, [true; 2]);
+}

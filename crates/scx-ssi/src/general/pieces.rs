@@ -33,7 +33,7 @@
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use scx_algo::box_tree::BoxTree;
 use scx_num::budget::{Budget, Stop};
@@ -52,6 +52,7 @@ use scx_surface::{AlongPart, BezierPatch, Hull, Hulls, Surface};
 
 use super::field;
 use super::implicit::Implicit;
+use super::net::Net;
 use super::patch::ByBox;
 use crate::error::SsiError;
 /// Where [`Candidates::leave_found`] and the survey's split (`loops::halves`, row PF961) cut a piece, as a fraction of its side. Not the middle: a
@@ -88,6 +89,9 @@ pub struct Piece {
     /// asked along its own slab axes, the other piece's and its middle normal, again for
     /// each part a cut leaves it beside (row PF1763).
     along: Option<AlongPart>,
+    /// The index of the piece in its side's cells ([`SideCells`]) when it is a whole cell:
+    /// where the cell's Bernstein net is kept for every pair that reads it.
+    whole: Option<usize>,
 }
 
 /// A cell of a surface's Bézier form over its extent with its certified box, before its
@@ -117,18 +121,54 @@ pub(crate) struct SideCells {
     charged: usize,
     /// The largest coordinate magnitude of the cells' boxes (0 where there are none).
     reach: f64,
+    /// Each cell's rational Bernstein net ([`Net::of`]), made at the first field-sign proof
+    /// that reads the cell and kept for every later one, in this pair or a later pair on the
+    /// same surface over the same extent (row PF4238: the net of a kept cell was made again
+    /// for every pair, about half of the field proof's cost). It depends on the surface and
+    /// the cell's uv alone, so the bits are those of a net made afresh.
+    nets: Vec<OnceLock<Option<Net>>>,
+    /// Each cell's range form ([`Surface::along_form`], one NURBS part), where it has no
+    /// hull, made at its first piece and kept likewise (row PF4238).
+    alongs: Vec<OnceLock<Option<AlongPart>>>,
 }
 
 /// Each surface's [`SideCells`] over an extent, kept for later pairs (row PF3428): by the
 /// surface's [`SideId`] and the extent's bits.
 #[derive(Debug, Default)]
-pub(crate) struct CellStore(BTreeMap<(SideId, [u64; 4]), Arc<SideCells>>);
+pub(crate) struct CellStore {
+    cells: BTreeMap<(SideId, [u64; 4]), Arc<SideCells>>,
+    /// Each NURBS surface's net cut to an extent as the boundary plane test reads it
+    /// ([`plane::Cut`](super::plane)), by the same key, `None` where the cut is refused (row
+    /// PF4238: a face's cut was made again for every pair it is in).
+    pub(super) cuts: BTreeMap<(SideId, [u64; 4]), Option<Arc<super::plane::Cut>>>,
+}
 
 impl CellStore {
-    /// How many entries are kept.
+    /// How many surface-and-extent entries of cells are kept.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.0.len()
+        self.cells.len()
+    }
+
+    /// Each net and range form kept with the cells, as its side's id, its cell's uv and its
+    /// `Debug` text (the bits of its coefficients and bounds), a range form's after `along `.
+    #[cfg(test)]
+    pub(crate) fn nets(&self) -> Vec<(SideId, Extent2d, String)> {
+        let mut out = Vec::new();
+        for ((id, _), side) in &self.cells {
+            let Some((cells, _)) = &side.cells else {
+                continue;
+            };
+            for ((c, net), along) in cells.iter().zip(&side.nets).zip(&side.alongs) {
+                if let Some(net) = net.get() {
+                    out.push((*id, c.uv, format!("{net:?}")));
+                }
+                if let Some(along) = along.get() {
+                    out.push((*id, c.uv, format!("along {along:?}")));
+                }
+            }
+        }
+        out
     }
 }
 
@@ -151,7 +191,7 @@ pub(crate) fn turned(keep: Keep<'_>) -> Keep<'_> {
 }
 
 /// The bits of an extent's bounds, as a key.
-fn extent_bits(e: &Extent2d) -> [u64; 4] {
+pub(super) fn extent_bits(e: &Extent2d) -> [u64; 4] {
     [e.x_min(), e.y_min(), e.x_max(), e.y_max()].map(f64::to_bits)
 }
 
@@ -189,11 +229,14 @@ impl SideCells {
             let tree = BoxTree::new(&boxes);
             (cs, tree)
         });
+        let count = cells.as_ref().map_or(0, |(cs, _)| cs.len());
         Ok(Self {
             hulls,
             cells,
             charged,
             reach,
+            nets: (0..count).map(|_| OnceLock::new()).collect(),
+            alongs: (0..count).map(|_| OnceLock::new()).collect(),
         })
     }
 
@@ -417,12 +460,12 @@ impl<'s> Candidates<'s> {
         let mut side = |id: Option<SideId>, s: &Surface, e: &Extent2d| match (keep.as_mut(), id) {
             (Some((store, _)), Some(id)) => {
                 let key = (id, extent_bits(e));
-                if let Some(kept) = store.0.get(&key) {
+                if let Some(kept) = store.cells.get(&key) {
                     kept.charge(budget, stop)?;
                     return Ok(Arc::clone(kept));
                 }
                 let made = Arc::new(SideCells::new(s, e, budget, stop)?);
-                store.0.insert(key, Arc::clone(&made));
+                store.cells.insert(key, Arc::clone(&made));
                 Ok(made)
             }
             _ => SideCells::new(s, e, budget, stop).map(Arc::new),
@@ -560,7 +603,14 @@ impl<'s> Candidates<'s> {
                 continue;
             };
             let piece = if f == 0 { &pair.b } else { &pair.a };
-            if field::apart(form, s, &piece.uv, &piece.bbox, self.tol) {
+            let made;
+            let net = if let Some(kept) = self.kept_net(1 - f, piece) {
+                kept.as_ref()
+            } else {
+                made = Net::of(s, &piece.uv);
+                made.as_ref()
+            };
+            if net.is_some_and(|net| field::apart(form, net, &piece.bbox, self.tol)) {
                 return None;
             }
         }
@@ -686,25 +736,32 @@ impl<'s> Candidates<'s> {
             Some(b) => b,
             None => s.box_over(uv)?,
         };
-        self.piece_in(side, uv, bbox, cell)
+        self.piece_in(side, uv, bbox, cell, None)
     }
 
-    /// [`Self::piece`] with the box given.
+    /// [`Self::piece`] with the box given; `whole` is the piece's index in its side's cells
+    /// when it is a whole cell, whose range form is then kept there ([`SideCells::alongs`]).
     fn piece_in(
         &self,
         side: usize,
         uv: Extent2d,
         bbox: Extent3d,
         cell: Option<usize>,
+        whole: Option<usize>,
     ) -> Option<Piece> {
         let s = *self.surfaces.get(side)?;
         let hull = cell.and_then(|k| self.hulls(side)?.get(k));
-        let along = match hull {
-            Some(_) => None,
-            None => s
-                .along_form(uv)
+        let made = || {
+            s.along_form(uv)
                 .as_ref()
-                .and_then(scx_surface::AlongForm::single),
+                .and_then(scx_surface::AlongForm::single)
+        };
+        let along = if hull.is_some() {
+            None
+        } else if let Some(kept) = whole.and_then(|k| self.sides.get(side)?.alongs.get(k)) {
+            *kept.get_or_init(made)
+        } else {
+            made()
         };
         let mut piece = Piece {
             uv,
@@ -712,6 +769,7 @@ impl<'s> Candidates<'s> {
             slabs: [None; 2],
             cell,
             along,
+            whole,
         };
         let normal = s
             .normal(uv.mid(), [Approach::Above; 2])
@@ -1019,9 +1077,18 @@ impl Candidates<'_> {
         let slot = done.get_mut(k)?;
         if slot.is_none() {
             let c = cells.get(k)?;
-            *slot = self.piece_in(side, c.uv, c.bbox, c.cell);
+            *slot = self.piece_in(side, c.uv, c.bbox, c.cell, Some(k));
         }
         *slot
+    }
+
+    /// The net of surface `side` over the whole cell `p`, made at its first ask and kept in the
+    /// side's cells ([`SideCells::nets`]); `None` for a piece that is not a whole cell (made
+    /// by the caller, not kept).
+    fn kept_net(&self, side: usize, p: &Piece) -> Option<&Option<Net>> {
+        let (k, s) = (p.whole?, *self.surfaces.get(side)?);
+        let slot = self.sides.get(side)?.nets.get(k)?;
+        Some(slot.get_or_init(|| Net::of(s, &p.uv)))
     }
 
     /// A piece's two halves on the uv side that narrows them most, each with its certified
@@ -1091,8 +1158,8 @@ impl Candidates<'_> {
     fn pieces_in(&self, side: usize, parts: [(Extent2d, Extent3d); 2]) -> Option<[Piece; 2]> {
         let [a, b] = parts;
         Some([
-            self.piece_in(side, a.0, a.1, None)?,
-            self.piece_in(side, b.0, b.1, None)?,
+            self.piece_in(side, a.0, a.1, None, None)?,
+            self.piece_in(side, b.0, b.1, None, None)?,
         ])
     }
 }
