@@ -1153,3 +1153,91 @@ fn a_nearly_straight_bow_bulging_past_the_rails_ends_takes_the_plane_through_its
         }
     }
 }
+
+/// PF3557 (loft-chord-review-1 F1, PF4217): the hull's bow drawn as a quadratic bulging `f`
+/// of the tolerance toward the stern (+x), so it is straight only within the tolerance, with a
+/// third rail drawn from the bow's point at `u` of its parameter (x = 2 u (1 - u) of the
+/// offset) to the stern's corner, bending out 8 mm in y on the way. The chord's plane (x = 0)
+/// stands behind that rail's start, which never crosses it (refused `StationFolds`), so the
+/// plane moves along its normal to the rail's start, the deepest rail end on the bow on the
+/// loft's side; the keel and the sheer, met at the bow's ends, lie behind it and cross it.
+/// Both orders build the same sheet with the rails and the bow on it, reaching no further
+/// forward than the bow's ends, its area within 0.03% of the straight bow's (4939.440,
+/// 4194.567, 3777.989 at `u` 0.15, 0.3, 0.5). Main (the plane through the bow's centroid)
+/// builds 4939.025 and 4938.643 at `u` 0.15 (f 0.5, 0.99), refuses `u` 0.3 and `u` 0.5 at f
+/// 0.99, and at `u` 0.5, f 0.5 builds a sheet reaching 0.31 mm forward of the bow, 3795.382
+/// (PF4217); the pin builds 4724.054 and 4723.750 at `u` 0.15 on its own pairing and refuses
+/// the rest ("a guide rail that does not reach a station's plane").
+#[test]
+fn a_rail_meeting_a_nearly_straight_bow_inside_its_bulge_moves_the_plane_to_it() {
+    let keel: Vec<Point3> = (0..=50).map(|i| p3(f64::from(i) * 2.0, 0.0, 0.0)).collect();
+    let sheer: Vec<Point3> = (0..=50)
+        .map(|i| {
+            let x = f64::from(i) * 2.0;
+            p3(x, fmath::sin(f64::from(i) * PI / 100.0) * 40.0, 20.0)
+        })
+        .collect();
+    let stern = CurveSection {
+        curve: polyline(&[
+            p3(100.0, 0.0, 0.0),
+            p3(100.0, 30.0, 5.0),
+            p3(100.0, 40.0, 20.0),
+        ]),
+        plane: Some((p3(100.0, 0.0, 0.0), UnitVec3::X)),
+    };
+    let t = tol(keel.iter().chain(&sheer)).length().mm();
+    let cases = [
+        (0.5, 0.15, 4_939.065_718),
+        (0.5, 0.3, 4_194.355_592),
+        (0.5, 0.5, 3_777.887_487),
+        (0.99, 0.15, 4_938.705_755),
+        (0.99, 0.3, 4_194.179_144),
+        (0.99, 0.5, 3_777.805_640),
+    ];
+    for (f, u, want) in cases {
+        let off = f * t;
+        let bow = CurveSection {
+            curve: NurbsCurve::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                vec![[0.0, 0.0, 0.0], [off, 0.0, 10.0], [0.0, 0.0, 20.0]],
+                None,
+            )
+            .unwrap(),
+            plane: Some((Point3::ORIGIN, UnitVec3::Y)),
+        };
+        let start = point_at(&bow.curve, u);
+        let corner = p3(100.0, 30.0, 5.0);
+        let third: Vec<Point3> = (0..=50)
+            .map(|i| {
+                let s = f64::from(i) / 50.0;
+                start + (corner - start) * s + Vec3::new(0.0, 8.0 * fmath::sin(s * PI), 0.0)
+            })
+            .collect();
+        let rails = vec![keel.clone(), third, sheer.clone()];
+        let on_bow: Vec<Point3> = (0..=16)
+            .map(|i| point_at(&bow.curve, f64::from(i) / 16.0))
+            .collect();
+        let mut areas = Vec::new();
+        for s in [[stern.clone(), bow.clone()], [bow.clone(), stern.clone()]] {
+            let b = sheet(&s, &rails, RailFit::Scale).unwrap();
+            clean(&b);
+            let d = worst(&b, rails.iter().flatten());
+            assert!(d < 1e-2, "f {f} u {u}: a rail is {d} mm off the sheet");
+            let d = worst(&b, &on_bow);
+            assert!(d < 1e-6, "f {f} u {u}: the bow is {d} mm off the sheet");
+            let (lo, hi) = bbox(&b);
+            assert!(
+                lo.x > -1.1e-5 && (hi.x - 100.0).abs() < 1.1e-5,
+                "f {f} u {u}: x from {} to {}",
+                lo.x,
+                hi.x
+            );
+            areas.push(measure(&b).area);
+        }
+        assert!(close(areas[0], areas[1], 1e-9), "f {f} u {u}: {areas:?}");
+        assert!(
+            close(areas[0], want, 1e-6),
+            "f {f} u {u}: {areas:?} against {want}"
+        );
+    }
+}

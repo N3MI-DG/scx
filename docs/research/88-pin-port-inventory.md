@@ -117870,3 +117870,50 @@ The load-only run also fell 0.3% (175.99G to 175.46G), from the surface memo's h
   pin-shape: none. solidcore bugs: none (the pin builds these; the plane choice is a deliberate difference, ruled).
 - Mapping: no pin function is ported (SolidCraft's `section_planes` was already mapped to `space::met_planes`,
   PF3076). Ledger: no key changed.
+
+### PF3557 fix round (12-06, loft-chord-fix-1): a rail meeting the bow inside its bulge moves the plane
+- **Finding** (loft-chord-review-1 F1). The hull's bow bulging `f` tol toward the stern (+x) with
+  a third rail from the bow's point at `u` 0.15 (x = 0.255 of the offset) to the stern's corner
+  (100, 30, 5), bending 8 mm in y. The chord's plane x = 0 stands behind every inner point of a +x
+  bow, so that rail starts past it and never crosses it: refused `StationFolds` span 0, where main
+  (the centroid's plane, x = off / 3) builds 4939.025 (f 0.5) / 4938.643 (f 0.99) and the pin
+  4724.054 / 4723.750.
+- **Fix.** `space::past_chord`: the turned plane keeps the chord unless a rail ends on the
+  section (within the reach `Beside::within` of it, read by one inversion) past the chord on the
+  loft's side (`loft_side` from the one neighbour) by more than the resolution; then it moves
+  along its normal to the deepest such end. Every rail end on the section then lies on the plane
+  or behind it. Rails met only at the section's ends keep the chord (their ends stand within the
+  resolution of it), so every case of the first round is unchanged; a section between two (the
+  loft on both sides) keeps the chord. New `sweep::rail::Rail::ends` (a clamped NURBS rail's first
+  and last control points, a line's ends, an arc's start and its start turned by its angle).
+- **Probe grid** (review probe, u 0.15/0.3/0.5, +x/-x, f 0/0.5/0.99, both orders; S bow, flat top,
+  middle section, short bow, both near-line): against main, every case is built where main builds,
+  findings kinds and warnings identical (none; Full: the hull's sampled crease and kink, as at f 0).
+  Changed only: +x at u 0.15 now builds again (4939.066 / 4938.706); +x u 0.3 (both f) and u 0.5
+  at f 0.99 build where main refuses `StationFolds` (the pin refuses them too, "a guide rail that
+  does not reach a station's plane"); +x u 0.5 at f 0.5 builds 3777.887 reaching no further
+  forward than the bow, where main built 3795.382 reaching 0.31 mm past it (PF4217, fixed here).
+  The -x gains of the first round (u 0.15 4939.716 against main's 5393.002, reaching 11.3 mm past
+  the bow) are kept. Every +x area lies within 0.015% of the straight bow's at the same u.
+- **Test** `sc_b14::rails::a_rail_meeting_a_nearly_straight_bow_inside_its_bulge_moves_the_plane_to_it`:
+  f 0.5 and 0.99 by u 0.15, 0.3, 0.5, both orders: `clean`, rails within 1e-2 of the sheet, the bow
+  within 1e-6, x from the bow's ends (1.1e-5 pad) to 100, the two orders' areas equal (1e-9) and
+  each at its recorded area (1e-6 relative).
+- **Costs** (instructions:u, best of 3, one P-core, cpu_core; scx release example, debug
+  assertions off; op = one loft minus the inputs-only run; f 0.5; main 755293c51b; pin release probe on
+  22ba5d37ce from the first round, its code unchanged):
+
+| case | main | fix | first round | pin |
+|---|---|---|---|---|
+| bow -x, stern->bow | 391.04M | 356.92M (-8.7%) | 356.69M | 101.17M (3.53x) |
+| bow -x, bow->stern | 392.27M | 353.81M (-9.8%) | 353.83M | 98.87M (3.58x) |
+| bow +x, stern->bow | 335.88M | 356.62M (+6.2%) | 355.77M | 99.84M (3.57x) |
+| bow +x, bow->stern | 334.71M | 355.10M (+6.1%) | 354.32M | 96.33M (3.69x) |
+| straight bow (f 0) | 355.71M | 356.23M (+0.1%) | 356.05M | 101.26M (3.52x) |
+
+  On these cases (rails met at the bow's ends) `past_chord` reads only the rail ends' depths (no
+  inversion): within 0.25% of the first round. The +6% on +x is the first round's (the sheet the
+  straight bow's shape). The 3.5x against the pin is the existing rail loft (SD412).
+- retries: none. slow-downs: one inversion per rail end standing past the chord on a straight
+  section (none on the five cost cases); measured above. sampled: none. pin-shape: none.
+  solidcore bugs: none new (the pin refuses the u 0.3 / 0.5 +x cases; the plane choice is ruled).
