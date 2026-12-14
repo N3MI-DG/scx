@@ -1048,15 +1048,24 @@ impl Draft {
                                 let target = Target { zone, re, rec };
                                 // The exact form to certify, picked from the cause up
                                 // front. A curve off the surface: its projection's exact
-                                // form (PF46). A circle within the tolerance at every
-                                // sample with no form on the surface: the surface's near
-                                // circle (a sphere's meridian off it by more than `NEAR`
-                                // and less than the tolerance; PF2899: a ball's seam on a
-                                // ball 5.6e-6 beside it, whose fit runs into the pole).
+                                // form (PF46). So too a curve the exact writer read on the
+                                // surface at every sample but whose closed form then
+                                // missed it by more than the tolerance (`Inexact`): a
+                                // curve standing the tolerance itself off, where rounding
+                                // decides which of the two it reads (PF3558: a cylinder's
+                                // line 5e-6 under a block's face, half the zone, in a frame
+                                // 1e5 off the origin: within 5e-6 at every sample, its
+                                // lifted projection 5.00000045e-6 off). A circle within the
+                                // tolerance at every sample with no form on the surface: the
+                                // surface's near circle (a sphere's meridian off it by more
+                                // than `NEAR` and less than the tolerance; PF2899: a ball's
+                                // seam on a ball 5.6e-6 beside it, whose fit runs into the
+                                // pole).
                                 // Any other curve has no form the exact writer did not
                                 // try. Either form is taken only on its certified gap.
                                 let exact = match cause {
-                                    PcurveError::NotOnSurface { .. } => fitter
+                                    PcurveError::NotOnSurface { .. }
+                                    | PcurveError::Inexact { .. } => fitter
                                         .projected(edge, curve, surface, interval, res, target),
                                     PcurveError::NoClosedForm { .. }
                                         if matches!(curve, Curve::Circle(_)) =>
