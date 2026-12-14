@@ -400,7 +400,7 @@ fn solids_with_voids_and_sheets() {
     let s = &sheet.shells[0];
     assert_eq!(
         (s.role, s.closed, s.faces.len()),
-        (ShellRole::Sheet, false, 3)
+        (ShellRole::Model, false, 3)
     );
 }
 
@@ -423,14 +423,16 @@ fn bodies_that_cannot_be_read_are_skipped_with_a_reason_and_the_rest_are_read() 
     let got = read(&exchange(AP214, &data), &ReadOptions::default()).unwrap();
     // A FACETED_BREP is a solid read as a MANIFOLD_SOLID_BREP is (the pin's `item_shells`).
     let names: Vec<&str> = got.bodies.iter().map(|b| b.name.as_str()).collect();
-    assert_eq!(names, ["Good", "Facets"]);
+    // A solid on an OPEN_SHELL is read: whether its shell closes is the build's to say, from
+    // its edges' uses (the pin's `Assembly::finish`, row PF3605).
+    assert_eq!(names, ["Good", "Open", "Facets"]);
     assert_eq!(got.bodies[1].kind, SolidOrSheet::Solid);
+    assert_eq!(got.bodies[2].kind, SolidOrSheet::Solid);
     let why: Vec<(u64, &SkipReason)> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
-    assert_eq!(why.len(), 3);
-    assert_eq!(why[0].0, 41);
-    assert!(matches!(why[0].1, SkipReason::Malformed(e) if e.name() == "wrong_type"));
-    assert!(matches!(why[1].1, SkipReason::Malformed(e) if e.name() == "missing"));
-    assert!(matches!(why[2].1, SkipReason::Malformed(e) if e.id().is_some()));
+    assert_eq!(why.len(), 2);
+    assert_eq!(why[0].0, 43);
+    assert!(matches!(why[0].1, SkipReason::Malformed(e) if e.name() == "missing"));
+    assert!(matches!(why[1].1, SkipReason::Malformed(e) if e.id().is_some()));
 }
 
 #[test]

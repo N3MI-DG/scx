@@ -5,6 +5,7 @@
 
 pub mod fixtures;
 
+mod closure;
 mod figures;
 mod files;
 mod one_surface;
