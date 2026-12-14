@@ -42,6 +42,16 @@ pub(super) fn plain(
 ) -> Result<Made<SweepFaces>, MakeError> {
     let doc = *cx.doc;
     let res = doc.resolution();
+    // a closed path started inside a piece is swept as from its first corner, the piece
+    // whole, before any route is chosen: the route and its result do not depend on where the
+    // path starts (PF4039, module `started`)
+    if let Some(r) = super::started::restarted(path, plane, res)? {
+        let made = plain(profile, joins, &r.plane, &r.path, cx)?;
+        return Ok(Made {
+            body: made.body,
+            faces: r.named(made.faces),
+        });
+    }
     if super::bent::takes(profile, plane, path, res.zone().mm(), path.is_closed(res))? {
         // round a closed path only a mirrored section is taken ([`super::bent::mirror_symmetric`]):
         // there its stretches' walls may be buried; on an open path the unions are strict
