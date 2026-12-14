@@ -116915,6 +116915,43 @@ Census (fillets, fillets pin_tests, bt, rig and blend replay under Prove, Defer 
 - The rig census needs one test at a time (four threads OOM at 16G). Under Defer it OOMs at 16G even on main; at 24G, main and branch both finish.
 
 The room check (`cross::pair`, about 27% of pt-859a under Sample) is next.
+## PF3955 as built (12-14, sample-859a-7 slice 5): the room check's narrow-end bounds and blend nets kept across a face's pairs
+
+After slice 4 the room check (`scx-check` `cross::run_pairs_marched -> pair`, decision site `RoomCross`) was about 27% of pt-859a under Sample. Measured per pair (side-channel op counts, 503 pairs in two calls): 11.5G in all. The narrow ends took 2.29G, and every one of the 503 reads found none. The intersector's survey took 4.04G, seeds 1.26G, the boundary planes 1.39G and the march 0.18G. 76 pairs end `SsiRefused` (Stalled), 5.87G of the 11.5G.
+
+Two reads in a pair did not depend on the pair:
+- **Narrow ends** (`cross/narrow.rs`, module doc "Bounds kept"). The ends tried (from the face's pcurves) and the bound over each region tried depend on the face, the surface it is read on and its box, never on the room: the room only judges a bound. Each pair's room differs (its own allowance less the face's accuracy), so slice 2's cache by room seldom hit. `narrow::Reads` now keeps, per face, the ends tried and each region's bound (by end and the bits of the region's far end). A read at any room takes what an earlier read worked out. Each region tried is still charged one unit as when its bound is worked out, so the ends, the work charged and where a budget cut falls are those of a fresh read.
+- **Blend nets** (`cross.rs` `kept_net`). A blend face's net (`as_asked`) was made for every pair as an owned surface, so the intersector never kept its cells (row PF3428 keeps a body's own surfaces' cells only). It is now made once per call, at the face's first pair, and borrowed, so `KeptCells` keeps its cells for the face's other pairs. `intersect_kept` and `intersect_marched` differ only in the store.
+
+Both are pure caches of reads that the same face gives the same answer to, in every mode; nothing sampled, no fork, no Owed tag.
+
+Test: `scx-check` `cross::tests::kept_narrow_ends_are_the_ends_read_and_cost_the_same_work` reads five rooms (1e-6, 1e-3, 0.5, 2e-3, 1e-6) in both orders on shared stores, on cylinder, cone, sphere and torus faces, and checks the ends and the work charged against a fresh `narrow::ends`, plus a read cut short by the budget.
+
+Costs (op instructions:u, one core; main = f1aa85900a (no scx-check change since); pin as in slice 3):
+
+| case | Prove main -> branch | Defer main -> branch | Sample main -> branch | pin on / off |
+|---|---|---|---|---|
+| pt-859a | 330.89 -> 329.72G | 108.44 -> 108.16G | 43.77 -> 43.18G | 285.0 / 34.5G (pin refuses) |
+| pt-a424 | 4.45 -> 4.45G | 3.60 -> 3.60G | 1.19 -> 1.19G | 4.59 / 3.16G |
+| pt-6c56 | 20.69 -> 20.68G | 15.85 -> 15.85G | 5.34 -> 5.34G | 17.90 / 2.99G |
+| pt-bbc2 | 46.46 -> 46.45G | 41.64 -> 41.64G | 12.73 -> 12.73G | 20.81 / 5.65G |
+| pt-2ed1 | 27.58 -> 27.58G | 27.58 -> 27.58G | 1.11 -> 1.11G | 0.95G (pin refuses) |
+| pt-c968 | 220.49 -> 220.49G | 220.49 -> 220.49G | 0.76 -> 0.76G | 0.89G (pin refuses) |
+| pt-13a2 | 170.87 -> 170.87G | 170.87 -> 170.87G | 0.10 -> 0.10G | (pin refuses) |
+
+A first cut kept only the bounds (not the ends tried) and was no better than main (pt-859a Sample 43.74G, Prove and Defer 0.18G worse): reading the ends tried from the pcurves again cost more than the bounds saved. Keeping the ends tried too gives the numbers above.
+
+On pt-859a the room check's per-pair total under Sample went 11.5G -> about 10.9G (narrow ends 2.29 -> 2.09G, survey 4.04 -> 3.67G). The cut is small next to the 27%: most of the room check is the intersector itself on pairs that do not cross (next, below).
+
+Census (fillets, fillets pin_tests, bt, rig and blend replay under Prove, Defer and Sample, every count line, main vs branch): identical.
+- Under Sample, fillets_corpus_progress panics on main and branch alike after writing its counts: 1207-fillet-bar-top-edge-after-boss-arc-round#3 no longer fails the check (CurveShape:Radius,TrimShape:Sharp, PF3841) and should come off `checks::KNOWN`. That comes from main, not from this branch.
+- The rig census ran at two tests at a time in a 30G lane.
+
+Not cut, for the next slice (pt-859a under Sample, from the LBR profile of the branch):
+- `field::apart` in `Candidates::prove` is about 4.5% of the op. Half of it is `Net::of` -> `Surface::to_nurbs` on a kept piece, made again for every pair that reaches the piece. Keeping the piece's Bernstein net with the cell (`KeptCells`) would cut about 1G.
+- The 76 stalled pairs (5.87G, 38 at about 150M each) are discarded by the room check (`room.rs` reads only `FacesCross` findings). Cutting them needs a reason they cannot cross that holds before the march, not a cap.
+- Boundary planes (1.39G, 116 pairs at about 12M each) read the face's `cut` for every pair.
+
 ## PF4095 as built (2026-12-14, repin5-ports-1): chord ends for a loft that goes behind its end plane
 
 **Pin.** #29644 (merge 3069029760): in `create_skin_from_faces_traced`, a loft whose ends are free
