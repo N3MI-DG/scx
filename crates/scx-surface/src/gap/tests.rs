@@ -4395,3 +4395,49 @@ fn a_pcurve_a_period_past_a_closed_wall_net_is_bounded_as_inside() {
         "{a:?} {b:?}"
     );
 }
+
+/// Row PF4228: a pcurve on an in-volume surface's box edge, a rounding past it farther than
+/// a parameter's rounding there (a chamfer's rail on a wrapped wall's rim), is bounded from
+/// the definition where it leaves the net's box, not left unbounded: the bracket is finite
+/// and holds the gap at every sample. Each copy of the pcurve, on the edge and past it, gives
+/// a bracket that holds the samples.
+#[test]
+fn a_pcurve_a_rounding_past_an_in_volume_box_is_bounded_by_its_definition() {
+    use crate::{Bend, InVolume, Procedural, VolumeMap};
+    use scx_curve::Line2;
+    let base = plane(frame_at(
+        Point3::new(10.0, 0.5, 1.0),
+        Vec3::new(1.0, 1.0, 1.0),
+        Vec3::new(1.0, -1.0, 0.0),
+    ));
+    let world = frame_at(Point3::ORIGIN, Vec3::Z, Vec3::X);
+    let map = VolumeMap::Bend(Bend::new(world, mm(10.0)).unwrap());
+    let bx = Extent2d::from_bounds(0.0, 0.0, 1.0, 0.2).unwrap();
+    let mut budget = Budget::new(50_000_000);
+    let v = InVolume::new(base, map, bx, 1e-6, &mut budget, &Stop::new()).unwrap();
+    let p = Arc::new(Procedural::new(v).unwrap());
+    let top = p.net().domain().max().y;
+    let s = Surface::Procedural(Arc::clone(&p));
+    for v1 in [top, top + 4e-15, top + 1e-9] {
+        let (a, z) = (p.point(Point2::new(0.0, v1)), p.point(Point2::new(1.0, v1)));
+        let g = Curve::Line(Line::through(a, z).unwrap());
+        let pc = Curve2::Line(Line2::through(Point2::new(0.0, v1), Point2::new(1.0, v1)).unwrap());
+        let mut budget = Budget::new(1_000_000);
+        let b = pcurve_edge_gap(
+            &s,
+            &pc,
+            &g,
+            &over(0.0, 1.0),
+            Aim::Width(1e-5),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{v1}: {e:?}"));
+        assert!(b.upper.is_finite(), "{v1}: {b:?}");
+        for i in 0..=64 {
+            let t = f64::from(i) / 64.0;
+            let d = p.point(Point2::new(t, v1)).distance(g.point(t));
+            assert!(d <= b.upper, "{v1} at {t}: {d} past {b:?}");
+        }
+    }
+}

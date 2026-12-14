@@ -643,5 +643,7 @@ fn cut(
         return Err(fail(Stage::Boolean, FingerCause::Misses(plate)));
     }
     done.report = steps.then(done.report);
+    // the tools were placed from the overlap: its notes are each plate's (row PF3476)
+    done.note_all(overlap);
     prove(body, done, cx).map_err(|e| fail(Stage::Contract, FingerCause::Contract(plate, e)))
 }

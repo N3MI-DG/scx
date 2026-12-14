@@ -251,7 +251,7 @@ fn kind(body: &Brep) -> Result<Kind, BooleanError> {
 /// A body of nothing, of `doc`, answering for the features `body` left out (PF2821).
 fn nothing(body: &Brep, doc: Document) -> Result<Done<NoItems>, BooleanError> {
     let mut draft = Draft::new();
-    draft.carry_removed(body);
+    draft.carry(body);
     let (body, changes) = draft
         .finish(&doc)
         .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;

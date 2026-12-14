@@ -681,6 +681,7 @@ pub fn emboss_cylinder(
     e: &CylinderEmboss<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Featured<NoItems>, EmbossError> {
+    let mark = cx.scratch.owed_mark();
     check_params(e)?;
     let (tol, near) = tolerance(body, cx)?;
     let Found::Wall(w, bounds, whole, read) = chosen_wall(body, e, tol, &near, false)? else {
@@ -713,11 +714,13 @@ pub fn emboss_cylinder(
     } else {
         BooleanOp::Subtract
     };
-    let done =
+    let mut done =
         boolean(body, &tool, op, cx).map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
     if done.changes.is_empty() {
         return Err(fail(Stage::Boolean, EmbossCause::Misses));
     }
+    // the reading of where the tool meets the body is the result's too (row PF3476)
+    done.settle(cx.scratch, mark);
     exit_since(Feature::Emboss, body, done, cx, Contacts::Refused)
 }
 

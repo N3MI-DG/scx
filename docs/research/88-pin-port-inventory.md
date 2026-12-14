@@ -119157,6 +119157,96 @@ cut by it failed with Defect(Trace).
 
 retries: none. slow-downs: none on built cases; a refusal costs about 17M more than main's invalid
 build. sampled: none new. pin-shape: none. solidcore bugs: none new.
+## PF3476 design (12-06, area-nested-notes-1): notes are part of the result, the body's
+
+Research 105 R8 asks that an inner operation's sampled decisions (`Decided`) and retries
+(`Sampled` from `Scratch::owe`, `PinRetry`/`ScxRetry` and the ported pin methods noted at body
+level) reach the outermost result exactly once. 105 proposed a depth-0 settle (nested ops leave
+their notes in the scratch) with a body-level set as the fallback. Built here: the body-level set,
+because it makes the note part of the result value rather than of the scratch, and the
+depth rule has no clean place to live (the scratch cannot tell a nested op from the next top-level
+one, and an inner note's entity id names the inner body, which the outer one renumbers).
+
+- **`Brep::noted`** (tables, beside `removed`): every `Sampled` and `Decided` note settled on the
+  body or on a body it was made from, each once, in the order first noted. `Brep::owe` (the
+  settle) adds the note there besides placing it on its entity, and a finished operation
+  (`Done::new`, `Done::settle`, `op::settle`) adds every Sampled or Decided mark its result's
+  edge and vertex records show, in the pass `marked` makes anyway: a step that writes a record
+  on its draft itself (the march's decided sections, a retried trim) is noted too. Deferred
+  notes are not listed:
+  they are bounds a later proof discharges on the entity that carries them.
+- **It travels like `Brep::removed`:** a draft of the body copies it (every op that edits its
+  input, `Done::then`, replays feature after feature); a result built afresh or from several
+  bodies takes it with `Draft::carry` (the former `carry_removed`, which now carries both lists;
+  the Boolean's tool loop in `build.rs` calls it too).
+- **An op run inside another:** the scratch keeps a log of the notes settled since its last
+  `end_pass`; `OwedMark` records where it stood, and the outer op's settle (`record_owed`) adds
+  every note nested ops settled since its mark to its own result. So an inner result rebuilt,
+  cut away, built around afresh or set aside (a trial route) still marks the outer result.
+  `Scratch::take_owed` (a refused route dropped with its notes, scx-step's sheet fallback)
+  drops the log since the mark too.
+- **Warnings:** `op::marked` (every `Done::new`, every `Outcome::warnings` reading a body) keeps
+  the per-entity warnings read off the records and adds one warning on the outside region for
+  each note of `Brep::noted` no edge or vertex record shows; region-level Sampled/Decided
+  warnings are read off the body, never carried from a step's report, so each note is warned of
+  once. A note whose entity already owed another proof (dropped before: `Brep::owe` keeps one
+  owed proof per entity) is now warned of at body level.
+- **Saved:** scx-record format 18 writes the list after the removed list (`note` tag
+  `sampled`/`decided`, then the `owed` word); a repeat is non-canonical; older records read with
+  none. The cache key follows the format.
+- **Cost:** under Prove with no retry nothing is noted, the list is empty and `marked` reads
+  nothing more. A settle with notes pushes each to a short list (a contains scan, kinds are few).
+- **Outer ops that settle (audit of every nested call in the library crates):** a body derived
+  from an inner result keeps its notes by the draft; an operand keeps them by the Boolean's
+  `carry`. What was lost was an inner result read and set aside (a probe Boolean, a section read
+  for regions, a trial heal) under an op that did not settle. Those ops now take a mark at their
+  start and settle their result: the face delete (`delete_facing`, so every op built on it), the
+  stop at bodies, the prismatic cuts (pocket, extrude cut, hole, pattern), the cylinder emboss and
+  the shaft spline cuts. The finger joint places both plates' tools from one overlap, so each
+  plate takes the overlap's notes (`Done::note_all`) rather than the other plate's by a mark.
+  The import heal settles a kept heal on its body and drops a heal it sets aside with its notes
+  (`take_owed`). The sweeps, offsets and blends with such paths already settled under a mark.
+  `scx_brep::compound` carries every body's lists, not just the first's.
+- **Left as is:** a body a probe read decides only whether the op goes on (a refusal, or no
+  change); a note it made reaches the result only when the op's outermost settle runs, so an op
+  that neither settles nor is run inside one that does still leaves it in the scratch. After this
+  change every public op the audit found with such a path settles.
+
+### PF3476 as built: census and tests (area-nested-notes-2)
+
+- **Census, main vs this branch, under Sample:** every result of the rig (602), booleans (113),
+  fillets (330) and blend replay (297) corpora, its Sampled and Decided warnings compared (1342
+  results each side). 22 results change, every change one note added at body level, none lost,
+  none doubled; on every result each note is warned on each entity whose record shows it, or
+  once at body level where none does, and no warning names a note the body does not list.
+
+  | suite | results changed | added at body level |
+  |---|---|---|
+  | rig | 14 | Decided CurveSurfaceSeeds 9, MarchCert 2, SampledTrace 1; Sampled ConvexFill 1, NurbsEdgeFoot 2 |
+  | booleans | 5 | Decided CurveSurfaceSeeds 5 |
+  | fillets | 3 | Decided MarchCert 2, SampledTrace 1 |
+  | blend replay | 0 | |
+
+  One class each: a decision an inner step took on an edge the outer op then merged, cut away or
+  dropped (the Boolean's curve-surface seeds on a trace it later joined, the march's decided
+  section on a blend edge `blend_dropping` drops, the sampled trace of a dropped crease, the
+  setback corner's convex fill), and a foot an inner step read on an edge it did not keep
+  (`NurbsEdgeFoot`, the chamfer beside a spline seam and the shell). Before, each vanished with
+  its edge; now the body lists it and the outer result warns of it once on the outside region.
+  Retries: 49 results carry `ScxRetry`, the same 49 on both sides, each on the edge it rebuilt
+  (no retry of these corpora is on an entity the outer op drops); none carries `PinRetry`.
+- **Real-geometry tests** (`t_nested_notes`): the rig's shell of a plate with a half-round side
+  and a bore drilled through it, under Sample, holds an inner `Decided MarchCert` (the trace where
+  the bore's offset meets the side), an inner retry (`Sampled ScxRetry`, on the seam it rebuilt)
+  and an inner `Sampled NurbsEdgeFoot` read on an edge it did not keep (stated at body level).
+  On that body: a face offset (the top raised, notes kept on their edges), a draft (the side's
+  tangent chain, a new decided trace of its own), a hole, a pattern of two holes and a path
+  sweep's cut, each across the retried seam (split in two, each piece still marked; the cut's
+  Boolean decides traces of its own). Each result states every note once and keeps the shell's
+  three.
+- **Found:** a path sweep's sampled skin (`PathSkin`) is reported only in `Made`'s faces
+  (`PathSwept::basis`); the tool body's records and list do not carry it, so a Boolean with the
+  tool drops it. Not a nested-note loss (the sweep never noted it): a row of its own.
 
 ## emboss-loop-1 as built (12-06, area-emboss-loop-1): PF4220, a wrapped slot chamfered as deep as the slot
 
@@ -119723,3 +119813,31 @@ The first three grow because they now build and check material the main read lef
 
 - retries: none. slow-downs: unchanged reads pay the closure count, +0.15% and +0.43% measured; the gate-log model +3.2% for its two lumps now built. sampled: none. pin-shape: none. solidcore bugs: none new.
 - Open: a bodiless `Unlisted::Face` is still a plain sheet (no closure count); a mixed model sewn under `close_gaps` (`join`) is read as sheets; closure is counted on the faces as read, before walls and seams are rebuilt (the pin counts after its repairs), so a shell only those repairs close reads as a sheet here.
+### PF4228 as built (12-06): a pcurve past an in-volume wall's net box is read from the definition (area ph2-trim-raise slice 1)
+
+**Case.** `scx-plastic` `emboss_slot_chamfer` (PF4220): the stadium slot sunk 0.2 into a radius 22 cylinder by the exact wrap, its floor chamfered 0.2. The body builds 14/27/16 at the closed-form volume, but the Full check left 2 PcurveOffEdge (`[0, inf]`, Precision) and 2 Procedural undecided on the round ends' rails.
+
+**Cause.** The wrapped wall is an in-volume surface (the bend of the extruded slot wall) read through its fitted net (`Way::Net` with a `NetPad`). Its net box ends at `v = 0.1999999999999994`, the rounding of `22 - 21.8`. Each rail pcurve touches the rim at the apex through three equal control points at `v = 0.2000000000000034` (and `0.20000000000000068` on the other end): 4e-15 past the box, 2.2 times `EDGE_SLACK` there. `kept_in` proves nothing on a padded net with no period unless the points are in the box exactly, so every enclosure at the apex left the box, and `PcurveOnNurbs` made that point and piece unbounded: the search could only end Undecided, and the edge's face gap after it was Procedural.
+
+**Pin.** `solidcore::surface::surface::exact_pieces::eval_offset_on_net` / `eval_offset_allow_ext_oob`: where a span's uv enclosure leaves the net's domain, the pin reads the surface's extension net there (an extendable offset), or clamps the enclosure into the domain (any other). The pin builds the case and its validity is empty (88 PF4220).
+
+**Fix** (`scx-surface` `gap/nurbs.rs`, `gap.rs`). `PcurveOnNurbs` carries `past`: for a procedural surface read through its net whose definition is read past the net's box (`reads_past_box`: an in-volume surface over an analytic or NURBS base; the volume map is defined everywhere, a NURBS base continues by its end pieces as the rest of the gap code reads it), a point or piece whose enclosure leaves the box is bounded by the direct enclosure of `|S(p) - C(t)|` from the definition (`Procedural::eval` in `Ivl`), not left unbounded. This is the pin's extension read, with the surface's own definition as the extension. Inside the box nothing changes (net plus bound). Blends, offsets, draft walls and in-volume surfaces over a procedural base keep their box (Undecided past it): their definitions read a solve or a fit there. The pin's clamp for a non-extendable surface is not ported: it bounds `S(clamp(p))`, not the trim's own image, so it is no proof. No tolerance, constant or retry: the past-box read is chosen by the enclosure, before any bound is given, and the direct enclosure narrows with the piece, so the search ends where the curve leaves the box by roundings.
+
+**Result.** Full check: list empty, and the only undecided left are the wrap's own (SsiRefused, RadialOrder, present on the pocket before the chamfer). The body, volume and strips are unchanged.
+
+**Tests.**
+- `scx-surface` `gap::tests::a_pcurve_a_rounding_past_an_in_volume_box_is_bounded_by_its_definition` (new): a bent oblique plane (in-volume, net within 1e-6), an iso-line pcurve on the box's top edge, 4e-15 past it and 1e-9 past it, against the chord of its image: each bracket finite and above the gap at 65 samples. It fails on main (the 4e-15 copy is Undecided).
+- `scx-plastic` `a_wrapped_slot_takes_a_chamfer_as_deep_as_the_slot` (changed on purpose): it asserted the 2 PcurveOffEdge + 2 Procedural owed by this row; it now asserts no undecided but the wrap's own.
+- No pin test: the pin's offset-lift tests (`certified_lift_checks_supremum_on_plane_bspline_and_offset`) are on offset surfaces with an extension base, which scx does not read past the box (see above). Removed: none.
+
+**Costs** (instructions:u, least of 3, one pinned core, server-side, test profile; base = this tree with `past` off):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| emboss_slot_chamfer whole test (pocket, chamfer, mass, Full check) | 118,311,972,263 (4 undecided) | 82,479,925,927 (clean, -30.3%) | not run (the pin's validity is not this check) |
+| chamfer op alone (pocket+chamfer less pocket) | 56,696,149,523 | 56,695,805,925 (-0.0006%) | 11.81G (88 PF4220, release; scx release op 32.70G there) |
+
+The check's open search at the apex was the 35.8G saved. The op does not reach the past-box read.
+
+- retries: none. slow-downs: none measured (the op is unchanged; the check is 30% cheaper); work added: one definition enclosure per point or piece whose enclosure leaves a padded net's box, only on in-volume surfaces. sampled: none. pin-shape: none. solidcore bugs: none.
+- Mapping: `exact_pieces::eval_offset_allow_ext_oob` -> `scx_surface::gap::nurbs::PcurveOnNurbs::past_box` (partial: the in-volume definition past the box; an offset's extension net is not read); `exact_pieces::eval_offset_on_net` -> `scx_surface::gap::pcurve_edge_gap` (replaced; the clamp branch not ported, not a proof).

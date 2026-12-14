@@ -227,3 +227,52 @@ fn a_span_with_no_middle_is_conceded_only_as_under_prove() {
         assert_eq!(marched, proofs == Proofs::Sample, "{label}");
     }
 }
+
+/// Row PF3476: a sampled decision reaches every later result, whatever becomes of the edges
+/// it was placed on. The NURBS sphere less the lens is built under Sample (its traced circle
+/// at x = 0.5 decided `MarchCert`), then a block cut under Prove takes away everything past
+/// x = 0.25, the circle with it, as the next feature of a replay does: the result notes the
+/// decision at body level and warns of it once. Before PF3476 it carried none.
+#[test]
+fn a_decision_on_edges_a_later_cut_takes_away_stays_on_the_body() {
+    let (a, b) = (nurbs(&ball([0.0; 3], 1.0)), ball([1.0, 0.0, 0.0], 1.0));
+    let lens = run(&a, &b, Proofs::Sample);
+    assert!(decided(&lens).iter().any(|(_, o)| *o == Owed::MarchCert));
+    let at = Frame::new(Point3::new(0.25, -2.0, -2.0), Vec3::Z, Vec3::X).unwrap();
+    let mm = Length::from_mm;
+    let block = made::block(&at, [mm(2.0), mm(4.0), mm(4.0)], &Document::default())
+        .unwrap()
+        .body;
+    let doc = Document::default();
+    let settings = Settings::new();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(&lens, &block, BooleanOp::Subtract, &mut cx).unwrap();
+    // the cut took the traced circle: no edge records the decision
+    assert!(
+        decided(&done.body)
+            .iter()
+            .all(|(_, o)| *o != Owed::MarchCert),
+        "{:?}",
+        decided(&done.body)
+    );
+    let decision = scx_num::cert::Basis::Decided {
+        owed: Owed::MarchCert,
+    };
+    assert!(done.body.noted().contains(&decision));
+    let warned: Vec<_> = scx_brep::op::Outcome::warnings(&done)
+        .iter()
+        .filter(|w| {
+            w.kind
+                == scx_brep::op::WarningKind::Decided {
+                    owed: Owed::MarchCert,
+                }
+        })
+        .map(|w| w.entity)
+        .collect();
+    assert_eq!(
+        warned,
+        [Entity::Region(scx_brep::RegionId::OUTSIDE)],
+        "warned once, at body level"
+    );
+}

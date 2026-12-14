@@ -245,6 +245,23 @@ pub fn stop_at_bodies(
     bodies: &[&Brep],
     cx: &mut Cx<'_>,
 ) -> Result<Stop, Error> {
+    // the notes of the imprints, those read and set aside too, are the result's (PF3476)
+    let mark = cx.scratch.owed_mark();
+    let mut out = stopped_at(walls, start, reach, bodies, cx)?;
+    if let Stop::Stopped(done) = &mut out {
+        done.settle(cx.scratch, mark);
+    }
+    Ok(out)
+}
+
+/// [`stop_at_bodies`] before its notes are settled.
+fn stopped_at(
+    walls: &Brep,
+    start: Start<'_>,
+    reach: Reach<'_>,
+    bodies: &[&Brep],
+    cx: &mut Cx<'_>,
+) -> Result<Stop, Error> {
     let along = start.along;
     let len = along.dot(along).sqrt();
     if !(len.is_finite() && len > 0.0) {

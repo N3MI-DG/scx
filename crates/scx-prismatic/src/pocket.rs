@@ -44,8 +44,9 @@ pub fn pocket(
     pocket: &Pocket<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Featured<NoItems>, CutError> {
+    let mark = cx.scratch.owed_mark();
     let t = tool(pocket, cx)?;
-    subtract(Feature::Pocket, body, &t, cx)
+    subtract(Feature::Pocket, body, &t, mark, cx)
 }
 
 /// The pocket's tool: the profile extruded `depth` along the plane's z axis.

@@ -62,8 +62,9 @@ pub fn extrude_cut(
     cut: &ExtrudeCut<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Featured<NoItems>, CutError> {
+    let mark = cx.scratch.owed_mark();
     let t = tool(body, cut, cx)?;
-    subtract(Feature::ExtrudeCut, body, &t, cx)
+    subtract(Feature::ExtrudeCut, body, &t, mark, cx)
 }
 
 /// The cut's tool against `body`: the profile extruded over the extent, the through ends

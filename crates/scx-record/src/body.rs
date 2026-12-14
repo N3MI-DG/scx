@@ -10,7 +10,8 @@
 //!   is stored exactly as written (63 D10), so a decoded body never refits. After the
 //!   tables, the features the body's operations left out as thinner than the resolution
 //!   ([`Brep::removed`], from version 15): each one's way out, area and volume bound, in
-//!   order.
+//!   order; then the sampled decisions and retries its operations took ([`Brep::noted`], from
+//!   version 18), each its kind and owed proof, once.
 //! - **What is not.** Cells, which are rebuilt on demand; the face list of a shell and the
 //!   edges of a vertex, which views find; the resolution, which is the reader's
 //!   [`Document`]'s, as at every `finish`.
@@ -162,6 +163,14 @@ tags! {
 }
 
 tags! {
+    /// A body-level note's basis on the wire ([`Brep::noted`]): only these two are notes.
+    enum NoteKind: "note" {
+        Sampled = 0, "sampled";
+        Decided = 1, "decided";
+    }
+}
+
+tags! {
     /// [`Basis`] on the wire.
     enum BasisKind: "basis" {
         Measured = 0, "measured";
@@ -264,7 +273,37 @@ fn put_body<S: Sink>(b: &Brep, w: &mut S) -> Result<(), WriteError> {
     w.list(b.removed(), |w, r| {
         w.line();
         put_removed(w, r)
+    })?;
+    w.line();
+    w.list(b.noted(), |w, n| {
+        w.line();
+        put_note(w, *n)
     })
+}
+
+fn put_note<S: Sink>(w: &mut S, n: Basis) -> Result<(), WriteError> {
+    match n {
+        Basis::Sampled { owed } => {
+            w.tag(NoteKind::Sampled);
+            w.tag(owed);
+        }
+        Basis::Decided { owed } => {
+            w.tag(NoteKind::Decided);
+            w.tag(owed);
+        }
+        // `Brep::noted` holds no other basis.
+        Basis::Measured
+        | Basis::Certified(_)
+        | Basis::Unproven(_)
+        | Basis::Stated
+        | Basis::Deferred { .. } => {
+            return Err(WriteError::new(
+                w.at(),
+                WriteCause::NoRecord { record: "note" },
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn put_removed<S: Sink>(w: &mut S, r: &Removed) -> Result<(), WriteError> {
@@ -429,7 +468,8 @@ fn take_body<R: Source>(
     // Versions 1 to 14 are this layout without the removed list: versions 2 to 14 each only
     // add a kind's tag (version 4 a tag inside a net). Version 15 adds the list after the
     // vertices; a body of an earlier version left nothing out that it knew of, so it reads
-    // with none. A version whose layout differs gets its own arm here, at the record
+    // with none. Version 18 adds the list of notes after it ([`Brep::noted`]); an earlier
+    // body reads with none (its notes are on its records, where it kept them). A version whose layout differs gets its own arm here, at the record
     // boundary (63 §7.2).
     let version = r.header(BODY)?;
     let regions = r.slots(limits.slots.saturating_sub(1), |r, _| r.bool())?;
@@ -448,7 +488,25 @@ fn take_body<R: Source>(
     } else {
         Vec::new()
     };
+    let noted = if version >= NOTED_SINCE {
+        r.line();
+        r.list(|r| {
+            r.line();
+            take_note(r)
+        })?
+    } else {
+        Vec::new()
+    };
     r.finish()?;
+    // each note once: a repeat is a second spelling of the same body
+    for (i, &(at, n)) in noted.iter().enumerate() {
+        if noted.iter().take(i).any(|&(_, m)| m == n) {
+            return Err(ReadError::new(
+                at,
+                ReadCause::NonCanonical { record: "note" },
+            ));
+        }
+    }
 
     let full = |_: TableFull| {
         ReadError::new(
@@ -487,6 +545,9 @@ fn take_body<R: Source>(
     .map_err(full)?;
     for x in removed {
         d.note_removed(x);
+    }
+    for (_, n) in noted {
+        d.note(n);
     }
     match d.finish(&doc) {
         Ok((body, _)) => Ok(body),
@@ -590,6 +651,19 @@ fn take_vertex<R: Source>(r: &mut R) -> Result<VertexRecord, ReadError> {
 
 /// The first format version that stores [`Brep::removed`].
 const REMOVED_SINCE: u16 = 15;
+
+/// The first format version that stores [`Brep::noted`].
+const NOTED_SINCE: u16 = 18;
+
+/// A note of [`Brep::noted`] and where it starts in the input.
+fn take_note<R: Source>(r: &mut R) -> Result<(usize, Basis), ReadError> {
+    let at = r.at();
+    let note = match r.tag()? {
+        NoteKind::Sampled => Basis::Sampled { owed: r.tag()? },
+        NoteKind::Decided => Basis::Decided { owed: r.tag()? },
+    };
+    Ok((at, note))
+}
 
 fn take_removed<R: Source>(r: &mut R) -> Result<Removed, ReadError> {
     let how = match r.tag()? {
