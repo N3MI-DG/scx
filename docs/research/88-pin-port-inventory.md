@@ -114152,7 +114152,7 @@ skip an edge of an earlier pass's round. This is recorded in a comment; no test.
   shape-check test 14's tolerance is size over domain length, so it depends on the parametrisation; splitting
   the rib at the bend only helps with each piece reparametrised).
 - retries: the arc rescue extends RD53's last close (declared, Owed::ScxRetry). It runs only where the march
-  would refuse, so a rib that closed before is unchanged. slow-downs: a bowed close costs about 2*corner/TURN
+  would refuse, so a rib that closed before is unchanged by the rescue; the bowed close does change a closing rib with a corner (F21's last close, 2.95 deg, is now bowed in 59 pieces; truth, Full and pin checks still pass, op -9.7%; kink-end-review-1). slow-downs: a bowed close costs about 2*corner/TURN
   nearest-point pairs (about 3-13), only where the chord holds with a corner past 0.9 degree; the rescue
   costs up to 4 arc tries on the refusal path. Not measured in instructions (WIP hand-back). Pin op-alone,
   r1, release instructions:u: eps 4e-4 4.25G (refuses), 7e-4 4.26G (refuses), 3e-3 5.39G.
