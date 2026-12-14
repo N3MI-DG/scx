@@ -46,10 +46,10 @@ fn deleted_slots_and_recorded_accuracy_round_trip() {
         assert!(b.vertex_slots() > b.vertices().len() + 4);
         round_trip(&b, &format!("gapped {seed}"));
         // A gap in the middle of the vertex table and two at its end, as words, then the
-        // empty removed list.
+        // empty removed list and the empty list of notes.
         let text = write_text(&b).unwrap();
         let lone = text.find("\ngap 2\nlive 1000 -0 2.5 ").expect(&text);
-        assert!(text[lone..].ends_with("\ngap 3\n0\n"), "{text}");
+        assert!(text[lone..].ends_with("\ngap 3\n0\n0\n"), "{text}");
     }
 }
 
@@ -246,9 +246,9 @@ fn a_body_finish_refuses_keeps_its_cause() {
         })
     );
 
-    // A vertex moved off its edges' ends: a geometry cause. The last line is the empty
-    // removed list; the one before it the last vertex.
-    let last = text.lines().count() - 2;
+    // A vertex moved off its edges' ends: a geometry cause. The last two lines are the empty
+    // removed list and the empty list of notes; the one before them the last vertex.
+    let last = text.lines().count() - 3;
     let moved = with_word(&text, last, 1, "0.25");
     assert!(matches!(
         invalid(dec_text(&moved)),
@@ -421,7 +421,7 @@ fn removed_features_round_trip_in_order() {
         assert!(
             text.ends_with(
                 "\n5\nopened 16 0.00016\nclosed 25.000000000000004 0.00025\n\
-                 collapsed 0 0.000000003\nrounded 0.75 0\nopened 0.5 -0\n"
+                 collapsed 0 0.000000003\nrounded 0.75 0\nopened 0.5 -0\n0\n"
             ),
             "{text}"
         );
@@ -483,8 +483,8 @@ fn a_removed_feature_that_bounds_nothing_is_refused() {
         "{e:?}"
     );
     let bytes = encode(&b).unwrap();
-    // The last record: tag, area, bound (1 + 8 + 8 bytes).
-    let tag = bytes.len() - 17;
+    // The last record: tag, area, bound (1 + 8 + 8 bytes), before the empty list of notes.
+    let tag = bytes.len() - 4 - 17;
     let mut x = bytes.clone();
     x[tag] = 4;
     assert_eq!(
@@ -497,8 +497,113 @@ fn a_removed_feature_that_bounds_nothing_is_refused() {
     let mut x = bytes.clone();
     x[tag + 1..tag + 9].copy_from_slice(&f64::NAN.to_le_bytes());
     assert_eq!(dec(&x).unwrap_err().cause, ReadCause::NonFinite);
-    let list = bytes.len() - 5 * 17 - 4;
+    let list = bytes.len() - 4 - 5 * 17 - 4;
     assert_eq!(bytes[list..list + 4], 5u32.to_le_bytes());
+    for len in list..bytes.len() {
+        assert!(dec(&bytes[..len]).is_err(), "truncated at {len}");
+    }
+}
+
+// ---- notes (PF3476) ------------------------------------------------------------------------
+
+/// `base` with a retry and two sampled decisions noted at body level ([`Brep::noted`]), as a
+/// reader rebuilds them.
+fn with_notes(base: &Brep) -> Brep {
+    let mut d = base.edit();
+    for n in NOTES {
+        d.note(n);
+    }
+    d.finish(&doc()).unwrap().0
+}
+
+const NOTES: [Basis; 3] = [
+    Basis::Sampled {
+        owed: Owed::PinRetry,
+    },
+    Basis::Decided {
+        owed: Owed::MarchCert,
+    },
+    Basis::Decided {
+        owed: Owed::WallsOrder,
+    },
+];
+
+/// A body's notes round-trip in order in both encodings, carried as a list after the
+/// removed list (`note owed` per line); a record of version 17 or older has no list, reads
+/// with none and is written back with the empty list.
+#[test]
+fn notes_round_trip_in_order() {
+    for kind in [Kind::Block, Kind::Cylinder] {
+        let b = with_notes(&with_removed(&body(kind, 1, 1)));
+        assert_eq!(b.noted(), NOTES);
+        round_trip(&b, kind.name());
+        let back = dec(&encode(&b).unwrap()).unwrap();
+        assert_eq!(back.noted(), NOTES, "{}", kind.name());
+        assert_eq!(back.removed(), b.removed());
+        let text = write_text(&b).unwrap();
+        assert!(
+            text.ends_with(&format!(
+                "opened 0.5 -0\n3\nsampled {}\ndecided {}\ndecided {}\n",
+                Owed::PinRetry.record_word(),
+                Owed::MarchCert.record_word(),
+                Owed::WallsOrder.record_word()
+            )),
+            "{text}"
+        );
+    }
+    let b = body(Kind::Holed, 1, 1);
+    let bytes = encode(&b).unwrap();
+    let back = dec(&common::as_version(&bytes, 17)).unwrap();
+    assert!(back.noted().is_empty());
+    assert_eq!(encode(&back).unwrap(), bytes);
+    // version 18's list is not optional, and version 17 takes none
+    let mut cut = bytes.clone();
+    cut.truncate(cut.len() - 4);
+    assert_eq!(dec(&cut).unwrap_err().cause, ReadCause::Truncated);
+    let mut old = bytes.clone();
+    old[4..6].copy_from_slice(&17u16.to_le_bytes());
+    assert_eq!(dec(&old).unwrap_err().cause, ReadCause::Trailing);
+}
+
+/// A note written twice is a second spelling of the body (`non_canonical`); an unknown note
+/// kind is refused naming the record, and every truncation of the list is refused.
+#[test]
+fn a_repeated_or_unknown_note_is_refused() {
+    let b = with_notes(&body(Kind::Block, 1, 1));
+    let text = write_text(&b).unwrap();
+    let decided = format!("decided {}", Owed::MarchCert.record_word());
+    let twice = text.replacen("\n3\nsampled", "\n4\nsampled", 1).replacen(
+        &decided,
+        &format!("{decided}\n{decided}"),
+        1,
+    );
+    assert_eq!(
+        dec_text(&twice).unwrap_err().cause,
+        ReadCause::NonCanonical { record: "note" }
+    );
+    let e = dec_text(&text.replacen(
+        &decided,
+        &format!("deferred {}", Owed::MarchCert.record_word()),
+        1,
+    ))
+    .unwrap_err();
+    assert!(
+        matches!(e.cause, ReadCause::BadToken { expected: "note" }),
+        "{e:?}"
+    );
+    let bytes = encode(&b).unwrap();
+    // three notes of two tag bytes each after the list's count
+    let list = bytes.len() - 3 * 2 - 4;
+    assert_eq!(bytes[list..list + 4], 3u32.to_le_bytes());
+    let mut x = bytes.clone();
+    x[list + 4] = 2;
+    assert_eq!(
+        dec(&x).unwrap_err().cause,
+        ReadCause::BadTag {
+            record: "note",
+            found: 2
+        }
+    );
     for len in list..bytes.len() {
         assert!(dec(&bytes[..len]).is_err(), "truncated at {len}");
     }

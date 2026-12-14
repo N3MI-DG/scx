@@ -19,7 +19,7 @@
 
 use scx_bodyq::End;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
-use scx_brep::op::{Cx, Done, NoSkips, Report};
+use scx_brep::op::{Cx, Done, NoSkips, OwedMark, Report};
 use scx_brep::{Brep, Changes};
 use scx_check::Contacts;
 use scx_make::{MakeError, Span, Turn, extrude, revolve};
@@ -244,14 +244,18 @@ struct Steps {
     changes: Option<Changes>,
     /// Every step's report, composed (row `PF3482`: what a step says reaches the result).
     report: Report<NoItems>,
+    /// Where the cut's notes begin: those of the ends read and set aside, too, are the
+    /// result's (row PF3476).
+    mark: OwedMark,
 }
 
 impl Steps {
-    fn new(body: &Brep) -> Self {
+    fn new(body: &Brep, mark: OwedMark) -> Self {
         Self {
             body: body.clone(),
             changes: None,
             report: Report::empty(0),
+            mark,
         }
     }
 
@@ -285,7 +289,8 @@ impl Steps {
     /// The contract on the whole edit of `base`.
     fn exit(self, base: &Brep, cx: &mut Cx<'_>) -> Result<Featured<NoItems>, Error> {
         let changes = self.changes.unwrap_or_else(|| Changes::made(&self.body));
-        let done = Done::new(self.body, changes, self.report);
+        let mut done = Done::new(self.body, changes, self.report);
+        done.settle(cx.scratch, self.mark);
         exit_since(Feature::ShaftSpline, base, done, cx, Contacts::Refused)
     }
 }
@@ -496,6 +501,7 @@ fn cut_shaft(
     seat: &Seat,
     cx: &mut Cx<'_>,
 ) -> Result<Featured<NoItems>, Error> {
+    let mark = cx.scratch.owed_mark();
     let (root, top) = (
         p.made.shaft_minor_diameter / 2.0,
         p.made.shaft_major_diameter / 2.0,
@@ -519,7 +525,7 @@ fn cut_shaft(
     );
     let (near, far) = (ends.near, ends.far);
     let fs = ends.far_seat;
-    let mut steps = Steps::new(body);
+    let mut steps = Steps::new(body, mark);
     if resized && top > old {
         // The round face moves out to the major diameter, every face next to it carried on
         // on its own surface: what opens in it stays open. A larger part standing next to an
@@ -672,7 +678,7 @@ fn grow_stretch(
     let slab = ring_region(block.radius, None, cx)?;
     let t = tool(&slab, &block.plane, [block.from, block.to], cx)?;
     // The stretch alone, its face moved.
-    let mut part = Steps::new(&input);
+    let mut part = Steps::new(&input, cx.scratch.owed_mark());
     part.boolean(&t, BooleanOp::Intersect, true, cx)?;
     let stretch = part.body.clone();
     move_face(&mut part, &stretch, &seat.frame, radius, by, cx)?;
@@ -698,6 +704,7 @@ fn cut_bore(
     seat: &Seat,
     cx: &mut Cx<'_>,
 ) -> Result<Featured<NoItems>, Error> {
+    let mark = cx.scratch.owed_mark();
     let (minor, major) = (
         p.made.hub_minor_diameter / 2.0,
         p.made.hub_major_diameter / 2.0,
@@ -720,7 +727,7 @@ fn cut_bore(
     let ends = read_ends(body, &seat.frame, radius, true, major, teeth_end, cx);
     let (near, far) = (ends.near, ends.far);
     let fs = ends.far_seat;
-    let mut steps = Steps::new(body);
+    let mut steps = Steps::new(body, mark);
     let seam = p.hub_seam;
     if let Some(size) = p.entry_chamfer {
         for (e, at, at_far) in [(&near, &seat.frame, false), (&far, &fs, true)] {

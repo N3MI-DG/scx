@@ -1749,11 +1749,9 @@ fn selected(
         warnings.extend(done.warnings);
         (done.raised, done.across)
     };
-    // The tool's features left out on its way are the result's too (`a`'s come with its
-    // draft).
-    for &r in ops.b.removed() {
-        m.draft.note_removed(r);
-    }
+    // The tool's features left out on its way, and its sampled decisions and retries, are
+    // the result's too (`a`'s come with its draft).
+    m.draft.carry(ops.b);
     if cellular {
         let solid: BTreeMap<FaceId, [bool; 2]> = kept
             .iter()

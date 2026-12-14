@@ -145,6 +145,7 @@ impl Brep {
             }),
             vertices: rebuilt(&self.t.vertices, Clone::clone),
             removed: self.t.removed.clone(),
+            noted: self.t.noted.clone(),
         };
         (Self::from_tables(t, self.resolution, self.oriented), map)
     }
@@ -193,16 +194,38 @@ impl Brep {
     /// they were left out. A body made from a draft of another carries that body's list on
     /// (an operation's result answers for every feature left out on its way). An operation
     /// whose result is built from several bodies, or afresh from one, carries the list of
-    /// each body it is built from, in operand order ([`Draft::carry_removed`], PF2821): the
+    /// each body it is built from, in operand order ([`Draft::carry`], PF2821): the
     /// Boolean's, the intersection's wire, the section, the stitch, the sew. A body read only
     /// as a reference (a split's, trim's or imprint's tool, a squeeze's or a narrowing's other
     /// operand, a law strip's stop) is not carried: its features are not in the result. Empty for a body nothing was left out
     /// of. Saved and reloaded with the body (`scx-record`, format 15; `Rounded` from 16).
     ///
-    /// [`Draft::carry_removed`]: crate::Draft::carry_removed
+    /// [`Draft::carry`]: crate::Draft::carry
     #[must_use]
     pub fn removed(&self) -> &[Removed] {
         &self.t.removed
+    }
+
+    /// The sampled decisions and retries the operations making this body took, each once, in
+    /// the order first noted (row PF3476): every [`Basis::Sampled`] note (a retry,
+    /// [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) or `ScxRetry`, or a ported pin method
+    /// noted at body level) and every [`Basis::Decided`] note (a decision site's sampled arm)
+    /// an operation settled on it ([`crate::op::settle`]), whatever entity the note was placed
+    /// on and whether that entity is still there. A note is a fact about how the body was made,
+    /// not about one entity: an operation that rebuilds or cuts away the edge a note was placed
+    /// on keeps the note here, so [`crate::op::marked`] still warns of it. Carried as
+    /// [`Brep::removed`] is: by a draft of the body, by [`Draft::carry`] for a result built
+    /// afresh or from several bodies, and, for an operation run inside another, by the outer
+    /// operation's settle ([`crate::op::Scratch::owed_mark`]). Deferred proofs are not listed:
+    /// they are bounds a later proof may discharge on the entities that carry them
+    /// ([`crate::op::deferred`]). Empty for a body built under [`Proofs::Prove`] with no retry.
+    /// Saved and reloaded with the body (`scx-record`, format 18).
+    ///
+    /// [`Draft::carry`]: crate::Draft::carry
+    /// [`Proofs::Prove`]: scx_num::cert::Proofs::Prove
+    #[must_use]
+    pub fn noted(&self) -> &[Basis] {
+        self.t.noted()
     }
 
     /// The live regions in id order, the outside first.
@@ -440,6 +463,22 @@ impl Brep {
         }
     }
 
+    /// Adds a Sampled or Decided `note` to [`Brep::noted`] where it is not there yet: one an
+    /// operation run inside the one finishing settled on its own result.
+    pub(crate) fn note(&mut self, note: Basis) {
+        self.t.note(note);
+    }
+
+    /// Adds `from`'s notes ([`Brep::noted`]) to this body's, those it has already kept once:
+    /// for an operation whose result reads a body it neither builds on nor takes as an operand
+    /// (a body its tools were sized or placed from), so the notes made building that body
+    /// are the result's too (row PF3476).
+    pub fn note_all(&mut self, from: &Brep) {
+        for &n in from.noted() {
+            self.note(n);
+        }
+    }
+
     /// Records that `at` owes the proof `note` names ([`crate::op::settle`]): `note` is
     /// [`Basis::Sampled`] for a retry, [`Basis::Deferred`] for a proof skipped under
     /// `Proofs::Defer` or [`Basis::Decided`] for a sampled decision under `Proofs::Sample`. A
@@ -457,8 +496,11 @@ impl Brep {
     /// edge none of whose records owes a proof (its own nor its uses' bounds), else on an end
     /// of one of those edges that owes none; where every one is taken it is not recorded and
     /// `false` is returned, so the caller warns of it rather than drop it. Otherwise `false`
-    /// only for a body with no edge.
+    /// only for a body with no edge. A Sampled or Decided note is also kept at body level
+    /// ([`Brep::noted`]) wherever it is placed.
     pub(crate) fn owe(&mut self, at: Option<Entity>, note: Basis) -> bool {
+        // the body keeps every Sampled and Decided note whatever becomes of its entity (PF3476)
+        self.t.note(note);
         // A retry's note goes where no Sampled debt is; a deferral's where nothing is owed
         // (by the join order a Sampled record absorbs it).
         // A decision goes on its entity whatever it owes (research 105 §3.4): the join raises

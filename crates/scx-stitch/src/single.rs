@@ -320,7 +320,7 @@ fn piece(
     regions.remove(&RegionId::OUTSIDE);
     let mut d = Draft::new();
     if first {
-        d.carry_removed(body);
+        d.carry(body);
     }
     let mut at = Slot(1);
     for &r in &regions {

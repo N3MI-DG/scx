@@ -558,6 +558,7 @@ dependencies = [
  "scx-offset",
  "scx-p21",
  "scx-planar",
+ "scx-prismatic",
  "scx-record",
  "scx-rig",
  "scx-sheetmetal",
@@ -585,6 +586,22 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-profile",
+ "scx-surface",
+]
+
+[[package]]
+name = "scx-prismatic"
+version = "0.1.0"
+dependencies = [
+ "scx-bodyq",
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-make",
+ "scx-num",
+ "scx-planar",
+ "scx-record",
  "scx-surface",
 ]
 
