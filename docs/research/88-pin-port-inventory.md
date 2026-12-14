@@ -113857,3 +113857,101 @@ both orders, the seam block against the quarter-turn control: 2 solids, one four
 counts but the seam's edge, volume `150 pi + 1` within 1e-9). No test removed. No kernel change, so no costs.
 
 - retries: none. slow-downs: none (tests only). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3837 as built (12-14, band-sections-1): the band check's sections solved as the pin solves them
+
+PF3746 left 65 Sample builds owing `BandCutSections` because the band check's sampled arm found no
+section at stations. PF3837 asked whether our port misses sections the pin finds. It does. Run
+station by station on the same inputs (76 owed cases over the three fillet corpora, the pin
+instrumented at `band_sections` and `solve_section`), the pin found 6363 sections and missed 133.
+scx's Sample arm found 6233 and missed 743. The 133 the pin misses are the four `851-*-knife-edge-tip`
+cases, where it finds none of 32: neither its seeded solve nor its solve from the guess finds one
+(and it has no guess, having found no section before). They are pin parity and stay owed.
+
+scx missed the rest in three ways, each of which the pin's `ball_section_solved` does differently:
+
+- Seeds. The pin drops the edge's point on both faces (`seed_guesses`), but its plane solve
+  (`point_on_plane_solve`) loads only the first rail's guess. It then carries that rail's
+  offset point onto the other's offset surface (`constant_radius_load_initial_values`) and keeps
+  that foot where it lies within the two offsets. scx dropped the point on both supports and
+  started Newton there. Where the edge point lies far from the second contact (a chamfer slot,
+  rims on a sphere), that start leads nowhere. The pin also uses no dropped seed when a drop
+  fails (its `dropped`): it solves from its guess alone.
+- Settling. scx's `Blend::feet_from` stops Newton when the step no longer shrinks
+  (`Settle::Step`). From a start where the second step is longer than the first, it stops after
+  one step, off the system. The pin's plane solve iterates to its residual. On pt-31c4's sphere
+  rim (the twin below) the carried seed is a better start than the dropped one, yet the step
+  rule stops 0.14 off the system.
+- The second solve. Where the seeded solve finds none, the pin solves again from the section
+  before (`solve_section`'s second `point_on_plane_solve`, from `guess`). On
+  `17224-...-r6`, 21 of the pin's sections come only from that second solve.
+
+The Sample arm (`band_cut::sampled::solve`, with `seeds` and `carried`) now does all three:
+
+- The seeds are both drops. A drop that finds no foot leaves no seeds.
+- Support 1's seed is the foot of the centre of the ball standing on support 0's contact, kept
+  within the two offsets (chord width: the half-diagonal, as the pin's approximate radius).
+- Newton runs on while the system still falls: `Blend::feet_settled_from`, which is
+  `newton_until(Settle::Residual)` (new in scx-surface, used only here).
+- Where the seeded solve finds none, the section before solves again. This is the pin's
+  retry, RD93: the judgement owes `PinRetry` where it found a section.
+
+The trace's own scan (`trace::section_at`, all modes) is unchanged. Prove and Defer do not
+reach the sampled arm.
+
+Not ported here, and still differing on the cases left:
+
+- the pin's seam-wrapped and extended domains (`SeamDomain`, `setup_offset_extension`)
+- `edge_support_guess` and the rollover `section_seeds`
+- the pin's solver holding the edge's own faces where scx's blend comes from the trace's first
+  station (`18823-*`: on the edge running on into the round the pin's second rail is a
+  different face)
+
+Twins:
+
+- `band_cut::sampled::tests::the_carried_contact_is_the_balls_foot_on_the_other_support`
+- `the_seeds_drop_on_the_first_support_and_carry_onto_the_second` (a square wedge)
+- scx-surface `blend::tests::a_solve_settled_on_its_residual_reaches_the_ball_a_stop_on_the_step_does_not`
+  (pt-31c4's sphere and plane: the step rule stops 0.14 off the system, the residual rule
+  reaches the ball 1 off the plane and 4 from the sphere's centre)
+
+Stations, the 76 cases (pin / base / tip, found and missed):
+
+| | found | missed |
+|---|---|---|
+| pin | 6363 | 133 (all four 851 cases) |
+| scx base | 6233 | 743 |
+| scx tip | 6550 | 426 |
+
+No case misses more stations than on base. 54 of the 76 now find every station the pin finds.
+Still missing: the eleven `18823-*` cases (16 to 21 each), `pt-230b` (9), `pt-31c4` (2, was 4),
+`pt-97156` and `pt-d9128` (16 each), `pt-ef57` (12), and the two `17224` rim cases (6 and 18,
+were 24 and 62). The tip finds more than the pin only on cases where the pin runs no band check
+at all (`pt-4d1a`, `pt-5f64`, `pt-68829`, `pt-e2e8`: no constant ball by its rules). That was so
+on base too.
+
+Corpus (the three fillet corpora, 2282 calls, Sample, base = main at the branch's parent):
+
+- No outcome changes: no built->refused, no category change, no volume change, and the same
+  total plan work.
+- Owed changes: 50 calls go from `BandCutSections` to none. 9 go from `BandCutSections` to
+  `PinRetry`, the least owed shown: 4 of them find every station and owe only the retry, and 5
+  still miss stations. 5 go from `ScxRetry` to `PinRetry`, the retry being their least owed now.
+- Prove and Defer: the changed code is reached only from the Sample arm of
+  `DecisionSite::BandSectionSolve`, so they are unchanged by construction.
+
+Cost (instructions:u, Sample, one pinned core, each run less a run matching no case; the test
+profile (optimised, debug assertions on) for both scx and the pin's recorder, so scx's figure
+is its whole call (op, contract check, judging), an upper bound on the op):
+
+| case | scx base | scx tip | change | pin |
+|---|---|---|---|---|
+| pt-31c4 | 1.850G | 1.852G | +0.07% | 2.288G |
+| pt-a284 | 6.152G | 6.157G | +0.08% | 1.506G |
+| pt-0b3b | 19.687G | 19.779G | +0.47% | 19.068G |
+| 18823-chamfer-slot-wall | 5.262G | 5.268G | +0.11% | 0.866G |
+| 17224-...-r6 | 8.762G | 8.819G | +0.64% | 64.393G |
+
+The added work is the carry's one inversion per station, the Newton steps the residual rule
+adds, and the second solve where the first finds none. It is under 1% on each case. The gaps
+to the pin on pt-a284 and the 18823 case were there on base and are not changed here.
