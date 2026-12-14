@@ -1002,6 +1002,26 @@ fn degenerate(
     budget: &mut Budget,
     out: &mut Found,
 ) {
+    // A span with a closed form (a line's, a circle's over half a turn) is decided exactly
+    // from the curve's stored data (row PF3449): an edge the zone long to the last bit of its
+    // coordinates, where every double enclosure of its points straddles the reach, is a real
+    // edge or a degenerate one, as scx-local's replacement decides it when it makes the edge.
+    if let Some(span) = curve.exact_span(interval) {
+        budget.record(1);
+        if span.within(re) {
+            // The exact span is within the reach, so its enclosure is cut to it.
+            let length = span.length();
+            let lower = length.lo.max(0.0).min(re);
+            if let Some(extent) = Bracket::new(lower, length.hi.clamp(lower, re)) {
+                out.list.push(Finding::DegenerateEdge {
+                    edge,
+                    extent,
+                    allowed: Length::from_mm(re),
+                });
+            }
+        }
+        return;
+    }
     let (lo, hi) = (interval.min(), interval.max());
     let at = |k: usize, n: usize| lo + (hi - lo) * (k as f64 / n as f64);
     let point = |t: Ivl| {
@@ -1237,16 +1257,18 @@ mod tests {
         Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap())
     }
 
+    /// The arc of radius `r` over `[0, PI]`: the double `PI` is under the true half turn, so
+    /// the arc has no exact span and its diameter (`2 r` to `1e-32` of itself) is enclosed.
     fn degenerate_of(r: f64, re: f64, budget: &mut Budget) -> Found {
         let mut out = Found::default();
-        let turn = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
-        degenerate(EdgeId::from_raw(0), &circle(r), &turn, re, budget, &mut out);
+        let half = Extent1d::new(0.0, core::f64::consts::PI).unwrap();
+        degenerate(EdgeId::from_raw(0), &circle(r), &half, re, budget, &mut out);
         out
     }
 
     use scx_brep::EdgeId;
 
-    /// A whole circle's diameter is `2 r`: one of radius `r` in `(re / 6.1, re / 2]` passes
+    /// A half circle's diameter is `2 r`: one of radius `r` in `(re / 6.1, re / 2]` passes
     /// finish's 8-segment length test (`6.12 r > re`) and is degenerate; one of `0.6 re` is
     /// not, and is ended by its samples alone.
     #[test]
@@ -1274,6 +1296,15 @@ mod tests {
         // At the allowance the boxes cannot decide: undecided, never a finding.
         let out = degenerate_of(0.5 * re, re, &mut Budget::unlimited());
         assert!(out.list.is_empty(), "{:?}", out.list);
+        // The whole turn's diameter is `2 r` exactly (row PF3449): at the allowance a finding,
+        // a unit in the last place over it none, each for one unit.
+        let turn = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
+        for (r, found) in [(0.5 * re, 1), (0.5 * f64::next_up(re), 0)] {
+            let (mut out, mut b) = (Found::default(), Budget::unlimited());
+            degenerate(EdgeId::from_raw(0), &circle(r), &turn, re, &mut b, &mut out);
+            assert!(out.undecided.is_empty() && b.used() == 1, "{r}");
+            assert_eq!(out.list.len(), found, "{r}");
+        }
         // Out of budget: undecided with why.
         let out = degenerate_of(0.2 * re, re, &mut Budget::new(10));
         assert!(matches!(
@@ -1283,6 +1314,34 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    /// A line edge the zone long at coordinates near 10, where a double enclosure of its
+    /// points straddles the reach by a unit or two in their last place (row PF3449): one ulp
+    /// past the zone is no finding and nothing undecided, one ulp short of it is degenerate,
+    /// each for one budget unit.
+    #[test]
+    fn a_line_the_zone_long_to_one_ulp_is_decided() {
+        let re = 1e-5;
+        let mut past = 10.0 + re;
+        while past - 10.0 <= re {
+            past = f64::next_up(past);
+        }
+        while f64::next_down(past) - 10.0 > re {
+            past = f64::next_down(past);
+        }
+        let line = Curve::Line(
+            scx_curve::Line::new(Point3::new(3.0, 10.0, -7.0), Vec3::new(0.0, 1.0, 0.0)).unwrap(),
+        );
+        for (end, degenerate_edge) in [(past, false), (f64::next_down(past), true)] {
+            let mut out = Found::default();
+            let mut b = Budget::unlimited();
+            let over = Extent1d::new(10.0, end).unwrap();
+            degenerate(EdgeId::from_raw(0), &line, &over, re, &mut b, &mut out);
+            assert!(out.undecided.is_empty(), "{end}: {:?}", out.undecided);
+            assert_eq!(out.list.len(), usize::from(degenerate_edge), "{end}");
+            assert_eq!(b.used(), 1);
+        }
     }
 
     fn sphere() -> Surface {
