@@ -27,8 +27,8 @@ use scx_nurbs::Approach;
 use scx_ssi::general::SharedRegion;
 use scx_surface::Surface;
 
-use crate::cells::{Labels, Rule};
-use crate::classify::material_back;
+use crate::cells::{Labels, Rule, pick};
+use crate::classify::{Class, material_back};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::{Coincidence, FaceFace, Section};
 use crate::geom::{Operands, Side, surface_foot};
@@ -476,6 +476,156 @@ fn shoelace(poly: &[Point2]) -> f64 {
         size += t.abs();
     }
     0.5 * (twice.abs() + gamma(n + 4) * size)
+}
+
+/// Which copy of a strip ([`crate::classify::Classes::strips`]) stands for it, and what the
+/// result leaves out there (PF3958).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StripCopy {
+    /// `a`'s piece, then `b`'s.
+    pub(crate) pieces: [FaceId; 2],
+    /// `a`'s face, then `b`'s.
+    pub(crate) faces: [FaceId; 2],
+    /// Whether `b`'s piece stands for the strip (else `a`'s, as for any coincident pair).
+    pub(crate) b_stands: bool,
+    /// Whether `b`'s normal is with `a`'s there: `b`'s piece standing takes `a`'s piece's
+    /// cells ([`Labels::sides`]) as they are, else turned.
+    pub(crate) with: bool,
+    /// How the lump between the two pieces goes: left out where solid ([`Removal::Opened`]),
+    /// filled where void ([`Removal::Closed`]); `None` where the standing copy bounds it as
+    /// it is, so nothing goes.
+    pub(crate) how: Option<Removal>,
+    /// An upper bound on the lump's area, in mm² (the smaller piece's over its uv box,
+    /// [`area_over`]).
+    pub(crate) area: f64,
+}
+
+/// The copy of each strip of `strips` that stands for it under `rule`, where the cells either
+/// side of the strip differ in kind (where they do not, the strip bounds nothing and both
+/// copies go, as before), and how the lump between the copies goes.
+///
+/// A strip is two pieces of walls crossing at a small angle, bounded by the same edges (the
+/// crossing and an edge lying within coincidence of the other wall), within coincidence of
+/// each other all over, so between them is a lump thinner than the resolution, on one side of
+/// the crossing. Read as one place, one copy stands for both, whichever operand comes first:
+/// the copy whose face goes on past the strip in the result (another of its pieces kept), so
+/// no face of the result is a notch or crease under the resolution. Where the standing copy
+/// is not the lump's own bound, the lump goes (the 12-12 sub-resolution rule): a solid lump
+/// left out ([`Removal::Opened`]: a rod's bump over a block's top, united, the top going on),
+/// a void one filled ([`Removal::Closed`]: that bump, intersected, the rod's face going on and
+/// left where it stands, as a dent's is, PF3875). Where both faces go on or neither does,
+/// `a`'s copy stands, as before. Before PF3958 `a`'s copy always stood: the union dropped the
+/// bump unnamed where the block came first, and the intersection filled it unnamed where the
+/// rod did and cut it where the block did.
+///
+/// Read at one point inside `a`'s piece (its draft face's inner point): the strip lies on one
+/// side of the crossing that bounds it, so `b`'s surface stands on one side of `a`'s across
+/// the piece. An offset there within the feet's rounding is one place: `a`'s copy stands and
+/// nothing is left out.
+///
+/// Its work is nothing where no strip bounds a solid; else one foot on `b`'s face per strip
+/// and a reading of the cells of the two faces' other pieces.
+///
+/// # Errors
+///
+/// The feet's errors.
+#[expect(clippy::too_many_arguments, reason = "the build's read-only context")]
+pub(crate) fn strip_copies(
+    ops: Operands<'_>,
+    draft: &scx_brep::Draft,
+    strips: &[[FaceId; 2]],
+    owner: &std::collections::BTreeMap<FaceId, (Side, FaceId)>,
+    class: &std::collections::BTreeMap<FaceId, Class>,
+    pieces: &std::collections::BTreeMap<(Side, FaceId), Vec<FaceId>>,
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<StripCopy>, BooleanError> {
+    let mut out = Vec::new();
+    let in_strip: std::collections::BTreeSet<FaceId> = strips.iter().flatten().copied().collect();
+    for &[pa, pb] in strips {
+        stop.check()?;
+        let defect = || BooleanError::Defect(BooleanDefect::Build);
+        let (Some(&(Side::A, fa)), Some(&(Side::B, fb))) = (owner.get(&pa), owner.get(&pb)) else {
+            return Err(defect());
+        };
+        let (face_a, face_b) = (
+            ops.a.face(fa).ok_or_else(defect)?,
+            ops.b.face(fb).ok_or_else(defect)?,
+        );
+        let (Some(piece_a), Some(piece_b)) = (draft.face(pa), draft.face(pb)) else {
+            return Err(defect());
+        };
+        let Some(uv) = piece_a.inner_uv() else {
+            continue;
+        };
+        let p = face_a.surface().point(uv);
+        let Some((s, toward)) = offset(face_a, face_b, Some(uv), p, budget, stop)? else {
+            continue;
+        };
+        if s.abs() <= feet_rounding([face_a, face_b], p) {
+            continue;
+        }
+        let cells = labels.face_cells(ops.a, fa)?;
+        let b_back = material_back(ops.b, fb)?;
+        let [below, between, above] = slab(labels, cells, b_back, s, toward);
+        let solid = |m| (rule.solid)(m);
+        if solid(below) == solid(above) {
+            continue;
+        }
+        // The copy whose face goes on past the strip in the result stands: the other face's
+        // other pieces all go, so its copy would be a face of its own, a notch or crease
+        // under the resolution. Where both or neither go on, `a`'s, as before.
+        let goes_on = |side: Side, face: FaceId, piece: FaceId| -> Result<bool, BooleanError> {
+            let back = material_back(ops.of(side), face)?;
+            for &q in pieces.get(&(side, face)).into_iter().flatten() {
+                if q == piece || in_strip.contains(&q) {
+                    continue;
+                }
+                let Some(&c) = class.get(&q) else {
+                    continue;
+                };
+                if matches!(c, Class::On { .. }) {
+                    continue;
+                }
+                if labels
+                    .sides(ops, side, face, c, back)?
+                    .is_some_and(|sides| pick(rule, sides, back).is_some())
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        let a_stands = !goes_on(Side::B, fb, pb)? || goes_on(Side::A, fa, pa)?;
+        // `a`'s surface at 0, `b`'s at `s`: the lower is `a`'s where `s > 0`. The cell
+        // beside the standing copy, away from the lump, is of the lump's kind where the
+        // standing copy is not the lump's true bound: the lump goes, left out where solid,
+        // filled where void.
+        let beside = if a_stands == (s > 0.0) { below } else { above };
+        let how = match (solid(beside) == solid(between), solid(between)) {
+            (false, _) => None,
+            (true, true) => Some(Removal::Opened),
+            (true, false) => Some(Removal::Closed),
+        };
+        let area = [piece_a, piece_b]
+            .into_iter()
+            .map(|f| {
+                f.uv_box()
+                    .map_or(f64::INFINITY, |b| area_over(f.surface(), b))
+            })
+            .fold(f64::INFINITY, f64::min);
+        out.push(StripCopy {
+            pieces: [pa, pb],
+            faces: [fa, fb],
+            b_stands: !a_stands,
+            with: toward,
+            how,
+            area,
+        });
+    }
+    Ok(out)
 }
 
 /// A lens at a touch point or along a tangent line of stage 4 whose cells the selection
