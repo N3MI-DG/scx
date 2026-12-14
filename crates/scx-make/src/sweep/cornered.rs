@@ -47,13 +47,18 @@
 //!   ([`Section::mitre_misses_inner_circle`], PF3722). The route is decided before any run
 //!   is swept from the lead's part past the plane alone (past the plane square to it at the
 //!   joint and within the section's reach across it): where that meets the run's own other
-//!   pieces' sweep (a line's band, or an arc's annulus sectors), every run of the sweep but
+//!   pieces' sweep (a line's band on its own side of its two ends' planes, or an arc's
+//!   annulus sectors), every run of the sweep but
 //!   one swept by sides is cut by the plain boxes (main's answer, as it was, with no mitre
 //!   cut and so no warning), or refused `TightArc` where the hit is a turning arc's own. But
 //!   where a run's two leads lie side by side past corners whose mitre is undefined, each
 //!   lead is swept alone, a part of its own cut by its cutter alone, and the run ends square
 //!   at both corners (PF3440, PF3954: the arc's two leads of the 295 degree sector cross in
-//!   its gap, so swept with the arc they make one body overlapping itself). A run
+//!   its gap, so swept with the arc they make one body overlapping itself). Where those
+//!   leads cross past defined mitres, they are swept alone too, each cut by its cutter, and
+//!   the run by each mitre's cut, where some run's boxes would take a lead's part up to
+//!   its mitre (PF4040: the sector past 285 degrees under a bar mitred at its arc's
+//!   corners; the boxes took each corner's wedge from the other). A run
 //!   swept by sides (module `bent`) is cut by its leads' parts alone, the swept points'
 //!   union at its corners, with no warning; where one lead's part would reach the other
 //!   lead's kept corner or the run's own other line pieces (a bar wider than the piece
@@ -260,6 +265,60 @@ fn kept_to(
         .iter()
         .all(|p| (*p - at).dot(keep) >= -zone)
         .then(|| cut.to_vec()))
+}
+
+/// The planes bounding the run's piece `k` of `given` (the run cut at `entry` and `exit`):
+/// a joint inside the run ([`joint_bound`]), or the run's cut corner's mitre plane, each with
+/// its unit normal pointing to the piece's side.
+fn piece_bounds(
+    given: &[Piece],
+    k: usize,
+    entry: Option<Mitre>,
+    exit: Option<Mitre>,
+) -> [Option<(Point3, Vec3)>; 2] {
+    let mitre = |end: Option<Mitre>, exit: bool| {
+        end.and_then(|e| {
+            let n = e.frame().ok()?.0;
+            Some((e.at, if exit { -n } else { n }))
+        })
+    };
+    let before = if k == 0 {
+        mitre(entry, false)
+    } else {
+        joint_bound(given, k, true)
+    };
+    let after = if k + 1 == given.len() {
+        mitre(exit, true)
+    } else {
+        joint_bound(given, k, false)
+    };
+    [before, after]
+}
+
+/// The cutter's face `cut` (of the lead's cutter `c` at the mitre `m`) kept to the piece's own
+/// side of each of its bounding planes `bounds` ([`piece_bounds`], through [`kept_to`]); `None`
+/// where what is left is thinner than the zone (it meets nothing).
+fn within_piece(
+    cut: &[Point2],
+    c: &LeadCut,
+    (m, exit): (&Mitre, bool),
+    bounds: [Option<(Point3, Vec3)>; 2],
+    zone: f64,
+) -> Result<Option<Vec<Point2>>, MakeError> {
+    let mut part = cut.to_vec();
+    for plane in bounds.into_iter().flatten() {
+        // a plane the cutter's face cannot follow bounds nothing
+        if let Some(kept) = kept_to(&part, c, m, exit, plane, zone)? {
+            part = kept;
+        }
+    }
+    let (mut area, mut round) = (0.0, 0.0);
+    for (j, a) in part.iter().enumerate() {
+        let b = part.get((j + 1) % part.len()).copied().unwrap_or(*a);
+        area += a.x * b.y - a.y * b.x;
+        round += (b - *a).length();
+    }
+    Ok((part.len() >= 3 && area.abs() / 2.0 > zone * round).then_some(part))
 }
 
 /// How a piece of a run cut by its mitres ends on one side ([`behind_walls`]).
@@ -1226,13 +1285,24 @@ impl Section<'_> {
             at(0.0, hi),
         ];
         kept = clipped(&kept, 0.0, -1.0, 0.0);
+        // the lead's own part up to the mitre plane, the section's reach across (no pad): what
+        // the mitre-trimmed body keeps of the lead past the run's end (PF4040)
+        let wedge = clipped(
+            &[at(0.0, a_lo), at(lead, a_lo), at(lead, a_hi), at(0.0, a_hi)],
+            0.0,
+            -1.0,
+            0.0,
+        );
         let frame = Frame::new(m.at + u * u0, u, v).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
         Ok(LeadCut {
             frame,
             cut,
             kept,
+            wedge,
             height: du,
             alone: false,
+            crossing: false,
+            run_cut: None,
         })
     }
 
@@ -1532,6 +1602,13 @@ struct Routed {
     /// By lead, the mitre's cut of the run (PF3469), put in place of the lead's cutter once
     /// every run is routed, but at a corner where the mitre leaves the cut undefined.
     mitre_cuts: Vec<MitreCut>,
+    /// The corners whose mitre kept a lead's cutter off another line's sweep (PF4040): where
+    /// a neighbouring run leaves one of them unmitred, the run is routed again.
+    leans_on: Vec<usize>,
+    /// For a run whose leads cross in the gap past defined mitres (PF4040), whether the boxes
+    /// would take a lead's wedge ([`LeadCut::wedge`]); where no run's would, those runs keep
+    /// main's boxes.
+    takes_wedge: Option<bool>,
 }
 
 /// The mitre's cut of a run at a corner, in its lead cutter's frame (PF3469).
@@ -1546,19 +1623,33 @@ struct MitreCut {
 }
 
 /// A lead's cutter ([`Section::lead_cutter`]): in `frame` (`z` the corner's axis), the outline
-/// `cut` takes from the run and the outline `kept` bounding what the lead keeps, each
-/// extruded `height` along `z`.
+/// `cut` takes from the run, the outline `kept` bounding what the lead keeps and its unpadded
+/// `wedge`, each extruded `height` along `z`.
 struct LeadCut {
     frame: Frame,
     cut: Vec<Point2>,
     kept: Vec<Point2>,
+    /// The lead's own part up to the mitre plane across the section's reach, unpadded: what
+    /// the mitre-trimmed body keeps of the lead past the run's end (PF4040).
+    wedge: Vec<Point2>,
     height: f64,
     /// Whether the lead is swept on its own and cut by this cutter alone, its corner's outer
     /// wedge a part of its own (PF3954): the run's two leads side by side past corners whose
     /// mitre is undefined (PF3440). The run's sweep is then never one body overlapping
     /// itself (the 295 degree sector's arc leads, crossing in the gap, gave the Boolean an
-    /// operand crossing itself)
+    /// operand crossing itself). Past defined mitres too, where the run's two leads cross in the
+    /// gap (PF4040), the run then cut by each mitre ([`LeadCut::run_cut`])
     alone: bool,
+    /// Whether the lead is swept alone because the run's two leads cross in the gap past
+    /// defined mitres (PF4040); its run is then cut by the mitre ([`LeadCut::run_cut`]). A
+    /// lead swept alone for any other reason is cut by the mitre's cut itself, as before
+    crossing: bool,
+    /// For a lead swept alone at a mitred corner, the mitre's cut of the run (PF3469: the box's
+    /// face past the mitre plane, kept to the joint's half), which cuts the run ending square
+    /// there (its own piece's sweep past the plane next to the corner), while [`LeadCut::cut`]
+    /// stays the lead's part and cuts the lead (PF4040: the mitre's cut kept to the joint's
+    /// half leaves the far end of a long lead)
+    run_cut: Option<Vec<Point2>>,
 }
 
 /// The convex outline `poly` where `a x + b y + c >= 0` (one Sutherland-Hodgman pass).
@@ -2410,6 +2501,8 @@ fn swept(
         let mut mitre_cuts: Vec<MitreCut> = Vec::with_capacity(2);
         // by lead, the given piece it goes on from
         let mut lead_of = Vec::with_capacity(2);
+        // by lead, its mitre and whether it is the run's exit
+        let mut lead_at: Vec<(Mitre, bool)> = Vec::with_capacity(2);
         if let (Some(head), Some(tail)) = (p.given.first(), p.given.last()) {
             for (m, exit, at, dir, lead, piece) in [
                 (p.entry, false, p.start, -t0.as_vec(), pre, head),
@@ -2492,7 +2585,6 @@ fn swept(
                     // turn coming back round): where it does, the mitre does not say what it
                     // cuts of the run, and the corner keeps its leads' cutters (PF3722)
                     if !undefined && !by_sides {
-                        let last = p.given.len().saturating_sub(1);
                         for (k, other) in p.given.iter().enumerate() {
                             let next = k + 1 == own.0 || k == own.1 + 1;
                             let beyond_half = matches!(other, Piece::Arc { angle, .. }
@@ -2502,40 +2594,13 @@ fn swept(
                             {
                                 continue;
                             }
-                            // the piece's ends: a joint inside the run, or the run's cut corner
-                            let mitre = |end: Option<Mitre>, exit: bool| {
-                                end.and_then(|e| {
-                                    let n = e.frame().ok()?.0;
-                                    Some((e.at, if exit { -n } else { n }))
-                                })
-                            };
-                            let before = if k == 0 {
-                                mitre(p.entry, false)
-                            } else {
-                                joint_bound(&p.given, k, true)
-                            };
-                            let after = if k == last {
-                                mitre(p.exit, true)
-                            } else {
-                                joint_bound(&p.given, k, false)
-                            };
-                            let mut part = whole.clone();
-                            for plane in [before, after].into_iter().flatten() {
-                                // a plane the cutter's face cannot follow bounds nothing
-                                if let Some(kept) = kept_to(&part, &c, &m, exit, plane, zone)? {
-                                    part = kept;
-                                }
-                            }
+                            // the piece's ends: a joint inside the run, or the run's cut corner;
                             // what is left thinner than the zone meets nothing
-                            let (mut area, mut round) = (0.0, 0.0);
-                            for (j, a) in part.iter().enumerate() {
-                                let b = part.get((j + 1) % part.len()).copied().unwrap_or(*a);
-                                area += a.x * b.y - a.y * b.x;
-                                round += (b - *a).length();
-                            }
-                            if part.len() < 3 || area.abs() / 2.0 <= zone * round {
+                            let bounds = piece_bounds(&p.given, k, p.entry, p.exit);
+                            let Some(part) = within_piece(&whole, &c, (&m, exit), bounds, zone)?
+                            else {
                                 continue;
-                            }
+                            };
                             let cut = prism(&c.frame, &part, c.height);
                             let i = p.run.pieces.get(k).copied().unwrap_or(s);
                             if sweep_hulls(i, other, c.frame.z().as_vec())?
@@ -2554,6 +2619,7 @@ fn swept(
                     });
                     leads_past.push(c);
                     lead_of.push((k_own, matches!(far, FarEnd::Short { .. })));
+                    lead_at.push((m, exit));
                 }
                 boxes.push(boxed);
             }
@@ -2568,6 +2634,10 @@ fn swept(
         // taking the long leg's foot); sharing less than the zone (a band ending on the lead's
         // square plane) is apart
         let mut takes_kept = false;
+        let mut leans_on = Vec::new();
+        // past defined mitres, where the run's leads cross in the gap (PF4040): whether the
+        // boxes would take a lead's wedge
+        let mut takes_wedge = None;
         if let [a, b] = &leads_past[..] {
             let shares = |c: &LeadCut, k: &LeadCut| {
                 !prisms_apart(
@@ -2589,12 +2659,41 @@ fn swept(
                 && mitre_cuts
                     .iter()
                     .all(|m| m.undefined || known.contains(&m.corner));
-            if takes_kept && undefined && !by_sides {
+            if takes_kept && !by_sides && undefined {
                 for c in &mut leads_past {
                     c.alone = true;
                 }
                 takes_kept = false;
+            } else if takes_kept && !by_sides && !holed {
+                // Past defined mitres the same leads, crossing in the gap, are swept alone
+                // too, each cut by its mitre, and the run, ending square at both corners, by
+                // both mitres (PF4040: a bar round the sector past 285 degrees; the boxes
+                // took each corner's wedge from the other, short with no warning). The boxes
+                // are wrong only where a lead's cutter takes the other lead's own part up to
+                // its mitre (its `wedge`, unpadded); where no run's does, the runs keep
+                // main's boxes, which take nothing of the body there (`takes_wedge`,
+                // mitre-arc-fix-1: the padded `kept` reaches past the wedge, the sector at
+                // 280 degrees, the wide bars). A holed section keeps main's route, as at a
+                // corner a neighbouring run leaves unmitred (PF3982)
+                let takes = |c: &LeadCut, k: &LeadCut| {
+                    !prisms_apart(
+                        prism(&c.frame, &c.cut, c.height),
+                        prism(&k.frame, &k.wedge, k.height),
+                        zone,
+                    )
+                };
+                takes_kept = false;
+                takes_wedge = Some(takes(a, b) || takes(b, a));
             }
+        }
+        if takes_wedge.is_some() {
+            for c in &mut leads_past {
+                c.alone = true;
+                c.crossing = true;
+            }
+            // past defined mitres the route leans on them: where the neighbouring run leaves
+            // one undefined, the run is routed again (PF3982's route there)
+            leans_on.extend(mitre_cuts.iter().map(|m| m.corner));
         }
         // a cutter that takes the sweep of its own arc of more than a half turn, not kept
         // short of the arc's far end, takes it on either route (the box holds the cutter):
@@ -2610,7 +2709,7 @@ fn swept(
                 if c.alone && !holed {
                     continue;
                 }
-                let cut = prism(&c.frame, &c.cut, c.height);
+                let whole_cut = prism(&c.frame, &c.cut, c.height);
                 for (k, piece) in p.given.iter().enumerate() {
                     let own = k == k_own;
                     // a cutter kept short of its own arc's far end takes none of its sweep
@@ -2618,6 +2717,35 @@ fn swept(
                     if own && (short || matches!(piece, Piece::Line { .. })) {
                         continue;
                     }
+                    // another line's sweep is what lies on its own side of its two ends'
+                    // planes (a joint inside the run, or a cut corner the run is mitred at):
+                    // the cutter's part beyond them takes none of it (PF4040: the sector's
+                    // radii past 295 degrees, the cutter at one radius's arc corner reaching
+                    // the other's band only past the apex's mitre)
+                    let mitred = |e: &Mitre| {
+                        !known.contains(&e.corner)
+                            && !mitre_cuts
+                                .iter()
+                                .any(|u| u.undefined && u.corner == e.corner)
+                    };
+                    // Only at a corner the run mitres: at an unmitred one the lead is swept
+                    // alone where its cutter reaches the line at all (PF3982). Where that
+                    // keeps the cutter off the line, the run leans on those mitres, and is
+                    // routed again where a neighbouring run leaves one unmitred
+                    let (cut, leans) = match (piece, lead_at.get(j)) {
+                        (Piece::Line { .. }, Some((m, exit))) if mitred(m) => {
+                            let (entry, exit_m) = (p.entry.filter(mitred), p.exit.filter(mitred));
+                            let bounds = piece_bounds(&p.given, k, entry, exit_m);
+                            let corners = [Some(*m), entry, exit_m].map(|e| e.map(|e| e.corner));
+                            match within_piece(&c.cut, c, (m, *exit), bounds, zone)? {
+                                Some(part) => {
+                                    (Some(prism(&c.frame, &part, c.height)), Some(corners))
+                                }
+                                None => (None, Some(corners)),
+                            }
+                        }
+                        _ => (Some(whole_cut.clone()), None),
+                    };
                     let i = p.run.pieces.get(k).copied().unwrap_or(s);
                     let st = stations.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
                     let sec = section((st.at, st.turn.apply(x), st.turn.apply(y)));
@@ -2630,10 +2758,19 @@ fn swept(
                     } else {
                         sweep_hulls(i, piece, c.frame.z().as_vec())?
                     };
-                    if hulls
-                        .into_iter()
-                        .any(|h| !prisms_apart(cut.clone(), h, -zone))
+                    let meets = |cut: &(Vec<Point3>, Vec<Vec3>)| {
+                        hulls
+                            .iter()
+                            .any(|h| !prisms_apart(cut.clone(), h.clone(), -zone))
+                    };
+                    let hit = cut.as_ref().is_some_and(meets);
+                    if let Some(corners) = leans
+                        && !hit
+                        && meets(&whole_cut)
                     {
+                        leans_on.extend(corners.into_iter().flatten());
+                    }
+                    if hit {
                         // at a corner whose mitre is undefined (PF3722; by this run's cut or
                         // the neighbouring run's, `known`) the run keeps the swept points: a
                         // lead whose cutter reaches another piece's sweep is swept alone, cut
@@ -2711,6 +2848,8 @@ fn swept(
             leads_past,
             short,
             mitre_cuts,
+            leans_on,
+            takes_wedge,
         })
     };
     // every run routed up front: a run whose leads' cutters would take a part of the sweep
@@ -2732,10 +2871,22 @@ fn swept(
     let mut known: Vec<usize> = Vec::new();
     let (planned, mut prepared) = loop {
         let planned = plan(&c)?;
-        let prepared = planned
+        let mut prepared = planned
             .iter()
             .map(|p| routed(p, &known))
             .collect::<Result<Vec<Routed>, MakeError>>()?;
+        // runs whose leads cross in the gap past defined mitres (PF4040) keep main's boxes
+        // unless some run's boxes would take a lead's wedge: those boxes take nothing of the
+        // body, and every run then keeps the boxes (below), main's answer and cost
+        if !prepared.iter().any(|r| r.takes_wedge == Some(true)) {
+            for r in prepared.iter_mut().filter(|r| r.takes_wedge.is_some()) {
+                r.leads_past.clear();
+                r.mitre_cuts.clear();
+                r.leans_on.clear();
+                r.short = false;
+                r.takes_wedge = None;
+            }
+        }
         // the corners whose mitre a run's cut leaves undefined: each run at such a corner
         // keeps the swept points there (PF3722), its neighbour's included
         let found: Vec<usize> = prepared
@@ -2749,11 +2900,13 @@ fn swept(
             })
             .filter(|k| !known.contains(k))
             .collect();
-        // routed again only where a run would otherwise take the boxes
+        // routed again only where a run would otherwise take the boxes, or where a run's
+        // route leans on a mitre its neighbour leaves undefined (PF4040)
         if !found.is_empty()
-            && prepared
-                .iter()
-                .any(|r| !r.by_sides && r.leads_past.is_empty())
+            && prepared.iter().any(|r| {
+                !r.by_sides
+                    && (r.leads_past.is_empty() || r.leans_on.iter().any(|k| found.contains(k)))
+            })
         {
             known.extend(found);
             continue;
@@ -2840,7 +2993,11 @@ fn swept(
             let cuts = core::mem::take(&mut r.mitre_cuts);
             for (c, m) in r.leads_past.iter_mut().zip(cuts) {
                 if !unmitred.contains(&m.corner) {
-                    c.cut = m.cut;
+                    if c.crossing {
+                        c.run_cut = Some(m.cut);
+                    } else {
+                        c.cut = m.cut;
+                    }
                     at.push(m.corner);
                 }
             }
@@ -2904,17 +3061,20 @@ fn swept(
     // the pieces of runs cut at a corner by their leads' cutters alone where the mitre leaves
     // the cut undefined (PF3722): those cutters take no swept point (decided with the route,
     // before any sweep), so a wall of such a run the union leaves no face of lies inside
-    // another run's swept points, and is buried by the union as the swept set buries it
+    // another run's swept points, and is buried by the union as the swept set buries it. So
+    // too a run whose lead is swept alone past a defined mitre (PF4040): its walls meet the
+    // alone lead's part, which the union may merge them into
     let united_pieces: Vec<usize> = planned
         .iter()
         .zip(&prepared)
         .filter(|(p, r)| {
             !r.by_sides
                 && !r.leads_past.is_empty()
-                && [p.entry, p.exit]
+                && ([p.entry, p.exit]
                     .iter()
                     .flatten()
                     .any(|m| unmitred.contains(&m.corner))
+                    || r.leads_past.iter().any(|c| c.alone && c.run_cut.is_some()))
         })
         .flat_map(|(p, _)| p.run.pieces.iter().copied())
         .collect();
@@ -2957,6 +3117,8 @@ fn swept(
             leads_past,
             short,
             mitre_cuts: _,
+            leans_on: _,
+            takes_wedge: _,
         } = routed;
         // a lead swept alone (PF3954) is no part of the run's route: the run then ends square
         // at that corner, the lead its own part, cut by its cutter alone
@@ -3091,9 +3253,14 @@ fn swept(
                         }
                     }
                     None => {
-                        // a lead swept alone is cut by its cutter on its own (below)
-                        for c in leads_past.iter().filter(|c| !c.alone) {
-                            let face = outline_of(&c.cut)?;
+                        // a lead swept alone is cut by its cutter on its own (below), and
+                        // where that is the mitre's cut the run is cut by it too (PF4040)
+                        for c in &leads_past {
+                            let face = match (c.alone, &c.run_cut) {
+                                (false, _) => outline_of(&c.cut)?,
+                                (true, Some(cut)) => outline_of(cut)?,
+                                (true, None) => continue,
+                            };
                             let span =
                                 crate::extrude::Span::new(Length::ZERO, Length::from_mm(c.height));
                             blocks.push(crate::extrude::extrude(&face, &c.frame, span, cx)?.body);
