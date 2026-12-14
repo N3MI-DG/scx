@@ -2627,6 +2627,12 @@ impl Build<'_> {
         // The cycles.
         let zone = self.doc.resolution().zone().mm();
         let plane = matches!(surface, Surface::Plane(_));
+        // A plane's normal, the same everywhere: a line on the face then bounds the plane
+        // through it square to the face ([`Build::lens_apart`]).
+        let flat = match surface {
+            Surface::Plane(p) => Some(p.frame().z().as_vec()),
+            _ => None,
+        };
         let apart = self.lenses_apart(halves, &normals, zone, stop)?;
         let mut used = vec![false; halves.len()];
         let mut cycles: Vec<Vec<usize>> = Vec::new();
@@ -2661,7 +2667,7 @@ impl Build<'_> {
                             apart.contains(&if p < q { [p, q] } else { [q, p] })
                                 || self.crevice_walls(p, q)
                         },
-                        &|x, r| self.lens_apart(x, r, zone),
+                        &|x, r| self.lens_apart(x, r, flat, zone),
                         &|x, r, n| {
                             if plane {
                                 self.lines_lens(x, r, n)
@@ -2871,28 +2877,36 @@ impl Build<'_> {
     /// side. The plane is a circle's or an ellipse's own (exact); the height a line's or an
     /// arc's ([`crate::guard::plane_heights`], exact, with its rounding). `None` otherwise.
     // perf: two closed-form height reads per lens tie at a vertex.
-    fn lens_apart(&self, x: &Half, r: &Half, zone: f64) -> Middles {
+    fn lens_apart(&self, x: &Half, r: &Half, flat: Option<Vec3>, zone: f64) -> Middles {
         let ends = |h: &Half| (h.from.min(h.to), h.from.max(h.to));
         if x.from == x.to || ends(x) != ends(r) || x.edge == r.edge {
             return None;
         }
         let (gx, gr) = (self.geometry(x.edge)?, self.geometry(r.edge)?);
+        // A plane holding the curve: a conic's own; on a plane face, a line's square to the
+        // face (PF4075: a weld's arc beside a block's edge, in a plane `gap` off the face,
+        // proved wholly to one side of the edge's within the face).
         let plane = |g: &EdgeGeom| match &g.shape {
             EdgeShape::Curve {
                 curve: Curve::Circle(c),
                 ..
-            } => Some(*c.frame()),
+            } => Some((c.frame().origin(), c.frame().z().as_vec())),
             EdgeShape::Curve {
                 curve: Curve::Ellipse(e),
                 ..
-            } => Some(*e.frame()),
-            _ => None,
+            } => Some((e.frame().origin(), e.frame().z().as_vec())),
+            EdgeShape::Curve { curve, .. } => {
+                let line = curve.as_line()?;
+                let across = flat?.cross(line.direction()).normalized()?;
+                Some((line.origin(), across.as_vec()))
+            }
+            EdgeShape::Collapsed => None,
         };
         let past = |on: &EdgeGeom, g: &EdgeGeom| {
-            plane(on).and_then(|f| {
+            plane(on).and_then(|(origin, normal)| {
                 let h = crate::guard::plane_heights(
-                    f.origin(),
-                    f.z().as_vec(),
+                    origin,
+                    normal,
                     None,
                     core::iter::once(Some(&g.shape)),
                 )?;
