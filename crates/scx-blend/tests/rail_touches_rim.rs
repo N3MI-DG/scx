@@ -81,6 +81,11 @@ fn clean(b: &Brep) {
 
 /// The block with the slot, its floor edges chamfered by `d`.
 fn chamfered(d: f64) -> Brep {
+    chamfer(d).unwrap().done.body.clone()
+}
+
+/// The block with the slot, its floor edges chamfered by `d`: the blend's answer.
+fn chamfer(d: f64) -> Result<scx_blend::Blended, scx_blend::InsertError> {
     let slot = boxed([-1.0, -4.0, 8.0], [2.0, 8.0, 3.0]);
     // the seam away from the floor's top
     let floor = cylinder(
@@ -125,10 +130,6 @@ fn chamfered(d: f64) -> Brep {
         section: Section::Chord,
     };
     with_cx(|cx| blend(&pocket, &[ask], cx))
-        .unwrap()
-        .done
-        .body
-        .clone()
 }
 
 /// The volume of the box `|x| < 2, |y| < 2, 9.5 < z < 10` outside the chamfered block: the
@@ -209,6 +210,37 @@ fn a_chamfer_short_of_the_rim_leaves_each_wall_whole() {
     for d in [0.15, 0.1998] {
         let b = chamfered(d);
         assert_eq!(counts(&b), [12, 30, 20], "d {d}");
+        clean(&b);
+    }
+}
+
+/// Row PF4241: a chamfer deeper than the wall where it is lowest. Its rail rises past the rim
+/// over `|y| < sqrt((10 + d)^2 - 10.2^2)` and crosses the rim twice; past each crossing it is
+/// off the wall. Neither crossing is a touch: the wall split at both left each crossing a
+/// vertex of two pieces (`VertexNotManifold`) and a box cut by the block refused. The pin
+/// refuses these sizes as too large (`RailLeavesFace`), naming 0.19: the wall's 0.2 less its
+/// fit margin of a thousand accuracies (1e-5 each).
+#[test]
+fn a_chamfer_whose_rail_crosses_the_rim_is_too_large() {
+    for d in [0.2001, 0.201] {
+        match chamfer(d) {
+            Err(scx_blend::InsertError::TooLarge { fits, site, .. }) => {
+                assert!((fits - 0.19).abs() < 1e-6, "d {d}: fits {fits}");
+                assert!(site.is_some(), "d {d}");
+            }
+            other => panic!("d {d}: {other:?}"),
+        }
+    }
+}
+
+/// A rail past the rim by less than the resolution (1e-5) rises over it by no more than that:
+/// by the sub-resolution rule it is the touch, built as at 0.2 (the rail's meetings with
+/// the rim within the reach are one point).
+#[test]
+fn a_chamfer_past_the_rim_by_less_than_the_resolution_touches_it() {
+    for d in [0.2 + 1e-7, 0.2 + 1e-6, 0.2 + 3e-6] {
+        let b = chamfered(d);
+        assert_eq!(counts(&b), [14, 34, 22], "d {d}");
         clean(&b);
     }
 }

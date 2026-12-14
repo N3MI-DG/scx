@@ -63,7 +63,7 @@
 //! rounding, and [`Cut`] bounds it: every distance from the plane is widened by it and every
 //! weight ratio narrowed by it, so the proof is that of the exact cut net.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
@@ -81,6 +81,7 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use super::net::up;
+use super::pieces::{Keep, extent_bits};
 use super::shared::{line_on, slope};
 use super::traced::{Branch, Certificate, CurveBound, End, Ends, OnSurface, Rim, Touch, Traced};
 use crate::error::SsiError;
@@ -129,7 +130,8 @@ fn range(x: &Extent2d, axis: ParamAxis) -> (f64, f64) {
 
 /// A surface's net cut to a clip ([module docs](self#the-net-cut-to-the-clip)), with bounds
 /// on how far the computed net is from the exact one.
-struct Cut {
+#[derive(Debug)]
+pub(super) struct Cut {
     /// The net over the clip along every clamped direction it stops inside; the domain
     /// elsewhere.
     net: NurbsSurface<3>,
@@ -138,6 +140,10 @@ struct Cut {
     point: f64,
     /// A bound on each weight's distance from the exact cut's.
     weight: f64,
+    /// The plane of each side's rim row over the clip and how the patch stands on it
+    /// ([`Patch::own`]), by the side's place in [`SIDES`], read at the first pair that asks
+    /// and kept with the cut for the rest (row PF4238).
+    own: [OnceLock<Option<(Plane, Stand)>>; 4],
 }
 
 /// `n` cut to `clip` along each direction whose knots are clamped and which the clip stops
@@ -177,6 +183,7 @@ fn cut(n: &NurbsSurface<3>, clip: &Extent2d) -> Option<Cut> {
             net,
             point: 0.0,
             weight: 0.0,
+            own: Default::default(),
         });
     }
     let biggest = |xs: &mut dyn Iterator<Item = f64>| xs.fold(0.0_f64, |m, x| m.max(x.abs()));
@@ -194,7 +201,12 @@ fn cut(n: &NurbsSurface<3>, clip: &Extent2d) -> Option<Cut> {
             (moved(e_h, p_max, w_min)?, e_h)
         }
     };
-    (point.is_finite() && weight.is_finite()).then_some(Cut { net, point, weight })
+    (point.is_finite() && weight.is_finite()).then_some(Cut {
+        net,
+        point,
+        weight,
+        own: Default::default(),
+    })
 }
 
 /// How far a rational net's or curve's points move when each homogeneous coordinate and weight
@@ -332,10 +344,23 @@ impl<'s> Patch<'s> {
         })
     }
 
+    /// The plane of the side's rim row ([`Self::plane`]) and how the patch stands on it
+    /// ([`Self::stand`]), kept with the cut: both depend on the cut net, the clip and the side
+    /// alone.
+    fn own(&self) -> Option<(Plane, Stand)> {
+        let k = SIDES.iter().position(|&s| s == self.side)?;
+        *self.cut.own.get(k)?.get_or_init(|| {
+            let plane = self.plane()?;
+            Some((plane, self.stand(&plane, None)?))
+        })
+    }
+
     /// How the patch stands on `plane`: its rim row's distance from it and the least distance
     /// of the rest, with the side they lie on; `None` where the rest is not strictly on one
-    /// side. Each distance is widened by the cut's rounding, each weight by its own.
-    fn stand(&self, plane: &Plane) -> Option<Stand> {
+    /// side, or where `facing` is given and the rest lies on that side (a point off the rim
+    /// row there ends the pass: the stand asked is one on the other side). Each distance is
+    /// widened by the cut's rounding, each weight by its own.
+    fn stand(&self, plane: &Plane, facing: Option<f64>) -> Option<Stand> {
         let (ep, ew) = (self.cut.point, self.cut.weight);
         let mut e = 0.0_f64;
         let mut sign = 0.0_f64;
@@ -358,7 +383,7 @@ impl<'s> Patch<'s> {
                 } else {
                     return None;
                 };
-                if sign != 0.0 && s != sign {
+                if (sign != 0.0 && s != sign) || facing == Some(s) {
                     return None;
                 }
                 sign = s;
@@ -431,6 +456,7 @@ impl<'s> Patch<'s> {
 }
 
 /// A plane, `h(x) = n . (x - p0)`.
+#[derive(Clone, Copy, Debug)]
 struct Plane {
     n: [f64; 3],
     p0: [f64; 3],
@@ -464,7 +490,9 @@ struct Stand {
 
 /// The two patches' meetings when they lie on opposite sides of the plane of a rim each has
 /// in it (module docs), in the caller's order when `swap`; `None` where no such plane is
-/// found or the proof does not close.
+/// found or the proof does not close. Each net's cut to its clip is taken from `keep` where
+/// an earlier pair made it for the same surface over the same extent, and kept there
+/// otherwise: it depends on the surface and the clip alone, so the bits are the same.
 ///
 /// # Errors
 ///
@@ -474,13 +502,17 @@ pub(super) fn boundary_plane(
     e: [&Extent2d; 2],
     tol: f64,
     swap: bool,
+    mut keep: Keep<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
     let [Surface::Nurbs(a), Surface::Nurbs(b)] = s else {
         return Ok(None);
     };
-    let (Some(ca), Some(cb)) = (cut(a, e[0]), cut(b, e[1])) else {
+    let (Some(ca), Some(cb)) = (
+        kept_cut(&mut keep, 0, a, e[0]),
+        kept_cut(&mut keep, 1, b, e[1]),
+    ) else {
         return Ok(None);
     };
     let (pa, pb) = (sides(a, &ca, e[0]), sides(b, &cb, e[1]));
@@ -500,20 +532,16 @@ pub(super) fn boundary_plane(
         // runs, so that the cut, which makes every clipped face's sides candidates (planar
         // faces' twins whose rims have no area or whose rows lie in the plane), adds no
         // budgeted work where no plane qualifies.
-        let Some(plane) = by.plane() else {
-            continue;
-        };
-        let Some(sa) = by.stand(&plane) else {
+        let Some((plane, sa)) = by.own() else {
             continue;
         };
         let others = if of_b { &pa } else { &pb };
         for other in others {
-            let Some(sb) = other.stand(&plane) else {
+            // Only a stand on the other side of the plane is read on: the pass ends at the
+            // first point of the rest on the plane's own side (row PF4238).
+            let Some(sb) = other.stand(&plane, Some(sa.sign)) else {
                 continue;
             };
-            if sb.sign == sa.sign {
-                continue;
-            }
             budget.charge(1)?;
             let (x, y) = if of_b { (other, by) } else { (by, other) };
             let (ax, ay) = if of_b { (sb, sa) } else { (sa, sb) };
@@ -523,6 +551,25 @@ pub(super) fn boundary_plane(
         }
     }
     Ok(None)
+}
+
+/// [`cut`] of side `side`'s net `n` to `clip`, from `keep` where it is kept there (and kept
+/// there where it is not), made afresh without a store.
+fn kept_cut(
+    keep: &mut Keep<'_>,
+    side: usize,
+    n: &NurbsSurface<3>,
+    clip: &Extent2d,
+) -> Option<Arc<Cut>> {
+    let Some((store, ids)) = keep.as_mut() else {
+        return cut(n, clip).map(Arc::new);
+    };
+    let id = *ids.get(side)?;
+    store
+        .cuts
+        .entry((id, extent_bits(clip)))
+        .or_insert_with(|| cut(n, clip).map(Arc::new))
+        .clone()
 }
 
 /// The sides of `n`, cut to `clip` as `cut`, that its clip reaches.

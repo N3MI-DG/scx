@@ -234,7 +234,8 @@ pub enum Refusal {
     /// proved to keep clear of itself (PF2805): its sections near the fractions `first` and
     /// `second` of the path are not proved apart by more than the resolution, so the swept
     /// body may pass through itself (an oblique profile sticks out along the path past its
-    /// section, `sweep::clear`).
+    /// section, `sweep::clear`; or one piece of a square plain sweep cut in halves where its
+    /// path comes back near itself, PF4127).
     MeetsItself {
         /// The earlier part's fraction of the path.
         first: f64,

@@ -1723,6 +1723,26 @@ fn clear_of_itself(
     (drawn, hull, tips): (f64, &[Point3], &[Point3]),
     zone: f64,
 ) -> Result<(), MakeError> {
+    sections_apart(path, plane, first, (drawn, hull, tips), zone, false)?
+        .map_err(MakeError::Refused)
+}
+
+/// [`clear_of_itself`]'s verdict as a value: `Ok(Err(MeetsItself))` for two parts of the
+/// path not proved apart, which the square plain route reads as its cue to sweep the path in
+/// halves and unite them (`ends::plain`, PF4127) rather than as a refusal. `square`: that
+/// route's reading (module `clear`, "Runs on" and "Sections across").
+///
+/// # Errors
+///
+/// A [`Defect`] when a piece's station does not place or a helix piece.
+pub(super) fn sections_apart(
+    path: &Path,
+    plane: &Frame,
+    first: &Station,
+    (drawn, hull, tips): (f64, &[Point3], &[Point3]),
+    zone: f64,
+    square: bool,
+) -> Result<Result<(), Refusal>, MakeError> {
     let n0 = plane.z().as_vec();
     let reach = hull
         .iter()
@@ -1779,20 +1799,32 @@ fn clear_of_itself(
     for (i, ((piece, f), station)) in joints.iter().zip(&stations).enumerate() {
         let next = joints.get(i + 1).map_or(1.0, |&(_, g)| g);
         let normal = station.turn.apply(n0);
+        let frame = square.then_some(station.turn);
         match *piece {
-            Piece::Line { from, to } => stretches.line((from, to), normal, 0.0, [*f, next], i),
+            Piece::Line { from, to } => {
+                stretches.line_framed((from, to), normal, 0.0, [*f, next], (i, frame));
+            }
             Piece::Arc {
                 centre,
                 axis,
                 start,
                 angle,
-            } => stretches.arc((centre, axis, start, angle), normal, 0.0, [*f, next], i),
+            } => stretches.arc_framed(
+                (centre, axis, start, angle),
+                normal,
+                0.0,
+                [*f, next],
+                (i, frame),
+            ),
             Piece::Helix { .. } => return Err(MakeError::Defect(Defect::Interval)),
         }
     }
-    stretches
-        .clear_of_itself(&sections, zone)
-        .map_err(MakeError::Refused)
+    Ok(if square {
+        let offsets: Vec<Vec3> = hull.iter().chain(tips).map(|&q| q - first.at).collect();
+        stretches.clear_where_it_comes_back(&sections, zone, &offsets)
+    } else {
+        stretches.clear_of_itself(&sections, zone)
+    })
 }
 
 /// The sign (`1` or `-1`) of the rate at which `piece` carries each of the `points` (the

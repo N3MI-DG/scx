@@ -24,7 +24,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{MassSpec, RelAccuracy, mass, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -684,6 +684,85 @@ fn a_corner_whose_ends_slope_is_rounded_as_its_pointed_twin() {
     }
 }
 
+#[test]
+fn a_corner_whose_top_rises_away_from_the_flat_is_rounded_as_its_pointed_twin() {
+    // row PF4140: the 10 x 10 x 5 block's corner cut back 0.3 (and once 0.1), its top cut by
+    // a plane rising away from the flat along both sides (and, once, its bottom too). Deleting
+    // the flat, the two sides meet at the sharp corner and the top and the bottom only far
+    // past it, beyond the sides' meet: both pairs close, and the one the spokes meet first
+    // is the corner (main refused `Ambiguous`). Rounds and equal chamfers build the pointed
+    // twin's body, Full clean
+    let top = (Point3::new(10.0, 10.0, 4.0), Vec3::new(0.15, 0.1, 1.0));
+    let bottom = (Point3::new(10.0, 10.0, 1.0), Vec3::new(-0.1, 0.2, -1.0));
+    let z_top = |x: f64, y: f64| 4.0 - 0.15 * (x - 10.0) - 0.1 * (y - 10.0);
+    for (c, size, both) in [
+        (0.3, [Size::Radius(mm(1.0)), Size::Radius(mm(1.0))], false),
+        (0.1, [Size::Radius(mm(1.0)), Size::Radius(mm(1.0))], false),
+        (0.3, [Size::Radius(mm(1.0)), Size::Radius(mm(1.5))], false),
+        (0.3, [Size::Radius(mm(1.0)), Size::Radius(mm(1.0))], true),
+        (
+            0.3,
+            [
+                Size::Chamfer(Chamfer::Equal(mm(1.0))),
+                Size::Chamfer(Chamfer::Equal(mm(1.0))),
+            ],
+            false,
+        ),
+    ] {
+        let label = format!("c {c} {size:?} both {both}");
+        let cut = |b: Brep| {
+            let b = cut_past(&b, top.0, top.1);
+            if both {
+                cut_past(&b, bottom.0, bottom.1)
+            } else {
+                b
+            }
+        };
+        let body = cut(corner_body(c));
+        let mid = |x: f64, y: f64| Point3::new(x, y, z_top(x, y) / 2.0 + 0.5);
+        let e1 = edge_at(&body, mid(10.0, 10.0 - c));
+        let e2 = edge_at(&body, mid(10.0 - c, 10.0));
+        let (asks, twin_size) = match size {
+            [Size::Chamfer(_), _] => (
+                vec![BlendAsk {
+                    edges: vec![e1, e2],
+                    size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+                    section: Section::Chord,
+                }],
+                // set back from the flat's own edges: c + d from the sharp corner
+                Size::Chamfer(Chamfer::Equal(mm(c + 1.0))),
+            ),
+            [Size::Radius(ra), Size::Radius(rb)] => (
+                one_each([e1, e2], size, Section::Circle),
+                Size::Radius(mm(ra.mm().max(rb.mm()))),
+            ),
+            _ => unreachable!(),
+        };
+        let got = run(&body, &asks).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        sound(&got.done.body);
+        assert!(!got.done.body.removed().is_empty(), "{label}");
+        let twin = cut(prism(
+            &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            5.0,
+        ));
+        let k = edge_at(&twin, Point3::new(10.0, 10.0, 2.0));
+        let section = match twin_size {
+            Size::Chamfer(_) => Section::Chord,
+            _ => Section::Circle,
+        };
+        let sharp = run(
+            &twin,
+            &[BlendAsk {
+                edges: vec![k],
+                size: twin_size,
+                section,
+            }],
+        )
+        .unwrap();
+        close(vol(&got.done.body), vol(&sharp.done.body));
+    }
+}
+
 /// The C-shaped plate of a spike under an arm: an arm 30 x 5 at `y` 25..30, joined at
 /// `x` 25..30 to the base `y` 0..`top - 6`, with a spike of apex angle `theta` rising from the
 /// base to a flat `w` wide at `y = top`, centred at `x` 12; 5 thick; the flat's two edges and
@@ -1154,6 +1233,152 @@ fn a_dome_whose_pole_stands_over_the_corner_answers_as_before() {
     // defect), so the read declines and the picks answer as on main, never a FlatCorner
     // defect (row PF4148)
     let body = domed(0.3, 20.0, None, [10.0, 10.0]);
+    let at = |x: f64, y: f64| edge_at(&body, Point3::new(x, y, 2.5));
+    let got = run(
+        &body,
+        &one_each(
+            [at(10.0, 9.7), at(9.7, 10.0)],
+            [Size::Radius(mm(1.0)), Size::Radius(mm(1.0))],
+            Section::Circle,
+        ),
+    );
+    assert!(
+        !matches!(got, Err(InsertError::FlatCorner { .. })),
+        "{got:?}"
+    );
+    assert!(got.as_ref().map_or(true, |g| !rounded(g)), "{got:?}");
+}
+
+/// The 10 x 10 corner block cut back 0.3, up to `z` 8, with a coin of radius `rho` and
+/// thickness `depth` behind the flat: a disk in the flat's plane, centred over the flat's
+/// middle at the top, run into the body. Merged with the flat, the disk's half above the top
+/// is the flat's top end, an arc bulging out across the edges past the strip between them.
+fn coined(rho: f64, depth: f64) -> Brep {
+    let doc = Document::default();
+    let column = prism(
+        &[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 9.7],
+            [9.7, 10.0],
+            [0.0, 10.0],
+        ],
+        8.0,
+    );
+    let inward = Vec3::new(-1.0, -1.0, 0.0) / 2.0_f64.sqrt();
+    let frame = Frame::new(
+        Point3::new(9.85, 9.85, 8.0),
+        inward,
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    // the sense that makes the disk a region (its volume the disk's)
+    let coin = [Sense::Forward, Sense::Reversed]
+        .into_iter()
+        .find_map(|sense| {
+            let segs = vec![
+                Segment::arc(p(0.0, 0.0), p(rho, 0.0), p(-rho, 0.0), sense),
+                Segment::arc(p(0.0, 0.0), p(-rho, 0.0), p(rho, 0.0), sense),
+            ];
+            let region = Region::new(segs, vec![], doc.resolution()).ok()?;
+            let m = made::extrude(&region, &frame, Span::new(mm(0.0), mm(depth)), &doc).ok()?;
+            let disk = core::f64::consts::PI * rho * rho * depth;
+            ((vol(&m.body) - disk).abs() <= 1e-9 * disk).then_some(m.body)
+        })
+        .unwrap();
+    boolean(&column, &coin, BooleanOp::Union)
+}
+
+#[test]
+fn a_flat_whose_curved_end_bulges_past_its_edges_answers_as_before() {
+    // row PF4237: a coin standing in the flat's plane over its top, so the flat's top end is
+    // an arc reaching across the edges past the strip between them. The read's bound (the
+    // width times the reach along the edges) and its sliver hold only a flat in the strip
+    // (rho 1: true area 6.11 against a bound of 3.8), so the read declines at the flat's span
+    // and the picks are answered as before, never a FlatCorner refusal (PF4148's tip took it
+    // and the deletion refused it by name, or failed on it at an acute corner)
+    for (rho, depth) in [(0.5, 0.5), (1.0, 0.5), (1.0, 3.0)] {
+        let body = coined(rho, depth);
+        let at = |x: f64, y: f64| edge_at(&body, Point3::new(x, y, 4.0));
+        let got = run(
+            &body,
+            &one_each(
+                [at(10.0, 9.7), at(9.7, 10.0)],
+                [Size::Radius(mm(1.0)), Size::Radius(mm(1.0))],
+                Section::Circle,
+            ),
+        );
+        assert!(
+            !matches!(got, Err(InsertError::FlatCorner { .. })),
+            "rho {rho} depth {depth}: {got:?}"
+        );
+        assert!(
+            got.as_ref().map_or(true, |g| !rounded(g)),
+            "rho {rho} depth {depth}: {got:?}"
+        );
+    }
+}
+
+/// The 10 x 10 corner block cut back 0.3, up to `z` 8, under a revolved dome (a procedural
+/// revolution of a Bezier profile, radius 20, height 6) whose pole stands at (10, 10, 5), over
+/// the corner.
+fn rev_domed() -> Brep {
+    let doc = Document::default();
+    let column = prism(
+        &[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 9.7],
+            [9.7, 10.0],
+            [0.0, 10.0],
+        ],
+        8.0,
+    );
+    let (a, b) = (20.0, 6.0);
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(a, 0.0)),
+        Segment::bezier(&[
+            p(a, 0.0),
+            p(a, 0.55 * b),
+            p(0.7 * a, b),
+            p(0.3 * a, b),
+            p(0.0, b),
+        ])
+        .unwrap(),
+        Segment::line(p(0.0, b), p(0.0, 0.0)),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    // the profile's y the axis, up
+    let frame = Frame::new(
+        Point3::new(10.0, 10.0, 5.0 - b),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let dome = scx_make::revolve(&region, &frame, scx_make::Turn::Full, &mut cx)
+        .unwrap()
+        .body;
+    boolean(&column, &dome, BooleanOp::Intersect)
+}
+
+#[test]
+fn a_revolved_dome_whose_pole_stands_over_the_corner_answers_as_before() {
+    // row PF4237: a procedural revolution's pole (its generator's end on the axis) over the
+    // virtual corner is a pole as a sphere's is (`Surface::pole_lines`): the deletion's face
+    // carried over the sliver would run through it, so the read declines and the picks
+    // answer as before, never a FlatCorner refusal or defect. Today the end-face read
+    // declines it first (a curved end face not read in closed form is taken as a trough), so
+    // this guards the class for when that read learns procedural faces
+    let body = rev_domed();
+    let top = body
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Procedural(_)))
+        .unwrap();
+    assert!(top.surface().pole_lines().iter().any(Option::is_some));
     let at = |x: f64, y: f64| edge_at(&body, Point3::new(x, y, 2.5));
     let got = run(
         &body,
