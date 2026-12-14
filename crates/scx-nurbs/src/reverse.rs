@@ -39,12 +39,36 @@ impl<const D: usize> NurbsCurve<D> {
     /// points are their quotients), which is why the curve is not rebuilt from its points.
     #[must_use]
     pub fn reflected(&self, negate: [bool; D]) -> Self {
-        let flip = |v: &[[f64; D]]| -> Vec<[f64; D]> {
+        self.coordinates_mapped(|c, k| if negate[k] { -c } else { c })
+    }
+
+    /// The curve with each coordinate `k` multiplied by `by[k]` (an axis-aligned scale, a
+    /// reflection where negative), on the same knots and weights: the image of the curve
+    /// under that linear map, as a NURBS curve is an affine combination of its points. The
+    /// control points and the homogeneous points are each multiplied as stored (as
+    /// [`NurbsCurve::reflected`] negates them), so each coefficient rounds at most once, and
+    /// not at all where `by[k]` is a signed power of two. `None` where a product is not finite
+    /// or `by[k]` is zero.
+    #[must_use]
+    pub fn scaled(&self, by: [f64; D]) -> Option<Self> {
+        if by.iter().any(|k| !k.is_finite() || *k == 0.0) {
+            return None;
+        }
+        let image = self.coordinates_mapped(|c, k| c * by[k]);
+        let finite = |v: &[[f64; D]]| v.iter().flatten().all(|c| c.is_finite());
+        (finite(image.points()) && image.weighted_points().is_none_or(finite)).then_some(image)
+    }
+
+    /// The curve with `f(c, k)` for each coordinate `c` of axis `k` of its control points and
+    /// homogeneous points, as stored (a rational curve's stored homogeneous points need not
+    /// be its control points times its weights to the bit), on the same knots and weights.
+    fn coordinates_mapped(&self, f: impl Fn(f64, usize) -> f64) -> Self {
+        let map = |v: &[[f64; D]]| -> Vec<[f64; D]> {
             v.iter()
                 .map(|x| {
                     let mut y = *x;
-                    for (c, _) in y.iter_mut().zip(negate).filter(|&(_, n)| n) {
-                        *c = -*c;
+                    for (k, c) in y.iter_mut().enumerate() {
+                        *c = f(*c, k);
                     }
                     y
                 })
@@ -53,8 +77,8 @@ impl<const D: usize> NurbsCurve<D> {
         let rational = self
             .weights()
             .zip(self.weighted_points())
-            .map(|(w, wp)| (w.to_vec(), flip(wp)));
-        Self::from_valid_parts(self.knot_vector().clone(), flip(self.points()), rational)
+            .map(|(w, wp)| (w.to_vec(), map(wp)));
+        Self::from_valid_parts(self.knot_vector().clone(), map(self.points()), rational)
     }
 }
 
@@ -166,5 +190,42 @@ mod tests {
             off > 0,
             "some stored w P differ from P * w: the case the test guards"
         );
+    }
+
+    /// Row PF4213: a scale maps every point of the curve by the scale, to one rounding of
+    /// each coefficient, and exactly (homogeneous points as stored) by a power of two; a zero
+    /// or overflowing scale is `None`.
+    #[test]
+    fn scaled_maps_every_point() {
+        for rational in [false, true] {
+            let c = curve(rational).insert_knot(0.41, 1).unwrap();
+            for by in [[3.0, 0.5, -1e3], [1e-3, 7.0, 1.0]] {
+                let s = c.scaled(by).unwrap();
+                assert_eq!(s.knot_vector(), c.knot_vector());
+                assert_eq!(s.weights(), c.weights());
+                let d = c.domain();
+                for i in 0..=100 {
+                    let t = d.min() + (d.max() - d.min()) * f64::from(i) / 100.0;
+                    let p = c.point(t, Approach::Above).unwrap();
+                    let q = s.point(t, Approach::Above).unwrap();
+                    for k in 0..3 {
+                        let want = by[k] * p[k];
+                        let tol = 1e-12 * by[k].abs();
+                        assert!((q[k] - want).abs() <= tol, "{rational} {by:?} {t}");
+                    }
+                }
+            }
+            let two = c.scaled([4.0, -0.5, 1.0]).unwrap();
+            for (a, b) in two.points().iter().zip(c.points()) {
+                assert_eq!(*a, [4.0 * b[0], -0.5 * b[1], b[2]]);
+            }
+            if let (Some(a), Some(b)) = (two.weighted_points(), c.weighted_points()) {
+                for (a, b) in a.iter().zip(b) {
+                    assert_eq!(*a, [4.0 * b[0], -0.5 * b[1], b[2]]);
+                }
+            }
+            assert!(c.scaled([0.0, 1.0, 1.0]).is_none());
+            assert!(c.scaled([1e308, 1.0, 1.0]).is_none());
+        }
     }
 }

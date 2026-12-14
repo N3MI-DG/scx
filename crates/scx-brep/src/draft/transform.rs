@@ -1058,13 +1058,14 @@ pub(super) fn use_image(
 ///   `(1, k)`): the angle coordinate keeps its angle, on the new surface's arcs, when its
 ///   scale is the ratio of the new period to the old to [`SIMILAR`] and it has no offset; the
 ///   other coordinate is mapped as a line's.
-/// - A NURBS pcurve under a map that keeps or negates each coordinate, with no offset (a
-///   NURBS face turned over, [`Draft::turn_over`](super::Draft::turn_over)): its control
-///   points negated, exactly.
+/// - A NURBS pcurve under a diagonal map with no offset (a cylinder's `(k, k)`, a cone's
+///   `(1, k)`, a plane's `(k, k)` under a similarity, a NURBS face turned over by
+///   [`Draft::turn_over`](super::Draft::turn_over)): its control points scaled, the image
+///   of the curve under the map (row PF4213).
 ///
 /// `None` for anything else (a parabola, whose parameter a scale stretches, so its edge is
-/// shifted; a NURBS pcurve under any other map; a map with a shear), which `pcurve_of`
-/// makes again.
+/// shifted; a NURBS pcurve under a map with an offset; a map with a shear), which
+/// `pcurve_of` makes again.
 fn mapped(curve: &Curve2, uv: &UvMap, domain: &UvDomain) -> Option<Curve2> {
     let [[p, q], [r, s]] = uv.matrix();
     if q != 0.0 || r != 0.0 {
@@ -1143,11 +1144,14 @@ fn mapped(curve: &Curve2, uv: &UvMap, domain: &UvDomain) -> Option<Curve2> {
             .ok()
             .map(Curve2::AngleWave)
         }
-        // A coordinate kept or negated (a face turned over, `Draft::turn_over`): the control
-        // points and a rational curve's stored homogeneous points are negated as they are, so
-        // the image is exact, bit for bit (row `PF3566`; `NurbsCurve::reflected`).
-        Curve2::Nurbs(n) if [p, s].iter().all(|x| x.abs() == 1.0) && [cu, cv] == [0.0; 2] => {
-            Some(Curve2::Nurbs(Arc::new(n.reflected([p < 0.0, s < 0.0]))))
+        // Each coordinate scaled (a cylinder's arc length and height, a cone's height, a
+        // plane's two under a similarity; row PF4213) or kept or negated (a face turned over,
+        // `Draft::turn_over`, row `PF3566`): the control points and a rational curve's stored
+        // homogeneous points are multiplied as they are (`NurbsCurve::scaled`), so the image
+        // is the old pcurve's to one rounding of each coefficient, and exact, bit for bit,
+        // where the scales are signed powers of two ([`exact_uv`]).
+        Curve2::Nurbs(n) if [cu, cv] == [0.0; 2] => {
+            n.scaled([p, s]).map(Arc::new).map(Curve2::Nurbs)
         }
         _ => None,
     }
