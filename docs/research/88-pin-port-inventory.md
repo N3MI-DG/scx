@@ -117800,3 +117800,70 @@ none. pin-shape: none. solidcore bugs: none new.
 The load-only run also fell 0.3% (175.99G to 175.46G), from the surface memo's hash. The gear union is now 1.28x the pin (1.66x before). The rest of its ef cost is the partition itself: the same pieces and proofs, each cheaper; gear-ef-1's `side_cuts` measured 129.38G (-35%) by cutting fewer pieces, which the ruling leaves for a route that keeps the answers.
 
 - sampled: none (no new site). solidcore bugs: none. pin-shape: none. retries: none (a memo hit is the value already asked; a held lock asks afresh, the same value). slow-downs: none measured; each miss adds a hash and an insert (on the union 0.46M misses against 1.68M hits).
+
+## PF4171 as built (12-06, area-pole-defect-1): a ball's radial order beside its pole is read from the ball
+
+A weld's circle that passes a ball's pole a little past the zone (the pole 1.03e-5 to 1.3e-5
+off the circle, the resolution 1e-5) is cut at its point nearest the pole (`pole_points`), so
+the use's first piece lifts within a few zones of the pole and its box in space holds the
+ball's axis. Its exact chart pcurve's enclosure over such a piece has an unbounded `u` (the
+angle is not enclosed about the axis). The radial-order certificate (scx-check `radial.rs`)
+read the face normal only from a uv box, so it read none there, halved the piece
+`MAX_MISSES` times (still holding the axis at 1/128 of a turn) and left the edge undecided:
+`RadialOrder ... Enclosure`. The union was built, one solid, but the full check was not clean.
+On main that was every ball on a block in the review grid with the pole 9e-6 or more beside the
+block's weld (R 0.5, 5 and 20, every frame, psi 0.7 and pi+0.05), and two balls (R 5 and 20)
+with the second ball's pole beside the circle (psi pi+0.05) in the tilted and far frames: 892
+lines.
+
+Fix: `leg_normal` reads a sphere's normal without a uv box where the piece's `u` is unbounded
+(`ball_normal_about_axis`): the surface's box `B` over the use's `v` band at every `u` holds
+every point the piece lifts to, and the ball's normal at a point `p` is `sense (p - o) / r`, so
+`sense (B - o)` holds a positive multiple of `S_u x S_v` at each of them (and its limit at the
+pole). The order reads only the leavings' directions against a margin scaled by their lengths,
+so a positive multiple serves. Proved, not sampled: the box is a rounded-outward enclosure.
+Other surfaces, and spheres whose piece has a bounded `u`, read as before.
+
+Census (the review probe: balls and ball on block at R 0.5, 5, 20; overlaps 1e-9, 1e-6, 5e-6;
+the pole 0 to 1.2e-5 beside the circle; psi 0, 0.7, pi+0.05; both orders; frames up, tilt,
+far, far2, vfar; 38,610 lines), 892 lines move from built undecided to built clean; the lens family at R 0.5, 5 and 20
+(5,904 lines), 232 move the same way. None worse, no other outcome changed. thin_lens, lens_near_pole,
+pole_ball_union, pole_on_rims, dipped_ball, close_balls, the scx-check radial tests, the
+booleans difftest and t_rig: unchanged.
+
+Not fixed here: R 0.5 two balls (the second's axis a quarter turn, psi pi+0.05) with the pole
+1.03e-5 to 1.3e-5 off the circle still end `Defect(Build)` (56 lines over the five frames, as
+on main). The cause is the use's end at the circle's point nearest the pole, which lies within
+the body check's pole reach (two zones, `least_pole_reach`) of the pole, so the check asks that
+the pcurve hold its `u` near that end (`DogLeg`). The exact chart form turns its `u` there; the
+fit that holds it (PF3997) cannot, because the circle runs up to about 1.7e-5 off the pole's
+meridian plane inside that reach, past the fit's tolerance (worst 1.067e-5 against 1.0e-5 at
+R 0.5, and the end 1.0023e-5 off the axis past the `CLOSE` limit 8.75e-6). At R 5 and 20 the
+same geometry passes only because the check's samples and probes fall outside the reach
+there. Not cutting the circle there is refused by name (`SectionBesidePole`, every such line);
+cutting it at the pole's vertex instead takes the arc past the fit's tolerance. Each remaining
+answer (hold the two balls at the touch, a wider recorded bound on the use, or a check rule
+that reads `DogLeg` by the lift's travel, not the end's distance) changes a rule shared with
+other cases and needs a ruling: filed for the coordinator.
+
+Cost (instructions:u, best of 3, one pinned core; scx: the union, its volume where named and
+the full check, test-profile binary; the pin: union and `check(All)`, release):
+
+| case | scx main | scx tip | pin 22ba5d37ce |
+|---|---|---|---|
+| block R 5, o 1e-9, s 9e-6, psi 0.7, up | 275.9M (undecided) | 289.7M (clean) | 1.46G (valid) |
+| block R 0.5, o 5e-6, s 1.2e-5, psi 0.7, vfar | 230.3M (undecided) | 366.3M (clean) | 1.61G (valid) |
+| balls R 5, o 1e-6, s 9e-6, psi pi+0.05, vfar, volume too | 39.37G (undecided) | 39.72G (clean) | 2.97G (valid) |
+| balls R 5, same, up (clean on both, the arm not taken) | 1.3204G | 1.3204G | |
+
+The added work is the order decided where main gave up: one surface box per piece whose `u` is
+unbounded, and the order's usual pieces after it. A use whose `u` is bounded costs nothing more.
+
+Tests:
+- New: scx-check `radial::tests::a_balls_normal_about_its_axis_holds_the_normal_of_the_band`
+  (the box holds the ball's normal over bands at both poles and the equator, both senses, a far
+  frame).
+- New: scx-boolean `thin_lens::a_weld_passing_a_pole_just_past_the_zone_has_its_radial_order_decided`
+  (two balls R 5 and 20, a ball on a block R 0.5 and 5, near and vfar frames, both orders: one
+  clean solid). Its cases are undecided on main (the census lines).
+- No test removed.

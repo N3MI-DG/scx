@@ -1040,12 +1040,55 @@ const fn open(a: f64, b: f64, why: Why) -> Verdict {
 /// may poke past it by its rounding, where a bounded surface has no normal.
 fn leg_normal(leg: &Leg<'_>, a: f64, b: f64) -> Option<Vec3<Ivl>> {
     let uv = leg.pc.enclose_over(a, b);
+    if let Surface::Sphere(sphere) = leg.surface
+        && !(uv.x.lo.is_finite() && uv.x.hi.is_finite())
+    {
+        return ball_normal_about_axis(leg.surface, sphere, uv.y);
+    }
     let bx = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi)?;
     let bx = one_period(leg.surface, bx);
     if leg.stalled {
         return leg.surface.stalled_normal_over(bx);
     }
     leg.surface.normal_over(bx)
+}
+
+/// A ball's normal over a piece of a use whose uv box has no bound on `u` ([`leg_normal`]):
+/// the piece's box in space holds the ball's axis, so the chart's angle is not enclosed
+/// there, and no uv box gives a normal however often the piece is halved until the box
+/// clears the axis (PF4171: a weld's circle cut 1e-5 beside a ball's pole, its first
+/// piece `1 / 128` of a turn, about 3e-4 long, still holding the axis when the halvings
+/// [`MAX_MISSES`] allows ran out: `Why::Enclosure`). Every `u` is taken over the use's `v`
+/// box (cut to the domain, [`one_period`]): the surface's box `B` over that holds every
+/// point the use lifts to over the piece. The ball's normal at a point `p` of it, as
+/// [`scx_surface::Sphere::normal`] gives it, is `sense (p - o) / r`, so `sense (B - o)`
+/// holds a positive multiple of `S_u x S_v` at each of those points (`r cos(lat)` times
+/// it, the latitude's cosine not negative on the domain) and, at a pole, where `S_u x S_v`
+/// vanishes, that direction's limit. The order reads only the leavings' directions (`S`
+/// and `C` against a margin scaled by their lengths), so a positive multiple serves.
+// perf: one surface box over the use's v band, only on a piece whose u box is unbounded,
+// where no normal was read at all before.
+fn ball_normal_about_axis(
+    surface: &Surface,
+    sphere: &scx_surface::Sphere,
+    v: Ivl,
+) -> Option<Vec3<Ivl>> {
+    let scx_num::domain::ParamDomain::Periodic { period, base, .. } = surface.domain().u else {
+        return None;
+    };
+    let bx = one_period(
+        surface,
+        Extent2d::from_bounds(base, v.lo, base + period, v.hi)?,
+    );
+    let b = surface.box_over(bx)?;
+    let o = sphere.frame().origin();
+    let sense = Ivl::from(sphere.sense().sign());
+    let from_centre = |lo: f64, hi: f64, c: f64| (Ivl::new(lo, hi) - Ivl::from(c)) * sense;
+    Some(Vec3::new(
+        from_centre(b.x_min(), b.x_max(), o.x),
+        from_centre(b.y_min(), b.y_max(), o.y),
+        from_centre(b.z_min(), b.z_max(), o.z),
+    ))
 }
 
 /// Whether `leg`'s face normal `N = S_u x S_v` is continuous over its use's uv box over
@@ -1296,7 +1339,51 @@ mod tests {
     use scx_testkit::bodies::{Kind, generate};
 
     use super::kinked::{self, Cfg};
-    use super::{Edgewise, bends, kinks, smooth_normal};
+    use super::{Edgewise, ball_normal_about_axis, bends, kinks, smooth_normal};
+
+    /// PF4171: the ball's normal box over a band of latitude about a pole
+    /// ([`ball_normal_about_axis`]) holds `sense (p - o)` at every point of the band, the
+    /// direction of the ball's unit normal there ([`scx_surface::Sphere::normal`]), poles
+    /// included, in a far frame and both senses.
+    #[test]
+    fn a_balls_normal_about_its_axis_holds_the_normal_of_the_band() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_num::vector2d::Point2;
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_surface::{Sphere, Surface};
+        let z = Vec3::new(0.3, -0.5, 0.81);
+        let z = z * (1.0 / z.length());
+        let x = Vec3::new(0.0, 0.0, 1.0).cross(z);
+        let x = x * (1.0 / x.length());
+        let o = Point3::new(731.3, -412.7, 255.9);
+        let frame = Frame::new(o, z, x).unwrap();
+        let r = 0.5;
+        let mut asked = 0;
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let sphere = Sphere::new(frame, Length::from_mm(r), sense).unwrap();
+            let surface = Surface::Sphere(sphere);
+            for (lo, hi) in [(0.999, 1.0), (0.0, 4e-5), (0.4, 0.6)] {
+                let b = ball_normal_about_axis(&surface, &sphere, Ivl::new(lo, hi)).unwrap();
+                for i in 0..=16 {
+                    for j in 0..=8 {
+                        let uv =
+                            Point2::new(f64::from(i) / 16.0, lo + (hi - lo) * f64::from(j) / 8.0);
+                        let n = sphere.normal(uv).as_vec() * r;
+                        let slack = 1e-9;
+                        for (c, w) in [(b.x, n.x), (b.y, n.y), (b.z, n.z)] {
+                            assert!(
+                                c.lo - slack <= w && w <= c.hi + slack,
+                                "{sense:?} band [{lo}, {hi}] at {uv:?}: {w} not in {c:?}"
+                            );
+                        }
+                        asked += 1;
+                    }
+                }
+            }
+        }
+        assert!(asked > 100, "{asked}");
+    }
 
     /// `S` of pair `k` at the one parameter `s`.
     fn sine_at(w: &Edgewise<'_>, k: usize, s: f64) -> Ivl {
