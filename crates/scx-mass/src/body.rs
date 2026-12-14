@@ -265,7 +265,8 @@ pub fn mass(
 }
 
 /// The most the operations that made `body` may have moved its volume by leaving out
-/// features thinner than the resolution: the sum of the recorded bounds (PF2791).
+/// features thinner than the resolution: the sum of the recorded bounds (PF2791). A flat a
+/// round took whole (`Removal::Rounded`) records bound 0, so it adds nothing.
 fn removed_bound(body: &Brep) -> f64 {
     let mut sum = Sum::default();
     for r in body.removed() {

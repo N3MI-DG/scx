@@ -398,7 +398,7 @@ fn with_removed(base: &Brep) -> Brep {
         (Removal::Opened, 16.0, 1.6e-4),
         (Removal::Closed, 25.000_000_000_000_004, 2.5e-4),
         (Removal::Collapsed, 0.0, 3.0e-9),
-        (Removal::Rounded, 0.75, 2.5e-8),
+        (Removal::Rounded, 0.75, 0.0),
         (Removal::Opened, 0.5, -0.0),
     ] {
         d.note_removed(Removed { how, area, bound });
@@ -421,7 +421,7 @@ fn removed_features_round_trip_in_order() {
         assert!(
             text.ends_with(
                 "\n5\nopened 16 0.00016\nclosed 25.000000000000004 0.00025\n\
-                 collapsed 0 0.000000003\nrounded 0.75 0.000000025\nopened 0.5 -0\n"
+                 collapsed 0 0.000000003\nrounded 0.75 0\nopened 0.5 -0\n"
             ),
             "{text}"
         );

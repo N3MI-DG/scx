@@ -112035,3 +112035,97 @@ more draft finish for the record ahead of the blend) is cheaper than main's refu
 read on every other blend is a loop over the asked edges' faces (+0.03%, noise).
 sampled: none. pin-shape: none (nothing ported). solidcore bugs: none (the pin refuses the
 case, BlendFailed; no wrong body).
+
+## PF3962 fix round 1 as built (12-06, area-corner-round-1-fix): exact record, feet on the sides
+
+Review (corner-round-review-1) and the 12-14 ruling, amended: the corner route fires only where
+the round's feet lie on the side faces themselves, and a `Rounded` removal is exact.
+
+- **Bound 0.** `Removal::Rounded` records the flat's area and bound 0: the sliver the deletion
+  adds is taken whole by the round, so the volume stands nowhere off the exact one, and
+  `Mass::removed` is not widened (it was by `w x depth / 2 x length` before). The sliver's
+  size is not kept: it is not a bound, and a new field would be a second format change. The
+  docs of `Removal`, `Removed`, `Brep::removed` and `Mass::removed` now cover `Rounded`.
+- **Format 16.** scx-record `FORMAT_VERSION` 15 -> 16, its history line naming tag 3
+  `rounded`; the layout is unchanged. The cache key follows it (`scx_epoch::KEY.format` is
+  `scx_record::FORMAT_VERSION`, tested by `the_key_is_the_format_and_the_epoch`).
+- **Feet on the sides** (`flat_corner::feet_on`). The round's feet, `x + r n_A` and `x + r n_B`
+  for its axis `x` (`r cot(θ/2)` from the virtual corner), each with the strip of its side
+  face between the picked edge and the foot line, over the edge's length: no other edge of
+  the face may enter the strip (each a line, clipped against the strip shrunk by the
+  resolution; a curved edge declines the route), and a foot on the corner's side of the edge
+  is off the face. Closed form, decided before the flat is deleted, no new constant. Also
+  `A` and `B` may share no edge before the deletion (else the corner would not be one edge).
+- **Rib 10 and 30 degrees build** (the coordinator's reply 12-14, option (a)): their feet do
+  lie on the walls (10 degrees: 5.67 from the virtual corner, wall 1.44..6.52 from it), and
+  they are the same class as the built wedge cases (the 30 degree wedge at f 0.97 has its
+  corner 1.39 past the flat, the 10 degree rib 1.42); their result is the pointed rib's own R1
+  round, equal to the sharp control (test). The 1 degree rib (feet 57 mm down) and the big
+  rounds (R4 on a 2.9 side, R12 on a 9.9 side) decline the route and refuse `Interacts` as base.
+- **Cause.** No single edge between the sides after the deletion is now
+  `InsertError::FlatCornerNoEdge { face, sides }` (Unsupported), not `FlatCorner { NoFace }`.
+
+Probe (the review probe), base = main 946919486b, first round = 7da75bdea5, and this tip:
+
+| case | base (main) | first round (7da75bdea5) | this tip |
+| --- | --- | --- | --- |
+| ang30 f0.02 w0.0153 | Interacts | built (corner) 237.884731 | built (corner) 237.884731 |
+| ang30 f0.5 w0.3837 | Interacts | built (corner) 237.884731 | built (corner) 237.884731 |
+| ang30 f0.97 w0.7443 | Interacts | built (corner) 237.884731 | built (corner) 237.884731 |
+| ang30 f1.03 w0.7903 | TooLarge | TooLarge | TooLarge |
+| ang45 f0.02 w0.0134 | Interacts | built (corner) 347.372809 | built (corner) 347.372809 |
+| ang45 f0.5 w0.3341 | Interacts | built (corner) 347.372809 | built (corner) 347.372809 |
+| ang45 f0.97 w0.6481 | Interacts | built (corner) 347.372809 | built (corner) 347.372809 |
+| ang45 f1.03 w0.6882 | TooLarge | TooLarge | TooLarge |
+| ang60 f0.02 w0.0115 | Interacts | built (corner) 429.588436 | built (corner) 429.588436 |
+| ang60 f0.5 w0.2887 | Interacts | built (corner) 429.588436 | built (corner) 429.588436 |
+| ang60 f0.97 w0.5600 | Interacts | built (corner) 429.588436 | built (corner) 429.588436 |
+| ang60 f1.03 w0.5947 | TooLarge | TooLarge | TooLarge |
+| ang90 f0.02 w0.0083 | Interacts | built (corner) 498.926991 | built (corner) 498.926991 |
+| ang90 f0.5 w0.2071 | Interacts | built (corner) 498.926991 | built (corner) 498.926991 |
+| ang90 f0.97 w0.4018 | Interacts | built (corner) 498.926991 | built (corner) 498.926991 |
+| ang90 f1.03 w0.4266 | TooLarge | TooLarge | TooLarge |
+| ang120 f0.02 w0.0054 | Interacts | built (corner) 432.743944 | built (corner) 432.743944 |
+| ang120 f0.5 w0.1340 | Interacts | built (corner) 432.743944 | built (corner) 432.743944 |
+| ang120 f0.97 w0.2599 | Interacts | built (corner) 432.743944 | built (corner) 432.743944 |
+| ang120 f1.03 w0.2760 | TooLarge | TooLarge | TooLarge |
+| ang150 f0.02 w0.0026 | Interacts | built (corner) 249.969251 | built (corner) 249.969251 |
+| ang150 f0.5 w0.0658 | Interacts | built (corner) 249.969251 | built (corner) 249.969251 |
+| ang150 f0.97 w0.1277 | Interacts | built (corner) 249.969251 | built (corner) 249.969251 |
+| ang150 f1.03 w0.1356 | TooLarge | TooLarge | TooLarge |
+| asym c1 0.02 c2 0.2 | Interacts | Interacts | Interacts |
+| asym c1 0.001 c2 0.25 | Interacts | Interacts | Interacts |
+| asym c1 0.05 c2 0.4 | Interacts | Interacts | Interacts |
+| concave flat | Interacts | Interacts | Interacts |
+| flat with a collinear vertex | Rollover | Rollover | Rollover |
+| two facets, three edges | Interacts | built (corner) 498.926991 | Interacts |
+| moved turned | Interacts | built (corner) 498.926991 | built (corner) 498.926991 |
+| rib top 0.5 draft 1 r 1 | Interacts | Blocked (flat deleted) | Interacts |
+| rib top 0.5 draft 0 r 1 | Interacts | Interacts | Interacts |
+| rib top 0.5 draft 10 r 1 | Interacts | built (corner) 514.938056 | built (corner) 514.938056 |
+| rib top 0.2 draft 30 r 1 | Interacts | built (corner) 573.831120 | built (corner) 573.831120 |
+| rib top 0.5 draft 1 r 0.3 | TooLarge | TooLarge | TooLarge |
+| big r 4 depth 3 | Interacts | built (corner) 133.042185 | Interacts |
+| big r 12 depth 10 | Interacts | built (corner) 346.602465 | Interacts |
+| two flat corners | Interacts | built (corner) 497.853982 | built (corner) 497.853982 |
+| flat corner + top edge of A | Interacts | built (corner) 496.876843 | built (corner) 496.876843 |
+| thin plate h 0.5 | Interacts | built (corner) 49.892699 | built (corner) 49.892699 |
+| CTRL sharp big r 4 depth 3 | built 133.042185 |  | built 133.042185 |
+| CTRL sharp big r 12 depth 10 | built 346.602465 |  | built 346.602465 |
+| CTRL pointed rib draft 10 | built 514.938056 |  | built 514.938056 |
+| CTRL pointed rib draft 30 | built 573.831120 |  | built 573.831120 |
+
+The two-facet corner (three edges asked, two narrow flats) built exactly in the first round and
+now answers as base: each flat's far side is the other narrow flat, and the round's foot lies past it,
+so the feet rule declines it (an owner question if wanted: a polygonal corner of several flats).
+
+Tests added (scx-blend tests/corner_flat.rs):
+`a_rib_whose_walls_meet_within_reach_is_rounded_as_its_pointed_twin` (10 and 30 degrees, volume
+equals the sharp control's), `a_rib_whose_walls_meet_past_the_body_answers_as_before` (1 degree,
+Interacts), `a_round_whose_feet_pass_the_side_faces_answers_as_before` (R4 on a 2.9 side,
+Interacts); `a_flat_narrower_than_both_bands_is_one_corner_at_any_width` now asserts bound 0 and
+`Mass::removed` 0. scx-record tests/body.rs: the `rounded` record carries bound 0. Removed: none.
+
+retries: none. slow-downs: the feet read adds one pass over the two side faces' edges, only
+where the earlier closed-form reads already took the route (not measured: no case leaves the
+route's cost class). sampled: none. pin-shape: none. solidcore bugs: none.

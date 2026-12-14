@@ -822,6 +822,14 @@ pub enum InsertError {
         /// Why.
         cause: scx_local::LocalError,
     },
+    /// The narrow flat whose two asked edges are one corner (row `PF3962`) was deleted, but
+    /// its two side faces do not meet in one edge after it, so there is no corner to round.
+    FlatCornerNoEdge {
+        /// The flat.
+        face: FaceId,
+        /// Its two side faces, `A` and `B`.
+        sides: [FaceId; 2],
+    },
     /// The draft does not finish.
     Finish(Box<FinishCause>),
     /// An id table is full.
@@ -960,7 +968,9 @@ impl InsertError {
                             | crate::mixed::ThreeTwoStep::SplitAcrossPasses { .. },
                     }),
                 ..
-            } => ErrorKind::Unsupported,
+            }
+            // the flat corner deleted, but its sides not meeting in one edge (row PF3962)
+            | Self::FlatCornerNoEdge { .. } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),
@@ -1008,6 +1018,7 @@ impl InsertError {
             Self::Flatten { .. } => "blend_flatten",
             Self::Fans { .. } => "blend_fans",
             Self::FlatCorner { .. } => "blend_flat_corner",
+            Self::FlatCornerNoEdge { .. } => "blend_flat_corner_no_edge",
             Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::SeamAcross { .. } => "blend_seam_across",
             Self::Touching { .. } => "blend_touching_faces",
@@ -1255,6 +1266,10 @@ impl fmt::Display for InsertError {
             Self::FlatCorner { cause, .. } => write!(
                 f,
                 "the narrow flat whose two asked edges are one corner was not deleted: {cause} (row PF3962)"
+            ),
+            Self::FlatCornerNoEdge { .. } => write!(
+                f,
+                "the narrow flat whose two asked edges are one corner was deleted, but its two side faces do not meet in one edge (row PF3962)"
             ),
             Self::SeamAcross { cause, .. } => write!(
                 f,
@@ -2380,10 +2395,10 @@ fn flat_corner(
         .finish(cx.doc)
         .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
     let Some(corner) = crate::flat_corner::corner_edge(&healed, found.sides) else {
-        return Err(crate::flat_corner::deleted(
-            found.flat,
-            scx_local::LocalError::Refused(scx_local::LocalRefusal::NoFace(found.flat)),
-        ));
+        return Err(InsertError::FlatCornerNoEdge {
+            face: found.flat,
+            sides: found.sides,
+        });
     };
     let (on, places) = crate::flat_corner::asks_on(asks, found.edges, corner);
     let Blended {

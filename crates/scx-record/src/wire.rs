@@ -58,7 +58,10 @@ use crate::tag::{SlotKind, Tag};
 ///   (`Brep::removed`, row PF2820): after the vertex table, a list of each one's way out
 ///   (`removal`), area and volume bound. The first version whose body layout differs: an
 ///   earlier body has no list and reads with none (it left nothing out that it recorded).
-pub const FORMAT_VERSION: u16 = 15;
+/// - 16: adds the removal tag 3, `rounded` (row PF3962: a narrow flat a round asked across
+///   it took whole, `Removal::Rounded`). Earlier versions wrote none (no such removal
+///   existed), so their layout is the same.
+pub const FORMAT_VERSION: u16 = 16;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

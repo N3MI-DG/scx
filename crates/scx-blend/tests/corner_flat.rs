@@ -13,10 +13,10 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_mass::{RelAccuracy, volume};
+use scx_mass::{MassSpec, RelAccuracy, mass, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -83,7 +83,7 @@ fn corner_body(w: f64) -> Brep {
     )
 }
 
-fn run(body: &Brep, asks: &[BlendAsk]) -> Result<scx_blend::Blended, scx_blend::InsertError> {
+fn run(body: &Brep, asks: &[BlendAsk]) -> Result<scx_blend::Blended, InsertError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -139,9 +139,19 @@ fn a_flat_narrower_than_both_bands_is_one_corner_at_any_width() {
         assert!(rounded(&got));
         let removed = got.done.body.removed();
         let [r] = removed else { panic!("{removed:?}") };
-        // the flat's area, and the sliver behind it (c^2 / 2 x 5) as the bound
+        // the flat's area, and bound 0: the result is exact, so the mass is not widened
         close(r.area, 5.0 * c * 2.0_f64.sqrt());
-        close(r.bound, 5.0 * c * c / 2.0);
+        assert!(r.bound.abs() <= 0.0, "{r:?}");
+        let (mut s, mut budget) = (Scratch::new(), Budget::unlimited());
+        let m = mass(
+            &got.done.body,
+            &MassSpec::new(RelAccuracy::new(1e-12).unwrap()),
+            &mut s,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(m.removed.abs() <= 0.0, "{}", m.removed);
     }
     // cut back 0.3, the flat 0.42 is wider than the bands: two rounds, answered as before
     let body = corner_body(0.3);
@@ -157,7 +167,7 @@ fn a_flat_narrower_than_both_bands_is_one_corner_at_any_width() {
     );
     assert!(
         got.as_ref()
-            .is_err_and(|e| matches!(e, scx_blend::InsertError::TooLarge { .. })),
+            .is_err_and(|e| matches!(e, InsertError::TooLarge { .. })),
         "{got:?}"
     );
 }
@@ -260,4 +270,115 @@ fn unequal_radii_and_chamfers_on_a_narrow_flat_are_not_one_corner() {
     ] {
         assert!(got.as_ref().is_err() || !rounded(got.as_ref().unwrap()));
     }
+}
+
+/// A rib 5 tall on a 20 x 5 base, its walls drafted `draft` degrees each and its top `top`
+/// wide, and its two top edges.
+fn rib(top: f64, draft: f64) -> (Brep, [EdgeId; 2]) {
+    let t = scx_num::fmath::tan(draft.to_radians());
+    let (half_top, half_bot) = (top / 2.0, top / 2.0 + 5.0 * t);
+    let body = prism(
+        &[
+            [-10.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 5.0],
+            [half_bot, 5.0],
+            [half_top, 10.0],
+            [-half_top, 10.0],
+            [-half_bot, 5.0],
+            [-10.0, 5.0],
+        ],
+        5.0,
+    );
+    let e1 = edge_at(&body, Point3::new(half_top, 10.0, 2.5));
+    let e2 = edge_at(&body, Point3::new(-half_top, 10.0, 2.5));
+    (body, [e1, e2])
+}
+
+fn r1(edges: Vec<EdgeId>) -> [BlendAsk; 1] {
+    [BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }]
+}
+
+fn interacts(got: &Result<scx_blend::Blended, InsertError>) -> bool {
+    matches!(
+        got,
+        Err(InsertError::Unrolled {
+            why: RollWhy::Interacts { .. },
+            ..
+        })
+    )
+}
+
+#[test]
+fn a_rib_whose_walls_meet_within_reach_is_rounded_as_its_pointed_twin() {
+    // row PF3962 (12-14): a 0.5 top on walls drafted 10 or 30 degrees; the walls meet 1.42 or
+    // 0.43 above the top and the round's feet (r cot(draft) down from there) lie on the walls,
+    // so the top is one corner with them: the result is the pointed rib's own R1 round
+    for draft in [10.0_f64, 30.0] {
+        let (body, [e1, e2]) = rib(0.5, draft);
+        let got = run(&body, &r1(vec![e1, e2])).unwrap();
+        sound(&got.done.body);
+        assert!(rounded(&got));
+        // the pointed twin, its apex rounded directly
+        let t = scx_num::fmath::tan(draft.to_radians());
+        let (half_bot, apex) = (0.25 + 5.0 * t, 10.0 + 0.25 / t);
+        let sharp = prism(
+            &[
+                [-10.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 5.0],
+                [half_bot, 5.0],
+                [0.0, apex],
+                [-half_bot, 5.0],
+                [-10.0, 5.0],
+            ],
+            5.0,
+        );
+        let e = edge_at(&sharp, Point3::new(0.0, apex, 2.5));
+        let twin = run(&sharp, &r1(vec![e])).unwrap();
+        close(vol(&got.done.body), vol(&twin.done.body));
+    }
+}
+
+#[test]
+fn a_rib_whose_walls_meet_past_the_body_answers_as_before() {
+    // row PF3962 (12-14): walls drafted 1 degree meet 14.3 above the 0.5 top, and the round's
+    // feet would lie 57 mm down them, past the walls: not one corner. The rounds answer as
+    // before (Interacts), the top not deleted first
+    let (body, [e1, e2]) = rib(0.5, 1.0);
+    let got = run(&body, &r1(vec![e1, e2]));
+    assert!(interacts(&got), "{got:?}");
+}
+
+#[test]
+fn a_round_whose_feet_pass_the_side_faces_answers_as_before() {
+    // row PF3962 (12-14): a 10 x 3 x 5 block, its corner at (10, 3) broken by a 0.1 flat,
+    // both flat edges asked R4: the round's feet lie 4 from the corner, past the 2.9 side
+    // face: not one corner, answered as before (Interacts)
+    let c = 0.1;
+    let body = prism(
+        &[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 3.0 - c],
+            [10.0 - c, 3.0],
+            [0.0, 3.0],
+        ],
+        5.0,
+    );
+    let e1 = edge_at(&body, Point3::new(10.0, 3.0 - c, 2.5));
+    let e2 = edge_at(&body, Point3::new(10.0 - c, 3.0, 2.5));
+    let got = run(
+        &body,
+        &[BlendAsk {
+            edges: vec![e1, e2],
+            size: Size::Radius(mm(4.0)),
+            section: Section::Circle,
+        }],
+    );
+    assert!(interacts(&got), "{got:?}");
 }

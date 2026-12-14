@@ -185,8 +185,10 @@ impl Brep {
         Finished::look(self.at().region(RegionId::OUTSIDE))
     }
 
-    /// The features thinner than the resolution that the operations making this body left
-    /// out (12-10 sub-resolution ruling (a), (d)), each with its area and the bound it puts
+    /// The features the operations making this body left out: those thinner than the
+    /// resolution (12-10 sub-resolution ruling (a), (d)), and a narrow flat a round asked
+    /// across it took whole ([`Removal::Rounded`](crate::op::Removal::Rounded), bound 0: its
+    /// result is exact). Each with its area and the bound it puts
     /// on how far the body's volume may stand from the exact one ([`Removed`]), in the order
     /// they were left out. A body made from a draft of another carries that body's list on
     /// (an operation's result answers for every feature left out on its way). An operation
@@ -195,7 +197,7 @@ impl Brep {
     /// Boolean's, the intersection's wire, the section, the stitch, the sew. A body read only
     /// as a reference (a split's, trim's or imprint's tool, a squeeze's or a narrowing's other
     /// operand, a law strip's stop) is not carried: its features are not in the result. Empty for a body nothing was left out
-    /// of. Saved and reloaded with the body (`scx-record`, format 15).
+    /// of. Saved and reloaded with the body (`scx-record`, format 15; `Rounded` from 16).
     ///
     /// [`Draft::carry_removed`]: crate::Draft::carry_removed
     #[must_use]

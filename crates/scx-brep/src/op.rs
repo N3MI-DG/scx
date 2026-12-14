@@ -1191,7 +1191,8 @@ pub enum Undrafted {
     WallFolds,
 }
 
-/// How a feature thinner than the resolution left a result ([`Removed`]).
+/// How a feature left a result ([`Removed`]): thinner than the resolution (every way but
+/// [`Removal::Rounded`]), or taken whole by a round asked across it ([`Removal::Rounded`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Removal {
@@ -1210,15 +1211,14 @@ pub enum Removal {
     Collapsed,
     /// A narrow flat between two picked edges that are one corner, taken whole by the one
     /// round asked across that corner (a blend's row `PF3962`): the faces either side of it
-    /// meet in the round. Not thinner than the resolution: the round takes it. The record's
-    /// bound is the material between the flat and the corner its neighbours meet at, which
-    /// the round takes with the rest.
+    /// meet in the round. Not thinner than the resolution: the round takes it, and the
+    /// result is exact, so the record's bound is 0 (it widens no [`Removed::bound`] sum).
     Rounded,
 }
 
-/// A feature an operation left out as thinner than the resolution ([`Brep::removed`]): how,
-/// over how much area, and how far that may have moved the body's volume from the exact
-/// one.
+/// A feature an operation left out ([`Brep::removed`]): as thinner than the resolution, or
+/// taken whole by a round ([`Removal::Rounded`]); how, over how much area, and how far that
+/// may have moved the body's volume from the exact one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Removed {
     /// How it was left out.
@@ -1227,7 +1227,8 @@ pub struct Removed {
     pub area: f64,
     /// An upper bound on the volume it held or left (mm³): its area times the most its
     /// sides stood apart, at most the resolution (`area x resolution`, the ruling's (d)),
-    /// more only where a collapse's edges reached further.
+    /// more only where a collapse's edges reached further. 0 for [`Removal::Rounded`], whose
+    /// result is exact.
     pub bound: f64,
 }
 

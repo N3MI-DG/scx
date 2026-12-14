@@ -18,7 +18,14 @@
 //! on it (`w < r tan(α/2)` at each, `α` the turn between the two faces' outward normals), so
 //! neither round fits the flat; and the round of radius `r` tangent to `A` and `B` lies wholly
 //! behind `F`: its axis at least `r` inside `F`'s plane. `A` and `B` then meet at an angle
-//! (parallel planes hold no such round), along a line parallel to the edges.
+//! (parallel planes hold no such round), along a line parallel to the edges, the virtual
+//! corner. The round's feet, `r cot(θ/2)` from that corner (`θ` the angle between `A` and `B`),
+//! lie on `A` and `B` themselves: the strip of each between its picked edge and the foot line
+//! holds no other edge of the face (each a line), so the round runs on the two side faces and
+//! nowhere else. A rib whose top is the flat and whose drafted walls meet far past the body
+//! (1 degree: the feet 57 mm down, past the walls) answers as before; one whose walls meet
+//! within reach (10 or 30 degrees) is rounded as its pointed twin is. `A` and `B` share no edge
+//! before the flat goes, so its deletion leaves them one, the corner.
 //!
 //! **Built.** The flat is deleted, `A` and `B` closing to their sharp corner
 //! (`scx_local::delete_faces`, the four-neighbour collapse), and that corner's edge is rounded
@@ -28,8 +35,8 @@
 //! result is the body less the corner's region, no point outside the body. The asked edges'
 //! intent carries to the round in their place (07 §12 rule 2). The flat is reported gone:
 //! [`scx_brep::op::WarningKind::FeatureRemoved`] on `F` with [`Removal::Rounded`] and a
-//! record (its area, and the sliver's volume as the bound: the material between `F` and the
-//! corner, which the round takes with the rest).
+//! record: its area, and bound 0, since the result is exact (the sliver the deletion adds is
+//! taken whole by the round, so nothing moves the volume from the exact one).
 //!
 //! **Not taken** (the blend answers as before): chamfers (a chamfer's setback is measured from
 //! its edge; across the corner there is no edge of the two picks to measure from, so the
@@ -59,7 +66,7 @@ pub(crate) struct FlatCorner {
     pub edges: [EdgeId; 2],
     /// The two faces either side, `A` and `B`.
     pub sides: [FaceId; 2],
-    /// The record of the flat's removal: its area and the sliver's volume.
+    /// The record of the flat's removal: its area, bound 0 (the result is exact).
     pub removed: Removed,
 }
 
@@ -165,7 +172,7 @@ fn flat_at(
         Some(if x == flat { y } else { x })
     };
     let (sa, sb) = (side(e1)?, side(e2)?);
-    if sa == sb || sa == flat || sb == flat {
+    if sa == sb || sa == flat || sb == flat || share_edge(body, sa, sb)? {
         return None;
     }
     let (n_f, n_a, n_b) = (outward(body, flat)?, outward(body, sa)?, outward(body, sb)?);
@@ -202,22 +209,111 @@ fn flat_at(
     if n_f.dot(x - q1) > -r - tol {
         return None;
     }
-    // the sliver between the corner and the flat
+    // the round's feet, at r from its axis on A and on B (r cot(θ/2) from the virtual corner
+    // k), on the two side faces themselves (row PF3962, ruled 12-14)
     let k = at(ha, hb);
-    let depth = n_f.dot(k - q1).max(0.0);
-    let length = len1.max(len2);
-    let area = w * length;
+    for (side, e, foot) in [(sa, e1, x + n_a * r), (sb, e2, x + n_b * r)] {
+        if !feet_on(body, side, e, t1, foot - k, foot, tol)? {
+            return None;
+        }
+    }
     Some(FlatCorner {
         flat,
         edges: [e1, e2],
         sides: [sa, sb],
         removed: Removed {
             how: Removal::Rounded,
-            area,
-            // the triangle between the flat and the corner, along the longer edge
-            bound: 0.5 * w * depth * length,
+            area: w * len1.max(len2),
+            // exact: the sliver between the flat and the corner is inside what the round
+            // takes, so the volume stands nowhere off the exact one
+            bound: 0.0,
         },
     })
+}
+
+/// Whether faces `a` and `b` already share an edge, `None` where a face is missing.
+fn share_edge(body: &Brep, a: FaceId, b: FaceId) -> Option<bool> {
+    let face = body.face(a)?;
+    Some(
+        face.loops()
+            .any(|l| l.uses().any(|u| u.edge().fins().any(|f| f.face == b))),
+    )
+}
+
+/// Whether the round's foot line through `foot` (parallel to `t`) lies on the side face
+/// `side`, which `e` bounds: the strip of `side` from `e` out to the foot line, over `e`'s
+/// length, holds no other edge of the face. `out` points from the virtual corner to the foot
+/// (the foot's way in from `e`, in the side's plane, square to `t`). Closed form: each other
+/// edge of `side` is a line (`None`, no route, otherwise) clipped against the strip shrunk by
+/// `tol`. A foot on the corner's side of `e` is off the face.
+fn feet_on(
+    body: &Brep,
+    side: FaceId,
+    e: EdgeId,
+    t: Vec3,
+    out: Vec3,
+    foot: Point3,
+    tol: f64,
+) -> Option<bool> {
+    let n = out.length();
+    if n <= 0.0 {
+        return None;
+    }
+    let out = out / n;
+    let edge = body.edge(e)?;
+    let q0 = edge.start().point();
+    let uv = |p: Point3| (t.dot(p - q0), out.dot(p - q0));
+    let s = out.dot(foot - q0);
+    if s < -tol {
+        return Some(false);
+    }
+    let ue = t.dot(edge.end().point() - q0);
+    let lo = (ue.min(0.0) + tol, tol);
+    let hi = (ue.max(0.0) - tol, s - tol);
+    if lo.0 >= hi.0 || lo.1 >= hi.1 {
+        return Some(true);
+    }
+    for l in body.face(side)?.loops() {
+        for u in l.uses() {
+            let other = u.edge();
+            if other.id() == e {
+                continue;
+            }
+            line(body, other.id(), tol)?;
+            let (p, q) = (uv(other.start().point()), uv(other.end().point()));
+            if crosses(p, q, lo, hi) {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
+}
+
+/// Whether the segment `p` to `q` meets the open box `lo` to `hi` (Liang-Barsky clipping).
+fn crosses(p: (f64, f64), q: (f64, f64), lo: (f64, f64), hi: (f64, f64)) -> bool {
+    let d = (q.0 - p.0, q.1 - p.1);
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for (dk, room) in [
+        (-d.0, p.0 - lo.0),
+        (d.0, hi.0 - p.0),
+        (-d.1, p.1 - lo.1),
+        (d.1, hi.1 - p.1),
+    ] {
+        if dk.abs() < f64::MIN_POSITIVE {
+            // parallel to this side: inside its half-plane or not at all
+            if room <= 0.0 {
+                return false;
+            }
+        } else {
+            let at = room / dk;
+            if dk < 0.0 {
+                t0 = t0.max(at);
+            } else {
+                t1 = t1.min(at);
+            }
+        }
+    }
+    t0 < t1
 }
 
 /// The asks with `corner` asked in place of the flat's two edges, and each such ask's place
