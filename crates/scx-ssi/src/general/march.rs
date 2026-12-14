@@ -155,6 +155,7 @@
 //! are then proved as the march's own are. A point that will not solve or a span that will
 //! not prove gives no branch.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, CurveError};
@@ -840,7 +841,7 @@ struct March<'a, 'b> {
     tries: u64,
     /// The certificate's vertex terms (`certify::March::ends`), by the vertex's bits: a vertex
     /// is an end of the spans either side of it, at every depth they are split to.
-    ends: std::collections::BTreeMap<[u64; 12], (f64, f64)>,
+    ends: BTreeMap<[u64; 12], (f64, f64)>,
     /// Each side's stated gap from the surface it stands for, in the march's order (row
     /// PF2656, [`super::intersect_read`]): where given, each span the Krawczyk test proves is
     /// proved again with its residuals widened by the gaps, for
@@ -848,6 +849,12 @@ struct March<'a, 'b> {
     gaps: Option<[f64; 2]>,
     /// How the spans are taken ([`Rule`]).
     rule: Rule,
+    /// [`Self::strip_at`]'s answers by the bits of the uv asked (row PF3957): a vertex is an end
+    /// of the spans either side of it, each asked at every test round and again for the
+    /// certificate's walls, and each answer reads both walls' Hessians enclosed over balls
+    /// ([`strip_foot`]). The march's sides, coincidence and `along` are fixed for its life, so a
+    /// kept answer is the one asked afresh, bit for bit.
+    strips: BTreeMap<[u64; 4], Option<(usize, Option<f64>)>>,
 }
 
 impl<'a, 'b> March<'a, 'b> {
@@ -885,7 +892,8 @@ impl<'a, 'b> March<'a, 'b> {
             budget,
             stop,
             tries: 0,
-            ends: std::collections::BTreeMap::new(),
+            ends: BTreeMap::new(),
+            strips: BTreeMap::new(),
         }
     }
 }
@@ -2119,18 +2127,28 @@ impl March<'_, '_> {
     /// ([`strip_foot`], row PF3006): the strip's own wall. There the walls stand within the
     /// coincidence all the way across from the curve's side, and the curve stands for the
     /// section. Sampled as the strip is (`Owed::RimStripWidth`).
-    pub(super) fn strip_of(&self, uv: &[Point2; 2]) -> Option<usize> {
+    pub(super) fn strip_of(&mut self, uv: &[Point2; 2]) -> Option<usize> {
         self.strip_at(uv).map(|a| a.0)
     }
 
     /// [`Self::strip_of`], with that curve's [`Along::aim`].
-    pub(super) fn strip_at(&self, uv: &[Point2; 2]) -> Option<(usize, Option<f64>)> {
+    pub(super) fn strip_at(&mut self, uv: &[Point2; 2]) -> Option<(usize, Option<f64>)> {
+        if self.along.iter().all(|a| a.strip.is_none()) {
+            return None;
+        }
+        let [a, b] = uv;
+        let key = [a.x, a.y, b.x, b.y].map(f64::to_bits);
+        if let Some(&kept) = self.strips.get(&key) {
+            return kept;
+        }
         let surfaces = [self.side(0).s, self.side(1).s];
-        self.along.iter().find_map(|a| {
+        let found = self.along.iter().find_map(|a| {
             let (own, side) = a.strip?;
             let at = *uv.get(own)?;
             strip_foot(surfaces, self.tol, own, side, &a.over, a.pcurves, at).map(|_| (own, a.aim))
-        })
+        });
+        self.strips.insert(key, found);
+        found
     }
 
     /// The last vertex of an arc whose step lands at `e` inside the coincidence strip of a
@@ -3727,4 +3745,87 @@ pub(super) fn hermite_branch(
         .collect();
     let at = pts.first().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.0);
     assemble(&vs, ends, closed, certificate, swap, at)
+}
+
+#[cfg(test)]
+mod strip_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_curve::{Line, Line2};
+    use scx_num::units::Resolution;
+    use scx_nurbs_surface::Net;
+
+    /// The flat bilinear patch over `u` and `v` with corner `at(u, v)`.
+    fn quad(u: [f64; 2], v: [f64; 2], at: impl Fn(f64, f64) -> [f64; 3]) -> (Surface, Extent2d) {
+        let kv = |[a, b]: [f64; 2]| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let points = vec![
+            at(u[0], v[0]),
+            at(u[0], v[1]),
+            at(u[1], v[0]),
+            at(u[1], v[1]),
+        ];
+        let n = NurbsSurface::new(kv(u), kv(v), Net::new(2, 2, points).unwrap(), None).unwrap();
+        (
+            Surface::Nurbs(Arc::new(n)),
+            Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap(),
+        )
+    }
+
+    /// PF3957: a wall leaning `0.05` rad from a floor, their crossing along the wall's `v`
+    /// low side a stretch: the march's strip answer is [`strip_foot`]'s, kept by the uv's bits
+    /// and read back the same, inside the strip and past it.
+    #[test]
+    fn a_strip_answer_is_kept_and_read_back_the_same() {
+        let tol = 1e-6;
+        let ang: f64 = 0.05;
+        let (s, c) = scx_num::fmath::sin_cos(ang);
+        let wall = quad([2.0, 8.0], [0.0, 1.0], |u, v| [u, v * c, v * s]);
+        let floor = quad([0.0, 10.0], [-5.0, 5.0], |u, v| [u, v, 0.0]);
+        let curve =
+            Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        let foot = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        let pcurves = [foot.clone(), foot];
+        let over = Extent1d::new(2.0, 8.0).unwrap();
+        let along = [Along {
+            curve: &curve,
+            over,
+            pcurves: &pcurves,
+            strip: Some((0, RimSide::VLow)),
+            aim: None,
+        }];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let res = Resolution::new(Length::from_mm(tol)).unwrap().approx().mm();
+        let mut m = March::new(
+            [&wall.0, &floor.0],
+            [&wall.1, &floor.1],
+            &along,
+            tol,
+            res,
+            None,
+            &mut budget,
+            &stop,
+        );
+        let width = tol / s;
+        let ask = |v: f64| [Point2::new(5.0, v), Point2::new(5.0, v * c)];
+        let fresh = |v: f64| {
+            strip_foot(
+                [&wall.0, &floor.0],
+                tol,
+                0,
+                RimSide::VLow,
+                &over,
+                &pcurves,
+                Point2::new(5.0, v),
+            )
+            .map(|_| (0, None))
+        };
+        for v in [0.5 * width, 0.5] {
+            let first = m.strip_at(&ask(v));
+            assert_eq!(first, fresh(v));
+            assert_eq!(m.strip_at(&ask(v)), first);
+        }
+        assert_eq!(m.strip_at(&ask(0.5 * width)), Some((0, None)));
+        assert_eq!(m.strip_at(&ask(0.5)), None);
+        assert_eq!(m.strips.len(), 2);
+    }
 }
