@@ -116494,6 +116494,11 @@ image); a failure is `DraftUnsupported::RimRebuilt` with the body unchanged. Lin
 is the flat, the new chord the old chord. The pin turns its stock's seam onto the kept wall; scx
 turns it to the cut side, because a seam ending at a chord end gives that corner a fourth edge and
 a round of the kept rim could not end there (the pin's `a_drafted_cylinder_flat_keeps_the_top_edge_for_a_later_fillet`).
+The turn is measured from the closed wall's seam edge (which `delete_faces` leaves at a chord end),
+not from its surface frame's `x`, so the seam lands along the flat's old normal for any framing
+(fix round, repin5-review-2: measured from `x`, the default framing put it at 122.5 degrees, and a
+cylinder framed with `x` along the flat's normal was not turned at all, its seam left on the
+chord end, where 1 mm rounds of the top arc and the cut refused `ViaSetback`).
 
 **Results.**
 - Rig 3639 (split cylinder past the lower rim): built, truth, 5 faces, 45053.297035 as the pin.
@@ -116503,11 +116508,22 @@ a round of the kept rim could not end there (the pin's `a_drafted_cylinder_flat_
   the bore lies wholly behind the new plane, so the result is the bar's less the bore (truth over pin).
   A bore at y = 10.2 that the cut would open is refused.
 
-**Tests.** `crates/scx-offset/tests/draft_rim.rs` (seven tests after the pin's). Not ported:
+**Tests.** `crates/scx-offset/tests/draft_rim.rs` (eight tests after the pin's). Not ported:
 `a_split_cylinder_flat_keeps_both_wall_origins` (scx's cylinder has one wall), the record files
 (the rig case covers the split cylinder, the scx-built extruded D the trace), and
-`app_framed_cylinder_flat_drafts_past_the_lower_rim` (its four volumes are in the two ported
-volume tests; its seamed framing is the pin's own).
+the pin's `offset_faces.rs` unit tests `draft_rim_classification_error_clears_previous_diagnostics`
+(the pin's executive keeps refusal text and a followed-blend count between calls; scx returns its
+error and keeps no state to clear), `draft_rim_keeps_a_certified_definition_on_the_recut_face` (the
+pin's recut face keeps its procedural Draft record; scx's route takes a `Surface::Plane` and the
+cut's face takes that plane as given, so there is no definition to keep) and
+`a_certified_draft_rim_restores_the_body_on_late_chord_refusal` (scx's `build` takes `&Brep` and
+returns `RimRebuilt` without touching it, so "the body is restored" holds by type; the late chord
+check is reached only by editing a private plan, as the pin's test does). Ported in the fix round:
+`app_framed_cylinder_flat_drafts_past_the_lower_rim` as
+`a_cylinder_flat_drafts_past_the_lower_rim_wherever_its_seam_starts` (the pin's four bars, seam at
+the app's 0.6131 rad, along the flat's normal, 0 and 270 degrees; each end of the top chord has
+three edges; on the R 20.5 bars in the first two framings the top arc, the chord and each edge of
+the cut round 1 mm).
 
 **Cost** (as above; the op's test less the bar-only test):
 
@@ -116523,3 +116539,13 @@ Check lines: sampled: none. retries: none. slow-downs: `choose` on every one-fac
 (no `// perf:` needed: no loop over the body beyond its faces' boxes). pin-shape: none (the pin's
 two completions are one `delete_faces`). solidcore bugs: none (the pin refuses the extruded D
 with a bore behind the cut, a refusal not a wrong result).
+
+**Fix round (repin5-fix-1).** `seam_to_flat_side` measures the turn from the closed wall's seam
+edge (above). `rig_count.txt` re-blessed for this branch's two gains:
+`booleans/3639-draft-split-cylinder-past-the-lower-rim` (case and #0) and
+`sweeps/15863-loft-small-end-section-4mm-off-centre` (case and #0, PF4095) now built; the
+offset_replay, booleans and step_replay count files re-bless unchanged. The three
+`shell/26766-shell-disc-with-slanted-flat-*` lines read `CurveShape:Radius` instead of the blessed
+`CurveShape:Kink` on main's own code too (same rank, not this branch); left as main has them.
+retries: none. slow-downs: one scan of each closed wall's edge uses for its seam edge (see the
+hand-back for the op's count). sampled: none. pin-shape: none. solidcore bugs: none.

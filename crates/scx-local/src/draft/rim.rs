@@ -422,7 +422,18 @@ fn seam_to_flat_side(
             continue;
         };
         let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
-        let by = (fmath::atan2(rim.old_out.dot(y), rim.old_out.dot(x)) / TAU).rem_euclid(1.0);
+        let angle = |v: Vec3| fmath::atan2(v.dot(y), v.dot(x));
+        // The turn is measured from where the seam edge is, not from the frame's `x`: the
+        // wall `delete_faces` closed keeps its surface's frame, but its seam is the edge the
+        // closing left (at one of the chord's ends).
+        let at = face
+            .uses()
+            .find_map(|u| {
+                let e = u.edge();
+                (e.fins().filter(|fin| fin.face == g).count() >= 2).then_some(e)
+            })
+            .map_or(0.0, |e| angle(e.start().point() - frame.origin()));
+        let by = ((angle(rim.old_out) - at) / TAU).rem_euclid(1.0);
         if !(by > 0.0 && by < 1.0) {
             continue;
         }

@@ -26,6 +26,7 @@ use scx_check::{Class, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -327,4 +328,96 @@ fn extruded_d_with_bore_drafts_past_the_lower_rim() {
     let want = 45_053.297_035 - 144.0 * PI;
     let got = vol(&done.body);
     assert!((got - want).abs() < 1e-3, "{got} vs {want}");
+}
+
+/// The cylinder of radius `r` x 36 on z = 0, its frame's `x` (where its seam starts) at
+/// `seam` radians about z, less everything past y = `flat`.
+fn framed_d_bar(r: f64, flat: f64, seam: f64) -> Brep {
+    let doc = Document::default();
+    let x = Vec3::new(fmath::cos(seam), fmath::sin(seam), 0.0);
+    let f = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, x).unwrap();
+    let c = scx_make::cylinder(&f, mm(r), mm(36.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    cut_at(&c, flat)
+}
+
+/// After the pin's `app_framed_cylinder_flat_drafts_past_the_lower_rim`: the pin's four bars
+/// with the cylinder's seam started where the app starts it (0.6131 radians, just inside the
+/// part the flat takes off), along the flat's normal (+y, the middle of that part), and at
+/// 0 and 270 degrees. Each drafts to the closed-form volume with its flat, top chord and top
+/// arc kept, and no corner at the chord's ends carries the seam: each end of the top chord
+/// has three edges, so the top arc, the old chord and every edge of the cut round 1 mm (the
+/// four-edge corner a seam left at a chord end refused those rounds, `ViaSetback`).
+#[test]
+fn a_cylinder_flat_drafts_past_the_lower_rim_wherever_its_seam_starts() {
+    for (k, seam) in [0.6131, 90.0 * DEG, 0.0, 270.0 * DEG]
+        .into_iter()
+        .enumerate()
+    {
+        for (r, flat_y, degrees, want) in [
+            (20.5, 11.0, 15.0, 44_166.059_856),
+            (20.5, 11.0, 20.0, 45_053.297_035),
+            (20.0, 11.5, 20.0, 43_378.508_967),
+            (20.0, 13.0, 20.0, 44_083.693_718),
+        ] {
+            let what = format!("seam {seam}, R {r}, flat {flat_y}, {degrees} degrees");
+            let b = framed_d_bar(r, flat_y, seam);
+            let flat = flat_at(&b, flat_y);
+            let top = [Point3::new(0.0, flat_y, 36.0), Point3::new(0.0, -r, 36.0)];
+            let before = top.map(|p| edge_at(&b, p));
+            let done = drafted(&b, flat, degrees, 36.0, UnitVec3::Z)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert_eq!(class(&done.body), Class::Solid, "{what}");
+            let got = vol(&done.body);
+            assert!((got - want).abs() < 1e-3, "{what}: {got} vs {want}");
+            let [new] = done.changes.faces.kept(flat)[..] else {
+                panic!("{what}: the flat's images");
+            };
+            for (p, input) in top.into_iter().zip(before) {
+                assert_eq!(
+                    done.changes.edges.kept(input),
+                    vec![edge_at(&done.body, p)],
+                    "{what}: {p:?}"
+                );
+            }
+            let chord = edge_at(&done.body, top[0]);
+            let ends = done.body.edge(chord).unwrap().ends();
+            for v in ends {
+                let n = done.body.edges().filter(|e| e.ends().contains(&v)).count();
+                assert_eq!(n, 3, "{what}: edges at a chord end");
+            }
+            // The rounds on the first two framings, the R 20.5 bars.
+            if k > 1 || r < 20.5 {
+                continue;
+            }
+            let mut round = vec![chord, edge_at(&done.body, top[1])];
+            round.extend(
+                done.body
+                    .face(new)
+                    .unwrap()
+                    .uses()
+                    .map(scx_brep::Use::edge)
+                    .filter(|e| {
+                        e.fins().any(|fin| {
+                            matches!(
+                                done.body.face(fin.face).map(scx_brep::Face::surface),
+                                Some(Surface::Cylinder(_))
+                            )
+                        })
+                    })
+                    .map(scx_brep::Edge::id),
+            );
+            for e in round {
+                let ask = BlendAsk {
+                    edges: vec![e],
+                    size: AskSize::Radius(mm(1.0)),
+                    section: Section::Circle,
+                };
+                let rounded = with_cx(|cx| blend(&done.body, &[ask], cx))
+                    .unwrap_or_else(|er| panic!("{what}: round {e:?}: {er:?}"));
+                assert_eq!(class(&rounded.done.body), Class::Solid, "{what}: {e:?}");
+            }
+        }
+    }
 }
