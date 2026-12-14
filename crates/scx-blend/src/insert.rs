@@ -6831,6 +6831,10 @@ struct Crossing {
 /// its width. Each such pair builds `A ∩ B` with a crease along the face's middle, in place of
 /// main's and the pin's `TooLarge` (rule B, ruled by the owner 12-13 and the coordinator 12-14).
 ///
+/// An equal pair ties only where the two bands' other faces face apart, parallel
+/// ([`other_faces_parallel`]); where they meet at an angle one corner round tangent to both is
+/// what is meant (row `PF3962`), and the plan is left as it is.
+///
 /// Equal chord chamfers (setbacks within `tol`, row `PF3953`, ruled by the owner 12-14) cross
 /// as equal rounds do and build `A ∩ B` the same way, a sharp ridge where the two chamfer planes
 /// meet. Their band on a plane is the strip between the edge and the rail, the setback back
@@ -7036,6 +7040,7 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Cros
                 && (sa.0 - sb.0).abs() <= tol
                 && (sa.1 - sb.1).abs() <= tol
                 && [a, b].iter().all(|x| x.off.iter().all(|&g| g == f))
+                && other_faces_parallel(body, a.faces, b.faces, f, long, tol)
             {
                 out.tie_leads.push(a.chain);
                 out.carried.push(b.chain);
@@ -7050,6 +7055,31 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Cros
         return Crossing::default();
     }
     out
+}
+
+/// Row `PF3326`'s tie gate (ruled by the owner 12-14, his answer (a)): two equal bands crossing
+/// on the shared plane `f` build `A ∩ B` only where their other faces (`a`'s and `b`'s face
+/// that is not `f`) are planes facing apart, their outward normals opposite within `tol` over
+/// `long`: the bar's two long sides, the block's floor and top. There no single blend tangent
+/// to both other faces exists, and `A ∩ B` is the body. Where those faces meet at an angle (the
+/// 1e-4 flat across a block's corner, its two edges rounded 1), the one round tangent to both
+/// is the corner round the asker means, which `A ∩ B` is not (it leaves the corner almost
+/// sharp): the plan is left as it is, and main's own build or refusal stands (row `PF3962`
+/// builds that corner round).
+fn other_faces_parallel(
+    body: &Brep,
+    a: [FaceId; 2],
+    b: [FaceId; 2],
+    f: FaceId,
+    long: f64,
+    tol: f64,
+) -> bool {
+    let other = |x: [FaceId; 2]| x.into_iter().find(|&g| g != f);
+    let normal = |x: [FaceId; 2]| other(x).and_then(|g| crate::runout::outward(body, g));
+    match (normal(a), normal(b)) {
+        (Some(n), Some(m)) => (n + m).length() * long <= tol,
+        _ => false,
+    }
 }
 
 /// What a first pass `done` left of the edge `e` of the body it was run on: the edge itself
