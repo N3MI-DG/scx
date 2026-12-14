@@ -156,6 +156,10 @@ pub struct Swept {
     pub route: Route,
     /// The number of solids united with the body.
     pub pieces: usize,
+    /// What the union of the pieces said (its report's warnings): each gap or crevice under
+    /// the resolution it closed (`FeatureRemoved`), on the entities its steps name (row
+    /// `PF4223`); empty where the route unites nothing.
+    pub warnings: Vec<scx_brep::op::Warning>,
 }
 
 impl Outcome for Swept {
@@ -168,10 +172,10 @@ impl Outcome for Swept {
         Cow::Owned(Changes::made(&self.body))
     }
 
-    /// Made from nothing, so nothing to say but the body's own Sampled and Decided records
-    /// ([`marked`](scx_brep::op::marked)), read when asked.
+    /// What the union of the pieces said ([`Swept::warnings`]) and the body's own Sampled
+    /// and Decided records ([`marked`](scx_brep::op::marked)), read when asked.
     fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
-        Cow::Owned(scx_brep::op::marked(Vec::new(), &self.body))
+        Cow::Owned(scx_brep::op::marked(self.warnings.clone(), &self.body))
     }
 
     fn into_body(self) -> Brep {
@@ -958,6 +962,7 @@ fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidE
         body,
         route,
         pieces: pieces.len(),
+        warnings: done.report.warnings,
     })
 }
 

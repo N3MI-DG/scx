@@ -288,7 +288,9 @@ fn classify_pieces(
     for (s, &edge) in ff.sections.iter().zip(&m.sections) {
         // A section folded into the lying piece it doubled (`PF2794`) is that piece's edge
         // now, which seeds nothing (below); so is a weld's curve (PF2785).
-        if m.folded.binary_search(&edge).is_ok() || ff.welds.iter().any(|w| w.faces == s.faces) {
+        if m.folded.binary_search(&edge).is_ok()
+            || ff.welds.iter().any(|w| w.pairs().any(|p| p == s.faces))
+        {
             continue;
         }
         let Some(view) = m.draft.edge(edge) else {
@@ -436,7 +438,7 @@ fn welded(
             .sections
             .iter()
             .zip(&m.sections)
-            .filter(|(s, _)| s.faces == w.faces)
+            .filter(|(s, _)| w.pairs().any(|p| p == s.faces))
             .map(|(_, &e)| e)
             .collect();
         let zone = ops.a.resolution().zone().mm();
@@ -478,16 +480,57 @@ fn welded(
                     .collect()
             })
         };
-        for side in Side::BOTH {
-            let (mine, theirs) = match side {
-                Side::A => (w.faces[0], w.faces[1]),
-                Side::B => (w.faces[1], w.faces[0]),
+        // Across a block's edge (PF4075): the edge's stretch within the band's box, between
+        // the plane's face and its neighbour, bounds the band as the weld's curves do. Where
+        // the neighbour's arc lies within the reach of that edge (its band thinner than the
+        // reach), the arc was read along the edge and the stretch is where the ball's band
+        // ends on that side.
+        let pick = |[a, b]: [FaceId; 2], side: Side| match side {
+            Side::A => a,
+            Side::B => b,
+        };
+        let mut bounds = edges.clone();
+        if let Some(b) = &w.beside {
+            // The plane's side: the one whose face differs between the two pairs.
+            let side = if b.faces[0] == w.faces[0] {
+                Side::B
+            } else {
+                Side::A
             };
-            let ours = |f: FaceId| owner.get(&f) == Some(&(side, mine));
+            let (plane, nb) = (pick(w.faces, side), pick(b.faces, side));
+            for (&f, &(s, of)) in owner {
+                if (s, of) != (side, plane) {
+                    continue;
+                }
+                for e in uses(f) {
+                    let next = m
+                        .draft
+                        .edge(e)
+                        .is_some_and(|v| v.fins().any(|x| owner.get(&x.face) == Some(&(side, nb))));
+                    if next && within(e) {
+                        bounds.insert(e);
+                    }
+                }
+            }
+        }
+        for side in Side::BOTH {
+            // The weld's faces on this side and the other's: one each, or across a block's
+            // edge (PF4075) the ball's one and the block's two.
+            let mine: BTreeSet<FaceId> = w.pairs().map(|p| pick(p, side)).collect();
+            let theirs: BTreeSet<FaceId> = w.pairs().map(|p| pick(p, side.other())).collect();
+            // The band is seeded on any of this side's weld faces, beside a weld's curve, and
+            // flooded on the weld's own face alone: a neighbour's piece across the edge's
+            // stretch is its face's, not the band's (the stretch bounds the band).
+            let seeds = |f: FaceId| {
+                owner
+                    .get(&f)
+                    .is_some_and(|&(s, of)| s == side && mine.contains(&of))
+            };
+            let ours = |f: FaceId| owner.get(&f) == Some(&(side, pick(w.faces, side)));
             let mut band = BTreeSet::new();
             for &e in &edges {
                 for f in m.draft.edge(e).ok_or_else(refused)?.fins() {
-                    if ours(f.face) && uses(f.face).into_iter().all(within) {
+                    if seeds(f.face) && uses(f.face).into_iter().all(within) {
                         band.insert(f.face);
                     }
                 }
@@ -508,7 +551,7 @@ fn welded(
                         m.draft.edge(e).and_then(scx_brep::Edge::shape),
                         Some(EdgeShape::Collapsed)
                     );
-                    if edges.contains(&e) || collapsed {
+                    if bounds.contains(&e) || collapsed {
                         continue;
                     }
                     if !within(e) {
@@ -519,8 +562,8 @@ fn welded(
                             // A stretch of the other operand's welded face read along
                             // this face: its pieces are the other side's band. Any other
                             // face of the other operand is past the band.
-                            Some(&(s, f)) if s != side && f == theirs => {}
-                            _ if ours(x.face) => {
+                            Some(&(s, f)) if s != side && theirs.contains(&f) => {}
+                            _ if ours(x.face) || band.contains(&x.face) => {
                                 if band.insert(x.face) {
                                     todo.push(x.face);
                                 }
@@ -538,7 +581,10 @@ fn welded(
                 return Err(refused());
             }
             let other = ops.of(side.other());
-            let face = other.face(theirs).ok_or_else(refused)?;
+            let face = theirs
+                .first()
+                .and_then(|&t| other.face(t))
+                .ok_or_else(refused)?;
             let region = [FaceSide::Front, FaceSide::Back]
                 .into_iter()
                 .map(|s| face.shell(s).region())
@@ -623,7 +669,7 @@ fn mouth_walls(
                 if !on_theirs {
                     continue;
                 }
-                if let Some(c) = lies_on(ops, m, side, mine, p, theirs, budget, stop)? {
+                if let Some(c) = lies_on(ops, m, side, mine, p, theirs, false, budget, stop)? {
                     on.insert(p, c);
                 }
             }
@@ -798,6 +844,21 @@ fn point_class(
         {
             g
         }
+        // On a seam of the other, for a lone piece: on the seam's face where the whole piece
+        // is, as for a point on that face below (PF4183: a union of two cylinders leaning a
+        // hair, the lens strip of one between the crossing curves, its middle on the other's
+        // seam lying along the touch line).
+        PointClass::On(Entity::Edge(e))
+            if faces.len() == 1
+                && let Some(g) = seam_face(other, e)
+                && let Some(&(_, mine)) = m
+                    .pieces
+                    .iter()
+                    .find_map(|(k, ps)| ps.contains(&first).then_some(k))
+                && let Some(c) = lies_on(ops, m, side, mine, first, g, true, budget, stop)? =>
+        {
+            return Ok(Some((c, Some(g))));
+        }
         // On an edge that only splits the other's surface (a user's split along a crevice's
         // line, PF3561), of a face whose pair stage 4 opened at a pinch: on that face, as on
         // a seam (the middle of a crevice's strip on the cylinder lies on the split).
@@ -840,7 +901,7 @@ fn point_class(
     // piece is (the max rule's one place). So is a piece inside a mouth stage 4 opened
     // (PF2787), of more than one face where the quadric's seam runs across it.
     if (faces.len() == 1 || opened_with(m, side, first, g))
-        && let Some(c) = lies_on(ops, m, side, mine, first, g, budget, stop)?
+        && let Some(c) = lies_on(ops, m, side, mine, first, g, false, budget, stop)?
     {
         return Ok(Some((c, Some(g))));
     }
@@ -1023,7 +1084,7 @@ fn on_edge_face(
         if !other.face(g).is_some_and(|gf| plane(gf.surface())) {
             continue;
         }
-        let Some(c) = lies_on(ops, m, side, mine, f, g, budget, stop)? else {
+        let Some(c) = lies_on(ops, m, side, mine, f, g, false, budget, stop)? else {
             continue;
         };
         match placed {
@@ -1091,6 +1152,11 @@ fn across(
 /// places and the point test finds one. The max rule (`EC1b`) decides: one place. The piece's
 /// inside point lies on `g`, and a piece within coincidence of `g`'s surface that left
 /// `g`'s region would cross the other operand's boundary, which would have cut it.
+///
+/// `strip`: `f` is a lone piece whose inside point lies on a seam of `g` (PF4183), and a
+/// cylinder's piece is also bounded over its uv enclosure ([`wall_far`]). Only there: read
+/// for every piece, it put a crossed pair's lens strip on the other wall in both differences
+/// (r 50/3 crossed 1e-4 over 60, 0.95 of the coincidence deep), and both refused.
 #[expect(clippy::too_many_arguments, reason = "the piece's read-only context")]
 fn lies_on(
     ops: Operands<'_>,
@@ -1099,6 +1165,7 @@ fn lies_on(
     mine: FaceId,
     f: FaceId,
     g: FaceId,
+    strip: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Class>, BooleanError> {
@@ -1134,6 +1201,7 @@ fn lies_on(
         && !near(turned_far(m, f, gb.surface()))
         && !near(slice_far(view.surface(), uv_box, gb.surface()))
         && !near(plane_far(view.surface(), uv_box, gb.surface()))
+        && (!strip || !near(wall_far(view.surface(), view.uv_enclosure(), gb.surface())))
     {
         return Ok(None);
     }
@@ -1155,6 +1223,19 @@ fn lies_on(
     Ok(Some(Class::On {
         same: normals == (backs[0] == backs[1]),
     }))
+}
+
+/// The farthest a cylinder's piece over `uv` lies from `g`, a plane or a cylinder, by
+/// [`strip_gap`] over its uv enclosure (the bound [`strips`] reads): a strip of a wall
+/// leaning a hair off another's, which a box over its corners stands off by its sagitta
+/// (PF4183: the lens strip of two cylinders leaning 1e-6, 2.2e-2 wide, boxed 1.7e-5 off the
+/// other wall for a strip within 9.5e-6 of it). `None` for a piece of another kind.
+// perf: one `strip_gap` per `lies_on` asked for a lone piece on a seam of the other.
+fn wall_far(s: &Surface, uv: Option<Extent2d>, g: &Surface) -> Option<f64> {
+    let Surface::Cylinder(c) = s else {
+        return None;
+    };
+    strip_gap(c, &uv?, g).map(|(gap, _)| gap)
 }
 
 /// The coincidence of the faces `fa` and `gb` over a piece whose box is `piece`: each face's

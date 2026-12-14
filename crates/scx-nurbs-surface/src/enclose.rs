@@ -51,6 +51,7 @@
 //! The scratch the tables need is sized by the degrees (research 66 §4.1, `OpenNURBS`'s one
 //! buffer): on the stack up to degree 7 each way in three dimensions, on the heap past it.
 
+use core::hash::{Hash, Hasher};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -933,7 +934,7 @@ struct Held<const D: usize> {
 /// follows from the rest). [`NurbsSurface::partials_over_piece`] over a box and
 /// [`Expansion::partials_over`] over a box about the same middle are the same sums, bit for
 /// bit, so they share a key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BoxKey<const D: usize> {
     /// The piece's spans, u then v.
     span: [usize; 2],
@@ -947,6 +948,26 @@ struct BoxKey<const D: usize> {
     order: usize,
     /// The point taken about: 0 the origin, 1 a point (`o`'s bits), 2 the middle.
     about: (u8, [u64; D]),
+}
+
+/// One word a field (the flags, the order and the kind of point packed into one), not the
+/// derived hash's length prefixes and byte runs, about half the words (row PF4169): the
+/// hash only places a key in the map, so what is found is unchanged.
+impl<const D: usize> Hash for BoxKey<D> {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        let [su, sv] = self.span;
+        h.write_usize(su);
+        h.write_usize(sv);
+        for w in self.at.iter().chain(&self.uv).chain(&self.about.1) {
+            h.write_u64(*w);
+        }
+        let [fu, fv] = self.flat;
+        let packed = u64::from(fu)
+            | u64::from(fv) << 1
+            | u64::from(self.about.0) << 2
+            | (self.order as u64) << 8;
+        h.write_u64(packed);
+    }
 }
 
 impl<const D: usize> BoxKey<D> {
@@ -979,7 +1000,7 @@ const fn partials(n: usize) -> usize {
 }
 
 /// What [`NurbsSurface::sums`] reads besides the net ([`Middles`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MiddleKey {
     /// The piece's spans, u then v.
     span: [usize; 2],
@@ -991,6 +1012,26 @@ struct MiddleKey {
     flat: [bool; 2],
     /// A polynomial surface's weight summed at `(0, 0)` ([`About::Middle`]).
     weight: bool,
+}
+
+/// As [`BoxKey`]'s hash: one word a field, the orders and flags packed into one.
+impl Hash for MiddleKey {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        let [su, sv] = self.span;
+        let [au, av] = self.at;
+        let [ou, ov] = self.orders;
+        let [fu, fv] = self.flat;
+        h.write_usize(su);
+        h.write_usize(sv);
+        h.write_u64(au);
+        h.write_u64(av);
+        let packed = u64::from(fu)
+            | u64::from(fv) << 1
+            | u64::from(self.weight) << 2
+            | (ou as u64) << 8
+            | (ov as u64) << 16;
+        h.write_u64(packed);
+    }
 }
 
 /// The most tables one generation of a [`Middles`] holds (two are kept, [`Held::put`]): a

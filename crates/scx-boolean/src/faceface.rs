@@ -397,6 +397,11 @@ pub(crate) struct FaceFace {
     /// The pairs of [`FaceFace::touching`] whose line is a union's crevice (two cylinders,
     /// PF3356) rather than a wall's.
     pub(crate) held_crevices: BTreeSet<[FaceId; 2]>,
+    /// The pairs of leaning cylinders a union keeps the lens of as their crossing
+    /// (`analytic::ThinLens::Cross`, PF4035): they meet only along its two crossings, as an
+    /// opened pair meets only along its mouth's, which stage 5 reads the same way (PF4183,
+    /// `Build::crevice_walls`).
+    pub(crate) crossed: BTreeSet<[FaceId; 2]>,
     /// The slivers thinner than the resolution a traced section along a face's side stands in
     /// for, with the face pair it was traced on (PF3006, [`general::Strip`]): the build
     /// records each it leaves out as removed.
@@ -1384,6 +1389,122 @@ fn line_on_line(
             })
             .map(|e| (i, of.side, e.id()))
     })
+}
+
+/// A weld's kept piece read along a straight edge of a plane face of the pair by its feet
+/// (PF4075): the weld's curve stands `gap` off both faces by construction (the crossing of
+/// the two moved surfaces, `weld`), so its place on a face is its foot there, as a stage-2
+/// span's is ([`on_face`]). Where every foot is within the edge's coincidence
+/// ([`crate::foot_along::plane_foot_along`], in closed form), the strip of the face between
+/// the piece and the edge is thinner than the resolution: the piece runs along the edge, as
+/// the moved ball's arc across a block's side face beside the edge it crosses does. Else
+/// kept.
+// perf: added work (PF4075): per kept piece of a weld's curve (a few per weld), one closed
+// form per straight edge of each plane face of the pair.
+fn weld_foot_along(
+    ops: Operands<'_>,
+    faces: &[Of<'_>],
+    curve: &Curve,
+    t: Extent1d,
+    acc: Option<Accuracy>,
+) -> Verdict {
+    faces
+        .iter()
+        .find_map(|of| {
+            let Surface::Plane(plane) = of.face.surface() else {
+                return None;
+            };
+            of.face
+                .loops()
+                .flat_map(scx_brep::Loop::uses)
+                .map(Use::edge)
+                .find(|ed| {
+                    let EdgeShape::Curve {
+                        curve: edge,
+                        interval,
+                    } = ed.shape()
+                    else {
+                        return false;
+                    };
+                    let reach = ops.coincidence(recorded(ed.accuracy()), acc);
+                    edge.as_line().is_some_and(|line| {
+                        crate::foot_along::plane_foot_along(
+                            plane, curve, t, &line, *interval, reach,
+                        ) == Some(true)
+                    })
+                })
+                .map(|ed| Verdict::Along(of.side, ed.id()))
+        })
+        .unwrap_or(Verdict::Keep)
+}
+
+/// The straight edge of the plane face `of` that a weld curve's point `p` stands beside by
+/// its foot within the edge's coincidence (PF4075, as [`weld_foot_along`] reads a piece),
+/// as a place on it. `None` where there is none.
+fn weld_point_along(ops: Operands<'_>, of: Of<'_>, p: Point3, acc: Option<Accuracy>) -> Option<On> {
+    let Surface::Plane(plane) = of.face.surface() else {
+        return None;
+    };
+    of.face
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(Use::edge)
+        .find_map(|ed| {
+            let EdgeShape::Curve {
+                curve: edge,
+                interval,
+            } = ed.shape()
+            else {
+                return None;
+            };
+            let reach = ops.coincidence(recorded(ed.accuracy()), acc);
+            let t =
+                crate::foot_along::plane_point_along(plane, p, &edge.as_line()?, *interval, reach)?;
+            Some(On::Edge { edge: ed.id(), t })
+        })
+}
+
+/// Puts on the edge a weld across an edge crosses (PF4075, [`crate::weld::Beside`]) each
+/// merged point inside the neighbour plane's face within the band's reach whose foot there
+/// is within the coincidence of a straight edge of the face ([`weld_point_along`]): the
+/// ball's seam crossing the neighbour a hair under the edge. The weld's half there runs
+/// along the edge by its feet ([`weld_foot_along`]), so its crossing of the seam is that
+/// point, which the edge must hold to be cut there with the seam.
+// perf: added work (PF4075): only where a weld crosses an edge, per merged point one distance
+// and, within the band, one closed form per straight edge of the neighbour's face.
+fn hold_on_beside_edges(ops: Operands<'_>, points: &mut [Point], welds: &[crate::weld::Weld]) {
+    for w in welds {
+        let Some(beside) = &w.beside else {
+            continue;
+        };
+        for (k, side) in Side::BOTH.into_iter().enumerate() {
+            let Some(id) = beside.faces.get(k).copied() else {
+                continue;
+            };
+            let Some(face) = ops.of(side).face(id) else {
+                continue;
+            };
+            if !matches!(face.surface(), Surface::Plane(_)) {
+                continue;
+            }
+            let of = Of { side, face };
+            let within = w.radius + w.off[0].max(w.off[1]) + w.rounding;
+            for p in points.iter_mut() {
+                if p.at.distance(w.at) > within {
+                    continue;
+                }
+                let Some(on) = p.on.get_mut(k) else {
+                    continue;
+                };
+                if !matches!(on.as_slice(), [On::Face { face: f, .. }] if *f == id) {
+                    continue;
+                }
+                if let Some(edge) = weld_point_along(ops, of, p.at, None) {
+                    *on = vec![edge];
+                }
+            }
+        }
+    }
 }
 
 /// What a piece judged along an edge is a stretch of, where it is a row of a screw wall
@@ -4230,18 +4351,39 @@ fn stage(
     // apart: 2 passes in place of 1).
     let mut joined = false;
     let mut pole_joined = Vec::new();
+    // The other halves of welds across a block's edge (PF4075, [`crate::weld::Beside`]):
+    // each takes its pair's place from the start of a second pass, as the seeds do, so the
+    // answer does not hang on the pairs' order. Only such welds pay the second pass.
+    let mut besides: Vec<crate::weld::Beside> = Vec::new();
+    let mut besided = false;
     let (mut out, added, spreads) = loop {
         let (mut added, mut spreads, mut joins) = (Vec::new(), Vec::new(), Vec::new());
         let (out, made) = pairs(
             ops,
             found,
             (&mut added, &mut spreads, &mut joins),
-            &seeds,
+            (&seeds, &besides),
             (sampled, proofs),
             &mut asked,
             budget,
             stop,
         )?;
+        let now: Vec<crate::weld::Beside> =
+            out.welds.iter().filter_map(|w| w.beside.clone()).collect();
+        if now != besides {
+            // A pass with the halves known makes the same welds: one that does not found a
+            // weld the first did not, which no order explains.
+            if besided && let Some(b) = now.first().or_else(|| besides.first()) {
+                return Err(BooleanError::Defect(BooleanDefect::LooseSection {
+                    faces: b.faces,
+                }));
+            }
+            besides = now;
+            besided = true;
+            hold_on_beside_edges(ops, &mut found.points, &out.welds);
+            seeds.clear();
+            continue;
+        }
         if let Some(first) = joins.first() {
             // A pass after the join finds none: the joined point is one cut.
             if joined {
@@ -5398,7 +5540,7 @@ fn pairs(
         &mut Vec<Spreading>,
         &mut Vec<pole_join::Join>,
     ),
-    seeds: &[EdgeEnd],
+    (seeds, besides): (&[EdgeEnd], &[crate::weld::Beside]),
     (sampled, proofs): (bool, Proofs),
     asked: &mut Asked,
     budget: &mut Budget,
@@ -5540,6 +5682,9 @@ fn pairs(
         } else {
             analytic::ThinLens::Touch
         };
+        if lens == analytic::ThinLens::Cross && crate::removed::leaning(sa, sb) {
+            out.crossed.insert([fa, fb]);
+        }
         let mut closed = ops.closed_form_lens(
             [sa, sb],
             [&ua, &ub],
@@ -5551,7 +5696,17 @@ fn pairs(
         // A wall the selection pinches at the pair's tangent contact: its mouth instead
         // (PF2786, [`crate::mouth`]).
         let mut welded = false;
-        if let Some(pinch) = found.pinch {
+        // The other half of a weld across a block's edge (PF4075): its arc is the pair's
+        // section, as a weld's curve is.
+        let half = besides.iter().find(|b| b.faces == [fa, fb]);
+        if let Some(b) = half {
+            closed = Closed::Solved(Intersection::Pieces {
+                curves: vec![b.curve.clone()],
+                points: Vec::new(),
+            });
+            welded = true;
+        }
+        if let Some(pinch) = found.pinch.filter(|_| half.is_none()) {
             let reach = Accuracy::new(Length::from_mm(ops.coincidence(pa_acc, pb_acc)))
                 .ok_or_else(unbounded)?;
             let (answer, mouth) = crate::mouth::open(
@@ -5820,9 +5975,23 @@ fn pairs(
                 &of,
                 &found_here.curves,
                 (reach, res.zone().mm() + reach, mark_within),
+                worst,
                 budget,
                 stop,
             )? {
+                // A crossing a merged point on the same seam already holds within the reach
+                // (the seam's own crossing of the neighbour face, a weld's half across an
+                // edge standing `gap` off it, PF4075): that point cuts the curve there.
+                let points = [found.points.as_slice(), added.as_slice()];
+                if short.is_none()
+                    && near.iter().any(|&j| {
+                        merged(points, j).is_some_and(|m| {
+                            m.at.distance(p.at) <= reach + m.gap && shares_edge(m, &p)
+                        })
+                    })
+                {
+                    continue;
+                }
                 let i = found.points.len() + added.len();
                 // PF3421: the circle's piece between two seams' crossings, shorter than the
                 // reach, is gone into the one point: named and recorded as a dip's lens.
@@ -6200,6 +6369,7 @@ fn weld_seams(
     of: &[Of<'_>; 2],
     curves: &[(IntersectionCurve, bool)],
     (reach, pole_zone, mark_within): (f64, f64, f64),
+    acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(Point, Option<f64>)>, BooleanError> {
@@ -6397,17 +6567,23 @@ fn weld_seams(
                     }
                 };
                 let theirs = face_foot(other.face, other.side, at, budget, stop)?;
-                if theirs.side != Some(UvSide::Inside) || theirs.distance > within {
+                // A weld's half beside a plane face's straight edge (PF4075) runs along it by
+                // its feet ([`weld_foot_along`]): its crossing is on the edge too, its foot on
+                // either side of it.
+                let along = weld_point_along(ops, *other, at, acc);
+                if along.is_none()
+                    && (theirs.side != Some(UvSide::Inside) || theirs.distance > within)
+                {
                     return Err(thin());
                 }
                 if let Some(slot) = on.get_mut(k) {
                     slot.push(member.0);
                 }
                 if let Some(slot) = on.get_mut(1 - k) {
-                    slot.push(On::Face {
+                    slot.push(along.unwrap_or_else(|| On::Face {
                         face: other.face.id(),
                         uv: theirs.uv,
-                    });
+                    }));
                 }
                 (at, member.1.max(theirs.distance))
             };
@@ -7153,7 +7329,12 @@ fn sections(
         {
             continue;
         }
-        match judge(ops, ix, of, &curve, t, at, None, rows, acc, budget, stop)? {
+        // A weld's kept piece may run along a plane face's edge by its feet (PF4075).
+        let verdict = match judge(ops, ix, of, &curve, t, at, None, rows, acc, budget, stop)? {
+            Verdict::Keep if welded => weld_foot_along(ops, of, &curve, t, acc),
+            v => v,
+        };
+        match verdict {
             // A union's piece across a lying hole's crossings (`holes`, PF3631) read as dropped
             // drops the line where it runs on both faces beyond the hole too, unless the pair's
             // film is closed over it: the build refuses such a union where no film of the pair
@@ -7183,7 +7364,7 @@ fn sections(
                         spans,
                         (side, e),
                         [i, j],
-                        mid,
+                        (mid, welded),
                         acc,
                         budget,
                         stop,
@@ -7203,7 +7384,7 @@ fn sections(
                     spans,
                     (side, e),
                     [i, j],
-                    mid,
+                    (mid, welded),
                     acc,
                     budget,
                     stop,
@@ -7572,7 +7753,7 @@ fn stretch(
     spans: &[Span],
     (side, e): (Side, EdgeId),
     ends: [usize; 2],
-    mid: Point3,
+    (mid, weld): (Point3, bool),
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -7590,12 +7771,19 @@ fn stretch(
     else {
         return Ok(None);
     };
-    // Stage 2's spans are in (side, edge, face) order: one there answers for the edge.
+    // Stage 2's spans are in (side, edge, face) order: one there answers for the edge. A
+    // weld's half across an edge (PF4075, [`crate::weld::Beside`]) is answered only where a
+    // span covers the piece's own stretch: stage 2 reads the edge's dip under the ball's
+    // face between its two crossings as no span, and the half's piece there is the band's
+    // boundary on the ball.
     let face = other.face.id();
-    if spans
-        .binary_search_by_key(&(side, e, face), |s| (s.side, s.edge, s.face))
-        .is_ok()
-    {
+    let first = spans.partition_point(|s| (s.side, s.edge, s.face) < (side, e, face));
+    let mut answered = spans
+        .get(first..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|s| (s.side, s.edge, s.face) == (side, e, face));
+    if !weld && answered.clone().next().is_some() {
         return Ok(None);
     }
     let mut cuts = ix.along(side, ed, interval);
@@ -7606,6 +7794,9 @@ fn stretch(
     let Some(foot) = edge_foot(ed, side, mid, reach, budget, stop)? else {
         return Ok(None);
     };
+    if answered.any(|s| s.t.contains_value(foot.t, 0.0)) {
+        return Ok(None);
+    }
     cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
     let t = cuts.windows(2).find_map(|w| match *w {
         [(a, i), (b, j)] if (a..=b).contains(&foot.t) && ([i, j] == ends || [j, i] == ends) => {
@@ -7614,8 +7805,10 @@ fn stretch(
         _ => None,
     });
     // Between two crossings the edge is proved to make with the other surface, the edge is
-    // inside it, not along it: the piece is dropped with no stretch (PF2234).
+    // inside it, not along it: the piece is dropped with no stretch (PF2234). Not for a
+    // weld's half (PF4075): the dip between them is the weld's lens, under the resolution.
     if let Some(w) = t
+        && !weld
         && (inside_between_crossings(line, w, other.face.surface(), reach)
             || net_inside_between_crossings(*other, line, *interval, w, reach, budget, stop)?)
     {

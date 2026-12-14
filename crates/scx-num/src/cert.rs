@@ -411,8 +411,108 @@ macro_rules! owed_kinds {
             }
         }
 
+        // The table's record codes and words must each be unique (a union merge of two edits
+        // to one line keeps both; a name twice is already an error, "defined multiple times").
+        // One constant a kind and check, so the build error names the kind (`evaluation of
+        // constant `owed_unique::code::<Name>` failed`) and the message the check.
+        #[allow(non_upper_case_globals)]
+        mod owed_unique {
+            const CODES: [u8; [$( $code ),+].len()] = [$( $code ),+];
+            const WORDS: [&str; [$( $word ),+].len()] = [$( $word ),+];
+            pub mod code {
+                $(
+                    pub const $name: () = assert!(
+                        super::super::unique::count_u8(&super::CODES, $code) == 1,
+                        "two lines of cert/owed.rs share this kind's record code (a union merge of edits to one line keeps both): remove the stale duplicate line"
+                    );
+                )+
+            }
+            pub mod word {
+                $(
+                    pub const $name: () = assert!(
+                        super::super::unique::count_str(&super::WORDS, $word) == 1,
+                        "two lines of cert/owed.rs share this kind's record word (a union merge of edits to one line keeps both): remove the stale duplicate line"
+                    );
+                )+
+            }
+            const _: () = {
+                $( let () = code::$name; let () = word::$name; )+
+            };
+        }
+
         owed_sites! { [] [] $( $name $class $(($how))?; )+ }
     };
+}
+
+/// The uniqueness checks of `owed_kinds!`, `const` so the build runs them.
+mod unique {
+    /// How many of `all` equal `x`.
+    pub(super) const fn count_u8(all: &[u8], x: u8) -> usize {
+        let mut n = 0;
+        let mut rest = all;
+        while let [first, tail @ ..] = rest {
+            if *first == x {
+                n += 1;
+            }
+            rest = tail;
+        }
+        n
+    }
+
+    /// Whether the byte strings `a` and `b` are equal.
+    const fn same(mut a: &[u8], mut b: &[u8]) -> bool {
+        loop {
+            match (a, b) {
+                ([], []) => return true,
+                ([x, ra @ ..], [y, rb @ ..]) if *x == *y => {
+                    a = ra;
+                    b = rb;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// How many of `all` equal `x`.
+    pub(super) const fn count_str(all: &[&str], x: &str) -> usize {
+        let mut n = 0;
+        let mut rest = all;
+        while let [first, tail @ ..] = rest {
+            if same(first.as_bytes(), x.as_bytes()) {
+                n += 1;
+            }
+            rest = tail;
+        }
+        n
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{count_str, count_u8};
+
+        #[test]
+        fn counts_find_a_duplicate() {
+            assert_eq!(count_u8(&[1, 2, 3], 2), 1);
+            assert_eq!(count_u8(&[1, 2, 2], 2), 2);
+            assert_eq!(count_str(&["a", "ab", "b"], "ab"), 1);
+            assert_eq!(count_str(&["ab", "ab"], "ab"), 2);
+            assert_eq!(count_str(&["abc"], "ab"), 0);
+        }
+
+        #[test]
+        fn the_table_has_no_duplicates() {
+            for k in super::super::Owed::ALL {
+                assert_eq!(
+                    super::super::Owed::from_record_code(k.record_code()),
+                    Some(k)
+                );
+                assert_eq!(
+                    super::super::Owed::from_record_word(k.record_word()),
+                    Some(k)
+                );
+            }
+        }
+    }
 }
 
 // One kind's class, read by `owed_kinds!`: an unknown class matches no arm and fails the build.

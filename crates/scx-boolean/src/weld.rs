@@ -45,15 +45,21 @@
 //! a neck reaching a rim of either face is refused as a clipped weld is. So is a plane face
 //! whose extent clips that touch out while its rim comes within the neck's reach
 //! ([`clipped_torus_touch`]): the torus crosses the face beside it under the resolution.
-//! Refused by name ([`BooleanRefusal::ThinnerThanResolution`]; PF3939 owes them, each with no
-//! case yet built clean): a weld whose curve a face's extent clips or whose band reaches a
-//! boundary of its face (W2-2 offsets the body there), and welds whose bands meet ([`apart`]:
-//! each band is marked alone, never chained through another).
+//! A weld whose circle a plane face's extent clips at one straight square edge (a right
+//! dihedral) to another plane's face (a ball's touch near or on a block's edge, PF4075) is
+//! built across the edge: the neighbour is moved too, and its arc with the moved ball is the
+//! weld's other half ([`Beside`]). Refused by name
+//! ([`BooleanRefusal::ThinnerThanResolution`]; PF3939 owes them, each with no case yet built
+//! clean): any other clip of a weld's curve by its face's extent (a convex edge at any other
+//! angle, PF4147; a curved or concave neighbour, two edges, a band past the edge's ends), and
+//! welds whose bands meet ([`apart`]: each band is marked alone, never chained through
+//! another).
 
 use scx_brep::{Face, FaceId, FaceSide};
+use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
-use scx_ssi::analytic::{Contact, Intersection};
+use scx_ssi::analytic::{Contact, Intersection, IntersectionCurve};
 use scx_surface::{Closed, Surface, UvMap};
 
 use crate::error::{BooleanError, BooleanRefusal};
@@ -85,9 +91,29 @@ pub(crate) struct Weld {
     /// A bound on the rounding of [`Weld::radius`]: the closed form's and the frames' (the
     /// curve's standoff rounding) and that of the arithmetic reading the radius from them.
     pub(crate) rounding: f64,
+    /// Across a block's edge (PF4075): the neighbour's pair and its arc, the weld's other
+    /// half.
+    pub(crate) beside: Option<Beside>,
+}
+
+/// The other half of a weld across a convex edge of a plane's face (PF4075, [`weld`]): the
+/// ball's face and the plane's neighbour across the edge, `a`'s then `b`'s, and the arc the
+/// moved ball crosses the moved neighbour in, which takes that pair's sections' place.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Beside {
+    /// `a`'s face, then `b`'s.
+    pub(crate) faces: [FaceId; 2],
+    /// The arc.
+    pub(crate) curve: IntersectionCurve,
 }
 
 impl Weld {
+    /// The face pairs whose sections are the weld's curves: its own, and its neighbour's
+    /// across an edge ([`Beside`]).
+    pub(crate) fn pairs(&self) -> impl Iterator<Item = [FaceId; 2]> + '_ {
+        core::iter::once(self.faces).chain(self.beside.as_ref().map(|b| b.faces))
+    }
+
     /// An upper bound on the area of the crevice the weld closes (PF2819 plan A, the 12-10
     /// sub-resolution ruling (d)), in mm²: `pi (radius + |depth| + rounding)^2`, with the
     /// product's rounding. `at` is the lens's deepest point, inside each solid by up to
@@ -506,7 +532,7 @@ pub(crate) enum Welded {
 pub(crate) fn weld(
     ops: Operands<'_>,
     faces: [Face<'_>; 2],
-    [ua, ub]: [&scx_num::extent2d::Extent2d; 2],
+    [ua, ub]: [&Extent2d; 2],
     acc: [Option<Accuracy>; 2],
     answer: Intersection,
 ) -> Result<(Intersection, Welded), BooleanError> {
@@ -573,10 +599,18 @@ pub(crate) fn weld(
             off: [gap + rounding; 2],
             radius,
             rounding,
+            beside: None,
         };
         return Ok((answer, Welded::Held(weld)));
     }
-    let moved = |face: Face<'_>, s: &Surface, uv: &scx_num::extent2d::Extent2d| {
+    let refused = || {
+        BooleanError::Refused(BooleanRefusal::ThinnerThanResolution {
+            faces: [fa.id(), fb.id()],
+        })
+    };
+    // A face's surface moved `gap` out of its material, over its uv box widened by `grow`
+    // (a plane's uv is its frame's, in mm; only planes are widened, PF4075).
+    let moved = |face: Face<'_>, s: &Surface, uv: &Extent2d, grow: f64| {
         let out = if face.shell(FaceSide::Front).region().is_solid() {
             -1.0
         } else {
@@ -591,87 +625,152 @@ pub(crate) fn weld(
                 .map(|(k, m)| (Surface::Sphere(k), m)),
             _ => return Ok(None),
         }
-        .map_err(|_| {
-            BooleanError::Refused(BooleanRefusal::ThinnerThanResolution {
-                faces: [fa.id(), fb.id()],
-            })
-        })?;
-        let box_ = scx_num::extent2d::Extent2d::hull([map.apply(uv.min()), map.apply(uv.max())]);
+        .map_err(|_| refused())?;
+        let uv = if grow > 0.0 {
+            uv.expanded(grow).ok_or_else(refused)?
+        } else {
+            *uv
+        };
+        let box_ = Extent2d::hull([map.apply(uv.min()), map.apply(uv.max())]);
         Ok::<_, BooleanError>(box_.map(|b| (m, b)))
     };
-    let (Some((ma, ea)), Some((mb, eb))) = (moved(fa, sa, ua)?, moved(fb, sb, ub)?) else {
-        return Ok((answer, Welded::No));
+    // The moved pair's one crossing, a circle: a plane and a ball, or two balls, cross in a
+    // circle or not at all. `None` where they read tangent too or answer anything else.
+    let cross = |s: [&Surface; 2], e: [&Extent2d; 2]| {
+        let Closed::Solved(Intersection::Pieces { mut curves, points }) = ops.closed_form(
+            s,
+            e,
+            acc[0],
+            acc[1],
+            // Moved surfaces: the faces' rims are not on them.
+            scx_ssi::analytic::Rims::default(),
+        )?
+        else {
+            return Ok::<_, BooleanError>(None);
+        };
+        if !points.is_empty() || curves.len() != 1 {
+            return Ok(None);
+        }
+        Ok(curves.pop().filter(|c| {
+            c.contact == Contact::Transversal && matches!(c.curve, scx_curve::Curve::Circle(_))
+        }))
     };
-    let Closed::Solved(Intersection::Pieces {
-        curves: mut moved_curves,
-        points: moved_points,
-    }) = ops.closed_form(
-        [&ma, &mb],
-        [&ea, &eb],
-        acc[0],
-        acc[1],
-        // Moved surfaces: the faces' rims are not on them.
-        scx_ssi::analytic::Rims::default(),
-    )?
+    let (Some((ma, ea)), Some((mb, eb))) = (moved(fa, sa, ua, 0.0)?, moved(fb, sb, ub, 0.0)?)
     else {
         return Ok((answer, Welded::No));
     };
-    // The moved surfaces read tangent too (or answer more than one curve): the touch as it
-    // was.
-    if !moved_points.is_empty() || moved_curves.len() != 1 {
-        return Ok((answer, Welded::No));
-    }
-    let Some(mut c) = moved_curves.pop() else {
+    let Some(mut c) = cross([&ma, &mb], [&ea, &eb])? else {
         return Ok((answer, Welded::No));
     };
-    if c.contact != Contact::Transversal {
-        return Ok((answer, Welded::No));
-    }
-    // The circle's own frame and radius: the band's radius is read from them. A plane and a
-    // ball, or two balls, cross in a circle or not at all.
-    let (frame, semi, circle) = match &c.curve {
-        scx_curve::Curve::Circle(k) => (*k.frame(), k.radius().mm(), *k),
-        _ => return Ok((answer, Welded::No)),
+    // The farthest a circle reaches from `at`, with its frame and radius: with `h` the height
+    // of `at` over the circle's plane and `rho` its distance from the circle's axis, no point
+    // of a circle of radius `semi` is farther than `hypot(h, rho + semi)`.
+    let reach_of = |k: &IntersectionCurve| match &k.curve {
+        scx_curve::Curve::Circle(k) => {
+            let (frame, semi) = (*k.frame(), k.radius().mm());
+            let d = at - frame.origin();
+            let h = d.dot(frame.z().as_vec());
+            let rho = (d - frame.z().as_vec() * h).length();
+            Some((scx_num::fmath::hypot(h, rho + semi), d.length() + semi, *k))
+        }
+        _ => None,
     };
-    // The farthest the circle reaches from `at`: with `h` the height of `at` over the circle's
-    // plane and `rho` its distance from the circle's axis, no point of a circle of radius
-    // `semi` is farther than `hypot(h, rho + semi)`.
-    let d = at - frame.origin();
-    let h = d.dot(frame.z().as_vec());
-    let rho = (d - frame.z().as_vec() * h).length();
-    let radius = scx_num::fmath::hypot(h, rho + semi);
+    let (mut radius, mut size, circle) = reach_of(&c).ok_or_else(refused)?;
+    // A circle clipped by a face's extent: its band reaches the face's boundary. Where that
+    // is a straight square edge of a plane's face to another plane's (a ball touching a
+    // block's face near or on its edge, PF4075, W2-2), the block is moved too on that face:
+    // the moved ball crosses the two moved planes in two arcs meeting at the moved edge, one
+    // loop, the weld across the edge. Any other clip is refused by name (PF3939): a convex
+    // edge at another angle (the arcs' ends miss each other by more than `gap`, PF4147), a
+    // curved or concave neighbour, a band past the edge's ends, two edges.
+    let mut beside = None;
+    if c.span.length() < FULL_TURN {
+        let plane_first = match (sa, sb) {
+            (Surface::Plane(_), Surface::Sphere(_)) => true,
+            (Surface::Sphere(_), Surface::Plane(_)) => false,
+            _ => return Err(refused()),
+        };
+        let (pf, pu, body) = if plane_first {
+            (fa, ua, ops.a)
+        } else {
+            (fb, ub, ops.b)
+        };
+        let (nb, line, span) = edge_beside(body, pf, at, radius).ok_or_else(refused)?;
+        let nu = nb.uv_box().ok_or_else(refused)?;
+        let (Some((mp, ep)), Some((mn, en))) = (
+            moved(pf, pf.surface(), pu, gap)?,
+            moved(nb, nb.surface(), &nu, gap)?,
+        ) else {
+            return Err(refused());
+        };
+        let (mball, eball) = if plane_first { (&mb, &eb) } else { (&ma, &ea) };
+        let with_ball = |s: &Surface, e: &Extent2d| {
+            if plane_first {
+                cross([s, mball], [e, eball])
+            } else {
+                cross([mball, s], [eball, e])
+            }
+        };
+        let main = with_ball(&mp, &ep)?;
+        let side = with_ball(&mn, &en)?;
+        let (main, side) = (main.ok_or_else(refused)?, side.ok_or_else(refused)?);
+        if main.span.length() >= FULL_TURN || side.span.length() >= FULL_TURN {
+            return Err(refused());
+        }
+        // The two arcs end where the three moved surfaces meet, at the moved edge: each end
+        // of one within `gap` of an end of the other (any other clip of either lies on a box
+        // side far past it), and each foot on the edge's line within the edge's span.
+        let ends =
+            |k: &IntersectionCurve| [k.curve.point(k.span.min()), k.curve.point(k.span.max())];
+        let (me, se) = (ends(&main), ends(&side));
+        let near = |p: Point3, q: Point3| (p - q).length() <= gap;
+        let meet = (near(me[0], se[0]) && near(me[1], se[1]))
+            || (near(me[0], se[1]) && near(me[1], se[0]));
+        let on_edge = me.iter().all(|&p| {
+            let t = (p - line.origin()).dot(line.direction()) / line.direction().length_squared();
+            t > span.min() && t < span.max()
+        });
+        if !meet || !on_edge {
+            return Err(refused());
+        }
+        let (r_main, s_main, _) = reach_of(&main).ok_or_else(refused)?;
+        // The side arc is a short piece of a circle about as large as the ball: its own
+        // reach, not its circle's.
+        let (_, s_side, _) = reach_of(&side).ok_or_else(refused)?;
+        let r_side = arc_reach(&side, at).ok_or_else(refused)?;
+        radius = r_main.max(r_side);
+        size = s_main.max(s_side);
+        beside = Some((nb.id(), side));
+        c = main;
+    }
     // The circle lies on both moved surfaces, and a plane or a ball moved `gap` along its
     // normal is its parallel offset ([`outside`] admits no other kind), every point of which stands exactly `gap` off the face's own surface. So the
     // distance off each face is `gap` within the rounding of the closed form and of the
     // moved frames, at coordinates no larger than `at`'s plus `radius`: a bound, not a
-    // measure (PF2785; no sample is taken).
+    // measure (PF2785; no sample is taken). Across an edge (PF4075) an arc's ends run past
+    // its face's boundary by up to `gap` too (to the moved neighbour), so up to `gap`
+    // sqrt 2 off the face itself.
     let inf = at.x.abs().max(at.y.abs()).max(at.z.abs()) + radius;
     let rounding = crate::guard::feet_rounding(faces, Point3::new(inf, inf, inf));
-    let off = [gap + rounding; 2];
+    let stand = if beside.is_some() {
+        gap * core::f64::consts::SQRT_2
+    } else {
+        gap
+    };
+    let off = [stand + rounding; 2];
     // The radius's rounding: the circle's placement (its frame and radius, within the
     // closed form's `rounding`) and the 16 or so roundings reading `h`, `rho` and their
     // hypot from them, each relative to a length under `|d| + semi + radius`.
-    let radius_rounding = rounding + scx_num::certified::gamma(16) * (d.length() + semi + radius);
-    let weld = Weld {
+    let radius_rounding = rounding + scx_num::certified::gamma(16) * (size + radius);
+    let mut weld = Weld {
         faces: [fa.id(), fb.id()],
         at,
         depth,
         off,
         radius,
         rounding: radius_rounding,
+        beside: None,
     };
-    // A circle clipped by a face's extent: the band reaches the face's boundary, where the
-    // other solid may cross a third face within the resolution too (a ball's touch a few
-    // thousandths from a block's top edge dips under its side face by up to 4e-6): held at
-    // the touch, the result keeps that crossing and fails the full check (`ShellsTouch`).
-    // Refused as before until that crossing is read too (PF3939).
-    if c.span.length() < FULL_TURN {
-        return Err(BooleanError::Refused(
-            BooleanRefusal::ThinnerThanResolution {
-                faces: [fa.id(), fb.id()],
-            },
-        ));
-    }
     // A circle running across a ball's seam within the coincidence of it leaves a sliver of
     // the face between them thinner than that, which the band cannot hold; one passing a
     // ball's pole within the pole zone (the resolution's zone plus the reach, as
@@ -682,25 +781,37 @@ pub(crate) fn weld(
     let pole_zone = res + 2.0 * gap;
     // The allowance the body's check gives a vertex of the circle against the pole's: the
     // zone, or the circle's own record where that is wider (`c.near` below).
-    let coincident = res.max(gap + rounding);
+    let coincident = res.max(stand + rounding);
     // The pcurve fit's tolerance: an end of a use within it of a ball's axis is taken to the
     // pole (`scx_surface`'s pole stretch fade), so a circle is cut at a pole only where its
     // point nearest the pole stands within it of the ball's axis ([`passes_pole`]).
     let approx = ops.a.resolution().approx().mm();
-    if [(ops.a, fa), (ops.b, fb)].into_iter().any(|(body, f)| {
-        grazes_seam(body, f, &circle, (2.0 * gap, None))
-            || passes_pole(
-                body,
-                f,
-                &circle,
-                (pole_zone, 2.0 * gap),
-                (approx, coincident, radius_rounding),
-            )
-    }) {
+    if beside.is_none()
+        && [(ops.a, fa), (ops.b, fb)].into_iter().any(|(body, f)| {
+            grazes_seam(body, f, &circle, (2.0 * gap, None))
+                || passes_pole(
+                    body,
+                    f,
+                    &circle,
+                    (pole_zone, 2.0 * gap),
+                    (approx, coincident, radius_rounding),
+                )
+        })
+    {
         return Ok((answer, Welded::Held(weld)));
     }
-    c.near = Length::from_mm(gap + rounding);
+    c.near = Length::from_mm(stand + rounding);
     c.pcurves = [None, None];
+    if let Some((nb, mut side)) = beside {
+        side.near = c.near;
+        side.pcurves = [None, None];
+        let faces = if matches!(sa, Surface::Plane(_)) {
+            [nb, fb.id()]
+        } else {
+            [fa.id(), nb]
+        };
+        weld.beside = Some(Beside { faces, curve: side });
+    }
     Ok((
         Intersection::Pieces {
             curves: vec![c],
@@ -708,6 +819,100 @@ pub(crate) fn weld(
         },
         Welded::Weld(weld),
     ))
+}
+
+/// The farthest the circle's piece `k` (over its span) reaches from `at` (PF4075, a weld's
+/// side arc): the squared distance from `at` is `c + a cos t + b sin t` along it, greatest
+/// at an end or at its turning angle where the span holds that, with the rounding of reading
+/// it. `None` for any curve but a circle's.
+fn arc_reach(k: &IntersectionCurve, at: Point3) -> Option<f64> {
+    let scx_curve::Curve::Circle(c) = &k.curve else {
+        return None;
+    };
+    let frame = c.frame();
+    let r = c.radius().mm();
+    let d = frame.origin() - at;
+    let (x, y) = (frame.x().as_vec(), frame.y().as_vec() * c.sense().sign());
+    let (c0, a, b) = (d.dot(d) + r * r, 2.0 * r * d.dot(x), 2.0 * r * d.dot(y));
+    let at_t = |t: f64| c0 + a * scx_num::fmath::cos(t) + b * scx_num::fmath::sin(t);
+    let mut most = at_t(k.span.min()).max(at_t(k.span.max()));
+    let top = scx_num::fmath::atan2(b, a);
+    let turn = core::f64::consts::TAU;
+    if top + ((k.span.min() - top) / turn).ceil() * turn <= k.span.max() {
+        most = most.max(c0 + scx_num::fmath::hypot(a, b));
+    }
+    // each term's few roundings, relative to the largest of them
+    let rounding = scx_num::certified::gamma(16) * (c0 + scx_num::fmath::hypot(a, b));
+    Some((most + rounding).max(0.0).sqrt())
+}
+
+/// The face across the one straight edge of the plane face `pf` that a weld's circle about
+/// `at`, reaching `radius` from it, crosses (PF4075): a plane's face, the edge convex (the
+/// neighbour's outward normal turned away from `pf`'s inside), with the edge's line and its
+/// parameter span. `None` where no such edge or more than one lies within `radius` of `at`,
+/// or the neighbour is not a plane's or meets `pf` concave.
+fn edge_beside<'b>(
+    body: &'b scx_brep::Brep,
+    pf: Face<'b>,
+    at: Point3,
+    radius: f64,
+) -> Option<(Face<'b>, scx_curve::Line, scx_num::extent1d::Extent1d)> {
+    let mut found = None;
+    for u in pf.uses() {
+        let e = u.edge();
+        let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let (scx_curve::Curve::Line(line), interval) = (curve, interval) else {
+            // A curved edge within the band: not this case.
+            let p = curve.point(interval.min());
+            let q = curve.point(interval.max());
+            if (p - at).length().min((q - at).length()) <= radius {
+                return None;
+            }
+            continue;
+        };
+        let dir = line.direction();
+        let t = (at - line.origin()).dot(dir) / dir.length_squared();
+        let foot = line.origin() + dir * t.clamp(interval.min(), interval.max());
+        if (foot - at).length() > radius {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        let mut other = e.fins().filter(|f| f.face != pf.id());
+        let nb = other.next().map(|f| f.face)?;
+        if other.next().is_some() || e.fins().len() != 2 {
+            return None;
+        }
+        found = Some((nb, *line, *interval));
+    }
+    let (nb, line, span) = found?;
+    let nb = body.face(nb)?;
+    let Surface::Plane(np) = nb.surface() else {
+        return None;
+    };
+    let Surface::Plane(pp) = pf.surface() else {
+        return None;
+    };
+    // Outward normals: a plane's normal points out of the material where its front is void.
+    let out = |f: Face<'_>| {
+        if f.shell(FaceSide::Front).region().is_solid() {
+            -1.0
+        } else {
+            1.0
+        }
+    };
+    let n_out = np.frame().z().as_vec() * out(nb);
+    // `pf`'s inside from the edge: its uv box's middle, off the edge's line.
+    let mid = pf.uv_box()?.mid();
+    let inside =
+        pp.frame().origin() + pp.frame().x().as_vec() * mid.x + pp.frame().y().as_vec() * mid.y;
+    let dir = line.direction();
+    let t = (inside - line.origin()).dot(dir) / dir.length_squared();
+    let into = inside - (line.origin() + dir * t);
+    (n_out.dot(into) < 0.0).then_some((nb, line, span))
 }
 
 /// Whether the weld's `circle` runs across a seam of `face` (a ball's) and back within
@@ -953,7 +1158,8 @@ pub(crate) fn apart(welds: &[Weld], zone: f64) -> Result<(), BooleanError> {
 /// circle `c + U cos t + V sin t` (its frame's centre and the points at `0` and a quarter turn)
 /// and the plane's normal `n` through the centre `o`, that is `a cos t + b sin t = -d` with
 /// `a = n.U`, `b = n.V` and `d = n.(c - o)`: none, or the two roots `atan2(b, a) +- acos(-d /
-/// hypot(a, b))`, equal where the circle grazes the plane. Each is returned in `span`. Which half-plane is the
+/// hypot(a, b))`, equal where the circle grazes the plane. Each is returned in `span`, and a root
+/// past an arc's span is none. Which half-plane is the
 /// seam's is read at the edge's middle, off the axis; a root on the other half is far from the
 /// edge, and the caller's foot on the edge (which proves each crossing) drops it. `None` where
 /// the edge's middle lies on the axis (a seam is a meridian, so never).
@@ -983,5 +1189,11 @@ pub(crate) fn seam_crossings(
         let turns = ((span.min() - t) / core::f64::consts::TAU).ceil();
         t + turns * core::f64::consts::TAU
     };
-    Some(vec![into(mid - w), into(mid + w)])
+    // An arc's (a weld clipped across an edge, PF4075) roots past its span's end miss it.
+    Some(
+        [into(mid - w), into(mid + w)]
+            .into_iter()
+            .filter(|&t| t <= span.max())
+            .collect(),
+    )
 }

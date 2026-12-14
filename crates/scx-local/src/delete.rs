@@ -97,6 +97,7 @@ use scx_brep::{
 use scx_curve::plane_of::PlaneError;
 use scx_curve::{Curve, CurveError, Unsupported as CurveUnsupported};
 use scx_num::budget::Budget;
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
@@ -4954,6 +4955,17 @@ fn collapse_runs(
             });
         }
         1 => found.remove(0),
+        2 if k == 4 && !stack && !wraps && kept == 0 && riders.is_empty() && carried.is_empty() => {
+            match met_first(work, &runs, &spokes, &found)? {
+                Some(i) => found.swap_remove(i),
+                None => {
+                    return Err(DeleteUnsupported::Ambiguous {
+                        faces: faces.to_vec(),
+                    }
+                    .into());
+                }
+            }
+        }
         _ => {
             return Err(DeleteUnsupported::Ambiguous {
                 faces: faces.to_vec(),
@@ -7627,6 +7639,62 @@ fn meet_edge(
             runs: [t, at(t + 2)],
         }],
     }))
+}
+
+/// Of the two pairs of a four-run collapse that both close ([`meet_edge`] for `t` 0 and 1),
+/// the one every spoke meets first (PF4140): the index in `found` of the candidate that moves
+/// each junction, along its spoke and the same way as the other candidate, the shorter
+/// distance. Run on from its junction, a spoke lies on its two runs' faces until it meets the
+/// first far face; the other pair's meet lies past that, so its patch crosses the first pair's
+/// faces (a narrow flat across a block's corner whose top rises away from the flat: the two
+/// sides meet at the sharp corner, the top and the bottom only far beyond it). `None` where
+/// the spokes disagree, a junction stays put or the two move it opposite ways, or a spoke is
+/// periodic (its parameter has no one order): the collapse stays ambiguous. Decided on the
+/// spokes' own parameters, no constant.
+fn met_first(
+    work: &mut Work<'_, '_>,
+    runs: &[Run],
+    spokes: &[(EdgeId, Curve)],
+    found: &[Candidate],
+) -> Result<Option<usize>, LocalError> {
+    let body = work.body;
+    let tol = work.tol;
+    if runs.len() != 4 || spokes.len() != 4 || found.len() != 2 {
+        return Ok(None);
+    }
+    let mut pick: Option<usize> = None;
+    for (r, (_, curve)) in runs.iter().zip(spokes) {
+        if matches!(curve.domain(), ParamDomain::Periodic { .. }) {
+            return Ok(None);
+        }
+        let j = r.junction;
+        let old = body.vertex(j).ok_or_else(|| absent(j.into()))?.point();
+        let at_old = work.foot_on(curve, old)?.foot().at;
+        let mut moves = [0.0; 2];
+        for (m, c) in moves.iter_mut().zip(found) {
+            let place = c
+                .survivor
+                .get(&j)
+                .and_then(|s| c.places.get(s))
+                .ok_or(LocalDefect::Boundary)?;
+            let foot = work.foot_on(curve, *place)?;
+            let foot = foot.foot();
+            if foot.distance > tol || place.distance(old) <= tol {
+                return Ok(None);
+            }
+            *m = foot.at - at_old;
+        }
+        let [m0, m1] = moves;
+        if m0.signum() != m1.signum() || m0.abs() == m1.abs() {
+            return Ok(None);
+        }
+        let first = usize::from(m1.abs() < m0.abs());
+        if pick.is_some_and(|p| p != first) {
+            return Ok(None);
+        }
+        pick = Some(first);
+    }
+    Ok(pick)
 }
 
 /// A vertex inside a run met by the run face's own seam alone (#23106: a cylinder's seam on a

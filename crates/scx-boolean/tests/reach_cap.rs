@@ -1,0 +1,169 @@
+// Written for solidcorex. Apache-2.0.
+//! A cut edge's record is raised only at a merged point, within that merge's own reach
+//! (PF3564, narrowing PF3538's `imprint::reaching`).
+//!
+//! PF3538 raises the record of a cut operand edge's piece where its end stands off the
+//! piece's curve past the zone: a closed crevice's mouth line ends at a merged point the zone
+//! off a face's boundary edge by construction. Main read every end of every piece, at any
+//! vertex, within the zone past that vertex's own record, so a piece ending at an operand's
+//! own uncut vertex took that vertex's record as its own: an edge no merge touches recorded
+//! the vertex's slack, not its own fit. Only an end at a merged point is read now, within
+//! the zone past the merge's gap (or a crossing it holds).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::sync::Arc;
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_check::Contacts;
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Recorded};
+use scx_num::frame::Frame;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_testkit::bodies::made::block;
+
+fn blk(o: [f64; 3], size: [f64; 3]) -> Brep {
+    let at = Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    block(&at, size.map(Length::from_mm), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn recorded(mm: f64) -> Arc<Recorded> {
+    Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+        basis: Basis::Measured,
+    })
+}
+
+fn volume(body: &Brep) -> f64 {
+    scx_mass::volume(
+        body,
+        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// A 10 mm block whose corner at the origin stands `off` along the diagonal (into the
+/// block), recording `rec`: its three edges' curves still end at the origin, each within the
+/// vertex's record of it (a corner left loose by an import), each edge exact.
+fn loose_corner(off: f64, rec: f64) -> Brep {
+    let doc = Document::default();
+    let body = blk([0.0; 3], [10.0; 3]);
+    let mut d = body.edit();
+    let corner = body
+        .vertices()
+        .find(|v| v.point().to_vec().length() < 1e-12)
+        .unwrap()
+        .id();
+    let vx = d.vertex_mut(corner).unwrap();
+    vx.point = Point3::new(off, off, off);
+    vx.accuracy = Some(recorded(rec));
+    d.finish(&doc).unwrap().0
+}
+
+/// The loose corner block united with a block across its edge along x, 4 to 6 mm along it:
+/// the edge is cut there, and its piece from the loose corner to the cut ends at no merged
+/// point on the corner's side. Main raised that piece to the corner's distance off the
+/// curve (`3.46e-5`, inside the corner's `1e-4`); the piece keeps its own record (exact),
+/// as the uncut edge did, and the union is Full clean with the same volume either way round.
+#[test]
+fn a_cut_edge_keeps_its_own_record_at_an_uncut_loose_vertex() {
+    let off = 2e-5;
+    let a = loose_corner(off, 1e-4);
+    let b = blk([4.0, -1.0, -1.0], [2.0, 2.0, 2.0]);
+    let want = 1000.0 + 8.0 - 2.0;
+    for (what, x, y) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let u = boolean(x, y, BooleanOp::Union, &mut cx)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .body;
+        scx_check::contract(&u, &mut cx, Contacts::Refused)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let v = volume(&u);
+        assert!((v - want).abs() < 1e-3, "{what}: volume {v} vs {want}");
+        let corner = Point3::new(off, off, off);
+        let piece = u
+            .edges()
+            .find(|e| {
+                let (p, q) = (e.start().point(), e.end().point());
+                let along_x = |p: Point3, q: Point3| {
+                    p.distance(corner) < 1e-12 && (q.x - 4.0).abs() < 1e-9 && q.y.abs() < 1e-9
+                };
+                along_x(p, q) || along_x(q, p)
+            })
+            .unwrap_or_else(|| panic!("{what}: no piece from the corner to the cut"));
+        let rec = piece.accuracy().map(|r| r.acc.length().mm());
+        assert_eq!(rec, None, "{what}: the piece's record");
+    }
+}
+
+/// The loose corner merged with a 0.2 block's corner set exactly on it, the block turned
+/// to stand along the diagonal: the merged point's gap is nought, but its vertex records
+/// `1e-4` (the loose corner's own). The block's faces cross the corner's faces `z = 0` and
+/// `y = 0` in two sections ending at the merged corner, which stands `2e-5` off those
+/// planes, so each section's curve ends `2e-5` and `2.19e-5` off the vertex. Main read those
+/// ends within the vertex's record and raised both sections to that distance: a merge of no
+/// width widened two edges by the vertex's slack. Every edge at the corner keeps its own
+/// record (exact), and the union is Full clean, in both orders, of one volume (it was clean
+/// with main's records too: the raise held nothing). With the block first its corner is the
+/// merged point, and the loose corner a member `4.9e-5` off it: that merge's reach holds
+/// the ends, whose raise is unchanged.
+#[test]
+fn a_merged_corner_widens_no_edge_past_its_merge() {
+    let off = 2e-5;
+    let a = loose_corner(off, 1e-4);
+    let f = Frame::new(
+        Point3::new(off, off, off),
+        Vec3::new(1.0, 1.0, 1.0),
+        Vec3::new(1.0, -1.0, 0.0),
+    )
+    .unwrap();
+    let b = block(&f, [0.2; 3].map(Length::from_mm), &Document::default())
+        .unwrap()
+        .body;
+    let mut vols = Vec::new();
+    for (what, x, y) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let u = boolean(x, y, BooleanOp::Union, &mut cx)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .body;
+        scx_check::contract(&u, &mut cx, Contacts::Refused)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        vols.push(volume(&u));
+        let corner = Point3::new(off, off, off);
+        let at: Vec<_> = u
+            .edges()
+            .filter(|e| {
+                e.start().point().distance(corner) < 1e-12
+                    || e.end().point().distance(corner) < 1e-12
+            })
+            .map(|e| e.accuracy().map(|r| r.acc.length().mm()))
+            .collect();
+        if what == "a, b" {
+            assert_eq!(at, [None; 6], "{what}: the corner's edges");
+        }
+    }
+    assert!((vols[0] - vols[1]).abs() < 1e-8, "{vols:?}");
+}

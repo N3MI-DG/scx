@@ -207,6 +207,7 @@ pub(crate) fn turn(
         body: joined(done.body, cx)?,
         route: Route::TurnFaces,
         pieces: pieces.len(),
+        warnings: done.report.warnings,
     })
 }
 

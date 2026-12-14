@@ -395,6 +395,7 @@ pub(crate) fn imprint(
 ) -> Result<Imprint, BooleanError> {
     let mut b = Build::new(ops, doc, proofs);
     b.opened.clone_from(&ff.opened);
+    b.crossed.clone_from(&ff.crossed);
     b.at.reserve(found.points.len());
     b.vertices(found)?;
     b.split(found)?;
@@ -525,23 +526,33 @@ pub(crate) fn measured(mm: f64) -> Option<Arc<Recorded>> {
 }
 
 /// The record of a piece `shape` of an operand edge recorded `had`, from `ends[0]` to
-/// `ends[1]` in `draft`: `had`, raised where an end stands off the piece's curve past the
-/// zone (PF3538). An edge cut at a merged point ends at that point's vertex, and its pcurves
-/// run to it, so where the point stands off the curve (a closed crevice's mouth line ending
-/// on a face's boundary edge, the zone off it by construction) the edge lies no nearer its
-/// faces than that: it records the distance plus the meeting points' rounding (as
-/// [`Build::vertices`] reads it), `Measured`, as the vertex does. Within the zone the piece
-/// keeps `had` (a cut at an ordinary crossing, its point on the curve to rounding).
+/// `ends[1]` in `draft`: `had`, raised where an end at a merged point stands off the piece's
+/// curve past the zone (PF3538). An edge cut at a merged point ends at that point's vertex,
+/// and its pcurves run to it, so where the point stands off the curve (a closed crevice's
+/// mouth line ending on a face's boundary edge, the zone off it by construction) the edge
+/// lies no nearer its faces than that: it records the distance plus the meeting points'
+/// rounding (as [`Build::vertices`] reads it), `Measured`, as the vertex does. Within the
+/// zone the piece keeps `had` (a cut at an ordinary crossing, its point on the curve to
+/// rounding).
 ///
-/// An end is read only within its vertex's reach: the zone past the vertex's own record (a
-/// merged point stands for points within its gap, each on the curve to the zone). An end
-/// standing off past that is no merge's: the curve does not run to its vertex (a traced
-/// fragment past a seam's crossing, PF3575), and a record there would hide the defect from
-/// the build and the check, so that end keeps `had`.
+/// Only an end at a merged point is read (`merged`: each merged point's vertex and the
+/// merge's own reach, its gap or a crossing it holds, `points::Point::crossed`, PF4150), and
+/// only within the zone past the smaller of that reach and the vertex's own record: a merged
+/// point stands for members within its gap, each on its curve to the zone, and its vertex
+/// records what it holds (PF3575). An end at any other vertex (an operand's own, uncut) is no
+/// merge's: the piece keeps its own fit bound there, whatever that vertex records (PF3564).
+/// An end past the reach is no merge's either: the curve does not run to its vertex (a
+/// traced fragment past a seam's crossing, PF3575), and a record there would hide the defect
+/// from the build and the check, so that end keeps `had`. So the raise is at most the zone
+/// plus the merge's reach plus rounding: a vertex recording more than its merge (an
+/// operand's vertex record) widens no edge through it past the merge, and the build reads
+/// any end beyond that as it is.
 ///
-/// Its work is two curve points per piece of a cut edge.
+/// Its work is one map lookup per end of a piece, and a curve point at each end at a merged
+/// point.
 fn reaching(
     draft: &Draft,
+    merged: &BTreeMap<VertexId, f64>,
     had: Option<&Arc<Recorded>>,
     shape: &EdgeShape,
     ends: [VertexId; 2],
@@ -552,13 +563,17 @@ fn reaching(
     };
     let mut need = 0.0_f64;
     for (v, t) in ends.into_iter().zip([interval.min(), interval.max()]) {
+        // Only at a merged point; a NaN reach reads no end.
+        let Some(&held) = merged.get(&v).filter(|g| !g.is_nan()) else {
+            continue;
+        };
         let Some(vertex) = draft.vertex(v) else {
             continue;
         };
         let p = vertex.point();
         let off = p.distance(curve.point(t));
-        let reach = zone + vertex.accuracy().map_or(0.0, |r| r.acc.length().mm());
-        if off.is_nan() || off > reach {
+        let own = vertex.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        if off.is_nan() || off > zone + own.min(held) {
             continue;
         }
         let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
@@ -620,6 +635,9 @@ struct Build<'a> {
     draft: Draft,
     /// The draft vertex of each merged point.
     at: Vec<VertexId>,
+    /// Each merged point's draft vertex, with the merge's own reach there: the farthest any
+    /// member, or a crossing the point holds, stands from it ([`reaching`]).
+    merged: BTreeMap<VertexId, f64>,
     /// `b`'s vertices in the draft.
     bv: BTreeMap<VertexId, VertexId>,
     /// Each operand edge's pieces, along it.
@@ -649,6 +667,9 @@ struct Build<'a> {
     /// The face pairs stage 4 answered by their opened mouth ([`FaceFace::opened`]), `a`'s
     /// face first: [`Build::crevice_walls`] reads them.
     opened: BTreeSet<[FaceId; 2]>,
+    /// The pairs of leaning cylinders kept as their crossing ([`FaceFace::crossed`]), `a`'s
+    /// face first: [`Build::crevice_walls`] reads them as it reads [`Self::opened`].
+    crossed: BTreeSet<[FaceId; 2]>,
     /// The folds of the decision site `WallsOrder`'s sampled arm ([`Build::paired`]): its
     /// basis and the kept edges, for [`Imprint::decided`].
     decided: Vec<(Basis, Vec<EdgeId>)>,
@@ -662,6 +683,7 @@ impl<'a> Build<'a> {
             doc,
             draft: ops.a.edit(),
             at: Vec::new(),
+            merged: BTreeMap::new(),
             bv: BTreeMap::new(),
             edges: BTreeMap::new(),
             cut: BTreeMap::new(),
@@ -676,6 +698,7 @@ impl<'a> Build<'a> {
             given: BTreeMap::new(),
             proofs,
             opened: BTreeSet::new(),
+            crossed: BTreeSet::new(),
             decided: Vec::new(),
         }
     }
@@ -815,6 +838,17 @@ impl Build<'_> {
                 }
             }
             self.at.push(v);
+            // The merge's own reach: the farthest a member, or a crossing it holds (PF4150),
+            // stands from the point. A NaN gap stays NaN (no end is read there).
+            let held = if p.gap.is_nan() {
+                p.gap
+            } else {
+                p.gap.max(p.crossed)
+            };
+            let reach = self.merged.entry(v).or_insert(0.0);
+            if !reach.is_nan() {
+                *reach = if held.is_nan() { held } else { reach.max(held) };
+            }
         }
         for vb in self.ops.b.vertices() {
             if self.bv.contains_key(&vb.id()) {
@@ -949,8 +983,14 @@ impl Build<'_> {
                     Side::A if k == 0 => {
                         p.edge = id;
                         if p.t.is_some() && p.t != interval_of(g) {
-                            let accuracy =
-                                reaching(&self.draft, g.accuracy.as_ref(), &shape, p.ends, zone);
+                            let accuracy = reaching(
+                                &self.draft,
+                                &self.merged,
+                                g.accuracy.as_ref(),
+                                &shape,
+                                p.ends,
+                                zone,
+                            );
                             let e = self
                                 .draft
                                 .edge_mut(id)
@@ -962,8 +1002,14 @@ impl Build<'_> {
                         }
                     }
                     Side::A => {
-                        let accuracy =
-                            reaching(&self.draft, g.accuracy.as_ref(), &shape, p.ends, zone);
+                        let accuracy = reaching(
+                            &self.draft,
+                            &self.merged,
+                            g.accuracy.as_ref(),
+                            &shape,
+                            p.ends,
+                            zone,
+                        );
                         let mut e = EdgeGeom::new(shape, p.ends);
                         e.accuracy = accuracy;
                         p.edge = self.draft.add_edge(e).map_err(draft_defect)?;
@@ -979,8 +1025,14 @@ impl Build<'_> {
                             p.shared = true;
                             self.draft.coincident(one, id, onto).map_err(draft_defect)?;
                         } else {
-                            let accuracy =
-                                reaching(&self.draft, g.accuracy.as_ref(), &shape, p.ends, zone);
+                            let accuracy = reaching(
+                                &self.draft,
+                                &self.merged,
+                                g.accuracy.as_ref(),
+                                &shape,
+                                p.ends,
+                                zone,
+                            );
                             let mut e = EdgeGeom::new(shape, p.ends);
                             e.accuracy = accuracy;
                             p.edge = self.draft.add_edge(e).map_err(draft_defect)?;
@@ -1145,6 +1197,7 @@ impl Build<'_> {
             // distance as a cut operand edge does (PF3538).
             geom.accuracy = reaching(
                 &self.draft,
+                &self.merged,
                 geom.accuracy.as_ref(),
                 &geom.shape,
                 geom.ends,
@@ -1474,36 +1527,62 @@ impl Build<'_> {
                 continue;
             }
             let shape = self.draft.edge(edge).map(|v| v.geometry().shape.clone());
-            let gap = match shape {
-                Some(EdgeShape::Curve { curve, interval }) => {
-                    let aim = Aim::Width(self.doc.resolution().zone().mm() / 64.0);
-                    // A bracket that still straddles the coincidence at that width is carried
-                    // on in the same search until it decides it (PF2681: a hole's rim circle
-                    // on a pin's wall whose axis is the zone itself off, 1e-5 to the float,
-                    // its first bracket 2.3e-15 over a reach the rounding of copies sets
-                    // 3.6e-14 past the zone). One search, not a second one.
-                    // perf: only a bracket straddling `within` searches on.
-                    let straddles = |b: Bracket| b.lower() <= within && b.upper() > within;
-                    match curve_surface_gap_then(
-                        &curve,
-                        &interval,
-                        surface,
-                        aim,
-                        Aim::Against(within),
-                        straddles,
-                        budget,
-                        stop,
-                    ) {
-                        Ok((first, then)) => Some(then.unwrap_or(first)),
-                        Err(GapError::Undecided {
-                            why: Short::Stopped,
-                            ..
-                        }) => return Err(BooleanError::Cancelled),
-                        Err(GapError::Undecided { reached, .. }) => Some(reached),
-                        Err(_) => None,
-                    }
-                }
-                _ => None,
+            let Some(EdgeShape::Curve { curve, interval }) = shape else {
+                return Err(if miss > within {
+                    loops_error(&e, operand, f)
+                } else {
+                    refused
+                });
+            };
+            let zone = self.doc.resolution().zone().mm();
+            let aim = Aim::Width(zone / 64.0);
+            // A bracket that still straddles the coincidence at that width is carried on in
+            // the same search until it decides it (PF2681: a hole's rim circle on a pin's
+            // wall whose axis is the zone itself off, 1e-5 to the float, its first bracket
+            // 2.3e-15 over a reach the rounding of copies sets 3.6e-14 past the zone). So is
+            // one that straddles the zone (PF3550): its upper end, recorded, would state the
+            // zone raised by up to that width (a torus seam's piece across a drill's dip,
+            // 1e-5 + 1e-17 off the wall, recorded 1.0039e-5), so the search runs on to the
+            // bound's own resolution at the edge's scale ([`Aim::bound_at`]), which decides
+            // the coincidence as `Aim::Against` does: where that resolution is finer than
+            // `aim` and the surface's distance reaches it (an analytic kind's). One search,
+            // not a second one.
+            // perf: only a bracket straddling `within`, or the zone where it is bound,
+            // searches on.
+            let scale = [interval.min(), interval.max()]
+                .map(|t| curve.point(t))
+                .iter()
+                .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+                .fold(0.0, f64::max);
+            let bound = Aim::bound_at(within, scale, surface, zone / 64.0);
+            let straddles = |b: Bracket, at: f64| b.lower() <= at && b.upper() > at;
+            let (gap, carried) = match curve_surface_gap_then(
+                &curve,
+                &interval,
+                surface,
+                aim,
+                bound.unwrap_or(Aim::Against(within)),
+                |b| straddles(b, within) || (bound.is_some() && straddles(b, zone)),
+                budget,
+                stop,
+            ) {
+                // Both brackets hold the gap, so their common part does: the carried one is
+                // the first bracket that met `then`, which may have been met on the way, before
+                // `first` was, and be the wider at an end.
+                Ok((first, Some(then))) => (
+                    Bracket::new(
+                        first.lower().max(then.lower()),
+                        first.upper().min(then.upper()),
+                    ),
+                    bound.is_some(),
+                ),
+                Ok((first, None)) => (Some(first), false),
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => return Err(BooleanError::Cancelled),
+                Err(GapError::Undecided { reached, .. }) => (Some(reached), false),
+                Err(_) => (None, false),
             };
             // The writer's `miss` is one sample, rounded: a few units in the last place past
             // the coincidence it cannot tell which side the edge lies (`PF1022`: two straight
@@ -1531,9 +1610,94 @@ impl Build<'_> {
             } else {
                 gap.upper()
             };
-            self.record_gap(edge, mm)?;
+            let held = carried && gap.lower() <= zone;
+            match self.on_own_faces(edge, &curve, interval, mm, held, budget, stop)? {
+                Some(cert) => self.record_cert(edge, cert)?,
+                None => self.record_gap(edge, mm)?,
+            }
             recorded.push(edge);
         }
+    }
+
+    /// The certificate of a draft `edge` the loops writer found `mm` off a face, its bracket
+    /// `held`: carried on to the search's own resolution, from the zone or under it
+    /// ([`Build::write_loops`], PF3550). [`Claim::CurveOnSurfaces`] at `mm`, where the
+    /// curve's certified gap from the surface of each face of each operand edge it is a
+    /// piece of is proved within `mm` too ([`Aim::Against`]: those faces are the edge's own,
+    /// its gap from them a few units of rounding, decided by the first brackets; a width
+    /// asked of a gap that small on a NURBS face ran the budget out, `pt-4d096c8568aa7860`),
+    /// as the mouth's corners record theirs (`build::record_mouth_corners`, PF3159). `None`
+    /// (the gap recorded `Measured`, as before) where the bracket was not carried on, the
+    /// edge has a record of its own, it is no piece of an operand edge, or a gap is not
+    /// proved within `mm`.
+    // perf: one certified curve-surface gap per face of the operand edge, only for an edge
+    // the writer found off a face the zone to the search's width (PF3550).
+    #[allow(clippy::too_many_arguments)]
+    fn on_own_faces(
+        &self,
+        edge: EdgeId,
+        curve: &Curve,
+        interval: Extent1d,
+        mm: f64,
+        held: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Cert>, BooleanError> {
+        if !held || self.draft.edge(edge).is_none_or(|g| g.accuracy().is_some()) {
+            return Ok(None);
+        }
+        let mut faces: Vec<&Surface> = Vec::new();
+        for (&(side, e), ps) in &self.edges {
+            if !ps.iter().any(|p| p.edge == edge) {
+                continue;
+            }
+            let Some(own) = self.ops.of(side).edge(e) else {
+                return Ok(None);
+            };
+            for fin in own.fins() {
+                let Some(face) = self.ops.of(side).face(fin.face) else {
+                    return Ok(None);
+                };
+                faces.push(face.surface());
+            }
+        }
+        if faces.is_empty() {
+            return Ok(None);
+        }
+        for s in faces {
+            match scx_surface::curve_surface_gap(
+                curve,
+                &interval,
+                s,
+                Aim::Against(mm),
+                budget,
+                stop,
+            ) {
+                Ok(gap) if gap.exceeds(mm) == Some(false) => {}
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => return Err(BooleanError::Cancelled),
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound: Length::from_mm(mm),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }))
+    }
+
+    /// Records `cert` as the draft `edge`'s accuracy ([`stated_record`]).
+    fn record_cert(&mut self, edge: EdgeId, cert: Cert) -> Result<(), BooleanError> {
+        let r = stated_record(cert)?;
+        let g = self
+            .draft
+            .edge_mut(edge)
+            .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+        g.accuracy = Some(r);
+        Ok(())
     }
 
     /// The coincidence of the draft's `edge` with `operand`'s face `f` ([`met`]).
@@ -2627,6 +2791,12 @@ impl Build<'_> {
         // The cycles.
         let zone = self.doc.resolution().zone().mm();
         let plane = matches!(surface, Surface::Plane(_));
+        // A plane's normal, the same everywhere: a line on the face then bounds the plane
+        // through it square to the face ([`Build::lens_apart`]).
+        let flat = match surface {
+            Surface::Plane(p) => Some(p.frame().z().as_vec()),
+            _ => None,
+        };
         let apart = self.lenses_apart(halves, &normals, zone, stop)?;
         let mut used = vec![false; halves.len()];
         let mut cycles: Vec<Vec<usize>> = Vec::new();
@@ -2661,7 +2831,7 @@ impl Build<'_> {
                             apart.contains(&if p < q { [p, q] } else { [q, p] })
                                 || self.crevice_walls(p, q)
                         },
-                        &|x, r| self.lens_apart(x, r, zone),
+                        &|x, r| self.lens_apart(x, r, flat, zone),
                         &|x, r, n| {
                             if plane {
                                 self.lines_lens(x, r, n)
@@ -2834,7 +3004,9 @@ impl Build<'_> {
     /// Whether draft edges `p` and `q` are proved not to cross between two vertices they
     /// share ([`next`]'s lens rule, the 12-12 ruling on PF2995's tilt band): one lies on a
     /// face of one operand and the other on a face of the other operand, and stage 4
-    /// answered that pair of faces by its opened mouth ([`FaceFace::opened`], [`crate::mouth`]).
+    /// answered that pair of faces by its opened mouth ([`FaceFace::opened`], [`crate::mouth`]),
+    /// or, for two leaning cylinders a union keeps the lens of, by its two crossings
+    /// ([`FaceFace::crossed`], PF4183).
     ///
     /// The proof. An opened pair is a tangent contact within the depth `(-zone, tol]`: the
     /// two surfaces meet only along their contact (a line, or a point) or, where they overlap,
@@ -2845,18 +3017,26 @@ impl Build<'_> {
     /// split cuts every piece at (`Build::split`, and stage 4's sections end at such points).
     /// So two pieces running between the same two vertices with no cut between them, one on
     /// each face of the pair, have no point in common between those vertices: they bound a
-    /// lens, and either stays on one side of the other all along it.
+    /// lens, and either stays on one side of the other all along it. A crossed pair is the
+    /// same: its surfaces meet only along the two crossings (the closed form's, the lens kept),
+    /// and the proof reads on as above (PF4183: two cylinders leaning 1e-6 rad, the lens 6e-6
+    /// deep at a rim and closing to a touch at the other, its two crossings and the lying seam
+    /// between them leaving the rim's tangent point 8.7e-3 apart across their directions, which
+    /// cross; read by the directions the walk took the lens's far crossing first in one frame
+    /// and the near one in another, and the face's pieces wrapped, `Defect(Build)`).
     // perf: a scan of the face cuts and operand pieces per edge, only where `next` meets a
     // lens whose ends' offset and directions disagree (none in the corpora seen).
     fn crevice_walls(&self, p: EdgeId, q: EdgeId) -> bool {
-        if self.opened.is_empty() {
+        if self.opened.is_empty() && self.crossed.is_empty() {
             return false;
         }
+        let proved =
+            |pair: [FaceId; 2]| self.opened.contains(&pair) || self.crossed.contains(&pair);
         let (on_p, on_q) = (self.lies_on(p), self.lies_on(q));
         on_p.iter().any(|&(s, f)| {
             on_q.iter().any(|&(t, g)| match (s, t) {
-                (Side::A, Side::B) => self.opened.contains(&[f, g]),
-                (Side::B, Side::A) => self.opened.contains(&[g, f]),
+                (Side::A, Side::B) => proved([f, g]),
+                (Side::B, Side::A) => proved([g, f]),
                 _ => false,
             })
         })
@@ -2871,28 +3051,36 @@ impl Build<'_> {
     /// side. The plane is a circle's or an ellipse's own (exact); the height a line's or an
     /// arc's ([`crate::guard::plane_heights`], exact, with its rounding). `None` otherwise.
     // perf: two closed-form height reads per lens tie at a vertex.
-    fn lens_apart(&self, x: &Half, r: &Half, zone: f64) -> Middles {
+    fn lens_apart(&self, x: &Half, r: &Half, flat: Option<Vec3>, zone: f64) -> Middles {
         let ends = |h: &Half| (h.from.min(h.to), h.from.max(h.to));
         if x.from == x.to || ends(x) != ends(r) || x.edge == r.edge {
             return None;
         }
         let (gx, gr) = (self.geometry(x.edge)?, self.geometry(r.edge)?);
+        // A plane holding the curve: a conic's own; on a plane face, a line's square to the
+        // face (PF4075: a weld's arc beside a block's edge, in a plane `gap` off the face,
+        // proved wholly to one side of the edge's within the face).
         let plane = |g: &EdgeGeom| match &g.shape {
             EdgeShape::Curve {
                 curve: Curve::Circle(c),
                 ..
-            } => Some(*c.frame()),
+            } => Some((c.frame().origin(), c.frame().z().as_vec())),
             EdgeShape::Curve {
                 curve: Curve::Ellipse(e),
                 ..
-            } => Some(*e.frame()),
-            _ => None,
+            } => Some((e.frame().origin(), e.frame().z().as_vec())),
+            EdgeShape::Curve { curve, .. } => {
+                let line = curve.as_line()?;
+                let across = flat?.cross(line.direction()).normalized()?;
+                Some((line.origin(), across.as_vec()))
+            }
+            EdgeShape::Collapsed => None,
         };
         let past = |on: &EdgeGeom, g: &EdgeGeom| {
-            plane(on).and_then(|f| {
+            plane(on).and_then(|(origin, normal)| {
                 let h = crate::guard::plane_heights(
-                    f.origin(),
-                    f.z().as_vec(),
+                    origin,
+                    normal,
                     None,
                     core::iter::once(Some(&g.shape)),
                 )?;
@@ -3623,12 +3811,18 @@ fn next(
                 .flatten()
                 .map(|(xs, rs)| clockwise(n, rs, xs).unwrap_or(TAU))
         };
+        // A cut tied with a rim on the way back by their curvatures alone, the cut leaving on
+        // the face's side of the way back by its direction (PF3844's side): the cut lies in
+        // the face, so the curvatures, a reading within the zone, do not put it past the rim
+        // (PF4075 fix, with the tie between candidates below).
+        let inward = !along && cut_and_rim(x, at) && tan < core::f64::consts::PI;
         let tan = if let Some((xs, rs)) = apart {
             clockwise(n, rs, xs).unwrap_or(TAU)
         } else if tied {
             match (parted_first(), back_turn.zip(out_turn)) {
                 (Some(t), _) => t,
                 (None, Some((b, o))) if !turn_tie(b, o) && b > o => 0.0,
+                (None, Some((b, o))) if !turn_tie(b, o) && inward => tan,
                 (None, Some((b, o))) if !turn_tie(b, o) => TAU,
                 _ => match parted((x, true), (at, false)) {
                     Some((xs, rs)) => clockwise(n, rs, xs).unwrap_or(TAU),
@@ -3679,6 +3873,20 @@ fn next(
                     clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
                 } else {
                     match (out_turn, bo) {
+                        // A cut and a rim read as a touch by their curvatures alone, the cut
+                        // first clockwise by its direction (on the rim's face side, as PF3844
+                        // takes it): the cut lies in the face, and the curvatures, a reading
+                        // within the zone, do not put it past the rim (PF4075 fix: a weld's
+                        // arc beside a block's edge, its lens with the edge as wide as the
+                        // zone, was read off the face in one frame and the walk failed).
+                        (Some(o), Some(bo))
+                            if !turn_tie(o, bo)
+                                && !along
+                                && cut_and_rim(x, b)
+                                && (tan < bt) == (x.role == Role::Cut) =>
+                        {
+                            tan < bt
+                        }
                         (Some(o), Some(bo)) if !turn_tie(o, bo) => o > bo,
                         _ => {
                             if let Some((xs, bs)) = parted((x, true), (b, true)) {
