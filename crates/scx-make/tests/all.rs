@@ -197,6 +197,7 @@ mod sweep_turn_faces;
 mod sweep_turn_planes;
 mod sweep_two_rails;
 mod tangent_chain;
+mod thread_at_hole_seam;
 mod thread_both_hands;
 mod thread_cross_hole_mesh;
 mod thread_in_bore;

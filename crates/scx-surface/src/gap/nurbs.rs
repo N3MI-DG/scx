@@ -420,6 +420,25 @@ pub(super) struct PcurveOnNurbs<'a> {
     /// to it, so rounding that widens the box past the cut never takes in the other side, nor
     /// takes it off the net's box.
     pub(super) kept: [Option<Ivl>; 2],
+    /// For a procedural surface read through its net: its definition where that is read
+    /// past the net's box too ([`reads_past_box`]), so a pcurve enclosure that leaves the
+    /// box (a trim on the face's edge, a rounding past it) is bounded from the definition
+    /// there, not left unbounded (row PF4228; the pin's `eval_offset_allow_ext_oob`).
+    pub(super) past: Option<&'a crate::Procedural>,
+}
+
+/// Whether `p`'s definition is read past its net's box ([`PcurveOnNurbs::past`]): an
+/// in-volume surface over a base read by its own formula (an analytic kind or a NURBS
+/// surface, continued past its domain by its end pieces, the surface's own extension), whose
+/// volume map is defined everywhere. Its enclosure over a uv box is the definition's
+/// ([`crate::Procedural::eval`] in [`Ivl`]), not the net's within a bound, so it holds at any
+/// `uv`. Every other kind keeps its box: a blend, an offset or a draft wall reads its own
+/// solve or fit, and a procedural base nests one.
+pub(super) fn reads_past_box(p: &crate::Procedural) -> bool {
+    matches!(
+        p.definition(),
+        crate::procedural::Definition::InVolume(v) if !matches!(v.base(), crate::Surface::Procedural(_))
+    )
 }
 
 /// Per direction `n` repeats in, or per direction where it is a surface's net read within a
@@ -545,7 +564,8 @@ impl Field for PcurveOnNurbs<'_> {
             return Ok((bracket(g.lo.max(0.0), g.hi), g));
         };
         if !pad.holds(p.x, p.y) {
-            return Ok((bracket(0.0, f64::INFINITY), g));
+            let d = self.past_box(p, ti);
+            return Ok((bracket(round_down(d.lo).max(0.0), d.hi), g));
         }
         Ok((
             bracket(
@@ -571,10 +591,29 @@ impl PcurveOnNurbs<'_> {
             .pcurve
             .jet_over::<Ivl, 0>(Ivl::new(a.0, b.0), Approach::Above)
             .point;
-        if !pad.holds(kept_to(p.x, self.kept[0]), kept_to(p.y, self.kept[1])) {
-            return f64::INFINITY;
+        let p = Point2::new(kept_to(p.x, self.kept[0]), kept_to(p.y, self.kept[1]));
+        if !pad.holds(p.x, p.y) {
+            let d = self.past_box(p, Ivl::new(a.0, b.0));
+            return if d.hi.is_nan() { f64::INFINITY } else { d.hi };
         }
         round_up(self.on_net(a, b) + pad.bound)
+    }
+
+    /// `|S(p) - C(t)|` enclosed from the definition over the uv enclosure `p` of the pcurve
+    /// over `t` ([`PcurveOnNurbs::past`]): the direct enclosure, which narrows with the piece
+    /// only linearly, so it is read only where `p` leaves the net's box. Not finite (the
+    /// whole line) where there is no such definition or it is not finite there.
+    fn past_box(&self, p: Point2<Ivl>, t: Ivl) -> Ivl {
+        let Some(def) = self.past else {
+            return Ivl::whole();
+        };
+        let s = def.eval(p.x, p.y, Point2::new(p.x.mid(), p.y.mid()));
+        let d = norm(sub3(ivl3(s), ivl3(self.curve.point_over(t))));
+        if d.lo.is_finite() && d.hi.is_finite() {
+            d
+        } else {
+            Ivl::whole()
+        }
     }
 }
 

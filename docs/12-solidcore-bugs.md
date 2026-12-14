@@ -3536,8 +3536,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore on the D on legs, bar 3: 58.994 (L 1) and 108.994 (L 6) against 79.270 and 129.270; bar 2.1, L 6: 88.449 against 92.825; the V base (legs 6, base through (2, 0, -8)): 134.321 against 136.696; bar 4.5, L 6: 143.602 against 202.866.
 - scx: builds the truth (69.270 for the D; every case above exact, Full clean, one solid, every start both ways). The run through the bend is swept by sides with straight leads past its two corners and cut by each lead's part past its mitre alone (`sweep::cornered`, `Section::lead_cutter`), never a box that reaches the run's own sweep by the other corner. Where one lead's part would cut the other lead's kept outer corner (a bar wider than the base) or the run's own other leg (the D on unequal legs), each lead is swept alone and cut by its own part alone, the run ending square at both corners (PF3414); before, refused `Refusal::TightArc` at the bend.
 - solidcore (1dd23931a8, the same sweep) on the wider bars (PF3414; truth from the formula above, scx exact on each): the D bar 4.1 / 4.5 / 6 51.337 / 59.194 / 93.756 against 108.469 / 124.866 / 196.531; on legs 1 72.669 / 78.680 / 107.713 against 120.669 / 137.866 / 212.531; on legs 6 133.659 / 143.602 / 185.606 against 181.669 / 202.866 / 292.531; the V base 181.169 / 199.329 / 272.799 against 189.578 / 210.848 / 300.295; the D on unequal legs 1 and 5 (slanted base from (4, 0, -5) to (0, 0, -1)), bar 2.5 / 3 / 4, 77.344 / 89.235 / 121.745 against 90.628 / 111.696 / 160.431.
-- Evidence: research 88, "PF3072 review fixes (sweep-reach-2) as built", "sweep-review-2 F3 and PF3357 (sweep-reach-3) as built" and "PF3414 (sweep-lead-1) as built".
-- Seen: pin ba1011fe0d.
+- solidcore (22ba5d37ce, the same sweep) on the D on unequal legs 1 and 5 under the triangle `[-400, 0], [400, 0], [0, 1.5]`, the path turned 0.31 rad about x (PF4239): of its 16 starts (each piece and its middle, both ways) 2 build the truth, 357347.2662; the others 214483.4 (4), 214491.8 (2), 309532.9 (2), 309381.6, 340694.7 (2), 341450.5 (2), and one is refused ("SMLib sweep bend", the result not a closed solid). scx builds every start at the truth, Full clean.
+- Evidence: research 88, "PF3072 review fixes (sweep-reach-2) as built", "sweep-review-2 F3 and PF3357 (sweep-reach-3) as built", "PF3414 (sweep-lead-1) as built" and "PF4239 as built".
+- Seen: pin ba1011fe0d; pin 22ba5d37ce (PF4239).
 
 ### `arc-corner-box-cut-short`
 
@@ -3705,3 +3706,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: the common part empty, named and recorded with a bound over the lens in both orders, every seam on the grid; the differences the operands (research 88, "PF4035 as built").
 - Evidence: research 88, "PF4035 as built".
 - Seen: pin 1dd23931a8.
+
+### `sweep-overlaps-itself`
+
+**A pin bug (the plain sweep): a section square to a path that comes back through the tube it swept is built in one piece, its walls through each other, and its volume counts the shared part twice.**
+
+- Input: a rectangle `w` by `h` square to a smooth open path of lines and arcs that turns past half a turn and runs back through what it swept: e.g. a 2 by 1 rectangle up a 10 line, three quarters of a turn of radius 5 about `+y`, then 10 back square across the first leg (and the same rectangle off its centre by `(1.5, 0.3)`); the near-U-turn family of PF4127 (an arc of 4 to 5.8 radians with a lead and/or a tail line).
+- Truth: the swept set. For the hook, Pappus less the block the crossing legs share once: `w h (l + t + 3 pi (rho - ox) / 2) - w^2 h` = 83.1239 (centred) and 68.9867 (offset). For the fuzz family, the swept set's volume sampled independently (6.4M jittered points tested against every section in closed form), e.g. 2698.9 +- 3.1, 1590.7 +- 1.9, 331.0 +- 1.4.
+- solidcore (22ba5d37ce, release probe of `kernel-solidcore::sweep`): builds without a refusal, record and SMLib checks pass, volume the plain Pappus sum: 87.1239 and 72.9867 for the hook, 2747.97, 1596.68 and 391.33 for the fuzz cases (the overlap counted twice).
+- scx: on main built Full-unclean (`FacesCross`); now sweeps the path in halves and unites them where the self-clearance guard does not prove the sections apart, Full clean at the truth (the hook to 1e-9, the fuzz cases within the sampler's error).
+- Evidence: research 88, "PF4127 as built (area-bend-axis-1)".
+- Seen: pin 22ba5d37ce.

@@ -811,7 +811,8 @@ pub struct Built {
     pub entity: u64,
     /// Its name.
     pub name: String,
-    /// A solid or a sheet.
+    /// A solid or a sheet, as built: a surface model whose shells all close is a solid (rows
+    /// PF3605 and PF3606; [`ImportedBody::kind`](crate::ImportedBody) is what the file states).
     pub kind: SolidOrSheet,
     /// The body.
     pub body: Brep,

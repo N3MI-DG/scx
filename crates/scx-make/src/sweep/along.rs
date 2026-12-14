@@ -233,8 +233,13 @@ pub(super) fn build(
     let parallel = matches!(shape.orientation, Orientation::Parallel { .. });
     let oblique = !on_start(plane, &first, zone) && *shape == Shape::PLAIN;
     let offset = plane.origin().distance(first.at);
+    // A profile square to the path may face back against it (PF3673): drawn with its
+    // plane's normal against the path's way, its loops run with the walls (`with`, below).
+    let back = plane.z().dot(*first.tangent) < 0.0;
     let tilt = if parallel {
         0.0
+    } else if back {
+        (*plane.z() + first.tangent.as_vec()).length()
     } else {
         (*plane.z() - first.tangent.as_vec()).length()
     };
@@ -245,10 +250,11 @@ pub(super) fn build(
     // are read over every piece in closed form (`carry`).
     let length = path.length();
     let carry = carry(path, plane, &first, shape, res)?;
-    // A parallel or oblique profile drawn with its plane's normal against the path's way: its
-    // loops run clockwise seen along the path, so each wall's generator runs with its loop.
-    // An oblique region's way is the sign its walls cross its carried plane by (below).
-    let mut with = (parallel || oblique) && plane.z().dot(*first.tangent) < 0.0;
+    // A profile drawn with its plane's normal against the path's way (parallel, oblique or,
+    // PF3673, square to the path facing back): its loops run clockwise seen along the path,
+    // so each wall's generator runs with its loop. An oblique region's way is the sign its
+    // walls cross its carried plane by (below).
+    let mut with = back;
     let (x, y) = (*plane.x(), *plane.y());
     let lift = |q: Point2| plane.origin() + (x * q.x + y * q.y);
     let place = |q: Point2| end.place(lift(q));
@@ -299,7 +305,7 @@ pub(super) fn build(
         x,
         y,
         with,
-        on_line: straight && pinched.is_none() && !(parallel || oblique),
+        on_line: straight && pinched.is_none() && !(parallel || oblique || back),
         zone,
         shape,
         joins: &joins,
@@ -348,6 +354,7 @@ pub(super) fn build(
     let mut ring_faces: Vec<Vec<FaceId>> = Vec::with_capacity(loops.len());
     let run = Carried {
         motion: &motion,
+        path,
         length,
         along,
         t0,
@@ -532,6 +539,7 @@ pub(super) fn build_runs(
         .map_err(procedural)?;
         let carried = Carried {
             motion: &motion,
+            path: run,
             length,
             along: interval(0.0, length)?,
             t0: s.tangent.as_vec(),
@@ -1022,6 +1030,8 @@ fn joined_walls(
 /// against it, and the laws.
 struct Carried<'a> {
     motion: &'a PathMotion,
+    /// the path the motion runs along (its pieces say where a vertex's path turns)
+    path: &'a Path,
     length: f64,
     /// the path's length as the walls' `u` range
     along: Extent1d,
@@ -1056,6 +1066,7 @@ fn loop_walls(
 ) -> Result<Walled, MakeError> {
     let Carried {
         motion,
+        path,
         length,
         along,
         t0,
@@ -1231,13 +1242,31 @@ fn loop_walls(
                     bound,
                 }]
             } else {
-                vec![Rail {
-                    edge: asm.edge(Curve::Nurbs(Arc::new(row)), along, [first, last])?,
-                    u_at_zero: 0.0,
-                    per: 1.0,
-                    over: along,
-                    bound,
-                }]
+                // One edge per smooth piece of the row (PF3673): at a joint where the frame
+                // turns at another rate (a line meeting an arc) a twist or a scale turns the
+                // point's path there too, so the row is cut at the surface's kinks
+                // (`Procedural::kinks_inside`) and each edge is one smooth piece of it.
+                let row = Curve::Nurbs(Arc::new(row));
+                let cuts = turning_kinks(s, path, along, length);
+                let mut out = Vec::with_capacity(cuts.len() + 1);
+                let (mut from, mut lo) = (first, along.min());
+                for (i, &k) in cuts.iter().chain([along.max()].iter()).enumerate() {
+                    let to = if i == cuts.len() {
+                        last
+                    } else {
+                        asm.vertex(row.point(k))?
+                    };
+                    let over = interval(lo, k)?;
+                    out.push(Rail {
+                        edge: asm.edge(row.clone(), over, [from, to])?,
+                        u_at_zero: 0.0,
+                        per: 1.0,
+                        over,
+                        bound: bound.clone(),
+                    });
+                    (from, lo) = (to, k);
+                }
+                out
             }
         };
         if let Some(p) = pin.and_then(|k| pins.get_mut(k)) {
@@ -1356,6 +1385,33 @@ fn loop_walls(
         ring,
         ends: [v0, v1],
     })
+}
+
+/// The kinks of the wall `s` strictly inside `along` where a vertex's path turns: every
+/// joint of the path (`Procedural::kinks_inside`, the surface's own record of where `S_u`
+/// steps) but one between two lines, where the frame does not turn on either side and a
+/// twist or scale runs on at the same rate (PF3673).
+fn turning_kinks(s: &Procedural, path: &Path, along: Extent1d, length: f64) -> Vec<f64> {
+    let joints: Vec<(&Piece, f64)> = path.joints().map(|(p, f, _)| (p, f * length)).collect();
+    s.kinks_inside(ParamAxis::U, along.min(), along.max())
+        .into_iter()
+        .filter(|&k| {
+            // the joint nearest the kink, and the piece before it
+            let at = joints
+                .iter()
+                .enumerate()
+                .skip(1)
+                .min_by(|a, b| (a.1.1 - k).abs().total_cmp(&(b.1.1 - k).abs()))
+                .map(|(i, _)| i);
+            let both_lines = at.is_some_and(|i| {
+                matches!(
+                    (joints.get(i - 1).map(|j| j.0), joints.get(i).map(|j| j.0)),
+                    (Some(Piece::Line { .. }), Some(Piece::Line { .. }))
+                )
+            });
+            !both_lines
+        })
+        .collect()
 }
 
 /// The rims along a region's walks ([`scx_planar::Region::walks`]): each step's segment's
@@ -1723,6 +1779,26 @@ fn clear_of_itself(
     (drawn, hull, tips): (f64, &[Point3], &[Point3]),
     zone: f64,
 ) -> Result<(), MakeError> {
+    sections_apart(path, plane, first, (drawn, hull, tips), zone, false)?
+        .map_err(MakeError::Refused)
+}
+
+/// [`clear_of_itself`]'s verdict as a value: `Ok(Err(MeetsItself))` for two parts of the
+/// path not proved apart, which the square plain route reads as its cue to sweep the path in
+/// halves and unite them (`ends::plain`, PF4127) rather than as a refusal. `square`: that
+/// route's reading (module `clear`, "Runs on" and "Sections across").
+///
+/// # Errors
+///
+/// A [`Defect`] when a piece's station does not place or a helix piece.
+pub(super) fn sections_apart(
+    path: &Path,
+    plane: &Frame,
+    first: &Station,
+    (drawn, hull, tips): (f64, &[Point3], &[Point3]),
+    zone: f64,
+    square: bool,
+) -> Result<Result<(), Refusal>, MakeError> {
     let n0 = plane.z().as_vec();
     let reach = hull
         .iter()
@@ -1779,20 +1855,32 @@ fn clear_of_itself(
     for (i, ((piece, f), station)) in joints.iter().zip(&stations).enumerate() {
         let next = joints.get(i + 1).map_or(1.0, |&(_, g)| g);
         let normal = station.turn.apply(n0);
+        let frame = square.then_some(station.turn);
         match *piece {
-            Piece::Line { from, to } => stretches.line((from, to), normal, 0.0, [*f, next], i),
+            Piece::Line { from, to } => {
+                stretches.line_framed((from, to), normal, 0.0, [*f, next], (i, frame));
+            }
             Piece::Arc {
                 centre,
                 axis,
                 start,
                 angle,
-            } => stretches.arc((centre, axis, start, angle), normal, 0.0, [*f, next], i),
+            } => stretches.arc_framed(
+                (centre, axis, start, angle),
+                normal,
+                0.0,
+                [*f, next],
+                (i, frame),
+            ),
             Piece::Helix { .. } => return Err(MakeError::Defect(Defect::Interval)),
         }
     }
-    stretches
-        .clear_of_itself(&sections, zone)
-        .map_err(MakeError::Refused)
+    Ok(if square {
+        let offsets: Vec<Vec3> = hull.iter().chain(tips).map(|&q| q - first.at).collect();
+        stretches.clear_where_it_comes_back(&sections, zone, &offsets)
+    } else {
+        stretches.clear_of_itself(&sections, zone)
+    })
 }
 
 /// The sign (`1` or `-1`) of the rate at which `piece` carries each of the `points` (the

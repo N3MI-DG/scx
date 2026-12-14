@@ -11,7 +11,7 @@
 use scx_bodyq::BodyqError;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::Brep;
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, OwedMark};
 use scx_make::MakeError;
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -191,18 +191,21 @@ pub(crate) fn span_along(
 }
 
 /// `target` less `tool`, then the contract. A tool that changes nothing is
-/// [`CutCause::Misses`].
+/// [`CutCause::Misses`]. The notes the feature made since `mark` (its start), building and
+/// reading the tool, are the result's (row PF3476).
 pub(crate) fn subtract(
     feature: Feature,
     target: &Brep,
     tool: &Brep,
+    mark: OwedMark,
     cx: &mut Cx<'_>,
 ) -> Result<Featured<NoItems>, CutError> {
-    let done = boolean(target, tool, BooleanOp::Subtract, cx)
+    let mut done = boolean(target, tool, BooleanOp::Subtract, cx)
         .map_err(|e| fail(feature, Stage::Boolean, CutCause::Boolean(e)))?;
     if done.changes.is_empty() {
         return Err(fail(feature, Stage::Boolean, CutCause::Misses));
     }
+    done.settle(cx.scratch, mark);
     let contacts = crate::exit::contacts_of(&done.body);
     exit_since(feature, target, done, cx, contacts)
 }

@@ -13,7 +13,7 @@
 //! check. A clean import is never read by the shape tests (the caller checks what it wants;
 //! `heal_cusps_found` takes a caller's `Scope::Full` findings).
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, OwedMark};
 use scx_brep::{EdgeId, EntityChanges, Tracked};
 use scx_check::{Finding, Findings, Scope, TrimFault};
 use scx_curve::ShapeTest;
@@ -32,18 +32,21 @@ pub(crate) fn healed(b: Built, cx: &mut Cx<'_>) -> Built {
 
 /// `b` (with import findings), healed by `scx_repair::heal` where it leaves fewer.
 fn tolerance_healed(mut b: Built, cx: &mut Cx<'_>) -> Built {
-    let Ok(done) = heal(&b.body, OnItemFailure::Skip, cx) else {
-        return b;
+    let mark = cx.scratch.owed_mark();
+    let Ok(mut done) = heal(&b.body, OnItemFailure::Skip, cx) else {
+        return dropped(b, cx, mark);
     };
     if done.changes.is_empty() {
-        return b;
+        return dropped(b, cx, mark);
     }
+    // the heal's notes are its body's (row PF3476)
+    done.settle(cx.scratch, mark);
     let Ok(findings) = scx_check::check(&done.body, cx, Scope::Import) else {
-        return b;
+        return dropped(b, cx, mark);
     };
     let (before, after) = (b.findings.list.len(), findings.list.len());
     if after >= before || findings.undecided.len() > b.findings.undecided.len() {
-        return b;
+        return dropped(b, cx, mark);
     }
     b.faces = follow(&done.changes.faces, b.faces);
     b.edges = follow(&done.changes.edges, b.edges);
@@ -51,6 +54,13 @@ fn tolerance_healed(mut b: Built, cx: &mut Cx<'_>) -> Built {
     b.body = done.body;
     b.findings = findings;
     b.notes.push(Note::Healed { before, after });
+    b
+}
+
+/// `b` as it was, a heal tried on it set aside: the notes the heal made since `mark` go with
+/// it (row PF3476), as a refused route's do.
+fn dropped(b: Built, cx: &mut Cx<'_>, mark: OwedMark) -> Built {
+    drop(cx.scratch.take_owed(mark));
     b
 }
 
@@ -90,12 +100,15 @@ fn cusps_healed(mut b: Built, cx: &mut Cx<'_>) -> Built {
     if !found.list.iter().any(cusp) {
         return b;
     }
-    let Ok(done) = heal_cusps_found(&b.body, &found, OnItemFailure::Skip, cx) else {
-        return b;
+    let mark = cx.scratch.owed_mark();
+    let Ok(mut done) = heal_cusps_found(&b.body, &found, OnItemFailure::Skip, cx) else {
+        return dropped(b, cx, mark);
     };
     if done.changes.is_empty() {
-        return b;
+        return dropped(b, cx, mark);
     }
+    // the heal's notes are its body's (row PF3476)
+    done.settle(cx.scratch, mark);
     // the edges the heal touched, before (cut or replaced) and after (pieces, new, replaced)
     let ch = &done.changes.edges;
     let mut was: Vec<EdgeId> = ch.replaced.iter().map(|&(e, _)| e).collect();
@@ -107,22 +120,22 @@ fn cusps_healed(mut b: Built, cx: &mut Cx<'_>) -> Built {
     now.sort_unstable();
     now.dedup();
     if now.is_empty() {
-        return b;
+        return dropped(b, cx, mark);
     }
     let Ok(after) = scx_check::shapes(&done.body, &now, cx) else {
-        return b;
+        return dropped(b, cx, mark);
     };
     let (before, left) = (shape_count(&found, &was), shape_count(&after, &now));
     if left >= before || !after.undecided.is_empty() {
-        return b;
+        return dropped(b, cx, mark);
     }
     let Ok(findings) = scx_check::check(&done.body, cx, Scope::Import) else {
-        return b;
+        return dropped(b, cx, mark);
     };
     if findings.list.len() > b.findings.list.len()
         || findings.undecided.len() > b.findings.undecided.len()
     {
-        return b;
+        return dropped(b, cx, mark);
     }
     b.faces = follow(&done.changes.faces, b.faces);
     b.edges = follow(&done.changes.edges, b.edges);

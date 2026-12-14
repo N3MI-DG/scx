@@ -2951,6 +2951,10 @@ pub fn pcurve_edge_gap(
         curve,
         net: pad,
         kept: nurbs::kept_in(n, pcurve, pad.is_some()),
+        past: match surface {
+            Surface::Procedural(p) if pad.is_some() && nurbs::reads_past_box(p) => Some(p),
+            _ => None,
+        },
     };
     let cells = compose::PcurveOnCells(&field);
     if cells.composes() {
@@ -4439,7 +4443,10 @@ pub fn seam_angle(
     ))
 }
 
-pub use sampled::{EDGE_FACE_SAMPLES, edge_face_sample_params, sampled_curve_surface_gap};
+pub use sampled::{
+    CurveGapSamples, EDGE_FACE_SAMPLES, edge_face_sample_params, sampled_curve_curve_gap,
+    sampled_curve_surface_gap,
+};
 
 mod chart;
 mod compose;

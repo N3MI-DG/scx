@@ -42,16 +42,26 @@ pub fn dec_text(text: &str) -> Result<Brep, ReadError> {
 /// The first format version whose body record ends with the removed list (PF2820).
 pub const REMOVED_SINCE: u16 = 15;
 
+/// The first format version whose body record ends with the list of notes (PF3476), after
+/// the removed list.
+pub const NOTED_SINCE: u16 = 18;
+
+/// The empty lists a record of version `v` lacks, as this version writes them: none, the
+/// notes' or both.
+fn lists_missing(v: u16) -> usize {
+    usize::from(v < REMOVED_SINCE) + usize::from(v < NOTED_SINCE)
+}
+
 /// `bytes` as this version writes them: an earlier version's header is the one spelling a
-/// body record may change on a read and write, and a record before [`REMOVED_SINCE`] gains
-/// the empty removed list it read as.
+/// body record may change on a read and write, and a record before [`REMOVED_SINCE`] or
+/// [`NOTED_SINCE`] gains the empty lists it read as.
 pub fn current(bytes: &[u8]) -> Vec<u8> {
     let mut out = bytes.to_vec();
     if let Some(v) = out.get_mut(4..6) {
         let found = u16::from_le_bytes([v[0], v[1]]);
         if (1..FORMAT_VERSION).contains(&found) {
             v.copy_from_slice(&FORMAT_VERSION.to_le_bytes());
-            if found < REMOVED_SINCE {
+            for _ in 0..lists_missing(found) {
                 out.extend_from_slice(&0u32.to_le_bytes());
             }
         }
@@ -63,23 +73,20 @@ pub fn current(bytes: &[u8]) -> Vec<u8> {
 pub fn current_text(text: &str) -> String {
     for v in 1..FORMAT_VERSION {
         if let Some(rest) = text.strip_prefix(&format!("SCXB {v} ")) {
-            let tail = if v < REMOVED_SINCE { "0\n" } else { "" };
+            let tail = "0\n".repeat(lists_missing(v));
             return format!("SCXB {FORMAT_VERSION} {rest}{tail}");
         }
     }
     text.to_owned()
 }
 
-/// `bytes`, a body record of this version with no removed feature, as version `v` wrote it.
+/// `bytes`, a body record of this version with no removed feature and no note, as version
+/// `v` wrote it.
 pub fn as_version(bytes: &[u8], v: u16) -> Vec<u8> {
     let mut out = bytes.to_vec();
     out[4..6].copy_from_slice(&v.to_le_bytes());
-    if v < REMOVED_SINCE {
-        assert_eq!(
-            out[out.len() - 4..],
-            0u32.to_le_bytes(),
-            "an empty removed list"
-        );
+    for _ in 0..lists_missing(v) {
+        assert_eq!(out[out.len() - 4..], 0u32.to_le_bytes(), "an empty list");
         out.truncate(out.len() - 4);
     }
     out
@@ -90,11 +97,10 @@ pub fn as_version_text(text: &str, v: u16) -> String {
     let rest = text
         .strip_prefix(&format!("SCXB {FORMAT_VERSION} "))
         .unwrap();
-    let rest = if v < REMOVED_SINCE {
-        rest.strip_suffix("0\n").unwrap()
-    } else {
-        rest
-    };
+    let mut rest = rest;
+    for _ in 0..lists_missing(v) {
+        rest = rest.strip_suffix("0\n").unwrap();
+    }
     format!("SCXB {v} {rest}")
 }
 

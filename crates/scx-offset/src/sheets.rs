@@ -427,7 +427,7 @@ fn sheet_of(
         given: Vec::new(),
     };
     if first {
-        sheet.draft.carry_removed(body);
+        sheet.draft.carry(body);
     }
     let shell = sheet.draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
     let mut loops: Vec<Vec<(EdgeId, Sense)>> = Vec::with_capacity(rec.loops.len());

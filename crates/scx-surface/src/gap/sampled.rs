@@ -11,8 +11,12 @@
 //! guesses each drop from the previous sample), which may overstate it. Only a caller that
 //! takes the pin's sampled decision (scx-check under `Proofs::Sample`) reads it, and it
 //! records the decision owing `Owed::EdgeFaceGap`.
+//!
+//! Also the pin's sampled curve/curve gap (row `PF3498`, [`sampled_curve_curve_gap`]):
+//! `SmCurve::CurveMaxDistanceBetween`, by which the pin's stitch decides and reports the gap of
+//! two edges it glues. Only the Sample arm of `BoundSite::JoinedGap` (scx-stitch) reads it.
 
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Unproved};
 use scx_num::extent1d::Extent1d;
@@ -132,6 +136,143 @@ pub(super) fn trim_stated<T, E>(
     Ok(lic.unproved(stated(seen.map_or(reach, |s| s * 2.0))))
 }
 
+/// How many samples [`sampled_curve_curve_gap`] takes, as the pin's `num_samples` argument of
+/// `CurveMaxDistanceBetween`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurveGapSamples {
+    /// This many, evenly spaced, both ends exact (the pin's quick check takes 5).
+    Even(usize),
+    /// The pin's precise check (`num_samples == 0`): `22` plus the distinct knots of both
+    /// curves, evenly spaced, then the largest refined by a local search between its
+    /// neighbours.
+    Precise,
+}
+
+/// The pin's sample count over two curves' knots in its precise check (its constant 22).
+const PRECISE_BASE: usize = 22;
+
+/// The steps the precise check's local refinement takes at most (the pin's
+/// `curve_solve_newton` allows 20).
+const REFINE_STEPS: usize = 20;
+
+/// The distinct knots the pin counts on `curve` (`knots_with_status` over the whole curve):
+/// a NURBS curve's distinct knot values; an analytic kind's two domain ends (the pin's
+/// analytic curves count their NURBS base's knots, which scx does not build).
+fn distinct_knots(curve: &Curve) -> usize {
+    match curve {
+        Curve::Nurbs(n) => {
+            let mut count = 0;
+            let mut last = None;
+            for &k in n.knots() {
+                if last != Some(k) {
+                    count += 1;
+                    last = Some(k);
+                }
+            }
+            count
+        }
+        _ => 2,
+    }
+}
+
+/// Whether `curve` is one straight segment: a line, or a degree-1 NURBS curve of two points
+/// (the pin's `degree == 1 && number_natural_knots == 4`).
+fn one_segment(curve: &Curve) -> bool {
+    match curve {
+        Curve::Line(_) => true,
+        Curve::Nurbs(n) => n.degree() == 1 && n.points().len() == 2,
+        _ => false,
+    }
+}
+
+/// The pin's sampled one-sided gap of `a` over `a_over` from `b` over `b_over`
+/// (`SmCurve::CurveMaxDistanceBetween`, `solidcore::curve::curve::p6::Curve::curve_max_distance_between`,
+/// with `a` the pin's `other` and `b` its `this`): the largest distance from `b` over
+/// `b_over` of `a`'s points at evenly spaced samples, refined under
+/// [`CurveGapSamples::Precise`] by a local search for the largest distance between the
+/// largest sample's neighbours. Two straight segments take their two ends (a point's
+/// distance from a segment is convex along another, so the ends hold the gap exactly).
+///
+/// **A sample, never a bound.** The gap between samples is not seen. Each distance is that of
+/// the nearest point of `b` over `b_over` ([`Curve::invert_within`] and
+/// [`Curve::foot_within`]), not of the foot the pin's Newton reaches from the sample's
+/// parameter on `b`: the pin's foot may be a farther one and overstate, so no fallback to a
+/// global solve is needed here. The local refinement is a golden-section search of that
+/// distance over the two sample steps round the largest, at most [`REFINE_STEPS`] distances
+/// (the pin's local curve/curve maximise from the largest sample's pair, its Newton step
+/// limit). `None` where a distance is not finite.
+///
+/// # Errors
+///
+/// [`Curve::invert_within`]'s: [`CurveError::Exhausted`] when `budget` runs out,
+/// [`CurveError::Stopped`] when `stop` is set, a NURBS curve with a weight that is not
+/// positive.
+pub fn sampled_curve_curve_gap(
+    _: &Licence<'_>,
+    (a, a_over): (&Curve, &Extent1d),
+    (b, b_over): (&Curve, &Extent1d),
+    samples: CurveGapSamples,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Length>, CurveError> {
+    let gap_at = |t: f64, budget: &mut Budget| -> Result<f64, CurveError> {
+        let p = a.point(t);
+        let inv = b.invert_within(p, Some(b_over), budget, stop)?;
+        Ok(b.foot_within(b_over, p, inv).distance)
+    };
+    let (lo, hi) = (a_over.min(), a_over.max());
+    let lines = one_segment(a) && one_segment(b);
+    let n = match (lines, samples) {
+        (true, _) => 2,
+        (false, CurveGapSamples::Even(n)) => n.max(1),
+        (false, CurveGapSamples::Precise) => PRECISE_BASE + distinct_knots(a) + distinct_knots(b),
+    };
+    let at = |i: usize| match i {
+        _ if n == 1 => lo + (hi - lo) * 0.5,
+        0 => lo,
+        _ if i == n - 1 => hi,
+        _ => lo + (hi - lo) * (i as f64 / (n - 1) as f64),
+    };
+    let (mut most, mut k) = (0.0_f64, 0);
+    for i in 0..n {
+        let d = gap_at(at(i), budget)?;
+        if !d.is_finite() {
+            return Ok(None);
+        }
+        if d > most {
+            (most, k) = (d, i);
+        }
+    }
+    if !lines && samples == CurveGapSamples::Precise && n > 1 && most > 0.0 {
+        // Golden-section search for the largest distance between the neighbours of sample `k`.
+        let (mut x0, mut x3) = (at(k.saturating_sub(1)), at((k + 1).min(n - 1)));
+        let r = (5.0_f64.sqrt() - 1.0) / 2.0;
+        let mut x1 = x3 - r * (x3 - x0);
+        let mut x2 = x0 + r * (x3 - x0);
+        let (mut f1, mut f2) = (gap_at(x1, budget)?, gap_at(x2, budget)?);
+        for _ in 2..REFINE_STEPS {
+            if !(f1.is_finite() && f2.is_finite()) {
+                return Ok(None);
+            }
+            most = most.max(f1).max(f2);
+            if f1 > f2 {
+                (x3, x2, f2) = (x2, x1, f1);
+                x1 = x3 - r * (x3 - x0);
+                f1 = gap_at(x1, budget)?;
+            } else {
+                (x0, x1, f1) = (x1, x2, f2);
+                x2 = x0 + r * (x3 - x0);
+                f2 = gap_at(x2, budget)?;
+            }
+        }
+        if !(f1.is_finite() && f2.is_finite()) {
+            return Ok(None);
+        }
+        most = most.max(f1).max(f2);
+    }
+    Ok(Some(Length::from_mm(most)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +301,122 @@ mod tests {
             edge_face_sample_params(&line, &Extent1d::new(1.0, 1.0).unwrap()),
             vec![1.0]
         );
+    }
+
+    /// [`sampled_curve_curve_gap`] of `a` over `ao` from `b` over `bo`, through the fork that
+    /// lends its licence (the Sample arm of `BoundSite::JoinedGap`).
+    fn sampled_gap(
+        (a, ao): (&Curve, (f64, f64)),
+        (b, bo): (&Curve, (f64, f64)),
+        samples: CurveGapSamples,
+    ) -> Option<f64> {
+        use scx_num::cert::{BoundSite, Proofs};
+        let (ao, bo) = (
+            Extent1d::new(ao.0, ao.1).unwrap(),
+            Extent1d::new(bo.0, bo.1).unwrap(),
+        );
+        let est = Proofs::Sample
+            .fork_bound(
+                BoundSite::JoinedGap,
+                &mut (),
+                (),
+                |(), ()| Ok::<_, core::convert::Infallible>(None),
+                |(), lic, ()| {
+                    let g = sampled_curve_curve_gap(
+                        lic,
+                        (a, &ao),
+                        (b, &bo),
+                        samples,
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap();
+                    Ok(lic.unproved(g.map(Length::mm)))
+                },
+            )
+            .unwrap();
+        assert!(est.is_sampled());
+        est.into_parts().0
+    }
+
+    /// The x axis as a line, and the pin's arch `Q(t) = (t, 0, 2t(1 - t))` (its Hermite cubic,
+    /// here the Bezier cubic of the same points), from the pin's
+    /// `wr36_curve_max_distance_single_sample_bspline_midpoint` and the test before it.
+    fn axis_and_arch() -> (Curve, Curve) {
+        use scx_curve::Line;
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let axis = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        let third = 2.0 / 3.0;
+        let arch = NurbsCurve::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![
+                [0.0, 0.0, 0.0],
+                [1.0 / 3.0, 0.0, third],
+                [third, 0.0, third],
+                [1.0, 0.0, 0.0],
+            ],
+            None,
+        )
+        .unwrap();
+        (axis, Curve::Nurbs(std::sync::Arc::new(arch)))
+    }
+
+    #[test]
+    fn one_sample_reads_the_middle_as_the_pin_does() {
+        let (axis, arch) = axis_and_arch();
+        let one = CurveGapSamples::Even(1);
+        // the arch's middle (0.5, 0, 0.5) is 0.5 off the axis
+        let d = sampled_gap((&arch, (0.0, 1.0)), (&axis, (0.0, 1.0)), one).unwrap();
+        assert!((d - 0.5).abs() < 1e-12, "{d}");
+        // over [0, 0.5] the middle is t = 0.25, 2 * 0.25 * 0.75 = 0.375 off
+        let d = sampled_gap((&arch, (0.0, 0.5)), (&axis, (0.0, 1.0)), one).unwrap();
+        assert!((d - 0.375).abs() < 1e-12, "{d}");
+    }
+
+    #[test]
+    fn the_precise_check_refines_the_largest_sample() {
+        let (axis, arch) = axis_and_arch();
+        // 22 + 2 + 2 samples miss t = 0.5; the refinement finds the arch's top, 0.5
+        let d = sampled_gap(
+            (&arch, (0.0, 1.0)),
+            (&axis, (0.0, 1.0)),
+            CurveGapSamples::Precise,
+        )
+        .unwrap();
+        assert!((d - 0.5).abs() < 1e-9, "{d}");
+        let five = sampled_gap(
+            (&arch, (0.0, 1.0)),
+            (&axis, (0.0, 1.0)),
+            CurveGapSamples::Even(5),
+        )
+        .unwrap();
+        // five samples hit the top itself (t = 0.5); the refinement reaches it to 1e-9
+        assert!((five - 0.5).abs() < 1e-12 && five <= d + 1e-9, "{five} {d}");
+        // the other way round every point of the axis over [0, 1] is on the arch's ends or
+        // under it: the farthest is under the top, 0.5 off it at most
+        let back = sampled_gap(
+            (&axis, (0.0, 1.0)),
+            (&arch, (0.0, 1.0)),
+            CurveGapSamples::Precise,
+        )
+        .unwrap();
+        assert!(back > 0.0 && back <= 0.5 + 1e-12, "{back}");
+    }
+
+    #[test]
+    fn two_lines_take_their_ends_and_one_curve_has_no_gap() {
+        use scx_curve::Line;
+        use scx_num::vector3d::{Point3, Vec3};
+        let (axis, arch) = axis_and_arch();
+        // the pin's `shifted`: the axis moved 3 along z, a constant gap of 3
+        let shifted =
+            Curve::Line(Line::new(Point3::new(0.0, 0.0, 3.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        for samples in [CurveGapSamples::Even(5), CurveGapSamples::Precise] {
+            let d = sampled_gap((&shifted, (0.0, 1.0)), (&axis, (0.0, 1.0)), samples).unwrap();
+            assert!((d - 3.0).abs() < 1e-12, "{d}");
+            let d = sampled_gap((&arch, (0.0, 1.0)), (&arch, (0.0, 1.0)), samples).unwrap();
+            assert!(d < 1e-12, "{d}");
+        }
     }
 }

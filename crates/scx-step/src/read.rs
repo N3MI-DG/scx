@@ -130,7 +130,8 @@ pub struct ImportedBody {
     pub entity: u64,
     /// Its name.
     pub name: String,
-    /// Solid or sheet.
+    /// Solid or sheet, as the file states it: a surface model's shells may still close, and
+    /// its build then gives material ([`ShellRole::Model`](crate::ShellRole), [`Built::kind`](crate::Built)).
     pub kind: SolidOrSheet,
     /// The first representation (entity id, in id order) that lists it; `None` for a body of
     /// the file's unlisted topology (a file whose topology no representation lists, read in

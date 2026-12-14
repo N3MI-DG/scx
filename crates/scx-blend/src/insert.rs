@@ -99,7 +99,7 @@ use scx_ssi::SsiError;
 use scx_surface::blend::Blend;
 use scx_surface::certificate::SpanBound;
 use scx_surface::{
-    Aim, GapError, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short, Surface,
+    Aim, GapError, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short, Surface, SurfaceError,
     curve_curve_gap, is_projection, pcurve_gap_under, pcurve_of, spline_pcurve, vertex_curve_gap,
 };
 
@@ -390,6 +390,61 @@ impl MadeFace {
     pub const fn blend(&self) -> &MadeBlend {
         &self.blend
     }
+}
+
+/// A rail's meeting with another edge of its support within the coincidence
+/// ([`Insert::touch_edges_across`], rows `PF3143`, `PF4241`).
+struct Hit {
+    /// The rail's parameter.
+    tr: f64,
+    /// The edge's parameter.
+    te: f64,
+    edge: EdgeId,
+    curve: Curve,
+    interval: Extent1d,
+    gap: f64,
+    proved: bool,
+    /// Inside both curves: beyond the reach from all four ends.
+    inside: bool,
+}
+
+/// Which side of `hit`'s edge, on support `surface`, the rail's point at `t` lies (row
+/// `PF4241`): the sign of its offset from its foot on the edge along the surface's normal
+/// crossed with the edge's tangent there. Only the two answers at a meeting's two sides are
+/// compared, so the orientation of either does not matter. `t` lies between two meetings (or a
+/// meeting and the rail's end) that [`Curve::meetings`] gives apart, so the rail is past the
+/// reach from the edge there. `None` where the foot is not inside the edge, or the side is not
+/// read (no normal, an offset of zero, a NaN).
+fn side_of(
+    rail: &Curve,
+    t: f64,
+    hit: &Hit,
+    surface: &Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, InsertError> {
+    let p = rail.point(t);
+    let foot = match hit
+        .curve
+        .invert_within(p, Some(&hit.interval), budget, stop)
+    {
+        Ok(Inversion::Inside(f)) => f,
+        Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+        Ok(Inversion::Outside(_)) | Err(_) => return Ok(None),
+    };
+    let tangent = hit.curve.jet::<1>(foot.at, Approach::Above).d[0];
+    let uv = match surface.invert(foot.point, None, None, budget, stop) {
+        Ok(inv) => inv.foot().at,
+        Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let Some(n) = surface.normal(uv, [Approach::Above; 2]) else {
+        return Ok(None);
+    };
+    let offset = (p - foot.point).dot(n.as_vec().cross(tangent));
+    Ok((offset != 0.0 && offset.is_finite()).then_some(offset > 0.0))
 }
 
 /// Where a fit's bound is ([`InsertError::TooLarge`]): the face it is on and, where named,
@@ -728,6 +783,19 @@ pub enum InsertError {
         /// The face the rail leaves.
         face: FaceId,
     },
+    /// A rail that crosses another edge of its support partway along, inside both (row
+    /// `PF4241`): past the crossing it runs off its face (a chamfer of a debossed slot's floor
+    /// deeper than the slot's wall where the wall is lowest, the rail over the rim). The pin
+    /// refuses the size (`RailLeavesFace`). Answered as [`InsertError::TooLarge`] where the
+    /// rails' fit on their faces names the size that keeps them on ([`blend`]).
+    LeavesFace {
+        /// The support the rail leaves.
+        face: FaceId,
+        /// The support's edge it crosses.
+        across: EdgeId,
+        /// Where it crosses.
+        at: Point3,
+    },
     /// The convexity of the edge a convex round's rail leaves its face across (the
     /// [`InsertError::IntoMaterial`] test) could not be read: the query's own answer, as the
     /// pin propagates `is_concave_edge_at`'s error (PF1375).
@@ -913,6 +981,7 @@ impl InsertError {
             | Self::TooLarge { .. }
             | Self::TooSmall { .. }
             | Self::IntoMaterial { .. }
+            | Self::LeavesFace { .. }
             // a setback with no corner to set back is the caller's to fix
             | Self::ViaSetback {
                 why: SetbackWhy::AtEnd,
@@ -1048,6 +1117,7 @@ impl InsertError {
             Self::Trim { .. } => "blend_trim",
             Self::PastFace { .. } => "blend_past_face",
             Self::IntoMaterial { .. } => "blend_into_material",
+            Self::LeavesFace { .. } => "blend_rail_leaves_face",
             Self::Consumed { .. } => "blend_consumed",
             Self::Ring { .. } => "blend_ring",
             Self::Strip { .. } => "blend_strip",
@@ -1306,6 +1376,10 @@ impl fmt::Display for InsertError {
             Self::IntoMaterial { .. } => write!(
                 f,
                 "a round's rail leaves its face into the body's material, beyond a wall"
+            ),
+            Self::LeavesFace { .. } => write!(
+                f,
+                "a rail crosses another edge of its face partway along and runs off the face"
             ),
             Self::Joint { cause, .. } => write!(
                 f,
@@ -3999,7 +4073,9 @@ fn blend_turned(
         // a rail that rolls over a smooth edge of its face partway along, onto a face the
         // march does not roll on (the pin's
         // rollover failing, then `refuse_rollover_past_its_fit`, #15767): refused as too large
-        // where its fit on its own faces names a size, else as it is (row `PF1143`)
+        // where its fit on its own faces names a size, else as it is (row `PF1143`); a rail that
+        // crosses another edge of its support partway along (row `PF4241`, the pin's
+        // `RailLeavesFace`) the same way
         Err(
             e @ (InsertError::Plan(PlanError::Trace {
                 cause: crate::TraceError::RollOn { .. },
@@ -4008,7 +4084,8 @@ fn blend_turned(
             | InsertError::Geom {
                 cause: GeomError::MidRun { .. },
                 ..
-            }),
+            }
+            | InsertError::LeavesFace { .. }),
         ) => Err(match faces_fit(body, asks, cx, FitScope::All) {
             Ok(Some(refused)) => refused,
             Ok(None) => e,
@@ -6119,6 +6196,15 @@ fn others_then_trimmed(
         all,
         every,
     )))
+}
+
+/// Row `PF4220`: how far apart a locally reached rail end and an edge's far vertex may stand
+/// and still be one point. `apart` is the ends' own reach, raised to `own`, the edge's
+/// recorded accuracy, and capped at `whole`, the insert's whole reach: never wider than the
+/// whole reach main tested against, even where the edge's own accuracy is wider than it
+/// (there it is the whole reach, as on main).
+fn one_point_within(apart: f64, own: f64, whole: f64) -> f64 {
+    apart.max(own).min(whole)
 }
 
 /// How near two new vertices at one old vertex are one (and a new edge's curve to a vertex
@@ -12733,6 +12819,9 @@ impl Insert<'_> {
                 let Some(rec) = self.draft.face(face).map(|f| f.record().clone()) else {
                     continue;
                 };
+                // every meeting of the rail with the face's other edges within the
+                // coincidence, near an end or not: the neighbours a touch is read between
+                let mut hits: Vec<Hit> = Vec::new();
                 let mut others: Vec<EdgeId> = rec
                     .loops
                     .iter()
@@ -12795,11 +12884,47 @@ impl Insert<'_> {
                             continue;
                         }
                         let near = |q: &Point3| (point - *q).length() <= reach;
-                        if rail_ends.iter().chain(&edge_ends).any(near) {
-                            continue;
-                        }
-                        found.push((r, tr, e, te, gap, met.proved, face));
+                        let inside = !rail_ends.iter().chain(&edge_ends).any(near);
+                        hits.push(Hit {
+                            tr,
+                            te,
+                            edge: e,
+                            curve: ec.clone(),
+                            interval: ei,
+                            gap,
+                            proved: met.proved,
+                            inside,
+                        });
                     }
+                }
+                // row PF4241: a meeting inside both is a touch only where the rail keeps to
+                // one side of the edge on both sides of it; one it crosses leaves the face
+                for h in hits.iter().filter(|h| h.inside) {
+                    let before = hits
+                        .iter()
+                        .map(|o| o.tr)
+                        .filter(|&t| t < h.tr)
+                        .fold(ri.min(), f64::max);
+                    let after = hits
+                        .iter()
+                        .map(|o| o.tr)
+                        .filter(|&t| t > h.tr)
+                        .fold(ri.max(), f64::min);
+                    let sides = [0.5 * (before + h.tr), 0.5 * (h.tr + after)]
+                        .map(|t| side_of(&rc, t, h, &rec.surface, budget, self.stop));
+                    if let [Ok(Some(a)), Ok(Some(b))] = sides
+                        && a != b
+                    {
+                        return Err(InsertError::LeavesFace {
+                            face,
+                            across: h.edge,
+                            at: h.curve.point(h.te),
+                        });
+                    }
+                    for s in sides {
+                        s?;
+                    }
+                    found.push((r, h.tr, h.edge, h.te, h.gap, h.proved, face));
                 }
             }
         }
@@ -15886,6 +16011,34 @@ impl Insert<'_> {
         Ok(true)
     }
 
+    /// Row `PF4220`: how far rail end `id` may stand from `far`, the other end of the edge it
+    /// re-ends, and still be one point with it (the edge collapsed). A rail end made with its
+    /// own reach ([`Reach::Local`], row `PF2639`) against an unmoved vertex of the input body
+    /// (exact to its own accuracy): its own reach; against another such end: the larger of
+    /// the two (as [`Reach::holds`]); either raised to `own`, the edge's recorded accuracy,
+    /// and capped at the whole reach ([`one_point_within`]). Against a vertex made any other
+    /// way, the insert's whole reach, as before. Never wider than main's test. A chamfer
+    /// as deep as a slot debossed into a cylinder of radius 22 leaves each straight wall a
+    /// strip `22 - (22^2 - 0.2^2)^(1/2)` = 9.09e-4 high under its rim (the spine 0.2 off a
+    /// radial wall is at radius 22); one loose span at a round end's apex (9.6e-4) widened
+    /// the whole reach past it, and the strips collapsed (`Loop`).
+    fn end_apart(&self, id: VertexId, far: VertexId, own: f64) -> f64 {
+        let local = |v: VertexId| self.verts.iter().find(|n| n.id == v).map(|n| n.local);
+        let old = |v: VertexId| {
+            self.body
+                .vertex(v)
+                .zip(self.draft.vertex(v))
+                .is_some_and(|(b, d)| b.point() == d.point())
+        };
+        let apart = match (local(id), local(far)) {
+            // a rail end against a vertex of the input body, where it still stands
+            (Some(Some(a)), None) if old(far) => a.max(vertex_reach(self.tol, 0.0)),
+            (Some(Some(a)), Some(Some(b))) => a.max(b),
+            _ => return self.reach,
+        };
+        one_point_within(apart, own, self.reach)
+    }
+
     /// Re-ends edge `x` at its vertex `v` at the new vertex made at old vertex `key` of a
     /// rail on one of its faces, nearest its curve, and trims its interval (and its uses')
     /// there (a roll re-ends the face across's edges at its far vertices, `key` the rounded
@@ -15908,9 +16061,8 @@ impl Insert<'_> {
         // a new vertex holds the edge within the reach, or within the edge's own recorded
         // accuracy of its curve: an end faces' shared edge re-ended at the cuts' meeting on
         // the three faces' common point (#3062, [`crate::geom`]) stands that far from its fit
-        let reach = edge
-            .accuracy()
-            .map_or(self.reach, |r| r.acc.length().mm().max(self.reach));
+        let own = edge.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        let reach = own.max(self.reach);
         let mut on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
         on.sort_unstable();
         on.dedup();
@@ -15999,8 +16151,9 @@ impl Insert<'_> {
             .and_then(|o| self.draft.vertex(o))
             .map(scx_brep::Vertex::point);
         let here = self.draft.vertex(id).map(scx_brep::Vertex::point);
+        let one = far.map_or(reach, |o| self.end_apart(id, o, own));
         if let (Some(o), Some(h)) = (other, here)
-            && (o - h).length() <= self.reach
+            && (o - h).length() <= one
         {
             if reended_there && new.is_some() {
                 // checked at consume: the corner may not re-end it after all (row PF3533)
@@ -20620,6 +20773,30 @@ mod tests {
             along: face,
         });
         assert!(fit(unequal, Section::Chord).is_none());
+    }
+
+    /// Row `PF4220`: the rail end's collapse test is never wider than main's whole reach. Where
+    /// the edge's recorded accuracy is wider than the whole reach (4e-5 against 2e-5, met 1152
+    /// times on the corpora), every distance decides as main's `d <= whole` does; under it the
+    /// end's own reach is raised to the edge's accuracy.
+    #[test]
+    fn a_rail_end_is_one_point_with_its_far_vertex_never_wider_than_the_whole_reach() {
+        let whole = 2e-5;
+        for own in [0.0, 1e-6, 1e-5, 2e-5, 4e-5, 1e-3] {
+            for apart in [0.0, 1e-6, 1e-5, 2e-5, 4e-5] {
+                let one = super::one_point_within(apart, own, whole);
+                assert!(one <= whole, "apart {apart} own {own}: {one} past {whole}");
+                assert!(one >= apart.max(own).min(whole));
+                if own >= whole {
+                    for d in [0.5 * whole, whole, 1.5 * whole, own, 2.0 * own] {
+                        assert_eq!(d <= one, d <= whole, "apart {apart} own {own} d {d}");
+                    }
+                }
+            }
+        }
+        // under the whole reach: the end's own reach, raised to the edge's accuracy
+        assert_eq!(super::one_point_within(5e-6, 1e-5, whole), 1e-5);
+        assert_eq!(super::one_point_within(1.5e-5, 1e-5, whole), 1.5e-5);
     }
 }
 

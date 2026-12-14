@@ -347,7 +347,9 @@ fn oriented(orientation: Orientation, twist: f64) -> PathFrame {
 
 /// A parallel square (half-width 5) moved along a slanted line rising 40: every section
 /// is the square in a plane `z = c`, so the volume is Cavalieri's, `100 * 40`, whichever
-/// way the profile's plane faces and however it twists about its normal (PF1044).
+/// way the profile's plane faces and however it twists about its normal (PF1044). Untwisted
+/// it is the pin's linear sweep (PF4240): the walls are planes, not procedural; twisted they
+/// are the procedural walls.
 #[test]
 fn a_parallel_square_along_a_slanted_line_is_the_oblique_prism() {
     let slant = path(&[Piece::Line {
@@ -369,7 +371,15 @@ fn a_parallel_square_along_a_slanted_line_is_the_oblique_prism() {
         .unwrap();
         let b = &made.body;
         assert_closed(b);
-        assert_eq!(procedural_faces(b), 4);
+        let planes = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .count();
+        if twist == 0.0 {
+            assert_eq!((procedural_faces(b), planes), (0, 6));
+        } else {
+            assert_eq!((procedural_faces(b), planes), (4, 2));
+        }
         assert_eq!(made.faces.walls[0][0].len(), 4);
         assert_near(measure(b).volume, 4000.0, "volume");
     }
@@ -860,6 +870,74 @@ fn an_oblique_region_carried_against_its_plane_s_normal_round_a_bend_faces_out()
             .unwrap();
             assert!(check.list.is_empty(), "{name} {axis:?}: {check:?}");
             assert_near(measure(&made.body).volume, 22.0 * PI, name);
+        }
+    }
+}
+
+/// PF3673: the rectangle `[-1, 3] x [-2, 2]` (its centroid 1 off the path) swept up 10 along z
+/// and on round a quarter arc of radius 10 (centre `(10, 0, 10)`, about y), twisted a quarter
+/// turn or scaled to a half, drawn facing along the path or back against it. At the joint the
+/// frame starts to turn, so a point off the path moves along the path at `1 - a / 10` of its
+/// rate there (`a` its distance towards the arc's centre) while the twist and the scale run on
+/// at theirs: each vertex's path turns a corner at the joint, and its edge is cut there (it
+/// failed Full `CurveShape` `Kink` at 10 as one edge). The volume is `int A (1 - a_c / 10)`
+/// over the arc, `A` the section's area and `a_c` its centroid's distance towards the centre:
+/// twisted, `a_c = cos(pi s / 2 L)` and `A = 16`; scaled by `k = 1 - s / 2 L`, `A = 16 k^2` and
+/// `a_c = k`; `L = 10 + 5 pi`.
+#[test]
+fn a_law_swept_profile_turns_its_vertex_paths_at_a_line_arc_joint() {
+    let up_and_over = path(&[
+        Piece::Line {
+            from: p(0.0, 0.0, 0.0),
+            to: p(0.0, 0.0, 10.0),
+        },
+        Piece::Arc {
+            centre: p(10.0, 0.0, 10.0),
+            axis: UnitVec3::Y,
+            start: p(0.0, 0.0, 10.0),
+            angle: FRAC_PI_2,
+        },
+    ]);
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let c = [q(-1.0, -2.0), q(3.0, -2.0), q(3.0, 2.0), q(-1.0, 2.0)];
+    let rect = region(
+        (0..4)
+            .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+            .collect(),
+        Vec::new(),
+    );
+    let l = 10.0 + 5.0 * PI;
+    let x0 = 10.0 / l;
+    let twisted =
+        160.0 + 16.0 * (5.0 * PI - 0.1 * (2.0 * l / PI) * (1.0 - fmath::sin(5.0 * PI / l)));
+    let scaled = 16.0 * l * 7.0 / 12.0
+        - 1.6 * (l / 2.0) * (fmath::powi(1.0 - x0 / 2.0, 4) - fmath::powi(0.5, 4));
+    let back = Frame::new(p(0.0, 0.0, 0.0), -Vec3::Z, Vec3::X).unwrap();
+    for (facing, plane) in [("along", base()), ("back", back)] {
+        for (law, frame, want) in [
+            ("twisted", shaped(FRAC_PI_2, 1.0), twisted),
+            ("scaled", shaped(0.0, 0.5), scaled),
+        ] {
+            let name = format!("{law} facing {facing}");
+            let made = sweep(
+                &rect,
+                &plane,
+                &up_and_over,
+                &frame,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let b = &made.body;
+            assert_closed(b);
+            // four walls and two caps; each vertex's path two edges, cut at the joint
+            assert_eq!(b.faces().len(), 6, "{name}");
+            assert_eq!(b.vertices().len(), 12, "{name}");
+            assert_eq!(b.edges().len(), 16, "{name}");
+            let check = scx_check::check(b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full)
+                .unwrap();
+            assert!(check.list.is_empty(), "{name}: {check:?}");
+            assert!(check.undecided.is_empty(), "{name}: {:?}", check.undecided);
+            assert_near(measure(b).volume, want, &name);
         }
     }
 }

@@ -35,7 +35,7 @@
 //! walls are surfaces of revolution; a run of segments the sweep joins (PF2617) revolves as
 //! one wall on each side of the cut, its parts there found by the cut's sources.
 
-use core::f64::consts::{FRAC_PI_2, PI};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_brep::FaceId;
 use scx_brep::op::Cx;
@@ -636,7 +636,37 @@ fn sides(
         // past a half turn a lone bend's fin under the zone is gone too: it lies within its
         // reach of the axis wherever it turns (PF3400)
         let thin = lone && bend.reach - bend.radius < zone;
-        let fin = if near || !(lone || end) || (turn >= PI && !thin) {
+        // PF3544: past a half turn the side past the axis of a lone bend, where the near
+        // side mirrored covers it ([`covered`]), lies inside the near side over the first
+        // `turn - pi` of its turn (turned by `t` it stands in the half plane `t + pi`, the
+        // near side's at `t - pi`): only its last `2 pi - turn`, from the near side's end
+        // cap round to its start cap, adds material. Turned whole (main's route, the pin's),
+        // it builds Full clean wherever it stands more than the zone off both of the near
+        // side's caps; where it stands within the zone of one ([`thin_at_a_cap`], decided
+        // up front), its own revolve refused (`Refusal::Turn`, near a whole turn) or the
+        // union left the sliver by the near side's start cap undecided (just past a half
+        // turn). There, and only there, it is turned over that wedge alone, as a closed fin
+        // is, its caps face to face inside the near side's, and is gone where that wedge is
+        // thinner than the resolution (`Fin::of` at the wedge's angle).
+        // perf: one planar difference per such side ([`covered`]), only where it is thin
+        let wedge = !near
+            && lone
+            && turn > PI
+            && turn < TAU
+            && thin_at_a_cap(&cut, turn, (centre - Point3::ORIGIN).length(), zone)?
+            && covered(&mapped, &cut, res, cx)?;
+        let fin = if wedge {
+            match Fin::of(
+                &cut,
+                TAU - turn,
+                (centre - Point3::ORIGIN).length(),
+                (zone, lone),
+            )? {
+                gone @ Fin::Gone(_) => gone,
+                // its caps lie in the near side's planes: no crevice to close
+                Fin::Closed(_) | Fin::Stands => Fin::Stands,
+            }
+        } else if near || !(lone || end) || (turn >= PI && !thin) {
             Fin::Stands
         } else {
             Fin::of(&cut, turn, (centre - Point3::ORIGIN).length(), (zone, lone))?
@@ -659,7 +689,7 @@ fn sides(
         {
             return Err(tight());
         }
-        let closed = matches!(fin, Fin::Closed(_));
+        let closed = wedge || matches!(fin, Fin::Closed(_));
         // PF3400: the near side of a lone bend whose circle crosses its axis by under the
         // zone keeps the whole circle (the cut reads the lens as on the axis): cut it off
         // perf: the lens cut and the exact spindle pieces it leads to about double the op of
@@ -775,6 +805,47 @@ fn sides(
         }
     }
     Ok(out)
+}
+
+/// PF3544 review: whether a lone bend's side past the axis `cut`, turned whole through
+/// `turn` (a half turn to a whole one) about a centre `size` from the origin, stands within
+/// the zone of one of the near side's caps, decided from its box before any turn:
+/// - its own caps lie `turn - pi` inside the near side's (its start cap short of the near
+///   side's end cap, its end cap past the near side's start cap); its points `e` from the
+///   axis (the box's reach) stand at most `e sin(turn - pi)` off those planes (up to a right
+///   angle; `e` after), as [`Fin::of`]'s slab reads a fin, here within the zone past the
+///   placement's rounding: the union left such a sliver by the near side's start cap
+///   undecided (just past a half turn);
+/// - what it adds between the near side's caps, the wedge of `2 pi - turn`, is thinner than
+///   the resolution ([`Fin::thin`]): gone (12-12), where its own revolve whole refused
+///   (`Refusal::Turn`, `(2 pi - turn) e` under the zone, which the ball's bound is under).
+///
+/// Either way the side is turned as the wedge it adds ([`sides`]). A half turn exactly is
+/// whole (the caller's `turn > pi`): its caps lie on the near side's, which the union
+/// takes as one face, as main and the pin build it.
+fn thin_at_a_cap(
+    cut: &[scx_planar::RegionPiece],
+    turn: f64,
+    size: f64,
+    zone: f64,
+) -> Result<bool, MakeError> {
+    let mut e = 0.0_f64;
+    for piece in cut {
+        for g in core::iter::once(piece.region.outer())
+            .chain(piece.region.holes())
+            .flat_map(scx_planar::Loop::segments)
+        {
+            e = e.max(
+                g.bounds()
+                    .ok_or(MakeError::Defect(Defect::Interval))?
+                    .max()
+                    .x,
+            );
+        }
+    }
+    let round = Fin::rounding(size, e);
+    Ok(e * fmath::sin((turn - PI).min(FRAC_PI_2)) <= zone + round
+        || Fin::thin(e, TAU - turn, round, zone))
 }
 
 /// A lone bend's near side `piece` ([`Bend::lens_under_zone`]) whose outer loop is still the
@@ -1122,24 +1193,17 @@ impl Fin {
             return Ok(Self::Stands);
         }
         let h = hi - lo;
-        // the rounding of the side's placement about the centre at `size`, as
-        // `walls::rail_width` counts it
-        let round = 32.0 * gamma(32) * (size + e) + UNDERFLOW_ROOT;
-        // its thickness per unit reach: a lone bend's fin by the largest ball its sector holds
-        // (`Fin::Gone`), and by the slab `sin(turn)` its sector lies in (up to a right angle;
-        // its reach after), wider; a side past a capped bend's axis lies across its cap: its
-        // edges there are its width
-        let (ball, slab) = if lone {
-            let s = fmath::sin(0.5 * turn.min(PI));
-            (2.0 * s / (1.0 + s), fmath::sin(turn.min(FRAC_PI_2)))
+        let round = Self::rounding(size, e);
+        // its thickness per unit reach by the slab `sin(turn)` its sector lies in (up to a
+        // right angle; its reach after); a side past a capped bend's axis lies across its cap:
+        // its edges there are its width
+        let slab = if lone {
+            fmath::sin(turn.min(FRAC_PI_2))
         } else {
-            (1.0, 1.0)
+            1.0
         };
-        // gone where its ball is under the zone past the rounding (bend-fin-review-1: a far
-        // frame's fin at the zone read just under it), or where the wider slab is (as before
-        // PF3489; its ball is then under the zone too); the record's bound the sector out to
-        // the reach past the rounding
-        if lone && (e * ball + round < zone || e * slab < zone) {
+        // the record's bound the sector out to the reach past the rounding
+        if lone && Self::thin(e, turn, round, zone) {
             let reach = e + round;
             return Ok(Self::Gone(Removed {
                 how: Removal::Opened,
@@ -1167,6 +1231,23 @@ impl Fin {
             }));
         }
         Ok(Self::Stands)
+    }
+
+    /// The rounding of a side's placement about the centre at `size`, its reach `e`, as
+    /// `walls::rail_width` counts it.
+    fn rounding(size: f64, e: f64) -> f64 {
+        32.0 * gamma(32) * (size + e) + UNDERFLOW_ROOT
+    }
+
+    /// Whether a lone bend's fin reaching `e` past the axis, turned through `turn`, is
+    /// thinner than the resolution ([`Fin::Gone`]): its thickness per unit reach by the
+    /// largest ball its sector holds, under the zone past the placement's rounding `round`
+    /// (bend-fin-review-1: a far frame's fin at the zone read just under it), or by the
+    /// slab `sin(turn)` its sector lies in (up to a right angle), wider (as before PF3489;
+    /// its ball is then under the zone too).
+    fn thin(e: f64, turn: f64, round: f64, zone: f64) -> bool {
+        let s = fmath::sin(0.5 * turn.min(PI));
+        e * (2.0 * s / (1.0 + s)) + round < zone || e * fmath::sin(turn.min(FRAC_PI_2)) < zone
     }
 }
 

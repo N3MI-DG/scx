@@ -353,12 +353,22 @@ fn stage_two_feet_are_sampled_decisions_under_sample_only() {
                     owed.insert(o);
                 }
             }
-            let marked = scx_brep::op::decided(&done.body).iter().any(|&(_, o)| {
+            // recorded on an entity, or at body level where the build took the entity away
+            // (row PF3476)
+            let stage_two = |o: Owed| {
                 matches!(
                     o,
                     Owed::SurfaceFoot | Owed::CoincidenceCheck | Owed::CurveSurfaceSeeds
                 )
-            });
+            };
+            let marked = scx_brep::op::decided(&done.body)
+                .iter()
+                .any(|&(_, o)| stage_two(o))
+                || done
+                    .body
+                    .noted()
+                    .iter()
+                    .any(|n| n.decided().is_some_and(stage_two));
             let warned = done.report.warnings.iter().any(|w| {
                 matches!(
                     w.kind,

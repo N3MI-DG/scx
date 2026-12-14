@@ -74,8 +74,11 @@
 //! end there reaches the edge's farthest point along the edges, and the record's area is
 //! enclosed by the flat's width times its reach. Declined, the hump corner went down the
 //! normal path to a Full-clean wrong body with no warning (`th 45`, R1/1.5, rel 1.9e-3 to
-//! 3.2e-3). An end face that collapses to a point over the corner (a sphere's pole, a cone's
-//! apex) is not taken: the deletion cannot carry a face through it.
+//! 3.2e-3). A curved end edge whose enclosure reaches across the edges past the strip between
+//! them (a coin standing proud of the flat, row `PF4237`) is not taken: the flat is no longer
+//! in the strip that bound and the sliver assume. An end face that collapses to a point over
+//! the corner (a sphere's pole, a cone's apex, a horn torus's or a procedural revolution's
+//! pole, [`Surface::pole_lines`]) is not taken: the deletion cannot carry a face through it.
 
 use scx_brep::op::{Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide};
@@ -343,13 +346,18 @@ fn flat_at(
         return None;
     }
     // a curved end face that collapses to a point over the corner (a sphere's pole or a
-    // cone's apex above `K`): the deletion's face carried over the sliver would run through
-    // that point, which it cannot bound (`PoleNeedsEdge`, a defect), so the read declines and
-    // the picks are answered as on main (row PF4148)
+    // cone's apex above `K`, a procedural revolution's generator end on its axis: every pole
+    // `Surface::pole_lines` lists, row PF4237): the deletion's face carried over the sliver
+    // would run through that point, which it cannot bound (`PoleNeedsEdge`, a defect), so the
+    // read declines and the picks are answered as on main (row PF4148)
     for cap in caps {
-        if poles(body.face(cap)?.surface())
+        if body
+            .face(cap)?
+            .surface()
+            .pole_lines()
             .into_iter()
-            .any(|p| sliver.over(p))
+            .flatten()
+            .any(|p| sliver.over(p.point))
         {
             return None;
         }
@@ -478,7 +486,9 @@ impl Sliver {
         let mid = Point3::ORIGIN + mid;
         let frame = Frame::new(k, t, n_f)?;
         let local = frame.to_affine().inverse()?;
-        let span = span(body, flat, &local, tol)?;
+        // the strip between the asked edges' lines, across them (`y` in the sliver's frame)
+        let (y1, y2) = (local.apply(q1).y, local.apply(q2).y);
+        let span = span(body, flat, &local, (y1.min(y2), y1.max(y2)), tol)?;
         let mut planes = [(Vec3::ZERO, 0.0); 2];
         for (plane, end) in planes.iter_mut().zip(ends) {
             let cap = side(body, flat, end)?;
@@ -740,16 +750,33 @@ fn trough(body: &Brep, cap: FaceId, end: EdgeId, mid: Point3, n_f: Vec3) -> Opti
 /// The least and most `z` over the boundary of `flat` in the frame `local` maps into (`z` along
 /// the flat's edges): a line edge's ends, a curved edge's enclosure carried there exactly
 /// ([`scx_curve::Curve::transformed`], [`scx_curve::Curve::enclose_over`]). `None` where an
-/// edge or its image is missing.
-fn span(body: &Brep, flat: FaceId, local: &Affine, tol: f64) -> Option<(f64, f64)> {
+/// edge or its image is missing, or where the boundary's enclosure reaches across the edges
+/// (along `y`) past the strip `strip` between the asked edges' lines by more than `tol`.
+///
+/// The second is the read's own limit (row `PF4237`): the record's area with a curved end, the
+/// width times this reach, holds the flat only while it stays in the strip, and the sliver's
+/// prism is the strip's. A curved end bulging out past an asked edge's line (a coin standing
+/// proud of the flat's plane, its disk merged with the flat) holds area outside both: true
+/// area 6.11 against a width times reach of about 3.8. Taken, the deletion refused it by name
+/// or failed on it (`Pcurves(Winds)`); declined, the picks are answered as before.
+fn span(
+    body: &Brep,
+    flat: FaceId,
+    local: &Affine,
+    strip: (f64, f64),
+    tol: f64,
+) -> Option<(f64, f64)> {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut across_lo, mut across_hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for l in body.face(flat)?.loops() {
         for u in l.uses() {
             let edge = u.edge();
-            let z = |p: Point3| local.apply(p).z;
-            let (a, b) = if line(body, edge.id(), tol).is_some() {
-                let (a, b) = (z(edge.start().point()), z(edge.end().point()));
-                (a.min(b), a.max(b))
+            let ((a, b), (c, d)) = if line(body, edge.id(), tol).is_some() {
+                let (p, q) = (
+                    local.apply(edge.start().point()),
+                    local.apply(edge.end().point()),
+                );
+                ((p.z.min(q.z), p.z.max(q.z)), (p.y.min(q.y), p.y.max(q.y)))
             } else {
                 let EdgeShape::Curve { curve, interval } = edge.shape() else {
                     return None;
@@ -757,24 +784,15 @@ fn span(body: &Brep, flat: FaceId, local: &Affine, tol: f64) -> Option<(f64, f64
                 let (image, shift) = curve.transformed(local).ok()?;
                 let over = shift.extent(*interval)?;
                 let p = image.enclose_over(over.min(), over.max());
-                (p.z.lo, p.z.hi)
+                ((p.z.lo, p.z.hi), (p.y.lo, p.y.hi))
             };
             lo = lo.min(a);
             hi = hi.max(b);
+            across_lo = across_lo.min(c);
+            across_hi = across_hi.max(d);
         }
     }
-    (lo <= hi).then_some((lo, hi))
-}
-
-/// The points where `s` collapses: a sphere's poles, a cone's apex, a horn or spindle torus's
-/// pole; none for any other kind.
-fn poles(s: &Surface) -> Vec<Point3> {
-    match s {
-        Surface::Sphere(x) => x.poles().iter().map(|p| p.point).collect(),
-        Surface::Cone(x) => vec![x.pole().point],
-        Surface::Torus(x) => x.pole().map(|p| p.point).into_iter().collect(),
-        _ => Vec::new(),
-    }
+    (lo <= hi && across_lo >= strip.0 - tol && across_hi <= strip.1 + tol).then_some((lo, hi))
 }
 
 /// Whether boxes `a` and `b` keep apart, or overlap by no more than `zone`, along some axis.

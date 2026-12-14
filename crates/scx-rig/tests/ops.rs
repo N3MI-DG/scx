@@ -2340,3 +2340,57 @@ fn a_block_on_a_plane_through_a_coil_s_axis_cuts_it() {
         }
     }
 }
+
+/// The `sweep` (`frame: translate`) of a profile of two squares `gap` apart, side by side
+/// on `y = 0`, along the slant `(10, 0, dz)`: each region's sweep, then their union.
+fn two_squares_translated(gap: f64, dz: f64) -> Result<scx_rig::ops::Ran, Land> {
+    let sq = |x0: f64, x1: f64| -> Vec<String> {
+        let p = [[x0, 0.0], [x1, 0.0], [x1, 5.0], [x0, 5.0]];
+        (0..4)
+            .map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % 4]);
+                line([a[0], a[1], 0.0], [b[0], b[1], 0.0])
+            })
+            .collect()
+    };
+    let mut profile = sq(0.0, 5.0);
+    profile.extend(sq(5.0 + gap, 10.0));
+    let path = list(&[line([0.0; 3], [10.0, 0.0, dz])]);
+    let p = format!(
+        r#"{{"cap": true, "frame": "translate", "path": {path}, "profile": {}}}"#,
+        list(&profile)
+    );
+    let doc = Document::default();
+    run(
+        "sweep",
+        &parse(&p).unwrap(),
+        &[],
+        &mut PlainCx::new().cx(&doc),
+    )
+}
+
+/// PF4240: two squares `3e-5` apart translated along a shallow slant `(10, 0, 1)` stand with
+/// their facing walls about `3e-6` apart. Along a straight line the translated sweep is the
+/// pin's linear sweep, its walls planes (it was the procedural walls, whose union with the
+/// coplanar `y = 0` walls side by side did not finish in minutes). The two prisms' union
+/// now finishes: their facing walls are one place (within the coincidence) but the bottom
+/// and top edges of those walls stand `3e-5` apart in the caps, past twice the coincidence,
+/// so it refuses `spread_past_coincidence` (the 12-10 sub-resolution ruling, clause (f)).
+/// Walls `3e-5` apart (gap `3e-4`) are two bodies, each its prism; squares `1` apart too.
+#[test]
+fn two_squares_a_hair_apart_translated_along_a_slant_finish() {
+    assert_eq!(
+        two_squares_translated(3e-5, 1.0).map(|r| r.body.faces().len()),
+        Err(Land::Refused("spread_past_coincidence".into()))
+    );
+    for gap in [3e-4, 1.0] {
+        let ran = two_squares_translated(gap, 1.0).unwrap();
+        assert_eq!(ran.body.faces().len(), 12, "gap {gap}");
+        assert!(
+            ran.body
+                .faces()
+                .all(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
+        );
+        close(volume(&ran.body), 25.0 + 5.0 * (5.0 - gap));
+    }
+}

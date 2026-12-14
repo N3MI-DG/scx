@@ -10,7 +10,7 @@ use scx_brep::{
     VertexId,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Proofs, Recorded};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 
@@ -195,7 +195,16 @@ pub(crate) fn stitched(
             sewn_own.push(None);
             continue;
         }
-        let own = crate::own::own(s, operand, gap, zone, *cx.doc, &mut budget, cx.stop)?;
+        let own = crate::own::own(
+            s,
+            operand,
+            gap,
+            zone,
+            *cx.doc,
+            cx.settings.proofs,
+            &mut budget,
+            cx.stop,
+        )?;
         if i == 0
             && let Some(o) = &own
         {
@@ -239,6 +248,7 @@ pub(crate) fn stitched(
         face_name: BTreeMap::new(),
         gap,
         own: false,
+        proofs: cx.settings.proofs,
     };
     b.vertices()?;
     let (mut warnings, mut raised, identified) = b.accuracy(zone, &mut budget, cx.stop)?;
@@ -271,6 +281,12 @@ pub(crate) fn stitched(
     }
     identified.sort_by_key(|x| x.vertex);
     joined.sort_by_key(|x| x.edge);
+    // A joined pair's sampled gap (`Owed::JoinedGap`) is owed on its edge.
+    for j in &joined {
+        if let Some(m) = j.mark {
+            cx.settle_mark(m, Some(Entity::Edge(j.edge)));
+        }
+    }
     let edges = Edges {
         split: edges.split,
         joined,
@@ -401,6 +417,7 @@ pub(crate) fn gathered(bodies: &[&Brep], cx: &mut Cx<'_>) -> Result<Done<NoItems
         face_name: BTreeMap::new(),
         gap: None,
         own: false,
+        proofs: cx.settings.proofs,
     };
     b.vertices()?;
     b.copy(&mut budget, cx.stop)?;
@@ -464,6 +481,9 @@ pub(crate) struct Build<'a> {
     /// A sheet's own pass ([`crate::own`]): one sheet, whose groups are its own vertices,
     /// merged in place, and whose own open edges are joined; nothing is cut.
     pub(crate) own: bool,
+    /// The operation's proofs: which arm of a joined pair's reported gap runs
+    /// ([`Owed::JoinedGap`](scx_num::cert::Owed::JoinedGap)).
+    pub(crate) proofs: Proofs,
 }
 
 /// What [`Build::accuracy`] gives: the warnings, the raises and the report's entries.
@@ -801,7 +821,7 @@ impl Build<'_> {
             stop.check()?;
             // Sheet 0's features left out come with its draft; the others' are copied in
             // with their faces (PF2821).
-            self.draft.carry_removed(s);
+            self.draft.carry(s);
             let operand = Operand::from_raw(i as u32);
             let mut regions: BTreeMap<RegionId, RegionId> = BTreeMap::new();
             regions.insert(RegionId::OUTSIDE, RegionId::OUTSIDE);

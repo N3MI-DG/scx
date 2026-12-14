@@ -146,4 +146,5 @@ owed_kinds! {
     StepRailMeet = 213, "step_rail_meet", "solidcore::blend::fillet_geom::p4::rail_crossing_nearest", decision;
     PartingSamples = 215, "parting_samples", "none", pending;
     LeaveCross = 214, "leave_cross", "solidcore::query::face::p2::curve_on_classify_cached", decision;
+    JoinedGap = 217, "joined_gap", "solidcore::curve::curve::p6::Curve::curve_max_distance_between", bound(rerun);
 }

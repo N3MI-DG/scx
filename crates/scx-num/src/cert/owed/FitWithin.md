@@ -3,11 +3,15 @@ A curve fitted under `Proofs::Defer` (research 99, fast mode; rows PF2480, PF282
 `refit_within`) with each span's certificate replaced by its sampled estimate, twice the
 largest distance seen between the source and the fit at the middles between the fit's own
 samples, and the span of the largest estimate halved while any is past the aim. The
-estimate is not a bound: nothing between the samples is read. Its one caller is a
+estimate is not a bound: nothing between the samples is read. Its callers are a
 revolution's offset meridian (`scx_surface::offset_revolved`, PF2826), whose pin
 counterpart, `SurfOfRevolution::create_offset_surface` through `CreateSimpleOffset`, fits the
 offset generator by `offset_curve_approximation` (`ApproximateCurve`, its gap sampled) in
-both modes; "twice the distance seen" is the pin's fast-mode rule (#25181) as its fitted
+both modes; and a curve's drop onto a cylinder, cone, sphere or torus
+(`scx_surface::fit_drop`, rows SD356 and PF4267), whose pin counterpart, `DropAndTrimCurve`,
+accepts each span of its march by samples (`SurfaceDropCurve::span_deviation`), recorded by
+`scx_boolean::trim_by_dropped_curves` at body level (`Cx::defer_at(.., None)`);
+"twice the distance seen" is the pin's fast-mode rule (#25181) as its fitted
 trims' `sampled_trim_gap` and blend spans' `sampled_span_error` take it. Unlike the Sampled
 kinds this is no parity debt: under `Proofs::Prove` the same site certifies every span.
 The surface built is a revolution of the fitted meridian, exact against its own definition,

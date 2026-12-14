@@ -454,6 +454,10 @@ pub struct Scratch {
     /// The kinds of the sampled decisions noted so far ([`Scratch::note_on_run`]), in order:
     /// a fill during which this grew is kept as decided.
     decided: Vec<Owed>,
+    /// Every Sampled and Decided note settled on a result so far ([`record_owed`]), in order:
+    /// an operation's settle adds those its nested operations settled since its mark to its
+    /// own result ([`Brep::noted`]), whatever became of their results (row PF3476).
+    settled: Vec<Basis>,
 }
 
 impl Default for Scratch {
@@ -473,6 +477,7 @@ impl core::fmt::Debug for Scratch {
             .field("owed", &self.owed.len())
             .field("deferrals", &self.deferrals)
             .field("decided", &self.decided.len())
+            .field("settled", &self.settled.len())
             .finish()
     }
 }
@@ -718,6 +723,7 @@ impl Scratch {
             owed: Vec::new(),
             deferrals: 0,
             decided: Vec::new(),
+            settled: Vec::new(),
         }
     }
 
@@ -736,16 +742,30 @@ impl Scratch {
     }
 
     /// Where the notes of an operation starting now begin: an operation takes this at its start
-    /// and settles the notes since it at its finish ([`settle`]), so an operation run inside
-    /// another settles only its own.
+    /// and settles the notes since it at its finish ([`settle`]). An operation run inside
+    /// another settles its own notes on its own result, and the outer one's settle adds every
+    /// Sampled and Decided note settled since its mark to its result's [`Brep::noted`] too, so
+    /// the outer result keeps them however it used the inner one (rebuilt it, cut it away or
+    /// set it aside; row PF3476).
     #[must_use]
     pub const fn owed_mark(&self) -> OwedMark {
-        OwedMark(self.owed.len())
+        OwedMark {
+            owed: self.owed.len(),
+            settled: self.settled.len(),
+        }
     }
 
-    /// The notes since `mark`, in the order they were made, taken out of the scratch.
+    /// The notes since `mark`, in the order they were made, taken out of the scratch, and the
+    /// notes nested operations settled since it forgotten: for a caller that drops a refused
+    /// route's notes with the route (whose result it does not keep).
     pub fn take_owed(&mut self, mark: OwedMark) -> Vec<Owing> {
-        self.owed.split_off(mark.0.min(self.owed.len()))
+        self.settled.truncate(mark.settled);
+        self.take_pending(mark)
+    }
+
+    /// The notes since `mark` not yet settled, in the order they were made, taken out.
+    fn take_pending(&mut self, mark: OwedMark) -> Vec<Owing> {
+        self.owed.split_off(mark.owed.min(self.owed.len()))
     }
 
     /// Notes that the operation running deferred a refinement-only proof ([`Cx::defer`]): a
@@ -906,6 +926,7 @@ impl Scratch {
         // notes of an operation that refused are never settled; a rebuild's end drops them
         self.owed.clear();
         self.decided.clear();
+        self.settled.clear();
         out
     }
 
@@ -1479,9 +1500,13 @@ pub struct Owing {
     pub basis: Basis,
 }
 
-/// Where an operation's notes begin in a [`Scratch`] ([`Scratch::owed_mark`]).
+/// Where an operation's notes begin in a [`Scratch`] ([`Scratch::owed_mark`]): those still to
+/// settle, and those nested operations settled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OwedMark(usize);
+pub struct OwedMark {
+    owed: usize,
+    settled: usize,
+}
 
 /// Settles the notes made since `mark` ([`Scratch::owe`]) on `body`, the operation's result,
 /// and gives its Sampled and Decided warnings ([`sampled_warnings`], [`decided_warnings`] of the
@@ -1495,28 +1520,38 @@ pub struct OwedMark(usize);
 /// owes nothing, so a result with no report still carries it; only a body with no edge has it
 /// as a [`WarningKind::Sampled`] warning on the outside region.
 ///
+/// Every Sampled and Decided note is also kept at body level ([`Brep::noted`]), with those
+/// that operations run inside this one settled on their own results since `mark` (row PF3476):
+/// one the body's records do not show is warned of on the outside region ([`marked`]).
+///
 /// Costs nothing where no retry ran. Where one did, the body's record table is copied once if
 /// it shares it with another body.
 pub fn settle(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Vec<Warning> {
-    let mut out = record_owed(body, scratch, mark).unwrap_or_default();
-    out.extend(sampled_warnings(body));
-    out.extend(decided_warnings(body));
-    out.sort();
+    let out = record_owed(body, scratch, mark).unwrap_or_default();
+    let mut out = noted_marked(out, body);
     out.dedup();
     out
 }
 
 /// [`settle`]'s records alone, for an operation whose result has no report or that adds its
-/// Sampled warnings only where a retry ran: `None` where no note was made since `mark` (nothing
-/// is read), else the warnings of the notes a body with no edge could not record (empty
-/// otherwise).
+/// Sampled warnings only where a retry ran: `None` where no note was made since `mark` and no
+/// operation run inside this one settled one (nothing is read), else the warnings of the notes
+/// a body with no edge could not record (empty otherwise). The Sampled and Decided notes
+/// nested operations settled since `mark` are added to the body's [`Brep::noted`].
 pub fn record_owed(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Option<Vec<Warning>> {
-    let notes = scratch.take_owed(mark);
-    if notes.is_empty() {
+    let notes = scratch.take_pending(mark);
+    let nested = scratch.settled.get(mark.settled..).unwrap_or_default();
+    if notes.is_empty() && nested.is_empty() {
         return None;
+    }
+    for &n in nested {
+        body.note(n);
     }
     let mut out = Vec::new();
     for n in notes {
+        if matches!(n.basis, Basis::Sampled { .. } | Basis::Decided { .. }) {
+            scratch.settled.push(n.basis);
+        }
         if !body.owe(n.at, n.basis) {
             out.push(Warning {
                 entity: Entity::Region(crate::RegionId::OUTSIDE),
@@ -1665,8 +1700,8 @@ impl<C> Done<C> {
     /// the result holds, built or carried, is returned as a warning, never left to the record
     /// alone (the owner, 12-12: a sampled result is indicated, never rejected; row PF3740).
     #[must_use]
-    pub fn new(body: Brep, changes: Changes, mut report: Report<C>) -> Self {
-        report.warnings = marked(core::mem::take(&mut report.warnings), &body);
+    pub fn new(mut body: Brep, changes: Changes, mut report: Report<C>) -> Self {
+        report.warnings = noted_marked(core::mem::take(&mut report.warnings), &mut body);
         Self {
             body,
             changes,
@@ -1691,10 +1726,24 @@ impl<C> Done<C> {
         if let Some(more) = record_owed(&mut self.body, scratch, mark) {
             let mut warnings = core::mem::take(&mut self.report.warnings);
             warnings.extend(more);
-            warnings = marked(warnings, &self.body);
+            warnings = noted_marked(warnings, &mut self.body);
             warnings.dedup();
             self.report.warnings = warnings;
         }
+    }
+
+    /// Adds `from`'s notes to the result's ([`Brep::note_all`]) and warns of those it did
+    /// not have ([`marked`]): for an operation whose result reads a body it neither builds on
+    /// nor takes as an operand (row PF3476). Costs nothing where `from` has no note.
+    pub fn note_all(&mut self, from: &Brep) {
+        if from.noted().iter().all(|n| self.body.noted().contains(n)) {
+            return;
+        }
+        self.body.note_all(from);
+        let warnings = core::mem::take(&mut self.report.warnings);
+        let mut warnings = marked(warnings, &self.body);
+        warnings.dedup();
+        self.report.warnings = warnings;
     }
 }
 
@@ -1737,17 +1786,47 @@ impl<C: NoSkips> Done<C> {
 /// edge or vertex is only ever read off a body's records, so the result's own records decide:
 /// one a step before the last read off its own body (whose ids the result may renumber) is
 /// dropped, and a record no step reported (the Boolean's imprint, `NurbsEdgeFoot`) is added.
-/// Warnings of other kinds, and those on faces, regions or shells, are kept as given.
+/// Each note of the body's [`Brep::noted`], and each Sampled or Decided warning given on the
+/// outside region (a step's note it could place on no edge), that no edge or vertex record
+/// shows (its entity cut away or rebuilt by a later operation, an operation run inside another,
+/// or an entity owing another proof already) is one warning of its kind on the outside region,
+/// so every sampled decision and retry that made the body is warned of once (row PF3476).
+/// Warnings of other kinds, and those on faces, shells and other regions, are kept as given.
 ///
 /// One pass over the body's edges and vertices and their records.
 #[must_use]
-pub fn marked(mut warnings: Vec<Warning>, body: &Brep) -> Vec<Warning> {
-    warnings.retain(|w| {
-        !(matches!(
+pub fn marked(warnings: Vec<Warning>, body: &Brep) -> Vec<Warning> {
+    let outside = Entity::Region(crate::RegionId::OUTSIDE);
+    // the body's notes, then those given at body level, each once: the kinds are few
+    let mut notes: Vec<WarningKind> = Vec::new();
+    let mut add = |k: WarningKind| {
+        if !notes.contains(&k) {
+            notes.push(k);
+        }
+    };
+    for &n in body.noted() {
+        match n {
+            Basis::Sampled { owed } => add(WarningKind::Sampled { owed }),
+            Basis::Decided { owed } => add(WarningKind::Decided { owed }),
+            Basis::Measured
+            | Basis::Certified(_)
+            | Basis::Unproven(_)
+            | Basis::Stated
+            | Basis::Deferred { .. } => {}
+        }
+    }
+    let mut out: Vec<Warning> = Vec::with_capacity(warnings.len());
+    for w in warnings {
+        let mark = matches!(
             w.kind,
             WarningKind::Sampled { .. } | WarningKind::Decided { .. }
-        ) && matches!(w.entity, Entity::Edge(_) | Entity::Vertex(_)))
-    });
+        );
+        if mark && w.entity == outside {
+            add(w.kind);
+        } else if !(mark && matches!(w.entity, Entity::Edge(_) | Entity::Vertex(_))) {
+            out.push(w);
+        }
+    }
     let read = body
         .edges()
         .map(|e| (Entity::Edge(e.id()), Marks::of_edge(e)))
@@ -1756,21 +1835,40 @@ pub fn marked(mut warnings: Vec<Warning>, body: &Brep) -> Vec<Warning> {
                 .map(|v| (Entity::Vertex(v.id()), Marks::of_vertex(v))),
         );
     for (entity, m) in read {
-        if let Some(owed) = m.sampled {
-            warnings.push(Warning {
-                entity,
-                kind: WarningKind::Sampled { owed },
-            });
-        }
-        if let Some(owed) = m.decided {
-            warnings.push(Warning {
-                entity,
-                kind: WarningKind::Decided { owed },
-            });
+        let kinds = [
+            m.sampled.map(|owed| WarningKind::Sampled { owed }),
+            m.decided.map(|owed| WarningKind::Decided { owed }),
+        ];
+        for kind in kinds.into_iter().flatten() {
+            out.push(Warning { entity, kind });
+            // shown on an entity: no body-level warning of its kind
+            notes.retain(|&k| k != kind);
         }
     }
-    warnings.sort();
-    warnings
+    out.extend(notes.into_iter().map(|kind| Warning {
+        entity: outside,
+        kind,
+    }));
+    out.sort();
+    out
+}
+
+/// [`marked`], and every Sampled or Decided record the body's edges and vertices hold kept at
+/// body level too ([`Brep::noted`]): a record a step wrote on its draft itself (the march's
+/// decided sections, a retried trim's piece) is noted where the operation finishes, so a later
+/// one that rebuilds or cuts away the entity still keeps it (row PF3476). The same pass.
+fn noted_marked(warnings: Vec<Warning>, body: &mut Brep) -> Vec<Warning> {
+    let out = marked(warnings, body);
+    for w in &out {
+        if matches!(w.entity, Entity::Edge(_) | Entity::Vertex(_)) {
+            if let WarningKind::Sampled { owed } = w.kind {
+                body.note(Basis::Sampled { owed });
+            } else if let WarningKind::Decided { owed } = w.kind {
+                body.note(Basis::Decided { owed });
+            }
+        }
+    }
+    out
 }
 
 impl<C> Outcome for Done<C> {

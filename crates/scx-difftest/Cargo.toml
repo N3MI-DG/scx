@@ -71,6 +71,11 @@ scx-cadir = { path = "../scx-cadir" }
 # The sheet-metal outcome difftest (`t_sheet`): `develop` and `fold` beside the pin's.
 scx-sheetmetal = { path = "../scx-sheetmetal" }
 
+# Notes reported once through each op family (`t_nested_notes`): the hole, the pattern and the
+# path sweep's cut on a shelled rig body.
+scx-prismatic = { path = "../scx-prismatic" }
+scx-paths = { path = "../scx-paths" }
+
 # The pin's recorded outcomes (`tests/diff/pin_record.rs`, read by the outcome suites) and
 # the corpora's JSON records.
 serde_json = { version = "1", features = ["float_roundtrip"] }
