@@ -118608,3 +118608,44 @@ slow-downs: the guard plus split and union on smooth open paths turning past hal
 the guard does not part (about 29x on such a case, which was invalid before); none on ordinary
 bends; `// perf:` at the site.
 sampled: none. pin-shape: none.
+
+### PF4127 fix round (12-14): the guard parts 3D paths whose tails lean outside a bend
+
+Review (bend-axis-review-1, 600 3D cases, seeds 4 and 6, turn 1 to 1.9 half turns): the halves'
+unions hung in SSI crit on 2 cases (PF4203, merged as CHG2). Rebased on that, the branch built
+no `FacesCross` (main 28) and no hang, but one case main built (s6/180, two arcs in different
+planes and a short tail) was refused `EndsJoin` (an SSI pair of the walls' cones in the union),
+and 38 cases split needlessly (same body, 2.5 to 390 times the work; s6/214 4.43G instructions
+against main's 11.3M). Cause: the guard reads a section by its reach about the path, which
+cannot part two sections of a 3D path whose profile reaches far to a bend's outside, so it
+refused pairs that never meet.
+
+Two rules, read only by the square plain sweep (`Stretches::clear_where_it_comes_back`; the
+oblique route's `clear_of_itself` is unchanged), module `clear` docs:
+- **Runs on**: two parts joined by a stretch whose normals turn at most half a turn are left
+  out, the gate's own premise (above) applied to a stretch of the path: what such a stretch's
+  sections share is the walls' fold at an axis, which the one-piece walls hold.
+- **Sections across**: two single lines or arcs, each given its frame at its start, are read by
+  their sections' points: `n1 . (p2 + M2 (q - p0) - p1)` against the section plane's offset,
+  read at the hull's corners and moved by a bound over the parts (their boxes, their turns, the
+  profile's widest offset). Exact up to rounding; no sample.
+Neither alone parts s6/180 (each was tried); together they settle it and s6/214.
+
+Grid (same 600 cases, MC truth on every clean body): main vs branch: 26 unclean -> clean, 2
+unclean (`FacesCross`) -> undecided (s6/70, s6/103: main's body counts an overlap of 102.44 and
+0.84 twice, the branch's is the swept set), 1 refused -> clean (s4/92, `CornerJoin`; MC agrees;
+the pin refuses it), the rest unchanged, 0 clean-to-worse, 0 volume mismatches, no hang. Cases
+the branch now builds slower than 2.5 times main with the same body: 10 (was 38). Undecided left
+on the branch are main's (SSI between consecutive 3D arcs' walls, sizes 5e-6 to 5.4; the PF4204
+class), e.g. s6/214: two `SsiRefused Unresolved` pairs, volume 1056.9156 against sampled
+1057.26 +- 1.98 and the pin's 1057.0073 (no overlap). Planar family (900 cases, seeds 1 to 3):
+56 unclean -> clean, 6 unclean -> refused `EndsWallLost` (a half ending in a short tail line;
+as the reviewed branch), the rest unchanged.
+
+Costs (instructions:u, op minus load, test profile; pin release probe, one call per process):
+elbow main 2.514M, branch 2.515M, pin 72.6M; hook 2.729M, 72.75M (split, valid), 137.9M; 1.2
+pi bend 2.541M, 2.580M, 134.3M; s6/214 11.29M, 25.02M (guard settles, one piece; was 4.43G),
+267.3M.
+
+Test: `sweep::a_space_path_whose_tail_leans_outside_its_bend_sweeps_in_one_piece` (s6/180
+rounded to 3 places, sampled truth 3122.34 +- 0.89).

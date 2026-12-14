@@ -7429,3 +7429,60 @@ fn near_u_turns_that_come_back_through_their_own_tube_sweep_the_swept_set() {
         );
     }
 }
+
+/// Fuzz-derived (PF4127, a path in space, review grid seed 6 case 180): a rectangle square to
+/// two arcs in different planes and a short tail, turning 5.33 in all, whose sections never
+/// meet: the tail's sections (its last arc turns 1.26) lean far to the bend's outside, but the
+/// path does not come back through what it swept. The guard reads the pairs across the
+/// second arc by the sections' points and leaves out those along a stretch turning at most
+/// half a turn (`clear`, "Sections across", "Runs on"; neither alone parts them), and the
+/// path sweeps in one piece. Before, the guard read the sections by their reach, and the halves'
+/// union refused the grid's case (`EndsJoin`, an SSI pair of the walls' cones) where main
+/// built it. The volume is the swept set's, sampled independently (a 500-per-side jittered
+/// grid tested against every section in closed form; held to four standard errors). The Full
+/// check leaves 4 pairs undecided (SSI between the arcs' walls, as on main), so the test
+/// reads the findings list, the class and the volume.
+#[test]
+fn a_space_path_whose_tail_leans_outside_its_bend_sweeps_in_one_piece() {
+    // each arc: (radius, angle, roll of its centre about the tangent from the carried normal)
+    let arcs = [(9.38, 4.078, 6.128), (9.02, 1.256, 0.684)];
+    let (ox, oy, w, h, tail) = (-3.745, 1.578, 8.727, 5.216, 0.536);
+    let turn = |v: Vec3, a: Vec3, angle: f64| {
+        let (s, c) = fmath::sin_cos(angle);
+        v * c + a.cross(v) * s + a * (a.dot(v) * (1.0 - c))
+    };
+    let (mut at, mut t, mut n) = (Point3::ORIGIN, Vec3::Z, Vec3::X);
+    let mut pieces = Vec::new();
+    for (r, angle, roll) in arcs {
+        let (s, c) = fmath::sin_cos(roll);
+        let towards = n * c + t.cross(n) * s;
+        let centre = at + towards * r;
+        let axis = t.cross(towards).normalized().unwrap();
+        pieces.push(Piece::Arc {
+            centre,
+            axis,
+            start: at,
+            angle,
+        });
+        at = centre + turn(at - centre, axis.as_vec(), angle);
+        t = turn(t, axis.as_vec(), angle);
+        n = turn(n, axis.as_vec(), angle);
+    }
+    pieces.push(line(at, at + t * tail));
+    let rect = polygon(&[
+        [ox - w / 2.0, oy - h / 2.0],
+        [ox + w / 2.0, oy - h / 2.0],
+        [ox + w / 2.0, oy + h / 2.0],
+        [ox - w / 2.0, oy + h / 2.0],
+    ]);
+    let (b, _) = make(&[rect], &pieces);
+    let r = scx_check::check(&b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
+    assert!(r.list.is_empty(), "{r:?}");
+    assert_eq!(r.class, scx_check::Class::Solid);
+    let (sampled, se) = (3122.3436, 0.8914);
+    let v = measure(&b).volume;
+    assert!(
+        (v - sampled).abs() <= 4.0 * se,
+        "{v} vs sampled {sampled} +- {se}"
+    );
+}

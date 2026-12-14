@@ -189,7 +189,7 @@ fn sections_apart(
     else {
         return Err(MakeError::Defect(Defect::Interval));
     };
-    super::along::sections_apart(path, plane, &first, (drawn, &hull, &[]), zone)
+    super::along::sections_apart(path, plane, &first, (drawn, &hull, &[]), zone, true)
 }
 
 /// The plain sweep's placement at `path`'s end.

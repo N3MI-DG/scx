@@ -90,6 +90,25 @@
 //!   and its box, so a pair of long parts whose planes stay apart settles whole, however
 //!   finely the skin's stations cut the path (PF3664).
 //!
+//! - **Runs on** (PF4127; the square plain sweep only,
+//!   [`Stretches::clear_where_it_comes_back`]). Two parts joined by a stretch of path whose
+//!   normals (there the tangents) turn at most half a turn are left out: there the tangents
+//!   lie in an open hemisphere, the stretch runs on along its middle direction and does not
+//!   come back into the tube it swept; what its sections may share is the walls' own fold at
+//!   an axis, which the walls' axis rules (`TightArc`, module `bent`) hold, as for a whole
+//!   path turning that little (`ends::plain`). The guard reads only where the path comes back.
+//! - **Sections across** (PF4127; the square plain sweep only). The rules above read a
+//!   section by its reach about the path, which along a bend reaching far to its outside
+//!   cannot part two sections that do not meet. Where the caller gives each line's and arc's
+//!   frame `M` at its start (the frame turns with an arc about its axis and stays along a
+//!   line), a section of the second part is read by its points: `n1 . (X2 - c1) = n1 . (p2 +
+//!   M2 (q - p0) - p1) + o`, `o` the start's height over the profile's plane, is read at the
+//!   two parts' starts for each corner `q` of the profile's hull (linear in `q`), and moves at
+//!   most `m + turn1 (F + m)`, `m = D1 + D2 + turn2 W`, over the parts (`F` the most `|X2 -
+//!   p1|` there, `D` the parts' boxes' diameters, `turn` their normals' turns, which bound
+//!   their frames' along lines and arcs, `W` the most `|q - p0|`). Past that in one sign, the
+//!   second part's sections miss every plane of the first's. Either way round.
+//!
 //! A pair still undecided when both parts are smaller than the reach over [`LEAST`], or
 //! after [`MOST_PAIRS`] pairs, is refused: [`Refusal::MeetsItself`], at the two parts'
 //! fractions of the path. No sample decides; along lines and arcs every bound is exact up to
@@ -159,6 +178,10 @@ struct Stretch {
     length: f64,
     /// A span's normal at its end (its next station's), for the planar turn's slack.
     to: Option<Vec3>,
+    /// The frame carrying the path's start's section to the stretch's start, where the caller
+    /// gives it (lines and arcs, module docs "Sections across"): along an arc it turns with
+    /// the arc, along a line it stays.
+    frame: Option<Rotation>,
     /// Where the whole path lies in one plane: its unit normal, about which the frame turns
     /// with the tangent (module docs, "Bent window"); a span's pieces read their normal there
     /// in closed form, within `slack` radians.
@@ -248,11 +271,24 @@ impl Stretches {
     /// `slack` radians), between the fractions `at` of the path, on path piece `piece`.
     pub fn line(
         &mut self,
-        (a, b): (Point3, Point3),
+        line: (Point3, Point3),
         normal: Vec3,
         slack: f64,
         at: [f64; 2],
         piece: usize,
+    ) {
+        self.line_framed(line, normal, slack, at, (piece, None));
+    }
+
+    /// [`Stretches::line`] with the frame carrying the path's start's section to the line's
+    /// start, `frame` (module docs, "Sections across").
+    pub fn line_framed(
+        &mut self,
+        (a, b): (Point3, Point3),
+        normal: Vec3,
+        slack: f64,
+        at: [f64; 2],
+        (piece, frame): (usize, Option<Rotation>),
     ) {
         self.list.push(Stretch {
             course: Course::Line { a, b },
@@ -263,6 +299,7 @@ impl Stretches {
             exact: Some(piece),
             length: (b - a).length() * (1.0 + gamma(4)),
             to: None,
+            frame,
             bend: None,
             slack: 0.0,
         });
@@ -274,11 +311,25 @@ impl Stretches {
     /// rules.
     pub fn arc(
         &mut self,
-        (centre, axis, from, angle): (Point3, UnitVec3, Point3, f64),
+        arc: (Point3, UnitVec3, Point3, f64),
         normal: Vec3,
         slack: f64,
         at: [f64; 2],
         piece: usize,
+    ) {
+        self.arc_framed(arc, normal, slack, at, (piece, None));
+    }
+
+    /// [`Stretches::arc`] with the frame carrying the path's start's section to the arc's
+    /// start, `frame` (module docs, "Sections across"); each quarter turn's is it turned with
+    /// the arc.
+    pub fn arc_framed(
+        &mut self,
+        (centre, axis, from, angle): (Point3, UnitVec3, Point3, f64),
+        normal: Vec3,
+        slack: f64,
+        at: [f64; 2],
+        (piece, frame): (usize, Option<Rotation>),
     ) {
         let k = axis.as_vec();
         let foot = centre + k * k.dot(from - centre);
@@ -312,6 +363,7 @@ impl Stretches {
                 exact,
                 length: radius * step.abs() * (1.0 + gamma(8)),
                 to: None,
+                frame: frame.map(|f| turned.after(&f)),
                 bend: None,
                 slack: 0.0,
             });
@@ -348,6 +400,7 @@ impl Stretches {
             exact: None,
             length,
             to: Some(to),
+            frame: None,
             bend: None,
             slack: 0.0,
         });
@@ -361,6 +414,36 @@ impl Stretches {
     ///
     /// [`Refusal::MeetsItself`] for two parts of the path not proved apart.
     pub fn clear_of_itself(&self, sections: &Sections, zone: f64) -> Result<(), Refusal> {
+        self.guard(sections, zone, None)
+    }
+
+    /// [`Stretches::clear_of_itself`] for a section square to the path (PF4127, the square
+    /// plain sweep): two parts joined by a stretch turning at most half a turn are left out
+    /// (module docs, "Runs on"), and two framed stretches are also read by their sections'
+    /// points (module docs, "Sections across"), `offsets` the profile's points' offsets from
+    /// the path's start (its hull's corners: the reading is linear in them).
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::MeetsItself`] for two parts of the path, joined by a stretch turning past
+    /// half a turn, not proved apart.
+    pub fn clear_where_it_comes_back(
+        &self,
+        sections: &Sections,
+        zone: f64,
+        offsets: &[Vec3],
+    ) -> Result<(), Refusal> {
+        self.guard(sections, zone, Some(offsets))
+    }
+
+    /// The guard (module docs); `square` the square plain sweep's reading
+    /// ([`Stretches::clear_where_it_comes_back`]).
+    fn guard(
+        &self,
+        sections: &Sections,
+        zone: f64,
+        square: Option<&[Vec3]>,
+    ) -> Result<(), Refusal> {
         let Some(first) = self.list.first() else {
             return Ok(());
         };
@@ -410,6 +493,7 @@ impl Stretches {
             zone,
             least: sections.reach / LEAST,
             bend: bend.is_some(),
+            square,
             // the carried point's height off the plane and the plane's offset (module docs,
             // "Bent window"): `B . n` is the start's all along
             drift: bend.map_or(0.0, |axis| {
@@ -676,11 +760,30 @@ impl Stretch {
         b.widened(gamma(32) * size)
     }
 
+    /// The point a line or an arc starts at, with the frame there (module docs, "Sections
+    /// across"); `None` for a span or where the caller gave no frame.
+    fn framed_start(&self) -> Option<(Point3, Rotation)> {
+        let at = match self.course {
+            Course::Line { a, .. } => a,
+            Course::Arc { from, .. } => from,
+            Course::Span { .. } => return None,
+        };
+        self.frame.map(|f| (at, f))
+    }
+
     /// The stretch's piece between its own parameters `t0 < t1` (in `[0, 1]`: a line's and
     /// a span's own, an arc's share of its angle), its normal turned to the piece's start
     /// where that is known in closed form (an arc's).
     fn sub(&self, t0: f64, t1: f64) -> Self {
         let share = t1 - t0;
+        // the frame at the piece's start: an arc's turned with it, a line's the same
+        let frame = match self.course {
+            Course::Arc { axis, angle, .. } => self
+                .frame
+                .map(|f| Rotation::about(axis, angle * t0).after(&f)),
+            Course::Line { .. } => self.frame,
+            Course::Span { .. } => None,
+        };
         let (course, normal, turn, length) = match self.course {
             Course::Line { a, b } => (
                 Course::Line {
@@ -744,6 +847,7 @@ impl Stretch {
             turn,
             length,
             to: None,
+            frame,
             ..*self
         }
     }
@@ -893,6 +997,8 @@ struct Tree {
     kappas: Vec<Vec<f64>>,
     /// `before[i]`: the most the leaves before leaf `i` are long, together.
     before: Vec<f64>,
+    /// `turned[i]`: the most the normals of the leaves before leaf `i` turn, together.
+    turned: Vec<f64>,
 }
 
 impl Tree {
@@ -925,6 +1031,13 @@ impl Tree {
             kappas.push(nk);
             width *= 2;
         }
+        let mut turned = Vec::with_capacity(leaves.len() + 1);
+        let mut sum = 0.0_f64;
+        turned.push(sum);
+        for s in leaves {
+            sum += s.turn;
+            turned.push(sum);
+        }
         let mut before = Vec::with_capacity(leaves.len() + 1);
         let mut sum = 0.0_f64;
         before.push(sum);
@@ -937,6 +1050,17 @@ impl Tree {
             boxes,
             kappas,
             before,
+            turned,
+        }
+    }
+
+    /// The most the normals of leaves `lo..hi` turn, together (rounded up).
+    fn turn(&self, lo: usize, hi: usize) -> f64 {
+        let k = self.turned.len() + 4;
+        match (self.turned.get(lo), self.turned.get(hi)) {
+            (Some(a), Some(b)) if hi > lo => ((b - a) + 2.0 * gamma(k) * b) * (1.0 + gamma(2)),
+            (Some(_), Some(_)) => 0.0,
+            _ => f64::INFINITY,
         }
     }
 
@@ -1040,6 +1164,9 @@ struct Read {
 
 struct Guard<'a> {
     tree: &'a Tree,
+    /// The square plain sweep's reading (module docs, "Runs on", "Sections across"): the
+    /// profile's points' offsets from the path's start.
+    square: Option<&'a [Vec3]>,
     leaves: &'a [Stretch],
     reach: f64,
     /// [`Sections::width`].
@@ -1316,6 +1443,49 @@ impl Guard<'_> {
         side(a, b) || side(b, a)
     }
 
+    /// Whether parts `p` and `q` are left out as joined by a stretch whose normals turn at
+    /// most half a turn (module docs, "Runs on"; the square plain sweep only): the leaves they
+    /// touch, whole, bound that turn.
+    fn runs_on(&self, p: &Read, q: &Read) -> bool {
+        self.square.is_some()
+            && self.tree.turn(p.lo.min(q.lo), p.hi.max(q.hi))
+                <= core::f64::consts::PI * (1.0 + gamma(4))
+    }
+
+    /// Whether every section of one framed stretch lies on one side of the plane of every
+    /// section of the other, read by the sections' points (module docs, "Sections across";
+    /// the square plain sweep only).
+    fn sections_across(&self, a: &Read, b: &Read) -> bool {
+        let (Some(offsets), Some(sa), Some(sb)) = (self.square, a.one, b.one) else {
+            return false;
+        };
+        let (Some((pa, ma)), Some((pb, mb))) = (sa.framed_start(), sb.framed_start()) else {
+            return false;
+        };
+        let side = |(from, p1): (&Stretch, Point3), (to, p2, m2): (&Stretch, Point3, Rotation)| {
+            let n1 = from.normal;
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            let (mut size, mut wide) = (0.0_f64, 0.0_f64);
+            for &w in offsets {
+                let x = p2 + m2.apply(w) - p1;
+                let v = n1.dot(x);
+                lo = lo.min(v);
+                hi = hi.max(v);
+                size = size.max(x.length());
+                wide = wide.max(w.length());
+            }
+            let (da, db) = (from.bbox().diameter(), to.bbox().diameter());
+            // the second's sections moved by its run and turned by its turn; the first's
+            // points within its box, its normals within its turn of its start's
+            let moved = da + db + to.turn.min(2.0) * wide;
+            let far = size + moved;
+            let slack =
+                (from.turn.min(2.0) * far + moved) * (1.0 + gamma(8)) + far * gamma(16) + self.zone;
+            lo - self.lead - slack > 0.0 || hi - self.lead + slack < 0.0
+        };
+        side((&sa, pa), (&sb, pb, mb)) || side((&sb, pb), (&sa, pa, ma))
+    }
+
     fn refuse(&self, p: &Read, q: &Read) -> Refusal {
         let at = |r: &Read| {
             r.one.map_or_else(
@@ -1337,7 +1507,10 @@ impl Guard<'_> {
             tried += 1;
             let pr = self.read(&p);
             if same {
-                if pr.one.is_some_and(|s| s.exact.is_some()) || self.local(&pr, &pr) {
+                if pr.one.is_some_and(|s| s.exact.is_some())
+                    || self.runs_on(&pr, &pr)
+                    || self.local(&pr, &pr)
+                {
                     continue;
                 }
                 if tried > MOST_PAIRS || pr.bbox.diameter() <= self.least {
@@ -1359,10 +1532,16 @@ impl Guard<'_> {
             {
                 continue;
             }
+            if self.runs_on(&pr, &qr) {
+                continue;
+            }
             if pr.bbox.gap(&qr.bbox) > 2.0 * self.reach * (1.0 + gamma(8)) + self.zone {
                 continue;
             }
-            if self.planes_apart(&pr, &qr) || self.feet_apart(&pr, &qr) {
+            if self.planes_apart(&pr, &qr)
+                || self.feet_apart(&pr, &qr)
+                || self.sections_across(&pr, &qr)
+            {
                 continue;
             }
             if self.local(&pr, &qr) {
