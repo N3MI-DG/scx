@@ -1179,10 +1179,10 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 
 - Input: a block 20 x 20 x 10 and a cube of side 5 whose corner dips 1.01e-5 under the block's top, 2e-5 in from the top's edge; the cube is turned so one edge at that corner rises only 2e-6 (or 1e-6) a unit; both bodies in a turned, moved frame; block ∩ cube, both orders (row `PF4060`).
 - Truth: the wedge between the top plane and the cube's corner, 1.01e-5 deep at the corner and 1e-7 at the far end over 5 mm, in closed form: 1.7887e-10 (flat 2e-6), 3.1168e-10 (flat 1e-6). It is deeper than the resolution (1e-5) at the corner.
-- solidcore (22ba5d37ce, release probe of `solidcore_ops::boolean`): the intersection is empty in all four cases.
+- solidcore (release probe of `solidcore_ops::boolean`, PF4060 slice): the intersection is empty in all four cases.
 - scx: builds the wedge, one solid, Full clean, to the closed form within 1e-12, with the far end's sliver recorded, since PF4060.
 - Evidence: research 88, "PF4060 as built".
-- Seen: current pin.
+- Seen: earlier pin.
 
 ### `dipping-corner-union-status-1001`
 
@@ -1190,10 +1190,10 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 
 - Input: as `dipping-corner-wedge-intersect-empty`, flat 1e-6; block ∪ cube (ab).
 - Truth: 4125 - w, with w the wedge above (3.1168e-10); the other order and flat 2e-6 build 4125 in the pin.
-- solidcore (22ba5d37ce, release probe of `solidcore_ops::boolean`): `Status(1001)`.
+- solidcore (release probe of `solidcore_ops::boolean`, PF4060 slice): `Status(1001)`.
 - scx: one solid, Full clean, 4125 - w, since PF4060.
 - Evidence: research 88, "PF4060 as built".
-- Seen: current pin.
+- Seen: earlier pin.
 
 ## Wrong intersections, projections and sections
 
