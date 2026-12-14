@@ -120222,3 +120222,32 @@ The pin cannot read scx records, so its op cost on these operands is not measure
 - retries: none. slow-downs: boolean +0.016% on the repro (measured); the added pass runs only for points PF4150 records on. sampled: none. pin-shape: none. solidcore bugs: none.
 - Other checks: scx-boolean 1384 tests pass; clippy scx-boolean scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
 
+
+## PF3798 as built (12-15, area-crease-strip-04-1): the crease round exactly as wide as the strip
+
+**Case.** The #3553 plate (tests/crease_strip_fit.rs): its crease round at 0.4, the sides' bound, where the ball touching the top at z 2.4 touches the strip of the r 1 round exactly at the strip's smooth edge with the side wall. Main refused it, `Unrolled { Off { chain 0, edge 77 (a corner arc on a torus strip) }, Crowded }`, though it builds 0.39 and 0.5. The pin builds it (holes false and true, valid, counts [18,40,24] / [33,85,54]), taking the strip whole.
+
+**Cause.** The trace's first station reads each foot against its face's region exactly; on the corner tori the foot on the strip's far edge is read a few rounding errors outside, so the whole chain started off its face and went to the overflow, whose analytic roll takes only planes and refused at a vertex. The middle station's foot on a boundary stays off by design for a sharp edge (pt-4c10d463, `on_boundary`), but across a smooth edge a foot within the tolerance is the same contact on both faces.
+
+**Built.** `scx_blend::trace::feet_off` asks `on_smooth_seam`: a foot read outside that lies within the tracer's tolerance of an edge of its face that runs on smoothly into the face beyond (`neighbour::smooth_neighbours`) is on its face. This is the pin's rule in `tangent_rollover_supports` (a side rolls over a smooth far edge only where its contact is past it by more than the body's tolerance), now read by the trace too. `foot_on_boundary` shares the new `edge_within`. No new tolerance or constant.
+
+**Result.** 0.4 builds with and without the holes, Full check Solid, 18 / 33 faces as the pin's, removing 2.709822591 (scx 1907.776108195 / 1794.678772666; pin the same to 1e-9; the closed form, Pappus over the section left between the square (9.6..10, 2..2.4) within the r 1 round and the ball's quarter: 2.70982259148). Volumes run on through 0.39 (1907.968598) and 0.399 (1907.795913). 0.401 is still refused (`Crease` / boolean `Defect`); the pin refuses 0.401 too (`NoRoom`), and 0.41 `TooLarge` naming 0.3999: beyond-pin, not this row.
+
+**Cost** (instructions:u, one pinned P-core, least of 3; scx's test profile with debug assertions off for scx-blend's test program; op = run less the plate-only run; the pin: its release probe, one call per process, op less load):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 0.4 | 9,877.8M refused | 9,974.0M built (+1.0%) | 2,023.3M built |
+| 0.4 holes | 9,890.0M refused | 9,985.3M built (+1.0%) | 4,974.1M built |
+| 0.39 | 86.9M | 86.6M | 2,051.1M |
+| 0.39 holes | 97.3M | 100.0M (+2.8%) | |
+| 0.401 (refused) | 1,894.1M | 1,893.0M | |
+| 0.401 holes (refused) | 1,905.7M | 1,903.6M | |
+| 0.5 | 151.3M | 151.4M | 3,392M (refused) |
+| 0.5 holes | 165.3M | 164.3M | |
+
+The 0.4 build is 4.93x the pin (2.01x with the holes). Main spent the same before refusing: almost all of it (77%) is the march's certified exit test (`Tracer::first_exit`) on rails that run along the strip's far edge, every cell near the boundary and halved to `CELL_DEPTH`. Not added by this slice; a speed row is suggested (tier Q).
+
+- retries: none (a foot's reading decided from the geometry, not a second try). slow-downs: 0.4 built at 4.93x the pin (main's refusal cost the same, +1.0% here); 0.39 holes +2.8% (100.0M vs 97.3M); one nearest-edge read per foot read outside at a first station (`// perf:` at `on_smooth_seam`); case-cost not run (per gate batch, the coordinator's). sampled: none. pin-shape: none. solidcore bugs: none.
+- Tests: `crease_strip_fit::a_crease_round_as_wide_as_the_strip_builds_by_its_closed_form` (0.4 with and without holes: Solid, the closed form's volume within 1e-8, volume between 0.39's and 0.5's). The pin's #3553 test was ported before (PF3745); no test removed.
+- Mapping: `solidcore::blend::fillet_tangent_rollover::tangent_rollover_supports -> scx_blend::tangent_roll::decide + prismatic_off + scx_blend::trace::on_smooth_seam (the past-the-tolerance rule, now read by the trace's first station too)`.
