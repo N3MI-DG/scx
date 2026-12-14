@@ -6198,6 +6198,15 @@ fn others_then_trimmed(
     )))
 }
 
+/// Row `PF4220`: how far apart a locally reached rail end and an edge's far vertex may stand
+/// and still be one point. `apart` is the ends' own reach, raised to `own`, the edge's
+/// recorded accuracy, and capped at `whole`, the insert's whole reach: never wider than the
+/// whole reach main tested against, even where the edge's own accuracy is wider than it
+/// (there it is the whole reach, as on main).
+fn one_point_within(apart: f64, own: f64, whole: f64) -> f64 {
+    apart.max(own).min(whole)
+}
+
 /// How near two new vertices at one old vertex are one (and a new edge's curve to a vertex
 /// it ends at): four times the plan's tolerance `tol` and the runs' largest `bound`. One
 /// test with [`crate::geom`]'s rib reach, so geom's "a rail end at a side edge's far vertex"
@@ -16002,6 +16011,34 @@ impl Insert<'_> {
         Ok(true)
     }
 
+    /// Row `PF4220`: how far rail end `id` may stand from `far`, the other end of the edge it
+    /// re-ends, and still be one point with it (the edge collapsed). A rail end made with its
+    /// own reach ([`Reach::Local`], row `PF2639`) against an unmoved vertex of the input body
+    /// (exact to its own accuracy): its own reach; against another such end: the larger of
+    /// the two (as [`Reach::holds`]); either raised to `own`, the edge's recorded accuracy,
+    /// and capped at the whole reach ([`one_point_within`]). Against a vertex made any other
+    /// way, the insert's whole reach, as before. Never wider than main's test. A chamfer
+    /// as deep as a slot debossed into a cylinder of radius 22 leaves each straight wall a
+    /// strip `22 - (22^2 - 0.2^2)^(1/2)` = 9.09e-4 high under its rim (the spine 0.2 off a
+    /// radial wall is at radius 22); one loose span at a round end's apex (9.6e-4) widened
+    /// the whole reach past it, and the strips collapsed (`Loop`).
+    fn end_apart(&self, id: VertexId, far: VertexId, own: f64) -> f64 {
+        let local = |v: VertexId| self.verts.iter().find(|n| n.id == v).map(|n| n.local);
+        let old = |v: VertexId| {
+            self.body
+                .vertex(v)
+                .zip(self.draft.vertex(v))
+                .is_some_and(|(b, d)| b.point() == d.point())
+        };
+        let apart = match (local(id), local(far)) {
+            // a rail end against a vertex of the input body, where it still stands
+            (Some(Some(a)), None) if old(far) => a.max(vertex_reach(self.tol, 0.0)),
+            (Some(Some(a)), Some(Some(b))) => a.max(b),
+            _ => return self.reach,
+        };
+        one_point_within(apart, own, self.reach)
+    }
+
     /// Re-ends edge `x` at its vertex `v` at the new vertex made at old vertex `key` of a
     /// rail on one of its faces, nearest its curve, and trims its interval (and its uses')
     /// there (a roll re-ends the face across's edges at its far vertices, `key` the rounded
@@ -16024,9 +16061,8 @@ impl Insert<'_> {
         // a new vertex holds the edge within the reach, or within the edge's own recorded
         // accuracy of its curve: an end faces' shared edge re-ended at the cuts' meeting on
         // the three faces' common point (#3062, [`crate::geom`]) stands that far from its fit
-        let reach = edge
-            .accuracy()
-            .map_or(self.reach, |r| r.acc.length().mm().max(self.reach));
+        let own = edge.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        let reach = own.max(self.reach);
         let mut on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
         on.sort_unstable();
         on.dedup();
@@ -16115,8 +16151,9 @@ impl Insert<'_> {
             .and_then(|o| self.draft.vertex(o))
             .map(scx_brep::Vertex::point);
         let here = self.draft.vertex(id).map(scx_brep::Vertex::point);
+        let one = far.map_or(reach, |o| self.end_apart(id, o, own));
         if let (Some(o), Some(h)) = (other, here)
-            && (o - h).length() <= self.reach
+            && (o - h).length() <= one
         {
             if reended_there && new.is_some() {
                 // checked at consume: the corner may not re-end it after all (row PF3533)
@@ -20736,6 +20773,30 @@ mod tests {
             along: face,
         });
         assert!(fit(unequal, Section::Chord).is_none());
+    }
+
+    /// Row `PF4220`: the rail end's collapse test is never wider than main's whole reach. Where
+    /// the edge's recorded accuracy is wider than the whole reach (4e-5 against 2e-5, met 1152
+    /// times on the corpora), every distance decides as main's `d <= whole` does; under it the
+    /// end's own reach is raised to the edge's accuracy.
+    #[test]
+    fn a_rail_end_is_one_point_with_its_far_vertex_never_wider_than_the_whole_reach() {
+        let whole = 2e-5;
+        for own in [0.0, 1e-6, 1e-5, 2e-5, 4e-5, 1e-3] {
+            for apart in [0.0, 1e-6, 1e-5, 2e-5, 4e-5] {
+                let one = super::one_point_within(apart, own, whole);
+                assert!(one <= whole, "apart {apart} own {own}: {one} past {whole}");
+                assert!(one >= apart.max(own).min(whole));
+                if own >= whole {
+                    for d in [0.5 * whole, whole, 1.5 * whole, own, 2.0 * own] {
+                        assert_eq!(d <= one, d <= whole, "apart {apart} own {own} d {d}");
+                    }
+                }
+            }
+        }
+        // under the whole reach: the end's own reach, raised to the edge's accuracy
+        assert_eq!(super::one_point_within(5e-6, 1e-5, whole), 1e-5);
+        assert_eq!(super::one_point_within(1.5e-5, 1e-5, whole), 1.5e-5);
     }
 }
 
