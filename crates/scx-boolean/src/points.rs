@@ -1368,7 +1368,7 @@ pub(crate) fn merge(
         })
         .collect();
     points.sort_by(|(p, _, _), (q, _, _)| order(p, q));
-    let mut out = Vec::with_capacity(points.len());
+    let mut out: Vec<(Point, Vec<Point3>)> = Vec::with_capacity(points.len());
     for (mut point, [ma, mb], placed) in points {
         let va = vertices_of(ops, Side::A, &ma)?.first().copied();
         let vb = vertices_of(ops, Side::B, &mb)?.first().copied();
@@ -1386,26 +1386,53 @@ pub(crate) fn merge(
             .chain(&mb)
             .map(|m| m.point.distance(point.at))
             .fold(0.0, f64::max);
-        // PF4150: a crossing step 1 dropped with its edge (an end of the edge is a member)
-        // can stand past the point's coincidence: a corner dipping `9.6e-6` under a face,
-        // its edge crossing the face `1.2e-5` along at a grazing angle, both read as the
-        // corner. The vertex then stands for that crossing too, and records how far it is
-        // (`crossed`). Not `gap`: the curves traced through the point keep their reach.
-        let held = ops.coincidence(
-            anchor
-                .and_then(|(side, v)| ops.of(side).vertex(v))
-                .and_then(|v| recorded(v.accuracy())),
-            None,
-        );
-        let far = placed
-            .iter()
-            .map(|p| p.distance(point.at))
-            .fold(0.0, f64::max);
-        if anchor.is_some() && far > held {
-            point.crossed = far;
-        }
-        out.push(point);
+        out.push((point, placed));
     }
+    // PF4150: a crossing step 1 dropped with its edge (an end of the edge is a member) can
+    // stand past the point's coincidence: a corner dipping `9.6e-6` under a face, its edge
+    // crossing the face `1.2e-5` along at a grazing angle, both read as the corner. The
+    // vertex then stands for that crossing too, and records how far it is (`crossed`). Not
+    // `gap`: the curves traced through the point keep their reach. A crossing another point
+    // holds (within that point's gap or the zone's coincidence) is not dropped: the next
+    // edge found it at its own place and a vertex is made there (PF4260: a hole's seam
+    // vertex the groove face passes through, the face crossing the hole's rim again
+    // `4.6e-5` past the seam, read at the seam by the edge ending there and at its place by
+    // the edge going on). The anchor records nothing for it, else its record swallows the
+    // vertex made at the crossing.
+    let zone = ops.coincidence(None, None);
+    let crossed: Vec<f64> = out
+        .iter()
+        .enumerate()
+        .map(|(i, (point, placed))| {
+            let Some((side, v)) = point.anchor else {
+                return 0.0;
+            };
+            let held = ops.coincidence(
+                ops.of(side).vertex(v).and_then(|v| recorded(v.accuracy())),
+                None,
+            );
+            let elsewhere = |p: Point3| {
+                out.iter()
+                    .enumerate()
+                    .any(|(j, (q, _))| j != i && p.distance(q.at) <= zone.max(q.gap))
+            };
+            // Only a crossing past the coincidence asks the other points.
+            placed
+                .iter()
+                .map(|&p| (p, p.distance(point.at)))
+                .filter(|&(p, d)| d > held && !elsewhere(p))
+                .map(|(_, d)| d)
+                .fold(0.0, f64::max)
+        })
+        .collect();
+    let out: Vec<Point> = out
+        .into_iter()
+        .zip(crossed)
+        .map(|((mut point, _), crossed)| {
+            point.crossed = crossed;
+            point
+        })
+        .collect();
     Ok(Merged {
         points: out,
         shortened,
