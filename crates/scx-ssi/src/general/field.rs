@@ -200,7 +200,7 @@ use super::traced::{
 };
 use super::valley::{self, Margins};
 use super::zeros::{
-    ArcOut, Cell, CellOut, Chain, Claim, Critical, Halt, Near, Open, Remade, RimSpan, Rules,
+    ArcOut, Band, Cell, CellOut, Chain, Claim, Critical, Halt, Near, Open, Remade, RimSpan, Rules,
     Screen, Square, StallAt, StallWhy, Trace, box_groups, casteljau_err, cell_bounds, chord_net,
     diagonal, lerp, link, off_pole, off_rim, range, rim, strict_sign,
 };
@@ -651,22 +651,22 @@ impl Rules for FieldRules<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Point2>, Halt<SsiError>> {
-        let found = touch_end(
-            [self.ns, self.fs],
-            [self.ne, self.fe],
-            bbox.mid(),
-            diagonal(bbox),
-            self.floor,
-            budget,
-            stop,
-        )
-        .map_err(Halt::Rule)?;
-        Ok(match found {
-            Some((t, NodeContact::Crossing)) if bbox.contains_point(t.point, 0.0) => {
-                t.uv.first().copied()
-            }
-            _ => None,
-        })
+        Ok(self
+            .crossing(bbox, budget, stop)?
+            .filter(|t| bbox.contains_point(t.point, 0.0))
+            .and_then(|t| t.uv.first().copied()))
+    }
+
+    /// The common tangency [`touch_end`] proves from the square's box, where the surfaces
+    /// cross there: its reach covers the box by its construction.
+    fn node_covers(
+        &self,
+        _cell: &Cell<'_, Self>,
+        bbox: &Extent3d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Halt<SsiError>> {
+        Ok(self.crossing(bbox, budget, stop)?.is_some())
     }
 
     /// The field over the square's own net about its middle ([`Implicit::field_about`]):
@@ -768,6 +768,28 @@ fn piece_error(h: Halt<SsiError>, ns: &Surface, uv: &Extent2d) -> SsiError {
 }
 
 impl FieldRules<'_> {
+    /// The crossing node [`touch_end`] proves from the box `bbox` (its middle and its
+    /// diagonal, at the floor): a common tangency whose relative curvature is indefinite,
+    /// whose reach holds the box; `None` where it proves none.
+    fn crossing(
+        &self,
+        bbox: &Extent3d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<TouchEnd>, Halt<SsiError>> {
+        let found = touch_end(
+            [self.ns, self.fs],
+            [self.ne, self.fe],
+            bbox.mid(),
+            diagonal(bbox),
+            self.floor,
+            budget,
+            stop,
+        )
+        .map_err(Halt::Rule)?;
+        Ok(found.and_then(|(t, c)| (c == NodeContact::Crossing).then_some(t)))
+    }
+
     /// The screen's drop of a square with box `bbox` and field `g` (weights `wk`): every
     /// partner's box is apart from `bbox`, or `g` is signed past the apart proof's margin, over
     /// the whole piece or, where that is not enough, over the square. A piece long beside the
@@ -5017,8 +5039,8 @@ pub(super) fn traced(
     let mut abouts: Vec<Extent2d> = Vec::new();
     // The node groups on the cells' inner edges left to the floor join (row PF2528).
     let mut joins: Vec<Extent2d> = Vec::new();
-    // A cell read a square on a remade field within its exact band (Owed::BandNode, PF2450).
-    let mut banded = false;
+    // The most a square read on a remade field said of the exact surfaces (PF2450).
+    let mut banded = Band::Clear;
     // The pieces whose only answer is touches: a run of them along a curve may be a
     // tangency (research 73 §38).
     let mut touched = Vec::new();
@@ -5189,7 +5211,7 @@ pub(super) fn traced(
         spans.extend(o.rims.into_iter().map(|r| (uv, r, d2)));
         abouts.extend(o.abouts);
         joins.extend(o.joins);
-        banded |= o.banded;
+        banded = banded.max(o.banded);
     }
     if off_face {
         floors.clear();
@@ -5243,7 +5265,7 @@ pub(super) fn traced(
         spans.extend(o.rims.into_iter().map(|r| (uv, r, d2)));
         abouts.extend(o.abouts);
         joins.extend(o.joins);
-        banded |= o.banded;
+        banded = banded.max(o.banded);
     }
     // Row PF2606: a sliver floor whose zeros are proved within the tolerance of its point is
     // a touch there ([`sliver_box`]); a chain ends at a port in its box, and is answered by
@@ -5396,11 +5418,19 @@ pub(super) fn traced(
         leave_rim(ns, &mut chains, &run_ends, &near, tol);
     }
     // Owed::BandNode (row PF2450): a square read on a remade field inside its exact band
-    // makes the answer Sampled (the exact surfaces' branch count at the node is owed). A later
+    // makes the answer Sampled (the exact surfaces' branch count at the node is owed), unless
+    // a proved crossing tangency covers it and no tangent floor joins the answer: the
+    // tangency's two transversal branches are then the answer's there. A tangent floor
+    // ending at the node reads its arms otherwise than the two crossing branches. A later
     // `Owed::ScxRetry` takes the one slot: the retry is declared over the sampling.
+    let owes_node = match banded {
+        Band::Clear => false,
+        Band::Node => !floors.is_empty(),
+        Band::Open => true,
+    };
     let mut traced = Traced {
         touches: found,
-        owed: banded.then_some(Owed::BandNode),
+        owed: owes_node.then_some(Owed::BandNode),
         ..Traced::default()
     };
     let mut crossings = BTreeMap::new();

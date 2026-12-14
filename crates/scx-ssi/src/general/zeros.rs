@@ -550,6 +550,24 @@ pub(super) trait Rules: Sized {
     ) -> Result<Option<Point2>, Halt<Self::Error>> {
         Ok(None)
     }
+
+    /// Whether the rules prove a crossing node whose reach holds the box `bbox` of a square
+    /// read on a field remade within its exact band ([`Cell::about`]): a common tangency of
+    /// the two surfaces whose relative curvature is indefinite, within the resolution of
+    /// every point of the box; `false` where they prove none.
+    ///
+    /// # Errors
+    ///
+    /// The caller's limits, as the screen's.
+    fn node_covers(
+        &self,
+        _cell: &Cell<'_, Self>,
+        _bbox: &Extent3d,
+        _budget: &mut Budget,
+        _stop: &Stop,
+    ) -> Result<bool, Halt<Self::Error>> {
+        Ok(false)
+    }
 }
 
 /// A square's field made again about its middle ([`Rules::about`], row `PF2043`): the field,
@@ -1186,6 +1204,22 @@ impl<R: Rules> Cell<'_, R> {
     }
 }
 
+/// What a square read on a field made again about it ([`Class::About`]) says of the exact
+/// surfaces (row PF2450), in rising order of what it leaves owed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Band {
+    /// The remade field is not within its exact band everywhere: its signs are the exact
+    /// surfaces'.
+    #[default]
+    Clear,
+    /// Within its band, and in the reach of a proved crossing tangency ([`Rules::node_covers`]):
+    /// two branches cross there, the square the node's.
+    Node,
+    /// Within its band, with no crossing proved about it: the branch count at the node is the
+    /// remade field's reading, sampled (`Owed::BandNode`).
+    Open,
+}
+
 /// How a square is taken.
 enum Class {
     Drop,
@@ -1199,9 +1233,8 @@ enum Class {
     Node(Extent3d),
     /// A proved saddle within the margin whose field and weight power are made again about it
     /// ([`Rules::about`]), to be classified on those; `true` where the remade field lies within
-    /// its exact band everywhere, so what is read from it is sampled (`Owed::BandNode`, row
-    /// PF2450).
-    About(Bounded, Bounded, bool),
+    /// what its exact band says of the exact surfaces there ([`Band`], [`Cell::about`]).
+    About(Bounded, Bounded, Band),
     Split,
     /// Split, its squares in a loop ([`Critical::Loop`]).
     Loop,
@@ -1438,9 +1471,8 @@ pub(super) struct CellOut {
     /// proved clear of the zeros, in the surface's uv (row PF2528): each must lie in one of
     /// the `abouts` squares that a floor's end is joined at, else the trace is refused.
     pub(super) joins: Vec<Extent2d>,
-    /// Some square was read on a remade field within its exact band (`Owed::BandNode`,
-    /// row PF2450): the cell's answer is sampled there.
-    pub(super) banded: bool,
+    /// The most any square read on a remade field says of the exact surfaces ([`Band`]).
+    pub(super) banded: Band,
 }
 
 impl<R: Rules> Cell<'_, R> {
@@ -1613,7 +1645,7 @@ impl<R: Rules> Cell<'_, R> {
                 .as_ref()
                 .is_some_and(|wk| super::field::within(&q.g, wk, self.rules.exact()))
         {
-            if let Some(about) = self.about(q, bbox.as_ref(), true) {
+            if let Some(about) = self.about(q, bbox.as_ref(), true, budget, stop)? {
                 return Ok((about, bbox));
             }
             return Err(self.stall(StallWhy::EdgeOn, q, bbox));
@@ -1633,7 +1665,7 @@ impl<R: Rules> Cell<'_, R> {
             if let Some(b) = bbox
                 && diagonal(&b) <= 0.5 * self.tol
             {
-                if band && let Some(about) = self.about(q, Some(&b), false) {
+                if band && let Some(about) = self.about(q, Some(&b), false, budget, stop)? {
                     return Ok((about, bbox));
                 }
                 return Ok((Class::Node(b), bbox));
@@ -1677,31 +1709,54 @@ impl<R: Rules> Cell<'_, R> {
     /// floor joins the crossing there, [`CellOut::abouts`]): only a square that would
     /// otherwise refuse pays it.
     ///
+    /// A remade field within its exact band everywhere ([`super::field::within`]) says
+    /// nothing of the exact surfaces' signs in the square: its band is the nets' and the
+    /// form's, which no remaking shrinks. The node read on it is the exact surfaces' where the
+    /// rules prove a common tangency whose relative curvature is indefinite and whose reach
+    /// holds the square's box ([`Rules::node_covers`]): a regular root of the tangency system,
+    /// Krawczyk's box, and the relative second fundamental form's determinant proved negative
+    /// over it (Patrikalakis and Maekawa, *Shape Interrogation* §5.8.2.3 and §6.4.1; Mukundan
+    /// et al. 2004), so two branches cross there and the square, within the resolution of
+    /// it, is the node's. Where it is not
+    /// proved (a tangent line ending at the node, whose form is semi-definite), the class
+    /// says so: the answer owes the branch count at the node (`Owed::BandNode`).
+    ///
     /// perf: SD row asked (ledger-ssi-18): every candidate square pays one `Net::of` and one
     /// `field_about`; on `offset_tube_flare`'s six thick shell 162k squares pay it, 9.8k use
-    /// it (+2.8% instructions on that test).
-    fn about(&self, q: &Square, bbox: Option<&Extent3d>, edge_on: bool) -> Option<Class> {
+    /// it (+2.8% instructions on that test). A square read within its band also pays one
+    /// tangency proof (Newton on the feet, one Krawczyk box, two Hessian enclosures).
+    ///
+    /// # Errors
+    ///
+    /// The caller's limits, from the tangency proof's feet.
+    fn about(
+        &self,
+        q: &Square,
+        bbox: Option<&Extent3d>,
+        edge_on: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Class>, Halt<R::Error>> {
         if !R::CRITICAL || q.local || !q.saddle() {
-            return None;
+            return Ok(None);
         }
-        let b = bbox?;
+        let Some(b) = bbox else {
+            return Ok(None);
+        };
         let sides = self.sides(q);
         // A square about to stall that is still wider than the tolerance in space is remade
         // even where its floor is inside it (PF2415): a narrower one is a node's size, and
         // its stall hands the piece to its floors, whose crossing squares answer the node
         // (PF1829: the torus figure eight).
         if !(edge_on && diagonal(b) > self.tol) && q.floor_span(b, sides).is_some() {
-            return None;
+            return Ok(None);
         }
-        let Remade { g, wk, exact } = self.rules.about(self, &self.square_uv(q)?)?;
-        // Owed::BandNode (row PF2450, ruled 12-09 (b)): a remade field within its exact band
-        // everywhere certifies nothing of the exact surfaces' signs there (ruling PF2444 (c)):
-        // its rounding is the square's, but the band is the nets' and the form's, which no
-        // remaking shrinks, and the exact field may be zero anywhere in the square. At a
-        // tangent crossing node (Viviani's, 26766's) it always is. The square is still read on
-        // the remade field, as the pin's march reads the node from its samples; the answer is
-        // marked Sampled, owing the exact surfaces' branch count at the node.
-        let banded = super::field::within(&g, &wk, exact);
+        let Some(Remade { g, wk, exact }) =
+            self.square_uv(q).and_then(|uv| self.rules.about(self, &uv))
+        else {
+            return Ok(None);
+        };
+        let within = super::field::within(&g, &wk, exact);
         let remade = Square {
             g,
             wk: Some(wk),
@@ -1710,10 +1765,17 @@ impl<R: Rules> Cell<'_, R> {
             ..q.clone()
         };
         let ok = remade.saddle() && remade.floor_span(b, sides).is_some();
-        if !ok {
-            return None;
-        }
-        Some(Class::About(remade.g, remade.wk?, banded))
+        let Some(wk) = remade.wk.filter(|_| ok) else {
+            return Ok(None);
+        };
+        let banded = if !within {
+            Band::Clear
+        } else if self.rules.node_covers(self, b, budget, stop)? {
+            Band::Node
+        } else {
+            Band::Open
+        };
+        Ok(Some(Class::About(remade.g, wk, banded)))
     }
 
     /// The first edge of `q` on the rim along which the field is within the rules' margin:
@@ -3705,8 +3767,8 @@ pub(super) struct Trace {
     saddle: bool,
     /// The squares made again about them ([`Class::About`]), in the surface's uv.
     abouts: Vec<Extent2d>,
-    /// One of them was within its exact band ([`CellOut::banded`]).
-    banded: bool,
+    /// The most any of them says of the exact surfaces ([`CellOut::banded`]).
+    banded: Band,
 }
 
 impl Trace {
@@ -3791,7 +3853,7 @@ impl Trace {
             Class::Node(b) => self.nodes.push((q, b)),
             // The carried Hessian bounds are of the field it replaces: dropped.
             Class::About(g, wk, banded) => {
-                self.banded |= banded;
+                self.banded = self.banded.max(banded);
                 self.memo.add_local(&q, g.clone());
                 self.abouts.extend(cell.square_uv(&q));
                 let q = Square {
