@@ -634,6 +634,33 @@ fn polygon_area_is_signed_by_the_winding_about_the_normal() {
     assert_near(polygon_area(&rot, UnitVec3::Z), 6.0);
 }
 
+/// A 24-gon of radius 2e-4 at (1e5, -2e5, 5e4) keeps its area and its sign (the pin's
+/// `polygon_area_tiny_loop_far_from_origin`, #31951; upstream's origin-relative sum flipped it).
+#[test]
+fn a_tiny_polygon_far_from_the_origin_keeps_its_area_and_sign() {
+    let n = 24_u32;
+    let r = 0.0002_f64;
+    let centre = v(100_000.0, -200_000.0, 50_000.0);
+    let step = 2.0 * PI / f64::from(n);
+    let pts: Vec<Point3> = (0..n)
+        .map(|i| {
+            let a = step * f64::from(i);
+            p(0.0, 0.0, 0.0) + centre + v(r * cos(a), r * sin(a), 0.0)
+        })
+        .collect();
+    let want = 0.5 * f64::from(n) * r * r * sin(step);
+    let up = polygon_area(&pts, UnitVec3::Z);
+    let down = polygon_area(&pts, unit(0.0, 0.0, -1.0));
+    assert!(
+        up > 0.0 && (up - want).abs() < 1e-6 * want,
+        "{up:e} vs {want:e}"
+    );
+    assert!(
+        down < 0.0 && (down + want).abs() < 1e-6 * want,
+        "{down:e} vs {want:e}"
+    );
+}
+
 #[test]
 fn polygon_area_does_not_depend_on_where_the_polygon_sits() {
     let tri = [p(0.0, 0.0, 0.0), p(4.0, 0.0, 0.0), p(0.0, 3.0, 0.0)];
