@@ -116879,6 +116879,145 @@ retries: none (no fallback shapes in the diff). slow-downs: none added: the meas
 
 retries: none (no fallback shapes; the band takes main's measure as a route chosen up front from the reading, not after a failure). slow-downs: none: the band cases cost main's (table above); the rounding is now computed once before the gone test instead of after it. sampled: none. solidcore bugs: none (the pin refuses every one of these sweeps). pin-shape: none.
 
+## PF4095 as built (2026-12-14, repin5-ports-1): chord ends for a loft that goes behind its end plane
+
+**Pin.** #29644 (merge 3069029760): in `create_skin_from_faces_traced`, a loft whose ends are free
+and whose chord-length net has an interior control row strictly behind an end plane
+(`SectionPlanes::behind`: across the sections, no tolerance; a weight that is not positive or a
+distance that is not a number counts as both ends) is skinned by `skinned_surface_with_chord_ends`
+at those ends: each such end leaves toward its neighbouring section, its derivative the neighbour's
+control point less the end's over the parameter step, homogeneously. The heights skin still wins
+where it is closer, and ends that are not free keep the chord skin.
+
+**scx.** `scx_make::loft::build::skin_chord_ends` (held tangents per end, `Edge::Homogeneous` for
+rational sections, `Edge::Held` otherwise; degree `min(degree, count + held - 1)`), chosen in
+`slab::skinned` after the heights decision through a `ChordEnds` callback; `Slab::behind` is the
+pin's `behind`. Solid lofts take it from both writers: `build.rs` (plane sections) and `sheet.rs`'s
+`written` for a capped loft with no leaves, corners or square ends (`free_sheet`'s `chord_ends`;
+the rig's #15863 sections are closed splines and go that way). Sheets and centerline lofts keep the
+chord skin, as the pin's wire lofts do. The pin's `compatible_knot_vectors_resolved` (knots closer
+than `EFF_ZERO_PARAM` merged) is not ported: `CompatibleCurves::from_curves` is exact by design
+(research 77 s4.2); sections changed by a hair still build within 1e-6 of the unchanged loft.
+
+**Crossing check.** The chord-end skin is still checked by `Slab::crosses`. That check missed a
+crossing on the end's side of a part outside the slab (an isocurve that rises above the last plane
+and comes back down through the last section before reaching it): `back` now also bisects between
+the outside point and the first point back inside nearer the end (`leaving`, `cross`), and either
+crossing inside the section refuses. Four squares (the docs/12 case) build in the pin with gaps of
+0.018 against 1e-5 in its own check; scx refuses them (`BackThroughEnd`), and the Full check of the
+body built without that refusal proves `FacesCross` through the last cap.
+
+**Results.**
+- Rig 15863 (closed spline sections, 4 off centre): built, Full-clean, and the rig's 3 faces and volume 16086.28851 (the pin's).
+- Three squares (0,0,10,0), (8,1,8,2), (8,0,10,10) and upside down: 750.2288720960281 and
+  ...279, the pin 750.2288720960278 and ...277 (degree 3); Full-clean and proved.
+- The flare above the first square: 10313.57831395218, the pin's to the bit.
+- scx's own off-centre ovals at 17, 16, 15 (and reversed, and both ends): Full-clean, walls within
+  the end planes to 1e-9, within 1% of the centred loft.
+
+**Tests.** `loft_slab_tp.rs`: `a_small_end_section_moved_off_centre_stays_between_its_end_planes`,
+`small_sections_off_centre_at_both_ends_stay_between_their_end_planes`,
+`a_small_end_section_off_centre_with_a_section_changed_by_a_hair_stays_between_its_end_planes`,
+`a_loft_that_dips_beside_its_first_section_leaves_toward_the_flare` (was "keeps its chord-length
+shape", 9828.27: the pin now leaves toward the flare), `lofts_that_would_cross_their_own_ends_leave_toward_their_neighbours`
+(was "are refused"); `loft_sheet.rs::a_closed_sheet_is_the_solid_loft_s_walls` (three squares: the
+solid builds, the sheet is refused). Pin tests not ported: `a_small_end_section_near_centre_keeps_its_chord_length_skin`
+(the pin's interpolated ovals; scx's own ovals differ, so its 17 takes chord ends), the knot-merge
+tests (not needed), and the three `skin_ends` unit tests (coord test gaps).
+
+**Cost** (instructions:u, best of 3, one pinned core; scx test profile with debug assertions off,
+the op's test less a sections-only test; the pin a release probe less its load-only run):
+
+| case | scx tip | pin |
+|---|---|---|
+| three squares, chord end at the first | 3.71M | 327.2M |
+
+Slow-downs: a loft whose chord net goes behind an end plane makes a second skin (the chord-end
+one) and checks it (the pin makes it too); the crossing check reads up to `HALVINGS` more points
+per isocurve and end, only for skins that leave the slab (`// perf:`). Not measured against main:
+main refused the cases that take the route, except lofts like the flare, which main built on the
+chord skin alone.
+
+Check lines: sampled: none. retries: none. slow-downs: as above. pin-shape: none (the pin's
+knot merge left out by design). solidcore bugs: `loft-crosses-its-own-end` (fixed in pin
+22ba5d37ce for three sections, not four).
+
+## PF4091 as built (2026-12-14, repin5-ports-1): a cylinder flat drafted past the far rim
+
+**Pin.** #30655 (merge f1af949aa8): `draft_rim` chooses, `recut_drafted_flat` builds,
+`apply_draft_rim` applies. One plane face of one loop drafted onto a plane, whose neighbours are two
+antiparallel caps and walls of one cylinder with its axis in the flat's plane; one cap's disc wholly
+behind the new plane and the other's crossed (the neutral cap); one manifold solid; every other face
+a cylinder behind the new plane; one chord on the neutral cap with both ends on the new plane. The
+pin completes the bar (a stock cylinder, or its defeature) and slices it by the plane, checks the
+result (one-to-one lineage, one section face facing out, a chord again between the old ends) and
+rolls back with `ReachUncertified` otherwise.
+
+**scx.** `scx_local::draft::rim` (`choose`, `build`), tried in `draft_made` before the contract.
+`choose` is the pin's eligibility in intervals. `build`: `delete_faces` of the flat makes the bar
+whole (one way for both of the pin's completions), its wall's seam turned to face the flat's old
+normal (`seam_to_flat_side`), then `Intersect` with a block whose top face takes the drafted plane;
+the pin's post-checks are kept (one solid of one shell, one face from the block's top facing out,
+every other face an image of an input face other than the flat, the chord again on the cap's
+image); a failure is `DraftUnsupported::RimRebuilt` with the body unchanged. Lineage: the top face
+is the flat, the new chord the old chord. The pin turns its stock's seam onto the kept wall; scx
+turns it to the cut side, because a seam ending at a chord end gives that corner a fourth edge and
+a round of the kept rim could not end there (the pin's `a_drafted_cylinder_flat_keeps_the_top_edge_for_a_later_fillet`).
+The turn is measured from the closed wall's seam edge (which `delete_faces` leaves at a chord end),
+not from its surface frame's `x`, so the seam lands along the flat's old normal for any framing
+(fix round, repin5-review-2: measured from `x`, the default framing put it at 122.5 degrees, and a
+cylinder framed with `x` along the flat's normal was not turned at all, its seam left on the
+chord end, where 1 mm rounds of the top arc and the cut refused `ViaSetback`).
+
+**Results.**
+- Rig 3639 (split cylinder past the lower rim): built, truth, 5 faces, 45053.297035 as the pin.
+- The pin's volumes at 14.79, 15, 20 degrees on R 20.5 and both R 20 flats; past the upper rim; a
+  double-D shaft keeps its other flat; the extruded D. The extruded D with a bore at y = -6 builds
+  45053.297035 - 144 pi, where the pin refuses (`extruded_d_with_bore_reports_opening_and_rolls_back`):
+  the bore lies wholly behind the new plane, so the result is the bar's less the bore (truth over pin).
+  A bore at y = 10.2 that the cut would open is refused.
+
+**Tests.** `crates/scx-offset/tests/draft_rim.rs` (eight tests after the pin's). Not ported:
+`a_split_cylinder_flat_keeps_both_wall_origins` (scx's cylinder has one wall), the record files
+(the rig case covers the split cylinder, the scx-built extruded D the trace), and
+the pin's `offset_faces.rs` unit tests `draft_rim_classification_error_clears_previous_diagnostics`
+(the pin's executive keeps refusal text and a followed-blend count between calls; scx returns its
+error and keeps no state to clear), `draft_rim_keeps_a_certified_definition_on_the_recut_face` (the
+pin's recut face keeps its procedural Draft record; scx's route takes a `Surface::Plane` and the
+cut's face takes that plane as given, so there is no definition to keep) and
+`a_certified_draft_rim_restores_the_body_on_late_chord_refusal` (scx's `build` takes `&Brep` and
+returns `RimRebuilt` without touching it, so "the body is restored" holds by type; the late chord
+check is reached only by editing a private plan, as the pin's test does). Ported in the fix round:
+`app_framed_cylinder_flat_drafts_past_the_lower_rim` as
+`a_cylinder_flat_drafts_past_the_lower_rim_wherever_its_seam_starts` (the pin's four bars, seam at
+the app's 0.6131 rad, along the flat's normal, 0 and 270 degrees; each end of the top chord has
+three edges; on the R 20.5 bars in the first two framings the top arc, the chord and each edge of
+the cut round 1 mm).
+
+**Cost** (as above; the op's test less the bar-only test):
+
+| case | scx tip | pin |
+|---|---|---|
+| R 20.5 bar, flat at 11, 20 degrees (the rim route) | 5.42M | 946.1M |
+| the same at 14.78 degrees (not the route; unchanged) | 3.97M | 3700.9M |
+
+Main refused 20 degrees (`replace_faces`); 14.78 takes `choose` alone more, a handful of
+interval products over the flat's neighbours.
+
+Check lines: sampled: none. retries: none. slow-downs: `choose` on every one-face plane draft
+(no `// perf:` needed: no loop over the body beyond its faces' boxes). pin-shape: none (the pin's
+two completions are one `delete_faces`). solidcore bugs: none (the pin refuses the extruded D
+with a bore behind the cut, a refusal not a wrong result).
+
+**Fix round (repin5-fix-1).** `seam_to_flat_side` measures the turn from the closed wall's seam
+edge (above). `rig_count.txt` re-blessed for this branch's two gains:
+`booleans/3639-draft-split-cylinder-past-the-lower-rim` (case and #0) and
+`sweeps/15863-loft-small-end-section-4mm-off-centre` (case and #0, PF4095) now built; the
+offset_replay, booleans and step_replay count files re-bless unchanged. The three
+`shell/26766-shell-disc-with-slanted-flat-*` lines read `CurveShape:Radius` instead of the blessed
+`CurveShape:Kink` on main's own code too (same rank, not this branch); left as main has them.
+retries: none. slow-downs: one scan of each closed wall's edge uses for its seam edge (see the
+hand-back for the op's count). sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF4207 as built (12-06, export-tri-1): export qualities through the sampled display plan
 
 - **Cause.** Bisected to `acb342fe4c` (PF4069). SolidCraft's mesh export calls `display_plan` under `Proofs::Sample`

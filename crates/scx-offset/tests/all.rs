@@ -16,6 +16,7 @@ mod draft_edge_flip;
 mod draft_gusset;
 mod draft_notch;
 mod draft_passed;
+mod draft_rim;
 mod draft_rounded_rim;
 mod draft_standing;
 mod ec1_probe;

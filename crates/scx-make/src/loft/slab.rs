@@ -21,11 +21,18 @@
 //! out of the slab and of the sections' box. Both are read on control points: a skin of positive
 //! weights lies in their convex hull.
 //!
-//! Where the heights reach farther, a chord-length skin that leaves an end section, turns and
-//! comes back through that section's inside crosses the solid's end face there
-//! ([`Slab::crosses`]); neither skin is a loft of the sections then, and the loft is refused
-//! ([`LoftRefusal::BackThroughEnd`]). The pin keeps such a skin (`bug:loft-crosses-its-own-end`);
-//! its check refuses the body after, where it finds the crossing (#24030).
+//! **Chord ends (#29644).** Where the heights reach farther and the loft's ends are free, an end
+//! behind whose plane some interior control row of the chord-length net lies leaves toward its
+//! neighbouring section instead: each control point's derivative across the end section is the
+//! straight step to the same control point of the next section over their parameters' step
+//! ([`skin_chord_ends`](super::build::skin_chord_ends)), the pin's `skinned_surface_with_chord_ends`.
+//! A net behind neither plane keeps the chord-length skin, bit for bit.
+//!
+//! Where the skin kept still leaves an end section, turns and comes back through that section's
+//! inside, it crosses the solid's end face there ([`Slab::crosses`]); it is not a loft of the
+//! sections then, and the loft is refused ([`LoftRefusal::BackThroughEnd`]). Before #29644 the
+//! pin kept such a skin (`loft-crosses-its-own-end`, fixed in pin 22ba5d37ce for free ends); its
+//! check refuses the body after, where it finds the crossing (#24030).
 //!
 //! **Proved closer (#27281).** The control points overstate a skin's reach: a plane-distance
 //! skin whose net swings out can still lie closer to the sections than a chord-length skin that
@@ -83,6 +90,7 @@ pub(super) fn skinned(
     closed: bool,
     zone: f64,
     mut skin: impl FnMut(&[f64]) -> Result<Skinned<3>, LoftError>,
+    chord_ends: Option<&mut ChordEnds<'_>>,
 ) -> Result<At, LoftError> {
     let columns = wires.knot_vector().point_count();
     let mut points = wires.points().to_vec();
@@ -118,11 +126,28 @@ pub(super) fn skinned(
     {
         return Ok((slab.heights, level));
     }
+    // Free ends whose chord-length net goes behind an end plane leave toward their neighbours
+    // instead (the pin's #29644): the ends behind whose planes some interior control row lies.
+    if let Some(leave) = chord_ends {
+        let behind = slab.behind(&chords.surface);
+        if behind != [false, false] {
+            let left = leave(&v, behind)?;
+            if slab.crosses(wires, &left.surface, &v, zone) {
+                return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
+            }
+            return Ok((v, left));
+        }
+    }
     if slab.crosses(wires, &chords.surface, &v, zone) {
         return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
     }
     Ok((v, chords))
 }
+
+/// The skin at the given parameters whose first and last ends, as asked, leave toward their
+/// neighbouring sections ([`skin_chord_ends`](super::build::skin_chord_ends)), for a loft whose
+/// ends are free.
+pub(super) type ChordEnds<'a> = dyn FnMut(&[f64], [bool; 2]) -> Result<Skinned<3>, LoftError> + 'a;
 
 /// The slab between the first and the last of three or more parallel planes, the others between
 /// them in order.
@@ -256,41 +281,36 @@ impl Slab {
             ends.iter().any(|&(end, height, at, next)| {
                 wires.curve(end).is_some_and(|section| {
                     self.back(&iso, height, [at, next])
-                        .is_some_and(|p| inside(&section, p, self.n, zone))
+                        .into_iter()
+                        .flatten()
+                        .any(|p| inside(&section, p, self.n, zone))
                 })
             })
         })
     }
 
     /// Where `iso`, which is on the end plane at `height` at `at`, meets that plane again before
-    /// `next`, after a part outside the slab that starts at `at`.
-    fn back(&self, iso: &NurbsCurve<3>, height: f64, [at, next]: [f64; 2]) -> Option<Point3> {
+    /// `next`, around a part outside the slab found by halving from midway toward `at`: the
+    /// crossing on `next`'s side, and the one on `at`'s side when `iso` comes back inside before
+    /// `at` (a part outside that does not start at `at`, but whose way back can still cross the
+    /// end section).
+    fn back(&self, iso: &NurbsCurve<3>, height: f64, [at, next]: [f64; 2]) -> [Option<Point3>; 2] {
         let on = |v: f64| {
             let p = Point3::from_array(iso.point(v, Approach::Above).ok()?);
             Some((p, (p - self.origin).dot(self.n) - height))
         };
-        let within = on(next)?.1;
-        let mut out = f64::midpoint(at, next);
-        let mut halvings = 0;
-        while on(out)?.1 * within >= 0.0 {
-            halvings += 1;
-            if halvings == HALVINGS {
-                return None;
-            }
-            out = f64::midpoint(at, out);
-        }
-        let mut back = next;
-        loop {
-            let mid = f64::midpoint(out, back);
-            if mid == out || mid == back {
-                return Some(on(mid)?.0);
-            }
-            if on(mid)?.1 * within < 0.0 {
-                out = mid;
-            } else {
-                back = mid;
-            }
-        }
+        let Some((_, within)) = on(next) else {
+            return [None, None];
+        };
+        let Some(out) = leaving(&on, within, at, f64::midpoint(at, next)) else {
+            return [None, None];
+        };
+        // perf: up to HALVINGS more points per isocurve and end, only for skins that leave the slab.
+        let near = leaving(&on, -within, at, f64::midpoint(at, out));
+        [
+            cross(&on, within, out, next),
+            near.and_then(|inner| cross(&on, within, out, inner)),
+        ]
     }
 
     /// How far outside the slab `p` is, 0 within it.
@@ -302,6 +322,34 @@ impl Slab {
     /// Whether a control point of `s` is farther than `zone` outside the slab.
     fn left_by(&self, s: &NurbsSurface<3>, zone: f64) -> bool {
         points(s).any(|p| self.outside(p) > zone)
+    }
+
+    /// Which of the two end planes some control point of `s` between its first and last rows
+    /// across the sections lies behind: its signed distance past that plane, along the plane's
+    /// outward normal, is positive (both, for a weight that is not positive or a distance that
+    /// is not a number), with no tolerance (the pin's `SectionPlanes::behind`). The first and
+    /// last rows are the end sections' own control points: with neither plane behind an
+    /// interior one, the skin, in the hull of its control points, reaches no farther behind
+    /// either plane than its end sections do.
+    fn behind(&self, s: &NurbsSurface<3>) -> [bool; 2] {
+        if s.weights()
+            .is_some_and(|w| w.points().iter().any(|&w| w.is_nan() || w <= 0.0))
+        {
+            return [true, true];
+        }
+        let net = s.points();
+        let interior = 1..net.ncols().saturating_sub(1);
+        let mut behind = [false, false];
+        for row in net.rows() {
+            for p in row.get(interior.clone()).unwrap_or_default() {
+                let p = Point3::from_array(*p);
+                for (out, &(o, n)) in behind.iter_mut().zip(&self.ends) {
+                    let beyond = n.dot(p - o);
+                    *out |= beyond.is_nan() || beyond > 0.0;
+                }
+            }
+        }
+        behind
     }
 
     /// The farthest a control point of `s` is outside the slab or, on one axis, outside the box
@@ -359,6 +407,45 @@ fn last_start(knots: &KnotVector) -> usize {
     let (_, end) = knots.ends();
     let before = knots.knots().partition_point(|&k| k < end - 1.0);
     before.saturating_sub(1)
+}
+
+/// The first of `from` and its halvings toward `at` where `on` has the sign opposite to
+/// `side`'s.
+fn leaving(
+    on: &impl Fn(f64) -> Option<(Point3, f64)>,
+    side: f64,
+    at: f64,
+    from: f64,
+) -> Option<f64> {
+    let mut t = from;
+    for _ in 0..HALVINGS {
+        if on(t)?.1 * side < 0.0 {
+            return Some(t);
+        }
+        t = f64::midpoint(at, t);
+    }
+    None
+}
+
+/// Where `on`'s height changes sign between `out`, outside the slab, and `back`, on `within`'s
+/// side, by bisection to the last bit.
+fn cross(
+    on: &impl Fn(f64) -> Option<(Point3, f64)>,
+    within: f64,
+    mut out: f64,
+    mut back: f64,
+) -> Option<Point3> {
+    loop {
+        let mid = f64::midpoint(out, back);
+        if mid == out || mid == back {
+            return Some(on(mid)?.0);
+        }
+        if on(mid)?.1 * within < 0.0 {
+            out = mid;
+        } else {
+            back = mid;
+        }
+    }
 }
 
 /// Whether `p`, a point of the plane of normal `n` that holds the closed curve `c`, is proved to
@@ -452,11 +539,18 @@ mod tests {
             .flat_map(|&[x, y, z]| [[x, y, z], [x + 1.0, y, z]]);
         let wires = CompatibleCurves::new(knots(), 3, points.collect(), None).unwrap();
         let mut count = 0;
-        let (v, made) = skinned(&wires, planes, false, ZONE, |_| {
-            count += 1;
-            let by = if count == 1 { Some(first) } else { second };
-            by.map(moved).ok_or(LoftError::Defect(LoftDefect::Matching))
-        })
+        let (v, made) = skinned(
+            &wires,
+            planes,
+            false,
+            ZONE,
+            |_| {
+                count += 1;
+                let by = if count == 1 { Some(first) } else { second };
+                by.map(moved).ok_or(LoftError::Defect(LoftDefect::Matching))
+            },
+            None,
+        )
         .unwrap();
         let kept = if v == LEVEL { second.unwrap() } else { first };
         assert_eq!(made, moved(kept));

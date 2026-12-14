@@ -548,7 +548,9 @@ fn a_line_and_its_tangent_arc_are_two_faces() {
 
 /// The walls through closed sections are the solid loft's: its area less its ends'. Squares
 /// that would cross their own ends at the chord lengths, and swing past their box at the planes'
-/// heights, are refused as the solid is.
+/// heights, are refused. The solid of the first three takes the pin's #29644 chord ends instead
+/// (its free first end leaves toward its neighbour), which the pin gives solids only, so there
+/// the sheet is refused and the solid built; all four cross with chord ends too.
 #[test]
 fn a_closed_sheet_is_the_solid_loft_s_walls() {
     let at = |z: f64| {
@@ -591,7 +593,12 @@ fn a_closed_sheet_is_the_solid_loft_s_walls() {
         let back = MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd));
         let sheet = loft_sheet(&sheet, 3, [scx_make::loft::Leave::default(); 2], cx);
         assert_eq!(sheet.unwrap_err(), back);
-        assert_eq!(loft(&body, &Loft::new(), cx).unwrap_err(), back);
+        let solid = loft(&body, &Loft::new(), cx);
+        if count == 3 {
+            assert!(solid.is_ok());
+        } else {
+            assert_eq!(solid.unwrap_err(), back);
+        }
     }
     let rings = [(5.0, 0.0), (3.0, 10.0), (6.0, 20.0)];
     let body = rings.map(|(r, z)| {

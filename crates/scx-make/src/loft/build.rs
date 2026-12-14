@@ -85,7 +85,7 @@ use super::leave::{self, Leave};
 use super::nurbs;
 use super::rails::Crossing;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
-use super::slab::{SectionPlane, skinned};
+use super::slab::{ChordEnds, SectionPlane, skinned};
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError};
@@ -686,17 +686,28 @@ impl Plan {
             .map(|p| (p.origin, Some(p.n)))
             .chain(apex.map(|a| (a, None)))
             .collect();
-        let (v, plain) = skinned(&curves, Some(&planes), true, res, |v| {
-            skin_between(
-                end_normals(&placed),
-                ends,
-                drafts.each_ref().map(Option::as_ref),
-                &curves,
-                v,
-                to.corners,
-                res,
-            )
-        })?;
+        // Free ends (no condition, corner or apex) may leave toward their neighbours where the
+        // free skin goes behind an end plane (#29644).
+        let free = ends.iter().all(LoftEnd::is_free) && to.corners.is_empty() && apex.is_none();
+        let mut leave = |v: &[f64], ends: [bool; 2]| skin_chord_ends(&curves, v, ends, MAX_DEGREE);
+        let (v, plain) = skinned(
+            &curves,
+            Some(&planes),
+            true,
+            res,
+            |v| {
+                skin_between(
+                    end_normals(&placed),
+                    ends,
+                    drafts.each_ref().map(Option::as_ref),
+                    &curves,
+                    v,
+                    to.corners,
+                    res,
+                )
+            },
+            free.then_some(&mut leave as &mut ChordEnds<'_>),
+        )?;
         Ok(Self {
             placed,
             runs: joins.is_some(),
@@ -1049,6 +1060,108 @@ pub(super) fn skin_between(
         })
     })?;
     Ok(skin_open_on(wires, v, &knots, &start, &end)?)
+}
+
+/// The skin through `wires` at the parameters `v` whose first and last ends, as `leave` asks,
+/// leave toward their neighbouring sections, the other ends free (the pin's chord end
+/// condition, #29644 `skinned_surface_with_chord_ends`): at the first section each control
+/// point's derivative across it is the step to the same control point of the second section over
+/// their parameters' step, at the last the step from the one before. On rational rows the step
+/// is the homogeneous one, `(w P)` and `w` alike, so the end leaves along the straight step
+/// between the two sections' homogeneous nets. Of degree `degree` at most, one more column per
+/// end held, as [`skin_between`] makes a tangent end.
+///
+/// The free skin's ends follow its interpolant, which on sections that step far sideways for a
+/// small step along their normal can leave an end section backwards (#15863); here such an end
+/// leaves along the straight step to its neighbour, which moves on from the end section's
+/// plane wherever the neighbour lies beyond it ([`super::slab`] takes it where the free skin
+/// goes behind an end plane).
+///
+/// # Errors
+///
+/// [`LoftRefusal::NoSide`] for an end whose parameter step to its neighbour is not a positive
+/// finite number (the pin's `LoftChordEndNoStep`), [`LoftRefusal::NotFinite`] naming the
+/// neighbouring section where a step over it overflows (the pin's `LoftChordEndNotFinite`), and
+/// the skin's own errors.
+pub(super) fn skin_chord_ends(
+    wires: &CompatibleCurves<3>,
+    v: &[f64],
+    leave: [bool; 2],
+    degree: usize,
+) -> Result<Skinned<3>, LoftError> {
+    let count = wires.count();
+    let cp = wires.knot_vector().point_count();
+    let bad = || LoftError::Defect(LoftDefect::Matching);
+    // (the pin refuses fewer than two sections, `LoftChordEndSections`; the slab takes three)
+    let last = count.checked_sub(1).filter(|&k| k >= 1).ok_or_else(bad)?;
+    let edge = |end: End, rows: [usize; 2]| -> Result<Edge<3>, LoftError> {
+        let [at, next] = rows;
+        let (Some(&ta), Some(&tb)) = (v.get(at), v.get(next)) else {
+            return Err(bad());
+        };
+        // The step from the end section to its neighbour, along the loft.
+        let dt = match end {
+            End::Start => tb - ta,
+            End::End => ta - tb,
+        };
+        if !(dt > 0.0 && dt.is_finite()) {
+            return Err(LoftError::Refused(LoftRefusal::NoSide { end }));
+        }
+        let not_finite = || LoftError::Refused(LoftRefusal::NotFinite { section: next });
+        let step = |p: &[f64; 3], q: &[f64; 3]| -> Result<[f64; 3], LoftError> {
+            let d = match end {
+                End::Start => [q[0] - p[0], q[1] - p[1], q[2] - p[2]],
+                End::End => [p[0] - q[0], p[1] - q[1], p[2] - q[2]],
+            }
+            .map(|x| x / dt);
+            d.iter()
+                .all(|x| x.is_finite())
+                .then_some(d)
+                .ok_or_else(not_finite)
+        };
+        let row = |k: usize| k.checked_mul(cp).and_then(|s| Some(s..s.checked_add(cp)?));
+        let (ra, rb) = (row(at).ok_or_else(bad)?, row(next).ok_or_else(bad)?);
+        if let (Some(wp), Some(w)) = (wires.weighted_points(), wires.weights()) {
+            let (p, q) = (wp.get(ra.clone()).ok_or_else(bad)?, wp.get(rb.clone()));
+            let (wa, wb) = (w.get(ra).ok_or_else(bad)?, w.get(rb).ok_or_else(bad)?);
+            let points = p
+                .iter()
+                .zip(q.ok_or_else(bad)?)
+                .map(|(p, q)| Ok(Held::Tangent { d1: step(p, q)? }))
+                .collect::<Result<_, LoftError>>()?;
+            let weights = wa
+                .iter()
+                .zip(wb)
+                .map(|(&a, &b)| {
+                    let [d, ..] = step(&[a, 0.0, 0.0], &[b, 0.0, 0.0])?;
+                    Ok(Held::Tangent { d1: [d] })
+                })
+                .collect::<Result<_, LoftError>>()?;
+            Ok(Edge::Homogeneous { points, weights })
+        } else {
+            let pts = wires.points();
+            let (p, q) = (pts.get(ra).ok_or_else(bad)?, pts.get(rb).ok_or_else(bad)?);
+            let held = p
+                .iter()
+                .zip(q)
+                .map(|(p, q)| Ok(Held::Tangent { d1: step(p, q)? }))
+                .collect::<Result<_, LoftError>>()?;
+            Ok(Edge::Held(held))
+        }
+    };
+    let start = if leave[0] {
+        edge(End::Start, [0, 1])?
+    } else {
+        Edge::Point
+    };
+    let end = if leave[1] {
+        edge(End::End, [last, last - 1])?
+    } else {
+        Edge::Point
+    };
+    let held = usize::from(leave[0]) + usize::from(leave[1]);
+    let degree = degree.min((count + held).saturating_sub(1)).min(MAX_DEGREE);
+    Ok(skin(wires, v, degree, &Skin::Open { start, end })?)
 }
 
 /// The cubic knots through the parameters `v` with a corner at each of `corners`: each piece
