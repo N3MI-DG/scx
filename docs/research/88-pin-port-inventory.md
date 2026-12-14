@@ -113555,3 +113555,69 @@ retries: none. slow-downs: none. sampled: no new site; RoomCross's sample arm (O
 - **Costs.** Test-only: no kernel code changed, no case changes cost.
 - sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs: the pin's bar on the D's
   axis builds short of the swept set (above; volumes from the pin probe, truth by Pappus).
+## PF4030 as built (12-06, area-defer-display-1): a knife rim finer than the chord is no fold to cut
+
+**Cause.** Rig 23570's screw sweep of a radius-1 disc square to the axis (call #3 in all four variants) is a
+helical ramp whose two NURBS walls meet at rims about 0.016 mm apart. At the rim the surface normal turns from
+the axis direction to radial within about 0.01 mm. Under `Defer` the walls' sampled grids have their first row
+1/32 of v from the rim, which is sound within the chord. The rim triangles of wall 1 therefore lean at their rim
+corner, and wall 0's triangles across the rim are antiparallel to them: the body's own knife edge at the mesh's
+scale. `face::folded` reported this as a fold every round. `mend` could not fix it, so the cut loop halved the
+edge segments at one rim vertex in each of its 16 rounds. That vertex reached degree 2122, and `Cdt::fan` walks
+the fan for every constraint (2.8G fan steps in one `refine`). Wall 1 was still refused at the end
+(`Defect(Refinement)`, a hole in the display). `Sample` stopped after 2 rounds, but at 20x `Prove`'s work. `Prove`
+never folds, because its grid is dense at the rim.
+
+**Fix.** A leaning boundary triangle's `Beside` now carries its face's own surface normal at the triangle's middle
+(`Beside::surface`). A neighbour that folds against that normal as well as against the triangle meets the surface's
+knife edge, and no cut mends that, so `folded` no longer reports it. Cost: one surface normal for each leaning
+boundary triangle.
+
+**Costs.** All `instructions:u`.
+- Rig display, whole corpus, display chord 1% of size. Each figure is a whole rig run with that mode's
+  `display_plan` of every result, less a rig run without display. The base runs differ by 2.1G. scx test
+  profile, main e2606201 vs branch:
+
+  | Mode | main | branch |
+  |---|---|---|
+  | Prove | 245.8G | 250.1G (noise; same triangles) |
+  | Defer | 1651.9G | 582.1G |
+  | Sample | 564.3G | 542.5G |
+
+- 23570 ramp alone (release, the load subtracted):
+
+  | Mode | main | branch |
+  |---|---|---|
+  | Prove | 0.86G | 0.86G |
+  | Defer | 257.0G | 0.14G |
+  | Sample | 8.27G | 2.25G |
+
+  The pin's tessellation of the same ramp at the same chord: 18.7M, 516 triangles.
+
+**Output.**
+- The change touches only the four 23570 ramps; every other rig body's triangle count is unchanged.
+- Defer: 2973 triangles with one wall unmeshed becomes 352, all faces meshed, closed.
+- Sample: 3626 triangles becomes 404.
+- Prove is unchanged at 5698 triangles.
+- Rig-wide unmeshed under Defer: 16 becomes 12.
+- On those ramps the oracle's `body_violations` counts 96 folds (Defer) and 130 (Sample), up from 2 under main's
+  Sample. Every one is at the rims, where the coarse grid's triangles stand back to back. Their corner normals are
+  radial and more than 30 degrees off the triangles, so the oracle's knife-edge excuse does not apply. The mesh
+  stays within the chord everywhere (worst bound 0.229 / 0.293 against 0.298). The display spec has no angle
+  bound.
+
+**Tests.**
+- `a_thin_ramps_rims_are_meshed_once_under_sampled_faces` (scx-tess `display_plan.rs`, new data
+  `thin_helical_ramp.txt`): under Defer and Sample every face meshes, the mesh is closed, manifold and wound
+  alike, and the work (`Budget::used`) stays below the proved plan's. Main leaves a face unmeshed and fails it.
+- `a_fold_across_an_edge_is_found_against_the_other_face_alone` (face.rs) gains the surface cases.
+- No test removed.
+
+retries: none. slow-downs: one surface normal per leaning boundary triangle (Prove +4G of 246G on the rig,
+within noise). sampled: none new (the Defer/Sample display meshes stay `Owed::SampledDisplayMesh`). solidcore
+bugs: none. pin-shape: none.
+
+PF4069 (checked at the coordinator's ask): the PF3866 body under `Defer` at chords 0.085, 0.085/16 and
+0.0085/16 (scx's `tess_corner_patches` ladder) meshes every face in 0.05-0.5 s, identically on main and branch
+(25932 and 208446 triangles at the k4 rungs). The fix neither touches that case nor reproduces SolidCraft's
+failure: their ladder's chords or build differ, and PF4069 stays open.
