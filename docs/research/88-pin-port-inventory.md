@@ -112300,3 +112300,52 @@ Tests (`crates/scx-boolean/src/tests/tangent.rs`; the whole `tangent` module 7.1
 - `mouth::tests::a_selection_keeps_an_operands_walls_where_their_two_cells_differ` (new).
 
 retries: none. slow-downs: none under Prove; under Sample the fold adds up to +6.6M instructions on a cut beside a touch (+24%, still 0.62x the pin, which refuses). sampled: `WallsOrder` (Owed 212, decision; pin method none), `imprint::paired::sampled::paired`, Sample = the three-point read, Prove = no fold (whole-edge enclosure not built: not cheap); proof owed: the walls' leaving order holds over the whole edge. solidcore bugs: `cone-rod-touch-cut-drops-the-cone` (new); the empty far-side answer (fixed by 1dd23931a8, in "Fixed in solidcore"). pin-shape: none.
+## PF3958 as built (12-06, rod-bump-warn-1): a strip's lump goes the same way in either operand order
+
+Row PF3958: a rod (radius 2) under a block's top, its seam a hair under the top at the near cap and rising past it (L100, `d0` -1.1e-5, rise 1.5e-5; PF3393's scene). The rod's bump over the top is at most 4e-6 high. On the base (PF3393 ac0cc71a84):
+- block ∪ rod left the bump out with no warning and no record: a plain block of 6 faces, 2.3e-7 under the truth.
+- rod ∪ block kept it: 7 faces, Full clean, but the volume read failed (NaN).
+- block ∩ rod cut it at the top: 4 faces, exact.
+- rod ∩ block kept the rod's face whole: 3 faces, 2.3e-7 over the truth, `Sampled { owed: ScxRetry }`, no removal named.
+
+Cause: the bump and the top's piece under it are a strip (two pieces bounded by the same edges, within coincidence of each other all over, `Classes::strips`). Both are classed `On`, and `Labels::sides` gives `b`'s `On` pieces no cells, so `a`'s copy always stood for the pair. Which copy stood therefore depended on the operand order, and nothing recorded the lump between the copies.
+
+What was built (`removed::strip_copies`, read in `build::selected` before the selection):
+- The copy whose face goes on past the strip in the result stands, of either operand: another piece of that face, not in a strip, is kept by the rule. The other face's other pieces all go, so its copy would be a face of its own, a notch or crease under the resolution. Where both faces go on or neither does, `a`'s copy stands, as before. A copy of `b` standing takes `a`'s piece's cells, turned where `b`'s normal is against `a`'s.
+- The cells either side of the strip and between the copies are read at one point of `a`'s piece (`removed::offset`, `guard::slab`, as the PF3875 dents are). Where the standing copy is not the lump's own bound, the lump goes (Brett's 12-12 sub-resolution rule): left out where solid (`Removal::Opened`), filled where void (`Removal::Closed`, as a dent is, PF3875). The dropped copies are named `FeatureRemoved` and the result records the lumps of each face pair once, area summed (each piece's area over its uv box, the smaller of the pair), bound area x zone. Where a reading before it already named a removal on either face (a dent, a tangent strip or a corner sliver, PF3006, PF3279), it records nothing more.
+- Where `b`'s copy stands and `a`'s piece goes, `b`'s piece is also derived from `a`'s face in the result's lineage, as `a`'s copy of a coincident pair stands for `b`'s. Without it, a sweep whose stretch wall is one strip with the next bend's wall lost that wall (`CornerWallLost`: scx-make `sweep::a_disc_three_quarters_round_and_two_quarters_a_step_apart_are_clean`, the first CI run).
+- Coordinator's ruling (12-14): the void lump is filled rather than read exactly. Read exactly, it builds a notch under the resolution, and `strip_cubes`'s A less B (box A, the pin's answer) would become an 8-face notch.
+
+Results, rod family (L 10 and 100; `d0` -3e-5 to 5e-6; rise 5e-6 to 1e-2; mirrored and not; block less rod, block ∩ rod, block ∪ rod and the swapped orders, rod less block; 1296 runs): 24 changed, all on (L10, -1.1e-5, 1.5e-5), (L10, -1e-5, 1.5e-5) and (L100, -1.1e-5, 1.5e-5):
+- ∪, both orders: 6 faces, `FeatureRemoved { how: Opened }` on the bump's pieces, one record. Was silent block-first and NaN rod-first.
+- ∩, both orders: 3 faces, `FeatureRemoved { how: Closed }` on the top's pieces, one record, and `Sampled { owed: ScxRetry }` (the rod's seam spliced on a retry, as rod-first was on the base). Was 4 faces exact block-first.
+- No run went from built to refused or from clean to unclean. The six refused on both sides are L100 `d0` -1e-5, block less rod (PF3393's left knife-edge). Volume is within the record's bound of the truth on all 24.
+
+Left (not strips, so not this row; follow-up rows suggested in the hand-back):
+- The same family drops a sub-zone bump silently in ∩ and ∪, both orders, elsewhere: for example (L10, -5e-6, 1.5e-5), (L10, 0, 5e-6), (L10, 5e-6, 5e-6), (L100, -9e-6, 1.5e-5), (L100, 0, 5e-6), dv 1e-7 to 6e-6. These were silent on the base too.
+- ∪ reads its volume as NaN at rise 3e-5 for `d0` -1.1e-5 and -5e-6 (L10), and at (L100, -9.9e-6, 3e-5), (L100, -1e-6, 1.5e-5) and (L100, 0, 1.5e-5). The same holds for rod less block in those cases, and on the base.
+
+Pin (ba1011fe0d release probe, same scene): it reads the two orders apart as the base did. ∩ is [5, 8, 5] exact block-first and [3, 4, 3] with the bump rod-first. ∪ is [6, 12, 8] with the bump dropped block-first and [8, 17, 12] with the bump kept rod-first. The pin has no zone ruling, so it neither names nor records anything.
+
+Tests: `crates/scx-boolean/tests/rod_under_top.rs`:
+- `a_rods_bump_under_the_zone_over_a_blocks_top_reads_alike_both_ways`: three cases, both orders, ∩ and ∪, contract and Full-check clean, faces, warnings, records and volume against the truth within the bound. It fails on the base.
+- `strip_cubes` is unchanged, and its box A answers are the same. No test was removed.
+
+`Removal::Opened`'s doc now names a lump on a face left out.
+
+Cost (instructions:u, the op alone, best of 3 on one pinned core, debug-assertions off; pin release probe, one call per process):
+
+| case | base | branch | pin |
+|---|---|---|---|
+| L100 (-1.1e-5, 1.5e-5) block ∩ rod | 14.67M | 13.27M | 339.2M |
+| L100 (-1.1e-5, 1.5e-5) rod ∩ block | 12.69M | 13.35M | 967.8M |
+| L100 (-1.1e-5, 1.5e-5) block ∪ rod | 12.08M | 12.21M | 333.0M |
+| L100 (-1.1e-5, 1.5e-5) rod ∪ block | 14.55M | 12.78M | 170.3M |
+| L10 (-1e-5, 1.5e-5) block ∩ rod | 14.26M | 12.79M | 302.6M |
+| L10 (-1e-5, 1.5e-5) rod ∩ block | 12.21M | 12.88M | 747.0M |
+| L10 (-1e-5, 1.5e-5) block ∪ rod | 11.62M | 11.74M | 374.2M |
+| L10 (-1e-5, 1.5e-5) rod ∪ block | 14.12M | 12.31M | 138.8M |
+
+The new reading runs only where a strip bounds a solid: one foot per strip and the cells of the two faces' other pieces. The rise in the rod-first ∩ (+5%) is the record; the falls are the other copy's smaller splice.
+
+Check lines: retries: none added; block ∩ rod now carries rod ∩ block's existing `Sampled { owed: ScxRetry }` (the seam's splice). slow-downs: none (at most +5%, every case far under the pin). sampled: none (the offset and slab readings are PF3875's). solidcore bugs: the pin reads the bump apart by operand order (above), no catalogue entry made. pin-shape: none.
