@@ -111231,3 +111231,55 @@ asked again they read back the same and the march keeps two). No test removed.
 
 Check lines: sampled: none. retries: none. slow-downs: none (every case under 0.1% or faster).
 pin-shape: none. solidcore bugs: none.
+## PF3959 as built (12-14)
+
+`scx_mass::volume` gave up with `Defect(StepControl)` on Full-clean bodies where a rod rises
+through a block's top at a small slope and ends a hair over it (rod-block-review-1: 10 of the
+216 built unions in the rod family on the PF3393 branch, e.g. L10 d0 -1.1e-5 rise 3e-5, the far
+cap's segment 1.9e-5 high). Cause: the top meets the rod's wall in an angle wave whose `v` is
+`mean + c cos t`, mean and `c` both about the radius over the slope (2 / 3e-6 = 666,667). Near
+the wave's turn they cancel to the sliver's few millimetres, and each trim point's `v` carries a
+rounding of `eps c`, about 1.5e-10: noise from sample to sample at about 3e-12 of the integrand,
+which no halving resolves. The outer rule halved the wall's trim to its 100,000-piece bound and
+gave up; the second and third attempts failed the same way. The same holds, through the retry
+chain (`Owed::ScxRetry`, PF1222), for a sliver's flat face whose ellipse's semi-axis is far
+above its own size (slope 1e-4: 184M instructions, owing ScxRetry).
+
+Fix (scx-mass `face.rs`): `conic_size` gives an angle wave's summands' size (`|mean| + |c| +
+|d|`), as it gives a circle's centre and radius; on a conic piece (a circle, an ellipse or an
+angle wave) the point's rounding `(f + span f_u) dq |u'|` is read as the sample's rounding, as
+the step control reads a NURBS derivative's or a chart's (88 `PF1140`), and counted there once
+instead of in the sample's error. A piece then passes within that rounding and its error gains
+it. No tolerance raised, no retry added; the third-attempt chain is no longer reached on these
+faces. Line and NURBS pieces are unchanged.
+
+Results: the 10 failing unions on the PF3393 branch all measure (dv against the closed form
+within 6.5e-11 at L10, 8.7e-10 at L100; the probe's own closed form is a 20,000-step midpoint
+sum). On main's 628 built bodies of the same family, 30 volumes move by at most 4e-12
+(relative 1e-15), none fails. scx-mass's 171 tests pass unchanged.
+
+Cost, `scx_mass::volume` alone at 1e-11 (instructions:u, best of 3, one pinned core, test
+profile with debug assertions off; the mass run minus the build-only run):
+
+| body | main | branch | pin |
+|---|---|---|---|
+| block ∪ rod, slope 3e-5, 2e-5 over | 7.66e9, Defect(StepControl) | 0.93M | 6.83M (pin's body is the block: sliver dropped) |
+| rod ∩ slab over the top, slope 3e-5 | 7.84e9, Defect(StepControl) | 0.54M | no body (empty) |
+| block ∪ rod, slope 1e-4 | 0.922M | 0.925M (+0.3%) | 6.87M (block only) |
+| rod ∩ slab, slope 1e-4 | 184M, owing ScxRetry | 0.54M | no body (empty) |
+| rod family on main, 628 bodies | 6.006e9 | 5.995e9 (-0.17%) | not run (pin drops the slivers) |
+| rod-block-review-1 case (L10 d0 -1.1e-5 rise 3e-5 ∪) | refused on main | measures (PF3393 branch) | 6.86M (block only, 4000) |
+
+Tests (`scx-boolean` `rod_sliver_mass`): `a_rods_sliver_over_a_top_measures_its_closed_form`
+(slopes 3e-5 and 1e-4, 2e-5 over the top: block ∪ rod and rod ∩ slab against the closed form of
+the segment's area integrated along the axis, no retry owed) and
+`the_rod_familys_union_with_a_sliver_far_cap_measures_its_closed_form` (the review's L10 d0
+-1.1e-5 rise 3e-5 union, within 4e-14 of 4000 + 5.594875e-7). Before the fix both fail
+`Defect(StepControl)`. No test removed. The review case's stated error, 1.4e-7, is above the
+asked 1e-11 of its volume (4e-8), as main's errors on unions with a flat ellipse of semi-axis
+near a million already were (slope 3e-6, 5e-5 over: 1.19e-7 on main); the values are right.
+
+Check lines: sampled: none. retries: none added; one removed in effect (the ScxRetry chain is
+no longer reached on conic slivers; its code is unchanged). slow-downs: +0.3% on the slope-1e-4
+union's mass (0.922M -> 0.925M); the rod family's total falls 0.17%. pin-shape: none. solidcore
+bugs: `rod-sliver-over-top-dropped`.

@@ -18,6 +18,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`rod-sliver-over-top-dropped`](#rod-sliver-over-top-dropped): a rod rising through a block's top at a small slope, ending a hair over it, is dropped from the union: the result is the block.
 - [`ball-on-torus-sliver-subtract-empty`](#ball-on-torus-sliver-subtract-empty): a ball standing a hair out of a torus's tube, less the torus, gives no body, though the ball's protrusion is a sliver thicker than the resolution.
 - [`hole-round-beside-sphere-or-cone-seam-invalid`](#hole-round-beside-sphere-or-cone-seam-invalid): a round on a hole's opening through a ball or a cone pin, with the seam turned near the opening, fails solidcore's own check or is refused, though the same part with the seam elsewhere rounds.
 - [`drafted-cylinder-loses-radial-hole`](#drafted-cylinder-loses-radial-hole): drafting a drilled, rounded cylinder silently removes the hole.
@@ -277,6 +278,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
 
 ## Wrong solids
+
+### `rod-sliver-over-top-dropped`
+
+**A rod rising through a block's top at a small slope, ending a hair over it, is dropped from the union: the result is the block.**
+
+- Input: a block 20 x 10 x 10 under z = 0 and a rod of radius 2, length 10, along (1, 0, s), its wall's top 2e-5 over z = 0 at the far end (s = 3e-5 and 1e-4); block ∪ rod. Also the rod-block family (block 20 x 20 x 10, rod from x = 5 rising 3e-5 over 10 from 1.1e-5 under the top: 1.9e-5 over it at the far cap).
+- Truth: the block plus the rod's part over the top, the circular segment's area integrated along the axis in closed form: 2000 + 6.3596487e-8 (s 3e-5), 2000 + 1.9057239e-8 (s 1e-4); the family case 4000 + 5.59e-7. The sliver is up to 2e-5 high, over the resolution (1e-5).
+- solidcore (1dd23931a8, release probe of `solidcore_ops::boolean`): the union is the block, 6 faces, volume 2000 and 4000 exactly; rod ∩ the slab over the top is empty.
+- scx: builds the two slivers (block ∪ rod 8 faces, Full clean) and measures their closed form within its stated error since PF3959; the family case builds on the PF3393 branch.
+- Evidence: research 88, "PF3959 as built".
+- Seen: current pin.
 
 ### `ball-on-torus-sliver-subtract-empty`
 
