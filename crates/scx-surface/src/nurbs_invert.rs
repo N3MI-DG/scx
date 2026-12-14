@@ -211,32 +211,24 @@ fn held_in_domain(
     }
 }
 
-/// The most extra starts [`sampled_invert`] takes past its first (the pin's
-/// `MAX_NET_STARTS`, `surface_point_solve::p1`, #22991).
-const SAMPLED_STARTS: usize = 8;
-
-/// A foot of `p` on `n` as the pin's global point solve finds it, sampled: seeds and Newton,
-/// with no bound on any region left out (`Surface::global_point_solve`, its
-/// `SurfPtGlobalSolver::solve`: a rough guess from the control net, a local solve from it,
-/// and from up to `MAX_NET_STARTS` other local minima of the net where that minimum lies
-/// off the surface by more than the tolerance, #22991). In scx's form, on the surface's
-/// [`PatchTree`]:
+/// A foot of `p` on `n` as the pin's global point solve finds it, sampled: its guesses and
+/// Newton, with no bound on any region left out (`Surface::global_point_solve`, its
+/// `SurfPtGlobalSolver::solve`), in the pin's order ([`seed`], row PF3677):
 ///
-/// - the rough guess is the incumbent [`invert_gapped`] starts from: the best corner of the
-///   patches of the first leaf the walk reaches, nearer box first; Newton from it and from
-///   `near`;
-/// - the further starts are the best corners of the next leaves in the same order whose box
-///   lies nearer than the foot so far less `tol` (the pin's `nearer_net_minimum` takes only a
-///   start that may beat the foot by more than its loose tolerance), at most
-///   [`SAMPLED_STARTS`] of them, each run by Newton; the nearest foot wins. A foot within
-///   `tol` of `p` leaves no box that near, so it takes none, as the pin takes none for a
-///   foot on the surface. Every start is taken from one walk decided up front: no start
-///   depends on another's result.
+/// - the rough guess from the control net's nearest triangle, or for a net that may lie
+///   far from its surface the nearer of that, the nearest control point's and a grid
+///   search's; refined by tangent-plane steps; Newton from it, and from `near`;
+/// - where that foot is not a stationary point or is a local maximum, a grid about the
+///   guess's control point and Newton again;
+/// - where the foot lies off the surface by more than `tol`, Newton from up to
+///   [`seed::MAX_NET_STARTS`] further starts, in the local minima of the net's distance
+///   nearest first (#22991). A foot on the surface takes none.
 ///
-/// No region is bounded, so the foot may be a local nearest only: the caller's decision is
-/// sampled, and the caller is a decision site's sampled arm, whose `licence` it takes (research
-/// 105 §3.1, R4: no Prove code can call it). Its `uv` is placed against `domain` as [`invert`]
-/// places it. Charged to `budget` and polled against `stop` as [`invert`] is.
+/// The nearest point any run reaches is the foot. No region is bounded, so it may be a
+/// local nearest only: the caller's decision is sampled, and the caller is a decision
+/// site's sampled arm, whose `licence` it takes (research 105 §3.1, R4: no Prove code can
+/// call it). Its `uv` is placed against `domain` as [`invert`] places it. Charged to
+/// `budget` and polled against `stop` as [`invert`] is.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sampled_invert(
     _licence: &Licence<'_>,
@@ -273,8 +265,7 @@ fn sampled_nearest(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Point2, Halt> {
-    let tree = n.patch_tree();
-    let mut index = Index::new(n, tree, p);
+    let tol = tol.max(0.0);
     let mut search = Search {
         surface: n,
         domain: n.domain(),
@@ -286,27 +277,36 @@ fn sampled_nearest(
         stop,
         seq: 0,
     };
-    if tree.nodes().is_empty() {
+    let net = seed::Net::new(n);
+    if n.patch_tree().nodes().is_empty() {
         return Err(Halt::Defect("the surface has no patch"));
     }
-    let mut first = None;
-    index.seed(&mut search, 0, &mut first, budget)?;
-    let seed = search.best_uv;
-    search.newton(seed, budget)?;
+    let (rough, idx) = seed::rough_guess(&net, &search, tol, budget)?;
+    let guess = seed::refine_guess(&search, rough, budget)?;
+    search.newton(guess, budget)?;
     if let Some(near) = near.filter(|uv| uv.x.is_finite() && uv.y.is_finite()) {
         let near = search.domain.clamp_point(near);
         search.newton(near, budget)?;
     }
-    let beat = search.best_sq.sqrt() - tol.max(0.0);
-    let within_sq = if beat > 0.0 { beat * beat } else { 0.0 };
-    let mut starts = Vec::new();
-    index.starts(&search, 0, within_sq, &mut starts, budget)?;
-    for start in starts
-        .into_iter()
-        .filter(|&s| s != seed)
-        .take(SAMPLED_STARTS)
-    {
-        search.newton(start, budget)?;
+    if seed::retry(&search, search.best_uv, tol, budget)? {
+        let again = seed::refine_by_grid(&net, &search, guess, idx, budget)?;
+        // The pin's `EFF_ZERO_SQRT`: a grid guess where the first was solves nothing new.
+        if !again.closer_than(1e-6, guess) {
+            search.newton(again, budget)?;
+        }
+    }
+    let found = search.best_sq.sqrt();
+    if found > tol {
+        let within = found - tol;
+        let starts = seed::net_minima(&net, &search, within, budget)?;
+        for start in starts
+            .into_iter()
+            .filter(|&s| s != rough)
+            .take(seed::MAX_NET_STARTS)
+        {
+            let start = seed::refine_guess(&search, start, budget)?;
+            search.newton(start, budget)?;
+        }
     }
     Ok(search.best_uv)
 }
@@ -1111,55 +1111,6 @@ impl<'a> Index<'a> {
         Ok(first.is_some())
     }
 
-    /// [`sampled_invert`]'s further starts below `node`, nearer box first: the best corner of
-    /// the patches of each leaf whose box lies nearer than `within_sq` (squared), of those
-    /// patches whose own box does, until `out` holds one more than [`SAMPLED_STARTS`] (the
-    /// first may be the seed's own leaf). One unit each node tested.
-    fn starts(
-        &mut self,
-        search: &Search<'_>,
-        node: usize,
-        within_sq: f64,
-        out: &mut Vec<Point2>,
-        budget: &mut Budget,
-    ) -> Result<(), Halt> {
-        if out.len() > SAMPLED_STARTS {
-            return Ok(());
-        }
-        search.tick(budget)?;
-        if self.node_sq(node) >= within_sq {
-            return Ok(());
-        }
-        if let Some(halves) = self.halves(node) {
-            for (half, _) in halves {
-                self.starts(search, half, within_sq, out, budget)?;
-            }
-            return Ok(());
-        }
-        let run = self
-            .tree
-            .nodes()
-            .get(node)
-            .map_or(0..0, |nd| nd.run.clone());
-        let degrees = self.degrees;
-        let mut best: Option<(f64, Point2)> = None;
-        for at in run {
-            if self.patch_sq(at) >= within_sq {
-                continue;
-            }
-            let Some((lo, hi, net)) = self.patch(at, search, budget)? else {
-                continue;
-            };
-            for (sq, uv) in corners(*lo, *hi, degrees, net) {
-                if best.is_none_or(|(b, _)| sq < b) {
-                    best = Some((sq, uv));
-                }
-            }
-        }
-        out.extend(best.map(|(_, uv)| uv));
-        Ok(())
-    }
-
     /// Searches the patches below `node`, nearer box first: a node whose box may not beat
     /// the incumbent by `eps` is dropped (one unit to test); a leaf's patches are bounded
     /// (one unit each piece) and refined in order of their bounds (the first among equals).
@@ -1450,6 +1401,9 @@ impl Search<'_> {
         Ok(())
     }
 }
+
+#[path = "nurbs_invert_seed.rs"]
+mod seed;
 
 #[cfg(test)]
 #[path = "nurbs_invert_tests.rs"]
