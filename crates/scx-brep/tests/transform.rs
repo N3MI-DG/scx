@@ -14,16 +14,18 @@ use scx_brep::{
     Brep, Carry, Changes, Document, Edge, EdgeId, EdgeShape, Face, FaceRecord, FaceSide, Touch,
     TransformError, UseGeom, Vertex, carry,
 };
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, Line2};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_surface::pcurve_of;
+use scx_surface::{Plane, Surface, pcurve_of};
 use scx_testkit::bodies::{Kind, generate};
 
 fn doc() -> Document {
@@ -469,7 +471,8 @@ fn records(m: &Brep) -> Vec<Option<Recorded>> {
 /// certified bound well inside the resolution: a rigid motion and a mirror keep each one
 /// certified, a uniform scale keeps it certified with its bound times the scale (down as well
 /// as up: the identity keeps it at any size), each widened only by the map's own rounding
-/// (row PF1662: under 1e-12 here, the block within a few tens of the origin), and a map that
+/// (row PF1662: under 4e-12 here, the block within a few tens of the origin, taken for the
+/// curve or point and the surface each, row PF4190), and a map that
 /// is not a similarity keeps none as a proof (the certificate read other geometry:
 /// `Unproven`, or within the resolution gone).
 #[test]
@@ -494,7 +497,7 @@ fn a_similarity_keeps_certified_records() {
             };
             for got in [r.acc.length().mm(), c.bound.mm()] {
                 let added = got - bound * k;
-                assert!(added > 0.0 && added < 1.0e-12, "{name}: {got:e}");
+                assert!(added > 0.0 && added < 4.0e-12, "{name}: {got:e}");
             }
         }
     }
@@ -764,4 +767,199 @@ fn a_map_not_regular_or_not_finite_is_refused() {
     assert_eq!(d.transform(&nan, &doc()), Err(TransformError::MapNotFinite));
     assert_eq!(TransformError::MapSingular.kind(), ErrorKind::Refused);
     assert!(d.finish(&doc()).unwrap().1.is_empty());
+}
+
+/// `b` with every edge's record certified at `bound` with `claim`.
+fn edges_claim(b: &Brep, claim: Claim, bound: f64) -> Brep {
+    let mut d = b.edit();
+    for e in b.edges().map(Edge::id).collect::<Vec<_>>() {
+        d.edge_mut(e).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(bound)).unwrap(),
+            basis: Basis::Certified(Cert {
+                claim,
+                bound: Length::from_mm(bound),
+                method: Method::Interval,
+                reads: Reads::NONE,
+            }),
+        }));
+    }
+    d.finish(&doc()).unwrap().0
+}
+
+/// Each edge's certified claim, in order; panics on an edge whose record is not certified.
+fn edge_claims(b: &Brep) -> Vec<Claim> {
+    b.edges()
+        .map(|e| match e.accuracy().map(|r| r.basis) {
+            Some(Basis::Certified(c)) => c.claim,
+            other => panic!("edge {:?}: {other:?}", e.id()),
+        })
+        .collect()
+}
+
+/// Row PF4190: an intersection claim says where two surfaces meet, which moves by their
+/// images' rounding over the sine of their angle; no kept bound reads that angle. So a map
+/// that rounds keeps an edge's intersection claim only as the claim on each surface (still
+/// certified), and an exact map (a signed permutation whose shift adds exactly) keeps it.
+/// A shift keeps it where every face's frame origin takes it exactly (a block's faces at
+/// quarter-millimetre corners shifted by whole millimetres), and not where one rounds (a
+/// tenth of a millimetre, whose last bit no quarter-millimetre sum keeps).
+#[test]
+fn an_intersection_claim_is_kept_only_under_an_exact_map() {
+    let bound = 1.0e-9;
+    for kind in [Kind::Block, Kind::Cylinder, Kind::Sphere] {
+        let b = edges_claim(&body(kind, 1, 2), Claim::CurveToIntersection, bound);
+        let name = kind.name();
+        let quarter = Affine::from_axes(Vec3::Y, -Vec3::X, Vec3::Z, Point3::ORIGIN);
+        let flip = Affine::from_axes(-Vec3::Z, Vec3::Y, Vec3::X, Point3::ORIGIN);
+        for (map, a) in [("quarter turn", quarter), ("swap and mirror", flip)] {
+            let claims = edge_claims(&moved(&b, &a).0);
+            assert!(
+                claims.iter().all(|&c| c == Claim::CurveToIntersection),
+                "{name}, {map}: {claims:?}"
+            );
+        }
+        // A rotation and a mirror off the world axes round every frame.
+        for (map, a) in [("rigid", rigid()), ("mirror", mirror())] {
+            let claims = edge_claims(&moved(&b, &a).0);
+            assert!(
+                claims.iter().all(|&c| c == Claim::CurveOnSurfaces),
+                "{name}, {map}: {claims:?}"
+            );
+        }
+    }
+}
+
+/// Row PF4190: an edge's claim reads its faces' surfaces, whose images the map rounds about
+/// their own frames. A quad sheet whose plane's frame origin lies 1e7 along the plane from
+/// its edges (the same plane, to the bit), every edge certified at 1e-12 on the plane: after
+/// a rigid motion each edge is still certified, and its moved curve lies within its bound of
+/// the moved plane, enclosed in intervals. The bound from the edge's own reach alone (about
+/// 1e-14 here) does not hold: the plane's image is rounded at 1e7.
+#[test]
+fn an_edge_certificate_covers_its_faces_images_far_from_the_edge() {
+    let bound = 1.0e-12;
+    // Seed 0: the canonical sheet, in the world frame.
+    let b = body(Kind::QuadSheet, 0, 2);
+    let mut d = b.edit();
+    for f in b.faces().map(Face::id).collect::<Vec<_>>() {
+        let rec = d.face_mut(f).unwrap();
+        let Surface::Plane(p) = &rec.surface else {
+            panic!("a quad sheet face that is not a plane");
+        };
+        let fr = *p.frame();
+        let (x, y, z) = (fr.x().as_vec(), fr.y().as_vec(), fr.z().as_vec());
+        assert!(z.x == 0.0 && z.y == 0.0, "the test needs a plane z = c");
+        let o = fr.origin();
+        let far = Point3::new(o.x + 1.0e7 * x.x, o.y + 1.0e7 * x.y, o.z);
+        let (du, dv) = ((far - o).dot(x), (far - o).dot(y));
+        rec.surface = Surface::Plane(Plane::new(Frame::from_axes(far, x, z).unwrap()));
+        for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            if let UseGeom::Pcurve {
+                curve: Curve2::Line(l),
+                ..
+            } = &mut u.geom
+            {
+                let at = l.origin();
+                *l = Line2::new(Point2::new(at.x - du, at.y - dv), l.direction()).unwrap();
+            }
+        }
+    }
+    let b = edges_claim(&d.finish(&doc()).unwrap().0, Claim::CurveOnSurfaces, bound);
+    let r = moved(&b, &rigid()).0;
+    let mut checked = 0;
+    for e in r.edges() {
+        let Some(Basis::Certified(c)) = e.accuracy().map(|r| r.basis) else {
+            panic!("edge {:?} not kept: {:?}", e.id(), e.accuracy());
+        };
+        let EdgeShape::Curve {
+            curve: Curve::Line(line),
+            interval,
+        } = e.shape()
+        else {
+            panic!("a quad sheet edge that is not a line");
+        };
+        let (lo, hi) = (interval.min(), interval.max());
+        for f in r.faces() {
+            if !f.loops().any(|l| l.uses().any(|u| u.edge().id() == e.id())) {
+                continue;
+            }
+            let Surface::Plane(p) = f.surface() else {
+                panic!("not a plane");
+            };
+            let fr = p.frame();
+            let (o, z) = (fr.origin(), fr.z().as_vec());
+            for t in [lo, 0.5 * (lo + hi), hi] {
+                let q = line.point_over(Ivl::from(t));
+                let gap = (q.x - Ivl::from(o.x)) * Ivl::from(z.x)
+                    + (q.y - Ivl::from(o.y)) * Ivl::from(z.y)
+                    + (q.z - Ivl::from(o.z)) * Ivl::from(z.z);
+                assert!(
+                    gap.mag() <= c.bound.mm(),
+                    "edge {:?}: {:e} > {:e}",
+                    e.id(),
+                    gap.mag(),
+                    c.bound.mm()
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0);
+}
+
+/// The block at whole-quarter corners, so whole-millimetre shifts add exactly.
+fn quarter_block() -> Brep {
+    let b = body(Kind::Block, 0, 1);
+    let a = Affine::translation(Vec3::new(0.25, -0.5, 1.75));
+    let m = moved(&b, &a).0;
+    assert!(m.vertices().all(|v| {
+        let p = v.point();
+        [p.x, p.y, p.z].iter().all(|c| (c * 4.0).fract() == 0.0)
+    }));
+    m
+}
+
+/// Row PF4190, shifts: a signed permutation with a shift keeps an intersection claim only
+/// where every face's image is exact (each frame origin's sum exact, by its two-sum error).
+#[test]
+fn a_shift_keeps_an_intersection_claim_only_where_it_adds_exactly() {
+    let b = edges_claim(&quarter_block(), Claim::CurveToIntersection, 1.0e-9);
+    let quarter = Affine::from_axes(Vec3::Y, -Vec3::X, Vec3::Z, Point3::ORIGIN);
+    let whole = Affine::translation(Vec3::new(8.0, -4.0, 2.0)) * quarter;
+    let claims = edge_claims(&moved(&b, &whole).0);
+    assert!(
+        claims.iter().all(|&c| c == Claim::CurveToIntersection),
+        "{claims:?}"
+    );
+    let tenth = Affine::translation(Vec3::new(0.1, 0.1, 0.1)) * quarter;
+    let claims = edge_claims(&moved(&b, &tenth).0);
+    assert!(
+        claims.iter().all(|&c| c == Claim::CurveOnSurfaces),
+        "{claims:?}"
+    );
+}
+
+/// Row PF4190, a scale that rounds: a block's line pcurves are mapped by the plane's `UvMap`
+/// `(3, 3)`, whose products round, so each use's certificate (which read the old pcurve) is
+/// kept as `Unproven` with its bound times three; the edges and vertices, whose geometry the
+/// scale maps as a similarity's, stay certified. A power-of-two scale keeps all (above).
+#[test]
+fn a_scale_that_rounds_keeps_a_mapped_pcurves_certificate_only_as_unproven() {
+    let bound = 1.0e-9;
+    let b = all_certified(&body(Kind::Block, 1, 1), bound);
+    let m = moved(&b, &scale(3.0)).0;
+    let certified = |r: Option<&Recorded>| matches!(r.map(|r| r.basis), Some(Basis::Certified(_)));
+    assert!(m.edges().all(|e| certified(e.accuracy())));
+    assert!(m.vertices().all(|v| certified(v.accuracy())));
+    let mut uses = 0;
+    for f in m.faces() {
+        for u in f.loops().flat_map(|l| l.uses().collect::<Vec<_>>()) {
+            let Some(Basis::Unproven(c)) = u.bound().map(|r| r.basis) else {
+                panic!("use of {:?}: {:?}", u.edge().id(), u.bound());
+            };
+            assert!((c.bound.mm() - 3.0 * bound).abs() <= 1.0e-24);
+            uses += 1;
+        }
+    }
+    assert!(uses > 0);
 }

@@ -114168,8 +114168,8 @@ failure: their ladder's chords or build differ, and PF4069 stays open.
 edge, the wall past J1 turned by eps. scx built some eps silently invalid (a 2.1 degree corner on the run-on
 cut's rib at eps 4e-4) and refused others.
 
-**The step, and the truth on each side.** run_on_leaves now reads half the accuracy (2.5e-6), not the pin's
-zone. A wall turned out of the part leaves a fin inside the arc's circle about 5 eps^2 deep. Up to eps 7.07e-4
+**The step, and the truth on each side.** (Slice 1 only; PF4137 below moved the step to the zone, eps
+1.41e-3.) Slice 1's run_on_leaves read half the approximation tolerance (2.5e-6), not the pin's zone. A wall turned out of the part leaves a fin inside the arc's circle about 5 eps^2 deep. Up to eps 7.07e-4
 the fin is within that and the round runs on past J1, taking the fin with it: removed = quarter + p0 +
 past(eps) + r fin(eps), faces +1. Past it the round is capped at J1 and the fin kept: removed = quarter + p0,
 faces +2. Both are the closed form for what was built. The zone made the run-on rib refuse (RibNeedsGeneral)
@@ -114192,7 +114192,7 @@ skip an edge of an earlier pass's round. This is recorded in a comment; no test.
 - Tests: tests/kinked_wall_past_arc.rs. `the_truths_hold_the_pin_s_answers` (r0.3 0.3459830451 / 0.3257011233,
   r1 4.2793548578 / 3.8628045066). `a_wall_kinked_in_runs_on` (-1e-6 both radii; r1 -4e-4, -1e-3, -1e-2;
   both -3e-3, -5e-2, where the pin refuses). `a_wall_kinked_out_runs_on_within_half_the_accuracy_and_is_cut_past_it`
-  (run-on 1e-6..7e-4, cut 7.2e-4..5e-2, both radii). All are Full clean and within 1e-8 of the truth. No
+  (run-on 1e-6..7e-4, cut 7.2e-4..5e-2, both radii; renamed and widened by PF4137 below). All are Full clean and within 1e-8 of the truth. No
   test removed. scx-blend whole program 2443/2443 on the branch.
 - Still owed: PF4051 (r0.3 eps -1e-5..-1e-2: scx-ssi general certify keeps a loose Krawczyk bound past
   NODE_DEPTH, then the dense-cubic fallback's knots turn past 1 degree). PF4052 (r1 eps -1e-5, -1e-4:
@@ -114204,6 +114204,168 @@ skip an edge of an earlier pass's round. This is recorded in a comment; no test.
   costs up to 4 arc tries on the refusal path. Not measured in instructions (WIP hand-back). Pin op-alone,
   r1, release instructions:u: eps 4e-4 4.25G (refuses), 7e-4 4.26G (refuses), 3e-3 5.39G.
   sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF4137 and PF4136 as built (12-14, kink-end-2): the run-on reads the zone and names the fin it takes
+
+**PF4137: the step at the zone.** `plan::run_on_leaves` reads the zone (1e-5), as the pin does, so the kinked
+wall's round runs on past J1 up to eps 1.41e-3 (fin 5 eps^2 at r 1 is 9.9e-6) and is capped from 1.42e-3. The
+cause of the RibNeedsGeneral refusal between 7.07e-4 and 1.41e-3: the run-on's cut is the torus against the
+wall plane, from the rail's top end down to the wall's foot. The rail end given for the foot is J1's foot,
+which stands 2 eps R from where the cut truly meets the foot line, across the fin (depth 5 eps^2). The march
+closes only within its tolerance (5e-6), so it could not close across a fin deeper than that; and past eps 1e-3
+J1's foot was not read as a tangent end (normals eps apart), so on the torus the march ran on below the rail
+to z near 0, and that rib met the wall's bottom edge (Overflow::End, then an unrolled cap). The fix
+(`rib_march::Touch`, `between_touching`, reached from `geom::cut_between` through `run_on_touch` where the plan
+reads a fin at the vertex, `plan::run_on_fin`):
+- the end where the two surfaces lie flatter is the tangent end;
+- the close is allowed the fin's depth on top of the tolerance (the cut stands off the foot by at most that);
+- on a cylinder or torus round the march is held between the two rails (the section parameter bounded by the
+  ends' own), so it cannot run on past the foot.
+A rib that closes this way records its gap (12-10 (d)); the fin's depth comes from the same heights the plan
+reads, and a depth within the rounding of copies at the vertex (`within_contact_tol`) is no fin.
+
+**PF4136: the fin is named.** A run-on that takes away a fin within the zone now warns
+`FeatureRemoved{how: Opened}` on the wall's face and records `Removed{how: Opened, area, bound}` through
+`note_removed`, where area = the fin's length (2 eps R, or the span) x the ball's width (2 r) and bound = area x
+zone. It is added once at the top (`insert::fins_noted`, from `plan::run_on_fins` over the asked edges' free
+ends), as the warnings are rebuilt in the layers below.
+
+**Truth.** Run-on: removed = quarter + p0 + past(eps) + r fin(eps), faces +1; cut: removed = quarter + p0,
+faces +2 (as slice 1). Kinked out, eps 1e-6..1.41e-3 run on and 1.42e-3..5e-2 cut, r 0.3 and r 1, world frame
+and a far tilted frame (origin (1e3, -2e3, 5e2)): all Full clean, faces as above, within 1e-10 of the closed
+form plus the Removed bound. At r 1 the run-on differs by 4e-11 (7e-4) to 6.6e-10 (1.41e-3), about 1.5e-10
+relative at 1.41e-3: the sliver of the fin under the close, within the record's bound (5.6e-7). The cut is
+exact (5e-14). The pin refuses most of the run-on band (TrimLeaks). Kinked in, far frame: -1e-6, -1e-3, -5e-2
+both radii and -3e-3, -1e-2 at r 1 are Full clean; at r 0.3 -3e-3 and -1e-2, and -1e-5..-4e-4 at both radii, are
+not (CurveShape Kink, TrimShape; unchanged from main, eps < 0 has no fin and no Touch; PF4051/PF4052's cases).
+
+- Tests: tests/kinked_wall_past_arc.rs, `a_wall_kinked_out_runs_on_within_the_zone_and_is_cut_past_it`
+  (renamed from `..._within_half_the_accuracy_...`; both frames, warnings and records checked against the
+  removal) and `a_wall_kinked_in_runs_on` (now also in the far frame). No test removed.
+- retries: a touched rib closes through RD53's last close (Owed::ScxRetry, declared; at 1.41e-3 r 1 it shows as
+  a Sampled warning on the rib; removed by the fix round below). slow-downs: one extra finish of the result where a fin is named (perf comment
+  in fins_noted); the fin read at a run-on's cut. sampled: none new. pin-shape: none. solidcore bugs: none.
+
+## PF4137 fix round (12-14, kink-end-fix-1): the step follows the cut's corner, and the rib turns it
+
+The review of kink-end-2 found three faults in the zone step. Small radii built invalid bodies with no warning in
+the new band (RC10 r 0.05/0.1 at eps 1.2e-3 and 1.41e-3, RC5 r 0.05 at 1.8e-3 to 1.99e-3, RC7 r 0.05 at 1.3e-3 and
+1.65e-3). Larger radii refused where main built (RC10 r 1.9 at 1.41e-3, RC5 r 1 and 1.9 at 1.5e-3 to 1.99e-3).
+Curvature-continuous rounds refused at RC10 r 1, eps 1e-3 and 1.41e-3. The touched rib also closed through RD53's
+retry.
+
+**The geometry.** The wall plane meets the ball's foot circle (radius RC, at height TOP - r) at J1 and again at M,
+2 RC eps past J1. The cut of the torus and the wall leaves M square to the foot line. Its section parameter moves
+and its along parameter grows as the square of that. Two surfaces crossing at angle theta with normal curvatures
+k1 and k2 along the crossing give a crossing curve of curvature k with k^2 sin^2 theta = k1^2 + k2^2 - 2 k1 k2 cos
+theta. Here k1 = 1/r (the section's circle), k2 = 0 (a plane) and theta = eps, so the cut turns at M with radius
+r sin(eps). That is a true knee. Test 14 (the pin's `bounded_scale`, a ten-thousandth of the curve's speed) flags a
+radius under about 1e-4 at unit speed, so the knee is buildable only where r sin(eps) is at least 1e-4.
+
+**The fix.**
+- The plan decides the step up front (`plan::Reach`, threaded to every `run_on_leaves` and `run_on_fin` caller). A
+  circle section with a constant radius on a plane end face may take off material up to the zone only where r
+  sin(slant) >= 1e-4 (`scx_curve::BOUNDED_SCALE_PARTS`, now public, the same constant the curve check uses). A
+  chord section may always do so: it crosses the wall at its foot, so the cut has no corner. Every other case keeps
+  main's half accuracy: nets, conics, laws, and curved end faces. So r 0.05 at RC10 caps from 7.07e-4 as main did.
+  r 0.1 caps from 7.07e-4 and runs on again from 1e-3 to 1.41e-3, where its corner is wide enough. r 0.3 to 1.9
+  run on to 1.41e-3.
+- The touched rib is two pieces with a corner at M (`rib_march::between_touching`, `Marched::corner`). The foot
+  runs from J1 to M along the rail line. The cut runs from M, its cubic started with the crossing's exact first and
+  second derivatives (`crossing_jet`, from f(s, a) = e(u, v) differentiated twice). The fitted radius at M now
+  equals r sin(eps) (RC5 r 0.1 eps 1.02e-3: 1.02e-4; RC10 r 0.3 eps 1.41e-3: 4.23e-4). With only the first
+  derivative it read about 0.9 of that, which failed test 13 at RC5 r 0.1, eps 1.02e-3. The rib is parameterised
+  on control-polygon length per piece, so the check's speed scale is near unit.
+- A touch runs only for a section of contact order 2 that is not a net (`geom::cut_between`). A chamfer's normal
+  cut is clean across the widened band, and its touch path refused.
+- The RD53 retry no longer serves the touched rib. `between_touching` solves the cut from M section by section
+  and never marches to a failed step. RD53 itself stays for its other uses.
+
+**Why G2 keeps half the accuracy.** Main already refuses a G2 net round at J2 (the general intersector: "neither
+proved apart nor loop-free") wherever J1 runs on, for r 0.1, 0.3 and 1, in both frames. It builds r 0.05, 0.1 and
+1 in its cap band only because the cap avoids that path. Widening G2's run-on exposed that bug. It is filed below
+as a separate row and not fixed here.
+
+**The pin-test cases the review saw move** (pt-b64f1088 and pt-d09793dc, w -2036 with the same V; pt-34cddf18,
+w +4). These are run-outs at a bend of 1e-4 degrees: the rim leaves V a hair off tangent. kink-end-2 read the
+zone in `run_on_leaves`' 2nd and 3rd-order tests for every section, so those cases left through a different
+branch. Their slant (1.7e-6) is far below 1e-4 / r for any radius they use. With `Reach` they read half the
+accuracy, so they take main's path exactly.
+
+The fillets difftest tables (pin_tests, the case corpus, the bt corpus) on main and on this tip give the same
+category, verdict and V for every case. The w column (budget work) rises by 2 to 8 on 16 cases. That is the fin read
+at the top of the blend: `plan::run_on_fins` reads each asked edge's free ends, 2 units a read. kink-end-2 already
+had it. The pt-b64f1088 and pt-d09793dc pair now reads +4 against main, not -2036, and pt-34cddf18 reads +4.
+
+**Grid** (main vs this tip, release, the review's probe as truth): RC {5, 7, 10, 15} x r {0.05, 0.1, 0.3, 1, 1.9} x
+eps (each RC's half-accuracy and zone edges either side, the review's cases, 1e-6, 1e-4, 3e-3, 5e-2, -1e-6, -1e-3,
+-5e-2) x {round, chamfer, G2} x {world, far}.
+- 1440 cases. Worse than main: 0. Better: 71.
+- 62 of the better cases are chamfers in the widened band (RC 5, 7, 10 and 15). Main caps them a little off the
+  truth (d_cap 2e-8 to 9e-8). This tip runs them on, Full clean.
+- 6 are RC7 r 0.3 rounds in the far frame. Main refuses them ("the rail along the edge leaves the face before the
+  cap"). This tip runs them on, Full clean.
+- 3 are G2 far cases that main's run timed out on (3000 s) and this tip builds.
+- Ranks: main refused 218, built unclean or off truth 121, clean on truth 1098, and 3 timed out. This tip refused 206, unclean or off
+  65, clean 1169.
+- What remains unclean is shared with main: kinked-in cuts (PF4051, PF4052) and G2 at J2.
+
+**Costs** (instructions:u, op only, one pinned core, min of 3).
+
+| case (round, world) | main | this tip |
+|---|---|---|
+| RC10 r 1, eps 4e-4 | 2.73G | 2.73G |
+| RC10 r 1, eps 7e-4 | 1.52G | 1.52G |
+| RC10 r 1, eps 1e-3 | 0.85G (cap) | 2.05G (run-on) |
+| RC10 r 1, eps 1.41e-3 | 0.85G (cap) | 2.04G (run-on) |
+| RC10 r 1, eps 3e-3 | 0.85G | 0.85G |
+| RC10 r 0.3, eps 1e-3 | 1.75G | 1.79G |
+| RC10 r 0.3, eps 1.41e-3 | 1.75G | 1.79G |
+| RC10 r 0.1, eps 1.2e-3 | 1.51G | 2.21G |
+| RC10 r 1.9, eps 1.41e-3 | 2.24G | 2.21G |
+| RC5 r 1, eps 1.98e-3 | 1.65G | 1.76G |
+| RC10 r 1, eps -1e-3 | 2.23G | 2.23G |
+
+The pin, at r 1: eps 4e-4 4.25G, 7e-4 4.26G, 3e-3 5.39G. In the band it refuses (TrimLeaks). The rise against main
+is the run-on built where main capped: a different result, the pin's choice of route. It stays under half the pin's
+run-on cost.
+
+- Tests: kinked_wall_past_arc.rs is parameterised by the arc's radius. New:
+  `small_and_large_radii_step_where_the_corner_allows` (RC10 r 0.05, 0.1 and 1.9 either side of each step),
+  `smaller_arcs_step_at_their_fins_depth` (RC5 and RC7, r 0.05 and 1) and
+  `a_curvature_continuous_round_keeps_the_half_accuracy` (G2 r 1 at 1e-3 and 1.41e-3, world frame, capped, Full clean, nothing
+  named). All are Full clean, checked against the truth, with the records checked. The truth check now also allows
+the volumes' own accuracy (1e-12 of the plate's and the result's): r 0.05 in the far frame takes off 0.004, under
+that difference. No test removed.
+- retries: the touched rib's RD53 close is removed (it is solved section by section from M). No new retry.
+  slow-downs:
+
+| case (round, world) | main | this tip |
+|---|---|---|
+| RC10 r 1, eps 4e-4 | 2.73G | 2.73G |
+| RC10 r 1, eps 7e-4 | 1.52G | 1.52G |
+| RC10 r 1, eps 1e-3 | 0.85G (cap) | 2.05G (run-on) |
+| RC10 r 1, eps 1.41e-3 | 0.85G (cap) | 2.04G (run-on) |
+| RC10 r 1, eps 3e-3 | 0.85G | 0.85G |
+| RC10 r 0.3, eps 1e-3 | 1.75G | 1.79G |
+| RC10 r 0.3, eps 1.41e-3 | 1.75G | 1.79G |
+| RC10 r 0.1, eps 1.2e-3 | 1.51G | 2.21G |
+| RC10 r 1.9, eps 1.41e-3 | 2.24G | 2.21G |
+| RC5 r 1, eps 1.98e-3 | 1.65G | 1.76G |
+| RC10 r 1, eps -1e-3 | 2.23G | 2.23G |
+
+The pin, at r 1: eps 4e-4 4.25G, 7e-4 4.26G, 3e-3 5.39G. In the band it refuses (TrimLeaks). The rise against main
+is the run-on built where main capped: a different result, the pin's choice of route. It stays under half the pin's
+run-on cost.LINE. sampled: the corner rib's two edges and the vertex at M are Sampled{RibTangentEnd}, the
+  same tag as any tangent-end rib. There is one arm: a Prove arm would certify the knee, but knee.rs passes true
+  knees only for Certified, Decided or TracedSpan bases (ruling 12-13), so that is an open question. pin-shape:
+  none. solidcore bugs: none new (the pin refuses this band, TrimLeaks).
+- Open: (a) extend scx-check's knee pass to the Sampled{RibTangentEnd} corner of a touched rib, which would let
+  the step use the zone at any radius; (b) G2 refused at J2 when J1 runs on (main's bug, needs a PF); (c) a
+  curved end face keeps half the accuracy, and reading its normal curvature in the knee formula would extend the
+  zone to it; (d) a G2 round in the far frame is slow on main too. RC10 r 1 at eps 1e-3 takes 517 s on main and
+  550 s here (release, loaded host). The grid's G2 far runs time out at 3000 s per arc on both sides, so those
+  cells are compared only where both finished.
 
 ## PF3552 as built (12-14, seam-fins-1): the four-fin unions are D5 bodies, and the seam does not change them
 
@@ -115627,6 +115789,72 @@ Not changed (follow-up candidates): reading a path sweep record still fits each 
 **Tests.** New: `procedural::path::tests::a_known_rebuild_answers_as_a_fresh_build` (scx-surface): for a fitted sweep, it moved, mirrored, moved twice, read back by `placed_path`, reversed, reversed and mirrored, and a placed sweep holding another net, `rebuilds_exactly` with what is known equals it with nothing known, the known cases are exactly the expected ones, and what is known changes neither equality nor `Debug`. The scx-record sweep round-trip tests (byte-identical in text and binary) pass unchanged. No test removed.
 
 retries: none. slow-downs: none (one `Definition` clone and an `Arc` per transformed path sweep; `rebuilds_exactly` on a known value compares the value with itself, linear in the net). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF4175 as built (12-14, record-read-2, from record-read-1): a path sweep's net bounded by its control rows, and stored in its record
+
+**The cause.** A path sweep's fit (`FT7` `approximate`) accepts each cell by an interval branch and bound (`BoxJet<5>` boxes, up to `MAX_PIECES` 64 per cell). On the double-helical gear drop's walls that is about 126 boxes per face, and the fit takes two rounds to end within its aim. The record stored only the definition, so reading the drop (722 faces) fitted every net again: 177.0G instructions (pin 0.195G). The fresh sweep op paid the same certificate: 88.6G for a Z20 gear half (pin 9.49G).
+
+**Option B: the control rows' bound (`scx-surface` `procedural/path/rows.rs`).** A path motion is affine in the profile point: `S(u, v) = A(u) G(v) + b(u)`. Take a polynomial profile (a line, or a non-rational NURBS curve) and a piece `[c, d]` of it with Bernstein points `g_k`. Its image over a box is `sum_k B_k(v) (A(u) g_k + b(u))`, so the sweep is exactly a Bernstein form in `v` whose row `k` is the rail `r_k(u) = A(u) g_k + b(u)` of one point. The fit's patch on the same box, raised to the same degree in `v`, has rows `s_k(u)`. Then `|F - S| <= max_k |r_k(u) - s_k(u)|` (convex hull), and each row is a one-dimensional bound:
+- The rail is a Taylor series about the box's middle in the univariate interval series (`blend::Ser`, 6 terms). Terms 0 to 4 are taken at the middle and term 5 over the whole box, so the Lagrange remainder is enclosed.
+- The series is converted to a degree-5 Bernstein form over the box. The conversion matrix is computed first, from exact small integers, and only then multiplied by the coefficients, so a wide remainder term is not multiplied through the alternating signs.
+- The fit's row is raised to degree 5 and subtracted. The row's bound is the largest upper norm of its coefficients.
+
+The fit's points enter as `bezier::patch_on`'s enclosures (each coefficient with its error), and every operation is in `Ivl`. Rounding is reported apart from the remainder (the same computation with the remainder taken at its middle), so `by_pieces`'s `forms_settle` cascade can tell a form that has reached its rounding from one that needs halving. Halving is de Casteljau in `u` then `v` (the four quarters `ByPieces` asks for). Bends (for the knot placement) are the largest second differences each way.
+
+Where it applies (`rows::applies`, decided from the definition before any fit, not after a failure): a path motion, a line or non-rational NURBS profile, and a fit of degree at most 5 along. Conics, rational profiles, meridians and screws keep the interval certificate. Inside `by_pieces` a cell whose rows do not settle it, or that cannot be formed (a rational patch, a series not finite), goes to the interval branch and bound by the existing per-cell cascade (ruled not a retry).
+
+A reversed motion is read forward at `-u`, with the negation exact in the series. `PathMotion::eval` negates by `0 - u`, which in intervals rounds outward, so a box ending at a joint also reads the next piece's derivatives into its remainder (a 1e6 times wider term on the coil test). Rows avoid this without changing `eval`. The interval certificate still has the width on reversed sweeps (PF4194).
+
+**Format 17: the net stored (from record-read-1's WIP).** A path sweep with a finite bound is written under the motion tag `path_net`, followed by:
+- the definition and its placement (the identity for one never moved)
+- the net (already placed)
+- the bound
+- why its fit stopped
+
+The reader rebuilds the definition (path and motion, no net) and proves the net against it by the certificate the fit takes (`path::net_bound`, through `net_bound_by_pieces` where the rows apply). It keeps the written bound and `ended` where the proof comes within the bound. Where the proof is larger it takes the proof's bound with `Ended::Floor`, and it refuses a net surely farther than stated (`NotAsStated`). The writer's choice among the reversals is `net_form`: a forward motion whose definition reads back from its record to the bit. Records keep reading to the bit because `ended` is written.
+
+Format 17 was kept on numbers. With rows, proving a stored net costs about 8.9M instructions per face against about 12.4M to fit it, so the drop reads in 6.43G instead of 7.69G (-16%). The text record grows 1.68 MB to 2.12 MB (+26%), and the binary 1.19 MB to 1.45 MB (+21%). The fresh sweep's text record grows 0.74 MB to 1.18 MB. Placed records also no longer depend on a refit giving the same net to the bit (below).
+
+**Earlier records (format 16) still read.**
+- `path`: the definition alone, fitted again as before. It reads to today's fit, which may differ from the net the writer had (as with any fit change).
+- `placed_path`: the placed net and its bound. Before, the reader fitted the unplaced sweep again, mapped it, and accepted the given net if it was within the bound of that image. Rows change the fit, so today's refit need not be the net the writer mapped. On the gear drop every placed wall was refused (NotAsStated, 2.97e-6 stated vs 3.10e-6 needed). The reader now proves the given net directly against the placed definition (`Procedural::path_written` with `Ended::Within`), as it proves a net form.
+
+This stays sound. The old route's acceptance was a certificate built from three parts: a certified unplaced fit, a mapped bound grown outward, and the distance between the control points. The new route's acceptance is the fit's own certificate, applied to the given net against the placed definition on the net's own cells, cut at the definition's breaks. These are the same rows/interval proofs a fresh fit accepts its own net by. The bound kept is never smaller than that proof, and a net surely farther than stated is refused. So a v16 placed face reads with a bound that is proved, not taken on the writer's word. It may read with a larger bound and `Floor` if the proof cannot reach the stated value. The `ended` given (`Within`) claims only that the bound is certified (`NetProof::Certified`), which the proof establishes. Rewritten, such a face goes out as a net form and reads back to the bit.
+
+**Costs.** `instructions:u` of the step alone (perf `--control`), server test profile (optimised, debug assertions on), pin release.
+
+| case | main dd18264b | tip | pin 22ba5d37ce |
+|---|---|---|---|
+| gear drop read (format 16 record, 722 faces) | 177.0G | 7.69G | 0.195G |
+| gear drop read (format 17, as tip writes it) | n/a | 6.43G | 0.195G |
+| gear drop save (text) | 0.126G | 0.148G | 0.063G |
+| fresh twisted sweep, Z20 half (362 faces) | 88.6G | 4.59G | 9.49G (`sweep_stations`; its `sweep_controlled` refuses this sweep) |
+
+The fresh sweep's nets have the same control-point count on both (6800 over 360 nets). The worst bound is 2.10e-6 on tip and 3.33e-6 on main (the aim is 3.33e-6): the rows decide cells tighter, so the knots can move.
+
+**Census, main against tip.** The census logged each fit's net and bound under a key made from its definition. It covered the unit suites of scx-surface, make, record, blend, offset, boolean, weld, paths, import-sc, step and mass, and the difftest replays (rig, booleans, fillets, blend replay, cadir, sketch, step, offset, defeature).
+- 1552 definitions were fitted on both:
+  - 1224 give the same net to the bit.
+  - 328 change: 307 gain control points, 13 lose some and 8 keep the count. Together they go from 12001 to 13215 points.
+  - Over all 1552 nets the total goes from 124025 to 125239 points (+1.0%).
+  - On the changed nets the median bound is 0.93 of main's. 199 have a smaller bound and 129 a larger one, each still within its aim. The largest rises are on nets that dropped from 70 to 46 points.
+  - No fit changes how it ended (1559 `Within`, 1 `Floor` on both).
+- The 9 keys fitted only on main are format 16 records read again. Tip proves their stored nets instead of fitting them. The 8 fitted only on tip come from the new tests.
+- The difftest replays pass on both (116 of 116). The unit suites pass on both, except one test, which the next point covers. The screw interference test took 593 s on main and 869 s on tip. It builds only cylinders, with no sweep. Other tests with no sweep grew by about as much in the same run (the close balls 178 to 291 s, a fill test 176 to 304 s), so this is the host's load.
+- `sweep_profiles::a_moved_and_patterned_path_sweep_body_round_trips_through_its_record` (scx-make) has been re-stated, on purpose.
+  - Before, it ran the full check on the moved body. `draft.transform` keeps a certified use on a procedural face only as unproven (PF4212), so the check read the rail rows' pcurves at the resolution, 1e-7, at 9 even parameters. A rail row is a row of the fitted net, which is up to the face's bound off the definition.
+  - Main passed only because its net had uniform knots. The 9 samples fell on knots, where that fit meets the definition (gaps of 1e-15). Its true gap along the rows, at 400 samples, is 1.1e-6 to 2.5e-6.
+  - Tip's net has 23 points instead of 19, with knots where the rows cut. Its true gap is 0.96e-6 to 2.2e-6, lower than main's everywhere. But the samples no longer land on exact points (gaps of 4.9e-7 to 1.1e-6), so the old check failed.
+  - The test now runs the full check apart from `PcurveOffEdge`. It holds each pcurve use on a procedural face to the face's recorded bound and to a ceiling of 3e-6, at 101 parameters. It also holds every fitted wall's bound to at most 3e-6.
+
+**Tests.**
+- New, `procedural::path::rows::tests` (scx-surface), on ten sweeps: a two-piece cubic twisted and scaled up a line-plus-helix coil (minimising, upright and parallel carries); a cubic twisted along a straight (the gear wall); a line profile on the coil; and the first moved, mirrored, moved far (coordinates near 1e4) and reversed in `u` and in `v`. They check that, on every cell of the fit's net and of the net with an inner point moved, the row bound holds the sampled distance (13 x 13 grid). On the fitted nets the bound is within twice the sample, and fresh fits end within their aim. They also check that the rows apply only to a polynomial profile on a path with degree 5 or less along.
+- New, scx-record `tests/sweep.rs`: `a_format_16_path_sweep_still_reads` uses records written by main at dd18264b (two cubic sweeps, plain and placed, in `tests/data/path_v16_*.txt`). Plain ones read to today's fit; placed ones keep the written bound, certified, with the placed definition; each rewrites in format 17 and round-trips to the bit in text and binary. `a_net_form_off_its_definition_is_refused` moves a control point 1 mm. `a_net_form_bound_below_its_distance_is_refused` sets a stated bound of 0.
+- Removed on purpose: `a_placed_bound_below_its_proof_is_refused`. It edited the last token of a `placed_path` record, which the writer no longer produces. The new refusal test proves the same thing (a bound the reader cannot prove is refused) on the net form.
+- The existing path sweep round trips (all carries, reversals, placements) now run through the net form. They pass unchanged, except the moved-and-patterned test re-stated above.
+
+retries: none new (the rows-or-interval choice is per cell inside the existing `forms_settle` cascade, and the route is decided from the definition). slow-downs: record size +21-26% on swept bodies; save +17% on the drop (0.126G to 0.148G, from the larger record); fitted nets +1.0% control points over the census. sampled: none. solidcore bugs: none. pin-shape: none.
+
 ## PF4040 as built (12-06, area-mitre-arc-2, from mitre-arc-1): the sector past 285 degrees under a mitred bar
 
 **The fault.** The sector of PF3954 (radius 5) under a bar whose mitres at the arc's corners are
@@ -116371,6 +116599,247 @@ The sector is 27% cheaper on the tip: main builds it exact (with `FeatureRemoved
   `f64` more per point; none in the check (one unit replaces a search). pin-shape: none. solidcore bugs: pin intersect empty where the wedge is
   `5e-10`, `Status(1001)` on five of eight lift `1.2e-5` cases, union failing its own check (tests 33, 34).
 
+## PF4190 as built (12-14, area-transform-cert-1): certificates Draft::transform keeps hold
+
+**The fault (gear-ring-review-1).** `Draft::transform` kept an edge's certified record (`CurveOnSurfaces`, `CurveToIntersection`) with the map's rounding taken at the edge curve's reach only, so the rounding of its faces' surface images (an analytic frame's origin, a NURBS face's control points, a placed path sweep's `fl(A P)`) was not in the bound; and it kept `CurveToIntersection` under every similarity, though where two surfaces meet moves by their images' error over the sine of their angle, which no bound read. Both are certificates that may not hold.
+
+**The fix (`crates/scx-brep/src/draft/transform.rs`).**
+
+- *Edges read their faces.* An edge's kept bound takes, for each face its radial fins name, the surface's reach at the edge's points (`surface_reach`) and its own image error (`surface_own`, GR2's `placed_error` for a placed path sweep), as a use's bound does. An edge on any other procedural face keeps its certificate as `Unproven` (as a use there already did).
+- *Both images rounded.* Every kept claim is a distance between two images the map rounds on its own (curve and surface, point and curve end), so `Rounding::kept` now takes `lin at + base` twice, at the farther reach. The use's surface reach is read at its points (`near + off`), not at `near`.
+- *Intersection claims.* `CurveToIntersection` is kept only where both faces' images are exact: the linear part a signed permutation and the shift adding exactly to each frame origin, control point (a polynomial NURBS face; a rational one only unshifted) or placement shift (`moves_exactly`, by the two-sum error term). Otherwise the claim is kept as `CurveOnSurfaces` (still certified, the bound above), as `scx-blend`'s `farther` does for a moved face.
+- *Mapped pcurves.* A pcurve or pole point mapped by a `UvMap` whose products round (a scale that is not a power of two: plane `(k, k)`, cylinder `(k, k)`, cone `(1, k)`) is moved by its coefficients' rounding, which no bound reads: its use keeps a certificate only as `Unproven` (new `Carried::Rounded`, read as `Remade`). Kept pcurves (rigid motions, mirrors) and power-of-two scales are unchanged. `reverse_sheet` reads it the same way (a sphere's v reversal, `1 - v`, rounds).
+
+**Tests (`crates/scx-brep/tests/transform.rs`).** `an_intersection_claim_is_kept_only_under_an_exact_map` (block, cylinder, sphere: a quarter turn and a swap with a mirror keep `CurveToIntersection`, a rigid turn and a mirror about a plane off the origin demote it); `a_shift_keeps_an_intersection_claim_only_where_it_adds_exactly` (shift by (8, -4, 2) keeps, by 0.1 demotes); `an_edge_certificate_covers_its_faces_images_far_from_the_edge` (a sheet whose plane frame sits 1e7 along x: the moved edge's bound covers its interval distance to the moved plane; on main the gap is 5.59e-9 against a kept bound of 1.02e-12); `a_scale_that_rounds_keeps_a_mapped_pcurves_certificate_only_as_unproven`. `a_similarity_keeps_certified_records` now allows 4e-12 (the doubled rounding).
+
+**Census, main against this tip.**
+
+| Body, map | main | tip |
+|---|---|---|
+| Gear ring (path sweep walls), 13 maps incl. far shifts, scale, chain of 5 | wall uses certified 256, no edge certificates | same; wall bounds and violations (0) unchanged |
+| Gear less a bore, 14 maps | 411 edges, none certified | same |
+| Block less a bore, ten mirrors / ten turns, then union with itself and a shifted copy | no certified edges; Full check clean; 7/14/16 faces | same |
+| Block, cylinder, sphere from `scx-make`, 6 maps, then block less cylinder and block with sphere | no certified edges; Full check clean | same |
+| Crossing cylinders with a sphere (4 traced `CurveToIntersection` edges), 6 maps, then cut by a moved block | `cti 4`; cut `cti 2`; Full check clean, 13 faces | identity and mirror through the origin keep `cti 4` / `cti 2`; quarter turn with shift (8, -4, 2), 0.1 shift, rigid turn, far turn give `cos 4` / `cos 2`; Full check clean, 13 faces, no refusal |
+
+The quarter turn with an integer shift demotes on this body because its sphere's centre (1.1, 0.4, 6) does not add 8 exactly; it keeps on the seed bodies in the tests, whose frames do. No later op refused or changed its faces, and no Full check found a knee (`scx-check` knee reads only certified `CurveToIntersection`) on any demoted body. A uniform scale of 3 of the traced body fails the same way on main and on this tip (outside this row).
+
+**Cost** (`instructions:u`, one core, best of 3, `scx-make` test probe):
+
+| Case | pin | main | tip |
+|---|---|---|---|
+| Ten mirrors of block less bore | 653.0M (65.3M each) | 7.86M | 7.92M (+0.7%) |
+| Ten turns with shift of block less bore | 199.5M | 7.36M | 7.37M (+0.2%) |
+| Ten mirrors of the gear ring | pin has no path sweep for it | 3.088G | 3.090G (+0.07%) |
+| Gear union after a turn (PF4157 case) | 118.8G | 124.5G | 124.5G (unchanged) |
+
+retries: none. slow-downs: each kept edge now reads its faces' reach and own error (a scan of its fins), and a signed permutation reads each face's exactness once: +0.07% to +0.7% on a transform, none on the union. sampled: none. solidcore bugs: none (the pin keeps no certificates). pin-shape: none.
+## PF3553 as built (12-14, seam-subres-1): a torus and a block overlapping under the resolution
+
+Brett's 12-12 sub-resolution rule on a torus: a block overlapping a ring torus's tube by less than
+the resolution at a touch on its outside, and a ball whose seam runs within the resolution of a
+block's rim edge. Probe (in place, turned about (1, 2, 3) by 0.7, and moved to (1234.5, -876.25,
+432.125)): a 0.6 x 0.6 x 1 block tangent to a torus (major 4, minor 1.5) at its seam vertex, on its
+seam at 60 degrees round the tube and on its outer equator at 60 degrees round the axis, and a 1 x
+0.6 x 0.6 block whose rim edge runs by the touch (`0`, `+-3e-6` off it); a ball of radius 2 the
+same; overlaps `1e-5`, `3e-6`, `1e-6`, `1e-7`, the exact touch and gaps; union and subtraction.
+
+**Why the torus differed from the ball.** The closed forms read a plane cutting a sphere's cap no
+deeper than the tolerance as one touch at the deepest point (the module's depth rule), but the
+torus arm (73 §27) read a tube-outside cut as a touch only up to `kappa tol^2 / 2` deep (about
+`1e-11`) and sent anything deeper to the general path. That path proved the lens shallow and
+answered a touch at its loop's centroid, `1.9e-4` off the deepest point along the meridian. On a
+seam of the torus (`y = 0` or `z = 0`) no stage-2 point was within reach of it, so the touch had no
+merged point and `cells::touches` refused the union `NonManifold` in place; turned, the point fell
+elsewhere and the union built two solids with no warning (or refused). A union touch on a torus
+never reached the weld either: `weld::outside` read only planes and balls.
+
+**What changed.**
+- `scx-ssi` `analytic::section::torus`: a tube-outside cut no deeper than the tolerance and surely
+  under the resolution (its depth plus the rounding of copies at the pair's coordinates below the
+  zone) is one touch at the deepest point, exactly, as the sphere's cap is. At the resolution or
+  past it the cut stays a spiric oval (`General`) as on main (12-10 (e)): every `1e-5` row is as main
+  answers it.
+- `scx-boolean` `weld`: a plane on a torus's outer half (convex toward it both ways) whose union
+  overlaps under the resolution is held at the touch ([`Welded::Held`], PF3421's path): two solids
+  meeting at the point, the neck named `FeatureRemoved { Collapsed }` and recorded. The neck lies
+  in the ball that holds the torus at the touch (centred where the touch's normal meets the axis,
+  radius that distance plus the minor radius: tangent to the torus along the whole parallel, so
+  the torus is inside it), so a cut `depth + 2 gap` deep is within `sqrt(2 rho (depth + 2 gap))`
+  of the touch: the band's radius, closed form, nothing sampled. A neck reaching a rim edge of
+  either face is refused `ThinnerThanResolution`, as a ball's clipped weld is (PF3939): held, the
+  torus would still cross the block's side face under the resolution (`ShellsTouch`).
+- `scx-boolean` `contact` (edge against face): a tangent hit keeps the rim edges within the
+  coincidence that PF2234's `inside_own_ball` dropped. A ball's seam passing 3e-6 over a block's
+  rim edge that dips 3e-6 into the ball touched the block's face 3e-6 from the rim: kept as the
+  face's alone, the seam's run along the rim was cut at it and the rim's was not, and imprint
+  refused `imprint_piece` in every frame. The touch is the rim's now, as the module docs say of
+  any hit within the coincidence of a rim edge. Only for a rim dipping surely under the zone (its
+  closed-form depth in the ball plus the rounding of copies): at the resolution the rim is
+  dropped as before, and the `1e-5` rows answer as on main.
+
+**Results** (probe, 423 rows; against main ed4eb56008, nothing outside these rows changed):
+
+| rows | main | branch |
+|---|---|---|
+| torus seam/equator unions, `3e-6`..`1e-7` (27) | `non_manifold` 8 (world 6, turned 2), Full findings 1, else 2 solids unnamed | 2 solids, Full clean, named + recorded, all frames |
+| torus rim subtractions, `3e-6`..`1e-7` (27) | `Defect(Build)` 18, built 9 | built, Full clean, all frames |
+| torus rim unions, `3e-6`..`1e-7` (27) | built with Full findings (`VertexNotManifold`, `VerticesWithinCoincidence`) | refused `thinner_than_resolution` (PF3939's clipped neck) |
+| ball rim subtractions by the seam (`-3e-6` off), `3e-6`..`1e-7` (9) | `imprint_piece` | built, Full clean (sampled run-along warning, as `+3e-6` off on main) |
+| ball rim subtractions on the rim (`0` off), far, `3e-6`..`1e-7` (3) | `imprint_piece` | built, Full clean |
+
+Volumes: each held union is the two operands' sum, within its record of the truth (the lens
+`pi d^2 sqrt(R1 R2)`, `8e-11` at `3e-6` against a `4.5e-9` record); each subtraction is the
+operand less nothing, within the lens of the truth.
+
+**Cost** (instructions:u, op only, best of 3, one pinned core; scx the test profile, the op run
+less the operands-only run; the pin a release probe, one call per process, less the load-only
+run; at `3e-6`, in place, millions, union / subtraction):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| torus seam vertex | 54.4 / 53.4 | 7.43 / 6.39 | 1283 / 5958 |
+| torus seam at 60 | 63.4 / 66.8 | 35.5 / 34.5 | 1457 / 2729 |
+| torus rim, `0` off | 757 (Full findings) / 773 (`Defect(Build)`) | 9.00 (refused) / 10.4 | 3528 / 4951 |
+| ball rim, `-3e-6` off | 2.75 (refused) / 3.76 (refused) | 2.75 (refused) / 8.97 | 40.6 / 34.0 |
+
+The pin builds every one (the rim union as one solid with the lens, no record).
+
+**Open.** The torus rim union refuses with the ball's clipped welds (PF3939). Subtractions under
+the resolution leave the dimple out with no warning or record, ball and torus alike, on main too
+(the 12-12 point-touch ruling asks for both): not changed here.
+
+Check lines: sampled: none new (the ball's seam-by-rim subtractions reach main's
+`RunAlongSampled` run, as the `+3e-6` rows did on main). retries: none. slow-downs: the ball-rim
+subtraction that refused at 3.76M builds at 8.97M; none elsewhere. pin-shape: none. solidcore bugs:
+none.
+
+## PF3553 fix round as built (12-14, seam-subres-fix-1): a torus touch clipped off the face, and the neck's tube bound
+
+seam-subres-review-1 FIX 1: a torus unioned with a block whose touch on the tube's outside lies
+just beside the block's face (rim offset `1e-4`..`4e-3`, depth `3e-6` or `9e-6`, in place and
+turned) built two solids meeting at a vertex (`VertexNotManifold`) with no warning, where main
+refused. The face's extent clipped the exact touch at the deepest point out, so the pair answered
+empty and the held touch's rim reach never ran, while the torus still crossed the face and the
+block's side face under the resolution.
+
+**What changed** (`scx-boolean` `weld`).
+- `clipped_torus_touch`: a union's plane-torus pair answered empty is read as the touch on the
+  face would be. The deepest point is the torus's farthest along the face's inward normal `w`
+  (its core point `big e_r` moved `small w`), read with `outside`'s exact distances; where it
+  overlaps the torus's outer half past rounding and under the resolution and a rim of either face
+  comes within the neck's reach, the union is refused `ThinnerThanResolution`, as the `off <= 0`
+  rows are (PF3939 owes the build). A face whose rim stays out of reach is apart from the lens, as
+  answered. Building these valid (Full clean, warned and recorded) is not reached this round: the
+  `off <= 0` rows themselves refuse, and both need PF3939's crossing on the side face; the named
+  refusal is the floor the review set.
+- `torus_neck` (shared by the held touch and the clipped one) takes a second closed-form bound for
+  a plane face's line rims, `neck_tube`: the neck lies within `sqrt(deep (2 small + deep)) + deep
+  / s` of the feet on the plane of the chord of the core arc `1 - cos theta <= deep / (big s)`.
+  The ball alone (radius `small + big / s`, the parallel's) is loose across the tube: with the
+  reach (`deep = depth + 2 gap`, about `1e-5`) its bound is about `1.05e-2` every way, and the
+  first fix refused unions whose rim ran `6e-3`..`1.2e-2` round the tube from the touch, clear of
+  the lens (the tube's lens at `3e-6` is `3e-3` wide), which main built as two solids. Now those
+  are held (touch on the face: named, recorded, Full clean) or apart (touch beside it), as the
+  truth. A rim must be within both bounds to refuse; circles and other curves keep the ball's.
+
+**Grid** (probe, not committed: torus 4/1.5 and ball 2, a 1 x 0.6 x 0.6 block whose touch face
+overlaps by `1e-7`, `1e-6`, `3e-6`, `9e-6`, its rim offset `0`, `+-1e-5`..`+-2e-2` (35 offsets)
+along the parallel (`y`) and round the tube (`z`), in place and turned by 0.7 about `(1, 2, 3)`;
+union, subtraction, intersection; 3360 rows) against main 26855d36fe: 0 union or subtraction rows
+worse than main.
+
+| rows | main | tip |
+|---|---|---|
+| torus unions, a rim within the neck (416) | refused 95 (`Defect(Build)` 46, `classify_point` 24, `shorter_than_resolution` 19, `imprint_trace` 6), built with Full findings 321 | `thinner_than_resolution` |
+| torus unions, a rim clear of the lens, the touch on the face (72) | two solids, no warning | two solids, held: named + recorded, Full clean |
+| torus unions, the face clear of the lens (72) | two solids, no warning | the same |
+| torus subtractions (137) | refused (`Defect(Build)` 88, `classify_point` 24, `shorter_than_resolution` 19, `imprint_trace` 6) | one solid, Full clean |
+| torus subtractions (41) | one solid, Full findings | one solid, Full clean |
+| torus subtractions (2) | one solid, `FeatureRemoved` | one solid, no warning |
+| torus intersections (132) | refused | empty |
+| torus intersections (48) | empty, `FeatureRemoved` (main's general path traced the lens) | empty, no warning |
+| ball rows (1680) | | unchanged |
+
+The review's own probe (zz_ssr part A, zz_seamrev): only its 12 FIX-1 rows changed, all to
+`thinner_than_resolution`; zz_seamrev unchanged.
+
+The 48 intersection rows and 2 subtraction rows (`1e-3` beside at `1e-7`) now answer as the ball
+already does on main (the dimple or lens left out with no warning, the touch clipped off the face):
+the same silent drop as PF4173's subtractions, from the touch reading of the first round, not from
+this round's weld change (unions only). Suggested: widen PF4173 to intersections and to touches
+clipped off a face.
+
+**Cost** (instructions:u, op only, best of 3, one pinned core; scx the test profile, op run less
+operands-only run, on one host; the pin a release probe (pin 22ba5d37ce), one call per process
+less the load-only run; depth `3e-6`, in place, millions, union / subtraction; the block 0.6 deep
+x 1 x 0.6 as the pin's box):
+
+| case | main | first round | tip | pin |
+|---|---|---|---|---|
+| torus seam vertex (rim 0.3 off) | 51.6 / 50.6 | | 6.49 / 5.45 | 1337 / 5852 |
+| torus seam at 60 | 63.4 (`non_manifold`) / 66.8 | | 35.6 / 34.5 | not run |
+| torus rim, `0` off | 764 (Full findings) / 776 (`Defect(Build)`) | | 8.75 (refused) / 9.30 | 3528 / 4951 |
+| torus rim, `1e-3` beside | 145 (`Defect(Build)`) / 145 (`Defect(Build)`) | 43.8 (built unclean) / 42.7 | 38.2 (refused) / 42.7 | 4566 / 7570 |
+| torus rim `8e-3` round the tube, on the face | 53.3 / 52.2 | 4.98 (refused) / 6.46 | 7.50 (held) / 6.46 | 1224 / 5727 |
+| torus rim `8e-3` round the tube, beside | 30.1 / 29.1 | 7.19 / 6.20 | 7.19 / 6.20 | 162 / 118 |
+| ball rim, `-3e-6` off | 2.92 (refused) / 3.61 (`imprint_piece`) | 3.17 / 8.73 | 3.17 (refused) / 8.73 | 40.6 / 34.0 |
+
+The pin builds every torus case as one solid with the lens (no record), except `4e-3` beside,
+which it refuses (status 1001).
+
+Check lines: sampled: none (closed forms). retries: none. slow-downs: the ball-rim union that
+refuses `thinner_than_resolution` on main refuses the same at 3.17M against 2.92M (+8.5%), from
+the first round's `contact` rim keep (unchanged here); the round-the-tube held union 7.50M against
+the first round's 4.98M refusal (main built it apart at 53.3M); none elsewhere. pin-shape: none.
+solidcore bugs: none.
+
+## PF3553 warnings round as built (12-14, seam-subres-fix-2): the lens the torus's touch reading leaves out is named
+
+The fix round met the outcome bar but not the warning bar: 48 intersections and 2 subtractions
+(the touch clipped off the block's face, `1e-3`..`8e-3` beside at `1e-7`..`9e-6`) gave the same
+body as main and lost main's `FeatureRemoved`, and subtractions with the touch on or just past
+the rim (`0`, `1e-5` round the tube) lost it too, where main built them with Full findings. The
+first round's touch reading (`scx-ssi` reads a plane cutting the torus's outer half under the
+resolution as one touch at the deepest point) left the lens out with nothing naming it: an
+intersection's lens was named only where the touch survived on both faces, a subtraction's dimple
+never (the PF4173 class, which main shares for balls).
+
+**What changed** (`scx-boolean`).
+- `weld::clipped_dip` (shared by the union's refusal, `clipped_torus_touch`, and the new reading):
+  the deepest point of a plane-torus pair whose touch is clipped off the plane face, its depth and
+  rounding. `weld::Neck` holds the neck's two closed-form bounds (the ball's, and the core-arc
+  tube's for line rims) and whether a rim reaches it; `torus_neck` keeps the union's refusal on it.
+- `weld::clipped_torus_lens`: where such a touch is clipped off, by the closed forms (the pair
+  answered empty) or by stage 4's place reading (the touch on or just past the face's rim, the
+  closed forms' clip within reach), and the lens past what the operands cannot tell apart (the
+  feet's rounding plus the faces' accuracies, not the union weld's reach) still reaches into the
+  plane face (a rim within its own neck, `deep` = depth + rounding + accuracies), the deepest point
+  is kept in `FaceFace::clipped`. The lens is convex, so with its middle off the face it meets the
+  face only across a rim.
+- `removed::lenses` reads `FaceFace::clipped` as it reads touches, and a plane-torus touch is a
+  dent like PF4035's leaning cylinders: a selection keeping one side of the lens and not the other
+  (a subtraction) fills it, named `FeatureRemoved { Closed }` with a `Removed` record; an
+  intersection drops it (`Opened`), as for a touch on the face. Unions are unchanged (held or
+  refused before).
+
+**Grid** (zz_ssfix, 3360 rows, against main a5af26fd0f): 0 rows lose a warning main gave except
+unions main built (with Full findings, or two solids silent) that the fix round refuses
+`thinner_than_resolution` (reviewed). Every torus subtraction and intersection now warns exactly
+where the lens truly reaches the face (closed form: `off <= 0`, or `off < sqrt(2 R d)` with `R`
+5.5 along the parallel, 1.5 round the tube): 1116 of the 1120 rows agree, all but `3e-3` round the
+tube at `3e-6`, where the lens's edge stands `1.5e-9` short of the rim and the bound (`d / s` past
+it) names it (4 rows). zz_seamrev and zz_ssr part A against the fix round: no outcome or volume
+moved; 15 and 36 subtraction rows gain the warning.
+
+Widens PF4173 for the torus only: torus subtractions (touch on the face, clipped off it, at the
+rim) are named; ball subtractions and ball clipped touches are not (unchanged, PF4173).
+
+Check lines: sampled: none (closed forms). retries: none. slow-downs: a few closed-form lengths
+per plane-torus pair answered empty or with a touch left off the faces, for every selection (the
+fix round ran them for unions only), and a rim walk where it overlaps under the resolution; the
+lens record's feet and curvatures for torus subtractions (cost table in the hand-back).
+pin-shape: none. solidcore bugs: none.
 ## PF3489 as built (12-06, area-bend-fin-1): a bent sweep's fin measured by its largest ball
 
 **The row.** bendband-review-1 (b): a lone bend's side past the axis is a fin in the sector of radius `e` (the cut's box reach past the axis) and angle `turn`, times its extent along the axis. `bent::Fin::of` measured it by the slab `e sin(turn)` (`e` from a right angle on). That is sound but wider than the fin: it left standing fins that are thinner than the resolution at every point. The 12-12 one-measure rule (a solid's thickness is its largest inscribed ball, strip width, slab thickness, rod diameter) gives `2 e s / (1 + s)`, `s = sin(min(turn, pi) / 2)`: the circle touching both radii and the arc (a ball in the sector-prism is no wider than the sector's inscribed circle; from a half turn on, a half disc, `e`). It is at most `e sin(turn)` up to a right angle and at most `e` after, still read from the boxes (never under the curves), so nothing at or above the zone is removed (12-10 (e)).
@@ -116549,3 +117018,42 @@ offset_replay, booleans and step_replay count files re-bless unchanged. The thre
 `CurveShape:Kink` on main's own code too (same rank, not this branch); left as main has them.
 retries: none. slow-downs: one scan of each closed wall's edge uses for its seam edge (see the
 hand-back for the op's count). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF4207 as built (12-06, export-tri-1): export qualities through the sampled display plan
+
+- **Cause.** Bisected to `acb342fe4c` (PF4069). SolidCraft's mesh export calls `display_plan` under `Proofs::Sample`
+  with `MeshTolerance { chord, angle: None }`'s spec shaped to `MESH_MIN_ANGLE`. PF4069 squeezes a display ruled
+  face's chart along its rulings (`curved::scale`) so that rows the face's size apart stand to the chord's steps.
+  Shaping flips and places points by their angles in space, so in a squeezed chart it had to split rows many steps
+  long. A d40 x h10 cylinder (chord = diagonal x 2e-4 / 5e-5 / 1e-5, at least 0.001) gave 1994 / 7322 / 22780
+  triangles before and 7150 / 846864 / 531030 after (fine took 27 s). The PF3866 body gave 1885044 / 2933580 /
+  2209508 (21 s / 80 s / 37 s). The proved `plan` was never affected.
+- **Fix.** A shaped display mesh (`Rules::shaped`, the spec's smallest angle) keeps the isometric chart (`scale`) and
+  lays a ruled face's rows a chord step apart (`cylinder_rows`). That is what the proved mesh lays where its first
+  triangulation fails, and what a shaped cone already took (PF3167). Unshaped display meshes, including the whole
+  display ladder, are unchanged.
+- **Why not isometric alone.** Turning off the squeeze for shaped meshes restored the old counts exactly on the
+  cylinder. On the PF3866 body at 0.001, though, the wall came back as PF4069's `Defect(Refinement)`: rows the
+  face's size apart are bands many steps tall in an isometric chart. Rows a step apart close.
+- **Counts and op cost** on the cylinder, with chords from the box diagonal 57.45 as the pin's probe uses. Triangles,
+  then `instructions:u` for the op alone (release, one pinned core, best of 3, the run minus a load-only run):
+
+  | quality | before acb342fe4c | main a3a679c6 | tip | pin 22ba5d37ce `mesh` |
+  |---|---|---|---|---|
+  | standard 0.01149 | 1994, 0.073G | 7150, 0.167G | 3010, 0.130G | 3422, 0.373G |
+  | fine 0.00287 | 7322, 0.446G | 846864, 191.3G | 11456, 0.650G | 13784, 1.794G |
+  | finest 0.001 | 22780, 1.810G | 531030, 25.08G | 31326, 2.317G | 45636, 8.221G |
+
+  With the chords from scx's `extent` (51.88), the tip lays 3454 / 12588 / 31326 and the proved plan 3492 / 12672 /
+  31526. The tip's counts sit between the old ones and the pin's, close to the proved plan's. Against the code before
+  `acb342fe4c` they are 1.4-1.6x the triangles at 1.3-1.8x the cost: each finer quality now takes the chord step's
+  rows, and shaping no longer has to split them. Every quality stays under the pin's cost. The PF3866 body lays 27702 /
+  81952 / 221830 (extent chords; 0.3 / 2.3 / 9.0 s release), every face meshed, no violation.
+- **Tests.**
+  - New `display_plan::export_qualities_lay_more_triangles_each_and_no_more_than_proved` (scx-tess): counts strictly
+    rise across the three qualities, none above the proved mesh.
+  - New `tess_corner_patches::the_finest_export_meshes_every_face` (scx-blend): the PF3866 body at the finest quality
+    meshes every face, closed, with no fold, under 500k triangles (main 2.2M).
+  - No test removed or re-expected. PF4069's tests pass unchanged.
+- sampled: none new (the display plan's existing Sample arms). retries: none. slow-downs: against the code before
+  `acb342fe4c`, 1.3-1.8x per export op on the cylinder (more rows, above); against main, 1.3x to 294x faster.
+  pin-shape: none. solidcore bugs: none.

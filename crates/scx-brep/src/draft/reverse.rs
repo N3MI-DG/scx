@@ -277,7 +277,7 @@ impl Draft {
                     let mut out = EdgeUse::new(u.edge, flip(u.sense), geom);
                     out.bound = match carried {
                         Carried::Exact => u.bound.clone(),
-                        Carried::Remade => remade_bound(u.bound.as_ref()),
+                        Carried::Remade | Carried::Rounded => remade_bound(u.bound.as_ref()),
                     };
                     uses.push(out);
                 }
