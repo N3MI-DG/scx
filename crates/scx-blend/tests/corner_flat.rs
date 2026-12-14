@@ -16,14 +16,15 @@
 )]
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
-use scx_brep::op::{Cx, Mm, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_boolean::{BooleanOp, boolean_with};
+use scx_brep::op::{Cx, MergeFaces, Mm, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{MassSpec, RelAccuracy, mass, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
@@ -568,4 +569,169 @@ fn a_round_whose_feet_pass_the_side_faces_answers_as_before() {
         }],
     );
     assert!(interacts(&got), "{got:?}");
+}
+
+/// `body` less everything past the plane through `o` with normal `n` (a slab 50 thick on the
+/// normal's side).
+fn cut_past(body: &Brep, o: Point3, n: Vec3) -> Brep {
+    let doc = Document::default();
+    let square = [
+        [-100.0, -100.0],
+        [100.0, -100.0],
+        [100.0, 100.0],
+        [-100.0, 100.0],
+    ];
+    let segs = (0..4)
+        .map(|i| {
+            let (a, b) = (square[i], square[(i + 1) % 4]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(o, n, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let slab = made::extrude(&region, &frame, Span::new(mm(0.0), mm(50.0)), &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean_with(
+        body,
+        &slab,
+        BooleanOp::Subtract,
+        MergeFaces::AcrossOperandEdges,
+        &mut cx,
+    )
+    .unwrap()
+    .body
+}
+
+#[test]
+fn a_corner_whose_ends_slope_is_rounded_as_its_pointed_twin() {
+    // row PF4057: the 10 x 10 x 5 block's corner cut back 0.1 or 0.3, its top cut by a plane
+    // falling away from the flat along both sides (and, once, its bottom too): the top's
+    // edges on the side faces run into the strip between the flat's edges and the round's
+    // feet. The round runs out through the end faces as the pointed twin's does: the same
+    // body as the sharp block cut alike with its corner rounded at the larger radius, Full
+    // clean, the flat reported gone, the record the trapezoid's area
+    let top = (Point3::new(10.0, 10.0, 4.0), Vec3::new(-0.15, -0.1, 1.0));
+    let bottom = (Point3::new(10.0, 10.0, 1.0), Vec3::new(-0.1, 0.2, -1.0));
+    let z_top = |x: f64, y: f64| 4.0 + 0.15 * (x - 10.0) + 0.1 * (y - 10.0);
+    for (c, [ra, rb], both) in [
+        (0.1, [1.0, 1.0], false),
+        (0.3, [1.0, 1.0], false),
+        (0.3, [1.0, 1.5], false),
+        (0.3, [1.0, 1.0], true),
+    ] {
+        let cut = |b: Brep| {
+            let b = cut_past(&b, top.0, top.1);
+            if both {
+                cut_past(&b, bottom.0, bottom.1)
+            } else {
+                b
+            }
+        };
+        let (body, [e1, e2]) = {
+            let body = cut(corner_body(c));
+            let mid = |x: f64, y: f64| Point3::new(x, y, z_top(x, y) / 2.0 + 0.5);
+            let e1 = edge_at(&body, mid(10.0, 10.0 - c));
+            let e2 = edge_at(&body, mid(10.0 - c, 10.0));
+            (body, [e1, e2])
+        };
+        let got = run(
+            &body,
+            &one_each(
+                [e1, e2],
+                [Size::Radius(mm(ra)), Size::Radius(mm(rb))],
+                Section::Circle,
+            ),
+        )
+        .unwrap();
+        sound(&got.done.body);
+        assert!(rounded(&got), "c {c} r {ra}/{rb}");
+        let twin = cut(prism(
+            &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            5.0,
+        ));
+        let k = edge_at(&twin, Point3::new(10.0, 10.0, 2.0));
+        let sharp = run(
+            &twin,
+            &[BlendAsk {
+                edges: vec![k],
+                size: Size::Radius(mm(ra.max(rb))),
+                section: Section::Circle,
+            }],
+        )
+        .unwrap();
+        close(vol(&got.done.body), vol(&sharp.done.body));
+        let removed = got.done.body.removed();
+        let [r] = removed else { panic!("{removed:?}") };
+        let flat = |z0: f64, z1: f64| z1 - z0;
+        let len = |x: f64, y: f64| {
+            let lo = if both {
+                1.0 - 0.1 * (x - 10.0) + 0.2 * (y - 10.0)
+            } else {
+                0.0
+            };
+            flat(lo, z_top(x, y))
+        };
+        close(
+            r.area,
+            c * 2.0_f64.sqrt() * (len(10.0, 10.0 - c) + len(10.0 - c, 10.0)) / 2.0,
+        );
+    }
+}
+
+/// The C-shaped plate of a spike under an arm: an arm 30 x 5 at `y` 25..30, joined at
+/// `x` 25..30 to the base `y` 0..`top - 6`, with a spike of apex angle `theta` rising from the
+/// base to a flat `w` wide at `y = top`, centred at `x` 12; 5 thick; the flat's two edges and
+/// the plate's section area.
+fn spike_plate(theta: f64, w: f64, top: f64) -> (Brep, [EdgeId; 2], f64) {
+    let t = scx_num::fmath::tan(theta / 2.0);
+    let half = |y: f64| w / 2.0 + (top - y) * t;
+    let foot = top - 6.0;
+    let poly = [
+        [0.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 30.0],
+        [0.0, 30.0],
+        [0.0, 25.0],
+        [25.0, 25.0],
+        [25.0, foot],
+        [12.0 + half(foot), foot],
+        [12.0 + w / 2.0, top],
+        [12.0 - w / 2.0, top],
+        [12.0 - half(foot), foot],
+        [0.0, foot],
+    ];
+    let area = (0..poly.len())
+        .map(|i| {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            a[0] * b[1] - a[1] * b[0]
+        })
+        .sum::<f64>()
+        / 2.0;
+    let body = prism(&poly, 5.0);
+    let e1 = edge_at(&body, Point3::new(12.0 + w / 2.0, top, 2.5));
+    let e2 = edge_at(&body, Point3::new(12.0 - w / 2.0, top, 2.5));
+    (body, [e1, e2], area)
+}
+
+#[test]
+fn a_corner_pointing_into_another_arm_answers_as_before() {
+    // row PF4058: a 45 degree spike's 0.7 flat, its virtual corner 0.845 past the flat. Under
+    // an arm 1.0 away the corner is clear: one round across it, the plate plus the sliver
+    // less 5 r² (cot(θ/2) - (π - θ)/2). Under an arm 0.3 away the corner lies inside the arm,
+    // so the flat's deletion cannot close it: the picks are answered as before (TooLarge,
+    // naming what fits), the flat not deleted first
+    let theta = 45.0_f64.to_radians();
+    let (body, [e1, e2], area) = spike_plate(theta, 0.7, 24.0);
+    let got = run(&body, &r1(vec![e1, e2])).unwrap();
+    sound(&got.done.body);
+    assert!(rounded(&got));
+    let depth = 0.35 / scx_num::fmath::tan(theta / 2.0);
+    let corner = 1.0 / scx_num::fmath::tan(theta / 2.0) - (core::f64::consts::PI - theta) / 2.0;
+    close(vol(&got.done.body), 5.0 * (area + 0.35 * depth - corner));
+    let (body, [e1, e2], _) = spike_plate(theta, 0.7, 24.7);
+    let got = run(&body, &r1(vec![e1, e2]));
+    assert!(matches!(got, Err(InsertError::TooLarge { .. })), "{got:?}");
 }
