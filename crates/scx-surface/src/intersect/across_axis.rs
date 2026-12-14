@@ -46,6 +46,14 @@
 //! the arc's angle measured on the curve's circle adds up to about one more centre gap, so
 //! the bound is not strict there (edge-review-1: within the tolerance in every probe).
 //!
+//! **A line along the axis** (a lone bend's cut, PF3544: the side past the axis, turned,
+//! meets the other side's edge on the axis). Every point of the line is on the axis, and
+//! every turned generator stands one distance from an axis point, so the line's meetings with
+//! the generator turned to the face's first `u` are its meetings with the face, overlaps
+//! included; they are read as above, in that one half. The net collapses to the pole there
+//! and cannot place a foot of an axis point (every `u` is one). Taken where the line's points
+//! at 0 and 1 lie within the rounding of the axis and the revolution has a pole.
+//!
 //! **Where it is taken.** Decided up front from the definitions: a revolution with a NURBS
 //! (or conic) generator in one half-plane with positive weights and a pole, and a NURBS
 //! curve with positive weights whose control points lie in a plane through the axis to the
@@ -96,6 +104,8 @@ pub(super) struct AcrossAxis<'a> {
     g: Vec3,
     /// The curve's plane's direction square to the axis.
     e: Vec3,
+    /// The curve is a line along the axis (PF3544): every half-plane holds it.
+    along: bool,
 }
 
 /// The part of `w` square to the unit `a`.
@@ -126,6 +136,9 @@ impl<'a> AcrossAxis<'a> {
         let Definition::Revolution(revolution) = q.definition() else {
             return None;
         };
+        if let Curve::Line(l) = c {
+            return Self::along_axis(c, l, revolution);
+        }
         // A circle is placed by its NURBS form over the whole turn: the same points.
         let form;
         let n: &NurbsCurve<3> = match c {
@@ -212,7 +225,50 @@ impl<'a> AcrossAxis<'a> {
             generator,
             g,
             e,
+            along: false,
         })
+    }
+
+    /// PF3544: a line along the axis of a revolution with a pole (a lone bend's side past
+    /// its axis turned, its cut along the axis the other side's edge). Every point of the
+    /// line is on the axis, so its distance from the surface is its distance from the
+    /// generator turned to any `u` (all turned generators stand at one distance from an
+    /// axis point): the line's meetings with the generator turned to the face's first `u`
+    /// are its meetings with the face, overlaps included (a shallow lens's generator
+    /// within the tolerance of the axis about each pole). The net collapses to the pole
+    /// there and its search cannot place a foot of an axis point (every `u` is one). Taken
+    /// where the line's points at 0 and 1 (an edge's span, as the boolean's edges are
+    /// stored) are within the rounding of the axis.
+    fn along_axis(c: &'a Curve, l: &scx_curve::Line, revolution: &'a Revolution) -> Option<Self> {
+        if revolution.poles().is_empty() {
+            return None;
+        }
+        let generator = revolution.generator_nurbs()?;
+        if !positive(generator.weights()) {
+            return None;
+        }
+        let (a, o) = (revolution.axis().as_vec(), revolution.origin());
+        let ends = [l.point(0.0), l.point(1.0)];
+        let size = generator
+            .points()
+            .iter()
+            .map(|&p| Point3::from_array(p))
+            .chain(ends)
+            .map(|p| (p - o).length())
+            .fold(0.0, f64::max)
+            + (o - Point3::ORIGIN).length();
+        let slack = rounding(size);
+        let g = revolution.half_plane(&generator, slack)?;
+        ends.iter()
+            .all(|&p| radial(p - o, a).length() <= slack)
+            .then_some(Self {
+                curve: c,
+                revolution,
+                generator,
+                g,
+                e: g,
+                along: true,
+            })
     }
 
     /// Every place where the curve over `ce` meets the face over `se`, within `res.zone()`,
@@ -237,10 +293,20 @@ impl<'a> AcrossAxis<'a> {
         let undecided = SurfaceError::Undecided { t: ce.mid() };
         let ue = se.x_interval();
         let mut hits: Vec<CurveSurfaceHit> = Vec::new();
-        for (e, own) in [(self.e, true), (-self.e, false)] {
+        let halves: &[(Vec3, bool)] = if self.along {
+            &[(self.e, true)]
+        } else {
+            &[(self.e, true), (-self.e, false)]
+        };
+        for &(e, own) in halves {
             // The generator turned into `e`'s half; its `u` in the face's, else (`inside`
-            // false) the face's first `u`, where the axis points it shares are placed.
-            let turn = self.revolution.turn_to(self.g, e);
+            // false) the face's first `u`, where the axis points it shares are placed. A line
+            // along the axis takes the face's first `u`, inside.
+            let turn = if self.along {
+                ue.min()
+            } else {
+                self.revolution.turn_to(self.g, e)
+            };
             let (u, inside) = match Revolution::turn_within(turn, ue) {
                 Some(u) => (u, true),
                 None => (ue.min(), false),
@@ -316,7 +382,9 @@ impl<'a> AcrossAxis<'a> {
                             continue;
                         }
                         let end = t == ce.min() || t == ce.max();
-                        let contact = if axis && !end {
+                        // a line along the axis does not pass from the turned generator to
+                        // its mirror there: its tangents decide (PF3544 review)
+                        let contact = if axis && !end && !self.along {
                             Contact::Tangent
                         } else {
                             self.contact(&turned, t, v)

@@ -119340,6 +119340,130 @@ The two far cases cost what main does within 0.15% (the reading is tried only at
 - retries: none. slow-downs: far R100 r5 e 1e-9 +0.12%, far R2 r1 e 1e-7 +0.14%, plain R2 r1 e -5e-6 +0.0039% over main (measured, all under 0.5%); none else. sampled: none. pin-shape: none. solidcore bugs: none new.
 - Other checks: difftest `t_rig::rig_corpus_progress` passes (SCCACHE_RECACHE once); scx-check `loops::` 11 tests, scx-make `sweep::` 136 pass; clippy scx-check scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
 
+
+## PF3544 as built (12-14, area-bend-past-1): a circle past a lone bend's axis, every bend angle
+
+**The row.** A unit circle past a lone bend's axis by just over the zone (`1.2e-5`, `1.4e-5`) refused at a quarter and three quarters (`CornerJoin(SsiPair{Procedural, Procedural} Unresolved)` on the axis). It built only at 0.3. The bar is that every bend angle builds Full clean, with the self-overlap near the axis counted once.
+
+**Changes.**
+- scx-ssi `analytic/axis_touch.rs`: `at_poles` (was `apart`) now also takes walls one inside the other, where the turns overlap round the axis: a lens past the axis inside the near side's spindle. It halves both generators in `(rho, h)` about the axis, with the apart-angle bound only where the turns are apart, and claims a shared pole for pairs within the tolerance of each other inside a band of 8 tolerances about it (`POLE_BAND`, documented). A pair at no pole is the general intersector's, as before: a crossing off the axis, a shallow lens whose walls hug the axis along a stretch, the halving run out, or more than `MOST_PAIRS` pairs.
+- scx-ssi `analytic/meridian_plane.rs`: the half-plane's direction is read off the farthest control point, so it is known only to the rounding over that point's reach. A turn past the face's end by that angle is the end's, which fixes the turned-frame half turn of a shallow lens.
+- scx-surface `intersect/across_axis.rs`: a line along a revolution's axis (the side past the axis meeting the other side's edge on the axis) is read against the generator turned to the face's first `u`, since every turned generator stands one distance from an axis point. The surface net could not place feet of axis points and joined two pole stretches into a false whole-chord overlap (imprint `Jumps`/`OffSurface`).
+- scx-make `sweep/bent.rs`: past a half turn, where the near side mirrored covers the side past the axis (`covered`), that side is turned over its last `2 pi - turn` only, its wedge `[turn - pi, pi]`. Over the first and last `turn - pi` it lies inside the near side. It is gone where that wedge's ball is under the zone (`Fin::of` at `2 pi - turn`), else standing with its caps inside the near side's. Turned whole, it refused near a whole turn (`Refusal::Turn`) and met the near side at the lens's poles.
+
+**Truth.** The true volume is Pappus' signed volume, plus the lens moment `M` over the turn, plus `M` again over the turn the lens sweeps outside the near side's: `angle` up to a half turn, `2 pi - angle` past one. `M` is now in closed form (`2/3 s^3 + c^2 s - c acos c`). The old midpoint rule was `1.2e-9` short at `e = 0.1`. The pin's volumes at `e = 0.1` (a half turn, 1.5 pi, 5.5) agree with this truth to `1e-15`. The old `past_axis_truth` used `(angle + pi) M` past a half turn and is now `2 pi M`. It was under the bound wherever it was asserted before, because main refused those cases.
+
+**Census** (probe: 12 offsets `1.05e-5 .. 0.1` x 29 bends (0.05 to `2 pi - 0.05` in 24 steps, plus a quarter, a half, three quarters and 0.3) x the four frames of `four_frames`, 1392 rows; main a8c5856f4f vs tip). Full clean, testkit clean, volume within bound plus mass error of the truth:
+
+| frame | main | tip |
+|---|---|---|
+| plain | 93 | 341 |
+| turned | 93 | 174 |
+| far | 93 | 234 |
+| turned far | 93 | 220 |
+
+Nothing built Full clean on main is anything else on the tip, and no warning is lost. 52 rows (`e = 0.1` past a half turn, 13 bends per frame) are Full clean on both, but now carry two `Sampled { owed: NurbsEdgeFoot }` warnings (the wedge's joins).
+
+Left over on the tip (all refused on main):
+- plain: 6 `Nurbs { site: Imprint }` (`e` 1.05e-5 at 2.37, 2.63, 3.66, 3.91 and 1.2e-5 at 2.37, 3.91: the borderline where the generator is within the tolerance of the plane's other half), and 1 `EdgeFoot` (3e-4 at 6.23);
+- turned frames: Full undecided `RadialOrder { why: Exhausted }` (336 rows, `e` 1.4e-5 to 3e-4), `LoopsCross` on the half turn's spindle meridians (PF3541, 6 rows), `SsiRefused` (4 rows), `SsiPair { Plane, Procedural }` refusals (55 rows, mostly a quarter to a half turn at `e` up to 5e-5), `Imprint` (11), `EdgeFoot` (3) and `UndecidedSpan` (1).
+
+The pin refuses up to `1.4e-5` ("SMLib's result is not a closed solid") and builds `1e-3` and `0.1`. t_rig `SCX_RIG_ONLY=sweep` passes.
+
+**Costs** (op only, instructions:u, best of 3, one pinned core, debug assertions off; pin 22ba5d37ce release probe, atom + core summed):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| 0.3, past by 1.2e-5 (lens gone) | 8364594 | 8365310 | 1767637399 (refused) |
+| a quarter, 1.4e-5 | 745461202 (refused) | 126727506 | 465944902 (refused) |
+| three quarters, 1.4e-5 | 1458426712 (refused) | 180323285 | 2045570291 (refused) |
+| three quarters, 1e-3 | 952449812 (refused) | 184007723 | 493421179 |
+| a half turn, 0.1 | 287553743 | 264824343 | 350528625 |
+
+**Tests.**
+- New: `sweep::a_circle_past_a_lone_bends_axis_sweeps_its_lens_once_at_every_bend` (plain, `1.4e-5 .. 0.1`, 16 bends); `..._in_any_frame` (three other frames, `1e-3`, `0.1`); `axis_touch::the_two_walls_of_a_lens_across_the_axis_touch_only_at_its_two_poles`; `axis_touch::lenses_crossing_off_the_axis_are_not_taken`; `across_axis::a_line_along_the_axis_meets_the_cone_at_its_apex`.
+- Re-expected on purpose:
+  - `a_circle_past_a_lone_bends_axis_by_the_zone_sweeps_its_lens_once`: a quarter and three quarters are now built, Full clean with the true volume.
+  - `a_circle_past_a_lone_bend_s_axis_either_side_of_the_zone`: the turned frame accepts budget-exhausted radial orders and PF3541's meridians as undecided (`assert_full_but_radial_exhausted`), and the measure may fall back from `1e-13` (R100 r5 past by 2e-5, `StepControl`).
+  - `turns_that_overlap_round_the_axis_are_not_taken` is renamed `walls_on_one_another_where_the_turns_overlap_are_not_taken` (same case).
+- No test removed. No pin test to port: the pin has none for this sweep.
+
+retries: none. slow-downs: one planar difference per side past the axis past a half turn (`covered`). at_poles reads at most 143 pairs on the census (cap 3,392). The table shows the built cases cheaper than main's refusals and under the pin. sampled: none added in code; the wedge route reaches the existing `NurbsEdgeFoot` sampled site (warned) on 52 rows main built certified. solidcore bugs: none new (the pin refuses the small offsets, and its volumes are right where it builds). pin-shape: none.
+
+Found on the way: PF4225 (scx-surface `nurbs_hits` `Search::at_pole` clamps a loose reach stretch to `ts`, so two pole stretches join into a false overlap). It is not needed now, since the along-axis route takes these lines.
+
+## PF3544 fix round (12-14, area-bend-past-1): the far side past a half turn turns whole
+
+Review of PF3544 (bend-past-review-1) found three things.
+- **F1.** Every case main built certified past a half turn came out Sampled (two `NurbsEdgeFoot` feet from the wedge route).
+- **F2.** The pole band of `axis_touch` could take a crossing of the meridians for the touch.
+- **F3.** `across_axis` labelled a line along the axis that meets a cone's apex `Tangent`.
+
+As fixed:
+- **F1.** The side past a lone bend's axis is turned whole past a half turn. This is main's route and the pin's. It is turned as the wedge it adds only where it stands within the zone of one of the near side's caps. That is decided up front from its box (`thin_at_a_cap`), when either:
+  - the `turn - pi` sliver by the slab is within the zone (just past a half turn, where the union left it undecided); or
+  - the wedge of `2 pi - turn` is gone by `Fin::thin` (near a whole turn, which covers `Refusal::Turn`).
+
+  A half turn exactly is whole: its caps lie on the near side's. `Fin::rounding` and `Fin::thin` are split out of `Fin::of` for the shared bound.
+- **F2.** `axis_touch` keeps the `rho` order of the pairs it drops as apart, inside the pole band and outside it. Orders that disagree are a crossing of the meridians in the band, and go to the general intersector (`None`).
+- **F3.** The along-axis route takes its contact from `self.contact` (`Crossing`).
+
+**Grids.**
+- Reviewer's 480 grid (sizes 2:1, 100:5, 3:0.1; four frames; `e` 1.2e-5 to 0.5r; past a half turn), against main:
+  - C->C 192: every case main built certified is certified, with no sampled warning;
+  - R->C 189, R->S 44, R->U 28, R->R 25;
+  - R->B 2: `MASSERR` on 100:5 plain at `e` 1.2e-5, 3.15 and 3.5. Main refused these; the old tip was the same.
+- 1392-row census (sizes 2:1, 12 `e` from 1.05e-5 to 0.1, 29 bends, four frames; 1344 rows shared with main's logs), against main:
+  - C->C 248, R->C 622, R->S 67, R->U 291, R->R 112;
+  - C->S 4 is the half turn exactly at 0.1. Main's logs give a warning count only: main warns twice there and at no other bend, and the cost probe shows main's two warnings on that case. These are the existing `NurbsEdgeFoot` feet on caps lying on one another. Nothing else is worse than main.
+- Against the old tip on the census: S->C 288 and U->C 3. 55 rows are worse, all of them refused by main:
+  - 47 U->R and 3 S->R are `SsiPair { Plane, Procedural }` refusals in the turned frames at `e` up to 5e-5. The whole turn meets main's own refusal there; the wedge did not.
+  - 5 S->U (`RadialOrder` exhausted, turned frame, `e` 2e-4 and 3e-4).
+
+  These cannot be told from the box before the turn. A try-then-fallback would be a retry, so they stay with the 55-row residual class of PF3544.
+
+**PF4229 (coordinator ruling).** Rows that now build where main refused, with an undecided Full check, carry their findings on the caller's check: `scx_check::check(.., Scope::Full).undecided` lists `Undecided::RadialOrder { why: Exhausted }`. There are 291 such census rows. Ops do not self-check, so nothing is put on the body's warnings.
+
+**Costs** (op only, instructions:u, best of 3, one pinned core, debug assertions off; pin 22ba5d37ce release probe, plain frame, on the same case):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| a half turn, 0.1 | 210333895 | 189399967 | 350529173 |
+| 4.0, 0.1 | 377770773 | 347864525 | 507982281 |
+| three quarters, 0.1, turned frame | 595416554 | 475608321 | 372407050 (plain) |
+| pi + 0.01, 1e-3 | 680110839 (refused) | 157630503 | 889199704 |
+| 2 pi - 0.01, 1e-3 | 9763447 (refused) | 11296988 (wedge gone) | 937252376 (refused) |
+
+**Tests.**
+- New: `sweep::a_far_side_past_a_half_turn_turns_whole_unless_it_stands_within_the_zone_of_a_cap` and `axis_touch::a_meridian_crossing_the_other_inside_the_pole_band_is_not_taken` (the reviewer's kinked meridian).
+- `across_axis::a_line_along_the_axis_meets_the_cone_at_its_apex` now asserts `Crossing`.
+- No test removed.
+
+retries: none (the route is chosen up front). slow-downs: `thin_at_a_cap` reads the box of the cut (one pass over its pieces) for each lone side past the axis past a half turn. `covered` now runs only where that holds. The `axis_touch` order guard is two flags per dropped pair. sampled: none added; the wedge route keeps the existing `NurbsEdgeFoot` site, now reached only near a cap's zone. solidcore bugs: none new. pin-shape: none.
+
+## PF3544 fix round 2 (12-14, area-bend-past-1): the two bad-mass reads, the half turn's warnings
+
+Review of the PF3544 fix round left two questions.
+- **The two R->B rows** (100:5, plain frame, past by 1.2e-5, bends `pi + 0.01` and 3.5; main refused both, `SsiPair` unresolved at the axis). The bodies are true. Each side past the axis stands within the zone of the near side's start cap, so it turns as the wedge it adds (`thin_at_a_cap`, two `NurbsEdgeFoot` feet, warned). Full clean, testkit clean, 4 faces. Volume `1237.624570647065` and `1374.443487273255` against the truth `1237.624570647073` and `1374.443487273263`: 8e-12 off.
+  - The grid's `MASSERR` was the measure, not the body. `scx_mass::mass` gives up (`MassDefect::StepControl`) on the wedge's face at 1e-10 relative and tighter, in the plain frame only. The other three frames measure at 1e-10 or tighter. It meets 1e-9 (error 9.5e-9 and 2.1e-8). The grid's ladder stopped at 1e-10.
+  - The pin builds both (5 faces), `volume_at(1e-10)` `1237.6245706470602` and `1374.4434872732504`.
+  - The measure's limit there is a parity gap of scx-mass, outside this row (suggested row below).
+- **The 4 half-turn rows at 0.1** (2:1, `e` 0.1, a half turn exactly, four frames; census C->S). Main and the tip give the same body: the same faces and edges by kind, the same volume to the last digit. They give the same two warnings: `Sampled { owed: NurbsEdgeFoot }` on edges 5 and 6, in every frame. The census read main as C only because main's logs kept a warning count, not the kinds. The tip adds no sampled warning there.
+
+**Grid** (the reviewer's 480: sizes 2:1, 100:5, 3:0.1; four frames; `e` 1.2e-5, 1e-4, 1e-3, 0.1r, 0.5r; 8 bends past a half turn). Main is 78889433f1. Both sides are measured against one closed-form truth: main's test helper `lens_moment` is a midpoint sum about 1e-9 off, so the grid carries its own. Where the measure's ladder stops at 1e-10, the row is measured again at 1e-9.
+- C->C 192, R->C 189, R->S 46 (the two rows above among them), R->U 28, R->R 25;
+- no R->B, nothing worse than main.
+
+**Costs** (op only, instructions:u, best of 3, one pinned core, debug assertions off; the pin is a 22ba5d37ce release probe, plain frame):
+
+| case | main (refused) | tip (built) | pin (built) |
+|---|---|---|---|
+| 100:5, 1.2e-5, `pi + 0.01` | 1061904384 | 220216057 | 3434556571 |
+| 100:5, 1.2e-5, 3.5 | 1148341952 | 259219146 | 3424555499 |
+
+**Tests.** New: `sweep::a_large_bends_far_side_just_past_a_half_turn_by_just_over_the_zone_is_true`. It covers both bends in all four frames: Full, testkit clean, warned per record, nothing removed, and the true volume, with the measure's ladder going on to 1e-9. It takes about 26 s in the test profile. No test removed.
+
+retries: none. slow-downs: none (test only). sampled: none new (the wedge's existing `NurbsEdgeFoot` site). solidcore bugs: none. pin-shape: none.
 ## PF3797 as built (12-06, area-torus-slit-1): a torus touching a plane or cylinder along a circle
 
 Row `PF3797`. A torus lying on a slab (R 20, r 5, touching along its lower parallel) and a torus
