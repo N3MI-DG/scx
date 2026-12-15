@@ -4159,6 +4159,16 @@ fn run<R: Reach>(
         .filter(|(_, j)| j.is_none())
         .map(|((t, side), _)| spine.jet::<0>(t, side).point)
         .collect();
+    // the open ends a run-on may keep something past (row PF1955): not one cut square by its
+    // end faces ([`square_end`])
+    let run_on_ends: Vec<Point3> = [(ta, Approach::Above), (tb, Approach::Below)]
+        .into_iter()
+        .zip(joins)
+        .filter(|(_, j)| j.is_none())
+        .map(|((t, side), _)| spine.jet::<1>(t, side))
+        .filter(|jet| !square_end(body, e, jet.point, jet.d[0], reach + d_hi, tol))
+        .map(|jet| jet.point)
+        .collect();
     let mut unrolled = [None; 2];
     // unrolled for its period alone, not a seam the rails must cross (row PF1602)
     let mut by_period = [false; 2];
@@ -4261,10 +4271,25 @@ fn run<R: Reach>(
         // `surface::offset_surface::extend_toward`); its own polynomial carried on can curl
         // (a cubic wall's rail past its end vertex never reached the end face). Only the
         // pin's analytic kinds continue as themselves (`extends_as_itself`), which scx holds
-        // as their own surfaces, not NURBS; a periodic direction is not extended. One domain
-        // each way: past it the ruled span's own polynomial is the same lines carried on.
-        if own && let Surface::Nurbs(n) = &surface {
-            surface = Surface::Nurbs(Arc::new(ruled_past(n, *face_id)?));
+        // as their own surfaces, not NURBS; a periodic direction is not extended. Only the
+        // sides the run-on past an open end reaches ([`ruled_past`]), one domain each: past
+        // it the ruled span's own polynomial is the same lines carried on. A reading that
+        // stops at its first station ([`Reach::SOLVED`]) runs past nothing. A net the plan
+        // reads as a quadric stands for that quadric (below), which the pin continues as
+        // itself (`extend_as_itself`), as the net's own conic pieces carried on are.
+        if own
+            && !R::SOLVED
+            && rims.analytic(*face_id).is_none()
+            && let Surface::Nurbs(n) = &surface
+            && let Some(x) = ruled_past(
+                n,
+                *face_id,
+                edge_side(body, *face_id, e),
+                &run_on_ends,
+                reach + d_hi,
+            )?
+        {
+            surface = Surface::Nurbs(Arc::new(x));
             if let Some(r) = ruled.get_mut(k) {
                 *r = true;
             }
@@ -5279,29 +5304,56 @@ fn centre_over_piece<'b>(
 }
 
 /// Row `PF1955`: the NURBS support `n` (of `face`) continued by one domain past each side
-/// that is neither periodic nor closed (its end iso curves one curve, [`scx_nurbs_surface::closure::closed_exactly`]:
-/// a closed loft's seam has no side to run past; the trace crosses it), by the ruled tangent
-/// extension (the pin's G1R,
+/// the trace runs past, by the ruled tangent extension (the pin's G1R,
 /// [`scx_nurbs_surface::SideContinuity::Ruled`]). The ruled span is built C1 across the old
 /// side, so the pin's removal of one copy of the old boundary knot changes the surface only
-/// within [`scx_nurbs_surface::EXTEND_REMOVAL`], certified.
+/// within [`scx_nurbs_surface::EXTEND_REMOVAL`], certified. `None` where no side is run past:
+/// the face's own surface, as given.
+///
+/// The pin extends an offset's base lazily, when a station is first evaluated outside its
+/// domain (`surface::offset_surface::extend_from_base`); scx decides the sides before the
+/// march. A side is run past where it is neither periodic nor closed (its end iso curves one
+/// curve, [`scx_nurbs_surface::closure::closed_exactly`]: a closed loft's seam has no side to
+/// run past; the trace crosses it), of degree above 1 along its axis (of degree 1 the end
+/// piece carried on is already its ruled tangent extension, the same lines: an extrusion's
+/// or a two-section loft's straight direction) and the run-on past an open end of the edge (the pin's
+/// WR-609 reach, `far`) may reach it ([`reaches_side`]), unless it is the edge's own side
+/// (`edge`, [`edge_side`]): the rails lie on the face beside the edge, never past it. A rail that stays on its face meets
+/// no ruled span, and its support keeps its own pieces (no knot line on the old side).
 ///
 /// # Errors
 ///
 /// [`TraceError::Extended`] where the extension is refused (a knot insertion or removal, or a
 /// net with a weight that is not positive).
-fn ruled_past(n: &NurbsSurface<3>, face: FaceId) -> Result<NurbsSurface<3>, TraceError> {
+fn ruled_past(
+    n: &NurbsSurface<3>,
+    face: FaceId,
+    edge: Option<(usize, f64)>,
+    ends: &[Point3],
+    far: f64,
+) -> Result<Option<NurbsSurface<3>>, TraceError> {
     let d = n.domain();
     let size = d.size();
-    let grow = |axis: ParamAxis, l: f64| {
-        if scx_nurbs_surface::closure::closed_exactly(n, axis).is_some() {
-            0.0
-        } else {
-            l
-        }
+    let (lo, hi) = (d.min(), d.max());
+    // whether the side of `axis` at `at` grows: not closed, and an open end's run-on reaches it
+    let grows = |axis: ParamAxis, at: f64| {
+        let i = usize::from(axis == ParamAxis::V);
+        edge != Some((i, at))
+            && n.degree(axis) > 1
+            && scx_nurbs_surface::closure::closed_exactly(n, axis).is_none()
+            && reaches_side(n, axis, at, ends, far)
     };
-    let by = Vec2::new(grow(ParamAxis::U, size.x), grow(ParamAxis::V, size.y));
-    let to = d.expanded_vec(by).unwrap_or(d);
+    let corner = |axis: ParamAxis, at: f64, by: f64| if grows(axis, at) { at + by } else { at };
+    let (ulo, uhi, vlo, vhi) = (
+        corner(ParamAxis::U, lo.x, -size.x),
+        corner(ParamAxis::U, hi.x, size.x),
+        corner(ParamAxis::V, lo.y, -size.y),
+        corner(ParamAxis::V, hi.y, size.y),
+    );
+    if ulo == lo.x && uhi == hi.x && vlo == lo.y && vhi == hi.y {
+        return Ok(None);
+    }
+    let to = Extent2d::from_corners(Point2::new(ulo, vlo), Point2::new(uhi, vhi)).unwrap_or(d);
     let mut x = n
         .extended_over(to, scx_nurbs_surface::SideContinuity::Ruled)
         .map_err(|cause| TraceError::Extended { face, cause })?;
@@ -5314,7 +5366,90 @@ fn ruled_past(n: &NurbsSurface<3>, face: FaceId) -> Result<NurbsSurface<3>, Trac
             x = p;
         }
     }
-    Ok(x)
+    Ok(Some(x))
+}
+
+/// The side of `face`'s parameters that edge `e` runs along: the iso line `(axis, value)`
+/// its pcurve on the face is exactly (0 for `u`, 1 for `v`); `None` where it is none or has
+/// two uses there (a seam).
+fn edge_side(body: &Brep, face: FaceId, e: EdgeId) -> Option<(usize, f64)> {
+    let mut found = None;
+    for lp in body.face(face)?.loops() {
+        for u in lp.uses().filter(|u| u.edge().id() == e) {
+            if found.is_some() {
+                return None;
+            }
+            let scx_brep::UseGeom::Pcurve { curve, .. } = u.geom() else {
+                return None;
+            };
+            found = Some(crate::leave::iso::iso_of(curve)?);
+        }
+    }
+    found
+}
+
+/// Whether an open end of `ends` lies within `far` of the hull of `n`'s iso curve at `at`
+/// along `axis`: the run-on past that end may reach the side ([`runs_to_end`]'s reading).
+fn reaches_side(n: &NurbsSurface<3>, axis: ParamAxis, at: f64, ends: &[Point3], far: f64) -> bool {
+    if ends.is_empty() {
+        return false;
+    }
+    let Some(hull) = n
+        .iso(axis, at)
+        .ok()
+        .and_then(|c| Extent3d::hull(c.points().iter().map(|&[x, y, z]| Point3::new(x, y, z))))
+    else {
+        return true;
+    };
+    ends.iter()
+        .any(|&p| Extent3d::spanning(p, p).is_none_or(|b| !(hull.min_distance(&b) > far)))
+}
+
+/// Whether edge `e`'s open end at `p` (the spine's tangent there `d`) is cut square: every face
+/// at the end's vertex other than `e`'s own is a plane square to `d`, to `tol` across the
+/// run-on's reach `far` (its normal's tilt from `d` times `far` within `tol`), and there is
+/// one. The round then ends on the end's own section, and nothing past it is kept: the faces
+/// beside the edge are not run past (row PF1955; a wave's crest between square end walls).
+fn square_end(body: &Brep, e: EdgeId, p: Point3, d: Vec3, far: f64, tol: f64) -> bool {
+    let (Some(z), Some(edge)) = (d.normalized(), body.edge(e)) else {
+        return false;
+    };
+    let gap = |v: VertexId| {
+        body.vertex(v)
+            .map_or(f64::INFINITY, |x| (x.point() - p).length())
+    };
+    let Some(v) = edge
+        .ends()
+        .into_iter()
+        .min_by(|a, b| gap(*a).total_cmp(&gap(*b)))
+    else {
+        return false;
+    };
+    let mut any = false;
+    for f in body.faces() {
+        let uses: Vec<EdgeId> = f
+            .loops()
+            .flat_map(|lp| lp.uses().map(|u| u.record().edge).collect::<Vec<_>>())
+            .collect();
+        if uses.contains(&e) {
+            continue;
+        }
+        let meets = uses
+            .iter()
+            .any(|&x| body.edge(x).is_some_and(|x| x.ends().contains(&v)));
+        if !meets {
+            continue;
+        }
+        let Surface::Plane(pl) = f.surface() else {
+            return false;
+        };
+        let n = Vec3::from(pl.normal(Point2::ORIGIN));
+        if !(n.cross(z.as_vec()).length() * far <= tol) {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 /// Row `PF1724`: whether the edge's own stations' planes may fold over the run `[a, b]` (the

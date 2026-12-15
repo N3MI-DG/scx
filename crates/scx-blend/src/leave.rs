@@ -75,7 +75,7 @@ use crate::chain::{accuracy, curve_of};
 use crate::{Run, TraceEnd, TraceError};
 
 mod fence;
-mod iso;
+pub(crate) mod iso;
 mod patch;
 mod sampled;
 mod seam;
