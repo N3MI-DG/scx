@@ -156,10 +156,29 @@ pub(super) fn certified(
     b: &NurbsSurface<3>,
     be: &Extent2d,
 ) -> Option<Vec<Overlap>> {
-    if !ae.is_contained_by(&a.domain(), 0.0) || !be.is_contained_by(&b.domain(), 0.0) {
+    if !reads(a, ae, b, be) {
         return None;
     }
-    let cert = coincide::full(a, b, false)?;
+    region(&coincide::full(a, b, false)?, ae, be)
+}
+
+/// Whether [`certified`] reads `a` over `ae` and `b` over `be`: each extent within its net's
+/// domain.
+pub(super) fn reads(
+    a: &NurbsSurface<3>,
+    ae: &Extent2d,
+    b: &NurbsSurface<3>,
+    be: &Extent2d,
+) -> bool {
+    ae.is_contained_by(&a.domain(), 0.0) && be.is_contained_by(&b.domain(), 0.0)
+}
+
+/// [`certified`]'s overlap from the certificate `cert`.
+pub(super) fn region(
+    cert: &coincide::Coincidence,
+    ae: &Extent2d,
+    be: &Extent2d,
+) -> Option<Vec<Overlap>> {
     let map = cert.map;
     let [u0, u1, v0, v1] = cert.overlap;
     let (p, q) = (
