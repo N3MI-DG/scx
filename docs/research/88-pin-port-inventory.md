@@ -126968,6 +126968,15 @@ The two edges 57 and 58 in the tip cost 57 M instructions each (pin 22ba5d37ce `
 | 20780 | 0.082G | 0.082G | 0.082G | 0.082G | 0.504G |
 
   1391 under Sample is 0.93x the pin.
+- **793 (task 2).** `pin-cost.sh` on `793#13` removes only call 13's pin row, so its pin figure
+  is one call (2.70G) while scx's runs both calls of the case (5.79G under Sample): the 2.14x
+  is one pin call against two scx calls. With both rows removed the pin's two calls cost 5.22G
+  (call 6 2.55G, call 13 2.70G; recorded 0.31G), so scx under Sample is 1.11x the pin on the
+  case, and Prove (19.03G) 3.65x. Both kernels spend most of it in the result's volume and
+  area (scx about 68% in `scx_mass`, `KnotVector::span_of` under `Curve2` points of the
+  fitted pcurves the largest self cost; the pin about 70% in `mass::integrator`'s
+  `kronrod15_integrate` over `OdeIsoCurveLength`), so no single boolean step of the pin
+  explains a gap, and none is ported.
 - retries: none new (a sampled "no" runs the Prove path's existing steps). slow-downs: none
   measured; the added work is one sampled gap check per piece along an edge under Sample.
   sampled: `crates/scx-boolean/src/faceface.rs` `runs_along`, `EdgeCoincidenceSampled`, arms
