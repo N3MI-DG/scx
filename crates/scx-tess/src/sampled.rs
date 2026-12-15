@@ -23,12 +23,13 @@
 //! inside it as for a proved bound ([`crate::curved`]). The surface between those points is
 //! not looked at: the error owed is [`Owed::SampledDisplayMesh`].
 
+use core::convert::Infallible;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use scx_brep::Brep;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Owed, Proofs};
+use scx_num::cert::{Licence, Owed, Proofs, Unproved};
 use scx_num::fmath::hypot;
 use scx_num::jet::SurfaceJet;
 use scx_num::units::Length;
@@ -37,7 +38,7 @@ use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Surface, SurfaceJets};
-use scx_tess_model::{EdgePolyline, FaceIndex};
+use scx_tess_model::{EdgePolyline, FaceIndex, RefineCap};
 
 use crate::cap::to_segment;
 use crate::curved::{Corners, middle};
@@ -555,10 +556,12 @@ impl<'a> Reads<'a> {
         let mut out = vec![a0];
         let mut stack: Vec<(f64, f64, u32)> = vec![(a0, a1, 0)];
         while let Some((a, b, depth)) = stack.pop() {
-            if depth >= DIVIDE_DEPTH
-                || out.len() + stack.len() >= MAX_LINES
-                || self.fine(a, b, lines)
-            {
+            if out.len() + stack.len() >= MAX_LINES {
+                // perf: a direction asking more than `MAX_LINES` is divided again, level by
+                // level, its reads kept.
+                return self.levels((a0, a1), lines);
+            }
+            if depth >= DIVIDE_DEPTH || self.fine(a, b, lines) {
                 out.push(b);
             } else {
                 let m = 0.5 * (a + b);
@@ -567,6 +570,62 @@ impl<'a> Reads<'a> {
             }
         }
         out
+    }
+
+    /// [`Reads::divide`] for a direction that asks more than [`MAX_LINES`] lines: every
+    /// interval failing is halved a level at a time, and at the level that would pass
+    /// `MAX_LINES` the room left goes to failing intervals evenly spaced over the range. Depth
+    /// first, the pin's division (`mesher::uv::split`) gives the cap's lines to the range's
+    /// start and keeps the rest as one interval: half of a twenty-turn helical pipe's wall
+    /// with no line across it, triangles across it a centimetre off the surface (PF4324;
+    /// docs/12 `divide-cap-starves-the-range-end`).
+    fn levels(&mut self, (a0, a1): (f64, f64), lines: &Lines) -> Vec<f64> {
+        // Each line, and whether the interval it starts holds.
+        let mut out: Vec<(f64, bool)> = vec![(a0, false), (a1, true)];
+        for _ in 0..DIVIDE_DEPTH {
+            let mut split = Vec::new();
+            for i in 0..out.len().saturating_sub(1) {
+                if let (Some(&(a, false)), Some(&(b, _))) = (out.get(i), out.get(i + 1)) {
+                    if self.fine(a, b, lines) {
+                        if let Some(l) = out.get_mut(i) {
+                            l.1 = true;
+                        }
+                    } else {
+                        split.push(i);
+                    }
+                }
+            }
+            if split.is_empty() {
+                break;
+            }
+            let room = MAX_LINES.saturating_sub(out.len());
+            let take: Vec<usize> = if split.len() <= room {
+                split
+            } else {
+                (0..room)
+                    .filter_map(|k| split.get(k * split.len() / room.max(1)).copied())
+                    .collect()
+            };
+            if take.is_empty() {
+                break;
+            }
+            let mut next = Vec::with_capacity(out.len() + take.len());
+            let mut t = take.iter().peekable();
+            for (i, &l) in out.iter().enumerate() {
+                next.push(l);
+                if t.peek() == Some(&&i)
+                    && let Some(&(b, _)) = out.get(i + 1)
+                {
+                    t.next();
+                    next.push((0.5 * (l.0 + b), false));
+                }
+            }
+            out = next;
+            if out.len() >= MAX_LINES {
+                break;
+            }
+        }
+        out.into_iter().map(|l| l.0).collect()
     }
 
     /// The length of each interval between neighbouring `lines`: the mean of its chords in
@@ -588,12 +647,14 @@ impl<'a> Reads<'a> {
 
 /// Keeps at most [`MAX_GRID`] crossings of `us` and `vs` (ends included) by taking evenly
 /// spaced lines of each, the ends kept, the longer direction giving up what rounding leaves
-/// over (the pin's `mesher::grid::thin`).
-pub(crate) fn thin(us: &mut Vec<f64>, vs: &mut Vec<f64>) {
+/// over (the pin's `mesher::grid::thin`). The bound, where it thinned (the pin's
+/// `mesher::division::Division::thin`, its `Cap::GridThinned`).
+pub(crate) fn thin(us: &mut Vec<f64>, vs: &mut Vec<f64>) -> Option<RefineCap> {
     let total = us.len().saturating_mul(vs.len());
     if total <= MAX_GRID {
-        return;
+        return None;
     }
+    let asked = [us.len(), vs.len()];
     let f = sqrt(total as f64 / MAX_GRID as f64);
     let keep = |len: usize| ((len as f64 / f).floor() as usize).max(2).min(len);
     let (mut nu, mut nv) = (keep(us.len()), keep(vs.len()));
@@ -608,6 +669,23 @@ pub(crate) fn thin(us: &mut Vec<f64>, vs: &mut Vec<f64>) {
     }
     *us = evenly(us, nu);
     *vs = evenly(vs, nv);
+    let kept = [us.len(), vs.len()];
+    (kept != asked).then_some(RefineCap::GridThinned { asked, kept })
+}
+
+/// Most points the refinement of a face whose lattice was thinned ([`thin`]) adds to it beyond
+/// its lattice and boundary under the thinned grid's bound site (the pin's
+/// `mesher::MAX_REFINE`).
+pub(crate) const MAX_REFINE: usize = 20_000;
+
+/// The Sample arm of the thinned grid's bound site (row PF4324,
+/// [`Owed::ThinnedGrid`](scx_num::cert::Owed::ThinnedGrid)): a face whose sampled lattice was
+/// thinned is refined by at most [`MAX_REFINE`] points, then kept as it is, a triangle past
+/// the chord included, and named (the pin's `mesher::sag::refine`, `Cap::Refine`). Its
+/// `Result` is the fork's arm shape.
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn capped(lic: &Licence<'_>) -> Result<Unproved<Option<usize>>, Infallible> {
+    Ok(lic.unproved(Some(MAX_REFINE)))
 }
 
 /// `n` of `xs`, evenly spaced by index, its first and last kept.
@@ -1401,6 +1479,32 @@ mod tests {
         assert!(fine.windows(2).all(|w| w[0] < w[1]), "{fine:?}");
     }
 
+    /// PF4324: a direction past `MAX_LINES` (the quarter cylinder's straight 40 mm at a
+    /// longest side of 0.0015, which asks 32 768 intervals) has its lines spread over all of
+    /// it, each interval an 8192nd or a 4096th of it. The pin's division, depth first, laid the
+    /// cap's lines over the range's first half and kept the second as one interval (docs/12
+    /// `divide-cap-starves-the-range-end`).
+    #[test]
+    fn divide_past_its_cap_spreads_its_lines_over_the_range() {
+        let s = quarter_cylinder(3.0);
+        let along = divide(
+            &s,
+            ParamAxis::V,
+            (0.0, 1.0),
+            (0.0, 1.0),
+            &lines(0.01, 0.0015),
+        );
+        assert!(
+            (MAX_LINES / 2..=MAX_LINES).contains(&along.len()),
+            "{}",
+            along.len()
+        );
+        assert_eq!(along.first().copied(), Some(0.0));
+        assert_eq!(along.last().copied(), Some(1.0));
+        let most = along.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+        assert!(most <= 1.0 / 4096.0 * (1.0 + 1e-9), "{most}");
+    }
+
     /// PF3816: a flat band 0.2 mm wide whose `u` lines run round a 10 mm arc in its plane (an
     /// annulus's quarter, the exact rational net) has no bend off its plane, so one side per
     /// face from its bends would lay a lattice whose columns bend in the plane more than the
@@ -1449,13 +1553,20 @@ mod tests {
     fn thin_keeps_the_ends_and_the_cap() {
         let mut us: Vec<f64> = (0..=1000).map(f64::from).collect();
         let mut vs: Vec<f64> = (0..=600).map(f64::from).collect();
-        thin(&mut us, &mut vs);
+        let cap = thin(&mut us, &mut vs);
+        assert_eq!(
+            cap,
+            Some(RefineCap::GridThinned {
+                asked: [1001, 601],
+                kept: [us.len(), vs.len()],
+            })
+        );
         assert!(us.len() * vs.len() <= MAX_GRID, "{} {}", us.len(), vs.len());
         assert_eq!((us.first(), us.last()), (Some(&0.0), Some(&1000.0)));
         assert_eq!((vs.first(), vs.last()), (Some(&0.0), Some(&600.0)));
         let mut few = vec![0.0, 1.0];
         let mut many: Vec<f64> = (0..=1000).map(f64::from).collect();
-        thin(&mut few, &mut many);
+        assert_eq!(thin(&mut few, &mut many), None);
         assert_eq!(few.len() * many.len(), 2 * 1001);
     }
 }
