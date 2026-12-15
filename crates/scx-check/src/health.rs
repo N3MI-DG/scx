@@ -25,7 +25,8 @@
 //! sampled verdict replays its `Owed::SurfaceHealth`. A hit charges the recorded work, the
 //! same count a recompute charges, so a warm check spends and stops as a cold one.
 //!
-//! The bits are the surface's record ([`scx_record::Record::put`]); a procedural surface adds
+//! Only a test that runs on a net is kept ([`Tested::kept`]): the rest cost less than their
+//! key. The bits are the surface's record ([`scx_record::Record::put`]); a procedural surface adds
 //! its net and bound, and the net its definition holds where the test reads that one (a
 //! blend's, an offset's), so every value the tests read is in the key. A surface with no
 //! record (a kind the format does not write, a value not finite) is tested without the memo.
@@ -71,7 +72,7 @@ pub(crate) fn run(
         let work = work as u64;
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let exhausted = |e: Exhausted| CheckError::Exhausted { limit: e.limit };
-        let health = match bits(surface) {
+        let health = match tested.kept().then(|| bits(surface)).flatten() {
             None => {
                 budget.charge(work).map_err(exhausted)?;
                 tested.health()
@@ -106,6 +107,21 @@ enum Tested<'a> {
 }
 
 impl Tested<'_> {
+    /// Whether its verdict is kept: a NURBS surface, and a procedural one whose test runs on
+    /// a net (a blend's, an offset's with its crossing search, a surface in a volume's). A
+    /// revolution's and an extrusion's tests read a few generator points and a sweep's and a
+    /// drafted wall's read nothing, each cheaper than writing the record that keys it
+    /// (check_edit-000e52442b89: 48 sweeps, 37M instructions of keys for a test of ~0).
+    fn kept(self) -> bool {
+        match self {
+            Self::Nurbs(_) => true,
+            Self::Procedural(p) => matches!(
+                p.definition(),
+                Definition::Blend(_) | Definition::Offset(_) | Definition::InVolume(_)
+            ),
+        }
+    }
+
     /// The surface's verdict.
     fn health(self) -> Health {
         match self {
