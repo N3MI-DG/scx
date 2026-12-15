@@ -122350,6 +122350,22 @@ dropping it removes no geometry. No warning or Removed record is emitted, and th
 - solidcore bugs: `weld-dimple-rim-not-a-hole`. It is fixed in scx, not carried.
 - pin-shape: none.
 
+## PF4328 as built (12-15, area-repin-fillet-new-2): a plate with non-square corners rounds whole at half its thickness (pin #28773)
+
+**Case.** `pt-3d7a82ba89b7d0a7#0`, the pin test capture of an upright parallelogram plate (corners (0, 0), (40, 0), (50, 30), (10, 30), 6 thick) with all twelve edges rounded 3. The pin's #28773 (merge 4c020bded5c, solidcore#3577) builds it; scx failed `blend_corner_solve`.
+
+**Port.** `solidcore_ops::blend::exact_round::full_round_shorts` -> `scx_blend::insert::full_round_shorts`. The pin used to ask, at each corner of a short (an upright edge as long as the round's diameter), that all three planes be square to each other; it now asks only that the short's edge be square to the cap, the corner's plane it does not lie on. Rounded first, the short leaves a cylinder whose axis is square to the cap, so the ball touching the cap and that cylinder stands still on the axis and the cap's rounds over the cylinder's arc are that ball's sphere, whatever angle the short's own two planes make. scx reads the corner as its three asked lines: the short's direction is now asked square only to the other two (the cap's lines, so square to the cap), where all three pairs were asked before. Same bound (`res / 2r` on the cosine). The two turns (`full_round_in_turns`) are unchanged; the leaning plate (uprights not square to the caps) has uprights longer than the diameter, so no short, and stays refused as in the pin.
+
+**Results.** `pt-3d7a82ba89b7d0a7#0`: failed `blend_corner_solve` on main, now built at 6629.802491, the pin's volume and the Steiner closed form, owing `PinRetry` (the two turns, as the square plate's). Count file updated by hand (`built sampled pin=built owed=PinRetry`).
+
+**Tests.** Pin tests ported (scx-blend `pin_move_pm1_8c`):
+- `a_plate_with_corners_that_are_not_square_at_half_its_thickness_is_a_full_round`: the pin's six plates (the issue's chamfered square, triangle, hexagon, pentagon, square with one chamfered corner, parallelogram), both edge orders, Import-check solid, `PinRetry` owed, volume and area to the closed form at 1e-9.
+- `a_leaning_parallelogram_plate_at_half_its_thickness_stays_refused`: the pin's changed `what_is_not_a_plate_s_full_round_stays_refused` row (a parallelogram swept on a slant (0.3, 0, 1)), built as a slab cut by two slanted planes; refused. scx's own `what_is_not_a_plate...` had no parallelogram row, so nothing there changed.
+
+**Costs** (instructions:u, least of 3 processes, one pinned core, release build, the op less the body's setup; the plate built in a probe on each side): pin 1931446503 - 8613081 = 1922833422; scx 254290681 - 998150 = 253292531 (0.13x the pin). Main refused it (`blend_corner_solve`); no refused case reaches the changed test with a different answer (it only widens which corners pass).
+
+- retries: none new (the two turns are the existing `Owed::PinRetry` site, the pin's own, RD row as before). slow-downs: none measured; the corner test asks two dot products where it asked three. sampled: none new. pin-shape: none. solidcore bugs: none.
+- Left in the ledger row: #31287 (#30470, a full round beside a corner whose third edge stays sharp), not this row.
 
 ## PF4052 as built (12-15, area-tight-bend-1): a rib's tight end bend is its own edge
 
