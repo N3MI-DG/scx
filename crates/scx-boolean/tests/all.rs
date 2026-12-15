@@ -6,6 +6,7 @@ mod algebra;
 mod apex_on_wall;
 mod apex_sectors;
 mod api_cases;
+mod ball_in_tube;
 mod bo29_operands;
 mod bore_wall;
 mod boss_over_edge;
