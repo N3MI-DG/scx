@@ -664,9 +664,9 @@ impl NurbsSurface<3> {
     /// `None` where it has none.
     fn mean_normal(&self, uv: [f64; 2], reach: f64) -> Result<Option<[f64; 3]>> {
         // The iso line held fixed runs across the collapsed one: along v collapsed, u steps.
-        let (step, run) = match self.collapse(uv, reach)? {
-            Collapse::V => (0, 1),
-            Collapse::U => (1, 0),
+        let steps_u = match self.collapse(uv, reach)? {
+            Collapse::V => true,
+            Collapse::U => false,
             Collapse::Both | Collapse::Neither => return Ok(None),
         };
         // The pin's `is_singularity` reads the pole `Both` (and its mean sums nothing, so it
@@ -674,29 +674,34 @@ impl NurbsSurface<3> {
         // `|S_across|² < EFF_ZERO_SQ` (its first test, ported with its constant): a cone's
         // apex, where no one normal exists. Its nearly-zero branch (a ratio of the two partials
         // and a second-derivative test on its non-zero-derivative evaluator) is not ported.
-        let at = self.jet::<1>(uv, [Approach::Below; 2])?;
-        let across = if step == 0 {
-            at.get(1, 0)
+        let jet = self.jet::<1>(uv, [Approach::Below; 2])?;
+        let across = if steps_u {
+            jet.get(1, 0)
         } else {
-            at.get(0, 1)
+            jet.get(0, 1)
         };
         if across.is_none_or(|d| d.iter().map(|x| x * x).sum::<f64>() < EFF_ZERO_SQ) {
             return Ok(None);
         }
+        let [u, v] = uv;
         let (lo, hi) = (self.domain().min(), self.domain().max());
-        let (lo, hi) = ([lo.x, lo.y], [hi.x, hi.y]);
-        let delta = (hi[step] - lo[step]) / MEAN_STEP_OFF;
-        let mut held = uv[step] + delta;
-        if held > hi[step] {
-            held = uv[step] - delta;
+        // (the stepped parameter, its range; the running parameter's range)
+        let ((at, s_lo, s_hi), (r_lo, r_hi)) = if steps_u {
+            ((u, lo.x, hi.x), (lo.y, hi.y))
+        } else {
+            ((v, lo.y, hi.y), (lo.x, hi.x))
+        };
+        let delta = (s_hi - s_lo) / MEAN_STEP_OFF;
+        let mut held = at + delta;
+        if held > s_hi {
+            held = at - delta;
         }
         let mut sum = [0.0; 3];
         for i in 0..MEAN_SAMPLES {
-            let t = f64::from(i) / f64::from(MEAN_SAMPLES);
-            let mut at = [0.0; 2];
-            at[step] = held;
-            at[run] = (hi[run] - lo[run]).mul_add(t, lo[run]);
-            let jet = self.jet::<1>(at, [Approach::Below; 2])?;
+            // The pin's `uv_domain.evaluate(t, t)`: the low end plus `t` of the range.
+            let r = r_lo + f64::from(i) / f64::from(MEAN_SAMPLES) * (r_hi - r_lo);
+            let point = if steps_u { [held, r] } else { [r, held] };
+            let jet = self.jet::<1>(point, [Approach::Below; 2])?;
             let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
                 return Ok(None);
             };
@@ -716,11 +721,8 @@ impl NurbsSurface<3> {
 
 /// `a × b` in floats.
 fn cross_f(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1].mul_add(b[2], -(a[2] * b[1])),
-        a[2].mul_add(b[0], -(a[0] * b[2])),
-        a[0].mul_add(b[1], -(a[1] * b[0])),
-    ]
+    let ([a0, a1, a2], [b0, b1, b2]) = (a, b);
+    [a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0]
 }
 
 mod near;

@@ -166,6 +166,6 @@ pub fn pole_patch(n: usize, doc: &Document) -> Result<(Draft, f64)> {
         let loops = d.exact_loops(&surface, &[lp], doc).map_err(bad("loops"))?;
         d.add_face(FaceRecord::new(surface, [outside, inside], loops))?;
     }
-    let k = 2.0f64.mul_add(nf, 1.0);
+    let k = 2.0 * nf + 1.0;
     Ok((d, L * L * L * (0.5 - 0.5 / k)))
 }
