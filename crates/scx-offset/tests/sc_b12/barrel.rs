@@ -109,7 +109,52 @@ fn barrel_shell_opens_either_or_both_caps_and_refuses_a_vanished_cavity() {
         assert_eq!(inside(&r, [0.0, 0.0, 25.8]), !both);
         check_volume(&r, 0.0, 2.0 * HALF_HEIGHT - if both { 0.0 } else { 2.0 });
     }
-    for t in [11.0, 24.0] {
-        assert!(shelled(&b, &[[0.0; 3]], t).is_err(), "{t}");
+    // 24 leaves no room; 11 and 12 seal a cavity off the floor
+    // (`walls_of_11_and_12_seal_the_lemon_cavity_off_the_open_floor`)
+    assert!(shelled(&b, &[[0.0; 3]], 24.0).is_err());
+}
+
+/// SolidCraft's hint for the refused wall of 24 tries half of it (sc-calls
+/// `shell-3da9c6cda540`, row PF4466): a wall of 12 open at the bottom. The meridian moved in by
+/// 12 (radius 12 about (-10, 13.4)) crosses the axis just inside both of its ends, so the
+/// cavity is the lemon between the two crossings, `z = 13.4 -+ sqrt(44)`, capped by the top
+/// moved down to 14.8: sealed off from the open floor, a void inside the barrel. The pin builds
+/// it (5 faces, 5 edges, 4 vertices; volume 13610.976066038207); the closed form is the barrel
+/// less the lemon below 14.8. A wall of 11 is the same shape, the lemon of radius 13 from
+/// `13.4 - sqrt(69)` up to 15.8: the side is 7.28 from the axis at the floor, so the cavity
+/// does not reach it. The pin refuses 11 (`LoopGapUncertified`, its loop check, not the shape;
+/// SolidCraft's test took that refusal as a vanished cavity): scx builds it.
+#[test]
+fn walls_of_11_and_12_seal_the_lemon_cavity_off_the_open_floor() {
+    let b = barrel();
+    for t in [12.0_f64, 11.0] {
+        let r = shelled(&b, &[[0.0; 3]], t).unwrap();
+        sound("barrel shell", &r);
+        // the outer skin and the void's
+        assert_eq!(solid_shells(&r), 2, "{t}");
+        let inner = RADIUS - t;
+        let lemon_low = HALF_HEIGHT - (inner * inner - CENTRE * CENTRE).sqrt();
+        let top = 2.0 * HALF_HEIGHT - t;
+        let want = integral(RADIUS, 2.0 * HALF_HEIGHT)
+            - integral(RADIUS, 0.0)
+            - (integral(inner, top) - integral(inner, lemon_low));
+        near("barrel shell", vol(&r), want, 1e-6);
+        // the void's radius at mid height
+        let mid = CENTRE + inner;
+        assert!(inside(&r, [0.0, 0.0, 1.0]), "{t}: the floor stays");
+        assert!(
+            inside(&r, [0.0, 0.0, lemon_low - 0.5]),
+            "{t}: solid below the pole"
+        );
+        assert!(!inside(&r, [0.0, 0.0, HALF_HEIGHT]), "{t}: the void");
+        assert!(
+            !inside(&r, [mid - 0.5, 0.0, HALF_HEIGHT]),
+            "{t}: the void at mid height"
+        );
+        assert!(inside(&r, [mid + 0.5, 0.0, HALF_HEIGHT]), "{t}: the wall");
+        assert!(
+            inside(&r, [0.0, 0.0, top + 0.7]),
+            "{t}: solid above the cavity's top"
+        );
     }
 }

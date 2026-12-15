@@ -15,8 +15,8 @@
 //!   taken by the pin's sampled span test ([`Section::sampled`](crate::faceface::Section));
 //! - a coincident pair ([`FaceFace::coincident`]);
 //! - a face of an operand bounded by an edge stage 4 placed something on by a sampled or
-//!   retried route ([`FaceFace::feet`], `ranged`, `runs`, `retried`, `undecided`), and a face
-//!   read as another surface (a coincident pair's `film` above zero);
+//!   retried route ([`FaceFace::feet`], `ranged`, `runs`, `retried`, `coincided`,
+//!   `undecided`), and a face read as another surface (a coincident pair's `film` above zero);
 //! - a face of an operand a stage-2 decision was read on or about whose sampled arm ran
 //!   ([`Taken`], row PF3627): its pieces are cut where the sampled answer says, so no pair of
 //!   them is certified;
@@ -55,6 +55,7 @@ pub(crate) fn proved(
         .chain(&ff.ranged)
         .chain(&ff.runs)
         .chain(&ff.retried)
+        .chain(ff.coincided.keys())
         .chain(&ff.undecided)
     {
         if let Some(edge) = ops.of(side).edge(e) {

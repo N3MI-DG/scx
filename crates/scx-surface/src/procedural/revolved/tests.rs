@@ -327,6 +327,50 @@ fn an_offset_from_apex_to_apex_is_cut_short_of_both() {
     }
 }
 
+/// SolidCraft's barrel (sc-calls `shell-3da9c6cda540`, row PF4466): the meridian arc of radius
+/// 24 about `(-10, 13.4)` from `z = 0` to `z = 26.8`, one rational quadratic (`cos a` the middle
+/// weight, `sin a = 13.4 / 24`). Moved in by 12 it is the arc of radius 12 about the same
+/// centre, whose ends lie past the axis (`-10 + 12 cos a < 0`): cut where it crosses the axis,
+/// `z = 13.4 -+ sqrt(44)`, both ends poles (the pin's `generatrix_side_between_crossings`),
+/// every kept point the exact offset. Moved in by 11 its ends stay off the axis: nothing cut.
+#[test]
+fn a_barrel_moved_in_past_the_axis_is_cut_at_both_crossings() {
+    let (c, z0) = (-10.0, 13.4);
+    let sin = 13.4 / 24.0;
+    let cos = (1.0 - sin * sin).sqrt();
+    let end = c + 24.0 * cos;
+    let g = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [end, 0.0, 0.0],
+            [c + 24.0 / cos, 0.0, z0],
+            [end, 0.0, 2.0 * z0],
+        ],
+        Some(vec![1.0, cos, 1.0]),
+    )
+    .unwrap();
+    let s = revolution(&g);
+    let made = offset(&s, -12.0).unwrap().unwrap();
+    let m = &made.meridian;
+    let (a, b) = (m.domain().min(), m.domain().max());
+    assert!(a > 0.0 && b < 1.0, "{a} {b}");
+    let half = 44.0_f64.sqrt();
+    for (v, z) in [(a, z0 - half), (b, z0 + half)] {
+        let p = Point3::from_array(m.point_over(v, Approach::Above));
+        assert!(scx_num::fmath::hypot(p.x, p.y) <= 1e-9, "{v}: {p:?}");
+        assert!((p.z - z).abs() <= 1e-6, "{v}: {p:?} vs {z}");
+    }
+    for k in 0..=32 {
+        let v = a + (b - a) * f64::from(k) / 32.0;
+        let p = Point3::from_array(m.point_over(v, Approach::Above));
+        let r = scx_num::fmath::hypot(p.x - c, p.z - z0);
+        assert!((r - 12.0).abs() <= made.bound + 1e-9, "{v}: {p:?}");
+        assert!(p.x >= -1e-9, "{v}: {p:?}");
+    }
+    let kept = offset(&s, -11.0).unwrap().unwrap();
+    assert_eq!(kept.meridian.domain(), Extent1d::new(0.0, 1.0).unwrap());
+}
+
 #[test]
 fn generator_off_its_half_plane_is_refused() {
     let g = NurbsCurve::new(
