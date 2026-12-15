@@ -946,7 +946,10 @@ pub struct Findings {
     /// decision's, research 105 §5.2) is listed too: accepted and checked as usual, not proved.
     /// A check at [`Scope::Feature`] in a cx that does not prove also lists each face of a
     /// face pair it left unasked, owing [`Owed::CrossPairs`] (row `PF3765`): whether those
-    /// faces cross is not known, and never taken as checked.
+    /// faces cross is not known, and never taken as checked. A check under
+    /// [`Proofs::Sample`](scx_num::cert::Proofs::Sample) lists so each face of a pair it asked
+    /// and could not settle (row `PF4322`), where Prove and Defer leave it in
+    /// [`Findings::undecided`].
     /// Each edge whose curve's or trims' radius reading was passed as a true knee
     /// ([`Findings::knees`]) on a [`Basis::Sampled`] record owing `Owed::TracedSpan` (row
     /// PF3845) is listed too: its accuracy is a sampled deviation, not a bound.
@@ -1301,6 +1304,34 @@ fn owed_pairs(unasked: &[FacePair]) -> Vec<(Entity, Owed)> {
     };
     let faces: BTreeSet<FaceId> = unasked.iter().flat_map(|&(a, b)| [a, b]).collect();
     faces.into_iter().map(|f| (Entity::Face(f), owed)).collect()
+}
+
+/// Each face of a pair the crossing test asked and could not settle, owing
+/// [`Owed::CrossPairs`], from `open`, the face pairs' undecided items ([`Undecided::FacesCross`],
+/// [`Undecided::ShellsTouch`], [`Undecided::SsiRefused`], [`Undecided::FacesTangent`]), and
+/// the items of `open` of any other kind, kept undecided. The face-pair site's Sample arm (row
+/// PF4322, Brett 12-15, extending PF3765 from the unasked pairs to the unsettled ones): the
+/// pin's check asks no face pair at any level, so under `Proofs::Sample` such a pair is owed,
+/// as an unasked one is, rather than undecided. Prove and Defer keep it undecided, and a proved
+/// crossing ([`Finding::FacesCross`]) stays a finding in every mode.
+// perf: none added; the pairs are asked as under Prove, only their open answers are filed.
+fn owed_open_pairs(open: Vec<Undecided>) -> (Vec<(Entity, Owed)>, Vec<Undecided>) {
+    let Some(owed) = PAIRS_OWED.deferred() else {
+        return (Vec::new(), open);
+    };
+    let mut faces = BTreeSet::new();
+    let mut rest = Vec::new();
+    for u in open {
+        match u {
+            Undecided::FacesCross { a, b, .. }
+            | Undecided::ShellsTouch { a, b, .. }
+            | Undecided::SsiRefused { a, b, .. }
+            | Undecided::FacesTangent { a, b, .. } => faces.extend([a, b]),
+            other => rest.push(other),
+        }
+    }
+    let owed = faces.into_iter().map(|f| (Entity::Face(f), owed)).collect();
+    (owed, rest)
 }
 
 /// The basis of the face pairs a check at [`Scope::Feature`] leaves unasked in a cx that does
@@ -1808,7 +1839,8 @@ fn checked(
             gaps::DeferredRecords::TakeStated
         };
         // The edge/face gap site (row PF3509): its Sample arm under Proofs::Sample.
-        let open = if cx.samples() {
+        let samples = cx.samples();
+        let open = if samples {
             gaps::OpenGaps::PinSample
         } else {
             gaps::OpenGaps::Undecided
@@ -1899,7 +1931,15 @@ fn checked(
             if let Some(pairs) = pairs {
                 let crossed = cross::run_pairs(body, &pairs, true, budget, cx.stop)?;
                 list.extend(crossed.list);
-                undecided.extend(crossed.undecided);
+                // Under Proofs::Sample a pair the crossing test could not settle is owed, not
+                // undecided (row PF4322, ruled 12-15); a proved crossing stays a finding.
+                if samples {
+                    let (owed, rest) = owed_open_pairs(crossed.undecided);
+                    unchecked.extend(owed);
+                    undecided.extend(rest);
+                } else {
+                    undecided.extend(crossed.undecided);
+                }
                 vanishing_touches = crossed.touches;
             }
             list.extend(fold::run(body, budget, cx.stop)?);

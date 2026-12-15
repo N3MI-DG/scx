@@ -803,6 +803,12 @@ fn v3(v: Vec3<Ivl>) -> V3 {
     [v.x, v.y, v.z]
 }
 
+/// `x^2`, its least value 0 where `x` holds 0.
+fn square(x: Ivl) -> Ivl {
+    let m = Ivl::new(x.mig(), x.mag());
+    m * m
+}
+
 fn sub(a: V3, b: V3) -> V3 {
     let [a0, a1, a2] = a;
     let [b0, b1, b2] = b;
@@ -1307,6 +1313,10 @@ impl Stretch {
 
 /// The surface and patch enclosed over a box, for Krawczyk on `F = S - C`.
 struct Enclosed {
+    /// `S - o` over the box, `o` the curve's point at the middle of its `t`.
+    s: V3,
+    /// The curve's centre less `o`, for a circle (`None` for any other curve).
+    centre: Option<V3>,
     f: V3,
     columns: [V3; 3],
     /// `(S_u x S_v) . C'`.
@@ -1763,7 +1773,21 @@ impl<'a> Search<'a> {
         let normal = dot(nn, nn).sqrt();
         let minus = dc.map(|x| Ivl::from(0.0) - x);
         let reach = [width(u) * mag(su), width(v) * mag(sv), width(t) * mag(dc)];
+        let centre = match self.c {
+            Curve::Circle(k) => {
+                let c = k.frame().origin();
+                let [o0, o1, o2] = o;
+                Some([
+                    Ivl::from(c.x) - Ivl::from(o0),
+                    Ivl::from(c.y) - Ivl::from(o1),
+                    Ivl::from(c.z) - Ivl::from(o2),
+                ])
+            }
+            _ => None,
+        };
         (finite(&f) && finite(&su) && finite(&sv) && finite(&dc)).then_some(Enclosed {
+            s,
+            centre,
             f,
             columns: [su, sv, minus],
             g,
@@ -1796,6 +1820,31 @@ impl<'a> Search<'a> {
         }
         self.system(job, &mid.map(Ivl::from))
             .is_some_and(|at| (dot(at.f, m) + moves).mig() > far)
+    }
+
+    /// Whether the patch over the box lies farther than `tol` from the whole of a circle
+    /// curve, whatever the box's `t`. A point `P` is `sqrt((rho - r)^2 + h^2)` from the
+    /// circle of radius `r` about centre `O` in the plane of `x` and `y`, `h = (P - O) . z`
+    /// and `rho = |((P - O) . x, (P - O) . y)|`; read over `S`'s enclosure, the box's `t`
+    /// not read at all. A patch inside a closed circle (a twisted sweep inside the torus whose
+    /// tube's circle is the curve, booleans case 2005) lies within the circle's box over
+    /// every arc wider than the gap, so `F` and its mean-value form clear it only on short
+    /// arcs, each box paying the feet's Krawczyk test first (row PF4299).
+    fn off_circle(&self, e: &Enclosed) -> bool {
+        let (Curve::Circle(k), Some(centre)) = (self.c, e.centre) else {
+            return false;
+        };
+        let f = k.frame();
+        let w = sub(e.s, centre);
+        let axis = |a: Vec3| [Ivl::from(a.x), Ivl::from(a.y), Ivl::from(a.z)];
+        let [a, b, h] = [*f.x(), *f.y(), *f.z()].map(|d| dot(w, axis(d)));
+        let r = k.radius().mm();
+        let rho = (square(a) + square(b)).sqrt();
+        let off = rho - Ivl::from(r);
+        // the frame's axes are unit and square to the rounding: a few ulps of the lengths
+        let reach = w.iter().map(|c| c.mag()).sum::<f64>() + r;
+        let far = self.tol + 8.0 * f64::EPSILON * reach;
+        (square(off) + square(h)).lo > far * far * (1.0 + 4.0 * f64::EPSILON)
     }
 
     /// Krawczyk's test on `F` over `x`, refined to a tight box where it proves a root.
@@ -2172,6 +2221,9 @@ impl<'a> Search<'a> {
                 continue;
             };
             if e.f.iter().any(|f| f.lo > self.tol || f.hi < -self.tol) {
+                continue;
+            }
+            if self.off_circle(&e) {
                 continue;
             }
             // Down to the floor the curve lies within the tolerance of the patch over the
@@ -4115,6 +4167,75 @@ mod tests {
         let w = core::f64::consts::FRAC_1_SQRT_2;
         let weights = Net::new(2, 3, vec![1.0, w, 1.0, 1.0, w, 1.0]).unwrap();
         NurbsSurface::new(u, v, Net::new(2, 3, points).unwrap(), Some(weights)).unwrap()
+    }
+
+    /// The circle of `radius` about the quarter wall's point `(u, v) = (0.5, 0.5)`, in the
+    /// plane of the wall's normal and `z` there, so it rings the wall's `u` line through it.
+    fn ring(radius: f64) -> Curve {
+        use scx_curve::Circle;
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        let h = 50.0 * core::f64::consts::FRAC_1_SQRT_2;
+        let frame = Frame::new(
+            Point3::new(h, h, 100.0),
+            Vec3::new(-1.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        Curve::Circle(Circle::new(frame, Length::from_mm(radius), Sense::Forward).unwrap())
+    }
+
+    /// A patch inside a closed circle and clear of it is dropped whole, for every `t`, by its
+    /// distance from the circle (row PF4299): the circle's box over any arc longer than the gap
+    /// holds the patch, so `F` and its mean-value form cleared it only arc by arc, and every
+    /// such box paid the feet's Krawczyk test first (booleans case 2005, the torus's tube
+    /// circle round a twisted sweep inside it: 0.15 s a face, now 2 ms). The patch is the
+    /// wall 4 mm tall and about 1.6 mm wide about the ring's centre; a ring of 5 clears it by
+    /// over 2 mm and meets nothing, one of 1.5 crosses it twice, at `z = 100 -+ 1.5`, and its
+    /// patch is not dropped.
+    #[test]
+    fn a_patch_inside_a_circle_and_clear_of_it_is_dropped_whole() {
+        let n = quarter_wall();
+        let s = Surface::from(n.clone());
+        let hulls = s.hulls().unwrap();
+        let ce = Extent1d::new(0.0, TAU).unwrap();
+        let clip = Extent2d::from_bounds(0.49, 0.49, 0.51, 0.51).unwrap();
+        let stop = Stop::new();
+        let whole = |c: &Curve| {
+            let search = Search::new(c, &ce, &n, &hulls, clip, 2e-5, &stop).unwrap();
+            let job = *search.jobs.first().unwrap();
+            let [u, v] = job.clip;
+            let e = search.system(&job, &[u, v, search.range]).unwrap();
+            search.off_circle(&e)
+        };
+        let hits = |c: &Curve| {
+            let mut budget = Budget::new(1_000_000);
+            let hits =
+                intersect_fine(c, &ce, &s, &n, &clip, 2e-5, 2e-5, &mut budget, &stop).unwrap();
+            (hits, budget.used())
+        };
+        let (far, near) = (ring(5.0), ring(1.5));
+        assert!(whole(&far));
+        let (none, used) = hits(&far);
+        assert!(none.is_empty(), "{none:?}");
+        assert!(used < 100, "{used}");
+        assert!(!whole(&near));
+        let (two, _) = hits(&near);
+        let mut zs: Vec<f64> = two
+            .iter()
+            .map(|h| match h {
+                CurveSurfaceHit::Point { t, .. } => near.point(*t).z,
+                other @ CurveSurfaceHit::Overlap { .. } => panic!("{other:?}"),
+            })
+            .collect();
+        zs.sort_by(f64::total_cmp);
+        let [lo, hi] = zs.as_slice() else {
+            panic!("{zs:?}");
+        };
+        assert!(
+            (lo - 98.5).abs() < 1e-6 && (hi - 101.5).abs() < 1e-6,
+            "{zs:?}"
+        );
     }
 
     /// A root is tightened to the rounding from a start where Newton's second step is longer

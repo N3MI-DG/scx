@@ -205,6 +205,39 @@ pub(super) fn passed(
     Ok(false)
 }
 
+/// Whether the pin passes over `pair` as near a boundary curve found before its interior
+/// step: one of `rims` (curves over their ranges) runs through the meet of its boxes, the
+/// first grown by `tol`, as [`passed`] reads the branches.
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] when `budget` runs out, [`SsiError::Stopped`] when `stop` is set.
+pub(super) fn passed_rims(
+    pair: &PiecePair,
+    rims: &[(Curve, Extent1d)],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    if rims.is_empty() {
+        return Ok(false);
+    }
+    let Some(region) = pair
+        .a
+        .bbox
+        .expanded(tol)
+        .and_then(|a| a.intersect(pair.b.bbox))
+    else {
+        return Ok(true);
+    };
+    for (curve, over) in rims {
+        if runs_through(curve, *over, &region, 0.0, budget, stop)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `p` held inside `e`, and whether it was moved.
 fn inside(e: &Extent2d, p: Point2) -> (Point2, bool) {
     let q = Point2::new(

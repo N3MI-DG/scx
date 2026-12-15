@@ -121793,6 +121793,70 @@ Removed: none.
 
 retries: none. slow-downs: none (memory: one moved copy per face and frame, and one extent per
 face window, while a body is checked). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## ph2-ssi-march-3 slice 1 as built (12-15, area-ph2-ssi-march-3): the searched arm passes over pairs near the rims (PF3638)
+
+**Cause.** From a stretch's middle (fmid, rmid) the stadium sweep's disc of radius 2.5 refused
+`CornerJoin(SsiPair { Cylinder, Procedural, Unresolved })`. The pair is the next stretch's cylinder
+(axis +x, r 2.5, x 5..10) against a half of the end's spindle wall: a revolution of the disc's arc past
+the axis, with poles at (10, +-1.5, 0). The wall's u=0 meridian lies on the cylinder's end rim circle at
+x=10, tangent there; the rest of the half wall is inside the cylinder. So the whole intersection is that
+tangent rim arc, on both extents' boundaries. The survey left the pairs beside the rim undecided. The
+Sample arm (`general::searched`) searched them from their middles and landed at (9.99978, 0.2388, 0.4886),
+where the gap is quadratic (sin of the normals 4.5e-4). That point is next to the rim's tangency, not on
+a transverse curve, so the march's corrector converged linearly onto the tangency and stalled.
+
+The pin decomposes the wall another way (a full-turn surface of revolution on [0,1]^2). Its boundary
+step finds the rim as one curve per pair (instrumented: one boundary curve, nothing in the interior), and
+`find_interior_curves_from_node_pairs` passes over every leaf pair near a found curve (`is_near_curve`,
+boundary curves included) before its local solve. scx's side search (`rims`) does find the stretch
+(Tangent, the wall's u=0 side). It leaves the cylinder's VHigh rim circle undecided, though: the
+curve/surface search ends `Undecided` where the circle leaves the wall through its pole (scx-surface
+`nurbs_hits`, the at-floor arm). `rim_curves::trace` takes no answer with an undecided side, so the
+stretch was never used.
+
+**Fix.** `searched` reads the rim stretches before its search (`rim_curves::rim_stretches`), keeping them
+where a side is undecided, as the pin keeps the boundary curves it found. `settled` passes over each
+set-aside pair that one of them runs through (`interior::passed_rims`, the same box test as
+`interior::passed` uses for the branches). This is the pin's `is_near_curve` against its boundary curves.
+Only the Sample arm passes stretches; every other caller of `settled` passes none, so nothing else
+changes. The answer still owes `Owed::InteriorStart` (a curve within a pair's width of the rim is not
+seen). Arms: pending, as before (the Prove arm still refuses). No new constants or tolerances.
+
+A first try left the pairs near the rims out of the survey's candidates (`Candidates::leave_found`, as
+`rim_curves` does after its own stretches). It split f0's six pairs into 34, and `settled` then refused f0,
+which main builds. The pin's order is the aside loop, so the test went there.
+
+**Rows.**
+- PF3638 closed for r 2.5: the stadium builds Full clean from all 10 starts at the closed form (the pin's
+  620.2973730119826; fmid 620.2973730119825 on the pin). r 3.0 builds from all ten on main and the
+  branch alike (the pin: rmid 866.7507849000613).
+- Not done: the pole end in `nurbs_hits` (a curve along a meridian that leaves through the pole is left
+  `Undecided`). Fixing it there would let `rim_curves::trace` answer this pair whole. A suggested row is
+  in the hand-back.
+
+**Costs** (instructions:u, cpu_atom + cpu_core, debug assertions off, release; one sweep each):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| r 2.5 f0 | 5.889e10 | 5.929e10 (+0.7%) | 6.87e9 |
+| r 2.5 fmid | refuses at 7.354e9 | 6.186e10 | 1.006e10 |
+| r 2.5 rmid | refuses at 7.392e9 | 5.936e10 | - |
+| r 3.0 fmid | 4.011e10 | 4.012e10 | 9.48e9 |
+
+The pin's numbers come from an instrumented copy (about 40 debug lines), so they are a little high. f0 already
+reached the searched arm on main. Its +0.7% is the rim read there (one side search per searched pair). The new
+builds cost what the sweep costs from other starts: the same ratio to the pin as before.
+
+- Tests: `a_smaller_full_disc_round_a_tight_stadium_sweeps_from_each_pieces_end` (scx-make sweep_stadium)
+  now runs all ten starts (it skipped fmid and rmid). It fails on main.
+- CI round: `a_joined_run_past_a_bend_s_axis_builds_exact` (scx-make sweep_joined) expected the
+  unjoined run past a bend's axis to refuse (`CornerJoin`: the stretch's span wall against the far
+  side's revolution, tangent along the section's rim). The same pass-over now builds it, in 11 faces
+  (7 joined), Full clean, at the joined run's closed-form volume to 1e-9. The test now asserts that.
+- retries: none. slow-downs: +0.7% on bodies that reach the searched arm (the rim read). sampled: the
+  existing Owed::InteriorStart site (`general::searched`), whose pass-over now also covers rims. pin-shape:
+  none. solidcore bugs: none.
 ## PF3894 as built (12-06, fillet-pinch-1): closed tangent-chain rounds that pinch to a point (pin #31213, #31422)
 
 **Cases.** fillets 31207-fillet-closed-tangent-chain-pinching-at-a-revolve-boss#2 (a revolved
@@ -121908,3 +121972,124 @@ share, so it is an estimate. Main refused after a longer search than the branch'
 - retries: none (the two-step delete is decided up front). slow-downs: none (+0.05% on the
   case main already built). sampled: none. solidcore bugs: none. pin-shape: none new (the
   delete-before-offset design versus the pin's mating is PF1869's).
+
+## PF4299 slice 1 as built (12-15, area-case-2005-perf-1): a patch clear of a whole circle is dropped once
+
+Booleans case 2005-closed-sweep-twisted-cut-inside-a-torus (a torus less a twisted closed
+square sweep inside it) took 13.15G instructions in its boolean under Prove, against the pin's
+2.04G. 59% of the run was the edge-face pass on one edge: the torus's tube circle (radius 8)
+against each of the sweep's four NURBS faces, 0.15 s a face, no hits. The circle rings the
+sweep's section with at least 2.34 mm to spare. Its box over any arc longer than that gap holds
+the section, so `F = S - C` cleared a box only once its arc was short. The circle's tangent lies
+in the section's plane with the faces' normals, so `g` held 0 everywhere and every surviving
+box paid the feet's Krawczyk test (`foot_tight`) first: about 1,900 such tests a face, none
+proved, each about 1.5M instructions on the sweep's long net.
+
+The search now drops a box whose patch lies farther than `tol` from the whole circle
+(`Search::off_circle`, nurbs_hits): a point is `sqrt((rho - r)^2 + h^2)` from the circle, read
+over the enclosure of `S` the box already has, the box's `t` not read at all. All of each
+face's boxes fall to it before any foot test (272 boxes a face, 2 ms). It is certified: the
+same enclosure the `F` drop reads, the frame's rounding added to `tol`. Other curves are
+unchanged. The pin samples this intersection (seeds and Newton, certify flag on or off), so
+there is no pin route to port; the search stays scx's certified one.
+
+**Costs** (instructions:u, release, one pinned core; the op alone, the case's run less a
+load-only run, best of two):
+
+| | main | branch | pin (certify on / off) |
+|---|---|---|---|
+| Prove op | 13.15G | 1.87G | 2.04G / 1.64G |
+| Sample op | 1.83G | 1.83G | 2.04G / 1.64G |
+
+Result unchanged: 5 faces, owed none, volume 25835.5651, area 15511.2079.
+
+**Census** (side channel, not in the repo): scx-surface's 97 intersection tests (nurbs_hits,
+intersect_nurbs, nurbs_curve_hits, any_curve, intersect, hyperboloid_hits, extrusion_hits)
+with the drop off and on: 408.14G and 407.99G, all passing. The added test per circle box is
+a few dozen interval operations against the surface enclosure each box already pays.
+
+Test: `a_patch_inside_a_circle_and_clear_of_it_is_dropped_whole` (nurbs_hits). A 4 mm patch
+of a cylinder wall inside a ring of radius 5 is dropped whole and the search spends under 100
+units (157 without the drop). A ring of 1.5 is not dropped and meets the patch at z = 98.5
+and 101.5.
+
+retries: none. slow-downs: none. sampled: none (certified in every mode). pin-shape: none.
+solidcore bugs: none.
+## PF4322 as built (12-06): unsettled face pairs owed under Sample
+
+**Row.** PF4322 (P, Brett 12-15, extending PF3765). The pin's check asks no face pair at any
+level (`check_brep`: pointer tests, Brep tests 0-21, face, loop and edge tests; no face/face
+crossing test), so a pair scx's crossing search cannot settle has no pin answer to port. Under
+`Proofs::Sample` such a pair is now owed rather than undecided.
+
+**Built.** `scx_check::findings::checked`, the face-pair part of every check that asks pairs
+(`check` at `Scope::Full`, `check_since`/`check_feature` at `Scope::Feature` on the pairs a
+feature touched): under `Proofs::Sample` the undecided items of `cross::run_pairs`
+(`FacesCross`, `ShellsTouch`, `SsiRefused`, `FacesTangent`: unresolved, stalled, spent or at
+the allowance) go through `owed_open_pairs`, which lists each face of such a pair in
+`Findings::unchecked` as `Owed::CrossPairs` (209), the record PF3765 already gives unasked
+pairs. Any other kind stays undecided. Proved crossings (`Finding::FacesCross`,
+`Finding::ShellsTouch`) stay findings in every mode. Prove and Defer are unchanged (Defer keeps
+the pair undecided as the ruling says). The fork is the existing mode reader of `checked`
+(`cx.samples()`, beside the PF3509 edge/face gap arm; site lint L3's reason updated), not a
+second `fork_bound` of `BoundSite::CrossPairs`, whose one fork stays `check_feature`'s (L1).
+The kind's doc (`owed/CrossPairs.md`) states the new case. The ops' own crossing decisions
+(`faces_cross`, `faces_cross_new`, `faces_cross_since`, `faces_cross_except`,
+`faces_cross_pairs`) are not changed: they decide an op's route, not SolidCraft's check.
+
+**Effect.** A body whose only open items are face pairs reads clean but not proved under
+Sample (`is_clean`, not `is_proved`); SolidCraft (Certify off -> Sample) marks those faces
+unchecked instead of warning undecided. Verified on PF2921's crevice (the seated screw's
+union at 1.9e-5): Prove and Defer leave the walls' pairs `FacesCross` `Exhausted`; Sample owes
+their faces, nothing undecided.
+
+**Tests.** scx-check `check_feature::a_sampled_full_check_keeps_settled_pairs_and_proved_crossings`
+(settled clean: the cavity proved under Sample as under Prove; proved crossing: the poking
+cavity's four crossings found under Sample, nothing owed); scx-boolean
+`interference::a_crevice_pair_the_check_cannot_settle_is_owed_under_sample_only` (unsettled:
+owed under Sample, in `check` at Full and in `check_feature`; still undecided under Prove and
+Defer). No pin tests (no pin function).
+
+**Census.** The difftest suites and the rig check results under Prove (`checks::checked`,
+`Settings::new()`), so their count files and census lines do not move with this row; the L*
+face-pair rows filed against these checks (PF4322 lists them) are Sample readings of the same bodies.
+
+- retries: none. slow-downs: none (the same pairs are asked; only open answers are filed
+  differently). sampled: site `scx-check findings.rs checked` (face-pair open answers), tag
+  `CrossPairs` (209, bound in_place), arms: Prove arm = the certified crossing search (undecided
+  when it cannot settle), Sample arm = owe the pair; pin method none. pin-shape: none.
+  solidcore bugs: none.
+## ph2-foot-seed-4 slice 1 as built (12-15): PF1146, the ring removal's Sample arm
+
+**What.** Under `Proofs::Sample`, the face deletion's ring (`scx_local::delete::ring`, the pin's `RingFilletRemoval::intersect_tangent_surfaces` / `do_removal`) now follows the pin in two places. Prove and Defer are unchanged.
+
+- **The section.** It is traced through the decision site `MarchCert` (rows PF3302, PF3762), as the face replacement traces its own sections. The march takes its spans by the pin's span test (`SurfaceIntersector::trace_curve`). The new edge records what was taken (`Basis::Decided`, `Owed::MarchCert`). A decided section with no branch leaves its mark on the body. The `Sampled` record (`Sampled::marching`: the march's fork alone, no refit of a loose branch) is scoped to the ring's one section, so no other section in delete is decided.
+- **The new edge's pcurves.** The traced branch's pcurves are carried through `mouths::closed_from_traced`. The split, the reversal and the join are applied to the 2D curves as to the 3D one. A side is dropped where its pieces' uv ends do not meet. Only a decided section's pcurves are carried. They are given to the fitting writer (`Draft::write_pcurves_fitting_given`) on a face still on the traced surface. Their gap is seen at the pin's samples and deferred (`pcurve_gap_under`, `Owed::PcurveEdgeGap`); it is not fitted again. The pin builds this trim from the section too (`get_or_create_uv_trim_curve` on the sharp edge only), and keeps the other trims.
+- **Prove and Defer still fit.** Proving the traced pcurve's gap over its thousand-odd spans costs as much as the fit, and `pcurve_seen_gap` declines past 512 spans.
+
+**Cost.** wr605 `nurb_fillet`, delete face 18. Counts are instructions:u on one core of one host. scx is the test profile, op run less load-only. The pin is a release probe, op run less load-only.
+
+| mode | before | after | pin |
+|---|---|---|---|
+| Sample | 0.782G | 0.189G | 0.068G |
+| Defer | 0.782G | 0.782G (unchanged) | 0.068G |
+| Prove | 1.043G | 1.040G (unchanged) | 0.068G |
+
+Sample wall time is 37 ms before and 11 ms after. Before, the section was about 20 ms, the new edge's fit about 14 ms and the rest about 3 ms. After, the section is about 5 ms and the given pcurves about 2 ms.
+
+The other neighbours' trims are not refitted: only face 17, the NURBS wall, needs the fitting writer, and its old edges are cheap.
+
+**Prove's cost is not tackled here.** It is the proved march, about 22 ms, and the new edge's fit, about 26 ms. That is tier L under the 12-13 ruling: Prove-path perf comes after the swap when a sampled path exists.
+
+Mapping:
+- `solidcore::blend::fillet_removal::ring::RingFilletRemoval::intersect_tangent_surfaces` -> `scx_local::delete::ring`: the Sample arm takes the march's spans by the pin's test (MarchCert).
+- `solidcore::blend::fillet_removal::ring::RingFilletRemoval::do_removal` -> `scx_local::delete::apply`: the Sample arm takes the section's pcurves for the new edge (PcurveEdgeGap deferred).
+
+Tests: `t_defeature_replay::nurb_fillet_ring_removal_sampled_matches_prove` (new). Under Sample the body has one face fewer, a volume below the input's and equal to Prove's to `REL`, and at least one edge `Decided` owing `MarchCert` (none under Prove). The contract holds.
+
+Check lines:
+- sampled: two sites, both existing Owed codes. `MarchCert` (the ring's section) and `PcurveEdgeGap` (the traced pcurves' gap), each under `Proofs::Sample` only.
+- retries: none.
+- slow-downs: none. Prove and Defer counts are unchanged; a proved section carries no pcurves through the join.
+- pin-shape: none.
+- solidcore bugs: none.

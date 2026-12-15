@@ -3093,3 +3093,54 @@ fn inset_cube_chamfers_the_pin_now_removes_are_deleted() {
         }
     }
 }
+
+/// Row PF1146: under `Proofs::Sample` the ring removal of `nurb_fillet`'s B-spline round
+/// traces its section by the pin's span test (the decision site `MarchCert`) and its new edge
+/// takes the traced pcurves, their gap deferred, rather than a fit of its own. The body is
+/// the one Prove builds: one face fewer, a volume below the input's and Prove's to `REL`,
+/// the new edge recorded `Decided` owing `MarchCert`, and the contract holds of it.
+#[test]
+fn nurb_fillet_ring_removal_sampled_matches_prove() {
+    use scx_num::cert::{Basis, Owed, Proofs};
+    let (b, f) = converted("nurb_fillet").expect("fixture");
+    let gone = [picked_face(&f, 18).expect("face 18")];
+    let run = |proofs: Proofs| {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_local::delete_faces(&b, &gone, &mut cx)
+            .expect("ring removal")
+            .body
+    };
+    let (proved, sampled) = (run(Proofs::Prove), run(Proofs::Sample));
+    assert_eq!(sampled.faces().len(), b.faces().len() - 1);
+    let before = volume(&b).expect("volume before");
+    let (vp, vs) = (
+        volume(&proved).expect("volume proved"),
+        volume(&sampled).expect("volume sampled"),
+    );
+    assert!(vs < before, "{vs} not below {before}");
+    assert!(
+        (vs - vp).abs() / vp.abs().max(1.0) <= REL,
+        "{vs} against {vp}"
+    );
+    let decided = |body: &Brep| {
+        body.edges()
+            .filter(|e| {
+                e.geometry().accuracy.as_deref().is_some_and(|r| {
+                    r.basis
+                        == Basis::Decided {
+                            owed: Owed::MarchCert,
+                        }
+                })
+            })
+            .count()
+    };
+    assert_eq!(decided(&proved), 0);
+    assert!(decided(&sampled) >= 1);
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::contract(&sampled, &mut cx, scx_check::Contacts::Refused).expect("contract");
+}

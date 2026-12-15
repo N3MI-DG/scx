@@ -68,7 +68,7 @@ pub(crate) const MODE_READERS: &[(&str, &str, &str)] = &[
     (
         "scx-check/src/findings.rs",
         "checked",
-        "the edge/face gap's Sample arm (Owed::EdgeFaceGap), a DecisionSite fork by row PF3592",
+        "the edge/face gap's Sample arm (Owed::EdgeFaceGap), a DecisionSite fork by row PF3592; the unsettled face pairs owed under Sample (Owed::CrossPairs, row PF4322: CrossPairs's one fork is check_feature's, Defer kept as it was)",
     ),
     (
         "scx-surface/src/gap.rs",

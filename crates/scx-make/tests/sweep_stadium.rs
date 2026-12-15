@@ -259,9 +259,12 @@ fn a_smaller_full_disc_round_a_tight_stadium_sweeps_from_each_pieces_end() {
     // spindle wall undecided (`SsiPair { Cylinder, Procedural, Unresolved }`). The pin searches
     // such pairs from their middles (`find_interior_curves_from_node_pairs`) and finds nothing
     // there; so does the general intersector's sampled arm now (`Owed::InteriorStart`). From
-    // each piece's end it builds Full clean at the closed form, the pin's 620.2973730119826.
-    // From the middle of a stretch the search seeds a point by the end's axis whose march
-    // stalls: still refused there (PF3638 open).
+    // the middle of a stretch the pair is the next stretch's cylinder against a half of the
+    // end's spindle wall whose meridian lies along the cylinder's end rim, tangent there: the
+    // search landed on that tangency and its march stalled. The pin passes over the pairs
+    // near its boundary curves before its local solve (`is_near_curve`), and so does the
+    // sampled arm now, with the rims found even where a side is undecided. From every start
+    // it builds Full clean at the closed form, the pin's 620.2973730119826.
     let (doc, r) = (Document::default(), 2.5);
     let want = stadium_volume(r);
     assert!(
@@ -269,9 +272,6 @@ fn a_smaller_full_disc_round_a_tight_stadium_sweeps_from_each_pieces_end() {
         "{want}"
     );
     for (name, pieces) in starts() {
-        if name.ends_with("mid") {
-            continue;
-        }
         let v = clean_volume(&swept_disc(&pieces, doc, r), doc);
         assert!(
             (v - want).abs() <= 1e-9 * want,
