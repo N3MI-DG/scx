@@ -125636,3 +125636,49 @@ retry). slow-downs: Sample +9.5% against 881 on op881 (a larger, correct body); 
 turning spine knot costs one more feet solve than before (none elsewhere). sampled: no new
 site; the one-sided difference is inside the SampledTrace arm (Owed 199) and `feet_jet`'s
 existing fallback. solidcore bugs: none new. pin-shape: none. forgone: none.
+
+## PF4438 as built (12-15, area-unrolled-2): a chain's rail ending at the end corner's side edge before the join
+
+sc-calls body `715ef369` (solidcore #18823's slot wall, the 1.85 part at the top 5.1): the
+chain (slope, round and groove links) and the window's top edge chamfered in one call. scx
+refused 0.2274 to 0.3 as rolling on off the round (`RollOn`); the pin builds them all, 26
+faces, its check valid.
+
+Cause. The round's link is traced on the groove and the wall; toward its join with the
+slope's link its groove rail rolls back onto the round (a roll-on piece toward the join), and
+its wall rail leaves the wall across the corner line to the back face, a side edge of the
+chain's end corner past the slope's link. The piece's march stopped there as not whole. The
+pin runs one solver per tangent chain (`make_nx1_corner_topology`), its rail ending where it
+meets the side edge use beside the filleted one at the end corner, wherever along the chain
+that is. Now the plan reads that leave as the End's (`plan::at_end_corner_side`), and the
+roll-on piece runs to the join with its kept rail allowed to leave there
+(`trace::roll_on::kept_leaves_at_end_side`, then `march_piece`'s `kept_may_leave`).
+
+Moved: 0.2274, 0.2312 and 0.25 build, the pin's removed volumes within 2e-6 (0.142021,
+0.146972, 0.172787 with the window), 27 faces to the pin's 26 (the roll-on piece a face of its own). Still refused: 0.3 (pin 0.252269). There the across-seams
+plan's roll-on piece back onto the round ends at the slope's link's join on faces the slope's
+run is not on: the slope's own wall-side run also leaves the slope near the join, so the piece
+should join that run's piece on the round (the `PF4306` route for the next link), which is not
+built. Suggested follow-up row.
+
+Test: `chain_beside_a_window::the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds`.
+
+## PF4458 as built (12-15, area-unrolled-2): a concave chamfer past its face's end filled to the end face continued
+
+SolidCraft `blend.rs` group E (sc-calls `walled_plate`, 4 cases): a concave chamfer, 5 along
+the wall and 15 along the top (or 5 at an angle reaching past the top), on the edge between an
+upright (or 120 degree) wall and a top 10 wide. The chamfer is wider than the top; the pin
+(`rails_fit::concave_blend_walls_past`) fills it up to the top's end face continued (x 30) and
+builds: +666.6667 at 90 degrees, +587.6601 at 120 (the pin's 11783.812518 - 11196.152423),
+the 88.6 and 88.7 degree distance-and-angle chamfers too. scx refused them past the top's end.
+
+Now `crease::line_fill_walls` gives a straight concave run's fill walls: for each plane face
+of the round, each face across its other edges that continues as a plane square to the run
+(an end face is skipped) and holds the rail, start and other foot behind it. `region` cuts the
+fill by each wall (`keep_side` for a plane, `keep_in_cylinder` for a cylinder). Turned rounds
+keep `fill_walls` (PF2225).
+
+Tests: `sc_sides::a_two_distance_chamfer_by_a_wall_runs_on_past_the_tops_end`,
+`..._distance_and_angle_chamfer_by_a_wall_runs_on_past_the_tops_end`,
+`..._reaching_past_the_carried_on_slab_is_smlibs` (was `..._keeps_smlibs_refusal`: the pin
+22ba5d37ce builds it, closed-form volumes to 1e-6).

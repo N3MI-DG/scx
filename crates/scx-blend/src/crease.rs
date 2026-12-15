@@ -1230,6 +1230,10 @@ fn cut_rounds(
                     Some(w) => w,
                     None => return Err(refuse(RollWhy::Concave)),
                 }
+            } else if fill {
+                // row PF4458: a concave line round whose rail runs off a plane across a convex
+                // rim is kept behind the face past that rim, continued up ([`line_fill_walls`])
+                line_fill_walls(body, &r, tol).unwrap_or_default()
             } else {
                 Vec::new()
             };
@@ -1446,7 +1450,7 @@ fn prepare(
             let [Some(c0), Some(c1)] = cuts else {
                 return Err(refuse(RollWhy::Short { edge: r.edge }));
             };
-            region(r, &[c0, c1], foot, budget, cx)
+            region(r, &[c0, c1], walls, foot, budget, cx)
         };
         // a region that is not made, run on or not, answers its own cause (row PF1965: a
         // run-on's was named `Cap`, which hid it)
@@ -5532,7 +5536,7 @@ fn corner_piece(
             plane(at - x.dir * reach, x.dir),
             plane(at + x.dir * reach, -x.dir),
         ];
-        region(x, &cuts, None, budget, cx)
+        region(x, &cuts, &[], None, budget, cx)
     };
     let a = match past(r, rb.reach, cx, budget)? {
         Ok((a, _)) => a,
@@ -5586,6 +5590,7 @@ fn with_gaps(
 fn region(
     r: &Round,
     cuts: &[Cut; 2],
+    walls: &[FillWall],
     foot: Option<&Brep>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -5768,6 +5773,40 @@ fn region(
     // a wall's real foot carried down through the chain (row PF4003)
     if let Some(p) = foot {
         w = less_foot(w, p, cx)?;
+    }
+    // each wall a concave line round is kept behind ([`line_fill_walls`], row PF4458)
+    for wall in walls {
+        w = match wall.wall {
+            Continued::Plane { at, normal } => {
+                let Some(b) = w.bounding_box() else {
+                    return Ok(Err(RollWhy::Concave));
+                };
+                let corners = b.corners();
+                let mid = corners
+                    .iter()
+                    .fold(Vec3::new(0.0, 0.0, 0.0), |acc, q| acc + (*q - r.start))
+                    * (1.0 / 8.0);
+                let big = 2.0
+                    * corners
+                        .iter()
+                        .map(|q| (*q - r.start).length())
+                        .fold(0.0, f64::max)
+                    + 1.0;
+                let n = -normal;
+                let Some(e1) = unit(r.dir.cross(n)) else {
+                    return Ok(Err(RollWhy::Concave));
+                };
+                let c = r.start + mid;
+                let foot = c - n * (c - at).dot(n);
+                keep_side(&w, foot, n, e1, big, cx)?
+            }
+            Continued::Cylinder {
+                origin,
+                axis,
+                radius,
+                inside,
+            } => keep_in_cylinder(&w, r.start, origin, axis, radius, inside, cx)?,
+        };
     }
     let round = w
         .faces()
@@ -6327,6 +6366,58 @@ fn fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
                     || !wall.behind(t.centre, t.radius, t.axis, tol)
                     || !wall.behind(foot_c, foot_r, t.axis, tol)
                 {
+                    return None;
+                }
+                walls.push(FillWall { wall, face: g });
+            }
+        }
+    }
+    (!walls.is_empty()).then_some(walls)
+}
+
+/// Row `PF4458`: the walls that trim a concave line round whose rail runs off its face
+/// across a convex rim, the pin's `ContinuedWall` past that rim (SMLib fills the region up to
+/// the face's end continued, the pin's
+/// `a_two_distance_chamfer_by_a_wall_runs_on_past_the_tops_end`): on each of the round's
+/// faces that is a plane, every other face across one of its edges whose surface, continued
+/// ([`Continued`]) and holding the edge's direction, the rail's line reaches past. The edge's
+/// line and the other foot's lie wholly behind each such wall (the rim is convex and the
+/// round stands on the face where it starts), and the region is kept behind them, continued
+/// up into the void. Faces across that do not hold the edge's direction are the ends', which
+/// the end cuts take. `None` (the region as before) where a wall the rail reaches is not so,
+/// or no wall is reached. As [`fill_walls`], read up front from the face's own edges: no
+/// retry.
+fn line_fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
+    if r.turned.is_some() {
+        return None;
+    }
+    let mut walls: Vec<FillWall> = Vec::new();
+    for (k, f) in r.faces.iter().enumerate() {
+        let face = body.face(*f)?;
+        if !matches!(face.surface(), Surface::Plane(_)) {
+            continue;
+        }
+        let rail = r.start + r.feet.get(k).copied()?;
+        let other = r.start + r.feet.get(1 - k).copied()?;
+        for u in face.uses() {
+            let e = u.record().edge;
+            if e == r.edge {
+                continue;
+            }
+            for g in body.edge(e)?.fins().map(|x| x.face) {
+                if g == *f || walls.iter().any(|w| w.face == g) {
+                    continue;
+                }
+                let wall = Continued::of(body, g, r.dir);
+                // an end face (across the edge's end): the end cuts take it
+                if wall.is_some_and(|w| !w.square(r.dir)) {
+                    continue;
+                }
+                if wall.is_some_and(|w| w.behind(rail, 0.0, r.dir, tol)) {
+                    continue;
+                }
+                let wall = wall?;
+                if !wall.behind(r.start, 0.0, r.dir, tol) || !wall.behind(other, 0.0, r.dir, tol) {
                     return None;
                 }
                 walls.push(FillWall { wall, face: g });
