@@ -128272,6 +128272,14 @@ The edge then kept a sliver span past its own seam cut: a certified blend net al
   face's seam (PF2054, two NURBS spheres). New `NurbsCurve::joint_free_cut` asks the same
   `knot_within_pole` with the joints alone; `faceface::sections` lands every NURBS section cut
   on a joint within a pole of it. Knots inside a smooth piece still never move a cut.
+- The joint's point is the trace's chord point at the seam, within the sag of the seam line
+  but past rounding. On an analytic face the chart takes the seam's side from the edge's
+  interior; the NURBS pcurve fit (scx-surface `fit_pcurve`, `InverseSource`) took an end's seam
+  copy only for an end on the seam line to rounding, so two NURBS spheres' circle, cut on its
+  joint `5.7e-13` short of the seam line, walked from the far copy and refused `Jumps` (first
+  CI run: `nurbs::nurbs_faces_reach_their_stage` and the two stage tests). An end of the
+  curve within the fit's `tol` of a closed direction's seam line now takes the copy nearest
+  the rest of the curve (`end_seam_nearest`); interior samples keep the rounding test.
 - Results: pot R15 round builds Full-clean under Prove, Defer and Sample at the pin's
   4201542.964612473 (within 1e-8). Tee r 1 round: Prove 1862.3710196046156, Sample
   1862.371019931743; pin (a probe building the tee from primitives) 1862.3710196041693,
@@ -128280,6 +128288,8 @@ The edge then kept a sliver span past its own seam cut: a certified blend net al
   `pot_handle_round::{the_junction_edges_end_on_their_seam_joints,
   a_tee_junction_cut_at_both_seams_rounds_under_every_mode}`, and the pot round test now runs
   all three modes. None removed. No pin PR tests to port (no pin PR for this row).
-- retries: none. slow-downs: one `joint_free_cut` per cut on a NURBS section (a breakpoint walk,
-  a trim only where a joint lies within the zone); measured in the slice report.
+- retries: none. slow-downs: none measured. One `joint_free_cut` per cut on a NURBS section (a
+  breakpoint walk, a trim only where a joint lies within the zone). Union op alone
+  (instructions:u, test profile, one core, best of 3): pot 564.04M -> 562.83M, tee 290.33M ->
+  288.24M; the pin's tee union 446.04M (release).
 - sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
