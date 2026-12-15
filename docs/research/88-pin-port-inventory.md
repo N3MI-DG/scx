@@ -128997,3 +128997,34 @@ faces' quadric images fail on an arc edge: one arc proof and nine samples).
 - pin-shape: none (a stop-gap; PF4568 ports the pin's one solver).
 - forgone: none.
 - tests: `a_round_whose_wall_link_runs_on_its_centre_curve_builds_under_sample`; `judge` takes the radius and the tolerance. No pin test (pin probe case).
+
+## PF4568 as built (12-06, area-closed-rim-2/-3): a centre-curve member's ends read onto the joined run by their balls
+
+**Case.** As PF4535 (18823's hole rim, a closed chain of five tangent links): the groove-wall link (edge 48) is traced on its centre curve (PF1087), and slice 1 took it out of the slope's PF2489 group. Chamfers the pin builds still refused: 0.2 on r1.0 x1.66 and r1.5 x1.66 and 0.3 on r2.0 x1.9 (`Loop{21}` both modes after slice 1; `Rib` on main, a Join's ribs about 6e-3 apart).
+
+**Pin route.** `create_smooth_edge_sequence` (p1.rs:1125) puts every solver of a smooth sequence on one composite spine, so the fold-plane edge's trace (`c3_trace_start`, PF1087 (c)) belongs to the one solver and its faces never split into an edge-spine face and a centre-spine face. The pin's section at a station is its ball's centre and that centre's feet. Checked for the chamfer (the handoff's open point): `ChamferDefinition::at_every_station` holds the setback in the tangent planes at the feet, and the station solve (`gn_solve_station_with`, `equal_setback`) puts the feet at the centre's normal feet with the offsets following the feet's normals. scx's `station::system` (`SizeAt::Setbacks`) is the same. So two sections with one centre are one section, for chamfers as for rounds, whatever their spines.
+
+**Port (plan 1, ruled 12-15).** A later member whose run leaves its edge (`groups::off_edge`) is a group member again (slice 1's exclusion reverted; it leads only where no member on its edge can). Each of its ends away from its group neighbours is read onto the joined spine at the section holding its own run's ball there: `groups::balls` (the run's station at that end, `station_from` as `centre::crossing_ball` reads it), then `groups::centred` (`closed::still::through`, the foot step factored out of `held_along`, kept on the member's side of its joint). An end toward a neighbour stays at the joint's map. The member is read through the affine map between its two ends, so its interior is the joined run's own march, and the far end meets the link beyond (the moved joint, PF1006) on the section that link holds. Where a ball or a section is not found the group is not built on one net, as before.
+
+**Answers** (removed, scx Prove / Sample, pin): chamfer 0.2 r1.0 x1.66 0.149038739 / 0.149038192 (pin 0.149038635); chamfer 0.2 r1.5 x1.66 0.217224774 / 0.217223636 (0.217224697); chamfer 0.3 r2.0 x1.9 0.651668161 / 0.651667505 (0.651668002); round 0.4 r1.5 x1.66 Prove 0.774881587 (0.774882321; slice 1 on 65c6cc5ff7 builds it under Prove already, so the Prove test now guards it). Chamfer 0.3 r1.5 x1.66 (pin 0.501448903) still refuses `TooLarge{fits 0}`, named after a build that fails `Trim{edge 41, V29}` at the joint between the slope's two links. It does so on main, on slice 1 and here, with or without the group: row PF4642 (P). Beyond the pin: chamfer 0.4 r2.0 x1.9 builds here in both modes (1.18059, Full check Solid, 17 faces), where the pin refuses it TooLarge 0.3159 and main refused it (`Loop`). It was not made worse.
+
+**Census.** Base main 65c6cc5ff7 against the tip (slice 1 + this), Prove and Sample, t_fillets pin tests, fillets and bt, and blend replay: 0 changes in all 8 comparisons. Slice 1 alone failed CI: `rim_onto_spline_round`'s two tests gave 13 faces for 11, because the dropped group's faces were no longer merged. With this row they pass, so the two ship as one branch. Sweep of the pin's other 18823 rim sizes (coord notes `sweeps/closed-rim-2.md`): 14 cases built at the pin's volumes on main and are unchanged here, to the last digit.
+
+**Costs.** instructions:u, op only (the blend and the volume after it, minus a run that skips the op), release test build, best of 3 on one pinned core. The pin's figure is its probe (`solid.chamfer` / `solid.fillet` on the same part, 22ba5d37ce), measured the same way. In G:
+
+| case | pin | scx Sample | scx Prove |
+|---|---|---|---|
+| chamfer 0.2 r1.0 x1.66 | 37.47 | 4.83 (0.13x) | 28.51 (0.76x) |
+| chamfer 0.2 r1.5 x1.66 | 38.37 | 4.74 (0.12x) | 26.41 (0.69x) |
+| chamfer 0.3 r2.0 x1.9 | 38.61 | 5.73 (0.15x) | 36.19 (0.94x) |
+| round 0.4 r1.5 x1.66 | 77.5 | 1.53 (0.02x; slice 1 alone 1.55) | 17.23 (0.22x; slice 1 alone 17.25) |
+
+The chamfers refused on main, so there is no before figure for them.
+
+- retries: none. `groups::balls` returns `None` when a station is not found, and the group is then built face by face, as every other `group` refusal already is. This is a route chosen at the group, not a retry of a refused build.
+- slow-downs: none measured. The added work is one station solve per centre-curve member's outer end, and a Newton foot on the joined spine. Round 0.4 went from 1.55 to 1.53 G (Sample) and from 17.25 to 17.23 G (Prove) against slice 1. Census: 0 changes.
+- sampled: none new. The member's face is on the joined net, as any member's is.
+- solidcore bugs: none.
+- pin-shape: none. The pin's one composite spine is replaced by the joined spine (ruled PF2406), and centre-matched ends meet the pin's sections.
+- forgone: none. Plan 2 (the fold-plane member leads the joined run) was not chosen by main's ruling. It was not built.
+- tests: `closed_tangent_rim`: `a_round_whose_wall_link_runs_on_its_centre_curve_builds_as_the_pin` (Prove), and `a_chamfer_whose_wall_link_runs_on_its_centre_curve_builds_{as_the_pin,under_sample}` over the pin's three chamfers. No pin test (pin probe cases).
