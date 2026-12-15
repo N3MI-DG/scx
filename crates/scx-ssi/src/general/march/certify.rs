@@ -18,10 +18,10 @@ use scx_algo::bernstein::{Bernstein2, Bounded, Half};
 use scx_nurbs_surface::{About, Expansion, NurbsSurface};
 
 /// A span's residual on each surface may be at most this many coincidences.
-const RESIDUAL: f64 = 1.0;
+pub(super) const RESIDUAL: f64 = 1.0;
 
 /// A span's distance to the intersection may be at most this many coincidences.
-const DISTANCE: f64 = 4.0;
+pub(super) const DISTANCE: f64 = 4.0;
 
 /// From this many splits, a span keeps the looser bound it has: the Krawczyk test's, or
 /// its distance to a node (module docs), or one looser than the caller's aim.

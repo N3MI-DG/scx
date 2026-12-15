@@ -7,9 +7,11 @@
 //! bent the offset walls' bottom trims into 2D cusps there (flattening a monotone crossing at a
 //! knot, a pole sliver at the extended wall's knot line); scx fits each pcurve over its edge's
 //! interval with no boundary fix-up moves (`scx_surface::fit_pcurve`). Since row PF2409 the
-//! walls' offsets go on Ruled past the corner rulings, where they part, and at 1 and 0.5 the
-//! shell is refused by name at the slot's tangent corner ends (PF2941), where the pin builds;
-//! at 2 scx refuses for another cause (PF2487, PF2779), as the pin kernel does.
+//! walls' offsets go on Ruled past the corner rulings, where they part. At 1 the shell builds
+//! under `Proofs::Sample` at the pin's volume, the march tracing the walls' offsets as the pin
+//! traces them (row PF2941), and under `Proofs::Prove` it is refused by name at the slot's
+//! tangent corner ends, as at 0.5 in both modes; the pin kernel refuses at 0.5. At 2 scx
+//! refuses for another cause (PF2487, PF2779), as the pin kernel does.
 //! The same sketches lofted as the pin's engine lofts them (walls tangent along the corner
 //! rulings) shell with both caps open (row PF2722).
 
@@ -20,13 +22,14 @@
     clippy::indexing_slicing
 )]
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
 use scx_make::loft::{Loft, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -39,8 +42,16 @@ use scx_ssi::SsiError;
 use scx_surface::Surface;
 
 fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    with_proofs(Proofs::Prove, f)
+}
+
+fn with_proofs<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let d = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
@@ -119,9 +130,16 @@ fn cap(b: &Brep, z: f64) -> FaceId {
 
 /// The loft shelled `t` thick inward with `open` removed: a solid with no Full-check finding.
 fn shelled(b: &Brep, open: &[FaceId], t: f64) -> Brep {
-    let made = with_cx(|cx| shell(b, open, Length::from_mm(-t), Join::Extend, cx))
-        .unwrap_or_else(|e| panic!("t {t}: {e:?}"))
-        .body;
+    shelled_under(Proofs::Prove, b, open, t)
+}
+
+/// [`shelled`] under `proofs`.
+fn shelled_under(proofs: Proofs, b: &Brep, open: &[FaceId], t: f64) -> Brep {
+    let made = with_proofs(proofs, |cx| {
+        shell(b, open, Length::from_mm(-t), Join::Extend, cx)
+    })
+    .unwrap_or_else(|e| panic!("t {t}: {e:?}"))
+    .body;
     let found = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
     assert_eq!(found.class, Class::Solid, "t {t}");
     assert!(found.list.is_empty(), "t {t}: {:?}", found.list);
@@ -213,27 +231,54 @@ fn corner_wedges(b: &Brep, t: f64) -> f64 {
     total
 }
 
-/// Open at its bottom at 1 and 0.5: a solid with no Full-check finding at the integrated
-/// volume and its corner wedges, within 1e-5 relative (the offset walls' fit). Before row
-/// PF2409 scx built these with the walls' offsets continued Natural past the corner rulings:
-/// the volumes held, but the cavity's corner edges lay 0.9e-3 to 3.6e-3 (at 1) off the walls'
-/// Ruled meet, the extension's truth, which the pin's shell keeps within 3.3e-5 (docs/12
-/// `slot-loft-shell-tangent-corner-ends-refused`). Refused now
+/// The pin kernel's `shell` of this loft 1 thick open at its bottom ([`INTEGRATED`]).
+const PIN_ONE_THICK: f64 = 2229.107_754_700_646;
+
+/// What `b` owes: its records' (`scx_brep::op::deferred`) and its body-level notes'
+/// (`Brep::noted`), where a section's sampled march notes what it owes.
+fn owed(b: &Brep) -> Vec<Owed> {
+    scx_brep::op::deferred(b)
+        .into_iter()
+        .map(|(_, o)| o)
+        .chain(b.noted().iter().filter_map(scx_num::cert::Basis::owes))
+        .collect()
+}
+
+/// Open at its bottom at 1, under `Proofs::Sample`: a solid with no Full-check finding at the
+/// integrated volume and its corner wedges, within 1e-5 relative (the offset walls' fit), and
+/// at the pin's within 1e-6 (row PF2941). Before row PF2409 scx built it with the walls'
+/// offsets continued Natural past the corner rulings: the volume held, but the cavity's corner
+/// edges lay 0.9e-3 to 3.6e-3 off the walls' Ruled meet, the extension's truth, which the
+/// pin's shell keeps within 3.3e-5 (docs/12 `slot-loft-shell-tangent-corner-ends-refused`).
+/// With the walls Ruled, two walls' offsets meet in three curves about each tangent corner
+/// end, which pass beside each other near tangentially (0.08 apart below the open bottom,
+/// 0.004 near the top) with no crossing; the pin traces them from its start points. The
+/// march's sampled arm does the same: the survey's nodes there are no crossings
+/// (`Owed::NodeNotCrossing`), a trace whose start or first step is on a curve already found
+/// is dropped (`Owed::TraceOnFoundCurve`), and each step passes the pin's span test, so no
+/// step hops from one curve to the next. The result is marked sampled. Under Prove the march is refused there
 /// ([`a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_corner_ends`]);
-/// it builds again once the section through the tangent contact is made (row PF2941).
+/// at 0.5 it is refused in both modes, as the pin's shell is.
 #[test]
-#[ignore = "PF2941: refused TangentEndOutside, where the pin builds"]
 fn a_slot_to_circle_loft_shells_open_at_its_bottom_to_the_integrated_volumes() {
     let b = slot_to_circle();
     let bottom = cap(&b, 0.0);
-    for (t, integrated) in &INTEGRATED[1..] {
-        let want = integrated + corner_wedges(&b, *t);
-        let v = vol(&shelled(&b, &[bottom], *t));
-        assert!(
-            (v - want).abs() <= 1e-5 * want,
-            "t {t}: {v} against the integrated {want}"
-        );
-    }
+    let (t, integrated) = INTEGRATED[1];
+    let want = integrated + corner_wedges(&b, t);
+    let made = shelled_under(Proofs::Sample, &b, &[bottom], t);
+    let v = vol(&made);
+    assert!(
+        (v - want).abs() <= 1e-5 * want,
+        "t {t}: {v} against the integrated {want}"
+    );
+    assert!(
+        (v - PIN_ONE_THICK).abs() <= 1e-6 * PIN_ONE_THICK,
+        "t {t}: {v} against the pin's {PIN_ONE_THICK}"
+    );
+    // The sections' spans are the march's sampled arm's (`Owed::MarchCert`). What the march
+    // itself owes (`Traced::owed`) is not carried onto the body by the replacement.
+    let owes = owed(&made);
+    assert!(owes.contains(&Owed::MarchCert), "{owes:?}");
 }
 
 /// Row PF2409: at 1 and 0.5, open at its bottom. The slot's lines meet its arcs tangentially,
@@ -243,7 +288,8 @@ fn a_slot_to_circle_loft_shells_open_at_its_bottom_to_the_integrated_volumes() {
 /// continued Ruled there. The general intersector does not make the section through that
 /// tangent contact (unresolved beside it at 0.5; at 1 its march meets a seed twice past it),
 /// and the shell names it: `TangentEndOutside` at the edge and its tangent end, the section's
-/// own refusal kept as the source. The pin builds both (row PF2941).
+/// own refusal kept as the source. The pin builds at 1 (row PF2941), which scx builds under
+/// `Proofs::Sample`; the Prove arms of the march's sites there are pending.
 #[test]
 fn a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_corner_ends() {
     let b = slot_to_circle();
@@ -328,12 +374,12 @@ fn a_slot_to_circle_loft_shells_open_at_both_ends() {
 /// bottom, and both strands cross the bottom's plane about 0.05 apart. The bottom corner is the
 /// meet of the faces themselves, so the corner edges between two walls (the loft's four and the
 /// cavity's four) run up from the open bottom without turning back: no V is kept in any of them.
-/// Refused since the walls part Ruled past the corner rulings (row PF2409; row PF2941).
+/// Under `Proofs::Sample` (row PF2941): under Prove it is refused since the walls part Ruled
+/// past the corner rulings (row PF2409).
 #[test]
-#[ignore = "PF2941: refused TangentEndOutside, where the pin builds"]
 fn the_shell_one_thick_keeps_no_v_in_its_corner_edges() {
     let b = slot_to_circle();
-    let made = shelled(&b, &[cap(&b, 0.0)], 1.0);
+    let made = shelled_under(Proofs::Sample, &b, &[cap(&b, 0.0)], 1.0);
     let mut corners = 0;
     for e in made.edges() {
         let walls: Vec<&Surface> = e.uses().map(|u| u.face().surface()).collect();
