@@ -127099,6 +127099,59 @@ The two edges 57 and 58 in the tip cost 57 M instructions each (pin 22ba5d37ce `
 
 **Knee fix (check-time-3).** On CI the first tip failed two `round_end_near_tangent` tests (`a_round_missing_tangency_by_1e_4_rad_passes_its_knee_proved`, `a_sampled_crossing_s_knee_is_passed_over_on_its_recorded_bound`). The reads asked the body check's knee `pass` at the reading's place. On the crossing edge, that place is the start of the run's last span (3.7837345). The knee recorded there read that span's least sampled radius, 5.876e-5, against a true radius of 6.0e-5: 2% off, past the test's 1% check. Main asks at the search's place (3.7837077), where the reading is 7.876e-5 against 7.896e-5. Now a read that `pass` passes over is not recorded and does not end the run's test. The run is searched in order as on main, and a failure the search does not take is read at the reading's place after it (`fail(.., kept)`). `ShapeCheck::run_passing` returns the failures passed over, each at the search's place, and `scx_check::curves` keeps only those failures' knees. The knees now match main exactly, and a unit test (`a_reading_passed_over_is_passed_where_the_search_puts_it`) holds it. A curve that passes never calls `pass` or `fail`, so the clean-body counts above are unchanged. On edges 57 and 58 the fixed tip answers in 2.0 and 1.8 ms (release, Sample, another host), with the same verdicts.
 
+## PF4447 slice 2 as built (12-15, area-bool-perf-2): the pin's sampled edge coincidence check, as the Sample arm of judge's run along an edge
+
+- **Case.** 1391 (flange flush on the end of a bent tapered loft, call 6). Under Sample, 43% of
+  scx's op was one `Curve::proved_along` proof in `faceface::judge` -> `runs_along`: a section
+  piece lying along an operand edge, proved within the reach on the paired path.
+- **Pin route.** `intersect_edges_mut` runs `Curve::global_coincidence_checker` (curve/curve/p6.rs
+  1732): it drops the curves' ends on each other, then reads `curve_max_distance_between` at the
+  higher degree + 3 samples against the tolerance. `classify_edge_interval` then returns early,
+  since the midpoint is classified already. Nothing is proved.
+- **Port.**
+  - New decision site `DecisionSite::EdgeCoincidenceSampled` (Owed 247, `decision`), one
+    `fork_decision` in `runs_along` (faceface.rs). Prove: the paired path's proof, unchanged.
+    Sample: `sampled::edge_coincides`, the piece's ends within the reach of the edge's feet, then
+    `scx_curve::sampled_curve_curve_gap` at `CurveGapSamples::coincidence` (the pin's sample
+    count), read against the reach.
+  - A sampled "yes" returns `RunProof::Coincided(mark)`. judge records the site's basis
+    (`Basis::Decided{EdgeCoincidenceSampled}`) per (side, edge) in `FaceFace::coincided`;
+    imprint records it on one piece of the edge; the proof stage's banned edges include them.
+  - A sampled "no" goes on to the vertex-ball retry, `proved_apart` and the seam steps, as
+    under Prove (the `LongOverlapSampled` precedent): a proof of the paired path implies the
+    samples read "yes", so no "yes" is lost.
+  - `stretch_leaves` (PF3832) runs only for `Unproved`, not for `Coincided`: the census below
+    moves no case, so it is skipped.
+- **Test.** `vertex_ball::a_curve_within_an_edges_coincidence_is_read_along_it_at_the_pins_samples_under_sample_only`
+  (the Owed's `Twin:`): an R=1e5 arc tangent to the cube's top front edge over x in [0.1, 0.9]
+  (sag 8e-7) is `Proved` under Prove and `Coincided` under Sample, owed
+  `EdgeCoincidenceSampled`; the arc's tail lifted 0.03 is `Apart` under Sample.
+- **Census** (booleans corpus, 394 calls, Sample): `built pin` 53, `built sampled` 45, `built
+  truth` 12, `built truth+pin` 244, `built unchecked` 22, `unsupported operand` 18, as on main.
+  The five Sample-only differences from the count file (four `TraceMargin`, 011 pleated loft's
+  `InteriorStart`) are main's, unchanged. Prove is the same code.
+- **Costs** (instructions:u, the op alone by `pin-cost.sh`, release, one core):
+
+| case | main S | S | main P | P | pin |
+|---|---|---|---|---|---|
+| 1391 #6 | 1.038G | 0.487G | 1.448G | 1.448G | 0.526G |
+| 793 (#6 + #13 and judging) | 5.793G | 5.793G | 19.030G | 19.029G | 2.705G |
+| 20780 | 0.082G | 0.082G | 0.082G | 0.082G | 0.504G |
+
+  1391 under Sample is 0.93x the pin.
+- **793 (task 2).** `pin-cost.sh` on `793#13` removes only call 13's pin row, so its pin figure
+  is one call (2.70G) while scx's runs both calls of the case (5.79G under Sample): the 2.14x
+  is one pin call against two scx calls. With both rows removed the pin's two calls cost 5.22G
+  (call 6 2.55G, call 13 2.70G; recorded 0.31G), so scx under Sample is 1.11x the pin on the
+  case, and Prove (19.03G) 3.65x. Both kernels spend most of it in the result's volume and
+  area (scx about 68% in `scx_mass`, `KnotVector::span_of` under `Curve2` points of the
+  fitted pcurves the largest self cost; the pin about 70% in `mass::integrator`'s
+  `kronrod15_integrate` over `OdeIsoCurveLength`), so no single boolean step of the pin
+  explains a gap, and none is ported.
+- retries: none new (a sampled "no" runs the Prove path's existing steps). slow-downs: none
+  measured; the added work is one sampled gap check per piece along an edge under Sample.
+  sampled: `crates/scx-boolean/src/faceface.rs` `runs_along`, `EdgeCoincidenceSampled`, arms
+  prove + sample. pin-shape: none. solidcore bugs: none. forgone: none.
 ## PF4388 slices 5 and 6 as built (12-15, area-stadium-rim-5): under Sample the rims' sides are met by the pin's seeds, and the fallback search takes the march's rule
 
 **Pin route.** Where scx meets each side of one NURBS patch with the other patch (`rims::Work::search`, under `rim_curves::rim_stretch` and `rim_stretches`), the pin's `find_boundary_start_points_under` (intersect/surface_intersector/p3.rs:634) meets each iso boundary curve with the other surface by `surface_global_curve_intersect` (`Surface::global_curve_intersect`): the coincidence check's middle foot, then seeds from patch and curve-piece boxes that meet, then Newton from each.
