@@ -126121,3 +126121,80 @@ coincidence. No new fork: the proof is the certified arm and serves Sample too.
 - Cost (shear plane32, sweep op-only, instructions:u): U 237M -> 45M, S 232M -> 44M, I 225M
   -> 42M (the section is no longer traced and placed).
 - retries: none. slow-downs: none (faster: the section is no longer traced). sampled: none (the lens proof is certified). solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4463 slice 1 as built (12-06, bool-calls-1): two NURBS nets certified one surface before the general method
+
+**Why.** Three SolidCraft text-engrave booleans (calls `6641c187894f`, `0c0972048f41`,
+`7471a3f615e4`) ran at over twice the pin's time. Their letter walls are cubic-by-linear NURBS
+patches sharing one profile at different heights: coincident pairs of distinct nets. scx had
+no route for these but the general method, which traced each pair's rims by sampling
+(`rim_curves::trace`, Owed::CoincidentPatches); in `6641` the 222 coincident pairs cost about
+5.8 s of the Sample run. The pin certifies them before its SSI, in `base_coincidence_check`
+(`certify_nurbs_full_coincidence(.., false)` from `topology_intersector` p2), and takes the
+faces' edge curves as the overlap's bounds.
+
+**What moved.** The pin's own arithmetic and slice 1 of its certificate (coordinator ruling (A)):
+
+- `scx_num::rational` (new): the pin's `BigUint`/`ExactRat` (`bspline_coincide/exact_rat.rs`,
+  new at #4547), zero dependencies. `Rational` keeps the pin's canonical form (odd
+  numerator and denominator over a power of two) and its 16384-bit cap (`MAX_BITS`). Past
+  the cap, or past the `i32` exponent, an operation returns `Refusal::TooLarge` (also
+  `DivideByZero`, `NotFinite`) where the pin returned `None`; it never panics. `checked_*` keep
+  the pin's `Option` for the certificate's `?` chains.
+- `scx_nurbs_surface::coincide` (new): Stage 0 (`exact_structural_full_coincidence`, the raw
+  nets compared under the 8 dihedral maps), the control-net box disproof, Stage 1 (the
+  identity maps and the 8 dihedral domain maps), each candidate through the pin's raw
+  prefilters (`dihedral_corner_mismatch`, `raw_dihedral_fp_mismatch`,
+  `raw_map_has_point_mismatch`: a mismatch defers the map) and then `exact_certify_with_map`,
+  with the pin's `p8_restore_prefix` replay of deferred maps (an earlier partial vetoes a
+  later full one). The certificate is `Coincidence` (map, overlap rectangle, cover flags,
+  `all_overlap_identical`, `overhangs_disjoint`); `full(a, b, whole_surface)` returns it when
+  it `qualifies` as the pin's `qualifies_as_full_coincidence`.
+- `scx_ssi::analytic::intersect_lens`: a `Nurbs`/`Nurbs` arm after the one-net arm calls
+  `overlap::certified`, which builds the rectangle the certificate's overlap, `ae` and the
+  pull-back of `be` share, and its image on `b`, as `Intersection::Coincident`. The boolean
+  bounds it by the faces' Lying pieces (`SharedRegion::Polygon`), scx's form of the pin's
+  "the faces' edge curves". It runs before the general method in both Prove and Sample, as
+  in the pin.
+
+**Departures (results identical).** The pin's f64 `SurfaceNet` prefilters
+(`fp_map_definitely_not_identical`'s grid) are not run; the raw witnesses decide the same maps
+and the exact check decides all. `union_univalent_default_normal` averages its normal over
+A's exact pieces rounded to doubles, in place of the pin's f64 net, which scx does not build:
+the normal only picks a projection, and the univalence proof is exact either way. A partial
+certificate's graph-peel verdicts are not read (a partial never qualifies as full); the
+products the pin forms before its peel are still formed, so a size refusal still refuses. An
+extent outside its net's domain (a period's further turns) is declined, leaving it to the
+general method.
+
+**Not moved (later rows).** Stage 2 sub-patch maps (`propose_subpatch_maps`,
+`refine_and_snap_map`), the peel verdicts and exact boundary segments of a partial
+coincidence, the tolerance-proximity certifier (`certify_nets_within_tolerance`), the fp grid
+disproof, and exact nets of procedural surfaces (`is_exact_bspline_definition`).
+
+**Tests.** scx-num `rational::tests` (the pin's two, plus `thirds_are_exact_and_canonical`
+and `refusals_are_typed_never_panics`); scx-nurbs-surface `coincide::tests`: the pin's tests
+that reach the moved part (`all_eight_dihedral_orientations_and_affine_domains_certify_exact_identity`,
+`rational_scaled_weights_degree_elevated_and_swapped_certifies_exact_identity`, the sub-patch,
+peel-fixture, interior-overlap and adversarial-bump tests on the assertions that reach slice
+1, `p8_deferred_prefix_preserves_first_success_boolean`, and the six raw-witness tests), plus
+`a_letter_wall_and_its_taller_twin_are_one_where_both_are` and
+`apart_surfaces_are_not_certified`. None removed.
+
+**Cost.** instructions:u, the op alone (the call less a decode-only run), release, one pinned core,
+best of 3, one host; base = the branch's base (0413c865cb):
+
+| call | Sample base | Sample slice 1 | Prove base | Prove slice 1 | pin (wall) |
+|---|---|---|---|---|---|
+| `6641c187894f` | 113.32G | 22.13G (-80.5%) | 176.25G | 85.09G (-51.7%) | 2.69 s |
+| `0c0972048f41` | 79.29G | 80.14G (+1.1%) | 125.65G | 126.59G (+0.8%) | 1.91 s |
+| `7471a3f615e4` | 79.36G | 80.19G (+1.0%) | 125.79G | 126.70G (+0.7%) | 2.14 s |
+
+`6641`'s coincident walls share one parameterisation (the identity map), so Stage 1 certifies
+them all. In `0c09` and `7471` the walls pair a profile with its reverse over a taller extent
+(`u -> 1 - u`, `v` unchanged, B's `v` range 3.5 against A's 1): neither an identity nor a
+map of whole domains, so Stage 1 cannot certify them, and the about 0.85G each spends on the
+failed maps is the slice's slow-down there. Stage 2 (the pin's sub-patch maps) certifies
+them; it is the next row.
+
+Ledger: 102 `bspline_coincide` keys mapped (rule `bool-calls-1-1`; `certify_nurbs_full_coincidence`,
+`certify_bspline_coincidence_inner` and `exact_certify_with_map` partial).
