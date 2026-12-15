@@ -126650,6 +126650,65 @@ reverted, so they are not from this branch.
 
   The branch's Prove is 0.17x the pin's. A Join not across an oblique side edge does no new work, apart from one scan of the plan's runs per Join end.
 - retries: none. slow-downs: none measured; the added work is per Join end across a sharp side edge (one curve foot search and the scan above). sampled: no new site. The moved ends' gaps are recorded under the face's existing sampled basis (its Owed code) where it has one, else certified by `cover_ends`. solidcore bugs: none. pin-shape: none. forgone: `trace::section_feet` reads the side-edge foot as row PF1955's `turn::side_ends_on_edge` does; whichever lands second folds the two into one function.
+
+## PF4388 slice 4 as built (12-15, area-stadium-rim-4): under Sample an overlap found is read at the pin's samples, not proved
+
+**What.** Every overlap that `Curve::meetings_under` finds was proved by `Curve::proved_along`
+between its paired ends in every mode; one it did not prove owed `MeetingOverlapSampled` (Owed
+133, class `pending`). On the stadium sweep those proofs were 22 to 31% of the op under Sample
+(slice 3's profile). The proof is now the decision site `DecisionSite::OverlapReadSampled`
+(Owed 248, class `decision`): under `Proofs::Prove` and `Proofs::Defer` it is `proved_along` as
+before (the answer slice 2's `Search::gives_up` already gave is reused); under `Proofs::Sample`
+it is `sampled::read_overlap`, the pin's `global_coincidence_checker` read: the other curve's
+points over its stretch, at the larger degree plus 3 even samples, against this curve's stretch
+(`sampled_curve_curve_gap`, `max_needed` the reach), as slice 3 reads a long overlap. Within the
+reach the overlap owes `OverlapReadSampled`; past it (or where the read gives no gap) it owes
+`MeetingOverlapSampled`, as Prove's failed proof does. The overlaps given are the same in every
+mode; only `Meetings::owed` differs. 133 stays `pending`, so Prove's mark is unchanged. Where
+slice 3's long-overlap arm already ended the search (`LongOverlapSampled`), nothing more is
+asked, as before.
+
+**Why a read past the reach matches Prove's answer.** `proved_along` true proves each curve's
+stretch between the paired ends within the reach of the other's, both ways. The read's gap is
+the distance from a point of the other curve's stretch to its foot on this curve's stretch by
+`Curve::invert_within`, the certified nearest point within the range (lines, circles and NURBS;
+an ellipse, parabola or hyperbola foot outside the range is the nearer end, an upper bound).
+A certified gap past the reach is a point of the other's stretch that no path within the reach
+pairs, so `proved_along` cannot prove those ends. Test
+`an_overlap_read_past_the_reach_owes_what_the_failed_proof_owes` (the other's stretch half a unit
+past this one's: the read owes 133 and `proved_along` is false). The only readers of the mode,
+scx-ssi `rims`/`rims_on` and scx-surface `nurbs_hits` stretches, do not read `Meetings::owed`.
+Census (stadium cases under Sample, the arm instrumented to run `proved_along` beside the read):
+r 3 f0 28, r 3 mid 31, r 2.5 f0 42, r 2.5 mid 45 overlaps; every read within the reach (largest
+6.29e-6 against the reach 1e-5) and every proof true: 0 disagreements. Volumes unchanged
+(866.7507849000611, 620.2973730119825), Full clean, base and head.
+
+**Pin.** `solidcore::curve::curve::p6::Curve::global_coincidence_checker` (p6.rs:1732) and
+`curve_max_distance_between` (p6.rs:1172); recipe from slice 3 held.
+
+**Tests.** `meetings::tests::an_overlap_read_at_the_pins_samples_skips_the_proof_under_sample_only`
+(the Owed doc's twin: a short overlap, which the long-overlap arm leaves, owes 248 under Sample,
+nothing under Prove and Defer, the same meetings given) and
+`an_overlap_read_past_the_reach_owes_what_the_failed_proof_owes`. No test removed.
+
+**Costs** (instructions:u, the op alone, best of 3, stadium sweep, one pinned core, release,
+same host; main 1985d42d before, this slice, the pin from slices 2 and 3):
+
+| case | main S | slice S | x pin | main P | slice P | pin |
+|---|---|---|---|---|---|---|
+| r 3, f0 | 9.08G | 7.66G | 1.94 | 33.54G | 33.52G | 3.95G |
+| r 3, mid | 12.13G | 10.55G | 2.32 | 34.40G | 34.40G | 4.55G |
+| r 2.5, f0 | 16.08G | 12.08G | 3.00 | 54.11G | 54.11G | 4.03G |
+| r 2.5, mid | 17.97G | 14.04G | 3.08 | 56.41G | 56.42G | 4.56G |
+
+**What remains.** Next in slice 3's profile: scx-boolean `faceface::runs_along` (8 to 17%), which
+is judge's run proof, the site of Owed 247 EdgeCoincidenceSampled held by the bool-perf builder:
+left alone here. Then `nurbs_hits::searched` in the rims' search (13 to 17%).
+
+- retries: none. slow-downs: none (Prove unchanged within 0.05%; Sample reads at most degree
+  plus 3 feet where it asked `proved_along`). sampled: `DecisionSite::OverlapReadSampled` in
+  `Curve::meetings_under`, Owed 248, arms Prove `proved_along` / Sample `sampled::read_overlap`
+  (prove+sample). pin-shape: none. solidcore bugs: none. forgone: none.
 ## PF4462 fit eval as built (12-06, area-shell-calls-1): the deferred fit reads a net's offset on its patches
 
 **Cause.** SolidCraft's loft shells (sc-calls a08f, 9503, 5f5f; Sample) spend 53-67% of the
