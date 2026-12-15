@@ -128071,6 +128071,31 @@ Sample is within 2x of the pin in plain and rot. Far is still SD13's repeated ar
 - forgone: the turned frame under Prove (general survey, `Sharp` `3.4e-5`; PF4543) and the
   rod-minus-thread `UvGap` contract finding (every frame and mode, before and after; PF4544).
 
+## PF4388 slice 7 as built (12-06, area-stadium-rim-6/7): under Sample a seeded run along a side line that no side stretch explains is read by the curve's drop
+
+**Pin route.** The pin's `global_curve_intersect_combine_solutions` (surface/surface/p10.rs:1858) reads a run of roots at a coincident point, or a range over more than 1/50 of the interval, as a coincidence. It then keeps every single root not tangent to the surface and replaces the rest by the curve's drop onto the surface (`drop_and_trim_curve`), as ranges. scx's twin of that drop is `scx_surface::nurbs_hits::Search::stretches`.
+
+**Port.** `Search::seeded` (the Sample arm of `Owed::CurveSurfaceSeeds`, `nurbs_hits/seeded.rs`) returned `None` where its roots ran along a side line of the extent away from the curve's ends and no stretch along the side held them; the call then paid the certified search. On the stadium's r 2.5 cases these are a profile circle on the u = 0 seam meridian of the swept arc's lemon patch, from apex to apex (4 calls on start 0, 5 on the mid start), where the certified search fails as well. Now, under Sample only, such a call takes the drop (`Search::stretches`, under the caller's proofs), drops the roots the drop's stretches hold (`outside`, which now also treats a stretch across the start of a closed curve as covering it) and reads the rest. The answer is flagged as holding drop ranges, so the caller owes `Owed::CoincidentRange` (47), as `stretches` already owes: no new Owed kind. An empty drop, or roots still unread, leaves the call to the certified search as before (its `// perf:` comment kept). Prove and Defer never take the seeded arm and are unchanged. Difference from the pin, recorded in the ledger: scx keeps the roots outside the drop; the pin keeps every single root not tangent to the surface.
+
+**Tests.** New: `scx-surface nurbs_hits::seeded::tests::a_circle_along_a_lemons_seam_meets_it_from_apex_to_apex` (one overlap, apex to apex, owed as a drop range). The pin's combine tests (`the_drop_of_a_coincidence_keeps_a_replaced_limit_root_mark`, `leading_point_on_coincident_line_becomes_range`) are about the limit-root marks and point culling of the full combine routine, which scx's seeded arm does not port: not portable here (no seeded route to a limit root mark).
+
+**Census.** Stadium sweep, 4 cases, Sample and Prove, base `b83205c5a0` and tip: same volumes (866.7507849000611, 620.2973730119825), Full 0, undecided 0, 2 shells, in every case and mode. The 7 difftest progress tests (fillets, fillets_bt, fillet pin tests, blend replay, booleans, boolean pin tests, rig) under `SCX_DIFFTEST_PROOFS=sample`, base against tip: the same failure lines in all 7 (only timings differ), so 0 cases moved. Prove and Defer: branch CI.
+
+**Costs.** op-only instructions:u, best of 3, one pinned core, release probe build (scx-make test program), base `b83205c5a0`; pin 22ba5d37ce from the stadium-rim-5 table (same op-only method):
+
+| case | base S | tip S | tip x pin | pin | Prove base -> tip |
+|---|---|---|---|---|---|
+| r 3, start 0 | 6.333G | 6.334G | 1.60 | 3.95G | 33.756G -> 33.756G |
+| r 3, mid start | 6.383G | 6.383G | 1.40 | 4.55G | 34.659G -> 34.659G |
+| r 2.5, start 0 | 7.327G | 7.709G | 1.91 | 4.03G | 54.495G -> 54.501G |
+| r 2.5, mid start | 8.980G | 7.710G | 1.69 | 4.56G | 56.837G -> 56.844G |
+
+Net Sample 29.02G -> 28.14G. r 2.5 start 0 is 5.2% worse (1.82x -> 1.91x the pin): there the drop's curve work (Bernstein evaluation, `piece_points`, `blend_by`) costs more than the certified search it replaces. Accepted by the coordinator as the cost of the pin's step; it stays on PF4388.
+
+- retries: none new. The seeded arm's `None` -> certified search fallback is the existing one (declared `// perf:` at `nurbs_hits::searched`, PF3756); the drop is the pin's own combine step taken from the roots' geometry, not after a refusal.
+- slow-downs: r 2.5 start 0 Sample 7.327G -> 7.709G (+5.2%); r 3 cases and Prove within 0.02%.
+- sampled: `nurbs_hits/seeded.rs` `Search::seeded`, Owed::CurveSurfaceSeeds (existing site, Sample arm; Prove arm is the certified search) now also owes Owed::CoincidentRange for drop ranges (prove+sample: Prove takes the certified search); cases: stadium r 2.5.
+- solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF4534 as built (12-06, area-closed-rim-1): a Join's line past the intersection tolerance takes the lifted trim
 
 **Case.** The grooved part of solidcore #18823 (a prism with a sloped top, a groove of radius 3 cut along the slope, both groove rims rounded at 1) with a vertical hole of radius `r` through `(x0, -5)`. The hole's top rim is a closed chain of five links, tangent at each joint. A round of 0.1 over it refused `InsertError::Unbounded` under Prove and Sample on four holes: r1.0 x1.66, r1.0 x2.2, r1.5 x1.66 and r2.0 x1.9. The pin builds all four (18 to 20 faces).
