@@ -165,4 +165,5 @@ owed_kinds! {
     SampledSideMiddle = 224, "sampled_side_middle", "solidcore_tess::mesher::sag::refine", bound(rerun);
     MitreTwoPointTrace = 238, "mitre_two_point_trace", "solidcore::blend::fillet_geom::p1::two_pnts_intersection", decision;
     LongOverlapSampled = 243, "long_overlap_sampled", "solidcore::curve::curve::p6::Curve::global_coincidence_checker", decision;
+    PcurveTrimSampled = 245, "pcurve_trim_sampled", "solidcore::topology::edgeuse::p3::sampled_trim_gap", pending;
 }

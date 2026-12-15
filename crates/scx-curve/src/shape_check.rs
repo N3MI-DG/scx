@@ -103,6 +103,10 @@ use crate::cubic::{Undecided, dot, point_sized, polygon_box, within, within_stri
 use crate::property::{charge_units, piece_units};
 use crate::{Curve, Property, PropertyError, Zero};
 
+/// The most pieces [`Run::enclosed_clears`] cuts one knot span into (the pin's
+/// `ENCLOSED_PIECES`).
+const ENCLOSED_PIECES: usize = 8;
+
 /// The parts of a curve's average speed below which tests 12 and 14 read it slow or tight: the
 /// pin's `bounded_scale` tolerance is the control box's diagonal over the parameter length over
 /// this.
@@ -369,6 +373,13 @@ impl ShapeCheck {
                     inner: [a > lo_t, b < hi_t],
                     edge,
                 };
+                // The pin's screen first (`enclosed_bounds`, solidcraft#11574): a run whose
+                // speed and radius are proved past `tol` piece by piece needs neither search.
+                // Not at a stopped end, whose stretch the radius test reads.
+                let stopped_end = (a == lo_t && stops[0]) || (b == hi_t && stops[1]);
+                if !stopped_end && run.enclosed_clears(&breaks, tol, budget, stop)? {
+                    continue;
+                }
                 let mut slow_at = None;
                 match run.speed_test(tol, size, &breaks, budget, stop)? {
                     None => {}
@@ -1353,6 +1364,88 @@ impl Run<'_> {
         Ok(out)
     }
 
+    /// Whether the run's speed and radius of curvature are both proved past `tol` (the pin's
+    /// `enclosed_bounds` and `bound_clears`, solidcraft#11574): on each knot span the first two
+    /// derivatives over a piece are enclosed ([`Curve::enclose_derivs_centred`]); the speed is
+    /// at least the box of `C'`'s distance from the origin, the radius `|C'|^3 / |C' x C''|` at
+    /// least that distance cubed over the largest length of the box of `C' x C''`. A piece
+    /// whose bounds do not clear is halved, up to [`ENCLOSED_PIECES`] pieces a span; both
+    /// bounds must clear `tol` by the pin's relative margin `1e-9` on every span. `false`, and
+    /// the searches run, wherever a span does not clear.
+    // perf: at most ENCLOSED_PIECES enclosures a span, in place of both property searches on
+    // a run they clear (row PF4440: a blend's check spent ~76% in those searches).
+    fn enclosed_clears(
+        &self,
+        breaks: &[f64],
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, PropertyError> {
+        let clears = |bound: f64| bound >= tol * (1.0 + 1e-9);
+        let piece = |x: f64, y: f64| -> bool {
+            let [d1, d2] = self.curve.enclose_derivs_centred::<2>(Ivl::new(x, y)).d;
+            let sq = |v: f64| Ivl::from(v) * Ivl::from(v);
+            let speed = (sq(d1.x.mig()) + sq(d1.y.mig()) + sq(d1.z.mig())).sqrt().lo;
+            if !(speed.is_finite() && clears(speed)) {
+                return false;
+            }
+            let cross = [
+                d1.y * d2.z - d1.z * d2.y,
+                d1.z * d2.x - d1.x * d2.z,
+                d1.x * d2.y - d1.y * d2.x,
+            ];
+            let turn = (sq(cross[0].mag()) + sq(cross[1].mag()) + sq(cross[2].mag()))
+                .sqrt()
+                .hi;
+            if turn == 0.0 {
+                return true;
+            }
+            if !turn.is_finite() {
+                return false;
+            }
+            let s = Ivl::from(speed);
+            let radius = (s * s * s / Ivl::from(turn)).lo;
+            radius.is_finite() && clears(radius)
+        };
+        let (a, b) = (self.a, self.b);
+        let mut cuts = vec![a];
+        cuts.extend(breaks.iter().copied().filter(|&k| k > a && k < b));
+        cuts.push(b);
+        let units = piece_units(self.curve);
+        for w in cuts.windows(2) {
+            let [x, y] = *w else { continue };
+            let mut parts = 1usize;
+            loop {
+                let mut all = true;
+                for i in 0..parts {
+                    charge_units(budget, stop, units)?;
+                    let pa = if i == 0 {
+                        x
+                    } else {
+                        x + (y - x) * i as f64 / parts as f64
+                    };
+                    let pb = if i + 1 == parts {
+                        y
+                    } else {
+                        x + (y - x) * (i + 1) as f64 / parts as f64
+                    };
+                    if !piece(pa, pb) {
+                        all = false;
+                        break;
+                    }
+                }
+                if all {
+                    break;
+                }
+                if parts >= ENCLOSED_PIECES {
+                    return Ok(false);
+                }
+                parts *= 2;
+            }
+        }
+        Ok(true)
+    }
+
     /// Whether the speed over `[x, y]` is proved at least `tol` ([`Run::slow_pieces`]).
     fn fast_over(&self, x: f64, y: f64, tol: f64) -> bool {
         let [d] = self.curve.enclose_derivs_over::<1>(Ivl::new(x, y)).d;
@@ -1524,6 +1617,57 @@ mod tests {
         assert_eq!(pole(1e-9), Pole::At(1.0));
         assert_eq!(pole(1e-3), Pole::Clear);
         assert_eq!(ShapeTest::InnerPoles.pin_test(), 15);
+    }
+
+    /// Row `PF4440` (the pin's `enclosed_bounds`, solidcraft#11574): a gently bent cubic of
+    /// four spans has its speed and radius proved past the tolerance on every span, so its run
+    /// needs neither property search and passes; the cusp Bezier below (zero speed at 1/2) is
+    /// never cleared by the screen, whose searches then find its failures.
+    #[test]
+    fn a_gentle_curve_clears_the_enclosed_screen_and_a_cusp_does_not() {
+        let screened = |knots: Vec<f64>, pts: Vec<[f64; 3]>| {
+            let c = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts, None).unwrap();
+            let check = ShapeCheck {
+                curve: Arc::new(c),
+                ends: [EndSupport::Free; 2],
+                res: Resolution::DEFAULT,
+            };
+            let curve = Curve::Nurbs(Arc::clone(&check.curve));
+            let d = check.curve.domain();
+            let run = Run {
+                curve: &curve,
+                a: d.min(),
+                b: d.max(),
+                inner: [false; 2],
+                edge: EFF_ZERO * (1.0 + d.length()),
+            };
+            let breaks: Vec<f64> = distinct_inner(check.curve.knots()).copied().collect();
+            let mut budget = Budget::new(10_000);
+            let clears = run
+                .enclosed_clears(&breaks, 1e-3, &mut budget, &Stop::new())
+                .unwrap();
+            let mut budget = Budget::new(100_000);
+            (clears, check.run(&mut budget, &Stop::new()).unwrap())
+        };
+        let gentle = screened(
+            vec![0., 0., 0., 0., 1., 2., 3., 4., 4., 4., 4.],
+            vec![
+                [0., 0., 0.],
+                [1., 0.1, 0.],
+                [2., 0.3, 0.],
+                [3., 0.6, 0.],
+                [4., 1.0, 0.],
+                [5., 1.5, 0.],
+                [6., 2.1, 0.],
+            ],
+        );
+        assert_eq!(gentle, (true, ShapeVerdict::Passes));
+        let cusp = screened(
+            vec![0., 0., 0., 0., 1., 1., 1., 1.],
+            vec![[0., 0., 0.], [1., 1., 0.], [0., 1., 0.], [1., 0., 0.]],
+        );
+        assert!(!cusp.0);
+        assert!(matches!(cusp.1, ShapeVerdict::Fails { .. }), "{:?}", cusp.1);
     }
 
     /// PF2148: the Bezier `(0,0) (1,1) (0,1) (1,0)` has `C'(1/2) = 0`, an exact cusp inside.
