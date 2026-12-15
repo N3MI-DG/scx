@@ -1216,8 +1216,7 @@ fn trace_links(
     let n = links.len();
     let mut restarted = Vec::new();
     let mut lone_off = None;
-    let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
-    let unfolded = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
+    let unfolded = crate::wedge::measured(body, chain, size, section, budget, stop)?;
     let (mut measured, retried) = (unfolded.value, unfolded.retried);
     // each link's first face on the chain's side (#24995)
     let sizes = chain.link_sizes(body, size);
@@ -2619,8 +2618,7 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
         let Some(link) = chain.links().get(at) else {
             return Ok(None);
         };
-        let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
-        let unfolded = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
+        let unfolded = crate::wedge::measured(body, chain, size, section, budget, stop)?;
         let mut measured = unfolded.value;
         let sizes = chain.link_sizes(body, size);
         let edges: Vec<EdgeId> = chain.links().iter().map(super::chain::Link::edge).collect();
