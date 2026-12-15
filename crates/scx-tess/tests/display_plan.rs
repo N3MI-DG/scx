@@ -403,6 +403,54 @@ fn a_deferred_plan_is_the_sampled_display_mesh_and_names_its_sampled_faces() {
     assert!(proved.mesh().triangles.len() > mesh.triangles.len());
 }
 
+/// PF4310 (b): under `Proofs::Defer` and `Proofs::Sample` a sampled face's inner sides are read
+/// at their middles alone, as the pin's `mesher::sag::refine` reads them (the side middle's
+/// bound site, `Owed::SampledSideMiddle`), and the plan carries the site's mark; under
+/// `Proofs::Prove` (and in `display_mesh`) they are read at the quarters too and nothing is
+/// marked. Each sampled face still holds the chord by the sag it measured, and the plan's
+/// nodes are on their forms. The body is SolidCraft's lofted tube (`tests/nurbs.rs`).
+#[test]
+fn a_sampled_plans_sides_are_read_at_their_middles() {
+    use scx_num::cert::{Basis, Owed, Proofs};
+    let body = scx_record::read_text(
+        include_str!("data/lofted_tube_rounded_corners.txt"),
+        &Document::default(),
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let chord = scx_tess::extent(&body) * 1e-3;
+    let s = TessSpec::new(mm(chord), body.resolution())
+        .unwrap()
+        .with_angle(scx_tess::DISPLAY_ANGLE)
+        .unwrap();
+    let run = |proofs| display_plan(&body, &s, proofs, &mut Budget::unlimited(), &Stop::new());
+    for proofs in [Proofs::Defer, Proofs::Sample] {
+        let (p, stats) = run(proofs).unwrap();
+        assert!(!stats.deferred_sag.is_empty(), "{proofs:?}");
+        assert_eq!(stats.side_middle_owe(), Some(Owed::SampledSideMiddle));
+        assert_eq!(
+            stats.side_middle_basis,
+            Some(Basis::Deferred {
+                owed: Owed::SampledSideMiddle
+            })
+        );
+        for (f, sag) in &p.mesh().chord_bound {
+            if stats.deferred_sag.contains(f) {
+                assert!(
+                    sag.mm() <= chord * (1.0 + 1e-9),
+                    "{proofs:?} {f:?}: {sag:?}"
+                );
+            }
+        }
+        on_forms("lofted tube, side middles", &p);
+    }
+    let (_, pstats) = run(Proofs::Prove).unwrap();
+    assert_eq!(pstats.side_middle_basis, None);
+    let (_, mstats) =
+        scx_tess::display_mesh(&body, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(mstats.side_middle_basis, None);
+}
+
 /// PF3519: under `Proofs::Sample` the NURBS edges are sampled the pin's way (the sag measured
 /// at sample points, `Owed::SampledEdgeChord`) and the plan names each of them and no other
 /// edge; each one's polyline reports the sag measured, within the chord asked; the faces are

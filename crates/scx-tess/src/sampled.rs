@@ -786,7 +786,7 @@ pub(crate) struct Sag {
 /// unread (its ends' gaps are read).
 #[cfg(test)]
 pub(crate) fn sag(surface: &Surface, t: &Corners) -> Option<Sag> {
-    sag_read(surface, t, None, None, None)
+    sag_read(surface, t, None, None, None, &SIDE_AT)
 }
 
 /// The readings of the sides inside a face, each by its ends ([`side_key`]): a side is read
@@ -812,7 +812,9 @@ pub(crate) fn jet_at(surface: &Surface, jets: Option<&Jets<'_>>, q: Point2) -> S
 
 /// [`sag`], with the surface's jet at the triangle's middle where the caller has read it
 /// (`middle`, at [`middle`] of its corners from both sides above), and each inner side's
-/// readings kept in `kept`, each jet read through `jets` where given ([`jet_at`]).
+/// readings kept in `kept`, each jet read through `jets` where given ([`jet_at`]), each inner
+/// side read at the parts `side_at` along it ([`SIDE_AT`], or [`MIDDLE`] under the side
+/// middle's bound site, [`side_middle`]).
 ///
 /// **A side read once** (the pin's `mesher::sag::refine` keeps each side's sag, `sag_of`). A
 /// side's readings are its ends' alone (their `uv`, poles, the surface's points and the mesh's
@@ -826,6 +828,7 @@ pub(crate) fn sag_read(
     middle_jet: Option<&SurfaceJet<Vec3, 1>>,
     kept: Option<&Sides>,
     jets: Option<&Jets<'_>>,
+    side_at: &[f64],
 ) -> Option<Sag> {
     let on = t.on.unwrap_or(t.at);
     let moved = on != t.at;
@@ -899,14 +902,14 @@ pub(crate) fn sag_read(
                     .get(&key)
                     .copied();
                 known.unwrap_or_else(|| {
-                    let r = side_sag(surface, jets, a, b);
+                    let r = side_sag(surface, jets, a, b, side_at);
                     kept.lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .insert(key, r);
                     r
                 })
             }
-            None => side_sag(surface, jets, a, b),
+            None => side_sag(surface, jets, a, b, side_at),
         }?;
         most.bend = most.bend.max(bend);
         most.shown = most.shown.max(shown);
@@ -945,14 +948,20 @@ fn side_key(a: &End, b: &End) -> [u64; 10] {
 }
 
 /// The most the surface bends from the side between `a` and `b` and the most the mesh shows
-/// there, read at [`SIDE_AT`] along it from the end of the lesser key ([`side_key`]), so the
-/// side reads the same whichever triangle asks. The sag shown is the bend's reading where
-/// neither end's mesh point is off the surface's.
-fn side_sag(surface: &Surface, jets: Option<&Jets<'_>>, a: End, b: End) -> Option<(f64, f64)> {
+/// there, read at the parts `side_at` along it ([`SIDE_AT`] or [`MIDDLE`]) from the end of the
+/// lesser key ([`side_key`]), so the side reads the same whichever triangle asks. The sag
+/// shown is the bend's reading where neither end's mesh point is off the surface's.
+fn side_sag(
+    surface: &Surface,
+    jets: Option<&Jets<'_>>,
+    a: End,
+    b: End,
+    side_at: &[f64],
+) -> Option<(f64, f64)> {
     let (a, b) = if a.bits() <= b.bits() { (a, b) } else { (b, a) };
     let off = a.on != a.at || b.on != b.at;
     let (mut bend, mut shown) = (0.0_f64, 0.0_f64);
-    for f in SIDE_AT {
+    for &f in side_at {
         let q = along(a.uv, b.uv, a.pole, b.pole, f);
         let x = a.on + (b.on - a.on) * f;
         let (d, s) = off_both(surface, jets, q, x, off.then(|| a.at + (b.at - a.at) * f))?;
@@ -966,7 +975,24 @@ fn side_sag(surface: &Surface, jets: Option<&Jets<'_>>, a: End, b: End) -> Optio
 /// side's sag where the surface is its second-order form along it, and the quarters, which see
 /// most of it where the bend gathers toward one end (PF2912: on #813's face 84 a side whose
 /// middle reads 0.095 rises to 0.129 at seven tenths of its length, 0.127 at three quarters).
-const SIDE_AT: [f64; 3] = [0.25, 0.5, 0.75];
+pub(crate) const SIDE_AT: [f64; 3] = [0.25, 0.5, 0.75];
+
+/// Where along each side the side middle's bound site's sampled arm reads ([`side_middle`]):
+/// its middle alone, as the pin's `mesher::sag::refine` (`sag_of`).
+pub(crate) const MIDDLE: [f64; 1] = [0.5];
+
+/// The Sample arm of the side middle's bound site (row PF4310 (b),
+/// [`Owed::SampledSideMiddle`](scx_num::cert::Owed::SampledSideMiddle)): each inner side of a
+/// sampled grid's triangles is read at its middle alone ([`MIDDLE`]), as the pin's
+/// `mesher::sag::refine` reads it (`off(mean(ua, ub), (corner a + corner b) / 2)`, one read a
+/// side, kept in `sag_of`), not at the quarters too ([`SIDE_AT`], the Prove arm). The middle
+/// sees the whole of a side's sag where the surface is its second-order form along it; the
+/// quarters see more only where the bend gathers toward one end (PF2912). A third of the
+/// reads a side. Its `Result` is the fork's arm shape.
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn side_middle(lic: &Licence<'_>) -> Result<Unproved<&'static [f64]>, Infallible> {
+    Ok(lic.unproved(&MIDDLE))
+}
 
 /// The point `f` of the way from `p` to `q`, in `u` the end's off a pole where one is on one.
 fn along(p: Point2, q: Point2, on_p: bool, on_q: bool, f: f64) -> Point2 {
@@ -1241,10 +1267,10 @@ mod tests {
             Point2::new(0.0, 0.0),
         ]);
         let kept: Sides = Mutex::default();
-        let with_a = sag_read(&s, &a, None, Some(&kept), None).unwrap();
+        let with_a = sag_read(&s, &a, None, Some(&kept), None, &SIDE_AT).unwrap();
         let sides = kept.lock().unwrap().len();
         assert_eq!(sides, 3);
-        let with_b = sag_read(&s, &b, None, Some(&kept), None).unwrap();
+        let with_b = sag_read(&s, &b, None, Some(&kept), None, &SIDE_AT).unwrap();
         // Two sides new, the diagonal kept.
         assert_eq!(kept.lock().unwrap().len(), 5);
         for (with, t) in [(with_a, &a), (with_b, &b)] {
@@ -1268,8 +1294,8 @@ mod tests {
         };
         let (p, q) = (end(Point2::new(0.0, 0.0)), end(Point2::new(1.0, 1.0)));
         let (pq, qp) = (
-            side_sag(&s, None, p, q).unwrap(),
-            side_sag(&s, None, q, p).unwrap(),
+            side_sag(&s, None, p, q, &SIDE_AT).unwrap(),
+            side_sag(&s, None, q, p, &SIDE_AT).unwrap(),
         );
         assert_eq!(
             (pq.0.to_bits(), pq.1.to_bits()),
@@ -1278,7 +1304,7 @@ mod tests {
         assert!(pq.0 > 0.0);
         // The middle's jet given reads as the jet read at the middle.
         let jet = s.jet::<1>(middle(a.uv, a.pole), [Approach::Above; 2]);
-        let given = sag_read(&s, &a, Some(&jet), None, None).unwrap();
+        let given = sag_read(&s, &a, Some(&jet), None, None, &SIDE_AT).unwrap();
         let read = sag(&s, &a).unwrap();
         assert_eq!(given.bend.to_bits(), read.bend.to_bits());
         assert_eq!(given.shown.to_bits(), read.shown.to_bits());

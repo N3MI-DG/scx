@@ -3838,3 +3838,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: at off 1e-5 it keeps the band (1.132080984858e-4, Full clean, rows PF3963 and PF4347). At off 0, where the band is at most the zone thick, it builds the whole sphere as the pin does, but without the warning that the 12-12 sub-resolution ruling asks for (row PF4382, X).
 - Evidence: research 88, "ph2-ssi-march-5 slice 1 as built".
 - Seen: pin 22ba5d37ce.
+
+### `mitred-tube-corners-coincident-edges`
+
+**Rounding a square tube's eight long corner edges 5 with mitred turns, the pin builds a body whose edges lie within the coincidence distance of one another: its own check fails it.**
+
+- Input: SolidCraft's `a_tube_saved_with_the_old_auto_turn_keeps_its_swept_corners`: a swept square tube (volume 176147.453916660), its eight corner edges rounded 5, turn `Mitre` (sc-calls case `blend_with-6ee09f97a7e4`).
+- Truth: a valid body of volume 172284.62086 (both kernels agree on the volume to 1e-9), with no two edges within the coincidence distance.
+- solidcore (22ba5d37ce, release probe of `blend_with`): 30 faces, 67 edges, 32 vertices, volume 172284.6208578; its check fails the body (coincident edges, `SmFace` tests 33 and 34).
+- scx: the same volume, 26 faces, 67 edges, 32 vertices; Full fails it with `EdgesWithinCoincidence`. Building it clean is row PF4418 (X).
+- Evidence: research 88, "PF4403 slice 1 as built (area-sc-defects-1)".
+- Seen: pin 22ba5d37ce.

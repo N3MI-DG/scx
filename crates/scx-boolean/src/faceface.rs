@@ -7919,6 +7919,19 @@ fn sections(
                     (Curve::Nurbs(Arc::new(cut)), pcs, kept)
                 };
                 let stated = local_definitions(stated, defs, &curve, t);
+                // A traced pcurve ending beside a net's pole, off its collapsed side, turns
+                // half a turn within the hair it passes the pole by: stage 5 fits one, which
+                // holds the pole's coordinate there (PF3940).
+                let mut pcurves = pcurves;
+                let zone = ops.a.resolution().zone().mm() + reach;
+                for (o, pc) in of.iter().zip(&mut pcurves) {
+                    if pc
+                        .as_ref()
+                        .is_some_and(|p| ends_beside_net_pole(o.face.surface(), &curve, p, t, zone))
+                    {
+                        *pc = None;
+                    }
+                }
                 out.push(Section {
                     faces,
                     curve,
@@ -8440,6 +8453,49 @@ fn beside_pole(of: &[Of<'_>; 2], curve: &Curve, t: &Extent1d, zone: f64) -> bool
         !near(t.min()) && !near(t.max()) && cuts.at(p, zone).is_some()
     })
 }
+
+/// Whether a traced `pcurve` of the piece `t` of `curve` on a NURBS `surface` ends beside a
+/// collapsed side of the net (a pole): the curve's end within `zone` of the pole while the
+/// pcurve's end is off the side's line (PF3940). A section passing the pole a hair off has
+/// its feet swing half a turn across the pole within that hair, a hairpin the body's check
+/// reads as a sharp trim; one through the pole ends on the side's line and keeps its own.
+// perf: two points of the curve and its pcurve per piece, on a NURBS face with a pole only.
+fn ends_beside_net_pole(
+    surface: &Surface,
+    curve: &Curve,
+    pcurve: &Curve2,
+    t: Extent1d,
+    zone: f64,
+) -> bool {
+    use scx_nurbs_surface::Boundary;
+    let Surface::Nurbs(n) = surface else {
+        return false;
+    };
+    let d = n.domain();
+    // Each collapsed side: its line's coordinate, which of `u` and `v` it fixes, its point.
+    let sides: Vec<(f64, bool, Point3)> = Boundary::ALL
+        .into_iter()
+        .filter(|&side| surface.collapsed_side(side))
+        .map(|side| match side {
+            Boundary::UMin => (d.x_min(), true, d.min()),
+            Boundary::UMax => (d.x_max(), true, Point2::new(d.x_max(), d.y_min())),
+            Boundary::VMin => (d.y_min(), false, d.min()),
+            Boundary::VMax => (d.y_max(), false, Point2::new(d.x_min(), d.y_max())),
+        })
+        .map(|(line, along_u, at)| (line, along_u, surface.point(at)))
+        .collect();
+    [t.min(), t.max()].into_iter().any(|end| {
+        let (p, uv) = (curve.point(end), pcurve.point(end));
+        sides.iter().any(|&(line, along_u, pole)| {
+            let x = if along_u { uv.x } else { uv.y };
+            p.distance(pole) <= zone && (x - line).abs() > ON_SIDE * (line.abs() + 1.0)
+        })
+    })
+}
+
+/// How near a pcurve's end coordinate must be to a side's to stand on it, relative to the
+/// coordinate: a few roundings.
+const ON_SIDE: f64 = 64.0 * f64::EPSILON;
 
 /// A lens under the resolution a tangent merged point stands for (PF3435, [`FaceFace::dips`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
