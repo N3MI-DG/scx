@@ -53,7 +53,10 @@ fn rounded_block_with_a_chamfered_bottom(size: [f64; 3], notch: [f64; 2], r: f64
         corners.push([l, w]);
     } else {
         let (x, y) = (l - notch[0], w - notch[1]);
-        body = cut(&body, &block([x, y, -1.0], [notch[0] + 1.0, notch[1] + 1.0, h + 2.0]));
+        body = cut(
+            &body,
+            &block([x, y, -1.0], [notch[0] + 1.0, notch[1] + 1.0, h + 2.0]),
+        );
         corners.extend([[l, y], [x, w], [x, y]]);
     }
     let upright: Vec<EdgeId> = corners
@@ -63,9 +66,7 @@ fn rounded_block_with_a_chamfered_bottom(size: [f64; 3], notch: [f64; 2], r: f64
     let body = blended(&body, upright, Size::Radius(mm(r)), Section::Circle);
     let bottom: Vec<EdgeId> = body
         .edges()
-        .filter(|e| {
-            e.start().point().z.abs() < 1e-9 && e.end().point().z.abs() < 1e-9
-        })
+        .filter(|e| e.start().point().z.abs() < 1e-9 && e.end().point().z.abs() < 1e-9)
         .map(scx_brep::Edge::id)
         .collect();
     assert_eq!(bottom.len(), 2 * corners.len());
@@ -130,10 +131,11 @@ fn chamfered_bottom_shell_misses(
             let whole = chamfered_bottom_volume(size, notch, r, r, d);
             assert!(rel(vol(&body), whole) < 1e-9, "r {r}, d {d}: {whole}");
             let top: FaceId = face_at(&body, [l / 2.0, w / 4.0, h]);
-            let body = turn.map_or(body.clone(), |m| mapped(&body, m));
+            let body = turn.map_or_else(|| body.clone(), |m| mapped(&body, m));
             let floor = if open { t } else { 2.0 * t };
             let hollow = [l - 2.0 * t, w - 2.0 * t, h - floor];
-            let want = whole - chamfered_bottom_volume(hollow, notch, (r - t).max(0.0), r + t, kept);
+            let want =
+                whole - chamfered_bottom_volume(hollow, notch, (r - t).max(0.0), r + t, kept);
             let opened = if open { vec![top] } else { Vec::new() };
             let case = format!("r {r}, d {d}, wall {t}, open {open}");
             let s = match with_cx(|cx| shell(&body, &opened, mm(-t), Join::Extend, cx)) {

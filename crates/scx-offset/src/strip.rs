@@ -107,13 +107,7 @@ enum Eliminated {
 /// Whether face `p`, a plane strip or a sector of a band of revolution, is empty between two
 /// opposite rails once inset by `d` (module docs), and how; `None` for any other face. `moved`
 /// are the faces the offset moves (a neighbour left in place is no rail).
-fn rails(
-    body: &Brep,
-    p: FaceId,
-    d: f64,
-    tol: f64,
-    moved: &BTreeSet<FaceId>,
-) -> Option<Eliminated> {
+fn rails(body: &Brep, p: FaceId, d: f64, tol: f64, moved: &BTreeSet<FaceId>) -> Option<Eliminated> {
     if !one_sided(body, p) {
         return None;
     }
@@ -242,13 +236,11 @@ fn crossing_radius(a: Halfspace, b: Halfspace, d: f64) -> Option<f64> {
 fn closed_section(body: &Brep, faces: [FaceId; 3], d: f64, tol: f64) -> Option<f64> {
     let [p, f1, f2] = faces;
     // the axis: the first cylinder's or cone's of the three
-    let (origin, axis) = faces
-        .iter()
-        .find_map(|&f| match body.face(f)?.surface() {
-            Surface::Cylinder(c) => Some((c.frame().origin(), *c.frame().z())),
-            Surface::Cone(c) => Some((c.frame().origin(), *c.frame().z())),
-            _ => None,
-        })?;
+    let (origin, axis) = faces.iter().find_map(|&f| match body.face(f)?.surface() {
+        Surface::Cylinder(c) => Some((c.frame().origin(), *c.frame().z())),
+        Surface::Cone(c) => Some((c.frame().origin(), *c.frame().z())),
+        _ => None,
+    })?;
     let (Some(strip), Some(n1), Some(n2)) = (
         meridian_plane(body, p, origin, axis, tol),
         meridian_plane(body, f1, origin, axis, tol),
