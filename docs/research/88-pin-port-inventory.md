@@ -122308,3 +122308,30 @@ The case: the loose-corner block of `tests/reach_cap.rs` (corner moved `2e-5` al
 retries: none. sampled: none. pin-shape: none. slow-downs: a second accuracy pass per lying piece, only on faces with a
 wider entity; one foot per open piece from a vertex; one pass over `y`'s faces per shell pair in nest. Refused calls that
 now run further: `(1,-3,-2)` union is 2.89M → 3.17M instructions, and `(0,0,1)` union is 4.55M → 5.18M.
+
+## PF4244 round 2 fix (12-06, area-loose-span-4): an edge between two merged points places no component
+
+The round-2 sweep (`reach_cap` review probe, 75600 calls per frame) left 22 calls clean on main and `NotNested` on the
+branch, all the same frame: the 0.2 block on the loose corner, out of the big block along `+x`, `-y`, `-z`, turned
+`1e-3..0.1` about `(0, 1, -1)`, `a - b`; plus 3 union-order differences (`1000.0` against `1000.008`) on that frame.
+
+- **Cause** (main too). The small block's edge from the corner leans out of the big block's faces `y = 0` and `z = 0`
+  alike and meets the big block's x edge `2.9e-3` along (`off = 2e-5`); the merge holds a point at each end of that
+  piece. `classify::by_middles` placed the whole small block by the first edge middle it read `In`: that piece's
+  middle, `off / 2` inside both faces (exactly the zone for `off = 2e-5`, read `In` or `On` by the last bit). So
+  `a, b` lost the small block from the union (`1000`), kept all of it as the intersection, and made `a - b` a cavity
+  outside its solid (`999.992`). Main's nest test passed that cavity only because it read the merged corner (the
+  record's slack); round 1 stopped reading shared vertices there, so the wrong body showed.
+- **Fix.** `by_middles` passes over an edge whose two ends are both merged points (`Imprint::points`): it may run along
+  the other operand from one meeting to the next, within a hair of its boundary; the component's other edges place
+  it. One look through the merged points per end of each edge read. No constant, tolerance, retry or Defect added.
+- **Pin.** Refuses `a, b` on these frames (`Status(1001)`); where it builds (`b, a`, and the far frame `a, b` at
+  `th = 0.01`) it gives union `1000.008`, `a - b` `1000`, `b - a` `0.008`: the branch now gives these in both orders.
+- **Test.** `reach_cap.rs::an_edge_between_two_merged_points_does_not_place_its_block` (fails before the fix).
+- Left: the size-12 far frame (rot 0, `th = 1e-5`, `dl = 5e-5` along x) unions differ by order by `4.8e-7`
+  (`1728.0199998` against `1728.0200003`); the pin gives the same two volumes, so it is pin parity, and main refuses
+  all six. Its `a - b` is refused `ThinnerThanResolution` where the pin builds `0.02` (main refuses too).
+
+retries: none. sampled: none. pin-shape: none. solidcore bugs: none new (the order difference above is the pin's
+too). slow-downs: one merged-point lookup per edge end tried in `by_middles`; a component whose first middles sat on
+such edges reads one more point.

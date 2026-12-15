@@ -1386,6 +1386,14 @@ fn piece_reach(ops: Operands<'_>, fa: Face<'_>, gb: Face<'_>, piece: &Extent3d) 
 /// [`MIDDLES`] curve edges where the operands do not meet: the first in a region of the
 /// other operand answers. `None` when there is no such edge or every middle tried is on
 /// the other operand.
+///
+/// An edge running between two merged points (both its ends are where the operands meet)
+/// is passed over: it may run along the other operand from one meeting to the next, within
+/// a hair of its boundary all the way, and its middle then reads the side of that hair, not
+/// the component's (PF4244: a block's corner merged with a loose corner recording `1e-4`,
+/// the block's edge from it leaning `0.007` rad out of the other's two faces and meeting the
+/// other's edge `2.9e-3` along; its middle stands the zone inside both faces, read `In` or
+/// `On` by the last bit, while the rest of the block is well outside).
 fn by_middles(
     ops: Operands<'_>,
     m: &Imprint,
@@ -1413,6 +1421,10 @@ fn by_middles(
             let Some(edge) = m.draft.edge(e) else {
                 continue;
             };
+            // perf: one look through the merged points per end of each edge tried.
+            if edge.ends().iter().all(|v| m.points.contains(v)) {
+                continue;
+            }
             let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
                 continue;
             };

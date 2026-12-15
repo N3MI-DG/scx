@@ -353,3 +353,52 @@ fn a_piece_far_from_a_loose_corner_builds_nothing_past_the_sum() {
         assert!((u - w).abs() < 1e-8, "unions {u} {w}");
     }
 }
+
+/// `v` turned by `th` about the unit axis `k`, as the review sweep turned it.
+fn turn_about(k: [f64; 3], th: f64, v: [f64; 3]) -> [f64; 3] {
+    let (s, c) = scx_num::fmath::sin_cos(th);
+    let xk = [[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]];
+    let m: [[f64; 3]; 3] = std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            (if i == j { c } else { 0.0 }) + (1.0 - c) * k[i] * k[j] + s * xk[i][j]
+        })
+    });
+    m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2])
+}
+
+/// The loose corner (moved `off` along the diagonal) with a 0.2 block on it, out of the big
+/// block along `+x`, `-y` and `-z`, turned `0.01` about `(0, 1, -1)`: its edge from the corner
+/// leans out of the big block's faces `y = 0` and `z = 0` alike and meets the big block's x
+/// edge `2.9e-3` along (`5e-3` for `off = 5e-5`), where the merge holds a point. The piece of
+/// that edge between the two merged points stands within a few zones inside both faces, and
+/// its middle (`off / 2` inside each) was the point main placed the whole small block by: in
+/// the big block. So the union lost the small block (`1000`), the intersection was all of it
+/// and `a - b` a cavity outside its solid (`999.992`, which `scx-check`'s nest test refuses
+/// once it no longer reads the merged corner, PF4244). Such an edge is passed over: the rest
+/// of the block is well outside. The pin (`b, a`) builds the union `1000.008` and `b - a`
+/// `0.008`, and refuses `a, b`. Both orders: union the sum, each difference its first
+/// operand, intersection empty, Full clean.
+#[test]
+fn an_edge_between_two_merged_points_does_not_place_its_block() {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let k = [0.0, h, -h];
+    for off in [2e-5, 5e-5] {
+        let a = loose_corner(off, 1e-4);
+        let b = block_at(
+            [off; 3],
+            turn_about(k, 0.01, [0.0, -1.0, 0.0]),
+            turn_about(k, 0.01, [0.0, 0.0, -1.0]),
+        );
+        let (va, vb) = (volume(&a), volume(&b));
+        for (what, x, y) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+            let u = built_volume(x, y, BooleanOp::Union, what).expect("union");
+            assert!((u - va - vb).abs() < 1e-8, "{off} {what}: union {u}");
+            let i = built_volume(x, y, BooleanOp::Intersect, what).expect("intersection");
+            assert!(i.abs() < 1e-12, "{off} {what}: intersection {i}");
+        }
+        let d = built_volume(&a, &b, BooleanOp::Subtract, "a, b").expect("a - b");
+        assert!((d - va).abs() < 1e-8, "{off} a - b {d}");
+        let d = built_volume(&b, &a, BooleanOp::Subtract, "b, a").expect("b - a");
+        assert!((d - vb).abs() < 1e-8, "{off} b - a {d}");
+    }
+}
