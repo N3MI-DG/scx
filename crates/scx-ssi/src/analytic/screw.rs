@@ -47,6 +47,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Cylinder, Definition, Generator, Motion, Procedural, Surface};
 
 use super::coaxial::{Form, Revolution};
@@ -87,14 +88,64 @@ pub(super) fn on_axis(m: &scx_surface::Screw, rev: &Revolution, tol: f64) -> Opt
 /// The wall `wall` over `we` cut by the cylinder `cyl` (the surface `c`) over `ce`, within
 /// `tol` mm (module docs): `Some` pieces when the module's cases hold and a helix lies inside
 /// both extents; `None` otherwise (the general intersector answers). Each curve runs along
-/// `n_first x n_second`, the wall first when `wall_first`.
+/// `n_first x n_second`, the wall first when `wall_first`; on the surface `on` names.
 pub(super) fn screw_cylinder(
     wall: &Procedural,
     we: &Extent2d,
     (c, cyl): (&Surface, &Cylinder),
     ce: &Extent2d,
-    tol: f64,
-    wall_first: bool,
+    (tol, wall_first, on): (f64, bool, On),
+) -> Option<Intersection> {
+    helices(wall, we, (c, cyl), ce, (tol, wall_first, on), |g, at| {
+        let spans = straight_spans(g, at.range)?;
+        let roots = crossings(&spans, at.o, at.k, at.radius, at.window, tol)?;
+        // No crossing, and the profile clear of the radius by more than the tolerance over
+        // the window: the wall stands that far from the cylinder everywhere (PF1572).
+        // perf: pairs that were refused at once are now answered, and the check scores their
+        // helices (+3.4% instructions over the scx-make screw filters, ssi39 slice report).
+        (!roots.is_empty() || clear_of(&spans, at.o, at.k, at.radius, at.window, at.clear))
+            .then_some(roots)
+    })
+}
+
+/// Where a profile is asked for its crossings of a cylinder's radius ([`helices`]): the
+/// screw's axis through `o` along the unit `k`, the radius, the generator's range and the
+/// window of it inside the wall's extent, and how far from the radius a profile with no
+/// crossing must stand everywhere in the window.
+pub(super) struct Asked {
+    pub(super) o: Point3,
+    pub(super) k: Vec3,
+    pub(super) radius: f64,
+    pub(super) range: Extent1d,
+    pub(super) window: [f64; 2],
+    pub(super) clear: f64,
+}
+
+/// Which surface a [`helices`] answer is on: the wall's definition (a procedural face), or its
+/// net (the face of a caller that holds the definition a net follows).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum On {
+    /// The definition: each helix is the screw's path of the crossing, on the definition
+    /// within the net's bound of it.
+    Definition,
+    /// The net: each helix is the net's own row through the crossing (its iso curve in `u`),
+    /// on the net to rounding. Every row of a screw net stands as far from the axis as its
+    /// point on the profile (module docs), so the net's distance from the definition does not
+    /// enter.
+    Net,
+}
+
+/// [`screw_cylinder`] with the profile's crossings of the radius found by `roots`: `None`
+/// for the general way, no root for a profile clear of the radius by [`Asked::clear`]
+/// everywhere in the window (the surfaces do not meet), else each crossing, whose row is a
+/// helix of the answer (module docs).
+pub(super) fn helices(
+    wall: &Procedural,
+    we: &Extent2d,
+    (c, cyl): (&Surface, &Cylinder),
+    ce: &Extent2d,
+    (tol, wall_first, on): (f64, bool, On),
+    roots: impl FnOnce(&Generator, &Asked) -> Option<Vec<Root>>,
 ) -> Option<Intersection> {
     let Definition::Sweep(sweep) = wall.definition() else {
         return None;
@@ -119,21 +170,28 @@ pub(super) fn screw_cylinder(
     let range = sweep.range();
     let lo = we.min().y.max(range.min());
     let hi = we.max().y.min(range.max());
-    let spans = straight_spans(&sweep.generator(), range)?;
-    let roots = crossings(&spans, o, k, radius, [lo, hi], tol)?;
     let turn = m.turn();
     let u = [we.min().x.max(turn.min()), we.max().x.min(turn.max())];
     let [h_lo, h_hi] = rev.heights;
     let rounding = 64.0 * f64::EPSILON * (reach + h_lo.abs().max(h_hi.abs()));
     let sense = cyl.sense().sign();
-    let surfaces = 2.0 * ARC_SLACK * radius + misaligned + rounding + wall.bound();
-    // No crossing, and the profile clear of the radius by more than the tolerance over the
-    // window: the wall stands that far from the cylinder everywhere (PF1572).
-    // perf: pairs that were refused at once are now answered, and the check scores their
-    // helices (+3.4% instructions over the scx-make screw filters, ssi39 slice report).
+    // How far the answer's surface is from the definition.
+    let bound = match on {
+        On::Definition => wall.bound(),
+        On::Net => 0.0,
+    };
+    let surfaces = 2.0 * ARC_SLACK * radius + misaligned + rounding + bound;
+    let asked = Asked {
+        o,
+        k,
+        radius,
+        range,
+        window: [lo, hi],
+        clear: tol + surfaces,
+    };
+    let roots = roots(&sweep.generator(), &asked)?;
     if roots.is_empty() {
-        return clear_of(&spans, o, k, radius, [lo, hi], tol + surfaces)
-            .then_some(Intersection::Empty);
+        return Some(Intersection::Empty);
     }
     let mut curves = Vec::new();
     for Root { v: v0, at: p, side } in roots {
@@ -142,10 +200,13 @@ pub(super) fn screw_cylinder(
         // within `residual` of the radius.
         let rho = (q - k * q.dot(k)).length();
         let residual = (rho - radius).abs();
-        let path = m.path(p).ok()?;
+        let path = match on {
+            On::Definition => m.path(p).ok()?,
+            On::Net => wall.net().iso(ParamAxis::V, v0).ok()?,
+        };
         let off_radius = on_cylinder(&path, o, k, rho)?;
         let deviation = residual + off_radius + 2.0 * ARC_SLACK * radius + misaligned + rounding;
-        if !(deviation + wall.bound() <= tol) {
+        if !(deviation + bound <= tol) {
             return None;
         }
         let height = |t: f64| {
@@ -214,7 +275,7 @@ pub(super) fn screw_cylinder(
                     None,
                 )
                 .ok()?,
-                gap: Length::from_mm(wall.bound() + rounding),
+                gap: Length::from_mm(bound + rounding),
             }
         };
         let curve = Curve::Nurbs(path.into());

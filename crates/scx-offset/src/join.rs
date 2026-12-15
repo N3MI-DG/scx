@@ -50,6 +50,7 @@
 //! (`OF3n`, undecided). Each is typed, and there is no pipe.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId};
@@ -66,7 +67,7 @@ use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{LoopId, Region, Segment, SegmentRef, touching_pairs};
 use scx_ssi::SsiError;
-use scx_surface::{SideMargins, Surface};
+use scx_surface::{Procedural, SideMargins, Surface};
 
 use crate::error::{
     NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
@@ -711,6 +712,8 @@ fn replaced_on_nets(
     let mut rails: BTreeMap<EdgeId, Curve> = BTreeMap::new();
     let mut exacts: BTreeMap<FaceId, Surface> = BTreeMap::new();
     let mut fits: BTreeMap<FaceId, scx_local::Fit> = BTreeMap::new();
+    // The screw sweeps thread flanks' nets follow (row `PF4280`).
+    let mut definitions: Vec<Arc<Procedural>> = Vec::new();
     for (face, _, along, meet) in made {
         // A stand-in's distance from the exact offset: a net's, a revolution's, proved (row
         // PF2849) or a deferred fit's estimate marked so (rows PF2873, PF4296).
@@ -726,8 +729,14 @@ fn replaced_on_nets(
             // the fit's estimate, marked deferred, only for the replacement and writes it on no
             // record of the body, so the face carries the note (settled by `offset_faces`, on
             // its first edge that owes no proof).
-            Meet::Revolved { net, deferred, .. } => {
+            Meet::Revolved {
+                net,
+                deferred,
+                definition,
+                ..
+            } => {
                 nets |= matches!(net, Surface::Nurbs(_));
+                definitions.extend(definition);
                 with.push((face, net));
                 if deferred {
                     let _ = cx.defer_at(Owed::FitWithin, Some(scx_brep::Entity::Face(face)));
@@ -820,7 +829,7 @@ fn replaced_on_nets(
             body,
             &with,
             (given, records),
-            fits,
+            (fits, definitions),
             images,
             offsetting,
             cx,
@@ -870,7 +879,7 @@ fn replaced_on_nets(
         body,
         &with,
         (given, records),
-        fits,
+        (fits, definitions),
         images,
         offsetting,
         cx,
@@ -1171,7 +1180,8 @@ fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), Off
     // perf: SD106 (PF1677): with the pairs met at stations left out, #24797 y 45's shells build
     // at 21.5x the pin's op (3170 G against 148 G instructions), most of it this gate's other
     // pairs (a round's offset against a blend part's, about 50 s each).
-    let met = met_at_stations(body);
+    let mut met = met_at_stations(body);
+    met.extend(met_in_closed_form(body));
     let within = |set: &BTreeSet<FaceId>, decided: &mut BTreeSet<(FaceId, FaceId)>| {
         for &a in set {
             decided.extend(set.iter().filter(|&&b| a < b).map(|&b| (a, b)));
@@ -1239,17 +1249,46 @@ fn faces_verdict(list: &[Finding], undecided: &[Undecided]) -> Result<(), Offset
 /// crossing nor settle within the allowance there (#24797 y 45: two pairs undecided after
 /// about 200 s each). Chosen from the body's records before anything is asked.
 fn met_at_stations(body: &Brep) -> BTreeSet<(FaceId, FaceId)> {
+    pairs_of_edges(body, |basis| {
+        matches!(
+            basis,
+            Basis::Sampled {
+                owed: Owed::CreaseStations
+            }
+        )
+    })
+}
+
+/// The pairs of faces of `body` that meet along an edge the replacement cut in closed form
+/// from a screw wall's definition (a thread's offset flank against a cylinder,
+/// `Owed::ScrewCylinderSampled`, row `PF4280`), each the lower id first: decided by that
+/// construction and not asked by the gate. The section is the wall's net cut by the whole
+/// cylinder over both faces' extents, every crossing of the profile with the radius found
+/// and each one's row of the net taken whole, so the faces meet along those rows and nowhere
+/// else: the section is the pair's whole meeting, by construction. Only the sampled arm of
+/// that site builds such an edge (its record says so), so under Prove no pair is left out
+/// here and the gate asks every one. Under Sample the pair's crossing is owed
+/// (`Owed::CrossPairs`) as the per-feature check owes the pairs it leaves unasked; the
+/// caller's check of the result asks it, as every pair with a face the feature made. The pin
+/// asks no such pair: its gate intersects no two faces across an edge its sections made.
+// perf: PF4280: under Sample the gate's Cylinder x net pairs of a thread's offset were 96% of
+// the op (about 1 s each) once the section was cut in closed form.
+fn met_in_closed_form(body: &Brep) -> BTreeSet<(FaceId, FaceId)> {
+    pairs_of_edges(body, |basis| {
+        matches!(
+            basis,
+            Basis::Decided {
+                owed: Owed::ScrewCylinderSampled
+            }
+        )
+    })
+}
+
+/// The pairs of faces of `body` meeting along an edge whose record's basis `by` picks, each
+/// the lower id first; an edge with one face, or more than two, gives none.
+fn pairs_of_edges(body: &Brep, by: impl Fn(Basis) -> bool) -> BTreeSet<(FaceId, FaceId)> {
     body.edges()
-        .filter(|e| {
-            e.accuracy().is_some_and(|r| {
-                matches!(
-                    r.basis,
-                    Basis::Sampled {
-                        owed: Owed::CreaseStations
-                    }
-                )
-            })
-        })
+        .filter(|e| e.accuracy().is_some_and(|r| by(r.basis)))
         .filter_map(|e| {
             let mut faces = e.fins().map(|fin| fin.face);
             let (a, b) = (faces.next()?, faces.next()?);

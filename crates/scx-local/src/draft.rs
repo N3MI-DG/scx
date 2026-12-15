@@ -511,6 +511,7 @@ fn draft_made(
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         pinches: crate::replace::Pinches::Part,
+        definitions: Vec::new(),
     };
     let (replaced, touched) = match replace_open(body, &with, known, cx) {
         // The sides may meet and consume a face: the roof route (`roof` module docs).
@@ -1357,6 +1358,7 @@ fn break_through(
         feet: crate::feet::Feet::default(),
         sampled: None,
         fits: BTreeMap::new(),
+        definitions: Vec::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
