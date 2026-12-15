@@ -226,6 +226,9 @@ pub struct Run {
     /// Per end, the plane of the Join section the run ends on where that is another link's
     /// (row `PF1613`, [`Run::join_cut`]).
     join_cuts: [Option<Frame>; 2],
+    /// Per end cut by another link's Join section ([`Run::join_cut`]), the feet that
+    /// section ends at, per rail of this run (row PF4403, [`Run::joined_feet`]).
+    feet: [Option<(VertexId, [Point3; 2], bool)>; 2],
     /// Per end, where that plane is the one the run's cone and the other link's meet on, the
     /// common conic both end on (row `PF1982`, [`Run::cones_meet`]).
     cones: [Option<Conic>; 2],
@@ -507,6 +510,85 @@ impl Run {
             *slot = near;
         }
         Ok(at)
+    }
+
+    /// Where the run's end `end` at a Join across a sharp side edge has one rail that left its
+    /// face across the side edge (a [`TraceEnd::Boundary`] end) and stands off the plane
+    /// `frame` through the vertex by more than the tolerance it was traced to, the other rail
+    /// running on to the vertex ([`TraceEnd::Join`]): that rail's end parameter, the pin's
+    /// rail crossing of the side edge (`SM_FV_RAIL_X_EDGEUSE`, row PF4403). `None` where the
+    /// side edge lies in the plane (row `PF1613`'s walls), or the ends are otherwise.
+    fn side_crossing(&self, end: usize, frame: Frame) -> Option<f64> {
+        let o = frame.origin();
+        let z = Vec3::from(frame.z());
+        let kinds = self.ends.map(|e| e.get(end).copied());
+        let j = match kinds {
+            [Some(TraceEnd::Join { .. }), Some(TraceEnd::Boundary { .. })] => 1,
+            [Some(TraceEnd::Boundary { .. }), Some(TraceEnd::Join { .. })] => 0,
+            _ => return None,
+        };
+        let s = self.blend.supports().get(j)?;
+        let t = self.rails.get(j).and_then(|r| r.get(end)).copied()?;
+        let off = (s.surface().point(s.rail().point(t)) - o).dot(z);
+        (off.abs() > self.tol).then_some(t)
+    }
+
+    /// The plane of the run's section at the spine parameter `t`: through both rails' points
+    /// there, square to the edge's direction `frame.z()` but for the chord between them.
+    fn section_at(&self, t: f64, frame: Frame) -> Option<Frame> {
+        let mut p = [Point3::ORIGIN; 2];
+        for (j, slot) in p.iter_mut().enumerate() {
+            let s = self.blend.supports().get(j)?;
+            *slot = s.surface().point(s.rail().point(t));
+        }
+        let chord = p[1] - p[0];
+        let len = chord.length();
+        if len <= 0.0 {
+            return None;
+        }
+        let c = chord * (1.0 / len);
+        let z0 = Vec3::from(frame.z());
+        let z = z0 - c * z0.dot(c);
+        Frame::new(p[0], z, c)
+    }
+
+    /// Ends the rail of end `end` that runs on to the Join at the spine parameter `t`, where
+    /// the other rail crossed the side edge ([`Run::side_crossing`]): the section there is the
+    /// Join's, and both rails end on it.
+    fn end_join_rail_at(&mut self, end: usize, t: f64) {
+        for (run, ends) in self.rails.iter_mut().zip(self.ends.iter()) {
+            if let (Some(x), Some(TraceEnd::Join { .. })) = (run.get_mut(end), ends.get(end)) {
+                *x = t;
+            }
+        }
+    }
+
+    /// The points the rails of end `end` stand at, per support: each rail's traced point at
+    /// its run's end there.
+    fn feet_at(&self, end: usize) -> Option<[Point3; 2]> {
+        let mut p = [Point3::ORIGIN; 2];
+        for (j, slot) in p.iter_mut().enumerate() {
+            let s = self.blend.supports().get(j)?;
+            let t = self.rails.get(j).and_then(|r| r.get(end)).copied()?;
+            *slot = s.surface().point(s.rail().point(t));
+        }
+        Some(p)
+    }
+
+    /// The two vertices the run's end at the Join `vertex` across a sharp side edge ends on,
+    /// per rail of this run, and whether it is the first link there, whose section both share
+    /// (row PF4403, the pin's `make_join_topology`: both blends' rails end on the one shared
+    /// section's two vertices, `SM_FV_RAIL_X_EDGEUSE` on the side edge and `SM_FV_MATE` on
+    /// the face both roll on, [`section_feet`]). The rails' own ends stand a foot gap from
+    /// these; the vertices record that gap as their accuracy. `None` at a vertex not so
+    /// joined.
+    #[must_use]
+    pub(crate) fn joined_feet(&self, vertex: VertexId) -> Option<([Point3; 2], bool)> {
+        self.feet
+            .iter()
+            .flatten()
+            .find(|(v, ..)| *v == vertex)
+            .map(|&(_, p, first)| (p, first))
     }
 
     /// The run ended at `end` on the plane `frame` of the Join section at `vertex` (row
@@ -1741,8 +1823,44 @@ fn trace_links(
             continue;
         }
         let frame = join_plane(body, runs.get(first), fe, v)?;
+        // the pin's `make_join_topology`: on the side with the side edge between the links,
+        // the Join section ends where the first link's rail crosses that edge
+        // (`SM_FV_RAIL_X_EDGEUSE`, `calc_rail_int_edgeuse`), its other end the same ball's
+        // foot (`SM_FV_MATE`). Where the side edge stands off the plane through the vertex
+        // (row PF4403: a ridge of NURBS faces, the side edge oblique to the first edge), that
+        // rail left its face across the side edge short of the plane, and the section is the
+        // first link's at that crossing: the first link's other rail ends there too, and the
+        // second link's rails end where they cross that section's plane
+        let frame = match runs.get(first).and_then(|a| a.side_crossing(fe, frame)) {
+            Some(t) => {
+                let at = runs
+                    .get(first)
+                    .and_then(|a| a.section_at(t, frame))
+                    .unwrap_or(frame);
+                if let Some(a) = runs.get_mut(first) {
+                    a.end_join_rail_at(fe, t);
+                }
+                at
+            }
+            None => frame,
+        };
+        // both links end on the one section's two vertices (row PF4403, the pin's
+        // `make_join_topology`): the first link's foot on the face they share
+        // (`SM_FV_MATE`), and its other rail's crossing of the side edge
+        // (`SM_FV_RAIL_X_EDGEUSE`)
+        let feet = match (runs.get(first), runs.get(second)) {
+            (Some(a), Some(b)) => section_feet(body, (a, fe), b, v, budget, stop)?,
+            _ => None,
+        };
         if let Some(r) = runs.get_mut(second) {
             r.cut_at(se, frame, v)?;
+        }
+        if let Some((fa, fb)) = feet {
+            for (k, end, at) in [(first, fe, fa), (second, se, fb)] {
+                if let Some(slot) = runs.get_mut(k).and_then(|r| r.feet.get_mut(end)) {
+                    *slot = Some((v, at, k == first));
+                }
+            }
         }
     }
     // row PF2362: the ends that took a radial section, for the groups (a run on the centre
@@ -1980,6 +2098,74 @@ fn cones_ends(
         }
     }
     Ok(out)
+}
+
+/// Row PF4403: a Join section's two vertices, per rail of the first link and of the second
+/// ([`section_feet`]).
+type SectionFeet = ([Point3; 2], [Point3; 2]);
+
+/// Row PF4403: the two vertices links `a` (the first, ending at its end `ea`) and `b` joined
+/// at `v` across a sharp side edge both end on, per rail of each, the pin's
+/// `make_join_topology`: one shared section, `a`'s. Its end on the face both links roll on is
+/// `a`'s foot there (`SM_FV_MATE`); its other end is where `a`'s other rail crosses the side
+/// edge between the links' other faces (`SM_FV_RAIL_X_EDGEUSE`, `calc_rail_int_edgeuse`),
+/// read as that rail end's foot on the side edge's curve. `None` where the links share no one
+/// face or no one edge at `v` parts their other faces.
+///
+/// # Errors
+///
+/// A spent budget or a stop in the foot search on a NURBS side edge.
+fn section_feet(
+    body: &Brep,
+    (a, ea): (&Run, usize),
+    b: &Run,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<SectionFeet>, TraceError> {
+    let Some(p) = a.feet_at(ea) else {
+        return Ok(None);
+    };
+    let shared = |k: usize| {
+        b.faces
+            .get(k)
+            .and_then(|f| a.faces.iter().position(|g| g == f))
+    };
+    let (ja, jb) = match (shared(0), shared(1)) {
+        (Some(j), None) => (j, 0),
+        (None, Some(j)) => (j, 1),
+        _ => return Ok(None),
+    };
+    let (qa, qb) = (1 - ja, 1 - jb);
+    let (Some(&mate), Some(&own), Some(&fa), Some(&fb)) =
+        (p.get(ja), p.get(qa), a.faces.get(qa), b.faces.get(qb))
+    else {
+        return Ok(None);
+    };
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(None);
+    };
+    let mut side = vertex.edges().filter(|e| {
+        let mut fins = e.fins().map(|f| f.face);
+        matches!(
+            (fins.next(), fins.next(), fins.next()),
+            (Some(x), Some(y), None) if (x == fa && y == fb) || (x == fb && y == fa)
+        )
+    });
+    let (Some(edge), None) = (side.next(), side.next()) else {
+        return Ok(None);
+    };
+    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(None);
+    };
+    let x = match curve.invert_within(own, Some(interval), budget, stop) {
+        Ok(i) => curve.foot_within(interval, own, i).point,
+        Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(TraceError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let order = |j: usize, m: Point3, x: Point3| if j == 0 { [m, x] } else { [x, m] };
+    Ok(Some((order(ja, mate, x), order(jb, mate, x))))
 }
 
 fn join_plane(
@@ -4325,6 +4511,7 @@ fn run<R: Reach>(
                 rolls_on: [false; 2],
                 retried: None,
                 join_cuts: [None; 2],
+                feet: [None; 2],
                 cones: [None; 2],
                 radial: [false; 2],
                 stations: Vec::new(),
@@ -6012,6 +6199,7 @@ fn march_run<R: Reach>(
         rolls_on: tracer.runs_out,
         retried: None,
         join_cuts: [None; 2],
+        feet: [None; 2],
         cones: [None; 2],
         radial: [false; 2],
         stations: Vec::new(),

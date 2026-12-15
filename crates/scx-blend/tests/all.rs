@@ -121,6 +121,7 @@ mod hollow;
 mod identify;
 mod insert;
 mod join_across_edges;
+mod join_across_leaning_side_edge;
 mod join_setback;
 mod keep_edge;
 mod keep_features;
