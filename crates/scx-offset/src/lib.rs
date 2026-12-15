@@ -66,6 +66,7 @@ mod terms;
 mod thick_section;
 mod thicken;
 mod thin;
+mod thread_separator;
 mod unsplit;
 
 pub use draft::draft_faces;

@@ -127305,3 +127305,95 @@ probe, `shell_with(.., Contract::Closed)`, op run less load run; best of 3):
 | r 3, mid start | 10.522G | 8.001G | 8.005G | 1.76 | 4.55G | 34.41G -> 34.40G |
 | r 2.5, start 0 | 12.084G | 12.083G | 8.319G | 2.06 | 4.03G | 54.15G -> 54.10G |
 | r 2.5, mid start | 14.056G | 14.068G | 10.313G | 2.26 | 4.56G | 56.45G -> 56.40G |
+
+## PF4481 slice 1 as built (12-15, area-thread-sep-1): an edge between two thread flank pieces carried to the flank's meridian
+
+**What.** A thread flank swept as several screw sweeps of one line (SolidCraft's thread cutter
+makes half-turn pieces) has an edge at each station two pieces share. Offset alike, the two
+pieces' offsets touch along it, and the replacement's section found nothing to trace there
+(refused `Section { cause: Untraced }`). The pin carries such an edge to the offset flank's
+fixed meridian between the two moved cylinders its ends lie on (`extend_thread_separator`,
+`build_meridian_separator`, #27927). Ported on the pin route:
+
+- `scx_surface::meridian_rail` (`procedural/screwed/meridian.rs`): the pin's meridian
+  separator. The span chart, the roots on both radii (`order::Flank::inverse`, the pin's
+  section-order inverse), the certified cell loop to a quarter of the usable error, and the
+  corner, quotient and rounding checks. It runs over `LineSection`'s new meridian bounds,
+  family bounds, half-angle jet and speed bounds. `scx_surface::screw_line` reads a surface as
+  a screw sweep of a line (the pin's affine screw source).
+- `scx_offset::thread_separator`: the pin's edge finder (`span_station`,
+  `source_uses_station`, `edge_is_in_meridian`, `cylindrical_end`). Each rail goes to the
+  replacement as a given edge with a `CurveOnSurfaces` record (`join.rs`).
+
+**Volumes and costs (pin 22ba5d37ce; op-only wall time, the least of three runs, pin probe and scx probe on one host).** Every face but the bottom moved:
+
+| case | d | pin volume | scx volume (Sample = Prove) | pin | scx Sample | scx Prove |
+|---|---|---|---|---|---|---|
+| split flank, h5 (21 faces) | -0.05 | 1308.052598721947 | 1308.0526003410 | 2.04 s | 0.85 s | 1.61 s |
+| split flank, h5 | 0.05 | 1382.307679860966 | 1382.3076779664 | 1.92 s | 0.78 s | 1.55 s |
+| split flank, h15 (49 faces) | -0.05 | 3950.583101190091 | 3950.5831071619 | 6.36 s | 1.54 s | 3.16 s |
+| split flank, h15 | 0.05 | 4119.550610229681 | 4119.5506035744 | 6.42 s | 1.50 s | 3.50 s |
+
+All four refused before (about 35 ms). Prove builds with no warnings. The volumes differ from
+the pin's by 1.6e-6 to 6.7e-6. The cause: scx's flanks go on the screw's lift on the source's
+stations, where the pin's go on its refined nets (below).
+
+**Where scx differs from the pin (pin-shape, accepted 12-15 as scx adaptations).**
+
+1. *The chart continues the screw.* The pin's targets are continued sweeps
+   (`continue_screw_support`), so the meridian's angle `station - phase` lies in a span of their
+   stations. scx's targets are the screws on the pieces' own stations. Where the angle passes
+   them, `chart` continues the screw with `Screw::turned_to` and reads the span there. The span
+   is the same, since the stations are uniform.
+2. *The two pieces made one (`common`).* The pin reads each piece's exact source: the same
+   line on the same motion, the axis and half-plane cardinal. scx opens a recorded sweep as
+   its net and reads the definition back (`net_screw`), so the two reads agree only to
+   rounding. `common` snaps the axis and the half-plane to the nearest cardinal, projects the
+   line's points onto the half-plane, and bounds each piece's distance from the common sweep:
+   - `place`, a point's move: shift across the axis + 2 · axis turn · reach + rise · θ + the
+     line ends' move;
+   - `normal`, the normal's turn: 2 · axis turn + (shift + rise · θ + ends) / least radius;
+   - `moved = place + |d| · normal`.
+
+   A piece is accepted only when `moved` is at most tol/8 (the pin's endpoint budget), and
+   `moved` is added to its target's stored bound. Measured on the four cases (8 rails on h5, 24 on h15),
+   tol/8 = 1.25e-6:
+   - the h5 rails: moved ≤ 2.9e-13 for the first piece and ≤ 1.4e-12 for the second;
+   - the h15 rails: moved ≤ 5.7e-13 for the first piece and ≤ 5.0e-12 for the second.
+
+   So `moved` stays at least five orders of magnitude under tol/8.
+3. *The rail's budget leaves out the nets' lift gap.* The pin's faces go on their refined nets
+   (`refined_normal_support`, within half the tolerance), so its budget subtracts the net's
+   bound (`a.bound() + floor`). scx's faces go on the screw's quadratic lift on the source's
+   stations (`crate::meets`, ledger `refined_net::*` replaced). That lift stands 1.9e-4 from its
+   screw on these flanks, more than the whole budget (5e-6). So scx builds the rail against
+   the screw sweeps, whose budget holds only their fit to the exact offset (9.1e-7 here), and
+   adds the nets' lift gap to the rail's record (`Stored::lift`). The edge's record is then
+   about 1.95e-4, the same as the faces' own fit records.
+4. *Coaxial cylinders read with a centre budget.* The pin's `coaxial_cylinder_radius` takes no
+   centre budget, since its origin is exact. scx's origin is read back from a net, so
+   `coaxial_radius` takes the pin's `parallel_cylinder_band` budget of tol/8 across the axis
+   and widens the radius by it.
+
+**Deviations.** The pin's two uv trims are not built: the replacement fits each face's curve of
+the given rail. A rail the pin refuses fails the pin's operation; scx leaves the edge to the
+replacement's section, which refuses where the faces touch. Under Defer and Sample, a face
+whose fit is deferred gives its deferred basis to the rail's record (`Fit::Deferred`'s basis).
+
+**Forgone (B).** Carry the separator as the shared uv iso-row `u = station` of the two pieces'
+nets. It is cheaper and needs no section inverse. It is not the pin's route: the offset's
+meridian at the station is not the station's row (the phase), so it would leave the pin's
+certified rail for a row that is only near it.
+
+**Unported (PF4517).** The seven end finders of the rounded thread corner are left unmapped:
+`mapped_cap_rim`, `moved_cap_meridian`, `land_generator_plane`,
+`thread_land_end_on_original_turn`, `terminal_meridian_end`, `thread_round_seam_end` and
+`thread_edge_at_meridian`. Only `thread_corner` calls them, and they go with its port.
+
+- tests: `scx-surface` `meridian_rail` (the pin's neighbouring-flanks test, d ±0.1, against a
+  continued whole wall); `scx-difftest` `t_offset_inputs::a_thread_s_split_flanks_offset_as_the_pin`
+  (h5 split flank ±0.05 to the pin's volumes within 5e-6; new input
+  `tests/data/offset-inputs/thread_split_flank.json.gz`).
+- sampled: none new (a deferred face fit's basis passes to the rail's record). retries: none.
+  slow-downs: none (each asked pair of screw-line faces costs one `common` and, on a match,
+  one rail). solidcore bugs: none. pin-shape: items 1 to 4 above. forgone: (B).
