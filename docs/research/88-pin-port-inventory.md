@@ -125505,3 +125505,52 @@ at a corner are each `NotCertified` at their first patch. The cylinder short of 
 - sampled: none (certified in every mode).
 - solidcore bugs: none. pin-shape: none.
 - Ledger: `certify_regular_on` note.
+
+## PF3529 as built (12-06, trace-defect-1): an opened mouth's lines cut at a hole's rim
+
+**Cause.** Two pins of radius 0.07 touch along a line and a bar crosses both. The pins' crevice is
+opened (PF2995): a mouth of two lines on one wall, standing the zone off the other. Stage 2 cut
+each line only at its ends (the pins' end rims). The bar's section arcs on the wall make a hole
+along the crevice, and they cross both lines at z 0.05 and 0.1. No merged point lay there, so
+the lines ran across the hole uncut and their pieces crossed its rim with no vertex. With both
+seams away from the touch line, the trace still nested the hole and the union built, by luck
+(vol 0.009301591010). With a pin's seam on the touch line, the hole's rim met the seam's
+vertices, joined the wall's outer cycle, and became a clockwise cycle that no piece held:
+`Defect(Trace)` in every order (`p1s, bar, p2s`, `p1, bar, p2s`, `p1s, bar, p2`,
+`(p1s u p2s) u bar`), and in `(p1 u p2) u bar` too.
+
+**Fix.** `faceface::mouth_line_ends`, called from `mouth_ends` for an opened pair's line. It
+gives a line the cut that PF2787 gives a mouth's circle. Each rim edge of either face is crossed
+with the plane through the line and the face's normal there (closed form for analytic edges). A
+crossing is kept where it lies within the reach plus the line's stand-off of the line, inside its
+span, and is not already held by a cut (the line's ends). It becomes a merged point on the edge
+and on the other face, as `mouth_ends` makes one on a circle. The pieces of the line inside the
+hole are then left out by the classification, as any section piece outside a face is.
+
+**Pin.** The pin has no mouth. It builds all ten variants through its own coincidence route,
+valid, vol 0.009301589337 (one solid, 28-30 faces). There is no pin function to port: this is
+scx's own mouth mechanism (PF2995/PF2787) given the cut its circles already have (coordinator,
+12-15). scx builds one solid, Full clean, the crevice recorded closed, vol 0.009301590731 in every
+order and frame, within the pin's volume plus the recorded bound.
+
+**Costs** (instructions:u, op only, release without debug assertions, best of 3 on one core;
+`(p1x u bar) u p2`, the last union alone):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| seam on the touch line (`(p1s u bar) u p2`) | 53.15 M (refused, Trace) | 122.37 M (built) | 277.26 M (built) |
+| seams away (`(p1 u bar) u p2`) | 67.67 M (built, line uncut) | 112.86 M (built) | 344.05 M (built) |
+
+The plain case costs 1.67x main. That is the work of cutting the lines (two more points per line,
+more pieces imprinted and traced, the edges split), still 0.33x the pin. Not reduced.
+
+**Tests.** scx-boolean `crevice_frames::a_bar_across_two_touching_pins_closes_the_crevice_with_a_seam_on_the_touch_line`:
+all ten variants in the axis frame and turned near and far, each one solid, Full clean, every
+removal closed, volume within the pin's plus the bound. It fails on main (`Defect(Trace)`). No pin
+test to port: the pin PR history has no test for this geometry. No test removed.
+
+- retries: none. slow-downs: one curve-plane intersection per rim edge of both faces, per line
+  of an opened mouth (`// perf:` at `mouth_line_ends`); the plain case 1.67x main (above).
+- sampled: none (closed-form crossings; the point's gap is measured).
+- solidcore bugs: none. pin-shape: none. forgone: none.
+- Ledger: no pin key (scx-only mouth mechanism).
