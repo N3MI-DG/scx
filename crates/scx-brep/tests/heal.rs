@@ -1112,6 +1112,37 @@ fn a_join_refused_after_a_turn_leaves_the_draft_as_it_was() {
     checked(&d);
 }
 
+/// The pin's `a_corner_where_the_edges_turn_is_not_joined` and `a_point_on_the_face_is_no_join`
+/// (#31294) on a sheet: the plate's corner at (0, 0), where its two edges turn, is the
+/// vertex of exactly two edges but no join; a lone vertex inside the plate (a point marked on
+/// the face) has no two edges to join. Each is refused and the draft is as it was.
+#[test]
+fn a_turning_corner_and_a_point_on_the_face_are_no_joins() {
+    let (mut d, vs, _) = plate_with_one_backward(false, None);
+    let face = d.faces().next().unwrap().id();
+    let point = d
+        .add_vertex(VertexRecord::new(Point3::new(0.5, 0.5, 0.0)))
+        .unwrap();
+    let lone = d
+        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [point, point]))
+        .unwrap();
+    let mark = EdgeUse::new(
+        lone,
+        Sense::Forward,
+        UseGeom::Point(scx_num::vector2d::Point2::new(0.5, 0.5)),
+    );
+    d.face_mut(face)
+        .unwrap()
+        .loops
+        .push(LoopRecord::new(vec![mark]));
+    // (the testkit's oracle reads no lone vertex: the draft is compared as it was instead)
+    let before = dump(&d);
+    for v in [vs[0], point] {
+        assert!(d.join_edges_at(v, &none()).is_err(), "{v:?}");
+        assert_eq!(dump(&d), before, "{v:?}");
+    }
+}
+
 #[test]
 fn an_edge_split_into_pieces_on_their_own_parameters() {
     // `Draft::split_edge_into` (row PF4052): the plate's NURBS quarter arc cut into three

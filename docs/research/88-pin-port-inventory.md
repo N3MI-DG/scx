@@ -123151,6 +123151,47 @@ Check lines: retries: none. slow-downs: none (one leaves read with seams per uns
 closed multi-link chain; under `varies` a closed-form link is traced as the pin does; at a smooth
 joint one section read on the run-on spine where the own spine holds none). sampled: none. pin-shape: none. solidcore bugs:
 `closed-chamfer-varying-wedge-undersized` (old pin).
+## PF4103 as built (12-06): the tests of five pin merges, run on scx
+
+Tests only, no logic. Each pin merge's own cases are kept as scx tests; each failure is a row,
+its tests ignored under it.
+
+- #31876 (a round whose side rail crosses a smooth edge onto a plane before its end): scx-blend
+  tests/strip_step.rs, the pin's `strip_step` module. The four parts (split and one-face strip)
+  are built from YZ profile prisms cut by XZ outline prisms; scx's union merges the strip's two
+  pieces, so the split parts cut them again at the split height (`split_faces`). Passing: the
+  parts' volumes and counts, on the one-face strip the controls below each chain's event
+  (volumes 1e-5, end vertices 1e-9, the pin's no-gouge test without a mesh) and both chains
+  below their events, the refused-or-sound cases, the no-size radius refusal. Ignored under
+  PF4360: the same controls on the split strip (chain A's rail crossing the split is refused
+  `RollOn`, the two chains' corner `CornerSolve NotNet`), every case past
+  chain B's event (own1/own2, split or one-face strip, mirrored, other pick orders and turns,
+  with a far round), and the radius 1e-4 past the end face's last touch. scx refuses them
+  `Crossing`, `Unrolled Off`/`Crowded` or `Overflow NoCrossing`; only own1u at r 2 builds, its
+  volume within 6e-11 of the definition's and its vertices 1.27e-9 off (the pin's bar 1e-9).
+  Not portable: the pin's `a_planned_end_s_pieces_are_built_by_the_single_solver_entry_as_by_
+  the_executive` (two entries of its fillet session; scx has one).
+- #31227 (two-distance fillet, acute edge, unequal setbacks): scx-blend
+  tests/two_distance_conic.rs, the three pin tests. Ignored: the acute straight edge and the
+  short-face refusal under PF4358 (scx refuses `Folds` on the negative offset), the pointed
+  cone rim under PF4359 (scx refuses `ConicNotStraight`).
+- #32238 (the 60 m block fillet): scx-blend tests/far_box.rs
+  `a_sixty_metre_block_rounded_on_every_edge_is_sound_wherever_it_lies`, eight placements,
+  Full check and the closed-form volume to 1e-6. Passes. The pin's revolution check in
+  assert_valid.rs is of its SMLib dual form: not portable.
+- #31294 (joining two edges at a vertex): scx-brep tests/heal.rs
+  `a_turning_corner_and_a_point_on_the_face_are_no_joins` (the pin's corner and point-on-face
+  cases). Already covered: a straight edge cut in two joined again
+  (`a_split_edge_is_two_edges_and_joins_back`, `one_join_by_name`). Not portable: the refusal
+  of a join whose written-out result widens another edge (scx writes no UV trims on export
+  and grows no tolerance there).
+- #31145 (STEP solid with voids): scx-step tests/analytic.rs
+  `a_solid_with_five_voids_reads_as_written` and
+  `a_solid_with_a_void_and_an_outer_face_listed_against_its_neighbours_reads_whole`. Pass. The
+  pin's count of certified enclosures is its own instrumentation, not ported; the void
+  written facing out is scx's `a_void_written_inside_out_is_turned_by_its_volume_sign`.
+
+retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF4335 slice 1 as built (12-15, area-tess-parity-1-1): the pin's edge sampling for every curve kind
 
 - Built: the edge chord's bound site (`BoundSite::SampledEdgeChord`, Owed 202, its scope
