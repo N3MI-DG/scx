@@ -233,6 +233,23 @@ time on a 24-core build box); its wall fell from 141 s to about 60 s.
   naming its SD row; 21299 is SD27): `t_rig` skips it unless `SCX_RIG_SLOW=1` and keeps its
   blessed rows, and the coordinator runs the list once per gate batch.
 
+- **`t_sc_calls` (SolidCraft's scx calls, PF4309, 12-15):** SolidCraft's own test suite, run with
+  every scx call recorded, reduced to one case per distinct call: `tests/data/sc-calls/<area>/
+  <op>-<hash>.json` with the operands as scx-record body records (`bodies/<sha256>.scxb`) and STEP
+  texts (`step/`), imported only by `cargo xtask sync-sc-calls <dir>` (it checks every file's
+  sha256 against the drop's `SHA256SUMS`, plain relative paths, every operand used, the budget of
+  25 MB and 3000 cases, and no home or temporary path or e-mail address; `--check` vets the copy
+  in the tree). `scx_rig::calls` reads a case and runs it through the scx call it names, under the
+  call's own proofs, budget, seed and resolution. No goldens: a case passes when the call answers
+  as captured (Ok, and its body passes the Full check as SolidCraft reads it, a finding kind an
+  operand already fails with excused as `operand-dirty`; or refused with kind
+  Refused) and the derived volume relations hold; recorded counts, volume and area only print as
+  `changed`. Unsupported and Defect answers, unstable calls and calls past 1 s in release are not
+  cases (the drop's `gaps.json` and `perf.json` list them). The cases run in 16 shards
+  (`shard_00..15`) in the `difftest` job; `sc_calls_skip.txt` skips a case whose row is open (a
+  call past its 1 s, or an answer changed since the capture; `SCX_SC_CALLS_SKIPPED=1` runs them); `SCX_SC_CALLS_ONLY=<text>` runs the cases named. The release
+  timer is `cargo run --release -p scx-rig --example sc_calls -- <root> [--reps n]`.
+
 ### 8.3 Algebra sweeps slowed, and dev builds optimised (XT3, 11-29)
 
 **Why the sweeps slowed.** The `scx-boolean` algebra laws (associativity, distributivity,

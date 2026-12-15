@@ -28,9 +28,13 @@ scx-repair = { path = "../scx-repair" }
 scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 scx-taper = { path = "../scx-taper" }
-
-[dev-dependencies]
+# SolidCraft's scx calls replayed (`calls`, PF4309): the operand records, the mass of a result,
+# the tessellation calls and the STEP import.
+scx-record = { path = "../scx-record" }
 scx-mass = { path = "../scx-mass" }
+scx-tess = { path = "../scx-tess" }
+scx-step = { path = "../scx-step" }
+scx-p21 = { path = "../scx-p21" }
 
 [lints]
 workspace = true

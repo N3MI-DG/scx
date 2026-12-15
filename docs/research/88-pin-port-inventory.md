@@ -124636,3 +124636,15 @@ Cost: no code changed. Op only (instructions:u, union run minus load-only run, b
 box): scx main 11.79G on 237a + 241b and 11.79G on 241a + 241b (test profile, debug assertions on); the pin 389.98G
 on 237a + 241b (release, STEP in). scx is about 0.03x the pin. sampled: none. solidcore bugs: none. pin-shape: none. Ledger: no keys (no
 pin function ported; the fix is PF3595's, already on main).
+## PF4309 as built (12-06, area-sc-calls-1): SolidCraft's scx calls as tests
+
+SolidCraft's own test suite, run with every scx call recorded and reduced to one case per distinct call (1,824 cases over 17 ops, 21.9 MB: 1,861 operand bodies as scx-record records, 68 STEP texts), is a data-driven suite of its own. Not a pin port: no pin functions, no ledger rows.
+
+- `scx_rig::calls` (library): `load` reads a case (its op as `Op`, scx's own call names; settings read exactly, the seed past 2^53 included; the document's resolution; operands by role), `Loaded::call` runs it through the scx call under the case's own proofs, budget and seed, and `Loaded::judge` checks it: Ok and, where it makes a body, the Full check as SolidCraft reads it (`check::verdict`; when the result fails, the operands are checked too and a finding kind an operand already fails with is reported `operand-dirty`, not failed: the pin gives the same on such operands, per sc-defects-1's triage of boolean-fe3b88b2e773); or refused with kind Refused; plus the derived volume relations (`Derived`). Each rebuilt argument must print the `Debug` the capture wrote, except fields scx added since at their default (`ADDED_SINCE_CAPTURE`: `BlendOptions::edge_overflow`, PF3892), so a misread argument is an input error. Recorded counts, volume, area and triangle counts only feed the `changed` report. A refusal that now builds fails and says whether the body passes Full. SolidCraft's sheet rule for a Boolean with a sheet is `SheetRule`.
+- `t_sc_calls` (scx-difftest): 16 shards (`shard_00..15`), the skip list `sc_calls_skip.txt` (`SCX_SC_CALLS_SKIPPED=1` runs it), `SCX_SC_CALLS_ONLY=<text>`. Test profile on a 24-core box: the 18 tests in 18 s wall, longest shard 9 s.
+- `cargo xtask sync-sc-calls <dir> | --check`: checks every file's sha256 against `SHA256SUMS`, plain relative paths of known kinds, every operand file used by a case and present, 25 MB and 3,000 cases, and no home or temporary path or e-mail address.
+- `examples/sc_calls.rs`: the release timer (best of `--reps`, the call alone).
+
+**Replay at main 3fb7789d** (release, best of 3): 1,819 of 1,824 pass; calls 52.9 s in all. Skipped under rows: the four thicken/shell slow-downs since the capture's c9b77dc407 (PF4399, SD436: thicken 61 ms -> 8.7 s and 58 ms -> 8.1 s, shell 530 ms -> 4.5 s and 315 ms -> 1.8 s), and blend_with-edc6f5e1f6cf, refused `trace_too_tight` when captured and now built, its body passing Full, where SolidCraft's test expects the refusal (PF4400). 11 display plans changed their triangle counts (reported, not failed). The drop's gaps (PF4401-PF4404) and perf rows (PF4405) are not cases.
+
+Sampled: none. Solidcore bugs: none. Pin-shape: none.

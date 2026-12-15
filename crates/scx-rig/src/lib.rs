@@ -22,6 +22,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod blend;
+pub mod calls;
 pub mod check;
 pub mod json;
 pub mod ops;
