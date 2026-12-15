@@ -8479,3 +8479,55 @@ fn a_bar_to_one_side_of_the_d_on_legs_is_the_mitred_ring_either_way_round() {
         }
     }
 }
+
+/// PF4089: a tip past a lone bend's axis wider than the zone (`e` 1.7e-5 to 2.2e-5 past it
+/// with its edges `atan(1 / 2)` off the axis's normal, `w` 3: the tip `e` across where it
+/// crosses the axis, inscribed circle 0.62 `e`; `e` 5e-5 with `w` 1, 1e-4 with `w` 0.5).
+/// Main refused these `BendCut(Undecided)`: the stretch of the axis inside the tip has its
+/// middle within the zone of the tip's sides and its ends on them. The cut decides it at the
+/// pin's band, 1e-7 (SolidCraft's `halves_across`): the tip is turned on its own, and the
+/// body is the truth, Full and testkit clean, with nothing removed. The pin builds the `w` 3
+/// tips a quarter turn and `3 pi / 4` in the plain frame (exactly for `e` 2e-5 and 2.2e-5,
+/// 4e-5 short at 1.7e-5) and refuses the rest. Not here: `e` 2e-5 in a frame turned 0.7 rad
+/// about (1, 2, 3) (`Defect(Pcurve(NeedsFit))`; the pin refuses it, status 1025), and a quarter
+/// turn of it moved off the origin too (built, testkit `UvGap`, as main builds `e` 2.5e-5 there;
+/// the pin refuses it, status 1001).
+#[test]
+fn a_tip_past_a_lone_bends_axis_wider_than_the_zone_is_turned_whole() {
+    let (rho, l) = (2.0, 6.0);
+    let mut cases = Vec::new();
+    for theta in [FRAC_PI_2, 1.0, 0.75 * PI] {
+        for e in [1.7e-5, 2e-5, 2.2e-5] {
+            cases.push((theta, e, 3.0));
+        }
+        cases.push((theta, 5e-5, 1.0));
+        cases.push((theta, 1e-4, 0.5));
+    }
+    for (k, frame) in plain_and_far().iter().enumerate() {
+        for &(theta, e, w) in &cases {
+            let a = rho + e;
+            let p = [
+                [a - l, -w],
+                [a, 0.0],
+                [a - l, w],
+                [a - l - 4.0, w],
+                [a - l - 4.0, -w],
+            ];
+            let what = format!("frame {k} theta {theta} e {e:e} w {w}");
+            let m = lone_in(frame, &[polygon(&p)], rho, theta)
+                .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            assert_full(&m.body, &what);
+            let bad = violations(&m.body.edit(), Tolerance::default());
+            assert!(bad.is_empty(), "{what}: {bad:?}");
+            assert!(
+                m.body.removed().is_empty(),
+                "{what}: {:?}",
+                m.body.removed()
+            );
+            let truth = pappus(&p, rho, theta);
+            let mass = measure_to(&m.body, 1e-13).unwrap();
+            let off = (mass.volume - truth).abs();
+            assert!(off <= mass.error.volume + 1e-10, "{what}: off {off:e}");
+        }
+    }
+}

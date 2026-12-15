@@ -591,11 +591,17 @@ impl Region {
     /// [`PlanarError::PointNotFinite`] for a point with an infinite or NaN coordinate;
     /// [`PlanarError::Undecided`] where the winding number is not decided.
     pub fn classify(&self, p: Point2) -> Result<Place, PlanarError> {
+        self.classify_within(p, self.resolution.zone().mm())
+    }
+
+    /// [`Region::classify`] with the boundary band `r` in place of the region's resolution:
+    /// [`Place::Boundary`] unless `p` is proved more than `r` from every segment.
+    pub(crate) fn classify_within(&self, p: Point2, r: f64) -> Result<Place, PlanarError> {
         if !(p.x.is_finite() && p.y.is_finite()) {
             return Err(PlanarError::PointNotFinite);
         }
         let ip = IP::exact(p);
-        let res = Iv::exact(self.resolution.zone().mm());
+        let res = Iv::exact(r);
         let all = core::iter::once(&self.outer).chain(&self.holes);
         for l in all {
             for s in &l.segments {

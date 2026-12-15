@@ -58,6 +58,12 @@ use crate::extrude::one_curve_kinds;
 use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
 use crate::revolve::{Lens, RevolveOptions, Turn, Wall, revolve_joined_lens};
 use scx_num::budget::Stopped;
+use scx_num::units::{Length, Resolution};
+
+/// The band the pin cuts a profile along a bend's axis at: SolidCraft's
+/// `smlib_sweeps::halves_across` runs its planar boolean at `1e-7`. Here only a point test the
+/// zone leaves on a boundary is decided at it (PF4089, [`scx_planar::boolean_with_sources_points`]).
+const PIN_CUT: f64 = 1e-7;
 
 /// The station at fraction `f` of `path`.
 fn station(path: &Path, f: f64) -> Result<Station, MakeError> {
@@ -706,11 +712,15 @@ fn sides(
             .collect();
         let half = Region::new(half, Vec::new(), res)?;
         let mut budget = cx.budget();
-        let cut = scx_planar::boolean_with_sources(
+        // PF4089: a piece of the cut the zone leaves on a boundary is decided at the pin's
+        // band ([`PIN_CUT`])
+        let fine =
+            Resolution::new(Length::from_mm(PIN_CUT)).ok_or(MakeError::Defect(Defect::Interval))?;
+        let cut = scx_planar::boolean_with_sources_points(
             &[&mapped],
             &[&half],
             RegionOp::Intersect,
-            res,
+            (res, fine),
             &mut budget,
             cx.stop,
         )
@@ -963,7 +973,7 @@ fn thin_at_a_cap(
 /// sweeps nothing). A piece already cut, or another, is as it was.
 fn lens_cut(
     piece: scx_planar::RegionPiece,
-    res: scx_num::units::Resolution,
+    res: Resolution,
 ) -> Result<scx_planar::RegionPiece, MakeError> {
     let &[
         Segment::Circle {
@@ -1025,7 +1035,7 @@ fn lens_cut(
 fn covered(
     mapped: &Region,
     far: &[scx_planar::RegionPiece],
-    res: scx_num::units::Resolution,
+    res: Resolution,
     cx: &mut Cx<'_>,
 ) -> Result<bool, MakeError> {
     let mirror = super::placed::mirrored(mapped, res, |_| {

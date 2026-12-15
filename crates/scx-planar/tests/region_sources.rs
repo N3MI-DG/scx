@@ -17,8 +17,8 @@ use scx_num::frame::Sense;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::{
-    LoopId, Region, RegionOp, RegionPiece, Segment, SegmentSource, Which, boolean_chorded,
-    boolean_with_sources,
+    LoopId, Region, RegionBooleanError, RegionOp, RegionPiece, Segment, SegmentSource, Which,
+    boolean_chorded, boolean_with_sources, boolean_with_sources_points,
 };
 
 fn res() -> Resolution {
@@ -375,4 +375,69 @@ fn the_pins_two_half_circles_read_back_as_one_circle_naming_both_halves() {
         r.sources.as_ref().unwrap().outer,
         vec![vec![src(A, 0, Outer, 0, false), src(A, 0, Outer, 1, false)]]
     );
+}
+
+/// PF4089, [`scx_planar::boolean_with_sources_points`]: a tip of a profile past a line, 2e-5
+/// past it and 2e-5 across where it crosses (its sides at `atan(1 / 2)` to the line's normal),
+/// cut by the half plane past the line, at the default resolution (zone 1e-5). The stretch of
+/// the line inside the tip has its middle 8.9e-6 from the tip's sides and its ends on them, so
+/// the zone leaves it on the boundary: [`boolean_with_sources`] answers `Undecided`. At the
+/// pin's band (1e-7, its bend cut's tolerance) the middle is proved inside, and the cut is the
+/// tip, the triangle of area `2e-5 x 2e-5 / 2`, with the line's stretch from the half plane.
+#[test]
+fn a_tip_past_a_line_under_twice_the_zone_is_cut_at_the_finer_band() {
+    let res = Resolution::DEFAULT;
+    let fine = Resolution::new(Length::from_mm(1e-7)).unwrap();
+    let e = 2e-5;
+    let pts = [
+        p(e - 6.0, -3.0),
+        p(e, 0.0),
+        p(e - 6.0, 3.0),
+        p(e - 10.0, 3.0),
+        p(e - 10.0, -3.0),
+    ];
+    let segs = (0..5)
+        .map(|i| Segment::line(pts[i], pts[(i + 1) % 5]))
+        .collect();
+    let profile = Region::new(segs, vec![], res).unwrap();
+    let far = 100.0;
+    let half = [p(0.0, -far), p(far, -far), p(far, far), p(0.0, far)];
+    let half = Region::new(
+        (0..4)
+            .map(|i| Segment::line(half[i], half[(i + 1) % 4]))
+            .collect(),
+        vec![],
+        res,
+    )
+    .unwrap();
+    let zone = boolean_with_sources(
+        &[&profile],
+        &[&half],
+        RegionOp::Intersect,
+        res,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    assert!(
+        matches!(zone, Err(RegionBooleanError::Undecided)),
+        "{zone:?}"
+    );
+    let cut = boolean_with_sources_points(
+        &[&profile],
+        &[&half],
+        RegionOp::Intersect,
+        (res, fine),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(cut.len(), 1);
+    let tip = &cut[0];
+    assert_eq!(tip.region.outer().segments().len(), 3);
+    let area = tip.region.area();
+    assert!((area - 0.5 * e * e).abs() <= 1e-20, "area {area:e}");
+    // the stretch on the line is the half plane's, the sides the profile's first two edges
+    let s = tip.sources.as_ref().unwrap();
+    let by = |w: Which| s.outer.iter().flatten().filter(|x| x.operand == w).count();
+    assert_eq!((by(A), by(B)), (2, 1));
 }
