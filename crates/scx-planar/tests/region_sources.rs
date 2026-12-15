@@ -13,6 +13,7 @@
 )]
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -514,8 +515,9 @@ fn a_stretch_turning_off_the_edge_before_it_never_continues_it() {
 #[test]
 fn lines_are_one_where_the_pin_joins_their_edges() {
     let zone = Resolution::DEFAULT.zone().mm();
-    let turned =
-        |o: Point2, len: f64, angle: f64| p(o.x + len * angle.cos(), o.y + len * angle.sin());
+    let turned = |o: Point2, len: f64, angle: f64| {
+        p(o.x + len * fmath::cos(angle), o.y + len * fmath::sin(angle))
+    };
     let o = p(0.0, 0.0);
     let cases = [
         (10.0, 3e-4, 1f64.to_radians(), false),
