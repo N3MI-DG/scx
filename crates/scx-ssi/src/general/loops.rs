@@ -454,11 +454,12 @@ pub(super) enum Seeding {
     /// on the faces' sides, then `find_interior_curves`' local solve from each leaf pair's
     /// middles): the edges on the extents' rims are solved and proved as under
     /// [`Seeding::Proved`], the inner edges (knot lines and halvings) are not, and each pair
-    /// is seeded by the pin's local solve from its pieces' middles
-    /// ([`interior::start`]) instead. A curve that crosses a rim keeps its proved seed, and a
-    /// loop around a critical point its ray's; a loop that crosses inner edges only is found
-    /// where some pair's local solve lands on it, which is not proved, so an answer seeded so
-    /// owes `Owed::InteriorStart`.
+    /// is searched by the pin's local solve from its pieces' middles
+    /// ([`interior::start`]) instead, after the march of the proved seeds and unless a curve
+    /// found so far runs through the pair (`settled`, the pin's order, row PF4331). A curve
+    /// that crosses a rim keeps its proved seed, and a loop around a critical point its
+    /// ray's; a loop that crosses inner edges only is found where some pair's local solve
+    /// lands on it, which is not proved, so an answer seeded so owes `Owed::InteriorStart`.
     Sampled,
 }
 
@@ -852,21 +853,11 @@ impl<'s> Survey<'s> {
                 .collect(),
             _ => Vec::new(),
         };
-        let mut seeds = self.edges(p, &pa, &pb, &nodes, seeding, budget, stop)?;
-        if seeding == Seeding::Sampled {
-            // The pin's start point of the leaf pair, from its pieces' middles; where the solve
-            // does not converge the pair has no such seed, as in the pin.
-            budget.charge(1)?;
-            if let (Some(ea), Some(eb)) = (self.found.extent(0), self.found.extent(1))
-                && let Some((point, uv)) =
-                    interior::start(self.surfaces, [ea, eb], p, self.found.tolerance())
-            {
-                let s = Seed::found(point, uv, Site::Interior);
-                if !seeds.iter().any(|o| o.same_as(&s, self.found.tolerance())) {
-                    seeds.push(s);
-                }
-            }
-        }
+        // Under [`Seeding::Sampled`] the pair's interior start (the pin's local solve from its
+        // middles) is not taken here: `settled` searches the plans' pairs
+        // one at a time after the march of these seeds, passing over those a curve found runs
+        // through, as the pin's `find_interior_curves_from_node_pairs` does (row PF4331).
+        let seeds = self.edges(p, &pa, &pb, &nodes, seeding, budget, stop)?;
         Ok(Ok(Some(Plan {
             pair: *p,
             loops,
@@ -3843,5 +3834,58 @@ mod tests {
                 assert_eq!(format!("{a:?}{b:?}"), format!("{c:?}{d:?}"));
             }
         }
+    }
+
+    /// Row PF4331: under [`Seeding::Sampled`] the plans carry the rim seeds the proved
+    /// seeding has, and no pair's interior start: those are searched by `settled` after the
+    /// march, one pair at a time, each passed over where a curve found runs through it (the
+    /// pin's `find_interior_curves_from_node_pairs`). Two spheres of radius 2 crossing at a
+    /// shallow angle (centres about `0.22` apart), as NURBS: the survey leaves many pairs along each
+    /// curve. Seeding every pair's start up front put one seed per pair into the march, which
+    /// on aircraft feature 94's fairing (117468 pairs) marched until memory ran out.
+    #[test]
+    fn sampled_plans_carry_no_interior_start() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_surface::Sphere;
+        let ball = |c: [f64; 3]| {
+            let f = Frame::new(
+                Point3::new(c[0], c[1], c[2]),
+                Vec3::new(0.3, -0.4, 0.866_025_403_784_438_6),
+                Vec3::new(0.0, 0.908, 0.419),
+            )
+            .unwrap();
+            let s = Sphere::new(f, Length::from_mm(2.0), Sense::Forward).unwrap();
+            let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            (
+                Surface::Nurbs(Arc::new(Surface::Sphere(s).to_nurbs(&whole).unwrap())),
+                whole,
+            )
+        };
+        let ((a, ae), (b, be)) = (ball([0.0; 3]), ball([0.2, 0.1, 0.0]));
+        let acc = Accuracy::new(Length::from_mm(1e-6)).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-9)).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let survey = Survey::new(&a, &ae, &b, &be, [acc, acc], res, &mut budget, &stop).unwrap();
+        let plans = |seeding| {
+            survey
+                .planned(None, None, seeding, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+        };
+        let (proved, sampled) = (plans(Seeding::Proved), plans(Seeding::Sampled));
+        assert!(proved.len() > 8, "{} plans", proved.len());
+        let seeds = |ps: &[Plan]| ps.iter().map(|p| p.seeds.len()).sum::<usize>();
+        assert!(
+            sampled
+                .iter()
+                .flat_map(|p| &p.seeds)
+                .all(|s| s.site != Site::Interior)
+        );
+        assert!(
+            seeds(&sampled) <= seeds(&proved),
+            "{} sampled seeds, {} proved, {} plans",
+            seeds(&sampled),
+            seeds(&proved),
+            proved.len()
+        );
     }
 }

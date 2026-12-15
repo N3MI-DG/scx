@@ -118,7 +118,7 @@ use scx_algo::solution::SolutionObject;
 use scx_algo::split_tree::{NodeId, SplitTree};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::Licence;
+use scx_num::cert::{Licence, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -329,7 +329,8 @@ pub(crate) fn intersect_fine(
 /// [`intersect`] where a curve the pin's coincidence check reads as lying on the surface is
 /// answered by the stretches of it that do ([`Search::stretches`], Sampled), as the
 /// pin's `coincident_drop` does, instead of left undecided. The flag is true where the
-/// answer is such ranges (80 `BO23m`).
+/// answer is such ranges (80 `BO23m`). The meetings that break the stretches
+/// ([`Search::stretches`]) are asked under `proofs` (row PF4388).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn intersect_ranged(
     c: &Curve,
@@ -340,11 +341,23 @@ pub(crate) fn intersect_ranged(
     res: Resolution,
     mid: MidFoot<'_, '_>,
     hunt: Hunt<'_, '_>,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
     let tol = res.zone().mm();
-    intersect_core(c, ce, s, n, se, tol, tol, Some((mid, hunt)), budget, stop)
+    intersect_core(
+        c,
+        ce,
+        s,
+        n,
+        se,
+        tol,
+        tol,
+        Some((mid, hunt, proofs)),
+        budget,
+        stop,
+    )
 }
 
 /// How [`Search::coincident`] drops the middle of the curve to the surface: by the certified
@@ -359,6 +372,11 @@ pub(crate) enum MidFoot<'a, 'f> {
     /// [`nurbs_invert::sampled_invert`], under the sampled arm's licence.
     Sampled(&'a Licence<'f>),
 }
+
+/// What [`intersect_core`] is told of a ranged call ([`intersect_ranged`]): how the middle
+/// foot is found, how the meetings are hunted, and the mode the stretches' meetings are asked
+/// under.
+type Ranged<'a, 'f, 'b, 'g> = (MidFoot<'a, 'f>, Hunt<'b, 'g>, Proofs);
 
 /// How [`intersect_ranged`] finds where a curve the coincidence check does not read as lying
 /// on the surface meets it: by the certified search ([`Search::run`]), or (a decision site's
@@ -402,7 +420,7 @@ fn intersect_core(
     se: &Extent2d,
     tol: f64,
     fine: f64,
-    ranged: Option<(MidFoot<'_, '_>, Hunt<'_, '_>)>,
+    ranged: Option<Ranged<'_, '_, '_, '_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
@@ -521,7 +539,7 @@ fn intersect_in(
     se: &Extent2d,
     tol: f64,
     fine: f64,
-    ranged: Option<(MidFoot<'_, '_>, Hunt<'_, '_>)>,
+    ranged: Option<Ranged<'_, '_, '_, '_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
@@ -601,7 +619,7 @@ fn searched(
     clip: Extent2d,
     tol: f64,
     fine: f64,
-    ranged: Option<(MidFoot<'_, '_>, Hunt<'_, '_>)>,
+    ranged: Option<Ranged<'_, '_, '_, '_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
@@ -620,7 +638,8 @@ fn searched(
         if ranged.is_none() {
             return Err(SurfaceError::Undecided { t: ce.mid() });
         }
-        let ranges = search.stretches(budget)?;
+        let proofs = ranged.map_or(Proofs::Prove, |r| r.2);
+        let ranges = search.stretches(proofs, budget)?;
         if !ranges.is_empty() {
             let hits = ranges
                 .into_iter()
@@ -638,7 +657,7 @@ fn searched(
         // perf: the stretches' walk, then the search, on such a curve (SD320: 5.6x the pin on a
         // fusion cap's join, the search's feet near the tangent corners).
     }
-    if let Some((_, Hunt::Seeded(licence))) = ranged
+    if let Some((_, Hunt::Seeded(licence), _)) = ranged
         && !line
     {
         // perf: a call with a root on a side line of the extent (the curve may run along the
@@ -4103,6 +4122,7 @@ mod tests {
             res,
             MidFoot::Certified,
             Hunt::Certified,
+            Proofs::Prove,
             &mut Budget::unlimited(),
             &stop,
         )
@@ -4126,6 +4146,7 @@ mod tests {
             res,
             MidFoot::Certified,
             Hunt::Certified,
+            Proofs::Prove,
             &mut Budget::unlimited(),
             &stop,
         )
@@ -4145,6 +4166,7 @@ mod tests {
             res,
             MidFoot::Certified,
             Hunt::Certified,
+            Proofs::Prove,
             &mut Budget::unlimited(),
             &stop,
         )

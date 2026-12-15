@@ -126086,6 +126086,163 @@ A radius that collapses falls through to the net route.
 - Ledger: `wall_chart_error`, `exact_section_rail_error` not-needed (reason above); the eight `meridian_separator` keys not-ported (caller unported).
 - retries: none. slow-downs: none (test only). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
+## PF4388 slice 3 as built (12-15, area-stadium-rim-3): under Sample a long overlap is read at the pin's samples
+
+**What.** Slice 2 ends the place search of `Curve::meetings` where a long overlap is proved by
+`Curve::proved_along` to doom it. On the stadium sweep r 3 that proof costs 12 to 25 ms for each
+of the 17 overlaps it is asked of. The decision is now the decision site
+`DecisionSite::LongOverlapSampled` (Owed 243, class `decision`) in `Curve::meetings_under`:
+under `Proofs::Prove` and `Proofs::Defer` it is `Search::gives_up` as in slice 2; under
+`Proofs::Sample` it is `sampled::gives_up` (meetings.rs), the pin's `global_coincidence_checker` read:
+the same long overlap, inside both ranges, ends the search where the other curve's points over
+it, at the larger degree plus 3 even samples, are within the reach of this curve's stretch
+(`curve_max_distance_between` with `max_needed` the reach). The overlaps are then given owing
+`Owed::LongOverlapSampled` on `Meetings::owed`, and `proved_along` is not asked of them. A
+sampled "no" leaves the search to run on as under Prove and owes nothing. `Curve::meetings` is
+`meetings_under(Proofs::Prove, ..)`, so every other caller is unchanged.
+
+`rims` and `rims_on` (scx-ssi `general/rims.rs`) take the mode and ask both of their meetings
+(`Work::side_meetings`, `Work::crossings`) under it. The mode reaches them on the march's `Rule`:
+`intersect_crossing_under` and `intersect_within_under` give both arms of
+`DecisionSite::MarchCert` their caller's `proofs` (`Rule::under`), and `Pair::proofs`
+(`general/rim_curves.rs`) reads it back (`Rule::proofs`); a pair asked outside that fork is asked
+under `Proofs::Prove`, as before. The rims' curve-surface search (`Work::search`) passes the mode on too:
+`scx_surface::intersect_curve_ranged_under` (`intersect_curve_ranged` is it under
+`Proofs::Prove`) gives it to `nurbs_hits::intersect_ranged`, whose walk of a curve lying on the
+surface asks the meetings that break it into stretches (`Search::stretches`, `meets_line`) under
+it. 8 of the 17 doomed overlaps of r 3 were asked there. The rims do not read `Meetings::owed`
+(as before, for `MeetingOverlapSampled`); a rim stretch found under that arm is recorded
+`Owed::MarchCert` already.
+
+**One implementation.** The pin's sampled curve gap (`sampled_curve_curve_gap`,
+`CurveGapSamples`, ported for PF3498 in scx-surface `gap/sampled.rs`) moves to scx-curve
+(`sampled_gap.rs`) so meetings can read it; scx-surface gives it on from there, its tests stay
+where they were. `CurveGapSamples::coincidence` is the pin's coincidence count (larger degree plus
+3), used by both coincidence checks (scx-surface `nurbs_hits::seeded` dropped its own
+`curve_degree`).
+
+**Pin.** `solidcore::curve::curve::p6::Curve::global_coincidence_checker` (p6.rs:1732) and
+`curve_max_distance_between` (p6.rs:1172). The overlap's ends stand for the pin's four end drops.
+
+**Tests.** `meetings::tests::a_long_overlap_read_at_the_pins_samples_ends_the_search_under_sample_only`
+(the Owed doc's twin): ellipses 0.95 of the reach apart, which `proved_along` cannot prove, end
+the search under Sample owing `LongOverlapSampled`; under Prove and Defer they are searched to
+the end and owe `MeetingOverlapSampled`; 1.5 reaches apart nothing ends early under Sample.
+
+**Costs** (instructions:u, the op alone, best of 3, stadium sweep; slice 2 before, this slice,
+the pin):
+
+| case | slice 2 S | slice 3 S | x pin | slice 2 P | slice 3 P | pin |
+|---|---|---|---|---|---|---|
+| r 3, f0 | 12.36G | 9.08G | 2.3 | 33.54G | 33.56G | 3.95G |
+| r 3, mid | 15.01G | 12.13G | 2.7 | 34.41G | 34.43G | 4.55G |
+| r 2.5, f0 | 16.07G | 16.08G | 4.0 | 54.12G | 54.17G | 4.03G |
+| r 2.5, mid | 17.97G | 17.97G | 3.9 | 56.43G | 56.47G | 4.56G |
+
+r 2.5 asks no long overlap of a search that runs long: this site saves nothing there.
+
+**What remains** (Sample, frame-pointer profile of the probe, share of the op): the 17 long
+overlaps of r 3 now cost 18 ms in all at this site. Sample is still 2.3 to 4.0 times the pin, and
+`Curve::proved_along` is still 26% (r 3) and 31% (r 2.5) of the op. Most of it is the overlap
+proofs that follow a search that settles (`meetings_under`'s overlap loop, which owes
+`MeetingOverlapSampled` only where the proof fails): 22% and 31% under `meetings_under`. That is
+the same pin read (`global_coincidence_checker`), so it is the next site for the same Sample arm.
+Then comes scx-boolean `faceface::runs_along` (`proved_along`, the pin's `curves_stay_within`)
+at 17% and 8%, and `nurbs_hits::searched` in the rims' search (`Work::search`) at 13% and 17%.
+
+- retries: none. slow-downs: none (Prove unchanged; Sample reads at most the pin's samples where Prove asked `proved_along`). sampled: `DecisionSite::LongOverlapSampled` in `Curve::meetings_under`, Owed 243 `LongOverlapSampled`, arms Prove `Search::gives_up` / Sample `sampled::gives_up`. pin-shape: none.
+  solidcore bugs: none. forgone: none.
+## PF4331 as built (12-15, area-aircraft-94-1): the sampled seeding in the pin's order; a loop closed on a seam is cut there
+
+**Cause.** Aircraft feature 94 (FinRootFairingJoin: the NURBS fairing unioned into the
+fuselage) built under Sample at gate 776 and was OOM-killed at gate 881. Bisected over the 321
+first-parent merges between them, the first bad one is SS1 (PF3757): the survey's Sample arm
+gave every plan's pair its interior start (`interior::start` from the pair's middles) up front.
+The fairing pair (fuselage face 25 against fairing face 0, shallow along the root) leaves 117468
+pairs: 117468 seeds, deduplicated pairwise in `planned`, then marched along one curve, past 12 GB.
+The pin does not seed so: `find_interior_curves_from_node_pairs` searches its leaf pairs one at a
+time after the boundary traces, passing over a pair whose boxes a curve found runs through, and a
+start on a curve found.
+
+**Fix 1 (the pin's order).** Under `Seeding::Sampled`, `plan` takes no interior start; `settled`
+searches every plan's pair after the march of the proved seeds, through the loop that already
+searches the pairs set aside (`interior::passed`, `passed_rims`, `interior::start`,
+`rim_curves::on_branch`, re-marching after each new seed). The answer still owes
+`Owed::InteriorStart` (`sampled_seeds`, unchanged).
+
+**Fix 2 (a march joint across a seam).** With Fix 1 the pair refused `Uncertified` at the fairing
+tip (808.42, 88.49, -66.80): the one interior start lay on face 0's periodic `u` seam (`u = 0`), and
+the walk from it closed its loop through a seam node, coming back to the start from `u ~ 0.999`.
+`close` joined the last run to the first across the start, so one span crossed the whole period in
+uv and its middle could not be solved. `March::close` now cuts there: where the start is on a
+seam and the last run reaches it from the other side, the last run ends at the start on its own
+side at a `NodeKind::Seam` node, from which the first run starts, as a walk that crosses a seam
+is cut. A loop of one run was already closed on the near side (`closing`); this is the same rule
+for a loop of several. Two joints keep the join: a first run of no length (the walk left across
+the seam at once, so it already ends at a seam node at the start, the joined run's end: the NURBS
+bicylinder), a start also on an extent's side, and a loop with a run from a node back to itself. That last is
+the near-meeting bores of `ops_cases` at d = 1e-5 with the seam along z: the walk leaves its
+branch where the two section ellipses nearly meet, (13, 10, 7) to (7, 10, 13) on one plane, then
+to (13, 10, 13) on the other, and passes one seam node twice. Cut, that loop reached the Boolean
+as `Defect(LooseSection)` in every mode; joined, its closing span crosses the period and the march
+refuses (`ssi_pair`, the listed refusal, as on main). The pin builds that case (Subtract [8, 23,
+15], volume 7013.026644699, the closed form 7013.0266447, certify 0 and 1, under 1 s) by its
+general march (its cone pair solves only parallel axes): a port of its own, filed as a new row.
+With the seam turned 45 degrees, d = 1e-5 now builds (proved, the closed form within the band)
+and leaves the refusal list.
+
+**Result.** The gate 891 operands under Sample (dev build): 27.5 s, 1.58 GB, 26/67/46, as Defer
+(26 faces) and as gate 776 (26/67/46); main runs out at the 12 GB cap in 136 s. The 753 capture:
+34 s, the same counts. The pin (22ba5d37ce, certify off, release) on the same operands written to
+STEP refuses in 5.0 s (`geom::global_solver::solve_branch`: more than MAX_SOLVE_BRANCHES).
+
+**Tests.** `loops::tests::sampled_plans_carry_no_interior_start` (two NURBS spheres of radius 2,
+centres about 0.22 apart: the sampled plans carry no `Site::Interior` seed and no more seeds than the proved
+plans; fails on main). `march::seam_close_tests::a_loop_seeded_on_a_seam_is_cut_there_not_joined_across_it`
+(the plane `x = 2.5` cuts a NURBS sphere in a small circle across its seam, seeded only on the
+seam, on either side: two arcs, no pcurve step across the period; main refuses `Uncertified`).
+`survey::sampled_seeding_finds_every_curve_and_owes_the_interior_start` (PF3757) unchanged.
+
+Check lines: retries: none. slow-downs: the sampled seeding's interior starts are solved after
+the march, one pair at a time with the found-curve test per pair (as the pin): on the PF3757
+survey cases its budget use goes from 18790/2935/2392 to 20372/3997/5193 units (sphere pair, the
+two cylinder pairs; Defer 32689/5250/6286), the tiny loops unchanged. sampled: none new (the
+interior start stays `Owed::InteriorStart`). solidcore bugs: none. pin-shape: none.
+
+## The cap touch across a closed NURBS seam as built (12-15, dome-seam-5, PF3943)
+
+The pin reads a crossing curve that bounds a cap within the tolerance as one touch at the
+cap's centre (`topology::face::p3::cap_centre_within_tolerance`, `cap_centre_samples`,
+WR-79, #2412): each piece of a cap is read on its own at eight samples, and the pieces of one
+cap make one point. scx reads the same lens on the field path by proof (`general::lens`, 04
+11-30 SS4): a closed loop, or a loop of chains the net side's periodic seams cut, proved no
+deeper than the coincidence, is a touch at its deepest point.
+
+A NURBS dome (a sphere's net mapped by an affine map) closes in `u` with no period: its end
+rows are one row to the rounding (`1e-15`, weights apart by rounding). A plane `1e-9` past the
+seam's equator point (tack sweep plane32) cuts a cap `2e-9` mm deep, `1e-4` across, which the
+seam splits into two chains, rim to rim. `lens::seams` took only periodic directions, so the
+two chains stayed traced: a tiny section the build could not place (tack±), placed with
+vertices `6.7e-5` apart (diag, mirror: `VerticesWithinCoincidence`), or fitted with a knee Full
+read as a sharp trim (shear), and every common refused as thinner than the resolution.
+
+`lens::seams` now also reads a NURBS net with no period whose end rows along a direction are
+one row within the coincidence (`closure::ends_within`, a certificate, PF1840 weights) as
+having the domain's length as that direction's period. The proof's inequality is read on the
+pieces themselves (copies a length away stand beside the other rim), so a seam gap within the
+tolerance leaves it sound: every point of `G` is on the outside's sign or within the
+coincidence. No new fork: the proof is the certified arm and serves Sample too.
+
+- Results (tack±, diag, mirror, shear plane32, U/S/I): all built and Full-clean, the pin's
+  answers: the union the block and the dome touching at a point (pin 7/14/11; scx 7/17/11,
+  the three collapsed edges scx writes at the poles and the touch), the cut the dome, the
+  common empty. No other row of the 5-map sweep (270 cases) moves.
+- The cut keeps a vertex on the seam at the touch (scx 1/4/3 against the pin's 1/1/2): the
+  build's `join_edges` cannot join the seam's two pieces, which have no exact pcurve on the
+  net once joined (`NeedsFit`). Left as built (valid, Full-clean).
+- Cost (shear plane32, sweep op-only, instructions:u): U 237M -> 45M, S 232M -> 44M, I 225M
+  -> 42M (the section is no longer traced and placed).
+- retries: none. slow-downs: none (faster: the section is no longer traced). sampled: none (the lens proof is certified). solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF4463 slice 1 as built (12-06, bool-calls-1): two NURBS nets certified one surface before the general method
 
 **Why.** Three SolidCraft text-engrave booleans (calls `6641c187894f`, `0c0972048f41`,
@@ -126206,3 +126363,34 @@ reverted, so they are not from this branch.
   existing Owed). pin-shape: none. solidcore bugs: none. forgone: 1391 (flange on a bent
   loft) is not here: the pin never runs `curve_runs_along` on it, so the chord tube is no
   parity fix.
+
+## PF4403 slice 1 as built (12-15, area-sc-defects-3): a Join across a sharp side edge ends both links on one section (the pin's `make_join_topology`)
+
+- **Case.** SolidCraft's 708563958131 (a round 0.12 along a ridge of NURBS faces, chain 17-15-14-12, Mitre, Auto and Swept): the pin builds [51,126,84] -> [55,135,89], V 4624.105370862, valid. scx refused `Rib` at vertex 15. At the Join (PF1613's JoinCut route), the side edge between the links' other faces is oblique to the first edge. So the first link's rail leaves its face across the side edge 2.0e-4 short of the plane through the vertex, the other rail runs on to the plane, and the rib taken there missed the rail end by more than the match reach.
+- **Pin route.** `make_join_topology` (join.rs 942) builds one shared section, the first link's, between two vertices:
+  - `SM_FV_RAIL_X_EDGEUSE`: the first link's rail crossing the side edge, `calc_rail_int_edgeuse`;
+  - `SM_FV_MATE`: the same ball's foot on the face both links roll on.
+  Both blends' rails end on those two vertices. The pin's result carries tolerances of 8.0e-5 to 9.9e-5 there.
+- **Port.**
+  - `Run::side_crossing`: the first link's crossing rail stands off the vertex plane past its tolerance. The Join section is then the first link's at that crossing (`Run::section_at`), and the first link's other rail ends there too (`Run::end_join_rail_at`). The second link is cut by that section's plane as before.
+  - `trace::section_feet`: the section's two vertices, per rail of each link. One is the Mate. The other is the first link's crossing rail end, projected onto the one side edge at the vertex between the links' non-shared faces (curve invert + foot). Both are recorded on both runs (`Run::joined_feet`).
+  - In insert:
+    - Each rail end at such a Join takes the vertex at its foot (`Insert::rail_end_vertex`, row PF1955's signature). The rail end's distance from it is recorded under the face's sampled basis where that owes it, else certified once the edges are in (`cover_ends`).
+    - The shared rib runs between the two feet (`Insert::joined_rib`).
+    - The two links' rails meeting at the joined vertex split neither (`Insert::meet_at_join`; before this, a touch knot at the second link's own rail end left a 1.6e-4 tail and two coincident vertices).
+  - No change to any reach, bar or match constant.
+- **Result.**
+  - 708563958131 (and its Mitre, Auto and Swept variants) builds [55,135,89], V 4624.105370840 (pin 4624.105370862, 4.8e-12 relative), Full-clean, under Prove.
+  - Sample gives V 4624.105370833 and Defer 4624.105370833, the same topology, Full-clean.
+  - The moved ends' vertex accuracies are 1.63e-4 to 1.65e-4. The pin's tolerances are 8.0e-5 to 9.9e-5 (it halves the gap); scx records the whole gap.
+- **Test.** `join_across_leaning_side_edge`: `chamfers_join_across_arcs`' plate with its top cut by a plane sloping 0.001 to 0.1 along the arcs, so the vertical side edge is oblique to the section. Four sizes build Full-clean and solid with the plate's faces. Before this slice the first case refused `Rib`.
+- **Cost** (instructions:u, the op alone: run less the load-only run, release, one call per process, one pinned core, server-class host, best of 2):
+
+| code | Prove | Sample | Defer |
+|---|---|---|---|
+| main (base debe994691) | refused `Rib` | not run | not run |
+| branch | 8.52G (390 ms) | 2.96G (140 ms) | 5.05G (292 ms) |
+| pin (release, the same case) | 50.5G (2.0 s) | | |
+
+  The branch's Prove is 0.17x the pin's. A Join not across an oblique side edge does no new work, apart from one scan of the plan's runs per Join end.
+- retries: none. slow-downs: none measured; the added work is per Join end across a sharp side edge (one curve foot search and the scan above). sampled: no new site. The moved ends' gaps are recorded under the face's existing sampled basis (its Owed code) where it has one, else certified by `cover_ends`. solidcore bugs: none. pin-shape: none. forgone: `trace::section_feet` reads the side-edge foot as row PF1955's `turn::side_ends_on_edge` does; whichever lands second folds the two into one function.

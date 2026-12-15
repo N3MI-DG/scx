@@ -35,6 +35,7 @@
 use core::fmt;
 
 use scx_num::budget::{Exhausted, Stopped};
+use scx_num::cert::{MarkSampled, Site};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::NurbsError;
@@ -327,6 +328,20 @@ impl From<Exhausted> for CurveError {
 impl From<Stopped> for CurveError {
     fn from(_: Stopped) -> Self {
         Self::Stopped
+    }
+}
+
+/// A sampled arm of a curve decision site (`Curve::meetings_under`) refuses only as its Prove
+/// arm does: when the budget runs out, when stopped, or for a NURBS curve with a weight that
+/// is not positive. Nothing is built from it, so no result is left to carry a mark, and the
+/// refusal is returned as it is (as `FitError` returns its own, scx-nurbs).
+impl MarkSampled for CurveError {
+    fn sampled(_: Site, inner: Self) -> Self {
+        inner
+    }
+
+    fn unmark(self) -> Result<(Site, Self), Self> {
+        Err(self)
     }
 }
 

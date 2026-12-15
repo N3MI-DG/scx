@@ -177,6 +177,7 @@ pub(super) fn on_neighbour(
             continue;
         };
         let t = Tracer {
+            sides: super::Sides::default(),
             body,
             edge: tracer.edge,
             faces,

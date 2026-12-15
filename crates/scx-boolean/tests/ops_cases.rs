@@ -1791,12 +1791,13 @@ fn a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused() {
         }
     }
     // Sections fitted off the cutter by the skew (5e-6), or near-meeting axes the closed form
-    // no longer snaps and the general path does not yet resolve (1e-5).
+    // no longer snaps and the general path does not yet resolve (1e-5). With the seam turned
+    // 45 degrees, 1e-5 builds since a loop closed on a seam is cut there (row PF4331). With
+    // the seam along z the march leaves its branch where the two branches nearly meet and
+    // passes one node twice, a loop the march still refuses; the pin builds it (Subtract
+    // [8, 23, 15], volume 7013.026644699), by its general march, a port of its own.
     log.expect(
-        &[
-            "d 0.00001, seam [0.0, 0.0, 1.0] Subtract: ssi_pair",
-            "d 0.00001, seam [0.0, 0.7071067811865476, 0.7071067811865476] Subtract: ssi_pair",
-        ],
+        &["d 0.00001, seam [0.0, 0.0, 1.0] Subtract: ssi_pair"],
         true,
     );
 }

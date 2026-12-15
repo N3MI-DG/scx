@@ -191,6 +191,7 @@ fn march_joined(
     let blend = Blend::new(supports, spine, first.blend.size(), first.blend.section())
         .map_err(|cause| TraceError::Blend { cause })?;
     let tracer = Tracer {
+        sides: super::Sides::default(),
         body,
         edge: e,
         faces: first.faces,

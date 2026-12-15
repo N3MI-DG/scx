@@ -408,6 +408,7 @@ impl Rolling<'_> {
         let edge = self.run.edge();
         let (_, edge_t) = curve_of(self.body, edge)?;
         let tracer = Tracer {
+            sides: super::Sides::default(),
             body: self.body,
             edge,
             faces: self.faces,

@@ -646,8 +646,8 @@ fn march_cert<T>(
         DecisionSite::MarchCert,
         budget,
         (),
-        |budget, ()| ask(Rule::CERTIFIED, budget),
-        |budget, lic, ()| sampled::march_spans(lic, |rule| ask(rule, budget)),
+        |budget, ()| ask(Rule::CERTIFIED.under(proofs), budget),
+        |budget, lic, ()| sampled::march_spans(lic, |rule| ask(rule.under(proofs), budget)),
     )
 }
 
@@ -1397,13 +1397,29 @@ fn settled(
     }
     nodes.extend(sampled_nodes.iter());
     let searched = !aside.is_empty() || !sampled_nodes.is_empty();
+    // Under the sampled seeding every plan's pair is searched from its middles after the
+    // march, as the pin searches its leaf pairs (`find_interior_curves_from_node_pairs`):
+    // one at a time, each passed over where a curve found so far runs through it (row
+    // PF4331; seeding every pair up front marched thousands of seeds along one curve).
+    // `search` sets pairs aside under the proved seeding only, so at most one list is filled.
+    let inner_pairs: Vec<PiecePair> =
+        if loops::Seeding::of(rule) == loops::Seeding::Sampled && !search {
+            plans.iter().map(|p| p.pair).collect()
+        } else {
+            Vec::new()
+        };
     if let Some((at, kind)) = singular {
         return Err(SsiError::Singular { at, kind });
     }
     if let Some(at) = untraced {
         return Err(SsiError::Untraced { at });
     }
-    if seeds.is_empty() && nodes.is_empty() && aside.is_empty() && touch.is_empty() {
+    if seeds.is_empty()
+        && nodes.is_empty()
+        && aside.is_empty()
+        && inner_pairs.is_empty()
+        && touch.is_empty()
+    {
         return Ok((
             Traced {
                 touches,
@@ -1445,7 +1461,7 @@ fn settled(
     // each pair set aside, unless a curve found so far (or a rim found before) passes its
     // boxes, is searched from its middles; a point that converges off every curve found seeds
     // the march again.
-    for pair in &aside {
+    for pair in aside.iter().chain(&inner_pairs) {
         budget.charge(1)?;
         stop.check()?;
         if interior::passed(pair, &m.branches, tol, budget, stop)?

@@ -9,9 +9,9 @@
 //!
 //! # What makes a stretch
 //!
-//! [`intersect_curve_ranged`] gives the ranges of a side that lie on the other patch, from a
-//! proof or from stations along the side: the answer built on them is sampled either way. One is a
-//! [`Stretch`] when all of these hold:
+//! [`intersect_curve_ranged`](scx_surface::intersect_curve_ranged) gives the ranges of a side
+//! that lie on the other patch, from a proof or from stations along the side: the answer built
+//! on them is sampled either way. One is a [`Stretch`] when all of these hold:
 //!
 //! - it is longer than 1/100 of the side ([`is_long`]); a shorter one is a point, at the end
 //!   nearer the other patch unless the start is on that patch's own side;
@@ -41,6 +41,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, CurveError, Line2, Meeting};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -54,7 +55,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Collapse, NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Contact, CurveSurfaceHit, GapError, PcurveAim, PcurveFit, PcurveFitError, Short, Surface,
-    SurfaceError, fit_pcurve, intersect_curve_ranged, pcurve_edge_gap, point_curve_gap,
+    SurfaceError, fit_pcurve, intersect_curve_ranged_under, pcurve_edge_gap, point_curve_gap,
 };
 
 use super::loops::Side;
@@ -538,7 +539,9 @@ fn point_sides(s: &Surface, e: &Extent2d) -> [bool; 4] {
 }
 
 /// The sides of `s[0]` over `e[0]` and of `s[1]` over `e[1]`, each against the other patch
-/// (module docs). `None` unless both surfaces are NURBS.
+/// (module docs). `None` unless both surfaces are NURBS. `proofs` is the mode the sides'
+/// meetings are asked under ([`Curve::meetings_under`]): under [`Proofs::Sample`] a side that
+/// runs along a rim is read at the pin's samples (row PF4388).
 ///
 /// # Errors
 ///
@@ -548,10 +551,11 @@ pub(super) fn rims(
     e: [&Extent2d; 2],
     res: Resolution,
     tol: Length,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Rims>, SsiError> {
-    rims_on(s, e, ALL_SIDES, res, tol, budget, stop)
+    rims_on(s, e, ALL_SIDES, res, tol, proofs, budget, stop)
 }
 
 /// [`rims`] on the sides `on` only, in the same order: the stretches and points of those
@@ -560,12 +564,17 @@ pub(super) fn rims(
 /// # Errors
 ///
 /// As [`rims`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "rims' inputs and the sides asked"
+)]
 pub(super) fn rims_on(
     s: [&Surface; 2],
     e: [&Extent2d; 2],
     on: SideSet,
     res: Resolution,
     tol: Length,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Rims>, SsiError> {
@@ -579,6 +588,7 @@ pub(super) fn rims_on(
         tol,
         approx: up(res.approx().mm() + (tol - res.zone().mm())),
         res,
+        proofs,
         budget,
         stop,
         out: Rims::default(),
@@ -727,6 +737,8 @@ struct Work<'w> {
     /// The bar for a stretch's pcurve on each patch.
     approx: f64,
     res: Resolution,
+    /// The mode the sides' meetings are asked under ([`rims`]).
+    proofs: Proofs,
     budget: &'w mut Budget,
     stop: &'w Stop,
     out: Rims,
@@ -828,7 +840,8 @@ impl Work<'_> {
         // pf87's block edge on the loft's top side). The rim keeps its NURBS curve for every
         // other step.
         let line = rim.curve.as_line().map(Curve::Line);
-        let (hits, _) = intersect_curve_ranged(
+        let (hits, _) = intersect_curve_ranged_under(
+            self.proofs,
             line.as_ref().unwrap_or(&rim.curve),
             &over,
             other.s,
@@ -1053,7 +1066,8 @@ impl Work<'_> {
             return Ok(met.clone());
         }
         let line = rim.other.n.iso(axis, c).map_err(|_| Cut::Undecided)?;
-        let met = rim.curve.meetings(
+        let met = rim.curve.meetings_under(
+            self.proofs,
             rim.ivl,
             &Curve::Nurbs(Arc::new(line)),
             ivl,
@@ -1108,7 +1122,8 @@ impl Work<'_> {
             if hull.max_dimension() <= EFF_ZERO {
                 continue;
             }
-            let met = rim.curve.meetings(
+            let met = rim.curve.meetings_under(
+                self.proofs,
                 over,
                 &Curve::Nurbs(Arc::new(line)),
                 ivl,
