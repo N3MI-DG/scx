@@ -4,11 +4,14 @@
 //! it (`solidcore-tess` `mesher`). It is opt-in and its own type, [`DisplayMesh`], which is
 //! never a [`Mesh`]: export, mass and the checks take a `Mesh`, so they keep the proved one.
 //!
-//! **What is sampled.** Only the NURBS and procedural faces, which [`crate::grid`] otherwise
-//! holds to bounds enclosed over cells of their nets (the costly part: the enclosures per cell
-//! and per failing triangle, rows SD12 and SD146). Planes and the analytic curved faces keep
-//! their closed-form bounds, which cost no more than a sample, and every edge keeps its proved
-//! samples, so the mesh is closed as [`crate::plan`]'s is.
+//! **What is sampled.** The curved faces. The NURBS and procedural ones, which [`crate::grid`]
+//! otherwise holds to bounds enclosed over cells of their nets (the costly part: the
+//! enclosures per cell and per failing triangle, rows SD12 and SD146), and the analytic ones
+//! (PF4407, `curved::sampled_bound`): their closed-form bound reads a torus's tube radius every
+//! way, so it cut rim sides the pin keeps whole. Every face is held as the pin's
+//! `mesher::sag::refine` holds it, by the sag measured, and no boundary side is cut from a
+//! face: the edges' samples are shared by both their faces, so the mesh is closed as
+//! [`crate::plan`]'s is. Planes keep their exact triangles.
 //!
 //! **Size.** A NURBS face's lattice side is read from its bends at the pin's 9 by 9 sample
 //! points over its box (cell centres, clear of the box's edges, where poles and seams are), the

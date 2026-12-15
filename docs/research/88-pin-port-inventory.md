@@ -124636,3 +124636,37 @@ Cost: no code changed. Op only (instructions:u, union run minus load-only run, b
 box): scx main 11.79G on 237a + 241b and 11.79G on 241a + 241b (test profile, debug assertions on); the pin 389.98G
 on 237a + 241b (release, STEP in). scx is about 0.03x the pin. sampled: none. solidcore bugs: none. pin-shape: none. Ledger: no keys (no
 pin function ported; the fix is PF3595's, already on main).
+
+## PF4407 as built (12-15, area-tess-parity-3-1): analytic faces take the pin's sag reading under Sample and Defer
+
+- Cause: `hole_round_revolved`'s round (a torus R 8, r 1) meshed 2048 triangles in Sample and
+  Defer display plans against the pin's 512. Its rim edges were sampled as the pin samples
+  them (16 segments a half circle, the pin's `edge_h` 2.195 from `mesher::size::face_size`);
+  `curved::refine` then cut each rim side twice, as `Rules::side_fails` and `Rules::bound`
+  read the torus's tube radius every way, so a 1.4 mm chord on the r 7 / r 8 parallel "failed
+  alone" (its true sag about 0.034, the chord 0.0436). The pin's `mesher::sag::refine` reads
+  the sag at each triangle's middle and its inner sides' middles and never splits a boundary
+  side.
+- Built: under a display size (Sample and Defer display plans), an analytic curved face's
+  triangle that `Rules::bound` does not hold is held by `curved::sampled_bound`, the pin's
+  `mesher::sag` reading (`sampled::sag_read` over `sampled::SEEN`, as a sampled NURBS grid
+  reads it; `Owed::SampledDisplayMesh` reused, the same proof owed, the same pin method), and
+  no boundary side is cut from the face. A triangle the closed-form bound holds is held by it
+  without a reading (perf: one normal against four evaluations; the bound is over the true
+  sag). `PlanStats::deferred_sag` names every curved face with triangles (analytic ones too).
+  Prove is unchanged: the 71-body display corpus's Prove meshes are identical.
+- Test: scx-step `sc_b18_step::a_revolved_round_displays_at_the_pins_rim_count` (torus 512
+  triangles, body 784, the pin's counts, Sample and Defer; measured sag within the chord;
+  Prove finer). `display_plan::a_deferred_plan_is_the_sampled_display_mesh_and_names_its_sampled_faces`
+  now names the analytic faces too.
+- Triangles and cost (display meshing alone, instructions:u best of 3 on one core, net of the
+  read), main 11602af4 -> this slice -> pin:
+  - `hole_round_revolved` (chord size/1000, 20°): 2512 -> 784 -> 784 triangles;
+    72.9M -> 15.9M -> 28.9M.
+  - `washer`: 896 -> 896 -> 1344 triangles; 22.5M -> 22.7M -> 48.3M.
+  - 71-body display corpus (SolidCraft's display tolerance, Sample): 87064 -> 87056
+    triangles, two bodies moved by 4 each (part vents, housing); 2520.6M -> 2541.1M (+0.8%)
+    (pin: 90126 triangles, 3748.3M); no body unmeshed, no pinched or open edge
+    (`pinched_violations`) in either.
+- Owed: `SampledDisplayMesh` (reused) at the analytic faces' Sample arm; no Prove arm needed
+  (Prove keeps the closed-form bound).

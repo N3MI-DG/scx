@@ -663,6 +663,56 @@ fn a_round_on_a_revolved_rational_circle_imports_as_a_torus() {
     );
 }
 
+/// PF4407: the same round's display plan under `Proofs::Sample` and `Proofs::Defer` meshes the
+/// torus as the pin does: its rims stay at the 16 segments a half circle their edges are sampled
+/// at (the pin's `edge_h`), no boundary side cut from the face, the torus 512 triangles and the
+/// body 784 (the pin's counts at a chord of the size / 1000 and an angle of 20°); every curved
+/// face is named as held by measured sag, its measured sag within the chord. The proved plan
+/// holds the torus to its closed-form bound and is finer.
+#[test]
+fn a_revolved_round_displays_at_the_pins_rim_count() {
+    use scx_num::cert::Proofs;
+    let b = solid(include_str!("data/hole_round_revolved.step"), "block");
+    let size = scx_tess::extent(&b.body);
+    let chord = size / 1000.0;
+    let spec = scx_tess::MeshTolerance {
+        chord,
+        angle: Some(PI / 9.0),
+    }
+    .spec(size, b.body.resolution())
+    .unwrap();
+    let run = |proofs| {
+        scx_tess::display_plan(
+            &b.body,
+            &spec,
+            proofs,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let torus = b
+        .body
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Torus(_)))
+        .map(|f| scx_tess::face_index(f.id()))
+        .expect("a torus");
+    let (sampled, stats) = run(Proofs::Sample);
+    let mesh = sampled.mesh();
+    assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
+    assert_eq!(mesh.face_of.iter().filter(|&&f| f == torus).count(), 512);
+    assert_eq!(mesh.triangles.len(), 784);
+    assert!(stats.deferred_sag.contains(&torus));
+    for (f, sag) in &mesh.chord_bound {
+        assert!(sag.mm() <= chord, "{f:?}: {sag:?}");
+    }
+    let (deferred, _) = run(Proofs::Defer);
+    assert_eq!(deferred.mesh().triangles.len(), 784);
+    let (proved, pstats) = run(Proofs::Prove);
+    assert!(pstats.deferred_sag.is_empty());
+    assert!(proved.mesh().triangles.len() > 784);
+}
+
 /// `a_block_whose_bore_rim_edge_has_no_curve_reads_closed`
 /// (`block_bore_rim_edge_without_curve.step`): a 30 × 30 × 10 block with a bore of radius 5,
 /// the middle arc of its top rim an `EDGE_CURVE` with no curve (`$`). Seven faces,

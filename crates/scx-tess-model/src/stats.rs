@@ -84,7 +84,8 @@ pub struct PlanStats {
     /// ([`scx_num::cert::Owed::DisplayNet`]), each with the bound as far as it got (mm).
     pub sampled_forms: Vec<(FaceIndex, f64)>,
     /// A display plan's faces held to the chord by the sag measured at sample points, not
-    /// proved: its NURBS and procedural faces under [`scx_num::cert::Proofs::Defer`]
+    /// proved: its curved faces (NURBS, procedural and analytic) under
+    /// [`scx_num::cert::Proofs::Defer`] and [`scx_num::cert::Proofs::Sample`]
     /// (scx-tess's `display_plan`, [`scx_num::cert::Owed::SampledDisplayMesh`]). Their
     /// [`crate::Mesh::chord_bound`] entries are the sag measured. Empty under
     /// [`scx_num::cert::Proofs::Prove`].
