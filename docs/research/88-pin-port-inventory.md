@@ -128599,7 +128599,7 @@ resolution).
 
 **Pin route.** The pin searches the leaf pairs that are not near a curve already found (`SurfaceIntersector::find_interior_curves_from_node_pairs`; `AdvSurfaceIntersector::find_interior_curves` in the advanced intersector). It solves each pair from its patches' middles and sets low-angle pairs aside as tangent seeds. It has no critical-point survey.
 
-**Port.** `settled` skips `Survey::valleys` when the search is of the rest beside the along reading's curves (`known`, the Sample arm of `DecisionSite::MarchCert`, PF4337) and the proofs are `Proofs::Sample`. Every left pair is still searched from its middles as before. Prove and Defer still seek valleys. The answer owes `Owed::BoundaryCurve` / `InteriorStart` as before. The `BoundaryCurve` doc now says that the Sample arm surveys no valleys in the rest; its "owed" line already covers a meeting missed away from the curves found.
+**Port.** `settled` skips `Survey::valleys` when the search is of the rest beside the along reading's curves (`known`, the Sample arm of `DecisionSite::MarchCert`, PF4337), read from the rule that arm made, not from the mode (an answer only read, `Rule::queried`, keeps them). Every left pair is still searched from its middles as before. Prove and Defer still seek valleys. The answer owes `Owed::BoundaryCurve` / `InteriorStart` as before. The `BoundaryCurve` doc now says that the Sample arm surveys no valleys in the rest; its "owed" line already covers a meeting missed away from the curves found.
 
 **Costs.** instructions:u, op only (boolean + volume), release, best of 3, one pinned core, same host. Base is main 67f63da83b. Values in G:
 
