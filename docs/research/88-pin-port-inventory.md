@@ -125841,6 +125841,78 @@ forms per pole per weld (reaches_pole_along_seam, cut_at_pole), only where a wel
 held case R 20 costs as on main (table). sampled: none. solidcore bugs: none. pin-shape: none.
 forgone: none.
 
+## PF4471 as built (12-06, area-weld-pole-6 slice 1): a weld's circle through a ball's pole along its seam's meridian builds one solid in both operand orders
+
+The circle through the first ball's pole (`p` 1 and 1.0001) a quarter turn from its seam
+(azimuth `pi/2`, `3pi/2`, and the seam-meridian family's `pi/2 - 1e-4`, `3pi/2 + 1e-4`): with
+the hold lifted the band built in one operand order and was refused (`ThinnerThanResolution`,
+the band's flood in `classify::welded`) in the other. PF3997 review 2 read that as the side of
+the seam's plane the circle passes on being rounding's, and held it at the touch
+(`passes_pole`'s seam-touch clause, `grazes_seam` with `touch`). The pin (22ba5d37ce) builds
+every one of them as one body, check valid. Dumped, that body is a point touch, not a weld:
+2 faces (the two balls kept whole), 2 edges (the seams; 3 where the touch cuts a seam, psi 0),
+5 vertices (the four poles and one touch vertex at the midpoint of the balls' nearest
+points), every tolerance 1e-5, volume the two balls' sum. scx's `Held` is the same topology
+returned as two solids meeting at the point (2 regions to the pin's one body). Welding here
+goes past the pin: one solid of exact volume, the band recorded (`Closed`), at least as correct.
+The same holds at p 0.999 (PF4469, PF4470, PF4506: held, the pin's topology, tier X).
+
+Cause: `imprint::Build::vertices`. The touch's stage-3 point and the pole's mark
+(`weld_seams`) are two merged points, both anchored at the pole's vertex. Anchored on `a`'s
+side, the two share `a`'s draft vertex; on `b`'s side each made a copy of `b`'s vertex, so the
+circle's section ran between the two copies, with no fins, and closed no loop. The side the
+circle passes the seam on was never the cause.
+
+What changed (scx's weld band is scx's own route; the pin has no weld, so no pin function is
+ported and no ledger key moves):
+1. `imprint::Build::vertices`: two merged points at one of `b`'s vertices share its draft
+   vertex, as at `a`'s.
+2. `weld::passes_pole`: the seam-touch clause is gone, and `grazes_seam` loses its `touch`
+   argument.
+3. `weld::cut_at_pole` (which exempts a circle cut at a pole from `weld()`'s seam-graze hold)
+   is narrowed so the graze hold still catches what it must, now that the touch clause no longer
+   holds it first:
+   - the `res / sqrt 2` cut counts only where every seam crossing lies within `pole_zone` of the
+     circle's point nearest the pole (`weld_seams` drops such a crossing as the pole's);
+   - the along-seam cut (PF4085) needs the pole inside the circle past `rounding`, as
+     `passes_pole`'s `along` does.
+   Without this, at R 20 `pi/2 - 1e-3` the circle crosses the seam a second time 2.7e-5 from
+   the pole, past the zone. The piece between them runs within the reach of the seam, and the
+   result was `Defect(Loops)` in both orders. It stays held, as on main (PF4506).
+
+Census (upright frame, nearpole, 540 unions; main 11d3b6a65a vs tip): 56 held -> one solid,
+0 worse. The 56 are p 1 and 1.0001 at `pi/2`, `3pi/2` (R 0.5, 5, 20, overlaps 1e-6, 5e-6, both
+orders: 48) and p 1.001 R 0.5 at the same azimuths (8). All are Full-clean with exact volume,
+recorded as the weld's `Closed` removal (`Collapsed` where the seam's cut merges at the pole).
+Seam-meridian family (b's axis along x, R 0.5/5/20, o 1e-7/5e-6, five azimuths, both orders):
+56 of 60 one solid. The 4 still held are R 20 `pi/2 - 1e-3`, held in both orders (PF4506). Pin:
+60 of 60 one body (the point touch above).
+
+Far-frame grid (balls and ball-on-block; frames up, tilt, far, far2, vfar; 38820 unions; main
+vs tip): 2430 held -> one (486 per frame), 0 worse.
+
+Tests: thin_lens `a_weld_along_a_seams_meridian_through_a_pole_is_the_same_in_both_orders`
+(was `..._is_held_in_both_orders`; it now expects one solid in both orders, and held in both
+at R 20 `pi/2 - 1e-3`). `a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch` no
+longer holds the quarter-turn azimuths at p 1 (and 1.001 for R 0.5). No test removed. No pin
+tests (the pin has no weld).
+
+retries: none. slow-downs: `cut_at_pole` reads the seam's crossings (closed form, one per
+seam) only where a weld is made and its circle grazes a seam; the 56 cases now built pay
+for the band where main stopped at the touch (costs below). sampled: none. solidcore bugs:
+none. pin-shape: none. forgone: none.
+
+Costs (instructions:u, op alone, best of 3, one P-core; scx from the test profile, debug
+assertions on; pin release; main's held figures from PF4085's table, the same touch path):
+
+| case (o 1e-6) | main (held) | tip (one solid) | pin (touch) |
+|---|---|---|---|
+| R 5 p 1 psi pi/2 | 0.007-0.018G | 0.055G | 2.98G |
+| R 20 p 1.0001 psi 3pi/2 | 0.007-0.018G | 0.129G | 3.11G |
+| R 0.5 p 1.001 psi pi/2 | 0.007-0.018G | 0.066G | 2.99G |
+
+Sample and Prove take the same route here (no sampled site on the weld's path).
+
 ## PF4438 as built (12-15, area-unrolled-2): a chain's rail ending at the end corner's side edge before the join
 
 sc-calls body `715ef369` (solidcore #18823's slot wall, the 1.85 part at the top 5.1): the
