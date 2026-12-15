@@ -600,3 +600,37 @@ fn a_curve_square_to_one_circle_at_both_ends_reads_as_it_where_it_keeps_to_it() 
         "{arc:?}"
     );
 }
+
+/// A stretch of a circle seen at a slant (part of a round edge on a body's outline, sc-911 G4)
+/// is read in the plane as one rational quadratic spline, every inner knot double; the tidy
+/// gives it back as its conic spans (`scx_planar::tidy::conic_spans`, the pin's
+/// `tidy_stretch`), one per span, each on the ellipse the circle is seen as and meeting end to
+/// end from the stretch's first point to its last.
+#[test]
+fn a_tilted_circles_stretch_is_its_conic_spans() {
+    let a = PI / 4.0;
+    let (lo, hi) = (0.3, 2.9);
+    let read = read_in_plane(&circle(10.0, Sense::Forward), ext(lo, hi), &tilted(a), 1e-9);
+    let Some([SketchPiece::Spline(spline)]) = read.as_deref() else {
+        panic!("{read:?}")
+    };
+    let spans = scx_planar::tidy::conic_spans(spline).unwrap();
+    assert_eq!(spans.len(), (spline.points().len() - 1) / 2);
+    let image = |t: f64| Point2::new(10.0 * fmath::cos(t), 10.0 * fmath::sin(t) * fmath::cos(a));
+    assert!(spans[0].start().distance(image(lo)) < 1e-12, "{spans:?}");
+    assert!(
+        spans[spans.len() - 1].end().distance(image(hi)) < 1e-12,
+        "{spans:?}"
+    );
+    for pair in spans.windows(2) {
+        assert_eq!(pair[0].end(), pair[1].start());
+    }
+    for s in &spans {
+        for k in 0..=16 {
+            let p = s.point_at(f64::from(k) / 16.0);
+            let (u, v) = (p.x / 10.0, p.y / (10.0 * fmath::cos(a)));
+            let on = u * u + v * v;
+            assert!((on - 1.0).abs() < 1e-12, "{p:?} off the ellipse by {on}");
+        }
+    }
+}
