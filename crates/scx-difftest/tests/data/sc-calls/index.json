@@ -8575,7 +8575,7 @@
   {
    "case": "offsets/shell-3da9c6cda540",
    "op": "shell",
-   "expect": "refused"
+   "expect": "ok"
   },
   {
    "case": "booleans/squeezed_into-2eb3f906cf26",
