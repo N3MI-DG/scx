@@ -123151,3 +123151,51 @@ Check lines: retries: none. slow-downs: none (one leaves read with seams per uns
 closed multi-link chain; under `varies` a closed-form link is traced as the pin does; at a smooth
 joint one section read on the run-on spine where the own spine holds none). sampled: none. pin-shape: none. solidcore bugs:
 `closed-chamfer-varying-wedge-undersized` (old pin).
+
+## PF4304 and PF4330 as built (12-15, area-coil-touch-2-1): exact circle boxes and kept cell sides in contact
+
+SolidCraft's coil test past 300 s ran an scx without TC1 (PF4304's first fix). On main every
+logged pair decides in under a second, but the posts SolidCraft makes have their frames turned
+about z (seam at 35 degrees), which TC1's tests, with posts square to the axes, did not cover.
+In a turned frame the interval form of a circle evaluates `cos` and `sin` apart and boxes a cap
+edge of radius 10 at 13.9 about its axis; the band and reach gaps on the caps, read from those
+edge boxes, then never close, and the coil about y took 413k units where the square post takes
+244.
+
+Two changes, both in `scx_bodyq::contact`:
+
+- `arc_box`: a circle piece's box is exact per coordinate (`o + A cos(t - phi)`: the ends'
+  values, plus `o +- A` when the extreme's angle may be in the span, to well past rounding),
+  met with the interval form. Local to contact; moving it into `Circle::point_over` is PF4366.
+- `Sides`: one `Face::cell_sides` per face for the whole search, in place of
+  `Face::side_of_cell` per cell (same answers; the pcurve enclosures are kept). The pin's
+  counterpart is the per-face trim-box precompute in `query::contact`.
+
+The pin's own route (Bezier-hull piece pairs, six alternating closest-point projections) is not
+ported: PF4365 (Q).
+
+**Costs** (instructions:u, release, one pinned core, least of 3, the op alone: a run less its
+load-only run; scx on SolidCraft's records, the pin on the same shapes built natively, as STEP
+import makes its walls NURBS and costs it 3-9x more):
+
+| pair (gap) | main | branch | pin | units main / branch |
+|---|---|---|---|---|
+| coil about z, post at 0 (1.13e-2) | 1.02G | 0.88G | 6.29G | 2,741 / 2,741 |
+| coil about y, post at 0 (1.16e-2) | 17.27G | 2.85G | 2.08G | 413,479 / 40,240 |
+| tilted coil, post at 0 (1.36e-2) | 13.38G | 10.90G | 3.73G | 1,105,985 / 858,627 |
+| tilted coil, post at 30 (1.36e-2) | 1.54G | 1.36G | 0.71G | 82,395 / 66,156 |
+| coil about x, touching post at 30 (7.9e-3) | 0.10G | 0.10G | 0.03G | 73 / 73 |
+
+All answers unchanged (four apart, one touching). The tilted coil about the post at the origin
+is still 2.9x the pin: of what remains, range reads about 36%, Newton witnesses 31%, cell sides
+18%, surface boxes 11%; PF4365 holds the pin route if it is to close further. Square posts, for
+reference: z 0.77G to 0.71G, tilted 5.14G to 4.89G, the rest unchanged.
+
+Tests: `coils_round_turned_posts_decide_within_their_work` (scx-paths `coil_contact`): the five
+pairs with SolidCraft's turned posts and gaps, under unit caps about twice the work now; on main
+the coil about y takes 413k against a cap of 100k. `an_arcs_box_holds_it_and_is_tight_in_a_turned_frame`
+(scx-bodyq contact unit test): in a turned and tipped frame, both senses, whole turns and arcs,
+the box holds 20,001 sampled points and is within 1e-6 of their extremes.
+
+retries: none. slow-downs: none. sampled: none (both changes are certified bounds). pin-shape:
+none. solidcore bugs: none. forgone: PF4365 (the pin's Bezier-hull + six-projection route).
