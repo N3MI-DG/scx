@@ -126320,3 +126320,46 @@ them; it is the next row.
 
 Ledger: 102 `bspline_coincide` keys mapped (rule `bool-calls-1-1`; `certify_nurbs_full_coincidence`,
 `certify_bspline_coincidence_inner` and `exact_certify_with_map` partial).
+
+## PF4462 thicken as built (12-06, area-shell-calls-1): the sweep is a bound site, owed under Sample
+
+**Cause.** SolidCraft's sc-calls `thicken-3b1f3295fa38` (an open box of spline faces thickened
+0.8 in, Sample): scx 470 G against the pin's 60.6 G (certify off; 146.6 G on), 7.8 times. 73% of
+scx's call was `sweep::one_to_one`, the proof that each spline group swept between its heights
+is one to one (row PF655). The pin has no such step: its `OffsetExecutive::shell_brep` with
+`create_offset_solid` tests each face's offset for a fold as it is made
+(`refuse_singular_or_folding_offset`) and takes the result by its topology.
+
+**scx.** A new bound site `ThickenSweep` (Owed 244, `bound(in_place)`, pin method
+`refuse_singular_or_folding_offset`) forks in `thicken` per spline group. Prove sweeps as before.
+Defer and Sample take `sampled::unswept`: the sweep is not asked and is owed, noted on the
+group's first face and settled on one of its edges (`op::deferred` lists it). Each face's fold
+is still tested by its layer's own offset (the fit's fold check over the face's box), so a fold
+refuses as before. The pairs the sweep decides stay out of the op's own gate; the per-feature
+check (`check_feature`) asks every pair of the new body, all of whose faces the feature made, so
+a sheet whose layers meet without folding (an open loop whose ends lean together) is built
+under Sample, where Prove refuses it, and is found by that check.
+
+**Costs** (instructions:u, sc_calls `--time-only` per case, one core, release; main is
+main at this branch's base).
+
+| case | Prove: main | Prove: branch | Sample: main | Sample: branch | pin op, certify on / off |
+|---|---|---|---|---|---|
+| thicken-3b1f3295fa38 (open box, in 0.8) | 483.3-485.9 G | 481.7-489.6 G | 470.3-484.5 G | 304.4-309.0 G | 146.60 / 60.60 G |
+
+Prove is unchanged within the spread of runs (the fork's wrapper only). Under Sample the call is
+36% cheaper and still 5 times the pin. Of what is left, about 55-80% (the profile's unwinding is
+poor without frame pointers) is the layers' offset fits, which `thicken` makes certified in
+every mode (`offset_over`, `Proofs::Prove`) where the pin's `sampled_offset` samples them with
+certify off, and 13% is the near-tangent station meets. Making the layers' fits deferred under
+Sample, as the shell's join already does (`Owed::OffsetFit`), is the next step (suggested row).
+
+**Tests.** New `scx-offset` `thicken_spline::a_trough_thickens_unswept_under_sample_with_the_sweep_owed`
+(the twin): the trough at 1 under Sample has Prove's volume to 1e-9 and the closed form's, and
+owes `ThickenSweep`; at 4.1 it is refused by the same fold. Under Prove nothing is owed. No test
+removed.
+
+- retries: none. slow-downs: none (Prove unchanged within the spread).
+- sampled: `ThickenSweep` (244), a bound site deferred under Defer and Sample, owed on the
+  group's first face; census by `cargo xtask sampled-ledger` (38 deferred kinds, 48 sites).
+- solidcore bugs: none. pin-shape: none. forgone: the sweep's proof under Defer and Sample.
