@@ -6,6 +6,7 @@ use core::f64::consts::TAU;
 
 use scx_curve::{Curve, CurveError, Meeting};
 use scx_num::budget::Budget;
+use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -66,8 +67,12 @@ impl Search<'_> {
     /// reading only the middle, does not. It is sampled: a parting shorter than the step is
     /// not seen, which is what the record owes
     /// ([`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange)).
-    pub(super) fn stretches(&self, budget: &mut Budget) -> Result<Vec<Extent1d>, Halt> {
-        let breaks = self.breaks(budget)?;
+    pub(super) fn stretches(
+        &self,
+        proofs: Proofs,
+        budget: &mut Budget,
+    ) -> Result<Vec<Extent1d>, Halt> {
+        let breaks = self.breaks(proofs, budget)?;
         let mut out: Vec<(f64, f64)> = Vec::new();
         for (a, b) in breaks.iter().zip(breaks.iter().skip(1)) {
             for (lo, hi) in self.on_piece(*a, *b, budget)? {
@@ -95,7 +100,7 @@ impl Search<'_> {
     /// The ends of the range and, between them in order, the curve's corners and where it
     /// meets the sides of the clip and the surface's creases. One within `tol` of the one
     /// before it along the curve is left out.
-    fn breaks(&self, budget: &mut Budget) -> Result<Vec<f64>, Halt> {
+    fn breaks(&self, proofs: Proofs, budget: &mut Budget) -> Result<Vec<f64>, Halt> {
         let (start, end) = (self.ce.min(), self.ce.max());
         let mut at = Vec::new();
         if let Curve::Nurbs(n) = self.c {
@@ -105,7 +110,7 @@ impl Search<'_> {
         for (axis, across, along) in [(ParamAxis::U, cu, cv), (ParamAxis::V, cv, cu)] {
             let creases = corners(self.n.knot_vector(axis), across.lo, across.hi);
             for side in [across.lo, across.hi].into_iter().chain(creases) {
-                self.meets_line(axis, side, along, &mut at, budget)?;
+                self.meets_line(proofs, axis, side, along, &mut at, budget)?;
             }
         }
         at.retain(|&t| start < t && t < end);
@@ -123,6 +128,7 @@ impl Search<'_> {
     /// Adds where the curve meets the surface's line `axis = side` over `along`.
     fn meets_line(
         &self,
+        proofs: Proofs,
         axis: ParamAxis,
         side: f64,
         along: Ivl,
@@ -134,7 +140,7 @@ impl Search<'_> {
         let over = Extent1d::new(along.lo, along.hi).ok_or(undecided)?;
         let met = self
             .c
-            .meetings(self.ce, &line, over, self.tol, budget, self.stop)
+            .meetings_under(proofs, self.ce, &line, over, self.tol, budget, self.stop)
             .map_err(|e| match e {
                 CurveError::Exhausted(x) => Halt::Exhausted(x),
                 CurveError::Stopped => Halt::Stopped,

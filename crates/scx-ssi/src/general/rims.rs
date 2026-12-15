@@ -9,9 +9,9 @@
 //!
 //! # What makes a stretch
 //!
-//! [`intersect_curve_ranged`] gives the ranges of a side that lie on the other patch, from a
-//! proof or from stations along the side: the answer built on them is sampled either way. One is a
-//! [`Stretch`] when all of these hold:
+//! [`intersect_curve_ranged`](scx_surface::intersect_curve_ranged) gives the ranges of a side
+//! that lie on the other patch, from a proof or from stations along the side: the answer built
+//! on them is sampled either way. One is a [`Stretch`] when all of these hold:
 //!
 //! - it is longer than 1/100 of the side ([`is_long`]); a shorter one is a point, at the end
 //!   nearer the other patch unless the start is on that patch's own side;
@@ -55,7 +55,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Collapse, NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Contact, CurveSurfaceHit, GapError, PcurveAim, PcurveFit, PcurveFitError, Short, Surface,
-    SurfaceError, fit_pcurve, intersect_curve_ranged, pcurve_edge_gap, point_curve_gap,
+    SurfaceError, fit_pcurve, intersect_curve_ranged_under, pcurve_edge_gap, point_curve_gap,
 };
 
 use super::loops::Side;
@@ -840,7 +840,8 @@ impl Work<'_> {
         // pf87's block edge on the loft's top side). The rim keeps its NURBS curve for every
         // other step.
         let line = rim.curve.as_line().map(Curve::Line);
-        let (hits, _) = intersect_curve_ranged(
+        let (hits, _) = intersect_curve_ranged_under(
+            self.proofs,
             line.as_ref().unwrap_or(&rim.curve),
             &over,
             other.s,

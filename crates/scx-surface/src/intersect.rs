@@ -75,7 +75,7 @@ use core::f64::consts::{PI, TAU};
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Licence, Unproved};
+use scx_num::cert::{Licence, Proofs, Unproved};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -421,9 +421,31 @@ pub fn intersect_curve_ranged(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
+    intersect_curve_ranged_under(Proofs::Prove, c, ce, s, se, res, budget, stop)
+}
+
+/// [`intersect_curve_ranged`], the meetings that break a curve lying on the surface into its
+/// stretches asked under the caller's `proofs` ([`Curve::meetings_under`], row PF4388).
+///
+/// # Errors
+///
+/// As [`intersect_curve_ranged`].
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_curve_ranged_under(
+    proofs: Proofs,
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    se: &Extent2d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
     if let Surface::Nurbs(n) = s {
         let (mid, hunt) = (MidFoot::Certified, Hunt::Certified);
-        return crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, mid, hunt, budget, stop);
+        return crate::nurbs_hits::intersect_ranged(
+            c, ce, s, n, se, res, mid, hunt, proofs, budget, stop,
+        );
     }
     intersect_curve(c, ce, s, se, res, budget, stop).map(|hits| (hits, false))
 }
@@ -452,7 +474,19 @@ pub fn intersect_curve_ranged_sampled(
 ) -> Result<Unproved<(Vec<CurveSurfaceHit>, bool)>, SurfaceError> {
     let found = if let Surface::Nurbs(n) = s {
         let (mid, hunt) = (MidFoot::Sampled(licence), Hunt::Certified);
-        crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, mid, hunt, budget, stop)?
+        crate::nurbs_hits::intersect_ranged(
+            c,
+            ce,
+            s,
+            n,
+            se,
+            res,
+            mid,
+            hunt,
+            Proofs::Prove,
+            budget,
+            stop,
+        )?
     } else {
         intersect_curve(c, ce, s, se, res, budget, stop).map(|hits| (hits, false))?
     };
@@ -486,7 +520,19 @@ pub fn intersect_curve_ranged_seeded(
 ) -> Result<Unproved<(Vec<CurveSurfaceHit>, bool)>, SurfaceError> {
     let found = if let Surface::Nurbs(n) = s {
         let (mid, hunt) = (MidFoot::Sampled(coincidence), Hunt::Seeded(seeds));
-        crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, mid, hunt, budget, stop)?
+        crate::nurbs_hits::intersect_ranged(
+            c,
+            ce,
+            s,
+            n,
+            se,
+            res,
+            mid,
+            hunt,
+            Proofs::Prove,
+            budget,
+            stop,
+        )?
     } else {
         intersect_curve(c, ce, s, se, res, budget, stop).map(|hits| (hits, false))?
     };
@@ -518,7 +564,20 @@ pub fn intersect_curve_seeded(
 ) -> Result<Unproved<Vec<CurveSurfaceHit>>, SurfaceError> {
     let found = if let Surface::Nurbs(n) = s {
         let (mid, hunt) = (MidFoot::Sampled(licence), Hunt::Seeded(licence));
-        crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, mid, hunt, budget, stop)?.0
+        crate::nurbs_hits::intersect_ranged(
+            c,
+            ce,
+            s,
+            n,
+            se,
+            res,
+            mid,
+            hunt,
+            Proofs::Prove,
+            budget,
+            stop,
+        )?
+        .0
     } else {
         intersect_curve(c, ce, s, se, res, budget, stop)?
     };
