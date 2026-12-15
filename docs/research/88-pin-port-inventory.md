@@ -128975,3 +128975,47 @@ profile with debug assertions on, which over-counts scx; the pin is release):
 The refused R2 0.05 costs less than on main. It now refuses at edge 30's flipped ends instead of edge 26's section.
 Sampled: none. Retries: none. Slow-downs: none measured (`moved_arc` runs only where both
 faces' quadric images fail on an arc edge: one arc proof and nine samples).
+
+
+## repin-c6 ports as built (12-15, area-repin-c6-3): #33253, #29426, #32177
+
+Three small behaviour changes of the pin range 22ba5d37ce..1d20f9686b, each with the PR's own tests.
+
+**#33253, a chamfer's offset may be negative.** `scx_blend::chamfer_section::offsets_at` took only
+positive offsets; an offset is now also taken where it is negative and the point has not passed its
+face's centre of curvature (`1 - kappa r > 0`), so the foot is still the point's nearest on the face's
+circle. A bored ball's rim chamfered 1 on the ball and 2 down the bore was measured on the straight
+section (about 3% off in volume); it is now measured on the faces. The held setback check stays.
+Tests: `an_offset_past_its_face_is_negative`, `sizes_with_no_chamfer_on_the_section_are_not_refused_here`
+(the pin's new folds: a setback behind the edge, an offset past the centre of curvature), and in
+`chamfer_angle.rs` `a_bored_ball_s_rim_chamfer_is_the_size_asked_where_its_offsets_change_sign`
+(four sizes, volume and area to 1e-9 of the Pappus closed form, Full-clean solid).
+The pin's test asserts the exact cone (its `keep_circle_chord` keeps the chord of the circle class
+with signed offsets). scx's circle class gave the chord no surface where an offset is signed: PF1864's
+signed chord is oriented by the corner, which `Analysis::chord` read only as a wedge of two lines'
+apex, so a sphere's meridian beside a bore's line left the chamfer procedural (volume 1.9e-8 off).
+`Analysis::corner` now reads the corner as the apex or, with a circle, the sections' meeting nearest
+the chord's middle (the rim the feet sit beside), and the chamfer is the exact cone.
+
+**#29426, a STEP seam piece within the tolerance of half a turn is halved.**
+`scx_step::assemble::seam::about::Perpendicular::span` gives no arc when the points' hull comes within
+`tol` of the axis (`r > tol`, was `r > 0`): there `tol / r` widened the arc to the whole turn, so the
+edge blocked every angle of the band's seam. Such a piece is halved, as one reaching half a turn is.
+Test: `a_piece_within_the_tolerance_of_half_a_turn_is_halved_for_its_arcs`.
+
+**#32177, one rail through the sections' middles moves them along it.** `scx_make::loft::rails`
+refused it `Shrinks`: one rail with nothing to turn or size about. `guided_at_the_middles` (one rail,
+the guided point the section's middle across the loft's direction within 1e-6 of the size at every
+section) sets `Railed::centred`, and a station of one pair is then the translation onto the rail. The
+pin's test also refuses a rail crossing the middle between the sections: its loop puts a station at
+each span's middle first, where that rail has nothing to turn about. scx places stations only where its
+certificate asks, the plain loft already holds that rail (it lies in the sheet's plane), and scx builds
+the 20 x 10 rectangle, clean under the Full check (coordinator ruling 12-15: a build is never turned
+into a refusal); the test asserts that build. Test (`loft_rails_space.rs`,
+the pin lofts the open lines through its planar `loft_rails` with no cap; scx's planar `loft_rails`
+takes closed loops, so the test runs through `loft_rails_space` with each section's plane):
+`a_rail_through_the_sections_middles_moves_them_along_it` (area 295.7885715 to 1e-5).
+
+sampled: none. retries: none. slow-downs: `guided_at_the_middles` reads one row and the loft's direction
+per section once per one-rail loft (two `iso` reads and a central difference each). solidcore bugs:
+none. pin-shape: none. forgone: #32911 goes to PF4315.
