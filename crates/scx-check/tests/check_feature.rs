@@ -153,3 +153,27 @@ fn a_feature_check_with_no_pairs_owes_them_all_under_defer() {
         assert!(owed(&other).is_empty(), "{scope:?}");
     }
 }
+
+/// Row PF4322 (Brett 12-15): under Sample a pair the crossing test asked and could not settle
+/// is owed, not undecided (the crevice in scx-boolean's `interference` tests); the pairs it
+/// settles are unchanged. A pair settled clean owes nothing: the unpoked cavity's `Scope::Full`
+/// under Sample is proved, as under Prove. A proved crossing stays a finding: the poking
+/// cavity's four crossings are found under Sample as under Prove, and nothing is owed for them.
+#[test]
+fn a_sampled_full_check_keeps_settled_pairs_and_proved_crossings() {
+    let full = |b: &Brep, proofs| {
+        with_cx(b, proofs, |cx| scx_check::check(b, cx, Scope::Full).unwrap())
+    };
+    let clean = cavity();
+    let sample = full(&clean, Proofs::Sample);
+    assert!(sample.is_proved(), "{sample:?}");
+    assert_eq!(sample, full(&clean, Proofs::Prove));
+
+    let (b, _, _) = poking(10.0 * ACC);
+    let prove = full(&b, Proofs::Prove);
+    let sample = full(&b, Proofs::Sample);
+    assert_eq!(crosses(&prove).len(), 4, "{:?}", prove.list);
+    assert_eq!(sample.list, prove.list);
+    assert_eq!(sample.undecided, prove.undecided);
+    assert!(owed(&sample).is_empty(), "{:?}", sample.unchecked);
+}
