@@ -123160,6 +123160,45 @@ Check lines: retries: none. slow-downs: none (one leaves read with seams per uns
 closed multi-link chain; under `varies` a closed-form link is traced as the pin does; at a smooth
 joint one section read on the run-on spine where the own spine holds none). sampled: none. pin-shape: none. solidcore bugs:
 `closed-chamfer-varying-wedge-undersized` (old pin).
+
+## mitre-split port slice 1 as built (PF2754, 12-15)
+
+**Re-scoped (ruled 12-15).** PF2754 asked for a stepped-mitre split of an analytic chamfer. The
+pin builds the case without one. A chamfer round a creased island (the `creased_island` part,
+folds 4e-5 to 1e-2 at the line-to-arc joints) is a closed chain of edges that run on within
+10 degrees. `two_offsets::prepare_sized_offsets` measures it as one chamfer along its
+`chains_among` chain, held at every station (#30528, PF4066). Each joint's rails then meet on the
+side edge, and `adjust_topology_nx2` finds no split. scx measured each mitred link on its own,
+the arcs' rails missed the lines' by 0.02, and the stepped mitre was refused (`NotNet`).
+
+**Built.**
+- The plan collects a chamfer's links that `side_at` mitres (`SideAt::Turns`) but that run on
+  within the tangency tolerance (`mitred`).
+- `wedge_chain` continues each open chain through those joints, in its own direction, and
+  `Chain::wedge` holds the result.
+- `wedge::measured` measures and unfolds along the wedge chain (closed or not, planar anchor,
+  held setbacks), then hands each link its own entry. Both trace call sites use it.
+- Only chamfers are grouped. Rounds are measured as before.
+
+**Results** (pin 22ba5d37ce chamfer of the same part: 1.0803148567 / 1.0803148567 /
+1.0803144560 / 1.0803144523 / 1.0803143258 at folds 4e-8 / 4e-5 / 8e-5 / 1e-3 / 1e-2, 20 faces
+each):
+- Fold 1e-2 builds under `Proofs::Sample`: 1.0803134251, Full-clean, 20 faces. The mitre is the
+  intersector's sampled branch (`DecisionSite::MitreTrace`).
+- Prove refuses it: the mitre is `Uncertified`.
+- Folds 8e-5 and 1e-3 now reach the mitre. Their two chamfers cross at about the fold angle:
+  - the intersector refuses (`Uncertified` / `Unresolved`);
+  - `rib_march` takes normals under 1e-3 rad apart as tangent, so it declines or closes kinked.
+  - Routing the mitre's intersector through the MarchCert Sample fork (the rib cut's PF3784
+    pattern) did not change this, so it was left out.
+  - The pin's `srf_srf_intersection` falls to its general intersector here, whose span test
+    reads distances only and whose parallel bound is `EFF_ZERO`. A new row ports that
+    near-tangent mitre.
+- Fold 4e-5 is unchanged: `JoinUncrossed`, its own row.
+
+Check lines: retries: none. slow-downs: each chain in a wedge chain measures the whole wedge
+chain (the island: 8 one-edge chains, each reading 8 links). sampled: none new (the 1e-2 mitre
+takes the existing MitreTrace Sample arm). pin-shape: none. solidcore bugs: none.
 ## PF4111 as built (12-06, area-sweep-short-1): the sr3 "short" sweeps are the mitre body
 
 **Finding.** No code change. sr3's census reported 1499 bodies "short" (1798 on main 2c8e074d6). Its truth was the union of the section's placements, and that truth predates the PF3469 ruling (Brett 12-13: a sharp sweep corner is mitre-trimmed). The pairs short "in one sweep direction only" are the section on the loop's inside: `R[a, b]` forward is `R[-b, -a]` back, the same body. Inside a convex corner the union fills two squares the mitre leaves out. On the D on legs 1 the bar `[0.15, 0.5]` gives `2 (2 a (b - a) + a^2)` = 0.21. scx builds 3.486759, which is the closed-form inset ring `A(-0.15) - A(-0.5)`, and the pin builds the same.
