@@ -134,7 +134,7 @@ owed_kinds! {
     TurnNet = 201, "turn_net", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", decision;
     MitreTrace = 205, "mitre_trace", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", decision;
     CurveSurfaceSeeds = 200, "curve_surface_seeds", "solidcore::surface::surface::p8::Surface::global_curve_intersect", decision;
-    SampledEdgeChord = 202, "sampled_edge_chord", "solidcore_tess::mesher::edges::bisect_at", pending;
+    SampledEdgeChord = 202, "sampled_edge_chord", "solidcore_tess::mesher::edges::bisect_at", bound(rerun);
     FitFoot = 208, "fit_foot", "solidcore::surface::surface::p4::Surface::global_point_solve", decision;
     SampledTrace = 199, "sampled_trace", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", decision;
     PointClass = 204, "point_class", "solidcore::query::brep::BrepQuery::point_3d_classify", decision;
@@ -150,7 +150,7 @@ owed_kinds! {
     JoinMatch = 218, "join_match", "solidcore::heal::stitch::p2::Stitch::do_stitching_body", decision;
     SampledRoots = 220, "sampled_roots", "solidcore::surface::surface::p10::LsiGlobalSolver::add_certified_roots", decision;
     DropTrace = 216, "drop_trace", "solidcore::intersect::surface_drop_curve::SurfaceDropCurve::span_deviation", pending;
-    RelaxedAngle = 221, "relaxed_angle", "solidcore_tess::mesher::relax_crowded_faces", pending;
+    RelaxedAngle = 221, "relaxed_angle", "solidcore_tess::mesher::relax_crowded_faces", decision;
     RibOnSurfaces = 219, "rib_on_surfaces", "solidcore::blend::fillet_geom::tangent_end_rib::tangent_end_rib_with", bound(in_place);
     PoleNormalMean = 222, "pole_normal_mean", "solidcore::surface::surface::p5::Surface::evaluate_normal_at_singularity", pending;
 }

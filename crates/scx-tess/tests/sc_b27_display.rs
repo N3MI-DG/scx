@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Owed, Proofs};
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -61,15 +61,14 @@ fn round(b: &Brep) -> Mesh {
 
 /// The display plan's Sample arm at the display tolerance, and its stats.
 fn sampled(b: &Brep) -> (Mesh, PlanStats) {
+    display(b, Proofs::Sample)
+}
+
+/// The display plan under `proofs` at the display tolerance, and its stats.
+fn display(b: &Brep, proofs: Proofs) -> (Mesh, PlanStats) {
     let spec = spec_for(&MeshTolerance::display(display_tol(b)), b).unwrap();
-    let (plan, stats) = display_plan(
-        b,
-        &spec,
-        Proofs::Sample,
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap();
+    let (plan, stats) =
+        display_plan(b, &spec, proofs, &mut Budget::unlimited(), &Stop::new()).unwrap();
     (plan.mesh().clone(), stats)
 }
 
@@ -416,12 +415,24 @@ fn a_face_crowded_with_holes_gets_a_coarser_angle_and_bounded_work() {
         stats.relaxed_faces.len()
     );
     assert_eq!(stats.relaxed_owe(), Some(Owed::RelaxedAngle));
+    assert_eq!(
+        stats.relaxed_basis,
+        Some(Basis::Decided {
+            owed: Owed::RelaxedAngle
+        })
+    );
+    // Under Defer the decision site keeps the asked angle, as Prove does, and owes nothing.
+    let (m, stats) = display(&b, Proofs::Defer);
+    assert!(rim(&m, centres[0], 2.0, 2.0).0 >= 18);
+    assert!(stats.relaxed_faces.is_empty());
+    assert_eq!(stats.relaxed_basis, None);
     // A plate with few holes keeps the full angle, and names nothing.
     let few = plate_with_holes(&centres[..40], 2.0);
     let (m, stats) = sampled(&few);
     assert!(rim(&m, centres[0], 2.0, 2.0).0 >= 18);
     assert!(stats.relaxed_faces.is_empty());
     assert_eq!(stats.relaxed_owe(), None);
+    assert_eq!(stats.relaxed_basis, None);
     // Under Prove the crowded plate keeps the angle too.
     assert!(rim(&self::round(&b), centres[0], 2.0, 2.0).0 >= 18);
 }

@@ -3,7 +3,7 @@
 //! face was meshed and what was left out.
 
 use crate::index::{EdgeIndex, FaceIndex};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Owed};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -90,11 +90,16 @@ pub struct PlanStats {
     /// [`scx_num::cert::Proofs::Prove`].
     pub deferred_sag: Vec<FaceIndex>,
     /// A display plan's edges sampled by the sag measured at sample points, not proved: its
-    /// NURBS edges under [`scx_num::cert::Proofs::Sample`] (scx-tess's `display_plan`,
+    /// NURBS edges under [`scx_num::cert::Proofs::Defer`] and [`scx_num::cert::Proofs::Sample`]
+    /// (scx-tess's `display_plan`, the edge chord's bound site
     /// [`scx_num::cert::Owed::SampledEdgeChord`]), in edge order. Their
     /// [`crate::EdgePolyline::chord`] is the largest sag measured. Empty under
-    /// [`scx_num::cert::Proofs::Prove`] and [`scx_num::cert::Proofs::Defer`].
+    /// [`scx_num::cert::Proofs::Prove`].
     pub sampled_edges: Vec<EdgeIndex>,
+    /// The mark of the edge chord's bound site where its sampled arm took
+    /// [`PlanStats::sampled_edges`]: [`Basis::Deferred`] of the site's kind
+    /// ([`PlanStats::edges_owe`]); `None` where none was.
+    pub edges_basis: Option<Basis>,
     /// A display plan's faces whose turning bound was relaxed because a face they share an
     /// edge with is bounded by more than [`crate::MAX_ANGLE_BOUNDARY`] segments (the pin's
     /// crowded-face rule, [`crate::TessSpec::relaxed`]), in face order: their curved edges and
@@ -102,6 +107,11 @@ pub struct PlanStats {
     /// [`scx_num::cert::Owed::RelaxedAngle`] ([`PlanStats::relaxed_owe`]). Only under
     /// [`scx_num::cert::Proofs::Sample`] (scx-tess's `display_plan`); empty otherwise.
     pub relaxed_faces: Vec<FaceIndex>,
+    /// The mark of the crowded-face decision site where its sampled arm chose which faces to
+    /// relax (under [`scx_num::cert::Proofs::Sample`], with an angle asked, whether or not it
+    /// relaxed any): [`Basis::Decided`] of the site's kind ([`PlanStats::relaxed_owe`]);
+    /// `None` otherwise.
+    pub relaxed_basis: Option<Basis>,
 }
 
 /// An edge segment where a mesh's lobes touch ([`PlanStats::pinched`]).
@@ -120,18 +130,20 @@ impl PlanStats {
         self.planar + self.curved + self.grid
     }
 
-    /// What the plan's sampled edges owe ([`PlanStats::sampled_edges`]):
-    /// [`Owed::SampledEdgeChord`] where it names any, the typed warning a caller reports.
+    /// What the plan's sampled edges owe ([`PlanStats::sampled_edges`]): the kind of the
+    /// edge chord's bound site ([`Owed::SampledEdgeChord`]) where its mark is
+    /// ([`PlanStats::edges_basis`]), the typed warning a caller reports.
     #[must_use]
     pub fn edges_owe(&self) -> Option<Owed> {
-        (!self.sampled_edges.is_empty()).then_some(Owed::SampledEdgeChord)
+        self.edges_basis.and_then(|b| b.owes())
     }
 
-    /// What the plan's relaxed faces owe ([`PlanStats::relaxed_faces`]):
-    /// [`Owed::RelaxedAngle`] where it names any, the typed warning a caller reports.
+    /// What the plan's relaxing owes: the kind of the crowded-face decision site
+    /// ([`Owed::RelaxedAngle`]) where its mark is ([`PlanStats::relaxed_basis`]), the typed
+    /// warning a caller reports.
     #[must_use]
     pub fn relaxed_owe(&self) -> Option<Owed> {
-        (!self.relaxed_faces.is_empty()).then_some(Owed::RelaxedAngle)
+        self.relaxed_basis.and_then(|b| b.owes())
     }
 }
 
