@@ -127605,14 +127605,16 @@ probe, `shell_with(.., Contract::Closed)`, op run less load run; best of 3):
 
 **Costs.** instructions:u for the op only (the boolean and the volume), release build, best of 3 on one pinned core. The pin figure is the pin's op plus its volume on the same bodies (22ba5d37ce). Values in G:
 
-| frame | Sample u / rt / tr, base | after | Prove u / rt / tr, base | after | pin u / rt / tr |
-|---|---|---|---|---|---|
-| plain | 5.33 / 3.91 / 5.32 | 5.32 / 3.90 / 5.31 | 5.51 / 5.53 / 5.51 | 5.51 / 5.53 / 5.51 | 3.14 / 1.95 / 3.16 |
-| rot | 3.95 / 2.79 / 3.94 | 3.94 / 2.78 / 3.94 | 10.40 / 8.83 / 10.11 | 10.39 / 8.82 / 10.11 | 3.27 / 1.98 / 3.27 |
-| far | 11.29 / 7.71 / 11.29 | 5.56 / 4.11 / 5.56 | 5.65 / 5.67 / 5.65 | 5.65 / 5.67 / 5.65 | 3.46 / 2.23 / 3.48 |
-| rotfar | 6.93 / 5.72 / 6.93 | 6.92 / 5.72 / 6.92 | 13.30 / 13.36 / 13.30 | 13.30 / 13.36 / 13.30 | 3.48 / 2.24 / 3.49 |
+Measured with PF4447 on both sides (main f79887f748 -> the ARP1 tip). Sample, values in G; Prove unchanged in every frame:
 
-Still above twice the pin: rotfar rt (2.55x) and plain rt (2.005x). There the arc proof is no longer the cost (runs_along is 4.5% in rotfar). The cost is general surface intersection: `rim_stretch`, `meet_sampling`, `nurbs_hits`, `pcurve_edge_gap`. That is the second slice of PF4518.
+| frame | Sample u / rt / tr, base | after | pin u / rt / tr |
+|---|---|---|---|
+| plain | 4.44 / 3.34 / 4.43 | 4.44 / 3.34 / 4.43 | 3.14 / 1.95 / 3.16 |
+| rot | 3.40 / 2.43 / 3.40 | 3.40 / 2.43 / 3.40 | 3.27 / 1.98 / 3.27 |
+| far | 10.28 / 7.07 / 10.29 | 4.55 / 3.47 / 4.55 | 3.46 / 2.23 / 3.48 |
+| rotfar | 5.68 / 4.98 / 5.68 | 5.68 / 4.98 / 5.68 | 3.48 / 2.24 / 3.49 |
+
+Still above twice the pin: rotfar rt (2.22x). There the arc proof is no longer the cost. The cost is general surface intersection under `rim_stretch`. That is the second slice of PF4518.
 ## PF4481 slice 1 as built (12-15, area-thread-sep-1): an edge between two thread flank pieces carried to the flank's meridian
 
 **What.** A thread flank swept as several screw sweeps of one line (SolidCraft's thread cutter
@@ -128630,3 +128632,31 @@ sampled: none (a refusal name claims no proof). retries: none. slow-downs: the r
 moves (+4.3M on the block record). solidcore bugs: `hollow-cube-half-wall-offset-builds`. pin-shape: none. forgone: the exact
 `Collapses { short }` overshoot on the renamed refusals (`needs - deepest` still gives it, to the search's
 resolution).
+
+## PF4518 slice 2 as built (12-15, area-arc-repeat-2): the rest beside the along reading seeks no valley under Sample
+
+**What was slow.** Rod run into a thread, thread seamed at its rim's top, rod moved `3e-6` down (`rod_into_thread.rs`, `rim_top_moved_down_builds`). In the turned and moved frame (2.1 rad about (1, 2, 3), moved by (800, 500, -900)) the rod's wall and the screw wall hold a rim stretch with a touch, so `rim_curves::rim_stretch` answers the pair by the along reading (`Pair::answer`). The plain and far frames take the same route; the 0.7-rad turned frame does not (its sides' search leaves a side undecided, so the pair goes to the survey, 2.43G). The handoff's lead compared rotfar with rot, two different routes. Against far (same route) rotfar's extra was in `Pair::rest`: `leave_found` left 1414 pairs (507 in far, 507 in plain), because the pieces' boxes are wider turned, and `settled` sought valleys on 1303 of them (cones not apart). It found none. Those critical-point solves (cones, `Crit`, `descend`) were 0.59G of 4.57G.
+
+**Pin route.** The pin searches the leaf pairs that are not near a curve already found (`SurfaceIntersector::find_interior_curves_from_node_pairs`; `AdvSurfaceIntersector::find_interior_curves` in the advanced intersector). It solves each pair from its patches' middles and sets low-angle pairs aside as tangent seeds. It has no critical-point survey.
+
+**Port.** `settled` skips `Survey::valleys` when the search is of the rest beside the along reading's curves (`known`, the Sample arm of `DecisionSite::MarchCert`, PF4337), read from the rule that arm made, not from the mode (an answer only read, `Rule::queried`, keeps them). Every left pair is still searched from its middles as before. Prove and Defer still seek valleys. The answer owes `Owed::BoundaryCurve` / `InteriorStart` as before. The `BoundaryCurve` doc now says that the Sample arm surveys no valleys in the rest; its "owed" line already covers a meeting missed away from the curves found.
+
+**Costs.** instructions:u, op only (boolean + volume), release, best of 3, one pinned core, same host. Base is main 67f63da83b. Values in G:
+
+| frame | Sample u / rt / tr, base | tip | pin u / rt / tr |
+|---|---|---|---|
+| plain | 4.36 / 3.27 / 4.36 | 4.25 / 3.16 / 4.25 | 3.14 / 1.95 / 3.16 |
+| rot | 3.40 / 2.43 / 3.40 | 3.40 / 2.43 / 3.40 | 3.27 / 1.98 / 3.27 |
+| far | 4.48 / 3.41 / 4.48 | 4.37 / 3.30 / 4.37 | 3.46 / 2.23 / 3.48 |
+| rotfar | 5.61 / 4.57 / 5.61 | 5.01 / 3.98 / 5.01 | 3.48 / 2.24 / 3.49 |
+
+Prove is the same on base and tip (plain 10.26 / 9.00 / 10.26, rot 10.39 / 8.83 / 10.11, far 10.60 / 9.31 / 10.61, rotfar 18.14 / 16.89 / 18.14). It is about twice the ARP1 figures (plain 5.51 / 5.53 / 5.51). The rise came on main between dab5321280 and 67f63da83b, not from this slice. rotfar rt is now 1.77x the pin. The worst ratio left is rotfar rt; plain rt is 1.62x. The remaining extra over far is spread out: `leave_found` (+0.30G), pcurve work in stage 5 (`given_bound`, `standing_off`, `pcurve_edge_gap`, each +0.27-0.32G), and `nurbs_hits` searches.
+
+**Census.** booleans_pin_tests count file (1327 rows): identical between main and tip under Sample and under Prove. sc-calls (18 shards): 0 failures on main and on the tip, in both modes.
+
+Tests: no new test. The five `rim_top_moved_down_builds` frame tests already run this route under Sample and Prove, and they pass, with the volumes bit-identical to base in the probe. The change removes work and changes no answer on the census.
+- retries: none (checked the diff for retry shapes).
+- slow-downs: none; the change removes work (numbers above).
+- sampled: no new site; the skipped survey sits in the existing MarchCert Sample arm (PF4337), under `Owed::BoundaryCurve` / `InteriorStart` (`scx-ssi/src/general/mod.rs`, `settled`); arms prove+sample (Prove keeps the valleys).
+- pin-shape: none.
+- solidcore bugs: none.

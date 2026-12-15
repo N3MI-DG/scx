@@ -8,5 +8,8 @@ rest is searched in the pieces of the patches that do not meet a curve already f
 Where the sides only cross the other patch, the curves are marched from those points
 first, as the pin traces from its boundary start points (`SurfaceIntersector`'s
 `trace_curve` loop in `p5`), and the rest is searched away from them alike.
+Under the Sample arm the rest is searched as the pin searches its leaf pairs, from their
+middles, with no survey of valleys (contacts of order two or more) among them (row
+PF4518).
 Owed: that the patches do not meet away from the curves found by more than the
 resolution, beside a curve and, at a coincident one, anywhere.
