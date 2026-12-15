@@ -251,7 +251,7 @@ impl Pair<'_> {
         let clear = self
             .bounds
             .iter()
-            .flatten()
+            .flat_map(|b| b.iter())
             .filter(|e| !rims.iter().flatten().any(|r| r.edge == e.edge))
             .map(|e| {
                 if box_lower(q, &e.bx) >= floor {

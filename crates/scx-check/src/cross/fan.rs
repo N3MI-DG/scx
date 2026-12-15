@@ -597,7 +597,7 @@ impl Pair<'_> {
         let clear = self
             .bounds
             .iter()
-            .flatten()
+            .flat_map(|b| b.iter())
             .filter(|e| !ends_at(e))
             .map(|e| box_lower(q, &e.bx))
             .fold(f64::INFINITY, f64::min);
@@ -990,7 +990,7 @@ mod tests {
 
     /// The touch pair of faces `a` and `b` as the check builds it, with its shared vertices.
     fn touching<'a>(body: &'a Brep, a: Face<'a>, b: Face<'a>) -> Option<Pair<'a>> {
-        use super::super::{bounds, settles, span_of};
+        use super::super::{bounds, corners, settles, span_of};
         use crate::gaps::NEAR;
         let (ba, bb) = (bounds(a)?, bounds(b)?);
         Some(Pair {
@@ -1002,7 +1002,7 @@ mod tests {
             allowed: ALLOWED,
             settles: settles(ALLOWED, 0.0),
             offset: 2.0 * ALLOWED,
-            kept: super::super::kept(body, a, b, ALLOWED),
+            kept: super::super::kept(&corners(body, a, b), ALLOWED),
             corners: Vec::new(),
             runs: Vec::new(),
             trims: Vec::new(),
