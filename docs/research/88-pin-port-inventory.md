@@ -125845,6 +125845,50 @@ built. Suggested follow-up row.
 
 Test: `chain_beside_a_window::the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds`.
 
+## PF4479 as built (12-15, area-unrolled-3): the round's link's piece on the groove is one face with the groove's link
+
+sc-calls body `715ef369` (the 1.85 part at the top 5.1), the chain and the window's top edge
+chamfered 0.2274 to 0.25 in one call (row `PF4438`): scx built 27 faces to the pin's 26. The
+pin builds one geometry per tangent chain and splits it only where a rail's face changes
+(`create_smooth_edge_sequence`, `split_fillet_geom_in`), so its groove face runs on over the
+round's link's part on the groove. In scx that part is the round's link's roll-on piece back
+on the groove (supports groove and wall), joined to the groove's link at their vertex, and the
+two were not grouped (`geom::groups`, row `PF2489`).
+
+Cause. Two misreadings of a member's ends:
+
+- `groups::group` kept a member's run-on (row PF1008) only at the group's own ends, reading
+  the member's inner ends as `[from.is_some(), to.is_some()]`. `from` and `to` are the
+  member's end indices toward its neighbours, not slots: the groove's link joined at its
+  end 0 was read as inner at its end 1, where its run runs on past its cut, and the group
+  was dropped. Now inner is the end index named by `from` or `to`, turned to the joined
+  spine's order as `ahead` is.
+- Grouped, the piece is read against its edge on the joined spine (`BlendFace::against`,
+  its ends in the spine's order). `Insert::is_piece` and the old ends of `Insert::all`
+  paired the face's ends with its edge's ends in the edge's order, so the piece read as
+  its link's run and its rail was put in place of an edge its face does not use (`Loop`).
+  Both now turn the edge's ends where the face is against it.
+
+Moved: 0.2274, 0.2312 and 0.25 build with 26 faces, either order, removed volumes as before
+(the pin's within 2e-6).
+
+Costs (instructions:u, the op alone, release, one core; main before, this slice, the pin's
+`blend_with` and its volume):
+
+| case | main S | slice S | main P | slice P | pin |
+|---|---|---|---|---|---|
+| 0.2274 (`4cd6c43dae6f`) | 259.1M | 262.9M | 1065.9M | 1105.5M | 735.9M |
+| 0.25 (`843946902917`) | 217.6M | 222.4M | 1451.3M | 1499.9M | 754.7M |
+
+The 1.5% to 3.7% is the group's joined march over the two links and its one net (the known
+`perf:` of row SD279: the joined march repeats the members' runs).
+
+Test: `chain_beside_a_window::the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds`
+(27 faces to 26).
+
+- retries: none. slow-downs: the joined march (SD279), +1.5% to +3.7%. sampled: none.
+  pin-shape: none. solidcore bugs: none.
+
 ## PF4458 as built (12-15, area-unrolled-2): a concave chamfer past its face's end filled to the end face continued
 
 SolidCraft `blend.rs` group E (sc-calls `walled_plate`, 4 cases): a concave chamfer, 5 along

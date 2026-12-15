@@ -11133,6 +11133,9 @@ impl Insert<'_> {
                             cause: GeomError::Empty { edge: e },
                         })?;
                 corners.extend(ends);
+                // a face read against its edge (row PF2489) has its ends the other way (row
+                // PF4479)
+                let ends = if f.against { [ends[1], ends[0]] } else { ends };
                 olds.push(seam_keys(f, ends));
             }
             rails.push(self.rails(got, &olds, chain, &knots, budget)?);
@@ -13432,6 +13435,8 @@ impl Insert<'_> {
         let Some(ends) = self.draft.edge(f.edge()).map(scx_brep::Edge::ends) else {
             return false;
         };
+        // a face read against its edge (row PF2489) has its ends the other way (row PF4479)
+        let ends = if f.against { [ends[1], ends[0]] } else { ends };
         // row PF2075: on a closed edge a face ending at a seam is a piece of the round round
         // it, whatever vertex the seam is at
         let closed = ends[0] == ends[1];
