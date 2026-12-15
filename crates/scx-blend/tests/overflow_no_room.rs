@@ -13,7 +13,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, NoRoomWhy, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, InsertError, NoRoomWhy, RollWhy, Size, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -161,6 +163,37 @@ fn notched_l() -> (Brep, EdgeId) {
     (body, e)
 }
 
+fn chamfered(body: &Brep, e: EdgeId, d: f64, proofs: Proofs) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+        section: Section::Chord,
+    }];
+    let b = blend_with(body, &asks, &BlendOptions::default(), &mut cx)
+        .unwrap_or_else(|err| panic!("{d} {proofs:?}: {err}"))
+        .done
+        .body;
+    let report = scx_check::check(&b, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(report.list.is_empty(), "{d}: {report:?}");
+    assert_eq!(report.class, scx_check::Class::Solid, "{d}");
+    b
+}
+
+fn vol(b: &Brep) -> f64 {
+    let rel = scx_mass::RelAccuracy::new(1e-10).unwrap();
+    let (mut scratch, mut budget) = (Scratch::new(), scx_num::budget::Budget::unlimited());
+    scx_mass::volume(b, rel, &mut scratch, &mut budget, &Stop::new())
+        .unwrap()
+        .value
+}
+
 fn chamfer_with(body: &Brep, e: EdgeId, d: f64, proofs: Proofs) -> Result<(), InsertError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (
@@ -237,6 +270,38 @@ fn a_pyramid_apex_chamfer_past_its_faces_is_not_refused_no_room() {
         assert!(
             matches!(got, Err(InsertError::Unrolled { .. })),
             "{proofs:?}: {got:?}"
+        );
+    }
+}
+
+/// Row PF4521: under Prove the notched floor's inside chamfer past the notch was built
+/// Full-clean but wrong: the fill kept behind the notch's back wall (`y = 8`) continued over
+/// the whole edge, a step face along all of it. The pin's fill walls of a concave chamfer are
+/// a face's rims only where its rail is nowhere on the face (`concave_blend_rims_of_face`);
+/// here the rail runs off the floor across the notch and back, so the back wall is no fill
+/// wall and the chamfer is not built (the pin: `TooLarge` 2.99). At 2 and 3, on the floor
+/// all along, it builds the exact prism, `40 d^2 / 2` added to 6400.
+#[test]
+fn a_notched_floor_inside_chamfer_past_the_notch_is_not_cut_over_its_whole_length() {
+    let (body, e) = notched_l();
+    for d in [2.0, 3.0] {
+        let b = chamfered(&body, e, d, Proofs::Prove);
+        let want = 6400.0 + 20.0 * d * d;
+        let got = vol(&b);
+        assert!((got - want).abs() < 1e-6, "{d}: {got}, not {want}");
+    }
+    for d in [5.0, 8.0] {
+        // refused as before the fill walls (row PF4458): the region's lip over the notch
+        let got = chamfer_with(&body, e, d, Proofs::Prove);
+        assert!(
+            matches!(
+                got,
+                Err(InsertError::Unrolled {
+                    why: RollWhy::Concave,
+                    ..
+                })
+            ),
+            "{d}: {got:?}"
         );
     }
 }
