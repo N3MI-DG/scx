@@ -2228,14 +2228,15 @@ impl<'a> Assembler<'a> {
                 self.notes.push(Note::TurnedFace { face: f.entity });
             }
             // A use a hair past a closed direction's seam, beside uses that end on it, is
-            // put on the seam (the pin's `onto_seam`), its certified gap recorded.
+            // put on the seam (the pin's `onto_seam`), its certified gap recorded; past the
+            // file's allowance it is reported as a raise, as the pin warns of its raised edge
+            // (PF4265).
             let zone = self.doc.resolution().zone().mm();
             let moved = onto_seam::onto_seam(
                 &self.draft,
                 &f.surface,
                 &mut records,
                 zone,
-                allowance,
                 &entity,
                 fit.budget,
                 fit.stop,
