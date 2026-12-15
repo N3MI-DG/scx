@@ -31,8 +31,8 @@
 //! a conic about a point touch once moved: a ball on a rod, two crossed rods or a ring
 //! standing on a plate cross in a quartic, so a cylinder or a torus is not moved at all.
 //! Anything else keeps its touch: a gap or an exact touch (`o` at or under
-//! rounding: two solids exactly), a lens the resolution deep or deeper (welded strictly under
-//! it), and every selection that is not a union's, including a union selected from a shared
+//! rounding: two solids exactly), a lens deeper than the resolution (welded at it and under
+//! it, as the pin welds a ball sunk exactly the resolution into a block, PF2958), and every selection that is not a union's, including a union selected from a shared
 //! merge (no pinch is read there; two solids meeting at the point, as before).
 //!
 //! Under the resolution, never refused (PF3421, Brett's 12-12 sub-resolution rule): a weld
@@ -444,7 +444,7 @@ fn clipped_dip<'f>(
     let ((da, ca), (db, cb)) = (outside(fa, sa, at)?, outside(fb, sb, at)?);
     let depth = -(da + db);
     let rounding = crate::guard::feet_rounding(faces, at);
-    (ca && cb && depth > rounding && depth < ops.a.resolution().zone().mm())
+    (ca && cb && depth > rounding && depth <= ops.a.resolution().zone().mm())
         .then_some((k, flat, at, depth, rounding, flat_a))
 }
 
@@ -560,15 +560,17 @@ pub(crate) fn weld(
     // The sum of the two distances is constant along the common normal through the touch,
     // so the overlap there is read exactly at the touch the closed form gives.
     let depth = -(da + db);
-    // Strictly under the resolution (12-11 review): a lens the resolution deep keeps its
-    // touch, as the pin keeps a gap of exactly the resolution open.
+    // At the resolution and under it (PF2958): the pin welds a ball r5 sunk exactly the
+    // resolution (and 1e-9 either side of it) into a block, one solid, valid. Welds follow
+    // the pin here; a union of parallel cylinders at the resolution keeps its touch by the
+    // 12-15 ruling, and `outside` reads no cylinder, so those are not moved.
     let res = ops.a.resolution().zone().mm();
     let rounding = crate::guard::feet_rounding(faces, at);
     let overlap = depth > rounding;
     // The gap side: solids apart by under the resolution, welded across the gap. Off until
     // approved ([`WELD_GAPS`]).
     let gap_side = WELD_GAPS && depth < -rounding && -depth < res;
-    if !(ca && cb) || !(overlap || gap_side) || depth >= res {
+    if !(ca && cb) || !(overlap || gap_side) || depth > res {
         return Ok((answer, Welded::No));
     }
     let gap = 0.5 * ops.coincidence(acc[0], acc[1]);

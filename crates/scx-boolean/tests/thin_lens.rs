@@ -492,14 +492,12 @@ fn a_union_overlapping_under_the_resolution_at_a_point_is_welded_into_one_solid(
                 let at = format!("{what} o {o} order {order}");
                 match run(x, y, BooleanOp::Union, doc) {
                     Ok(u) => {
-                        // Welded strictly under the resolution; at it, as before the weld
-                        // (the volume only: the touch is read at the tolerance).
-                        let n = if o > 0.0 && o < 1e-5 {
+                        // Welded under the resolution and at it (PF2958: the pin welds a
+                        // ball sunk exactly the resolution into a block, one solid, valid).
+                        let n = if o > 0.0 && o <= 1e-5 {
                             Some(1)
-                        } else if o < 1e-5 {
-                            Some(2)
                         } else {
-                            None
+                            Some(2)
                         };
                         let (v, _) = measure(&u);
                         if n.is_some_and(|n| solids(&u) != n) || (v - want).abs() > 1e-9 * want {
