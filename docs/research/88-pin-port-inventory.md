@@ -124977,3 +124977,55 @@ pin. Declared slow-down; an exact up-front test for a cusp round that keeps noth
 `keeps_nothing` reads a knife chamfer's limit) would restore main's cost.
 
 sampled: none. solidcore bugs: none (the pin is right). retries: none.
+## PF4409 as built (12-06, area-bend-bound-1): a lone bend's tip cut at crossings the zone apart records the corner the cut passes over
+
+- **Gap.** A lone bend's tip `(2 + e - 6, -w), (2 + e, 0), (2 + e - 6, w)` closed 4 behind, `w` 1
+  and `e` 3e-5 (the crossings of the axis exactly the zone, 1e-5, apart), a quarter turn, 1 rad
+  and `3 pi / 4`: main removed the tip (PF3488, `Opened`, bound about 7e-15) but the volume was
+  9.4e-5, 6.0e-5 and 1.4e-4 short in the plain and far frames, the record false. The same at
+  `e` 3.02e-5 and 3.04e-5 in every frame and at `w` 0.5, `e` 6e-5 in the far frame (27 of the
+  135 probe cases; none at 3.05e-5).
+- **Cause.** Not the edge read in the plane: `tips` replaces the tip by the stretch `p q` of the
+  axis, and the cut keeps it, but the region boolean's trace (`ring`, `same_curve`) joins two
+  kept line pieces where the second's far end lies within the zone of the first's line. `q` lies
+  `|p q| cos(atan(w / l))` from the line `a p` (9.86e-6 at 3e-5), so the near side comes out
+  `a q` and the corner at `p` moves onto it: the sliver `a p q`, `y (l - e)` of area (`y = w e /
+  l`), `w e l turn / 3` of volume (`2 e turn`), went unrecorded. In the turned frame at 3e-5
+  rounding puts `p q` under the zone, `tips` does not take it, and `dropped` records the cut's
+  merged crossing (`Collapsed`, bound 5.7e-4): that frame's record already held.
+- **Pin.** Refuses every case of the grid, `e` 3e-5 to 3.05e-5 in all three frames and `w` 0.5 at
+  6e-5 (22ba5d37ce, `kernel-solidcore::sweep`: "planar regions: not supported yet: an edge not
+  read exactly in the plane"). Its check is in `prism/sheet.rs` reading a built sheet's edges
+  back, a step of its own route scx has no counterpart of; porting it as a refusal would turn
+  cases main builds (3.05e-5 and up, exact) into refusals.
+- **Chosen: a true record, not the pin's refusal.** `scx_planar::line_continues` (the trace's own
+  line test, `same_curve` now calls it) tells `tips` before the cut whether the trace will join
+  the stretch to the edge before it (the near side runs counterclockwise: `a p q` where the
+  profile does, else `b q p`); where it will, the triangle is a second record,
+  `Removal::Collapsed`, warned, its bound the triangle's area turned at most `|u.x|` (its
+  farthest point) from the axis: 2.8e-4 against the 9.4e-5 lost at a quarter turn. The body is
+  unchanged (same geometry as main in all 135 cases; only records and warnings differ in the
+  27). Cheap (one line test per tip), frame-consistent, and beats the pin, which refuses.
+- **API.** New `pub fn scx_planar::line_continues(pa, pb, zone)`.
+- **Tests.** scx-make sweep `a_tip_whose_crossings_are_the_zone_apart_stays_within_its_records_bound`
+  (four frames x three turns x `(w, e)` (1, 3e-5), (1, 3.02e-5), (1, 3.04e-5), (1, 3.05e-5),
+  (0.5, 6e-5), the loop as drawn and reversed: Full and testkit clean, a warning per record,
+  `Opened`/`Collapsed` only, the truth within the records' bound; at 3.05e-5 the tip alone and
+  the near side exactly; fails on main, bound violated); scx-planar region_sources
+  `a_stretch_ending_within_the_zone_of_the_edge_before_it_continues_it` (the cut traces 5
+  segments at 3.04e-5 and loses the sliver `y (l - e)`, 6 and nothing at 3.05e-5, as
+  `line_continues` answers). None removed.
+- **Mapping.** No pin function (the pin refuses; its sheet read-back check is not ported, as
+  above). Ledger: none.
+- retries: none. slow-downs: one line test per tip taken (see cost). sampled: none. solidcore
+  bugs: none (the pin refuses; no wrong answer). pin-shape: none. forgone: none.
+- Found, not fixed: the trace's join can move a vertex by up to the zone wherever two kept line
+  pieces meet at a corner whose far end lies within the zone of the line before (any region
+  boolean), with no record; only `tips` asks before the cut.
+- Cost (op alone, instructions:u, one pinned core, least of 3 processes, net of a run that builds
+  the inputs only; scx test profile; the pin release, one call per process):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | `w` 1, `e` 3e-5, quarter, plain | 4.526M | 4.530M | 12.92M (refused) |
+  | `w` 1, `e` 3.05e-5, quarter, plain | 4.614M | 4.615M | refused |

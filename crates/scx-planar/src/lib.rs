@@ -107,8 +107,8 @@ pub use arc_conversion::{
 };
 pub use boolean::{
     Atom, Bbox, CHORDED, RegionBooleanError, RegionOp, RegionPiece, SegmentSource, Sources,
-    boolean, boolean_chorded, boolean_with_sources, boolean_with_sources_points, point_on,
-    regions_overlap,
+    boolean, boolean_chorded, boolean_with_sources, boolean_with_sources_points, line_continues,
+    point_on, regions_overlap,
 };
 pub use bounds::{
     Bounds, BoundsCause, BoundsRefusal, bulged_bounds, ellipse_bounds, point_bounds,
