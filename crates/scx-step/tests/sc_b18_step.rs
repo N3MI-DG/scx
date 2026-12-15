@@ -272,7 +272,10 @@ fn a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_full_c
 /// samples them; before `PF3098` Prove and Defer left them undecided and Sample decided them by
 /// the pin's sampled edge/face gap, owing `EdgeFaceGap`. Since row `PF4440` Sample reads each
 /// fitted use first by the pin's trim samples (its `sampled_trim_gap`), as the pin does, so it
-/// owes `PcurveTrimSampled` on the uses it so cleared, and nothing else.
+/// owes `PcurveTrimSampled` on the uses it so cleared. Since row `PF4439` Sample reads curve
+/// tests 12 and 14 on a fitted edge the whole-curve enclosure does not clear by the pin's
+/// sampled minimiser (its `global_property_analysis`), so it also owes `SampledCurveMinimum`
+/// on those edges (0, 2, 5, 7 and 8), and nothing else.
 #[test]
 fn a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_sampled_full_check() {
     use scx_num::cert::{Owed, Proofs};
@@ -293,7 +296,7 @@ fn a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_sample
         let owed_ok = if proofs == Proofs::Sample {
             r.unchecked
                 .iter()
-                .all(|&(_, o)| o == Owed::PcurveTrimSampled)
+                .all(|&(_, o)| matches!(o, Owed::PcurveTrimSampled | Owed::SampledCurveMinimum))
         } else {
             r.unchecked.is_empty()
         };

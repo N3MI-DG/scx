@@ -38,6 +38,11 @@
 //! fraction moves halfway to one (3/4, 7/8, and so on) until they fit, so a fit near the cap
 //! halves its worst spans rather than stopping (77 "`FT7c` as built").
 //!
+//! [`approximate_deferred`]'s sampled measure splits as the pin's sampled fit does
+//! (`sampled_offset`, row PF4513): every cell past the aim ranks by its bound in the
+//! direction its source bends more, and every such span is halved that round; where that would
+//! pass the cap the cut rises from there as above, the worst first.
+//!
 //! A source that is only once differentiable across a break (an offset, across a knot of a
 //! cubic base) says so ([`SurfaceFn::joints`]). A span with such a joint inside is cut at the
 //! joint nearest its middle rather than at the middle, and the joint is a knot of multiplicity
@@ -265,6 +270,16 @@ pub trait SurfaceFn<const D: usize> {
     /// default.
     fn eval_f64(&self, u: f64, v: f64) -> [f64; D] {
         self.eval(u, v)
+    }
+
+    /// [`Self::eval_f64`] at each point of the grid `us x vs`, into `out` row by row
+    /// (`out[i * vs.len() + j]` at `(us[i], vs[j])`): a source may share work along each
+    /// line (row PF4513). Point by point by default.
+    fn eval_grid_f64(&self, us: &[f64], vs: &[f64], out: &mut Vec<[f64; D]>) {
+        out.clear();
+        for &u in us {
+            out.extend(vs.iter().map(|&v| self.eval_f64(u, v)));
+        }
     }
 
     /// `F(u, v)`; over intervals (or jets), an enclosure over them.
@@ -830,6 +845,14 @@ trait Measure<const D: usize> {
     /// A new fit is to be measured.
     fn refitted(&mut self) {}
 
+    /// Each cell past the aim halves its span across the direction its source bends more
+    /// (the larger of its `eu` and `ev`), every such cell each round, as the pin's sampled
+    /// fit splits its patches (`offset_net` with `Judge::Sampled`, row PF4513); `false`:
+    /// spans are halved by rank (module docs).
+    fn splits_each_past(&self) -> bool {
+        false
+    }
+
     /// [`net_bound`] moves to the next column of cells.
     fn next_column(&mut self) {}
 
@@ -1054,6 +1077,7 @@ fn search<const D: usize>(
         pu.saturating_mul(pv) <= limits.most || (jointed && su <= MAX_SPANS && sv <= MAX_SPANS)
     };
     let mut fits = 0_usize;
+    let each_past = source.splits_each_past();
     loop {
         stop.check()?;
         let ku = KnotVector::new(p, knots_of(&bu, p, &ju, &xu))?;
@@ -1144,8 +1168,23 @@ fn search<const D: usize>(
         let mut ru = vec![0.0_f64; nu];
         let mut rv = vec![0.0_f64; nv];
         for (k, (_, m)) in measured.iter().enumerate() {
-            let lead = if m.lead > 0.0 { m.lead } else { m.rank };
-            let (su, sv) = shares(lead, m.eu, m.ev);
+            let (su, sv) = if each_past {
+                // the pin's sampled rule: every cell past the aim ranks, in the direction it
+                // bends more, by its bound, so the cap's cut takes the worst first
+                let past = if m.bound.value() > within {
+                    m.bound.value()
+                } else {
+                    0.0
+                };
+                if m.eu >= m.ev {
+                    (past, 0.0)
+                } else {
+                    (0.0, past)
+                }
+            } else {
+                let lead = if m.lead > 0.0 { m.lead } else { m.rank };
+                shares(lead, m.eu, m.ev)
+            };
             if let Some(r) = ru.get_mut(k / nv) {
                 *r = r.max(su);
             }
@@ -1167,8 +1206,13 @@ fn search<const D: usize>(
                 next.push(*breaks.last()?);
                 Some(next)
             };
-        // The cut moves halfway to the top while the knots would pass the cap.
-        let mut cut = limits.split * top;
+        // The cut moves halfway to the top while the knots would pass the cap; the pin's
+        // sampled rule starts it at every positive rank.
+        let mut cut = if each_past {
+            f64::MIN_POSITIVE
+        } else {
+            limits.split * top
+        };
         let (nbu, nbv) = loop {
             let (Some(nbu), Some(nbv)) = (halved(&ju, &bu, &ru, cut), halved(&jv, &bv, &rv, cut))
             else {
@@ -2283,6 +2327,10 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Stated<'_, S> {
         None
     }
 
+    fn splits_each_past(&self) -> bool {
+        true
+    }
+
     /// [`STATED_FACTOR`] times the largest `|F - S|` at the cell's middles, the rank and the
     /// lead the same, split by how much the source bends across the cell each way (the second
     /// difference of its points along the first, middle and last lines of samples), as the
@@ -2302,14 +2350,24 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Stated<'_, S> {
         let at = |(lo, hi): (f64, f64), k: usize| lo + (hi - lo) * ((k as f64 + 0.5) / n as f64);
         let mut f = Vec::with_capacity(n * n);
         let mut worst = 0.0_f64;
-        for k in 0..n {
-            for l in 0..n {
-                let (u, v) = (at(cell.u, k), at(cell.v, l));
-                let x = self.0.eval_f64(u, v);
+        // The fit's and the source's points at the middles on one grid, each basis once
+        // (row PF4513): the pin reads them on the fit's Bezier patch of the cell and on the
+        // base's patches (`sampled_patch_bound`); `eval_grid` is `point` bit for bit, and
+        // `eval_grid_f64` is `eval_f64` point for point.
+        let (us, vs): (Vec<f64>, Vec<f64>) = (0..n).map(|k| (at(cell.u, k), at(cell.v, k))).unzip();
+        let mut on_fit = vec![[0.0; D]; n * n];
+        fit.eval_grid(&us, &vs, [Approach::Above; 2], &mut on_fit)?;
+        let mut source = Vec::with_capacity(n * n);
+        self.0.eval_grid_f64(&us, &vs, &mut source);
+        for ((&u, row), xs) in us
+            .iter()
+            .zip(on_fit.chunks_exact(n))
+            .zip(source.chunks_exact(n))
+        {
+            for ((&v, &s), &x) in vs.iter().zip(row).zip(xs) {
                 if !x.iter().all(|c| c.is_finite()) {
                     return Err(ApproximateError::SourceNotFinite { u, v });
                 }
-                let s = fit.point([u, v], [Approach::Above; 2])?;
                 let gap = x
                     .iter()
                     .zip(s)

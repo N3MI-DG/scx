@@ -76,7 +76,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_brep::{Brep, Face, UseGeom};
 use scx_num::budget::Budget;
-use scx_num::cert::{Basis, BoundSite, Proofs};
+use scx_num::cert::{Basis, BoundSite, DecisionSite, Proofs};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
@@ -1648,6 +1648,32 @@ impl Grids {
     /// The mode the body's NURBS edges are held to the chord under.
     pub(crate) const fn edges(&self) -> Proofs {
         self.edges
+    }
+
+    /// The display fold's decision site (row PF4501,
+    /// [`Owed::SampledDisplayFold`](scx_num::cert::Owed::SampledDisplayFold)), asked of a
+    /// sampled display plan's analytic curved faces: under [`Proofs::Sample`] its sampled arm
+    /// ([`crate::sampled::holds_folds`], the pin's `mesher::sag::refine`, which reads no fold)
+    /// holds a triangle facing away from the surface by its sag alone, and this is the site's
+    /// mark ([`crate::curved::Rules::folds`]); otherwise (`None`) such a triangle fails, as
+    /// every proved one and every one under [`Proofs::Defer`], which decides as Prove does.
+    pub(crate) fn folds(&self) -> Option<Basis> {
+        let sampled = matches!(self.quality, Quality::Sampled);
+        let held = self.edges.fork_decision_when(
+            DecisionSite::SampledDisplayFold,
+            &mut (),
+            (),
+            |(), ()| Ok::<_, Infallible>(sampled),
+            |(), ()| Ok(false),
+            |(), lic, ()| crate::sampled::holds_folds(lic),
+        );
+        let held = match held {
+            Ok(held) => held,
+            Err(never) => match never {},
+        };
+        let mut basis = None;
+        let held = held.settle_with(|m| basis = Some(m.site().basis()));
+        basis.filter(|_| held)
     }
 
     /// The body's longest lattice side for a display mesh ([`crate::sampled::longest`]),
