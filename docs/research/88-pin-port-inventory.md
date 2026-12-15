@@ -121859,3 +121859,52 @@ share, so it is an estimate. Main refused after a longer search than the branch'
 
 - retries: none. slow-downs: none in the op (both cases were refused on main; the build costs about 1.9x the pin's op, and the Full check on the new bodies takes 10-17 s single-threaded, the bulk of the case's cost); the closing-end join is one distance test per closing piece, as before. sampled: no new site (the cases ride the
   existing `TraceContraction` net). pin-shape: none. solidcore bugs: none.
+## PF4092 as built (12-06, area-shell-band-1): a chamfer's cone sector round a rounded corner closes as its strips do
+
+- Pin #32038 (solidcraft#31609): shell a box whose vertical corners are rounded and whose
+  bottom edges carry a chamfer smaller than the wall. The pin's `eliminated_strip` now also
+  drops a band sector (the chamfer's cone round a corner round) whose inset closes between its
+  rails, deciding on the three meridian lines in the (r, z) half-plane (`closed_section`).
+  scx's strip read planes only, so main refused these shells (Junction delete, then
+  `GapDoesNotClose`).
+- scx design (unchanged since PF1869): dropped faces are deleted before the offset, not mated.
+  `scx_offset::strip::rails` takes the sector path when a rail pair is not all planes:
+  `Mated` when the ridge radius is above tolerance, `WithItsCylinder` when the ridge has
+  passed the axis and a neighbour is a cylinder.
+- `scx_offset::drop::Dropped { faces, first }`: when a sector goes with its cylinder (wall at
+  least the corner radius) and that cylinder collapses too, the strips and sectors are
+  deleted first and the collapsing cylinders second. This is decided up front from the
+  geometry, so it is not a retry.
+- `scx_local::delete::held::Held::of`: a mitred delete on a turned body fell back to world
+  axes, so the gate boxes were loose (`MeetsOtherFaces`). The fallback now takes a round's
+  axis, completed by another face's direction projected square to it. A world-aligned frame
+  still returns WORLD, so unturned bodies are unchanged. This touches scx-local delete code.
+- Mapping (all whole): `eliminated_strip::rails -> scx_offset::strip::rails` (now ported, was
+  partial); `meridian_plane`, `crossing_radius`, `is_cylinder`, `closed_section ->
+  scx_offset::strip::*`. Not ported: `band` (#29963, the whole band of revolution) stays
+  unmapped and is not this row.
+- Tests: `shell_chamfer_corner` ports the PR's 3 tests:
+  - `a_shell_thicker_than_a_chamfer_round_rounded_corners_drops_it_from_its_cavity`: 14
+    cases, plus two turned ones;
+  - `a_shell_thicker_than_a_chamfer_round_a_notch_drops_it_from_its_cavity`;
+  - `a_shell_of_half_a_chamfered_rounded_block_is_refused`.
+
+  Each checks the closed-form volume (rel < 1e-9), the face, edge and vertex counts, and a
+  clean Full check. None were removed. Test gaps go in coord/test-gaps.md: a sector past the
+  axis beside a cone, and a cylinder-cone sector.
+- Cost: instructions:u, release, one pinned core, best of 3, op only (the body build
+  subtracted). The body is a 60x40x20 block with r 4 corners and a 0.5 chamfer, top open
+  unless marked closed:
+
+  | t | main 7020adafd7 | this branch | pin |
+  |---|---|---|---|
+  | 0.85 open | 91.17M | 91.22M (+0.05%) | 4,895.6M |
+  | 1 open | refused (0.5M) | 70.2M, 5972.0866, 27/64/40 | 8,928.2M, same |
+  | 1 closed | refused (0.4M) | 58.8M, 8168.3609, 28/64/40 | 8,941.0M, same |
+  | 4.5 open | refused (2.9M) | 33.6M, 23195.7990, 23/52/32 | 795.4M, same |
+  | 4.5 closed | refused (2.8M) | 30.1M, 30310.2990, 24/52/32 | 804.3M |
+
+  The added work on main's path is one sector check per band sector (closed form).
+- retries: none (the two-step delete is decided up front). slow-downs: none (+0.05% on the
+  case main already built). sampled: none. solidcore bugs: none. pin-shape: none new (the
+  delete-before-offset design versus the pin's mating is PF1869's).
