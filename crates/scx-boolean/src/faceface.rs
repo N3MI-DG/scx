@@ -501,6 +501,9 @@ struct Index {
     /// The caller's proofs: under [`Proofs::Sample`] a piece's run along an edge with no
     /// closed form is read at the pin's samples ([`runs_along`]).
     proofs: Proofs,
+    /// The circles the NURBS boundary edges were proved to be, read once per edge
+    /// ([`EdgeArcs`], SD13).
+    arcs: EdgeArcs,
 }
 
 impl Index {
@@ -598,6 +601,7 @@ impl Index {
             undecided: Mutex::new(BTreeSet::new()),
             capture: OnceLock::new(),
             proofs,
+            arcs: EdgeArcs::default(),
         };
         // The faces each vertex and edge bounds, among the touched.
         for (side, (of_vertex, of_edge)) in Side::BOTH.into_iter().zip(&mut ix.bounds) {
@@ -1300,7 +1304,8 @@ fn judge(
             {
                 Some(proof) => proof,
                 None => runs_along(
-                    ops, side, nearest, curve, t, ends, from, acc, ix.proofs, budget, stop,
+                    ops, &ix.arcs, side, nearest, curve, t, ends, from, acc, ix.proofs, budget,
+                    stop,
                 )?,
             };
             // A piece proved to leave the edge, of a pair with a face of the other side: where
@@ -2005,6 +2010,7 @@ const fn along(proved: bool) -> RunProof {
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 pub(crate) fn runs_along(
     ops: Operands<'_>,
+    arcs: &EdgeArcs,
     side: Side,
     e: EdgeId,
     curve: &Curve,
@@ -2086,11 +2092,12 @@ pub(crate) fn runs_along(
         // A circle along a NURBS edge proved a circle (a rational quadratic, `as_arc_within`:
         // the seam of a whole NURBS torus, SD13): the same closed form through that circle,
         // the edge's proved distance from it added. Where the edge is no circle within the
-        // reach, or the two circles are not within half of it, the paired path below.
-        // perf: SD13 the edge's arc proof (a few Bernstein bounds per span) is paid by every
-        // circle against a degree 2 rational edge, also where it then takes the paired path.
+        // reach, or the two circles are not within half of it, the paired path below. The
+        // edge's arc proof is made once per edge and reach and read by every circle asked
+        // against it ([`EdgeArcs`], PF4518), as the pin proves a NURBS circle's band once per
+        // curve pair (`CircleNurbSegments`, hoisted out of `curve_runs_along`).
         (Curve::Circle(a), Curve::Nurbs(_))
-            if let Some((b, _, h)) = edge.as_arc_within(*interval, reach)
+            if let Some((b, h)) = arcs.of(side, e, edge, *interval, reach)
                 && 2.0 * (circles_apart(a, &b) + h) * (1.0 + gamma(2)) <= reach =>
         {
             return circles_run_along(
@@ -2215,6 +2222,47 @@ pub(crate) fn runs_along(
     Ok(along(
         proved([t0, s0], [tm, first], budget)? && proved([tm, second], [t1, s1], budget)?,
     ))
+}
+
+/// The circle each NURBS boundary edge is over its interval within a reach, with the distance
+/// proved ([`Curve::as_arc_within`]), or `None` where none is proved: the edge's arc proof
+/// made once per edge and reach (row PF4518, SD13). Stage 4 asks it of every circle it reads
+/// along the edge ([`runs_along`]): on the rod run into a thread, 44 sections' circles against
+/// one rim, each paying the whole proof again. The proof reads only the edge, its interval
+/// and the reach, so every ask gets the answer the first one did, whichever asks first.
+#[derive(Default)]
+pub(crate) struct EdgeArcs(Mutex<BTreeMap<ArcKey, Option<(scx_curve::Circle, f64)>>>);
+
+/// An [`EdgeArcs`] entry's key: the side, the edge and the reach's bits.
+type ArcKey = (Side, EdgeId, u64);
+
+impl EdgeArcs {
+    /// `side`'s edge `e`, whose curve is `edge` over `interval`, as a circle within `reach`
+    /// ([`Curve::as_arc_within`]), proved on its first ask.
+    pub(crate) fn of(
+        &self,
+        side: Side,
+        e: EdgeId,
+        edge: &Curve,
+        interval: Extent1d,
+        reach: f64,
+    ) -> Option<(scx_curve::Circle, f64)> {
+        let key = (side, e, reach.to_bits());
+        if let Some(known) = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+        {
+            return *known;
+        }
+        let arc = edge.as_arc_within(interval, reach).map(|(b, _, h)| (b, h));
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, arc);
+        arc
+    }
 }
 
 /// The widest coincidence of the vertices `ends` of `side`'s edge that record an accuracy and
@@ -12281,7 +12329,7 @@ mod place_tests {
     use scx_surface::Surface;
     use scx_testkit::bodies::made::block;
 
-    use super::{Index, Of, Place, Want, on_face, place};
+    use super::{EdgeArcs, Index, Of, Place, Want, on_face, place};
     use crate::geom::{Operands, Side};
 
     /// The unit block with its top written as its NURBS image, and the top's id; the top edge
@@ -12339,6 +12387,7 @@ mod place_tests {
             undecided: Mutex::new(BTreeSet::new()),
             capture: std::sync::OnceLock::new(),
             proofs: scx_num::cert::Proofs::Prove,
+            arcs: EdgeArcs::default(),
         }
     }
 

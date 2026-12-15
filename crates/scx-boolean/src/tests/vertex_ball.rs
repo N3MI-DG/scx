@@ -18,7 +18,7 @@ use scx_num::vector3d::Vec3;
 
 use super::{loosened, pt, unit};
 use crate::error::BooleanError;
-use crate::faceface::{Coincidence, RunProof, beside_its_edge, curve_failed, runs_along};
+use crate::faceface::{Coincidence, EdgeArcs, RunProof, beside_its_edge, curve_failed, runs_along};
 use crate::geom::{Operands, Side, nurbs_at};
 
 const R: f64 = 1.0;
@@ -65,6 +65,7 @@ fn along(a: &Brep, b: &Brep, x_t: f64) -> RunProof {
 fn along_under(proofs: Proofs, a: &Brep, b: &Brep, curve: &Curve, t: Extent1d) -> RunProof {
     runs_along(
         Operands { a, b },
+        &EdgeArcs::default(),
         Side::A,
         top_front(a),
         curve,
@@ -224,4 +225,53 @@ fn a_curve_within_an_edges_coincidence_is_read_along_it_at_the_pins_samples_unde
         along_under(Proofs::Sample, &unit(doc), &b, &tail_curve, tail_t),
         RunProof::Apart
     );
+}
+
+/// PF4518: an edge's arc proof read through [`EdgeArcs`] is the edge's own
+/// ([`Curve::as_arc_within`]), on its first ask and every later one: the whole rational
+/// circle of a cube edge's id, proved a circle, and the same circle squashed by 1%, proved one
+/// only within a reach that holds the squash; each reach its own answer.
+#[test]
+fn an_edges_arc_proof_is_read_once_and_answers_as_the_edge() {
+    let doc = Document::default();
+    let cube = unit(doc);
+    let e = top_front(&cube);
+    let frame = Frame::new(
+        pt([0.5, 0.5, 1.0]),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let round = Curve::Circle(Circle::new(frame, Length::from_mm(0.25), Sense::Forward).unwrap());
+    let whole = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
+    let nurbs = round.nurbs_over(whole).unwrap();
+    let squashed = {
+        let pts = nurbs
+            .points()
+            .iter()
+            .map(|p| [p[0], 0.5 + 0.99 * (p[1] - 0.5), p[2]])
+            .collect();
+        scx_nurbs::NurbsCurve::new(
+            nurbs.knot_vector().clone(),
+            pts,
+            nurbs.weights().map(<[f64]>::to_vec),
+        )
+        .unwrap()
+    };
+    let (round, squashed) = (
+        Curve::Nurbs(std::sync::Arc::new(nurbs)),
+        Curve::Nurbs(std::sync::Arc::new(squashed)),
+    );
+    let arcs = EdgeArcs::default();
+    let direct = |c: &Curve, reach: f64| c.as_arc_within(whole, reach).map(|(b, _, h)| (b, h));
+    for _ in 0..2 {
+        let got = arcs.of(Side::A, e, &round, whole, 1e-5);
+        assert!(got.is_some());
+        assert_eq!(got, direct(&round, 1e-5));
+        assert_eq!(arcs.of(Side::B, e, &squashed, whole, 1e-5), None);
+        assert_eq!(direct(&squashed, 1e-5), None);
+        let wide = arcs.of(Side::B, e, &squashed, whole, 0.1);
+        assert!(wide.is_some());
+        assert_eq!(wide, direct(&squashed, 0.1));
+    }
 }

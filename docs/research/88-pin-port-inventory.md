@@ -127409,3 +127409,22 @@ probe, `shell_with(.., Contract::Closed)`, op run less load run; best of 3):
 | r 3, mid start | 10.522G | 8.001G | 8.005G | 1.76 | 4.55G | 34.41G -> 34.40G |
 | r 2.5, start 0 | 12.084G | 12.083G | 8.319G | 2.06 | 4.03G | 54.15G -> 54.10G |
 | r 2.5, mid start | 14.056G | 14.068G | 10.313G | 2.26 | 4.56G | 56.45G -> 56.40G |
+
+## PF4518 as built (12-06, area-arc-repeat-1): an edge's arc proof is read once
+
+**What was slow (SD13).** On the rod run into a thread (`scx-make/tests/rod_into_thread.rs`, WS1) stage 4 reads 44 section circles along one rational quadratic rim edge. `faceface::runs_along` proved that the edge is a circle (`Curve::as_arc_within`) again for every circle. In the far frame under Sample those proofs were about 45% of the op: `circle_deviation::halve` and `f_bounds`, plus their allocations. Every proof succeeded and took the closed form, so a cheaper precheck would not have helped.
+
+**Pin route.** The pin's thread rim is the same four-quarter rational B-spline. It has no arc step here: `classify_edge_interval` -> `curve_piece_runs_along_edge` -> `curve_runs_along`. It proves a circle against a NURBS curve's band with `CircleNurbSegments`, which is hoisted out of `curve_runs_along` so it runs at most once per curve pair, with the segment bounds cached lazily.
+
+**Port.** `EdgeArcs` holds each edge's `as_arc_within` answer, keyed by side, edge and reach. It is proved on the first ask, and every later circle against that edge reads it. It lives in stage 4's `Index` and is passed to `runs_along`. The proof reads only the edge, its interval and the reach, so every answer is bit-identical to the unmemoized one in every mode. There is no Owed code and no accounting in it. `as_arc`'s `proved_piece` bounded a piece against itself with `hausdorff_about_circle(n, piece, n, piece, ..)`, which ran `Near::of` over the piece twice. It now calls `hausdorff_self_about_circle`, which computes the same bound to the bit in one pass. Tests: `a_curve_against_itself_in_one_pass_gives_the_pairs_bound` (scx-nurbs) and `an_edges_arc_proof_is_read_once_and_answers_as_the_edge` (scx-boolean).
+
+**Costs.** instructions:u for the op only (the boolean and the volume), release build, best of 3 on one pinned core. The pin figure is the pin's op plus its volume on the same bodies (22ba5d37ce). Values in G:
+
+| frame | Sample u / rt / tr, base | after | Prove u / rt / tr, base | after | pin u / rt / tr |
+|---|---|---|---|---|---|
+| plain | 5.33 / 3.91 / 5.32 | 5.32 / 3.90 / 5.31 | 5.51 / 5.53 / 5.51 | 5.51 / 5.53 / 5.51 | 3.14 / 1.95 / 3.16 |
+| rot | 3.95 / 2.79 / 3.94 | 3.94 / 2.78 / 3.94 | 10.40 / 8.83 / 10.11 | 10.39 / 8.82 / 10.11 | 3.27 / 1.98 / 3.27 |
+| far | 11.29 / 7.71 / 11.29 | 5.56 / 4.11 / 5.56 | 5.65 / 5.67 / 5.65 | 5.65 / 5.67 / 5.65 | 3.46 / 2.23 / 3.48 |
+| rotfar | 6.93 / 5.72 / 6.93 | 6.92 / 5.72 / 6.92 | 13.30 / 13.36 / 13.30 | 13.30 / 13.36 / 13.30 | 3.48 / 2.24 / 3.49 |
+
+Still above twice the pin: rotfar rt (2.55x) and plain rt (2.005x). There the arc proof is no longer the cost (runs_along is 4.5% in rotfar). The cost is general surface intersection: `rim_stretch`, `meet_sampling`, `nurbs_hits`, `pcurve_edge_gap`. That is the second slice of PF4518.
