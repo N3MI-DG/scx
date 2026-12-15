@@ -124932,6 +124932,143 @@ per tied four-fin circle edge left undecided by sections and sides. The pin's cu
 six cuts with their Full checks 0.09 s together (test profile). sampled: none. solidcore bugs: none (the pin's
 near-pole findings are its check's). pin-shape: none. Ledger: no keys (no pin function ported; scx-side readings).
 
+## PF4402 as built (12-15, area-shell-1 slice 2): a sweep's wall keeps its seam on its closed net
+
+**Case.** SolidCraft's shell of a disk with a swept tube (a circle swept along a slanted line, a procedural
+sweep) and an end cap, open at the bottom, wall 1.5. The pin (22ba5d37ce) builds it: 9 faces, 12 edges,
+8 vertices, volume 13619.710522189986. scx refused it, `Local(Replace(Seam { face }))` on the sweep's wall.
+
+**Cause.** The shell reads the wall on its net (`read_nets`, the pin's `replace_implicit_offsets`): the net
+over the face's box, a whole turn, closed across its ends but with no period recorded. The replacement's
+`net_seam` takes a new seam only on a net that records a period, so it found no rule for the wall's seam.
+
+**Fix.** `net_seam` also takes the direction a net closes across as `NurbsSurface::closes` proves it
+(`with_period`'s proof: clamped knots, end iso lines one curve to the rounding scale). The seam is the
+net's line at the start of that direction, as on a periodic net. This is proved on the net. The only
+approximation is the fitted net itself, which `read_nets` already owes as `Owed::FitNetRead` on those
+faces (so Owed 239 was withdrawn).
+
+**Results.** The SolidCraft case passes at the pin's counts and volume. Test:
+`scx-offset shell_swept_tube_seam::a_swept_tube_shells_with_its_seam_on_the_wall_net`. It builds a circle
+of radius 5 swept as drawn along the line to (10, 0, 30), opens it at the bottom and shells it at 0.5.
+The pin's counts are [5, 6, 4], and the cavity matches the pin's to 1e-9 relative. The pin reads the
+wall's net 1e-4 under 750 pi, so its shell volume is lower by the same amount. Without the fix, the test is
+refused with `Seam`.
+
+Cost (instructions:u, whole process, release; the pin's figure includes its STEP read):
+
+| case | scx | pin |
+|---|---|---|
+| SolidCraft sweep tube | 29.2G, 1.66 s | 50.2G, 3.3-5.8 s |
+
+The added work is one `closes` reading (two end iso lines compared) per new seam on a net without a period.
+sampled: none (FitNetRead already owed by read_nets). solidcore bugs: none. pin-shape: none.
+Ledger: no keys (an scx-side reading; the pin's B-spline nets carry their periods).
+## PF4398 as built (12-15, defer-stall-1)
+
+**Case.** scx-blend `creased_island`: the tangent creased island (fold 0 and 4e-8), chamfer 0.3 round the floor loop. Prove and Sample built at the pin's volume (1.0803148567); Defer refused `Net { edge 37, Stalled { t [2.36019, 2.36051], estimate 8.9e-6 } }`. The pin with "Certify geometry" off builds it at 1.0803148566 (both folds), so this is a parity row.
+
+**Cause.** Not PF3494's stall stop itself but what it exposed. The failing spans end at interior knots of the spine (t = 0 and t = 2.360510). A sampled knot (`net::sampled_knot`, used by the Defer and Sample nets) took the central difference across the knot, the mean of the two sides' derivatives, so the span beside it left its section by a distance proportional to its length: each halving halved the estimate exactly (7.7e-5, 3.9e-5, ... 8.9e-6), with the other half at 1e-14. Under Sample (no factor 2) it got under the allowance 5e-6 at the floor; under Defer (factor 2) the halvings that were rounded just over half counted as stalled, and the fourth refused.
+
+**Change (the pin's route).** The pin's sampled span check reads the span's end station on the pieces before it (`sampled_span_error`, `solve_before`), as scx's proved knot reads its series from above and below. `sampled_knot` at an interior knot of the spine now takes each side's own one-sided difference of second order, `(-3 q(t) + 4 q(t+h) - q(t+2h)) / 2h` and its mirror (`Knot::before` for the span ending there); first order where the farther station does not solve, the other side's where one side has none (the same choice as the central difference's ends had). Elsewhere unchanged.
+
+**Result.** Defer builds both folds at the pin's volume, Full clean. Sample's net on these runs converges sooner (cheaper, same volume within the test's bound). Prove unchanged (its knots read series).
+
+**Tests.** `creased_island::a_chamfer_round_a_tangent_island_adds_the_pin_s_volume` now runs Defer too. New `net::tests::a_sampled_knot_at_a_spines_knot_takes_each_side_s_derivative`: on `knotted(1..=3)` the Sampled and Deferred knot at t = 1 match the proved knot's two sides to 1e-6 (and at multiplicity 3 the sides differ by more than 1e-3). No pin test to port (the pin's refinement has no unit test of the end station's side).
+
+**Cost** (instructions:u, one pinned core, best of 3; scx release test build, op = the chamfer less the run without it; pin release probe, one call per process):
+
+| case | mode | main 280f61ad | branch | pin |
+|---|---|---|---|---|
+| fold 0 | Defer | 4.302G (refused) | 4.496G | 2.166G (certify off) |
+| fold 4e-8 | Defer | 4.366G (refused) | 4.568G | 2.414G (certify off) |
+| fold 0 | Sample | 1.024G | 0.938G | 2.166G (certify off) |
+| fold 4e-8 | Sample | 1.061G | 0.976G | 2.414G (certify off) |
+| fold 0 | Prove | 9.827G | 9.827G | 9.399G (certify on) |
+| fold 4e-8 | Prove | 9.895G | 9.895G | 13.012G (certify on) |
+
+- retries: none (the one-sided/first-order/other-side choice is by which stations solve, the shape the central difference already had; not a retry after a refusal).
+- slow-downs: two more station solves per interior spine knot of a sampled net (`// perf:` at the site). Defer here is 2.08x / 1.89x the pin's certify-off op (it traces as Prove does); not added by this row.
+- sampled: none new (the Defer net stays under Owed::BlendNet, the Sample net under its existing kinds).
+- solidcore bugs: none. pin-shape: none. forgone: none.
+## PF3941 as built (12-15, dome-seam-1): a section within the window of a cell side all along it
+
+- **Case.** dome-tack-1's sweep: the unit NURBS ball mapped by the axes (3, 0, 0), (0, 2, 0), (0, 0, 1.5) about
+  (1, 2, 3) (diag; mirror flips the first axis) against a block whose face is the plane `y = 2 +- 2e-7`, parallel to
+  the seam's plane. Union, cut and common each ran past 180 s on main. The pin builds all six valid in 0.3 s each.
+- **Cause** (`zeros::Cell::crossings`). The section runs about 3.5e-7 (in the cell's unit square) beside the seam, and
+  beside the knot line `u = 0.5` opposite it, all along them. A grid line's root that lies within the window of a
+  segment's end (a quarter of the coincidence, at most an eighth of the segment) was taken at that end, the corner
+  on the seam. The arc from it then missed half the bar at that end, read over `s` (column bound 77 mm) or over `t`
+  (9.8e-6 mm), so `square_arcs` refused the square. `Trace::close` split it and assembled the whole graph again.
+  The split moved the failure one square along the seam, so the trace split one square per assembly with no end
+  (2500 assemblies of about 7700 squares in 90 s).
+- **Fix.** Where the field at that end is signed past four times its rounding, the one root in the window is taken
+  where it lies, as PF2290 already did at a corner of the traced extent. The end's sign is sure, so no segment of
+  this line or of the line across it has a root at the end, and the root lies inside the segment. Every segment is
+  read once for both squares that share it, so the squares agree on the crossing. No new constant, no new refusal.
+- **Results** (sweep of 5 maps x 14 cases x 3 ops, main -> branch; every volume built is exact). Hang -> built:
+  diag and mirror `y = +-1e-7` (planes 37, 38), checking `TrimShape` `Sharp`; diag and mirror 49 (normal tilted
+  -1e-7 about the poles), clean. Refused -> clean: tack+ and tack- 43 and 49, tack- 45, shear 45 and 49. Refused ->
+  built with `Sharp`: the seam-parallel planes at 1e-9 and 1e-7 (35-38) on tack+, tack- and shear, and 43 on diag,
+  mirror and shear; diag and mirror 35 check `CurveShape` `InnerPoles` instead. What is left is not this cause: those
+  sections pass within 1e-7 of the ball's poles, and the pcurve turns half a period in `u` beside the pole (PF3940
+  slice 2). Plane 45 on tack+, diag and mirror refuses "the pcurve writer refused a traced loop" (refused or hung on
+  main). Planes 32 (PF3943) and the cylinders (PF3942) are unchanged. Two shear cases took over 200 s under load:
+  the boolean takes 0.37 s, the Full check of the `Sharp` result 105 s.
+- **Cost.** diag `y = 2 + 2e-7` union: main > 120 s (no answer), branch boolean 0.45 s, pin 0.38 s for the whole
+  run (boolean, volume, check). tack+ plane 37 union: main refuses in 2.2 s, branch builds in 0.8 s, pin 0.27 s.
+  The new test (four ops of two planes and the PF3450 pair) runs in 5.7 s.
+
+- retries: none. slow-downs: none (fewer assemblies; the added test is one comparison per window root). sampled: none.
+  pin-shape: none. solidcore bugs: none.
+- Other checks: scx-ssi tests pass; scx-boolean tests pass; clippy `--all-targets -D warnings`; `cargo fmt --check`;
+  `cargo xtask lint`.
+
+
+## PF3940 / PF3944 as built (12-15, dome-seam-1, slice 2): a section passing a net's pole a hair off
+
+- **Case.** The same sweep after PF3941: planes parallel to the seam's plane, or tilted about the poles, that pass
+  the NURBS ball's two poles 2e-9 to 2e-7 off (planes 35-38, 43). Each built with an exact volume, but Full read a
+  `TrimShape` `Sharp` at a section's end beside a pole. The pin builds them all valid.
+- **Cause.** Beside a pole the section's feet on the net swing half a turn in `u` within the hair it passes the pole
+  by (from the meridian it arrives on to the one square to its offset, at the nearest point). The traced pcurve
+  follows that hairpin, and so did a fit: the inverse walk held the pole's `u` only where the iso line between two
+  feet is one point within the tolerance, which ends a few microns from the pole, and the fit bent through the rest.
+  Refitting also showed a bug in `seam_nearest`: a foot on a pole's line is a point of every meridian, so it read as
+  on the seam and was moved to the seam's copy (`u` 0.5 -> 0), and the walk then refused the jump.
+- **Port.** The pin straightens the whole Hermite span ending on a pole: the pole end and its
+  inner control take the other end's coordinate along the pole (`near_pole_polygon` / `straighten_pole`). scx
+  already held a pole end's limit over the walk's step at that end (PF2312), but only where the iso line between
+  the two feet is one point within the tolerance. Now, as the pin does, an end whose pole limit is read holds that
+  coordinate over the whole end step (`Held::firm`); the fit is certified against the curve in 3-D as before. A
+  traced pcurve whose end lies beside a net's collapsed side, but off the side's line, is dropped in stage 4
+  (`ends_beside_net_pole`), so stage 5 fits it. `seam_nearest` no longer moves a coordinate along which the foot's
+  iso line is one point. NURBS poles were not added to `faceface::poles` (the coordinator's first guess): the
+  sections were already cut at the pole points, and the check's `PoleNotVertex` reads no NURBS poles either. An own
+  design (holding the limit over the whole stretch whose held feet stay within an eighth of the tolerance) gave the
+  same results and is kept on a side branch, not merged. The pin's check of the straightened image against the
+  curve is ported too (`InverseSource::straightens`): without it a plane through a net's pole (PF3192) refused the fit.
+- **Results** (5 maps x 18 cases x 3 ops, slice 1 -> slice 2; no case got worse, every built volume is exact).
+  `Sharp` -> clean: 57 (planes 35-38 on tack+ and tack-, 36-38 on diag and mirror, 37 and 38 on shear, 43 on diag,
+  mirror and shear). Refused ("the pcurve writer refused a traced loop") -> built: plane 45 on tack+, diag and
+  mirror (9), which now check `CurveShape` `InnerPoles`. New rows: planes 39, 40 and 46 clean on every map; 47
+  clean on tack- and shear (I, S), `InnerPoles` on tack+, diag and mirror, and shear union refuses "a non-manifold
+  result is not built yet". Left: `InnerPoles` on the edge's 3-D curve (diag and mirror 35, and 45 and 47), which is
+  the pin's `collapse_pole_spans` (#30534), a separate cause: the edge (diag 35) has 16548 spans, about 4e-10
+  long at the pole, from the trace along the seam's knot line, not from `field::prepared`; shear 35 and 36 `Sharp`; planes 32 (PF3943) and the
+  cylinders (PF3942) unchanged. The pin also fails plane 40 on tack+ and tack- and planes 39, 40 and 47 on shear
+  (invalid), which scx builds clean.
+- **Cost.** Boolean (debug test build, one run each; slice 1 -> slice 2): diag plane 37 union 0.26 -> 0.46 s,
+  tack+ plane 37 union 0.67 -> 0.48 s, diag plane 43 common 2.2 -> 1.3 s, shear plane 37 cut 0.49 -> 0.27 s (noisy
+  under load; the own-design version measured the same). Pin: 0.3-0.4 s per whole run (boolean, volume, check).
+  The Full check of some clean results is slow: tack+ plane 36 union 186 s (3.9 s with the own design's longer
+  hold), mirror plane 43 union 157 s; check-side.
+
+- retries: none. slow-downs: none measured beyond noise (one fit per section ending beside a net's pole, one point test per
+  pole end). sampled: none. pin-shape: none. solidcore bugs: none.
+- Other checks: scx-boolean dome_seam, nurbs, pole and fitted_pcurves tests (71) pass; clippy `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
+
 ## PF4403 slice 1 as built (12-15, area-sc-defects-1): SolidCraft's defects, the small causes
 
 The 27 SolidCraft calls scx answered with a defect, or built failing Full (the 12-15 sc-calls gaps), replayed on main under `Prove` and grouped by cause, each against the pin (22ba5d37ce, release probe on the same operands through STEP):
@@ -125025,3 +125162,143 @@ sampled: none. solidcore bugs: none (the pin is right). retries: none.
 The scx cost is the blend net's certified evaluation (`blend::net::ser` / `taylor::point`, interval products: about 60% of samples). It grows as 1/r with the net over the loft wall's spline support. The gap code (one split and merge) does not show in the profile. This is an everyday-op slow-down (fillet) against the pin, suggested as a tier S row.
 
 - retries: none. slow-downs: 1.3-4.1x the pin, in the existing blend net, not in this change (above). sampled: no new site (`SideFaceTurn` as before). solidcore bugs: none. pin-shape: none. forgone: the pin's sliver face under the zone (option A: scx removes it with a warning).
+## PF4409 as built (12-06, area-bend-bound-1): a lone bend's tip cut at crossings the zone apart records the corner the cut passes over
+
+- **Gap.** A lone bend's tip `(2 + e - 6, -w), (2 + e, 0), (2 + e - 6, w)` closed 4 behind, `w` 1
+  and `e` 3e-5 (the crossings of the axis exactly the zone, 1e-5, apart), a quarter turn, 1 rad
+  and `3 pi / 4`: main removed the tip (PF3488, `Opened`, bound about 7e-15) but the volume was
+  9.4e-5, 6.0e-5 and 1.4e-4 short in the plain and far frames, the record false. The same at
+  `e` 3.02e-5 and 3.04e-5 in every frame and at `w` 0.5, `e` 6e-5 in the far frame (27 of the
+  135 probe cases; none at 3.05e-5).
+- **Cause.** Not the edge read in the plane: `tips` replaces the tip by the stretch `p q` of the
+  axis, and the cut keeps it, but the region boolean's trace (`ring`, `same_curve`) joins two
+  kept line pieces where the second's far end lies within the zone of the first's line. `q` lies
+  `|p q| cos(atan(w / l))` from the line `a p` (9.86e-6 at 3e-5), so the near side comes out
+  `a q` and the corner at `p` moves onto it: the sliver `a p q`, `y (l - e)` of area (`y = w e /
+  l`), `w e l turn / 3` of volume (`2 e turn`), went unrecorded. In the turned frame at 3e-5
+  rounding puts `p q` under the zone, `tips` does not take it, and `dropped` records the cut's
+  merged crossing (`Collapsed`, bound 5.7e-4): that frame's record already held.
+- **Pin.** Refuses every case of the grid, `e` 3e-5 to 3.05e-5 in all three frames and `w` 0.5 at
+  6e-5 (22ba5d37ce, `kernel-solidcore::sweep`: "planar regions: not supported yet: an edge not
+  read exactly in the plane"). Its check is in `prism/sheet.rs` reading a built sheet's edges
+  back, a step of its own route scx has no counterpart of; porting it as a refusal would turn
+  cases main builds (3.05e-5 and up, exact) into refusals.
+- **Chosen: a true record, not the pin's refusal.** `scx_planar::line_continues` (the trace's own
+  line test, `same_curve` now calls it) tells `tips` before the cut whether the trace will join
+  the stretch to the edge before it (the near side runs counterclockwise: `a p q` where the
+  profile does, else `b q p`); where it will, the triangle is a second record,
+  `Removal::Collapsed`, warned, its bound the triangle's area turned at most `|u.x|` (its
+  farthest point) from the axis: 2.8e-4 against the 9.4e-5 lost at a quarter turn. The body is
+  unchanged (same geometry as main in all 135 cases; only records and warnings differ in the
+  27). Cheap (one line test per tip), frame-consistent, and beats the pin, which refuses.
+- **API.** New `pub fn scx_planar::line_continues(pa, pb, zone)`.
+- **Tests.** scx-make sweep `a_tip_whose_crossings_are_the_zone_apart_stays_within_its_records_bound`
+  (four frames x three turns x `(w, e)` (1, 3e-5), (1, 3.02e-5), (1, 3.04e-5), (1, 3.05e-5),
+  (0.5, 6e-5), the loop as drawn and reversed: Full and testkit clean, a warning per record,
+  `Opened`/`Collapsed` only, the truth within the records' bound; at 3.05e-5 the tip alone and
+  the near side exactly; fails on main, bound violated); scx-planar region_sources
+  `a_stretch_ending_within_the_zone_of_the_edge_before_it_continues_it` (the cut traces 5
+  segments at 3.04e-5 and loses the sliver `y (l - e)`, 6 and nothing at 3.05e-5, as
+  `line_continues` answers). None removed.
+- **Mapping.** No pin function (the pin refuses; its sheet read-back check is not ported, as
+  above). Ledger: none.
+- retries: none. slow-downs: one line test per tip taken (see cost). sampled: none. solidcore
+  bugs: none (the pin refuses; no wrong answer). pin-shape: none. forgone: none.
+- Found, not fixed: the trace's join can move a vertex by up to the zone wherever two kept line
+  pieces meet at a corner whose far end lies within the zone of the line before (any region
+  boolean), with no record; only `tips` asks before the cut.
+- Cost (op alone, instructions:u, one pinned core, least of 3 processes, net of a run that builds
+  the inputs only; scx test profile; the pin release, one call per process):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | `w` 1, `e` 3e-5, quarter, plain | 4.526M | 4.530M | 12.92M (refused) |
+  | `w` 1, `e` 3.05e-5, quarter, plain | 4.614M | 4.615M | refused |
+
+## PF914 as built (12-15, area-ph2-tess-4-3): `Grid::constrain`'s crease test by a search
+
+Plain perf, no Owed tag, results bit for bit. A sampled or proved grid with creases moves each
+boundary point near a crease onto it unless another crease of the axis lies between
+(`Grid::past`). That test scanned every crease, for every point and every crease: on the PF914
+flange (report-round-branch-tube-under-flange-ledge, call 20) it was about 60% of the display
+op. The creases' places are now sorted by axis once per face (`CreaseIndex`) and the test is
+two binary searches plus the nearest place outside each end. The scan's test,
+`d != c.at && (d - x) * (d - c.at) <= 0.0`, holds for every place inside the closed interval but
+`c.at` itself, and outside it only where the product underflows; the product grows away from
+the interval, so the nearest place on each side answers for the rest. A NaN place is never
+between; a NaN point falls back to the scan.
+
+Main box, core 5, release, instructions:u (cpu_core), best of 3, display spec
+(`MeshTolerance::display_of(extent)`, the pin `MeshTolerance::display` at the same extent).
+Op = mode minus load. Every mesh hash is the same before and after, on all four PF4310 bodies
+and the flange, in every mode.
+
+| body | mode | before | after | tris | pin op (tris) |
+|---|---|---|---|---|---|
+| flange (PF914) | Defer | 29.09G | 2.40G | 15,654 | 89.2M (1,980) |
+| flange (PF914) | Sample | 29.10G | 2.40G | 15,654 | |
+| flange (PF914) | Prove | 0.79G | 0.79G | 5,978 | |
+
+The small PF4310 bodies have few creases and move within the two builds' layout noise (corner
+Defer 19.85M -> 20.58M, Sample 19.87M -> 17.69M, the load runs alone differing by 0.8M). Sampled scx
+stays about 27x the pin on the flange, with 8x its triangles: the rest is the sampled grid's
+size (most of the remaining op is the blend net's evaluation), not the crease test, which is
+now about 13% of the head's run.
+
+- retries: none. slow-downs: none (the sort is one pass per face with creases).
+- sampled: none. solidcore bugs: none. pin-shape: none.
+- Tests: `scx-tess::grid::tests::the_crease_index_answers_as_the_scan` (new: the index against
+  the scan over ties, signed zeros, places whose product underflows, and NaN). The meshes are
+  covered by the existing display_plan tests, unchanged.
+- Ledger: no row maps to `Grid::constrain`; nothing to change.
+## PF4310 lever (b) as built (12-15, area-ph2-tess-4-1): a sampled side read at its middle alone
+
+A bound site, `Owed::SampledSideMiddle` (224, `bound(rerun)`, doc `cert/owed/SampledSideMiddle.md`).
+A sampled grid's inner sides were read at their quarters and middle (`sampled::SIDE_AT`, PF2912:
+the quarters see sag gathered toward one end). The pin reads a side at its middle alone
+(`mesher::sag::refine`'s `sag_of`, and `mesher::cdt::refine_sag`'s side check on the display
+path). Now `Grid::side_reads` forks on the site: under `Proofs::Defer` and `Proofs::Sample` the
+Sample arm (`sampled::side_middle`) reads the middle alone (`sampled::MIDDLE`); the Prove arm
+keeps the quarters, which `display_mesh` (a sampled grid under Prove) still reads. `sag_read`
+and `side_sag` take where to read. The plan's mark is `PlanStats::side_middle_basis`
+(`side_middle_owe`), set where a sampled grid took the Sample arm. The 15/16 share the points
+read see on a second-order form (`sampled::SEEN`) is the middles' figure and stands.
+
+Main box, core 5, release, instructions:u (cpu_core), best of 3, display spec
+(`MeshTolerance::display_of(extent)`). Every mesh hash (positions, triangles, normals by bits) is
+the same before and after on all four bodies in every mode: on these, the quarters never
+decided a triangle. Op = mode minus load, both from the same build.
+
+| body | mode | before (main 305a1b28) | after | tris | pin op |
+|---|---|---|---|---|---|
+| rounds_close_to_a_corner | Defer | 19.42M | 17.97M | 584 | 1.42M (624 tris) |
+| rounds_close_to_a_corner | Sample | 19.67M | 18.34M | 584 | |
+| round_closed_at_its_last_row | Defer | 10.15M | 9.31M | 298 | 0.73M (308 tris) |
+| round_closed_at_its_last_row | Sample | 10.14M | 9.19M | 298 | |
+| round_closed_at_both_ends | Defer | 11.57M | 11.72M | 282 | not given |
+| round_closed_at_both_ends | Sample | 11.76M | 11.88M | 282 | |
+| flange (PF914) | Defer | 29.08G | 29.02G | 15,654 | see PF914 |
+| flange (PF914) | Sample | 29.09G | 29.02G | 15,654 | |
+
+The load runs of one record differ by up to 1.2M between the two builds (both ends: 7.45M base,
+6.23M head), so the small bodies' op figures carry about that much noise; the raw mode counts all
+fall (both ends Defer 19.02M -> 17.95M). Prove is unchanged (corner 64.40M -> 64.44M raw). The
+pin figures are the tess-aniso2 slice 2 ones on the same bodies and spec; sampled scx stays about
+13x the pin on the corner.
+
+Measured before the rebase onto the analytic Sample path (PF4372, PF4407); on the main rebased
+onto, every one of these meshes has the same hash as on 305a1b28. The analytic faces' sampled
+reading (`curved::sampled_bound`, PF4407) still reads the quarters (`sampled::SIDE_AT`): taking
+the middle alone there too is the same lever on that path, left for a row of its own.
+
+- retries: none. slow-downs: none (fewer reads; no case costs more beyond the load noise above).
+- sampled: `scx-tess/src/grid.rs` `Grid::side_reads`, Owed::SampledSideMiddle, prove+sample
+  (Prove arm: the quarters; no proof of the chord over the triangle in either arm, that is
+  SampledDisplayMesh's); cases: every NURBS or procedural face of a display plan under Defer or
+  Sample. solidcore bugs: none. pin-shape: none.
+- Tests: `scx-tess::display_plan::a_sampled_plans_sides_are_read_at_their_middles` (new, the
+  site's Twin: the mark under Defer and Sample, none under Prove and in `display_mesh`, each
+  sampled face's measured sag within the chord, nodes on their forms). The pin's sag tests
+  (`refine_sag_evaluates_each_interior_edge_once`) are covered by
+  `sampled::tests::a_side_is_read_once_for_both_its_triangles`.
+- Ledger: `mesher::sag::refine` note.

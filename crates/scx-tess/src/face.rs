@@ -499,6 +499,7 @@ pub(crate) fn plan_run(
     stats.unshaped = round.unshaped;
     stats.over_chord = round.over_chord;
     stats.over_chord_basis = round.over_chord_basis;
+    stats.side_middle_basis = round.side_middle_basis;
     stats.searched = round.searched;
     stats.averaged_poles = round.averaged_poles;
     stats.pinched = round.pinched;
@@ -621,6 +622,14 @@ fn plan_all(
                         if o.basis.is_some() {
                             round.over_chord_basis = o.basis;
                         }
+                    }
+                    // The side middle's bound site (PF4310 (b)): a sampled grid's sides read at
+                    // their middles alone where the mode takes the site.
+                    if let Work::Grid(grid, _) = work
+                        && grid.is_sampled()
+                        && let (_, Some(basis)) = grid.side_reads()
+                    {
+                        round.side_middle_basis = Some(basis);
                     }
                     if let Some(angle) = points.unshaped {
                         round.unshaped.push(Unshaped {

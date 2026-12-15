@@ -8531,3 +8531,89 @@ fn a_tip_past_a_lone_bends_axis_wider_than_the_zone_is_turned_whole() {
         }
     }
 }
+
+/// PF4409: a tip past a lone bend's axis whose crossings of it are the zone apart (`w` 1,
+/// `l` 6, `e` 3e-5: half-width `w e / l` 5e-6 there; `w` 0.5 at 6e-5) or a little more (`e`
+/// 3.02e-5 and 3.04e-5, under `zone / cos(atan(w / l))` apart). The tip is gone (PF3488), the
+/// near side cut along the axis between the crossings; but that stretch's far end lies within
+/// the zone of the tip edge before it, so the cut traces the two as one line and the near
+/// side's corner moves onto it, the sliver between (`2 w e / l` wide at the axis, `w e l turn
+/// / 3` of volume) gone with it. Main recorded only the tip (`Opened`, about 7e-15) and was
+/// 9.4e-5 (quarter turn), 6.0e-5 (1 rad) and 1.4e-4 (`3 pi / 4`) short of the truth at 3e-5
+/// in the plain and far frames: the record false. The sliver is now recorded too
+/// (`Collapsed`, warned) and the body lies within the records' bound of the truth in every
+/// frame (where rounding puts the crossings under the zone apart the cut reads them as one
+/// place, `Collapsed` alone, as main did). At `e` 3.05e-5 the stretch stands clear of the
+/// edge: the tip alone, the body the near side exactly. The pin refuses all of these ("an
+/// edge not read exactly in the plane").
+#[test]
+fn a_tip_whose_crossings_are_the_zone_apart_stays_within_its_records_bound() {
+    use scx_brep::op::Removal;
+    let (rho, l) = (2.0, 6.0);
+    // (half-width, reach past the axis, whether the stretch stands clear of the edge)
+    let cases = [
+        (1.0, 3e-5, false),
+        (1.0, 3.02e-5, false),
+        (1.0, 3.04e-5, false),
+        (1.0, 3.05e-5, true),
+        (0.5, 6e-5, false),
+    ];
+    for (k, frame) in four_frames().iter().enumerate() {
+        for theta in [FRAC_PI_2, 1.0, 0.75 * PI] {
+            for &(w, e, clear) in &cases {
+                let a = rho + e;
+                let drawn = [
+                    [a - l, -w],
+                    [a, 0.0],
+                    [a - l, w],
+                    [a - l - 4.0, w],
+                    [a - l - 4.0, -w],
+                ];
+                // the loop either way round: the cut traces the near side counterclockwise,
+                // so the corner it passes over is the one at the other crossing
+                let mut back = drawn;
+                back.reverse();
+                for (way, p) in [("as drawn", drawn), ("reversed", back)] {
+                    let what = format!("frame {k} theta {theta} w {w} e {e:e} {way}");
+                    let m = lone_in(frame, &[polygon(&p)], rho, theta)
+                        .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                    assert_full(&m.body, &what);
+                    let bad = violations(&m.body.edit(), Tolerance::default());
+                    assert!(bad.is_empty(), "{what}: {bad:?}");
+                    let removed = m.body.removed();
+                    assert!(!removed.is_empty(), "{what}: no record");
+                    assert!(
+                        removed
+                            .iter()
+                            .all(|r| matches!(r.how, Removal::Opened | Removal::Collapsed)),
+                        "{what}: {removed:?}"
+                    );
+                    assert_warned_per_record(&m.body, &m.faces.warnings, &what);
+                    let truth = pappus(&p, rho, theta).abs();
+                    let bound: f64 = removed.iter().map(|r| r.bound).sum();
+                    let mass = measure_to(&m.body, 1e-13).unwrap();
+                    let off = (mass.volume - truth).abs();
+                    assert!(
+                        off <= bound + mass.error.volume,
+                        "{what}: volume {} vs truth {truth} (off {off:e}, bound {bound:e})",
+                        mass.volume
+                    );
+                    // the corner the cut passes over is always recorded
+                    assert!(
+                        clear || removed.iter().any(|r| r.how == Removal::Collapsed),
+                        "{what}: {removed:?}"
+                    );
+                    if clear {
+                        // clear of the edge: the tip alone, the near side exactly
+                        assert_eq!(removed.len(), 1, "{what}: {removed:?}");
+                        let y = w * e / l;
+                        let mut near = drawn.to_vec();
+                        near.splice(1..2, [[rho, -y], [rho, y]]);
+                        let off = (mass.volume - pappus(&near, rho, theta)).abs();
+                        assert!(off <= mass.error.volume + 1e-10, "{what}: off {off:e}");
+                    }
+                }
+            }
+        }
+    }
+}
