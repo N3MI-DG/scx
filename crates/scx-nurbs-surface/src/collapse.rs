@@ -42,6 +42,7 @@
 //! | `iso_within`, `collapse_near`, `collapse_near_certified`, `onto_range`, `partial_bound`, `bezier_piece`, `rational_partial_bound`, `strip_shift_bound`, `pcurve_onto_knots` | the `near` module: [`NurbsSurface::iso_within`], [`NurbsSurface::collapse_near`], [`NurbsSurface::partial_bound`], [`NurbsSurface::strip_shift_bound`], [`NurbsSurface::pcurve_onto_knots`] |
 //! | `EvalError::Refused`, `Malformed`, `Degenerate` | [`CollapseCause`] under [`NurbsSurfaceError::Collapse`] |
 
+use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, above, gamma};
 use scx_num::interval::Ivl;
 use scx_nurbs::{Approach, MAX_DEGREE};
@@ -568,6 +569,140 @@ impl NurbsSurface<3> {
         }
         Err(refused(CollapseCause::HighOrderPole { uv, dir }))
     }
+}
+
+/// A pole's normal from [`NurbsSurface::pole_normal_or_mean`]: the certified limit, or the
+/// pin's sampled mean where the limit cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PoleNormalRead {
+    /// The certified limit ([`NurbsSurface::pole_normal`]).
+    Limit(PoleNormal),
+    /// The pin's mean of sampled normals beside the pole, where the limit refused
+    /// [`CollapseCause::HighOrderPole`]: [`Basis::Sampled`], owed [`Owed::PoleNormalMean`]
+    /// ([`MEAN_BASIS`]).
+    Mean {
+        /// The unit mean normal.
+        normal: [f64; 3],
+    },
+}
+
+impl PoleNormalRead {
+    /// The unit normal, whichever arm gave it.
+    #[must_use]
+    pub const fn normal(&self) -> [f64; 3] {
+        match self {
+            Self::Limit(p) => p.normal,
+            Self::Mean { normal } => *normal,
+        }
+    }
+
+    /// What the normal rests on: `None` for the certified limit, the debt for the mean.
+    #[must_use]
+    pub const fn owed(&self) -> Option<Owed> {
+        match self {
+            Self::Limit(_) => None,
+            Self::Mean { .. } => MEAN_BASIS.owed(),
+        }
+    }
+}
+
+/// The basis of a [`PoleNormalRead::Mean`]: read at samples.
+pub const MEAN_BASIS: Basis = Basis::Sampled {
+    owed: Owed::PoleNormalMean,
+};
+
+/// The normals [`NurbsSurface::pole_normal_or_mean`]'s mean sums (the pin's loop count).
+const MEAN_SAMPLES: u32 = 17;
+/// The fraction of the domain the mean's iso line stands off the pole (the pin's `/ 100.00`).
+const MEAN_STEP_OFF: f64 = 100.0;
+
+impl NurbsSurface<3> {
+    /// The normal at a pole `uv`, approached along `dir`: a named fork (site class `pending`,
+    /// [`Owed::PoleNormalMean`]). The certified limit, [`Self::pole_normal`], answers first in
+    /// every mode; where it refuses [`CollapseCause::HighOrderPole`], the pin's
+    /// `Surface::evaluate_normal_at_singularity` (p5) answers, marked sampled: a route by
+    /// the limit's answer, the pin's only method there (PORT FIRST, 12-14), not a retry of
+    /// the same question.
+    ///
+    /// The mean: where the iso line along v through `uv` is one point ([`Collapse::V`]),
+    /// the normalised sum of the unit normals at 17 parameters `v_i = v0 + i/17 (v1 - v0)` of
+    /// the v range on the iso line `u + du`, `du` a hundredth of the u range (`u - du` where
+    /// that steps past the domain); along u the same with the roles swapped. Each normal is
+    /// read on the pieces below (the pin's `Side::Left`). It does not depend on `dir`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::pole_normal`] other than `HighOrderPole`; `HighOrderPole` itself
+    /// where the mean cannot be read either: a point collapsed along both directions or
+    /// along neither (the pin errs or reads no pole there), a sampled normal that vanishes
+    /// (the pin's `Unitize` failing), or a sum of zero (`NormalsCancel` in the pin); the
+    /// errors of [`Self::jet`] at a sample.
+    pub fn pole_normal_or_mean(
+        &self,
+        uv: [f64; 2],
+        dir: [f64; 2],
+        reach: f64,
+    ) -> Result<PoleNormalRead> {
+        match self.pole_normal(uv, dir, reach) {
+            Ok(p) => Ok(PoleNormalRead::Limit(p)),
+            Err(NurbsSurfaceError::Collapse(CollapseCause::HighOrderPole { .. })) => {
+                // sampled: PoleNormalMean, the pin's only method for this pole.
+                match self.mean_normal(uv, reach)? {
+                    Some(normal) => Ok(PoleNormalRead::Mean { normal }),
+                    None => Err(refused(CollapseCause::HighOrderPole { uv, dir })),
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The pin's mean of sampled normals beside a pole ([`Self::pole_normal_or_mean`]):
+    /// `None` where it has none.
+    fn mean_normal(&self, uv: [f64; 2], reach: f64) -> Result<Option<[f64; 3]>> {
+        // The iso line held fixed runs across the collapsed one: along v collapsed, u steps.
+        let (step, run) = match self.collapse(uv, reach)? {
+            Collapse::V => (0, 1),
+            Collapse::U => (1, 0),
+            Collapse::Both | Collapse::Neither => return Ok(None),
+        };
+        let (lo, hi) = (self.domain().min(), self.domain().max());
+        let (lo, hi) = ([lo.x, lo.y], [hi.x, hi.y]);
+        let delta = (hi[step] - lo[step]) / MEAN_STEP_OFF;
+        let mut held = uv[step] + delta;
+        if held > hi[step] {
+            held = uv[step] - delta;
+        }
+        let mut sum = [0.0; 3];
+        for i in 0..MEAN_SAMPLES {
+            let t = f64::from(i) / f64::from(MEAN_SAMPLES);
+            let mut at = [0.0; 2];
+            at[step] = held;
+            at[run] = (hi[run] - lo[run]).mul_add(t, lo[run]);
+            let jet = self.jet::<1>(at, [Approach::Below; 2])?;
+            let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+                return Ok(None);
+            };
+            let n = cross_f(su, sv);
+            let len = norm(&n);
+            if !(len > 0.0 && len.is_finite()) {
+                return Ok(None);
+            }
+            for (s, x) in sum.iter_mut().zip(n) {
+                *s += x / len;
+            }
+        }
+        let len = norm(&sum);
+        Ok((len > 0.0 && len.is_finite()).then(|| sum.map(|x| x / len)))
+    }
+}
+
+/// `a × b` in floats.
+fn cross_f(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1].mul_add(b[2], -(a[2] * b[1])),
+        a[2].mul_add(b[0], -(a[0] * b[2])),
+        a[0].mul_add(b[1], -(a[1] * b[0])),
+    ]
 }
 
 mod near;

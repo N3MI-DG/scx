@@ -541,3 +541,94 @@ fn a_pole_within_a_reach_gets_its_directional_limit() {
         assert!(!s.collapsed(ParamAxis::V, [0.0, v], 0.0, None).unwrap());
     }
 }
+
+/// The patch `L (u⁴, u⁴ v, u)`, its row `u = 0` one point: `S_u × S_v = L² (−u⁴, 0, 4u⁷)`,
+/// a pole of order four.
+fn quartic_patch() -> NurbsSurface<3> {
+    let quart = [0.0, 0.0, 0.0, 0.0, 1.0];
+    let line = [0.0, 0.25, 0.5, 0.75, 1.0];
+    let rows: Vec<Vec<([f64; 3], f64)>> = (0..5)
+        .map(|i| {
+            (0..2)
+                .map(|j| ([L * quart[i], L * quart[i] * f(j), L * line[i]], 1.0))
+                .collect()
+        })
+        .collect();
+    net(
+        [4, 1],
+        [
+            vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+        ],
+        &rows,
+    )
+}
+
+/// The pin's `Surface::evaluate_normal_at_singularity` where the certified limit refuses a
+/// pole of order four: the mean of 17 normals on the iso line `u = 1/100`, each
+/// `(−1, 0, 4u³)` normalised in closed form, so the mean is that normal, within rounding of
+/// it, `4e-6` rad off the true limit `−e_x`; marked sampled, owed `PoleNormalMean`.
+#[test]
+fn a_pole_of_order_four_takes_the_pins_mean_normal() {
+    let s = quartic_patch();
+    let u: f64 = 0.01;
+    let c = [-1.0, 0.0, 4.0 * u.powi(3)];
+    let want = c.map(|x| x / len(c));
+    for v in [0.0, 0.4, 1.0] {
+        assert!(matches!(
+            s.pole_normal([0.0, v], [1.0, 0.0], 0.0),
+            Err(NurbsSurfaceError::Collapse(
+                CollapseCause::HighOrderPole { .. }
+            ))
+        ));
+        let read = s.pole_normal_or_mean([0.0, v], [1.0, 0.0], 0.0).unwrap();
+        assert!(matches!(read, PoleNormalRead::Mean { .. }), "{read:?}");
+        assert_eq!(read.owed(), Some(Owed::PoleNormalMean));
+        assert!(dist(read.normal(), want) <= 1e-15, "{v}: {read:?} vs {want:?}");
+    }
+}
+
+/// The same on the order-above-three cone of `a_pole_of_order_above_three_is_refused`, whose
+/// normal at a point `θ` round the axis is `(−cos θ, −sin θ, 1) / √2` in closed form: the mean
+/// is the normalised sum of that normal at the 17 sampled points (the pin's answer: a cone's
+/// apex has no one normal, the mean is not the limit along any `dir`).
+#[test]
+fn a_cone_of_order_above_three_takes_the_mean_of_its_closed_form_normals() {
+    let s = turned(
+        &[
+            unit([0.0, 0.0]),
+            unit([0.0, 0.0]),
+            unit([0.0, 0.0]),
+            unit([L, L]),
+        ],
+        1.0,
+        [7.0, 0.0, -3.0],
+    );
+    let mut sum = [0.0; 3];
+    for i in 0..17 {
+        let p = s
+            .point([0.01, f64::from(i) / 17.0], [Approach::Below; 2])
+            .unwrap();
+        let th = (p[1] - 0.0).atan2(p[0] - 7.0);
+        let n = [-th.cos() * MID, -th.sin() * MID, MID];
+        for (a, b) in sum.iter_mut().zip(n) {
+            *a += b;
+        }
+    }
+    let want = sum.map(|x| x / len(sum));
+    let read = s.pole_normal_or_mean([0.0, 0.4], [1.0, 0.0], 0.0).unwrap();
+    assert_eq!(read.owed(), Some(Owed::PoleNormalMean));
+    assert!(dist(read.normal(), want) <= 1e-13, "{read:?} vs {want:?}");
+}
+
+/// Where the certified limit answers, the fork is that limit, unmarked.
+#[test]
+fn the_fork_keeps_the_certified_limit_where_it_answers() {
+    let s = cone(L, [0.0; 3]);
+    for dir in [[1.0, 0.0], [1.0, 0.3]] {
+        let limit = s.pole_normal([0.0, 0.4], dir, 0.0).unwrap();
+        let read = s.pole_normal_or_mean([0.0, 0.4], dir, 0.0).unwrap();
+        assert_eq!(read, PoleNormalRead::Limit(limit));
+        assert_eq!(read.owed(), None);
+    }
+}

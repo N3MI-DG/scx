@@ -28,6 +28,7 @@ use scx_tess::{
     Mesh, MeshTolerance, PlanStats, TessSpec, display_mesh, display_plan, extent, face_id, plan,
     tessellate,
 };
+use scx_testkit::bodies::pole_patch;
 use scx_testkit::mesh as oracle;
 
 /// Chords as shares of the body's diagonal, near together: at which of them a triangle along a
@@ -324,136 +325,11 @@ const SAG: f64 = 0.061_666;
 /// The bodies' scale (mm), the pin's `L`.
 const L: f64 = 10.0;
 
-/// The solid `0 <= z <= L`, `z^n / L^(n-1) <= x <= L`, `0 <= y <= x` (`n` the degree, 3 or 4):
-/// four planes and the patch `S(u, v) = L (u^n, u^n v, u)`, a Bezier patch of degree `n` in
-/// `u` and 1 in `v` whose row `u = 0` is the origin (the pin's `pole_faces` `collapsed` and
-/// `quartic`). There `S_u x S_v = L^2 (-u^n, 0, n u^(2n-1))`: the first term of its expansion
-/// that does not vanish is of order `n`, so the limit normal is `-e_x` from every point of the
-/// row along every way in, a pole of order three for `n = 3` and of order four for `n = 4`.
-/// Its volume is `L^3 (1/2 - 1/(2 (2n + 1)))`. The patch is face 0.
+/// [`pole_patch`]'s solid of degree `n` (its patch, face 0, a pole of order `n`) and its
+/// volume.
 fn patch_solid(n: usize) -> (Brep, f64) {
     let doc = Document::default();
-    let mut d = Draft::new();
-    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
-    let r = d.add_region(true).unwrap();
-    let inside = d.add_shell(ShellRecord::new(r)).unwrap();
-    let p = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
-    let [o, a, b, c, dd] = [
-        p(0.0, 0.0, 0.0),
-        p(L, 0.0, L),
-        p(L, L, L),
-        p(L, 0.0, 0.0),
-        p(L, L, 0.0),
-    ]
-    .map(|q| d.add_vertex(VertexRecord::new(q)).unwrap());
-    let unit = Extent1d::new(0.0, 1.0).unwrap();
-    // The patch's net: row `i` along u, at `z = i L / n`, the last at `x = L`.
-    let knots = || {
-        let mut k = vec![0.0; n + 1];
-        k.extend(vec![1.0; n + 1]);
-        KnotVector::new(n, k).unwrap()
-    };
-    let row = |i: usize, y: f64| {
-        let x = if i == n { L } else { 0.0 };
-        [x, if i == n { y } else { 0.0 }, L * i as f64 / n as f64]
-    };
-    let mut pts = Vec::new();
-    for i in 0..=n {
-        pts.extend([row(i, 0.0), row(i, L)]);
-    }
-    let net = Net::new(n + 1, 2, pts).unwrap();
-    let v1 = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-    let patch = Surface::Nurbs(Arc::new(NurbsSurface::new(knots(), v1, net, None).unwrap()));
-    // Its sides v = 0 and v = 1: from the origin to `x = L`.
-    let rim = |y: f64| {
-        let pts = (0..=n).map(|i| row(i, y)).collect();
-        Curve::Nurbs(Arc::new(NurbsCurve::new(knots(), pts, None).unwrap()))
-    };
-    let mut edge = |shape: EdgeShape, ends| d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
-    let curve = |curve: Curve| EdgeShape::Curve {
-        curve,
-        interval: unit,
-    };
-    let line = |from: Point3, to: Point3| curve(Curve::Line(Line::new(from, to - from).unwrap()));
-    let at = |x, y, z| p(x, y, z);
-    let e0 = edge(curve(rim(0.0)), [o, a]);
-    let e1 = edge(line(at(L, 0.0, L), at(L, L, L)), [a, b]);
-    let e2 = edge(curve(rim(L)), [o, b]);
-    let e3 = edge(EdgeShape::Collapsed, [o, o]);
-    let e4 = edge(line(at(L, 0.0, L), at(L, 0.0, 0.0)), [a, c]);
-    let e5 = edge(line(at(L, 0.0, 0.0), at(0.0, 0.0, 0.0)), [c, o]);
-    let e6 = edge(line(at(L, L, L), at(L, L, 0.0)), [b, dd]);
-    let e7 = edge(line(at(L, L, 0.0), at(0.0, 0.0, 0.0)), [dd, o]);
-    let e8 = edge(line(at(L, 0.0, 0.0), at(L, L, 0.0)), [c, dd]);
-    // The patch's loop in its uv, counter-clockwise: v = 0, u = 1, v = 1 back, the pole.
-    let seg = |from: [f64; 2], to: [f64; 2]| UseGeom::Pcurve {
-        curve: Curve2::Line(
-            Line2::new(
-                Point2::new(from[0], from[1]),
-                Vec2::new(to[0] - from[0], to[1] - from[1]),
-            )
-            .unwrap(),
-        ),
-        interval: unit,
-    };
-    let (fw, rv) = (Sense::Forward, Sense::Reversed);
-    let uses = vec![
-        EdgeUse::new(e0, fw, seg([0.0, 0.0], [1.0, 0.0])),
-        EdgeUse::new(e1, fw, seg([1.0, 0.0], [1.0, 1.0])),
-        EdgeUse::new(e2, rv, seg([0.0, 1.0], [1.0, 1.0])),
-        EdgeUse::new(e3, fw, seg([0.0, 1.0], [0.0, 0.0])),
-    ];
-    d.add_face(FaceRecord::new(
-        patch,
-        [outside, inside],
-        vec![LoopRecord::new(uses)],
-    ))
-    .unwrap();
-    // The planes, each counter-clockwise from outside.
-    let plane = |origin: Point3, normal: Vec3, x: Vec3| {
-        Surface::Plane(Plane::new(Frame::new(origin, normal, x).unwrap()))
-    };
-    let flats = [
-        (
-            plane(
-                at(0.0, 0.0, 0.0),
-                Vec3::new(0.0, -1.0, 0.0),
-                Vec3::new(1.0, 0.0, 0.0),
-            ),
-            vec![(e0, rv), (e5, rv), (e4, rv)],
-        ),
-        (
-            plane(
-                at(0.0, 0.0, 0.0),
-                Vec3::new(-1.0, 1.0, 0.0),
-                Vec3::new(1.0, 1.0, 0.0),
-            ),
-            vec![(e2, fw), (e6, fw), (e7, fw)],
-        ),
-        (
-            plane(
-                at(L, 0.0, 0.0),
-                Vec3::new(1.0, 0.0, 0.0),
-                Vec3::new(0.0, 1.0, 0.0),
-            ),
-            vec![(e1, rv), (e4, fw), (e8, fw), (e6, rv)],
-        ),
-        (
-            plane(
-                at(0.0, 0.0, 0.0),
-                Vec3::new(0.0, 0.0, -1.0),
-                Vec3::new(1.0, 0.0, 0.0),
-            ),
-            vec![(e5, fw), (e7, rv), (e8, rv)],
-        ),
-    ];
-    for (surface, lp) in flats {
-        let loops = d.exact_loops(&surface, &[lp], &doc).unwrap();
-        d.add_face(FaceRecord::new(surface, [outside, inside], loops))
-            .unwrap();
-    }
-    let k = 2.0 * n as f64 + 1.0;
-    let exact = L * L * L * (0.5 - 0.5 / k);
+    let (d, exact) = pole_patch(n, &doc).unwrap();
     (d.finish(&doc).map_err(|u| u.cause).unwrap().0, exact)
 }
 
