@@ -34,10 +34,9 @@
 //! nothing. A face whose bits cannot be written (a value not finite, a kind with no record,
 //! no box) is integrated without the memo.
 
-use scx_brep::op::{Memo, Scratch};
+use scx_brep::op::{Memo, Scratch, bits_key};
 use scx_brep::{EdgeShape, Entity, Face, UseGeom};
 use scx_num::frame::Sense;
-use scx_num::hash::mix;
 use scx_record::{Record, Sink, WriteError, Writer};
 use scx_surface::{Definition, Generator, Procedural, Surface};
 
@@ -59,7 +58,7 @@ pub(crate) fn integrate(
     let Some(bits) = bits(face, face.surface(), set, accuracy) else {
         return face::integrate(face, set, accuracy, meter);
     };
-    let key = key(&bits);
+    let key = bits_key(&bits);
     let miss = match scratch.memo::<Vec<u8>, FaceIntegral>(key, bits) {
         Memo::Hit(hit) => {
             return hit
@@ -73,20 +72,6 @@ pub(crate) fn integrate(
     let work = meter.used().saturating_sub(before);
     miss.keep(scratch, integral, work);
     Ok(integral)
-}
-
-/// The scratch key: the bits folded eight bytes at a time.
-pub(crate) fn key(bits: &[u8]) -> u64 {
-    let mut words = Vec::with_capacity(bits.len().div_ceil(8) + 1);
-    words.push(bits.len() as u64);
-    for c in bits.chunks(8) {
-        let mut w = [0u8; 8];
-        for (d, s) in w.iter_mut().zip(c) {
-            *d = *s;
-        }
-        words.push(u64::from_le_bytes(w));
-    }
-    mix(&words)
 }
 
 /// The bits the face's `set` integral at `accuracy` reads, with `surface` as its surface
