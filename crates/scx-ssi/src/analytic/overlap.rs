@@ -27,6 +27,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
+use scx_nurbs_surface::{NurbsSurface, coincide};
 use scx_surface::{Plane, Surface};
 
 use super::Overlap;
@@ -141,6 +142,47 @@ pub(super) fn one_net(
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// The overlap of two NURBS nets certified one surface (the pin's `base_coincidence_check`
+/// in overlap mode: `certify_nurbs_full_coincidence(.., false)`, [`coincide::full`]), over
+/// `ae` and `be`: the rectangle of `a`'s uv that the certificate's overlap, `ae` and the
+/// pull-back of `be` share, and its image on `b` by the certified map. `None` where the nets
+/// are not certified, where an extent leaves its net's domain (a period's further turns are
+/// not read here), or where the rectangle has no width (the general method takes a touch).
+pub(super) fn certified(
+    a: &NurbsSurface<3>,
+    ae: &Extent2d,
+    b: &NurbsSurface<3>,
+    be: &Extent2d,
+) -> Option<Vec<Overlap>> {
+    if !ae.is_contained_by(&a.domain(), 0.0) || !be.is_contained_by(&b.domain(), 0.0) {
+        return None;
+    }
+    let cert = coincide::full(a, b, false)?;
+    let map = cert.map;
+    let [u0, u1, v0, v1] = cert.overlap;
+    let (p, q) = (
+        map.invert(be.min().x, be.min().y),
+        map.invert(be.max().x, be.max().y),
+    );
+    let pulled = Extent2d::spanning(Point2::new(p.0, p.1), Point2::new(q.0, q.1))?;
+    let shared = Extent2d::from_bounds(u0, v0, u1, v1)?
+        .intersect(*ae)?
+        .intersect(pulled)?;
+    let size = shared.size();
+    if !(size.x > 0.0 && size.y > 0.0) {
+        return None;
+    }
+    let on_a = corners(&shared).to_vec();
+    let on_b = on_a
+        .iter()
+        .map(|p| {
+            let (s, t) = map.apply(p.x, p.y);
+            clamp(Point2::new(s, t), be)
+        })
+        .collect();
+    Some(vec![Overlap { on_a, on_b }])
 }
 
 /// The convex polygon `poly` cut to the rectangle `e` grown by `slack`.

@@ -370,6 +370,17 @@ impl Boundary {
     /// area's sign never showed, every ray met an endpoint level with `p`, or the halving
     /// budget ran out).
     pub(crate) fn side(&self, rec: &FaceRecord, p: Point2) -> Option<UvSide> {
+        self.side_kept(rec, p, None)
+    }
+
+    /// [`Boundary::side`], the pcurves' enclosures read from and kept in `kept`
+    /// ([`Enclosed`]): the same answer, bit for bit, as a query that keeps none.
+    pub(crate) fn side_kept(
+        &self,
+        rec: &FaceRecord,
+        p: Point2,
+        mut kept: Option<&mut Enclosed>,
+    ) -> Option<UvSide> {
         let tree = self.tree.as_ref().filter(|_| self.decided)?;
         if !(p.x.is_finite() && p.y.is_finite()) {
             return None;
@@ -402,7 +413,7 @@ impl Boundary {
         let (mut near, mut unknown) = (false, false);
         for &u in &us {
             for &v in &vs {
-                match tree.side_at(rec, (u, v), &mut budget, None) {
+                match tree.side_at(rec, (u, v), &mut budget, kept.as_deref_mut()) {
                     Some(s) if s == hit => return Some(hit),
                     Some(UvSide::Near) => near = true,
                     Some(_) => {}
@@ -2190,6 +2201,15 @@ mod tests {
             }
             assert!(asked > 20, "{asked}");
             assert!(!kept.ranges.is_empty());
+            // PF4483: points along the boundary and either side of it, asked with the same
+            // kept enclosures (a march's feet near the boundary), answer as afresh
+            for i in 0..64 {
+                let a = 0.3 + f64::from(i) * 1e-3;
+                for r in [1.0 - 1e-3, 1.0 - 1e-9, 1.0, 1.0 + 1e-9, 1.0 + 1e-3] {
+                    let p = Point2::new(r * fmath::cos(a), r * fmath::sin(a));
+                    assert_eq!(b.side_kept(&f, p, Some(&mut kept)), b.side(&f, p), "{p:?}");
+                }
+            }
         }
     }
 }

@@ -9,7 +9,8 @@
 //! iterating routine ([`budget`]), a query's nearest point as a value ([`invert`]), and the
 //! error-free transformations ([`eft`]) and the transcendental functions on them
 //! ([`fmath`]), and the exact orientation and in-circle predicates ([`predicates`]), and an
-//! exact sum of triple products ([`exact_sum`]).
+//! exact sum of triple products ([`exact_sum`]), and exact rationals of bounded size that
+//! refuse past it ([`rational`]).
 //! Depends on nothing.
 //!
 //! Every module but [`budget`], [`cert`], [`consts`], [`dense`], [`eft`], [`exact_sum`], [`fmath`],
@@ -23,7 +24,8 @@
 //! the pin's length and area floors, and return each result with a certified bound on its
 //! error (a float filter's, or once rounded from exact expansions where the filter cannot
 //! certify `2^-42`), and that
-//! [`predicates::orient3d`] and [`predicates::orient3d_exact`] are new.
+//! [`predicates::orient3d`] and [`predicates::orient3d_exact`] are new. [`rational`] is
+//! moved from solidcore at commit `22ba5d37ce4c33bd1e109fc25ee869cf294da123` (its header).
 
 // `cert`'s `owed_sites!` takes one line of the Owed table a step.
 #![recursion_limit = "512"]
@@ -61,6 +63,7 @@ pub mod periodic_extent1d;
 pub mod polygon;
 pub mod predicates;
 pub mod qp;
+pub mod rational;
 pub mod regularized;
 pub mod ring;
 pub mod series;

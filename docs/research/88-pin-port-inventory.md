@@ -126152,3 +126152,171 @@ at 17% and 8%, and `nurbs_hits::searched` in the rims' search (`Work::search`) a
 
 - retries: none. slow-downs: none (Prove unchanged; Sample reads at most the pin's samples where Prove asked `proved_along`). sampled: `DecisionSite::LongOverlapSampled` in `Curve::meetings_under`, Owed 243 `LongOverlapSampled`, arms Prove `Search::gives_up` / Sample `sampled::gives_up`. pin-shape: none.
   solidcore bugs: none. forgone: none.
+## PF4331 as built (12-15, area-aircraft-94-1): the sampled seeding in the pin's order; a loop closed on a seam is cut there
+
+**Cause.** Aircraft feature 94 (FinRootFairingJoin: the NURBS fairing unioned into the
+fuselage) built under Sample at gate 776 and was OOM-killed at gate 881. Bisected over the 321
+first-parent merges between them, the first bad one is SS1 (PF3757): the survey's Sample arm
+gave every plan's pair its interior start (`interior::start` from the pair's middles) up front.
+The fairing pair (fuselage face 25 against fairing face 0, shallow along the root) leaves 117468
+pairs: 117468 seeds, deduplicated pairwise in `planned`, then marched along one curve, past 12 GB.
+The pin does not seed so: `find_interior_curves_from_node_pairs` searches its leaf pairs one at a
+time after the boundary traces, passing over a pair whose boxes a curve found runs through, and a
+start on a curve found.
+
+**Fix 1 (the pin's order).** Under `Seeding::Sampled`, `plan` takes no interior start; `settled`
+searches every plan's pair after the march of the proved seeds, through the loop that already
+searches the pairs set aside (`interior::passed`, `passed_rims`, `interior::start`,
+`rim_curves::on_branch`, re-marching after each new seed). The answer still owes
+`Owed::InteriorStart` (`sampled_seeds`, unchanged).
+
+**Fix 2 (a march joint across a seam).** With Fix 1 the pair refused `Uncertified` at the fairing
+tip (808.42, 88.49, -66.80): the one interior start lay on face 0's periodic `u` seam (`u = 0`), and
+the walk from it closed its loop through a seam node, coming back to the start from `u ~ 0.999`.
+`close` joined the last run to the first across the start, so one span crossed the whole period in
+uv and its middle could not be solved. `March::close` now cuts there: where the start is on a
+seam and the last run reaches it from the other side, the last run ends at the start on its own
+side at a `NodeKind::Seam` node, from which the first run starts, as a walk that crosses a seam
+is cut. A loop of one run was already closed on the near side (`closing`); this is the same rule
+for a loop of several. Two joints keep the join: a first run of no length (the walk left across
+the seam at once, so it already ends at a seam node at the start, the joined run's end: the NURBS
+bicylinder), a start also on an extent's side, and a loop with a run from a node back to itself. That last is
+the near-meeting bores of `ops_cases` at d = 1e-5 with the seam along z: the walk leaves its
+branch where the two section ellipses nearly meet, (13, 10, 7) to (7, 10, 13) on one plane, then
+to (13, 10, 13) on the other, and passes one seam node twice. Cut, that loop reached the Boolean
+as `Defect(LooseSection)` in every mode; joined, its closing span crosses the period and the march
+refuses (`ssi_pair`, the listed refusal, as on main). The pin builds that case (Subtract [8, 23,
+15], volume 7013.026644699, the closed form 7013.0266447, certify 0 and 1, under 1 s) by its
+general march (its cone pair solves only parallel axes): a port of its own, filed as a new row.
+With the seam turned 45 degrees, d = 1e-5 now builds (proved, the closed form within the band)
+and leaves the refusal list.
+
+**Result.** The gate 891 operands under Sample (dev build): 27.5 s, 1.58 GB, 26/67/46, as Defer
+(26 faces) and as gate 776 (26/67/46); main runs out at the 12 GB cap in 136 s. The 753 capture:
+34 s, the same counts. The pin (22ba5d37ce, certify off, release) on the same operands written to
+STEP refuses in 5.0 s (`geom::global_solver::solve_branch`: more than MAX_SOLVE_BRANCHES).
+
+**Tests.** `loops::tests::sampled_plans_carry_no_interior_start` (two NURBS spheres of radius 2,
+centres about 0.22 apart: the sampled plans carry no `Site::Interior` seed and no more seeds than the proved
+plans; fails on main). `march::seam_close_tests::a_loop_seeded_on_a_seam_is_cut_there_not_joined_across_it`
+(the plane `x = 2.5` cuts a NURBS sphere in a small circle across its seam, seeded only on the
+seam, on either side: two arcs, no pcurve step across the period; main refuses `Uncertified`).
+`survey::sampled_seeding_finds_every_curve_and_owes_the_interior_start` (PF3757) unchanged.
+
+Check lines: retries: none. slow-downs: the sampled seeding's interior starts are solved after
+the march, one pair at a time with the found-curve test per pair (as the pin): on the PF3757
+survey cases its budget use goes from 18790/2935/2392 to 20372/3997/5193 units (sphere pair, the
+two cylinder pairs; Defer 32689/5250/6286), the tiny loops unchanged. sampled: none new (the
+interior start stays `Owed::InteriorStart`). solidcore bugs: none. pin-shape: none.
+
+## The cap touch across a closed NURBS seam as built (12-15, dome-seam-5, PF3943)
+
+The pin reads a crossing curve that bounds a cap within the tolerance as one touch at the
+cap's centre (`topology::face::p3::cap_centre_within_tolerance`, `cap_centre_samples`,
+WR-79, #2412): each piece of a cap is read on its own at eight samples, and the pieces of one
+cap make one point. scx reads the same lens on the field path by proof (`general::lens`, 04
+11-30 SS4): a closed loop, or a loop of chains the net side's periodic seams cut, proved no
+deeper than the coincidence, is a touch at its deepest point.
+
+A NURBS dome (a sphere's net mapped by an affine map) closes in `u` with no period: its end
+rows are one row to the rounding (`1e-15`, weights apart by rounding). A plane `1e-9` past the
+seam's equator point (tack sweep plane32) cuts a cap `2e-9` mm deep, `1e-4` across, which the
+seam splits into two chains, rim to rim. `lens::seams` took only periodic directions, so the
+two chains stayed traced: a tiny section the build could not place (tack±), placed with
+vertices `6.7e-5` apart (diag, mirror: `VerticesWithinCoincidence`), or fitted with a knee Full
+read as a sharp trim (shear), and every common refused as thinner than the resolution.
+
+`lens::seams` now also reads a NURBS net with no period whose end rows along a direction are
+one row within the coincidence (`closure::ends_within`, a certificate, PF1840 weights) as
+having the domain's length as that direction's period. The proof's inequality is read on the
+pieces themselves (copies a length away stand beside the other rim), so a seam gap within the
+tolerance leaves it sound: every point of `G` is on the outside's sign or within the
+coincidence. No new fork: the proof is the certified arm and serves Sample too.
+
+- Results (tack±, diag, mirror, shear plane32, U/S/I): all built and Full-clean, the pin's
+  answers: the union the block and the dome touching at a point (pin 7/14/11; scx 7/17/11,
+  the three collapsed edges scx writes at the poles and the touch), the cut the dome, the
+  common empty. No other row of the 5-map sweep (270 cases) moves.
+- The cut keeps a vertex on the seam at the touch (scx 1/4/3 against the pin's 1/1/2): the
+  build's `join_edges` cannot join the seam's two pieces, which have no exact pcurve on the
+  net once joined (`NeedsFit`). Left as built (valid, Full-clean).
+- Cost (shear plane32, sweep op-only, instructions:u): U 237M -> 45M, S 232M -> 44M, I 225M
+  -> 42M (the section is no longer traced and placed).
+- retries: none. slow-downs: none (faster: the section is no longer traced). sampled: none (the lens proof is certified). solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4463 slice 1 as built (12-06, bool-calls-1): two NURBS nets certified one surface before the general method
+
+**Why.** Three SolidCraft text-engrave booleans (calls `6641c187894f`, `0c0972048f41`,
+`7471a3f615e4`) ran at over twice the pin's time. Their letter walls are cubic-by-linear NURBS
+patches sharing one profile at different heights: coincident pairs of distinct nets. scx had
+no route for these but the general method, which traced each pair's rims by sampling
+(`rim_curves::trace`, Owed::CoincidentPatches); in `6641` the 222 coincident pairs cost about
+5.8 s of the Sample run. The pin certifies them before its SSI, in `base_coincidence_check`
+(`certify_nurbs_full_coincidence(.., false)` from `topology_intersector` p2), and takes the
+faces' edge curves as the overlap's bounds.
+
+**What moved.** The pin's own arithmetic and slice 1 of its certificate (coordinator ruling (A)):
+
+- `scx_num::rational` (new): the pin's `BigUint`/`ExactRat` (`bspline_coincide/exact_rat.rs`,
+  new at #4547), zero dependencies. `Rational` keeps the pin's canonical form (odd
+  numerator and denominator over a power of two) and its 16384-bit cap (`MAX_BITS`). Past
+  the cap, or past the `i32` exponent, an operation returns `Refusal::TooLarge` (also
+  `DivideByZero`, `NotFinite`) where the pin returned `None`; it never panics. `checked_*` keep
+  the pin's `Option` for the certificate's `?` chains.
+- `scx_nurbs_surface::coincide` (new): Stage 0 (`exact_structural_full_coincidence`, the raw
+  nets compared under the 8 dihedral maps), the control-net box disproof, Stage 1 (the
+  identity maps and the 8 dihedral domain maps), each candidate through the pin's raw
+  prefilters (`dihedral_corner_mismatch`, `raw_dihedral_fp_mismatch`,
+  `raw_map_has_point_mismatch`: a mismatch defers the map) and then `exact_certify_with_map`,
+  with the pin's `p8_restore_prefix` replay of deferred maps (an earlier partial vetoes a
+  later full one). The certificate is `Coincidence` (map, overlap rectangle, cover flags,
+  `all_overlap_identical`, `overhangs_disjoint`); `full(a, b, whole_surface)` returns it when
+  it `qualifies` as the pin's `qualifies_as_full_coincidence`.
+- `scx_ssi::analytic::intersect_lens`: a `Nurbs`/`Nurbs` arm after the one-net arm calls
+  `overlap::certified`, which builds the rectangle the certificate's overlap, `ae` and the
+  pull-back of `be` share, and its image on `b`, as `Intersection::Coincident`. The boolean
+  bounds it by the faces' Lying pieces (`SharedRegion::Polygon`), scx's form of the pin's
+  "the faces' edge curves". It runs before the general method in both Prove and Sample, as
+  in the pin.
+
+**Departures (results identical).** The pin's f64 `SurfaceNet` prefilters
+(`fp_map_definitely_not_identical`'s grid) are not run; the raw witnesses decide the same maps
+and the exact check decides all. `union_univalent_default_normal` averages its normal over
+A's exact pieces rounded to doubles, in place of the pin's f64 net, which scx does not build:
+the normal only picks a projection, and the univalence proof is exact either way. A partial
+certificate's graph-peel verdicts are not read (a partial never qualifies as full); the
+products the pin forms before its peel are still formed, so a size refusal still refuses. An
+extent outside its net's domain (a period's further turns) is declined, leaving it to the
+general method.
+
+**Not moved (later rows).** Stage 2 sub-patch maps (`propose_subpatch_maps`,
+`refine_and_snap_map`), the peel verdicts and exact boundary segments of a partial
+coincidence, the tolerance-proximity certifier (`certify_nets_within_tolerance`), the fp grid
+disproof, and exact nets of procedural surfaces (`is_exact_bspline_definition`).
+
+**Tests.** scx-num `rational::tests` (the pin's two, plus `thirds_are_exact_and_canonical`
+and `refusals_are_typed_never_panics`); scx-nurbs-surface `coincide::tests`: the pin's tests
+that reach the moved part (`all_eight_dihedral_orientations_and_affine_domains_certify_exact_identity`,
+`rational_scaled_weights_degree_elevated_and_swapped_certifies_exact_identity`, the sub-patch,
+peel-fixture, interior-overlap and adversarial-bump tests on the assertions that reach slice
+1, `p8_deferred_prefix_preserves_first_success_boolean`, and the six raw-witness tests), plus
+`a_letter_wall_and_its_taller_twin_are_one_where_both_are` and
+`apart_surfaces_are_not_certified`. None removed.
+
+**Cost.** instructions:u, the op alone (the call less a decode-only run), release, one pinned core,
+best of 3, one host; base = the branch's base (0413c865cb):
+
+| call | Sample base | Sample slice 1 | Prove base | Prove slice 1 | pin (wall) |
+|---|---|---|---|---|---|
+| `6641c187894f` | 113.32G | 22.13G (-80.5%) | 176.25G | 85.09G (-51.7%) | 2.69 s |
+| `0c0972048f41` | 79.29G | 80.14G (+1.1%) | 125.65G | 126.59G (+0.8%) | 1.91 s |
+| `7471a3f615e4` | 79.36G | 80.19G (+1.0%) | 125.79G | 126.70G (+0.7%) | 2.14 s |
+
+`6641`'s coincident walls share one parameterisation (the identity map), so Stage 1 certifies
+them all. In `0c09` and `7471` the walls pair a profile with its reverse over a taller extent
+(`u -> 1 - u`, `v` unchanged, B's `v` range 3.5 against A's 1): neither an identity nor a
+map of whole domains, so Stage 1 cannot certify them, and the about 0.85G each spends on the
+failed maps is the slice's slow-down there. Stage 2 (the pin's sub-patch maps) certifies
+them; it is the next row.
+
+Ledger: 102 `bspline_coincide` keys mapped (rule `bool-calls-1-1`; `certify_nurbs_full_coincidence`,
+`certify_bspline_coincidence_inner` and `exact_certify_with_map` partial).

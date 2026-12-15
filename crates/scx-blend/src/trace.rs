@@ -3424,6 +3424,41 @@ struct Tracer<'a> {
     /// The proofs the plan traces under ([`closed::Rims::proofs`]), carried to the run
     /// ([`Run::proofs`]).
     proofs: Proofs,
+    /// The march's questions of where a rail's foot or cell lies against its face
+    /// ([`Tracer::point_side`], [`Tracer::cell_side`]), the pcurves' enclosures they work
+    /// out kept for the next ([`Sides`]).
+    sides: Sides<'a>,
+}
+
+/// The boundary queries of a march and of the tracers made from it (`..tracer`), each
+/// face's pcurve enclosures kept across them ([`scx_brep::CellSides`]): the same answers, bit
+/// for bit, as queries that keep none. A march asks its two faces again and again along a
+/// rail that runs near their boundary (toward a vanishing end, or along an earlier round's
+/// rim), and each query halves the same pieces down the same ranges (row SD243: 3.3 of the
+/// op's 8.8 G on `pt-e80367ff40f5f541` under Sample went to those halvings' control hulls).
+/// Kept per face record, so a tracer made for other faces or another body reads its own.
+#[derive(Default, Clone)]
+struct Sides<'a>(Arc<std::sync::Mutex<Vec<scx_brep::CellSides<'a>>>>);
+
+impl<'a> Sides<'a> {
+    /// `ask` of `face`'s kept queries.
+    fn of<T>(
+        &self,
+        face: scx_brep::Face<'a>,
+        ask: impl FnOnce(&mut scx_brep::CellSides<'a>) -> T,
+    ) -> T {
+        let mut all = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(s) = all.iter_mut().find(|s| s.is_of(face)) {
+            return ask(s);
+        }
+        let mut s = face.cell_sides();
+        let out = ask(&mut s);
+        all.push(s);
+        out
+    }
 }
 
 /// The run's own edge, for a rail toward a vanishing end ([`Tracer::approach`]): there the
@@ -4023,6 +4058,7 @@ fn run<R: Reach>(
         }
     }
     let tracer = Tracer {
+        sides: Sides::default(),
         body,
         edge: e,
         faces: reading.faces,
@@ -4534,7 +4570,11 @@ fn run<R: Reach>(
             }
         }
         let blend = Blend::new([s0.clone(), s1.clone()], centres.spine, size, section).ok()?;
-        let on = Tracer { blend, ..tracer };
+        let on = Tracer {
+            blend,
+            sides: tracer.sides.clone(),
+            ..tracer
+        };
         // the middle station on the spine with a foot off its face: from an end's section
         // instead, where there is one (as below)
         let from = match from {
@@ -5794,6 +5834,7 @@ fn march_run<R: Reach>(
             contracted = Tracer {
                 blend: tracer.blend.clone(),
                 sampled: Some(Owed::TraceContraction),
+                sides: tracer.sides.clone(),
                 ..*tracer
             };
             let knot = contracted.rail_knot(&first, Approach::Above);
@@ -7238,7 +7279,7 @@ type Crossed<'a> = (Vec<(Tracer<'a>, RailKnot, RailSpan)>, RailJoint);
 type Exit = Option<([f64; 2], Station)>;
 
 impl<'a> Tracer<'a> {
-    fn face(&self, j: usize) -> Result<scx_brep::Face<'_>, TraceError> {
+    fn face(&self, j: usize) -> Result<scx_brep::Face<'a>, TraceError> {
         let id = self
             .faces
             .get(j)
@@ -7260,7 +7301,14 @@ impl<'a> Tracer<'a> {
             return Ok(UvSide::Inside);
         }
         // a face whose region cannot tell the point is near its boundary there
-        side_on(self.face(j)?, uv, self.unrolled.get(j).copied().flatten())
+        let face = self.face(j)?;
+        let cell = Extent2d::from_point(uv)
+            .ok_or_else(|| TraceError::RegionUnproved { face: face.id() })?;
+        let p = wrapped(face, cell, self.unrolled.get(j).copied().flatten()).mid();
+        Ok(self
+            .sides
+            .of(face, |s| s.side_of_point(p))
+            .unwrap_or(UvSide::Near))
     }
 
     fn cell_side(&self, j: usize, cell: Extent2d) -> Result<UvSide, TraceError> {
@@ -7275,14 +7323,21 @@ impl<'a> Tracer<'a> {
             && let Surface::Nurbs(n) = face.surface()
             && let Some(halves) = seam_halves(c, axis, l, n.domain())
         {
-            let sides = halves.map(|h| face.side_of_cell(h).unwrap_or(UvSide::Near));
+            let sides = halves.map(|h| {
+                self.sides
+                    .of(face, |s| s.side_of(h))
+                    .unwrap_or(UvSide::Near)
+            });
             return Ok(match sides {
                 [UvSide::Inside, UvSide::Inside] => UvSide::Inside,
                 [UvSide::Outside, UvSide::Outside] => UvSide::Outside,
                 _ => UvSide::Near,
             });
         }
-        Ok(face.side_of_cell(c).unwrap_or(UvSide::Near))
+        Ok(self
+            .sides
+            .of(face, |s| s.side_of(c))
+            .unwrap_or(UvSide::Near))
     }
 
     /// The span between two knots, in increasing parameter.
@@ -7364,6 +7419,7 @@ impl<'a> Tracer<'a> {
         Tracer {
             blend,
             entry: Some(entry),
+            sides: self.sides.clone(),
             ..*self
         }
     }
@@ -8114,6 +8170,7 @@ impl<'a> Tracer<'a> {
     ) -> Result<Leg, TraceError> {
         let mut here = Tracer {
             blend: self.blend.clone(),
+            sides: self.sides.clone(),
             ..*self
         };
         let mut cur = *k0;
@@ -8680,6 +8737,7 @@ impl<'a> Tracer<'a> {
                 *shorter = Some((0.5 * h, halved + 1));
                 Ok(Tracer {
                     blend: self.blend.clone(),
+                    sides: self.sides.clone(),
                     ..*self
                 })
             }
@@ -10582,6 +10640,7 @@ mod tests {
     /// A tracer of `blend` with nothing of the body read but `face`, for both rails.
     fn bare(body: &Brep, face: FaceId, blend: Blend) -> Tracer<'_> {
         Tracer {
+            sides: Sides::default(),
             body,
             edge: body.edges().next().unwrap().id(),
             faces: [face; 2],
@@ -11405,6 +11464,7 @@ mod tests {
         }
         let (_, edge_t) = curve_of(&body, e).unwrap();
         let t = Tracer {
+            sides: Sides::default(),
             body: &body,
             edge: e,
             faces: run.faces(),
@@ -11478,6 +11538,7 @@ mod tests {
             let t = Tracer {
                 body: &body,
                 blend: t.blend.clone(),
+                sides: Sides::default(),
                 ..t
             };
             t.close(from, 1.0, leg, back, refused(), &mut budget, &stop)
