@@ -3221,6 +3221,115 @@ fn a_dart_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed_in_any_frame() 
     }
 }
 
+/// PF3861: a triangle and a kite whose apex is short of a lone bend's axis by the zone to
+/// 1.01 zones, turned 1 rad: the apex's inner edge, an arc of radius `e` over the turn, is
+/// `2 e sin(1 / 2)` (0.96 e) across, under the zone, and each line ending there moves by a
+/// sliver `e sin(phi)` thick (0.45 e and 0.71 e), under it too, so the apex turns on the
+/// axis (`Removal::Collapsed`, warned: 12-12, thinner than the resolution is gone), the
+/// body within the record's bound of the truth. A circle as near keeps its exact ring
+/// torus (no vertex there). Main refused all of these `ShortPiece` on 12-06; PF3464's band
+/// (`lone_short`) builds them. The pin builds the three shapes here (its own check refuses
+/// the triangle at 1.01 and 1.005 zones and the circle at 1.01 and 1.005), the kite
+/// exactly. Plain and far frames (the far frame reads the circle at the zone exactly as
+/// within the band by rounding, so that one case is left out there).
+#[test]
+fn a_triangle_or_kite_apex_the_zone_short_of_a_one_radian_lone_bend_is_collapsed() {
+    let (rho, theta, zone) = (2.0, 1.0, 1e-5);
+    for (f, frame) in plain_and_far().iter().enumerate() {
+        for k in [1.0, 1.001, 1.005, 1.01] {
+            let a = rho - k * zone;
+            let tri = [[a - 6.0, -3.0], [a, 0.0], [a - 6.0, 3.0]];
+            let kite = [[a - 6.0, 0.0], [a - 3.0, -3.0], [a, 0.0], [a - 3.0, 3.0]];
+            for (name, p) in [("triangle", &tri[..]), ("kite", &kite[..])] {
+                let what = format!("frame {f}, {name} {k} zones short");
+                let m = lone_in(frame, &[polygon(p)], rho, theta)
+                    .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                let how = scx_brep::op::Removal::Collapsed;
+                assert_recorded(&m.body, &m.faces, pappus(p, rho, theta), how, &what);
+            }
+            // the far frame reads a circle at the zone exactly as within the band by
+            // rounding (the knife-edge): its wall is then the horn torus, recorded and warned
+            if f > 0 && k == 1.0 {
+                continue;
+            }
+            let what = format!("frame {f}, circle {k} zones short");
+            let c = a - 3.0;
+            let m = lone_in(frame, &[vec![circle([c, 0.0], 3.0, true)]], rho, theta)
+                .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            assert_full(&m.body, &what);
+            let bad = violations(&m.body.edit(), Tolerance::default());
+            assert!(bad.is_empty(), "{what}: {bad:?}");
+            assert!(
+                m.body.removed().is_empty() && m.faces.warnings.is_empty(),
+                "{what}"
+            );
+            let truth = theta * 9.0 * PI * (rho - c);
+            let mass = measure_to(&m.body, 1e-13).unwrap();
+            let off = (mass.volume - truth).abs();
+            assert!(
+                off <= mass.error.volume + 1e-12 * truth,
+                "{what}: off {off:e}"
+            );
+        }
+    }
+}
+
+/// PF3860 (tier X, beyond the pin): the kite the zone to 1.05 zones short of a lone bend's
+/// axis, turned 2.2 rad to 2.7 rad, outside the band, so swept exactly (PF3373: its apex's
+/// cone walls are the revolutions of their lines). It builds with no Full finding, testkit
+/// clean, nothing removed, the volume Pappus's; Full leaves at most the two caps' edges at
+/// the apex undecided (`LoopsCross`, `Why::Precision`). The pin's own check refuses every
+/// one of these (`Bad Gap: Edge/Vertex`), so deciding them is beyond the pin; this guards
+/// the build (main refused them `DogLeg` before PF3373).
+#[test]
+fn a_kite_the_zone_short_of_a_lone_bends_axis_past_a_quarter_turn_builds() {
+    let (rho, zone) = (2.0, 1e-5);
+    for theta in [2.2, 3.0 * FRAC_PI_4, 2.5, 2.7] {
+        for k in [1.0, 1.01, 1.02, 1.05] {
+            let a = rho - k * zone;
+            let kite = [[a - 6.0, 0.0], [a - 3.0, -3.0], [a, 0.0], [a - 3.0, 3.0]];
+            let what = format!("kite, turn {theta}, {k} zones short");
+            let m = lone_in(&plain(), &[polygon(&kite)], rho, theta)
+                .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            let found = scx_check::check(
+                &m.body,
+                &mut PlainCx::new().cx(&doc()),
+                scx_check::Scope::Full,
+            )
+            .unwrap();
+            assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+            assert!(found.undecided.len() <= 2, "{what}: {:?}", found.undecided);
+            for u in &found.undecided {
+                assert!(
+                    matches!(
+                        u,
+                        scx_check::Undecided::LoopsCross {
+                            why: scx_check::Why::Precision,
+                            ..
+                        }
+                    ),
+                    "{what}: {u:?}"
+                );
+            }
+            assert!(
+                violations(&m.body.edit(), Tolerance::default()).is_empty(),
+                "{what}"
+            );
+            assert!(
+                m.body.removed().is_empty() && m.faces.warnings.is_empty(),
+                "{what}"
+            );
+            let truth = pappus(&kite, rho, theta);
+            let mass = measure_to(&m.body, 1e-13).unwrap();
+            let off = (mass.volume - truth).abs();
+            assert!(
+                off <= mass.error.volume + 1e-12 * truth,
+                "{what}: off {off:e}"
+            );
+        }
+    }
+}
+
 /// PF3488: tips past a lone bend's axis whose triangle past it is under the zone across (its
 /// inscribed circle 0.98 of the zone): a sharp one (half as wide as long over 10, `e`
 /// 1.03e-4, its crossings 1.03 zones apart) and a blunt one (`w / l` 1/2, `e` 1.59e-5), and a
