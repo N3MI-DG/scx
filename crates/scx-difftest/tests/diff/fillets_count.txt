@@ -36,7 +36,7 @@
 1213-round-end-circle-of-bent-tube#3 built sampled pin=built owed=TraceAtSeam
 12342-round-wall-and-ledge-edges-r2-5#0 built sampled pin=built owed=RailBand
 12342-round-wall-and-ledge-edges-r5-refused#0 built truth pin=built -
-12342-round-wall-edge-r5-past-the-wall-refused#0 built MISSED pin=built - differs=1e-2
+12342-round-wall-edge-r5-past-the-wall-refused#0 built truth pin=built -
 1262-fillet-boss-bottom-arc#3 built truth pin=built -
 1390-chamfer-hole-rim-touching-bottom#3 refused truth pin=refused blend_face_closes_to_point
 14283-chamfer-tangent-bore-edges#3 built sampled pin=built owed=TraceContraction
@@ -86,7 +86,7 @@
 18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused#3 refused truth pin=refused blend_bands_cross
 18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused#3 refused truth pin=refused blend_bands_cross
 18823-chamfer-slot-wall-edge-running-on-into-a-round#3 built truth pin=built -
-190-fillet-disc-rim-past-its-2mm-wall#3 built MISSED pin=built - differs=1e-2
+190-fillet-disc-rim-past-its-2mm-wall#3 built truth pin=built -
 190-fillet-rim-as-tall-as-wall#3 built truth pin=built -
 193-paste-copies-the-fillets#3 built - pin=built -
 193-paste-copies-the-fillets#7 built - pin=built -
@@ -311,7 +311,7 @@ every-hole-top-rim-chamfer-9-9-fits#3 built truth pin=built -
 every-hole-top-rim-r1-curvature#3 built truth pin=built -
 every-hole-top-rim-r1#3 built truth pin=built -
 every-hole-top-rim-r10-as-deep-as-plate#3 built truth pin=built -
-every-hole-top-rim-r12-past-plate-bottom#3 built MISSED pin=built - differs=1e-2
+every-hole-top-rim-r12-past-plate-bottom#3 built truth pin=built -
 every-l-bracket-both-bends-r3-r8-concentric#3 built truth pin=built -
 every-l-bracket-front-inner-outline-after-bend-round-r1#3 built truth pin=built -
 every-l-bracket-inside-bend-r3-curvature#3 built truth pin=built -

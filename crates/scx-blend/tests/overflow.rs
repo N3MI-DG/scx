@@ -24,8 +24,8 @@ use core::f64::consts::PI;
 use std::sync::Arc;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, TurnChoice,
-    blend, blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, EdgeOverflow, InsertError, Overflow, RollWhy, Size,
+    TurnChoice, blend, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -105,6 +105,24 @@ fn run(body: &Brep, e: EdgeId, r: f64) -> Result<Blended, InsertError> {
     blend(body, &asks, &mut cx)
 }
 
+/// [`run`] rolling past a face's far edge (row `PF3892`, [`EdgeOverflow::RollPast`]): the
+/// round built on the face continued and trimmed at its crease, as before the pin's #30567.
+fn run_rolling_past(body: &Brep, e: EdgeId, r: f64) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    let opts = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    blend_with(body, &asks, &opts, &mut cx)
+}
+
 fn acc() -> RelAccuracy {
     RelAccuracy::new(1e-12).unwrap()
 }
@@ -138,10 +156,10 @@ fn close(a: f64, b: f64) {
 }
 
 #[test]
-fn a_round_wider_than_the_front_face_rolls_onto_the_bottom() {
+fn rolling_past_a_round_wider_than_the_front_face_rolls_onto_the_bottom() {
     let body = cuboid([10.0, 10.0, 3.0]);
     let e = edge_at(&body, p(5.0, 0.0, 3.0));
-    let got = run(&body, e, 4.0).unwrap();
+    let got = run_rolling_past(&body, e, 4.0).unwrap();
     let out = &got.done.body;
     sound(out);
     let s15 = 15.0_f64.sqrt();
@@ -334,7 +352,7 @@ fn a_rail_leaving_partway_is_trimmed_at_the_crease() {
 }
 
 #[test]
-fn a_round_wider_than_its_wall_is_trimmed_at_the_crease() {
+fn rolling_past_a_round_wider_than_its_wall_is_trimmed_at_the_crease() {
     // an L in (x, y), 10 long in z: a wall 1 thick and 5 high on a base 4 wide and 2 high.
     // The wall's outer top edge rounded at 2 is off the wall's 1 mm top (row BL36d): its
     // section, the square [0, 2] x [3, 5] less the ball about (2, 3), is kept where it lies
@@ -352,7 +370,7 @@ fn a_round_wider_than_its_wall_is_trimmed_at_the_crease() {
         10.0,
     );
     let e = edge_at(&body, p(0.0, 5.0, 5.0));
-    let got = run(&body, e, 2.0).unwrap();
+    let got = run_rolling_past(&body, e, 2.0).unwrap();
     let out = &got.done.body;
     sound(out);
     let lost = 10.0 * (2.0 - 2.0 * PI / 3.0 + 3.0_f64.sqrt() / 2.0);
@@ -684,12 +702,12 @@ fn rim_at(body: &Brep, cx: f64, cy: f64, z: f64, rho: f64) -> EdgeId {
 /// `asin(1/5)` to `π/2`, the material taken is `π ∫ (169 - rho²) dz`, whose integrand is
 /// `146.875 c - 131.25 c² - 15.625 c³` in `c = cos t`.
 #[test]
-fn a_disc_rim_round_past_its_wall_rolls_onto_the_bottom() {
+fn rolling_past_a_disc_rim_round_past_its_wall_rolls_onto_the_bottom() {
     let body = made::cylinder(&Frame::WORLD, mm(13.0), mm(2.0), &Document::default())
         .unwrap()
         .body;
     let e = rim_at(&body, 0.0, 0.0, 2.0, 13.0);
-    let got = run(&body, e, 2.5).unwrap();
+    let got = run_rolling_past(&body, e, 2.5).unwrap();
     let out = &got.done.body;
     sound(out);
     let anti = |t: f64| {
@@ -717,7 +735,7 @@ fn a_disc_rim_round_past_its_wall_rolls_onto_the_bottom() {
 /// material taken is `π ∫_2^12 ((17 - sqrt(144 - u²))² - 25) du`
 /// `= π (4080 - 1720/3 - 34 S)`, `S = ∫_2^12 sqrt(144 - u²) du = 36π - sqrt(140) - 72 asin(1/6)`.
 #[test]
-fn a_hole_rim_round_past_the_plate_trims_the_bottom() {
+fn rolling_past_a_hole_rim_round_past_the_plate_trims_the_bottom() {
     let doc = Document::default();
     let hole = made::Hole {
         centre: [20.0, 20.0],
@@ -727,7 +745,7 @@ fn a_hole_rim_round_past_the_plate_trims_the_bottom() {
         .unwrap()
         .body;
     let e = rim_at(&body, 20.0, 20.0, 10.0, 5.0);
-    let got = run(&body, e, 12.0).unwrap();
+    let got = run_rolling_past(&body, e, 12.0).unwrap();
     let out = &got.done.body;
     sound(out);
     let s140 = 140.0_f64.sqrt();
@@ -743,7 +761,7 @@ fn a_hole_rim_round_past_the_plate_trims_the_bottom() {
 /// Row `BL36`: a disc whose bottom carries a second rim close inside the crossing (a boss
 /// under it) is refused by name: the crossing would cut the boss's rim.
 #[test]
-fn a_rim_roll_blocked_by_another_edge_is_refused_by_name() {
+fn rolling_past_a_rim_roll_blocked_by_another_edge_is_refused_by_name() {
     let doc = Document::default();
     let hole = made::Hole {
         centre: [20.0, 20.0],
@@ -758,9 +776,123 @@ fn a_rim_roll_blocked_by_another_edge_is_refused_by_name() {
         .unwrap()
         .body;
     let e = rim_at(&body, 20.0, 20.0, 10.0, 5.0);
-    let err = run(&body, e, 12.0).unwrap_err();
+    let err = run_rolling_past(&body, e, 12.0).unwrap_err();
     assert_eq!(err.name(), "blend_unrolled", "{err:?}");
     assert_eq!(err.kind(), ErrorKind::Unsupported);
+}
+
+/// `∫ sqrt(r² - u²) du` from 0 to `u`.
+fn quarter(u: f64, r: f64) -> f64 {
+    (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r)) / 2.0
+}
+
+/// Row `PF3892` (the pin's #30567): the block 3 high, its top front edge rounded 4, keeps the
+/// front face's bottom edge. The ball is tangent to the top, its centre `(xc, -1)` with
+/// `xc = sqrt 15`, and passes through the bottom edge `(0, 0)`: each section loses the
+/// region above that arc, `4 xc - ∫₀^xc sqrt(16 - u²) du`.
+#[test]
+fn a_round_wider_than_the_front_face_keeps_its_bottom_edge() {
+    let body = cuboid([10.0, 10.0, 3.0]);
+    let e = edge_at(&body, p(5.0, 0.0, 3.0));
+    let got = run(&body, e, 4.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let xc = 15.0_f64.sqrt();
+    close(vol(out), 300.0 - 10.0 * (4.0 * xc - quarter(xc, 4.0)));
+    assert_eq!(out.faces().len(), 6);
+    let at = |q: Point3| out.vertices().any(|v| (v.point() - q).length() < 1e-9);
+    assert!(at(p(0.0, 0.0, 0.0)) && at(p(10.0, 0.0, 0.0)));
+    assert!(at(p(0.0, xc, 3.0)) && at(p(10.0, xc, 3.0)));
+}
+
+/// Row `PF3892`: the L's wall 1 thick, its outer top edge rounded 2, keeps the wall top's
+/// inner edge `(1, 5)` (the pin's `issue_2845_stepped_wall` keeping its inner edge): the ball
+/// is tangent to the outer face `x = 0`, its centre `(2, 5 - sqrt 3)`, and passes through
+/// `(1, 5)`; the section loses `sqrt 3 - ∫₁² sqrt(4 - u²) du = 3 sqrt(3)/2 - 2π/3`.
+#[test]
+fn a_round_wider_than_its_wall_keeps_the_wall_top_s_inner_edge() {
+    let body = prism(
+        &[
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 2.0],
+            [1.0, 2.0],
+            [1.0, 5.0],
+            [0.0, 5.0],
+        ],
+        10.0,
+    );
+    let e = edge_at(&body, p(0.0, 5.0, 5.0));
+    let got = run(&body, e, 2.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let lost = 10.0 * (1.5 * 3.0_f64.sqrt() - 2.0 * PI / 3.0);
+    close(vol(out), 110.0 - lost);
+    let at = |q: Point3| out.vertices().any(|v| (v.point() - q).length() < 1e-9);
+    assert!(at(p(1.0, 5.0, 0.0)) && at(p(1.0, 5.0, 10.0)));
+}
+
+/// Row `PF3892`: the plate's hole rim rounded r12 keeps the hole's bottom rim (rig
+/// `every-hole-top-rim-r12-past-plate-bottom`, the pin's
+/// `a_round_of_a_hole_rim_past_the_plate_bottom_builds`): in `(rho, z)` the ball is tangent to
+/// the top, its centre `(rc, -2)` with `rc = 5 + xc`, `xc = sqrt 140`, and passes through the
+/// bottom rim `(5, 0)`; the round takes `2π (rc (12 xc - Q(xc)) - 6 xc² + (12³ - 2³)/3)`,
+/// `Q(u) = ∫₀^u sqrt(144 - w²) dw`. The round is an exact torus.
+#[test]
+fn a_hole_rim_round_past_the_plate_keeps_the_bottom_rim() {
+    let doc = Document::default();
+    let hole = made::Hole {
+        centre: [20.0, 20.0],
+        radius: 5.0,
+    };
+    let body = made::plate(&Frame::WORLD, [40.0, 40.0], mm(10.0), &[hole], &doc)
+        .unwrap()
+        .body;
+    let e = rim_at(&body, 20.0, 20.0, 10.0, 5.0);
+    let got = run(&body, e, 12.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let xc = 140.0_f64.sqrt();
+    let rc = 5.0 + xc;
+    let taken = 2.0 * PI * (rc * (12.0 * xc - quarter(xc, 12.0)) - 6.0 * xc * xc + 1720.0 / 3.0);
+    let want = 16000.0 - 250.0 * PI - taken;
+    close(want, 13_811.173_028_388_774);
+    close(vol(out), want);
+    assert_eq!(out.faces().len(), 7);
+    assert!(out.edge(rim_at(out, 20.0, 20.0, 0.0, 5.0)).is_some());
+    let Some(scx_surface::blend::ExactRound::Torus(t)) = got.made[0].blend().exact() else {
+        panic!("{:?}", got.made[0].blend().exact());
+    };
+    close(t.major().mm(), rc);
+    close(t.minor().mm(), 12.0);
+}
+
+/// Row `PF3892`: with a second hole standing in the region the r12 round takes, the round
+/// keeping the bottom rim cuts through that hole's top: one solid, the pin's volume
+/// (13704.987689432292, probed at the pin).
+#[test]
+fn a_rim_round_keeping_its_bottom_rim_cuts_through_a_hole_beside_it() {
+    let doc = Document::default();
+    let hole = made::Hole {
+        centre: [20.0, 20.0],
+        radius: 5.0,
+    };
+    let near = made::Hole {
+        centre: [20.0, 31.0],
+        radius: 2.0,
+    };
+    let body = made::plate(&Frame::WORLD, [40.0, 40.0], mm(10.0), &[hole, near], &doc)
+        .unwrap()
+        .body;
+    let e = rim_at(&body, 20.0, 20.0, 10.0, 5.0);
+    let got = run(&body, e, 12.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let v = vol(out);
+    assert!(
+        (v - 13_704.987_689_432_292).abs() <= 1e-8 * v,
+        "{v} against the pin's"
+    );
 }
 
 /// A tube about z from radius 8 to 10, 20 high; a quarter of it (between the planes `x = 0`

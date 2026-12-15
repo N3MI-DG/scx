@@ -121181,6 +121181,68 @@ one call per process, volume at 1e-10). Main and branch are the same code.
 - retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none.
 - solidcore bugs: `rod-sliver-over-top-dropped` (entry extended with these cases).
 
+## PF3892 as built (12-15, area-fillet-overflow-keep-1): a round bigger than the face beside it keeps that face's far edge
+
+Row `PF3892`, pin #30567 (tangency-labs/solidcraft#30466): `blend::fillet_outline` and
+`FilletSession::end_round_on_outline` / `set_keep_edges`. When a convex round's rail runs past the
+far edge of a face beside it (the rim), the pin now keeps the rim. The ball stays tangent to the
+other face and passes through the rim, so only the material above that arc goes. Before, the round
+was built on the face continued and trimmed at its crease, which swallowed the rim. scx rolled
+past, so three t_fillets cases missed the new truth (KNOWN under PF3892, now off the list).
+
+- New `scx_blend::outline`. The decision is the pin's, read in the round's exact section:
+  `rims_of_face`, `cuts_face`, `tangent_through_rim`, `decide`, `contact_on_face` and
+  `Line2::{signed, foot}` are ported whole. It covers a straight edge between planes, and a
+  closed circular edge between a plane square to its axis and a coaxial cylinder. A rim counts
+  where the ball on the continued face passes inside it by more than the tolerance. There must be
+  exactly one ball tangent to the kept face through the rim, else the round rolls past.
+- Taken only as the pin takes it: one asked edge, a convex constant circular round (a constant
+  law is a radius in scx, so it is taken too), ends cut by planes. Several edges, the Offset
+  reblend (`scx-offset` blends.rs and round.rs) and anything else roll past as on main.
+- Built in closed form, not by the pin's rolling ball on the surface tangent along the rim
+  (`outline_supports`, `tangent_along_rim`). The section region `P F (arc) Q` is extruded along
+  the edge (or `cut_strip` where the end cuts lean) or turned a full turn. It is taken off by one
+  Boolean difference and recorded as `MadeBlend::OnEdge` (the edge roll's record). The round is
+  an exact cylinder or torus. A decided round whose region or Boolean fails is refused as
+  `InsertError::KeptEdge` (`blend_kept_edge`), not rolled past.
+- `BlendOptions::edge_overflow: EdgeOverflow::{KeepEdges (default), RollPast}` is the pin's
+  `set_keep_edges`. The band-cut refusal is skipped where the keep is decided, because the pin's
+  band check reads the kept rails.
+- Tests, every value in closed form:
+  - `keeps_far_edge` (new): the plate r 20..500 up to the bound (L²+t²)/2t; the box's long and
+    short edges; the disc r 2.02 and 2.5 (torus, Pappus, 965.536758055394); a hair past the wall
+    (crease trim); rolling past for the plate, box and disc (957.6922389452784); two edges roll
+    past.
+  - `overflow`: four new keep tests: front face, L wall, hole rim (13811.173028388774,
+    torus major 5+√140) and blocked rim (builds the pin's 13704.987689432292).
+  - `rails_off_faces`, `strip_below_resolution` and `band_cut`: each has a keep check beside the
+    rolled-past one.
+  - `scx-offset offset_blends`: a reblend rolls past.
+  - `full_roll_over`: the plate row is 35.150415908381 (was 43.4548) and the box row is
+    5.036811089601 (was 7.7163), both pin-probed.
+  - `law`: [4, 4] is 809.684605844898, the pin's constant round. The pin's law session still
+    rolls past, at 798.253107003565, because the pin keeps only a ConstantRadius solver.
+  - Renamed to `rolling_past_*`, with each now asking RollPast: five in `overflow`, one in
+    `strip_below_resolution` and one in `band_cut`.
+  - `t_blend_replay` follows the pin's renamed tests. The plate (r 20, 50, 90), the disc and
+    `issue_2845_stepped_wall`'s wall alone (r 4.5, 5, 6) now replay as `rolling_past_*` with
+    RollPast, and their keep versions are new cases with the pin's closed forms.
+- Not ported (in coord/test-gaps): the pin's 17616 split-flange tab (no scx body); its
+  hemisphere, hollow-refusal and curved-end tests (the crease trim's, ported elsewhere); a
+  lump check where the region would split the part.
+- Cost (instructions:u per op, taskset, best of 3; scx N=10 less the body-only run, release; pin
+  one op less its body-only run). Plate 100x100x10 r50: main 5.33M (rolled past), tip 27.4M,
+  pin 38.5M. Disc R13x2 rim r2.5: main 7.91M, tip 22.4M, pin 176.8M. Hole rim r12 in 40x40x10:
+  main 6.43M, tip 21.5M, pin 89.4M. The keep builds a different, correct result, and costs 3-5x
+  main's roll-past (one region build and one Boolean difference), still under the pin's. A round
+  not decided pays one section read where it overflows, and nothing otherwise.
+
+retries: none (the pin's roll-past-after-failure retry lives in SolidCraft, not ported).
+slow-downs: the keep cases are 3-5x main's rolled-past cost (a different result), still under
+the pin's; there is no SD row. sampled: none (closed form, exact cylinder or torus). pin-shape:
+none (`set_keep_edges` is a `BlendOptions` field; the tangent-surface roll is replaced by a
+closed-form region). solidcore bugs: none new; the pin's law session with a constant law
+rolls past where its constant round keeps (scx treats both as the constant round).
 ## ph2-foot-seed-3 slice 1 as built (12-15): the pin's mean normal at a pole the limit cannot read
 
 **What.** `scx_nurbs_surface::NurbsSurface::pole_normal_or_mean` is a named fork (Owed 222 `PoleNormalMean`, class pending). The certified limit, `pole_normal` (PT64), answers first in every mode. Where it refuses `HighOrderPole`, the pin's `Surface::evaluate_normal_at_singularity` (p5) answers. That is the normalised sum of 17 unit normals on the iso line a hundredth of the domain off the pole, at `i/17` of the other range, read on the pieces below (`Side::Left`), and the answer is marked sampled (`PoleNormalRead::Mean`, `MEAN_BASIS`). The pin's `is_singularity` direction is `collapse` at the same reach, plus the pin's first test on the partial across the collapsed line (`|S_across|^2 < EFF_ZERO_SQ`, its constant). Where that partial vanishes too (a cone's apex) the pin reads `Both` and refuses `NormalsCancel`, and so does scx. The pin's nearly-zero branch (a ratio test, then a second-derivative test on its non-zero-derivative evaluator) is not ported (partial). A point collapsed both ways or neither way, a vanishing sampled normal or a zero sum also keeps the `HighOrderPole` refusal (the pin errs there). `scx_bodyq::TrimmedFace::sample` takes the fork and carries `FaceSample::normal_owed`. On main it gave no normal at such a pole. `pole_normal` itself is unchanged, so scx-check (certified) and scx-tess keep the limit. Tess's mean-of-triangles fallback is the pin's tess (`a_pole_of_order_four_is_meshed_with_its_triangles_mean_normal_and_named`).
@@ -121268,6 +121330,50 @@ main's refusal is 45 widening S cone first (+9.8%, built at 1.1% of the pin's co
 
 Check lines: sampled: none. retries: none. slow-downs: none (one scan of the stage's coincident pairs per
 lens `lone_lens` reads). pin-shape: none. solidcore bugs: none.
+## arm-end-1 slice 1 as built (12-06): PF4012, PF4003, PF4004, turned arm-end rounds under a wall
+
+Branch area-arm-end-1, on PF3898 (`wall_carried_down`) and PF3983 (the arc's run-on). All three are 24512-family cases the pin builds and scx refused after PF3898's guard. The pin's construction is `F = B - (R \ P)`: R the rounds of the chain, P the walls' foot (the body's slab just above the face, moved down through the band).
+
+- **PF4012** (the arc alone at r 0.8, 0.9, 1; was `Crowded`). The arc's section at J reaches under the cylinder from d = 0.78 in, and no straight round is asked there; `carry_wall_on` looked for one. Now, where the far end's cut is PF3983's touching plane (the round runs on past J out of the part), the run-on is the same turn continued and is taken less the wall's solid with the rest of the region, once the wall's face covers the run-on's angles too (`covers_turn` over the sweep plus the run). No new Boolean: the region was already taken less the solid.
+- **PF4003** (a D-wall: the 42 cylinder running on as its tangent plane from a0; was `NotPlane` from PF3898's guard). Ported the pin's `P`: where the wall's face does not cover the band, `turned_end_wall` keeps the end but marks it `EndWall::on_foot` (`crease_end::Foot`, `crease::turned_foot`: one of the round's faces is a plane square to the axis, and the end face stands above it at the vertex). `crease::carried_foot` builds P as the pin does: the body less everything outside a slab from the face up by 1.5 r, checked upright (the pin's `stands_upright`: every face a plane along or square to the face normal, or a cylinder along it), moved down by 1.25 r (the pin's `DEPTH`, `MARGIN`). Every round of the chain is taken less P (`less_foot`, skipped where the boxes are apart). The cylinder-solid route stays first where the face covers the band (no change there).
+- **PF4004** (a split straight edge under the wall; was `Crowded`). Two causes: the split, where the side wall stays one face, is a vertex of two edges, which `end_cut` refused (now a plain join, cut on the shared section, `CornerKind::Join(Plain)` only); and the wall was carried onto the first straight only. `carry_straight` now carries it piece by piece until a piece's section at its far end is clear of the solid (`EndWall::clear_of`), each piece with the same `moves_off` and `covers_hull` guards. The tilted placement was the same two-edge vertex (its side wall stayed one face; the world placement of [0.2, 0.4] happened to keep edges there).
+
+Pin functions: `wall_carried_down::plan` (foot slab, `down`, DEPTH/MARGIN), `stands_upright` (upright check), `chain_of` (carried on along the chain), ops `round_ending_under_a_wall` / `build` (R \ P). Ledger: those five rows' targets and notes; they stay `partial` (the straight edge picked alone carried on along the arc, and a wall outline turning at the touch point, are still refused).
+
+Results (removed volume; the pin 22ba5d37ce on the same bodies; all Full clean):
+
+| case | main | branch | pin | truth |
+|---|---|---|---|---|
+| arc alone r 0.8 / 0.9 / 1 | Crowded | 0.501657165 / 0.638239247 / 0.791951425 | same | closed form (`arc_alone` with the wall) same to 1e-9 |
+| D-wall a0 68.5, r 1 (arc + straight) | NotPlane | 9.510652280 | 9.510652280 | numeric 9.510587338 (reads +6.5e-5, as on the whole cylinder) |
+| D-wall a0 67, r 1 | NotPlane | 9.515551573 | 9.515551573 | numeric +6.8e-5 |
+| D-wall arc alone r 1, a0 68.5 / 67 | NotPlane | 0.786665711 / 0.791550683 | same | - |
+| D-wall r 0.5, a0 68.5 / 67 / 66 (4 long) | NotPlane / NotPlane / built | 2.404532221 / 2.404791489 / 2.404791734 | TooLarge refused (68.5, 67) | numeric +1.5e-5 |
+| splits [0.2], [0.1, 0.2, 0.35], [1.0], r 1 and 1.5 | Crowded | 9.515955459, 21.231950789 | same | closed form |
+| splits [0.2, 0.4] tilted 3D, r 1 | Crowded | 9.515955459 | (world) same | closed form |
+| rw 41.9 r 0.5 / 1 | RibNeedsGeneral / NotPlane | unchanged | - | - |
+| cylinder 42 r 0.3-1.9, taller walls, rw 42.05-42.3, no wall | built | identical | | |
+
+D-wall r 0.5 is beyond the pin (it refuses `TooLarge`); scx builds it within the numeric truth's own offset.
+
+Tests (`wall_carried_down.rs`): + `a_round_on_the_arc_alone_still_under_the_wall_at_its_end_runs_on_less_the_wall` (PF4012, r 0.8/0.9/1 at the pin and the closed form to 1e-8); + `a_round_under_the_wall_along_a_split_straight_edge_carries_the_wall_on` (PF4004, four splits world + one tilted, r 1 and 1.5 to the closed form 1e-6); `a_round_whose_wall_runs_on_as_a_plane_over_the_band_is_refused` became `..._carries_the_walls_foot` (PF4003: r 1 both picks and the arc alone at the pin's volumes to 1e-8, r 0.5 built under the cylinder's closed form by < 1e-3). `arc_alone` (closed form) now keeps the part under the cylinder past J (no change below r 0.78). Removed on purpose: the D-wall refusal asserts (they proved PF3898's guard refused the D-wall; it now builds at the pin's volume). No pin test to port (the pin's own tests are PF3898's, all already ported or noted).
+
+Costs (instructions:u, op-only = op run less load run, best of 3, one pinned core, release without debug assertions; main 56dd5961eb, pin 22ba5d37ce on the same bodies):
+
+| case | main (refused) | branch | pin |
+|---|---|---|---|
+| arc alone r 0.8 | 10.6M | 1038M | 10354M |
+| arc alone r 1 | 10.0M | 1112M | 10329M |
+| D-wall a0 68.5 r 1, both | 15.2M | 675M | 8285M |
+| D-wall a0 68.5 r 1, arc alone | 8.4M | 778M | 11647M |
+| split [0.2] r 1 | 26.0M | 2017M | 7043M |
+| split [1.0] r 1 | 24.7M | 1711M | 7041M |
+| whole cylinder r 1 (built on main) | 1652M | 1652M | 6985M |
+| rw 41.9 r 1 (refused both) | 25.6M | 18.4M | - |
+
+No slow-down on cases main built (the foot and carry routes are taken only where main refused). Added work where it now builds: the foot route is one slab Boolean and a move for the foot, and one more Boolean per region of the chain (`// perf:` at `less_foot`); split pieces each carry the wall's solid off their region, as the unsplit straight did.
+
+retries: none (the cover check picks the foot route up front). slow-downs: none on built cases. sampled: none (exact). pin-shape: none (the foot is the pin's body slab, built with scx's slab and Boolean helpers). solidcore bugs: none.
 
 ## stitch-gap port slice 4 as built (12-15, area-ph2-stitch-gap-4): the pin's arc and line samplers need no Sample arm
 
@@ -121309,3 +121415,98 @@ pin.
 
 retries: none. slow-downs: the newly meshed wall costs 13.4M over main's refusal (it is meshed instead of
 refused); no other path changes. sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2834 as built (12-15, area-ph2-ssi-solve slice 2): the seeded arm's boundary-iso step
+
+The Sample arm of `CurveSurfaceSeeds` (`nurbs_hits::seeded::Search::seeded`, row PF3756) gave
+any call with a root on a side line of the extent (away from the curve's ends) to the
+certified search, because the pin's boundary-iso step was not ported. It now is, for the
+extent's sides (`Search::along_side`), as `CsiGlobalSolver::local_solve_branch` takes a patch
+side of continuity C0 or less (pin `surface/surface/p9.rs`): the side's iso curve, then the
+pin's `Curve::simple_coincidence_checker` of the curve against it (each end of either curve
+dropped to the other by Newton from its middle, the drops within the tolerance kept in the
+curve's order, and where the first and last span both curves the sampled gap between them at
+the larger degree plus 3 points, `sampled_curve_curve_gap`). A stretch along the side is an
+overlap and the roots it holds are dropped; any other root on the side is read with the
+rest (`read_roots`). A run of roots on a side line that no stretch explains still goes to the
+certified search (the PF1793 and PF2048 readings), so that case keeps main's answer.
+
+Not ported: interior C0 knot sides (the seeded arm never handed those over), the pin's
+iso/curve local solve from the middles (the seeded roots on the side give that point), and the
+pin's pseudo-box tests before each drop (a cost cut only).
+
+Callers: every call of the seeded arm, under `Proofs::Sample` only: `contact::ef` and the
+Boolean's stage 2 (`scx_boolean::sampled`, `intersect_curve_ranged_seeded`), the stepped mitre
+(`intersect_curve_seeded`). Prove and Defer never reach it.
+
+Cost under Sample, instructions:u, one core, one process (main e1d0d47ade vs tip):
+
+| run | main | tip |
+|---|---|---|
+| booleans 3604 G2 swept tool (#6, less the empty run) | 4.886G | 4.584G |
+| F24 (1207 bar top edge, both rows, less the empty run) | 22.039G | 22.029G |
+| booleans corpus | 6667.1G | 6656.6G |
+| booleans pin tests | 12825.2G | 12795.9G |
+| fillets pin tests | 10249.1G | 10245.9G |
+
+On 3604 the 3 calls with a root on a side now stay in the seeded arm (none hands over; a
+side-channel count). Census: the three corpora's count files under Sample are the same as
+main's line for line.
+
+- retries: none. slow-downs: none. sampled: `CurveSurfaceSeeds` (existing site), prove+sample.
+- pin-shape: none (one function on the search; the drops reuse the arm's Newton foot).
+- solidcore bugs: none.
+- Tests: `seeded::tests::a_root_on_a_side_is_read_by_the_sides_iso` (a crossing at the wavy
+  sheet's side and a short stretch along the flat sheet's side, each as the certified search
+  answers it).
+## ph2-tess port slice 4 as built (12-15, PF3773): the edge chord a bound site, the crowded-face relax a decision site
+
+- Built (ruled 12-15): the two display-plan sites of the ph2-tess family become real forks, so
+  `display_plan` reads no mode itself and its `MODE_READERS` entry (site lint L3) is gone.
+  - Edge chord: `Owed::SampledEdgeChord` (202) is class `bound(rerun)` (was `pending`).
+    `edge::samples` forks each NURBS curve at `BoundSite::SampledEdgeChord`: the Prove arm is
+    the enclosure count (`nurbs`), the sampled arm (Defer and Sample) the pin's bisection,
+    moved into `edge::sampled::bisected` under the licence. The stamp's basis
+    (`Basis::Deferred`) rides in `EdgeSamples::basis` (`owed()` reads it), `wire::Leveled`
+    collects the edges and the basis, and the plan carries them in `PlanStats::sampled_edges`
+    and the new `PlanStats::edges_basis` (`edges_owe()` reads it, so no library code names the
+    kind outside the fork). The old `sampled()` and `sampled_edges()` helpers are gone; every
+    caller passes the mode (`Proofs`) where a `Quality` was.
+  - Crowded-face relax: `Owed::RelaxedAngle` (221) is class `decision` (was `pending`).
+    `wire::wire_levels_for` forks at `DecisionSite::RelaxedAngle` with `fork_decision_when`,
+    asked up front only where the spec asks an angle and a meshed face is crowded (the pin's
+    first round, `wire::crowded`), so a plan that relaxes nothing owes nothing. Prove arm: every
+    level 0; sampled arm (Sample only): `wire::sampled::relax_crowded_faces`, the pin's relax as
+    slice 2 built it. The mark (`Basis::Decided`) goes to the new `PlanStats::relaxed_basis`
+    (`relaxed_owe()` reads it). `plan_run` takes one `proofs` for both sites (was `edges` and
+    `relax`).
+  - Defer is unchanged in what it builds (edges sampled, angle kept); Prove is unchanged.
+  - Owed docs: `SampledEdgeChord.md` (Twin
+    `display_plan::a_sampled_plan_names_its_sampled_edges`) and `RelaxedAngle.md` (Twin
+    `sc_b27_display::a_face_crowded_with_holes_gets_a_coarser_angle_and_bounded_work`)
+    rewritten for their classes.
+- Mapping: `solidcore_tess::mesher::edges::bisect_at -> scx_tess::edge::sampled::bisected`
+  (whole, the bound site's sampled arm); `solidcore_tess::mesher::relax_crowded_faces ->
+  scx_tess::wire::sampled::relax_crowded_faces` (whole, the decision site's sampled arm).
+- Tests: `display_plan::a_sampled_plan_names_its_sampled_edges` also asserts the edges' basis
+  (`Deferred{SampledEdgeChord}` under Sample, none under Prove);
+  `sc_b27_display::a_face_crowded_with_holes_gets_a_coarser_angle_and_bounded_work` asserts the
+  decided basis under Sample and that Defer keeps the full angle on the crowded plate with no
+  mark. scx-tess and scx-tess-model: 322 of 322 pass. No pin test applies (the pin has no
+  sites); none removed.
+- Cost: instructions:u (cpu_core), release, one pinned core, best of 3, the 28-section
+  fuselage's display plan at SolidCraft's display tolerance, op only (the loft run
+  subtracted; the loft itself reads 21,564.8M to 21,567.3M across runs, about 4M of noise):
+
+  | mode | main eb838d1afd | this branch | pin (`plan`, slice 3's figure) |
+  |---|---|---|---|
+  | Prove | 99,243.5M, 78,062 tris | 99,246.3M, 78,062 tris (+0.003%, within noise) | |
+  | Defer | 311.2M, 11,510 tris | 307.4M, 11,510 tris | 690.9M, 13,418 tris |
+  | Sample | 311.2M, 11,510 tris | 307.8M, 11,510 tris | |
+
+  The bend length is now worked out for every NURBS edge beside a gridded face, Prove too
+  (only the sampled arm reads it): closed form, a few flops per use; Prove's count above
+  shows no change. The crowded check (`wire::crowded`) is one pass over the face uses,
+  under Sample with an angle only.
+- retries: none. slow-downs: none measured (Prove +0.003%, within the loft's noise); added work: the bend length for every NURBS edge with grids (closed form) and one pass over face uses under Sample. sampled: `edge::samples` (SampledEdgeChord): prove+sample,
+  bound(rerun); `wire::wire_levels_for` (RelaxedAngle): prove+sample, decision. solidcore
+  bugs: none. pin-shape: none.

@@ -233,24 +233,24 @@ fn spine_direction(curve: &Curve, over: Extent1d, tol: f64) -> Option<Vec3> {
 
 /// The edge's section: its frame (x, y in the section; z along a line edge, the circle's
 /// axis turned to y), and how its points map in and out.
-struct Sect {
-    frame: Frame,
-    circle: bool,
+pub(crate) struct Sect {
+    pub(crate) frame: Frame,
+    pub(crate) circle: bool,
 }
 
 impl Sect {
-    fn flat(&self, q: Point3) -> Point2 {
+    pub(crate) fn flat(&self, q: Point3) -> Point2 {
         let o = self.frame.origin();
         let (x, y): (Vec3, Vec3) = (self.frame.x().into(), self.frame.y().into());
         Point2::new((q - o).dot(x), (q - o).dot(y))
     }
 
-    fn lift(&self, p: Point2) -> Point3 {
+    pub(crate) fn lift(&self, p: Point2) -> Point3 {
         let (x, y): (Vec3, Vec3) = (self.frame.x().into(), self.frame.y().into());
         self.frame.origin() + x * p.x + y * p.y
     }
 
-    fn vec(&self, v: Vec3) -> Point2 {
+    pub(crate) fn vec(&self, v: Vec3) -> Point2 {
         let (x, y): (Vec3, Vec3) = (self.frame.x().into(), self.frame.y().into());
         Point2::new(v.dot(x), v.dot(y))
     }
@@ -296,7 +296,7 @@ fn section_reach(p: Point2, f: Point2, q: Point2, c: Point2, r: f64) -> (f64, f6
     (lo, hi)
 }
 
-fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
+pub(crate) fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
     let mut out: Vec<FaceId> = body
         .edge(e)
         .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect());
@@ -304,7 +304,7 @@ fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
     out
 }
 
-fn face_edges(body: &Brep, f: FaceId) -> Vec<EdgeId> {
+pub(crate) fn face_edges(body: &Brep, f: FaceId) -> Vec<EdgeId> {
     let mut out: Vec<EdgeId> = body.face(f).map_or_else(Vec::new, |face| {
         face.uses().map(|u| u.record().edge).collect()
     });
@@ -314,46 +314,46 @@ fn face_edges(body: &Brep, f: FaceId) -> Vec<EdgeId> {
 }
 
 /// The ball's touch: the edge, its faces, the section, the points and the radius.
-struct Touch {
-    edge: EdgeId,
-    kept: FaceId,
-    off: FaceId,
-    onto: FaceId,
+pub(crate) struct Touch {
+    pub(crate) edge: EdgeId,
+    pub(crate) kept: FaceId,
+    pub(crate) off: FaceId,
+    pub(crate) onto: FaceId,
     /// The far edge the ball touches.
-    far: EdgeId,
+    pub(crate) far: EdgeId,
     /// A circle edge's turn: whole for a closed edge, between its end planes through the axis
     /// for an open arc (row `PF2305`); unread for a line edge.
-    turn: Turn,
-    sect: Sect,
-    spine: Curve,
-    over: Extent1d,
+    pub(crate) turn: Turn,
+    pub(crate) sect: Sect,
+    pub(crate) spine: Curve,
+    pub(crate) over: Extent1d,
     /// Line edges: the strip's end faces; an open circle edge: the faces at its end vertices
     /// (row `PF2305`). And a line edge's length along z.
-    ends: Vec<FaceId>,
-    length: f64,
+    pub(crate) ends: Vec<FaceId>,
+    pub(crate) length: f64,
     /// Line edges: the end faces not square to the edge, which cut the strip's region
     /// (module docs: **Ends**), each with its end's place along the edge from the strip's
     /// start (0 or `length`); empty where both are planes square to it.
-    cuts: Vec<(EndCut, f64)>,
+    pub(crate) cuts: Vec<(EndCut, f64)>,
     /// How far the region is swept past each end before the cuts ([`EndCut::reach`]).
-    past: f64,
+    pub(crate) past: f64,
     /// An open circle edge's ends on planes off the axis (row `PF2339`), `[from, to]` of the
     /// turn: each cut and the angle the region is turned past the end before it
     /// ([`ArcEnd::past`]).
-    arc_cuts: [Option<(EndCut, f64)>; 2],
+    pub(crate) arc_cuts: [Option<(EndCut, f64)>; 2],
     /// A circle edge's stretch of the foot's rail proved between its ends (the whole edge's
     /// unless an end cuts the region, then short of each cut end by its angle past, inside
     /// which the plane crosses the section); `None` where nothing is left.
-    arc_foot: Option<Extent1d>,
-    p: Point2,
-    f: Point2,
-    c: Point2,
-    q: Point2,
-    r: f64,
+    pub(crate) arc_foot: Option<Extent1d>,
+    pub(crate) p: Point2,
+    pub(crate) f: Point2,
+    pub(crate) c: Point2,
+    pub(crate) q: Point2,
+    pub(crate) r: f64,
     /// A kept cylinder's axis in the section (row `PF1953`): `P F` is its arc about it, not a
     /// line.
-    kept_centre: Option<Point2>,
-    kept_side: Side,
+    pub(crate) kept_centre: Option<Point2>,
+    pub(crate) kept_side: Side,
 }
 
 /// An end face of a line edge's strip where some end is not a plane square to the edge (the
@@ -361,21 +361,21 @@ struct Touch {
 /// the strip's region is swept past the end and cut by the face's surface `by`, keeping the
 /// strip's own side (module docs: **Ends**).
 #[derive(Clone)]
-struct EndCut {
+pub(crate) struct EndCut {
     /// The end face's surface.
-    by: Surface,
+    pub(crate) by: Surface,
     /// Whether the strip is in front of the surface (the side its normal points to): the
     /// end face's outward normal at the strip's end points against the surface's.
-    front: bool,
+    pub(crate) front: bool,
     /// How far past the end the surface may cross the region: closed in form for a plane and
     /// for a cylinder whose axis is square to the edge and meets its line, else the face's
     /// own extent along the edge ([`Reach::Within`]).
-    reach: Reach,
+    pub(crate) reach: Reach,
 }
 
 /// How [`EndCut::reach`] bounds an end's crossing.
 #[derive(Clone, Copy)]
-enum Reach {
+pub(crate) enum Reach {
     /// A plane, its unit normal: its crossing moves along the edge linearly with a line's
     /// offset.
     Plane(Vec3),
@@ -394,7 +394,7 @@ impl EndCut {
     /// edge at most `w` from it in the section, given as the section's two points `v` off the
     /// edge (3D, square to it) that bound the region; `None` where no such bound exists (a
     /// plane along the edge, a cylinder no wider than `w`: a line could miss it).
-    fn reach(&self, du: Vec3, v: [Vec3; 2]) -> Option<f64> {
+    pub(crate) fn reach(&self, du: Vec3, v: [Vec3; 2]) -> Option<f64> {
         match self.reach {
             // a plane's crossing moves along the edge linearly with the line's offset, so
             // the region's extreme points (P, on the edge, and F, Q) bound it
@@ -418,7 +418,7 @@ impl EndCut {
 /// End face `g` at the strip's end point `at` as a cut (module docs: **Ends**): its surface and
 /// how far its crossing may reach; `None` for a surface the cut does not take (a procedural
 /// one) or a face with no box.
-fn end_cut(body: &Brep, g: FaceId, at: Point3, line: &Line, tol: f64) -> Option<EndCut> {
+pub(crate) fn end_cut(body: &Brep, g: FaceId, at: Point3, line: &Line, tol: f64) -> Option<EndCut> {
     let du: Vec3 = *line.direction().normalized()?;
     let face = body.face(g)?;
     let by = face.surface().clone();
@@ -1100,7 +1100,7 @@ fn gates(
 /// the kept face and touches the far edge, recorded as [`MadeBlend::OnEdge`], not as a roll
 /// between the kept face and a surface tangent to the ball along the edge); with it, the
 /// ball's foot on the kept face, its rail there.
-fn kept_support(body: &Brep, t: &Touch, res: Resolution) -> Option<(Support, Curve)> {
+pub(crate) fn kept_support(body: &Brep, t: &Touch, res: Resolution) -> Option<(Support, Curve)> {
     let s_kept = body.face(t.kept)?.surface().clone();
     let f3 = t.sect.lift(t.f);
     let rail_k = match &t.spine {
@@ -1129,7 +1129,7 @@ fn kept_support(body: &Brep, t: &Touch, res: Resolution) -> Option<(Support, Cur
 
 /// Whether `s` is the round of touch `t`: the torus about the axis through the ball's centre
 /// `C` (circle edge), or the cylinder of radius `r` along the edge through `C` (line edge).
-fn is_round(t: &Touch, s: &Surface, tol: f64) -> Option<ExactRound> {
+pub(crate) fn is_round(t: &Touch, s: &Surface, tol: f64) -> Option<ExactRound> {
     let du: Vec3 = t.sect.frame.z().into();
     match *s {
         Surface::Torus(tor) if t.sect.circle => {
@@ -1406,7 +1406,7 @@ fn region(
 }
 
 /// Touch `t`'s section region `P F (arc) Q`, counter-clockwise; `None` where it is refused.
-fn section_of(t: &Touch, res: Resolution) -> Option<Region> {
+pub(crate) fn section_of(t: &Touch, res: Resolution) -> Option<Region> {
     // the section region P F (arc) Q, counter-clockwise
     let ccw = cross2(sub(t.f, t.p), sub(t.q, t.p)) > 0.0;
     let short = |a: Point2, b: Point2| {
@@ -1474,7 +1474,7 @@ fn section_of(t: &Touch, res: Resolution) -> Option<Region> {
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn cut_strip(
+pub(crate) fn cut_strip(
     section: &Region,
     t: &Touch,
     budget: &mut Budget,

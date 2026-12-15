@@ -139,6 +139,8 @@ pub(crate) fn round(
     // takes by default (PF505).
     let opts = BlendOptions {
         turn: TurnChoice::Mitre,
+        // the tubes roll past a face's far edge, as the pin's session does (row PF3892)
+        edge_overflow: scx_blend::EdgeOverflow::RollPast,
         ..BlendOptions::default()
     };
     let blended =

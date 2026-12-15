@@ -486,6 +486,14 @@ pub enum InsertError {
         /// Why.
         cause: CreaseError,
     },
+    /// A lone round that keeps a face's far edge ([`EdgeOverflow::KeepEdges`](crate::EdgeOverflow),
+    /// row `PF3892`) did not finish: its region was not made or its Boolean did not.
+    KeptEdge {
+        /// The chain whose round it was.
+        chain: usize,
+        /// Why.
+        cause: CreaseError,
+    },
     /// Keeping a feature that stands in a round's band (row `PT202`, the pin's
     /// `keep_features_in_bands`) did not finish: its faces were not deleted, its column was not
     /// made, a Boolean did not finish, or its column reaches another round.
@@ -1050,7 +1058,7 @@ impl InsertError {
             Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.kind(),
             Self::BandCrossings { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
-            Self::Crease { cause, .. } => cause.kind(),
+            Self::Crease { cause, .. } | Self::KeptEdge { cause, .. } => cause.kind(),
             Self::Kept { cause, .. } => cause.kind(),
             Self::SplitBack { cause, .. } => cause.kind(),
             Self::Flatten { cause, .. }
@@ -1084,6 +1092,7 @@ impl InsertError {
             Self::Unrolled { .. } => "blend_unrolled",
             Self::Crease { .. } => "blend_crease",
             Self::Kept { .. } => "blend_kept_feature",
+            Self::KeptEdge { .. } => "blend_kept_edge",
             Self::SplitBack { .. } => "blend_split_back",
             Self::Flatten { .. } => "blend_flatten",
             Self::Fans { .. } => "blend_fans",
@@ -1317,6 +1326,12 @@ impl fmt::Display for InsertError {
             Self::Geom { chain, cause } => write!(f, "chain {chain}'s faces: {cause}"),
             Self::Crease { chain, cause } => {
                 write!(f, "chain {chain}'s crease trim: {cause} (row BL36c)")
+            }
+            Self::KeptEdge { chain, cause } => {
+                write!(
+                    f,
+                    "chain {chain}'s round keeping an edge: {cause} (row PF3892)"
+                )
             }
             Self::Kept { cause, .. } => {
                 write!(
@@ -1611,6 +1626,21 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // only a request of one edge keeps a face's far edge (row PF3892, the pin's
+    // `blend_session`: `edges.len() == 1`); every pass and part of a larger one rolls past
+    let mut edges: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let rolled;
+    let opts = if edges.len() > 1 && opts.edge_overflow != crate::EdgeOverflow::RollPast {
+        rolled = BlendOptions {
+            edge_overflow: crate::EdgeOverflow::RollPast,
+            ..opts.clone()
+        };
+        &rolled
+    } else {
+        opts
+    };
     blend_given(body, asks, opts, cx)
         .map_err(|refused| fit_named_if_built(body, asks, opts, refused, cx))
 }
@@ -6591,7 +6621,11 @@ fn blend_metered(
     // edge, cutting it in pieces, refused naming the size that keeps it whole (row `PF1258`,
     // the pin's `refuse_blends_cutting_the_part`, #21937): after the trace, as the pin's
     // comes in `create_fillet_brep` after its trace and corners refuse
-    if let Some(refused) = crate::band_cut::cuts_the_part(body, asks, cx)? {
+    // (a lone round keeping a face's far edge, row PF3892, is not read here: the pin's check
+    // reads the kept round's rails, which stay on the face)
+    if crate::outline::decided(body, &plan, asks, opts, budget, cx.stop)?.is_none()
+        && let Some(refused) = crate::band_cut::cuts_the_part(body, asks, cx)?
+    {
         return Err(refused);
     }
     // the rounds wider than their faces go first, the others round what they leave (row
@@ -8978,6 +9012,12 @@ fn once(
         .any(|o| matches!(o, Overflow::Off { .. }))
         && let Some(made) = crate::on_edge::roll(body, plan, asks, budget, cx)?
     {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
+    // a lone convex round wider than a face beside it keeps that face's far edge (row
+    // PF3892, the pin's `EdgeOverflow::KeepEdges`): the ball touches the edge, built whole
+    if let Some(made) = crate::outline::keep(body, plan, asks, opts, budget, cx)? {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
