@@ -14,12 +14,13 @@
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, sampled_warnings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_make::{Path, PathFrame, Piece, Shape, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -157,16 +158,26 @@ fn swept(pieces: &[Piece], doc: Document) -> Brep {
 
 /// [`swept`] with a disc of radius `r`.
 fn swept_disc(pieces: &[Piece], doc: Document, r: f64) -> Brep {
+    swept_under(pieces, doc, r, Proofs::Prove)
+}
+
+/// [`swept_disc`] under `proofs`.
+fn swept_under(pieces: &[Piece], doc: Document, r: f64, proofs: Proofs) -> Brep {
     let t = pieces[0].tangents().unwrap().0.as_vec();
     let start = ends(&pieces[0]).0;
     let frame = Frame::new(start, t, Vec3::new(0.0, 1.0, 0.0).cross(t)).unwrap();
     let path = Path::new(pieces, doc.resolution()).unwrap();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
     sweep(
         &full_disc(doc, r),
         &frame,
         &path,
         &PathFrame::Shaped(Shape::PLAIN),
-        &mut PlainCx::new().cx(&doc),
+        &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
     )
     .unwrap_or_else(|e| panic!("{e:?}"))
     .body
@@ -276,6 +287,28 @@ fn a_smaller_full_disc_round_a_tight_stadium_sweeps_from_each_pieces_end() {
         assert!(
             (v - want).abs() <= 1e-9 * want,
             "{name}: volume {v} want {want}"
+        );
+    }
+}
+
+/// Row PF3663: under `Proofs::Sample` the last union's spindle wall, tangent to the next
+/// stretch's cylinder along that face's rim at `v = 0`, is traced as the pin traces it, a foot
+/// within the pin's margin past the rim read as on the face (`Owed::TraceMargin`), and the rim
+/// is one curve where the certified reading gave thousands of pieces. Both discs build Full
+/// clean at the closed form, the pin's volumes, and the body is marked sampled.
+#[test]
+fn a_full_disc_round_a_tight_stadium_sweeps_under_sample() {
+    let doc = Document::default();
+    for (r, want) in [(R, STADIUM), (2.5, stadium_volume(2.5))] {
+        let body = swept_under(&stadium(), doc, r, Proofs::Sample);
+        let v = clean_volume(&body, doc);
+        assert!(
+            (v - want).abs() <= 1e-9 * want,
+            "r {r}: volume {v} want {want}"
+        );
+        assert!(
+            !sampled_warnings(&body).is_empty(),
+            "r {r}: not marked sampled"
         );
     }
 }

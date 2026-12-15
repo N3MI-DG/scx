@@ -1895,6 +1895,19 @@ struct Out<'a> {
     /// How the march proves a run's spans ([`proved`]): the decision site
     /// `DecisionSite::MarchCert`'s rule (row PF3302).
     rule: Rule,
+    /// Whether a foot past the field side's extent was read inside by the pin's margin
+    /// ([`trace_margin`], the sampled arm only): the answer owes `Owed::TraceMargin`.
+    margined: std::sync::OnceLock<()>,
+}
+
+/// The margin of `at` inside `e`, as the pin's `PatchSide::margin` measures it: the least
+/// distance to a side of the extent, each over the extent's width that way; below 0 past it.
+fn trace_margin(at: Point2, e: &Extent2d) -> f64 {
+    let (su, sv) = (e.x_max() - e.x_min(), e.y_max() - e.y_min());
+    ((at.x - e.x_min()) / su)
+        .min((e.x_max() - at.x) / su)
+        .min((at.y - e.y_min()) / sv)
+        .min((e.y_max() - at.y) / sv)
 }
 
 impl Out<'_> {
@@ -1918,7 +1931,25 @@ impl Out<'_> {
         // implicit form goes on past the face's end, and so do the curves traced against it,
         // a valley floor's (PF1280) and a crossing's (PF1818) alike. The pin's inversion runs
         // on past the domain and its margin clips them there (`trace2d::point_at`).
-        let found = matches!(inv, Inversion::Inside(_)) && !past_apex(self.fs, p, self.bar);
+        // Under the march's sampled arm, a foot just past an analytic field side's extent
+        // is on the face as the pin reads it (`trace2d::Emit::point_at`): its margin in the
+        // extent, as a share of the extent's width, is at least -1e-12. A rim the curve runs
+        // along at rounding distance is then not crossed and re-entered at every vertex
+        // whose foot wobbles across it (row PF3663, the stadium's spindle wall along a
+        // cylinder's rim). The answer owes `Owed::TraceMargin`; the certified rule reads
+        // only an inside foot as inside.
+        let found = match &inv {
+            Inversion::Inside(_) => true,
+            Inversion::Outside(f) => {
+                let taken = self.rule.samples()
+                    && !matches!(self.fs, Surface::Nurbs(_))
+                    && trace_margin(f.at, self.fe) >= -1e-12;
+                if taken {
+                    self.margined.get_or_init(|| ());
+                }
+                taken
+            }
+        } && !past_apex(self.fs, p, self.bar);
         let foot = inv.into_foot();
         let q = clamp_to(foot.at, self.fe);
         let past = if found {
@@ -5214,6 +5245,7 @@ pub(super) fn traced(
         bar,
         floor,
         rule,
+        margined: std::sync::OnceLock::new(),
     };
     let found = match touches(&out, &near, &arcs, tol, budget, stop) {
         Ok(t) => t,
@@ -5546,6 +5578,13 @@ pub(super) fn traced(
             if nside == 0 { o } else { o.turned() }
         })
         .collect();
+    if out.margined.get().is_some() {
+        traced.owed = Some(
+            traced
+                .owed
+                .map_or(Owed::TraceMargin, |o| o.min(Owed::TraceMargin)),
+        );
+    }
     Ok(traced)
 }
 

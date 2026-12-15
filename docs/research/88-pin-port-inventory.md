@@ -123404,3 +123404,70 @@ retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape:
 - For SolidCraft (swap-time): show a warning per `PlanStats::over_chord` entry, "face N drawn
   past the chord: sag S (lattice thinned to K, refinement capped)", and `over_chord_owe()` as the
   plan's owed mark, as the pin's `over_tolerance` was shown.
+
+## PF3663 stadium-perf-1 as built (12-15, area-stadium-trace-margin): the pin's trace margin as the march's sampled arm
+
+**Cause.** A full disc swept round the tight stadium (end radius 2, disc r 3 or 2.5) cost 9.8x
+to 14.6x the pin's op. Most of the extra came from its last union. There the right end's spindle
+wall (a NURBS net) is tangent to the upper stretch's cylinder along that face's rim at `v = 0`.
+The face's outward-rounded uv box ends only `2e-300` below 0, because the rounding at zero is
+absolute. The field path's points along the rim invert to feet a rounding (about `1e-15`) either
+side of it, so `field::Out::place` read each wobble as leaving the face. The certified reading
+gives 3586 branches (r 2.5: 5923), each cut at the rim, and the stage's later passes pay for
+every one.
+
+**Pin route.** The pin's trace keeps a point whose foot has a margin of at least `-1e-12` inside
+the other patch's domain, measured each way over the domain's width
+(`trace2d::Emit::point_at` with `PatchSide::margin`; the sweep's test in `Emit::emit`, and
+`contact_at` and `crossing`). A foot a rounding past the rim stays on the face, and the rim is one
+curve.
+
+**Port** (`scx-ssi` `general::field::Out::place`, `trace_margin`). The pin's test is ported as
+the march's sampled arm (`DecisionSite::MarchCert` under `Proofs::Sample`, `Rule::samples`). On an
+analytic field side, a foot the inversion puts outside the extent is inside when its
+`trace_margin` is at least `-1e-12`. A cone's other nappe is still excluded (`past_apex`). The
+answer owes the new kind `Owed::TraceMargin` (code 230, `pending`, recorded the way
+`InteriorStart` is: the least debt of the answer takes the one slot). Under `Proofs::Prove` and
+`Proofs::Defer` only a foot inside the extent is inside, as on main. A NURBS field side keeps
+`past_end` in every mode, because a foot past a NURBS side clamps to its domain. That is a
+narrower scope than the pin's, whose margin applies to every side kind. The slice 1 rounding
+rule (`15d0c169d`) is dropped: it read past the face under Prove too, and it failed CI on the
+weld corners, `rod_into_thread` and the 23492 rig.
+
+**Costs** (instructions:u, op only, load subtracted, best of 3, one pinned core; scx release
+with debug assertions off, the pin's release probe; same host, main `2c8e074d6`). Sample is
+SolidCraft's default:
+
+| case | main, Prove | main, Sample | port, Sample | pin |
+| --- | --- | --- | --- | --- |
+| r 3, f0 | 38.64G | 38.44G | 17.61G | 3.95G |
+| r 3, fmid | 39.84G | 39.61G | 20.61G | 4.55G |
+| r 2.5, f0 | 58.85G | 58.60G | 21.07G | 4.03G |
+| r 2.5, fmid | 61.38G | 61.19G | 23.20G | 4.56G |
+
+Under Prove the port costs what main does. Under Sample it is 2.2x to 2.8x cheaper than main, and
+still 4.5x to 5.2x the pin; slice 2 (`proved_apart`, `rim_stretch`/`rims_on`, `unsmooth_corners`)
+goes after the rest. The volumes are the pin's (r 3 866.7507849000611, r 2.5
+620.2973730119825), Full clean.
+
+**Checks.** Under both Prove and Sample: the weld corners (34, including the two leaning-wall
+cases slice 1 broke; under Sample both build, as the pin builds them at 570.2729244451558),
+`rod_into_thread` and `sweep_stadium` pass. The pin builds both weld cases. On main `71603c7`,
+Sample with the margin refused them at the loose-branch refit; main `2c8e074d6` builds them.
+
+**Tests.** Added:
+- `scx-ssi` `general::field::tests::a_foot_past_the_extent_within_the_pin_s_margin_is_inside_under_the_sampled_arm_only`:
+  a foot `1e-12` past a plane's extent is inside, and owed, under the sampled rule only; a foot
+  `1e-9` past is outside under both.
+- `scx-make` `sweep_stadium::a_full_disc_round_a_tight_stadium_sweeps_under_sample`: both discs
+  under `Proofs::Sample`, Full clean at the closed forms and marked sampled.
+
+Slice 1's `rim_along` test is dropped. The sampled march already answers its pair in one or two
+branches without the margin, and its third placement (`o = (-7.13, 3.3, 0.37)`) stalls under the
+sampled march with or without the margin (`Stalled`, step 0). That stall is a separate sampled-arm
+gap.
+
+- retries: none. slow-downs: none (Prove unchanged; Sample 2.2x to 2.8x faster). sampled:
+  `Owed::TraceMargin` (230), the pin's trace margin, under the MarchCert sampled arm only.
+  pin-shape: none (one predicate in `place`, a flag on `Out`). solidcore bugs: none.
+
