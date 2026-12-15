@@ -793,3 +793,69 @@ fn deferring_the_meridian_fit_moves_no_refusal() {
         );
     }
 }
+
+/// Row PF4546: a generator that is arcs of one circle offsets to the concentric arcs, the net
+/// scaled about the centre with its weights and knots kept (the pin's torus to torus): a
+/// barrel's arc (centre across the axis, one segment) moved in and out, and a ring torus's
+/// outer half (two quarters) moved out. Each point at `v` is the generator's at `v` moved
+/// along its radius by `d`, within the reading's bound.
+#[test]
+fn a_circle_generator_offsets_to_the_concentric_arc() {
+    let (c, z0) = (-10.0, 13.4);
+    let sin = 13.4 / 24.0;
+    let cos = (1.0 - sin * sin).sqrt();
+    let end = c + 24.0 * cos;
+    let barrel = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [end, 0.0, 0.0],
+            [c + 24.0 / cos, 0.0, z0],
+            [end, 0.0, 2.0 * z0],
+        ],
+        Some(vec![1.0, cos, 1.0]),
+    )
+    .unwrap();
+    let ring = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [10.0, 0.0, -2.0],
+            [12.0, 0.0, -2.0],
+            [12.0, 0.0, 0.0],
+            [12.0, 0.0, 2.0],
+            [10.0, 0.0, 2.0],
+        ],
+        Some(vec![1.0, H, 1.0, H, 1.0]),
+    )
+    .unwrap();
+    // (generator, centre, radius, offsets): the barrel's normal points out of its circle.
+    let cases = [
+        (
+            &barrel,
+            Point3::new(c, 0.0, z0),
+            24.0,
+            vec![-5.5, -11.0, 3.0],
+        ),
+        (&ring, Point3::new(10.0, 0.0, 0.0), 2.0, vec![0.5, 1.5]),
+    ];
+    for (g, centre, r, ds) in cases {
+        let s = revolution(g);
+        for d in ds {
+            let off = offset(&s, d).unwrap().unwrap();
+            let m = &off.meridian;
+            assert_eq!(m.degree(), 2, "d {d}: fitted, not the concentric arc");
+            assert_eq!(m.knot_vector(), g.knot_vector());
+            assert_eq!(m.weights(), g.weights());
+            // the reading's gap: rounding of the net's size, far inside any fit's aim
+            assert!(off.bound <= 1e-9 * 40.0, "d {d}: {}", off.bound);
+            for v in samples() {
+                let p = Point3::from_array(g.point_over(v, Approach::Above));
+                let want = centre + (p - centre) * ((r + d) / r);
+                let got = Point3::from_array(m.point_over(v, Approach::Above));
+                assert!(
+                    (got - want).length() <= off.bound + 1e-12,
+                    "d {d} at {v}: {got:?} vs {want:?}"
+                );
+            }
+        }
+    }
+}
