@@ -241,7 +241,8 @@ type Conic = (&'static str, fn(f64) -> Curve, f64, f64);
 /// conic and its copy `gap` off its plane (truth: exactly `gap` everywhere along it) report
 /// the pin's sampled gap, which every sample reads as `gap`, so it holds `gap` to the
 /// rounding; the curved edge owes the proof (deferred), the chord, a pair of lines, owes
-/// nothing, and the body is the one Prove builds. Under Prove nothing is owed.
+/// nothing, and the body is the one Prove builds; under Sample the curved edge's join is the
+/// pin's sampled test (`Owed::JoinMatch`, row PF3766), decided. Under Prove nothing is owed.
 #[test]
 fn a_sampled_stitch_reports_each_conics_gap_and_owes_its_proof() {
     let conics: [Conic; 2] = [
@@ -276,6 +277,10 @@ fn a_sampled_stitch_reports_each_conics_gap_and_owes_its_proof() {
             let what = format!("{kind} {proofs:?}");
             assert_eq!(out.report.joined.len(), 2, "{what}");
             let owed = scx_brep::op::deferred(&out.done.body);
+            let decided = scx_brep::op::decided(&out.done.body);
+            // one curved pair joined: one gap owed
+            let gaps = owed.iter().filter(|&&(_, o)| o == Owed::JoinedGap).count();
+            assert_eq!(gaps, 1, "{what}: {owed:?}");
             for j in &out.report.joined {
                 let g = j.gap.mm();
                 assert!(
@@ -289,8 +294,26 @@ fn a_sampled_stitch_reports_each_conics_gap_and_owes_its_proof() {
                         ..
                     }
                 );
-                let owes = owed.contains(&(scx_brep::Entity::Edge(j.edge), Owed::JoinedGap));
-                assert_eq!(owes, !straight, "{what}: {owed:?}");
+                // the gap is owed on the curved edge, or on an end of it where the edge
+                // records the decision (one owed proof an entity); never on the chord
+                let edge = out.done.body.edge(j.edge).unwrap();
+                let ends = edge.ends().map(scx_brep::Entity::Vertex);
+                let on_edge = owed.contains(&(scx_brep::Entity::Edge(j.edge), Owed::JoinedGap));
+                let on_end = owed
+                    .iter()
+                    .any(|&(at, o)| o == Owed::JoinedGap && ends.contains(&at));
+                if straight {
+                    assert!(!on_edge, "{what}: {owed:?}");
+                } else {
+                    assert!(on_edge || on_end, "{what}: {owed:?}");
+                }
+                // the join itself is sampled only under Sample (a decision)
+                let decided = decided.contains(&(scx_brep::Entity::Edge(j.edge), Owed::JoinMatch));
+                assert_eq!(
+                    decided,
+                    !straight && proofs == Proofs::Sample,
+                    "{what}: {decided:?}"
+                );
             }
             assert_eq!(
                 (
@@ -303,6 +326,49 @@ fn a_sampled_stitch_reports_each_conics_gap_and_owes_its_proof() {
             );
         }
     }
+}
+
+/// The pin's sampled join test keeps a pair apart as Prove does where the gap is past the
+/// allowance: a half circle of radius 1.5 and a skewed parabola on the same ends whose
+/// middle point (0.25, 1.5) and box top meet the circle's, so the pair is tested, but which
+/// leaves the circle by about 0.3 elsewhere (the chords one line). Under Sample the arcs are
+/// not joined, only the chords are, as under Prove, no edge owes a proof, and the body notes
+/// the sampled decision.
+#[test]
+fn a_sampled_stitch_keeps_curves_past_the_allowance_apart() {
+    let circle = Curve::Circle(Circle::new(frame(0.0, true), mm(1.5), Sense::Forward).unwrap());
+    let skew = scx_nurbs::NurbsCurve::new(
+        scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[1.5, 0.0, 0.0], [0.5, 3.0, 0.0], [-1.5, 0.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    let skew = Curve::Nurbs(std::sync::Arc::new(skew));
+    let a = sheet(&circle, 0.0, PI, 0.0, true);
+    let b = sheet(&skew, 0.0, 1.0, 0.0, false);
+    let proved = run(&a, &b);
+    let sampled = run_in(&a, &b, Proofs::Sample);
+    assert_eq!(proved.report.joined.len(), 1, "{:?}", proved.report);
+    assert_eq!(sampled.report.joined, proved.report.joined);
+    // the body's decision is recorded on its first edge (one note, at body level)
+    let decided = scx_brep::op::decided(&sampled.done.body);
+    assert!(
+        !decided.is_empty() && decided.iter().all(|&(_, o)| o == Owed::JoinMatch),
+        "{decided:?}"
+    );
+    assert!(scx_brep::op::decided(&proved.done.body).is_empty());
+    assert!(scx_brep::op::deferred(&sampled.done.body).is_empty());
+    assert!(
+        proved.done.body.noted().is_empty(),
+        "{:?}",
+        proved.done.body.noted()
+    );
+    assert!(
+        !sampled.done.body.noted().is_empty(),
+        "{:?} {:?}",
+        sampled.report,
+        sampled.done.report
+    );
 }
 
 fn quad(d: Vec3) -> Brep {
