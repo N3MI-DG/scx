@@ -13,6 +13,10 @@
 //! and the block's end face below the plate. The pin ends the round on the cliff's end face,
 //! the plane `y = 0` (`finish_nx1_end`'s side of the round's convexity), so the round takes off
 //! the prism of its section over `-8 <= y <= 0`, both ends square.
+//!
+//! The plate's bottom may also be a cylinder about `y` through `(0, 0, 1)` (row `PF4315`), its
+//! centre below, so the step face's wall at `V` is an arc that bulges up into the cap, as the
+//! pin case's 562 mm roof does at that end.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -23,7 +27,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -83,6 +87,59 @@ fn body(lean: f64, mirror: bool) -> Brep {
         ]),
         [0.0, 10.0],
     );
+    with(|cx| boolean(&block, &plate, BooleanOp::Union, cx).unwrap().body)
+}
+
+/// The plate's bottom the arc of [`arc_body`]: its centre in `(z, x)`.
+fn arc_centre(lean: f64, big: f64) -> [f64; 2] {
+    let n = (1.0 + lean * lean).sqrt();
+    [1.0 - big / n, big * lean / n]
+}
+
+/// The plate and block of [`body`], the plate's bottom the cylinder of radius `big` through
+/// `(0, 0, 1)` with slope `lean` there, its axis along `y` below; mirrored in `x = 0` where
+/// `mirror`.
+fn arc_body(lean: f64, big: f64, mirror: bool) -> Brep {
+    let s = if mirror { -1.0 } else { 1.0 };
+    let [zc, xc] = arc_centre(lean, big);
+    let low = |x: f64| zc + (big * big - (x - xc) * (x - xc)).sqrt();
+    let p = |z: f64, x: f64| Point2::new(z, s * x);
+    let (a, b) = (p(low(-10.0), -10.0), p(low(10.0), 10.0));
+    let (c, d) = (p(4.0, 10.0), p(4.0, -10.0));
+    let centre = p(zc, xc);
+    // counter-clockwise in `(z, x)`; the mirror runs the loop back, the arc the same sense
+    let sides = if mirror {
+        vec![
+            Segment::arc(centre, b, a, Sense::Forward),
+            Segment::line(a, d),
+            Segment::line(d, c),
+            Segment::line(c, b),
+        ]
+    } else {
+        vec![
+            Segment::arc(centre, a, b, Sense::Forward),
+            Segment::line(b, c),
+            Segment::line(c, d),
+            Segment::line(d, a),
+        ]
+    };
+    let doc = Document::default();
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let along_y = Frame::new(o, Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let plate = made::extrude(&region, &along_y, Span::new(mm(0.0), mm(10.0)), &doc)
+        .unwrap()
+        .body;
+    let block: Vec<[f64; 2]> = [[1.0, 0.0], [1.0, 5.0], [6.0, 5.0], [6.0, 0.0]]
+        .into_iter()
+        .map(|[z, x]| [z, s * x])
+        .collect();
+    let block: Vec<[f64; 2]> = if mirror {
+        block.into_iter().rev().collect()
+    } else {
+        block
+    };
+    let block = prism(&block, [-8.0, 0.0]);
     with(|cx| boolean(&block, &plate, BooleanOp::Union, cx).unwrap().body)
 }
 
@@ -166,6 +223,41 @@ fn the_round_ends_on_the_cliffs_end_face() {
                 out.edges().count(),
                 out.vertices().count(),
             ];
+            assert_eq!(counts, [15, 35, 22], "{what}");
+        });
+    }
+}
+
+/// The plate's bottom an arc (row `PF4315`): the step face's wall at the round's end is an
+/// arc of the plate's cylinder, which bulges into the cap above its chord. The pin's
+/// `find_step_wall_crossing` takes the wall whatever its curve; the cap is proved by its parts
+/// either side of the arc, so the round ends on the cliff's end face as for a plane bottom,
+/// taking off its section over the block's length, and the result passes the whole check.
+#[test]
+fn the_round_ends_on_the_cliffs_end_face_under_an_arc() {
+    // the pin's case's roof: slope 0.054 and radius 562 at its end; and a tighter arc
+    let cases = [(0.054, 562.0, 0.5), (0.2, 50.0, 0.5), (0.2, 50.0, 1.0)];
+    for ((lean, big, r), mirror) in cases.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+        let b = arc_body(lean, big, mirror);
+        let what = format!("lean {lean}, radius {big}, r {r}, mirror {mirror}");
+        with(|cx| {
+            let out = blend(&b, &round(&b, r), cx)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .done
+                .body;
+            let want = vol(&b) - 8.0 * r * r * (1.0 - core::f64::consts::FRAC_PI_4);
+            let got = vol(&out);
+            assert!((got - want).abs() < 1e-9 * want, "{what}: {got} for {want}");
+            let report = scx_check::check(&out, cx, Scope::Import).unwrap();
+            assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
+            scx_check::contract(&out, cx, Contacts::Refused).unwrap();
+            let counts = [
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count(),
+            ];
+            // the plane bottom's topology: the plate's bottom edge runs on whole through the
+            // old vertex, now inside the end face
             assert_eq!(counts, [15, 35, 22], "{what}");
         });
     }
