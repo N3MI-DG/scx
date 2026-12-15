@@ -50,6 +50,7 @@ mod regions;
 mod revolved;
 mod round;
 mod round_end;
+mod sampled;
 mod seams;
 mod sheets;
 mod shell;

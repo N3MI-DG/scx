@@ -270,10 +270,12 @@ fn a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_full_c
 /// The same tube in every proof mode (rows `PF3509`, `PF3098`): the two pcurve gaps at their
 /// own proved bound are decided by the certified search and the use's record alike, so no mode
 /// samples them; before `PF3098` Prove and Defer left them undecided and Sample decided them by
-/// the pin's sampled edge/face gap, owing `EdgeFaceGap`.
+/// the pin's sampled edge/face gap, owing `EdgeFaceGap`. Since row `PF4440` Sample reads each
+/// fitted use first by the pin's trim samples (its `sampled_trim_gap`), as the pin does, so it
+/// owes `PcurveTrimSampled` on the uses it so cleared, and nothing else.
 #[test]
 fn a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_sampled_full_check() {
-    use scx_num::cert::Proofs;
+    use scx_num::cert::{Owed, Proofs};
     let b = solid(
         include_str!("data/tube_fitted_edge_seam_vertex.step"),
         "tube",
@@ -288,10 +290,14 @@ fn a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_sample
             r.is_clean() && r.class == Class::Solid,
             "tube {proofs:?}: {r:?}"
         );
-        assert!(
-            r.undecided.is_empty() && r.unchecked.is_empty(),
-            "tube {proofs:?}: {r:?}"
-        );
+        let owed_ok = if proofs == Proofs::Sample {
+            r.unchecked
+                .iter()
+                .all(|&(_, o)| o == Owed::PcurveTrimSampled)
+        } else {
+            r.unchecked.is_empty()
+        };
+        assert!(r.undecided.is_empty() && owed_ok, "tube {proofs:?}: {r:?}");
     }
 }
 
