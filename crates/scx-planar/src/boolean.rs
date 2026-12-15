@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use scx_algo::box_tree::BoxTree;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -2316,18 +2317,34 @@ fn one_circle(a: Geo, b: Geo, zone: f64) -> bool {
 }
 
 /// Whether the line piece `pb`, from the end of the line piece `pa`, continues it as one line
-/// at `zone`: it runs the same way and its far end lies within `zone` of `pa`'s line. The
-/// region boolean then traces the two kept pieces, where nothing else meets their shared
-/// vertex, as one segment from `pa`'s start to `pb`'s end, moving that vertex by up to its
-/// distance from that segment (PF4409: a caller that records what it removes asks this
-/// before the cut).
+/// at `zone`, as the pin's planar boolean joins two straight edges at a vertex nothing else
+/// meets (`remove_topological`: `is_topological_vertex`, then `prepare_vertex_join`): the
+/// two run the same way to within the parallel angle (`SM_ANG_TOL_DEG`,
+/// [`PARALLEL_ANGLE_RAD`]), and the shorter's far end lies within `zone` of the longer's line
+/// (the surviving edge's line extended over the deleted, shorter one, its far vertex within
+/// the edges' tolerance of it). The pin's other join, the two lines' copies made one B-spline
+/// whose knot at the vertex is removed at a thousandth of that tolerance, adds nothing for
+/// lines: the vertex is at least half as far from the joined chord as the shorter's far end is
+/// from the longer's line. Two lines it does not join keep their vertex, as the pin keeps the
+/// B-spline's two spans. The region boolean then traces the two kept pieces, where nothing
+/// else meets their shared vertex, as one segment from `pa`'s start to `pb`'s end, moving
+/// that vertex by up to the zone (PF4409: a caller that records what it removes asks this
+/// before the cut; PF4453).
 pub fn line_continues(pa: (Point2, Point2), pb: (Point2, Point2), zone: f64) -> bool {
-    // pb continues pa: all three points on one line, the same way.
     let (dx, dy) = (pa.1.x - pa.0.x, pa.1.y - pa.0.y);
     let (ex, ey) = (pb.1.x - pb.0.x, pb.1.y - pb.0.y);
-    let n = (dx * dx + dy * dy).sqrt();
-    let off = |p: Point2| ((p.x - pa.0.x) * dy - (p.y - pa.0.y) * dx).abs() / n;
-    dx * ex + dy * ey > 0.0 && off(pb.1) <= zone
+    let (la, lb) = (fmath::hypot(dx, dy), fmath::hypot(ex, ey));
+    // the turn between their directions, within the pin's angle and running the same way
+    let cross = dx * ey - dy * ex;
+    let dot = dx * ex + dy * ey;
+    let same_way = dot > 0.0 && cross.abs() <= fmath::tan(PARALLEL_ANGLE_RAD) * dot;
+    // the shorter's far end from the longer's line (the pin deletes the shorter edge)
+    let off = if lb < la {
+        (cross / la).abs()
+    } else {
+        (cross / lb).abs()
+    };
+    same_way && off <= zone
 }
 
 fn same_curve(a: Geo, b: Geo, pa: (Point2, Point2), pb: (Point2, Point2), zone: f64) -> bool {
