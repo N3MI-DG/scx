@@ -556,6 +556,10 @@ impl Truth {
 
     /// The truth [`increase_bound`] gives, its base the named body's volume measured
     /// here from the case's records.
+    #[expect(
+        clippy::panic,
+        reason = "a test helper: a case that does not open or measure fails the test"
+    )]
     fn increase(e: &Json, recs: &serde_json::Map<String, Json>) -> Option<Truth> {
         let (over, upper) = increase_bound(e).unwrap_or_else(|why| panic!("{why}"))?;
         let record = recs

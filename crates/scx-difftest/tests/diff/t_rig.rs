@@ -341,6 +341,10 @@ type Lines = Vec<(String, String)>;
 /// without it nothing is checked and no line says `check-fails`). A call, or a result's
 /// check, taking 10 s or more is named on stderr.
 #[allow(clippy::disallowed_types)] // the slow-call lines read the wall clock; no landing depends on them
+#[expect(
+    clippy::panic,
+    reason = "a test helper: a case with a malformed increase truth fails the test"
+)]
 fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
     let case: Json = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let recs = records(path.parent().unwrap(), &case);
