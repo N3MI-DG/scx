@@ -830,41 +830,7 @@ impl Reader<'_> {
         boundary: &mut Option<Vec<[u32; 2]>>,
     ) -> Option<Read> {
         let [t0, t1, t2] = t;
-        let mut c = corners(s, t)?;
-        if self.rims {
-            let on = boundary.get_or_insert_with(|| boundary_sides(s));
-            for (r, (p, q)) in c.rim.iter_mut().zip([(t0, t1), (t1, t2), (t2, t0)]) {
-                *r = on.binary_search(&[p.min(q), p.max(q)]).is_ok();
-            }
-        }
-        // A boundary point has its mesh index from the start; an inner one is the surface's
-        // point at its `uv` ([`Points::mesh`]).
-        let held = t.map(|k| s.mesh.get(k as usize).copied().flatten().is_some());
-        let mut on = None;
-        if held.iter().any(|&h| h) {
-            let mut at = c.at;
-            for ((p, k), h) in at.iter_mut().zip(t).zip(held) {
-                if h {
-                    *p = s.surface_point(k as usize, self.surface).unwrap_or(*p);
-                }
-            }
-            on = Some(at);
-        }
-        // A sampled bound reads the bend from the surface's points and shows the edge points'
-        // gaps itself ([`crate::sampled::sag`]); a proved one bounds the surface's distance
-        // from the triangle through the surface's points, so the mesh, whose boundary corners
-        // are the edge points, lies within that bound plus the farthest corner's gap (PF4016):
-        // the most the shown mesh is off the surface, as under the sampled bound.
-        let edge = if self.rims {
-            c.on = on;
-            0.0
-        } else {
-            on.map_or(0.0, |on| {
-                c.at.iter()
-                    .zip(on)
-                    .fold(0.0, |m: f64, (a, o)| m.max(a.distance(o)))
-            })
-        };
+        let (c, edge) = self.corners_of(s, t, boundary)?;
         // A triangle whose sides are all within the resolution is a point to the body: it
         // lies within its longest side of its corners, which are on the surface, and its normal
         // says nothing (slivers where edges meet closer than the zone).
@@ -906,6 +872,55 @@ impl Reader<'_> {
                 })
             }
         }
+    }
+
+    /// Triangle `t`'s corners as its bound reads them (their boundary sides marked, the
+    /// surface's points at the boundary corners), and the farthest a boundary corner's edge
+    /// point lies off the surface where the bound does not read it itself. `None` for an index
+    /// out of range.
+    fn corners_of(
+        &self,
+        s: &Points,
+        t: [u32; 3],
+        boundary: &mut Option<Vec<[u32; 2]>>,
+    ) -> Option<(Corners, f64)> {
+        let [t0, t1, t2] = t;
+        let mut c = corners(s, t)?;
+        if self.rims {
+            let on = boundary.get_or_insert_with(|| boundary_sides(s));
+            for (r, (p, q)) in c.rim.iter_mut().zip([(t0, t1), (t1, t2), (t2, t0)]) {
+                *r = on.binary_search(&[p.min(q), p.max(q)]).is_ok();
+            }
+        }
+        // A boundary point has its mesh index from the start; an inner one is the surface's
+        // point at its `uv` ([`Points::mesh`]).
+        let held = t.map(|k| s.mesh.get(k as usize).copied().flatten().is_some());
+        let mut on = None;
+        if held.iter().any(|&h| h) {
+            let mut at = c.at;
+            for ((p, k), h) in at.iter_mut().zip(t).zip(held) {
+                if h {
+                    *p = s.surface_point(k as usize, self.surface).unwrap_or(*p);
+                }
+            }
+            on = Some(at);
+        }
+        // A sampled bound reads the bend from the surface's points and shows the edge points'
+        // gaps itself ([`crate::sampled::sag`]); a proved one bounds the surface's distance
+        // from the triangle through the surface's points, so the mesh, whose boundary corners
+        // are the edge points, lies within that bound plus the farthest corner's gap (PF4016):
+        // the most the shown mesh is off the surface, as under the sampled bound.
+        let edge = if self.rims {
+            c.on = on;
+            0.0
+        } else {
+            on.map_or(0.0, |on| {
+                c.at.iter()
+                    .zip(on)
+                    .fold(0.0, |m: f64, (a, o)| m.max(a.distance(o)))
+            })
+        };
+        Some((c, edge))
     }
 }
 
@@ -1364,6 +1379,8 @@ pub(crate) struct Points {
     pub(crate) searched: Vec<crate::FaceIndex>,
     /// What limited the face's shaping, each once, in the order met ([`crate::ShapeLimit`]).
     pub(crate) limits: Vec<crate::ShapeLimit>,
+    /// Where the face [`refine`] last meshed was under a cap ([`Capping`]): how it ended.
+    pub(crate) over: Option<Over>,
     /// The pole points of the face [`refine`] last meshed whose net refused its limit normal,
     /// each with the `uv` of its corners there and the net's reason (the pin's
     /// `averaged_poles`).
@@ -1621,6 +1638,7 @@ impl Points {
         self.creases.clear();
         self.sided = false;
         self.unshaped = None;
+        self.over = None;
         self.limits.clear();
         self.averaged.clear();
         self.strips.clear();
@@ -1933,6 +1951,7 @@ pub(crate) fn curved_face(
         false,
         rules.zone,
         fallback,
+        None,
         budget,
         stop,
     )
@@ -2188,6 +2207,29 @@ fn turned([a, b, c]: [u32; 3]) -> (u32, u32, u32) {
     }
 }
 
+/// A cap on [`refine`]'s points (the thinned grid's bound site,
+/// [`Owed::ThinnedGrid`](scx_num::cert::Owed::ThinnedGrid), row PF4324): it adds at most
+/// `most` points to the face, in at most [`ROUNDS`] rounds, and then keeps the face's last
+/// triangulation, a triangle past the chord included, instead of refusing it; each triangle
+/// left failing is then read by `measure` for the sag the face shows.
+pub(crate) struct Capping<'a> {
+    pub(crate) most: usize,
+    pub(crate) measure: &'a dyn Fn(&Corners) -> Option<f64>,
+}
+
+/// How a face [`refine`] meshed under a [`Capping`] ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Over {
+    /// The most its triangles were read off the surface, those left failing included.
+    pub(crate) sag: f64,
+    /// The cap ended its rounds with a triangle still failing.
+    pub(crate) capped: bool,
+    /// The triangles left failing whose sag could not be read.
+    pub(crate) unmeasured: usize,
+    /// The mark of the bound site that capped it.
+    pub(crate) basis: Option<scx_num::cert::Basis>,
+}
+
 /// A face's triangulation kept from round to round of [`refine`] while a round only adds its
 /// centroids (row PF2823) or halves crease sides (PF2902): the triangulation itself, the
 /// triangles read so far that passed with their readings, and the points placed.
@@ -2222,6 +2264,7 @@ pub(crate) fn refine(
     rims: bool,
     zone: f64,
     fallback: Option<&dyn Fn(&mut Points)>,
+    cap: Option<&Capping<'_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), TessError> {
@@ -2324,8 +2367,15 @@ pub(crate) fn refine(
     // over once per mend (PF4069: 190G instructions for a corner-patched body at 0.00074, 89G
     // kept).
     let mut kept = Kept::default();
+    // Under a cap ([`Capping`], the thinned grid's bound site): the points the face had before
+    // any was added, the triangles of the last round read that failed, and whether the cap
+    // ended the rounds.
+    let seeds = s.uv.len();
+    let mut failing: Vec<[u32; 3]> = Vec::new();
+    let mut capped;
     'mesh: loop {
         live = None;
+        capped = false;
         loop {
             stop.check()?;
             s.keep_surface_points();
@@ -2365,6 +2415,7 @@ pub(crate) fn refine(
             let mut added = Vec::new();
             worst = 0.0;
             leaning.clear();
+            failing.clear();
             tris.retain(|t| !pole_pair(s, *t));
             tris.extend_from_slice(&s.fans);
             for t in &tris {
@@ -2395,6 +2446,9 @@ pub(crate) fn refine(
                     }
                     Read::Cut(k) => cuts.extend(k),
                     Read::Fails => {
+                        if cap.is_some() {
+                            failing.push(*t);
+                        }
                         let c = corners(s, *t).ok_or_else(lost)?;
                         // A triangle folded over a crease's side that stands on a chord
                         // sagging more than its third corner is from the chord: its centroid
@@ -2433,6 +2487,19 @@ pub(crate) fn refine(
                 s.splits
                     .extend(cuts.drain(..).map(|ends| Split { ends, at: 0.5 }));
                 break 'mesh;
+            }
+            // Under a cap ([`Capping`]), past its points or rounds no point is added and no side
+            // halved: the face is kept as it is (the pin's `mesher::sag::refine`, which stops at
+            // `MAX_REFINE` with a triangle still over; the rounds' end too, as the pin's
+            // refinement, which has none, would go on), its chords along an edge still split
+            // apart, as the edge's other face asks.
+            let room = cap.map(|c| c.most.saturating_sub(s.uv.len().saturating_sub(seeds)));
+            if room == Some(0) || (room.is_some() && round >= ROUNDS) {
+                capped = true;
+            }
+            if capped {
+                halve.clear();
+                added.clear();
             }
             if !halve.is_empty() {
                 halve.sort_unstable();
@@ -2485,7 +2552,7 @@ pub(crate) fn refine(
                 }
                 live = None;
                 round += 1;
-                if round > ROUNDS {
+                if round > ROUNDS && !capped {
                     return Err(defect(TessDefect::Refinement {
                         face: face_index(id),
                     }));
@@ -2499,6 +2566,10 @@ pub(crate) fn refine(
                 live = None;
                 round += 1;
                 continue;
+            }
+            // Under a cap, at most its points are added.
+            if let Some(room) = room {
+                added.truncate(room);
             }
             round += 1;
             if round > ROUNDS {
@@ -2606,6 +2677,31 @@ pub(crate) fn refine(
 
     if let Some(min) = s.shape {
         unshaped(s, &tris, min, zone).ok_or_else(lost)?;
+    }
+    // A capped face's sag shown is the most measured over its triangles, those left failing
+    // included (the pin's `mesher::sag::worst`), each read once more.
+    if let Some(c) = cap {
+        // perf: one more sag reading of each triangle left failing, only on a capped face.
+        let mut unmeasured = 0;
+        let capped = capped && !failing.is_empty();
+        if capped {
+            let mut boundary = None;
+            for t in &failing {
+                match reader
+                    .corners_of(s, *t, &mut boundary)
+                    .and_then(|(k, edge)| Some((c.measure)(&k)? + edge))
+                {
+                    Some(sag) => worst = worst.max(sag),
+                    None => unmeasured += 1,
+                }
+            }
+        }
+        s.over = Some(Over {
+            sag: worst,
+            capped,
+            unmeasured,
+            basis: None,
+        });
     }
     let flip = crate::face::flipped(face);
     // The points before are the boundary's, those from here on the face's own.

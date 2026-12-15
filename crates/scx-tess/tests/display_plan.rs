@@ -530,7 +530,9 @@ fn a_thin_ramps_rims_are_meshed_once_under_sampled_faces() {
 /// PF4207: SolidCraft's mesh export at its three qualities (a chord of 2e-4, 5e-5 and 1e-5 of
 /// the body's size, at least 1 µm, no turning bound, shaped to [`MESH_MIN_ANGLE`]) through
 /// the sampled display plan, on a cylinder 40 across and 10 high: each finer quality lays more
-/// triangles than the last, and none more than the proved mesh lays at the same spec. The
+/// triangles than the last, and no more than a tenth more than the proved mesh lays at the same
+/// spec (the pin's edge sampling, PF4335, bisects each rim to a power of two: 3750 / 13214 /
+/// 33436, 3454 / 12588 / 31326 before). The
 /// display chart's squeeze along a ruled face's rulings (PF4069), applied to a shaped mesh, laid
 /// 7150 / 846864 / 531030 at the box diagonal's chords (now 3454 / 12588 / 31326 at the
 /// extent's; the proved mesh 3492 / 12672 / 31526, the pin's mesh path 3422 / 13784 / 45636 at
@@ -561,8 +563,10 @@ fn export_qualities_lay_more_triangles_each_and_no_more_than_proved() {
         let (proved, _) = plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
         let n = sampled.mesh.triangles.len();
         assert!(n > last, "{share}: {n} triangles, not more than {last}");
+        // The pin's edges (PF4335): a circle bisected to four times a power of two, more
+        // points than the closed form's count, so a few more triangles than the proved mesh.
         assert!(
-            n <= proved.triangles.len(),
+            n * 10 <= proved.triangles.len() * 11,
             "{share}: {n} triangles, the proved mesh {}",
             proved.triangles.len()
         );

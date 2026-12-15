@@ -112,6 +112,52 @@ pub struct PlanStats {
     /// relaxed any): [`Basis::Decided`] of the site's kind ([`PlanStats::relaxed_owe`]);
     /// `None` otherwise.
     pub relaxed_basis: Option<Basis>,
+    /// A display plan's faces whose sampled lattice was thinned to the lattice cap, each with
+    /// the sag measured over its triangles and the caps that bound it (the pin's
+    /// `over_tolerance`): under [`scx_num::cert::Proofs::Defer`] and
+    /// [`scx_num::cert::Proofs::Sample`] such a face's refinement adds at most the pin's
+    /// `MAX_REFINE` points, then keeps its last triangulation, so it may not hold the chord
+    /// ([`OverChord::within`]); it is drawn, not refused (scx-tess's `display_plan`, the bound
+    /// site [`scx_num::cert::Owed::ThinnedGrid`], its mark in
+    /// [`PlanStats::over_chord_basis`]). In face order.
+    pub over_chord: Vec<OverChord>,
+    /// The mark of the thinned grid's bound site where its sampled arm capped a face's
+    /// refinement ([`PlanStats::over_chord`]): [`Basis::Deferred`] of the site's kind
+    /// ([`PlanStats::over_chord_owe`]); `None` where none was.
+    pub over_chord_basis: Option<Basis>,
+}
+
+/// A face of a display plan meshed past its chord at a memory bound ([`PlanStats::over_chord`],
+/// the pin's `OverTolerance`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverChord {
+    /// The face.
+    pub face: FaceIndex,
+    /// The farthest its triangles lie from its surface as measured at their middles and inner
+    /// sides' middles (as the sampled grid's triangles are held, its boundary corners' gaps
+    /// included): its [`crate::Mesh::chord_bound`] entry.
+    pub sag: Length,
+    /// Whether every triangle was measured and `sag` is within the chord after all: the
+    /// refinement made up what the thinned lattice left.
+    pub within: bool,
+    /// The bounds that limited it, in the order met.
+    pub caps: Vec<RefineCap>,
+}
+
+/// A memory bound of a display plan's face ([`OverChord::caps`], the pin's `Cap`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefineCap {
+    /// The lattice's lines were thinned to at most the lattice cap's crossings (150 000, the
+    /// pin's `MAX_FACE_GRID`): `asked` lines along `u` and `v`, `kept` of them.
+    GridThinned {
+        /// The lines along `u` and `v` the face's divisions asked.
+        asked: [usize; 2],
+        /// The lines kept.
+        kept: [usize; 2],
+    },
+    /// The refinement stopped at its most points (20 000 a face, the pin's `MAX_REFINE`) or
+    /// rounds, with a triangle still past the chord.
+    Refine,
 }
 
 /// An edge segment where a mesh's lobes touch ([`PlanStats::pinched`]).
@@ -144,6 +190,14 @@ impl PlanStats {
     #[must_use]
     pub fn relaxed_owe(&self) -> Option<Owed> {
         self.relaxed_basis.and_then(|b| b.owes())
+    }
+
+    /// What the plan's capped faces owe: the kind of the thinned grid's bound site
+    /// ([`Owed::ThinnedGrid`]) where its mark is ([`PlanStats::over_chord_basis`]), the typed
+    /// warning a caller reports.
+    #[must_use]
+    pub fn over_chord_owe(&self) -> Option<Owed> {
+        self.over_chord_basis.and_then(|b| b.owes())
     }
 }
 

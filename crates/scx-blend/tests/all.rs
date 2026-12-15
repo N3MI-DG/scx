@@ -306,6 +306,7 @@ mod spring_on_face;
 mod stepped_chamfers;
 mod still_ball;
 mod strip_below_resolution;
+mod strip_step;
 mod sub_reach;
 mod swept_rounded_block;
 mod swept_turn;

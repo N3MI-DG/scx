@@ -69,13 +69,14 @@
 //! is refused under an angle bound, and read as before under the chord alone.
 
 use core::cell::OnceCell;
+use core::convert::Infallible;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_brep::{Brep, Face, UseGeom};
 use scx_num::budget::Budget;
-use scx_num::cert::Proofs;
+use scx_num::cert::{Basis, BoundSite, Proofs};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
@@ -95,7 +96,7 @@ use crate::sampled::Quality;
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
 use reach::Memo;
 use scx_nurbs::{Approach, Coarse};
-use scx_tess_model::FaceIndex;
+use scx_tess_model::{FaceIndex, RefineCap};
 
 /// How many times a span's box is quartered to prove its weights positive.
 const DEPTH: u32 = 4;
@@ -214,6 +215,11 @@ pub(crate) struct Grid {
     /// the pin's one size per face); `None` for a proved grid and a flat net. A cap on the
     /// lattice and the edges' steps only: no triangle is held to it.
     cap: Option<f64>,
+    /// Where a sampled grid's lines were thinned to the lattice cap ([`crate::sampled::thin`]),
+    /// that bound: its refinement is the thinned grid's bound site ([`Grid::refine_cap`]).
+    thinned: Option<RefineCap>,
+    /// The mode a sampled grid's sites are under (the plan's); `Prove` for a proved grid.
+    mode: Proofs,
     /// A sampled grid's lattice lines along `u` and along `v`, each direction divided on its
     /// own by the sag in space ([`crate::sampled::Reads::divide`], the pin's `mesher::uv::divide`):
     /// its lattice is their crossings ([`Grid::lattice`]). `None` for a proved grid.
@@ -1045,6 +1051,16 @@ impl OnFace<'_> {
             )
             .ok()
     }
+
+    /// The sag a sampled grid shows on triangle `t`, measured as its bound measures it
+    /// ([`crate::sampled::sag_read`], over [`crate::sampled::SEEN`]), whether it holds the
+    /// chord or not: a capped face's triangles left failing ([`crate::curved::Capping`]).
+    /// `None` where the surface does not evaluate there.
+    pub(crate) fn measured(&self, t: &Corners) -> Option<f64> {
+        let sag =
+            crate::sampled::sag_read(self.surface, t, None, Some(&self.sides), self.jets.as_ref())?;
+        Some((sag.shown / crate::sampled::SEEN).max(sag.edge))
+    }
 }
 
 /// A box `[lo, hi]` and its bounds.
@@ -1428,7 +1444,7 @@ impl Grids {
             .get_or_init(|| {
                 match self.quality {
                     Quality::Proved => Grid::of(face, spec, self.cells),
-                    Quality::Sampled => Grid::sampled(face, spec, self.most),
+                    Quality::Sampled => Grid::sampled(face, spec, self.most, self.edges),
                 }
                 .map(Box::new)
             })
@@ -1437,6 +1453,14 @@ impl Grids {
 }
 
 impl Grid {
+    /// A sampled grid's one size of its face (the pin's `mesher::size::face_size`, the
+    /// lattice side cap [`crate::sampled::side_cap`]): infinite for a flat net, `None` for a
+    /// proved grid. The longest segment the Sample arm of the face's edges takes
+    /// ([`crate::edge`], the pin's `edge_h`).
+    pub(crate) fn display_size(&self) -> Option<f64> {
+        self.sampled.then(|| self.cap.unwrap_or(f64::INFINITY))
+    }
+
     /// The rules of the NURBS (or procedural) `face` under `spec`, or `None` when it has no
     /// bound: not a NURBS kind, no net over its box, second partials that cannot be
     /// enclosed, or, under an angle bound, first partials that may be parallel (a pole).
@@ -1462,7 +1486,12 @@ impl Grid {
     /// them on the net. Its lattice side is capped by the pin's size for its bends
     /// ([`crate::sampled::side_cap`], `most` the body's longest side), but for a flat net. `None`
     /// for a kind with no net or a box of no area.
-    pub(crate) fn sampled(face: Face<'_>, spec: &TessSpec, most: f64) -> Option<Self> {
+    pub(crate) fn sampled(
+        face: Face<'_>,
+        spec: &TessSpec,
+        most: f64,
+        mode: Proofs,
+    ) -> Option<Self> {
         let surface = face.surface();
         let net = match surface {
             Surface::Nurbs(n) => &**n,
@@ -1514,7 +1543,7 @@ impl Grid {
             rv.divide((lo.y, hi.y), &limits),
         ];
         let [us_, vs_] = &mut lines;
-        crate::sampled::thin(us_, vs_);
+        let thinned = crate::sampled::thin(us_, vs_);
         let mut grid = Self {
             chord,
             zone: spec.resolution().zone().mm(),
@@ -1540,6 +1569,8 @@ impl Grid {
             own: None,
             sampled: true,
             cap,
+            thinned,
+            mode,
             reach: Memo::none(),
             asked: None,
             lines: Laid::of([&mut ru, &mut rv], lines, scale).map(Box::new),
@@ -1677,6 +1708,8 @@ impl Grid {
             own: None,
             sampled: false,
             cap: None,
+            thinned: None,
+            mode: Proofs::Prove,
             reach: if own { Memo::of(net) } else { Memo::none() },
             asked: None,
             lines: None,
@@ -2355,6 +2388,34 @@ impl Grid {
     /// triangles' boundary sides are marked for [`crate::sampled::sag`] ([`Corners::rim`]).
     pub(crate) const fn is_sampled(&self) -> bool {
         self.sampled
+    }
+
+    /// Where the grid's lines were thinned to the lattice cap, that bound
+    /// ([`crate::sampled::thin`]).
+    pub(crate) const fn thinned(&self) -> Option<RefineCap> {
+        self.thinned
+    }
+
+    /// The most points the face's refinement may add, by the thinned grid's bound site (row
+    /// PF4324): none (the chord is held, as many points as it asks) where the mode proves or
+    /// the lattice was not thinned; the pin's `MAX_REFINE` where its sampled arm takes a
+    /// thinned lattice ([`crate::sampled::capped`]), with the site's mark.
+    pub(crate) fn refine_cap(&self) -> (Option<usize>, Option<Basis>) {
+        let thinned = self.thinned.is_some();
+        let est = self.mode.fork_bound_when(
+            BoundSite::ThinnedGrid,
+            &mut (),
+            (),
+            |(), ()| Ok::<_, Infallible>(thinned),
+            |(), ()| Ok(None),
+            |(), lic, ()| crate::sampled::capped(lic),
+        );
+        let est = match est {
+            Ok(est) => est,
+            Err(never) => match never {},
+        };
+        let (most, stamp) = est.into_parts();
+        (most, stamp.into_basis())
     }
 
     /// [`Grid::side`] at `bend`, or the box's span where that is not finite.
@@ -4453,6 +4514,8 @@ mod tests {
             own: None,
             sampled: false,
             cap: None,
+            thinned: None,
+            mode: Proofs::Prove,
             reach: Memo::none(),
             asked: None,
             lines: None,

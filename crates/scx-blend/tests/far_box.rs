@@ -166,3 +166,58 @@ fn a_box_rounded_with_turns_far_from_the_origin_is_as_in_place() {
     alike("11 edges", |x0| rounded(x0, Some(eleven(x0))), 1e-4);
     alike("2 edges", |x0| rounded(x0, Some(two(x0))), 1e-4);
 }
+
+/// The pin's `issue_32211_fillet_large_block_near_origin_passes_surface_test_10` (#32238): a
+/// 60 m x 40 m x 25 m block, all 12 edges rounded r 2 at seven placements (a corner at the
+/// origin, at 10, 100 and 1000, centred, the origin part way along one edge, and far away)
+/// and r 20 at the origin, is a sound solid, the removed volume within 1e-6 of the closed
+/// form: the four edges of each direction lose `(1 - pi/4) r^2` along their straight length
+/// and the eight corner balls `(8 - 4 pi / 3) r^3`. The pin failed its NURBS-form check of
+/// the long cylinders there (the near-origin end's rounding against a tolerance scaled by a
+/// point near the origin); scx's surfaces carry no second form, so this holds as the body.
+#[test]
+fn a_sixty_metre_block_rounded_on_every_edge_is_sound_wherever_it_lies() {
+    let (a, b, c) = (60_000.0, 40_000.0, 25_000.0);
+    let removed = |r: f64| {
+        4.0 * (a + b + c - 6.0 * r) * (1.0 - PI / 4.0) * r * r + (8.0 - 4.0 / 3.0 * PI) * r * r * r
+    };
+    for (label, o, r) in [
+        ("corner 0 r 2", [0.0, 0.0, 0.0], 2.0),
+        ("corner 10 r 2", [10.0, 10.0, 10.0], 2.0),
+        ("corner 100 r 2", [100.0, 100.0, 100.0], 2.0),
+        ("corner 1000 r 2", [1000.0, 1000.0, 1000.0], 2.0),
+        ("centred r 2", [-30_000.0, -20_000.0, -12_500.0], 2.0),
+        ("mid-origin r 2", [-27_402.0, 0.0, 0.0], 2.0),
+        ("corner far r 2", [100_000.0, -200_000.0, 50_000.0], 2.0),
+        ("corner 0 r 20", [0.0, 0.0, 0.0], 20.0),
+    ] {
+        let frame = Frame::new(
+            p(o[0], o[1], o[2]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let body = made::block(&frame, [a, b, c].map(Length::from_mm), &Document::default())
+            .unwrap()
+            .body;
+        let asks = [BlendAsk {
+            edges: body.edges().map(scx_brep::Edge::id).collect(),
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        }];
+        let made = cx_run(|cx| blend_with(&body, &asks, &BlendOptions::default(), cx))
+            .unwrap_or_else(|e| panic!("{label}: {e:?}"))
+            .done
+            .body;
+        cx_run(|cx| {
+            let report = scx_check::check(&made, cx, Scope::Full).unwrap();
+            assert_eq!(report.class, Class::Solid, "{label}: {report:?}");
+        });
+        let want = removed(r);
+        let got = a * b * c - vol(&made);
+        assert!(
+            (got - want).abs() <= 1e-6 * want,
+            "{label}: removed {got} vs {want}"
+        );
+    }
+}
