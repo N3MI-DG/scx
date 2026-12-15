@@ -3,6 +3,11 @@
 //! face whose surface the pin's `SmBSplineSurface::AssertValid` would refuse, and a body
 //! whose NURBS surfaces are sound has none. The flawed surface is built so the flaw is a
 //! fact of the surface, checked here from the surface itself.
+//!
+//! The memo (row `PF4571`): a surface's verdict is kept in the caller's scratch by its record
+//! bits, and a check that meets the same bits reads it back. A warm check gives the cold
+//! check's findings, work spent included, under every mode and scope, stops where the cold one
+//! stops on a short budget, and a rebuilt twin's surfaces hit while a moved control point misses.
 
 #![allow(
     missing_docs,
@@ -15,16 +20,16 @@
 
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
-use scx_check::{Finding, Findings, Scope};
+use scx_check::{CheckError, Finding, Findings, Scope};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Owed};
 use scx_num::extent2d::Extent2d;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Flaw, Surface};
-use scx_testkit::bodies::{Kind, generate};
+use scx_testkit::bodies::{Kind, generate, pole_patch};
 
 fn finish(d: scx_brep::Draft) -> Brep {
     d.finish(&Document::default())
@@ -77,6 +82,32 @@ fn block(flawed: impl Fn(&NurbsSurface<3>) -> NurbsSurface<3>) -> (Brep, FaceId)
     (finish(draft), first.unwrap())
 }
 
+/// The face's bilinear image over [a, b] in u, continued linearly to 2b - a with its
+/// third row half way back between the first two: past u = b the sheet runs back over
+/// itself, so S(u, v) = S(u', v) for two u (checked below).
+fn fold(s: &NurbsSurface<3>) -> NurbsSurface<3> {
+    assert!(s.weights().is_none() && s.degree(ParamAxis::U) == 1);
+    let (a, b) = s.knot_vector(ParamAxis::U).ends();
+    let u = KnotVector::new(1, vec![a, a, b, 2.0 * b - a, 2.0 * b - a]).unwrap();
+    let rows: Vec<Vec<[f64; 3]>> = s.points().rows().map(<[_]>::to_vec).collect();
+    let back: Vec<[f64; 3]> = rows[0]
+        .iter()
+        .zip(&rows[1])
+        .map(|(p, q)| [0, 1, 2].map(|k| p[k] + (q[k] - p[k]) * 0.5))
+        .collect();
+    let cols = back.len();
+    let points: Vec<[f64; 3]> = rows.into_iter().flatten().chain(back).collect();
+    let n = Net::new(3, cols, points).unwrap();
+    let folded = NurbsSurface::new(u, s.knot_vector(ParamAxis::V).clone(), n, None).unwrap();
+    // the same point at u = a + 3/4 (b - a) and at u = b + 1/2 (b - a)
+    let v = s.knot_vector(ParamAxis::V).ends().0;
+    let at = |t: f64| folded.point([t, v], [Approach::Above; 2]).unwrap();
+    let w = b - a;
+    let (p, q) = (at(a + 0.75 * w), at(b + 0.5 * w));
+    assert!((0..3).all(|k| (p[k] - q[k]).abs() <= 1e-12 * (1.0 + p[k].abs())));
+    folded
+}
+
 fn flaws(f: &Findings) -> Vec<(FaceId, Flaw, Basis)> {
     f.list
         .iter()
@@ -98,31 +129,6 @@ fn sound_nurbs_faces_have_no_flaw() {
 
 #[test]
 fn a_surface_that_doubles_back_past_its_face_is_flagged() {
-    // the face's bilinear image over [a, b] in u, continued linearly to 2b - a with its
-    // third row half way back between the first two: past u = b the sheet runs back over
-    // itself, so S(u, v) = S(u', v) for two u (checked below)
-    let fold = |s: &NurbsSurface<3>| {
-        assert!(s.weights().is_none() && s.degree(ParamAxis::U) == 1);
-        let (a, b) = s.knot_vector(ParamAxis::U).ends();
-        let u = KnotVector::new(1, vec![a, a, b, 2.0 * b - a, 2.0 * b - a]).unwrap();
-        let rows: Vec<Vec<[f64; 3]>> = s.points().rows().map(<[_]>::to_vec).collect();
-        let back: Vec<[f64; 3]> = rows[0]
-            .iter()
-            .zip(&rows[1])
-            .map(|(p, q)| [0, 1, 2].map(|k| p[k] + (q[k] - p[k]) * 0.5))
-            .collect();
-        let cols = back.len();
-        let points: Vec<[f64; 3]> = rows.into_iter().flatten().chain(back).collect();
-        let n = Net::new(3, cols, points).unwrap();
-        let folded = NurbsSurface::new(u, s.knot_vector(ParamAxis::V).clone(), n, None).unwrap();
-        // the same point at u = a + 3/4 (b - a) and at u = b + 1/2 (b - a)
-        let v = s.knot_vector(ParamAxis::V).ends().0;
-        let at = |t: f64| folded.point([t, v], [Approach::Above; 2]).unwrap();
-        let w = b - a;
-        let (p, q) = (at(a + 0.75 * w), at(b + 0.5 * w));
-        assert!((0..3).all(|k| (p[k] - q[k]).abs() <= 1e-12 * (1.0 + p[k].abs())));
-        folded
-    };
     let (b, face) = block(fold);
     let sampled = Basis::Sampled {
         owed: Owed::SurfaceHealth,
@@ -137,4 +143,151 @@ fn a_surface_that_doubles_back_past_its_face_is_flagged() {
         assert_eq!((*f0, *axis, b0), (face, ParamAxis::U, &sampled));
         assert_eq!((*f1, b1), (face, &sampled));
     }
+}
+
+/// `b` checked under `scope` and `proofs` with `budget` units, in `scratch`.
+fn checked_in(
+    b: &Brep,
+    scratch: &mut Scratch,
+    scope: Scope,
+    proofs: Proofs,
+    budget: Option<u64>,
+) -> Result<Findings, CheckError> {
+    let doc = Document::with_resolution(b.resolution());
+    let mut settings = Settings::new().with_proofs(proofs);
+    if let Some(limit) = budget {
+        settings = settings.with_budget(limit);
+    }
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, scratch, &stop, &NoTrace);
+    scx_check::check(b, &mut cx, scope)
+}
+
+/// Whether `b` has a face whose surface takes the health test.
+fn tested(b: &Brep) -> bool {
+    b.faces()
+        .any(|f| matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)))
+}
+
+/// The bodies the memo tests run on, each with the scopes it is checked at: the sound and
+/// the folded NURBS block at every scope, and the pole patch (a NURBS face whose rows run into
+/// a pole, order three) at `Import` only, its other scopes' crossing tests being slow.
+fn bodies() -> Vec<(String, Brep, &'static [Scope])> {
+    let doc = Document::default();
+    let (pole, _) = pole_patch(3, &doc).unwrap();
+    let out = vec![
+        ("sound block".to_owned(), block(Clone::clone).0, &SCOPES[..]),
+        ("folded block".to_owned(), block(fold).0, &SCOPES[..]),
+        ("pole patch".to_owned(), finish(pole), &SCOPES[..1]),
+    ];
+    assert!(out.iter().all(|(_, b, _)| tested(b)));
+    out
+}
+
+const PROOFS: [Proofs; 3] = [Proofs::Prove, Proofs::Defer, Proofs::Sample];
+const SCOPES: [Scope; 3] = [Scope::Import, Scope::Stitched, Scope::Full];
+
+#[test]
+fn a_warm_check_gives_the_cold_answer() {
+    for (what, b, scopes) in &bodies() {
+        for proofs in PROOFS {
+            for &scope in *scopes {
+                let cold = checked_in(b, &mut Scratch::default(), scope, proofs, None);
+                let mut warm_scratch = Scratch::default();
+                let first = checked_in(b, &mut warm_scratch, scope, proofs, None);
+                assert!(!warm_scratch.is_empty(), "{what}: nothing kept");
+                let warm = checked_in(b, &mut warm_scratch, scope, proofs, None);
+                assert_eq!(cold, first, "{what} {proofs:?} {scope:?}");
+                assert_eq!(cold, warm, "{what} {proofs:?} {scope:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_folded_surface_s_flaws_and_owed_basis_replay() {
+    let (b, face) = block(fold);
+    let mut scratch = Scratch::default();
+    let cold = checked_in(&b, &mut scratch, Scope::Full, Proofs::Prove, None).unwrap();
+    let kept = scratch.len();
+    let warm = checked_in(&b, &mut scratch, Scope::Full, Proofs::Prove, None).unwrap();
+    assert_eq!(scratch.len(), kept, "the warm check keeps nothing new");
+    let got = flaws(&warm);
+    assert_eq!(got, flaws(&cold));
+    let sampled = Basis::Sampled {
+        owed: Owed::SurfaceHealth,
+    };
+    assert!(
+        !got.is_empty()
+            && got
+                .iter()
+                .all(|&(f, _, basis)| f == face && basis == sampled)
+    );
+}
+
+#[test]
+fn a_warm_check_stops_where_the_cold_one_stops() {
+    let (b, _) = block(fold);
+    let full = checked_in(
+        &b,
+        &mut Scratch::default(),
+        Scope::Full,
+        Proofs::Sample,
+        None,
+    )
+    .unwrap()
+    .spent
+    .work;
+    let mut warm = Scratch::default();
+    checked_in(&b, &mut warm, Scope::Full, Proofs::Sample, None).unwrap();
+    // every limit would take minutes: a stride over the whole run, then each of the last
+    // units, where the surface health is charged (it runs after the gaps and the radial order)
+    let step = (full / 50).max(1);
+    let limits: Vec<u64> = (0..full)
+        .step_by(step as usize)
+        .chain(full.saturating_sub(32)..=full)
+        .collect();
+    let mut stopped = 0;
+    for limit in limits {
+        let cold = checked_in(
+            &b,
+            &mut Scratch::default(),
+            Scope::Full,
+            Proofs::Sample,
+            Some(limit),
+        );
+        let hot = checked_in(&b, &mut warm, Scope::Full, Proofs::Sample, Some(limit));
+        assert_eq!(cold, hot, "limit {limit}");
+        stopped += usize::from(cold.is_err());
+    }
+    assert!(stopped > 0);
+}
+
+#[test]
+fn a_rebuilt_twin_hits_and_a_moved_point_misses() {
+    let mut scratch = Scratch::default();
+    let (b, _) = block(Clone::clone);
+    checked_in(&b, &mut scratch, Scope::Full, Proofs::Prove, None).unwrap();
+    let kept = scratch.len();
+    // built anew: other values with the same bits
+    let (twin, _) = block(Clone::clone);
+    checked_in(&twin, &mut scratch, Scope::Full, Proofs::Prove, None).unwrap();
+    assert_eq!(scratch.len(), kept, "the twin's surfaces hit");
+    // the first face's net with one control point moved by a part in 1e12
+    let nudge = |s: &NurbsSurface<3>| {
+        let mut points: Vec<[f64; 3]> = s.points().points().to_vec();
+        points[0][2] += 1e-12 * (1.0 + points[0][2].abs());
+        let cols = s.points().rows().next().unwrap().len();
+        let n = Net::new(s.points().rows().count(), cols, points).unwrap();
+        NurbsSurface::new(
+            s.knot_vector(ParamAxis::U).clone(),
+            s.knot_vector(ParamAxis::V).clone(),
+            n,
+            None,
+        )
+        .unwrap()
+    };
+    let (moved, _) = block(nudge);
+    checked_in(&moved, &mut scratch, Scope::Full, Proofs::Prove, None).unwrap();
+    assert_eq!(scratch.len(), kept + 1, "only the moved surface misses");
 }
