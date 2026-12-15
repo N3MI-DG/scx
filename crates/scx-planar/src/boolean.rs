@@ -198,7 +198,7 @@ pub fn boolean(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
-    arrange_boolean(a, b, op, res, budget, stop, Ask::Exact)
+    arrange_boolean(a, b, op, (res, None), budget, stop, Ask::Exact)
 }
 
 /// [`boolean`] for operands that may have cubics and Béziers.
@@ -225,7 +225,7 @@ pub fn boolean_chorded(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
-    arrange_boolean(a, b, op, res, budget, stop, Ask::Chorded)
+    arrange_boolean(a, b, op, (res, None), budget, stop, Ask::Chorded)
 }
 
 /// [`boolean_chorded`] with the source of every answer segment ([`RegionPiece::sources`]):
@@ -246,7 +246,33 @@ pub fn boolean_with_sources(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
-    arrange_boolean(a, b, op, res, budget, stop, Ask::Sources)
+    arrange_boolean(a, b, op, (res, None), budget, stop, Ask::Sources)
+}
+
+/// [`boolean_with_sources`] whose point tests the resolution leaves on a boundary are decided
+/// at `points`, a finer band, where they can be: a piece of the arrangement whose middle is
+/// within the resolution of an operand's boundary, and neither end proved clear of it, lies on
+/// the side of that boundary its middle is proved on, more than `points` from it. Everything else (the crossings, vertices within the resolution of each
+/// other made one, the tracing) is at `res`, so only a test [`boolean_with_sources`] answers
+/// [`RegionBooleanError::Undecided`] is answered differently.
+///
+/// The pin cuts a profile along a bend's axis with its planar boolean at `1e-7`
+/// (SolidCraft's `smlib_sweeps::halves_across`), deciding every piece at that band: a tip
+/// past the axis wider than the zone has its stretch of the axis inside it by less than the
+/// zone and is cut off there (PF4089).
+///
+/// # Errors
+///
+/// As [`boolean_with_sources`].
+pub fn boolean_with_sources_points(
+    a: &[&Region],
+    b: &[&Region],
+    op: RegionOp,
+    (res, points): (Resolution, Resolution),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<RegionPiece>, RegionBooleanError> {
+    arrange_boolean(a, b, op, (res, Some(points)), budget, stop, Ask::Sources)
 }
 
 /// What an entry asks of [`arrange_boolean`].
@@ -264,7 +290,7 @@ fn arrange_boolean(
     a: &[&Region],
     b: &[&Region],
     op: RegionOp,
-    res: Resolution,
+    (res, points): (Resolution, Option<Resolution>),
     budget: &mut Budget,
     stop: &Stop,
     ask: Ask,
@@ -335,7 +361,7 @@ fn arrange_boolean(
     } else {
         Vec::new()
     };
-    let arrangement = arrange(&atoms, &cuts, &sides, res, table.len())?;
+    let arrangement = arrange(&atoms, &cuts, &sides, (res, points), table.len())?;
     let kept = select(&arrangement, op);
     let loops = trace(&kept, Touches::Crossings, res.zone().mm(), &|_, _| None)?;
     // A loop passing a vertex twice is cut there only at an operand's pinch, where the
@@ -1906,12 +1932,13 @@ pub(crate) fn pieces(atoms: &[Atom], cuts: &Cuts, zone: f64) -> Vec<Vec<Sub>> {
 }
 
 /// The arrangement of the atoms' pieces; with `sources` operand segments (none: not asked),
-/// each group's segments and each segment's piece count.
+/// each group's segments and each segment's piece count. A point test left on a boundary at
+/// `res` is decided at `points` where given ([`boolean_with_sources_points`]).
 fn arrange(
     atoms: &[Atom],
     cuts: &Cuts,
     sides: &Pair<Vec<&Region>>,
-    res: Resolution,
+    (res, points): (Resolution, Option<Resolution>),
     sources: usize,
 ) -> Result<Arrangement, RegionBooleanError> {
     let zone = res.zone().mm();
@@ -1978,7 +2005,11 @@ fn arrange(
                 if far {
                     continue;
                 }
-                match p.classify(m).map(|at| by_ends(p, &rep, at)) {
+                let at = match (p.classify(m).map(|at| by_ends(p, &rep, at)), points) {
+                    (Ok(Place::Boundary), Some(fine)) => p.classify_within(m, fine.zone().mm()),
+                    (at, _) => at,
+                };
+                match at {
                     Ok(Place::Inside) => {
                         g.left.get_mut(side).push(f);
                         g.right.get_mut(side).push(f);
@@ -2882,7 +2913,13 @@ pub(crate) fn directed_regions(
         .collect();
     let cuts = cut(&atoms, res, Touches::Decided, &|_, _| None, budget, stop)?;
     // No operand region to test a point against: every piece is a member of its own group.
-    let arrangement = arrange(&atoms, &cuts, &Pair::<Vec<&Region>>::default(), res, 0)?;
+    let arrangement = arrange(
+        &atoms,
+        &cuts,
+        &Pair::<Vec<&Region>>::default(),
+        (res, None),
+        0,
+    )?;
     let kept = select(&arrangement, RegionOp::Union);
     let loops = trace(&kept, Touches::Decided, zone, &|_, _| None)?;
     let built = regions(
