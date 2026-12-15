@@ -15,10 +15,10 @@ use crate::along_common;
 use along_common::doc;
 use scx_bodyq::{BodyqError, BodyqRefusal, trimmed_face};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::cert::Owed;
 use scx_testkit::bodies::made::{Hole, block, cylinder, plate, sphere};
 use scx_testkit::bodies::pole_patch;
 
@@ -194,7 +194,10 @@ fn a_pole_normal_is_the_limit_or_the_pins_mean_marked_sampled() {
         let u: f64 = 0.01;
         let c = scx_num::vector3d::Vec3::new(-1.0, 0.0, 4.0 * u.powi(3));
         let want = c / c.length();
-        assert!((n.x - want.x).abs() + n.y.abs() + (n.z - want.z).abs() < 1e-15, "{x:?}");
+        assert!(
+            (n.x - want.x).abs() + n.y.abs() + (n.z - want.z).abs() < 1e-15,
+            "{x:?}"
+        );
         assert_eq!(x.normal_owed, Some(Owed::PoleNormalMean));
     }
 }

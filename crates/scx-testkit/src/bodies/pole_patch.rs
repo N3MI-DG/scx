@@ -88,9 +88,7 @@ pub fn pole_patch(n: usize, doc: &Document) -> Result<(Draft, f64)> {
         interval: unit,
     };
     let line = |from: Point3, to: Point3| -> Result<EdgeShape> {
-        Ok(curve(Curve::Line(
-            Line::new(from, to - from)?,
-        )))
+        Ok(curve(Curve::Line(Line::new(from, to - from)?)))
     };
     let mut edge = |shape: EdgeShape, ends| d.add_edge(EdgeGeom::new(shape, ends));
     let e0 = edge(curve(rim(0.0)?), [o, a])?;
@@ -105,12 +103,10 @@ pub fn pole_patch(n: usize, doc: &Document) -> Result<(Draft, f64)> {
     // The patch's loop in its uv, counter-clockwise: v = 0, u = 1, v = 1 back, the pole.
     let seg = |from: [f64; 2], to: [f64; 2]| -> Result<UseGeom> {
         Ok(UseGeom::Pcurve {
-            curve: Curve2::Line(
-                Line2::new(
-                    Point2::new(from[0], from[1]),
-                    Vec2::new(to[0] - from[0], to[1] - from[1]),
-                )?,
-            ),
+            curve: Curve2::Line(Line2::new(
+                Point2::new(from[0], from[1]),
+                Vec2::new(to[0] - from[0], to[1] - from[1]),
+            )?),
             interval: unit,
         })
     };
@@ -134,19 +130,35 @@ pub fn pole_patch(n: usize, doc: &Document) -> Result<(Draft, f64)> {
     };
     let flats = [
         (
-            plane(p(0.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0), Vec3::new(1.0, 0.0, 0.0))?,
+            plane(
+                p(0.0, 0.0, 0.0),
+                Vec3::new(0.0, -1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )?,
             vec![(e0, rv), (e5, rv), (e4, rv)],
         ),
         (
-            plane(p(0.0, 0.0, 0.0), Vec3::new(-1.0, 1.0, 0.0), Vec3::new(1.0, 1.0, 0.0))?,
+            plane(
+                p(0.0, 0.0, 0.0),
+                Vec3::new(-1.0, 1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+            )?,
             vec![(e2, fw), (e6, fw), (e7, fw)],
         ),
         (
-            plane(p(L, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0))?,
+            plane(
+                p(L, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            )?,
             vec![(e1, rv), (e4, fw), (e8, fw), (e6, rv)],
         ),
         (
-            plane(p(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0), Vec3::new(1.0, 0.0, 0.0))?,
+            plane(
+                p(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, -1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )?,
             vec![(e5, fw), (e7, rv), (e8, rv)],
         ),
     ];

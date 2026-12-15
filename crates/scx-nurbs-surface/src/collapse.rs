@@ -675,7 +675,11 @@ impl NurbsSurface<3> {
         // apex, where no one normal exists. Its nearly-zero branch (a ratio of the two partials
         // and a second-derivative test on its non-zero-derivative evaluator) is not ported.
         let at = self.jet::<1>(uv, [Approach::Below; 2])?;
-        let across = if step == 0 { at.get(1, 0) } else { at.get(0, 1) };
+        let across = if step == 0 {
+            at.get(1, 0)
+        } else {
+            at.get(0, 1)
+        };
         if across.is_none_or(|d| d.iter().map(|x| x * x).sum::<f64>() < EFF_ZERO_SQ) {
             return Ok(None);
         }

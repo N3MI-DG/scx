@@ -121,7 +121,8 @@ mod weight_zeros;
 pub use across::{Across, AcrossError, SideDiameter};
 pub use bernstein::BernsteinForm;
 pub use collapse::{
-    Collapse, MEAN_BASIS, ON_RANGE_SLACK, OntoKnots, PoleNormal, PoleNormalRead, RATIONAL_BOUND_LEVELS,
+    Collapse, MEAN_BASIS, ON_RANGE_SLACK, OntoKnots, PoleNormal, PoleNormalRead,
+    RATIONAL_BOUND_LEVELS,
 };
 pub use compatible::CompatibleSurfaces;
 pub use enclose::{About, Expansion};

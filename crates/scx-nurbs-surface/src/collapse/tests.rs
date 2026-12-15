@@ -585,7 +585,10 @@ fn a_pole_of_order_four_takes_the_pins_mean_normal() {
         let read = s.pole_normal_or_mean([0.0, v], [1.0, 0.0], 0.0).unwrap();
         assert!(matches!(read, PoleNormalRead::Mean { .. }), "{read:?}");
         assert_eq!(read.owed(), Some(Owed::PoleNormalMean));
-        assert!(dist(read.normal(), want) <= 1e-15, "{v}: {read:?} vs {want:?}");
+        assert!(
+            dist(read.normal(), want) <= 1e-15,
+            "{v}: {read:?} vs {want:?}"
+        );
     }
 }
 

@@ -174,7 +174,9 @@ impl TrimmedFace<'_> {
         // (a pole), the one asked for is the limit there.
         let (normal, normal_owed) = match surface.normal(uv, ABOVE) {
             Some(n) => (Some(n), None),
-            None => self.pole_normal(surface, uv).map_or((None, None), |(n, o)| (Some(n), o)),
+            None => self
+                .pole_normal(surface, uv)
+                .map_or((None, None), |(n, o)| (Some(n), o)),
         };
         let normal = normal.map(|n| if self.reversed { -n } else { n });
         Ok(FaceSample {
