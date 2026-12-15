@@ -4238,6 +4238,16 @@ fn run<R: Reach>(
                 *p = seam_face != Some(*face_id);
             }
         }
+        // row PF1955: a NURBS face's own surface is continued past its domain by the ruled
+        // tangent extension, as the pin's offset surfaces extend a B-spline base (G1R,
+        // `surface::offset_surface::extend_toward`); its own polynomial carried on can curl
+        // (a cubic wall's rail past its end vertex never reached the end face). Only the
+        // pin's analytic kinds continue as themselves (`extends_as_itself`), which scx holds
+        // as their own surfaces, not NURBS; a periodic direction is not extended. One domain
+        // each way: past it the ruled span's own polynomial is the same lines carried on.
+        if own && let Surface::Nurbs(n) = &surface {
+            surface = Surface::Nurbs(Arc::new(ruled_past(n, *face_id)?));
+        }
         // a NURBS or offset face the plan read as a quadric stands for it (the pin's
         // `BlendQuadric::from_surface`): the exact class reads that quadric
         let support = match rims.analytic(*face_id) {
@@ -5243,6 +5253,45 @@ fn centre_over_piece<'b>(
         solved.push(end);
         Ok(centre)
     }
+}
+
+/// Row `PF1955`: the NURBS support `n` (of `face`) continued by one domain past each side
+/// that is neither periodic nor closed (its end iso curves one curve, [`scx_nurbs_surface::closure::closed_exactly`]:
+/// a closed loft's seam has no side to run past; the trace crosses it), by the ruled tangent
+/// extension (the pin's G1R,
+/// [`scx_nurbs_surface::SideContinuity::Ruled`]). The ruled span is built C1 across the old
+/// side, so the pin's removal of one copy of the old boundary knot changes the surface only
+/// within [`scx_nurbs_surface::EXTEND_REMOVAL`], certified.
+///
+/// # Errors
+///
+/// [`TraceError::Extended`] where the extension is refused (a knot insertion or removal, or a
+/// net with a weight that is not positive).
+fn ruled_past(n: &NurbsSurface<3>, face: FaceId) -> Result<NurbsSurface<3>, TraceError> {
+    let d = n.domain();
+    let size = d.size();
+    let grow = |axis: ParamAxis, l: f64| {
+        if scx_nurbs_surface::closure::closed_exactly(n, axis).is_some() {
+            0.0
+        } else {
+            l
+        }
+    };
+    let by = Vec2::new(grow(ParamAxis::U, size.x), grow(ParamAxis::V, size.y));
+    let to = d.expanded_vec(by).unwrap_or(d);
+    let mut x = n
+        .extended_over(to, scx_nurbs_surface::SideContinuity::Ruled)
+        .map_err(|cause| TraceError::Extended { face, cause })?;
+    // a closed direction wraps, as the pin's unbounded evaluation wraps a G1-closed one
+    // (`eval_pt_derivs_unbounded`): read with its period, the trace crosses the seam
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        if scx_nurbs_surface::closure::closed_exactly(n, axis).is_some()
+            && let Ok(p) = x.clone().with_period(axis)
+        {
+            x = p;
+        }
+    }
+    Ok(x)
 }
 
 /// Row `PF1724`: whether the edge's own stations' planes may fold over the run `[a, b]` (the

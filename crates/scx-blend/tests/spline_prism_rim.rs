@@ -286,3 +286,83 @@ fn a_spline_prism_with_every_edge_rounded_is_the_shrunk_prism_grown_by_the_ball(
         .count();
     assert_eq!(spheres, 8, "a sphere at each of the eight corners");
 }
+
+/// `prism` with its spline top edge rounded by `r`, and its three straight top edges rounded
+/// by 1 too where `rest`, in two asks.
+fn spline_edge_rounded(prism: &Brep, r: f64, rest: bool) -> Result<Brep, String> {
+    let top = |b: &Brep, e: &scx_brep::Edge| {
+        e.ends()
+            .iter()
+            .all(|v| (b.vertex(*v).unwrap().point().z - 10.0).abs() < 1e-9)
+    };
+    let spline = |b: &Brep, e: &scx_brep::Edge| {
+        top(b, e)
+            && e.ends()
+                .iter()
+                .all(|v| (b.vertex(*v).unwrap().point().y - 10.0).abs() < 1e-9)
+    };
+    let ask = |pick: &dyn Fn(&Brep, &scx_brep::Edge) -> bool, r: f64| BlendAsk {
+        edges: prism
+            .edges()
+            .filter(|e| pick(prism, e))
+            .map(scx_brep::Edge::id)
+            .collect(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let mut asks = vec![ask(&spline, r)];
+    if rest {
+        asks.push(ask(&|b, e| top(b, e) && !spline(b, e), 1.0));
+    }
+    with_cx(|cx| blend(prism, &asks, cx))
+        .map(|d| d.done.body)
+        .map_err(|e| format!("{e:?}"))
+}
+
+/// Row PF1955: the spline top edge rounded by 4. Past the edge's ends the round runs on to
+/// the end walls `x = 0` and `x = 20`, on its supports continued: the spline wall by its
+/// ruled tangent extension, as the pin continues a B-spline support (G1R). The top rail meets
+/// the end wall where the line 4 inside the cubic's end tangent does: the tangent at
+/// `(20, 10)` runs along `(5, -6) / sqrt 61`, its inward normal `(-6, -5) / sqrt 61`, so the
+/// rail reaches `x = 20` after `24 / 5` along it, at `y = 10 - 48.8 / sqrt 61`; the wall rail
+/// ends at `(20, 10, 6)`; the profile is symmetric about `x = 10`. Before, the wall continued
+/// as its cubic's own polynomial, which curls short of `x = 20`: the rail ran on to the front
+/// edge `y = 0` and the round was refused (`Unrolled`, `NotLine`). The pin (303f928276) builds
+/// 2550.246945699933, its end vertices at these points (`y` 3.7518002592746758); there is no
+/// closed form for the volume.
+#[test]
+fn a_spline_top_edge_rounded_4_runs_on_to_the_end_walls_on_its_ruled_wall() {
+    let prism = spline_prism();
+    let got = spline_edge_rounded(&prism, 4.0, false).unwrap();
+    let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap().class);
+    assert_eq!(class, Class::Solid);
+    let v = vol(&got);
+    let pin = 2_550.246_945_699_933;
+    assert!((v - pin).abs() <= 1e-9 * pin, "{v} vs the pin's {pin}");
+    let y = 10.0 - 48.8 / 61.0_f64.sqrt();
+    for want in [
+        Point3::new(20.0, y, 10.0),
+        Point3::new(0.0, y, 10.0),
+        Point3::new(20.0, 10.0, 6.0),
+        Point3::new(0.0, 10.0, 6.0),
+    ] {
+        let near = got
+            .vertices()
+            .map(|x| (x.point() - want).length())
+            .fold(f64::INFINITY, f64::min);
+        assert!(near <= 1e-7, "{want:?}: the nearest vertex {near} off");
+    }
+}
+
+/// Row PF1955: the spline top edge rounded by 4 and the three straight top edges by 1. The
+/// pin (303f928276) builds 2543.6286492012127.
+#[test]
+fn a_spline_top_edge_rounded_4_beside_straight_rounds_of_1() {
+    let prism = spline_prism();
+    let got = spline_edge_rounded(&prism, 4.0, true).unwrap();
+    let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap().class);
+    assert_eq!(class, Class::Solid);
+    let v = vol(&got);
+    let pin = 2_543.628_649_201_212_7;
+    assert!((v - pin).abs() <= 1e-9 * pin, "{v} vs the pin's {pin}");
+}
