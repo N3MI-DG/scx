@@ -1388,9 +1388,9 @@ fn piece_reach(ops: Operands<'_>, fa: Face<'_>, gb: Face<'_>, piece: &Extent3d) 
 /// the other operand.
 ///
 /// An edge running between two merged points (both its ends are where the operands meet)
-/// is passed over: it may run along the other operand from one meeting to the next, within
-/// a hair of its boundary all the way, and its middle then reads the side of that hair, not
-/// the component's (PF4244: a block's corner merged with a loose corner recording `1e-4`,
+/// answers last: it may run along the other operand from one meeting to the next, within a
+/// hair of its boundary all the way, and its middle then reads the side of that hair, not
+/// the component's. Its reading is kept and given only where no other middle tried answers (PF4244: a block's corner merged with a loose corner recording `1e-4`,
 /// the block's edge from it leaning `0.007` rad out of the other's two faces and meeting the
 /// other's edge `2.9e-3` along; its middle stands the zone inside both faces, read `In` or
 /// `On` by the last bit, while the rest of the block is well outside).
@@ -1406,13 +1406,15 @@ fn by_middles(
 ) -> Result<Option<Class>, BooleanError> {
     let other = ops.of(side.other());
     let mut tried = 0;
+    // The first answer of an edge between two merged points, given if no other answers.
+    let mut between_merged = None;
     for &f in faces {
         let Some(view) = m.draft.face(f) else {
             continue;
         };
         for u in view.uses() {
             if tried >= MIDDLES {
-                return Ok(None);
+                return Ok(between_merged);
             }
             let e = u.record().edge;
             if met.contains(&e) {
@@ -1421,24 +1423,29 @@ fn by_middles(
             let Some(edge) = m.draft.edge(e) else {
                 continue;
             };
-            // perf: one look through the merged points per end of each edge tried.
-            if edge.ends().iter().all(|v| m.points.contains(v)) {
-                continue;
-            }
             let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
                 continue;
             };
+            // perf: one look through the merged points per end of each edge tried.
+            let between = edge.ends().iter().all(|v| m.points.contains(v));
+            if between && between_merged.is_some() {
+                continue;
+            }
             tried += 1;
             let p = curve.point(interval.mid());
             if let PointClass::In(r) = read
                 .class(other, p, budget, stop)
                 .map_err(|x| bodyq(x, side, f))?
             {
-                return Ok(Some(class_of(other, r)));
+                let c = class_of(other, r);
+                if !between {
+                    return Ok(Some(c));
+                }
+                between_merged = Some(c);
             }
         }
     }
-    Ok(None)
+    Ok(between_merged)
 }
 
 /// The farthest any point of `s` over `uv` can lie from `g`, certified, where one of the two

@@ -122322,9 +122322,9 @@ branch, all the same frame: the 0.2 block on the loose corner, out of the big bl
   `a, b` lost the small block from the union (`1000`), kept all of it as the intersection, and made `a - b` a cavity
   outside its solid (`999.992`). Main's nest test passed that cavity only because it read the merged corner (the
   record's slack); round 1 stopped reading shared vertices there, so the wrong body showed.
-- **Fix.** `by_middles` passes over an edge whose two ends are both merged points (`Imprint::points`): it may run along
-  the other operand from one meeting to the next, within a hair of its boundary; the component's other edges place
-  it. One look through the merged points per end of each edge read. No constant, tolerance, retry or Defect added.
+- **Fix.** `by_middles` reads an edge whose two ends are both merged points (`Imprint::points`) last: it may run along
+  the other operand from one meeting to the next, within a hair of its boundary. Its answer is kept and given only where
+  no other middle tried answers (passing such edges over outright failed 6 tests on CI: lens strips between cylinders, balls, a sweep corner join and the seed check, whose pieces then had no middle left to read). One look through the merged points per end of each edge read. No constant, tolerance, retry or Defect added.
 - **Pin.** Refuses `a, b` on these frames (`Status(1001)`); where it builds (`b, a`, and the far frame `a, b` at
   `th = 0.01`) it gives union `1000.008`, `a - b` `1000`, `b - a` `0.008`: the branch now gives these in both orders.
 - **Test.** `reach_cap.rs::an_edge_between_two_merged_points_does_not_place_its_block` (fails before the fix).
