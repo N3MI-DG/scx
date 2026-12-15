@@ -75,6 +75,16 @@ pub enum StitchRefusal {
         /// Why.
         why: SolidFault,
     },
+    /// A sheet set whose faces cannot be made to face one way: gathered across its edges,
+    /// and again across only those whose faces' normals lie within 165 degrees of each
+    /// other, it still reaches both sides of a face (the pin's `GatheredBothSides`, row
+    /// PF3634): a one-sided sheet, as a Moebius band.
+    GatheredBothSides {
+        /// The sheet the edge is of.
+        operand: Operand,
+        /// The edge where the gather reached the other side.
+        edge: EdgeId,
+    },
 }
 
 /// Why stitched sheets do not bound a solid.
@@ -340,6 +350,7 @@ impl StitchError {
             Self::Refused(StitchRefusal::NoSuchFace { .. }) => "no_such_face",
             Self::Refused(StitchRefusal::RegionsMeet { .. }) => "regions_meet",
             Self::Refused(StitchRefusal::NotSolid { .. }) => "not_solid",
+            Self::Refused(StitchRefusal::GatheredBothSides { .. }) => "gathered_both_sides",
             Self::Unsupported(StitchUnsupported::Chain { .. }) => "chain",
             Self::Unsupported(StitchUnsupported::Edges { .. }) => "edges_pending",
             Self::Unsupported(StitchUnsupported::SolidOperand { .. }) => "solid_operand",
@@ -404,6 +415,10 @@ impl fmt::Display for StitchError {
                 f,
                 "{operand}: {at}: the sheets do not bound a solid ({})",
                 why.name()
+            ),
+            Self::Refused(StitchRefusal::GatheredBothSides { operand, edge }) => write!(
+                f,
+                "{operand}: {edge}: the sheets' faces cannot face one way (one-sided)"
             ),
             Self::Unsupported(StitchUnsupported::Chain {
                 operand,

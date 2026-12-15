@@ -1037,6 +1037,54 @@ fn a_half_sphere_cap_whose_rim_passes_a_pole_within_the_allowance_is_split_there
     assert_eq!(c, [2, 2, 3, 5, 3]);
 }
 
+/// PF3678: a cone (radius 1 at its origin, a half angle of a quarter turn, its apex at
+/// `z = -1`) cut by the plane `y = 3e-5` beside its axis, in a file of `1e-4`: the face is
+/// bounded by the hyperbola the plane cuts (exact on the cone, its vertex `3e-5` off the
+/// apex in `y` and `z`, `4.2e-5` in space) and the circle's arc above it, through
+/// `y > 0`. The pin's `axis()` gives a cone's apex as a pole, so its `through_at` splits an
+/// edge passing it within the file's tolerance clear of its ends and its `split_at_poles`
+/// puts the new vertex on the apex. Read so, the hyperbola is two pieces meeting at the
+/// apex vertex, the loop turning along the apex's line there, and the face is nearly half
+/// the cone: area `pi r l / 2` (`r` 3, slant `l` `3 sqrt 2`) to within the hair.
+#[test]
+fn a_half_cone_whose_edge_passes_its_apex_within_the_allowance_is_split_there() {
+    let off: f64 = 3e-5;
+    let r = (9.0 + off * off).sqrt();
+    let z = r - 1.0;
+    let mut w = W::default();
+    let (start, end) = ([3.0, off, z], [-3.0, off, z]);
+    let (vs, ve) = (w.vertex(start), w.vertex(end));
+    let rim = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+    let half = w.add(format!("EDGE_CURVE('',#{vs},#{ve},#{rim},.T.)"));
+    // Centred beside the apex, its real axis up the cone's axis, its plane's normal y: the
+    // branch `x = off sinh t`, `z = -1 + off cosh t`.
+    let h = w.axis([0.0, off, -1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let down_up = w.add(format!("HYPERBOLA('',#{h},{},{})", real(off), real(off)));
+    let back = w.add(format!("EDGE_CURVE('',#{ve},#{vs},#{down_up},.T.)"));
+    let oes = [w.oe(half, true), w.oe(back, true)];
+    let bound = w.bound(&oes, true, true);
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cone = w.add(format!("CONICAL_SURFACE('',#{a},1.,{})", real(PI / 4.0)));
+    let face = w.face(&[bound], cone, true);
+    let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('half cone',(#{open}))"));
+    let s = built(&w.file_in(&[model], 1e-4, false));
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    let want = PI * 3.0 * 3.0 * 2.0_f64.sqrt() / 2.0;
+    let got = sheet_area(&s);
+    assert!((got - want).abs() < 1e-3, "{got} against {want}");
+    // The hyperbola in two pieces meeting at a vertex on the apex itself (the new vertex is
+    // the pole; the pieces' ends stand off it by the pass, 4.2e-5).
+    assert_eq!(edge_ends(&s).len(), 3, "{:?}", edge_ends(&s));
+    assert!(
+        points_of(&s)
+            .iter()
+            .any(|p| p[0].abs() + p[1].abs() + (p[2] + 1.0).abs() < 1e-12),
+        "{:?}",
+        points_of(&s)
+    );
+}
+
 /// As [`a_half_sphere_cap_whose_rim_passes_a_pole_within_the_allowance_is_split_there`],
 /// the sphere's frame tilted out of the rim's plane (axis `(0, 0.6, 0.8)` and
 /// `(0, 0.8, 0.6)`), and a smaller stand-off (`1e-5` behind, `1e-5` wider). With the split

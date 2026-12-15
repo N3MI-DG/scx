@@ -287,8 +287,8 @@ pub(super) fn takes(
     // path with no corner the sides and stretches are the swept point set whatever the
     // section (each side turned sweeps what the whole section turned sweeps there), so any
     // section with no hole is taken (PF3850; sweep-review-4 FIX 1-2's asymmetric sections
-    // came out off the swept set only round paths with corners, which stay mirrored-only in
-    // `cornered`). A bend split by the start (a bend at each side of it) is two bends whose
+    // came out off the swept set only round paths with corners; `cornered` takes those only
+    // where every run is mitred, PF4361). A bend split by the start (a bend at each side of it) is two bends whose
     // sides meet face to face across the start, as SolidCraft's `swept_run` joins its lead
     // sides to the last group; a whole turn (one piece) is its two sides each turned whole
     if closed
@@ -318,10 +318,11 @@ pub(super) fn takes(
 /// the axis of by more than the walls' corner band: round a closed path with corners, module
 /// `cornered` sweeps such a path run by run, each run reaching a bend this way (PF3072),
 /// with straight leads past its cut corners, so a bend next to a corner is smooth to its
-/// lead (PF3357). Each such run is cut by its leads' parts past the mitres alone
-/// (`cornered`'s lead cutters): a box there bites into the bend's sides, and the union
-/// loses what it takes (SolidCraft's `cornered` too: a semicircle of radius 2 closed by its
-/// diameter, a bar 3 each side, builds 32.684 against the swept 30 + 12.5 pi).
+/// lead (PF3357). Each such run is cut by the mitre where its cut is defined (PF4369), else
+/// by its leads' parts past the mitres alone (`cornered`'s lead cutters): a box there bites
+/// into the bend's sides, and the union loses what it takes (SolidCraft's `cornered` too: a
+/// semicircle of radius 2 closed by its diameter, a bar 3 each side, builds 32.684 against
+/// the swept 30 + 12.5 pi).
 ///
 /// # Errors
 ///
@@ -425,8 +426,9 @@ struct Across {
 /// turning one way that union is the mitre's but where a slice of the section across the
 /// path lies wholly on the inner side, whose band runs on past the other run's (a bar
 /// `[0.75, 2.5]` inside the 40 x 20 rectangle with one corner rounded 2 built 2.625 over the
-/// mitre's 186.915, the pin's), so such a section is refused as before. Heights within
-/// `zone`.
+/// mitre's 186.915, the pin's), so such a section was refused here; it is taken now where
+/// every run is cut by the mitre at its corners (`cornered`'s `Taken::IfMitred`, PF4361).
+/// Heights within `zone`.
 pub(super) fn reaches_in(
     profile: &Region,
     plane: &Frame,

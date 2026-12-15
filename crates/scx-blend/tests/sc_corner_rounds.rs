@@ -264,10 +264,24 @@ fn three_rounds_at_a_corner() {
 /// cylinder, by Pappus, 10 faces (6 planes, 3 cylinders, the torus), G1 across every seam.
 /// The R3 ball cannot roll on onto the R2 rounds, so SolidCraft blends them again with it
 /// ([`later_round`]). A blend of the mitred body as it is ends the R3 round on the R2 rounds at
-/// a crease (9 faces, Full clean, kink 67 degrees): the kernel's answer to another question.
+/// a crease (9 faces, Full clean, kink 67 degrees): the kernel's answer to another question,
+/// the pin's too (row PF3264: the pin blends the mitred body as it is to 9 faces, valid,
+/// volume `7929.9109913536295`).
 #[test]
 fn three_rounds_at_a_corner_torus() {
     let (bx, a, b, c) = setup();
+    {
+        let ab = fillet(&bx, &[a, b], 2.0).unwrap();
+        let r = fillet(&ab, &[c], 3.0).unwrap();
+        assert_eq!(faces(&r), 9);
+        full_clean(&r, "as-is crease");
+        let pin = 7929.9109913536295;
+        assert!(
+            (vol(&r) - pin).abs() < 1e-9 * pin,
+            "{} vs the pin's {pin}",
+            vol(&r)
+        );
+    }
     {
         let r = later_round(
             &bx,

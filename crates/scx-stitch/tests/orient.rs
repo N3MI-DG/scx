@@ -498,3 +498,68 @@ fn a_tie_faces_as_the_least_face_and_lone_sheets_keep_their_sides() {
     assert!((normal_at(&got, a0) - n0).length() < 1e-12);
     assert!((normal_at(&got, a1) + n1).length() < 1e-12);
 }
+
+/// A Moebius band of `n` bilinear patches about a circle of radius 10, 4 wide: patch `k` runs
+/// from rung `k` to rung `k + 1`, rung `k` turned `k / n` of a half turn about the circle's
+/// tangent, so the last patch meets the first rung turned end for end.
+fn moebius(n: usize) -> Vec<Brep> {
+    use std::sync::Arc;
+
+    use scx_brep::iso_face::{box_loops, iso_sheet};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    let rung = |k: usize| {
+        let t = 2.0 * PI * k as f64 / n as f64;
+        let (c, s) = (scx_num::fmath::cos(t), scx_num::fmath::sin(t));
+        let (ch, sh) = (scx_num::fmath::cos(t / 2.0), scx_num::fmath::sin(t / 2.0));
+        let d = [2.0 * ch * c, 2.0 * ch * s, 2.0 * sh];
+        let m = [10.0 * c, 10.0 * s, 0.0];
+        [
+            [m[0] - d[0], m[1] - d[1], m[2] - d[2]],
+            [m[0] + d[0], m[1] + d[1], m[2] + d[2]],
+        ]
+    };
+    (0..n)
+        .map(|k| {
+            let (a, b) = (rung(k), rung(k + 1));
+            let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = Net::new(2, 2, vec![a[0], b[0], a[1], b[1]]).unwrap();
+            let s = NurbsSurface::new(line(), line(), net, None).unwrap();
+            let on = scx_surface::Surface::Nurbs(Arc::new(s.clone()));
+            let loops = box_loops(&s.domain()).unwrap();
+            let mut budget = scx_num::budget::Budget::unlimited();
+            iso_sheet(&on, &s, loops, true, &mut budget, Document::default())
+                .unwrap()
+                .0
+        })
+        .collect()
+}
+
+/// Row `PF3634`, the pin's `orient_body` (`GatheredBothSides`): a Moebius band stitched from
+/// sheets is one-sided. Gathered across its edges, and again across only those whose faces'
+/// normals lie within 165 degrees of each other (every edge here: neighbouring patches turn
+/// a few degrees), it still reaches both sides of a face, and is refused, naming the edge.
+/// The open band it came from (all but one patch) faces one way.
+#[test]
+fn a_moebius_band_is_gathered_both_sides_and_refused() {
+    let band = moebius(8);
+    let doc = Document::default();
+    let mut scratch = Scratch::new();
+    let settings = Settings::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    for want in [Want::Sheets, Want::Closed] {
+        let got = stitch(&refs(&band), want, &mut cx).map(|_| ());
+        let Err(e @ StitchError::Refused(StitchRefusal::GatheredBothSides { .. })) = got else {
+            panic!("{want:?}: {got:?}");
+        };
+        assert_eq!(e.name(), "gathered_both_sides");
+    }
+    let open = stitch(&refs(&band[..7]), Want::Sheets, &mut cx)
+        .unwrap()
+        .done
+        .body;
+    assert_eq!(open.faces().count(), 7);
+    assert!(faces_one_way(&open));
+}

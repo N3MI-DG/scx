@@ -48,6 +48,16 @@
 //! proved, the radius it names is sampled (`Owed::FoldWall`). Past [`MAX_FOLD_PIECES`] pieces
 //! the offset is [`OffsetProof::Unproven`] at the first piece left undecided. Whether the
 //! offset folds is decided without sampling.
+//!
+//! **A net base is asked the pin's test first** (row PF4321): `Phi`'s sign as one Bernstein
+//! polynomial per patch of the box, quartered where not proved
+//! ([`NurbsSurface::certify_offset_regular`], the pin's `certify_regular_on`, which is all the
+//! pin asks). Proved there, and both factors positive at the box's middle (the box is
+//! connected, so neither changes sign), the offset is clear without the enclosures above:
+//! their dual-of-dual reads of the net, thousands of pieces on a slanted flat's blend net,
+//! cost a shell of that disc more than the pin's whole operation, where the polynomial
+//! answers in a few dozen patches. Not proved there (a fold, or a pole's band, which the
+//! polynomial does not read), the enclosures decide as before.
 //! A self-intersection that is not local (two far parts of the offset meeting) is not
 //! decided here.
 //!
@@ -1577,17 +1587,6 @@ fn above(f: D1<Ivl>, mid: Ivl, hu: Ivl, hv: Ivl) -> bool {
     f.v.lo > 0.0 || (mid + f.du * hu + f.dv * hv).lo > 0.0
 }
 
-/// The fold check over `over` (module docs): [`Fold::Clear`], [`Fold::Undecided`] past
-/// `cap` pieces ([`MAX_FOLD_PIECES`] from [`Offset::new`]), or
-/// [`ProceduralError::SelfIntersecting`].
-///
-/// Over the face's part of the box only (`region`, the pin's `certify_regular_on`, #20961):
-/// a piece is placed against the face only once it is neither cleared nor proved to fold at
-/// its middle, so a face whose offset clears asks the region nothing; a piece proved off the
-/// face is left out, a fold counts only at a middle proved on the face (its piece on the face
-/// whole, or [`FaceRegion::contains`]), and a piece the region cannot place is split as any
-/// undecided piece, so an unknown region only makes the test as strict as over the whole box.
-/// The corners' normals are read only at the corners of pieces not proved off the face.
 /// Whether the offset of a net base is defined over the fit's box `over` past the box
 /// `regular` the fold check proved (module docs, "The box past the face"; row PF3139): the
 /// base's normal proved nonzero there ([`Surface::normal_unproved_in`]) but on a pole's band,
@@ -1633,6 +1632,17 @@ fn defined_past(
     }
 }
 
+/// The fold check over `over` (module docs): [`Fold::Clear`], [`Fold::Undecided`] past
+/// `cap` pieces ([`MAX_FOLD_PIECES`] from [`Offset::new`]), or
+/// [`ProceduralError::SelfIntersecting`].
+///
+/// Over the face's part of the box only (`region`, the pin's `certify_regular_on`, #20961):
+/// a piece is placed against the face only once it is neither cleared nor proved to fold at
+/// its middle, so a face whose offset clears asks the region nothing; a piece proved off the
+/// face is left out, a fold counts only at a middle proved on the face (its piece on the face
+/// whole, or [`FaceRegion::contains`]), and a piece the region cannot place is split as any
+/// undecided piece, so an unknown region only makes the test as strict as over the whole box.
+/// The corners' normals are read only at the corners of pieces not proved off the face.
 fn fold(
     base: &Surface,
     poles: &[PoleFactor],
@@ -1648,6 +1658,9 @@ fn fold(
         c.push(hi);
         c
     };
+    if clear_by_polynomial(base, d, over)? {
+        return Ok(Fold::Clear);
+    }
     let (lo, hi) = (over.min(), over.max());
     let cu = cuts(ParamAxis::U, lo.x, hi.x, over.x_interval());
     let cv = cuts(ParamAxis::V, lo.y, hi.y, over.y_interval());
@@ -1793,6 +1806,31 @@ fn fold(
         );
     }
     Ok(Fold::Clear)
+}
+
+/// Whether a net base's offset by `d` is proved clear over the whole of `over` by the pin's
+/// test (module docs, "A net base is asked the pin's test first"): `Phi > 0` on every patch
+/// ([`NurbsSurface::certify_offset_regular`]) and both `Phi` and `Psi` above zero at the
+/// box's middle. `false` for any other base, a box not inside the net's domain, and wherever
+/// that is not proved.
+fn clear_by_polynomial(base: &Surface, d: f64, over: Extent2d) -> Result<bool, ProceduralError> {
+    let Surface::Nurbs(n) = base else {
+        return Ok(false);
+    };
+    // A box past the net's domain (a fit's box grown past the face, a periodic copy) is not
+    // its patches: the enclosures read it.
+    let (dom, lo, hi) = (n.domain(), over.min(), over.max());
+    if !(dom.min().x <= lo.x && dom.min().y <= lo.y && hi.x <= dom.max().x && hi.y <= dom.max().y) {
+        return Ok(false);
+    }
+    let mid = over.mid();
+    let at = shape(base, d, Ivl::from(mid.x), Ivl::from(mid.y));
+    if !(at.w2.lo > 0.0 && at.phi.lo > 0.0 && at.psi.lo > 0.0) {
+        return Ok(false);
+    }
+    Ok(n.certify_offset_regular(d, over)
+        .map_err(ProceduralError::Net)?
+        == Regularity::Regular)
 }
 
 /// Where the piece `[u0, u1, v0, v1]` lies against `region` (unknown for a box that is not
