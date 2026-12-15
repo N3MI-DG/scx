@@ -3107,7 +3107,7 @@ fn rolled_onto_neighbours(body: &Brep, planned: &Planned) -> Vec<crate::tangent_
 }
 
 /// Row `PF102`: the asked arcs [`crate::tight::bridge_at`] bridges, each linked at both ends
-/// to its flank, asked with it as a ball's circular round.
+/// to its flank, asked with it as a ball's circular round or an equal chamfer (#12127).
 fn bridges_in(
     body: &Brep,
     order: &[EdgeId],
@@ -3122,10 +3122,14 @@ fn bridges_in(
         let Some(ask) = ask_of.get(&e).and_then(|&i| asks.get(i)) else {
             continue;
         };
-        let (Size::Radius(big), Section::Circle) = (&ask.size, ask.section) else {
-            continue;
+        // a round's ball, or an equal chamfer, its chord (#12127)
+        let (big, profile) = match (&ask.size, ask.section) {
+            (Size::Radius(big), Section::Circle) => (big.mm(), crate::tight::Profile::Ball),
+            (Size::Chamfer(crate::Chamfer::Equal(d)), Section::Chord) => {
+                (d.mm(), crate::tight::Profile::Chord)
+            }
+            _ => continue,
         };
-        let big = big.mm();
         // the cheap test first: an arc tighter than the ball
         let tight = body.edge(e).is_some_and(|x| {
             matches!(x.shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. } if c.radius().mm() < big)
@@ -3133,7 +3137,7 @@ fn bridges_in(
         if !tight {
             continue;
         }
-        let Some(b) = crate::tight::bridge_at(body, stands, e, big, tolerance.mm()) else {
+        let Some(b) = crate::tight::bridge_at(body, stands, e, big, profile, tolerance.mm()) else {
             continue;
         };
         let linked = b.vertices.iter().zip(b.flanks).all(|(v, f)| {
@@ -3949,14 +3953,93 @@ fn at_smooth(
             && bend_runs_on(body, v, e, o, mine, size, budget, stop)?.owing(&mut retried)
             && !run_on_leaves(body, v, e, o, reach, budget, stop)?
         {
+            // no End at the smooth vertex where a face of `e` closes to a point there
+            // (#30686): its rail crosses onto the face beyond first
+            let closes =
+                face_closes_at(body, v, e, others, mine, size, budget, stop)?.owing(&mut retried);
             return Ok(Retried {
-                value: Some(o),
+                value: (!closes).then_some(o),
                 retried,
             });
         }
     }
     Ok(Retried {
         value: None,
+        retried,
+    })
+}
+
+/// Whether a face C of `e` (of bend `mine`) closes to a point at `v` before an end face E
+/// (the pin's `blend_face_closes_at`, #30686): another of C's edges, of `others` at `v`, sharp
+/// in `e`'s bend and not between faces tangent there, leaves `v` the way `e` does, within the
+/// pin's fillet tangency, and its face beyond, E, meets `e`'s other face along an edge at `v`
+/// too (a chamfer narrowing to nothing where its top edge runs tangent into a cone's circle, E
+/// the cone). No rail on C reaches the plane through `v` square to `e`, whatever the radius:
+/// it crosses onto E first, and the End is on E, not at the smooth vertex. Without such an E
+/// (a ball's rim touching the face beyond at a point, #2175) the End stays at the smooth vertex.
+#[allow(clippy::too_many_arguments)]
+fn face_closes_at(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    others: &[EdgeId],
+    mine: Bend,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Retried<bool>, PlanError> {
+    let faces_of = |x: EdgeId| -> Vec<FaceId> {
+        body.edge(x)
+            .map_or_else(Vec::new, |g| g.fins().map(|f| f.face).collect())
+    };
+    let fil_faces = faces_of(e);
+    let (&[f0, f1], Some(along)) = (fil_faces.as_slice(), crate::runout::leaving(body, e, v))
+    else {
+        return Ok(Retried::clean(false));
+    };
+    let sin = crate::corner::PIN_TANGENCY_SIN;
+    let cos = (1.0 - sin * sin).sqrt();
+    let mut retried = None;
+    for &o in others {
+        if is_closed(body, o)? {
+            continue;
+        }
+        // C, the face that closes, and E, the face beyond the edge
+        let (closing, beyond) = match *faces_of(o).as_slice() {
+            [g0, g1] if (g0 == f0 || g0 == f1) && g1 != f0 && g1 != f1 => (g0, g1),
+            [g0, g1] if (g1 == f0 || g1 == f1) && g0 != f0 && g0 != f1 => (g1, g0),
+            _ => continue,
+        };
+        let Some(leave) = crate::runout::leaving(body, o, v) else {
+            continue;
+        };
+        if leave.dot(along) <= cos {
+            continue;
+        }
+        let tangent =
+            crate::corner::tangent_at(body, o, v, budget, stop).map_err(|cause| match cause {
+                TraceError::Exhausted(x) => PlanError::Exhausted(x),
+                _ => PlanError::Stopped,
+            })?;
+        if tangent.owing(&mut retried)
+            || character(body, o, size, budget, stop)? != Character::Sharp(mine)
+        {
+            continue;
+        }
+        // E is the End's end face: it meets the blend's other face at the vertex too
+        let open = if closing == f0 { f1 } else { f0 };
+        if others.iter().any(|&s| {
+            let sf = faces_of(s);
+            sf.contains(&open) && sf.contains(&beyond)
+        }) {
+            return Ok(Retried {
+                value: true,
+                retried,
+            });
+        }
+    }
+    Ok(Retried {
+        value: false,
         retried,
     })
 }

@@ -84,7 +84,7 @@ use scx_brep::{Brep, EdgeId, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{
-    Basis, Cert, Claim, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
+    Basis, BoundSite, Cert, Claim, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
 };
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
@@ -5916,19 +5916,34 @@ impl Ctx<'_> {
                 // (a rib at a standoff is off the end surface by it: no such claim)
                 // (a touch's rib's foot is off the end surface by the material's depth: no
                 // such claim)
+                //
+                // The bound site RibOnSurfaces (row PF1081): under Defer and Sample the proof
+                // is skipped and the march's gap recorded Deferred, as the pin checks the
+                // marched points only (`tangent_end_rib_with`). The rib is the same either
+                // way; nothing reads the record to choose a route.
                 let on_both = if m.tangent_end
                     && march.owed.is_none()
                     && m.standoff.is_none()
                     && m.corner.is_none()
                 {
-                    on_surfaces(
-                        &[(surface, &on_blend), (fs, &on_face)],
-                        &m.curve,
-                        m.over,
-                        tol,
-                        budget,
-                        self.stop,
-                    )?
+                    let Ok(est) = self.proofs.fork_bound(
+                        BoundSite::RibOnSurfaces,
+                        &mut *budget,
+                        (),
+                        |budget, ()| {
+                            Ok(on_surfaces(
+                                &[(surface, &on_blend), (fs, &on_face)],
+                                &m.curve,
+                                m.over,
+                                tol,
+                                budget,
+                                self.stop,
+                            ))
+                        },
+                        |_, lic, ()| sampled::rib_on_surfaces(lic, m.gap),
+                    );
+                    // the stamp's basis is the record's own (Deferred where the arm ran)
+                    est.into_parts().0?
                 } else {
                     None
                 };

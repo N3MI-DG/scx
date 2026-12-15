@@ -733,8 +733,8 @@ fn curve_samples_read_no_nurbs_face_grid() {
 /// ([`Owed::SampledEdgeChord`]); its points are the curve's at their parameters, inside the
 /// interval in order, a closed edge gets at least four segments, and the curve read densely
 /// between them stays within the chord (a check of the sampling on these smooth curves, not a
-/// proof). Lines and conics keep their closed forms, and Defer keeps the proved samples, bit
-/// for bit.
+/// proof). Lines and conics keep their closed forms; Defer samples as Sample does, bit for bit
+/// (a drawn curve's chord only sets how finely it is drawn).
 #[test]
 fn curve_samples_under_sample_bisect_a_nurbs_edge_and_say_so() {
     let fuselage = scx_record::read_text(
@@ -761,7 +761,7 @@ fn curve_samples_under_sample_bisect_a_nurbs_edge_and_say_so() {
             let (proved, deferred, sampled) =
                 (run(Proofs::Prove), run(Proofs::Defer), run(Proofs::Sample));
             assert_eq!(proved.owed(), None);
-            assert_eq!(deferred, proved, "{}", e.id());
+            assert_eq!(deferred, sampled, "{}", e.id());
             let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
                 assert_eq!(sampled, proved);
                 continue;

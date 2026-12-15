@@ -120693,6 +120693,74 @@ do (the moved-cap control); the gap to the pin is the screwed flank's meet, PF39
   built moved-cap case does; the thread gap to the pin is PF3907's SD row); sampled: none (the round is read off its net
   within the zone, proved, and the moved surfaces are rigid images). pin-shape: none.
   solidcore bugs: none.
+
+## PF3895 as built (12-06, area-pocket-cone-round-1): a pocket's rim round where a chamfered side runs tangent into a cone
+
+Row `PF3895` (tier S, repin4), pin #30686. Four fillets corpus cases round a pocket's rim where a chamfer's top edge runs tangent into a cone's circle. On main, `rim-round-chamfer-edge-and-cone-end-r1` and `rim-round-chamfer-edge-capped-at-cone-r1` were unsupported (BL10, `blend_corner End(AtSmooth)`), and `rim-round-chamfer-edge-into-cone-edge-r1` failed in `blend_corner_solve`. The fourth, `rim-round-cone-end-runs-out-into-chamfer-r1`, already built at truth. The pin builds all four.
+
+**Cause.**
+- `plan::at_smooth` took the cone's circle as the edge the round runs on into at the smooth vertex. But the chamfer face (C) closes to a point there. No rail on C reaches the plane through the vertex square to the edge, whatever the radius: it crosses onto the cone first. The pin's `blend_face_closes_at` sees this and gives no `End` at the smooth vertex.
+- In the turn at that vertex (`turn::exact_side_turn`), the shared rails run side by side past the vertex and cross ahead of it. `turn::crossing` alternated feet from the vertex and stalled between them (`Apart`, gap 0.204). The pin starts from `rails_crossing` with its closing rail: the second-order crossing ahead along the rail whose face closes.
+
+**Port.**
+- `plan::face_closes_at` (the pin's `blend_face_closes_at`). Another edge of one of `e`'s faces must:
+  - leave the vertex along `e` (within `PIN_TANGENCY_SIN`);
+  - be sharp in `e`'s bend;
+  - not lie between faces tangent there.
+  Its face beyond must also meet `e`'s other face along an edge at the vertex. `at_smooth` then gives no AtSmooth edge, so the End goes on the face beyond.
+  - Without that edge the End stays at the smooth vertex. This is the ball rim touching the face beyond at a point, #2175.
+- `turn/closing.rs` (new) ports `rails_crossing`'s closing branch:
+  - `RailAtVertex::of_edge`, the edge's 2-jet at the vertex, read towards the rail;
+  - `closing_edge` (the pin's `closing_rail`);
+  - `crossing_ahead`;
+  - `rail_crossings` and `plane_rail_crossings` (osculating circles in the rails' plane, verbatim).
+- `turn::closing_crossing` reads each rail at the vertex's foot on it. `exact_side_turn` starts `crossing`'s feet from that point instead of from the vertex. Where no face closes, or no crossing lies ahead, it starts from the vertex as before.
+
+**Not ported (not needed; scx builds the cases at truth without them):**
+- `side_edgeuse_at_vertex`: scx walks the fins of the vertex's edges.
+- `calc_end_edge_geom`'s `radius_reaching_side_edge_end` gate, and the `closes` branch of `cap_end_whose_rail_misses_side_edge`. scx's OnEndFace route builds the capped end.
+- `surface_plane_curve`'s start pad: scx traces with the certified scx-ssi plane section.
+- `leaving_direction`: it duplicates `runout::leaving`.
+
+**Cases** (volume; truth is the corpus's closed form):
+
+| case | main | tip | pin | truth |
+|---|---|---|---|---|
+| rim-round-chamfer-edge-and-cone-end-r1 | unsupported BL10 | built sampled (SideFaceTurn), 12941.592482 | 12941.592482 | 12941.592480765 |
+| rim-round-chamfer-edge-capped-at-cone-r1 | unsupported BL10 | built sampled (RailEnd), 12943.297672 | 12943.297672 | 12943.297671585 |
+| rim-round-chamfer-edge-into-cone-edge-r1 | failed blend_corner_solve | built sampled (SideFaceTurn), 12939.589967 | 12939.589967 | 12939.589966953 |
+| rim-round-cone-end-runs-out-into-chamfer-r1 | built truth | unchanged | built | |
+
+- fillets_count: only these three lines move.
+- rig_count: the three cases go from unsupported/failed (rig=none) to built truth.
+
+**Costs.** instructions:u, best of 3, one pinned core, op only:
+- scx: release profile (debug assertions off). The op is the `t_fillets` call stopped after `blend_with`, less the same call stopped before it (load about 79M).
+- main: the same binary with the two new paths switched off.
+- pin: a 22ba5d37ce release probe of `blend_ordered` on the case's record, less a load-only run (18M).
+
+| case | main | tip | pin |
+|---|---|---|---|
+| chamfer-edge-and-cone-end | 30.0M (unsupported) | 317.1M (built) | 5734.8M |
+| chamfer-edge-capped-at-cone | 6.0M (unsupported) | 212.5M (built) | 2461.1M |
+| chamfer-edge-into-cone-edge | 44.3M (failed) | 152.0M (built) | 13504.6M |
+| cone-end-runs-out-into-chamfer (unchanged) | 323.6M | 323.6M (+2.0k) | 2442.4M |
+
+The added work: `face_closes_at` runs only once `at_smooth` has found its continuing edge. `closing_crossing` adds two `rail_foot` calls per non-past `exact_side_turn`, at a vertex with exactly one side edge. On the unchanged case it costs +2.0k instructions.
+
+**Tests.**
+- Pin #30686 `p2` test `rails_crossing`: ported as `turn::closing` `a_rail_whose_face_closes_at_the_vertex_meets_the_other_ahead_of_it`. It also covers closing = 1.
+- New: `parallel_lines_and_a_rail_shrunk_to_a_point_have_no_crossing`.
+- `surface_plane_curve` start-pad unit test: not portable (scx traces with scx-ssi's plane section, not that tracer).
+- The four corpus cases: covered by fillets_count and rig_count.
+- Test gap: the #2175 negative case for `face_closes_at` (in coord test-gaps).
+- No test removed.
+
+- retries: none.
+- slow-downs: none (the three cases go from refused to built at 1/18 to 1/89 of the pin; +2.0k instructions on the unchanged case).
+- sampled: none new. The cases owe the existing `SideFaceTurn` (exact side turn) and `RailEnd` sites.
+- solidcore bugs: none.
+- pin-shape: none.
 ## PF3900 as built (12-15, area-parted-pins-1): a whole cylinder wall moves by its ring
 
 Pin #28584 (#27064, at pin 1dd23931a8) moves a whole cylinder wall between two planes square to its axis by one Boolean with the ring between its old and new radii (`local_operation::offset_complete_cylinder` with `wall_heights`), chosen in `ops::offset_faces_with` before the general move. That is why the pin now builds `issue25285-parted-pins-side-out`: the grown pin's ring is united with the body and joins the neighbour it now overlaps. scx refused it as `TopologyChanges`.
@@ -120774,3 +120842,140 @@ retries: none new. At a touch, the march now comes before the general intersecto
 it (the SD293 fallback stays for other ends). slow-downs: the disc rim (+127%, still under the
 pin) and 10876 (+6%). sampled: none new (marched ribs keep `RibTangentEnd`). pin-shape: none.
 solidcore bugs: none.
+## ph2-tess port slice 3 as built (12-14): Defer samples edge chords; RelaxedAngle marked
+
+- Built: `display_plan` under `Proofs::Defer` now samples its NURBS edges the pin's way, as
+  Sample does, and names them in `PlanStats::sampled_edges` (`Owed::SampledEdgeChord`).
+  `sample_edge_curve` does the same. The coordinator ruled this on 12-14: an edge chord only
+  sets how far a display mesh is refined. No refusal and no route reads it. Each edge's samples
+  stay one polyline for both its faces, and Prove's plan of the same body discharges the mark.
+  The crowded-face relax stays Sample-only: under Defer the angle is a bound, as under Prove.
+  `display_mesh` keeps proved edges. New `Owed::RelaxedAngle` (221, pending) marks the faces in
+  `PlanStats::relaxed_faces`, and `PlanStats::relaxed_owe` gives it. The proof owed is the
+  asked angle; the pin method is `solidcore_tess::mesher::relax_crowded_faces`.
+- Mapping: `solidcore_tess::curve::curve_points -> scx_tess::edge::sample_edge_curve`
+  (Defer + Sample arm); `solidcore_tess::mesher::edges::bisect_at -> scx_tess::edge::bisected`
+  (display plan, Defer + Sample).
+- Cost, instructions:u, release, one core, the 28-section fuselage's display plan at the
+  display tolerance, op only (loft 21.55G subtracted):
+
+  | mode | scx before | scx after | pin (`plan`) |
+  |---|---|---|---|
+  | Defer | 5 213.7M, 11 492 tris | 307.7M, 11 510 tris | 690.9M, 13 418 tris |
+  | Sample | 307.7M | 307.7M | |
+  | Prove | 99 236M | 99 238M (unchanged) | |
+
+- Tests: `display_plan.rs`: Defer's plan equals Sample's on the lofted tube, which has no
+  crowded face, and its faces are gridded as `display_mesh`'s; Defer names the same sampled
+  edges as Sample. `nurbs.rs`: `sample_edge_curve` under Defer equals Sample's.
+  `sc_b27_display.rs`: the crowded plate's `relaxed_owe` is `RelaxedAngle`, and the 40-hole
+  plate's is none.
+- retries: none. slow-downs: none (Prove unchanged). sampled: `edge::sample_edge_curve` and
+  `display_plan`'s edges: prove+sample, with Defer now on the sampled arm
+  (`Owed::SampledEdgeChord`); `wire::relax_crowded_faces`: prove+sample, Sample arm only
+  (`Owed::RelaxedAngle`). solidcore bugs: none. pin-shape: none.
+### PF1081 as built (12-06): a tangent end's rib is stated from its march under Defer and Sample (area ph2-trim-raise slice 2)
+
+**Case.** Since blend-exec slice 11 (PF1001), a rib marched from a tangent end (`rib_march::from_tangent_end`, the pin's `tangent_end_rib_with`) has been recorded `Certified{CurveOnSurfaces}` where `on_surfaces` proves its gap to the round and to the end face within tol, else `Sampled{RibTangentEnd}`. That proof is about 0.33 Ginstr a rib, and it runs in every mode (PF1081, from the 12-05 ruling).
+
+**Pin.** `tangent_end_rib_with` checks that each marched point drops onto both surfaces within the approximation tolerance, at the points only. No bound between them is proved.
+
+**Fix** (`scx-blend` `geom.rs`, `geom/sampled.rs`; `scx-num` Owed table). `Ctx::marched_rib` forks at the new bound site `RibOnSurfaces` (Owed 219, `bound(in_place)`, issued by the coordinator):
+- **Prove arm:** `on_surfaces` over both surfaces, unchanged.
+- **Defer and Sample arm:** `sampled::rib_on_surfaces` states the march's own gap (`m.gap`, the pin's point checks) as the record's accuracy, with the site's basis. A gap past tol is `GeomError::Tolerance`, as the Prove arm refuses.
+- Under Defer and Sample every tangent-end rib is therefore recorded `Deferred{RibOnSurfaces}`, never Certified. `RibTangentEnd` stays a pending kind for the Prove arm's unproved ribs.
+- Owed: the `pcurve_edge_gap` proof as `on_surfaces` runs it, discharged by the F4 settle pass (`scx_ops::prove`, PF2486, post-swap). No constant, tolerance or retry was added.
+
+**Tests.** `scx-blend` `bend_ends::a_tangent_end_rib_is_stated_under_defer_and_sample` (new, the Owed Twin) uses a bar(50) rim with r0.1:
+- Prove runs `on_surfaces` once.
+- Defer's body is bit-equal to Prove's: masses, edge shapes and uses.
+- Sample's mass is within 1e-12 relative. Sample's decision sites move it by 1 ulp: forcing Prove at this site leaves the same difference.
+- No record that differs from Prove is Certified.
+- Every Deferred `RibOnSurfaces` edge is Certified `CurveOnSurfaces` under Prove. The F4 discharge is simulated (`pcurve_edge_gap` per use, aimed at the stated accuracy), and it proves the stated bound (`exceeds == Some(false)`).
+- No pin test applies: the pin has none on this rib's bound. Removed: none.
+
+**PF3495 (part a), not applicable.** The raise to 2s under Defer was probed under Sample:
+- Rig, booleans, fillets (364 calls) and the scx-brep, scx-boolean and scx-blend unit suites had 0 unproven fits.
+- scx records the stated 2s or a proved B < 2s, so there is no upstream raise to lower.
+- Accepted by the coordinator.
+
+**PF4031.** Moved to tier L as a redesign under PF3977 (coordinator), not built. Its condition, that a Deferred site is later discharged with the same verdict, cannot hold today:
+- the sample gates build uses that Prove refuses;
+- a 2s record can sit below the true gap;
+- F4 does not exist yet.
+
+**Census** (test profile, whole corpus, server-side, unpinned, so totals carry about ±2% noise). The count files of main (65f26a858f) and the tip are identical under both Defer and Sample. Instructions:u, atom plus core:
+
+| corpus | tip Prove | main Defer | tip Defer | main Sample | tip Sample |
+|---|---|---|---|---|---|
+| rig | 36,230G | 28,910G | 28,942G | 25,790G | 25,639G |
+| booleans | 15,262G | 13,744G | 14,050G (noise) | 13,159G | 12,602G |
+| fillets | 6,782G | 5,382G | 5,008G (-7.0%) | 4,528G | 4,043G (-10.7%) |
+
+**Sample worse than Prove** (tip; every one is also on main, none from this slice):
+- **rig, 3 cases:** `shell/26766-shell-disc-with-slanted-flat-2-mm-wall#2`, `-3-mm-wall#2` and `-both-edges-rounded-4-mm-wall#2`.
+  - Prove builds them, with the rig check failing `CurveShape:Radius`.
+  - Sample and Defer refuse `offset_unsupported_topology_change`.
+  - The pin builds all three.
+- **fillets, 6 cases, built truth under Prove, built sampled under Sample:**
+  - `18823-chamfer-slot-wall-edge-running-on-into-a-round#3`, `851-chamfer-knife-edge-tip-2-box-less-cylinder#3`, `851-chamfer-knife-edge-tip-2-sketched#3`, `851-chamfer-knife-edge-tip-5#3` and `851-fillet-knife-edge-tip-r2#3`, all owed `BandCutSections`.
+  - `report-round-branch-tube-under-flange-ledge#20`, owed `RailMeetings`, under Defer too.
+- **booleans:** none worse. Two Sample rows change their owed: `011-crossing-pleated-loft-skins-joined#6` (NurbsEdgeFoot to InteriorStart) and `793-coil-split-by-a-plane-across-its-axis#13` (sampled ScxRetry to pin).
+- **Sample better than Prove** (sampled under Prove to truth or `-` under Sample): `14755-round-between-cone-and-plane-chamfers#0`, `23831-chamfer-chain-folds-onto-a-step-over-a-cove#9`, `4143-fillet-notch-rim-on-bspline-ramp#3`, `12034-round-loft-square-to-circle-circular-rim#0` and `3779-fillet-all-spline-spans#3`. The nine `18823-chain-and-wall-window` rows move NurbsEdgeFoot to BandCutSections.
+
+**Costs** (instructions:u, cpu_core, one pinned core, best of 3, test profile, one case per process, less the empty run of 0.023G):
+
+| case | Prove (tip = main) | main Defer | tip Defer | main Sample | tip Sample | pin |
+|---|---|---|---|---|---|---|
+| report-peg-step-front-round-r2 | 2.487G | 2.487G | 1.829G (-26.5%) | 1.153G | 1.153G (0%) | 0.314G op / 0.466G full (pin-cost survey 12-13, release; scx full 2.193G there) |
+| report-peg-front-curvature-round-r2 | 28.610G | 28.368G | 19.151G (-32.5%) | 28.139G | 18.908G (-32.8%) | not surveyed |
+
+- Prove is unchanged: 2.5098G vs 2.5097G whole run, +0.005%.
+- On the step-front case, Sample on main already reached no tangent-end rib proof, so that case is unchanged under Sample.
+
+**Rows re-checked.** PF2405, PF2508, SD1, SD346 and PF700 are untouched:
+- PF700 is staffed elsewhere.
+- SD1 was built earlier.
+- PF2508 has no measured case.
+
+**Report lines.**
+- retries: none.
+- slow-downs: none. Prove is unchanged, and Defer and Sample are 26-33% cheaper on the rib cases.
+- sampled: `RibOnSurfaces`. The Prove arm is `on_surfaces`. The Defer and Sample arm states the march gap, Deferred, Owed 219.
+- pin-shape: none.
+- solidcore bugs: none.
+- Mapping: `tangent_end_rib_with` -> `scx_blend::rib_march::from_tangent_end` + `geom::sampled::rib_on_surfaces` (the pin's point checks as the Sample arm's stated bound).
+
+## PF3899 as built (12-15, area-repin-fillet-new-1): an equal chamfer past its corner rounds (pin #12127)
+
+**Case.** Four fillet cases the pin newly builds between ba1011fe0d and 1dd23931a8 that scx did not. This slice takes `20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3#6` (a 40 x 30 x 10 block with R2 uprights, its top loop chamfered 3), which flips at the pin's #28698 (merge 321a42273bc, issue #12127). The other three are listed in the report as rows.
+
+**Port.** The pin's tight corner (#17346, row `PF102`) bridges a round of radius `R` past a corner cylinder of radius `r < R` between plane walls standing square on a base plane: a rational biquadratic patch from the arc at height `R` to the pole `P` where the two flanks meet the base. #28698 adds the chamfer's version: the round's chord surface, the exact oblique cone from the arc at depth `d` to `P`, rational of degree (2, 1), rows `[U1, V0 + d n_F, U2]` and `[P, P, P]` weighted `[1, c, 1]`. Its seams are the straight segments `U_i -> P`, G1 to both flanking chamfer planes. scx: `tight::Profile { Ball, Chord }` picks the patch's second row set and the seams (`Tight::patch`, `Tight::seam`). `plan::bridges_in` reads `Size::Chamfer(Chamfer::Equal(d))` with `Section::Chord` as `Profile::Chord` (only equal offsets bridge, as the pin's `constant_equal_offset` admits only its Linear generator with equal offsets). `bridge_at` declines a chord bridge whose setback is within the fit margin of the arc's accuracy (`FIT_MARGIN * chain::accuracy`, the pin's `1000 * edge tolerance`): within it the chamfer is the arc's own, refused as before. The pin's `line_seam_uv_curve` (a drop of the seam's ends onto the flanking chamfer) is not needed: the seam's pcurve on the plane comes from the closed form, as the round's does. Everything else (solve, insert, trims) is the round's path, unchanged.
+
+**Results.** 20515 d3#6: refused `trace_too_tight` on main, now built at 11378.530965, the pin's volume and its closed form `V - (L d^2/2 + (2/3) pi r^2 d - (4/3) d (d - r)(d - 2r))`. The case's own truth (11379.6755) is a different model, a plan-distance-plus-depth chamfer whose corners are cones about the rounds' axes. Re-truthed in `t_fillets` TRUTHS to the kernel's closed form by the owner's ruling 12-15. d3#12 (2.001, within the margin) stays refused, as the pin refuses it. Rig: the 316 chamfer lines and 11 lines of 17346 are unchanged.
+
+**Tests.** The pin's tests ported:
+- scx-blend `tight::tests::chord_patch_is_the_cone_from_the_arc_to_the_apex_and_g1_to_its_flanks`: the pin's test, at 1e-5 for the finite-difference normal.
+- `chamfer_on_arc::issue_2546_chamfers_past_the_rounds_radius_build_with_sharp_inner_corners`: 5.1 and 7 build Full clean at the closed form; 5.0001, 5.0002 and 5.001 are refused, scx's margin being 1000 x the arcs' accuracy, where the pin's 5.01 bound is its own tolerance's.
+- `chamfer_on_arc::issue_12127_the_chamfer_bridge_starts_at_the_fit_margin_past_the_rounds`: refused at 0.95 of the margin, built at 1.05.
+- New `chamfer_past_rounds`, the pin's three `#12127` tests: the slab at d in [2.49, 2.499, 2.5, 2.75, 3, 4, 10] (18 faces, closed form at 1e-9), the rounds at 2.49 and 2.499, a single edge (11 faces) and the refusal at the slab's depth; the 90/90/120/60-degree trapezoid at d 4.5; the pocket floor at d 8 (+8 faces, the material added at the closed form).
+- `sc_smlib_blend::a_chamfer_past_the_rounded_corners_builds_and_one_taller_than_the_block_is_refused`: 3 mm builds at `17026 + 50 pi` with 18 faces; 12 mm is refused.
+
+Changed on purpose:
+- `sc_smlib_blend::a_chamfer_too_wide_for_the_rounded_corners_is_refused_in_its_own_words` asserted that 3 mm is refused naming 2.5. It is renamed after the pin's new test, and 3 mm now builds.
+- `chamfer_on_arc`'s past-radius refusal test became the build test above.
+- `t_fillets::each_truth_call_names_the_one_call_holding_its_case_s_truth` accepts a named call that TRUTHS re-truths.
+
+Two differences from the pin, each a row:
+- `PF4290`: a chamfer past the faces' height (12 mm on the 10 mm block, the slab's 13.2) is refused by the plan's Off overflow (`Unrolled`, `Section`) naming no fit, on main too. The pin names a distance that builds.
+- `PF4291`: the Full check leaves `FacesCross` `Precision` undecided between a long tight-corner patch and its tangent flank (the slab at d >= 9, the trapezoid). This is the ball's too: the slab's rim rounded 4 or 10 is held the same way. Those tests assert no finding and only that undecided.
+
+**Costs** (instructions:u, least of 3 processes, one pinned core, debug assertions off, the op less the body's setup, on the 20515 body rebuilt in a test: 40 x 30 x 10, R2 uprights):
+
+| | main | fix |
+|---|---|---|
+| chamfer 2 (no bridge; `bridge_at` now asked and declines) | 32432318 | 32433098 (+0.002%) |
+| round 1 (unchanged path) | 78973664 | 78974252 (+0.001%) |
+| chamfer 3 | 40802392 (refused) | 201333052 (built) |
+
+- retries: none. slow-downs: +0.002% on equal chamfers along a chain of arcs (`bridge_at` asked per arc, declining). sampled: none (closed form; the cone is exact). pin-shape: none. solidcore bugs: none.
