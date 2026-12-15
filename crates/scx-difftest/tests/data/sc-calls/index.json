@@ -8578,6 +8578,21 @@
    "expect": "ok"
   },
   {
+   "case": "offsets/shell-71bb084ef54d",
+   "op": "shell",
+   "expect": "refused"
+  },
+  {
+   "case": "offsets/shell-703c8e634922",
+   "op": "shell",
+   "expect": "ok"
+  },
+  {
+   "case": "offsets/shell-c5882ab80b28",
+   "op": "shell",
+   "expect": "ok"
+  },
+  {
    "case": "booleans/squeezed_into-2eb3f906cf26",
    "op": "squeezed_into",
    "expect": "ok"

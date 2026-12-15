@@ -251,10 +251,11 @@ fn a_block_erodes_to_the_smaller_block() {
                 .all(|f| matches!(f.surface(), Surface::Plane(_)))
         );
     }
-    // past half the least width nothing is left, as with the extended join
+    // past half the least width nothing is left, as with the extended join: no room behind the
+    // faces (the pin's room test refuses the block at -6 `NoRoom`; `Collapses` until PF4533)
     assert!(matches!(
         round(&m.body, &all(&block_faces(&m), -6.0)),
-        Err(OffsetError::Collapses { .. })
+        Err(OffsetError::NoRoom { .. })
     ));
 }
 

@@ -1423,3 +1423,57 @@ fn a_drafted_round_has_one_volume_whatever_the_reference() {
         v.error
     );
 }
+
+// ---- PF2845: a cubic whose offset folds at its smooth joints (the pin's trimmed offsets) ----
+
+/// The drafted spline wall of the blend tests (`step_by_drafted_spline`, bulge 2): a line,
+/// a cubic leaving it tangent with a least radius of curvature about 0.39 at each end, and
+/// two lines, every joint smooth or two lines.
+fn folding_spline() -> Vec<Segment> {
+    let (b, s) = (2.0, 241f64.sqrt());
+    vec![
+        Segment::line(p(-10.0, -8.0), p(5.0, -8.0)),
+        Segment::Cubic {
+            start: p(5.0, -8.0),
+            c1: p(5.0 + b, -8.0),
+            c2: p(5.0 + b * 15.0 / s, 8.0 - b * 4.0 / s),
+            end: p(5.0, 8.0),
+        },
+        Segment::line(p(5.0, 8.0), p(-10.0, 12.0)),
+        Segment::line(p(-10.0, 12.0), p(-10.0, -8.0)),
+    ]
+}
+
+/// Row `PF2845`: drafted in by 0.05 and 0.087 rad over 12, the cubic's offset passes its
+/// radius of curvature at both ends, where it leaves the lines tangent: its drafted wall
+/// folds. The pin offsets the profile and trims the offsets where they cross
+/// (`create_trimmed_offsets`), so each joint's swallowtail is cut away where the cubic's
+/// moved curve crosses the line's, and rules the cubic's wall from the cubic to what is
+/// left. scx does the same: a closed solid of 4 walls and 2 caps, no `Full` finding, the
+/// cubic's wall ruled and Sampled (`Owed::RuledCorner`), its volume within 1e-10 of the
+/// pin's (22ba5d37ce: 3227.406538401 and 3057.723878379). Under the extension rule the
+/// fold is refused, as the pin's `CurveExtension` refuses a curve that is not a line or arc.
+#[test]
+fn a_cubics_wall_folding_at_its_smooth_joints_is_cut_where_the_moved_curves_cross() {
+    let r = region(folding_spline(), vec![]);
+    for (draft, pin) in [(0.05_f64, 3_227.406_538_401), (0.087, 3_057.723_878_379)] {
+        let t = fmath::tan(draft);
+        let (b, _) = cornered_built(&r, 12.0, t, Corner::Tangent);
+        assert_eq!(b.faces().count(), 6, "{draft}");
+        let v = volume(&b, Point3::ORIGIN);
+        close(v, pin, 1e-10);
+        let doc = doc();
+        let f = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(f.list.is_empty(), "{draft}: {:?}", f.list);
+        let owed = scx_brep::op::sampled_warnings(&b)
+            .into_iter()
+            .filter_map(|w| match w.kind {
+                scx_brep::op::WarningKind::Sampled { owed } => Some(owed),
+                _ => None,
+            })
+            .min();
+        assert_eq!(owed, Some(scx_num::cert::Owed::RuledCorner), "{draft}");
+        let e = cornered_taper(&r, 12.0, t, Corner::Extend).unwrap_err();
+        assert_eq!(e.name(), "Folds", "{draft}: {e}");
+    }
+}

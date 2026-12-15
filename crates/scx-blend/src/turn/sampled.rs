@@ -1,13 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! The sampled arms of [`DecisionSite::MitreTrace`] (row PF3747, research 105 §3): a net turn
 //! mitre's rib taken from the intersector's branch where its certificate is wider than the
-//! tolerance, on the pin's sampled check; and of [`DecisionSite::StepRailMeet`] (row PF3833):
-//! a stepped mitre's rail meeting its kept face by the pin's seeds and Newton; and of
-//! [`DecisionSite::MitreTwoPointTrace`] (row PF4352): a net turn mitre's rib traced between its
-//! ends as the pin's two-point intersection traces it; and of [`DecisionSite::SideCutTwoPoint`]
-//! (row PF4526): a side-face turn's cut traced between its two given ends as the pin's two-point
-//! intersection traces it with an end point. Every function takes the fork's licence (research
-//! 105 §3.1, R4).
+//! tolerance, re-traced by the pin's sampled spans (row PF4442); and of
+//! [`DecisionSite::StepRailMeet`] (row PF3833): a stepped mitre's rail meeting its kept face
+//! by the pin's seeds and Newton; and of [`DecisionSite::MitreTwoPointTrace`] (row PF4352): a
+//! net turn mitre's rib traced between its ends as the pin's two-point intersection traces it;
+//! and of [`DecisionSite::SideCutTwoPoint`] (row PF4526): a side-face turn's cut traced between
+//! its two given ends as the pin's two-point intersection traces it with an end point. Every
+//! function takes the fork's licence (research 105 §3.1, R4).
 //!
 //! [`DecisionSite::MitreTrace`]: scx_num::cert::DecisionSite::MitreTrace
 //! [`DecisionSite::StepRailMeet`]: scx_num::cert::DecisionSite::StepRailMeet
@@ -16,43 +16,88 @@
 
 use core::convert::Infallible;
 
-use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Licence, Owed, Unproved};
-
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
-use scx_num::cert::Recorded;
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Licence, Owed, Recorded, Unproved};
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
+use scx_ssi::SsiError;
 use scx_ssi::two_point::{self, BetweenMiss, Row};
 use scx_surface::Surface;
 
-use super::{MeetAsk, Meeting, Mitre, MitreAsk, Nets};
+use super::{MeetAsk, Meeting, Mitre, MitreAsk, Nets, Retraced};
 use crate::corner::CornerError;
 use crate::rib_march::Marched;
 
-/// The branch's gap from both nets where each pcurve stays within the tolerance of the curve
-/// at every station (`geom::sampled_gap`, the check `traced_rounds` takes into a tangent end),
-/// as the pin's intersector holds its spans' sample points to the tolerance with "Certify
-/// geometry" off (`FilletIntersector::test_span_accuracy`); `None` where a station is off.
-// the fork's arm returns its result (research 105 §4, L7); this one never refuses
+/// The branch over the rib's interval as the pin's intersector emits it with "Certify
+/// geometry" off (`sm_SrfSrfIntersection` traces by `sm_TraceCurve`, its spans held by
+/// `SmSurfaceIntersector::TestSpanAccuracy`): the branch's piece over `over` re-traced by
+/// Hermite cubic spans whose ends are solved onto both nets and each kept where the pin's
+/// span test passes on it, else halved ([`scx_ssi::general::refit_keeping`] with the
+/// certificate's wall spans kept as traced, the Boolean's route for a loose branch). The
+/// re-traced curve and pcurves (over `over` with its ends snapped to the branch's knots as
+/// the pin trims, so on a range that may differ from `over` by roundings), with the samples'
+/// largest deviation; `None` where the spans
+/// do not pass or the piece cannot be cut out (row PF4442). The refit's owed proof
+/// (`Owed::TracedSpan`, or `Owed::TangentContact`) is not recorded beside the rib's: the rib
+/// is the decision site's (`Decided { MitreTrace }`), which owes the span test's proof.
+///
+/// Re-traced, not taken as the certified march left it: near the rails' crossing the nets
+/// meet nearly tangent (normals `1e-8` apart on 18653's tilted crease), the march's chords
+/// there shrink to `1e-6` and wander across the ill-conditioned crossing by about `1e-7`,
+/// and its last span turned `0.44` rad, a kink the body check reads as a curve radius of
+/// `6.5e-7` (`CurveShape:Radius`, `TrimShape:Sharp`). The pin's spans end on solved points
+/// and span the wander. The compaction where the branch was finished had smoothed that run
+/// already, C1, and kept its turn (`0.45` rad within `1e-6` of parameter). Where the nets
+/// nearly touch and do not cross (20980#8, a gap of `5e-7`), the spans' ends are the
+/// guide's points and the spans are judged by the pin's measure, as the pin's own solve and
+/// span test take them (`scx_ssi` `onto`, `hermite_spans`).
+///
+/// The search's refusal (the budget, the stop) rides in the value, refused by the caller.
+// the fork's arm returns its result (research 105 §4, L7); the search's refusal is the value's
 #[allow(clippy::unnecessary_wraps)]
 pub(super) fn mitre_trace(
     lic: &Licence<'_>,
     ask: &MitreAsk<'_>,
-) -> Result<Unproved<Option<f64>>, Infallible> {
-    let mut gap = 0.0_f64;
-    for (surface, pc) in ask.s.into_iter().zip(ask.on) {
-        let Some(g) = crate::geom::sampled_gap(surface, pc, ask.curve, ask.over, ask.tol) else {
-            return Ok(lic.unproved(None));
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Unproved<Result<Option<Retraced>, SsiError>>, Infallible> {
+    // The piece over the rib as the pin cuts an edge's curve (`BSplineCurve::trim`): an end
+    // within `100` scaled zeros of a knot moves to it ([`NurbsCurve::zone_range`]). The exact
+    // cut there left a speck span of one rounding past a knot of the branch, its end
+    // derivative zero, which no end solve can orient (the creased island folded a hundredth,
+    // row PF4442).
+    let piece = || -> Option<(NurbsCurve<3>, [Curve2; 2])> {
+        let range = ask.curve.zone_range(ask.over, ask.zone).ok()?;
+        let cut = |p: &Curve2| match p {
+            Curve2::Nurbs(c) => c.trimmed(range).ok().map(|c| Curve2::Nurbs(Arc::new(c))),
+            _ => None,
         };
-        gap = gap.max(g);
-    }
-    Ok(lic.unproved(Some(gap)))
+        let [a, b] = ask.on;
+        Some((ask.curve.trimmed(range).ok()?, [cut(a)?, cut(b)?]))
+    };
+    let Some((curve, on)) = piece() else {
+        return Ok(lic.unproved(Ok(None)));
+    };
+    let got = scx_ssi::general::refit_keeping(
+        &curve,
+        &on,
+        ask.contact,
+        ask.walls,
+        ask.s,
+        ask.tol,
+        // the fork's sampled arm: the pin's near-tangent solve and span test
+        Some(lic),
+        budget,
+        stop,
+    )
+    .map(|r| r.map(|(curve, on, taken)| (curve, on, taken.dev)));
+    Ok(lic.unproved(got))
 }
 
 /// [`first_meeting`](super::first_meeting) as the pin's `rail_crossing_nearest` meets the rail

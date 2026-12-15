@@ -3885,3 +3885,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds it, Full clean, two shells, the closed-form volume within 1e-6 (`scx-offset` `sc_b12::barrel::walls_of_11_and_12_seal_the_lemon_cavity_off_the_open_floor`, row PF4466). SolidCraft's barrel test expects 11 to refuse, taking the pin's refusal as a vanished cavity.
 - Evidence: research 88, "PF4466 as built (area-shell-3da9-1)".
 - Seen: pin 22ba5d37ce.
+
+### `hollow-cube-half-wall-offset-builds`
+
+**Moving every face of a hollow cube in by half its wall, the pin builds a body where nothing is left.**
+
+- Input: a 20 cube less a centred 10 cube (wall 5, volume 7000), every face offset by -2.5 (`offset_faces`).
+- Truth (closed form): the outer cube shrinks to 15 and the cavity grows to 15: no material is left.
+- solidcore (22ba5d37ce, release probe of `offset_faces`): builds, volume 6750. Its room test certifies room behind the faces; at -3 it refuses `NoRoom`.
+- scx: refuses `NoSolid` (`scx-offset` `offset_by_shell::a_cube_with_a_cubic_cavity_offsets_shell_by_shell`). Its room search finds the point but cannot certify it, so the refusal is not renamed `NoRoom`.
+- Evidence: research 88, "PF4533 as built (area-sc-shell-3 slice 2)".
+- Seen: pin 22ba5d37ce.

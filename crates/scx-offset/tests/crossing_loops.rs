@@ -776,8 +776,9 @@ fn a_side_moved_past_a_triangular_holes_corner_crosses_it_there() {
 /// A face coming apart: a slot (4 x 18 x 5) in a 20 x 20 x 10 block with its ends moved 2 out
 /// runs through the block's side, splitting the top in two. The pin refuses it (`NoRoom`, its
 /// local op); on an all-plane body the winding offset builds the slot run through one side
-/// (4000 - 4 x 19 x 5) or both (4000 - 4 x 20 x 5). A round hole elsewhere keeps the body off
-/// that route, and the face's split is refused as a change of topology.
+/// (4000 - 4 x 19 x 5) or both (4000 - 4 x 20 x 5), beyond the pin. A round hole elsewhere
+/// keeps the body off that route; the move is then refused `NoRoom` as the pin refuses it
+/// (probe 12-15, with and without the hole; a change of topology until PF4533).
 #[test]
 fn a_slot_moved_through_the_blocks_side_splits_the_top() {
     let mut fails = Vec::new();
@@ -812,10 +813,7 @@ fn a_slot_moved_through_the_blocks_side_splits_the_top() {
                         fails.push(e);
                     }
                 }
-                (
-                    true,
-                    Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })),
-                ) => {}
+                (true, Err(OffsetError::NoRoom { .. })) => {}
                 (_, got) => fails.push(format!("{case}: {got:?}")),
             }
         }
