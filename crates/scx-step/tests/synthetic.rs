@@ -605,10 +605,22 @@ fn a_declared_surface_model_is_no_open_body_defect() {
 /// is in a CLOSED_SHELL: a shell the file calls closed that does not close is read (a sheet
 /// of the one face) and noted, as the pin notes it (`OpenBody`).
 #[test]
-#[ignore = "PF3026: a CLOSED_SHELL that does not close is read as a sheet with nothing noted"]
 fn a_closed_shell_that_does_not_close_is_noted() {
     let (warned, clean) = one_square(&square_sheet("CLOSED_SHELL", SILK), "closed shell");
     assert!(!(warned && clean), "nothing noted");
+    let ex = parse(&square_sheet("CLOSED_SHELL", SILK)).unwrap().exchange;
+    let doc = scx_brep::Document::default();
+    let got = scx_step::import(
+        &ex,
+        &ReadOptions::default(),
+        &mut scx_brep::op::PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    assert_eq!(
+        got.built[0].notes,
+        [scx_step::Note::ClosedShellOpen { shell: 46 }],
+        "the shell the file calls closed is noted, once"
+    );
 }
 
 /// The case of SolidCraft's `a_declared_surface_model_is_no_open_body_defect` whose shell no

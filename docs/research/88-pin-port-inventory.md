@@ -124090,3 +124090,65 @@ Added, ignored under PF4360: `a_larger_round_past_a_smooth_edge_of_a_one_face_st
 - The placed-vertex bookkeeping (`rail_vertex`, `rail_of`, `section_of`, `place`) is not-needed.
 
 Sampled: none new. Solidcore bugs: none. Pin-shape: none (no plan object or setter; the gate is two pure functions of the body and the run).
+
+## PF3026, PF3053, PF3060, PF3078, PF3085, PF3024 as built (12-15)
+
+Six of the out-sp1 quick rows (branch area-quick-port-1); PF3042 is left (below).
+
+- **PF3026** (scx-step): a body read from `CLOSED_SHELL`s whose faces do not close is noted
+  `Note::ClosedShellOpen { shell }` for each shell holding a face with an open edge, the
+  pin's `OpenBody` issue (`step_in/mod.rs`, `!part.closed && refused.is_none() &&
+  !declared_open`). Not noted where the body lists an `OPEN_SHELL` (declared open) or was
+  read as surfaces after a refusal (`Note::ImportedAsSurfaces`) or kept as a sheet of
+  exterior voids (`Note::ExteriorVoidsKept`); a shell is noted once. Recipe held.
+- **PF3053** (scx-make loft): two loops the walk pairs no vertex of now place each lone
+  vertex as the pin's `pair_loops` does with no pair: both loops at unit area about their
+  centroids, the vertex landed at the nearest point of the other loop's segment the walk put
+  it beside (`landing`, the pin's `Side::land`), the landings on one segment kept in the
+  walk's order from vertex 0 and made strictly increasing (`in_order`, the pin's
+  `increasing`). Before, the no-pair case anchored a pair and ran the paired walk. Recipe
+  held in substance (the branch was the no-pair placement, not `corner_pairs`).
+- **PF3060** (scx-rig): the pin's `sweep_placed` takes a `follow` path of arcs about one
+  axis (`path_as_arc`, at most a whole turn) to the rotational sweep before any piecewise
+  sweep (`sweep_round_closed_path` defers to it). scx-rig's capped `sweep` now does the
+  same (`scx_paths::path_as_arc`, then `turned`, `scx_make::revolve`), as its uncapped
+  `sweep_open` already did: four quarter arcs of one circle make the 4-face ring. A
+  path of one arc keeps the sweep (its walls are already one column, and a sketch-rounded
+  profile a hair off the axis's plane stays on exact walls: the cusp tools); a profile
+  `turned` does not take (off the plane through the axis: `Land::Unsupported`, the
+  cusp tools) keeps the walls along the path, as before.
+  `scx_make::sweep` itself keeps a column of walls per piece; the test moved from scx-make
+  (`sc_b13/sweep.rs`) to scx-rig `tests/ops.rs`, with Pappus' volume added. Recipe did not
+  hold: `join_circle_runs` joins a straight extrusion's profile arcs, not path pieces.
+- **PF3078** (test only): scx's lens face keeps its two degenerate sides as
+  `EdgeShape::Collapsed` edges (as a sphere's pole); its curve edges are the two arcs, as
+  the pin counts. The test counts the curve edges and the collapsed ones apart. Recipe
+  ("drop the collapsed sides") did not hold: the sides are scx's representation.
+- **PF3085** (test only): the pin's test asserts `m.merged.faces == 12`, SolidCraft's
+  `topo::merged_topology` (adjacent faces on one surface counted once, the four faces at a
+  tangent line merged by surface), not its raw faces. The scx test now counts that way
+  (exact surfaces, union of faces on one surface sharing an edge): 12, raw 14. Recipe
+  ("merge the faces after the cut") did not hold: the pin does not merge them either.
+- **PF3024** (scx-blend): an `Unrolled` refusal whose why is `RollWhy::Cap` (a rail off its
+  face whose end face is not its cap: the window's top edge chamfered past the 3 mm wall)
+  that is the blend's last answer (`cap_refused_as_too_large` in `blend_with`; a pass that
+  recovers from it, the wall rail on a rim, still builds) is refused by the faces' fit
+  (`faces_fit`, the pin's `largest_size_on_its_faces`) where it names one: `TooLarge` naming 2.99 (3 less the fit margin), which builds. SolidCraft's
+  `[3, 3.01)` comes from the application's search over built candidates
+  (`fit_search::largest_that_fits`, unmapped in the ledger, new at repin4), which is not
+  ported here (row PF4351); the test reads the kernel's estimate as `sc_size.rs` does (named in
+  `(2.98, 3]`, builds). Recipe partly held.
+- **PF3042** left: at the pin (#31695) the boss 1 mm clear case builds (the R2 round
+  overflows onto the continued disc wall, exact volume), so the scx test's `TooLarge <= 1`
+  is stale; the port is the overflow build (not small), PF3042 kept open for it.
+
+Tests: un-ignored `a_closed_shell_that_does_not_close_is_noted`,
+`loft_joins_a_corner_to_the_middle_of_a_rounded_corner`,
+`two_curves_meeting_at_both_ends_are_a_lens`, `tangent_holes_pinch_alike_in_twelve_faces`,
+`an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits`; moved
+`a_sweep_round_four_arcs_of_one_circle_makes_whole_walls` to scx-rig.
+
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
+- slow-downs: PF3026 one pass over each closed-shell body's edges at import (`// perf:`);
+  PF3053 one landing per lone vertex (the no-pair case only); PF3024 one faces' fit on the
+  `Cap` refusal path only. PF3060 replaces a piecewise sweep by one revolve (less work).

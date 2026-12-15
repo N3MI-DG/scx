@@ -226,14 +226,51 @@ fn tangent_holes_pinch_alike() {
     assert_eq!(side(1.0), side(-1.0));
 }
 
-/// [`tangent_holes_pinch_alike`]'s face count: 6 planes and 6 hole walls, no wall cut where
-/// two holes touch.
+/// [`tangent_holes_pinch_alike`]'s face count as the pin counts it (row PF3085): its test
+/// asserts `merged.faces == 12`, SolidCraft's `topo::merged_topology` (faces on one surface
+/// next to each other across an edge are one face, as a kernel of periodic faces counts them;
+/// where two tangent holes touch along a line, the four faces there merge by surface). So: 6
+/// planes and 6 hole walls. scx's raw count is 14: each 25 wall's remainder is cut in two at
+/// the line the 15 hole touches it along; the pin's test reads only the merged count (#307),
+/// whose bodies hold a whole cylinder in pieces too.
 #[test]
-#[ignore = "PF3085: scx cuts the 25/30 union wall in two at the tangent line (14 faces)"]
 fn tangent_holes_pinch_alike_in_twelve_faces() {
     let mut b = prism(rect(-50.0, -20.0, 50.0, 20.0), 0.0, 5.0);
     for x in [15.0, 25.0, 30.0, -15.0, -25.0, -30.0] {
         b = cut(&b, &prism(disc(x, 0.0, 5.0), -1.0, 6.0));
     }
-    assert_eq!(b.faces().len(), 12);
+    assert_eq!(
+        b.faces().len(),
+        14,
+        "raw: the 25 walls cut at the tangent lines"
+    );
+    assert_eq!(merged_faces(&b), 12);
+}
+
+/// The faces of `b` with faces on one surface that share an edge counted once (the pin's
+/// `merged_topology` face count, by exact surfaces, not its mesh).
+fn merged_faces(b: &Brep) -> usize {
+    fn find(root: &mut [usize], mut i: usize) -> usize {
+        while root[i] != i {
+            root[i] = root[root[i]];
+            i = root[i];
+        }
+        i
+    }
+    let ids: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
+    let mut root: Vec<usize> = (0..ids.len()).collect();
+    let at = |f| ids.iter().position(|&g| g == f).unwrap();
+    for e in b.edges() {
+        let fs: Vec<_> = e.fins().map(|f| f.face).collect();
+        for (i, &x) in fs.iter().enumerate() {
+            for &y in &fs[i + 1..] {
+                let same = b.face(x).unwrap().surface() == b.face(y).unwrap().surface();
+                if same {
+                    let (rx, ry) = (find(&mut root, at(x)), find(&mut root, at(y)));
+                    root[rx] = ry;
+                }
+            }
+        }
+    }
+    (0..ids.len()).filter(|&i| find(&mut root, i) == i).count()
 }

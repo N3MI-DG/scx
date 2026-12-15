@@ -14,7 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Document, EdgeId, Entity, FaceSide, FinishCause, ShellId, StructureCause, VertexId,
+    Brep, Document, EdgeId, Entity, FaceId, FaceSide, FinishCause, ShellId, StructureCause,
+    VertexId,
 };
 use scx_check::{Finding, Scope};
 use scx_curve::{Curve, Line};
@@ -515,6 +516,47 @@ fn built_kind(planned: SolidOrSheet, body: &Brep) -> SolidOrSheet {
     }
 }
 
+/// Notes each `CLOSED_SHELL` of `body` whose faces do not close in `built` ([`Note::ClosedShellOpen`],
+/// row PF3026): the pin's `OpenBody` issue, given where the part is not closed, was not read
+/// as surfaces after a refusal (nor kept as a sheet of exterior voids,
+/// [`Note::ExteriorVoidsKept`]) and is not declared open (`declared_open`: an `OPEN_SHELL`, a
+/// face on its own, or a surface model listing an open shell). A shell is noted where one of
+/// its faces has an open edge.
+fn open_closed_shells(body: &ImportedBody, built: &Brep, parts: &mut Assembled) {
+    let declared_open = body.shells.iter().any(|s| !s.closed);
+    let as_surfaces = parts.notes.iter().any(|n| {
+        matches!(
+            n,
+            Note::ImportedAsSurfaces { .. } | Note::ExteriorVoidsKept { .. }
+        )
+    });
+    if declared_open || as_surfaces {
+        return;
+    }
+    // perf: every body read from closed shells pays one pass over its edges here, linear in
+    // the body's size
+    let open: BTreeSet<FaceId> = open_edges(built)
+        .into_iter()
+        .filter_map(|e| built.edge(e))
+        .flat_map(|e| e.fins().map(|f| f.face))
+        .collect();
+    if open.is_empty() {
+        return;
+    }
+    let entities: BTreeSet<u64> = parts
+        .faces
+        .iter()
+        .filter(|(_, f)| open.contains(f))
+        .map(|&(entity, _)| entity)
+        .collect();
+    let mut noted = BTreeSet::new();
+    for s in &body.shells {
+        if s.faces.iter().any(|f| entities.contains(&f.entity)) && noted.insert(s.entity) {
+            parts.notes.push(Note::ClosedShellOpen { shell: s.entity });
+        }
+    }
+}
+
 /// The built body of `parts`, after the import check, run on what is left of `work`.
 fn finished(
     body: &ImportedBody,
@@ -526,6 +568,7 @@ fn finished(
 ) -> Result<Built> {
     let body_out = joined_touching(body_out, &mut parts, cx, work)?;
     linked(&body_out, &parts)?;
+    open_closed_shells(body, &body_out, &mut parts);
     let findings = cx
         .metered(work, |cx| {
             scx_check::check_proved(&body_out, &parts.proofs, cx, Scope::Import)

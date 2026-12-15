@@ -53,6 +53,7 @@
 //!   no length is refused `Degenerate`.
 
 use core::f64::consts::TAU;
+use std::collections::BTreeMap;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -1631,46 +1632,191 @@ pub(super) fn sources(
 pub(super) fn nearest(pieces: &[Piece], before: &[f64], q: Point2, tie: f64) -> f64 {
     let mut best = (f64::INFINITY, 0.0);
     for (p, &s0) in pieces.iter().zip(before) {
-        let t = match *p {
-            Piece::Line { a, b } => {
-                let d = b - a;
-                let l2 = d.dot(d);
-                if l2 > 0.0 {
-                    ((q - a).dot(d) / l2).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                }
-            }
-            Piece::Arc { c, from, sweep, .. } => {
-                let d = q - c;
-                let ang = fmath::atan2(d.y, d.x);
-                // The angle from the start in the arc's direction, in [0, 2π).
-                let along = ((ang - from) * sweep.signum()).rem_euclid(TAU);
-                let span = sweep.abs();
-                if along <= span {
-                    along / span
-                } else if along - span < TAU - along {
-                    1.0
-                } else {
-                    0.0
-                }
-            }
-            Piece::Free { f, .. } => {
-                // By its own parameter, not a share of its length.
-                let s = f.nearest(q);
-                let dist = f.point(s).distance(q);
-                if dist < best.0 - tie {
-                    best = (dist, s0 + f.length_to(s));
-                }
-                continue;
-            }
-        };
-        let dist = p.point(t).distance(q);
+        let (dist, along) = landing(p, q);
         if dist < best.0 - tie {
-            best = (dist, s0 + t * p.length());
+            best = (dist, s0 + along);
         }
     }
     best.1
+}
+
+/// Where `q` lands on the piece `p` (the pin's `Side::land`, its `nearest`): the distance to
+/// the piece's nearest point and the length of the piece before it.
+fn landing(p: &Piece, q: Point2) -> (f64, f64) {
+    let t = match *p {
+        Piece::Line { a, b } => {
+            let d = b - a;
+            let l2 = d.dot(d);
+            if l2 > 0.0 {
+                ((q - a).dot(d) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }
+        Piece::Arc { c, from, sweep, .. } => {
+            let d = q - c;
+            let ang = fmath::atan2(d.y, d.x);
+            // The angle from the start in the arc's direction, in [0, 2π).
+            let along = ((ang - from) * sweep.signum()).rem_euclid(TAU);
+            let span = sweep.abs();
+            if along <= span {
+                along / span
+            } else if along - span < TAU - along {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Piece::Free { f, .. } => {
+            // By its own parameter, not a share of its length.
+            let s = f.nearest(q);
+            return (f.point(s).distance(q), f.length_to(s));
+        }
+    };
+    (p.point(t).distance(q), t * p.length())
+}
+
+/// The twins of two loops the walk `events` pairs no vertex of (the pin's `pair_loops` with
+/// no pair, row PF3053): each lone vertex at the nearest point (`landing`, the pin's
+/// `Side::land`) of the other loop's segment the walk put it beside, both loops at unit area
+/// about their centroids (the pin's shared `Frame`). The landings on one segment are kept in
+/// the walk's order from `a`'s vertex 0, and strictly inside the segment ([`in_order`], the
+/// pin's `keep_in_order` with `increasing`); `sa`, `sb`: the loops' stations.
+fn landed_alone(
+    a: &[Piece],
+    marks_a: &[Mark],
+    b: &[Piece],
+    marks_b: &[Mark],
+    events: &[Event],
+    (sa, sb): (&[f64], &[f64]),
+) -> Result<Vec<Twin>, LoftError> {
+    let bad = || LoftError::Defect(LoftDefect::Matching);
+    let (area_a, ca) = area_centroid(a);
+    let (area_b, cb) = area_centroid(b);
+    let scale = (area_b.abs() / area_a.abs()).sqrt();
+    let landed = |m: &[Mark], v: usize| m.get(v).map_or(Mark::Kept, |m| m.landed());
+    // From the event at `a`'s vertex 0, as the pin rotates them.
+    let first = events
+        .iter()
+        .position(|e| matches!(e, Event::FirstAlone { vertex: 0, .. }))
+        .ok_or_else(bad)?;
+    let events: Vec<Event> = events
+        .iter()
+        .cycle()
+        .skip(first)
+        .take(events.len())
+        .copied()
+        .collect();
+    // Each event's vertex (its loop, 0 for `a`), and the segment of the other loop it lands
+    // on with the share of that segment's length.
+    let mut lands: Vec<(usize, usize, usize, f64)> = Vec::with_capacity(events.len());
+    for e in &events {
+        let (side, vertex, on, pieces, q) = match *e {
+            Event::FirstAlone { vertex, on } => {
+                let p = a.get(vertex).ok_or_else(bad)?.start();
+                (0, vertex, on, b, cb + (p - ca) * scale)
+            }
+            Event::SecondAlone { vertex, on } => {
+                let p = b.get(vertex).ok_or_else(bad)?.start();
+                (1, vertex, on, a, ca + (p - cb) * (1.0 / scale))
+            }
+            Event::Pair { .. } => return Err(bad()),
+        };
+        let piece = pieces.get(on).ok_or_else(bad)?;
+        let l = piece.length();
+        let share = if l > 0.0 {
+            landing(piece, q).1 / l
+        } else {
+            0.0
+        };
+        lands.push((side, vertex, on, share));
+    }
+    // Along `b`, the landings the events end with come first on the segment `a`'s vertex 0
+    // lands inside (the pin's `lead`).
+    let lead = lands.iter().take_while(|l| l.0 == 0).count();
+    let count = lands.len();
+    for side in [0, 1] {
+        let order: Vec<usize> = if side == 1 {
+            (lead..count).chain(0..lead).collect()
+        } else {
+            (0..count).collect()
+        };
+        let mut runs: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for k in order {
+            // the vertex of `side`'s other loop lands on `side`
+            if let Some(&(from, _, on, _)) = lands.get(k)
+                && from != side
+            {
+                runs.entry(on).or_default().push(k);
+            }
+        }
+        for at in runs.values() {
+            let ts: Vec<f64> = at
+                .iter()
+                .filter_map(|&k| lands.get(k).map(|l| l.3))
+                .collect();
+            for (&k, t) in at.iter().zip(in_order(&ts)) {
+                if let Some(l) = lands.get_mut(k) {
+                    l.3 = t;
+                }
+            }
+        }
+    }
+    lands
+        .iter()
+        .map(|&(side, vertex, on, share)| {
+            Ok(if side == 0 {
+                let p = b.get(on).ok_or_else(bad)?;
+                Twin {
+                    a: *sa.get(vertex).ok_or_else(bad)?,
+                    a_vertex: true,
+                    b: sb.get(on).ok_or_else(bad)? + share * p.length(),
+                    b_vertex: false,
+                    mark: landed(marks_a, vertex),
+                }
+            } else {
+                let p = a.get(on).ok_or_else(bad)?;
+                Twin {
+                    a: sa.get(on).ok_or_else(bad)? + share * p.length(),
+                    a_vertex: false,
+                    b: *sb.get(vertex).ok_or_else(bad)?,
+                    b_vertex: true,
+                    mark: landed(marks_b, vertex),
+                }
+            })
+        })
+        .collect()
+}
+
+/// `ts` (shares along one segment, in order) made strictly increasing inside (0, 1), each
+/// moved as little as the order allows, at least the pin's gap apart (`1e-3`, less where more
+/// landings share the segment); evenly apart where that fails (the pin's `increasing`).
+fn in_order(ts: &[f64]) -> Vec<f64> {
+    let k = ts.len();
+    // the pin's gap between landings (`increasing`)
+    let gap = (1e-3f64).min(0.5 / (k as f64 + 1.0));
+    let mut out: Vec<f64> = Vec::with_capacity(k);
+    for (q, &t) in ts.iter().enumerate() {
+        let floor = out.last().map_or(gap, |p| p + gap);
+        let ceil = 1.0 - gap * (k - q) as f64;
+        out.push(t.max(floor).min(ceil));
+    }
+    for q in (0..k.saturating_sub(1)).rev() {
+        let Some(&next) = out.get(q + 1) else {
+            continue;
+        };
+        if let Some(x) = out.get_mut(q) {
+            *x = x.min(next - gap);
+        }
+    }
+    let increasing = out.windows(2).all(|w| w.first() < w.get(1))
+        && out.first().is_none_or(|&t| t > 0.0)
+        && out.last().is_none_or(|&t| t < 1.0);
+    if increasing {
+        out
+    } else {
+        (1..=k).map(|q| q as f64 / (k as f64 + 1.0)).collect()
+    }
 }
 
 /// The [`Match`] of the loops `a` and `b`, whose vertices are marked `marks_a` and `marks_b`,
@@ -1700,27 +1846,12 @@ fn correspond(
     }
     let mut twins: Vec<Twin> = Vec::new();
     if anchors.is_empty() {
-        // No pair: vertex 0 of `a` pairs with its nearest point of `b`, both at unit area
-        // about their centroids.
-        let (area_a, ca) = area_centroid(a);
-        let (area_b, cb) = area_centroid(b);
-        let scale = (area_b.abs() / area_a.abs()).sqrt();
-        let p0 = a.first().ok_or_else(bad)?.start();
-        let q = cb + (p0 - ca) * scale;
-        let s = nearest(b, &sb, q, 0.0);
-        let b_vertex = sb.contains(&s);
-        anchors.push((0.0, s));
-        lone_a.retain(|&v| v != 0);
-        if b_vertex {
-            lone_b.retain(|&v| sb.get(v).is_none_or(|&x| x != s));
-        }
-        twins.push(Twin {
-            a: 0.0,
-            a_vertex: true,
-            b: s,
-            b_vertex,
-            mark: landed(marks_a, 0),
-        });
+        // No pair (the pin's `pair_loops` with no paired vertex, row PF3053): each lone vertex
+        // lands at the nearest point of the segment the walk put it beside, both loops at unit
+        // area about their centroids (the pin's shared `Frame`), so a square's corner lands at
+        // the middle of the rounded corner it faces; the landings on one segment are kept in
+        // the walk's order ([`in_order`]).
+        twins = landed_alone(a, marks_a, b, marks_b, events, (&sa, &sb))?;
     } else {
         for &(x, y) in &anchors {
             twins.push(Twin {
