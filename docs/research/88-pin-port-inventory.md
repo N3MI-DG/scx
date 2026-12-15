@@ -121181,6 +121181,22 @@ one call per process, volume at 1e-10). Main and branch are the same code.
 - retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none.
 - solidcore bugs: `rod-sliver-over-top-dropped` (entry extended with these cases).
 
+## ph2-foot-seed-3 slice 1 as built (12-15): the pin's mean normal at a pole the limit cannot read
+
+**What.** `scx_nurbs_surface::NurbsSurface::pole_normal_or_mean` is a named fork (Owed 222 `PoleNormalMean`, class pending). The certified limit, `pole_normal` (PT64), answers first in every mode. Where it refuses `HighOrderPole`, the pin's `Surface::evaluate_normal_at_singularity` (p5) answers. That is the normalised sum of 17 unit normals on the iso line a hundredth of the domain off the pole, at `i/17` of the other range, read on the pieces below (`Side::Left`), and the answer is marked sampled (`PoleNormalRead::Mean`, `MEAN_BASIS`). The pin's `is_singularity` direction is `collapse` at the same reach, plus the pin's first test on the partial across the collapsed line (`|S_across|^2 < EFF_ZERO_SQ`, its constant). Where that partial vanishes too (a cone's apex) the pin reads `Both` and refuses `NormalsCancel`, and so does scx. The pin's nearly-zero branch (a ratio test, then a second-derivative test on its non-zero-derivative evaluator) is not ported (partial). A point collapsed both ways or neither way, a vanishing sampled normal or a zero sum also keeps the `HighOrderPole` refusal (the pin errs there). `scx_bodyq::TrimmedFace::sample` takes the fork and carries `FaceSample::normal_owed`. On main it gave no normal at such a pole. `pole_normal` itself is unchanged, so scx-check (certified) and scx-tess keep the limit. Tess's mean-of-triangles fallback is the pin's tess (`a_pole_of_order_four_is_meshed_with_its_triangles_mean_normal_and_named`).
+
+**Pin check** (a pin probe at 22ba5d37ce): quartic patch, v = 0, 0.4, 1: the pin gives (-0.999999999992, 0, 3.9999999999680015e-6), the same as scx within 1e-15 (closed form (-1, 0, 4u^3) normalised). Order-above-three cubic cone at (7, 0, -3), v = 0 and 0.4: the pin refuses NormalsCancel, and scx refuses HighOrderPole (the test `a_cone_apex_of_order_above_three_has_no_mean_as_in_the_pin`).
+
+The pin's only caller, `query/face/p3::sector_classify_curve_on` (`on_singularity`), is replaced by `scx_brep::boundary::classify`, which reads no normal. The tess pole tests' order-`n` patch solid moved to `scx_testkit::bodies::pole_patch`, shared with the bodyq test.
+
+**base_coincidence_check grid: not needed (re-checked).** The 6x6 grid is `whole_surface_coincidence`, which is reached only with `whole_surface = true`. At pin 22ba5d37ce every production caller passes `false`: boolean `topology_intersector` p1 `surface_coincidence_check` (`allow_extensions` false at p1:3632 and p2:1902) and `topology::face::p3` `coincidence_check`. Only the pin's unit tests pass `true`. The overlap branch is already sampled in scx (Owed `CoincidentPatches`, `SurfaceCover`; sample-scan route surface-cover-coincident: no new port).
+
+Mapping:
+- `solidcore::surface::surface::p5::Surface::evaluate_normal_at_singularity` -> `scx_nurbs_surface::NurbsSurface::pole_normal_or_mean` (whole: the Sample arm past `HighOrderPole`)
+- `solidcore::surface::curve_bounded_surface::CurveBoundedSurface::evaluate_normal_at_singularity` -> unchanged (a forwarder; scx has no curve-bounded wrapper)
+- `solidcore::surface::surface::p8::Surface::whole_surface_coincidence` -> not needed (unit-test only, re-checked at 22ba5d37ce)
+
+Tests: the pin's `normal_off_a_singularity_is_the_surface_normal` (plane, off a pole) is already covered by `off_a_pole_it_is_the_normal` (the fork returns the limit there, `the_fork_keeps_the_certified_limit_where_it_answers`). Added: `a_pole_of_order_four_takes_the_pins_mean_normal` (closed form and the pin's figures), `a_cone_apex_of_order_above_three_has_no_mean_as_in_the_pin`, `the_fork_keeps_the_certified_limit_where_it_answers`, and bodyq `a_pole_normal_is_the_limit_or_the_pins_mean_marked_sampled`. The pin has no test of the mean at a real pole. Gap line added to coord/test-gaps.md.
 ## PF4056 as built (12-06, area-rim-dent-2): a lens past the capture distance in S and I
 
 A rim dipping under a block's top by less than the resolution, leaning so little that its lens
@@ -121296,3 +121312,17 @@ Costs (instructions:u, op-only = op run less load run, best of 3, one pinned cor
 No slow-down on cases main built (the foot and carry routes are taken only where main refused). Added work where it now builds: the foot route is one slab Boolean and a move for the foot, and one more Boolean per region of the chain (`// perf:` at `less_foot`); split pieces each carry the wall's solid off their region, as the unsplit straight did.
 
 retries: none (the cover check picks the foot route up front). slow-downs: none on built cases. sampled: none (exact). pin-shape: none (the foot is the pin's body slab, built with scx's slab and Boolean helpers). solidcore bugs: none.
+
+## stitch-gap port slice 4 as built (12-15, area-ph2-stitch-gap-4): the pin's arc and line samplers need no Sample arm
+
+Family ph2-stitch-gap, item (b): the pin's `is_arc_base` / `Curve::is_arc`, `Curve::is_line`, `Curve::is_domain_boundary`. Before a Prove|Sample fork (Owed 223 ArcBase was issued for it), every pin caller was mapped to its scx counterpart, to find where scx refuses, or builds a NURBS wall, and the pin builds an analytic surface. None was found, so no fork was built and Owed 223 is unused.
+
+- Revolve generator (`sweep::analytic_revolution`, sampled `is_arc` at `min(tol, 1e-9 (1 + size))`). Pin probe on the current pin: a quarter circle about (3, 0), radius 1, held as a degree 2 rational NURBS of weight cos 45 and turned half a turn about y, gives Plane, Plane, Torus, Plane, Cylinder. In scx such an arc arrives as a `Segment::Conic`. `Region::new` proves it is its circle's arc (`Segment::exact_form`, PF2146), and revolve builds the same torus. New test: scx-make `revolve::a_circle_arc_held_as_a_conic_revolves_to_the_pins_torus` (both frames, four turns, Pappus mass, closed solid).
+- Linear sweep profile (`profile_arc`): replaced by `scx_profile::Seg` (PF856). On the pin probe, the pin's extrude of the same conic keeps a RationalSpline wall. Polynomial segments are never arcs, on both sides (#11394).
+- Circle edges and swept generators of any degree: `scx_surface::spline_circle` proves them (PF1123, STEP `circle_edge`).
+- `generator_is_circle` (offset surface), `own_torus` / `circle_round_torus` and the rows of `recognise_analytic`: the pin's own readers there take degree 2 rational control polygons only, so scx's `Curve::as_arc` and `recognize::arcs_axis`, which also read degree 2 rational only, match them. `edge_contacts::side_arcs` reads only circles on both sides.
+- The blend and offset callers of `is_arc` (fillet outline, identify_fillet, offset executive) belong to those families. scx-local `blend/nurbs.rs` `arc` is a sampled copy of `is_arc_base` for the fillet cross-section, kept by the blend family.
+- `Curve::is_line`: the pin's callers are the vertex join straightness test (`prepare_vertex_join`; in scx only exactly straight lines join, PF1025 done), B-spline internals and tests. scx proves straightness (`Curve::as_line`, `NurbsCurve::is_line`).
+- `Curve::is_domain_boundary`: the pin's callers move SMLib seam UV trim copies across the domain (face/p1, brep/p9). scx pcurves belong to one use each and seams are typed, so there is no copy to move: not needed.
+
+retries: none. slow-downs: none (test and ledger only). sampled: none. solidcore bugs: none. pin-shape: none.
