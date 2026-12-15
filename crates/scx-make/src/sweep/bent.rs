@@ -18,7 +18,7 @@
 //! Taken only where it is decided whole up front ([`takes`]): an open path of lines and
 //! arcs, each such bend joined smoothly (no corner) to the pieces either side it has, which
 //! may be such bends too (PF3254), or a closed one with no corner at all, through its start
-//! too (PF3072); else the walls refuse the bend as before. A closed path with corners is cut
+//! too (PF3072), its section any with no hole, a whole turn included (PF3850); else the walls refuse the bend as before. A closed path with corners is cut
 //! into its smooth runs by module `cornered`, which sweeps each run reaching a bend this way. A bend at an end of
 //! the path has no stretch there: what is left of both sides' caps there is the sweep's cap
 //! ([`SweepFaces::start`], [`SweepFaces::end`]). A lone bend (PF3238) is its two sides alone;
@@ -139,14 +139,18 @@ impl Bend {
 
 /// For each piece of `path`, whether it is an arc whose axis the profile, carried there by
 /// the sweep, reaches past by more than the walls' corner band (walls' `AxisReach` rule).
+/// `closed` is whether `path` closes: its bends then have walls at both ends, never a cap
+/// ([`super::walls::capped`]), so the band is the one the walls read (PF3850: read as open,
+/// a closed path's last bend took an end's band, the zone, and swept by sides while the
+/// walls turned the others in place).
 fn reached(
     profile: &Region,
     plane: &Frame,
     path: &Path,
     zone: f64,
+    closed: bool,
 ) -> Result<Vec<Option<Bend>>, MakeError> {
-    // read only for an open path (`takes`, `plain`)
-    let capped = super::walls::capped(path, false, zone, lever(profile));
+    let capped = super::walls::capped(path, closed, zone, lever(profile));
     Ok(axes(profile, plane, path, zone, &capped)?
         .into_iter()
         .map(|b| {
@@ -275,19 +279,20 @@ pub(super) fn takes(
     // its closing joint smooth too (the walls' G1 rule): its stretches then meet face to face
     // across every joint. A closed path with a corner is cut into its smooth runs first, each
     // run swept this way where it reaches a bend (module `cornered`, SolidCraft's
-    // `sweep_from_start`: more than one smooth run goes to its `cornered`); a bend at each side
-    // of the start is left to the walls (its sides would meet across the start as two turns
-    // about one axis)
-    // and only a profile mirrored about the path with no hole (sweep-review-4 FIX 1-2: an
-    // asymmetric or holed section round a closed path comes out off the swept set; PF3469)
+    // `sweep_from_start`: more than one smooth run goes to its `cornered`). Round a closed
+    // path with no corner the sides and stretches are the swept point set whatever the
+    // section (each side turned sweeps what the whole section turned sweeps there), so any
+    // section with no hole is taken (PF3850; sweep-review-4 FIX 1-2's asymmetric sections
+    // came out off the swept set only round paths with corners, which stay mirrored-only in
+    // `cornered`). A bend split by the start (a bend at each side of it) is two bends whose
+    // sides meet face to face across the start, as SolidCraft's `swept_run` joins its lead
+    // sides to the last group; a whole turn (one piece) is its two sides each turned whole
     if closed
-        && (path.corners().next().is_some()
-            || !closing_smooth(path)
-            || !mirror_symmetric(profile, plane, path, zone))
+        && (path.corners().next().is_some() || !closing_smooth(path) || !profile.holes().is_empty())
     {
         return Ok(false);
     }
-    let bends = reached(profile, plane, path, zone)?;
+    let bends = reached(profile, plane, path, zone, closed)?;
     if bends.iter().all(Option::is_none) {
         return Ok(false);
     }
@@ -299,12 +304,6 @@ pub(super) fn takes(
             pieces.get(k).is_some_and(|(_, c)| !c)
         }
     };
-    if closed
-        && bends.first().is_some_and(Option::is_some)
-        && bends.last().is_some_and(Option::is_some)
-    {
-        return Ok(false);
-    }
     Ok(bends.iter().enumerate().all(|(i, b)| {
         b.is_none()
             || ((i == 0 && !closed || smooth(i)) && (i + 1 == n && !closed || smooth(i + 1)))
@@ -335,7 +334,8 @@ pub(super) fn reaches_a_bend(
     {
         return Ok(false);
     }
-    Ok(reached(profile, plane, path, zone)?
+    // a closed path with corners is swept run by run (module `cornered`), each run open
+    Ok(reached(profile, plane, path, zone, false)?
         .iter()
         .any(Option::is_some))
 }
@@ -486,6 +486,8 @@ fn sides(
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
     let last = through + 1 == joints.len();
     let zone = res.zone().mm();
+    // one bend round the whole of a closed path (as the walls read it, `Cap::Walls`' whole)
+    let whole = path.is_closed(res) && joints.len() == 1;
     // the whole path one turn about one axis (PF3238): its sides meet only along the axis
     let lone = bend.piece == 0
         && last
@@ -720,7 +722,11 @@ fn sides(
                 &piece.region,
                 &piece_joins,
                 &frame,
-                if closed {
+                if whole {
+                    // round the whole of a closed path each side turns all the way, as
+                    // SolidCraft's `swept_run` revolves it by the turn up to a whole one
+                    Turn::Full
+                } else if closed {
                     // from the near side's end cap round to its start cap
                     Turn::Partial {
                         from: turn - PI,
@@ -1452,7 +1458,7 @@ pub(super) fn plain(
     let res = cx.doc.resolution();
     let zone = res.zone().mm();
     let closed = path.is_closed(res);
-    let bends = reached(profile, plane, path, zone)?;
+    let bends = reached(profile, plane, path, zone, closed)?;
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
     let n = joints.len();
     let (x, z) = (plane.x().as_vec(), plane.z().as_vec());
@@ -1553,8 +1559,8 @@ pub(super) fn plain(
     // which meet along the axis, are parted by the far sides first and never merge into one
     // face named as both caps (bend-review-1 V3d)
     // a side's or a stretch's wall a union leaves no face of lies inside what it meets where
-    // `buried` (a mirrored section, [`mirror_symmetric`]): round a closed path its stretches meet face
-    // to face across every joint (PF3072), and a run swept by sides between cut corners
+    // `buried` (a closed path with no corner, [`takes`]): round it its stretches meet face to
+    // face across every joint (PF3072), and a run swept by sides between cut corners
     // (module `cornered`) meets its own leads. Else, as on an open path, a wall lost is
     // [`Unsupported::CornerWallLost`] (sweep-review-4 (b))
     let bury = |_: usize, _: usize, _: usize| buried;

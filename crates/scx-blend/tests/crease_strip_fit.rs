@@ -195,3 +195,41 @@ fn a_crease_round_past_a_narrow_strip_builds_with_and_without_holes() {
         builds(holes, 0.39);
     }
 }
+
+/// The volume the crease round of 0.4 takes from the plate (module doc): the ball touching the
+/// top at z 2.4 touches the strip at its lower edge (x 10, z 2 in the side's section), so the
+/// section it takes is the square from (9.6, 2) to (10, 2.4) within the r 1 round, less the
+/// ball's quarter; swept along the straight sides (104 in all) and, by Pappus, about the four
+/// corners' axes (its centroid 1 + u from each, u from the round's centre).
+fn taken_at_04() -> f64 {
+    let (r, h) = (0.4_f64, 0.4_f64);
+    let under_round = 0.5 * (h * (1.0 - h * h).sqrt() + scx_num::fmath::asin(h)) - 0.6 * h;
+    let quarter = core::f64::consts::PI * r * r / 4.0;
+    let area = under_round - quarter;
+    let moment = 0.5 * (0.64 * h - h * h * h / 3.0)
+        - quarter * (0.6 + 4.0 * r / (3.0 * core::f64::consts::PI));
+    let u = moment / area;
+    area * 104.0 + 2.0 * core::f64::consts::PI * (1.0 + u) * area
+}
+
+/// PF3798: the crease round exactly as wide as the strip (0.4, the sides' bound) builds,
+/// taking the strip whole: the ball's foot on the strip lies on its smooth edge with the side
+/// wall (a few rounding errors outside it on the corner tori), which is on the strip, as the
+/// pin reads it (it builds 0.4, removing 2.709822591). Its volume is the closed form's, and
+/// lies between its neighbours' (0.39 built, the ball on the strip; 0.5, rolled onto the side).
+#[test]
+fn a_crease_round_as_wide_as_the_strip_builds_by_its_closed_form() {
+    for holes in [false, true] {
+        let b = plate_with_cut_round_top(holes);
+        let before = vol(&b);
+        builds(holes, 0.4);
+        let at = |r: f64| vol(&round_the_crease(&b, r).unwrap());
+        let taken = before - at(0.4);
+        assert!(
+            (taken - taken_at_04()).abs() <= 1e-8,
+            "holes {holes}: took {taken}, the closed form {}",
+            taken_at_04()
+        );
+        assert!(at(0.39) > at(0.4) && at(0.4) > at(0.5), "holes {holes}");
+    }
+}

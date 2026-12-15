@@ -12,7 +12,7 @@ use scx_num::cert::Proofs;
 use super::face_face::{X, Z, cyl};
 use super::whole::{area, checked, face_from, near, volume};
 use super::{cuboid, run};
-use crate::classify::{Class, check_seed, classify, in_operand};
+use crate::classify::{Class, Reading, check_seed, classify, in_operand};
 use crate::faceface::face_face;
 use crate::geom::{Operands, Side};
 use crate::imprint::imprint;
@@ -31,7 +31,7 @@ fn a_wrong_seed_is_a_seeds_defect() {
     let mut i = run(&a, &b).unwrap();
     let f = face_face(ops, &mut i, &mut budget, &stop).unwrap();
     let m = imprint(ops, &i, &f, doc, Proofs::Prove, &mut budget, &stop).unwrap();
-    let c = classify(ops, &f, &m, &mut budget, &stop).unwrap();
+    let c = classify(ops, &f, &m, Reading::CERTIFIED, &mut budget, &stop).unwrap();
     // No edge counts as met, so a cut's middle falls on the other operand and checks
     // nothing: the plate's two disks in the hole, bounded by the cut alone, go unchecked.
     let met = BTreeSet::new();
@@ -45,9 +45,29 @@ fn a_wrong_seed_is_a_seeds_defect() {
             Class::On { .. } => continue,
         };
         let side = c.owner[&p].0;
-        check_seed(ops, &m, side, &[p], &met, class, &mut budget, &stop)
-            .unwrap_or_else(|e| panic!("{p:?} as {class:?}: {e:?}"));
-        match check_seed(ops, &m, side, &[p], &met, flipped, &mut budget, &stop) {
+        check_seed(
+            ops,
+            &m,
+            side,
+            &[p],
+            &met,
+            class,
+            Reading::CERTIFIED,
+            &mut budget,
+            &stop,
+        )
+        .unwrap_or_else(|e| panic!("{p:?} as {class:?}: {e:?}"));
+        match check_seed(
+            ops,
+            &m,
+            side,
+            &[p],
+            &met,
+            flipped,
+            Reading::CERTIFIED,
+            &mut budget,
+            &stop,
+        ) {
             Err(BooleanError::Defect(BooleanDefect::Seeds { face, .. })) if face == p => {
                 caught += 1;
             }

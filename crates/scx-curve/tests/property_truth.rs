@@ -696,3 +696,57 @@ fn a_half_circle_meets_the_plane_through_its_ends_at_both_ends() {
         assert_eq!(short, vec![Zero::At(PI)], "{normal:?}");
     }
 }
+
+fn sampled(c: &Curve, over: Extent1d, prop: Property, tol: f64) -> Vec<f64> {
+    c.property_zeros_sampled(over, prop, tol, &mut Budget::new(1 << 20), &Stop::new())
+        .unwrap()
+}
+
+/// Row PF4258: the Sample arm's crossings (samples and Newton, the pin's local solve) are
+/// the certified search's where the property changes sign: the ellipse's radius of
+/// curvature passing 1 four times, and the speed 1.5 four times, each to rounding.
+#[test]
+fn an_ellipses_radius_crossings_sampled_are_the_proved_ones() {
+    let (a, b) = (2.0_f64, 1.0_f64);
+    let e = ellipse(a, b);
+    for prop in [Property::Radius(1.0), Property::Speed(1.5)] {
+        let proved = at(&zeros(&e, ext(0.0, TAU), prop, 1e-12));
+        close(&sampled(&e, ext(0.0, TAU), prop, 1e-12), &proved, 1e-12);
+    }
+    let s2 = ((a * b).powf(2.0 / 3.0) - b * b) / (a * a - b * b);
+    let t = s2.sqrt().asin();
+    close(
+        &sampled(&e, ext(0.0, TAU), Property::Radius(1.0), 1e-12),
+        &[t, PI - t, PI + t, TAU - t],
+        1e-12,
+    );
+}
+
+/// Row PF4258: the sampled crossings are the proved ones where no guess lands on a zero (the
+/// S-cubic cut by the plane y = 0.1, twice), and three guesses on zeros make the pin's Range
+/// solution, the piece's ends: the S-cubic's zeros at its ends and middle (y = 0) read so, as
+/// the pin's `local_solve_branch` reads them, and a line's speed, zero all along.
+#[test]
+fn sampled_crossings_hold_off_the_guesses_and_three_on_zeros_are_a_stretch() {
+    let cut = |y: f64| Property::Plane {
+        origin: p(0.0, y, 0.0),
+        normal: UnitVec3::Y,
+    };
+    let proved = at(&zeros(&s_cubic(), ext(0.0, 1.0), cut(0.1), 1e-12));
+    assert_eq!(proved.len(), 2, "{proved:?}");
+    close(
+        &sampled(&s_cubic(), ext(0.0, 1.0), cut(0.1), 1e-12),
+        &proved,
+        1e-14,
+    );
+    assert_eq!(
+        sampled(&s_cubic(), ext(0.0, 1.0), cut(0.0), 1e-12),
+        vec![0.0, 1.0]
+    );
+    let l = line(p(1.0, 2.0, 3.0), Vec3::new(0.0, 3.0, 4.0));
+    assert_eq!(
+        sampled(&l, ext(-2.0, 2.0), Property::Speed(5.0), 1e-12),
+        vec![-2.0, 2.0]
+    );
+    assert!(sampled(&l, ext(-2.0, 2.0), Property::Radius(1.0), 1e-12).is_empty());
+}

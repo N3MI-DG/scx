@@ -22,7 +22,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface, SurfaceKind};
-use scx_tess_model::EdgeIndex;
+use scx_tess_model::{EdgeIndex, FaceIndex};
 
 use crate::boundary::{Cut, Reach, faulty, hopeful, mendable, repair};
 use crate::cdt::{CdtError, Lenient, triangulate_as};
@@ -41,7 +41,7 @@ use crate::parts::Parts;
 use crate::sampled::Quality;
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
 use crate::stats::{AveragedPole, PinchedSide, PlanStats, RefusedFace, Unshaped};
-use crate::wire::{wire, wire_for};
+use crate::wire::{wire, wire_for, wire_levels_for};
 
 /// The mesh of every face of `body` under `spec`: [`wireframe`](crate::wireframe)'s points
 /// and polylines, then each face's triangles in face id order.
@@ -334,7 +334,7 @@ pub(crate) fn plan_run(
         }
     }
     let kept = |keep: &[bool], f: FaceId| keep.get(f.index()).copied().unwrap_or(false);
-    let mut on = wire_for(
+    let (mesh, params, levels) = wire_levels_for(
         body,
         spec,
         |f| kept(&keep, f),
@@ -344,6 +344,8 @@ pub(crate) fn plan_run(
         budget,
         stop,
     )?;
+    stats.relaxed_faces = relax_jobs(&mut jobs, &levels, spec, &grids);
+    let mut on = (mesh, params);
     for refused in &stats.unsampled_edges {
         let Some(edge) = body.edge(edge_id(refused.edge)) else {
             continue;
@@ -718,6 +720,34 @@ fn work_of<'b>(face: Face<'b>, spec: &TessSpec, grids: &'b Grids) -> Option<Work
     } else {
         grids.of(face, spec).map(|g| Work::Grid(g, None))
     }
+}
+
+/// Each curved face a crowded face's relaxing reached ([`wire_levels_for`], the Sample arm)
+/// held to the turning bound relaxed to its edges' level ([`TessSpec::relaxed`]), as the pin's
+/// face keeps the nodes its relaxed edges got: otherwise its triangles would cut those edges
+/// back to the full bound. A plane has no turning bound; a NURBS face keeps its grid (the pin
+/// relaxes only edges). Gives every face with a level, relaxed, in face order.
+fn relax_jobs<'b>(
+    jobs: &mut [(Face<'b>, Work<'b>)],
+    levels: &[u8],
+    spec: &TessSpec,
+    grids: &'b Grids,
+) -> Vec<FaceIndex> {
+    let mut relaxed = Vec::new();
+    for (face, work) in jobs {
+        let level = levels.get(face.id().index()).copied().unwrap_or(0);
+        if level == 0 {
+            continue;
+        }
+        relaxed.push(face_index(face.id()));
+        if matches!(work, Work::Curved(_))
+            && let Some(rules) = Rules::of(face.surface(), &spec.relaxed(level))
+        {
+            *work = Work::Curved(rules.with_most(grids.most()));
+        }
+    }
+    relaxed.sort_unstable();
+    relaxed
 }
 
 fn unsupported(face: Face<'_>) -> TessError {

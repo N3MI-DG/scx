@@ -45,11 +45,14 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::f64::consts::{PI, TAU};
 
+use scx_algo::error::EvalError;
+use scx_algo::local_solve1d::{LocalSolve1d, Outcome};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
-use scx_num::math::EFF_ZERO;
+use scx_num::math::{EFF_ZERO, EFF_ZERO_SQ};
 use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -842,6 +845,79 @@ impl Search<'_> {
         touch.is_none_or(|g| g.lo <= self.tol * self.tol || g.lo.is_nan())
     }
 
+    /// `F` and its slope at `t` from inside `[a, b]`, as floats.
+    fn at_slope(&self, t: f64, a: f64, b: f64) -> (f64, f64) {
+        let side = if t >= b && t > a {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let v = self.prop.value(&frame_at(self.curve, t, side, self.about));
+        if self.prop.touches() {
+            (v.d, v.h + v.h)
+        } else {
+            (v.v, v.d)
+        }
+    }
+
+    /// [`Curve::property_zeros_sampled`] on the piece `[a, b]`, into `out`.
+    fn sampled_piece(&self, a: f64, b: f64, out: &mut Vec<f64>) {
+        let at = |s: f64| a + (b - a) * s;
+        // the pin's guesses, in its order (`ivl.evaluate(0.5, 0, 1, 0.25, 0.75)`)
+        let guesses = [at(0.5), a, b, at(0.25), at(0.75)];
+        let Some(piece) = Extent1d::new(a, b) else {
+            return;
+        };
+        let solve = LocalSolve1d {
+            domain: ParamDomain::Bounded(piece),
+            desired_accuracy: EFF_ZERO_SQ,
+            acceptable_accuracy: self.tol,
+            ..LocalSolve1d::new()
+        };
+        // a sign change between neighbouring guesses: its crossing, halved to the floats
+        let mut sorted = guesses.map(|t| (t, self.at(t, a, b)));
+        sorted.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut bracketed: Vec<[f64; 2]> = Vec::new();
+        for w in sorted.windows(2) {
+            let &[(lo, flo), (hi, fhi)] = w else {
+                continue;
+            };
+            if lo < hi && flo != 0.0 && fhi != 0.0 && (flo > 0.0) != (fhi > 0.0) {
+                out.push(self.crossing(lo, hi, a, b, flo > 0.0));
+                bracketed.push([lo, hi]);
+            }
+        }
+        let mut serendipities = 0;
+        let mut found = Vec::new();
+        for (k, &guess) in guesses.iter().enumerate() {
+            let root = match solve.solve(|t| Ok::<_, Never>(self.at_slope(t, a, b)), guess) {
+                Ok(Outcome::Root(t)) if (a..=b).contains(&t) => Some(t),
+                _ => None,
+            };
+            let Some(t) = root else {
+                // the pin: no answer from the middle guess, none in the piece
+                if k == 0 {
+                    break;
+                }
+                continue;
+            };
+            if (t - guess).abs() <= EFF_ZERO {
+                serendipities += 1;
+            }
+            found.push(t);
+        }
+        // the pin's Range solution: three guesses on zeros, the piece within the tolerance
+        if serendipities >= 3 {
+            out.extend([a, b]);
+            return;
+        }
+        out.extend(
+            found
+                .into_iter()
+                .filter(|t| !bracketed.iter().any(|[lo, hi]| lo <= t && t <= hi)),
+        );
+    }
+
     /// The one sign change of `F` in `[lo, hi]` (`F(lo)` of sign `up`'s opposite), halved to
     /// adjacent floats; the float whose value is nearer zero.
     fn crossing(&self, mut lo: f64, mut hi: f64, a: f64, b: f64, low_positive: bool) -> f64 {
@@ -889,6 +965,55 @@ impl Curve {
         stop: &Stop,
     ) -> Result<Vec<Zero>> {
         self.zeros_in(over, prop, tol, false, budget, stop)
+    }
+
+    /// Where `prop` is zero over `over`, found the pin's way, by samples and Newton with no
+    /// proof: the Sample arm of a caller's fork whose Prove arm is
+    /// [`Curve::property_zeros`] (row PF4258; the caller names the site's `Owed` kind). The
+    /// pin's `GlobalPropertyAnalysis` local solve (`CurvePropertyGs::local_solve_branch`,
+    /// `local_property_analysis`): on each piece (the curve's breaks, as the certified
+    /// search's), Newton ([`LocalSolve1d`], desired accuracy `SM_EFF_ZERO_SQ`, accepted
+    /// within `tol`) from the guesses at the piece's middle, ends and quarters, in the pin's
+    /// order; three guesses that are themselves zeros make the whole piece a stretch within
+    /// the tolerance (the pin's Range solution), given as its two ends. Beyond the pin, a sign
+    /// change of `F` between two of the guesses is halved to adjacent floats as the certified
+    /// search's crossings are, so that a crossing Newton walks past is not missed. Every
+    /// answer is a sample: not proved, and a zero between two guesses of one sign may be
+    /// missed. In increasing order, each kept once.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Curve::property_zeros`]; one unit of the budget per piece.
+    pub fn property_zeros_sampled(
+        &self,
+        over: Extent1d,
+        prop: Property,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<f64>> {
+        let tol = tolerance(tol)?;
+        if !prop.sizes_finite() {
+            return Err(PropertyError::Tolerance { tol: f64::NAN });
+        }
+        let cuts = pieces(self, over)?;
+        let s = Search {
+            curve: self,
+            prop,
+            about: prop.about(),
+            tol,
+        };
+        let mut out = Vec::new();
+        for w in cuts.windows(2) {
+            let [a, b] = *w else { continue };
+            charge(budget, stop)?;
+            s.sampled_piece(a, b, &mut out);
+        }
+        out.sort_by(f64::total_cmp);
+        // one zero reached from several guesses, or from both sides of a break: kept once
+        // (the pin's `IdenticalSolutions` reads parameters within `SM_EFF_ZERO` as one)
+        out.dedup_by(|x, y| (*x - *y).abs() <= EFF_ZERO);
+        Ok(out)
     }
 
     /// [`Curve::property_zeros`] up to the first place, in increasing order, where `F` is
@@ -1238,6 +1363,30 @@ impl Search<'_> {
                 out.push(Zero::At(t));
             }
         }
+    }
+}
+
+/// The error of an evaluation that cannot fail: the sampled search's `F` in floats.
+#[derive(Debug)]
+enum Never {}
+
+impl fmt::Display for Never {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl EvalError for Never {
+    fn ends_solve(&self) -> bool {
+        match *self {}
+    }
+
+    fn passes_through(&self) -> bool {
+        match *self {}
+    }
+
+    fn never_ignored(&self) -> bool {
+        match *self {}
     }
 }
 

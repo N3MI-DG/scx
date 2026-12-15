@@ -1697,7 +1697,7 @@ fn selected(
         .filter(|e| e.fins().count() == 2)
         .map(|e| (e.id(), e.ends()))
         .collect();
-    let absorbed = merge(ops, &mut m, &mut kept, across, doc, budget, stop)?;
+    let (absorbed, joined) = merge(ops, &mut m, &mut kept, across, doc, budget, stop)?;
     drop_lenses(&mut m, &mut kept, doc, &mut warnings, budget, stop)?;
     let slit_ends = edges(&mut m, cellular, ops.a.resolution().zone().mm())?;
     let mut joinable: BTreeSet<VertexId> = m.points.iter().copied().collect();
@@ -1779,7 +1779,15 @@ fn selected(
     for film in &films {
         record_film(&mut m, &kept, film, &mut warnings, &mut raised)?;
     }
-    record_bridged(&mut m, doc, &mut warnings, &mut raised, budget, stop)?;
+    record_bridged(
+        &mut m,
+        &joined,
+        doc,
+        &mut warnings,
+        &mut raised,
+        budget,
+        stop,
+    )?;
     m.record_reached(doc, &mut warnings);
     record_mouth_corners(ops, ff, &mut m, doc, budget, stop)?;
     m.record_sampled();
@@ -1903,8 +1911,15 @@ fn record_film(
 /// strip is never left unrecorded. Each such edge's recorded accuracy is raised to the gap
 /// where it was less ([`scx_brep::op::Report::raised`], with an
 /// [`WarningKind::AccuracyRaised`] warning).
+///
+/// Where the edge's pieces were edges between faces a merge made one face (`joined`, PF3680:
+/// a counterbore's floor a hair under a stepped pilot hole's step, the bore's bottom rim
+/// bridged along the step's rim, the floor and the step one face), the gap is closed inside
+/// that face: the edges the merge moved onto its surface record it, or, where it moved none,
+/// the merged face's edges.
 fn record_bridged(
     m: &mut Imprint,
+    joined: &[Joined],
     doc: Document,
     warnings: &mut Vec<Warning>,
     raised: &mut Vec<Raise>,
@@ -1942,6 +1957,21 @@ fn record_bridged(
                 if near {
                     edges.push(e.id());
                 }
+            }
+        }
+        if edges.is_empty()
+            && let Some(j) = joined
+                .iter()
+                .find(|j| pieces.iter().any(|e| j.inner.contains(e)))
+        {
+            edges = j
+                .moved
+                .iter()
+                .copied()
+                .filter(|&e| m.draft.edge(e).is_some())
+                .collect();
+            if edges.is_empty() {
+                edges = edges_of(m, j.survivor);
             }
         }
         // A closed gap the result holds nowhere would leave its strip dropped unrecorded
@@ -2136,7 +2166,20 @@ const fn defect() -> BooleanError {
 /// Each face a merge absorbed, to its survivor and the operand face it was a piece of.
 type Absorbed = BTreeMap<FaceId, (FaceId, Side, FaceId)>;
 
-/// Merges the kept faces that are one face, returning the faces absorbed.
+/// A group of kept faces the merge made one face, read only where a stage-2 span was bridged
+/// (PF3680, for [`record_bridged`]): the edges between two of its faces before the merge
+/// (`inner`, which the merged face no longer has as edges between faces), and the other
+/// edges of the faces it absorbed into `survivor` (`moved`: what now lies on the survivor's
+/// surface, moved onto it within the coincidence the merge read).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Joined {
+    inner: BTreeSet<EdgeId>,
+    moved: Vec<EdgeId>,
+    survivor: FaceId,
+}
+
+/// Merges the kept faces that are one face, returning the faces absorbed, and each group
+/// merged where a stage-2 span was bridged ([`Joined`]).
 ///
 /// With [`MergeFaces::KeepOperandEdges`] two pieces of different faces of one operand stay
 /// apart across the edge between them (`PF1686`): two faces of one operand meet only along
@@ -2155,7 +2198,7 @@ fn merge(
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Absorbed, BooleanError> {
+) -> Result<(Absorbed, Vec<Joined>), BooleanError> {
     let mut set = Joins::new(kept.keys().copied());
     let mut same_surface: BTreeMap<(Side, FaceId, Side, FaceId), bool> = BTreeMap::new();
     let edges: Vec<EdgeId> = m.draft.edges().map(scx_brep::Edge::id).collect();
@@ -2291,6 +2334,7 @@ fn merge(
         groups.entry(set.root(f)).or_default().push(f);
     }
     let mut absorbed = Absorbed::new();
+    let mut joined = Vec::new();
     let zone = ops.a.resolution().zone().mm();
     for faces in groups.into_values().filter(|g| g.len() > 1) {
         stop.check()?;
@@ -2307,6 +2351,9 @@ fn merge(
                 (!plane, !of_a)
             })
             .ok_or_else(defect)?;
+        if !m.bridged.is_empty() {
+            joined.push(joined_of(m, &faces, survivor));
+        }
         let loops = splice(ops, m, &faces, survivor, kept, doc, zone, budget, stop)?;
         for &f in &faces {
             if f != survivor {
@@ -2319,7 +2366,41 @@ fn merge(
             .edit_face(survivor, |r| r.loops = loops)
             .ok_or_else(defect)?;
     }
-    Ok(absorbed)
+    Ok((absorbed, joined))
+}
+
+/// The edges `f`'s loops use in the draft, an edge once per use.
+fn edges_of(m: &Imprint, f: FaceId) -> Vec<EdgeId> {
+    m.draft
+        .face(f)
+        .map_or_default(|v| v.uses().map(|u| u.record().edge).collect())
+}
+
+/// The [`Joined`] of the group `faces` the merge is about to make one face, `survivor`.
+fn joined_of(m: &Imprint, faces: &[FaceId], survivor: FaceId) -> Joined {
+    let members: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let inner: BTreeSet<EdgeId> = faces
+        .iter()
+        .flat_map(|&f| edges_of(m, f))
+        .filter(|&e| {
+            m.draft
+                .edge(e)
+                .is_some_and(|v| v.fins().all(|fin| members.contains(&fin.face)))
+        })
+        .collect();
+    let mut moved: Vec<EdgeId> = faces
+        .iter()
+        .filter(|&&f| f != survivor)
+        .flat_map(|&f| edges_of(m, f))
+        .filter(|e| !inner.contains(e))
+        .collect();
+    moved.sort_unstable();
+    moved.dedup();
+    Joined {
+        inner,
+        moved,
+        survivor,
+    }
 }
 
 /// Whether the surfaces of two kept faces' operand faces coincide over their uv boxes.
