@@ -24,6 +24,7 @@ use scx_surface::{
     intersect_curve_ranged_seeded,
 };
 
+use crate::classify::Reading;
 use crate::contact::Refusal;
 use crate::error::{BooleanDefect, BooleanError, NurbsSite};
 use crate::geom::{FaceFoot, Side};
@@ -137,4 +138,19 @@ pub(crate) fn checked_then_seeded(
         )?
         .settle_with(|mark| seeds = Some(mark));
     Ok(found.map(|v| (v, seeds)))
+}
+
+/// The sampled arm of stage 6's classification (row PF3304, `licence` its licence): every
+/// piece's point read by the pin's ray fire ([`Reading::sampled`]), as the pin's Boolean
+/// reads its rays' crossings with "Certify geometry" off (#25788).
+pub(crate) fn classified(
+    licence: &Licence<'_>,
+    ops: crate::geom::Operands<'_>,
+    ff: &crate::faceface::FaceFace,
+    m: &crate::imprint::Imprint,
+    run: &mut (&mut Budget, &Stop),
+) -> Result<Unproved<crate::classify::Classes>, Refusal> {
+    crate::classify::classify(ops, ff, m, Reading::sampled(licence), run.0, run.1)
+        .map(|c| licence.unproved(c))
+        .map_err(Refusal::of)
 }

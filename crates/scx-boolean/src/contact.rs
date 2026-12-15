@@ -305,6 +305,11 @@ pub(crate) struct Sampling {
 }
 
 impl Sampling {
+    /// The mode the stage's decision sites run under.
+    pub(crate) const fn proofs(&self) -> Proofs {
+        self.proofs
+    }
+
     pub(crate) const fn new(proofs: Proofs) -> Self {
         Self {
             proofs,
@@ -316,7 +321,7 @@ impl Sampling {
     /// The answer of a decision `d` of this stage's mode: where its sampled arm ran, the
     /// decision is kept with the faces `at` names ([`Taken`]); where it refused, its site is
     /// kept and the inner refusal goes on.
-    fn keep<T>(
+    pub(crate) fn keep<T>(
         &mut self,
         d: Result<Decision<T>, Refusal>,
         at: impl FnOnce() -> Vec<(Side, FaceId)>,
