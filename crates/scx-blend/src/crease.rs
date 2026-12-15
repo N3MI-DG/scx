@@ -2520,6 +2520,8 @@ fn section(
     // knife edge (a cusp: no wedge to read it across) needs none here (row PF4426: a round
     // on the knife edge, its ball outside the wall's circle as the pin's continued wall
     // places it, was refused as no section)
+    // perf: PF4426: a cusp round that keeps nothing (1000 on the 851 knife part) now builds
+    // its region and Boolean before the trim refuses it, 2.34x main's refusal (0.16x the pin's)
     let mut circle = if circle {
         let [r, r1] = at.offsets;
         if !matches!(
