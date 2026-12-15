@@ -160,6 +160,7 @@ mod nodal;
 mod oblique;
 mod overlap;
 mod quadric;
+mod sampled;
 mod screw;
 mod screw_corner;
 mod screw_cross;
@@ -174,9 +175,13 @@ mod turned;
 mod twin;
 
 pub use nodal::tangent_tee;
+use screw::On;
 use section::Order;
 
+use core::convert::Infallible;
+
 use scx_curve::Curve;
+use scx_num::cert::{Decision, DecisionSite, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
@@ -184,7 +189,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Closed, Cylinder, Plane, Surface};
+use scx_surface::{Closed, Cylinder, Plane, Procedural, Surface};
 
 /// The sine of the angle within which a crossing is a tangent: `sin 2deg` (the pin's
 /// `deg2rad(2.0)` with `is_perpendicular_to`), for the extrusion routes' crossings.
@@ -550,6 +555,46 @@ pub fn intersect(
     intersect_rims(a, ae, b, be, acc, res, Rims::default())
 }
 
+/// The screw-swept wall `wall` over `we` cut by the cylinder `cylinder` over `ce` on the
+/// screw's axis by the net's rows ([`screw`]'s closed form), for a caller that holds the
+/// definition a net follows (the face replacement on an offset thread's flank, row `PF4280`):
+/// under [`Proofs::Sample`] the decision site `ScrewCylinderSampled`, whose arm finds the
+/// profile's crossings of the radius by samples where it is not of straight spans (the pin's
+/// `thread_cylinder_section` cuts its offset flank so, certified on its linear profile);
+/// otherwise the certified closed form alone. Each curve lies within `within` of both
+/// surfaces (the net's bound from the definition included): the caller's trace's bar, as the
+/// pin passes its section the offset's intersection tolerance. `None` (in the decision) where
+/// the arm that ran has no answer: the caller's general way. Each curve runs along
+/// `n_wall x n_cylinder` when `wall_first`, the other way otherwise.
+pub fn screw_cylinder_under(
+    proofs: Proofs,
+    (wall, we): (&Procedural, &Extent2d),
+    (cylinder, ce): (&Surface, &Extent2d),
+    within: Length,
+    wall_first: bool,
+) -> Decision<Option<Intersection>> {
+    let tol = within.mm();
+    let at = (wall, we, cylinder, ce);
+    let folded = proofs.fork_decision(
+        DecisionSite::ScrewCylinderSampled,
+        &mut (),
+        at,
+        |(), (wall, we, cylinder, ce)| {
+            Ok::<_, Infallible>(match cylinder {
+                Surface::Cylinder(c) => {
+                    screw::screw_cylinder(wall, we, (cylinder, c), ce, (tol, wall_first, On::Net))
+                }
+                _ => None,
+            })
+        },
+        |(), li, at| sampled::screw_cylinder(li, at, (tol, wall_first)),
+    );
+    match folded {
+        Ok(d) => d,
+        Err(e) => match e {},
+    }
+}
+
 /// [`intersect`], two planar faces read by their boundaries where `rims` gives them
 /// ([`Rim`]): the one decision their band is made by, the extents' images standing in for a
 /// face with no rim given.
@@ -811,6 +856,8 @@ pub fn section_by_plane(
     )
 }
 
+#[cfg(test)]
+mod sampled_tests;
 #[cfg(test)]
 mod screw_cone_tests;
 #[cfg(test)]

@@ -50,6 +50,7 @@
 //! (`OF3n`, undecided). Each is typed, and there is no pipe.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId};
@@ -66,7 +67,7 @@ use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{LoopId, Region, Segment, SegmentRef, touching_pairs};
 use scx_ssi::SsiError;
-use scx_surface::{SideMargins, Surface};
+use scx_surface::{Procedural, SideMargins, Surface};
 
 use crate::error::{
     NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
@@ -711,6 +712,8 @@ fn replaced_on_nets(
     let mut rails: BTreeMap<EdgeId, Curve> = BTreeMap::new();
     let mut exacts: BTreeMap<FaceId, Surface> = BTreeMap::new();
     let mut fits: BTreeMap<FaceId, scx_local::Fit> = BTreeMap::new();
+    // The screw sweeps thread flanks' nets follow (row `PF4280`).
+    let mut definitions: Vec<Arc<Procedural>> = Vec::new();
     for (face, _, along, meet) in made {
         // A stand-in's distance from the exact offset: a net's, a revolution's, proved (row
         // PF2849) or a deferred fit's estimate marked so (rows PF2873, PF4296).
@@ -726,8 +729,14 @@ fn replaced_on_nets(
             // the fit's estimate, marked deferred, only for the replacement and writes it on no
             // record of the body, so the face carries the note (settled by `offset_faces`, on
             // its first edge that owes no proof).
-            Meet::Revolved { net, deferred, .. } => {
+            Meet::Revolved {
+                net,
+                deferred,
+                definition,
+                ..
+            } => {
                 nets |= matches!(net, Surface::Nurbs(_));
+                definitions.extend(definition);
                 with.push((face, net));
                 if deferred {
                     let _ = cx.defer_at(Owed::FitWithin, Some(scx_brep::Entity::Face(face)));
@@ -820,7 +829,7 @@ fn replaced_on_nets(
             body,
             &with,
             (given, records),
-            fits,
+            (fits, definitions),
             images,
             offsetting,
             cx,
@@ -870,7 +879,7 @@ fn replaced_on_nets(
         body,
         &with,
         (given, records),
-        fits,
+        (fits, definitions),
         images,
         offsetting,
         cx,

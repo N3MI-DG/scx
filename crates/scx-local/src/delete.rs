@@ -570,6 +570,7 @@ fn closed_facing(
         feet: crate::feet::Feet::default(),
         sampled: None,
         fits: BTreeMap::new(),
+        definitions: Vec::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
         held: Held::WORLD,
