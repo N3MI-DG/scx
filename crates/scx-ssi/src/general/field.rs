@@ -5280,8 +5280,9 @@ pub(super) fn traced(
         join_rim_runs(&mut chains, runs);
     }
     // A closed loop no deeper than the coincidence is a touch (04 11-30, SS4 thin lens),
-    // and so is one the net side's periodic seams cut into chains (MR1p).
-    let seams = seams(ns, ne);
+    // and so is one the net side's periodic seams cut into chains (MR1p), or the seam of a
+    // NURBS net whose end rows close within the coincidence (PF3943, [`seams`]).
+    let seams = seams(ns, ne, tol);
     let loops = seam_loops(&chains, ne, seams, |uv| {
         ports
             .values()
