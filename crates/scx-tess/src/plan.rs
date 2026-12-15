@@ -40,9 +40,10 @@ use crate::{Mesh, PlanStats, TessSpec};
 /// proof of their chord bound, which only sets how far a display mesh is refined, is
 /// skipped. Each such face is named in [`PlanStats::deferred_sag`]
 /// ([`Owed::SampledDisplayMesh`](scx_num::cert::Owed::SampledDisplayMesh)); its [`Mesh::chord_bound`](crate::Mesh) entry is the sag
-/// measured, not a bound. Its NURBS edges are sampled too, the pin's way: bisected until the
+/// measured, not a bound. Its edges are sampled too, the pin's way: bisected until the
 /// sag measured at each segment's quarter points holds the chord
-/// (`solidcore_tess::mesher::edges::bisect_at`), with no enclosure of the curve. Each such
+/// (`solidcore_tess::mesher::edges::bisect_at`), with no enclosure of the curve, a line
+/// divided evenly by its faces' size (`sample_edge_sized`, PF4335). Each such
 /// edge is named in [`PlanStats::sampled_edges`] (the edge chord's bound site,
 /// [`Owed::SampledEdgeChord`](scx_num::cert::Owed::SampledEdgeChord), its mark in
 /// [`PlanStats::edges_basis`]), its polyline's chord

@@ -1437,6 +1437,14 @@ impl Grids {
 }
 
 impl Grid {
+    /// A sampled grid's one size of its face (the pin's `mesher::size::face_size`, the
+    /// lattice side cap [`crate::sampled::side_cap`]): infinite for a flat net, `None` for a
+    /// proved grid. The longest segment the Sample arm of the face's edges takes
+    /// ([`crate::edge`], the pin's `edge_h`).
+    pub(crate) fn display_size(&self) -> Option<f64> {
+        self.sampled.then(|| self.cap.unwrap_or(f64::INFINITY))
+    }
+
     /// The rules of the NURBS (or procedural) `face` under `spec`, or `None` when it has no
     /// bound: not a NURBS kind, no net over its box, second partials that cannot be
     /// enclosed, or, under an angle bound, first partials that may be parallel (a pole).
