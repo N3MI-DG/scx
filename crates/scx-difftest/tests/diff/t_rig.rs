@@ -1344,7 +1344,9 @@ fn assert_lands_and_planes(body: &Brep, offset: f64, cap: f64) {
 
 /// The pin's volumes for the cases (solidcore at the pin, `Body::volume(1e-10)`), each read
 /// from the pin's own run of the case.
-const THREAD_PIN_VOLUMES: [(&str, f64); 3] = [
+const THREAD_PIN_VOLUMES: [(&str, f64); 5] = [
+    ("rounded-thread-fixed-cap-inward", 109_774.562_994_505_95),
+    ("rounded-thread-fixed-cap-outward", 110_115.234_398_326_46),
     ("rounded-thread-moved-cap", 109_724.500_763_450_53),
     ("thread-fixed-cap", 109_783.419_388_000_68),
     ("thread-unrounded-moved-cap", 109_733.357_157_475_11),
@@ -1500,4 +1502,22 @@ fn a_blind_bore_breaking_out_of_a_periodic_spline_shells_in_either_chart() {
             }
         }
     }
+}
+
+#[test]
+fn tilted_thread_offset_keeps_the_rounded_cap_stationary_when_unselected() {
+    assert_lands_and_planes(
+        &thread_offset("rounded-thread-fixed-cap-inward"),
+        -0.2,
+        170.0,
+    );
+}
+
+#[test]
+fn tilted_thread_offset_expands_both_lands_with_a_fixed_cap() {
+    assert_lands_and_planes(
+        &thread_offset("rounded-thread-fixed-cap-outward"),
+        0.05,
+        170.0,
+    );
 }
