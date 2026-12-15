@@ -125867,6 +125867,67 @@ built. Suggested follow-up row.
 
 Test: `chain_beside_a_window::the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds`.
 
+## PF4478 as built (12-15, area-unrolled-3): two links' roll-on pieces meeting at their join
+
+sc-calls body `715ef369` (the 1.85 part at the top 5.1), the chain and the window's top edge
+chamfered 0.3 in one call (row `PF4438`, case `a030dddf743d`): scx refused it, the pin builds
+it, 26 faces, removing 0.252268933. At 0.3 both the round's link and the slope's link leave
+their own faces before their join: each one's rail on the wall runs on to the join, while its
+other rail rolls over onto the round. The pin builds one fillet geometry per smooth edge
+sequence and splits its faces only where a rail crosses an edge of its support
+(`create_smooth_edge_sequence`, `split_fillet_geom`), so on the round the two links' parts are
+one face running through the join. scx traced each link's roll-on toward the join (row
+`BL16u`) but expected the last piece to run onto the next link's run there, which lies off the
+round, and refused.
+
+The pin route, in scx's terms:
+
+- `trace::roll_on::chained`: where the piece toward the join finds no next link on its own
+  faces (and the chain is not closed round), `meets_at` looks for the other link at the join
+  whose run lies on the face the piece kept, not on the face rolled onto, with its rail on the
+  kept face running to the join and its other rail ending short of it on its face's boundary
+  (`TraceEnd::Boundary`, that link's own roll-on toward the join). The seam to it is marked
+  `Seam::meets`.
+- `plan::unmet_pieces`: once the chain's pieces are traced, each `meets` piece must have
+  another `meets` piece at the same vertex on the same two faces whose feet agree within
+  tolerance (`roll_on::pieces_meet`). Otherwise it is refused as before (`RollOn`).
+- `plan_run_out` plans across seams where the plan it re-routes did (`on_neighbours`), so the
+  rolled pieces keep their route. `insert::across_seams` takes the plan across seams where
+  its only overflows were in the plan before it too (another chain's leave, answered by the
+  insert as on that plan).
+- `insert`: a `meets` seam ends its run at the join as an end seam does (`end_seam`,
+  `end_run_on_own`). The run's rail on the neighbour it rolls back from, a face holding no use
+  of its edge (`rolls_back_from`), is a free piece spliced where that seam is re-ended. The
+  two meeting pieces are free pieces too (`meets_piece`), joined end to end on each support
+  (`joined_on`).
+
+Moved: 0.3 builds with 26 faces, either order, removing 0.252270478 (the pin 0.252268933,
+1.5e-6). 0.2274 to 0.25 and 0.2812 are unchanged.
+
+The fillets corpus's ten `18823-chain-and-wall-window-*-bands-apart#3` calls (chamfer about
+0.4) now take this route too. They still build as the pin does, at the same rank, with the
+pin's volume. Their first owed proof is now `RailBand` (was `NurbsEdgeFoot`), and the count is
+blessed to match.
+
+Costs (instructions:u, the op alone, release, one core; main before, this slice, the pin's
+`blend_with` and its volume):
+
+| case | main S | slice S | main P | slice P | pin |
+|---|---|---|---|---|---|
+| 0.3 (`a030dddf743d`) | refused | 369.6M | refused | 1428.0M | 779.3M |
+| 0.25 (`843946902917`) | 222.4M | 221.7M | 1499.9M | 1498.4M | 754.7M |
+| 0.2274 (`4cd6c43dae6f`) | 262.9M | 262.4M | 1105.5M | 1104.4M | 735.9M |
+
+At 0.3 Sample is under half the pin and Prove is 1.8x it. Prove pays for the proofs on the
+round's two pieces and the joined march (the known `perf:` of row SD279). Under tier L the
+Prove path's perf is post-swap.
+
+Test: `chain_beside_a_window::the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds`
+(0.3 added).
+
+- retries: none. slow-downs: none (the case was refused). sampled: none. pin-shape: none.
+  solidcore bugs: none.
+
 ## PF4479 as built (12-15, area-unrolled-3): the round's link's piece on the groove is one face with the groove's link
 
 sc-calls body `715ef369` (the 1.85 part at the top 5.1), the chain and the window's top edge
@@ -126387,6 +126448,52 @@ them; it is the next row.
 Ledger: 102 `bspline_coincide` keys mapped (rule `bool-calls-1-1`; `certify_nurbs_full_coincidence`,
 `certify_bspline_coincidence_inner` and `exact_certify_with_map` partial).
 
+
+
+## PF4420 as built (12-15, area-shell-1 slice 3): refused shells named by the pin's causes
+
+**Cases.** SolidCraft shell calls that scx refused as `Unsupported(TopologyChanges)` where the pin refuses by
+name. Two closed shells of crossing round bosses (walls 2 and 1): the pin's `BossInsetsPart`, "a wall must be
+thinner than 1". Six shells open at one face with wall 0.5: the pin's `WallsMeetAcross`, "the largest wall
+that fits is 0.5".
+
+**Port.**
+1. `OffsetError::BossInsetsPart { face, below }` (Refused, `offset_boss_insets_part`) comes from
+   `scx_offset::thin::crossing_bosses`, the pin's `crossing_bosses`, `crossing_bosses_of` and `boss_cylinder`
+   (solidcraft#18284). It finds two cylinder side faces, each holding its material inside, on parallel axes
+   `d` apart, crossing, and sharing an edge proved concave (`scx_bodyq::convex_mid` at the pin's half-degree
+   tangent sector). It applies where the insets of radii `r - wall` miss or only touch, and names
+   `below = (r_a + r_b - d) / 2`.
+2. `OffsetError::WallsMeetAcross { face, largest }` (Refused, `offset_walls_meet_across`) comes from
+   `scx_offset::meeting::meeting_insets`, the pin's `meeting_planar_insets` pair search with the
+   `meeting_index` tests (#18239). It finds two offset planar faces with opposite inward normals, a gap of
+   two walls, a planar cap between them, and an overlap across the gap. It names half the narrowest gap.
+3. Both are read only after an inward shell is refused otherwise, as the pin's `shell_brep` reads
+   `crossing_bosses`. Neither refuses a shell scx builds; scx keeps a met protrusion solid (PF855). The
+   bosses come first, then the meeting.
+
+**Partial.** The pin refuses a meeting pair only where its wall room shows a cavity elsewhere, and not
+where both faces lie in branches certified empty (#22783). scx reads neither: the name reports the pair the
+pin's search finds once scx has refused. The normal-cell pre-filter of `meeting_index` is not ported (speed
+only). The search tests every later planar face, once, after a refusal.
+
+**Results.** All eight SolidCraft cases are now refused by the pin's kind, at the pin's values (0.5,
+0.49999999966 and 1). Tests:
+- `scx-offset shell_crossing_bosses` (new). It builds two bosses of radius 5 with axes 8 apart on a block.
+  At 0.5 it shells at the pin's [18, 36, 24] and volume 2065.508833782151. At walls 1 and 2 it is refused
+  `BossInsetsPart` with below 1, as the pin is.
+- `scx-offset meeting::tests::a_ribs_sides_meet_at_half_its_width_only` (unit). It finds a rib 1 wide at the
+  wall 0.5 only. The pin and scx both build that shell, so it is the search's own test.
+
+Not in this slice:
+- the PF4422 kinds (`LoopGapUncertified`, `EdgeVanishes`, `NotManifoldSolid`), which come from inside the
+  pin's own build (step_gaps, the vertex mitres);
+- the thicken of a closed body outward by 9, which the pin refuses `NoRoom` through its wall room;
+- the barrel shell, which has no pin answer.
+
+Cost: a refusal only. Each search is linear in faces for the bosses (one pass over each boss face's edges)
+and quadratic in planar faces for the meeting. Neither runs on a shell that builds. sampled: none.
+solidcore bugs: none. pin-shape: none (one function each, typed results). retries: none. slow-downs: none.
 ## PF4462 thicken as built (12-06, area-shell-calls-1): the sweep is a bound site, owed under Sample
 
 **Cause.** SolidCraft's sc-calls `thicken-3b1f3295fa38` (an open box of spline faces thickened
@@ -126602,3 +126709,68 @@ left alone here. Then `nurbs_hits::searched` in the rims' search (13 to 17%).
   plus 3 feet where it asked `proved_along`). sampled: `DecisionSite::OverlapReadSampled` in
   `Curve::meetings_under`, Owed 248, arms Prove `proved_along` / Sample `sampled::read_overlap`
   (prove+sample). pin-shape: none. solidcore bugs: none. forgone: none.
+## PF4462 fit eval as built (12-06, area-shell-calls-1): the deferred fit reads a net's offset on its patches
+
+**Cause.** SolidCraft's loft shells (sc-calls a08f, 9503, 5f5f; Sample) spend 53-67% of the
+call in `approximate_deferred`, the fit of each face's offset net with its sampled measure
+(`Stated`, 7 by 7 samples a cell). Each sample read the offset through the definition's
+generic evaluation: a span search, the basis and first partials over dual numbers, for every
+point. The pin's sampled fit (`sampled_offset`, `offset_net` with `Judge::Sampled`) reads the
+same points on a prebuilt evaluator per Bézier patch of the base (`PatchEval::of`,
+`point_and_normal_in`).
+
+**scx.** `scx_surface::procedural::offset::fast::Patches` (the pin's `PatchEval`): the base
+net's Bézier patches, made once per fit on the first sample, read by Bernstein values and
+first derivatives, the rational quotient and the cross product. `SurfaceFn::eval_f64` is a
+new default method (the f64 point, `eval` by default) that the `Stated` measure reads; the
+offset's `Source` gives it on the patches where the base is a net read as it is (no pole,
+flip or placing), else falls back to `eval`. The proved fit and every other reader still use
+`eval`, so Prove is unchanged; the deferred fit's samples agree with `eval` to 1e-12.
+
+**Costs** (instructions:u, sc_calls `--time-only` Sample, one core, release; main is this
+branch's base).
+
+| case | Sample: main | Sample: branch | pin op, certify on / off |
+|---|---|---|---|
+| shell-a08fd57b2796 (loft slot to circle, -2) | 50.01-50.06 G | 37.47-37.49 G | 74.79 / 22.20 G |
+| shell-95032809899d (box with lofted tunnel, -2) | 49.96-49.97 G | 38.02-38.26 G | 95.06 / 27.90 G |
+| shell-5f5f4fbdd8d6 (loft slot to circle, -2) | 42.01-42.85 G | 31.38-31.57 G | 65.91 / 20.50 G |
+| shell-17cf74e6af36 (railed loft, -2) | 188.8-191.3 G | 173.6 G | 242.47 / 71.47 G |
+
+A quarter off each loft shell; they stay 1.4-1.7 times the pin's certify-off run. What is left
+of the fit is the fitted net's own point per sample (`fit.point`, de Boor over the whole net),
+which could be read on the net's patches the same way, and the rounds of the extended box
+(14-19 fits a face). The railed lofts stay dominated by the crossing check (PF4323, unchanged).
+
+**Tests.** New `scx-surface` `procedural::offset::tests::a_nets_offset_reads_its_points_on_the_patches`:
+on a rational net of two spans each way and the biquadratic raised to degree 2 by 7, the
+patches' reading meets `eval` to 1e-12 at 100 points, and the closed form on the
+biquadratic; a flipped base reads `eval`. No test removed.
+
+- retries: none. slow-downs: none (Prove reads no new code).
+- sampled: none new (the deferred fit's existing `Owed::OffsetFit`; only how its samples are
+  read changes).
+- solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4487 torus-seed-1 slice 1 as built (12-06)
+
+A display mesh (Defer/Sample) of a sphere or torus face whose boundary is not its box's four
+sides now seeds from the pin's division lines (`mesher::uv::split`, `Division::lines`) and
+their crossings clear of the boundary (`mesher::cutgrid::cut_grid`), in
+`scx_tess::curved::division_grid`. It used rows spaced by the tube's own side: SolidCraft's
+`issue_851` round (tube 0.001 on a ring of 21, chord 0.67) laid 85k seeds and refined over
+them for 6.6 s. The proved lattice is unchanged.
+
+| case | before | after | pin |
+|---|---|---|---|
+| 851 Defer | 6.6 s, face 11 unmeshed | 0.19 s, face 11 unmeshed | 82 triangles, 1.1 ms |
+| 851 Prove | 266 660 triangles, ~1.2 s | unchanged | (display only) |
+
+Face 11 still fails refinement after the seeding: its ring chords sag 0.03 across a 0.001 tube
+and face away; the pin's `sag::refine` checks sag against the chord only and keeps them. That
+is PF4501, which changes meshes of faces that mesh today.
+
+Display census over the SolidCraft call bodies (1861 bodies, Prove/Defer/Sample): Prove
+unchanged on every body; Defer and Sample change 28 bodies, 63 faces per mode (54 more
+triangles, 9 fewer, 0 lost, 0 newly unmeshed). Triangles on changed faces 201 886 -> 13 880,
+almost all one sphere face (192 180 -> 2 236, 275 ms -> 12 ms).

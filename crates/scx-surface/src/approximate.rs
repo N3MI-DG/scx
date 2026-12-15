@@ -259,6 +259,14 @@ pub trait SurfaceFn<const D: usize> {
         [false; 2]
     }
 
+    /// [`Self::eval`] in `f64`, for a measure that reads points only
+    /// ([`approximate_deferred`]'s samples): a source may read them faster, rounded
+    /// differently (an offset of a net on the net's patches, row PF4462). [`Self::eval`] by
+    /// default.
+    fn eval_f64(&self, u: f64, v: f64) -> [f64; D] {
+        self.eval(u, v)
+    }
+
     /// `F(u, v)`; over intervals (or jets), an enclosure over them.
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; D];
 
@@ -2268,7 +2276,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Stated<'_, S> {
     }
 
     fn sample(&self, u: f64, v: f64) -> [f64; D] {
-        self.0.eval(u, v)
+        self.0.eval_f64(u, v)
     }
 
     fn floor(&self, _: &Extent2d) -> Option<f64> {
@@ -2297,7 +2305,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Stated<'_, S> {
         for k in 0..n {
             for l in 0..n {
                 let (u, v) = (at(cell.u, k), at(cell.v, l));
-                let x = self.0.eval(u, v);
+                let x = self.0.eval_f64(u, v);
                 if !x.iter().all(|c| c.is_finite()) {
                     return Err(ApproximateError::SourceNotFinite { u, v });
                 }
