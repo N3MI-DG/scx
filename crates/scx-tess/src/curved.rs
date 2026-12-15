@@ -2011,7 +2011,14 @@ fn sampled_bound(
     if up <= 0.0 {
         return None;
     }
-    let sag = crate::sampled::sag_read(surface, t, None, Some(sides), None)?;
+    let sag = crate::sampled::sag_read(
+        surface,
+        t,
+        None,
+        Some(sides),
+        None,
+        &crate::sampled::SIDE_AT,
+    )?;
     let seen = |x: f64| x / crate::sampled::SEEN;
     (seen(sag.bend) <= rules.chord * (1.0 + SLACK)).then(|| Held {
         sag: seen(sag.shown).max(sag.edge),

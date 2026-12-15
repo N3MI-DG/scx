@@ -367,6 +367,52 @@ fn knotted(m: usize) -> Curve {
     Curve::Nurbs(Arc::new(NurbsCurve::new(kv, points, None).unwrap()))
 }
 
+/// Row PF4398 (the tangent creased island's chamfer under `Proofs::Defer`): a sampled knot at
+/// a knot of the spine takes each side's own derivative, as the proved knot does (its series
+/// read from above and from below). A central difference across the knot took their mean, so
+/// a span beside it left its section by a distance proportional to its length, halving with
+/// each halving: under the pin's stall stop (row PF3494) the island's net was refused.
+#[test]
+fn a_sampled_knot_at_a_spines_knot_takes_each_side_s_derivative() {
+    let near = |a: &[[f64; 4]], b: &[[f64; 4]], tol: f64| {
+        a.iter()
+            .zip(b)
+            .all(|(s, p)| s.iter().zip(p).all(|(x, y)| (x - y).abs() <= tol))
+    };
+    for m in 1..=3 {
+        let b = square(1.0, Section::Circle, knotted(m));
+        let layout = b.layout();
+        let mut memo = super::SectionMemo::new();
+        let proved = super::knot(&b, layout, 1.0, &mut memo, super::How::Certified).unwrap();
+        let below = proved
+            .before
+            .as_ref()
+            .expect("a proved knot of the spine has two sides");
+        for how in [super::How::Sampled, super::How::Deferred] {
+            let k = super::knot(&b, layout, 1.0, &mut memo, how).unwrap();
+            assert!(near(&k.q, &proved.q, 1e-9), "{how:?} at {m}");
+            let (after, before) = (&k.after.dq, &k.below().dq);
+            assert!(
+                near(after, &proved.after.dq, 1e-6),
+                "{how:?} at {m}: above {after:?} against {:?}",
+                proved.after.dq
+            );
+            assert!(
+                near(before, &below.dq, 1e-6),
+                "{how:?} at {m}: below {before:?} against {:?}",
+                below.dq
+            );
+        }
+    }
+    // where the spine's second derivative jumps (multiplicity 2 and 3), so do the sections'
+    // derivatives: the sides differ by more than the tolerance checked above
+    let b = square(1.0, Section::Circle, knotted(3));
+    let mut memo = super::SectionMemo::new();
+    let proved = super::knot(&b, b.layout(), 1.0, &mut memo, super::How::Certified).unwrap();
+    let below = proved.before.as_ref().unwrap();
+    assert!(!near(&proved.after.dq, &below.dq, 1e-3));
+}
+
 /// Truth row (`PF790`): across a knot of the spine where a derivative jumps, of any
 /// multiplicity, each span's bound is at least the sampled distance. Each span reads the
 /// spine's piece it lies on: with the piece above read for both, the span below stores the
