@@ -102,26 +102,39 @@ fn the_wall_rail_of_a_rounded_extruded_cubic_is_the_cubic_moved() {
 /// The round's net is laid with the closed form's series: the fourth coefficient the
 /// certificate reads is within a few times the true one (about 20 here, so spans of about
 /// 0.04 in the spine's parameter meet the 5e-6 allowance), where the general series
-/// overestimated it a hundred times and more and laid several times the spans. The net
-/// covers the cubic and its run-on past both ends (row `PF1008`, about 1.37 of the
-/// parameter), 44 spans when written: at most 64.
+/// overestimated it a hundred times and more and laid several times the spans. Over the
+/// cubic's own parameters `[0, 1]` the net took 28 spans when written: at most 40.
+///
+/// The net also covers the run-on past both ends (row `PF1008`, to about `-0.19` and `1.19`).
+/// There the wall is its own surface continued by the ruled tangent extension (row `PF1955`,
+/// the pin's G1R), no longer the profile's cubic carried on, while the spine is still the
+/// cubic carried on: the wall foot is no copy of the spine, the closed form disagrees with
+/// the solved sections, and those spans take the general series (49 when written, 16 when
+/// the wall was carried on as its cubic). All told 77 when written: at most 96.
 #[test]
 fn the_round_of_an_extruded_cubic_needs_few_spans() {
     let doc = Document::default();
     let body = rounded(doc, &part(doc, CUBIC));
-    let spans: Vec<usize> = body
+    // per blend face: its spans over the cubic's own parameters, and all of them
+    let spans: Vec<(usize, usize)> = body
         .faces()
         .filter_map(|f| match f.surface() {
             Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_)) => {
                 let mut k = p.net().knots(ParamAxis::U).to_vec();
                 k.dedup();
-                Some(k.len() - 1)
+                let own = (k.windows(2))
+                    .filter(|w| matches!(w, [a, b] if *a >= 0.0 && *b <= 1.0))
+                    .count();
+                Some((own, k.len() - 1))
             }
             _ => None,
         })
         .collect();
     assert_eq!(spans.len(), 1, "{spans:?}");
-    assert!(spans.iter().all(|&n| n <= 64), "{spans:?}");
+    assert!(
+        spans.iter().all(|&(own, all)| own <= 40 && all <= 96),
+        "{spans:?}"
+    );
 }
 
 /// Gauss-Legendre nodes and weights on `[0, 1]`, five points: exact for degree 9.

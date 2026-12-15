@@ -86,6 +86,7 @@ use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{
     Basis, BoundSite, Cert, Claim, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
 };
+use scx_num::certified::gamma;
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -2032,7 +2033,23 @@ fn leaves_at(spine: &Spine, own: f64, [a, b]: [f64; 2]) -> f64 {
                 || spine.breaks(own.next_down(), own.next_up()).contains(&own)
         }
     };
-    if a <= own && own <= b && knot {
+    // the crossing's window is read to its parameter's rounding: at the spine domain's
+    // magnitude (row PF1955: a rail leaving a wall ruled past its face at the corner where the
+    // spine ends, its window 5e-17 short of the end knot `0`, read through the ruled span's
+    // home there rather than the face's)
+    let scale = match spine.single() {
+        Some(Curve::Nurbs(n)) => {
+            let d = n.domain();
+            d.min().abs().max(d.max().abs())
+        }
+        _ => spine
+            .ends()
+            .iter()
+            .flatten()
+            .fold(0.0, |m: f64, x| m.max(x.abs())),
+    };
+    let slack = gamma(4) * scale.max(own.abs());
+    if a - slack <= own && own <= b + slack && knot {
         own
     } else {
         0.5 * (a + b)
