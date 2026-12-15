@@ -5174,11 +5174,26 @@ pub(crate) fn faces_alike(
         _ => {}
     }
     for p in points {
-        let uo = old.invert(p, None, None, budget, stop)?.foot().at;
-        let un = new.invert(p, None, None, budget, stop)?.foot().at;
+        let (io, inew) = (
+            old.invert(p, None, None, budget, stop)?,
+            new.invert(p, None, None, budget, stop)?,
+        );
+        let (fo, fn_) = (io.foot(), inew.foot());
+        let (uo, un) = (fo.at, fn_.at);
         let (Some(no), Some(nn)) = (old.normal(uo, SIDES), new.normal(un, SIDES)) else {
             continue;
         };
+        // a foot on an end of a surface's domain that the point stands off, not along the
+        // normal there, is no foot along its normal: the normal says nothing of the side `p`
+        // stands on (row PF4403: SolidCraft's 4d2be973f976, a barrel shelled inward, its
+        // offset's margins running on past the rims and turning back, nearer the old rim's
+        // vertex than the offset itself). A vertex on a patch's corner is on the surface
+        if [(old, fo, no), (new, fn_, nn)]
+            .iter()
+            .any(|(s, f, n)| on_end(s, f.at) && off_normal(p, f.point, *n))
+        {
+            continue;
+        }
         let d = no.as_vec().dot(nn.as_vec());
         if d > SQUARE {
             return Ok(Some(true));
@@ -5192,6 +5207,25 @@ pub(crate) fn faces_alike(
 }
 
 const SQUARE: f64 = 1.0e-3;
+
+/// Whether `p` stands off `foot` other than along the unit normal `n` there.
+fn off_normal(p: Point3, foot: Point3, n: scx_num::math::UnitVec3) -> bool {
+    let off = p - foot;
+    let d = off.length();
+    d > 0.0 && n.as_vec().dot(off).abs() < (1.0 - SQUARE) * d
+}
+
+/// Whether `uv` lies on an end of `s`'s domain, in either direction that has one.
+fn on_end(s: &Surface, uv: Point2) -> bool {
+    let d = s.domain();
+    let at = |p: ParamDomain, x: f64| match p {
+        ParamDomain::Bounded(e) => x <= e.min() || x >= e.max(),
+        ParamDomain::AtLeast { from, .. } => x <= from,
+        ParamDomain::AtMost { to, .. } => x >= to,
+        _ => false,
+    };
+    at(d.u, uv.x) || at(d.v, uv.y)
+}
 
 /// Above this cosine a closed edge's old and new runs at their starts are the same way round.
 const STARTS_ALIKE: f64 = 0.9;

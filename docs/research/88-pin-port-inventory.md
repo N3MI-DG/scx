@@ -128070,6 +128070,21 @@ Sample is within 2x of the pin in plain and rot. Far is still SD13's repeated ar
   and rotfar, each of u/rt/tr) `Uncertified` at the touch (ledger row).
 - forgone: the turned frame under Prove (general survey, `Sharp` `3.4e-5`; PF4543) and the
   rod-minus-thread `UvGap` contract finding (every frame and mode, before and after; PF4544).
+## PF4403 slice 4a as built (12-15, area-sc-defects-4): a barrel shelled inward keeps its inner wall facing in
+
+- **Case.** SolidCraft's 4d2be973f976 (`barrel_shell_opens_either_or_both_caps_and_refuses_a_vanished_cavity`): a barrel (the revolution of an arc of radius 24 about a centre 10 across the axis at z 13.4, flat caps at z 0 and 26.8) shelled -5.5 with the bottom cap open, Extend. The pin builds [3,3,2] -> [5,6,4], V 13673.689216864 -> 10091.003051356 (the closed form), valid. scx refused `Finish` `LoopOrientation`.
+- **Cause.** `replace::Work::orient` reads whether the new surface faces as the old one does at the face's first point with both normals (`faces_alike`): the top rim's vertex (9.91, 0, 26.8). The inner wall's offset is a fitted net run on past the rims by its margins, and the margin at its v-min end turns back toward the axis: the vertex's nearest point on it was that domain end (5.68, 0, 29.86, 5.22 away), not its foot near z 23.7. The normals there are against each other (-0.82), so the new surface was reversed in u and the face's loop refused.
+- **Fix.** A foot on an end of either surface's domain that the point stands off other than along the normal there is skipped (that normal says nothing of the side the point stands on; a vertex on a patch's corner is on the surface and still read); the next point is read inside both domains and is alike. The pin reads no foot: `create_offset_surface` (`N_SrfOffset`'s `orient`) keeps the base's sense by comparing the base's and the offset's normals at their domain corner `(ul, vb)` and swapping u and v when they oppose. scx keeps the sense by construction and checks again in the generic replacement (drafts, moves too), where the domains need not correspond, so the skip is scx's own rule (pin-shape line).
+- **Result.** 5/6/4, Full-clean, solid; V 10091.114300167, 0.111 (1.1e-5) above the closed form and the pin. The inner wall's margin below the offset of the bottom rim (z 3.07 down to 0) is its fitted meridian continued, up to 5.3e-3 off the arc, where the pin's is on it: row PF4546 (P).
+- **Census.** All 32 SolidCraft offset gap cases before and after: only 4d2be973f976 changes (refused -> built). Unchanged: 7ead25208bf6 (the same barrel shelled -11, row PF4402) builds the barrel less its sealed lemon void at the closed form (13479.281804002), docs/12 `barrel-shell-11-loop-gap-refusal`.
+- **Test.** `shell_barrel_open_rim`: the barrel rebuilt by a revolve, at the closed-form volume to 1e-6; the shell Full-clean, solid, 5 faces, the closed form (the pin's) to 0.12, the measured PF4546 gap, to tighten to 1e-6 once the margin is exact.
+- **Cost** (release, op only; scx on the gate host, the pin on the main box):
+
+| case | before | Prove | Sample | pin |
+|---|---|---|---|---|
+| shell-4d2be973f976 | refused `LoopOrientation` | 6.1G (285-318 ms) | 3.1G (139 ms) | 257-467 ms |
+
+(measured with the skip's first form, every domain-end foot; the built form adds one dot product per point read)
 
 ## PF4388 slice 7 as built (12-06, area-stadium-rim-6/7): under Sample a seeded run along a side line that no side stretch explains is read by the curve's drop
 
