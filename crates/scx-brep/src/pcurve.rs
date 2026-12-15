@@ -615,6 +615,7 @@ impl Draft {
         }
         if held {
             kept = KeptUses::new();
+            kept.held = true;
             for (u, edge, curve, interval) in uses {
                 let kind = Kind::Curve {
                     pc: curve.clone(),
@@ -628,6 +629,106 @@ impl Draft {
             }
         }
         Some(kept)
+    }
+
+    /// Keeps in `kept` the uses of edge `keep`, just given the curve of it and `gone` joined at
+    /// their vertex (one curve run on, `keep` stored the way both ran), as its two pieces'
+    /// pcurves run on over `keep`'s interval: where `kept` holds the face's pcurves as the face
+    /// holds them ([`Draft::kept_uses`]: the exact writer has none for some, e.g. an ellipse on a
+    /// NURBS net that an affine map made of a sphere, its seam's pcurves the map's angle lines),
+    /// the two pieces are pieces of a seam of the face (each used both ways on it), and in each
+    /// sense the pieces, `pieces` (`keep`'s, as [`KeptUses::take`] took them) and `gone`'s, are
+    /// one iso line of the surface whose intervals run on, as [`Draft::join_edges_at`] joins a
+    /// face's two uses. Only a seam: other held pieces (a joined top's, a coil's crest) are left
+    /// to the writer, which leaves those vertices as the pin does. The joined use's bound is the larger of the two. The pin drops the
+    /// joined edge's curve onto the face again (`delete_topological_vertex_joining`,
+    /// `get_or_create_uv_trim_curve`); the pieces' pcurves run on are the pcurve of the joined
+    /// curve, so nothing is fitted. `kept` is unchanged where the face's uses are exact
+    /// (the writer resolves the joined use from its curve), `keep` is not live, the pieces are
+    /// not a seam's, or a sense's pieces are not one iso line running on.
+    pub fn kept_run_on(
+        &self,
+        kept: &mut KeptUses,
+        pieces: &KeptUses,
+        keep: EdgeId,
+        gone: EdgeId,
+        doc: &Document,
+    ) {
+        let Some(edge) = self.edge(keep) else {
+            return;
+        };
+        let Some(EdgeShape::Curve { interval, .. }) = edge.shape() else {
+            return;
+        };
+        if !kept.held {
+            return;
+        }
+        let zone = doc.resolution().zone().mm();
+        let geom = |i: &Item| match &i.kind {
+            Kind::Curve {
+                pc,
+                interval,
+                projected: false,
+                bound,
+                ..
+            } => Some((
+                UseGeom::Pcurve {
+                    curve: pc.clone(),
+                    interval: *interval,
+                },
+                bound.clone(),
+            )),
+            _ => None,
+        };
+        let mut joined = Vec::with_capacity(2);
+        for forward in [true, false] {
+            let (a, b) = (
+                pieces.items.get(&(keep, forward)),
+                kept.items.get(&(gone, forward)),
+            );
+            // Both senses: the edge is a seam of the face.
+            let (Some(a), Some(b)) = (a, b) else {
+                return;
+            };
+            let (Some((ga, ba)), Some((gb, bb))) = (geom(a), geom(b)) else {
+                return;
+            };
+            // The piece whose interval starts first along the curve, then the other.
+            let starts = |g: &UseGeom| match g {
+                UseGeom::Pcurve { interval, .. } => interval.min(),
+                UseGeom::Point(_) => f64::NAN,
+            };
+            let (first, then) = if starts(&ga) <= starts(&gb) {
+                (&ga, &gb)
+            } else {
+                (&gb, &ga)
+            };
+            let Some(UseGeom::Pcurve {
+                curve: pc,
+                interval: over,
+            }) = crate::draft::joined_geom(first, then, *interval)
+            else {
+                return;
+            };
+            // An iso line of the surface: the seam's own line in uv.
+            if iso_at(&pc, 0).is_none() && iso_at(&pc, 1).is_none() {
+                return;
+            }
+            let kind = Kind::Curve {
+                pc,
+                interval: over,
+                projected: false,
+                bound: crate::draft::larger(ba.as_ref(), bb.as_ref()),
+                proof: None,
+            };
+            let sense = if forward {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            joined.push(((keep, forward), Item::new(&edge, sense, kind, zone)));
+        }
+        kept.items.extend(joined);
     }
 
     /// Writes every use of `face` with its exact pcurve from its edge, as
@@ -1844,6 +1945,9 @@ type FaceUses = (Surface, Vec<Vec<(EdgeId, Sense)>>);
 pub struct KeptUses {
     items: BTreeMap<(EdgeId, bool), Item>,
     proofs: Proofs,
+    /// Whether the uses are the pcurves the face holds, as it holds them: the exact writer
+    /// has no pcurve for some ([`Draft::kept_uses`]).
+    held: bool,
 }
 
 impl KeptUses {
@@ -1863,6 +1967,7 @@ impl KeptUses {
         Self {
             items: BTreeMap::new(),
             proofs,
+            held: false,
         }
     }
 
@@ -1875,6 +1980,7 @@ impl KeptUses {
                 .filter_map(|forward| self.items.remove_entry(&(edge, forward)))
                 .collect(),
             proofs: self.proofs,
+            held: self.held,
         }
     }
 

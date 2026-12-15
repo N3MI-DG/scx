@@ -560,10 +560,10 @@ fn gated(
         Ok(done) => done,
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
     };
-    if let Err(e) = gate(&done.body, cx) {
-        return resolve(body, asks, e, &mut budget, cx).map(Gated::unpassed);
+    match gate_one_loops(done, body, asks, offsetting, &mut budget, cx) {
+        Ok(done) => Ok(Gated::passed(done)),
+        Err(e) => resolve(body, asks, e, &mut budget, cx).map(Gated::unpassed),
     }
-    Ok(Gated::passed(done))
 }
 
 /// The faces of `asks` offset and joined by [`Join::Extend`], not yet gated and never
@@ -614,6 +614,84 @@ fn extended(
     let mut done: Done<Offset> = done.kind();
     done.report = done.report.plus_work(budget.used());
     Ok(done)
+}
+
+/// [`gate`] on the extended join `done`, where a plane face of one loop the gate refuses
+/// for its loop (a wall top whose loop runs out past a tab's moved side under an open face,
+/// and back) is first rebuilt from the loops it closes into, the region it winds round the
+/// other way kept as the cavity's floor turned over: the pin's one-loop arm of
+/// `resolve_crossing_loops_of_face` on a whole body's offset by one distance (row PF4473,
+/// [`scx_local::resolve_plane_loops_crossing_themselves`]), and gated again. Asked only of a
+/// face the gate refuses, so a join the gate passes pays nothing for it. The gate's refusal
+/// stands where the face is not rebuilt.
+fn gate_one_loops(
+    mut done: Done<Offset>,
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let mut tried: BTreeSet<FaceId> = BTreeSet::new();
+    loop {
+        let refused = match gate(&done.body, cx) {
+            Ok(()) => return Ok(done),
+            Err(e) => e,
+        };
+        let face = match &refused {
+            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces }) => {
+                match faces.as_slice() {
+                    &[f] => f,
+                    _ => return Err(refused),
+                }
+            }
+            _ => return Err(refused),
+        };
+        let Some((open, wall)) = one_distance_opened(asks, offsetting) else {
+            return Err(refused);
+        };
+        let one_loop_plane = done.body.face(face).is_some_and(|f| {
+            matches!(f.surface(), Surface::Plane(_))
+                && f.loops().len() == 1
+                && !open.contains(&f.id())
+        });
+        if !one_loop_plane || !tried.insert(face) {
+            return Err(refused);
+        }
+        let cavity = scx_local::Cavity {
+            original: body,
+            open,
+            wall,
+        };
+        match scx_local::resolve_plane_loops_crossing_themselves(
+            &done.body,
+            &BTreeSet::from([face]),
+            cavity,
+            cx,
+        )
+        .map_err(|e| replaced(body, asks, e, budget))?
+        {
+            Some(r) => done = done.then(r.kind()),
+            None => return Err(refused),
+        }
+    }
+}
+
+/// For a whole body's offset ([`Offsetting::Body`]) by one distance: its open faces and the
+/// wall (the distance, unsigned). `None` for faces offset (the pin's local operation, whose
+/// unmerged one-loop face takes another route) and for asks of more than one distance (the
+/// pin's offset is by one).
+fn one_distance_opened<'a>(
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'a>,
+) -> Option<(&'a BTreeSet<FaceId>, f64)> {
+    let Offsetting::Body { open } = offsetting else {
+        return None;
+    };
+    let wall = asks.first()?.1.mm().abs();
+    asks.iter()
+        .all(|&(_, d)| d.mm().abs().to_bits() == wall.to_bits())
+        .then_some((open, wall))
 }
 
 /// The replacement with every asked face on its offset's surface, NURBS faces on nets grown
@@ -1553,6 +1631,19 @@ pub(crate) fn plane_loops(
     x: Vec3,
     y: Vec3,
 ) -> Option<Vec<Vec<Segment>>> {
+    plane_loops_reading(face, o, x, y, None)
+}
+
+/// [`plane_loops`], a rational quadratic NURBS edge also read as the circular arc it is
+/// proved within `arc_tol` of ([`Curve::as_arc_within`], the pin's `create_analytic_curve`
+/// read-back), its proved distance held as the arc's own ([`Segment::held_on_circle`]).
+pub(crate) fn plane_loops_reading(
+    face: Face<'_>,
+    o: Point3,
+    x: Vec3,
+    y: Vec3,
+    arc_tol: Option<f64>,
+) -> Option<Vec<Vec<Segment>>> {
     let z = x.cross(y);
     let at = |p: Point3| Point2::new((p - o).dot(x), (p - o).dot(y));
     let mut loops: Vec<Vec<Segment>> = Vec::new();
@@ -1565,6 +1656,26 @@ pub(crate) fn plane_loops(
                     curve: Curve::Line(_),
                     ..
                 } => Segment::line(at(s), at(e)),
+                EdgeShape::Curve {
+                    curve: curve @ Curve::Nurbs(_),
+                    interval,
+                } => {
+                    let (c, _, dist) = curve.as_arc_within(*interval, arc_tol?)?;
+                    // the arc's circle runs the curve's way (`as_arc`): forward
+                    let turn = c.frame().z().as_vec().dot(z) * u.sense().sign();
+                    let sense = if turn > 0.0 {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    };
+                    let acc =
+                        |r: Option<&scx_num::Recorded>| r.map_or(0.0_f64, |r| r.acc.length().mm());
+                    let held = dist
+                        .max(acc(u.edge().accuracy()))
+                        .max(acc(u.start().accuracy()))
+                        .max(acc(u.end().accuracy()));
+                    Segment::arc(at(c.frame().origin()), at(s), at(e), sense).held_on_circle(held)
+                }
                 EdgeShape::Curve {
                     curve: Curve::Circle(c),
                     ..

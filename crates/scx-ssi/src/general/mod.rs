@@ -76,7 +76,9 @@ pub use implicit::Implicit;
 pub use loops::{Critical, CriticalKind, Loops, Plan, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
 pub use rim_curves::crossing_reach;
-pub use sampled::{SPAN_SAMPLES, Taken, refit, refit_keeping, sampled_deviation};
+pub use sampled::{
+    SPAN_SAMPLES, Taken, ends_at_touch, refit, refit_keeping, sampled_deviation, within_domains,
+};
 pub use traced::{
     Away, Branch, Certificate, CurveBound, Definitions, End, Ends, Node, NodeKind, OnSurface,
     Reading, Rim, SharedRegion, Strip, Touch, Traced, WallSpans,
@@ -778,7 +780,8 @@ fn moved(
                 // points (`find_interior_curves_from_node_pairs`), each such pair searched from
                 // its middles and the march seeded where the search lands (rows PF3638, PF4230).
                 if matches!(e, SsiError::Unresolved { .. })
-                    && let Some(t) = searched([a, b], [ae, be], acc, res, within, budget, stop)?
+                    && let Some(t) =
+                        searched([a, b], [ae, be], acc, res, within, rule, budget, stop)?
                 {
                     // The lesser kind where the march also owes (a sampled node, PF3963).
                     let owed = t
@@ -1618,7 +1621,10 @@ fn surrounds(b: &Branch, uv: Point2) -> bool {
 /// as the pin passes over those near its boundary curves, the sides read even where one is
 /// undecided ([`rim_curves::rim_stretches`]). The march's spans are proved; what is sampled is
 /// that a pair the search passes over holds no curve, and that a curve it seeds is all the pair holds: the answer owes
-/// `Owed::InteriorStart`. `None` where no pair was undecided (the refusal came from elsewhere)
+/// `Owed::InteriorStart`. `rule` is the march's, the sampled arm of `DecisionSite::MarchCert`
+/// this is asked under: the sides are met and the pairs searched as that arm meets and searches
+/// them (row PF4388; under it the survey proves no plan and every pair is searched from its
+/// middles, the pin's route, [`settled`]). `None` where no pair was undecided (the refusal came from elsewhere)
 /// or the survey or the march refuses: the caller keeps its refusal. Operands in the march's one
 /// order ([`key`]), turned back.
 ///
@@ -1631,6 +1637,7 @@ fn searched(
     acc: [Accuracy; 2],
     res: Resolution,
     within: Length,
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
@@ -1648,7 +1655,7 @@ fn searched(
         }
         // The sides that lie along the other patch: the pin's boundary curves, near which it
         // passes over the pairs it searches (row PF3638).
-        let rims = rim_curves::rim_stretches([a, b], [ae, be], acc, res, budget, stop)?;
+        let rims = rim_curves::rim_stretches([a, b], [ae, be], acc, res, rule, budget, stop)?;
         settled(
             [a, b],
             [ae, be],
@@ -1658,7 +1665,7 @@ fn searched(
             &[],
             Some(within),
             None,
-            Rule::CERTIFIED,
+            rule,
             &rims,
             None,
             budget,

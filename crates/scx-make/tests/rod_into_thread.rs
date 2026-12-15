@@ -1005,6 +1005,21 @@ fn a_rod_moved_back_a_nanometre_leaves_its_lying_walls_out() {
 /// ([`SEAMS`]' `k`th): each answer builds Full clean at the moved rod's volume, within the
 /// removed wedges' bounds.
 fn turned_builds_clean(k: usize, d: [f64; 2], angle: f64, o: [f64; 3], ops: &[(BooleanOp, bool)]) {
+    turned_builds_under(k, d, angle, o, ops, Proofs::Prove, true);
+}
+
+/// [`turned_builds_clean`] under `proofs`; `full` asks the contract and a Full-clean check
+/// as well as the build and the volume.
+fn turned_builds_under(
+    k: usize,
+    d: [f64; 2],
+    angle: f64,
+    o: [f64; 3],
+    ops: &[(BooleanOp, bool)],
+    proofs: Proofs,
+    full: bool,
+) -> Vec<f64> {
+    let mut got = Vec::new();
     let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
     // Turned by `angle` about the unit axis `k` (Rodrigues), moved by `o` where a point.
     let axis = [
@@ -1046,26 +1061,30 @@ fn turned_builds_clean(k: usize, d: [f64; 2], angle: f64, o: [f64; 3], ops: &[(B
         };
         let mut scratch = Scratch::new();
         let stop = Stop::new();
-        let settings = Settings::new();
+        let settings = Settings::new().with_proofs(proofs);
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let done = boolean(a, b, op, &mut cx)
-            .unwrap_or_else(|e| panic!("{op:?} thread first {a_is_thread}: {e:?}"));
-        clean(&done.body);
-        let mut pcx = PlainCx::new();
-        let full = scx_check::check(&done.body, &mut pcx.cx(&doc), scx_check::Scope::Full)
-            .unwrap_or_else(|e| panic!("{e:?}"));
-        assert!(
-            full.list.is_empty(),
-            "{op:?} thread first {a_is_thread}: {:?}",
-            full.list
-        );
+            .unwrap_or_else(|e| panic!("{proofs:?} {op:?} thread first {a_is_thread}: {e:?}"));
+        if full {
+            clean(&done.body);
+            let mut pcx = PlainCx::new();
+            let found = scx_check::check(&done.body, &mut pcx.cx(&doc), scx_check::Scope::Full)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            assert!(
+                found.list.is_empty(),
+                "{op:?} thread first {a_is_thread}: {:?}",
+                found.list
+            );
+        }
         let removed: f64 = done.body.removed().iter().map(|r| r.bound).sum();
         let v = volume(&done.body);
         assert!(
             (v - truth).abs() <= 1e-9 + removed,
-            "{op:?} thread first {a_is_thread}: {v} vs {truth} (removed {removed})"
+            "{proofs:?} {op:?} thread first {a_is_thread}: {v} vs {truth} (removed {removed})"
         );
+        got.push(v);
     }
+    got
 }
 
 /// PF3006 slice 2: the rod moved `1e-7` across along `x` ([`SEAMS`]' first), both bodies
@@ -1102,6 +1121,64 @@ fn a_far_turned_rod_moved_three_microns_back_keeps_no_piece_along_both_rims() {
         [800.0, 500.0, -900.0],
         &[(BooleanOp::Union, true)],
     );
+}
+
+/// PF3594: the rod moved `3e-6` down along `y`, the thread seamed at its rim's top
+/// ([`SEAMS`]' third), both bodies turned by `angle` about `(1, 2, 3)` and moved by `o`:
+/// each of the three answers builds under `proofs` at the moved rod's volume, within the
+/// removed wedges' bounds, and within `2e-6` of the pin's (which builds all three,
+/// check-clean, in every frame below, each `9e-7` under the volume here: the pin's own
+/// volume accuracy). The Full check is not asked: on 12-13 it ran past two minutes on these
+/// bodies in the turned and moved frames.
+fn rim_top_moved_down_builds(angle: f64, o: [f64; 3], proofs: Proofs) {
+    let all = [
+        (BooleanOp::Union, true),
+        (BooleanOp::Subtract, false),
+        (BooleanOp::Subtract, true),
+    ];
+    let pin = [
+        8.718_157_794_031_526,
+        0.032_905_921_072_835,
+        8.215_502_969_457_157,
+    ];
+    let got = turned_builds_under(2, [0.0, -3e-6], angle, o, &all, proofs, false);
+    for ((v, p), op) in got.iter().zip(pin).zip(all) {
+        assert!(
+            (v - p).abs() <= 2e-6,
+            "{proofs:?} {op:?}: {v} vs the pin's {p}"
+        );
+    }
+}
+
+/// [`rim_top_moved_down_builds`] in the plain frame, sampled.
+#[test]
+fn a_rod_moved_three_microns_down_under_the_rim_top_seam_builds_sampled() {
+    rim_top_moved_down_builds(0.0, [0.0; 3], Proofs::Sample);
+}
+
+/// [`rim_top_moved_down_builds`] turned `0.7` rad and moved by `(3, -2, 1)`, sampled.
+#[test]
+fn a_turned_rod_moved_three_microns_down_under_the_rim_top_seam_builds_sampled() {
+    rim_top_moved_down_builds(0.7, [3.0, -2.0, 1.0], Proofs::Sample);
+}
+
+/// [`rim_top_moved_down_builds`] turned `0.7` rad and moved by `(3, -2, 1)`, proved (the one
+/// frame whose branches are proved within the zone).
+#[test]
+fn a_turned_rod_moved_three_microns_down_under_the_rim_top_seam_builds_proved() {
+    rim_top_moved_down_builds(0.7, [3.0, -2.0, 1.0], Proofs::Prove);
+}
+
+/// [`rim_top_moved_down_builds`] moved by `(1000, -700, 300)`, sampled.
+#[test]
+fn a_far_rod_moved_three_microns_down_under_the_rim_top_seam_builds_sampled() {
+    rim_top_moved_down_builds(0.0, [1000.0, -700.0, 300.0], Proofs::Sample);
+}
+
+/// [`rim_top_moved_down_builds`] turned `2.1` rad and moved by `(800, 500, -900)`, sampled.
+#[test]
+fn a_far_turned_rod_moved_three_microns_down_under_the_rim_top_seam_builds_sampled() {
+    rim_top_moved_down_builds(2.1, [800.0, 500.0, -900.0], Proofs::Sample);
 }
 
 /// PF3593: the rod moved `1e-7` across along `x` ([`SEAMS`]' second), both bodies moved by

@@ -132,7 +132,8 @@ pub(crate) struct Imprint {
     /// intersection, PF3302), the draft edges to record [`Basis::Decided`] owing
     /// [`Owed::MarchCert`] on, the nearest first as [`Imprint::pairs`]': the mark is kept even
     /// where the pair built no section (the faces read as not crossing). Then the folds of
-    /// the decision site `WallsOrder` ([`Build::paired`], PF3976), on their kept edges.
+    /// the decision site `WallsOrder` ([`Build::paired`], PF3976), on their kept edges. Then,
+    /// for each edge of [`FaceFace::coincided`] (PF4447), its pieces.
     pub(crate) decided: Vec<(Basis, Vec<EdgeId>)>,
     /// The edges of each merged face the build wrote only after its first splice walk was
     /// refused (`build::splice`'s chain: seams kept, the run-on, slits), to record owing
@@ -431,6 +432,12 @@ pub(crate) fn imprint(
         .map(|&(faces, basis)| (basis, b.near_pair(ff, faces)))
         .collect();
     decided.append(&mut b.decided);
+    // The edges a piece was read along at the pin's samples (PF4447): the decision is
+    // recorded on one of each edge's pieces, as a pair's.
+    decided.extend(ff.coincided.iter().map(|(k, &basis)| {
+        let pieces = b.edges.get(k).into_iter().flatten().map(|p| p.edge);
+        (basis, pieces.collect())
+    }));
     let mut cuts = b.cuts;
     cuts.sort_unstable();
     cuts.dedup();
@@ -771,6 +778,16 @@ impl Build<'_> {
                     }
                     va
                 }
+                // Two merged points at one of `b`'s vertices share its draft vertex, as two at
+                // one of `a`'s share that vertex above (PF4471: a weld's circle cut at a
+                // ball's pole, the touch's point and the pole's mark both at the pole's
+                // vertex; with `b`'s vertex copied once per point, the circle's section ran
+                // between two copies and closed no loop in one operand order).
+                Some((Side::B, vb)) if self.bv.contains_key(&vb) => self
+                    .bv
+                    .get(&vb)
+                    .copied()
+                    .ok_or(BooleanError::Defect(BooleanDefect::Draft))?,
                 Some((Side::B, vb)) => {
                     let rec = self
                         .ops

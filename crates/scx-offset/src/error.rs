@@ -736,6 +736,27 @@ pub enum OffsetError {
         /// Where the two voids touch.
         at: Point3,
     },
+    /// An inward shell where two planar faces face each other across material exactly twice
+    /// the wall apart, so that their insets meet on one plane (a square boss inset by half its
+    /// width): the material between them has no offset left (the pin's `WallsMeetAcross`,
+    /// #18239; `crate::meeting`). Named only where the shell is refused otherwise.
+    WallsMeetAcross {
+        /// The first face of the narrowest such pair, of the input.
+        face: FaceId,
+        /// Half that pair's gap: the largest wall that fits.
+        largest: Length,
+    },
+    /// A closed inward shell of two bosses whose cylinder sides cross along a reflex edge, where
+    /// the wall parts their insets (radii less the wall, on the same axes) so that they miss
+    /// each other or only touch: the edge has no offset, and the hollow would split under the
+    /// bosses' shared top (the pin's `BossInsetsPart`, solidcraft#18284;
+    /// `crate::thin::crossing_bosses`). Named only where the shell is refused otherwise.
+    BossInsetsPart {
+        /// The first boss's side face, of the input.
+        face: FaceId,
+        /// The wall every thinner one of which keeps the insets crossing; this one does not.
+        below: Length,
+    },
     /// Edge `edge`'s section failed (`cause`, stalled or unresolved) where its two faces are
     /// proved tangent at an end of it that lies on a face not offset (a shell's open face),
     /// and both faces' sides part, so they are continued Ruled: the two offsets meet
@@ -784,6 +805,8 @@ impl OffsetError {
             | Self::MissesWall { .. }
             | Self::WallsTouch { .. }
             | Self::VoidsTouch { .. }
+            | Self::BossInsetsPart { .. }
+            | Self::WallsMeetAcross { .. }
             | Self::TubeFolds { .. }
             | Self::NoSolid => ErrorKind::Refused,
             Self::Defect(_) => ErrorKind::Defect,
@@ -844,6 +867,8 @@ impl OffsetError {
             Self::MissesWall { .. } => "offset_misses_wall",
             Self::WallsTouch { .. } => "offset_walls_touch",
             Self::VoidsTouch { .. } => "offset_voids_touch",
+            Self::BossInsetsPart { .. } => "offset_boss_insets_part",
+            Self::WallsMeetAcross { .. } => "offset_walls_meet_across",
             Self::TangentEndOutside { .. } => "offset_tangent_end_outside",
         }
     }
@@ -956,6 +981,16 @@ impl fmt::Display for OffsetError {
             }),
             Self::VoidsTouch { .. } => f.write_str(
                 "a dome's inset ball would touch the main cavity at one point, so the two voids would meet there",
+            ),
+            Self::WallsMeetAcross { largest, .. } => write!(
+                f,
+                "the wall reaches half the width between two opposite faces of a boss; the largest wall that fits is {}",
+                largest.mm()
+            ),
+            Self::BossInsetsPart { below, .. } => write!(
+                f,
+                "the wall parts the insets of two bosses whose sides cross, so there is no offset where the sides meet; a wall must be thinner than {}",
+                below.mm()
             ),
             Self::TangentEndOutside { .. } => f.write_str(
                 "an edge's faces are tangent at an end on an open face, and the section of their offsets through that contact is not made",

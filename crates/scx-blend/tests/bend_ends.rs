@@ -13,9 +13,7 @@
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
-use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, GeomError, InsertError, Size, blend_with,
-};
+use scx_blend::{BlendAsk, BlendOptions, Blended, Chamfer, InsertError, Size, blend_with};
 use scx_boolean::{BooleanOp, Imprint, boolean_with, imprint};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -1037,16 +1035,24 @@ fn an_upright_round_runs_on_into_the_top_round() {
         let got = mass(&body) - mass(&out);
         assert!((got - off).abs() < 5e-7, "{r}: {got} {off}");
     }
-    // the rib on the second top round is 7e-6 long, too short to make
-    let err = blend(&body, at, Section::Circle, 0.41743).unwrap_err();
-    let short = matches!(
-        err,
-        InsertError::Geom {
-            cause: GeomError::RibTrace { .. },
-            ..
-        }
-    );
-    assert!(short, "0.41743: {err:?}");
+    // the crease's end edge passes within reach of the rail's end, so the cut runs from the
+    // rail's end (row `PF4403`) and the 7e-6 rib on the second top round is not made: it
+    // builds Full-clean at the closed form, as the pin does (pin 22ba5d37ce: 9 faces, 20
+    // edges, 13 vertices, 8e-11 off the closed form)
+    {
+        let r = 0.41743;
+        let out = blend(&body, at, Section::Circle, r)
+            .unwrap_or_else(|e| panic!("{r}: {e:?}"))
+            .done
+            .body;
+        let report = within(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+        let clean = report.list.is_empty() && report.undecided.is_empty();
+        assert!(clean, "{r}: {report:?}");
+        assert_eq!(report.class, Class::Solid, "{r}: {report:?}");
+        assert_eq!(counts(&out), (9, 20, 13), "{r}");
+        let (got, want) = (mass(&body) - mass(&out), upright_taken(r));
+        assert!(((got - want) / want).abs() < 1e-8, "{r}: {got} {want}");
+    }
     // the crease's old end is 8e-10 off the round: its cut now meets the three faces' common
     // point (#3062, row PF1598) and the round builds
     {

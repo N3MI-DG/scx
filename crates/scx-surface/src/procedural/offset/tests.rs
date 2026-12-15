@@ -2217,3 +2217,80 @@ fn an_offset_over_a_cusp_names_the_unbounded_cell() {
         (ErrorKind::Refused, "procedural_unbounded")
     );
 }
+
+/// The deferred fit's samples read a net's offset on the net's Bézier patches (`fast`, row
+/// PF4462, as the pin's sampled fit does): they meet the definition's own reading, and the
+/// closed form, at points of every patch, on a rational net of two spans each way and on
+/// the biquadratic raised to degree 2 by 7. A placed or flipped base reads the definition.
+#[test]
+fn a_nets_offset_reads_its_points_on_the_patches() {
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0]).unwrap();
+    let mut pts = Vec::new();
+    let mut weights = Vec::new();
+    for i in 0..4_u32 {
+        for j in 0..4_u32 {
+            let (a, b) = (f64::from(i) / 3.0, f64::from(j) / 3.0);
+            pts.push([
+                a + 0.1 * b * b,
+                b - 0.2 * a * b,
+                0.3 * (a - 0.5) * (b - 0.5) + 0.1 * a,
+            ]);
+            weights.push(1.0 + 0.25 * f64::from((i * 3 + j) % 4));
+        }
+    }
+    let rational = NurbsSurface::new(
+        k(),
+        k(),
+        Net::new(4, 4, pts).unwrap(),
+        Some(Net::new(4, 4, weights).unwrap()),
+    )
+    .unwrap();
+    let Surface::Nurbs(n) = biquadratic() else {
+        panic!()
+    };
+    let raised = n.elevate(ParamAxis::V, 5).unwrap();
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    for (base, d) in [
+        (Surface::Nurbs(Arc::new(rational)), 0.05),
+        (Surface::Nurbs(Arc::new(raised)), 0.125),
+    ] {
+        for flip in [[false, false], [true, false]] {
+            let def = Def {
+                base: &base,
+                distance: d,
+                place: &Affine::IDENTITY,
+                flip,
+                poles: &[],
+            };
+            let source = Source::new(def, whole);
+            for p in grid(whole, 9) {
+                let (u, v) = if flip[0] { (-p.x, p.y) } else { (p.x, p.y) };
+                let (fast, slow) = (source.eval_f64(u, v), source.eval(u, v));
+                for k in 0..3 {
+                    assert!(
+                        (fast[k] - slow[k]).abs() < 1e-12,
+                        "{u} {v} {k}: {fast:?} {slow:?}"
+                    );
+                }
+            }
+            // the patches are read on a plain base only
+            assert_eq!(source.patches.get().map(Option::is_some), Some(!flip[0]));
+        }
+    }
+    let base = biquadratic();
+    let def = Def {
+        base: &base,
+        distance: 0.125,
+        place: &Affine::IDENTITY,
+        flip: [false, false],
+        poles: &[],
+    };
+    let source = Source::new(def, whole);
+    for p in grid(whole, 7) {
+        let want = closed_form(p.x, p.y, 0.125).get(0, 0).unwrap();
+        let got = source.eval_f64(p.x, p.y);
+        for (k, w) in [want.x, want.y, want.z].into_iter().enumerate() {
+            assert!((got[k] - w).abs() < 1e-12, "{p:?} {k}: {got:?} {want:?}");
+        }
+    }
+}

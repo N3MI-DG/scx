@@ -3079,11 +3079,15 @@ impl March<'_, '_> {
                         };
                         let mut uv = next.uv;
                         set_coord(&mut uv, k, axis, other);
-                        // At a corner of both seams (a torus's) the curve may leave across
-                        // the other seam at the same point: moved across both at once, so
-                        // no run of no length lies between two seam nodes (row PF1165).
-                        if let Some((o, x)) = self.corner_seam(&next, &nfr, sign, k, axis) {
-                            set_coord(&mut uv, k, o, x);
+                        // At a corner of two seams the curve may leave across the other at the
+                        // same point: moved across both at once, so no run of no length lies
+                        // between two seam nodes. Both seams of one surface (a torus's, row
+                        // PF1165), or one of each surface within the coincidence of each
+                        // other (two bores a resolution off meeting, seams along one line, row
+                        // PF4498): one crossing, as the pin's boundary points there are one
+                        // vertex.
+                        for (k2, o, x) in self.seams_beside(&next, &nfr, sign, k, axis) {
+                            set_coord(&mut uv, k2, o, x);
                         }
                         let moved = self.state(uv).ok_or_else(|| stalled(next.p, h))?;
                         let mfr = frame(&moved).ok_or_else(|| stalled(next.p, h))?;
@@ -3530,33 +3534,40 @@ impl March<'_, '_> {
         ok.then_some((e, Some((k, axis))))
     }
 
-    /// Where `st`, on surface `k`'s seam across `axis`, is also on its other seam (within
-    /// the coincidence in uv there, [`Self::uv_tol`]) and the curve along `sign` times
-    /// `fr`'s tangent leaves the extent across it: that axis and the value on its far side.
-    fn corner_seam(
+    /// The seams other than surface `k`'s across `axis` (the one `st` was moved across) that
+    /// `st` is also on, within the coincidence in uv there ([`Self::uv_tol`]), where the curve
+    /// along `sign` times `fr`'s tangent leaves the extent across them: each surface, axis and
+    /// the value on its far side. Its own other seam (a corner of a torus's two seams, row
+    /// PF1165), or a seam of the other surface the curve crosses within the coincidence of
+    /// this one (two seams a resolution apart, row PF4498).
+    fn seams_beside(
         &self,
         st: &State,
         fr: &Frame,
         sign: f64,
         k: usize,
         axis: usize,
-    ) -> Option<(usize, f64)> {
-        let o = 1 - axis;
-        let sd = self.side(k);
-        if !sd.seam.get(o).copied().unwrap_or(false) {
-            return None;
+    ) -> Vec<(usize, usize, f64)> {
+        let mut out = Vec::new();
+        for (k2, o) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            if (k2, o) == (k, axis) {
+                continue;
+            }
+            let sd = self.side(k2);
+            if !sd.seam.get(o).copied().unwrap_or(false) {
+                continue;
+            }
+            let x = coord(&st.uv, k2, o);
+            let Some(v) = fr.vel.get(k2) else { continue };
+            let c = sign * if o == 0 { v.x } else { v.y };
+            let near = self.uv_tol(st, k2, o);
+            if (x - sd.lo(o)).abs() <= near && c < 0.0 {
+                out.push((k2, o, sd.hi(o)));
+            } else if (sd.hi(o) - x).abs() <= near && c > 0.0 {
+                out.push((k2, o, sd.lo(o)));
+            }
         }
-        let x = coord(&st.uv, k, o);
-        let v = fr.vel.get(k)?;
-        let c = sign * if o == 0 { v.x } else { v.y };
-        let near = self.uv_tol(st, k, o);
-        if (x - sd.lo(o)).abs() <= near && c < 0.0 {
-            Some((o, sd.hi(o)))
-        } else if (sd.hi(o) - x).abs() <= near && c > 0.0 {
-            Some((o, sd.lo(o)))
-        } else {
-            None
-        }
+        out
     }
 
     /// The first extent edge `uv` is exactly on: surface, axis.
@@ -3661,9 +3672,9 @@ impl March<'_, '_> {
         // A first run of no length left across the seam at once: it ends at a seam node at
         // the start already, the end of the joined run, where an end on a seam is read.
         let away = first.verts.iter().any(|v| (v.p - f.p).length() > self.res);
-        // A run from a node back to itself: the walk passed one node twice, a loop that left
-        // its branch where two branches nearly meet (near-meeting bores, row PF4331). Joined,
-        // its closing span crosses the period and the march refuses as before.
+        // A run from a node back to itself: the walk passed one node twice (row PF4331, the
+        // near-meeting bores before two seams a resolution apart were crossed as one, PF4498).
+        // Joined, its closing span crosses the period and the march refuses as before.
         let looped = runs
             .iter()
             .any(|r| matches!((r.start, r.end), (Cut::Node(a), Cut::Node(b)) if a == b));
