@@ -60,6 +60,7 @@ use scx_brep::{
     Given, LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, BoundSite, Owed, Recorded};
 use scx_num::error::ErrorKind;
@@ -79,7 +80,7 @@ use crate::join::{Join, gate, gate_except};
 use crate::sheets::certified_image;
 use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
 use crate::stations::{Far, near_tangent_meet, parting, sampled_record, station_meet};
-use crate::surface::{clamped, fold_on, offset_over};
+use crate::surface::{Apex, clamped, fold_on, offset_with};
 use crate::sweep;
 
 /// Which way, and how far, a sheet is thickened: along its up side (`Out`: the faces'
@@ -484,7 +485,12 @@ fn thickened(
     // A face whose offset collapses (a bend thickened toward its centre past its radius):
     // a sheet of revolution is read in its meridian instead (`crate::thick_section`), else
     // the collapse is the refusal.
-    let mut layer = |d: f64, budget: &mut Budget| match read.layer(sheet_body, d, budget, stop) {
+    // Under Defer and Sample each layer's face fits are the pin's sampled fit, owed (row
+    // PF4504); under Prove they are certified.
+    let proofs = cx.settings.proofs;
+    let mut layer = |d: f64, budget: &mut Budget| match read
+        .layer(sheet_body, d, proofs, budget, stop)
+    {
         Ok(l) => Ok(Moved::Layer(l)),
         Err(e @ OffsetError::Faces(_)) => crate::thick_section::revolved(sheet_body, [lo, hi], cx)
             .map(|done| Moved::Whole(Box::new(done)))
@@ -522,6 +528,23 @@ fn thickened(
         cx,
         &mut budget,
     )?;
+    // A face fitted under Defer or Sample (row PF4504): its bound is an estimate no record of
+    // the body carries, so the face carries the note, as the shell's join's does (row
+    // PF2852): the kept layer's faces keep their ids, the new layer's are the built ones.
+    let deferred = kept_layer.deferred.iter().map(|&(f, o)| Ok((f, o))).chain(
+        new_layer
+            .deferred
+            .iter()
+            .map(|&(f, o)| built.faces.get(&f).map(|&n| (n, o)).ok_or_else(defect)),
+    );
+    for at in deferred {
+        let (face, fit) = at?;
+        let at = Some(Entity::Face(face));
+        let _ = match fit {
+            LayerFit::Net => cx.defer_at(Owed::OffsetFit, at),
+            LayerFit::Meridian => cx.defer_at(Owed::FitWithin, at),
+        };
+    }
     let work = built.work;
     let (mut made, changes) = draft
         .finish(cx.doc)
@@ -688,6 +711,55 @@ struct Layer {
     /// The record of each crease image traced and taken by the pin's sampled span test
     /// ([`traced_meet`]), for its edge.
     records: BTreeMap<EdgeId, Arc<Recorded>>,
+    /// Each face whose offset was fitted under Defer or Sample, unproved (row PF4504).
+    deferred: Vec<(FaceId, LayerFit)>,
+}
+
+/// Which of a layer face's fits was deferred (row PF4504).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayerFit {
+    /// The offset's net (`Owed::OffsetFit`).
+    Net,
+    /// A revolution's meridian (`Owed::FitWithin`).
+    Meridian,
+}
+
+/// The net of a face's offset `made` and the fit it defers, if one: a net fitted under Defer
+/// or Sample is the face as fitted (the pin's sampled fit), never fitted again to be
+/// certified; else the certified net ([`spline_rim::net_of`]). `None` where none is had.
+fn layer_net(
+    made: &crate::surface::SurfaceOffset,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<(Surface, Option<LayerFit>)> {
+    if let Surface::Procedural(p) = &made.surface
+        && let scx_surface::Definition::Offset(o) = p.definition()
+        && o.proof().deferred().is_some()
+    {
+        return Some((
+            Surface::Nurbs(Arc::clone(o.shared_net())),
+            Some(LayerFit::Net),
+        ));
+    }
+    spline_rim::net_of(&made.surface, aim, budget, stop).map(|n| (n, None))
+}
+
+/// The fit `made` defers where it is taken as it is (its surface the face): a deferred net
+/// or meridian, if one.
+fn deferred_fit(made: &crate::surface::SurfaceOffset) -> Option<LayerFit> {
+    if made.deferred.is_some() {
+        return Some(LayerFit::Meridian);
+    }
+    match &made.surface {
+        Surface::Procedural(p) => match p.definition() {
+            scx_surface::Definition::Offset(o) if o.proof().deferred().is_some() => {
+                Some(LayerFit::Net)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The natural normal of `s` at its point nearest `p`.
@@ -1470,6 +1542,7 @@ impl Read {
         &self,
         body: &Brep,
         h: f64,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Layer, OffsetError> {
@@ -1478,6 +1551,7 @@ impl Read {
         let mut faces = BTreeMap::new();
         // the exact offsets of the faces met on their extended offsets, for the stations
         let mut exact = BTreeMap::new();
+        let mut deferred = Vec::new();
         let ended = self.tangent_ended(body)?;
         for &f in &self.faces {
             let face = body.face(f).ok_or_else(defect)?;
@@ -1490,9 +1564,10 @@ impl Read {
             // net, as any face's, extended past its sides by their partings below
             let near_only = creases().all(|(e, _)| self.near.contains_key(e));
             if let Some(grown) = grown.filter(|_| !near_only) {
-                let (surface, offset) =
-                    extended_offset(face.surface(), (along, grown), aim, budget, stop)
+                let (surface, offset, fit) =
+                    extended_offset(face.surface(), (along, grown), (aim, proofs), budget, stop)
                         .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?;
+                deferred.extend(fit.map(|k| (f, k)));
                 faces.insert(f, surface);
                 exact.insert(f, offset);
                 continue;
@@ -1501,25 +1576,27 @@ impl Read {
                 Surface::Cone(_) => face.uv_extent(),
                 _ => face.uv_box(),
             };
-            let made = offset_over(
+            let made = offset_with(
                 face.surface(),
                 Length::from_mm(along),
-                reach,
-                aim,
+                (reach, None),
+                Apex::Carried,
+                (aim, proofs),
                 budget,
                 stop,
             )
             .map_err(|cause| OffsetError::Faces(OffsetFacesError::Face { face: f, cause }))?;
             // A revolution's offset is already its fitted net (`Route::Revolved`).
-            let surface = if h != 0.0
+            let (surface, fit) = if h != 0.0
                 && is_spline(face.surface())
                 && made.route != crate::surface::Route::Revolved
             {
-                spline_rim::net_of(&made.surface, aim, budget, stop)
+                layer_net(&made, aim, budget, stop)
                     .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?
             } else {
-                made.surface.clone()
+                (made.surface.clone(), deferred_fit(&made))
             };
+            deferred.extend(fit.map(|k| (f, k)));
             // A near-G1 join's meet lies past one face's offset or both, by up to half the
             // offsets' parting there (row `PF4144`): the net is continued ruled past its sides
             // by the parting ([`Read::extension`]). The meet is solved on the exact offset of
@@ -1759,6 +1836,7 @@ impl Read {
             points,
             bounds,
             records,
+            deferred,
         })
     }
 
@@ -2107,26 +2185,27 @@ fn crease_meet(
 fn extended_offset(
     surface: &Surface,
     (along, grown): (f64, f64),
-    aim: f64,
+    (aim, proofs): (f64, Proofs),
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<(Surface, Surface)> {
+) -> Option<(Surface, Surface, Option<LayerFit>)> {
     let (wide, _) = extended_base(surface, grown)?;
     let Surface::Nurbs(n) = &wide else {
         return None;
     };
     let ext = n.domain();
-    let made = offset_over(
+    let made = offset_with(
         &wide,
         Length::from_mm(along),
-        || Some(ext),
-        aim,
+        (|| Some(ext), None),
+        Apex::Carried,
+        (aim, proofs),
         budget,
         stop,
     )
     .ok()?;
-    let net = spline_rim::net_of(&made.surface, aim, budget, stop)?;
-    Some((net, made.surface))
+    let (net, fit) = layer_net(&made, aim, budget, stop)?;
+    Some((net, made.surface, fit))
 }
 
 /// The net [`Read::sweep`] proves the swept sheet one to one on, the height the surface
@@ -2626,6 +2705,7 @@ impl Layer {
             points,
             bounds: BTreeMap::new(),
             records: BTreeMap::new(),
+            deferred: Vec::new(),
         }
     }
 
