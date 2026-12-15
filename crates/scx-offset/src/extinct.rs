@@ -113,7 +113,7 @@ pub(crate) struct Halfspace {
 
 /// Whether face `f` has solid on one side and the outside on the other: a face of the
 /// exterior shell of a solid (the pin's manifold solid, branches on the exterior shell only).
-fn one_sided(body: &Brep, f: FaceId) -> bool {
+pub(crate) fn one_sided(body: &Brep, f: FaceId) -> bool {
     body.face(f).is_some_and(|face| {
         let region = |side| face.shell(side).region();
         let (front, back) = (region(FaceSide::Front), region(FaceSide::Back));

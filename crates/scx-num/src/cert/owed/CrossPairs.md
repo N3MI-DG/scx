@@ -11,6 +11,14 @@ as `Inherited` stands on the operand's own check having passed it, which under D
 Sample owed its pairs rather than asking them, so it is owed and listed too. The pin asks no face-pair question at any
 check level (its `CheckLevel::All` has none), so there is no pin method and no parity debt:
 under `Proofs::Prove`, `check_feature` asks every pair (`Scope::Full`).
+Under `Proofs::Sample` (only), a pair the check does ask and cannot settle (its crossing search
+left `FacesCross`, `ShellsTouch`, `SsiRefused` or `FacesTangent` undecided: unresolved, stalled,
+spent or at the allowance) is owed the same way rather than undecided, at any scope that asks
+pairs (`Scope::Full` too), row PF4322 (Brett 12-15): each of its faces is listed with this kind
+and nothing about the pair is reported as checked. A proved crossing stays a finding in every
+mode; Prove and Defer leave an unsettled pair undecided as before. That reader is a mode reader
+in `scx_check`'s `checked` (site lint L3), not a second fork; its test is
+scx-boolean's `interference::a_crevice_pair_the_check_cannot_settle_is_owed_under_sample_only`.
 Owed: the face-pair part of `Scope::Full` (`scx_check::faces_cross`) on the pairs of the
 listed faces, after which the body is proved not to cross itself as `Scope::Full` proves it.
 Twin: scx-check::check_feature::a_deferred_feature_check_owes_the_untouched_pairs
