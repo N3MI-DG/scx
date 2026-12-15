@@ -125505,3 +125505,57 @@ at a corner are each `NotCertified` at their first patch. The cylinder short of 
 - sampled: none (certified in every mode).
 - solidcore bugs: none. pin-shape: none.
 - Ledger: `certify_regular_on` note.
+
+
+## PF4450 as built (12-15, area-tess-crease-1-1)
+
+**Cause.** The flange (`fillets/report-round-branch-tube-under-flange-ledge`, step 20) display
+mesh under Sample made 15,654 triangles against the pin's 1,980. Its blend face 11 has a net of
+degree (3, 2) with 4,268 `u` knots: 1,391 C0 knot lines in the face's box. `creases_of` keeps
+every one as a crease when their summed hinge charge passes the merge budget, and each crease is
+a constrained line of the triangulation (623 triangles on that face now, 11,521 before). The
+pin's display mesher (`solidcore-tess` `mesher/`) has no crease pass: `mesher::sag::refine`
+meshes across every knot line and holds the result by the sag it measures.
+
+**Built (the pin's route, coordinator ruling).** `Grid::sampled` keeps, of `creases_of`'s
+lines, only the folds (`scx_tess::grid::folds`): a line the surface is not continuous across
+(multiplicity above the degree), or one where the normal turns by more than the spec's turning
+bound (`TessSpec::angle`, the display's 20 degrees) at a sample point along it, read from the
+one-sided partials (`Approach::Below` / `Above` across the line). The sample points are the other
+direction's knots in the box and their spans' middles. With no turning bound (a chord-only
+spec) every line stays as before: there is no display angle to tell a fold by, and the first CI
+run showed dropping them there misses real folds (`scx-tess::nurbs`'s bumped top: a valley line
+whose triangle stood 0.0005447 off at chord 0.0005, its sag measured inside). Prove (`Quality::Proved`, `Grid::of`) is unchanged. `display_mesh` (a sampled grid
+under any mode) takes the same filter.
+
+**Measured** (instructions:u, best of 3, one pinned core, release, op = run less load-only run):
+
+| case | mode | main | branch | tris main -> branch | pin |
+|---|---|---|---|---|---|
+| flange | Sample | 2.328G | 0.139G | 15,654 -> 1,816 | 89.2M, 1,980 tris |
+| flange | Defer | 2.328G | 0.139G | 15,654 -> 1,816 | (as Sample) |
+| flange | Prove | 0.791G | 0.791G | 5,978 (same hash) | |
+| corner, last row, both ends | D, S, P | | | same hash, cost within 0.01% | |
+
+Flange per face (Sample): 11 blend 623, 3 cylinder 420, 6 260, 8 91, others under 105; every
+face's measured sag within the chord (0.1437 of 0.1438 at worst, face 3), none over.
+
+71-body display corpus (mesh-perf-2's `tess_cases.tsv`, display tolerance): 2 bodies change
+under Sample and Defer (`008-part-vents` b155 9,630 -> 9,618 tris, `004-housing` b164 9,700 ->
+9,688), both cheaper, their worst sag 0.913 / 0.917 of the chord (main 0.913 / 0.917); the other
+69 bodies have the same hash. Corpus Sample 87,056 -> 87,032 tris, 2.5175G -> 2.5130G; Defer
+2.5172G -> 2.5141G (pin 90,126 tris, 3.747G). Prove: 0 hash changes.
+
+**The two dense cylinders** (faces 3 and 6, 1,929 and 1,651 triangles in the handoff) are 420
+and 260 now: their excess came with the blend's creases (no separate PF4372 change). The pin
+probe gives no per-face split to compare face by face; the body total is under the pin's.
+
+- retries: none. slow-downs: none measured (the fold reading is one pair of first-order jets per
+  sample point and crease line, stopping at the first fold; `// perf:` at `folds`).
+- sampled: `scx-tess/src/grid.rs` `folds`, inside `Owed::SampledDisplayMesh` (183, reused: the
+  same bound is owed, now also across the dropped lines; its doc says so), pending as before.
+- solidcore bugs: none. pin-shape: none. forgone: none.
+- Test: `scx-tess` `grid::tests::a_sampled_grid_keeps_only_the_knot_lines_the_surface_folds_across`
+  (G1 arcs of another speed: no crease; a cornered arc: only its fold; a bound past the corner's
+  turn: no crease; no bound: every line). The pin has no crease tests to port.
+- Ledger: `mesher::sag::refine` note.
