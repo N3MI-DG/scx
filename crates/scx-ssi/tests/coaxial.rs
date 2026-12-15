@@ -668,19 +668,30 @@ fn touches(got: &Closed<Intersection>) -> bool {
 }
 
 /// The depth rule (63 SS4): meridians within the tolerance of each other between two
-/// crossings touch once, at the deepest point; past it they cross twice (or miss).
+/// crossings touch once, at the deepest point; past it they cross twice (or miss). A ball's
+/// circle against a wall's line is read as the pin reads it (PF3112): twice where the
+/// crossings lie more than the tolerance apart.
 #[test]
 fn depth_rule() {
     let depths = [0.5 * TOL, 0.0, -0.5 * TOL, 4.0 * TOL, -4.0 * TOL];
     // (circles, points) for each depth: a touch, a touch, a touch, two crossings, none.
     let want = |touch: (usize, usize)| [touch, touch, touch, (2, 0), (0, 0)];
     let s = sphere(world(), 2.0, Sense::Forward, TURN, ALL);
-    for (n, (&d, w)) in depths.iter().zip(want((1, 0))).enumerate() {
-        // A cylinder inside the sphere by `d` at the equator.
+    for (n, (&d, mut w)) in depths.iter().zip(want((1, 0))).enumerate() {
+        // A cylinder inside the sphere by `d` at the equator. A ball's circle takes the pin's
+        // reading (`Sphere::intersect_with_cone`, PF3112): a wall half the tolerance into the
+        // ball crosses it twice, 3.5e-4 apart, which lie farther apart than the tolerance.
+        if n == 0 {
+            w = (2, 0);
+        }
         let c = cylinder(world(), 2.0 - d, Sense::Forward, TURN, [-1.0, 1.0]);
         let got = check(&format!("sphere cylinder {n}"), &s, &c, Expect::Truth);
         assert_eq!(counts(&got), w, "sphere cylinder {n}: {got:?}");
-        assert_eq!(touches(&got), n != 3, "sphere cylinder {n}: {got:?}");
+        assert_eq!(
+            touches(&got),
+            n != 0 && n != 3,
+            "sphere cylinder {n}: {got:?}"
+        );
     }
     for (n, (&d, w)) in depths.iter().zip(want((0, 1))).enumerate() {
         // Two spheres overlapping by `d`: two crossings would be one circle; a touch a point.
