@@ -1046,16 +1046,33 @@ fn rig_26766_shell_corner_ball_reads_measured_trims() {
     assert!(found.undecided.is_empty(), "{:?}", found.undecided);
 }
 
-/// Row PF3905 (the `NodeRunSampled` site's twin): the cabin block shelled 5 mm (call 2),
-/// whose two rear rounds' offsets meet the R217 cylinder's at a weak saddle. The vertices
-/// at that junction end node runs that certify only far past the ratio limit (reach about
-/// 3.2e-2 against 1e-2). Under Prove the shell is refused; under Defer each such vertex is
-/// built and takes the measured gap of its edges' ends as its accuracy, the bound stated as
-/// `NodeRunSampled`, well within the limit.
+/// Row PF3905 (the `NodeRunSampled` site's twin), then PF4452: the cabin block shelled 5 mm
+/// (call 2), whose two rear rounds' offsets meet the R217 cylinder's at a weak saddle. Opened
+/// as recorded, the rounds keep their canal and offset to the moved canal (the pin's exact
+/// offset, PF4452): the section passes through the junction's node, Prove builds the shell
+/// and neither mode leaves a vertex on a sampled node run. Opened without their leaders, the
+/// rounds are plain nets offset by a fit, as before PF4452: the vertices at the junction end
+/// node runs that certify only far past the ratio limit (reach about 3.2e-2 against 1e-2).
+/// Under Prove the shell is refused; under Defer each such vertex is built and takes the
+/// measured gap of its edges' ends as its accuracy, the bound stated as `NodeRunSampled`,
+/// well within the limit.
 #[test]
 fn rig_26766_cabin_node_run_vertices_take_their_end_gap_under_defer_only() {
     use scx_brep::op::Proofs;
     use scx_num::Owed;
+    /// The record with every exact round's leader taken away: its net opens plain.
+    fn leaderless(j: &mut Json) {
+        match j {
+            Json::Object(m) => {
+                if m.contains_key("leader") && m.contains_key("leader_map") {
+                    m.insert("leader".to_string(), Json::Null);
+                }
+                m.values_mut().for_each(leaderless);
+            }
+            Json::Array(v) => v.iter_mut().for_each(leaderless),
+            _ => {}
+        }
+    }
     let path = crate::pin_cases::kernel_cases()
         .join("shell/26766-shell-cabin-block-with-two-rear-rounds-5-mm-wall.json");
     let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -1063,31 +1080,104 @@ fn rig_26766_cabin_node_run_vertices_take_their_end_gap_under_defer_only() {
     let doc = Document::default();
     // calls 0 and 1 copy and tag the recorded block; the shell takes it as is
     let block = case["calls"][0]["inputs"][0].as_str().unwrap();
-    let opened = scx_rig::record::open(&tree(&recs[block]).unwrap(), &mut PlainCx::new().cx(&doc))
-        .unwrap_or_else(|l| panic!("{block} opens: {}", l.why()));
     let shell = &case["calls"][2];
     let params = tree(&shell["params"]).unwrap();
-    let run = |proofs| {
-        let settings = Settings::new().with_budget(BUDGET).with_proofs(proofs);
+    for canal in [true, false] {
+        let mut rec = recs[block].clone();
+        if !canal {
+            leaderless(&mut rec);
+        }
+        let opened = scx_rig::record::open(&tree(&rec).unwrap(), &mut PlainCx::new().cx(&doc))
+            .unwrap_or_else(|l| panic!("{block} opens: {}", l.why()));
+        let run = |proofs| {
+            let settings = Settings::new().with_budget(BUDGET).with_proofs(proofs);
+            let mut scratch = Scratch::new();
+            let stop = Stop::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let ins = [Operand::opened(&opened.body, &opened.index)];
+            guarded(|| scx_rig::ops::run_all("shell", &params, &ins, &mut cx).map(|r| r.bodies))
+        };
+        let stated = |proofs| -> Vec<f64> {
+            let made = run(proofs)
+                .unwrap_or_else(|l| panic!("canal {canal} {proofs:?} builds: {}", land_text(&l)));
+            let [body] = made.as_slice() else {
+                panic!("one body, got {}", made.len());
+            };
+            body.vertices()
+                .filter_map(|v| v.accuracy())
+                .filter(|r| r.basis.deferred() == Some(Owed::NodeRunSampled))
+                .map(|r| r.acc.length().mm())
+                .collect()
+        };
+        if canal {
+            for proofs in [Proofs::Prove, Proofs::Defer] {
+                let at = stated(proofs);
+                assert!(at.is_empty(), "{proofs:?}: {at:?}");
+            }
+        } else {
+            assert!(run(Proofs::Prove).is_err(), "Prove refuses the node runs");
+            let at = stated(Proofs::Defer);
+            assert_eq!(at.len(), 2, "{at:?}");
+            assert!(at.iter().all(|&a| 0.0 < a && a < 1e-3), "{at:?}");
+        }
+    }
+}
+
+/// PF4452: the cabin block's rear rounds open with their canal (the pin record's exact round
+/// with its leader, proved on the net), so the shell offsets them to the moved canal, exactly,
+/// as the pin's `create_offset_surface` does, rather than a fitted net 4.75e-6 off the exact
+/// offset. That fit moved the section where it grazes the R217 cylinder by about 5e-3 off the
+/// junction node (PF3905 slice 4); on the moved canal the section passes through it, and every
+/// wall builds under Sample at the pin's volume (the pin's own, measured on its probe: 3 mm
+/// 14,816,635.976 mm^3, 5 mm 24,621,617.541, 8 mm 39,220,340.776).
+#[test]
+fn rig_26766_cabin_rounds_offset_to_their_moved_canal_and_build_under_sample() {
+    use scx_brep::op::Proofs;
+    let pin = [
+        (3, 14_816_635.976_298_459),
+        (5, 24_621_617.540_703_505),
+        (8, 39_220_340.776_296_064),
+    ];
+    for (wall, want) in pin {
+        let path = crate::pin_cases::kernel_cases().join(format!(
+            "shell/26766-shell-cabin-block-with-two-rear-rounds-{wall}-mm-wall.json"
+        ));
+        let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let recs = records(path.parent().unwrap(), &case);
+        let doc = Document::default();
+        let block = case["calls"][0]["inputs"][0].as_str().unwrap();
+        let opened =
+            scx_rig::record::open(&tree(&recs[block]).unwrap(), &mut PlainCx::new().cx(&doc))
+                .unwrap_or_else(|l| panic!("{block} opens: {}", l.why()));
+        // the two rounds carry their proved canal
+        let canals = opened
+            .body
+            .faces()
+            .filter(
+                |f| matches!(f.surface(), scx_surface::Surface::Nurbs(n) if n.canal().is_some()),
+            )
+            .count();
+        assert_eq!(canals, 2, "{wall} mm");
+        let params = tree(&case["calls"][2]["params"]).unwrap();
+        let settings = Settings::new()
+            .with_budget(BUDGET)
+            .with_proofs(Proofs::Sample);
         let mut scratch = Scratch::new();
         let stop = Stop::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let ins = [Operand::opened(&opened.body, &opened.index)];
-        guarded(|| scx_rig::ops::run_all("shell", &params, &ins, &mut cx).map(|r| r.bodies))
-    };
-    assert!(run(Proofs::Prove).is_err(), "Prove refuses the node runs");
-    let made = run(Proofs::Defer).unwrap_or_else(|l| panic!("Defer builds: {}", land_text(&l)));
-    let [body] = made.as_slice() else {
-        panic!("one body, got {}", made.len());
-    };
-    let stated: Vec<f64> = body
-        .vertices()
-        .filter_map(|v| v.accuracy())
-        .filter(|r| r.basis.deferred() == Some(Owed::NodeRunSampled))
-        .map(|r| r.acc.length().mm())
-        .collect();
-    assert_eq!(stated.len(), 2, "{stated:?}");
-    assert!(stated.iter().all(|&a| 0.0 < a && a < 1e-3), "{stated:?}");
+        let made =
+            guarded(|| scx_rig::ops::run_all("shell", &params, &ins, &mut cx).map(|r| r.bodies))
+                .unwrap_or_else(|l| panic!("{wall} mm builds under Sample: {}", land_text(&l)));
+        let [body] = made.as_slice() else {
+            panic!("{wall} mm: one body, got {}", made.len());
+        };
+        let got = scx_volume(body).unwrap();
+        assert!(
+            rel(got, want) < 1e-6,
+            "{wall} mm: {got} against the pin's {want}"
+        );
+    }
 }
 
 /// SD47: 1207's round of the bar's top edge after the boss arc round (recorded `b17`). Its

@@ -126010,6 +126010,68 @@ the middle face; main before, this slice, the pin):
 The 17 doomed overlaps of r 3 still cost `proved_along` 12 to 25 ms each (slice 3).
 
 - retries: none. slow-downs: the hook finds the overlaps and asks `proved_along` on a search that settles after 256 pairs (the census's 85.8 ms over scx-curve and scx-blend is the largest). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF4452 as built (12-15, area-offset-node-1): canal tag on imported exact rounds
+
+for review: canal tag on imported exact rounds (pin create_offset_surface/canal_of_radius)
+
+**Cause.** The cabin block's rear rounds (faces 4 and 12, `exact_round` class Conic, R40,
+with a degree-2 rational leader) opened in scx as plain NURBS faces (`Kept::Form(Why::Blend)`);
+the definition stayed data in `Opened::stored`. The shell offset them as any net: a
+`Definition::Offset` fitted within the resolution's aim (bound 4.75e-6 against 5e-6). The pin's
+`Surface::create_offset_surface` sends the round to `exact_offset`, whose canal branch
+(`canal_of_radius`) moves each point of the stored net along its radius about the leader:
+an exact net (pin face 13, degree 4 along the leader), no fit. The fit's error is the 5.9e-7
+slice 4 measured at the junction, moved about 1e4 times by the grazing meet with the R217
+cylinder.
+
+**Built (ruling 12-15, option B').**
+
+- `scx_nurbs_surface::canal`: `NurbsSurface::canal_moved` (the pin's `canal_of_radius`, with
+  `spine_piece`, `sub_segment`, `breaks`, `binom` and `BPoly::mul`),
+  `NurbsSurface::with_proved_canal` (the pin's `lies_on_canal`, each Bernstein coefficient of
+  `|X V - W Y|^2 - r^2 W^2 V^2` within the pin's `gamma` allowance; its residual kept as a
+  bound in radius, `max |f| / (min WV^2 r)`), typed `CanalError`.
+- `NurbsSurface` holds `canal: Option<Arc<Canal>>` (spine, map, radius, bound). Only
+  `with_proved_canal` sets it. Every constructor builds without it, so a transform, a
+  reversal, a refit or an edit drops it (tested). Equality and `Debug` pass over it.
+- `scx-import-sc`: an `ExactRound` with a leader proves its net on the canal and keeps the
+  tag. A refused proof leaves the plain net (no fallback change).
+- `scx-offset::meets::canal_offset`: the only reader. The moved radius is `r + sign d`, the sign
+  read from the normal against the radius at the face's middle. The moved net is continued
+  Natural by the face's margins, as the analytic route does, and stands in as `Meet::Net` with
+  itself as the exact offset, bound = proof bound x max(1, r'/r). A missing tag, a collapsing
+  radius or a refused move falls through to the net route as before.
+- `scx-record` format 19: the NURBS net's `canal` head (spine, map, radius), re-proved on read.
+  A canal the re-proof refuses is dropped and the net kept; format-18 records read unchanged
+  (tested).
+
+**Measured (rig, release).** Cabin shell, call 2, all built and pin=built:
+
+| wall | Prove | Defer | Sample | before (P/D/S) |
+|---|---|---|---|---|
+| 3 mm | built | built | built | unsupported / built / unsupported |
+| 5 mm | built | built | built | unsupported / built / built |
+| 8 mm | built | built | built | unsupported / built / unsupported |
+
+Volumes under Sample match the pin's within 1e-6 relative: 14,816,635.976 / 24,621,617.541 /
+39,220,340.776 mm^3 (pin probe). The Defer 3 mm `offset_faces_undecided` seen with the
+tightened fit (an experiment, not taken) does not occur on this route.
+
+**Cost (instructions:u, shell op alone, open subtracted, release).** G = 1e9:
+
+| wall | Prove | Defer | Sample | pin | Sample / pin | before |
+|---|---|---|---|---|---|---|
+| 3 mm | 51.4G | 51.0G | 39.8G | 41.2G | 0.97x | 2,018.7G |
+| 5 mm | 48.4G | 47.6G | 35.8G | 46.9G | 0.76x | 1,564.3G |
+| 8 mm | 44.8G | 45.2G | 33.0G | 28.2G | 1.17x | 206.2G |
+
+The moved canal takes the fitted offset net, and the grazing meet it fed, out of the op.
+
+**Not ported.** `exact_offset`'s guard that leaves the net when a support collapses onto its
+axis at this offset: scx's supports are the neighbouring faces, offset by their own routes.
+A radius that collapses falls through to the net route.
+
+**Ledger.** canal_of_radius, lies_on_canal and spine_piece are ported; exact_offset is partial.
 
 ## offset-rail port slice 1 as built (12-06, area-offset-rail-1, PF4459): the rail bounds have no reader in scx; meridian_separator goes with thread_separator
 

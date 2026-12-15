@@ -395,6 +395,20 @@ pub(crate) fn meet_surface(
         let made = moved_round(face, along, distances, aim, budget, stop)?;
         return Ok(made.map_or_else(Meet::No, Meet::Round));
     }
+    if let Surface::Nurbs(n) = s
+        && along.mm() != 0.0
+        && let Some((net, bound)) = canal_offset(face, n, along, distances, (zone, ruled, room))
+    {
+        // The moved canal is the exact offset to the net's own distance from its canal: it
+        // stands in for the face's offset as a certified net does, and is its own exact.
+        return Ok(Meet::Net {
+            exact: net.clone(),
+            net,
+            bound,
+            deferred: false,
+            owed: Vec::new(),
+        });
+    }
     let (base, over, regular, owed) = match s {
         Surface::Nurbs(_) if along.mm() != 0.0 => {
             let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
@@ -516,6 +530,71 @@ pub(crate) fn meet_surface(
         deferred: o.proof().deferred().is_some(),
         owed,
     })
+}
+
+/// The offset of a net proved on a canal surface (a pin record's exact round,
+/// [`NurbsSurface::canal`], row PF4452): the canal of the moved radius about the same
+/// spine, its points moved along their radii ([`NurbsSurface::moved_on_canal`]), exact, as
+/// the pin's `create_offset_surface` takes a round with a leader (`exact_offset`, then
+/// `canal_of_radius`); continued past the face's sides Natural by the margins the analytic
+/// route takes (a polynomial piece continued is the canal of the continued net and spine).
+/// With it, its distance from the face's exact offset: the net's from its canal (the proof's
+/// bound, [`scx_nurbs_surface::Canal::bound`]) scaled by the radii's ratio where it grows.
+/// `None` without a canal, where the normal is not along the radius at the face's middle,
+/// where the radius collapses, or where the moved net is refused: there the face takes its
+/// offset as any net does.
+fn canal_offset(
+    face: Face<'_>,
+    n: &NurbsSurface<3>,
+    along: Length,
+    distances: &BTreeMap<FaceId, f64>,
+    (zone, ruled, room): (f64, bool, SideMargins),
+) -> Option<(Surface, f64)> {
+    let canal = n.canal()?;
+    let fb = face.uv_box()?;
+    let s = face.surface();
+    let uv = Point2::new(fb.x_interval().mid(), fb.y_interval().mid());
+    let w = if canal.map().along_v { uv.y } else { uv.x };
+    let c = canal.centre(w)?;
+    let normal = s.normal(uv, [scx_nurbs::Approach::Above; 2])?;
+    let p = s.point(uv);
+    let out = scx_num::vector3d::Vec3::new(p.x - c[0], p.y - c[1], p.z - c[2]);
+    let cos = scx_num::vector3d::Vec3::from(normal).dot(out) / canal.radius();
+    // the normal is along the radius on a canal: away from the spine or toward it
+    if cos.is_nan() || cos.abs() <= 0.5 {
+        return None;
+    }
+    let moved = canal.radius() + cos.signum() * along.mm();
+    if moved.is_nan() || moved <= 0.0 {
+        return None;
+    }
+    let net = n.moved_on_canal(moved)?.ok()?;
+    let made = Surface::Nurbs(Arc::new(net));
+    let m = extension_margins(face, distances, zone);
+    let margins = if ruled {
+        let all = m
+            .map_or(0.0, |m| m.all)
+            .max(room.u_min.max(room.u_max).max(room.v_min.max(room.v_max)));
+        SideMargins {
+            u_min: all,
+            u_max: all,
+            v_min: all,
+            v_max: all,
+        }
+    } else {
+        let own = m.map_or_else(SideMargins::default, |m| m.sides);
+        SideMargins {
+            u_min: own.u_min.max(room.u_min),
+            u_max: own.u_max.max(room.u_max),
+            v_min: own.v_min.max(room.v_min),
+            v_max: own.v_max.max(room.v_max),
+        }
+    };
+    let bound = canal.bound() * (moved / canal.radius()).max(1.0);
+    Some((
+        scx_surface::extend_by_side_margins(&made, fb, margins).0,
+        bound,
+    ))
 }
 
 /// A face's own part of its surface's parameter box, for the fold check (the pin's

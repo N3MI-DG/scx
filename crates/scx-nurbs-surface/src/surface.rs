@@ -136,6 +136,10 @@ pub struct NurbsSurface<const D: usize> {
     /// ([`NurbsSurface::boundary_collapsed`] at reach 0), by [`Boundary::ALL`]'s order, kept
     /// at its first ask; a clone copies them.
     pole_sides: [OnceLock<bool>; 4],
+    /// The canal surface the net was proved on ([`NurbsSurface::with_proved_canal`], a net
+    /// opened from a pin record's exact round), read only by its offset; every new surface
+    /// is built without one, and a clone shares it.
+    canal: Option<Arc<crate::canal::Canal>>,
 }
 
 /// A knot line of one direction as a range reads it ([`NurbsSurface::knot_lines`]).
@@ -164,7 +168,7 @@ impl<const D: usize> PartialEq for NurbsSurface<D> {
 // it had them.
 #[expect(
     clippy::missing_fields_in_debug,
-    reason = "the patch tree, the hulls, the middles and the pole sides are caches, not the surface"
+    reason = "the patch tree, the hulls, the middles and the pole sides are caches, and the canal a proof about the net, not the surface"
 )]
 impl<const D: usize> fmt::Debug for NurbsSurface<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -219,6 +223,7 @@ impl<const D: usize> NurbsSurface<D> {
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
             pole_sides: Default::default(),
+            canal: None,
         })
     }
 
@@ -248,6 +253,7 @@ impl<const D: usize> NurbsSurface<D> {
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
             pole_sides: Default::default(),
+            canal: None,
         })
     }
 
@@ -270,7 +276,18 @@ impl<const D: usize> NurbsSurface<D> {
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
             pole_sides: Default::default(),
+            canal: None,
         }
+    }
+
+    /// The proved canal ([`NurbsSurface::canal`]).
+    pub(crate) fn canal_cell(&self) -> Option<&crate::canal::Canal> {
+        self.canal.as_deref()
+    }
+
+    /// Keeps `canal`, proved on this net ([`NurbsSurface::with_proved_canal`]).
+    pub(crate) fn set_canal(&mut self, canal: crate::canal::Canal) {
+        self.canal = Some(Arc::new(canal));
     }
 
     /// The cell of the surface's patch tree ([`NurbsSurface::patch_tree`]).
@@ -523,6 +540,7 @@ impl<const D: usize> NurbsSurface<D> {
                 hulls: OnceLock::new(),
                 middles: OnceLock::new(),
                 pole_sides: Default::default(),
+                canal: None,
             })
         })
     }
