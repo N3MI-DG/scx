@@ -125008,3 +125008,70 @@ near-pole findings are its check's). pin-shape: none. Ledger: no keys (no pin fu
 - retries: none. slow-downs: none measured beyond noise (one fit per section ending beside a net's pole, one point test per
   pole end). sampled: none. pin-shape: none. solidcore bugs: none.
 - Other checks: scx-boolean dome_seam, nurbs, pole and fitted_pcurves tests (71) pass; clippy `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
+
+## PF4403 slice 1 as built (12-15, area-sc-defects-1): SolidCraft's defects, the small causes
+
+The 27 SolidCraft calls scx answered with a defect, or built failing Full (the 12-15 sc-calls gaps), replayed on main under `Prove` and grouped by cause, each against the pin (22ba5d37ce, release probe on the same operands through STEP):
+
+| cause | cases | pin | scx now |
+|---|---|---|---|
+| chamfer `blend_loop`, 26/63/40 | 11 | builds, 1.5-2 s | built on main already, same volume to 1e-9; 30-85 s (PF4417, SD438) |
+| knife edge read as tangent | e213fa3e2908 | `RoundTooSmall` 4.000004e-5 | this slice: `TooSmall` 4.000004e-5 |
+| corner ball at 0.001 | 3badf089612b | 10/21/13, 9591.394081377 | this slice: the same, Full clean |
+| mitred tube corners | 6ee09f97a7e4 | 30/67/32, its check fails | 26/67/32, the same volume, Full fails (docs/12 `mitred-tube-corners-coincident-edges`, PF4418 X) |
+| operand already fails Full | boolean fe3b88b2e773 | 28/42/22, same volume | the same; the finding is the operand's |
+| boolean after STEP | boolean 4a211c220708 | `NotSolid` (after the STEP trip) | builds, 19 faces, Full clean |
+| rib at a vertex | 6 | builds | `Defect(Rib)` (later slices) |
+| loop round a face | 3 | builds | `Defect(Loop)` (later slices) |
+| loose boolean section | boolean b11b7977175b | builds 7/12/8 | `Defect(LooseSection)` (later slices) |
+| shell loop orientation | shell 4d2be973f976 | builds 5/6/4 | `Defect(LoopOrientation)` (later slices) |
+
+- **Knife edge (row PF4419).** The pin's `round_too_small` reads each station's turn between the two faces' outward normals (`face_normal`, the surface normal flipped where the face is reversed). `too_small::smallest_radius` read the surfaces' natural normals: where a plane meets a hollow cylinder tangentially, the knife edge turned by 0 and was left to the blend, which ended in `Defect(Rib)`. It now reads them outward (`chain::outward`, the helper `rim_cone` had privately), and, as the pin's #31046, takes the reach at the widest turn of the stations. Test: scx-blend `sc_defects::a_round_on_a_knife_edge_under_the_narrowest_is_refused_naming_it` (the block less a quarter cylinder, the pin's numbers).
+- **Corner ball at 0.001 mm.** `corner::sphere_on` solved `(sum w w^T) d = r² sum w` with the feet `w` of length `r`: at r 0.001 the system is of size 1e-6, its determinant 1e-18, under `solve3`'s fixed floor, and refused as `Wide`. It now solves for `w / r` (the same direction, a system of unit size). scx's own solver, not a pin route; the pin builds. Test: `sc_defects::three_rounds_of_a_thousandth_close_their_corner_with_a_ball` at the pin's counts and volume.
+- Cost: two face lookups per station on the size check, three divisions per foot on the ball; no added passes.
+## PF4426 as built (12-06)
+
+SolidCraft's `knife_edge_sizes_never_panic` at 40 (sc-calls case `blend_with-bded18ac83dc`):
+a round on the 851 part's knife edge (a plane and a wall of radius 21 tangent to it) wider
+than the wall. scx refused it as too large naming 20.99; the pin builds it.
+
+Truth. The ball lies off the plane on the wall's side, outside the wall's circle: centre
+`(TIP_X - sqrt(4 R r), -r)`, `R + r` from the wall's axis. Past `r = 21` its contact on the
+wall lies past the wall's face, so the round stands on the wall continued (the pin's
+`continued_surface`) and is cut where it meets the front face `y = -21` (the pin's
+`TrimAtCreases`); past `TIP_X² / 4R` (46.01) it also runs out of the end face `x = 0`. The
+kept section is the part under the round's arc, a closed form (`kept_area` in the test). The
+pin's volumes equal it to 1e-9 at 25, 40 (6144.955871533), 46, 47, 60 and 100, with the
+pin's check valid: the pin's body is right.
+
+Cause. scx's crease trim already ports that route for a knife edge on a wall (PF1078,
+`crease::walled` with `cusp`), but read a circle's centre across the edge's wedge first, and a
+knife edge has none (`sin(wedge / 2)` is 0): refused as no section before `walled` placed the
+ball. An equal chamfer (no circle) never reached that read. Now a cusp skips the wedge
+reading; `walled` places the ball. No pin function newly ported (the ledger's
+`fillet_cliff_overflow::continued_surface` and `fillet_overflow::extend` rows stand).
+
+Moved: radii 21.5 to 100 on all three builds of the part (plate first, corner first, cut from
+a box) now build the pin's bodies (faces 6 to 46, 5 past it; volumes equal to the pin's to
+1e-9); 1000 stays too large naming 20.99 as the pin (the overflow keeps nothing). 20 and 21
+built before and are unchanged.
+
+Test: `sc::b5::knife::a_round_wider_than_the_wall_runs_on_past_it_and_is_cut_at_the_front`
+(25, 40, 46, 47, 100 on all three parts: Full clean, faces, closed-form volume to 1e-6; 1000
+refused naming 20.99). Pin test: `knife_edge_sizes_never_panic` is already covered (any Ok
+must be valid; the new test checks the bodies). No test removed.
+
+Cost (instructions:u, best of 3, one core; scx: test profile, the op less a run without it;
+pin: release, `blend_with` less a load-only run, another host):
+
+| case | scx main | scx tip | pin 22ba5d37ce |
+|---|---|---|---|
+| r 40 (built) | 22.4M (refused) | 45.0M | 161.2M |
+| r 1000 (refused) | 27.6M | 64.5M | 416.1M |
+
+r 1000 now builds the crease region and its Boolean before the trim finds it keeps nothing
+(as the pin does, `OverflowKeepsNothing`): 2.34x main on a refused case, still 0.16x the
+pin. Declared slow-down; an exact up-front test for a cusp round that keeps nothing (as
+`keeps_nothing` reads a knife chamfer's limit) would restore main's cost.
+
+sampled: none. solidcore bugs: none (the pin is right). retries: none.
