@@ -565,8 +565,8 @@ push or publish). A builder pushes a branch and the owner reviews the design, no
 | `bench-compile` | on main only, on one 32 vCPU Blacksmith runner: with the pin checked out, clippy `-D warnings` on every target of `scx-bench` and `scx-pin-record` (their own workspaces, by `--manifest-path`) and the bench crate's lib tests (section 8.1), then that the copied test inputs still match the pin |
 
 The pin is rebuilt in CI by `.github/scripts/pin.sh`: a one-commit repository at
-`../sc-wt/scx-pin-22ba5d37ce` holding the public mirror tangency-labs/solidcore at a commit whose tree is
-the pin's `solidcore/` tree (`3775da4b28`). Its commit hash differs from the pin's, so the build scripts of
+`../sc-wt/scx-pin-1d20f9686b` holding the public mirror tangency-labs/solidcore at a commit whose tree is
+the pin's `solidcore/` tree (`07e162d6d8`). Its commit hash differs from the pin's, so the build scripts of
 `scx-bench` and the recorder accept either the pin commit or that tree. No build of the workspace needs it
 (80 QK14: the crates that link it are their own workspaces, and the difftest reads recorded answers
 and two derived copies of pin sources). Only `bench-compile` checks it out. The derivation records in file
