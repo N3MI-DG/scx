@@ -186,20 +186,17 @@ fn bosses() -> Brep {
 
 /// PF1700: shelled closed by -2, the two bosses' walls move to r 8 with axes 18 apart, so
 /// they part: the sharp wall has no face across the creases, and the two r 8 cavities with a
-/// fin between them (thicker than the wall) are not the shell. The offset's change of
-/// topology stands, as the pin refuses it (`NotManifoldSolid`).
+/// fin between them (thicker than the wall) are not the shell. The refusal names the
+/// parting bosses as the pin's does (`BossInsetsPart`, PF4420): a wall under
+/// (10 + 10 - 18) / 2 = 1 keeps the insets crossing.
 #[test]
 fn pf1700_bosses_whose_walls_part_refuse() {
     let body = bosses();
     let r = with_cx(|cx| shell(&body, &[], mm(-2.0), Join::Extend, cx));
-    assert!(
-        matches!(
-            r,
-            Err(scx_offset::OffsetError::Unsupported(
-                scx_offset::OffsetUnsupported::TopologyChanges { .. }
-            ))
-        ),
-        "{:?}",
-        r.map(|d| d.body.faces().len())
-    );
+    match r {
+        Err(scx_offset::OffsetError::BossInsetsPart { below, .. }) => {
+            assert!((below.mm() - 1.0).abs() < 1e-9, "{below:?}");
+        }
+        r => panic!("{:?}", r.map(|d| d.body.faces().len())),
+    }
 }

@@ -126320,3 +126320,50 @@ them; it is the next row.
 
 Ledger: 102 `bspline_coincide` keys mapped (rule `bool-calls-1-1`; `certify_nurbs_full_coincidence`,
 `certify_bspline_coincidence_inner` and `exact_certify_with_map` partial).
+
+
+
+## PF4420 as built (12-15, area-shell-1 slice 3): refused shells named by the pin's causes
+
+**Cases.** SolidCraft shell calls that scx refused as `Unsupported(TopologyChanges)` where the pin refuses by
+name. Two closed shells of crossing round bosses (walls 2 and 1): the pin's `BossInsetsPart`, "a wall must be
+thinner than 1". Six shells open at one face with wall 0.5: the pin's `WallsMeetAcross`, "the largest wall
+that fits is 0.5".
+
+**Port.**
+1. `OffsetError::BossInsetsPart { face, below }` (Refused, `offset_boss_insets_part`) comes from
+   `scx_offset::thin::crossing_bosses`, the pin's `crossing_bosses`, `crossing_bosses_of` and `boss_cylinder`
+   (solidcraft#18284). It finds two cylinder side faces, each holding its material inside, on parallel axes
+   `d` apart, crossing, and sharing an edge proved concave (`scx_bodyq::convex_mid` at the pin's half-degree
+   tangent sector). It applies where the insets of radii `r - wall` miss or only touch, and names
+   `below = (r_a + r_b - d) / 2`.
+2. `OffsetError::WallsMeetAcross { face, largest }` (Refused, `offset_walls_meet_across`) comes from
+   `scx_offset::meeting::meeting_insets`, the pin's `meeting_planar_insets` pair search with the
+   `meeting_index` tests (#18239). It finds two offset planar faces with opposite inward normals, a gap of
+   two walls, a planar cap between them, and an overlap across the gap. It names half the narrowest gap.
+3. Both are read only after an inward shell is refused otherwise, as the pin's `shell_brep` reads
+   `crossing_bosses`. Neither refuses a shell scx builds; scx keeps a met protrusion solid (PF855). The
+   bosses come first, then the meeting.
+
+**Partial.** The pin refuses a meeting pair only where its wall room shows a cavity elsewhere, and not
+where both faces lie in branches certified empty (#22783). scx reads neither: the name reports the pair the
+pin's search finds once scx has refused. The normal-cell pre-filter of `meeting_index` is not ported (speed
+only). The search tests every later planar face, once, after a refusal.
+
+**Results.** All eight SolidCraft cases are now refused by the pin's kind, at the pin's values (0.5,
+0.49999999966 and 1). Tests:
+- `scx-offset shell_crossing_bosses` (new). It builds two bosses of radius 5 with axes 8 apart on a block.
+  At 0.5 it shells at the pin's [18, 36, 24] and volume 2065.508833782151. At walls 1 and 2 it is refused
+  `BossInsetsPart` with below 1, as the pin is.
+- `scx-offset meeting::tests::a_ribs_sides_meet_at_half_its_width_only` (unit). It finds a rib 1 wide at the
+  wall 0.5 only. The pin and scx both build that shell, so it is the search's own test.
+
+Not in this slice:
+- the PF4422 kinds (`LoopGapUncertified`, `EdgeVanishes`, `NotManifoldSolid`), which come from inside the
+  pin's own build (step_gaps, the vertex mitres);
+- the thicken of a closed body outward by 9, which the pin refuses `NoRoom` through its wall room;
+- the barrel shell, which has no pin answer.
+
+Cost: a refusal only. Each search is linear in faces for the bosses (one pass over each boss face's edges)
+and quadratic in planar faces for the meeting. Neither runs on a shell that builds. sampled: none.
+solidcore bugs: none. pin-shape: none (one function each, typed results). retries: none. slow-downs: none.
