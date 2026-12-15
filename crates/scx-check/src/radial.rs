@@ -98,6 +98,7 @@ use crate::error::CheckError;
 use crate::findings::{Finding, Undecided, Why};
 use crate::gaps::{Found, reach_mm};
 
+mod ball;
 #[cfg(test)]
 mod kinked;
 mod sections;
@@ -1349,9 +1350,12 @@ fn one(edge: Edge<'_>, zone: f64, contact: Length, budget: &mut Budget, out: &mu
             return;
         }
         // Faces whose sections change along the edge (a cone's on its ruling) are read by
-        // the sides of their shared tangent plane instead (PF3355).
+        // the sides of their shared tangent plane instead (PF3355); a ball inscribed in a
+        // torus's tube, along the meridian of contact, by the torus's side of the ball
+        // (PF4414).
         let read = sections::tie_angles(&w, edge, zone, contact)
-            .or_else(|| sides::tie_angles(&w, contact));
+            .or_else(|| sides::tie_angles(&w, contact))
+            .or_else(|| ball::tie_angles(&w, contact));
         let Some(read) = read else {
             out.undecided.push(Undecided::RadialOrder {
                 edge: id,

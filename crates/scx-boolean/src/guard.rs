@@ -229,7 +229,17 @@ pub(crate) fn thin_at_contacts(
                     Some(_) => !inside_pair,
                 };
                 // perf: the piece's two ends and two leans, per lying piece asked (PF3319).
+                // A ball's circle lying along a ring torus's meridian (PF4414: the ball's seam
+                // or meridian along the tube's wall it is inscribed in) by the two surfaces'
+                // moves off the circle's axis, as its tangent section is ([`circle_spread`]).
                 let more = match (face_of(l.side, own), face_of(l.side.other(), l.face)) {
+                    (
+                        Some(o @ (Surface::Sphere(_) | Surface::Torus(_))),
+                        Some(f @ (Surface::Sphere(_) | Surface::Torus(_))),
+                    ) if core::mem::discriminant(o) != core::mem::discriminant(f) => match curve {
+                        scx_curve::Curve::Circle(c) => circle_spread(c, &[o, f]),
+                        _ => line_spread(curve, l.t, at, &[o, f]),
+                    },
                     (Some(o), Some(f)) => line_spread(curve, l.t, at, &[o, f]),
                     _ => f64::INFINITY,
                 };
@@ -904,11 +914,50 @@ fn circle_spread(circle: &scx_curve::Circle, of: &[&Surface]) -> f64 {
             Surface::Sphere(k) => off(k.frame().origin()),
             Surface::Cylinder(k) => axial(k.frame().origin(), k.frame().z().as_vec()),
             Surface::Cone(k) => axial(k.frame().origin(), k.frame().z().as_vec()),
-            Surface::Torus(k) => axial(k.frame().origin(), k.frame().z().as_vec()),
+            Surface::Torus(k) => {
+                axial(k.frame().origin(), k.frame().z().as_vec()).min(meridian_move(k, c, n, rho))
+            }
             _ => return f64::INFINITY,
         };
     }
     2.0 * moved + NORMAL_ROUNDING * (rho + c.to_vec().length())
+}
+
+/// How far a ring torus moves off a surface of revolution about the axis of the circle
+/// (centre `c`, unit normal `n`, radius `rho`) along it, where the circle lies by one of the
+/// torus's meridians (PF4414: a ball inscribed in the tube, its contact circle the meridian
+/// through the ball's centre). The torus holds its meridian `M` (centre `c0` on the centre
+/// circle, radius `r`) and, a turn `phi` about its axis from `M`'s plane, stands off the
+/// sphere `S(c0, r)` by exactly `r (sqrt(1 + 2 R (R + r cos v) (1 - cos phi) / r^2) - 1)`,
+/// at most `R (R + r) phi^2 / (2 r)`; a point `delta` off `M`'s plane has
+/// `phi <= delta / (R - r)`. `S(c0, r)` is a revolution about every line through `c0`, so the
+/// torus moves by `c0`'s offset from the circle's axis plus that standing off, with `delta`
+/// the circle's farthest reach off `M`'s plane (its centre's, plus `rho` times the sine
+/// between the planes). Infinite where the torus is no ring, the circle's centre stands on
+/// the torus's axis, or `delta` reaches the tube's radius (the bound is then no reading of a
+/// meridian).
+fn meridian_move(k: &scx_surface::Torus, c: Point3, n: Vec3, rho: f64) -> f64 {
+    let (o, z) = (k.frame().origin(), k.frame().z().as_vec());
+    let (big, r) = (k.major().mm().abs(), k.minor().mm().abs());
+    let w = c - o;
+    let radial = w - z * w.dot(z);
+    let Some(e) = radial.normalized() else {
+        return f64::INFINITY;
+    };
+    let e = e.as_vec();
+    if !(big > r && r > 0.0) {
+        return f64::INFINITY;
+    }
+    let c0 = o + e * big;
+    let t0 = z.cross(e);
+    let delta = t0.dot(c - c0).abs() + rho * t0.cross(n).length();
+    if delta.partial_cmp(&r) != Some(core::cmp::Ordering::Less) {
+        return f64::INFINITY;
+    }
+    let d = c0 - c;
+    let off = (d - n * d.dot(n)).length();
+    let gap = big - r;
+    off + big * (big + r) * delta * delta / (2.0 * r * gap * gap)
 }
 
 /// A bound on the wall's depth all along the lying piece `l` (with `own`, a face beside its

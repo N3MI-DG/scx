@@ -2383,6 +2383,14 @@ fn pole_apart(
         return Ok(false);
     }
     let s = h.abs() / sin;
+    // The first-order step holds only for a crossing within the arc's reading (`s / r` at
+    // most a half, as `x` above): a step farther (two surfaces tangent at the pole to within
+    // rounding, `sin` a few ulps: PF4414's ball inscribed in a torus's tube, its pole on the
+    // meridian of contact) finds no crossing there, and the gap may close along a tangent
+    // section instead: not proved apart.
+    if s > 0.5 * r {
+        return Ok(false);
+    }
     let Some(dir) = ((p + w * (-h.signum() * s / sin)) - c).normalized() else {
         return Ok(false);
     };
