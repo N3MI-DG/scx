@@ -126320,3 +126320,35 @@ them; it is the next row.
 
 Ledger: 102 `bspline_coincide` keys mapped (rule `bool-calls-1-1`; `certify_nurbs_full_coincidence`,
 `certify_bspline_coincidence_inner` and `exact_certify_with_map` partial).
+
+
+## PF4403 slice 1 as built (12-15, area-sc-defects-3): a Join across a sharp side edge ends both links on one section (the pin's `make_join_topology`)
+
+- **Case.** SolidCraft's 708563958131 (a round 0.12 along a ridge of NURBS faces, chain 17-15-14-12, Mitre, Auto and Swept): the pin builds [51,126,84] -> [55,135,89], V 4624.105370862, valid. scx refused `Rib` at vertex 15. At the Join (PF1613's JoinCut route), the side edge between the links' other faces is oblique to the first edge. So the first link's rail leaves its face across the side edge 2.0e-4 short of the plane through the vertex, the other rail runs on to the plane, and the rib taken there missed the rail end by more than the match reach.
+- **Pin route.** `make_join_topology` (join.rs 942) builds one shared section, the first link's, between two vertices:
+  - `SM_FV_RAIL_X_EDGEUSE`: the first link's rail crossing the side edge, `calc_rail_int_edgeuse`;
+  - `SM_FV_MATE`: the same ball's foot on the face both links roll on.
+  Both blends' rails end on those two vertices. The pin's result carries tolerances of 8.0e-5 to 9.9e-5 there.
+- **Port.**
+  - `Run::side_crossing`: the first link's crossing rail stands off the vertex plane past its tolerance. The Join section is then the first link's at that crossing (`Run::section_at`), and the first link's other rail ends there too (`Run::end_join_rail_at`). The second link is cut by that section's plane as before.
+  - `trace::section_feet`: the section's two vertices, per rail of each link. One is the Mate. The other is the first link's crossing rail end, projected onto the one side edge at the vertex between the links' non-shared faces (curve invert + foot). Both are recorded on both runs (`Run::joined_feet`).
+  - In insert:
+    - Each rail end at such a Join takes the vertex at its foot (`Insert::rail_end_vertex`, row PF1955's signature). The rail end's distance from it is recorded under the face's sampled basis where that owes it, else certified once the edges are in (`cover_ends`).
+    - The shared rib runs between the two feet (`Insert::joined_rib`).
+    - The two links' rails meeting at the joined vertex split neither (`Insert::meet_at_join`; before this, a touch knot at the second link's own rail end left a 1.6e-4 tail and two coincident vertices).
+  - No change to any reach, bar or match constant.
+- **Result.**
+  - 708563958131 (and its Mitre, Auto and Swept variants) builds [55,135,89], V 4624.105370840 (pin 4624.105370862, 4.8e-12 relative), Full-clean, under Prove.
+  - Sample gives V 4624.105370833 and Defer 4624.105370833, the same topology, Full-clean.
+  - The moved ends' vertex accuracies are 1.63e-4 to 1.65e-4. The pin's tolerances are 8.0e-5 to 9.9e-5 (it halves the gap); scx records the whole gap.
+- **Test.** `join_across_leaning_side_edge`: `chamfers_join_across_arcs`' plate with its top cut by a plane sloping 0.001 to 0.1 along the arcs, so the vertical side edge is oblique to the section. Four sizes build Full-clean and solid with the plate's faces. Before this slice the first case refused `Rib`.
+- **Cost** (instructions:u, the op alone: run less the load-only run, release, one call per process, one pinned core, server-class host, best of 2):
+
+| code | Prove | Sample | Defer |
+|---|---|---|---|
+| main (base debe994691) | refused `Rib` | not run | not run |
+| branch | 8.52G (390 ms) | 2.96G (140 ms) | 5.05G (292 ms) |
+| pin (release, the same case) | 50.5G (2.0 s) | | |
+
+  The branch's Prove is 0.17x the pin's. A Join not across an oblique side edge does no new work, apart from one scan of the plan's runs per Join end.
+- retries: none. slow-downs: none measured; the added work is per Join end across a sharp side edge (one curve foot search and the scan above). sampled: no new site. The moved ends' gaps are recorded under the face's existing sampled basis (its Owed code) where it has one, else certified by `cover_ends`. solidcore bugs: none. pin-shape: none. forgone: `trace::section_feet` reads the side-edge foot as row PF1955's `turn::side_ends_on_edge` does; whichever lands second folds the two into one function.
