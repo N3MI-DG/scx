@@ -124445,3 +124445,58 @@ before main refused (the PF3963 near-tangent survey cost, already a Q item). (1e
 - retries: none. slow-downs: none (sweeps built before stay within 1% or get cheaper; the added work is a hull test per by-sides run's corner and one pass over the plan). sampled: none. solidcore bugs: `sweep-slice-past-bend-axis-kept` (new, carried, PF4393); `sweep-bend-at-corner-cut-short` updated. pin-shape: none. forgone: the `MitresMeet` case of `a_refused_sweep_started_inside_a_piece_names_the_given_pieces` (the holed bar round an L of lines, now built): the sr3 census has no other closed path whose refusal names a single line.
 - Tests (scx-make `tests/sweep.rs`): `an_unmirrored_section_past_a_bend_round_a_cornered_path_is_cut_by_the_mitre` (new: the tip under `[-1, 2.5]` and `[0.75, 2.5]`, holed 2.5; the D legs 1 under `[-0.4, 1]` and holed 1; the L reversed under `[-0.6, 1.5]` and holed 1.5; every start, Full clean, no warning, at the pin). `a_holed_bar_round_an_l_of_lines_is_mitred` (new, 180 from every start both ways). `an_unmirrored_section_past_a_bend_round_a_path_turning_one_way_is_mitred` now builds the bar `[0.75, 2.5]` to the closed form and the trapezoid taller inside at the pin's figure, both of which it asserted refused. `an_asymmetric_or_holed_section_past_a_bend_round_a_closed_path_is_refused` drops the rectangle case (now built, above); its other three stay refused. No test removed.
 - Ledger: no row. The pin's routes are SolidCraft's (`smlib_sweeps::cornered`, `mitre_cutter`, `corner_mitre_lead`), which have no ledger row; the scx sites are `cornered::swept`, `cornered::bent_runs`, `cornered::meets_cut` and `Section::arc_hulls`.
+
+## PF4372 slice 1 as built (12-15, area-tess-parity-2-1): the pin's structured grid on analytic faces under Sample and Defer
+
+- Cause (found in PF4335): an analytic face's display lattice under Sample/Defer was laid in
+  staggered rows (`curved::lattice`, `place`), so its triangles did not hold the rulings. A
+  pick's nearest point on a cylinder wall r4 h20 at z 10 left z by 2.5e-5 to 2.9e-4 (0 under
+  Prove, whose cylinder is a strip of rulings).
+- Built: `curved::lattice` lays an analytic face's points as the pin's `plan_face` lays them
+  when the face is bounded by its uv box's four sides (only under a display size, unshaped,
+  unasked: Sample and Defer display plans; Prove keeps its strip and rows):
+  - `curved::quad`: the pin's `grid::quad`, the face's one ring split at its box's corners
+    into four sides of its own nodes (`None` past one ring or four corners);
+  - `curved::aligned_lines`: the pin's `grid::aligned_lines`, the iso-lines at the nodes two
+    opposite sides share;
+  - `sampled::Reads::refine`: the pin's `uv::refine`, each span between aligned lines bisected
+    until `uv::divide`'s test holds, within its depth and line caps; with no aligned lines the
+    direction is divided as the pin's `division.lines` (`Reads::divide`), thinned past the
+    pin's 150 000 crossings (`sampled::thin`);
+  - `curved::structured`: the pin's `grid::strip` test (inner lines one way only, the sides
+    across single segments: no interior points) and `grid::interior` / `grid::structured` (an
+    empty direction takes its midpoint; the interior is the cross product of both directions'
+    inner lines).
+  The CDT triangulates the grid (one triangulation path) where the pin fans its cells and zips
+  the sides; on a grid of rows on the rims' own nodes every triangle has a side along a
+  ruling. Faces that are not four-sided (the pin's Coons, patch and trimmed-grid layouts) keep
+  the rows. Every triangle is still held to its proved bound by `refine`, so nothing is owed:
+  only where the points go is read off the surface.
+- Test: scx-tess `display_plan::a_cylinders_wall_keeps_its_rulings_in_every_mode` (cylinder
+  r4 h20 at SolidCraft's display tolerance under Prove, Defer and Sample: every wall triangle
+  has a side along a ruling, and 24 picks round z 10 have their nearest mesh point at z 10
+  within 1e-9). It fails before this slice under Defer and Sample.
+- SolidCraft (fork scx-prototype 9ac37306, its `display_plan` switched to Defer), PF4372's six
+  tests, before -> after: `thread_tests::a_thread_runs_up_to_a_plane_or_a_point`,
+  `placed_thread_up_to_point_off_the_surface_maps_into_the_faces_frame`,
+  `placed_thread_up_to_xyz_object_maps_like_an_array`,
+  `joints::face_tests::a_round_origin_saved_without_an_end_takes_the_end_it_took_before`,
+  `sketch_project::tests::isoparametric_curves_of_a_cylinder` and
+  `intersect_keeps_its_exact_cuts`: all fail -> all pass. Six other `thread_tests` fail at the
+  same lines with and without this slice (a face that does not mesh in an M30x1 blind hole,
+  a removed volume, a validity check, a sub-resolution merge); they are not mesh-pick tests.
+- Cost (display meshing alone, instructions:u best of 3 on one core, net of the read;
+  SolidCraft's display tolerance; Sample, Defer within 0.3% of it):
+
+  | body | before | after | Prove | pin `plan` |
+  |---|---|---|---|---|
+  | washer | 28.7M, 1032 tris | 31.9M, 896 tris | 14.9M, 488 tris | 63.5M, 1344 tris |
+  | hole_round_revolved | 87.4M, 2094 tris | 100.8M, 2512 tris | 47.1M, 1926 tris | 38.9M, 784 tris |
+  | b19_swept_tube_last_wall (NURBS) | 72.0M, 2108 tris | 72.1M, 2108 tris | 96.1M, 432 tris | 93.8M, 2144 tris |
+
+  The washer's two cylinder walls now match the pin's mesh in count (256 and 256 triangles,
+  the inner wall's 63 interior points the pin's), against 436 and 212 before.
+  hole_round_revolved's torus round takes 2048 triangles against the pin's 512 (1640
+  before): its rims are sampled at 65 points where the pin samples 17, and the grid's lines
+  run through the rims' nodes. That edge count comes from the torus's display size
+  (`Rules::display_cap` reads the tube's bend), not from this slice.
