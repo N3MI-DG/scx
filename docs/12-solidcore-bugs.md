@@ -3793,3 +3793,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: as the new pin (rows PF4066, PF4306), 106418.0018140, Full clean.
 - Evidence: research 88, "PF4306 + PF4066 as built".
 - Seen: pin ba1011fe0d; fixed at 1dd23931a8.
+### `divide-cap-starves-the-range-end`
+
+**The pin's display mesh divides a face's direction and an edge depth first up to their caps: past a cap the lines (segments) all lie at the start, and the rest of the face (edge) is one interval.**
+
+- Input: brep-bench sweep/helical-pipe-forty-turns: a disk of radius 1 swept along a helix of radius 10 rising 5 a turn, 20 or 40 turns, display plan at a chord of 2.5e-4 (row PF4324).
+- Truth: the wall is a tube of radius 1 about the helix; any mesh of it whose lines run its whole length is within a few hundredths of a millimetre of it at that lattice (scx after the fix: 0.044 at 20 turns, 0.164 at 40, the volume within that sag over the area).
+- solidcore (22ba5d37ce, `solidcore_tess::plan`, release probe): `mesher::uv::split` stops halving once it holds `MAX_LINES` (8192) lines and keeps the intervals left on its stack whole, so along the helix every line lies in the first half of the wall and the second half is one interval; `mesher::edges::bisect_at` does the same at `MAX_EDGE_NODES` on the seam. Triangles cross half the pipe: `over_tolerance` sag 1.12 at 20 turns, 14.1 at 40 (2 turns: 2.25e-3, under the cap).
+- scx: past a cap the direction (edge) is divided again level by level and the room left goes to failing intervals evenly along it (`scx_tess::sampled::Reads::divide`, the edge's sampled arm in `scx_tess::edge`); scx carried the pin's depth-first division until PF4324.
+- Evidence: research 88, "PF4324 as built (area-ph2-tess-3-1)"; scx-make `helix_tess::a_thinned_sampled_grid_is_capped_and_named`.
+- Seen: pin 22ba5d37ce.

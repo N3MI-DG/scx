@@ -122931,6 +122931,49 @@ no budget spent. Without the change it has no row bound.
 retries: none. slow-downs: none. sampled: none (certified in every mode). pin-shape: none.
 solidcore bugs: none.
 
+## PF4333 as built (12-06, area-sliver-check-2): sampled crossings across a break
+
+**Case.** SolidCraft round 18, T-4812 (engine test `blend_fit::a_sliver_rim_rounded_with_certify_off_meshes_every_face`, Certify off, so `Proofs::Sample`). Its time went from 9.3 s at gate 875 to past 400 s at gate 881. The per-feature check of Fillet3 (`check_edit`, `Scope::Feature`, b 20 faces against base 12) ran to SolidCraft's 300 s cap. This is the PF4073 symptom again.
+
+**Regressing merge.** HP1 (area-hell-perf-1, row PF4258). The probe was Fillet3 (r 2, the eight rim edges) on SolidCraft's captured base, then `check_edit` at Feature, under Sample. At HP1's first parent the check took 0.43 s, clean. At the HP1 merge it was still running after 3.7 min.
+
+**Cause.** HP1's Sample arm of `planes_may_fold` finds the crossings of `κ far = 1` with `Curve::property_zeros_sampled`. That function samples each piece (knot span) on its own. On Fillet3's spline edge (71 spans, run 29.96) the corner lies in one span of its own, [14.2616463, 14.2616663], about 2e-5 long:
+- Inside that span `κ far - 1` is about +2,885, apart from a dip at its middle.
+- On both neighbouring spans it is -0.89.
+- The curve is only tangent-continuous at the span's two knots, so the curvature jumps there.
+
+The sampled search found only the dip's two crossings (14.26165628, 14.26165628). It missed the jump at the last knot, which the certified search reports (cert: those two and 14.26166626). Without that mark, the stretch from the dip to the run's end reads `κ far < 1` at its middle. PF4073's probe in the corner was therefore never made, Sample kept the edge's route, and the net folded as at PF4073, so the check ran for minutes.
+
+**Fix.** `property_zeros_sampled` now also reports a break where `F`, read from inside the two pieces that meet there, has opposite signs. These reads are the guesses at each piece's ends (`Approach::Below` at a piece's high end, `Above` at its low end), so the fix adds no evaluation. Prove and Defer use `property_zeros` and do not change. On Fillet3's edge both knots of the corner span are now marks. The probe between them stands on a stretch of 2e-5, under the least piece (4.6e-4), where `φ ≤ -1`, so the centre route is taken, as under Prove.
+
+Beyond the pin: the pin's `CurvePropertyGs::local_solve_branch_with_note` (curve/curve/p3.rs, "Process discontinuity points when appropriate") reads span ends with continuity below G1 only for its angle and plane properties, not for radius of curvature. It reaches a valid Fillet3 by another route: it traces every constant-radius round on the supports' offsets, which is scx's centre route.
+
+The certified search, `property_zeros`, reports a jump at a break only where an enclosure there happens to hold zero. It reported one of this corner's two knots, and neither knot of the test's quadratic corner. Under Prove the fold decision does not depend on it (`pieces_hold` decides first), but other callers of `property_zeros` may miss such crossings. This is filed as a row (below).
+
+**Costs.** Fillet3 on the 881 base, release build, op-only `instructions:u` (the run with Fillet3 and no check, less the load-only run), best of 3, one core. Check wall times are single runs.
+
+| mode | op main 9787d6a | op tip | check main | check tip |
+|---|---|---|---|---|
+| Sample | 13.17G | 12.85G | over 240 s (stopped) | 0.49 s, clean |
+| Prove | 54.19G | 54.18G | 0.88 s, clean | 0.73 s, clean |
+| Defer | not counted | not counted | 0.52 s, clean | 0.57 s, clean |
+| pin 22ba5d37ce (the 817 cut read from STEP, release probe) | 68.57G | | `check(All)` 0.069 s, valid | |
+
+The Sample op is 2.4% cheaper on the tip: the centre route's run costs less than the edge route's hairpin net.
+
+HP1's F21 gain stands: the fix adds no evaluation, only a comparison per break.
+
+**Tests.**
+- New `scx-curve` `property_truth::a_curvature_that_jumps_at_a_knot_crosses_there_when_sampled`: a quadratic spline turning its corner within one span 1e-3 long. The sampled crossings of Radius(1) are the span's two knots. Before the fix it found none.
+- New `scx-blend` `trace::tests::a_corner_within_one_span_shorter_than_the_least_piece_stretches_the_planes`: PF4073's test pattern with the corner inside one quadratic span. At e 1e-4 the centre route is taken; at 1e-2 the edge route is kept. It fails without the fix: the edge route is kept at 1e-4.
+- No test removed.
+
+- retries: none.
+- slow-downs: none. There is one float compare per break, and no new evaluation.
+- sampled: the fix changes the Sample arm of `SampledTrace` (199) at `planes_may_fold`, through `property_zeros_sampled`. Arms: prove+sample, unchanged. Proof owed: as before, the certified crossings.
+- solidcore bugs: none. The pin builds Fillet3 valid.
+- pin-shape: none.
+- forgone: none.
 ## PF4093 as built (12-06, wave-ball-1): a NURBS face's zone read where the ball touches it (pin #31740)
 
 **Pin.** #31740 (solidcraft #23594): `ball_zone` reads the zone at the edge's points
@@ -123149,3 +123192,56 @@ before do no added work beyond the line test they already ran. The case's corpus
 (it refuses before v16 is reached).
 
 retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF4324 as built (12-15, area-ph2-tess-3-1): a thinned sampled wall is capped and named, never refused
+
+- The case: brep-bench sweep/helical-pipe-forty-turns (a disk of radius 1 swept along a helix of
+  radius 10 rising 5 a turn) in `display_plan` under `Proofs::Defer` and `Proofs::Sample` at a
+  chord of 2.5e-4. On main, 2 turns: 14.3 s, 1.7 GB, the wall refused (`Refinement`) after 33
+  rounds and 1.0M points, end caps only; 40 turns: past 12 GB.
+- Ported, the pin's display route: `mesher::division::Division::thin` (`scx_tess::sampled::thin`
+  now returns `RefineCap::GridThinned{asked,kept}`, the pin's `Cap::GridThinned`) and
+  `mesher::sag::refine` with `MAX_REFINE` (20 000): a thinned face's refinement
+  (`scx_tess::curved::refine` under a `Capping`) adds at most that many points in at most
+  `ROUNDS`, then keeps its triangulation, its chords along an edge still split apart for the
+  crack check. Its failing triangles are read once more for the sag shown (the pin's
+  `sag::worst`), which is its `chord_bound`. The face is named in `PlanStats::over_chord`
+  (`OverChord{face, sag, within, caps}`, the pin's `over_tolerance`) and the plan carries
+  `over_chord_basis` / `over_chord_owe()`.
+- Bound site: `Owed::ThinnedGrid` (227, "thinned_grid", bound(rerun), pin method
+  `solidcore_tess::mesher::sag::refine`), forked in `Grid::refine_cap`, its Sample arm
+  `scx_tess::sampled::capped`. The Prove arm sets no cap (`display_mesh` and every proved plan:
+  unchanged). Twin: scx-make `helix_tess::a_thinned_sampled_grid_is_capped_and_named`.
+- Deviation from the pin, ruled 12-15 by the coordinator: the pin's depth-first
+  `mesher::uv::split` (at `MAX_LINES`) and `mesher::edges::bisect_at` (at `MAX_EDGE_NODES`) give
+  all the cap's lines (segments) to the start of the range and keep the rest whole. On the pipe
+  from about 20 turns, half the wall has no line along it and the seam's end is a few long
+  segments: the pin draws triangles across half the pipe (sag 1.12 at 20 turns, 14.1 at 40), and
+  scx with the same division refused with `Crack` (a seam segment only under triangles folded
+  across the wall). Past a cap scx now divides level by level, the room left spread evenly over
+  the failing intervals (`Reads::levels`, the edge arm's `levels`); below the caps nothing
+  changes. docs/12 `divide-cap-starves-the-range-end`.
+- Measured (main box, P-core, release, instructions:u summed over both core types; the scx probe's
+  body build alone is 0.10G at 2 turns, 0.29G at 40; the pin's figures are the whole process with
+  its sweep, its plan time apart):
+
+  | case | scx Sample | scx Defer | pin `plan` |
+  |---|---|---|---|
+  | 2 turns | 11.2G, 2.1 s, 327 MB, 337 474 tris, wall sag 7.0e-3 | 10.9G, 1.4 s, 326 MB | 27.6G (plan 1.4 s), 127 MB, 350 362 tris, sag 2.25e-3 |
+  | 40 turns | 18.1G, 2.0 s, 343 MB, 369 456 tris, wall sag 0.164 | 17.3G, 2.7 s, 343 MB | 123.4G (plan 5.9 s), 310 MB, 346 488 tris, sag 14.1 |
+
+  Lines as the pin's: 2 turns asks 249 by 1025 lines and keeps 190 by 785 (the pin 1025 by 249
+  and 785 by 190, its directions swapped); 40 turns asks 249 by 8192 and keeps 67 by 2221 (the
+  pin 8193 by 249, 2221 by 67). 5 and 10 turns: 1.6 s and 1.8 s, sag 6.0e-3 and 1.1e-2 (the pin
+  4.3e-3, 7.3e-3); 20 turns: 0.044 (the pin 1.12).
+- Tests: scx-make `helix_tess::a_thinned_sampled_grid_is_capped_and_named` (40 turns, Defer and
+  Sample: whole, under 400 000 points, the wall named with both caps and its sag, the owed
+  site, every edge chord under 0.5, the volume within the sag over the area; 7 s in the test
+  profile); scx-tess `sampled::tests::divide_past_its_cap_spreads_its_lines_over_the_range`,
+  `wire::a_sampled_curve_past_its_segment_cap_is_spread_along_it`, and
+  `sampled::tests::thin_keeps_the_ends_and_the_cap` (now the cap returned).
+- Ledger: `mesher::division::Division::{new, lines, coarser}` replaced, `Division::thin`
+  ported (`scx_tess::sampled::thin`); `mesher::sag::refine` note extended.
+- For SolidCraft (swap-time): show a warning per `PlanStats::over_chord` entry, "face N drawn
+  past the chord: sag S (lattice thinned to K, refinement capped)", and `over_chord_owe()` as the
+  plan's owed mark, as the pin's `over_tolerance` was shown.

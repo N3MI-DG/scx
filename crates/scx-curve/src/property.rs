@@ -860,14 +860,13 @@ impl Search<'_> {
         }
     }
 
-    /// [`Curve::property_zeros_sampled`] on the piece `[a, b]`, into `out`.
-    fn sampled_piece(&self, a: f64, b: f64, out: &mut Vec<f64>) {
+    /// [`Curve::property_zeros_sampled`] on the piece `[a, b]`, into `out`; answers `F` read
+    /// from inside the piece at `a` and at `b` (`None` for an empty piece).
+    fn sampled_piece(&self, a: f64, b: f64, out: &mut Vec<f64>) -> Option<[f64; 2]> {
         let at = |s: f64| a + (b - a) * s;
         // the pin's guesses, in its order (`ivl.evaluate(0.5, 0, 1, 0.25, 0.75)`)
         let guesses = [at(0.5), a, b, at(0.25), at(0.75)];
-        let Some(piece) = Extent1d::new(a, b) else {
-            return;
-        };
+        let piece = Extent1d::new(a, b)?;
         let solve = LocalSolve1d {
             domain: ParamDomain::Bounded(piece),
             desired_accuracy: EFF_ZERO_SQ,
@@ -877,6 +876,8 @@ impl Search<'_> {
         // a sign change between neighbouring guesses: its crossing, halved to the floats
         let mut sorted = guesses.map(|t| (t, self.at(t, a, b)));
         sorted.sort_by(|x, y| x.0.total_cmp(&y.0));
+        // `F` read from inside the piece at its two ends (the guesses at `a` and `b`)
+        let ends = [sorted[0].1, sorted[4].1];
         let mut bracketed: Vec<[f64; 2]> = Vec::new();
         for w in sorted.windows(2) {
             let &[(lo, flo), (hi, fhi)] = w else {
@@ -909,13 +910,14 @@ impl Search<'_> {
         // the pin's Range solution: three guesses on zeros, the piece within the tolerance
         if serendipities >= 3 {
             out.extend([a, b]);
-            return;
+            return Some(ends);
         }
         out.extend(
             found
                 .into_iter()
                 .filter(|t| !bracketed.iter().any(|[lo, hi]| lo <= t && t <= hi)),
         );
+        Some(ends)
     }
 
     /// The one sign change of `F` in `[lo, hi]` (`F(lo)` of sign `up`'s opposite), halved to
@@ -977,7 +979,10 @@ impl Curve {
     /// order; three guesses that are themselves zeros make the whole piece a stretch within
     /// the tolerance (the pin's Range solution), given as its two ends. Beyond the pin, a sign
     /// change of `F` between two of the guesses is halved to adjacent floats as the certified
-    /// search's crossings are, so that a crossing Newton walks past is not missed. Every
+    /// search's crossings are, so that a crossing Newton walks past is not missed; and a sign
+    /// change of `F` across a break, read from inside the two pieces that meet there, is a
+    /// zero at the break (row PF4333; the pin reads breaks only for its angle and plane
+    /// properties). Every
     /// answer is a sample: not proved, and a zero between two guesses of one sign may be
     /// missed. In increasing order, each kept once.
     ///
@@ -1004,10 +1009,26 @@ impl Curve {
             tol,
         };
         let mut out = Vec::new();
+        // `F` read from inside the piece before at its high end
+        let mut before: Option<f64> = None;
         for w in cuts.windows(2) {
             let [a, b] = *w else { continue };
             charge(budget, stop)?;
-            s.sampled_piece(a, b, &mut out);
+            let ends = s.sampled_piece(a, b, &mut out);
+            // row PF4333: `F` changing sign across the break between two pieces (a curvature
+            // that jumps at a knot where the curve is only tangent-continuous) crosses zero
+            // at the break; the guesses of either piece read only their own side, so the
+            // break is compared from both (no further evaluation). The certified search
+            // ([`Curve::property_zeros`]) reports such a break only where an enclosure there
+            // happens to hold zero (T-4812's Fillet3 edge: one of its two)
+            if let (Some(lo), Some([hi, _])) = (before, ends)
+                && lo != 0.0
+                && hi != 0.0
+                && (lo > 0.0) != (hi > 0.0)
+            {
+                out.push(a);
+            }
+            before = ends.map(|[_, high]| high);
         }
         out.sort_by(f64::total_cmp);
         // one zero reached from several guesses, or from both sides of a break: kept once

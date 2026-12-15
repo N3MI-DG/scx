@@ -750,3 +750,28 @@ fn sampled_crossings_hold_off_the_guesses_and_three_on_zeros_are_a_stretch() {
     );
     assert!(sampled(&l, ext(-2.0, 2.0), Property::Radius(1.0), 1e-12).is_empty());
 }
+
+/// Row PF4333: a quadratic spline straight along x, turning its corner within one span `e`
+/// long, then straight along y: its curvature jumps at the corner span's two knots, from 0
+/// to about `1 / e` and back. `κ r` passes 1 at those knots, where no piece changes sign
+/// inside itself; the sampled crossings are the two knots, read from both sides of each
+/// break (the certified search, whose enclosures there hold no zero, reports neither).
+#[test]
+fn a_curvature_that_jumps_at_a_knot_crosses_there_when_sampled() {
+    let e = 1e-3;
+    let n = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 10.0, 10.0 + e, 20.0, 20.0, 20.0]).unwrap(),
+        vec![
+            [-10.0, 0.0, 0.0],
+            [-e, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, e, 0.0],
+            [0.0, 10.0, 0.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let c = Curve::Nurbs(Arc::new(n));
+    let got = sampled(&c, ext(0.0, 20.0), Property::Radius(1.0), 1e-9);
+    assert_eq!(got, vec![10.0, 10.0 + e]);
+}

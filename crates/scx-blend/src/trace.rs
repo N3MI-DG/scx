@@ -10001,6 +10001,55 @@ mod tests {
         assert_eq!(stretches(1e-2), (false, false));
     }
 
+    /// Row `PF4333`: as `PF4073`'s corner, but turned within one span of a quadratic spline,
+    /// straight on either side of it: the curvature jumps from 0 to about `1 / e` at the
+    /// corner span's first knot and back at its last, so `κ far` changes sign only across
+    /// those breaks, never inside a piece. The run traced sampled finds the crossings at the
+    /// breaks, and with `e` 1e-4, under the least piece, the centre route is taken; with `e`
+    /// 1e-2 the edge's own route stands. Before PF4333 the
+    /// sampled crossings missed both knots, no probe stood in the corner, and the edge's route
+    /// was kept at 1e-4 (T-4812's Fillet3 under Sample: a hairpin in the net, and the feature
+    /// check ran for minutes).
+    #[test]
+    fn a_corner_within_one_span_shorter_than_the_least_piece_stretches_the_planes() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut stretches = |e: f64| {
+            let end = 20.0 + e;
+            let knots = vec![0.0, 0.0, 0.0, 10.0, 10.0 + e, end, end, end];
+            let points = vec![
+                [-10.0, 0.0, 0.0],
+                [-e, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, e, 0.0],
+                [0.0, 10.0, 0.0],
+            ];
+            let knots = KnotVector::new(2, knots).unwrap();
+            let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+            let run = [0.0, end];
+            // outside the corner: away from its inside, which lies toward -x, +y
+            let out = Vec3::new(1.0, -1.0, 0.0) * (1.0 / 2.0_f64.sqrt());
+            let pt = |t: f64, _: &mut Budget| Ok(Some(c.point(t) + out));
+            let at = |_: [f64; 2], _: f64, _: &mut Budget| Ok(None);
+            planes_may_fold(
+                &c,
+                (run, false),
+                [1.0, 1.0],
+                (run, 10.0 + 0.5 * e),
+                pt,
+                at,
+                false,
+                None,
+                1e-9,
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
+        };
+        assert_eq!(stretches(1e-4), (true, false));
+        assert_eq!(stretches(1e-2), (false, false));
+    }
+
     /// Row `PF2688`: a least piece with no station proved (`pieces_hold`'s `Unsolved`) takes
     /// the centre route only where it lies within the link. The ellipse 2 by 1 with the centre
     /// 5 off (its planes turn back all along and never fold) and no station past t 1.2: with
