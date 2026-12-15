@@ -1445,8 +1445,23 @@ fn traced_or_marched(
 ) -> Result<Retried<Mitre>, CornerError> {
     match traced_mitre(n, reach, res, budget, stop) {
         Err(CornerError::Trace(cause)) => {
-            let marched =
-                marched_mitre(n, reach, res, budget, stop)?.ok_or(CornerError::Trace(cause))?;
+            // the decision site MitreTwoPointTrace (row PF4352): under Proofs::Sample the rib
+            // is traced between the side point and the crossing as the pin's two-point
+            // intersection traces it (`sampled::two_point_mitre`), the site's basis recorded on
+            // the rib; under Prove and Defer the march (`marched_mitre`) as before
+            let marched = n
+                .proofs
+                .fork_decision(
+                    DecisionSite::MitreTwoPointTrace,
+                    &mut (&mut *budget, stop),
+                    n,
+                    |run, n| Ok(marched_mitre(n, reach, res, run.0, run.1)),
+                    |run, lic, n| sampled::two_point_mitre(lic, n, reach, res, run.0, run.1),
+                )
+                .unwrap_or_else(|never: core::convert::Infallible| match never {})
+                // the arm wrote the site's basis on the rib
+                .settle_with(|_| ())?;
+            let marched = marched.ok_or(CornerError::Trace(cause))?;
             Ok(Retried {
                 value: marched,
                 retried: Some(Owed::ScxRetry),
@@ -1696,6 +1711,39 @@ pub(crate) fn crossing(
     Ok((p, gap))
 }
 
+/// The ends of a net mitre's rib ([`marched_mitre`], [`sampled::two_point_mitre`]): the side
+/// point and the shared rails' crossing nearest it, where the rounds touch on the shared
+/// support, each with its feet on the two nets. `None` where the rails do not cross within
+/// `reach` or a foot is undecided.
+fn mitre_ends(
+    n: &Nets<'_>,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point3, MitreEnds)>, CornerError> {
+    let [[a0, _], [b0, _]] = n.rails;
+    let (c, gap) = crossing(a0, b0, n.x, budget, stop)?;
+    if !(gap <= reach) {
+        return Ok(None);
+    }
+    let origin = Point2::new(0.0, 0.0);
+    let mut ends = [(n.x, [origin; 2]), (c, [origin; 2])];
+    for (q, uv) in &mut ends {
+        for (slot, (s, d)) in uv.iter_mut().zip(n.s.into_iter().zip(n.d)) {
+            // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
+            let Some(i) = crate::foot::on_surface(s.invert(*q, None, Some(&d), budget, stop))?
+            else {
+                return Ok(None);
+            };
+            *slot = i.into_foot().at;
+        }
+    }
+    Ok(Some((c, ends)))
+}
+
+/// A mitre rib's two ends, each a point and its feet on the two nets.
+type MitreEnds = [(Point3, [Point2; 2]); 2];
+
 /// [`net_mitre`]'s rib where the intersector declines: the pin's march of the two surfaces
 /// (`srf_srf_intersection`, [`crate::rib_march`]) from the side point to the shared rails'
 /// crossing, sampled and owed its certificate ([`Owed::RibTrace`], the pin's
@@ -1710,24 +1758,9 @@ fn marched_mitre(
     stop: &Stop,
 ) -> Result<Option<Mitre>, CornerError> {
     let [[a0, a1], [b0, b1]] = n.rails;
-    let (c, gap) = crossing(a0, b0, n.x, budget, stop)?;
-    if !(gap <= reach) {
+    let Some((c, ends)) = mitre_ends(n, reach, budget, stop)? else {
         return Ok(None);
-    }
-    let origin = Point2::new(0.0, 0.0);
-    // from the side point to the crossing, where the rounds touch on the shared support (a
-    // tangent end, which the march closes on by a chord)
-    let mut ends = [(n.x, [origin; 2]), (c, [origin; 2])];
-    for (q, uv) in &mut ends {
-        for (slot, (s, d)) in uv.iter_mut().zip(n.s.into_iter().zip(n.d)) {
-            // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
-            let Some(i) = crate::foot::on_surface(s.invert(*q, None, Some(&d), budget, stop))?
-            else {
-                return Ok(None);
-            };
-            *slot = i.into_foot().at;
-        }
-    }
+    };
     let tol = res.approx().mm();
     let m = match crate::rib_march::between(
         n.s[0],

@@ -589,7 +589,7 @@ enum Corr {
 }
 
 /// `x` of the 4 x 4 system `[m | r]`, by Gaussian elimination with partial pivoting.
-pub(super) fn solve4(mut m: [[f64; 5]; 4]) -> Option<[f64; 4]> {
+pub(crate) fn solve4(mut m: [[f64; 5]; 4]) -> Option<[f64; 4]> {
     for c in 0..4 {
         let (pr, _) = m
             .iter()
