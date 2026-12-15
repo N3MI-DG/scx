@@ -124977,3 +124977,55 @@ pin. Declared slow-down; an exact up-front test for a cusp round that keeps noth
 `keeps_nothing` reads a knife chamfer's limit) would restore main's cost.
 
 sampled: none. solidcore bugs: none (the pin is right). retries: none.
+
+## PF4310 lever (b) as built (12-15, area-ph2-tess-4-1): a sampled side read at its middle alone
+
+A bound site, `Owed::SampledSideMiddle` (224, `bound(rerun)`, doc `cert/owed/SampledSideMiddle.md`).
+A sampled grid's inner sides were read at their quarters and middle (`sampled::SIDE_AT`, PF2912:
+the quarters see sag gathered toward one end). The pin reads a side at its middle alone
+(`mesher::sag::refine`'s `sag_of`, and `mesher::cdt::refine_sag`'s side check on the display
+path). Now `Grid::side_reads` forks on the site: under `Proofs::Defer` and `Proofs::Sample` the
+Sample arm (`sampled::side_middle`) reads the middle alone (`sampled::MIDDLE`); the Prove arm
+keeps the quarters, which `display_mesh` (a sampled grid under Prove) still reads. `sag_read`
+and `side_sag` take where to read. The plan's mark is `PlanStats::side_middle_basis`
+(`side_middle_owe`), set where a sampled grid took the Sample arm. The 15/16 share the points
+read see on a second-order form (`sampled::SEEN`) is the middles' figure and stands.
+
+Main box, core 5, release, instructions:u (cpu_core), best of 3, display spec
+(`MeshTolerance::display_of(extent)`). Every mesh hash (positions, triangles, normals by bits) is
+the same before and after on all four bodies in every mode: on these, the quarters never
+decided a triangle. Op = mode minus load, both from the same build.
+
+| body | mode | before (main 305a1b28) | after | tris | pin op |
+|---|---|---|---|---|---|
+| rounds_close_to_a_corner | Defer | 19.42M | 17.97M | 584 | 1.42M (624 tris) |
+| rounds_close_to_a_corner | Sample | 19.67M | 18.34M | 584 | |
+| round_closed_at_its_last_row | Defer | 10.15M | 9.31M | 298 | 0.73M (308 tris) |
+| round_closed_at_its_last_row | Sample | 10.14M | 9.19M | 298 | |
+| round_closed_at_both_ends | Defer | 11.57M | 11.72M | 282 | not given |
+| round_closed_at_both_ends | Sample | 11.76M | 11.88M | 282 | |
+| flange (PF914) | Defer | 29.08G | 29.02G | 15,654 | see PF914 |
+| flange (PF914) | Sample | 29.09G | 29.02G | 15,654 | |
+
+The load runs of one record differ by up to 1.2M between the two builds (both ends: 7.45M base,
+6.23M head), so the small bodies' op figures carry about that much noise; the raw mode counts all
+fall (both ends Defer 19.02M -> 17.95M). Prove is unchanged (corner 64.40M -> 64.44M raw). The
+pin figures are the tess-aniso2 slice 2 ones on the same bodies and spec; sampled scx stays about
+13x the pin on the corner.
+
+Measured before the rebase onto the analytic Sample path (PF4372, PF4407); on the main rebased
+onto, every one of these meshes has the same hash as on 305a1b28. The analytic faces' sampled
+reading (`curved::sampled_bound`, PF4407) still reads the quarters (`sampled::SIDE_AT`): taking
+the middle alone there too is the same lever on that path, left for a row of its own.
+
+- retries: none. slow-downs: none (fewer reads; no case costs more beyond the load noise above).
+- sampled: `scx-tess/src/grid.rs` `Grid::side_reads`, Owed::SampledSideMiddle, prove+sample
+  (Prove arm: the quarters; no proof of the chord over the triangle in either arm, that is
+  SampledDisplayMesh's); cases: every NURBS or procedural face of a display plan under Defer or
+  Sample. solidcore bugs: none. pin-shape: none.
+- Tests: `scx-tess::display_plan::a_sampled_plans_sides_are_read_at_their_middles` (new, the
+  site's Twin: the mark under Defer and Sample, none under Prove and in `display_mesh`, each
+  sampled face's measured sag within the chord, nodes on their forms). The pin's sag tests
+  (`refine_sag_evaluates_each_interior_edge_once`) are covered by
+  `sampled::tests::a_side_is_read_once_for_both_its_triangles`.
+- Ledger: `mesher::sag::refine` note.
