@@ -1,5 +1,4 @@
 offsets/thicken-3806004931e8 PF4399 (SD436): thicken out 0.1 takes 8.7 s in release at 3fb7789d, 61 ms when captured (c9b77dc407)
 offsets/thicken-18261fafe24c PF4399 (SD436): thicken in 0.1 takes 8.1 s in release at 3fb7789d, 58 ms when captured (c9b77dc407)
 offsets/shell-92dd7dc04e5f PF4399 (SD436): shell -12 takes 4.5 s in release at 3fb7789d, 530 ms when captured (c9b77dc407)
-offsets/shell-3da9c6cda540 PF4520: refused WallTooThin when captured; builds the void the pin builds (volume 13610.976, 2 shells) since PF4466; waits for a re-capture
 blends/blend_with-edc6f5e1f6cf PF4400: refused trace_too_tight when captured; builds at 3fb7789d, where SolidCraft's test expects the refusal

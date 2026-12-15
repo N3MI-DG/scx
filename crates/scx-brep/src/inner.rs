@@ -35,6 +35,32 @@ const SCANS_ACROSS: [f64; 9] = [
     0.968_377,
 ];
 
+/// The pin's interior line samples (`face::p2::interior_line_samples`, the lines of
+/// `CalculateAnInternalPoint`): 20 lines at `j / 21` of the box, `j = 0..20`, along then
+/// across, for [`FaceRecord::line_uvs`].
+const LINES: [f64; 20] = [
+    0.0 / 21.0,
+    1.0 / 21.0,
+    2.0 / 21.0,
+    3.0 / 21.0,
+    4.0 / 21.0,
+    5.0 / 21.0,
+    6.0 / 21.0,
+    7.0 / 21.0,
+    8.0 / 21.0,
+    9.0 / 21.0,
+    10.0 / 21.0,
+    11.0 / 21.0,
+    12.0 / 21.0,
+    13.0 / 21.0,
+    14.0 / 21.0,
+    15.0 / 21.0,
+    16.0 / 21.0,
+    17.0 / 21.0,
+    18.0 / 21.0,
+    19.0 / 21.0,
+];
+
 /// The samples per use [`FaceRecord::inner_uv`] tries, in order: a region narrower than its
 /// loops' chords' sag at the first (a ring 0.01 wide between circles of radius 4, whose
 /// 16-chord polygons cross) is found at a finer one (research 75, BO29). Each finer try runs
@@ -68,6 +94,30 @@ impl FaceRecord {
             .map(|n| {
                 let mut uvs = Vec::new();
                 scan_each(self, n, &SCANS_ACROSS, |uv| {
+                    uvs.push(uv);
+                    false
+                });
+                uvs
+            })
+            .find(|uvs| !uvs.is_empty())
+            .unwrap_or_default()
+    }
+}
+
+impl FaceRecord {
+    /// Points inside the record's region, the middle of every run of each of [`LINES`] (along,
+    /// then across) that [`FaceRecord::contains_uv`] proves inside, in order along each line,
+    /// at the first sampling density that finds any (the pin's `interior_line_samples` at
+    /// `0.5`, which the pin's room test samples a planar face's trim by,
+    /// `wall_room::sample_planar_trim`). A narrow region the uv grid of a caller misses, as a
+    /// frame thinner than the grid's spacing, has a run on most lines.
+    #[must_use]
+    pub fn line_uvs(&self) -> Vec<Point2> {
+        DENSITIES
+            .into_iter()
+            .map(|n| {
+                let mut uvs = Vec::new();
+                scan_runs(self, n, &LINES, Runs::Every, |uv| {
                     uvs.push(uv);
                     false
                 });
@@ -117,10 +167,25 @@ fn ring_of(lp: &LoopRecord, samples: usize) -> Vec<Point2> {
 /// Gives `take` points inside `face`'s region with its loops sampled `samples` times per
 /// use, until it returns true: on each line of `scans` (along, then across), the middle of
 /// the widest run the face's own test proves inside.
-fn scan_each(
+fn scan_each(face: &FaceRecord, samples: usize, scans: &[f64], take: impl FnMut(Point2) -> bool) {
+    scan_runs(face, samples, scans, Runs::Widest, take);
+}
+
+/// Which runs of a scan line [`scan_runs`] gives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Runs {
+    /// The widest one the face's test proves inside.
+    Widest,
+    /// Every one it proves inside, in order along the line.
+    Every,
+}
+
+/// [`scan_each`], giving the middle of the runs `runs` names on each line.
+fn scan_runs(
     face: &FaceRecord,
     samples: usize,
     scans: &[f64],
+    runs: Runs,
     mut take: impl FnMut(Point2) -> bool,
 ) {
     let rings: Vec<Vec<Point2>> = face.loops.iter().map(|lp| ring_of(lp, samples)).collect();
@@ -158,14 +223,16 @@ fn scan_each(
                 }
             }
             hits.sort_by(f64::total_cmp);
-            let mut runs: Vec<(f64, f64)> = hits
+            let mut order: Vec<(f64, f64)> = hits
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .map(|&[s, e]| (s, e))
                 .collect();
-            runs.sort_by(|p, q| (q.1 - q.0).total_cmp(&(p.1 - p.0)));
-            for (s, e) in runs {
+            if runs == Runs::Widest {
+                order.sort_by(|p, q| (q.1 - q.0).total_cmp(&(p.1 - p.0)));
+            }
+            for (s, e) in order {
                 let mid = 0.5 * (s + e);
                 let uv = if across {
                     Point2::new(at, mid)
@@ -176,7 +243,9 @@ fn scan_each(
                     if take(uv) {
                         return;
                     }
-                    break;
+                    if runs == Runs::Widest {
+                        break;
+                    }
                 }
             }
         }

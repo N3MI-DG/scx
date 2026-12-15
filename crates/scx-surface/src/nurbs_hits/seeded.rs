@@ -36,11 +36,12 @@
 //!
 //! [`Owed::CurveSurfaceSeeds`]: scx_num::cert::Owed::CurveSurfaceSeeds
 
+use core::f64::consts::TAU;
 use std::sync::Arc;
 
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::Budget;
-use scx_num::cert::Licence;
+use scx_num::cert::{Licence, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -292,13 +293,17 @@ impl Local<'_> {
 
 impl Search<'_> {
     /// Every place the curve meets the surface, by the pin's seeds and Newton (module docs),
-    /// under the arm's licence; `None` where a root lies on a side line of the extent away
-    /// from the curve's ends, a call the certified search answers.
+    /// under the arm's licence, with whether stretches of the curve's drop are among them
+    /// (`Owed::CoincidentRange`, as [`Self::stretches`] owes); `None` where a run of roots on
+    /// a side line of the extent, away from the curve's ends, is explained neither by a
+    /// stretch along the side nor by the curve's drop, a call the certified search answers.
+    /// The drop's meetings are asked under `proofs`.
     pub(super) fn seeded(
         &self,
         licence: &Licence<'_>,
+        proofs: Proofs,
         budget: &mut Budget,
-    ) -> Result<Option<Vec<CurveSurfaceHit>>, Halt> {
+    ) -> Result<Option<(Vec<CurveSurfaceHit>, bool)>, Halt> {
         let mut roots = Vec::new();
         for job in &self.jobs {
             let Some(patch_box) = self
@@ -358,22 +363,49 @@ impl Search<'_> {
             along.extend(self.along_side(licence, axis, at, budget)?);
         }
         // The roots a stretch along a side holds are that stretch.
+        self.outside(&mut roots, &along);
+        let (mut hits, dropped) = if let Some(hits) = self.read_roots(roots.clone(), budget)? {
+            (hits, false)
+        } else {
+            // A run of roots on a side line that no stretch along the side explains. The pin's
+            // combining (`global_curve_intersect_combine_solutions`) reads a run of touching
+            // roots at a coincident point as a coincidence, and replaces the solutions by the
+            // curve's drop onto the surface (`drop_and_trim_curve`), keeping the other roots:
+            // a profile circle along a spindle torus's seam meridian between its apexes (row
+            // PF4388). The drop is [`Self::stretches`].
+            let drop = self.stretches(proofs, budget)?;
+            if drop.is_empty() {
+                return Ok(None);
+            }
+            self.outside(&mut roots, &drop);
+            let Some(hits) = self.read_roots(roots, budget)? else {
+                return Ok(None);
+            };
+            along.extend(drop);
+            (hits, true)
+        };
+        hits.extend(along.into_iter().map(|t| CurveSurfaceHit::Overlap { t }));
+        hits.sort_by(order);
+        dedup(&mut hits, self.tol);
+        Ok(Some((hits, dropped)))
+    }
+
+    /// `roots` without those a stretch of `stretches` holds: inside it (on a closed curve,
+    /// also a turn on, as [`Self::stretches`] joins one across the start), or within `tol` of
+    /// one of its ends.
+    fn outside(&self, roots: &mut Vec<Root>, stretches: &[Extent1d]) {
         roots.retain(|r| {
             let p = self.c.point(r.t);
-            !along.iter().any(|t: &Extent1d| {
-                (t.min() <= r.t && r.t <= t.max())
+            let turns: &[f64] = if self.closed { &[0.0, TAU] } else { &[0.0] };
+            !stretches.iter().any(|t: &Extent1d| {
+                turns
+                    .iter()
+                    .any(|k| t.min() <= r.t + k && r.t + k <= t.max())
                     || [t.min(), t.max()]
                         .into_iter()
                         .any(|e| (self.c.point(e) - p).length() <= self.tol)
             })
         });
-        let Some(mut hits) = self.read_roots(roots, budget)? else {
-            return Ok(None);
-        };
-        hits.extend(along.into_iter().map(|t| CurveSurfaceHit::Overlap { t }));
-        hits.sort_by(order);
-        dedup(&mut hits, self.tol);
-        Ok(Some(hits))
     }
 
     /// Whether `t` is at an end of an open curve's range (within the touch).
@@ -829,14 +861,18 @@ fn solve_pd(h: [[f64; 3]; 3]) -> Option<impl Fn([f64; 3]) -> [f64; 3]> {
 #[cfg(test)]
 mod tests {
     use core::convert::Infallible;
+    use core::f64::consts::TAU;
+    use std::sync::Arc;
 
-    use scx_curve::Curve;
+    use scx_curve::{Circle, Curve};
     use scx_num::budget::{Budget, Stop};
     use scx_num::cert::{DecisionSite, Proofs};
     use scx_num::extent1d::Extent1d;
     use scx_num::extent2d::Extent2d;
     use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Length, Resolution};
+    use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
 
@@ -844,6 +880,7 @@ mod tests {
         Contact, CurveSurfaceHit, intersect_curve_ranged, intersect_curve_ranged_seeded,
     };
     use crate::surface::Surface;
+    use crate::{SpindlePart, TorusPart};
 
     /// A wavy bicubic sheet over `[0, 8]^2`, `z = 0.6 sin(x) cos(0.7 y)` at its control
     /// points, 8 spans each way.
@@ -884,13 +921,14 @@ mod tests {
         (Curve::from(NurbsCurve::new(k, points, None).unwrap()), ce)
     }
 
-    /// The seeded meetings of `c` with `s` (both arms' licences from forks under Sample).
-    fn seeded(
+    /// The seeded meetings of `c` with `s` (both arms' licences from forks under Sample), and
+    /// whether ranges of the curve's drop are among them.
+    fn seeded_ranged(
         (c, ce): &(Curve, Extent1d),
         s: &Surface,
         se: &Extent2d,
         res: Resolution,
-    ) -> Vec<CurveSurfaceHit> {
+    ) -> (Vec<CurveSurfaceHit>, bool) {
         let stop = Stop::new();
         let mut budget = Budget::unlimited();
         let d = Proofs::Sample.fork_decision(
@@ -917,9 +955,65 @@ mod tests {
             },
         );
         let d = d.unwrap_or_else(|e| match e {});
-        let (hits, ranged) = d.settle_with(|_| {});
+        d.settle_with(|_| {})
+    }
+
+    /// The seeded meetings of `c` with `s` ([`seeded_ranged`]), none of them a drop's range.
+    fn seeded(
+        c: &(Curve, Extent1d),
+        s: &Surface,
+        se: &Extent2d,
+        res: Resolution,
+    ) -> Vec<CurveSurfaceHit> {
+        let (hits, ranged) = seeded_ranged(c, s, se, res);
         assert!(!ranged, "{hits:?}");
         hits
+    }
+
+    /// Row PF4388: a stadium's profile circle (radius 2.5) where its swept arc (radius 2) ends
+    /// lies along the lemon of the spindle torus that arc sweeps, on the lemon's seam meridian
+    /// from apex to apex. Under Sample the seeds' roots there run along the seam, and their run
+    /// ends at the apexes, on the lemon's pole sides. No stretch along a side explains it, so
+    /// the pin's combining replaces the roots by the curve's drop (`drop_and_trim_curve`): one
+    /// overlap from apex to apex, owed as the drop's range. Before, the call went on to the
+    /// certified search.
+    #[test]
+    fn a_circle_along_a_lemons_seam_meets_it_from_apex_to_apex() {
+        let (major, minor) = (2.0, 2.5);
+        let lemon = SpindlePart::new(
+            &Frame::WORLD,
+            Length::from_mm(major),
+            Length::from_mm(minor),
+            TorusPart::Lemon,
+        )
+        .unwrap();
+        let s = Surface::Nurbs(Arc::new(lemon.to_nurbs().unwrap()));
+        let over = lemon.over();
+        let se = Extent2d::from_bounds(0.0, over.min().y, 0.5, over.max().y).unwrap();
+        // The circle centred `major` across the axis, in the plane `y = 0`: the lemon's points
+        // at `u = 0` are its arc past the axis.
+        let frame = Frame::new(
+            Point3::new(-major, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let c = Curve::Circle(Circle::new(frame, Length::from_mm(minor), Sense::Forward).unwrap());
+        let ce = Extent1d::new(0.0, TAU).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-6)).unwrap();
+        let (hits, ranged) = seeded_ranged(&(c.clone(), ce), &s, &se, res);
+        let apexes = [1.5, -1.5].map(|z| Point3::new(0.0, 0.0, z));
+        let [CurveSurfaceHit::Overlap { t }] = hits.as_slice() else {
+            panic!("one overlap wanted: {hits:?}");
+        };
+        assert!(ranged, "the drop's range is owed as such");
+        for end in [t.min(), t.max()] {
+            let p = c.point(end);
+            assert!(
+                apexes.iter().any(|a| (p - *a).length() <= 1e-6),
+                "end {end} at {p:?}, not an apex"
+            );
+        }
     }
 
     /// Row PF3756: on a wavy sheet of 64 patches the pin's seeds and Newton

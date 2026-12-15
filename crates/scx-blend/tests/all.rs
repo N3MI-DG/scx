@@ -55,6 +55,7 @@ mod cliff_joins;
 mod cliff_section_end;
 mod closed_angle;
 mod closed_cliff;
+mod closed_tangent_rim;
 mod closing_on_a_seam;
 mod concave_rim_cliff;
 mod cone_chamfer;

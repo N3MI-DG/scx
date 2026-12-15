@@ -657,14 +657,17 @@ fn searched(
         // perf: the stretches' walk, then the search, on such a curve (SD320: 5.6x the pin on a
         // fusion cap's join, the search's feet near the tangent corners).
     }
-    if let Some((_, Hunt::Seeded(licence), _)) = ranged
+    if let Some((_, Hunt::Seeded(licence), proofs)) = ranged
         && !line
     {
-        // perf: a call with a root on a side line of the extent (the curve may run along the
-        // face's edge) pays the seeds and then the certified search (PF3756; the pin's
-        // boundary-iso coincidence check is not ported).
-        if let Some(hits) = search.seeded(licence, budget).map_err(SurfaceError::from)? {
-            return Ok((hits, false));
+        // perf: a call with a run of roots on a side line of the extent that neither a
+        // stretch along the side nor the curve's drop explains pays the seeds, the drop and
+        // then the certified search (PF3756, PF4388).
+        if let Some(found) = search
+            .seeded(licence, proofs, budget)
+            .map_err(SurfaceError::from)?
+        {
+            return Ok(found);
         }
     }
     search.run(budget).map_err(SurfaceError::from)?;
