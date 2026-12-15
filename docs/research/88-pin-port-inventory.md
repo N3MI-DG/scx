@@ -128685,3 +128685,63 @@ Tests: no new test. The five `rim_top_moved_down_builds` frame tests already run
 - sampled: no new site; the skipped survey sits in the existing MarchCert Sample arm (PF4337), under `Owed::BoundaryCurve` / `InteriorStart` (`scx-ssi/src/general/mod.rs`, `settled`); arms prove+sample (Prove keeps the valleys).
 - pin-shape: none.
 - solidcore bugs: none.
+
+## PF4565 / PF4517 / PF4566 as built (12-06, thread-corner-2)
+
+**Case.** SolidCraft's rod: a cylinder of radius 10 and height 15, its top rim rounded 2 (and
+0.5 as a guard), then threaded "Custom 20x2.5x60". The thread's runout splits the top round
+along a meridian into two faces on one net (rod faces 8/9, edge 26). Every face but the
+bottom is offset by -0.05 and by 0.05. The pin (22ba5d37ce) gives 3935.914956786713 and
+4100.1685542213645 (R2), and 3950.1851537273674 and 4118.723086768607 (R0.5). The bodies were
+made once with the pin and are kept as `scx-difftest/tests/data/offset-inputs/rounded_thread_rod*`
+(NOTICE).
+
+**PF4565 (built).** The meridian arc between the round's two pieces has no transverse section,
+because the two pieces' offsets are one surface. The replacement refused it as a degenerate
+section. `scx_offset::smooth::moved_edges` now proves the rational arc a circle
+(`Curve::as_arc`) and gives it as the circle of radius `R + b` about its centre moved by `a`
+along its axis. The move is checked at the edge's samples. As a circle, the edge runs on past
+its old ends to the moved flanks. R2 at -0.05 now builds in Sample and Prove to 3935.9148729900
+(8.4e-5 under the pin; the flanks lie on the screw's lift where the pin's lie on its refined
+nets). R0.5 is unchanged and still matches the pin at both distances. R2 at 0.05 still refuses
+(row PF4597, below).
+
+**PF4566 (closed, not needed).** This row would port the pin's `thread_round_end_parameter`,
+its trim of an offset edge at a round's tangent land circle. With that function forced to
+`Ordinary`, the instrumented pin builds R2 at -0.05 and at 0.05 to the same volumes
+(3935.914956786713 and 4100.168554221366). So the trim is not what 0.05 needs. scx places those
+vertices (rod v16/v17) where the carried tangent circle crosses the moved flank. The
+`thread_corner.rs` functions are mapped not-needed in the ledger; `split_land_end` is never
+reached on any pin case or design. The seven rounded-only end finders and
+`terminal_meridian_end` are also not-needed: they run only after the pin's Join rechart
+(`rounded_seam_joined`), which is false on every case.
+
+**Why R2 at 0.05 refuses (row PF4597, next).** The end v22 of edge 30 (round 9 x root cylinder
+10 x flank 11) moves along the rim from 29.6 to 38.75 degrees, past the round's seam vertex
+v23 at 35.12 degrees. Edge 30 flips: `GapDoesNotClose`, reported by the offset as
+`TopologyChanges [9, 10]`. The pin turns the seams of rounds 9 and 8 by half a turn before the
+offset (`screw_reach::rounded_seam`, `RoundedSeam::Turn` through `inner_rail::crossed`). Its
+`turn_seam` joins edges 30 and 32 at v23 and puts the new seam end on the flank edge. PF4279
+had mapped that rechart not-needed; it is needed for this case. `scx_brep::seam::turn_seam`
+refuses round 9 (`SeamShape` at edge 30): its spline turn slides a seam end only along rim arcs
+that are iso lines, and lands only on such arcs. The coordinator chose (A): generalise the
+seam module the pin's way.
+
+**Tests.** `t_offset_inputs::a_threaded_rod_s_split_top_round_offsets_as_the_pin` (R2 at -0.05,
+Sample and Prove, to the pin within 2e-4; asserts 0.05 still refuses until PF4597) and
+`a_threaded_rod_with_a_small_top_round_offsets_as_the_pin` (the R0.5 guard). The pin's
+`thread_corner.rs` unit tests are not portable, because they test functions mapped not-needed.
+
+**Cost** (instructions:u, op only: the full run minus a load-only run, one pinned core; scx dev
+profile with debug assertions on, which over-counts scx; the pin is release):
+
+| case | pin | scx Sample | scx Prove | main |
+|---|---|---|---|---|
+| R2 -0.05 (now built) | 73.1G | 45.6G | 75.2G | refused |
+| R2 0.05 (refused) | 65.3G (built) | 15.6G | 13.9G | 25.0G / 23.8G |
+| R0.5 -0.05 | 64.4G | 41.6G | 69.0G | |
+| R0.5 0.05 | 58.9G | 40.1G | 78.5G | |
+
+The refused R2 0.05 costs less than on main. It now refuses at edge 30's flipped ends instead of edge 26's section.
+Sampled: none. Retries: none. Slow-downs: none measured (`moved_arc` runs only where both
+faces' quadric images fail on an arc edge: one arc proof and nine samples).

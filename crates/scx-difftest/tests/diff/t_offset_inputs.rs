@@ -14,6 +14,11 @@
 //! offset flank's meridian there (`scx_offset::thread_separator`, the pin's
 //! `extend_thread_separator`).
 //!
+//! `rounded_thread_rod` and `rounded_thread_rod05`: a rod of radius 10 whose top rim is rounded
+//! 2 (0.5) and then threaded (PF4565): the thread's runout splits the round along a meridian
+//! into two faces on one net, whose offsets are one surface along it (`scx_offset::smooth`'s
+//! moved arc).
+//!
 //! `spline_prism_r4`: a spline prism whose cubic top edge the pin rounded 4, the round written
 //! as its NURBS form alone (PF2455, the tangent edge carried within the pin's tangent sector).
 
@@ -501,5 +506,57 @@ fn a_thread_s_split_flanks_offset_as_the_pin() {
                 .body;
         let v = vol(&made);
         assert!((v - pin).abs() <= 5e-6, "{d}: {v} against the pin's {pin}");
+    }
+}
+
+/// Every face of `name` but the bottom (face 0) moved by `d` under `proofs`, and its volume.
+fn rod_offset(name: &str, d: f64, proofs: scx_num::cert::Proofs) -> Result<f64, String> {
+    let o = opened_indexed(name);
+    let asks: Vec<_> = o.index.faces[1..]
+        .iter()
+        .map(|&f| (f, Length::from_mm(d)))
+        .collect();
+    let doc = Document::default();
+    let settings = scx_brep::op::Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+    let mut cx =
+        scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    scx_offset::offset_faces(&o.body, &asks, Join::Extend, &mut cx)
+        .map(|done| vol(&done.body))
+        .map_err(|e| format!("{e:?}"))
+}
+
+/// PF4565: the rod whose top rim is rounded 2 and then threaded, every face but the bottom
+/// moved by -0.05, builds to the pin's 3935.914956786713 in Sample and Prove (scx gives
+/// 3935.9148729900, 8.4e-5 under: the thread's flanks on the screw's lift where the pin's are
+/// its refined nets). The round's two pieces meet on a meridian arc, which before the row
+/// refused as a degenerate section (the pieces' offsets are one surface); it is carried as
+/// the arc's circle grown about its centre. At 0.05 the pin builds 4100.1685542213645 after
+/// turning the round's seam (`RoundedSeam::Turn`, row PF4597); scx still refuses there.
+#[test]
+fn a_threaded_rod_s_split_top_round_offsets_as_the_pin() {
+    use scx_num::cert::Proofs;
+    let pin = 3935.914956786713;
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let v = rod_offset("rounded_thread_rod", -0.05, proofs).unwrap();
+        assert!(
+            (v - pin).abs() <= 2e-4,
+            "{proofs:?}: {v} against the pin's {pin}"
+        );
+    }
+    assert!(
+        rod_offset("rounded_thread_rod", 0.05, Proofs::Sample).is_err(),
+        "PF4597 builds now: check it against the pin's 4100.1685542213645"
+    );
+}
+
+/// PF4565 guard: the same rod with its top rim rounded 0.5 still offsets by -0.05 and 0.05 to the pin's 3950.1851537273674 and
+/// 4118.723086768607.
+#[test]
+fn a_threaded_rod_with_a_small_top_round_offsets_as_the_pin() {
+    use scx_num::cert::Proofs;
+    for (d, pin) in [(-0.05, 3950.1851537273674), (0.05, 4118.723086768607)] {
+        let v = rod_offset("rounded_thread_rod05", d, Proofs::Sample).unwrap();
+        assert!((v - pin).abs() <= 2e-4, "{d}: {v} against the pin's {pin}");
     }
 }
