@@ -257,3 +257,99 @@ fn a_piece_leaving_a_loose_corner_cuts_no_edge_it_does_not_meet() {
     let d = clean_volume(&b, &a, BooleanOp::Subtract, "b, a").unwrap();
     assert!((d - 0.008).abs() < 1e-8, "b - a {d}");
 }
+
+/// A 0.2 block with its corner at `o`, its third axis along `z` and its first along `x`.
+fn block_at(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Brep {
+    let f = Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(z[0], z[1], z[2]),
+        Vec3::new(x[0], x[1], x[2]),
+    )
+    .unwrap();
+    block(&f, [0.2; 3].map(Length::from_mm), &Document::default())
+        .unwrap()
+        .body
+}
+
+/// `op` on `x` and `y`: `None` where refused, else the volume of the result (`0` for an empty
+/// one), which must be Full clean.
+fn built_volume(x: &Brep, y: &Brep, op: BooleanOp, what: &str) -> Option<f64> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let u = boolean(x, y, op, &mut cx).ok()?.body;
+    if u.faces().next().is_none() {
+        return Some(0.0);
+    }
+    scx_check::contract(&u, &mut cx, Contacts::Refused)
+        .unwrap_or_else(|e| panic!("{what} {op:?}: {e:?}"));
+    Some(volume(&u))
+}
+
+/// The loose corner with a 0.2 block poking `1.7e-4` into it along x, its faces `2e-5` inside
+/// the block's faces `y = 0` and `z = 0`, turned `1e-3` about x, its corner `1.5e-4` from the
+/// loose vertex, outside the vertex's ball. Its edge from that corner runs `2.8e-5` from the
+/// block's x edge into the ball, a piece with one open end: main reads it along that edge at
+/// the face's accuracy for the whole edge (the corner's `1e-4`), and builds every op Full clean.
+/// A piece reads its samples where they are only between two points the merge holds, one in
+/// the ball and one outside it (PF4244): read so, this piece left an open end (`LooseSpan`, the
+/// first round of PF4244). Every op builds, in both orders, with one volume.
+#[test]
+fn an_open_piece_into_a_loose_corner_is_read_as_its_span_was() {
+    let a = loose_corner(2e-5, 1e-4);
+    let (s, c) = scx_num::fmath::sin_cos(1e-3);
+    let b = block_at([1.7e-4, 2e-5, 2e-5], [-1.0, 0.0, 0.0], [0.0, -s, c]);
+    let (va, vb) = (volume(&a), volume(&b));
+    let mut vols = Vec::new();
+    for (what, x, y) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+        let u = built_volume(x, y, BooleanOp::Union, what).expect("union");
+        let i = built_volume(x, y, BooleanOp::Intersect, what).expect("intersection");
+        assert!(
+            (u + i - va - vb).abs() < 1e-8,
+            "{what}: union {u}, intersection {i}"
+        );
+        assert!(i > 6e-6 && i < 7e-6, "{what}: intersection {i}");
+        vols.push((u, i));
+    }
+    assert!((vols[0].0 - vols[1].0).abs() < 1e-9, "{vols:?}");
+    let d = built_volume(&a, &b, BooleanOp::Subtract, "a, b").expect("a - b");
+    assert!((d + vols[0].1 - va).abs() < 1e-8, "a - b {d}");
+    let d = built_volume(&b, &a, BooleanOp::Subtract, "b, a").expect("b - a");
+    assert!((d + vols[0].1 - vb).abs() < 1e-8, "b - a {d}");
+}
+
+/// The loose corner with a 0.2 block standing along x below the block's face `z = 0`, its
+/// corner `5e-5` from the loose vertex towards `(-1, -1, -1)`, turned `3e-4` about x so its
+/// top rises `5.1e-5` above that face across its width. The small block's edge along y leaves
+/// the face `z = 0` `0.03` from the corner, far outside the vertex's ball; read where its
+/// samples are, it lies on the face `x = 0` alone, and the union in one order built a body
+/// whose face `x = 0` took the small block's plane `8.9e-6` off over the whole face: volume
+/// `1000.008886`, past the sum of both (the first round of PF4244). Main refuses every op
+/// here (`Piece`). Whatever builds is Full clean and agrees with the rest: no union past the
+/// sum, both orders one volume, union and intersection summing to both.
+#[test]
+fn a_piece_far_from_a_loose_corner_builds_nothing_past_the_sum() {
+    let a = loose_corner(2e-5, 1e-4);
+    let (s, c) = scx_num::fmath::sin_cos(3e-4);
+    let o = 2e-5 - 5e-5 / 3.0_f64.sqrt();
+    let b = block_at([o; 3], [1.0, 0.0, 0.0], [0.0, s, -c]);
+    let (va, vb) = (volume(&a), volume(&b));
+    let mut unions = Vec::new();
+    for (what, x, y) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+        let u = built_volume(x, y, BooleanOp::Union, what);
+        let i = built_volume(x, y, BooleanOp::Intersect, what);
+        if let Some(u) = u {
+            assert!(u <= va + vb + 1e-8, "{what}: union {u} past {}", va + vb);
+            unions.push(u);
+        }
+        if let (Some(u), Some(i)) = (u, i) {
+            assert!(
+                (u + i - va - vb).abs() < 1e-8,
+                "{what}: union {u}, intersection {i}"
+            );
+        }
+    }
+    if let [u, w] = unions[..] {
+        assert!((u - w).abs() < 1e-8, "unions {u} {w}");
+    }
+}

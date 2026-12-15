@@ -76,7 +76,7 @@ use scx_surface::{
 };
 
 use crate::boolean::Interference;
-use crate::contact::{On, Span, Touched, near_face};
+use crate::contact::{ByPlace, On, Span, Touched, near_face};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{
     EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
@@ -1083,10 +1083,13 @@ fn judge(
     ends: [Option<&Point>; 2],
     read: Option<f64>,
     from: Option<Source<'_>>,
-    acc: Option<Accuracy>,
+    (acc, by_place): (Option<Accuracy>, Option<&ByPlace>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Verdict, BooleanError> {
+    // The accuracy a point of the piece is read at: `acc`, or where `by_place` is given, the
+    // face's accuracy where the point is (PF4244).
+    let acc_at = |p: Point3| by_place.map_or(acc, |b| b.worst_at(ops, p));
     if let Some((i, side, e)) = line_on_line(ops, faces, curve, ends) {
         // Along `e` against its own face; the others judge the piece as before (inside or
         // along one of theirs: along `e`; outside one: dropped).
@@ -1101,7 +1104,17 @@ fn judge(
         }
         return Ok(
             match judge(
-                ops, ix, &others, curve, t, ends, read, from, acc, budget, stop,
+                ops,
+                ix,
+                &others,
+                curve,
+                t,
+                ends,
+                read,
+                from,
+                (acc, by_place),
+                budget,
+                stop,
             )? {
                 Verdict::Drop => Verdict::Drop,
                 // PF4202: a section's piece inside the other face that turns off `e`: the
@@ -1139,6 +1152,7 @@ fn judge(
             // PF3269: a section's sample the uv test places inside a ruled face, past the
             // reach of its rim, is on the rim where the face's stretch between them lies within
             // the coincidence of the pair's plane ([`ruled_to_rim`]).
+            let acc = acc_at(at);
             let placed = match place(ops, ix, *of, at, acc, want, budget, stop)? {
                 Place::Inside if read.is_none() => {
                     ruled_to_rim(ops, ix, *of, faces, at, acc, budget, stop)?
@@ -1222,17 +1236,27 @@ fn judge(
                     Some(of) if one_point => on_face(*of, p, read, budget, stop)?,
                     _ => p,
                 };
-                if !on_rim(ops, ix, side, nearest, on, acc, budget, stop)? {
+                if !on_rim(ops, ix, side, nearest, on, acc_at(on), budget, stop)? {
                     if at.is_none()
                         && let Some(read) = read
                         && let Some(of) = faces.iter().find(|o| o.side == side)
                         && left_at_rim(
-                            ops, ix, *of, nearest, curve, t, end, read, acc, budget, stop,
+                            ops,
+                            ix,
+                            *of,
+                            nearest,
+                            curve,
+                            t,
+                            end,
+                            read,
+                            acc_at(curve.point(end)),
+                            budget,
+                            stop,
                         )?
                     {
                         continue;
                     }
-                    if let Some(v) = settled(ops, ix, faces, p, acc, budget, stop)? {
+                    if let Some(v) = settled(ops, ix, faces, p, acc_at(p), budget, stop)? {
                         return Ok(v);
                     }
                     off = true;
@@ -7557,7 +7581,19 @@ fn sections(
         }
         judged.push((
             t,
-            judge(ops, ix, of, &curve, t, at, None, rows, acc, budget, stop)?,
+            judge(
+                ops,
+                ix,
+                of,
+                &curve,
+                t,
+                at,
+                None,
+                rows,
+                (acc, None),
+                budget,
+                stop,
+            )?,
         ));
         held.push(ends);
     }
@@ -10718,88 +10754,44 @@ fn conic_off_line(
 }
 
 /// Whether the piece of `ed`'s curve over `t`, from a merged point that holds an end vertex
-/// `v` of `ed` to an open end, lies on the face (`face`, of `fside`) only by `v`'s record:
-/// stage 2 reads an edge against a face at the face's accuracy for that edge, widened to a
-/// wider vertex of the face at the edge's end ([`face_accuracy_for_edge`]), all along the
-/// edge, while a record counts only where it is (research 98). Such a piece adds nothing
-/// where
-///
-/// - it stays whole within `v`'s coincidence (`v`'s record and the edge's), the reach step 1
-///   of stage 3 reads an edge's crossing as its end vertex by (`points::end_near`): a crossing
-///   of the edge that near is merged into the vertex, so the edge is not cut where the span
-///   leaves the face, and the merged point already is the whole piece; or
-/// - it leaves that ball, and its open end stands off the face past the face's accuracy for
-///   the piece itself ([`face_accuracy_for_piece`]: the vertex's record left out) while
-///   within the widened one: the edge is on the face only by the vertex's slack there, and
-///   past the ball it is not on the face at all, so no point the merge holds ends it.
+/// `v` of `ed` to an open end, stays whole within `v`'s coincidence (`v`'s record and the
+/// edge's): the reach step 1 of stage 3 reads an edge's crossing as its end vertex by
+/// (`points::end_near`). A crossing of the edge that near is merged into the
+/// vertex, so the edge is not cut where the span leaves the face, and the merged point already
+/// is the whole piece: it adds nothing.
 ///
 /// PF4244: a block's corner moved `2e-5` along its diagonal and recording `1e-4`, a 0.2 block's
-/// corner set on it. Turned along `(-1, -1, -1)`, the corner's edge runs `6e-5` within the
-/// small block's face to where it crosses that block's edge `4.9e-5` from the corner (first
-/// rule); turned square to the block, the small block's edges stand `2e-5` inside the
-/// block's faces their whole length, read on them by the corner's `1e-4` (second rule).
-/// The ball is proved on the curve's hull ([`Curve::stays_within`]); the foot is a closed
-/// form on an analytic face. Nothing is sampled.
-#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
-fn read_by_end_vertex(
+/// corner set on it and turned along `(-1, -1, -1)`: the corner's z edge runs `6e-5` within
+/// the small block's face to where it crosses that block's edge `4.9e-5` from the corner. The
+/// ball is proved on the curve's hull ([`Curve::stays_within`]). Nothing is sampled.
+fn within_end_vertex(
     ops: Operands<'_>,
-    parts: &crate::contact::Parts,
-    [side, fside]: [Side; 2],
-    (ed, face): (Edge<'_>, Face<'_>),
+    side: Side,
+    ed: Edge<'_>,
     (curve, t): (&Curve, Extent1d),
     ends: [Option<usize>; 2],
     points: [&[Point]; 2],
-    (acc, face_acc): (Option<Accuracy>, Option<Accuracy>),
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, BooleanError> {
+) -> bool {
     let (held, from, to) = match ends {
         [Some(i), None] => (i, t.min(), t.max()),
         [None, Some(i)] => (i, t.max(), t.min()),
-        _ => return Ok(false),
+        _ => return false,
     };
     let Some(p) = merged(points, held) else {
-        return Ok(false);
+        return false;
     };
     let on = match side {
         Side::A => &p.on[0],
         Side::B => &p.on[1],
     };
-    let mut at_vertex = false;
-    for v in ed
-        .ends()
+    ed.ends()
         .into_iter()
         .filter(|v| on.contains(&On::Vertex(*v)))
-    {
-        let Some(v) = ops.of(side).vertex(v) else {
-            continue;
-        };
-        at_vertex = true;
-        let reach = ops.coincidence(recorded(v.accuracy()), recorded(ed.accuracy()));
-        if curve.stays_within(from, to, v.point(), reach) {
-            return Ok(true);
-        }
-    }
-    if !at_vertex || !parts.has_wide() {
-        return Ok(false);
-    }
-    let own = crate::contact::face_accuracy_for_piece(
-        ops,
-        parts,
-        fside,
-        ed.id(),
-        Some((curve, t)),
-        budget,
-        stop,
-    )?;
-    let (base, widened) = (ops.coincidence(acc, own), ops.coincidence(acc, face_acc));
-    if base >= widened {
-        return Ok(false);
-    }
-    // perf: one foot on the face, only for an open piece from a vertex on a face with a
-    // wider rim entity.
-    let off = surface_foot(face, fside, curve.point(to), budget, stop)?.2;
-    Ok(off > base && off <= widened)
+        .filter_map(|v| ops.of(side).vertex(v))
+        .any(|v| {
+            let reach = ops.coincidence(recorded(v.accuracy()), recorded(ed.accuracy()));
+            curve.stays_within(from, to, v.point(), reach)
+        })
 }
 
 /// The kept pieces of one stage-2 span, into `out`.
@@ -10826,9 +10818,11 @@ fn lying(
         return Ok(());
     };
     let acc = recorded(ed.accuracy());
-    // The face's accuracy for this edge, as stage 2 read it (PF1745).
-    let face_acc =
-        crate::contact::face_accuracy_for_edge(ops, parts, fside, span.edge, budget, stop)?;
+    // The face's accuracy for this edge by where it is read (PF4244); over the whole edge, as
+    // stage 2 read it (PF1745), the widest of it.
+    let by_place =
+        crate::contact::face_accuracy_by_place(ops, parts, fside, span.edge, budget, stop)?;
+    let face_acc = by_place.widest();
     let reach = ops.coincidence(acc, face_acc);
     let lo = span.t.min();
     let hi = span.t.max();
@@ -10887,24 +10881,11 @@ fn lying(
     for (t, ends) in pieces(curve, span.t, false, TAU, &cuts, span.read) {
         let t = home(t);
         let at = ends.map(|i| i.and_then(|i| merged(points, i)));
-        // The face's accuracy for this piece: a wider vertex at the edge's end only where the
-        // piece stays within its reach (PF4244).
-        // perf: one more pass over the face's wider entities per piece, only on a face that
-        // has one.
-        let worst = if parts.has_wide() {
-            let face_acc = crate::contact::face_accuracy_for_piece(
-                ops,
-                parts,
-                fside,
-                span.edge,
-                Some((curve, t)),
-                budget,
-                stop,
-            )?;
-            if acc >= face_acc { acc } else { face_acc }
-        } else {
-            worst
-        };
+        // A piece between two points the merge holds, one in a ball of a wider vertex of the
+        // face and one outside every such ball, is read where each sample is (PF4244).
+        let leaves_ball = matches!(at, [Some(_), Some(_)])
+            && by_place.in_ball(ops, curve.point(t.min()))
+                != by_place.in_ball(ops, curve.point(t.max()));
         let verdict = judge(
             ops,
             ix,
@@ -10914,7 +10895,7 @@ fn lying(
             at,
             Some(span.read),
             Some(Source::Edge(span.side, span.edge)),
-            worst,
+            (worst, leaves_ball.then_some(&by_place)),
             budget,
             stop,
         )?;
@@ -10993,18 +10974,9 @@ fn lying(
             }
             // A piece from the edge's own end vertex that only that vertex's record put on
             // the face: it adds nothing (PF4244, [`read_by_end_vertex`]).
-            if read_by_end_vertex(
-                ops,
-                parts,
-                [side, fside],
-                (ed, face),
-                (curve, t),
-                ends,
-                points,
-                (acc, face_acc),
-                budget,
-                stop,
-            )? {
+            // A piece from the edge's own end vertex within that vertex's coincidence: the
+            // merged point is the whole piece (PF4244, [`within_end_vertex`]).
+            if within_end_vertex(ops, side, ed, (curve, t), ends, points) {
                 continue;
             }
             return Err(BooleanError::Defect(BooleanDefect::LooseSpan {

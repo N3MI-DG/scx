@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
 use scx_curve::circle_gap::one_circle;
 use scx_curve::{Curve, Line, PairEquations, PropertyError};
 use scx_num::budget::{Budget, Stop};
@@ -634,7 +634,8 @@ pub(crate) fn pair_accuracy(
 /// ([`Parts::accuracy_by`]): a wider vertex of the face counts where it lies within
 /// coincidence of the edge, inside it ([`vertex_on_edge`]) or at an end vertex; a wider
 /// edge of the face where its box meets `e`'s (PF2329 S3).
-/// Read alike by stage 2's edge-face test and stage 4's lying pieces.
+/// Read alike by stage 2's edge-face test and stage 4's lying pieces (whose samples read it
+/// where they are, [`face_accuracy_by_place`]).
 ///
 /// # Errors
 ///
@@ -647,41 +648,12 @@ pub(crate) fn face_accuracy_for_edge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Accuracy>, BooleanError> {
-    face_accuracy_for_piece(ops, parts, fside, e, None, budget, stop)
-}
-
-/// [`face_accuracy_for_edge`] for the piece of `e`'s curve over `piece` where one is given:
-/// a wider vertex of the face at an end of `e` counts only where the whole piece stays within
-/// its coincidence ([`Curve::stays_within`], proved on the hull). A record counts where it is
-/// (research 98): a piece that leaves the vertex's ball is read at the face's own accuracy
-/// past it, so its far end is not read on the vertex's edges by the vertex's slack (PF4244: a
-/// small block's edge from a block's loose corner, recording `1e-4`, to where it crosses the
-/// block's face `1.2e-4` on and `1e-4` off the corner's exact edge, was read along that edge,
-/// which the merge does not cut there). A vertex inside `e` counts as for the edge.
-///
-/// # Errors
-///
-/// [`vertex_on_edge`]'s.
-pub(crate) fn face_accuracy_for_piece(
-    ops: Operands<'_>,
-    parts: &Parts,
-    fside: Side,
-    e: EdgeId,
-    piece: Option<(&Curve, Extent1d)>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Accuracy>, BooleanError> {
     if !parts.has_wide() {
         return Ok(parts.off_vertices);
     }
     let Some(ed) = ops.of(fside.other()).edge(e) else {
         return Ok(parts.accuracy);
     };
-    let tips = ed.ends().map(|v| {
-        ops.of(fside.other())
-            .vertex(v)
-            .map(|x| (x.point(), recorded(x.accuracy())))
-    });
     let copies = rounding_of_copies(ops.size()).mm();
     let mut eb: Option<Option<Extent3d>> = None;
     parts.accuracy_by(|held, a| {
@@ -693,27 +665,137 @@ pub(crate) fn face_accuracy_for_piece(
             }
             Held::Vertex(v) => v,
         };
-        let Some(w) = ops.of(fside).vertex(v) else {
-            return Ok(false);
-        };
-        let at_end = |within: &dyn Fn(f64) -> bool| {
-            tips.iter().flatten().any(|&(p, pa)| {
-                let reach = ops.coincidence(pa, Some(a));
-                p.distance(w.point()) <= reach && within(reach)
-            })
-        };
-        let Some((c, t)) = piece else {
-            return Ok(
-                at_end(&|_| true) || vertex_on_edge(ops, fside, v, e, budget, stop)?.is_some()
-            );
-        };
-        // The piece within the vertex's reach, or passing it inside the piece.
-        let inside = |reach: f64| c.stays_within(t.min(), t.max(), w.point(), reach);
-        Ok(at_end(&inside)
-            || vertex_on_edge(ops, fside, v, e, budget, stop)?.is_some_and(|(foot, reach)| {
-                (t.min() < foot.t && foot.t < t.max()) || inside(reach)
-            }))
+        vertex_counts_for_edge(ops, fside, v, a, ed, budget, stop)
     })
+}
+
+/// Whether `fside`'s wider vertex `v` (recording `a`) counts for the other side's edge `ed`
+/// ([`face_accuracy_for_edge`]): it lies within coincidence of an end vertex of `ed`, or of
+/// `ed` inside it ([`vertex_on_edge`]).
+fn vertex_counts_for_edge(
+    ops: Operands<'_>,
+    fside: Side,
+    v: VertexId,
+    a: Accuracy,
+    ed: Edge<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let Some(w) = ops.of(fside).vertex(v) else {
+        return Ok(false);
+    };
+    let at_end = ed.ends().iter().any(|&t| {
+        ops.of(fside.other()).vertex(t).is_some_and(|x| {
+            x.point().distance(w.point()) <= ops.coincidence(recorded(x.accuracy()), Some(a))
+        })
+    });
+    Ok(at_end || vertex_on_edge(ops, fside, v, ed.id(), budget, stop)?.is_some())
+}
+
+/// [`face_accuracy_for_edge`] read where a point of the edge is: a record counts where it is
+/// (research 98). `away` is the face's accuracy for the edge with its wider vertices left out;
+/// each wider vertex that counts for the edge widens it only within its own ball, the
+/// coincidence of its record and the edge's ([`ByPlace::at`]). Equal to
+/// [`face_accuracy_for_edge`] in every vertex's ball that counts, never past it.
+///
+/// # Errors
+///
+/// [`vertex_on_edge`]'s.
+pub(crate) fn face_accuracy_by_place(
+    ops: Operands<'_>,
+    parts: &Parts,
+    fside: Side,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<ByPlace, BooleanError> {
+    let Some(ed) = ops.of(fside.other()).edge(e) else {
+        return Ok(ByPlace {
+            away: parts.accuracy,
+            edge: None,
+            balls: Vec::new(),
+        });
+    };
+    let edge = recorded(ed.accuracy());
+    if !parts.has_wide() {
+        return Ok(ByPlace {
+            away: parts.off_vertices,
+            edge,
+            balls: Vec::new(),
+        });
+    }
+    let copies = rounding_of_copies(ops.size()).mm();
+    let eb = ed.bounding_box();
+    let away = parts.accuracy_by(|held, _| match held {
+        Held::Edge(fb) => Ok(boxes_meet(fb, eb.as_ref(), copies)),
+        Held::Vertex(_) => Ok(false),
+    })?;
+    let mut balls = Vec::new();
+    for &(v, a) in &parts.wide {
+        if away.is_some_and(|w| w >= a) {
+            continue;
+        }
+        if vertex_counts_for_edge(ops, fside, v, a, ed, budget, stop)?
+            && let Some(w) = ops.of(fside).vertex(v)
+        {
+            balls.push((w.point(), a));
+        }
+    }
+    Ok(ByPlace { away, edge, balls })
+}
+
+/// A face's accuracy for an edge of the other side, by where on the edge it is read
+/// ([`face_accuracy_by_place`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ByPlace {
+    /// Away from every ball.
+    away: Option<Accuracy>,
+    /// The edge's own record.
+    edge: Option<Accuracy>,
+    /// The wider vertices that count for the edge, each with its record.
+    balls: Vec<(Point3, Accuracy)>,
+}
+
+impl ByPlace {
+    /// The face's accuracy at `p`: [`ByPlace::away`], widened to each vertex whose ball (the
+    /// coincidence of its record and the edge's) holds `p`.
+    pub(crate) fn at(&self, ops: Operands<'_>, p: Point3) -> Option<Accuracy> {
+        let mut acc = self.away;
+        for &(w, a) in &self.balls {
+            if acc.is_some_and(|b| b >= a) {
+                continue;
+            }
+            if p.distance(w) <= ops.coincidence(Some(a), self.edge) {
+                acc = Some(a);
+            }
+        }
+        acc
+    }
+
+    /// The face's accuracy for the whole edge ([`face_accuracy_for_edge`]): the widest of
+    /// [`ByPlace::away`] and every ball's record.
+    pub(crate) fn widest(&self) -> Option<Accuracy> {
+        self.balls.iter().fold(self.away, |w, &(_, a)| {
+            if w.is_some_and(|w| w >= a) {
+                w
+            } else {
+                Some(a)
+            }
+        })
+    }
+
+    /// The worse of the edge's own record and the face's accuracy at `p` ([`ByPlace::at`]):
+    /// what a sample of the edge at `p` is read at.
+    pub(crate) fn worst_at(&self, ops: Operands<'_>, p: Point3) -> Option<Accuracy> {
+        let f = self.at(ops, p);
+        if self.edge >= f { self.edge } else { f }
+    }
+
+    /// Whether `p` lies in the ball of a vertex that widens the face's accuracy past
+    /// [`ByPlace::away`].
+    pub(crate) fn in_ball(&self, ops: Operands<'_>, p: Point3) -> bool {
+        self.at(ops, p) > self.away
+    }
 }
 
 /// The faces the pairs name on each side, with their parts: built once, read by every
@@ -1312,7 +1394,7 @@ fn band_crossings(
         return Ok(Vec::new());
     }
     // the plane both edges lie on: a plane face of one edge the other lies on by a span
-    let on_plane = |me: Side, edge: scx_brep::Edge<'_>, other: EdgeId| {
+    let on_plane = |me: Side, edge: Edge<'_>, other: EdgeId| {
         edge.fins().find_map(|fin| {
             let fc = ops.of(me).face(fin.face)?;
             let Surface::Plane(pl) = fc.surface() else {
@@ -1537,7 +1619,7 @@ pub(crate) fn size_of(ps: &[Point3]) -> f64 {
 }
 
 /// The ends of a straight edge: its line and the points at its interval's ends.
-fn line_ends(ed: scx_brep::Edge<'_>) -> Option<(&Line, [Point3; 2])> {
+fn line_ends(ed: Edge<'_>) -> Option<(&Line, [Point3; 2])> {
     let EdgeShape::Curve {
         curve: Curve::Line(l),
         interval,
@@ -1600,7 +1682,7 @@ fn line_run(ops: Operands<'_>, side: Side, e: EdgeId, g: EdgeId) -> bool {
             ed.ends()
                 .into_iter()
                 .filter_map(|v| body.vertex(v))
-                .flat_map(|v| v.edges().map(scx_brep::Edge::id))
+                .flat_map(|v| v.edges().map(Edge::id))
                 .collect()
         })
     };
@@ -1857,11 +1939,7 @@ fn vf(
     }
     let about = || {
         let mut at = vec![(side.other(), f)];
-        at.extend(
-            vx.edges()
-                .flat_map(scx_brep::Edge::fins)
-                .map(|fin| (side, fin.face)),
-        );
+        at.extend(vx.edges().flat_map(Edge::fins).map(|fin| (side, fin.face)));
         at.sort();
         at.dedup();
         at
@@ -1991,7 +2069,7 @@ fn vf(
 /// lies in the band.
 fn in_band_of(
     (ops, side, touched): (Operands<'_>, Side, &Touched),
-    ed: scx_brep::Edge<'_>,
+    ed: Edge<'_>,
     other: Face<'_>,
     oe: &Extent2d,
     point: Point3,
@@ -2027,7 +2105,7 @@ fn in_band_of(
 #[allow(clippy::too_many_arguments)]
 fn on_crescent_generator(
     (ops, side): (Operands<'_>, Side),
-    ed: scx_brep::Edge<'_>,
+    ed: Edge<'_>,
     other: Face<'_>,
     oe: &Extent2d,
     (curve, interval): (&Curve, Extent1d),
@@ -2088,7 +2166,7 @@ fn on_crescent_generator(
 /// whole edge lies in it.
 fn in_plane_band_end_to_end(
     at: (Operands<'_>, Side, &Touched),
-    ed: scx_brep::Edge<'_>,
+    ed: Edge<'_>,
     other: Face<'_>,
     oe: &Extent2d,
     point: Point3,
@@ -2430,7 +2508,7 @@ fn wider_than_resolution(ops: Operands<'_>, reach: f64) -> bool {
 fn inside_own_ball(
     ops: Operands<'_>,
     side: Side,
-    ed: scx_brep::Edge<'_>,
+    ed: Edge<'_>,
     x: EdgeId,
     t: f64,
     reach: f64,
@@ -2457,13 +2535,7 @@ fn inside_own_ball(
 /// curve or surface.
 // perf: one distance per sphere face of `ed`, only where a tangent hit's rim edge is inside
 // that ball between its crossings.
-fn shallow_in_own_ball(
-    ops: Operands<'_>,
-    side: Side,
-    ed: scx_brep::Edge<'_>,
-    x: EdgeId,
-    t: f64,
-) -> bool {
+fn shallow_in_own_ball(ops: Operands<'_>, side: Side, ed: Edge<'_>, x: EdgeId, t: f64) -> bool {
     let Some(xe) = ops.of(side.other()).edge(x) else {
         return false;
     };
