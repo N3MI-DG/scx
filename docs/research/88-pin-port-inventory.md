@@ -123467,3 +123467,29 @@ Small pin-route rows (notes/pin-route out-sp2, out-sp3), each against the pin's 
 - retries: none. slow-downs: none (PF3634's second gather runs only on a set that took both
   sides, which was left as it was before).
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+
+## PF3251 as built (12-15, area-qp3-3): a bore wider than the hub's tips is filled to them
+
+scx-gears `shaft_spline::cut_bore` refused a bore wider than the tips of the hub's teeth
+(`SplineCause::BoreTooWide`). The pin's SolidCraft `cut_bore` (doc `eval_shaft_spline.rs`)
+fills it first, and that is now ported (`fill_bore`). A bore that is a whole band
+(`scx_bodyq::whole_band`, the pin's `round_face_whole_band`) gets a sleeve over the teeth,
+from the tips out past the bore. A bore with anything opening in it is moved in to the tips
+(`move_face`, the kernel's face offset, the pin's `move_round_face`). Where the teeth stop
+short of the far end, a plug of the bore's own radius then cuts it back from the end of the
+teeth. A plain chamfer at an entry is filled square (a ring out to its rim; a moved face's
+carried reach is `End::carried`). After that, a chamfer the bore had keeps its size on the
+tips: it is cut again whenever the bore was resized. That covers narrower bores too, which
+before kept no chamfer, as the pin does. The spline's own entry-chamfer step reads
+`beside_clear` on the filled body, as the pin does. `SplineCause::BoreTooWide` is removed.
+
+Tests (scx-gears shaft_spline):
+- `a_bore_wider_than_the_hub_s_tips_is_filled_to_them`:
+  - the sleeve case against its closed form;
+  - the pin's `what_opens_in_a_bore_stays_open_when_the_spline_narrows_it`: a set screw's hole drilled before the spline or after it gives the same volume, with the teeth both stopping short and running the whole bore.
+- `a_hub_is_cut_into_a_bore` lost its refusal tail on purpose: it asserted `bore_too_wide` on a wide bore, which the pin builds.
+
+- retries: none. slow-downs: none on a bore that fits; a wide bore adds the fill steps (one or
+  two Booleans or a face offset), which used to be a refusal.
+- sampled: none. solidcore bugs: none. pin-shape: none.

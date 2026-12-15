@@ -306,7 +306,7 @@ fn bodies_are_the_outlines_extruded() {
 }
 
 #[test]
-fn a_hub_is_cut_into_a_bore_and_a_wide_bore_is_refused() {
+fn a_hub_is_cut_into_a_bore() {
     let n = numbers(Some(2.0 * R), 12.0);
     let p = plan(&n, &mut Budget::unlimited(), &Stop::new()).unwrap();
     let tips = p.made.hub_minor_diameter / 2.0;
@@ -357,11 +357,102 @@ fn a_hub_is_cut_into_a_bore_and_a_wide_bore_is_refused() {
         ring_volume - 12.0 * (area(&n, true) - PI * tips * tips),
         "bore cut",
     );
-    let wide = seat(tips + 1.0);
-    let hub_body = shaft();
-    let e = run(|cx| shaft_spline(&hub_body, &Spline { numbers: n }, Place::Bore(wide), cx))
-        .unwrap_err();
-    assert_eq!(e.name(), "bore_too_wide");
+}
+
+fn cylinder_at(f: &Frame, r: f64, h: f64) -> Brep {
+    scx_make::cylinder(
+        f,
+        Length::from_mm(r),
+        Length::from_mm(h),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+fn subtract(a: &Brep, b: &Brep) -> Brep {
+    run(|cx| scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Subtract, cx).map(|d| d.body))
+        .unwrap()
+}
+
+/// `body` drilled through by a set screw's hole of radius 1.5 at height `h`, across the axis
+/// along y for even `k`, along x for odd.
+fn drill(body: &Brep, k: usize, h: f64) -> Brep {
+    let (along, x) = if k.is_multiple_of(2) {
+        (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0))
+    } else {
+        (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0))
+    };
+    let at = Point3::new(0.0, 0.0, h) - along * 40.0;
+    subtract(
+        body,
+        &cylinder_at(&Frame::new(at, along, x).unwrap(), 1.5, 80.0),
+    )
+}
+
+/// A round block of radius 15 and height `H` with a bore of `bore` along its axis, drilled
+/// at each height of `holes` ([`drill`]).
+fn hub_ring(bore: f64, holes: &[f64]) -> Brep {
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let mut body = subtract(&cylinder_at(&f, 15.0, H), &cylinder_at(&f, bore, H + 2.0));
+    for (k, &h) in holes.iter().enumerate() {
+        body = drill(&body, k, h);
+    }
+    body
+}
+
+/// Row PF3251, the pin's `cut_bore` (SolidCraft `what_opens_in_a_bore_stays_open_when_the_spline_narrows_it`):
+/// a bore wider than the tips of the hub's teeth is filled in to them before the opening is cut.
+/// A whole band (nothing opens in it) gets a sleeve over the teeth: the cut is the bore's of
+/// the tips' radius, past the teeth the bore keeps its own size. A bore a set screw's hole
+/// opens in is moved in instead, so the hole stays open: drilled before the spline or after
+/// it, the same solid, with the teeth stopping short of the far end (the bore cut back to its
+/// own size past them) and running the whole bore.
+#[test]
+fn a_bore_wider_than_the_hub_s_tips_is_filled_to_them() {
+    let p = plan(
+        &numbers(Some(2.0 * R), 12.0),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let tips = p.made.hub_minor_diameter / 2.0;
+    let wide = tips + 1.0;
+    let cut = |body: &Brep, length: f64| {
+        let n = numbers(Some(2.0 * R), length);
+        let (done, fit) =
+            run(|cx| shaft_spline(body, &Spline { numbers: n }, Place::Bore(seat(wide)), cx))
+                .unwrap_or_else(|e| panic!("{length}: {e}"));
+        assert_eq!(fit, Fit::Exact);
+        done.body.body().clone()
+    };
+    // A whole band: the sleeve, then the tips' cut; past the teeth the wide bore.
+    let n = numbers(Some(2.0 * R), 12.0);
+    let opening = area(&n, true) - PI * tips * tips;
+    let filled = PI * (225.0 - wide * wide) * H + 12.0 * PI * (wide * wide - tips * tips);
+    near(
+        volume(&cut(&hub_ring(wide, &[]), 12.0)),
+        filled - 12.0 * opening,
+        "sleeve",
+    );
+    // Something opens in the bore: moved, the hole kept.
+    for (length, holes) in [(12.0, &[H - 6.0, 10.0][..]), (H, &[H - 6.0][..])] {
+        let before = cut(&hub_ring(wide, holes), length);
+        let mut drilled_after = cut(&hub_ring(wide, &[]), length);
+        for (k, &h) in holes.iter().enumerate() {
+            drilled_after = drill(&drilled_after, k, h);
+        }
+        near(
+            volume(&before),
+            volume(&drilled_after),
+            &format!("{length}: drilled before and after"),
+        );
+    }
 }
 
 #[test]
