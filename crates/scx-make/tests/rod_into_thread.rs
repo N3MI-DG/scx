@@ -1246,6 +1246,25 @@ fn a_rod_moved_a_nanometre_back_across_the_rim_top_s_seam_turns_no_corner() {
     }
 }
 
+/// PF3987: the same rod moved `1e-9` back in the turned frame. The lens between the rod's
+/// wall and the thread's flank is a lone piece on each side, every inside point on the
+/// flank's edge with the thread's cap (or on the rod's rim), so no region places it, and no
+/// kind's closed form bounds a procedural face: each answer was refused
+/// (`Unsupported(Nurbs, AfterFoot)` after `Defect(Classify)`). The certified sheet bound
+/// (`scx_surface::sheet_reach`) now places each strip on the face it runs along
+/// (4.4e-5 against the reach of 8.2e-5; the cap, square to it, places nothing), and the
+/// difference's lens, dropped as a pair, is proved under the zone (2.8e-6) and removed. All
+/// four build at the moved rod's volume with no Full finding, as the pin builds them (the
+/// testkit's joint contract, `JOINT_UV`, reads a `UvGap` and a `VertexOffEdge` here, as the
+/// plain row above is not asked it either).
+#[test]
+fn a_turned_rod_moved_a_nanometre_back_across_the_rim_top_s_seam_places_its_lens() {
+    let turned = frame([0.0; 3], [0.3, -0.5, 0.8], [0.7, 0.6, 0.1]);
+    for (key, full) in rim_top_row(&turned, -1e-9, false) {
+        assert!(full.list.is_empty(), "{key}: {:?}", full.list);
+    }
+}
+
 /// PF3406: the rod moved back `1e-9` and `3e-9` across the rim, the thread seamed at the
 /// rim's top ([`SEAMS`]' third). The rod's wall section runs up into the near rim touch, and
 /// stage 4 ends it at the touch's point by an oblique cut: its curve stops `7.2e-5` and

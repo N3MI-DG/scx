@@ -121484,3 +121484,95 @@ main's line for line.
 - retries: none. slow-downs: none measured (Prove +0.003%, within the loft's noise); added work: the bend length for every NURBS edge with grids (closed form) and one pass over face uses under Sample. sampled: `edge::samples` (SampledEdgeChord): prove+sample,
   bound(rerun); `wire::wire_levels_for` (RelaxedAngle): prove+sample, decision. solidcore
   bugs: none. pin-shape: none.
+
+## PF3987 as built (12-06)
+
+**The case.** The thread turned (frame z `(0.3, -0.5, 0.8)`), seamed at its rim's top, the rod
+moved `-1e-9` back across that seam: all four operations were refused
+`Unsupported(Nurbs, AfterFoot)`. The rod's wall and the thread's screw wall (a procedural
+surface) lie within `4.4e-5` of each other over a thin lens by the rim, under the pair's reach
+(`8.2e-5`), and the lens's pieces had no reading that placed them: `lies_on` asks the far
+bounds of plane, turned, slice and wall pairs, none of which reads a procedural surface, and
+the dropped difference pair needs its offset proved under the zone for the sheet guard,
+which only `piece_within_plane` gave.
+
+**Port first.** The pin builds the four (volumes below), but no pin function bounds how far a
+piece of one surface lies from a procedural one: `classify_remaining` leaves the face to its
+unclassified fallback, and `wall_strips::strip_witness` reads parallel cylinders and the
+sphere/cone band only. So this is an scx route, certified, not a port.
+
+**The bound** (`scx_surface::sheet_reach`). Over a box of the piece's uv, `D(u) = s(u) - g(phi(u))`
+with `phi` affine: the foot of the box's middle on `g` and a least-squares fit of `g`'s partials
+to `s`'s there. `|D|` over the box is bounded by the smaller of a mean-value bound (the box's
+interval first partials of `s` and of `g` over `phi`'s image) and a second-order Taylor bound
+(first partials at the middle, second partials over the box). A box over the aim is halved
+across the side that adds more to its bound, up to 256 boxes; a box the face's trim proves
+outside is skipped; a middle proved inside and past the aim ends the read (`None`). For a
+procedural `g` the image is shifted into its domain. Nurbs surfaces are not read here.
+
+**Where it is used** (`scx_boolean`).
+- `classify::lies_on`: after the wall bound, `sheet_far` (only when either surface is
+  procedural) places a piece on the other's face when its bound is under the reach.
+- `classify::on_edge_face`: a fin is read where both faces are planes (as before) or either is
+  procedural and the piece runs along the other face (normals within 45 degrees).
+- `build::selected`: a dropped piece's offset is `piece_within_plane`, else `sheet_far` under the
+  zone; the lens's difference pair is proved at `2.8e-6` under the zone (`1e-5`) and removed
+  with a `Removed` record and warning, as ruled 12-14 (never a refusal).
+
+**Results.** Turned `-1e-9`: u and ur `8.718156806438`, rt `0.032904933479`, tr `8.215501981863`,
+all Full-clean. The pin: `8.718155909`, `0.032904036`, `8.215501084`; the same `+8.97e-7` as
+the plain rows (the pin's rod volume). Census of the 192-row matrix (plain and turned, four
+seams, six moves, four ops) against main: exactly these 4 rows change; the other 188 are
+identical, warnings included. t_rig `threads`, `sweep`, `coil`: as blessed (local, before CI).
+
+**Test** (scx-make `rod_into_thread`):
+`a_turned_rod_moved_a_nanometre_back_across_the_rim_top_s_seam_places_its_lens`, the four
+operations built at the moved rod's volume with no Full finding (the joint contract is not
+asked, as for the plain row: it reads `UvGap` and `VertexOffEdge` here, see test gaps).
+scx-surface units: `coaxial_cylinders_bound_their_radii_gap`,
+`a_strip_against_its_tangent_plane_holds_the_sagitta` (a trim-proved-outside half skipped).
+
+Cost (instructions:u, op run minus load run, best of 3, one pinned core, cpu_atom + cpu_core;
+scx release probes, main 38404efb03 and the branch rebased on 80de4414e7 (the commits between
+touch scx-tess and scx-surface's NURBS hits only); the pin a release probe, one op per process).
+
+| row | scx main | scx branch | pin |
+|---|---|---|---|
+| turned -1e-9 u | 5804M (refused) | 6487M | 4955M |
+| turned -1e-9 ur | 5894M (refused) | 7974M | 3351M |
+| turned -1e-9 rt | 5805M (refused) | 6716M | 4955M |
+| turned -1e-9 tr | 5894M (refused) | 7906M | 3347M |
+| turned +1e-8 rt | 7774M | 7778M (+0.04%) | 2561M |
+| turned -1e-10 rt | 6146M | 6149M (+0.06%) | 3355M |
+| plain -1e-9 rt | 3641M | 3646M (+0.15%) | 5039M |
+| plain +1e-9 u | 5020M | 5017M | 2455M |
+
+The added work on a row that builds as before is one `sheet_far` read in `build::selected`
+(a foot and the bound over the dropped piece): 3M to 5M, 0.04% to 0.15%. The refused rows now
+pay for the lens's placement and removal; scx is over the pin on most of these rows on main too
+(the screw wall traced through its net), not from this change.
+
+- retries: none. slow-downs: none over 0.15% on unchanged rows (one sheet_far read per dropped piece). sampled: none (the bound is certified). pin-shape: none.
+- solidcore bugs: none.
+
+**PF3986, not built here.** Turned `+1e-8` rt: the rod wall against the screw wall is traced
+through the screw wall's net, whose certified gap is `2.9e-6`, three hundred times the rod's
+move. Along the rod's rim the surfaces lie within `1e-8` over a wide arc, so the traced
+curve wanders across the rim (seven branches, ends at arc lengths 0.144 .. 1.838 on the rod's
+rim) and the end that should sit at the true crossing (`3 pi / 2`, arc `1.8855`) sits at
+`1.8375`. Stage 2's rim crossings passed to the tracer hold only the thread's start edge (two
+points), none on the rod's rim. A fix needs that crossing
+found on the exact procedural surface (the rim's signed distance to the wall, a sign change
+of amplitude `1e-8`) and the branches inside the net's gap along the rim joined into the rim
+stretch ending there.
+
+The pin on the PF3986 rows (release probe): turned `+1e-8` builds all four valid (u, ur
+`8.718155913620`, rt `0.032904040662`, tr `8.215501089046`); turned `+1e-9` builds u
+(`8.718155909692`) and rt (`0.032904036733`) valid and refuses ur and tr `Status(1001)`.
+The pin's screw walls are B-splines (`solidcore-sweep` `screw::Walls`), so its wall is its
+own definition and has no net between it and the tracer: the rod's rim against the wall is
+the edge-surface intersection of the topology intersector
+(`topology_intersector/p1.rs` `surface_global_curve_intersect`, over
+`Surface::global_curve_intersect_from` in `surface/surface/p8.rs`) on the exact wall. The
+port is that crossing on scx's exact procedural wall, passed to the tracer as a rim
+crossing (read from the code, not traced in the pin).

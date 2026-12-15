@@ -1049,17 +1049,36 @@ fn selected(
                 // perf: one corner read per face across a dropped piece (its edges' ends;
                 // thin-review-2: a lump or body removed whole needs its offset proved).
                 let zone = ops.a.resolution().zone().mm();
-                let off = m.draft.face(f).map_or_default(|piece| {
-                    across
-                        .iter()
-                        .filter_map(|&g| {
-                            let face = ops.of(side.other()).face(g)?;
-                            let bound =
-                                crate::guard::piece_within_plane(face.surface(), piece, zone)?;
-                            Some((g, bound))
-                        })
-                        .collect()
-                });
+                let mut off: BTreeMap<FaceId, f64> = BTreeMap::new();
+                if let Some(piece) = m.draft.face(f) {
+                    for &g in &across {
+                        let Some(face) = ops.of(side.other()).face(g) else {
+                            continue;
+                        };
+                        if let Some(bound) =
+                            crate::guard::piece_within_plane(face.surface(), piece, zone)
+                        {
+                            off.insert(g, bound);
+                            continue;
+                        }
+                        // PF3987: a procedural piece or face across, by the certified sheet
+                        // bound: the lens strips of a thread turned 1e-9 into a rod, dropped
+                        // as a pair, within 2.8e-6 of the other's face.
+                        // perf: one foot and a jet read per dropped piece with a procedural
+                        // face or piece across that the planes' bound does not prove.
+                        let far = crate::classify::sheet_far(
+                            piece,
+                            face,
+                            side.other(),
+                            zone,
+                            budget,
+                            stop,
+                        )?;
+                        if let Some(bound) = far.filter(|&b| b < zone) {
+                            off.insert(g, bound);
+                        }
+                    }
+                }
                 // perf: one more boundary walk per planar face across a dropped piece, for
                 // its heights on one side (read only where a sheet is not proved otherwise).
                 let heights = m.draft.face(f).map_or_default(|piece| {
