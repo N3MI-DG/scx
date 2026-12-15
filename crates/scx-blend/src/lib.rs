@@ -103,6 +103,7 @@ mod error;
 mod fill;
 mod fill_past_rim;
 mod fit;
+pub mod fit_search;
 mod flat;
 mod flat_corner;
 mod foot;
@@ -177,7 +178,7 @@ pub use chain::{Chain, Link, sides};
 pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
     BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeOverflow, EdgeSetback,
-    EdgeTurn, Fallback, LeastSetbackError, Order2Fill, SetBack, SetbackError, SetbackWhy,
+    EdgeTurn, Fallback, LeastSetbackError, NamedFit, Order2Fill, SetBack, SetbackError, SetbackWhy,
     SweptRefusal, TakenWhole, TurnChoice, TurnKind, classify, least_setback, setbacks,
     vertex_least_setback,
 };

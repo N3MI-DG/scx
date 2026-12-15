@@ -124783,6 +124783,40 @@ one host; pin: union, volume and check(All) less a load-only run, release, anoth
 | R 0.5, o 5e-6, s 1.3e-5, vfar | 1.70G | 239.2M | 4.23G |
 | R 5, o 1e-6, s 9e-6, up | 1.33G | 238.2M | 2.90G |
 | R 20, o 1e-6, s 1e-5, vfar | 40.29G | 239.6M | 3.08G |
+## PF4351 as built (12-15, area-overflow-2)
+
+**Case.** SolidCraft `blend_fit.rs::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits` (#12906): the top edge of a window 30 mm wide cut through a wall 3 mm thick, chamfered at 4 or 8. SolidCraft names a size in `[3, 3.01)`. Its kernel refuses the chamfer without a size (`NoRoom` at the pin), and the application's search (`kernel-solidcore`'s `chamfer_max_why`, which calls the pin's `fit_search::largest_that_fits`) builds candidates up to 3. scx named only the faces' fit 2.99 (PF3024).
+
+**Change (port of the pin's `blend::fit_search`, new at repin4).** `scx_blend::fit_search` holds the following, as the pin has them:
+- `largest_that_fits`: the grid of three significant digits, the hint and estimate lead (at least 1% under the size refused), the climb after a built estimate, geometric exploration before anything builds, then bisection, all within a budget of candidates;
+- `fit_step`, `candidate_under`, `FIT_CANDIDATES` (22), `FitSearch` and `FitRefusal`.
+
+The only change from the pin is that `blend` is `FnMut`. `FitRefusal::of` reads an `InsertError` as the application reads its kernel's errors:
+- too large, naming its fit where above 0;
+- a stop (another document, an ask with no edges, a vertex not in the body, an edge asked twice, a swept turn of no round, or an exhausted, cancelled or defect kind);
+- otherwise failed at that size.
+
+The pin's thread-local `with_estimated_sizes` becomes the option `BlendOptions::named_fit: NamedFit { Built (default), Estimated }`. Under `Estimated`, `blend_with` names the estimate unbuilt instead of running `fit_named_if_built`'s extra blend, because the search builds the sizes itself.
+
+**Result.** The search climbs from the refusal's 2.99 to 3.0, using 8 candidates, and the next grid size up, 3.001, is refused. The pin probe gives 3.0 too, using 10 candidates, because its kernel's `NoRoom` names no size.
+
+**Cost** (instructions:u; the first request at 8 plus the search; one pinned core; least of 3; op = run less the load-only run; both release; the build server):
+
+| | Op | Run | Load-only |
+|---|---|---|---|
+| scx | 86.8M | 91.60M | 4.81M |
+| The pin | 564.5M | 597.73M | 33.20M |
+
+scx is 0.15x the pin. Main had no search. `blend_with`'s default (`Built`) is unchanged, so no other case changes.
+
+- Tests:
+  - New: `sc_blend_fit::an_equal_chamfer_wider_than_its_wall_reduced_to_fit_builds_in_the_app_s_range`.
+  - New: `fit_search::tests::the_candidate_under_a_bound_is_the_search_s_size_next_below_it` (the pin's `fit_search_tests.rs`).
+  - New: `fit_search::tests::a_monotone_blend_is_searched_to_the_size_next_under_its_limit`.
+  - Not portable here: the pin's `fillet_max_each` grouping and the `chamfer_sides_max_why` scale (application wrappers).
+  - Not ported: `candidate_under`'s use in the pin's `blend_impl` (a round refusal built first at the grid size under its bound). scx refusals carry no bound, so this is row PF4423 (P). It does not change this case's answer: the case is a chamfer, and the search builds its own sizes.
+  - No test removed.
+- retries: none. The search is the caller's own, over sizes it asks; the kernel does not retry. slow-downs: none (the default path is unchanged). sampled: none. solidcore bugs: none. pin-shape: none (the thread-local is an option). forgone: none.
 
 ## PF4414 as built (12-15, area-torus-ball-1): a ring torus less a ball inscribed in its tube
 

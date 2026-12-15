@@ -454,6 +454,24 @@ pub struct BlendOptions {
     /// What a lone round bigger than a face beside its edge does at that face's far edge
     /// (row `PF3892`, the pin's `EdgeOverflow`): keeps it (the default) or rolls past it.
     pub edge_overflow: EdgeOverflow,
+    /// Whether a refusal as too large names its fit only where the fit is shown to build
+    /// (the default) or names the kernel's estimate unbuilt, for a caller that searches the
+    /// sizes itself (row `PF4351`, [`crate::fit_search`]).
+    pub named_fit: NamedFit,
+}
+
+/// What size a blend of one size refused as too large names (row `PF4351`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NamedFit {
+    /// The fit is built once and named only where it builds, else no size (the pin's
+    /// `blend_impl`, #27797): one blend more for a refusal.
+    #[default]
+    Built,
+    /// The kernel's estimate is named as it is, not built (the pin's
+    /// `with_estimated_sizes`): for [`crate::fit_search::largest_that_fits`], which reads a
+    /// refusal only for where to look next and builds the sizes itself.
+    Estimated,
 }
 
 /// What a lone convex round does where the ball runs past the far edge of a face beside its
