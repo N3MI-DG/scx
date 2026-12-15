@@ -126057,6 +126057,16 @@ Volumes under Sample match the pin's within 1e-6 relative: 14,816,635.976 / 24,6
 39,220,340.776 mm^3 (pin probe). The Defer 3 mm `offset_faces_undecided` seen with the
 tightened fit (an experiment, not taken) does not occur on this route.
 
+**Cost (instructions:u, shell op alone, open subtracted, release).** G = 1e9:
+
+| wall | Prove | Defer | Sample | pin | Sample / pin | before |
+|---|---|---|---|---|---|---|
+| 3 mm | 51.4G | 51.0G | 39.8G | 41.2G | 0.97x | 2,018.7G |
+| 5 mm | 48.4G | 47.6G | 35.8G | 46.9G | 0.76x | 1,564.3G |
+| 8 mm | 44.8G | 45.2G | 33.0G | 28.2G | 1.17x | 206.2G |
+
+The moved canal takes the fitted offset net, and the grazing meet it fed, out of the op.
+
 **Not ported.** `exact_offset`'s guard that leaves the net when a support collapses onto its
 axis at this offset: scx's supports are the neighbouring faces, offset by their own routes.
 A radius that collapses falls through to the net route.
