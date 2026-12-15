@@ -52,6 +52,24 @@
 //! the end back to the vertex it left and joins the arc's two pieces again as one pcurve
 //! running on (a fitted pcurve of the face has no exact form to write anew).
 //!
+//! **A rim of any curve.** A rim's arc is read as one `v` iso line where its pcurve is a
+//! horizontal line, or any pcurve whose proved `v` range is no wider than a billionth of
+//! the net's `v` domain: a round's traced intersection with a coaxial land is one parallel
+//! of the round, whatever form the trace has. Such an arc carried along is written as the
+//! moved net's iso line, as a line arc is.
+//!
+//! **A seam end dropped off its rim** (row `PF4597`, the pin's `screw_reach::rounded_seam`
+//! turn: `turn_seam` and its `complete_merged_face_seam`). Where an end lies between two
+//! arcs of a broken rim and the new place is on neither, the new seam's iso line runs from
+//! the other rim past that rim's `v` and first meets the seam's loop on another edge (a
+//! thread's flank edge running down the round). Where it meets that edge once, proved (a
+//! line's root, or a B-spline pcurve whose control polygon crosses the line once:
+//! variation diminishing), the edge is split there, the seam's end carried to the new
+//! vertex (`lift::carry_onto`), and the face moved with that end fixed. The two arcs the end
+//! left are joined at the vertex it left where they run on (`chain::join_inner`, the pin's
+//! `join_at`; arcs whose uses need fits are joined with proved fits,
+//! [`Draft::join_curves_at_fitting`]). Such a turn is not carried back.
+//!
 //! **Refused** ([`SeamError::SeamShape`]): a face with more than one seam edge, a seam
 //! that ends on anything but such rims and features (a pole), both ends on features, and
 //! a net closed in `v` too. A new place on no arc, or on two, is [`SeamError::Crossing`]. A pcurve the new seam would cross is [`SeamError::Crossing`].
@@ -62,6 +80,7 @@
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, Line2};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::{Point2, Vec2};
@@ -80,6 +99,10 @@ use crate::record::{EdgeShape, FaceRecord, UseGeom};
 /// The relative tolerance of a pcurve's `u` range, of the period.
 const SPAN_TOL: f64 = 1e-9;
 
+/// The work allowed for the proved fits of the uses of two traced arcs a dropped seam end
+/// joins ([`dropped`]): one face's loops, bounded as the pin's `join_at` is by its edits.
+const JOIN_FIT_WORK: u64 = 1_000_000;
+
 /// A face's closed B-spline: the surface, its net (the surface's own, or an extrusion's exact
 /// net, [`extrusion_net`]), where its `u` domain starts, and its period there.
 pub(super) struct Closed {
@@ -93,6 +116,12 @@ impl Closed {
     /// The net read.
     pub(super) fn net(&self) -> Arc<NurbsSurface<3>> {
         Arc::clone(&self.net)
+    }
+
+    /// The tolerance of a pcurve's `v`: [`SPAN_TOL`] of the net's `v` domain.
+    fn v_tol(&self) -> f64 {
+        let d = self.net.domain();
+        SPAN_TOL * (d.y_max() - d.y_min())
     }
 
     /// One period of `u` from the domain's start.
@@ -169,10 +198,13 @@ struct At {
     k: usize,
 }
 
-/// A rim the seam ends on: the `v` of its iso line and its pieces at the seam's end.
+/// A rim the seam ends on: the `v` of its iso line and its pieces at the seam's end; or,
+/// `fixed`, a vertex on a feature that the seam was dropped onto at the new place (module
+/// docs), at that `v`, with no pieces: its edges move as the face's other edges do.
 struct Rim {
     v: f64,
     pieces: Vec<Piece>,
+    fixed: bool,
 }
 
 /// A piece of a rim: its edge and use, whether the edge runs with `u`, and which side of the
@@ -224,15 +256,125 @@ fn geom(rec: &FaceRecord, at: At) -> Option<&UseGeom> {
         .map(|u| &u.geom)
 }
 
-/// A horizontal line pcurve: its line and interval. A degree-1 NURBS pcurve of two points
-/// (as a read file records a rim's) is read as the line it is ([`Curve2::as_line`]).
-fn iso_line(g: &UseGeom) -> Option<(Line2, Extent1d)> {
-    match g {
-        UseGeom::Pcurve { curve, interval } => curve
-            .as_line()
-            .filter(|l| l.direction().y == 0.0 && l.direction().x != 0.0)
-            .map(|l| (l, *interval)),
-        UseGeom::Point(_) => None,
+/// A pcurve along one `v` iso line: that `v`, and its `u` at its interval's start and end.
+/// A horizontal line, or a degree-1 NURBS pcurve of two points (as a read file records a
+/// rim's, [`Curve2::as_line`]), at its own `v`. A pcurve of any other form (a traced
+/// intersection of the face with a coaxial surface: one parallel of a surface of
+/// revolution) where its proved `v` range ([`Curve2::extent_over`]) is no wider than `tol`,
+/// at the middle of that range. `None` for one whose `u` does not move.
+fn iso(g: &UseGeom, tol: f64) -> Option<Iso> {
+    let UseGeom::Pcurve { curve, interval } = g else {
+        return None;
+    };
+    let (lo, hi) = (interval.min(), interval.max());
+    let u = [curve.point(lo).x, curve.point(hi).x];
+    if u[0] == u[1] {
+        return None;
+    }
+    if let Some(l) = curve.as_line() {
+        return (l.direction().y == 0.0).then_some(Iso { v: l.origin().y, u });
+    }
+    let e = curve.extent_over(lo, hi, tol)?.y_interval();
+    (e.max() - e.min() <= tol).then_some(Iso {
+        v: 0.5 * (e.min() + e.max()),
+        u,
+    })
+}
+
+/// A pcurve along one `v` iso line ([`iso`]).
+#[derive(Debug, Clone, Copy)]
+struct Iso {
+    v: f64,
+    u: [f64; 2],
+}
+
+/// Where a use's pcurve meets the `u` iso line at `to` (whole periods off).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Meets {
+    /// Nowhere strictly inside its interval.
+    No,
+    /// Once, proved, at this parameter of the pcurve, strictly inside.
+    Once(f64),
+    /// Possibly more than once, or not proved.
+    Unsure,
+}
+
+/// [`Meets`] of the pcurve `curve` over `ivl` with `u = to` and the lines a whole `period`
+/// off it. A line: its one root. A NURBS pcurve whose proved `u` range holds one of those
+/// lines, strictly: the span trimmed to `ivl` has positive weights and its control points'
+/// `u` change sides of the line once, so the curve crosses it once (a rational B-spline
+/// with positive weights crosses a line no more often than its control polygon does), and
+/// its ends lie on either side; the root is then found by bisection to the last bit. Any
+/// other form whose `u` range holds such a line is [`Meets::Unsure`].
+fn meets(curve: &Curve2, ivl: Extent1d, to: f64, period: f64, tol: f64) -> Meets {
+    let (lo, hi) = (ivl.min(), ivl.max());
+    let Some(e) = curve.extent_over(lo, hi, tol).map(|e| e.x_interval()) else {
+        return Meets::Unsure;
+    };
+    let k0 = ((e.min() - to) / period).ceil();
+    let c = to + k0 * period;
+    if !(c <= e.max()) {
+        return Meets::No;
+    }
+    if c + period <= e.max() {
+        return Meets::Unsure;
+    }
+    let f = |t: f64| curve.point(t).x - c;
+    let (f0, f1) = (f(lo), f(hi));
+    if !(f0 * f1 < 0.0) {
+        return if f0 == 0.0 || f1 == 0.0 {
+            Meets::No
+        } else {
+            Meets::Unsure
+        };
+    }
+    let once = match curve {
+        Curve2::Line(_) => true,
+        Curve2::Nurbs(n) => {
+            let piece = if ivl == n.domain() {
+                Some((**n).clone())
+            } else {
+                n.trimmed(ivl).ok()
+            };
+            piece.is_some_and(|p| {
+                p.weights().is_none_or(|w| w.iter().all(|&x| x > 0.0)) && {
+                    let signs: Vec<bool> = p
+                        .points()
+                        .iter()
+                        .filter(|q| q[0] != c)
+                        .map(|q| q[0] > c)
+                        .collect();
+                    signs
+                        .iter()
+                        .zip(signs.iter().skip(1))
+                        .filter(|(a, b)| a != b)
+                        .count()
+                        == 1
+                }
+            })
+        }
+        _ => false,
+    };
+    if !once {
+        return Meets::Unsure;
+    }
+    let (mut a, mut b) = (lo, hi);
+    loop {
+        let m = 0.5 * (a + b);
+        if !(m > a && m < b) {
+            break;
+        }
+        if (f(m) < 0.0) == (f0 < 0.0) {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+    let s = if f(a).abs() <= f(b).abs() { a } else { b };
+    if s > lo && s < hi {
+        Meets::Once(s)
+    } else {
+        Meets::No
     }
 }
 
@@ -256,7 +398,9 @@ fn wrap(
     rims: Rims,
     edges: impl Iterator<Item = (EdgeId, [VertexId; 2])>,
     from: f64,
+    fixed: Option<(VertexId, f64)>,
 ) -> Result<Wrap, SeamError> {
+    let tol = c.v_tol();
     let mut uses: Vec<(EdgeId, At)> = Vec::new();
     for (lp, l) in rec.loops.iter().enumerate() {
         for (k, u) in l.uses.iter().enumerate() {
@@ -295,6 +439,13 @@ fn wrap(
         }
     };
     let rim_at = |v: VertexId| -> Result<Rim, SeamError> {
+        if let Some((_, at)) = fixed.filter(|&(f, _)| f == v) {
+            return Ok(Rim {
+                v: at,
+                pieces: Vec::new(),
+                fixed: true,
+            });
+        }
         let at_v: Vec<_> = all
             .iter()
             .filter(|(id, ends)| *id != seam.id && ends.contains(&v))
@@ -302,15 +453,18 @@ fn wrap(
         match at_v[..] {
             [&(id, ends)] if ends == [v, v] => {
                 let at = one_use(id)?;
-                let (l, _) = geom(rec, at).and_then(iso_line).ok_or_else(|| shape(id))?;
+                let l = geom(rec, at)
+                    .and_then(|g| iso(g, tol))
+                    .ok_or_else(|| shape(id))?;
                 Ok(Rim {
-                    v: l.origin().y,
+                    v: l.v,
                     pieces: vec![Piece {
                         edge: id,
                         at,
-                        with_u: l.direction().x > 0.0,
+                        with_u: l.u[1] > l.u[0],
                         side: Side::Whole,
                     }],
+                    fixed: false,
                 })
             }
             [&(a, ea), &(b, eb)] if rims == Rims::Broken && ea[0] != ea[1] && eb[0] != eb[1] => {
@@ -318,17 +472,18 @@ fn wrap(
                 let mut pieces = Vec::new();
                 for (id, ends) in [(a, ea), (b, eb)] {
                     let at = one_use(id)?;
-                    let (l, ivl) = geom(rec, at).and_then(iso_line).ok_or_else(|| shape(id))?;
-                    if v_rim.is_some_and(|w| w != l.origin().y) {
+                    let l = geom(rec, at)
+                        .and_then(|g| iso(g, tol))
+                        .ok_or_else(|| shape(id))?;
+                    if v_rim.is_some_and(|w: f64| (w - l.v).abs() > tol) {
                         return Err(shape(id));
                     }
-                    v_rim = Some(l.origin().y);
-                    let (near, far) = if ends[1] == v {
-                        (ivl.max(), ivl.min())
+                    v_rim.get_or_insert(l.v);
+                    let (un, uf) = if ends[1] == v {
+                        (l.u[1], l.u[0])
                     } else {
-                        (ivl.min(), ivl.max())
+                        (l.u[0], l.u[1])
                     };
-                    let (un, uf) = (l.point(near).x, l.point(far).x);
                     // Read from the old seam: whole periods off.
                     let off = ((from - un) / c.period).round() * c.period;
                     let uf = uf + off;
@@ -340,7 +495,7 @@ fn wrap(
                     pieces.push(Piece {
                         edge: id,
                         at,
-                        with_u: l.direction().x > 0.0,
+                        with_u: l.u[1] > l.u[0],
                         side,
                     });
                 }
@@ -351,6 +506,7 @@ fn wrap(
                 Ok(Rim {
                     v: v_rim.ok_or_else(|| shape(a))?,
                     pieces,
+                    fixed: false,
                 })
             }
             [&(id, _), ..] => Err(shape(id)),
@@ -360,7 +516,7 @@ fn wrap(
     let broken = rims == Rims::Broken;
     let [e0, e1] = seam.ends;
     let lift = |end: (usize, VertexId), rim: &Rim, e: SeamError| {
-        lifting(rec, &uses, (seam.id, [s0, s1]), end, rim, &all).ok_or(e)
+        lifting(rec, &uses, (seam.id, [s0, s1]), end, rim, &all, tol).ok_or(e)
     };
     let rims = match (rim_at(e0), rim_at(e1)) {
         (Ok(a), Ok(b)) => [a, b],
@@ -398,6 +554,7 @@ fn lifting(
     (end, left): (usize, VertexId),
     rim: &Rim,
     edges: &[(EdgeId, [VertexId; 2])],
+    tol: f64,
 ) -> Option<Wrap> {
     if s0.lp != s1.lp {
         return None;
@@ -415,8 +572,8 @@ fn lifting(
         let arc = at.lp == s0.lp
             && !at_left
             && geom(rec, at)
-                .and_then(iso_line)
-                .is_some_and(|(l, _)| l.origin().y != rim.v);
+                .and_then(|g| iso(g, tol))
+                .is_some_and(|l| (l.v - rim.v).abs() > tol);
         if arc {
             arcs.push((edge, at));
         } else {
@@ -469,7 +626,7 @@ pub(super) fn room(
     } else {
         Rims::Closed
     };
-    let w = wrap(read, rec, c, face, rims, edges, c.start)?;
+    let w = wrap(read, rec, c, face, rims, edges, c.start, None)?;
     let tol = SPAN_TOL * c.period;
     let mut hull = Hull::new();
     for &(_, at) in &w.rest {
@@ -533,13 +690,17 @@ pub(super) fn turn(
         Rims::Broken,
         draft.edges().map(|e| (e.id(), e.ends())),
         c.start,
+        None,
     )?;
+    let to = c.start + by * c.period;
+    if let Some(drop) = dropping(draft, &rec, &w, c, to, face)? {
+        return dropped(draft, face, c, by, doc, &drop);
+    }
     let Some(l) = w.lift.take() else {
         return laid(draft, face, (read, rec, w), c, by, doc);
     };
     // The seam's end leaves the feature for the one arc at the new place first; the move
     // then slides nothing there.
-    let to = c.start + by * c.period;
     let onto = landing(&rec, &l, to, c.period, face)?;
     let input = draft
         .edge(l.seam)
@@ -558,7 +719,7 @@ pub(super) fn turn(
         let rec = record(draft)?;
         let read = super::read_draft(draft, face, doc.resolution().zone().mm())?;
         let edges = draft.edges().map(|e| (e.id(), e.ends()));
-        let w = wrap(&read, &rec, c, face, Rims::Broken, edges, to)?;
+        let w = wrap(&read, &rec, c, face, Rims::Broken, edges, to, None)?;
         if w.seam.is_none() || w.lift.is_some() {
             return Err(shape());
         }
@@ -587,21 +748,184 @@ fn landing(
 ) -> Result<lift::Onto, SeamError> {
     let mut found = None;
     for &(edge, at) in &l.arcs {
-        let Some((line, ivl)) = geom(rec, at).and_then(iso_line) else {
+        let Some(UseGeom::Pcurve { curve, interval }) = geom(rec, at) else {
             continue;
         };
-        let dx = line.direction().x;
-        let step = (period / dx).abs();
-        let s = ivl.min() + ((to - line.origin().x) / dx - ivl.min()).rem_euclid(step);
-        if !(s > ivl.min() && s < ivl.max()) {
-            continue;
-        }
+        let s = match meets(curve, *interval, to, period, SPAN_TOL * period) {
+            Meets::No => continue,
+            Meets::Once(s) => s,
+            Meets::Unsure => return Err(SeamError::Crossing { face, edge }),
+        };
         if found.is_some() {
             return Err(SeamError::Crossing { face, edge });
         }
         found = Some(lift::Onto { arc: edge, t: s });
     }
     found.ok_or(SeamError::Crossing { face, edge: l.seam })
+}
+
+/// A seam end dropped off a broken rim (module docs): the seam's end, the vertex it
+/// leaves, the seam's loop, the edge it lands on with the parameter there, and the `v`
+/// it lands at.
+struct Drop {
+    ends: lift::Ends,
+    onto: lift::Onto,
+    v: f64,
+}
+
+/// Where the seam of `w` drops for the new place `to` (module docs, the pin's
+/// `turn_seam`, its `complete_merged_face_seam`): `None` where no end lies on a broken rim
+/// whose arcs leave `to` out. The seam's iso line at `to` runs from the other rim towards
+/// that end, past its `v`, and meets the face's loop first on an edge of the seam's loop that
+/// does not end at the seam's end, once (proved, [`meets`]): the end drops there.
+/// [`SeamError::Crossing`] where no edge or more than one is met that way, or a meeting
+/// is not proved single.
+fn dropping(
+    draft: &Draft,
+    rec: &FaceRecord,
+    w: &Wrap,
+    c: &Closed,
+    to: f64,
+    face: FaceId,
+) -> Result<Option<Drop>, SeamError> {
+    let Some((seam, [s0, s1], rims)) = &w.seam else {
+        return Ok(None);
+    };
+    let off = |r: &Rim| {
+        let (mut below, mut above) = (None, None);
+        for p in &r.pieces {
+            match p.side {
+                Side::Below(u) => below = Some(u),
+                Side::Above(u) => above = Some(u),
+                Side::Whole => return false,
+            }
+        }
+        let (Some(below), Some(above)) = (below, above) else {
+            return false;
+        };
+        // read from the old seam at the domain's start, as the arcs are
+        let d = (to - c.start).rem_euclid(c.period);
+        d >= above - c.start && d <= below - c.start + c.period
+    };
+    let Some(end) = rims.iter().position(off) else {
+        return Ok(None);
+    };
+    let [r0, r1] = rims;
+    let [near, far] = if end == 0 { [r0, r1] } else { [r1, r0] };
+    let crossing = SeamError::Crossing { face, edge: *seam };
+    if s0.lp != s1.lp {
+        return Err(crossing);
+    }
+    let left = draft
+        .edge(*seam)
+        .and_then(|e| e.ends().get(end).copied())
+        .ok_or(SeamError::Pending { edge: *seam })?;
+    // the seam's iso line runs from the other rim past the broken one's `v`
+    let other = far.v;
+    let down = near.v < other;
+    let tol = SPAN_TOL * c.period;
+    let mut found: Option<Drop> = None;
+    for &(edge, at) in &w.rest {
+        if at.lp != s0.lp || draft.edge(edge).is_none_or(|e| e.ends().contains(&left)) {
+            continue;
+        }
+        let Some(UseGeom::Pcurve { curve, interval }) = geom(rec, at) else {
+            continue;
+        };
+        let t = match meets(curve, *interval, to, c.period, tol) {
+            Meets::No => continue,
+            Meets::Once(t) => t,
+            Meets::Unsure => return Err(SeamError::Crossing { face, edge }),
+        };
+        let v = curve.point(t).y;
+        if !(if down { v < other } else { v > other }) {
+            continue;
+        }
+        // the first met from the other rim: nearest it in `v`
+        if found
+            .as_ref()
+            .is_some_and(|f| (f.v - other).abs() <= (v - other).abs())
+        {
+            continue;
+        }
+        found = Some(Drop {
+            ends: lift::Ends {
+                seam: *seam,
+                end,
+                left,
+                at: s0.lp,
+            },
+            onto: lift::Onto { arc: edge, t },
+            v,
+        });
+    }
+    found.map(Some).ok_or(crossing)
+}
+
+/// [`turn`] of a face whose seam end drops off a broken rim ([`dropping`]): the edge met is
+/// split there and the seam's end carried to the new vertex with the seam's side of the
+/// loop ([`lift::carry_onto`]), the face laid out again with that end fixed and moved
+/// ([`laid`]), and the two arcs joined at the vertex the end left where they run on
+/// ([`super::chain::join_inner`], the pin's `join_at`). The turn is not carried back: the
+/// vertex left is gone. All or nothing.
+fn dropped(
+    draft: &mut Draft,
+    face: FaceId,
+    c: &Closed,
+    by: f64,
+    doc: Document,
+    drop: &Drop,
+) -> Result<Turned, SeamError> {
+    let start = draft.clone();
+    let seam = drop.ends.seam;
+    let shape = || SeamError::SeamShape { face, edge: seam };
+    let out = (|| {
+        lift::carry_onto(draft, face, drop.ends, drop.onto).ok_or_else(shape)?;
+        let landed = draft
+            .edge(seam)
+            .and_then(|e| e.ends().get(drop.ends.end).copied())
+            .ok_or_else(shape)?;
+        let rec = draft
+            .face(face)
+            .map(|f| f.record().clone())
+            .ok_or_else(|| SeamError::Absent {
+                entity: face.into(),
+            })?;
+        let read = super::read_draft(draft, face, doc.resolution().zone().mm())?;
+        let edges = draft.edges().map(|e| (e.id(), e.ends()));
+        let to = c.start + by * c.period;
+        let w = wrap(
+            &read,
+            &rec,
+            c,
+            face,
+            Rims::Broken,
+            edges,
+            to,
+            Some((landed, drop.v)),
+        )?;
+        if w.seam.is_none() || w.lift.is_some() {
+            return Err(shape());
+        }
+        let mut t = laid(draft, face, (read, rec, w), c, by, doc)?;
+        let left = drop.ends.left;
+        t.joins = super::chain::join_inner(draft, &[left], doc);
+        // two traced curves on a spline face: their uses written by proved fits
+        if t.joins.is_empty() && draft.vertex(left).is_some() {
+            let (mut budget, stop) = (Budget::new(JOIN_FIT_WORK), Stop::new());
+            if super::chain::runs_on_smoothly(draft, left, doc)
+                && let Ok(j) = draft.join_curves_at_fitting(left, &doc, &mut budget, &stop)
+            {
+                t.joins.push(j);
+            }
+        }
+        t.slid = true;
+        Ok(t)
+    })();
+    if out.is_err() {
+        *draft = start;
+    }
+    out
 }
 
 /// [`turn`] of a face laid out by [`wrap`] with no end to lift.
@@ -634,8 +958,11 @@ fn laid(
     for &(edge, at) in &w.rest {
         let Some(g) = geom(&rec, at) else { continue };
         let (lo, hi) = span(g, 0.0).ok_or(SeamError::Crossing { face, edge })?;
-        let m = ((t - lo) / period).ceil();
-        if !(lo + m * period >= t && hi + m * period <= t + period) {
+        // An edge a dropped seam end split ends on the new seam, to the rounding of the
+        // split: it may reach past it by the span's tolerance.
+        let tol = SPAN_TOL * period;
+        let m = ((t - tol - lo) / period).ceil();
+        if !(lo + m * period >= t - tol && hi + m * period <= t + period + tol) {
             return Err(SeamError::Crossing { face, edge });
         }
         if m == 0.0 {
@@ -676,7 +1003,11 @@ fn laid(
             .edge(*seam)
             .map(crate::view::Edge::ends)
             .ok_or_else(shape_err)?;
-        for (v, p) in seam_ends.into_iter().zip(ends) {
+        for ((v, p), rim) in seam_ends.into_iter().zip(ends).zip(rims) {
+            // a dropped end stays on the edge it split
+            if rim.fixed {
+                continue;
+            }
             let was = draft
                 .vertex(v)
                 .map(|x| x.record().point)

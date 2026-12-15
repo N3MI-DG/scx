@@ -315,7 +315,7 @@ pub(super) fn join_left(draft: &mut Draft, left: VertexId, doc: Document) -> Vec
 /// are two edges). An edge is smooth (the pin's `is_tangent_edge`) where its faces'
 /// normals are parallel within that tolerance at the pin's five `IsTangentSector`
 /// fractions of its interval.
-fn runs_on_smoothly(draft: &Draft, v: VertexId, doc: Document) -> bool {
+pub(super) fn runs_on_smoothly(draft: &Draft, v: VertexId, doc: Document) -> bool {
     let Some(at) = draft.vertex(v) else {
         return false;
     };
