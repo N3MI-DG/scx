@@ -125902,6 +125902,65 @@ SolidCraft cases (sc-calls PF4401 group B, 18 cases on two L-sheet bodies: two p
 - **End point against the pin.** At fold 1e-3 the trace ends 1e-12 from the pin's end (19.7238748357, ±1.0155104456, ±4.29999925). At fold 8e-5 it ends 4.7e-4 from it (scx (19.723855, ±1.015887, ±4.2999957), pin (19.723879, ±1.015422, ±4.3)), the side points already 2.2e-6 apart: inside the build's claims (volume 3.7e-6 off), not the pin's point.
 - **Volumes (Sample).** `creased_island` fold 1e-3 adds 1.0803135251 (pin 1.0803144523), fold 8e-5 1.0803107279 (pin 1.0803144560), within the claims. Prove refuses both (`Mitre` at vertices 2 and 3).
 - **PF4424.** The loft's bottom-loop chamfers 0.01 to 0.03 build sound under Sample by the same site (removed volume 98% of the closed form); Prove refuses 0.01 (`Mitre Untraced`, waiting on 238's certificate). From 0.05 they build within the band under both modes with no Full findings, but the Full check's faces-crossing search (`scx-check` `cross.rs`, CF3/CF4) stalls on the concave corners' face pairs (`SsiRefused { Stalled, step 2.4e-6 }`): row `PF4467` (X), since the pin's check (`CheckLevel::All`) has no face-pair crossing test. `loft_bottom_loop_bevel`'s chamfer test runs un-ignored under Sample, those sizes allowing undecided pairs.
+## PF4465 as built (12-06, area-shell-calls-1): the shell's fold test runs on each face first
+
+**Cause.** SolidCraft's sc-calls `shell-92dd7dc04e5f` (a closed sculpted box of six NURBS faces,
+shelled 12 inward, no face open, under Prove) refuses in both kernels by face 0's fold: the pin
+`WallFolds { largest: 1.598375017623 }`, scx `WallTooThin { face: 0, room: 1.598375017624 }`
+(the same refusal: scx's `WallTooThin` carries a fold's room as the pin's largest wall, PF3342).
+The pin refused at 0.46 G (op only), scx at 13.0 G. The pin tests each face's offset for a fold
+as the offset is made (`refuse_singular_or_folding_offset` in `offset_executive/p2.rs`, the
+first fold refusing), before anything past the face is built. scx's join (`replaced_on_nets`)
+read every face's continuation first (`meets::keeps_normal`, about 45% of the call) and grew and
+began to fit face 0's net before its fold check, inside `Offset::regular_on`, refused.
+
+**scx.** `meets::folds_first` runs `Offset::fold_on` (the fit's own fold check, nothing
+fitted) over each moved NURBS face's own box, on the face's own part of it (`OnFace`, the pin's
+`TrimmedFace`), in face order, before `continued_ruled`. Faces offset as revolutions
+(`meet_revolved`) keep their own fold reading and are left out. A fold refuses as before, with
+the same cause (`Part::Fold`) and the same room; a face that clears goes on as before. The
+refusal kind already matches the pin: nothing to change there.
+
+**Costs.** instructions:u, sc_calls `--time-only` per case (call plus the case's load; the
+empty run is 0.0015 G), best of 3 on one core, release (line tables). Pin: the shell-calls-1
+probe on the same bodies written to STEP by scx, `shell_with(.., Contract::Closed)` as SMLib's
+`shell_faces` calls it (thicken: `thicken`), op run less load run, best of 3, certify on (Prove)
+and off (Sample).
+
+| case | Prove: main | Prove: branch | Sample: main | Sample: branch | pin op, certify on / off |
+|---|---|---|---|---|---|
+| shell-92dd7dc04e5f (-12, closed; refused) | 13.00 G | 0.97 G | 13.35 G | 1.00 G | 0.46 / 0.44 G (refused WallFolds 1.5984) |
+| shell-17cf74e6af36 (railed loft, -2) | 290.89 G | 291.70 G | 183.76 G | 189.18 G | 242.47 / 71.47 G |
+| shell-c318c45e5cfc (railed loft, -2) | 291.08 G | 284.73 G | 156.18 G | 160.56 G | 249.18 / 70.75 G |
+| shell-4bfa20cc8323 (stitched railed loft, -2) | 289.95 G | 283.90 G | 147.99 G | 148.74 G | 249.58 / 71.49 G |
+| shell-b15a6b130482 (stitched railed loft, -2) | 280.54 G | 281.27 G | 138.67 G | 139.34 G | 249.04 / 71.52 G |
+| shell-5f5f4fbdd8d6 (loft slot to circle, -2) | 256.30 G | 249.35 G | 40.80 G | 40.84 G | 65.91 / 20.50 G |
+| shell-773ba5e40808 (loft slot to circle, -1) | 128.86 G | 125.42 G | 27.51 G | 27.53 G | 88.70 / 47.32 G |
+| shell-a08fd57b2796 (loft slot to circle, -2) | 334.94 G | 335.02 G | 48.68 G | 48.71 G | 74.79 / 22.20 G |
+| shell-95032809899d (box with lofted tunnel, -2) | 236.14 G | 236.23 G | 48.16 G | 48.21 G | 95.06 / 27.90 G |
+| thicken-3b1f3295fa38 (open box, in 0.8) | 472.46 G | 472.42 G | 470.43 G | 470.27 G | 146.60 / 60.60 G |
+
+The same binary gives 156.2 to 162.2 G over three runs of shell-c318 under Sample: the
+railed-loft shells' counts move by up to 3% between runs.
+
+Every built case keeps its counts and volume. The added work is one fold check per moved
+NURBS face of a shell that builds (the fit's own check runs again later); the counts above
+also move by up to 3% between runs of the same binary on the railed-loft cases, so the
+differences on built cases are within that noise.
+
+**Tests.** New `scx-offset` `folding_form_wall::twelve_millimetres_in_refuses_at_the_fold_before_the_continuations_are_read`
+(SolidCraft's earlier folding form wall, already a fixture): 12 inward refuses at face 0's fold,
+room 7.184398, within a budget of 2000 units; main needed between 3000 and 10 000. No pin test
+to port (the pin's fold test tests are `refuse_singular_or_folding_offset`'s own, covered by
+scx-surface's fold tests). No test removed.
+
+- retries: none. slow-downs: one more fold check per moved NURBS face on a shell that builds
+  (`// perf:` at `folds_first`); measured above, within the run-to-run spread.
+- sampled: none (the fold check is certified in every mode; the room it names is the
+  existing `Owed::FoldWall` search).
+- solidcore bugs: none. pin-shape: none. forgone: none.
+- Ledger: `refuse_singular_or_folding_offset` (target and note),
+  `prove_offset_neither_collapses_nor_folds` (unmapped -> ported).
 ## PF4388 slice 2 as built (12-15, area-stadium-rim-2): meetings ends a place search that a long overlap dooms
 
 **What.** `Curve::meetings` (scx-curve) first runs the search of the proved places
