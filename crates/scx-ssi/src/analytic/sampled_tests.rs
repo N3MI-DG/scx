@@ -159,3 +159,63 @@ fn a_straight_flanks_offset_meets_a_coaxial_cylinder_by_the_certified_form() {
         assert!((rho - RADIUS).abs() < 1e-6, "{rho}");
     }
 }
+
+/// The pin certifies its offset flank's rail against the exact offset section
+/// (`cylinder_section::exact_section_rail_error`, and `wall_chart_error` for the trim, row
+/// PF4459). scx takes the rail on the net, the face itself ([`super::screw::On::Net`]), and
+/// keeps the net's distance from the exact offset as the face's fit: the rail stands from the
+/// exact offset `S + d n` of the source at its own `uv` within the fit's bound and the net's,
+/// which is what the pin's pair bounds, here over the whole flank and not at the rail alone.
+#[test]
+fn an_offset_flanks_rail_stands_within_the_fit_of_the_exact_offset() {
+    let turn = Extent1d::new(0.0, 2.0 * TAU).unwrap();
+    let m = Screw::new(Point3::ORIGIN, Vec3::Z, 2.0, turn, None, res()).unwrap();
+    let line = NurbsCurve::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        vec![[5.0, 0.0, 0.0], [6.0, 0.0, 0.5]],
+        None,
+    )
+    .unwrap();
+    let range = Extent1d::new(0.0, 1.0).unwrap();
+    let sweep = Sweep::new(&Curve::Nurbs(line.into()), range, m).unwrap();
+    let source = Procedural::new(sweep).unwrap();
+    let d = 0.05;
+    let offset = offset_screwed(
+        &Surface::Procedural(std::sync::Arc::new(source.clone())),
+        d,
+        within().mm() * 0.5,
+        Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .expect("a screwed line offsets");
+    let Surface::Procedural(wall) = &offset.surface else {
+        panic!("{:?}", offset.surface);
+    };
+    let we = Extent2d::from_bounds(0.0, 0.0, 2.0 * TAU, 1.0).unwrap();
+    let (c, ce) = cylinder();
+    let proved = screw_cylinder_under(Proofs::Prove, (wall, &we), (&c, &ce), within(), true)
+        .settle_with(|_| ());
+    let Some(Intersection::Pieces { curves, .. }) = proved else {
+        panic!("{proved:?}");
+    };
+    let [rail] = curves.as_slice() else {
+        panic!("one helix, got {}", curves.len());
+    };
+    let on_net = rail.pcurves[0].as_ref().expect("the net's row is given");
+    let bound = offset.bound + wall.bound() + on_net.gap.mm();
+    let mut worst: f64 = 0.0;
+    for i in 0..=256 {
+        let t = rail.span.min() + rail.span.length() * f64::from(i) / 256.0;
+        let [u, v] = on_net.curve.point(t, Approach::Above).unwrap();
+        let uv = scx_num::vector2d::Point2::new(u, v);
+        let n = source.normal(uv, [Approach::Above; 2]).unwrap().as_vec();
+        let exact = source.point(uv) + n * d;
+        worst = worst.max((rail.curve.point(t) - exact).length());
+    }
+    assert!(
+        worst <= bound,
+        "the rail stands {worst:e} from the exact offset, past {bound:e}"
+    );
+}
