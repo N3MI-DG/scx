@@ -151,4 +151,5 @@ owed_kinds! {
     SampledRoots = 220, "sampled_roots", "solidcore::surface::surface::p10::LsiGlobalSolver::add_certified_roots", decision;
     DropTrace = 216, "drop_trace", "solidcore::intersect::surface_drop_curve::SurfaceDropCurve::span_deviation", pending;
     RelaxedAngle = 221, "relaxed_angle", "solidcore_tess::mesher::relax_crowded_faces", pending;
+    RibOnSurfaces = 219, "rib_on_surfaces", "solidcore::blend::fillet_geom::tangent_end_rib::tangent_end_rib_with", bound(in_place);
 }

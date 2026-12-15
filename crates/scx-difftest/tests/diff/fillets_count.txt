@@ -355,9 +355,9 @@ report-peg-step-front-round-r2#3 built truth pin=built -
 report-round-branch-tube-under-flange-ledge#20 built truth pin=built -
 report-round-inside-corner-ending-on-coves#13 built truth pin=built -
 report-round-wider-than-a-round-the-edge-ends-on#5 built truth pin=built -
-rim-round-chamfer-edge-and-cone-end-r1#0 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(12) })
-rim-round-chamfer-edge-capped-at-cone-r1#0 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(13) })
-rim-round-chamfer-edge-into-cone-edge-r1#0 failed - pin=built blend_corner_solve
+rim-round-chamfer-edge-and-cone-end-r1#0 built sampled pin=built owed=SideFaceTurn
+rim-round-chamfer-edge-capped-at-cone-r1#0 built sampled pin=built owed=RailEnd
+rim-round-chamfer-edge-into-cone-edge-r1#0 built sampled pin=built owed=SideFaceTurn
 rim-round-cone-end-runs-out-into-chamfer-r1#0 built truth pin=built -
 round-slot-back-wall-across-a-rounded-groove-r0-9#13 built - pin=built -
 round-slot-back-wall-across-a-rounded-groove-r0-9#25 built sampled pin=built owed=ScxRetry
