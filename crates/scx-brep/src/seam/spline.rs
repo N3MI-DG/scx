@@ -56,13 +56,17 @@
 //! horizontal line, or any pcurve whose proved `v` range is no wider than a billionth of
 //! the net's `v` domain: a round's traced intersection with a coaxial land is one parallel
 //! of the round, whatever form the trace has. Such an arc carried along is written as the
-//! moved net's iso line, as a line arc is.
+//! moved net's iso line, as a line arc is. The face is read with line rims first, and with
+//! such arcs only where that reading refuses, so a seam on a notch's traced floor still
+//! lifts onto the rim (#24728) rather than reading the floor as a rim.
 //!
 //! **A seam end dropped off its rim** (row `PF4597`, the pin's `screw_reach::rounded_seam`
 //! turn: `turn_seam` and its `complete_merged_face_seam`). Where an end lies between two
 //! arcs of a broken rim and the new place is on neither, the new seam's iso line runs from
 //! the other rim past that rim's `v` and first meets the seam's loop on another edge (a
-//! thread's flank edge running down the round). Where it meets that edge once, proved (a
+//! thread's flank edge running down the round); where the first edge it meets lies on the
+//! broken rim's own parallel (another arc of that rim), the move is [`SeamError::Crossing`]
+//! as before. Where it meets that edge once, proved (a
 //! line's root, or a B-spline pcurve whose control polygon crosses the line once:
 //! variation diminishing), the edge is split there, the seam's end carried to the new
 //! vertex (`lift::carry_onto`), and the face moved with that end fixed. The two arcs the end
@@ -262,7 +266,7 @@ fn geom(rec: &FaceRecord, at: At) -> Option<&UseGeom> {
 /// intersection of the face with a coaxial surface: one parallel of a surface of
 /// revolution) where its proved `v` range ([`Curve2::extent_over`]) is no wider than `tol`,
 /// at the middle of that range. `None` for one whose `u` does not move.
-fn iso(g: &UseGeom, tol: f64) -> Option<Iso> {
+fn iso(g: &UseGeom, tol: Option<f64>) -> Option<Iso> {
     let UseGeom::Pcurve { curve, interval } = g else {
         return None;
     };
@@ -274,6 +278,7 @@ fn iso(g: &UseGeom, tol: f64) -> Option<Iso> {
     if let Some(l) = curve.as_line() {
         return (l.direction().y == 0.0).then_some(Iso { v: l.origin().y, u });
     }
+    let tol = tol?;
     let e = curve.extent_over(lo, hi, tol)?.y_interval();
     (e.max() - e.min() <= tol).then_some(Iso {
         v: 0.5 * (e.min() + e.max()),
@@ -400,7 +405,30 @@ fn wrap(
     from: f64,
     fixed: Option<(VertexId, f64)>,
 ) -> Result<Wrap, SeamError> {
+    let all: Vec<(EdgeId, [VertexId; 2])> = edges.collect();
+    let lines = wrap_reading(read, rec, c, face, rims, &all, from, fixed, false);
+    match lines {
+        Ok(w) => Ok(w),
+        Err(e) => wrap_reading(read, rec, c, face, rims, &all, from, fixed, true).map_err(|_| e),
+    }
+}
+
+/// [`wrap`] reading rims as lines only, or, `general`, as any pcurve on one parallel
+/// ([`iso`]).
+#[expect(clippy::too_many_arguments, reason = "wrap's layout and the reading")]
+fn wrap_reading(
+    read: &FaceRead,
+    rec: &FaceRecord,
+    c: &Closed,
+    face: FaceId,
+    rims: Rims,
+    all: &[(EdgeId, [VertexId; 2])],
+    from: f64,
+    fixed: Option<(VertexId, f64)>,
+    general: bool,
+) -> Result<Wrap, SeamError> {
     let tol = c.v_tol();
+    let reading = general.then_some(tol);
     let mut uses: Vec<(EdgeId, At)> = Vec::new();
     for (lp, l) in rec.loops.iter().enumerate() {
         for (k, u) in l.uses.iter().enumerate() {
@@ -430,7 +458,6 @@ fn wrap(
     if seam.ends[0] == seam.ends[1] {
         return Err(shape(seam.id));
     }
-    let all: Vec<(EdgeId, [VertexId; 2])> = edges.collect();
     let one_use = |id: EdgeId| {
         let mut on_face = uses.iter().filter(|(e, _)| *e == id);
         match (on_face.next(), on_face.next()) {
@@ -454,7 +481,7 @@ fn wrap(
             [&(id, ends)] if ends == [v, v] => {
                 let at = one_use(id)?;
                 let l = geom(rec, at)
-                    .and_then(|g| iso(g, tol))
+                    .and_then(|g| iso(g, reading))
                     .ok_or_else(|| shape(id))?;
                 Ok(Rim {
                     v: l.v,
@@ -473,7 +500,7 @@ fn wrap(
                 for (id, ends) in [(a, ea), (b, eb)] {
                     let at = one_use(id)?;
                     let l = geom(rec, at)
-                        .and_then(|g| iso(g, tol))
+                        .and_then(|g| iso(g, reading))
                         .ok_or_else(|| shape(id))?;
                     if v_rim.is_some_and(|w: f64| (w - l.v).abs() > tol) {
                         return Err(shape(id));
@@ -516,7 +543,16 @@ fn wrap(
     let broken = rims == Rims::Broken;
     let [e0, e1] = seam.ends;
     let lift = |end: (usize, VertexId), rim: &Rim, e: SeamError| {
-        lifting(rec, &uses, (seam.id, [s0, s1]), end, rim, &all, tol).ok_or(e)
+        lifting(
+            rec,
+            &uses,
+            (seam.id, [s0, s1]),
+            end,
+            rim,
+            all,
+            (tol, reading),
+        )
+        .ok_or(e)
     };
     let rims = match (rim_at(e0), rim_at(e1)) {
         (Ok(a), Ok(b)) => [a, b],
@@ -554,7 +590,7 @@ fn lifting(
     (end, left): (usize, VertexId),
     rim: &Rim,
     edges: &[(EdgeId, [VertexId; 2])],
-    tol: f64,
+    (tol, reading): (f64, Option<f64>),
 ) -> Option<Wrap> {
     if s0.lp != s1.lp {
         return None;
@@ -572,7 +608,7 @@ fn lifting(
         let arc = at.lp == s0.lp
             && !at_left
             && geom(rec, at)
-                .and_then(|g| iso(g, tol))
+                .and_then(|g| iso(g, reading))
                 .is_some_and(|l| (l.v - rim.v).abs() > tol);
         if arc {
             arcs.push((edge, at));
@@ -859,7 +895,11 @@ fn dropping(
             v,
         });
     }
-    found.map(Some).ok_or(crossing)
+    // a new place on another arc of the broken rim's own parallel is a slide past its arcs
+    match found {
+        Some(f) if (f.v - other).abs() > (near.v - other).abs() + c.v_tol() => Ok(Some(f)),
+        _ => Err(crossing),
+    }
 }
 
 /// [`turn`] of a face whose seam end drops off a broken rim ([`dropping`]): the edge met is
@@ -1243,4 +1283,64 @@ pub(super) fn write_back(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_nurbs::NurbsCurve;
+
+    use super::*;
+
+    fn spline(points: Vec<[f64; 2]>) -> Curve2 {
+        let n = points.len();
+        let mut knots = vec![0.0; 3];
+        knots.extend((1..n - 2).map(|i| i as f64 / (n - 2) as f64));
+        knots.extend([1.0; 3]);
+        let k = KnotVector::new(2, knots).unwrap();
+        Curve2::Nurbs(Arc::new(NurbsCurve::new(k, points, None).unwrap()))
+    }
+
+    /// A B-spline pcurve whose control polygon crosses `u = to` once meets it once, at the
+    /// root; one whose polygon crosses it three times is unsure even where the curve might
+    /// cross once; one that stays on one side, or reaches the line only at an end, misses it.
+    #[test]
+    fn a_pcurve_meets_an_iso_line_once_only_where_its_control_polygon_proves_it() {
+        let all = Extent1d::new(0.0, 1.0).unwrap();
+        let up = spline(vec![[0.1, 0.0], [0.3, 0.2], [0.6, 0.5], [0.9, 0.7]]);
+        let Meets::Once(t) = meets(&up, all, 0.45, 1.0, 1e-12) else {
+            panic!("one crossing");
+        };
+        assert!((up.point(t).x - 0.45).abs() < 1e-12);
+        // whole periods off
+        assert!(matches!(meets(&up, all, 1.45, 1.0, 1e-12), Meets::Once(_)));
+        let wavy = spline(vec![
+            [0.1, 0.0],
+            [0.6, 0.2],
+            [0.3, 0.4],
+            [0.6, 0.6],
+            [0.9, 0.8],
+        ]);
+        assert_eq!(meets(&wavy, all, 0.45, 1.0, 1e-12), Meets::Unsure);
+        assert_eq!(meets(&up, all, 0.95, 1.0, 1e-12), Meets::No);
+        assert_eq!(meets(&up, all, 0.1, 1.0, 1e-12), Meets::No);
+    }
+
+    /// A rim's arc reads as one `v` iso line where it is a horizontal line, or, read
+    /// generally, a pcurve whose `v` does not move; a line reading refuses the latter.
+    #[test]
+    fn a_traced_arc_on_one_parallel_reads_as_an_iso_line_only_when_read_generally() {
+        let ivl = Extent1d::new(0.0, 1.0).unwrap();
+        let traced = UseGeom::Pcurve {
+            curve: spline(vec![[0.1, 0.5], [0.3, 0.5], [0.6, 0.5], [0.9, 0.5]]),
+            interval: ivl,
+        };
+        assert!(iso(&traced, None).is_none());
+        let read = iso(&traced, Some(1e-9)).unwrap();
+        assert!((read.v - 0.5).abs() < 1e-12 && read.u == [0.1, 0.9]);
+        let sloped = UseGeom::Pcurve {
+            curve: spline(vec![[0.1, 0.5], [0.3, 0.6], [0.6, 0.5], [0.9, 0.5]]),
+            interval: ivl,
+        };
+        assert!(iso(&sloped, Some(1e-9)).is_none());
+    }
 }

@@ -129283,3 +129283,47 @@ Tests: `the_grid_disproof_skips_a_map_only_where_no_cell_can_be_identical` (wall
 Sample op on the stadium sweep, CCI1 -> slice 2: r3 f0 5.695G -> 5.686G, r3 mid 5.636G -> 5.638G, r2.5 f0 6.500G -> 6.494G, r2.5 mid 6.386G -> 6.380G (pin 3.95G / 4.55G / 4.03G / 4.56G): the stadium's meetings find no overlap, so the coincidence check costs its box and drop tests only. Prove unchanged (33.79G / 34.70G / 54.56G / 56.90G). Stadium volumes, Full and shells unchanged in both modes. Difftest progress under Sample: no case changed; under Prove all seven pass.
 
 Left for later slices: `simple_coincidence_checker` inside a pair, `find_additional_cc_tangent_guess`, the end test's low-degree tangent case, `CreateAnalyticCurve` for NURBS lines and arcs, and the combine phases (`decide_combine`, `cull_ranges_near_points`, `cull_spurious_points`, `classify_ranges`).
+
+## PF4597 as built (12-15, thread-corner-2)
+
+**Trigger** (`scx_offset::rounded_seam`, the pin's `screw_reach::rounded_seam` `RoundedSeam::Turn`
+through `inner_rail::crossed`). Before the join, an asked round that reads as a torus about
+an asked screw's axis and is closed in `u` is checked at each end of its seam. The end must
+lie on just the round and an asked coaxial land, and the seam must lie in that end's meridian.
+An edge from the end between the round and the land must run to a three-face corner with an
+asked screw flank. The corner's new place is where the moved flank meets the moved land at the
+moved round's level on it (the pin's `thread_cap_corner` on `LandSection::on_round`'s plane).
+scx takes the moved flank exactly as the screw of the source's offset generator, bisects the
+generator for the land's radius and screws the point to that level. The round turns where the
+corner reaches or passes the seam's meridian (`reaches_meridian`), within half a pitch, along
+the short arc. Every face of the round (`round_end::terminal_round`) must be asked and closed,
+with no vertex on the opposite meridian (`can_turn_group`). Each face is turned half a period
+by `scx_brep::seam::turn_seam`. If any turn refuses, the offset goes on without the turn.
+
+**Seam module** (`scx_brep::seam::spline`). This answers the ruling "a seam end slides along rim
+edges on one parallel, whatever their curve type". A rim arc now reads as an iso line when its
+proved `v` range is within a billionth of the net's `v` domain. The face is read with line rims
+first, and with this general reading only where the line reading refuses, so the #24728 lift
+off a notch's traced floor is unchanged. Where the new place misses a broken rim's arcs, the
+seam's new iso line is followed past that rim's parallel to the first edge it meets. A meeting
+counts as proved once when the trimmed control polygon changes side once (variation
+diminishing). The seam end drops onto that edge: the edge is split and the end carried
+(`lift::carry_onto`). The two arcs it left are joined (`chain::join_inner`, the pin's
+`join_at`). Where their uses need fits, `Draft::join_curves_at_fitting` writes proved fits
+(Prove), or restores the draft and refuses. If the first edge met lies on the rim's own
+parallel, the move is still `Crossing`.
+
+**Result.** R2 at 0.05 builds in Sample and Prove to 4100.16845586278, 9.8e-5 under the pin's
+4100.1685542213645, the same gap as at -0.05 (`t_offset_inputs`
+`a_threaded_rod_s_split_top_round_offsets_as_the_pin` now asserts both distances in both
+modes). The rounded_seam/inner_rail ledger rows for the Turn arm go from not-needed to ported.
+`offset_across_rounded_seam` is partial. The pin's `SplitRound` and `joins_charts` arms keep
+PF4279's not-needed: `rounded_seam_joined` is false on every pin case (PF4566 above), and
+`SplitRound` was not checked.
+
+**Cost** (instructions:u, the debug-profile probe, as in the PF4565 table). R2 at 0.05: Sample
+46.0G and Prove 78.3G, against the pin's 65.3G (Prove is 1.2x the pin). On the same build,
+R2 at -0.05 Sample is 48.2G, against 45.6G before; that is noise on a hybrid CPU, because the
+trigger does no root search there. The trigger costs one generator bisection (64 samples and
+80 halvings) for each matching seam end, and nothing on bodies with no asked screw flank.
+Sampled: none new. Retries: none. Slow-downs: none (Prove at 1.2x the pin is under the 2x line).

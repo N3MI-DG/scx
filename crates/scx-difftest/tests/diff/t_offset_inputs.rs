@@ -531,23 +531,23 @@ fn rod_offset(name: &str, d: f64, proofs: scx_num::cert::Proofs) -> Result<f64, 
 /// 3935.9148729900, 8.4e-5 under: the thread's flanks on the screw's lift where the pin's are
 /// its refined nets). The round's two pieces meet on a meridian arc, which before the row
 /// refused as a degenerate section (the pieces' offsets are one surface); it is carried as
-/// the arc's circle grown about its centre. At 0.05 the pin builds 4100.1685542213645 after
-/// turning the round's seam (`RoundedSeam::Turn`, row PF4597); scx still refuses there.
+/// the arc's circle grown about its centre. At 0.05 both build 4100.1685542213645 (scx
+/// 9.8e-5 under) after turning the round's seam half a turn (the pin's `RoundedSeam::Turn`,
+/// row PF4597): the flank's corner on the root land slides past the seam's end there.
 #[test]
 fn a_threaded_rod_s_split_top_round_offsets_as_the_pin() {
     use scx_num::cert::Proofs;
-    let pin = 3935.914956786713;
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let v = rod_offset("rounded_thread_rod", -0.05, proofs).unwrap();
-        assert!(
-            (v - pin).abs() <= 2e-4,
-            "{proofs:?}: {v} against the pin's {pin}"
-        );
+    // 0.05: the screw's end crosses the round's seam on its land, and the round is turned
+    // half a turn first (PF4597)
+    for (d, pin) in [(-0.05, 3935.914956786713), (0.05, 4100.1685542213645)] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let v = rod_offset("rounded_thread_rod", d, proofs).unwrap();
+            assert!(
+                (v - pin).abs() <= 2e-4,
+                "{d} {proofs:?}: {v} against the pin's {pin}"
+            );
+        }
     }
-    assert!(
-        rod_offset("rounded_thread_rod", 0.05, Proofs::Sample).is_err(),
-        "PF4597 builds now: check it against the pin's 4100.1685542213645"
-    );
 }
 
 /// PF4565 guard: the same rod with its top rim rounded 0.5 still offsets by -0.05 and 0.05 to the pin's 3950.1851537273674 and
