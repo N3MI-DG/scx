@@ -9,7 +9,12 @@
 //! sides move in and the open face does not, so the top's one loop runs out past the tab's
 //! moved side and back, and crosses itself twice. Between the crossings the loop winds round
 //! a region the other way, under the opening: there the cavity reaches up through the open
-//! face, and the region is the cavity's floor, turned over.
+//! face, and the region is the cavity's floor, turned over. The loop may cross itself only
+//! once (a fin's side carried past the lip it stands on), or not at all: a lip thinner than
+//! the wall turns its top over whole (its edges run the other way, [`crate::replace`]'s
+//! inverted edges), and the one loop winds round the face the other way (the pin's inverted
+//! faces, solidcraft#16983, which skip `loop_crosses_itself` and resolve a face of no
+//! crossings whose one loop winds the other way).
 //!
 //! 1. **Crossings.** Two uses of the loop that are not neighbours at the point cross where
 //!    their lines and circles meet in closed form inside both edges ([`super::carrier_meets`],
@@ -30,6 +35,8 @@
 //!    outer loop). A clockwise chain is the cavity's floor, a face on the plane turned over
 //!    and bounded by the chain, where it lies under an opening (one of its stretches bounds
 //!    an open face: [`Cavity::open`]) and the cavity lies beyond it ([`floor_is_cavity`]).
+//!    Where no chain runs counter-clockwise and the one clockwise chain is such a floor, the
+//!    face itself becomes the floor: its plane turned over, its loop the chain.
 //!
 //! **Not built** (the face is left as it is, for the gate to refuse as before): a clockwise
 //! chain under no opening of a shell that opens faces (the pin carries its walls on until
@@ -69,7 +76,9 @@ pub struct Cavity<'a> {
 }
 
 /// Whether plane face `f` of one loop has a loop proved to cross itself (the region of its
-/// one loop refused as crossing).
+/// one loop refused as crossing), or one that winds round the other way, clockwise seen from
+/// the face's front (the face turned over whole: the pin's inverted face whose loop is
+/// `Opposite`).
 fn plane_loop_crosses_itself(body: &Brep, f: FaceId) -> bool {
     body.face(f).is_some_and(|face| {
         face.loops().len() == 1
@@ -79,10 +88,10 @@ fn plane_loop_crosses_itself(body: &Brep, f: FaceId) -> bool {
                     return false;
                 };
                 let outer: Vec<Segment> = outer.into_iter().flatten().collect();
-                matches!(
-                    Region::new(outer, Vec::new(), body.resolution()),
-                    Err(PlanarError::Crossing { .. })
-                )
+                match Region::new(outer, Vec::new(), body.resolution()) {
+                    Ok(r) => r.outer_reversed(),
+                    Err(e) => matches!(e, PlanarError::Crossing { .. }),
+                }
             })
     })
 }
@@ -225,12 +234,16 @@ fn resolve_face(
             }
         }
     }
-    if found.len() < 2 {
-        return Ok(None);
-    }
+    // A loop crossing nowhere is the face turned over whole where it winds round the other
+    // way (the pin's inverted face with no crossing, its one loop `Opposite`), else left.
     let mut draft = body.edit();
-    let Some(xs) = cut_at(&mut draft, &found)? else {
-        return Ok(None);
+    let xs = if found.is_empty() {
+        Vec::new()
+    } else {
+        let Some(xs) = cut_at(&mut draft, &found)? else {
+            return Ok(None);
+        };
+        xs
     };
 
     // 2. Chains (the pin's `classify_one_loop`).
@@ -278,7 +291,7 @@ fn resolve_face(
             kept.push(lp);
         }
     }
-    if kept.is_empty() {
+    if kept.is_empty() && floors.len() != 1 {
         return Ok(None);
     }
 
@@ -314,11 +327,18 @@ fn resolve_face(
         let Some(turned) = Frame::new(fr.origin(), -fr.z().as_vec(), fr.x().as_vec()) else {
             return Ok(None);
         };
-        let rec = FaceRecord::new(
-            Surface::Plane(Plane::new(turned)),
-            record.sides,
-            vec![LoopRecord::new(lp.iter().map(to_use).collect())],
-        );
+        let loops = vec![LoopRecord::new(lp.iter().map(to_use).collect())];
+        // The face turned over whole: the floor stays on it.
+        if kept.is_empty() {
+            draft
+                .edit_face(f, |rec| {
+                    rec.surface = Surface::Plane(Plane::new(turned));
+                    rec.loops = loops;
+                })
+                .ok_or_else(|| absent(f.into()))?;
+            continue;
+        }
+        let rec = FaceRecord::new(Surface::Plane(Plane::new(turned)), record.sides, loops);
         let new = draft.add_face(rec)?;
         if draft.derive(new, Origin::Face(f)).is_err() {
             return Ok(None);

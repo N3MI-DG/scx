@@ -79,6 +79,8 @@ fn pieces(s: &Surface, over: Extent2d) -> Option<Vec<Extent3d>> {
         node_runs: Vec::new(),
         held: Held::WORLD,
         open: BTreeSet::new(),
+        inverts: false,
+        cut: BTreeSet::new(),
     };
     let curve = Curve::Circle(Circle::new(upright(), mm(10.0), Sense::Forward).unwrap());
     let period = curve.domain().period().unwrap();
