@@ -2944,6 +2944,11 @@ fn plan_body(
                 (Some(t), left)
             }
             Err(TraceError::StartsOutside { edge, face }) => {
+                if let Some(cause) =
+                    irregular_link(body, &chain, (ask, a), edge, tolerance, &rims, budget, stop)?
+                {
+                    return Err(PlanError::trace(ask, cause));
+                }
                 overflows.push(Overflow::Off {
                     chain: index,
                     edge,
@@ -5777,6 +5782,51 @@ fn one_side(body: &Brep, edges: [EdgeId; 2], sizes: [&Size; 2]) -> bool {
         (Some(p), Some(q)) => along == other_along || p == q,
         _ => false,
     }
+}
+
+/// Row `PF4290`, the pin's `refuse_irregular_balls` (asked of every blend before it is
+/// built, whatever its overflow): a chain off its face from the start (`off`, the link the
+/// trace stopped at) whose ask the overflow does not roll, not a circular round of a radius
+/// (a chamfer's or a chord's, [`crate::RollWhy::Section`]), has each other link's ball judged
+/// on its own, as the trace judges a whole run: the first refused (a face tighter toward the
+/// ball than its offset, a ball folding along its edge) is the chain's refusal, ahead of its
+/// overflow's. A link whose trace fails otherwise (off its face too, say) judges nothing here.
+/// `None` for a round, a chain of one link, or where every ball is regular.
+// perf: only on a chain off its face from the start that no overflow builds (refused either
+// way); one trace per other link
+#[allow(clippy::too_many_arguments)] // the plan's inputs, each read
+fn irregular_link(
+    body: &Brep,
+    chain: &Chain,
+    (ask, a): (usize, &BlendAsk),
+    off: EdgeId,
+    tolerance: Length,
+    rims: &crate::closed::Rims<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<TraceError>, PlanError> {
+    if matches!((&a.size, a.section), (Size::Radius(_), Section::Circle)) || chain.links().len() < 2
+    {
+        return Ok(None);
+    }
+    for link in chain.links() {
+        let e = link.edge();
+        if e == off {
+            continue;
+        }
+        let one = Chain::new(body, &[e]).map_err(|cause| PlanError::trace(ask, cause))?;
+        match trace_on_rims(
+            body, &one, &a.size, a.section, tolerance, rims, budget, stop,
+        ) {
+            Err(cause @ (TraceError::TooTight { .. } | TraceError::BallFolds { .. })) => {
+                return Ok(Some(cause));
+            }
+            Err(TraceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

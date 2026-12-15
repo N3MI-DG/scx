@@ -129,7 +129,7 @@ fn rounded_block() -> (Brep, [Point3; 8]) {
 /// at each round), 18 faces, at the closed form: the 60 x 30 x 10 block less 10 r^2 (1 - pi/4)
 /// at each round, less `L d^2/2 + (2/3) pi r^2 d - (4/3) d (d - r)(d - 2r)` with L = 160, the
 /// four straight runs: at d = 3, `17026 + 50 pi`. 12 mm, more than the block's 10 mm sides, is
-/// too large (the pin names a distance below it that builds; scx names none yet).
+/// too large, naming a distance below it that builds.
 #[test]
 fn a_chamfer_past_the_rounded_corners_builds_and_one_taller_than_the_block_is_refused() {
     let (rounded, top) = rounded_block();
@@ -141,21 +141,25 @@ fn a_chamfer_past_the_rounded_corners_builds_and_one_taller_than_the_block_is_re
     let want = 17026.0 + 50.0 * core::f64::consts::PI;
     let got = vol(&past);
     assert!((got - want).abs() <= 1e-9 * want, "3 mm: {got} vs {want}");
-    // The pin names a distance that builds (2.5 today, its known limit, not pinned). scx
-    // refuses the straight runs rolling off the 10 mm sides as an overflow not built, naming
-    // no size, as on main before `PF3899` (row `PF4290`).
+    // Too large, naming a distance below it that builds, as the pin does (row `PF4290`, the
+    // pin's `refuse_irregular_balls`): the corner rounds' radius 2.5, the chamfer's offset not
+    // fitting the round it runs along (`TooTight`). 9.99 builds as well, on both kernels
+    // (docs/12 `chamfer-past-wall-names-round-radius`, row `PF4341`).
     let e = chamfer(&rounded, &top, 12.0).unwrap_err();
     assert!(
         matches!(
             e,
-            InsertError::Unrolled {
-                why: scx_blend::RollWhy::Section,
+            InsertError::Plan(scx_blend::PlanError::Trace {
+                cause: scx_blend::TraceError::TooTight { .. },
                 ..
-            }
+            })
         ),
         "{e:?}"
     );
-    assert_eq!(named_fit(&e), None);
+    let fits = named_fit(&e).unwrap_or_else(|| panic!("{e:?}"));
+    assert!((fits - 2.5).abs() <= 1e-9, "{fits}");
+    let at = chamfer(&rounded, &top, fits).unwrap_or_else(|e| panic!("{fits}: {e:?}"));
+    full_clean(&at, "at the fit");
 }
 
 /// The 50 mm base with a 35 mm boss `offset` off its centre.

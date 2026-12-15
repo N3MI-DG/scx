@@ -4069,13 +4069,17 @@ fn blend_turned(
         // an overflowing rail at a sheet's open end (#24959): the pin trims no crease there,
         // and refuses the size where a rail leaves its face (`largest_size_on_its_faces`); so
         // does an overflow that keeps nothing of the part where its limit is not read off the
-        // geometry ([`crate::keeps_nothing`], the pin's `OverflowKeepsNothing` fallback)
-        Err(e @ InsertError::Unrolled { why, .. })
-            if match why {
+        // geometry ([`crate::keeps_nothing`], the pin's `OverflowKeepsNothing` fallback);
+        // and a chamfer's (or a chord's) rail off its face, whose roll is not built (row
+        // `PF4290`): the pin names the largest size whose rails stay on their faces
+        // (`note_fit_on_its_faces`, read back through the chamfer by `chamfer_fit`)
+        Err(e @ InsertError::Unrolled { .. })
+            if matches!(&e, InsertError::Unrolled { why, overflow } if match *why {
                 RollWhy::Corner { vertex } => crate::plan::open_at(body, vertex),
                 RollWhy::KeepsNothing { .. } => true,
+                RollWhy::Section => matches!(**overflow, Overflow::Off { .. }),
                 _ => false,
-            } =>
+            }) =>
         {
             Err(match faces_fit(body, asks, cx, FitScope::All) {
                 Ok(Some(refused)) => refused,
