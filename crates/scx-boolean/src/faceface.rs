@@ -50,7 +50,7 @@ use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Use, UseGeom, Uv
 use scx_curve::circle_gap::circle_on_arc;
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Proofs, Recorded};
+use scx_num::cert::{Basis, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
 use scx_num::certified::gamma;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -76,7 +76,7 @@ use scx_surface::{
 };
 
 use crate::boolean::Interference;
-use crate::contact::{ByPlace, On, Span, Touched, near_face};
+use crate::contact::{ByPlace, On, Refusal, Span, Touched, near_face};
 use crate::coplanar_circles;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{
@@ -86,6 +86,7 @@ use crate::imprint::unbounded;
 use crate::points::{Point, VertexTouch};
 use crate::pole_join;
 use crate::reading::{Answer, Touching};
+use crate::sampled;
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
 pub(crate) const REFINE: u32 = 3;
@@ -353,6 +354,11 @@ pub(crate) struct FaceFace {
     /// within its end vertex's ball after the coincidence failed ([`RunProof::Retried`]): what
     /// builds from them owes [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) (RD1).
     pub(crate) retried: BTreeSet<(Side, EdgeId)>,
+    /// The boundary edges a piece was read along at the pin's samples under
+    /// [`Proofs::Sample`] (the decision site
+    /// [`DecisionSite::EdgeCoincidenceSampled`], [`RunProof::Coincided`], row PF4447), with
+    /// the basis its mark records: what builds from them is recorded `Basis::Decided`.
+    pub(crate) coincided: BTreeMap<(Side, EdgeId), Basis>,
     /// The boundary edges whose small-angle window ([`crossing_runs`]) was left undecided
     /// (the gap search's budget ran out or lost precision, or read a value that is not
     /// finite), so stage 2's reading of the crossing stood in its place: scx's own fallback
@@ -484,11 +490,17 @@ struct Index {
     /// The boundary edges a piece was proved along by the pin's retry
     /// ([`FaceFace::retried`]).
     retried: Mutex<BTreeSet<(Side, EdgeId)>>,
+    /// The boundary edges a piece was read along at the pin's samples
+    /// ([`FaceFace::coincided`]).
+    coincided: Mutex<BTreeMap<(Side, EdgeId), Basis>>,
     /// The boundary edges whose small-angle window was left undecided
     /// ([`FaceFace::undecided`]).
     undecided: Mutex<BTreeSet<(Side, EdgeId)>>,
     /// The operands' capture distance ([`Operands::capture`]), read on first need.
     capture: OnceLock<f64>,
+    /// The caller's proofs: under [`Proofs::Sample`] a piece's run along an edge with no
+    /// closed form is read at the pin's samples ([`runs_along`]).
+    proofs: Proofs,
 }
 
 impl Index {
@@ -569,7 +581,7 @@ impl Index {
         *self.capture.get_or_init(|| ops.capture())
     }
 
-    fn of(ops: Operands<'_>, touched: &Touched, points: &[Point]) -> Self {
+    fn of(ops: Operands<'_>, touched: &Touched, points: &[Point], proofs: Proofs) -> Self {
         let mut ix = Self {
             faces: [BTreeMap::new(), BTreeMap::new()],
             edges: [BTreeMap::new(), BTreeMap::new()],
@@ -582,8 +594,10 @@ impl Index {
             feet: Mutex::new(BTreeSet::new()),
             runs: Mutex::new(BTreeSet::new()),
             retried: Mutex::new(BTreeSet::new()),
+            coincided: Mutex::new(BTreeMap::new()),
             undecided: Mutex::new(BTreeSet::new()),
             capture: OnceLock::new(),
+            proofs,
         };
         // The faces each vertex and edge bounds, among the touched.
         for (side, (of_vertex, of_edge)) in Side::BOTH.into_iter().zip(&mut ix.bounds) {
@@ -1285,7 +1299,9 @@ fn judge(
                 .and_then(|_| foot_runs_along(ops, faces, side, nearest, curve, t, acc))
             {
                 Some(proof) => proof,
-                None => runs_along(ops, side, nearest, curve, t, ends, from, acc, budget, stop)?,
+                None => runs_along(
+                    ops, side, nearest, curve, t, ends, from, acc, ix.proofs, budget, stop,
+                )?,
             };
             // A piece proved to leave the edge, of a pair with a face of the other side: where
             // it stands is decided once every pair's coincidence is known (PF2911). It owes
@@ -1326,6 +1342,13 @@ fn judge(
             }
             let owing = match proof {
                 RunProof::Proved => None,
+                RunProof::Coincided(mark) => {
+                    ix.coincided
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert((side, nearest), mark.site().basis());
+                    None
+                }
                 RunProof::Retried => Some(&ix.retried),
                 RunProof::Unproved | RunProof::Apart => Some(&ix.runs),
             };
@@ -1817,6 +1840,11 @@ pub(crate) enum RunProof {
     /// vertex of the edge, after the coincidence failed. A retry with a wider tolerance,
     /// declared as [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) (RD1).
     Retried,
+    /// Read along it at the pin's samples, not proved: the sampled arm of the decision site
+    /// [`DecisionSite::EdgeCoincidenceSampled`] (under [`Proofs::Sample`], row PF4447), its
+    /// mark kept for the result ([`FaceFace::coincided`]). Like [`RunProof::Proved`] it asks
+    /// no further search (the pin's midpoint, already on the edge, classifies it).
+    Coincided(SiteMark),
     /// Not proved: the samples alone put it there.
     Unproved,
     /// Not proved, and proved to leave the edge: some point of the piece stands farther than
@@ -1967,6 +1995,13 @@ const fn along(proved: bool) -> RunProof {
 ///   is a row of a screw wall of the same helix up to a phase, neither a copy of the other,
 ///   the screws' exact phased map pairs them; chosen from the kinds and the records before
 ///   any proof is tried.
+///
+/// The paired path between the feet is the decision site
+/// [`DecisionSite::EdgeCoincidenceSampled`] (row PF4447): under [`Proofs::Sample`] the pin's
+/// coincidence check reads it at its samples instead ([`sampled::edge_coincides`],
+/// [`RunProof::Coincided`]), as the pin's edge intersector marks the piece's interval before
+/// `classify_edge_interval` is reached. A sampled "no" goes on to the proofs after the paired
+/// path, as under Prove (a proved paired path would have read "yes" at its samples).
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 pub(crate) fn runs_along(
     ops: Operands<'_>,
@@ -1977,6 +2012,7 @@ pub(crate) fn runs_along(
     ends: [Option<&Point>; 2],
     from: Option<Source<'_>>,
     acc: Option<Accuracy>,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<RunProof, BooleanError> {
@@ -2109,8 +2145,22 @@ pub(crate) fn runs_along(
     if !(s0 < s1 || s1 < s0) {
         return Ok(RunProof::Unproved);
     }
-    if proved([t0, s0], [t1, s1], budget)? {
-        return Ok(RunProof::Proved);
+    // The decision site's one fork (PF4447): the paired path proved, or under
+    // `Proofs::Sample` the pin's coincidence check at its samples. The fork's state is its
+    // own, made for the call (vet V2): the budget and stop lent.
+    let mut mark = None;
+    let along_feet = proofs
+        .fork_decision(
+            DecisionSite::EdgeCoincidenceSampled,
+            &mut (&mut *budget, stop),
+            ((curve, t), (edge, [s0, s1], e, side)),
+            |run, _| proved([t0, s0], [t1, s1], run.0).map_err(Refusal::of),
+            |run, l, (piece, at)| sampled::edge_coincides(l, piece, at, reach, run.0, run.1),
+        )
+        .map_err(Refusal::into_inner)?
+        .settle_with(|m| mark = Some(m));
+    if along_feet {
+        return Ok(mark.map_or(RunProof::Proved, RunProof::Coincided));
     }
     if !closed {
         // A curved piece leaving the edge tangentially at its end, as a round's arc leaves a
@@ -5835,7 +5885,7 @@ fn pairs(
     stop: &Stop,
 ) -> Result<(FaceFace, Vec<EdgeEnd>), BooleanError> {
     let touched = &found.touched;
-    let mut ix = Index::of(ops, touched, &found.points);
+    let mut ix = Index::of(ops, touched, &found.points, proofs);
     let res = ops.a.resolution();
     let mut out = FaceFace {
         vertex_touches: found.touches.clone(),
@@ -6535,6 +6585,10 @@ fn pairs(
     out.runs = ix.runs.into_inner().unwrap_or_else(PoisonError::into_inner);
     out.retried = ix
         .retried
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    out.coincided = ix
+        .coincided
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
     out.undecided = ix
@@ -12281,8 +12335,10 @@ mod place_tests {
             feet: Mutex::new(BTreeSet::new()),
             runs: Mutex::new(BTreeSet::new()),
             retried: Mutex::new(BTreeSet::new()),
+            coincided: Mutex::new(BTreeMap::new()),
             undecided: Mutex::new(BTreeSet::new()),
             capture: std::sync::OnceLock::new(),
+            proofs: scx_num::cert::Proofs::Prove,
         }
     }
 

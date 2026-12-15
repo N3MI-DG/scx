@@ -3922,6 +3922,8 @@ struct Join {
     faces: Vec<FaceId>,
     /// The joined edge's accuracy ([`joined_accuracy`]).
     accuracy: Option<Arc<Recorded>>,
+    /// Whether `gone` was read [`backwards`]: its uses' pcurves run the other way.
+    turned: bool,
 }
 
 /// The one line two pieces of line lie on, `a` running into their vertex and `b` out of it,
@@ -4075,6 +4077,7 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         ends,
         faces: fa.into_iter().map(|f| f.0).collect(),
         accuracy,
+        turned,
     })
 }
 
@@ -4154,7 +4157,15 @@ fn apply_join(
             })
             .collect();
         let kept = uses.get_mut(&f).ok_or_else(defect)?;
-        taken.push((f, kept.take(j.keep)));
+        let pieces = kept.take(j.keep);
+        // A face whose pcurves the exact writer does not have for every use (a NURBS dome an
+        // affine map made of a sphere: its seam an ellipse, its pcurves the map's angle lines)
+        // keeps the two pieces' pcurves run on, where they are one pcurve (PF4492): decided
+        // from the face's uses, before the face is written.
+        if !j.turned {
+            m.draft.kept_run_on(kept, &pieces, j.keep, j.gone, &doc);
+        }
+        taken.push((f, pieces));
         match m.draft.exact_loops_kept(view.surface(), &loops, &doc, kept) {
             Ok(w) => written.push(w),
             Err(e) if e.kind() == ErrorKind::Unsupported => {
