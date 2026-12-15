@@ -129028,3 +129028,37 @@ faces' quadric images fail on an arc edge: one arc proof and nine samples).
   | Prove `(3,0.1,0.2)` | 5.782 G | 5.777 G | |
 
   So there is no slow-down. The side cuts' existing gap to the pin (4.3x on `(1,0.01,0.2)`) is not this change's.
+
+## PF4556 as built (12-15, trim-radius-1): the trim radius test reads `bounded_radius_tol`, the splitter `bounded_scale`
+
+**The trim line.** `scx_check::trims::faults` now reads test 13 (a UV trim's radius on its mapped box) against `bounded_radius_tol`, the mapped box over at most one parameter unit, as the pin's `assert_valid_with` does (WR-560). Before, it read `bounded_scale`, the box over the parameter length. The two differ only on a trim whose parameter length is below 1, and there the new tolerance is the smaller one, so a trim can only fail less often.
+
+**The pin, run on the four cusp cases.** The PF4510 fix round expected the pin to split the four cases that the trim line changed. That was not so. The cases were rebuilt as one-face sheets on the pin (22ba5d37ce, `heal_curve_cusps`, body tolerance 1e-5), with an instrumented copy of `curve_cusps.rs`. The pin refuses all four, each with "3D edge curve left: replacement could not be certified within tolerance" and then the same for the 2D trim. The trace:
+
+- `try_split_3d_cusp_edge` splits at the sampled least radius.
+- The long half still fails test 14 inside it.
+- `split_sharp_ends` on that half returns `None`, so `validate_split_3d_cusp_edge` refuses the split (line 1116 there).
+- Every refit is then refused.
+
+The controls give the same answers as scx: the hairpin at h = 200 is reparametrized; the hook at 1e-2 is refitted (gap 1.056e-4); the compressed arc has 0 failures, so nothing is healed.
+
+**Two splitter gaps, both ported.**
+- `small_radius` and `cut_sharp_end` decide against `bounded_scale`, the speed tolerance. PF4510 had moved scx's test 14 to `bounded_radius_tol` everywhere, the splitter's decisions included; only the end reading kept `bounded_scale`. So a tiny tip piece with a parameter length below 1 passed and was cut off, where the pin refuses it. `ShapeCheck::run_rule` and `failures_rule` now take a `RadiusRule`: `Check` reads `bounded_radius_tol`, and `Splitter` reads `bounded_scale` with no degenerate gate (the pin's `small_radius` has none; `cut_sharp_end` stops at the zone). `small_radius` and `cut_sharp_end` read `Splitter`. `sharp_end_cut` and `turn_near_end_cut` (PF4052, PF3545, the edge's own design) keep `Check`. New unit test: `a_tip_piece_is_cut_only_against_the_speed`.
+- The pin answers `End` only where its least solution lies on an end. scx read only the two end radii, so an end below the tolerance beside a sharper turn inside was cut. `least_inside` now reads the radius inside the curve, 16 places per knot span, and an end is cut only where no reading inside is smaller. That is a floating-point choice of where to cut, like the end readings; every piece kept is still certified by the check.
+
+**Tests** (`scx-repair` `tests/cusps.rs`, Prove unless named):
+- `a_sharp_hairpin_is_refused`, `a_3d_cusp_beyond_tolerance_is_refused` and `a_refit_at_import_accuracy_takes_its_exact_trim` (4 edges) give the pin's answers again, unchanged from main.
+- `a_compressed_domain_is_reparametrized` is now `a_compressed_domain_is_left_alone`: the trim passes, so there is nothing to heal (pin: 0 failures). This change is on purpose. The reparametrize edit is still proved by `a_hairpin_on_a_short_domain_is_reparametrized`.
+- `a_foldback_hook_past_import_accuracy_is_refused` now runs under `Proofs::Sample` and gives the pin's refusal (split at the sampled least, -0.0020881). Under Prove, the new `a_foldback_hook_past_import_accuracy_splits_when_proved` splits the edge into 3 edges with the geometry kept, and the body checks clean. The certified check reports the start of the failing stretch (-0.0021463), not the least. Split there, the short half holds the whole hook, and `split_sharp_ends` cuts the long half's end piece [-0.0022418, -0.0021463]. Every piece is certified, so this is truth over the pin: the same point set and a clean check, where the pin refuses.
+- `scx-step` `heal::tests::a_faulty_imports_cusps_heal_and_a_clean_import_is_untouched` is now `a_compressed_import_is_clean_and_the_cusp_step_leaves_it`, on purpose. The same compressed arc, read back from STEP, has clean shapes, and the cusp step leaves it with no note (pin: 0 failures). The cusp step's heal of an import is still proved by `a_refit_at_import_accuracy_heals_with_its_trim`.
+- `scx-blend` `a_grazing_side_turn_builds_under_sample_at_the_pins_volume`: the 1-degree Sample case is now Full-clean, on purpose. Its cut edge is about 1.3e-4 long, and its trims' parameter length is below 1. The Full check had marked that edge alone, because the trims' radius was read against the speed's tolerance. The volume is still the pin's.
+- Seen, not chased (not run on base): with every test of the file under Sample, `a_sharp_end_is_split_off` (the Sample failure place 1.7e-6 from the end gives a 5e-8 piece, `EdgeTooShort`) and `a_vertical_control_pair_is_decided` fail. CI runs the file under Prove only.
+
+**Census.** sc-calls bodies (1864), `scx_check::shapes` under Prove and Sample, base 7213db0554 against the tip: identical. There are 0 curve or trim findings and 0 undecided in both. No body needed the heal: 0 built to not built, 0 clean to dirty. The STEP replay counts are in the branch's CI run.
+
+**Costs** (b817, the Fillet3 main body; instructions:u on one pinned core; base → tip):
+- Sample `shapes`: 1.3015 G → 1.3014 G (best of 3, with a 0.607 G load).
+- Sample Full `check`: 3991.45 G → 3991.59 G (one run each, +0.004%, noise).
+- The findings are the same: shapes 4; Full 3, plus 6 undecided.
+- The pin cannot take b817 whole. Its `assert_valid` on edges 57 and 58 is 26.6 ms, at most 232 M each (check-time-3).
+- The splitter changes run only inside the heal's split edit. `least_inside` costs 16 radius readings per knot span, once per `small_radius` that fails test 14.

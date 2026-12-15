@@ -18,9 +18,9 @@
 //!    shorter than half the edge's length (at least 1), the curve and every pcurve mapped by
 //!    one affine change of parameter onto `[0, max(length, 1)]`: the radius test's tolerance
 //!    is the control box over at most one parameter unit on the edge (the pin's
-//!    `bounded_radius_tol`, row PF4510) and, on a trim, over the parameter length (the pin's
-//!    `bounded_scale`; the pin reads `bounded_radius_tol` there too, a gap of its own row), so
-//!    a compressed parameter fails it for a shape that is fine. The geometry is the same.
+//!    `bounded_radius_tol`, row PF4510) and, on a trim, the same over the mapped box (the
+//!    pin's WR-560, row PF4556); the speed test still reads the parameter length, and the
+//!    pin's ladder runs this edit wherever the radius fails. The geometry is the same.
 //!    The rule, with the pin's five-step length, is [`scx_curve::length_shift`], which a
 //!    loft's maker reads too (PF3602).
 //! 3. **Split** (14.2, `try_split_3d_cusp_edge`): the edge cut at each failing parameter
