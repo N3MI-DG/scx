@@ -126651,6 +126651,74 @@ reverted, so they are not from this branch.
   The branch's Prove is 0.17x the pin's. A Join not across an oblique side edge does no new work, apart from one scan of the plan's runs per Join end.
 - retries: none. slow-downs: none measured; the added work is per Join end across a sharp side edge (one curve foot search and the scan above). sampled: no new site. The moved ends' gaps are recorded under the face's existing sampled basis (its Owed code) where it has one, else certified by `cover_ends`. solidcore bugs: none. pin-shape: none. forgone: `trace::section_feet` reads the side-edge foot as row PF1955's `turn::side_ends_on_edge` does; whichever lands second folds the two into one function.
 
+## PF3594 as built (12-15, wedge-slow-1): the rim-top seam wedge under Sample, the pin's boundary route
+
+**The case.** The rod moved `3e-6` down along `y` under the thread seamed at its start rim's
+top (`rod_into_thread`, `SEAMS[2]`, `d = [0, -3e-6]`): union, rod minus thread, thread minus
+rod, each in four frames (plain, turned `0.7`, moved far, turned `2.1` and moved far). The
+row's 900 s did not reproduce on current main: the operations take under 1.5 s. On 12-13 the
+slow part was the Full check of the results in the turned and far frames (over 150 s). It now
+takes 0.14 to 0.32 s in every frame.
+
+**A built-to-refused regression on main.** At `b5af94715` all 12 built under Prove and Sample.
+Bisected (`--first-parent`) to the merge of TR1 (PF3986, `rims::kind`), after which 9 of the 12
+(all but the turned frame, under every mode) were refused `SsiPair Uncertified`. TR1 reads
+the rim halves `Crossing`, as the pin does (`compute_curve_type` returns crossing for both,
+under `find_boundary_start_points_under`). So scx now takes the pin's boundary route
+(`rim_curves::rim_stretch`). Its deep branch runs from a stretch node where the surfaces touch
+(normals parallel to `1e-13`) to the rod's far rim. Its certificate bounds it at `2.36e-5`, and
+the pin's span reading is `2.34e-5`, both past the zone. `faceface::traced` judges it by its
+bounds (ruling 12-13 (A), PF3824) and calls `refit_keeping`, whose first span end, at the
+touch, does not solve onto the walls (the crossing there is a double root). The pin keeps its
+marched curve and builds all 12, check-clean.
+
+**Fix (the Sample arm only, ruling 12-15).** When the refit finds no spans and the branch ends at
+a node where the surfaces touch (`scx_ssi::general::ends_at_touch`, the samples' own
+`SAMPLED_PARALLEL` reading), the branch is kept as traced. That is only where the march's
+sampled arm took the pair (`decided`, MarchCert's one fork, PF3302), so only under
+`Proofs::Sample`. It is recorded Sampled at its certificate's stated bound and owes
+`Owed::TangentContact`, with the MarchCert decision beside it. Prove and Defer refuse as
+before. This narrows 12-13 (A) for that class.
+
+**Pcurves held to the domains.** The pin clamps every uv point its march and its
+`refine_point` place into the surfaces' domains (`uv_domains[i].clamp_point`).
+`scx_ssi::general::within_domains` does the same to the control points of a refit's pcurves
+and of a branch kept as above, only under the march's sampled arm (`decided`). Without it, the turned-far
+rod-minus-thread result had a refit pcurve `2e-6` past the thread's `u = 0` rim, and the
+draft's finish refused it (`OutsideDomain`). Applied to every refit (Prove included), it broke
+`scx-ssi` `tangent::a_torus_touches_a_cylinder_along_their_common_rim` (the refit then fails)
+and left a sharp trim in `sweep_joined::a_joined_run_past_a_bend_s_axis_builds_exact`, so it is
+Sample-only and after the refit's judgement. The deviation is recorded as judged before the
+clamp, which moves a pcurve by at most its largest clamp.
+
+**Prove.** The turned frame builds, and the other 9 are still refused `Uncertified`. Cause:
+TR1 routes the rim halves through `rim_stretch`, whose deep branch from the tangent node is
+bounded past the zone, and Prove has no arm that takes it. A row of its own (coordinator).
+
+**Results.** All 12 build under Sample, with volumes matching the analytic one to `1e-9`
+(the pin's are `9e-7` under in every frame, its own volume accuracy). The Full check is clean
+in the turned frame. In plain and far it reports one `TrimShape Sharp` at the kept branch's
+start beside the touch (`2.5e-5`).
+
+**Tests** (`scx-make/tests/rod_into_thread.rs`): all 12 under Sample (build, volume against
+the analytic volume and within `2e-6` of the pin's), and the turned frame under Prove.
+`turned_builds_under` takes the proofs and whether to run the contract and Full check.
+
+**Costs** (instructions:u, the operation alone, operands' build subtracted; release; S = Sample,
+P = Prove; before = `b5af94715` where all 12 built, now refused except rot):
+
+| frame | op | S | P | pin |
+|---|---|---|---|---|
+| plain | u / rt / tr | 6.15G / 6.03G / 7.23G | refused | 2.33G / 2.32G / 2.36G |
+| rot | u / rt / tr | 4.21G / 3.47G / 4.45G | 7.89G / 6.31G / 7.13G | 2.35G / 2.10G / 1.92G |
+| far | u / rt / tr | 10.68G / 7.88G / 10.63G | refused | 2.20G / 2.22G / 2.61G |
+| rotfar | u / rt / tr | 8.46G / 6.53G / 7.89G | refused | 2.70G / 2.48G / 2.75G |
+
+Sample is within 2x of the pin only in the rot frame. In far u, 50% of the operation is
+`faceface::runs_along`, and 39% is the edge's arc proof (`Curve::as_arc_within`, then
+`circle_deviation::hausdorff_about_circle`). That is SD13 (declared at the site): the proof is
+paid again by every circle against the same degree-2 rational edge, so it is repeated work, and
+more of it in the far frames.
 ## PF4388 slice 4 as built (12-15, area-stadium-rim-4): under Sample an overlap found is read at the pin's samples, not proved
 
 **What.** Every overlap that `Curve::meetings_under` finds was proved by `Curve::proved_along`
