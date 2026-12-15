@@ -179,3 +179,41 @@ fn a_sampled_full_check_keeps_settled_pairs_and_proved_crossings() {
     assert_eq!(sample.undecided, prove.undecided);
     assert!(owed(&sample).is_empty(), "{:?}", sample.unchecked);
 }
+
+/// The bound site `RadialOrderAtPoint` (row PF4440, as `CrossPairs`): a `Scope::Feature` check
+/// under Defer or Sample reads each edge's radial order at the pin's one point and lists every
+/// edge so read as owed; Prove, and Sample at `Scope::Full`, certify it along each edge and owe
+/// nothing of it. The findings are the same in every mode.
+#[test]
+fn the_radial_order_is_read_at_one_point_in_a_feature_check_that_defers() {
+    let base = cavity();
+    let (b, _, _) = poking(10.0 * ACC);
+    let radial = |f: &Findings| -> BTreeSet<Entity> {
+        f.unchecked
+            .iter()
+            .filter(|(_, o)| *o == Owed::RadialOrderAtPoint)
+            .map(|&(e, _)| e)
+            .collect()
+    };
+    let edit = |proofs: Proofs, scope: Scope| {
+        with_cx(&b, proofs, |cx| {
+            scx_check::check_edit(&b, &base, cx, scope).unwrap()
+        })
+    };
+    let read = b.edges().filter(|e| e.fins().len() >= 2).count();
+    let sample = edit(Proofs::Sample, Scope::Feature);
+    assert_eq!(radial(&sample).len(), read, "{:?}", sample.unchecked);
+    let defer = edit(Proofs::Defer, Scope::Feature);
+    assert_eq!(radial(&defer).len(), read, "{:?}", defer.unchecked);
+    assert_eq!(defer.list, sample.list);
+    for (proofs, scope) in [
+        (Proofs::Prove, Scope::Feature),
+        (Proofs::Sample, Scope::Full),
+    ] {
+        let other = edit(proofs, scope);
+        assert!(radial(&other).is_empty(), "{proofs:?} {scope:?}");
+        if scope == Scope::Feature {
+            assert_eq!(other.list, sample.list, "{proofs:?}");
+        }
+    }
+}

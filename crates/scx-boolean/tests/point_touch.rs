@@ -27,7 +27,7 @@
 use std::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Done, PlainCx, Scratch};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_mass::RelAccuracy;
@@ -735,11 +735,15 @@ fn a_rim_dipping_at_a_low_lean_unites_full_clean() {
 
 /// PF3522, thin-review-11 R1 cases: the cylinder 30 to 400 long, running past the block's
 /// far edge (its wall leaves the top `1.5e-5` to `3e-5` over it). Main refused these unions
-/// (`TouchSpread`) by the same held record; they build as the short ones do.
+/// (`TouchSpread`) by the same held record; they build as the short ones do. The row's own
+/// cases (thin-res-10): the wall leaving the far edge `1e-5` (the resolution) and `5e-5` over
+/// it, as the pin builds them (two solids, valid; one at `5e-5`, `1e-10` under).
 #[test]
 fn a_low_lean_wall_leaving_the_top_low_unites_full_clean() {
     let bx = top_block();
     for (a, lift, l) in [
+        (1e-5 / 15.0, -1e-10, 30.0),
+        (5e-5 / 15.0, -1e-9, 30.0),
         (2e-6, -1e-10, 100.0),
         (2e-6, -1e-10, 400.0),
         (2e-6, -1e-9, 400.0),
@@ -754,6 +758,72 @@ fn a_low_lean_wall_leaving_the_top_low_unites_full_clean() {
             l,
             &format!("a {a:e} lift {lift:e} L{l}"),
         );
+    }
+}
+
+/// PF3436 (touch-band-2): the rim's lowest point exactly the resolution (`1e-5`) under the
+/// top. The lens is not under the resolution, so it is kept (the 12-12 rulings: nothing at the
+/// resolution is removed) and every operation builds, both orders: main refused leaning 0.1
+/// and 0.5 (`TouchSpread`) before PF3435/PF3511 classed the dip at the zone and took its
+/// crossings. Under `Proofs::Sample` the Full check is clean, as the pin's check is at
+/// leans 0.1, 0.5 and 1e-3 (at 1e-5 and 2e-6 the pin's union is invalid). Under
+/// `Proofs::Prove` the check finds no defect, but the rim's stretch held on the top stands
+/// exactly the allowance off it, its bracket straddling `1e-5` by rounding, so it is left
+/// undecided there (`AtAllowance`). Lean, then the solids of the union, the subtraction and the
+/// intersection.
+#[test]
+fn a_rim_dipping_exactly_the_resolution_builds_every_operation() {
+    let bx = top_block();
+    for (a, solids) in [
+        (1e-1, [1, 1, 1]),
+        (0.5, [1, 1, 1]),
+        (1e-3, [1, 1, 1]),
+        (1e-5, [1, 1, 1]),
+        (2e-6, [2, 1, 0]),
+    ] {
+        let c = leaning(a, -1e-5);
+        for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
+            for (op, n) in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect]
+                .into_iter()
+                .zip(solids)
+            {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let tag = format!("a {a:e} {op:?} {order} {proofs:?}");
+                    let (doc, settings) =
+                        (Document::default(), Settings::new().with_proofs(proofs));
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let done =
+                        boolean(x, y, op, &mut cx).unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+                    let b = &done.body;
+                    assert_eq!(b.regions().filter(|g| g.is_solid()).count(), n, "{tag}");
+                    let r = scx_check::check(b, &mut cx, Scope::Full).unwrap();
+                    assert!(r.list.is_empty(), "{tag}: {r:?}");
+                    if proofs == Proofs::Sample {
+                        assert!(r.undecided.is_empty(), "{tag}: {r:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// PF3436: leaning 2e-6, the rim twice the resolution under the top (a true crossing) was
+/// refused `Defect(Trace)`; it builds as one solid each way, Full clean. The pin builds the
+/// same counts but its check finds them invalid.
+#[test]
+fn a_low_lean_rim_dipping_twice_the_resolution_crosses_clean() {
+    let bx = top_block();
+    let c = leaning(2e-6, -2e-5);
+    for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
+        for op in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
+            let tag = format!("{op:?} {order}");
+            let done = boolean(x, y, op, &mut PlainCx::new().cx(&Document::default()))
+                .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            let b = &done.body;
+            assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 1, "{tag}");
+            full_clean(b, &tag);
+        }
     }
 }
 

@@ -15,10 +15,15 @@
 //! sections of the rail before its classification), and each foot told against its face
 //! ([`crate::tight::on_face`]); where a rail goes off its face, the crossing is found by
 //! halving between the stations, and the edge of the face it crosses is the one nearest the
-//! crossing. A rail off its face at every station overflows it (the pin's `!on_face`), but on a
-//! concave chain, whose face the pin may fill up to the walls past its rims
-//! (`concave_blend_rims_of_face`, row PF4500). Fewer than half the stations solved, a rail on
-//! two faces, or a crossing near no edge leaves the judgement undecided (`None`): the caller
+//! crossing. A rail off its face at every station overflows it (the pin's `!on_face`), but
+//! on a concave chain with the concave-overflow trim on: where a concave chamfer fills the face
+//! over whole up to the walls past its rims (row PF4500, [`crate::rims`], the pin's
+//! `concave_blend_rims_of_face`), that rail fits, the walls trimming it, and the chain's other
+//! rails decide; with the trim off (the pin's retry of a blend that took the trim and failed,
+//! `blend_session`; asked only where scx's build refuses), that rail overflows, and a chain
+//! none of whose rails took the trim is not judged (undecided), as the pin retries only a
+//! blend that took it. Any other such rail leaves the judgement undecided, to the build, in
+//! either reading. Fewer than half the stations solved, a rail on two faces, or a crossing near no edge leaves the judgement undecided (`None`): the caller
 //! keeps its own answer. A closed edge (one vertex, no end to trim a run past) is judged only
 //! where each rail is wholly on its face or wholly off it.
 //!
@@ -72,18 +77,21 @@ const EDGE_SAMPLES: usize = 64;
 const HALVINGS: usize = 12;
 
 /// Whether the rails of every edge of chain `chain` stay on their faces between the edge's
-/// ends as the pin judges it (module docs): [`Judged::Fits`] where they do, [`Judged::Off`]
+/// ends as the pin judges it, its concave-overflow trim on or off (`trim`, module docs):
+/// [`Judged::Fits`] where they do, [`Judged::Off`]
 /// where one runs off its face between the ends, [`Judged::IntoMaterial`] (before either)
 /// where a convex round's rail runs into the material, `None` undecided.
 ///
 /// # Errors
 ///
 /// A stop or a spent budget.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn judged(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     chain: usize,
+    trim: bool,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -101,30 +109,45 @@ pub(crate) fn judged(
         .map(crate::chain::Link::edge)
         .collect();
     let concave = planned.bend() == crate::Bend::Concave;
+    // the pin retries with the trim off only a blend that took it (`blend_session`,
+    // `trim.taken`): a convex chain never takes it
+    if !trim && !concave {
+        return Ok(None);
+    }
     let mut judged = Judged::Fits;
+    let mut taken = false;
     for &e in &edges {
-        match edge_judged(body, &edges, e, ask, concave, tol, budget, stop)? {
-            Some(Judged::Fits) => {}
-            Some(Judged::Off) => judged = Judged::Off,
-            Some(into @ Judged::IntoMaterial { .. }) => return Ok(Some(into)),
+        match edge_judged(body, &edges, e, ask, (concave, trim), tol, budget, stop)? {
+            Some((Judged::Fits, took)) => taken |= took,
+            Some((Judged::Off, took)) => {
+                taken |= took;
+                judged = Judged::Off;
+            }
+            Some((into @ Judged::IntoMaterial { .. }, _)) => return Ok(Some(into)),
             None => return Ok(None),
         }
+    }
+    // with the trim off, read only where a rail had taken it (as above)
+    if !trim && !taken {
+        return Ok(None);
     }
     Ok(Some(judged))
 }
 
-/// [`judged`] for the one edge `e` of the chain of `edges`.
+/// [`judged`] for the one edge `e` of the chain of `edges`, and whether a rail of it took the
+/// concave-overflow trim (a concave rail nowhere on its face, filling it up to the walls past
+/// its rims).
 #[allow(clippy::too_many_arguments)]
 fn edge_judged(
     body: &Brep,
     edges: &[EdgeId],
     e: EdgeId,
     ask: &BlendAsk,
-    concave: bool,
+    (concave, trim): (bool, bool),
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Judged>, InsertError> {
+) -> Result<Option<(Judged, bool)>, InsertError> {
     let Some(edge) = body.edge(e) else {
         return Ok(None);
     };
@@ -158,6 +181,7 @@ fn edge_judged(
         return Ok(None);
     }
     let mut fit = true;
+    let mut taken = false;
     for rail in 0..2 {
         let mut on = Vec::with_capacity(at.len());
         let mut face = None;
@@ -177,12 +201,22 @@ fn edge_judged(
         let Some(face) = face else {
             return Ok(None);
         };
-        // a rail nowhere on its face overflows it (the pin's `!on_face`), but on a concave
-        // chain, whose face the pin may fill up to the walls past its rims
-        // (`concave_blend_rims_of_face`), not read here
+        // a rail nowhere on its face overflows it (the pin's `!on_face`). On a concave chain,
+        // where a chamfer fills the face over whole up to the walls past its rims (row PF4500,
+        // [`crate::rims::rims_of_face`], the pin's `concave_blend_rims_of_face`), that rail
+        // fits with the trim on, and overflows with it off (the pin's retry, only where the
+        // trim was taken); any other rail of a concave chain is left to the build
         if on.iter().all(|x| !x) {
             if concave {
-                return Ok(None);
+                let ask = (ask.section, crate::Bend::Concave, ask.size.scale().mm());
+                if crate::rims::rims_of_face(body, face, e, ask, budget, stop)?.is_none() {
+                    return Ok(None);
+                }
+                taken = true;
+                if !trim {
+                    fit = false;
+                }
+                continue;
             }
             // a round's rail into the material (module docs), read at the station nearest
             // the edge's middle (the pin's rail point nearest the edge's middle)
@@ -203,11 +237,14 @@ fn edge_judged(
                     crate::plan::character(body, across, ask.size.scale().mm(), budget, stop)
                         .map_err(InsertError::Plan)?;
                 if character == crate::plan::Character::Sharp(crate::Bend::Concave) {
-                    return Ok(Some(Judged::IntoMaterial {
-                        edge: e,
-                        across,
-                        face,
-                    }));
+                    return Ok(Some((
+                        Judged::IntoMaterial {
+                            edge: e,
+                            across,
+                            face,
+                        },
+                        false,
+                    )));
                 }
             }
             fit = false;
@@ -249,7 +286,7 @@ fn edge_judged(
             }
         }
     }
-    Ok(Some(if fit { Judged::Fits } else { Judged::Off }))
+    Ok(Some((if fit { Judged::Fits } else { Judged::Off }, taken)))
 }
 
 /// The runs of `false` in `on`, each by its first and last index.

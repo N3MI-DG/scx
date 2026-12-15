@@ -2794,6 +2794,225 @@ pub(crate) fn runout_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Op
     flush.then_some(c)
 }
 
+/// The samples of a side edge the search for its nearest approach to a rail starts from (the
+/// pin's `NEAREST_APPROACH_SAMPLES`, `blend_corner::end`).
+const NEAREST_APPROACH_SAMPLES: usize = 64;
+
+/// The golden-section steps that refine a nearest approach between two samples (the pin's
+/// `END_FACE_SOLVE_STEPS`).
+const NEAREST_APPROACH_STEPS: usize = 60;
+
+/// The cap of a run-out end at `v` on its one end face whose rail misses its side edge with
+/// the edge nearest the rail at the vertex itself (row PF4311): [`smooth_cap`], the smooth
+/// End's cap through the vertex, both rails ending on its plane and its spokes running to
+/// the vertex. The pin's `cap_end_whose_rail_misses_side_edge`'s branch for `Q` at the
+/// vertex (`blend_corner::end`, `end_cap_surface` the held plane): a rail on its face `F`
+/// that ran out at the vertex, crossing no point of `F`'s side
+/// edge on the end face `E` (scx's [`crate::runout::crossing`] reads it as
+/// [`Missed::NoCrossing`](crate::runout::Missed::NoCrossing)), where that edge leaves the
+/// vertex away from the rail (its point nearest the rail, `Q`, is the vertex to the
+/// tolerance) and is of the round's convexity, the round's faces not closing there: the round
+/// run on past the vertex would never leave the part through `E`, so it is cut by the plane
+/// through the vertex as at a smooth vertex. F21's round of 134 on the hole and F20's chamfer:
+/// at each end the chamfer-side rail leaves its chamfer onto the next one at the square
+/// plane, and the hole's side edge with that next chamfer turns away from the hole-side rail.
+/// The nearest approach is read as the pin reads it, by samples of the side edge and a golden
+/// section between the nearest one's neighbours, each sample's distance to the rail by its
+/// least over the run's span ends refined by a golden section between that one's neighbours
+/// (the pin drops the point on its traced rail curve). `None` where any of these fails, or
+/// the cap does not close ([`smooth_cap`]) or its spokes do not hold ([`spokes_hold`]).
+///
+/// perf: 65 side-edge samples, each read against every span end of the run, and two golden
+/// sections: once per run-out end with an end face whose rail ran out (not measured apart).
+pub(crate) fn missed_side_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
+    let f = crate::runout::plain_end_face(body, plan, v, e)?;
+    let (run, seam) = planned_of(plan, e)?.run_ending(e, v)?;
+    if seam.is_some() || run.edge() != e || run.closes().iter().any(Option::is_some) {
+        return None;
+    }
+    let edge = body.edge(e)?;
+    let end = usize::from(edge.start().id() != v);
+    let point = body.vertex(v)?.point();
+    let tol = body.resolution().approx().mm();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    // one rail ran out at this end, the other left its face: where both ran out the pin
+    // refuses past the side edges first (`!both_miss`)
+    let out = |k: usize| {
+        run.ends()
+            .get(k)
+            .and_then(|x| x.get(end))
+            .and_then(|x| match x {
+                TraceEnd::RunsOut { t } => Some(*t),
+                _ => None,
+            })
+    };
+    if out(0).is_some() == out(1).is_some() {
+        return None;
+    }
+    let t_v = match edge.shape() {
+        EdgeShape::Curve { interval, .. } => {
+            if end == 0 {
+                interval.min()
+            } else {
+                interval.max()
+            }
+        }
+        EdgeShape::Collapsed => return None,
+    };
+    let reach = 4.0 * tol + run.bound();
+    let mut missed = false;
+    for (k, s) in run.blend().supports().iter().enumerate() {
+        // a rail that ran out at this end: the pin's rail end looked for on its side edge
+        let Some(reached) = out(k) else {
+            continue;
+        };
+        // the pin's last resort: the rail crosses neither its side edge nor its line past the
+        // far end (scx's end-face crossing finds none), so the other routes of a run-out end
+        // have not taken it (`end_refusal_past_side_edge` found nothing)
+        let inner = *run.rails().get(k)?.get(1 - end)?;
+        let crossed = crate::runout::crossing(
+            body,
+            run,
+            k,
+            f,
+            v,
+            [t_v, reached, inner],
+            reach,
+            &mut budget,
+            &stop,
+        );
+        if crossed.retried.is_some()
+            || !matches!(crossed.value, Err(crate::runout::Missed::NoCrossing))
+        {
+            return None;
+        }
+        let face = *run.faces().get(k)?;
+        let side = body.vertex(v)?.edges().find(|x| {
+            x.id() != e && x.fins().any(|g| g.face == face) && x.fins().any(|g| g.face == f)
+        })?;
+        let EdgeShape::Curve { curve, interval } = side.shape() else {
+            return None;
+        };
+        let rail = |t: f64| s.surface().point(s.rail().point(t));
+        let [lo, hi] = run.rails().get(k).copied()?;
+        let mut ts: Vec<f64> = run
+            .spans()
+            .iter()
+            .flat_map(scx_surface::blend::RailSpan::t)
+            .filter(|t| (lo.min(hi)..=lo.max(hi)).contains(t))
+            .collect();
+        ts.sort_by(f64::total_cmp);
+        ts.dedup();
+        if ts.len() < 2 {
+            return None;
+        }
+        // the distance from `p` to the rail: least over the span ends, then a golden section
+        // between that end's neighbours
+        let gap = |p: Point3| -> f64 {
+            let d = |t: f64| (rail(t) - p).length();
+            let (i, _) = ts
+                .iter()
+                .enumerate()
+                .map(|(i, &t)| (i, d(t)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap_or((0, f64::INFINITY));
+            let a = ts.get(i.saturating_sub(1)).copied().unwrap_or(lo);
+            let b = ts.get(i + 1).copied().unwrap_or(hi);
+            golden_least(d, [a, b])
+        };
+        // Q, the side edge's point nearest the rail: the nearest of the samples, then the
+        // golden section between its neighbours
+        let (t0, t1) = (interval.min(), interval.max());
+        let step = (t1 - t0) / NEAREST_APPROACH_SAMPLES as f64;
+        let (best, _) = (0..=NEAREST_APPROACH_SAMPLES)
+            .map(|i| {
+                let t = (t0 + step * i as f64).min(t1);
+                (t, gap(curve.point(t)))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let at = golden_arg(
+            |t| gap(curve.point(t)),
+            [(best - step).max(t0), (best + step).min(t1)],
+        );
+        let q = curve.point(at);
+        // the side edge touching the rail (the pin snaps the rail's end there) or nearest it
+        // away from the vertex is not this end
+        if gap(q) <= tol || q.distance(point) > tol {
+            return None;
+        }
+        // the side edge of the round's convexity (the pin's `same_convexity_edges`), read at
+        // the rail's distance from the edge
+        let size = (rail(if end == 0 { lo.min(hi) } else { lo.max(hi) }) - point).length();
+        let size = size.max(tol);
+        let ce = crate::plan::character(body, e, size, &mut budget, &stop).ok()?;
+        // not an End of mixed convexity (the pin's `make_nx1_corner_topology`, `mixed`):
+        // every rail's side edge on the end face bends as the round does, or its faces meet
+        // tangentially at the vertex (`tangent_sides_same_convexity`, which counts that as
+        // the round's convexity). Where one does not, the pin seeks the other rail's end on
+        // the end face continued (`RailXExtendedEdgeuse`), not on its side edge, and never
+        // reaches this branch. A tangency read that fell back (RD18) takes no cap
+        for g in run.faces() {
+            let side = body.vertex(v)?.edges().find(|x| {
+                x.id() != e && x.fins().any(|h| h.face == g) && x.fins().any(|h| h.face == f)
+            })?;
+            let tangent = tangent_at(body, side.id(), v, &mut budget, &stop).ok()?;
+            if tangent.retried.is_some() {
+                return None;
+            }
+            if tangent.value {
+                continue;
+            }
+            let cs = crate::plan::character(body, side.id(), size, &mut budget, &stop).ok()?;
+            if ce != cs {
+                return None;
+            }
+        }
+        // the pin's order: the End refused past its side edge's far end, naming the radius
+        // whose rail reaches it, comes first; the cap only where that finds nothing
+        // (`end_refusal_past_side_edge`, taken on `Ok(None)` only)
+        let accuracy = crate::chain::accuracy(body, edge);
+        match crate::runout::past_side_fit(body, run, k, f, v, t_v, accuracy, &mut budget, &stop) {
+            Ok(None) => {}
+            Ok(Some(_)) | Err(_) => return None,
+        }
+        missed = true;
+    }
+    if !missed {
+        return None;
+    }
+    smooth_cap(body, plan, v, e).filter(|c| spokes_hold(body, c))
+}
+
+/// The golden-section least of `f` over `[a, b]` ([`NEAREST_APPROACH_STEPS`] steps).
+fn golden_least(f: impl Fn(f64) -> f64, ab: [f64; 2]) -> f64 {
+    f(golden_arg(&f, ab))
+}
+
+/// Where the golden section finds `f` least over `[a, b]` ([`NEAREST_APPROACH_STEPS`] steps;
+/// the pin's search for a side edge's nearest approach).
+fn golden_arg(f: impl Fn(f64) -> f64, [mut lo, mut hi]: [f64; 2]) -> f64 {
+    let gold = 0.5 * (5.0_f64.sqrt() - 1.0);
+    let mut c = hi - gold * (hi - lo);
+    let mut d = lo + gold * (hi - lo);
+    let (mut fc, mut fd) = (f(c), f(d));
+    for _ in 0..NEAREST_APPROACH_STEPS {
+        if fc <= fd {
+            hi = d;
+            d = c;
+            fd = fc;
+            c = hi - gold * (hi - lo);
+            fc = f(c);
+        } else {
+            lo = c;
+            c = d;
+            fc = fd;
+            d = lo + gold * (hi - lo);
+            fd = f(d);
+        }
+    }
+    if fc <= fd { c } else { d }
+}
+
 /// Whether `face` is a plane square to the unit direction `n`.
 pub(crate) fn flush_with(body: &Brep, face: FaceId, n: Vec3) -> bool {
     body.face(face).is_some_and(|f| match f.surface() {
@@ -2901,6 +3120,18 @@ pub(crate) struct EndPlane {
 /// through it otherwise square to `e`; two: the plane through both. `None` where none, the cap
 /// square to `e`. A face whose foot at `v` is refused reads as no crease, as the pin reads
 /// it (RD19): the answer is then handed up owing [`Owed::PinRetry`].
+/// [`held`] for the plan's stall at the vertex `v` of `run`'s edge (row PF4311): the held
+/// cap's unit normal out through `v`, `Some(None)` where the cap is square to the edge;
+/// `None` where the edge's direction there is not read or a foot was refused (a read the
+/// plan does not settle on).
+#[allow(clippy::option_option)] // none read / square cap / the cap's normal
+pub(crate) fn held_out(body: &Brep, run: &Run, v: VertexId) -> Option<Option<Vec3>> {
+    let out = -crate::runout::leaving(body, run.edge(), v)?;
+    let tol = body.resolution().approx().mm();
+    let h = held(body, run, run.edge(), v, out, tol);
+    h.retried.is_none().then_some(h.value)
+}
+
 fn held(
     body: &Brep,
     run: &Run,
@@ -3464,7 +3695,7 @@ pub(crate) fn cap_by(
     let cap_on = on;
     // a piece rolled on over a seam to this end (row PF1002) is capped, not the run, and the
     // seam it crossed bounds the round, not the cap
-    let (run, seam) = planned_of(plan, e)?.run_ending(e, v)?;
+    let (run, seam) = planned_of(plan, e).and_then(|p| p.run_ending(e, v))?;
     let edge = body.edge(e)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
@@ -3515,9 +3746,25 @@ pub(crate) fn cap_by(
             .tangent_dir(t, side)
             .is_none_or(|d| Vec3::from(d).cross(out).length() > FLUSH);
     let mut spokes = Vec::with_capacity(2);
-    for (s, face) in run.blend().supports().iter().zip(run.faces()) {
+    for (k, (s, face)) in run.blend().supports().iter().zip(run.faces()).enumerate() {
         let rail = |t: f64| s.surface().point(s.rail().point(t));
+        // row PF4311: a rail whose trace runs out (a limit point of the sections past the
+        // edge's end, [`TraceEnd::RunsOut`]) with its end on the cap's plane ends there: the
+        // plane holds the rail's last point, where the rail reaches its face's corner (F21's
+        // round of 132 at V88, its rail on F54 at F54's corner with the next chamfer), as the
+        // pin's End finds its rail ends on its plane (`create_end_cap_patch`)
+        let plane_n = along.map_or(out, |(m, _)| m);
+        let ran_out = run.ends().get(k).and_then(|ends| {
+            ends.iter()
+                .filter_map(|x| match x {
+                    TraceEnd::RunsOut { t: te } => Some(*te),
+                    _ => None,
+                })
+                .filter(|&te| (rail(te) - point).dot(plane_n).abs() <= tol)
+                .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+        });
         let t = match along {
+            _ if let Some(te) = ran_out => te,
             // on the plane square to the edge, where the round's section at the vertex leans
             // off it (a cylinder that runs on at a slant, row PF973), the rail's crossing of
             // it, the spine run at its rate there; a foot the plane holds stays at the vertex
