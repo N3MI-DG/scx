@@ -125505,3 +125505,15 @@ at a corner are each `NotCertified` at their first patch. The cylinder short of 
 - sampled: none (certified in every mode).
 - solidcore bugs: none. pin-shape: none.
 - Ledger: `certify_regular_on` note.
+
+## blend-trace-perf port slice 1 as built (12-15, area-blend-trace-perf-1): PF4446, the ball judgement's seeds kept (the pin's `Seeds`)
+
+**Case.** `every-fillet-after-fillet-curvature-front-then-side-r3`, op-only under Sample: 16.5G against the pin's 8.0G. The cost is in the ball judgement before the trace ([`ball_regular`]): each station's limit tries some 40 radii (halvings and bisections) and each try drops the edge's point on both supports afresh, a global invert on the free-form side face (`invert_gapped`, `Piece::split_below`).
+
+**The pin's route.** `ball_regular.rs` keeps one judgement's drops in `Seeds`, keyed by the bits of the edge point and the two domains; its doc names this case (95% of the seeds asked again). The drop does not depend on the trial radius: each trial ball keeps the blend's supports and spine.
+
+**Port.** `scx_blend::trace::ball_regular::Drops`: one per judgement ([`irregular`]), passed down `scan`, `limit_at`, `regular_at`, `refine`, `dip_pass`, `dip_limit`, `dip_trial` to `seed_at`. scx's drop takes `near` as its start and keeps it where no foot is found, so the key is the bits of `t` and `near` (the pin's key has no start): every answer is the one asked afresh, bit for bit, in every mode. No Owed: nothing is sampled that was not. A kept drop charges one budget unit.
+
+**Mapping.** `ball_regular::Seeds::key` -> `Drops::key`; `Seeds::get`, `Seeds::keep` -> `seed_at` (ported).
+
+**Tests.** scx-blend `trace::ball_regular::tests::a_drop_asked_again_is_kept_and_answered_as_found`. No test removed or changed.
