@@ -168,4 +168,5 @@ owed_kinds! {
     ThickenSweep = 244, "thicken_sweep", "solidcore::offset::offset_executive::p2::refuse_singular_or_folding_offset", bound(in_place);
     PcurveTrimSampled = 245, "pcurve_trim_sampled", "solidcore::topology::edgeuse::p3::sampled_trim_gap", pending;
     OverlapReadSampled = 248, "overlap_read_sampled", "solidcore::curve::curve::p6::Curve::global_coincidence_checker", decision;
+    OffChainOverflowJudged = 246, "off_chain_overflow_judged", "solidcore::blend::fillet_solver::p5::rails_fit::FilletSolver::rails_fit_their_faces_judged_with_ops", decision;
 }

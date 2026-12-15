@@ -1,0 +1,244 @@
+// Written for solidcorex. Apache-2.0.
+//! Overflows the pin refuses by their class before building them (rows `PF4427`, `PF4488`; the
+//! pin's `choose_cliff_overflow`): under `Proofs::Sample`, a round off its face whose roll is not
+//! built, judged by the pin's rules to overflow between the edge's ends
+//! (`OffChainOverflowJudged`), is refused typed [`InsertError::NoRoom`] with the pin's
+//! [`NoRoomWhy`], or [`InsertError::TooLarge`] where the overflowing edge's rails name a fit.
+//! Under Prove the crease trim's answer stands.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, NoRoomWhy, Size, blend_with};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::Segment;
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made::{self, Region, Span};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+/// SolidCraft's `chamfer_curved_holder` holder (#2408): a 20 mm wide stadium bar from `y = 0`
+/// to `y = 80`, 60 tall, its top cut by a cylinder of radius 60 along `x` through
+/// `(-1, 70, 60)`, 22 long: the top that is left ends at `y = 10` on a straight edge.
+fn holder() -> Brep {
+    let doc = Document::default();
+    let q = Point2::new;
+    let segs = vec![
+        Segment::line(q(0.0, 10.0), q(0.0, 70.0)),
+        Segment::arc(q(10.0, 70.0), q(0.0, 70.0), q(20.0, 70.0), Sense::Reversed),
+        Segment::line(q(20.0, 70.0), q(20.0, 10.0)),
+        Segment::arc(q(10.0, 10.0), q(20.0, 10.0), q(0.0, 10.0), Sense::Reversed),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let bar = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(60.0)), &doc)
+        .unwrap()
+        .body;
+    let axis = Frame::new(
+        Point3::new(-1.0, 70.0, 60.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let tool = made::cylinder(&axis, mm(60.0), mm(22.0), &doc)
+        .unwrap()
+        .body;
+    boolean(
+        &bar,
+        &tool,
+        BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+/// The edge whose curve passes nearest `q` at its middle.
+fn edge_at(b: &Brep, q: Point3) -> EdgeId {
+    let mut best = (f64::INFINITY, None);
+    for e in b.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            let d = (curve.point(interval.mid()) - q).length();
+            if d < best.0 {
+                best = (d, Some(e.id()));
+            }
+        }
+    }
+    assert!(best.0 < 1e-6, "no edge at {q:?}: {}", best.0);
+    best.1.unwrap()
+}
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+/// The pin's `create_pyramid(origin, 20, 10)`: base `[-10, 10]^2` at `z = 0`, apex
+/// `(0, 0, 10)`, and its apex edge towards `(10, 10, 0)`.
+fn pyramid() -> (Brep, EdgeId) {
+    let c = [
+        p(10.0, 10.0, 0.0),
+        p(-10.0, 10.0, 0.0),
+        p(-10.0, -10.0, 0.0),
+        p(10.0, -10.0, 0.0),
+        p(0.0, 0.0, 10.0),
+    ];
+    let rings: [&[usize]; 5] = [
+        &[3, 2, 1, 0],
+        &[0, 1, 4],
+        &[1, 2, 4],
+        &[2, 3, 4],
+        &[3, 0, 4],
+    ];
+    let body = scx_make::polyhedron(&c, &rings, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body;
+    let e = edge_at(&body, p(5.0, 5.0, 5.0));
+    (body, e)
+}
+
+/// An L block (floor `y` 0..20, `z` 0..5; wall `y` 0..5, `z` 0..20; `x` 0..40) whose floor
+/// is notched from `y = 8` to its front for `x` in 15..25, and its inside corner edge.
+fn notched_l() -> (Brep, EdgeId) {
+    let doc = Document::default();
+    let q = Point2::new;
+    let corners = [
+        q(0.0, 0.0),
+        q(20.0, 0.0),
+        q(20.0, 5.0),
+        q(5.0, 5.0),
+        q(5.0, 20.0),
+        q(0.0, 20.0),
+    ];
+    let segs: Vec<Segment> = (0..corners.len())
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % corners.len()]))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    // the profile in (y, z), swept along x
+    let along_x = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let l = made::extrude(&region, &along_x, Span::new(mm(0.0), mm(40.0)), &doc)
+        .unwrap()
+        .body;
+    let at = Frame::new(
+        p(15.0, 8.0, -1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let notch = scx_make::block(
+        &at,
+        [mm(10.0), mm(13.0), mm(7.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let body = boolean(
+        &l,
+        &notch,
+        BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let e = edge_at(&body, p(20.0, 5.0, 5.0));
+    (body, e)
+}
+
+fn chamfer_with(body: &Brep, e: EdgeId, d: f64, proofs: Proofs) -> Result<(), InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+        section: Section::Chord,
+    }];
+    blend_with(body, &asks, &BlendOptions::default(), &mut cx).map(|_| ())
+}
+
+/// The pin refuses the notched floor's inside chamfer past the notch as too large, naming
+/// 2.99 (`TooLarge { size: 2.99, why: RailLeavesFace }` at 5 and 8), and builds it at 2 and 3.
+/// Under Sample its rail off the floor across the notch, between the edge's ends, is judged an
+/// overflow (`OffChainOverflowJudged`) and refused so; under Prove the crease trim's answer
+/// stands, which builds it (the floor filled across the notch up to its walls), past the pin.
+#[test]
+fn a_notched_floor_refuses_its_inside_chamfer_too_large_under_sample_only() {
+    let (body, e) = notched_l();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for d in [2.0, 3.0] {
+            assert!(chamfer_with(&body, e, d, proofs).is_ok(), "{d} {proofs:?}");
+        }
+    }
+    for d in [5.0, 8.0] {
+        match chamfer_with(&body, e, d, Proofs::Sample) {
+            Err(InsertError::TooLarge { edge, fits, .. }) => {
+                assert_eq!(edge, e);
+                assert!((fits - 2.99).abs() < 1e-9, "{fits}");
+            }
+            other => panic!("{d}: {other:?}"),
+        }
+        // Prove builds it past the pin (the floor filled across the notch to its walls)
+        let prove = chamfer_with(&body, e, d, Proofs::Prove);
+        assert!(prove.is_ok(), "{d}: {prove:?}");
+    }
+}
+
+/// SolidCraft's `a_chamfer_that_uses_up_the_holder_top_is_refused`: a 30 mm chamfer of the
+/// holder's top lip runs off the top between the edge's ends, at a vertex of more than three
+/// edges; the pin refuses it `NoRoom` (`OverflowWithGlobalMerge`), and so does Sample. Under
+/// Prove it stays the crease trim's refusal.
+#[test]
+fn the_holder_top_used_up_is_refused_with_no_room_under_sample() {
+    let body = holder();
+    let e = edge_at(&body, p(10.0, 10.0, 60.0));
+    match chamfer_with(&body, e, 30.0, Proofs::Sample) {
+        Err(InsertError::NoRoom {
+            edge,
+            why: NoRoomWhy::OverflowWithGlobalMerge { .. },
+        }) => assert_eq!(edge, e),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        chamfer_with(&body, e, 30.0, Proofs::Prove),
+        Err(InsertError::Unrolled { .. })
+    ));
+}
+
+/// The pin builds the square pyramid's apex chamfer at 15 (volume 1333.333 to 420.867): its
+/// rails run off their triangles past the apex, across the side edges there, which the corner
+/// trims. The judgement reads it so (no overflow between the ends): it is not refused
+/// `NoRoom` in any mode. scx does not build it yet (the crease trim refuses the corner of four
+/// edges), a separate gap.
+#[test]
+fn a_pyramid_apex_chamfer_past_its_faces_is_not_refused_no_room() {
+    let (body, e) = pyramid();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        assert!(chamfer_with(&body, e, 2.0, proofs).is_ok());
+        let got = chamfer_with(&body, e, 15.0, proofs);
+        assert!(
+            matches!(got, Err(InsertError::Unrolled { .. })),
+            "{proofs:?}: {got:?}"
+        );
+    }
+}

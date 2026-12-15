@@ -85,6 +85,156 @@ const DIR_TOL: f64 = 1.0e-9;
 /// The share of each side an end face's box is widened by before its cut.
 const PAD: f64 = 0.25;
 
+/// Why the pin refuses an overflow it classifies before building it ([`InsertError::NoRoom`],
+/// the pin's `choose_cliff_overflow` and its `NoRoomReason`s, row `PF4427`): a refusal of the
+/// overflow as asked, typed as the pin types it, decided in [`plan_overflow`] where the roll
+/// here does not build the overflow either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NoRoomWhy {
+    /// A blend that adds material (a concave edge's) overflows its face: the pin's
+    /// `ConcaveOverflow`, "the blend is larger than the faces allow, and adds material".
+    ConcaveOverflow,
+    /// A rail leaves its face while the blend ends at a vertex of more than three edges whose
+    /// side edges share its convexity, where the pin's end corner hands the end to its global
+    /// merge (`make_nx1_corner_topology`): the pin's `OverflowWithGlobalMerge`, "the fillet
+    /// ends on more than one face (not supported together)".
+    OverflowWithGlobalMerge {
+        /// The end's vertex.
+        vertex: VertexId,
+    },
+}
+
+impl fmt::Display for NoRoomWhy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ConcaveOverflow => {
+                "a rail leaves the face it rolls on (the blend is larger than the faces allow, \
+                 and adds material)"
+            }
+            Self::OverflowWithGlobalMerge { .. } => {
+                "a rail leaves the face it rolls on, and the blend ends on more than one face \
+                 (not supported together)"
+            }
+        })
+    }
+}
+
+/// The pin's class of a rail off its face ([`NoRoomWhy`], `choose_cliff_overflow` in the
+/// pin's order) for an [`Overflow::Off`] chain the roll here does not build: a chain that adds
+/// material is its `ConcaveOverflow`; a convex one, where no asked chain adds material, no
+/// rail rolls over and an end merges globally ([`merges_globally`]), its
+/// `OverflowWithGlobalMerge`. `None` for every other overflow (left as the roll's refusal).
+/// The pin's `wraps` (`RailLeavesFace`) and `round_into_material` classes, which it judges
+/// first, are not read here (ledger: `choose_cliff_overflow` partial).
+///
+/// # Errors
+///
+/// A stop or a spent budget reading an edge's convexity.
+pub(crate) fn no_room(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    chain: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<NoRoomWhy>, InsertError> {
+    let Some(planned) = plan.chains().get(chain) else {
+        return Ok(None);
+    };
+    if planned.bend() == crate::Bend::Concave {
+        return Ok(Some(NoRoomWhy::ConcaveOverflow));
+    }
+    if plan
+        .chains()
+        .iter()
+        .any(|c| c.bend() == crate::Bend::Concave)
+        || !plan.rolled_over().is_empty()
+    {
+        return Ok(None);
+    }
+    Ok(merges_globally(body, plan, asks, chain, budget, stop)?
+        .map(|vertex| NoRoomWhy::OverflowWithGlobalMerge { vertex }))
+}
+
+/// An end of open `chain` that the pin's end corner hands to its global merge
+/// (`make_nx1_corner_topology`, `fillet_corner/topology.rs`: an Nx1 corner, `!mixed &&
+/// corner_total > 3`): a vertex where the chain's edge is the one blended edge, of more than
+/// three edges, whose side edges (the other edge at the vertex of each of the blended edge's
+/// faces) are of the blended edge's convexity or smooth. The pin's walk past a tangent side
+/// edge (WR-457), which can bring the count to three, is not ported (ledger: partial).
+///
+/// # Errors
+///
+/// A stop or a spent budget reading an edge's convexity.
+fn merges_globally(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    chain: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<VertexId>, InsertError> {
+    let Some(planned) = plan.chains().get(chain) else {
+        return Ok(None);
+    };
+    if planned.chain().is_closed() {
+        return Ok(None);
+    }
+    let Some(size) = asks.get(planned.ask()).map(|a| a.size.scale().mm()) else {
+        return Ok(None);
+    };
+    let edges: Vec<EdgeId> = planned
+        .chain()
+        .links()
+        .iter()
+        .map(crate::chain::Link::edge)
+        .collect();
+    for &e in &edges {
+        let Some(edge) = body.edge(e) else {
+            continue;
+        };
+        for v in edge.ends() {
+            // a chain end: no other link at the vertex
+            let others = edges
+                .iter()
+                .filter(|&&x| x != e && body.edge(x).is_some_and(|y| y.ends().contains(&v)))
+                .count();
+            if others > 0 || plan.corner(v).is_some_and(|c| c.blended().len() != 1) {
+                continue;
+            }
+            let Some(vertex) = body.vertex(v) else {
+                continue;
+            };
+            let mut at: Vec<EdgeId> = vertex.edges().map(scx_brep::Edge::id).collect();
+            at.sort_unstable();
+            at.dedup();
+            if at.len() <= 3 {
+                continue;
+            }
+            let mut mixed = false;
+            for face in edge.fins().map(|fin| fin.face) {
+                let Some(f) = body.face(face) else {
+                    continue;
+                };
+                for u in f.uses() {
+                    let side = u.edge();
+                    if side.id() == e || !side.ends().contains(&v) {
+                        continue;
+                    }
+                    let character = crate::plan::character(body, side.id(), size, budget, stop)
+                        .map_err(InsertError::Plan)?;
+                    mixed |= matches!(character, crate::plan::Character::Sharp(b) if b != planned.bend());
+                }
+            }
+            if !mixed {
+                return Ok(Some(v));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Why the round on a cone wall does not run ([`RollWhy::ConeWall`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]

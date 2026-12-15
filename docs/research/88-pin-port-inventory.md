@@ -127053,3 +127053,64 @@ The two edges 57 and 58 in the tip cost 57 M instructions each (pin 22ba5d37ce `
 `check` Full on b817 costs 3.4 T (280 s wall on a loaded host) and reports the same two curve failures at the same parameters, 14.2616493 and 14.2616504. It was not split by edge: Full asks for every failure (`ShapeCheck::failures`), which this slice leaves unchanged (the reads apply only when the first failure is asked: `run`, `run_passing`), and it also runs the surface checks.
 
 **Knee fix (check-time-3).** On CI the first tip failed two `round_end_near_tangent` tests (`a_round_missing_tangency_by_1e_4_rad_passes_its_knee_proved`, `a_sampled_crossing_s_knee_is_passed_over_on_its_recorded_bound`). The reads asked the body check's knee `pass` at the reading's place. On the crossing edge, that place is the start of the run's last span (3.7837345). The knee recorded there read that span's least sampled radius, 5.876e-5, against a true radius of 6.0e-5: 2% off, past the test's 1% check. Main asks at the search's place (3.7837077), where the reading is 7.876e-5 against 7.896e-5. Now a read that `pass` passes over is not recorded and does not end the run's test. The run is searched in order as on main, and a failure the search does not take is read at the reading's place after it (`fail(.., kept)`). `ShapeCheck::run_passing` returns the failures passed over, each at the search's place, and `scx_check::curves` keeps only those failures' knees. The knees now match main exactly, and a unit test (`a_reading_passed_over_is_passed_where_the_search_puts_it`) holds it. A curve that passes never calls `pass` or `fail`, so the clean-body counts above are unchanged. On edges 57 and 58 the fixed tip answers in 2.0 and 1.8 ms (release, Sample, another host), with the same verdicts.
+
+## PF4488 as built (12-15, area-refuse-kind-2): an Off chain's overflow judged as the pin, refused by its class under Sample
+
+**Cause.** A round off its face at the edge's middle (`Overflow::Off`) whose analytic roll is
+not built went to the crease trim, and the crease trim's answer (often `Unrolled`, unsupported)
+stood whatever the pin answered. The pin judges the rails first (`choose_cliff_overflow` ->
+`rails_fit_their_faces_judged_with_ops`): a run of a rail off its face between the edge's ends,
+a rail nowhere on its face, or a first/last run that leaves across an edge other than the side
+edge at that end (`leaves_past_an_end`, `side_edge_ends`) is an overflow, refused by its class
+(`record_no_room`: `ConcaveOverflow`, `OverflowWithGlobalMerge`, ...) and sized by
+`note_fit_on_its_faces`. A run that leaves across the side edge at an end is trimmed by the
+corner there, and the pin builds it (a square pyramid's apex chamfer at 15, V 1333.333 ->
+420.867).
+
+**Built.** `scx_blend::off_judge::judged` reads that judgement, sampled: the ball's sections at
+33 even stations of each edge (`trace::sections_along`, stations Newton does not solve read past,
+at least half needed), each foot told against its face (`tight::on_face`); a run off the face
+between the ends overflows; a rail off everywhere overflows except on a concave chain (the pin's
+`concave_blend_rims_of_face` may fill it, PF4500); an end run's crossing is found by 12 halvings
+and the face's nearest edge (64 chords each) says whether it is a side edge at that end (or the
+crossing is at a vertex of one). `insert` asks it before the crease trim, at the new decision site
+`OffChainOverflowJudged` (Owed 246, class decision: a Sample-only route is a fork, site-lint
+L1/L3), and where it finds an overflow and `overflow::no_room` names the pin's class, refuses
+`InsertError::NoRoom { edge, why: NoRoomWhy }`; `blend_turned` names it `TooLarge` where the
+overflowing edge's rails name a fit (`faces_fit` on that edge only, as the pin sizes only its
+overflowing solvers). Prove and Defer: unchanged (no certified arm; proof owed: the leave
+classification certified for an Off chain, as `leave::leaves` certifies a traced rail's).
+
+**Answers** (Sample; Prove unchanged):
+
+| case | pin | before | after |
+|---|---|---|---|
+| SolidCraft holder top used up (162f8c, chamfer 30) | NoRoom (OverflowWithGlobalMerge) | Unrolled Off, Crowded | NoRoom OverflowWithGlobalMerge |
+| notched L floor, inside chamfer 5 / 8 | TooLarge 2.99 RailLeavesFace | built (Prove too, past the pin) | TooLarge 2.99 |
+| square pyramid apex chamfer 15 | built, V 420.867 | Unrolled Off, Crowded | same (judged fits; build is PF4499) |
+| f5d742 (concave, rail off everywhere) | ConcaveOverflow | Unrolled | same (undecided; PF4500) |
+| 5d1a79 (closed edge) | TooLarge 1.999 RunsIntoMaterial | Unrolled | same (closed edges undecided; PF4475) |
+
+**Measured** (instructions:u, best of 3, one pinned core, release): 162f8c whole replay (load,
+Full check, call) 34.52M before, 37.21M after (+2.69M, the judgement); the pin's op (run less
+load-only) 127.3M (477.1M - 349.9M).
+
+**Census** (Sample forced, base = the same binary with the new arm skipped): t_fillets fillets corpus, pin tests and bt
+(2282 cases) and the sc-calls corpus (1824 calls), base vs after: 0 outcomes changed, 0
+built -> not built, 0 pin=built cases refused (the arm fires on none of them; its cases are
+the gap records and the tests above). Prove is unchanged by construction (the fork's Prove arm
+answers `None` with no work).
+
+- sampled: `scx-blend/src/off_judge.rs` (all of it), at decision site `OffChainOverflowJudged`
+  (246); its doc says what is sampled and owed.
+- solidcore bugs: none. retries: none. slow-downs: none (the judgement runs only on an Off chain
+  whose roll is not built, under Sample; +2.69M on 162f8c, the pin's op 127.3M).
+- pin-shape: none. forgone: the pin's closed rails, continued cliffs, pinched ends, runs past
+  both ends and `concave_blend_rims_of_face` are not read (judgement undecided there, the crease
+  trim's answer stands).
+- Tests: `scx-blend` `overflow_no_room::{a_notched_floor_refuses_its_inside_chamfer_too_large_under_sample_only,
+  the_holder_top_used_up_is_refused_with_no_room_under_sample,
+  a_pyramid_apex_chamfer_past_its_faces_is_not_refused_no_room}`; pin numbers from the pin
+  probe on the same bodies.
+- Ledger: notes on `choose_cliff_overflow`, `record_no_room`,
+  `rails_fit_their_faces_judged_with_ops`, `side_edge_ends`, `leaves_past_an_end`.
