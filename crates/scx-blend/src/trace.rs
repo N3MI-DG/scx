@@ -7951,7 +7951,14 @@ impl<'a> Tracer<'a> {
                 x.get(2 * k + 1).copied().unwrap_or(0.0),
             );
             match s.surface().invert(p, Some(seed), None, budget, stop) {
-                Ok(f) => *slot = same_turn(f.foot().at, seed, s.surface().domain()),
+                Ok(f) => {
+                    *slot = same_turn(
+                        f.foot().at,
+                        seed,
+                        s.surface().domain(),
+                        self.unrolled.get(k).copied().flatten(),
+                    );
+                }
                 Err(_) => return Ok(None),
             }
         }
@@ -9515,12 +9522,24 @@ fn wedge_sign(n0: Vec3<Ivl>, n1: Vec3<Ivl>, tan: Vec3<Ivl>) -> Option<bool> {
 /// `at` moved by whole periods of `domain` to the turn nearest `to`; a direction without a
 /// period is left as it is. An inversion answers in the domain's own window, so the foot of
 /// a vertex on the surface's seam can come back a whole period from the knot beside it.
-fn same_turn(at: Point2, to: Point2, domain: UvDomain) -> Point2 {
-    let near = |x: f64, to: f64, d: ParamDomain| match d.period() {
+fn same_turn(
+    at: Point2,
+    to: Point2,
+    domain: UvDomain,
+    unrolled: Option<(ParamAxis, f64)>,
+) -> Point2 {
+    let period = |d: ParamDomain, axis: ParamAxis| {
+        d.period()
+            .or_else(|| unrolled.filter(|u| u.0 == axis).map(|u| u.1))
+    };
+    let near = |x: f64, to: f64, p: Option<f64>| match p {
         Some(p) => x + p * ((to - x) / p).round(),
         None => x,
     };
-    Point2::new(near(at.x, to.x, domain.u), near(at.y, to.y, domain.v))
+    Point2::new(
+        near(at.x, to.x, period(domain.u, ParamAxis::U)),
+        near(at.y, to.y, period(domain.v, ParamAxis::V)),
+    )
 }
 
 /// How far a sampled trace joined at one station in a valley ([`Tracer::joint_sampled`],
@@ -10218,7 +10237,7 @@ mod tests {
         let flat = ParamDomain::Unbounded;
         let turn = ParamDomain::periodic(4.0, 0.0).unwrap();
         let uv = UvDomain::new(turn, flat);
-        let at = |x: f64, to: f64| same_turn(Point2::new(x, 9.0), Point2::new(to, 0.0), uv);
+        let at = |x: f64, to: f64| same_turn(Point2::new(x, 9.0), Point2::new(to, 0.0), uv, None);
         for (x, to, want) in [
             (0.1, 0.3, 0.1),
             (0.1, 2.0, 0.1),
@@ -10237,8 +10256,31 @@ mod tests {
             Point2::new(9.0, 0.0),
             Point2::new(0.0, 3.75),
             UvDomain::new(flat, turn),
+            None,
         );
         assert_eq!(swapped, Point2::new(9.0, 4.0));
+    }
+
+    /// A support unrolled across its face's seam (its surface not periodic, its parameters
+    /// past the seam naming the face's points a length back): a foot found a whole length off
+    /// takes the knot's turn too (row `PF3894`, #31207: the vertex of a pinch on a revolved
+    /// boss's seam, inverted onto the copy a length below the rail's).
+    #[test]
+    fn a_foot_on_an_unrolled_support_goes_to_its_knots_turn() {
+        let bounded = ParamDomain::Bounded(Extent1d::new(-1.0, 2.0).unwrap());
+        let uv = UvDomain::new(
+            ParamDomain::Bounded(Extent1d::new(0.0, 1.0).unwrap()),
+            bounded,
+        );
+        let foot = Point2::new(1.0, -1.0);
+        let knot = Point2::new(0.999_997, 0.999_999_99);
+        assert_eq!(same_turn(foot, knot, uv, None), foot);
+        assert_eq!(
+            same_turn(foot, knot, uv, Some((ParamAxis::V, 1.0))),
+            Point2::new(1.0, 1.0)
+        );
+        // along the other axis nothing is unrolled
+        assert_eq!(same_turn(foot, knot, uv, Some((ParamAxis::U, 1.0))), foot);
     }
 
     /// A tracer of `blend` with nothing of the body read but `face`, for both rails.

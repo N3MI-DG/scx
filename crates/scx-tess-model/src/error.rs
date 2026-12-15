@@ -522,3 +522,91 @@ impl From<scx_num::budget::Stopped> for TessError {
         Self::Cancelled
     }
 }
+
+/// Why a curve's samples were not made: a free curve's (`scx_tess::sample_curve`, the pin's
+/// `curve_points`), or an edge's before [`CurveSampleError::on_edge`] names the edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum CurveSampleError {
+    /// More segments than a mesh indexes.
+    TooFine {
+        /// The segments it would need.
+        needed: f64,
+    },
+    /// A NURBS curve whose derivative enclosures bound no count: a speed that may vanish, or
+    /// an enclosure that is not finite.
+    NoBound,
+    /// A curve kind with no sampling rule: none of today's kinds.
+    CurveKind {
+        /// The curve's kind.
+        kind: CurveKind,
+    },
+    /// The budget ran out.
+    Exhausted {
+        /// The budget's limit.
+        limit: u64,
+    },
+    /// The stop flag was set.
+    Cancelled,
+    /// The closed-form count missed the chord in its own check: a rounding the count's margin
+    /// did not cover (a bug).
+    Sagitta,
+}
+
+impl CurveSampleError {
+    /// The kind.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::TooFine { .. } => ErrorKind::Refused,
+            Self::NoBound | Self::CurveKind { .. } => ErrorKind::Unsupported,
+            Self::Exhausted { .. } => ErrorKind::Exhausted,
+            Self::Cancelled => ErrorKind::Cancelled,
+            Self::Sagitta => ErrorKind::Defect,
+        }
+    }
+
+    /// The same failure as the sampling of edge `edge`: its [`TessError`], which names the edge.
+    #[must_use]
+    pub const fn on_edge(self, edge: EdgeIndex) -> TessError {
+        match self {
+            Self::TooFine { needed } => TessError::Refused(TessRefusal::TooFine { edge, needed }),
+            Self::NoBound => TessError::Unsupported(TessUnsupported::NoBound { edge }),
+            Self::CurveKind { kind } => {
+                TessError::Unsupported(TessUnsupported::EdgeKind { edge, kind })
+            }
+            Self::Exhausted { limit } => TessError::Exhausted { limit },
+            Self::Cancelled => TessError::Cancelled,
+            Self::Sagitta => TessError::Defect(TessDefect::Sagitta { edge }),
+        }
+    }
+}
+
+impl fmt::Display for CurveSampleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooFine { needed } => {
+                write!(f, "{needed} segments are more than a mesh indexes")
+            }
+            Self::NoBound => f.write_str("the derivative enclosures bound no count"),
+            Self::CurveKind { kind } => write!(f, "no sampling rule for a {kind} curve"),
+            Self::Exhausted { limit } => write!(f, "the budget of {limit} ran out"),
+            Self::Cancelled => f.write_str("stopped"),
+            Self::Sagitta => f.write_str("the closed-form count missed the chord"),
+        }
+    }
+}
+
+impl std::error::Error for CurveSampleError {}
+
+impl From<scx_num::budget::Exhausted> for CurveSampleError {
+    fn from(e: scx_num::budget::Exhausted) -> Self {
+        Self::Exhausted { limit: e.limit }
+    }
+}
+
+impl From<scx_num::budget::Stopped> for CurveSampleError {
+    fn from(_: scx_num::budget::Stopped) -> Self {
+        Self::Cancelled
+    }
+}

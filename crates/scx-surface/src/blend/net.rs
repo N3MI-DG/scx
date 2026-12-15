@@ -2046,6 +2046,23 @@ const MEET_ROUNDING: f64 = 1024.0 * f64::EPSILON;
 
 /// [`meet_at_ends`] on one row of homogeneous control points.
 fn meet_at_end(q: &mut [Hom<f64>], tolerance: f64) {
+    meet_within(q, tolerance, true);
+}
+
+/// The row of a closing piece's own end ([`BlendNet::closed`]) made one point where its feet
+/// lie within the tolerance of each other: the pin's WR-594 test whole, past the rounding
+/// [`meet_at_end`] keeps to. There the piece ends where its supports close up tangent, so
+/// its rails end at that one point (a pinch's vertex, PF3894) and nothing is built apart from
+/// the net at a foot the row leaves: the feet are two inversions of the point, apart by their
+/// rounding on a net support (1.2e-11 at #31207's boss, past the check's singular bar and the
+/// point's rounding).
+fn meet_at_closing_end(q: &mut [Hom<f64>], tolerance: f64) {
+    meet_within(q, tolerance, false);
+}
+
+/// The row `q` moved to its feet's midpoint where they are apart by more than the effective
+/// zero, less than `tolerance` and, if `rounding`, no more than the rounding of their point.
+fn meet_within(q: &mut [Hom<f64>], tolerance: f64, rounding: bool) {
     let point = |h: &Hom<f64>| {
         let [x, y, z, w] = *h;
         Point3::new(x / w, y / w, z / w)
@@ -2055,10 +2072,10 @@ fn meet_at_end(q: &mut [Hom<f64>], tolerance: f64) {
     };
     let m = a.midpoint(b) - Point3::ORIGIN;
     let gap = a.distance(b);
-    let rounding = MEET_ROUNDING * (1.0 + m.length());
+    let within = !rounding || gap <= MEET_ROUNDING * (1.0 + m.length());
     // the pin's test, `end1.distance(end2) < approx_tol_3d`, within the rounding of the
-    // point; a NaN refutes it
-    if !(gap > MEET_ZERO && gap <= rounding && gap < tolerance) {
+    // point unless a closing end's; a NaN refutes it
+    if !(gap > MEET_ZERO && within && gap < tolerance) {
         return;
     }
     for h in q.iter_mut() {
@@ -4682,7 +4699,7 @@ impl BlendNet {
             }
             // the piece's own end is the run's new end, where the rails meet (WR-594)
             if let Some(end) = ks.last_mut() {
-                meet_at_end(&mut end.q, self.tolerance);
+                meet_at_closing_end(&mut end.q, self.tolerance);
             }
             let degree = self.degree();
             let mut spans: Vec<Laid> = ks

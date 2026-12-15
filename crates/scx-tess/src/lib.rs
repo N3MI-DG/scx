@@ -37,9 +37,9 @@
 
 pub use scx_algo::cdt;
 pub use scx_tess_model::{
-    AveragedPole, ChartFault, DISPLAY_ANGLE, DISPLAY_ANGLE_FLOOR, DisplayGuide, DisplayGuidePoint,
-    EdgeIndex, EdgePolyline, FaceIndex, FacePlan, Form, GuideFault, GuidedMesh, IsoLine,
-    MAX_ANGLE_BOUNDARY, MAX_ISOPARMS, MAX_MESH_MIN_ANGLE, MAX_PLAN_DEGREE, MAX_PLAN_KNOTS,
+    AveragedPole, ChartFault, CurveSampleError, DISPLAY_ANGLE, DISPLAY_ANGLE_FLOOR, DisplayGuide,
+    DisplayGuidePoint, EdgeIndex, EdgePolyline, FaceIndex, FacePlan, Form, GuideFault, GuidedMesh,
+    IsoLine, MAX_ANGLE_BOUNDARY, MAX_ISOPARMS, MAX_MESH_MIN_ANGLE, MAX_PLAN_DEGREE, MAX_PLAN_KNOTS,
     MAX_PLAN_POINTS, MAX_RELAX, MESH_MIN_ANGLE, MIN_DISPLAY_ANGLE, Mesh, MeshTolerance, NoForm,
     NodeMesh, PinchedSide, PlanStats, PlanSurface, PoleNode, PoleRule, PreviewBudget, RefusedEdge,
     RefusedFace, SHADER_AGREEMENT, ShapeLimit, SizeField, TessDefect, TessError, TessPlan,
@@ -69,7 +69,7 @@ mod wire;
 
 pub(crate) use scx_tess_model::{error, mesh};
 
-pub use edge::{EdgeSampler, EdgeSamples, sample_edge, sample_edge_curve};
+pub use edge::{EdgeSampler, EdgeSamples, sample_curve, sample_edge, sample_edge_curve};
 pub use face::{plan, tessellate, tessellate_faces};
 pub use form::form_of;
 pub use guided::mesh_with_guides;

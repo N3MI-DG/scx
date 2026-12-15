@@ -51,6 +51,7 @@ use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, BoundSite, Owed, Proofs};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{asin, atan2, cosh, sin, sinh_cosh};
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::math::HALF_PI;
@@ -61,7 +62,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{CurveKind, Surface, SurfaceKind};
 
 use crate::curved::Rules;
-use crate::error::{GuideFault, TessDefect, TessError, TessRefusal, TessUnsupported};
+use crate::error::{CurveSampleError, GuideFault, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{self, Cells, Grid, Grids, Step};
 use crate::ids::{edge_index, face_index};
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
@@ -123,9 +124,8 @@ impl EdgeSamples {
     }
 
     /// The proved bound on the distance between the polyline and the curve, each way. (Under
-    /// [`Proofs::Defer`] and [`Proofs::Sample`] a display plan and [`sample_edge_curve`] sample
-    /// a NURBS edge, where
-    /// this is the largest sag measured, not a bound: [`EdgeSamples::owed`] says so, and a plan
+    /// [`Proofs::Defer`] and [`Proofs::Sample`] a display plan, [`sample_edge_curve`] and
+    /// [`sample_curve`] sample a NURBS curve, where this is the largest sag measured, not a bound: [`EdgeSamples::owed`] says so, and a plan
     /// names the edge ([`crate::PlanStats::sampled_edges`]).)
     #[must_use]
     pub const fn chord(&self) -> Length {
@@ -229,6 +229,66 @@ pub fn sample_edge_curve(
     // The pin samples a free curve's points (`curve_points`): a NURBS curve is bisected as the
     // pin does where `proofs` takes the edge chord's bound site (`samples`).
     sample_edge_for(edge, spec, |_| false, None, proofs, budget, stop)
+}
+
+/// The samples of a free curve, one that bounds no face and is no edge of a body (a wire, a
+/// sketch line, a curve being modelled): `curve` over `interval`, by [`sample_edge_curve`]'s
+/// rules with no face and no vertex (the pin's `curve_points`, `solidcore-tess` `curve.rs`).
+/// Each chord holds `spec`'s chord, and its angle and edge length where it asks them; a curve
+/// whose ends lie within the chord of each other is closed, and is sampled as a closed edge is
+/// (at least three segments; four to start from under the sampled arm, as the pin starts); an
+/// open one may be one segment (the pin's: no face needs a point inside it, as an edge's two
+/// faces do). A
+/// size field is not read (a free curve has no place in the body it grades). The samples are
+/// the parameters strictly inside `interval` and the points there, as an edge's: a polyline
+/// runs from `curve`'s point at the interval's start, through them, to its point at the end.
+/// An interval of no width has none.
+///
+/// **Proofs.** As [`sample_edge_curve`]'s: under [`Proofs::Prove`] the chord is proved; under
+/// [`Proofs::Defer`] and [`Proofs::Sample`] a NURBS curve is bisected the pin's way and
+/// [`EdgeSamples::owed`] names [`Owed::SampledEdgeChord`].
+///
+/// Charges one unit per segment, and one per NURBS enclosure (one per segment checked under
+/// Sample).
+///
+/// # Errors
+///
+/// - [`CurveSampleError::CurveKind`] for a curve kind with no rule (none of today's).
+/// - [`CurveSampleError::NoBound`] for a NURBS curve whose enclosures bound no count.
+/// - [`CurveSampleError::TooFine`] for more segments than a mesh indexes.
+/// - [`CurveSampleError::Exhausted`], [`CurveSampleError::Cancelled`].
+/// - [`CurveSampleError::Sagitta`] if a closed-form count fails its own check.
+pub fn sample_curve(
+    curve: &Curve,
+    interval: Extent1d,
+    spec: &TessSpec,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<EdgeSamples, CurveSampleError> {
+    stop.check()?;
+    let (lo, hi) = (interval.min(), interval.max());
+    if lo >= hi {
+        return Ok(EdgeSamples::collapsed());
+    }
+    let chord = spec.chord().mm();
+    // The pin's closed curve: its ends within the chord (`curve_points`).
+    let closed = curve.point(lo).distance(curve.point(hi)) <= chord;
+    let need = Need {
+        edges: proofs,
+        breaks: Vec::new(),
+        chord,
+        angle: spec.angle(),
+        floor: spec.angle_floor().map_or(0.0, Length::mm),
+        edge_length: spec.edge_length().map(Length::mm),
+        slope: 0.0,
+        face_len: f64::INFINITY,
+        bend_len: f64::INFINITY,
+        param_steps: Vec::new(),
+        least: if closed { 3 } else { 1 },
+        zone: spec.resolution().zone().mm(),
+    };
+    samples(curve, lo, hi, &need, budget)
 }
 
 /// [`sample_edge`] for many edges of one body under one spec: each NURBS face's grid
@@ -417,7 +477,7 @@ pub(crate) fn sample_edge_for(
     };
 
     let (lo, hi) = (interval.min(), interval.max());
-    let mut out = samples(id, curve, lo, hi, &need, budget)?;
+    let mut out = samples(curve, lo, hi, &need, budget).map_err(|e| e.on_edge(edge_index(id)))?;
     if let (Some(a), Some(b)) = (out.points.first(), out.points.last()) {
         let zone = spec.resolution().zone().mm();
         let (a, b) = (*a, *b);
@@ -627,14 +687,13 @@ fn least_step(steps: &[Step], lo: f64, hi: f64) -> f64 {
 /// joins the sliver to its neighbour, whose step is the least over both (`least_step` reads
 /// every step meeting the part), so every step still holds.
 fn stepped(
-    id: EdgeId,
     p: Piece,
     steps: &[Step],
     near: f64,
     out: &mut Vec<Piece>,
-) -> Result<(), TessError> {
+) -> Result<(), CurveSampleError> {
     let len = p.hi - p.lo;
-    let n = whole(id, len / least_step(steps, p.lo, p.hi))?;
+    let n = whole(len / least_step(steps, p.lo, p.hi))?;
     if p.count >= n {
         out.push(p);
         return Ok(());
@@ -649,8 +708,8 @@ fn stepped(
     let mut parts = Vec::with_capacity(cuts.len() + 1);
     let mut lo = p.lo;
     for hi in cuts.into_iter().chain([p.hi]) {
-        let share = whole(id, p.count as f64 * (hi - lo) / len)?;
-        let own = whole(id, (hi - lo) / least_step(steps, lo, hi))?;
+        let share = whole(p.count as f64 * (hi - lo) / len)?;
+        let own = whole((hi - lo) / least_step(steps, lo, hi))?;
         parts.push(Piece {
             lo,
             hi,
@@ -669,26 +728,25 @@ fn stepped(
 
 /// The samples of `curve` over `[lo, hi]` holding `need`.
 fn samples(
-    id: EdgeId,
     curve: &Curve,
     lo: f64,
     hi: f64,
     need: &Need,
     budget: &mut Budget,
-) -> Result<EdgeSamples, TessError> {
+) -> Result<EdgeSamples, CurveSampleError> {
     let mut basis = None;
     let plan = match curve {
-        Curve::Line(l) => line(id, l.direction().length() * (hi - lo), lo, hi, need)?,
-        Curve::Circle(c) => conic(id, c.radius().mm(), 1.0, lo, hi, need)?,
+        Curve::Line(l) => line(l.direction().length() * (hi - lo), lo, hi, need)?,
+        Curve::Circle(c) => conic(c.radius().mm(), 1.0, lo, hi, need)?,
         Curve::Ellipse(e) => {
             let (x, y) = (e.semi_x().mm(), e.semi_y().mm());
             let (a, b) = if x >= y { (x, y) } else { (y, x) };
-            conic(id, a, b / a, lo, hi, need)?
+            conic(a, b / a, lo, hi, need)?
         }
-        Curve::Parabola(p) => open_conic(id, Open::Parabola(p.focal().mm()), lo, hi, need)?,
+        Curve::Parabola(p) => open_conic(Open::Parabola(p.focal().mm()), lo, hi, need)?,
         Curve::Hyperbola(h) => {
             let (a, b) = (h.semi_x().mm(), h.semi_y().mm());
-            open_conic(id, Open::Hyperbola(a, b), lo, hi, need)?
+            open_conic(Open::Hyperbola(a, b), lo, hi, need)?
         }
         Curve::Nurbs(n) => {
             // The edge chord's bound site (PF3519, PF3773): its enclosures prove the chord, or,
@@ -697,7 +755,7 @@ fn samples(
                 BoundSite::SampledEdgeChord,
                 budget,
                 (),
-                |budget, ()| Ok::<_, Infallible>(nurbs(id, n, lo, hi, need, budget)),
+                |budget, ()| Ok::<_, Infallible>(nurbs(n, lo, hi, need, budget)),
                 |budget, lic, ()| sampled::bisected(lic, curve, lo, hi, need, budget),
             );
             let est = match est {
@@ -709,10 +767,9 @@ fn samples(
             plan?
         }
         other => {
-            return Err(TessError::Unsupported(TessUnsupported::EdgeKind {
-                edge: edge_index(id),
+            return Err(CurveSampleError::CurveKind {
                 kind: CurveKind::of(other),
-            }));
+            });
         }
     };
     let mut plan = plan;
@@ -728,7 +785,7 @@ fn samples(
         // inside one it holds for.
         let mut pieces = Vec::with_capacity(plan.pieces.len());
         for p in plan.pieces {
-            stepped(id, p, &need.param_steps, near, &mut pieces)?;
+            stepped(p, &need.param_steps, near, &mut pieces)?;
         }
         plan.pieces = pieces;
     }
@@ -749,12 +806,12 @@ fn samples(
             let n = p.count as f64;
             let a = Piece {
                 hi: t,
-                count: whole(id, n * f)?,
+                count: whole(n * f)?,
                 ..p
             };
             let b = Piece {
                 lo: t,
-                count: whole(id, n * (1.0 - f))?,
+                count: whole(n * (1.0 - f))?,
                 ..p
             };
             plan.pieces.splice(k..=k, [a, b]);
@@ -885,20 +942,17 @@ struct Plan {
 }
 
 /// `x` segments rounded up, refused past [`MAX_SEGMENTS`].
-fn whole(edge: EdgeId, x: f64) -> Result<u64, TessError> {
+fn whole(x: f64) -> Result<u64, CurveSampleError> {
     if x.is_finite() && x <= MAX_SEGMENTS {
         Ok(x.ceil().max(1.0) as u64)
     } else {
-        Err(TessError::Refused(TessRefusal::TooFine {
-            edge: edge_index(edge),
-            needed: x,
-        }))
+        Err(CurveSampleError::TooFine { needed: x })
     }
 }
 
-fn line(edge: EdgeId, length: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, TessError> {
+fn line(length: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSampleError> {
     let by_edge = need.edge_length.map_or(1.0, |l| length / l);
-    let count = whole(edge, by_edge.max(length / need.face_len))?;
+    let count = whole(by_edge.max(length / need.face_len))?;
     Ok(Plan {
         pieces: vec![Piece {
             lo,
@@ -913,14 +967,7 @@ fn line(edge: EdgeId, length: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan
 
 /// A circle (`ratio` 1) or ellipse over `[lo, hi]`: `a` the largest radius, `ratio` = `b/a`
 /// the least turning factor.
-fn conic(
-    edge: EdgeId,
-    a: f64,
-    ratio: f64,
-    lo: f64,
-    hi: f64,
-    need: &Need,
-) -> Result<Plan, TessError> {
+fn conic(a: f64, ratio: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSampleError> {
     let span = hi - lo;
     let mut step = HALF_PI * ratio;
     if need.chord < 2.0 * a {
@@ -935,7 +982,7 @@ fn conic(
         step = step.min(l / a);
     }
     step = step.min(need.face_len / a);
-    let mut count = whole(edge, span / step)?.max(need.least);
+    let mut count = whole(span / step)?.max(need.least);
     let sag = |n: u64| {
         let s = sin(span / n as f64 / 4.0);
         2.0 * a * s * s
@@ -943,9 +990,7 @@ fn conic(
     let mut bumps = 0;
     while sag(count) > need.chord {
         if bumps == MAX_BUMPS {
-            return Err(TessError::Defect(TessDefect::Sagitta {
-                edge: edge_index(edge),
-            }));
+            return Err(CurveSampleError::Sagitta);
         }
         bumps += 1;
         count += 1;
@@ -1039,7 +1084,7 @@ fn open_cuts(open: Open, lo: f64, hi: f64) -> Vec<f64> {
 /// linear interpolation across the chord, `C''` weighted by a kernel of mass `s² / 8` at
 /// most. Turning less than a quarter, the arc is a graph over its chord, so that distance
 /// from the chord's line is its distance from the segment, each way.
-fn open_conic(edge: EdgeId, open: Open, lo: f64, hi: f64, need: &Need) -> Result<Plan, TessError> {
+fn open_conic(open: Open, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSampleError> {
     let mut ends = vec![lo];
     // A cut within the zone of an end, along the curve, would be a sample at the end's vertex
     // (PF1714: a hyperbola from a hair before its apex, cut at 0, a sample 3e-16 from its
@@ -1069,10 +1114,9 @@ fn open_conic(edge: EdgeId, open: Open, lo: f64, hi: f64, need: &Need) -> Result
         let [m2, m1, turn, rho] = open_bounds(open, q - p, m, n);
         // Past `|t| ~ 710` a hyperbola's points overflow: no step holds there.
         if !(m2.is_finite() && m1.is_finite() && turn.is_finite() && rho.is_finite()) {
-            return Err(TessError::Refused(TessRefusal::TooFine {
-                edge: edge_index(edge),
+            return Err(CurveSampleError::TooFine {
                 needed: f64::INFINITY,
-            }));
+            });
         }
         let mut step = HALF_PI / turn;
         if m2 > 0.0 {
@@ -1086,7 +1130,7 @@ fn open_conic(edge: EdgeId, open: Open, lo: f64, hi: f64, need: &Need) -> Result
         }
         step = step.min(need.face_len / m1);
         let width = q - p;
-        let mut count = whole(edge, width / step)?;
+        let mut count = whole(width / step)?;
         let sag = |c: u64| {
             let s = width / c as f64;
             m2 * s * s / 8.0
@@ -1094,9 +1138,7 @@ fn open_conic(edge: EdgeId, open: Open, lo: f64, hi: f64, need: &Need) -> Result
         let mut bumps = 0;
         while sag(count) > need.chord {
             if bumps == MAX_BUMPS {
-                return Err(TessError::Defect(TessDefect::Sagitta {
-                    edge: edge_index(edge),
-                }));
+                return Err(CurveSampleError::Sagitta);
             }
             bumps += 1;
             count += 1;
@@ -1134,13 +1176,12 @@ fn open_conic(edge: EdgeId, open: Open, lo: f64, hi: f64, need: &Need) -> Result
 /// length is longer by the slopes' difference, and two tangents lie at most twice the two
 /// curves' tilt further apart.
 fn nurbs(
-    edge: EdgeId,
     curve: &NurbsCurve<3>,
     lo: f64,
     hi: f64,
     need: &Need,
     budget: &mut Budget,
-) -> Result<Plan, TessError> {
+) -> Result<Plan, CurveSampleError> {
     // The bounds read the same curve with its weights near one: the same to the bit but
     // where huge weights overflow its derivatives' sums (PF1833).
     let near_one = curve.weights_near_one();
@@ -1153,27 +1194,26 @@ fn nurbs(
             param_steps: Vec::new(),
             ..*need
         };
-        let plan = spans(edge, &c.shape, lo, hi, &read, budget).map(|mut plan| {
+        let plan = spans(&c.shape, lo, hi, &read, budget).map(|mut plan| {
             plan.chord += 2.0 * c.gap;
             plan
         });
         // Where the merged curve's tangent may stop, the curve's own bounds can still hold.
-        if !matches!(plan, Err(TessError::Unsupported(_))) {
+        if !matches!(plan, Err(CurveSampleError::NoBound)) {
             return plan;
         }
     }
-    spans(edge, curve, lo, hi, need, budget)
+    spans(curve, lo, hi, need, budget)
 }
 
 /// [`nurbs`] on `curve`, its own or the merged one.
 fn spans(
-    edge: EdgeId,
     curve: &NurbsCurve<3>,
     lo: f64,
     hi: f64,
     need: &Need,
     budget: &mut Budget,
-) -> Result<Plan, TessError> {
+) -> Result<Plan, CurveSampleError> {
     let mut cuts = vec![lo];
     for &k in curve.knots() {
         if k > lo && k < hi && cuts.last().is_some_and(|&last| k > last) {
@@ -1207,7 +1247,7 @@ fn spans(
             // enclosed (PF2649).
             if merged.iter().any(|r| !r.raw(need).is_finite()) {
                 for run in runs.iter().chain(&merged) {
-                    count(edge, run, need)?;
+                    count(run, need)?;
                 }
             }
             runs.extend(merged);
@@ -1216,7 +1256,7 @@ fn spans(
     let mut pieces = across(curve, runs, need, budget)?
         .into_iter()
         .map(|run| {
-            count(edge, &run, need).map(|count| Piece {
+            count(&run, need).map(|count| Piece {
                 lo: run.lo,
                 hi: run.hi,
                 count,
@@ -1236,19 +1276,14 @@ fn spans(
                     w
                 }
             })
-            .ok_or_else(|| {
-                TessError::Unsupported(TessUnsupported::NoBound {
-                    edge: edge_index(edge),
-                })
-            })?;
+            .ok_or(CurveSampleError::NoBound)?;
         widest.count += 1;
         total += 1;
     }
     if total as f64 > MAX_SEGMENTS {
-        return Err(TessError::Refused(TessRefusal::TooFine {
-            edge: edge_index(edge),
+        return Err(CurveSampleError::TooFine {
             needed: total as f64,
-        }));
+        });
     }
     let chord = pieces
         .iter()
@@ -1261,14 +1296,12 @@ fn spans(
 }
 
 /// The segments `run` needs, rounded up: refused where its bounds give none or too many.
-fn count(edge: EdgeId, run: &Bound, need: &Need) -> Result<u64, TessError> {
+fn count(run: &Bound, need: &Need) -> Result<u64, CurveSampleError> {
     let raw = run.raw(need);
     if !raw.is_finite() {
-        return Err(TessError::Unsupported(TessUnsupported::NoBound {
-            edge: edge_index(edge),
-        }));
+        return Err(CurveSampleError::NoBound);
     }
-    whole(edge, raw)
+    whole(raw)
 }
 
 /// The most a chord over a parameter step `h` leaves the curve, each way, where `|C''| <= m2`
@@ -1594,7 +1627,7 @@ fn enclose(
     lo: f64,
     hi: f64,
     budget: &mut Budget,
-) -> Result<Bound, TessError> {
+) -> Result<Bound, CurveSampleError> {
     budget.charge(1)?;
     // A rational piece with no still end: the numerators' Bernstein hulls (PF1809), which
     // close on the span's own values as the piece shrinks (the interval quotient rule's
@@ -1716,7 +1749,7 @@ fn grow(
     need: &Need,
     depth: u32,
     budget: &mut Budget,
-) -> Result<Vec<Bound>, TessError> {
+) -> Result<Vec<Bound>, CurveSampleError> {
     let raw = own.raw(need);
     let mid = 0.5 * (own.lo + own.hi);
     // no half can do better where the merged curve's tilt bars every piece (PF2649)
@@ -1781,7 +1814,7 @@ fn across(
     runs: Vec<Bound>,
     need: &Need,
     budget: &mut Budget,
-) -> Result<Vec<Bound>, TessError> {
+) -> Result<Vec<Bound>, CurveSampleError> {
     let mut out: Vec<Bound> = Vec::with_capacity(runs.len());
     for next in runs {
         if let Some(run) = out.last_mut()
@@ -1808,7 +1841,7 @@ fn over_knot(
     b: Bound,
     need: &Need,
     budget: &mut Budget,
-) -> Result<Option<Bound>, TessError> {
+) -> Result<Option<Bound>, CurveSampleError> {
     let most = need.face_len.min(need.edge_length.unwrap_or(f64::INFINITY));
     let (h, m1, m2) = (b.hi - a.lo, a.m1.max(b.m1), a.m2.max(b.m2));
     // what the jump can only add to
@@ -1853,12 +1886,13 @@ mod sampled {
 
     use super::{Need, Piece, Plan, QUARTER_TURN, SAMPLED_DEPTH, SAMPLED_SEGMENTS};
     use crate::cap::to_segment;
-    use crate::error::TessError;
+    use crate::error::CurveSampleError;
 
     /// The Sample arm of a NURBS edge's samples (PF3519,
     /// [`Owed::SampledEdgeChord`](scx_num::cert::Owed::SampledEdgeChord)): the pin's
-    /// `solidcore_tess::mesher::edges::bisect_at`. From even segments (four on a closed edge, as
-    /// the pin's; two on an open one, scx's floor for a curve), each is halved at the middle of its
+    /// `solidcore_tess::mesher::edges::bisect_at`. From equal segments (four on a closed curve, as
+    /// the pin's; two on an open edge, scx's floor for an edge; one on an open free curve, as the
+    /// pin's `curve_points`), each is halved at the middle of its
     /// parameters, depth first, until its chord is within the chord of the curve at its quarter
     /// points and middle, no longer than `need`'s face and edge lengths, turns no more than the
     /// angle where it sags above the angle's floor, and spans at most a quarter turn (its two half
@@ -1877,8 +1911,8 @@ mod sampled {
         hi: f64,
         need: &Need,
         budget: &mut Budget,
-    ) -> Result<Unproved<Result<Plan, TessError>>, Infallible> {
-        let plan = (|| -> Result<Plan, TessError> {
+    ) -> Result<Unproved<Result<Plan, CurveSampleError>>, Infallible> {
+        let plan = (|| -> Result<Plan, CurveSampleError> {
             struct Seg {
                 a: f64,
                 b: f64,
@@ -1887,7 +1921,13 @@ mod sampled {
                 mid: Option<Point3>,
                 depth: u32,
             }
-            let initial: u32 = if need.least >= 3 { 4 } else { 2 };
+            // The pin's start: four on a closed curve, one on an open free one; two on an open
+            // edge, scx's floor for an edge.
+            let initial: u32 = match need.least {
+                0 | 1 => 1,
+                2 => 2,
+                _ => 4,
+            };
             let longest = need
                 .face_len
                 .min(need.bend_len)
@@ -1993,10 +2033,6 @@ mod tests {
 
     const R2: f64 = core::f64::consts::FRAC_1_SQRT_2;
 
-    fn id() -> EdgeId {
-        EdgeId::from_raw(0)
-    }
-
     #[test]
     fn a_spans_control_legs_bound_its_tangents_turn() {
         // A quarter circle as one rational quadratic span (homogeneous points): its tangent
@@ -2050,8 +2086,8 @@ mod tests {
         Curve::Circle(Circle::new(frame(), Length::from_mm(r), Sense::Forward).unwrap())
     }
 
-    fn run(curve: &Curve, lo: f64, hi: f64, need: &Need) -> Result<EdgeSamples, TessError> {
-        samples(id(), curve, lo, hi, need, &mut Budget::unlimited())
+    fn run(curve: &Curve, lo: f64, hi: f64, need: &Need) -> Result<EdgeSamples, CurveSampleError> {
+        samples(curve, lo, hi, need, &mut Budget::unlimited())
     }
 
     /// The polyline through the curve's ends and `s`.
@@ -2471,7 +2507,7 @@ mod tests {
             .collect();
         let n = NurbsCurve::new(KnotVector::new(5, k).unwrap(), p, None).unwrap();
         let mut b = Budget::new(1 << 20);
-        let plan = spans(id(), &n, 0.0, 1.0, &need(1e-3, 1), &mut b).unwrap();
+        let plan = spans(&n, 0.0, 1.0, &need(1e-3, 1), &mut b).unwrap();
         assert!(b.used() <= 3, "{} enclosures", b.used());
         assert_eq!(plan.pieces.iter().map(|q| q.count).sum::<u64>(), 1);
         let line = Curve::Nurbs(Arc::new(n));
@@ -2543,12 +2579,7 @@ mod tests {
         let mut nd = need(0.01, 2);
         nd.angle = Some(0.2);
         let e = run(&curve, 0.0, 1.0, &nd).unwrap_err();
-        assert_eq!(
-            e,
-            TessError::Unsupported(TessUnsupported::NoBound {
-                edge: edge_index(id())
-            })
-        );
+        assert_eq!(e, CurveSampleError::NoBound);
         // Still at a start whose `C''` vanishes too (`P0 = P1 = P2`): no cone from the still
         // end, but its control legs all lie one way (PF1807), so it is the straight segment
         // it is and holds any angle in one piece.
@@ -2560,10 +2591,7 @@ mod tests {
     #[test]
     fn a_count_past_the_index_space_is_refused() {
         let e = run(&circle(1e12), 0.0, TWO_PI, &need(1e-9, 3)).unwrap_err();
-        assert!(
-            matches!(e, TessError::Refused(TessRefusal::TooFine { .. })),
-            "{e}"
-        );
+        assert!(matches!(e, CurveSampleError::TooFine { .. }), "{e}");
     }
 
     fn parabola(f: f64) -> Curve {
@@ -2669,10 +2697,7 @@ mod tests {
     #[test]
     fn a_hyperbola_past_overflow_is_too_fine() {
         let e = run(&hyperbola(1.0, 1.0), 0.0, 800.0, &need(0.01, 2)).unwrap_err();
-        assert!(
-            matches!(e, TessError::Refused(TessRefusal::TooFine { .. })),
-            "{e}"
-        );
+        assert!(matches!(e, CurveSampleError::TooFine { .. }), "{e}");
     }
 
     #[test]
@@ -2721,14 +2746,14 @@ mod tests {
     #[test]
     fn the_budget_is_charged_per_segment_and_per_enclosure() {
         let mut b = Budget::new(1000);
-        let s = samples(id(), &circle(10.0), 0.0, TWO_PI, &need(0.01, 3), &mut b).unwrap();
+        let s = samples(&circle(10.0), 0.0, TWO_PI, &need(0.01, 3), &mut b).unwrap();
         assert_eq!(b.used(), s.segments() as u64);
         let mut b = Budget::new(5);
-        let e = samples(id(), &circle(10.0), 0.0, TWO_PI, &need(0.01, 3), &mut b).unwrap_err();
-        assert_eq!(e, TessError::Exhausted { limit: 5 });
+        let e = samples(&circle(10.0), 0.0, TWO_PI, &need(0.01, 3), &mut b).unwrap_err();
+        assert_eq!(e, CurveSampleError::Exhausted { limit: 5 });
         let mut b = Budget::new(3);
-        let e = samples(id(), &cubic(), 0.0, 1.0, &need(1e-3, 2), &mut b).unwrap_err();
-        assert_eq!(e, TessError::Exhausted { limit: 3 });
+        let e = samples(&cubic(), 0.0, 1.0, &need(1e-3, 2), &mut b).unwrap_err();
+        assert_eq!(e, CurveSampleError::Exhausted { limit: 3 });
     }
 
     #[test]
@@ -2744,23 +2769,18 @@ mod tests {
         nd.angle = Some(0.2);
         nd.slope = 1e6;
         let mut b = Budget::new(1 << 20);
-        let Err(e) = spans(id(), &n, 0.0, 1.0, &nd, &mut b) else {
+        let Err(e) = spans(&n, 0.0, 1.0, &nd, &mut b) else {
             panic!("a barred tilt has no plan")
         };
-        assert_eq!(
-            e,
-            TessError::Unsupported(TessUnsupported::NoBound {
-                edge: edge_index(id())
-            })
-        );
+        assert_eq!(e, CurveSampleError::NoBound);
         assert_eq!(b.used(), 1);
         // A small tilt still bounds the angle, and the plan is the one with no tilt or more.
         nd.slope = 1e-9;
         let mut b = Budget::new(1 << 20);
-        let tilted = spans(id(), &n, 0.0, 1.0, &nd, &mut b).unwrap();
+        let tilted = spans(&n, 0.0, 1.0, &nd, &mut b).unwrap();
         nd.slope = 0.0;
         let mut b = Budget::new(1 << 20);
-        let plain = spans(id(), &n, 0.0, 1.0, &nd, &mut b).unwrap();
+        let plain = spans(&n, 0.0, 1.0, &nd, &mut b).unwrap();
         let total = |p: &Plan| p.pieces.iter().map(|q| q.count).sum::<u64>();
         assert!(total(&tilted) >= total(&plain));
     }
@@ -2786,7 +2806,7 @@ mod tests {
             })
             .collect();
         let mut out = Vec::new();
-        stepped(id(), p, &steps, 0.0, &mut out).unwrap();
+        stepped(p, &steps, 0.0, &mut out).unwrap();
         assert_eq!(out.first().unwrap().lo, p.lo);
         assert_eq!(out.last().unwrap().hi, p.hi);
         for w in out.windows(2) {
@@ -2802,7 +2822,7 @@ mod tests {
         // Steps alike all along: the piece stays one, at the least of them.
         let even: Vec<Step> = steps.iter().map(|s| Step { most: 0.5, ..*s }).collect();
         let mut out = Vec::new();
-        stepped(id(), p, &even, 0.0, &mut out).unwrap();
+        stepped(p, &even, 0.0, &mut out).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].count, 32);
     }
@@ -2845,7 +2865,7 @@ mod tests {
         ];
         let near = 1e-9 * 16.0;
         let mut out = Vec::new();
-        stepped(id(), p, &steps, near, &mut out).unwrap();
+        stepped(p, &steps, near, &mut out).unwrap();
         assert_eq!(out.first().unwrap().lo, p.lo);
         assert_eq!(out.last().unwrap().hi, p.hi);
         for w in out.windows(2) {
@@ -2858,7 +2878,7 @@ mod tests {
         }
         // Without the allowance the same steps cut both slivers.
         let mut out = Vec::new();
-        stepped(id(), p, &steps, 0.0, &mut out).unwrap();
+        stepped(p, &steps, 0.0, &mut out).unwrap();
         assert!(out.iter().any(|q| q.hi - q.lo < 1e-13));
     }
 

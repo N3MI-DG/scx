@@ -121559,3 +121559,212 @@ main's line for line.
 - sampled: the saddle reach is a bound acceptance point. Its Prove arm reads proved fits only; its Defer/Sample arm reads the deferred `OffsetFit` / `FitWithin` estimate as stated. The vertex miss stays Sampled `SaddleReach` (172). `past_knee` adds no new kind.
 - pin-shape: as above. scx ends past the knee where the pin steps along a tangent onto the junction.
 - solidcore bugs: none.
+## PF4070, PF4071 as built (12-15, area-sc-tests-1): two SolidCraft tests failing on scx since gate 815/817
+
+**PF4070** (sheet test `cuts_take_what_each_takes_alone_in_any_order_folded_or_flat`). The planar boolean refused `Undecided` ("a meet or a point test is undecided"). Both operands hold one curve, the r3 hole running into the bend, fitted as an arc plus 17 degree-7 Béziers in one and an arc plus 19 in the other (the fits agree within 2.2e-10). `boolean_chorded` cut each copy into its own 24 even chords. The two chains cross each other within the zone, so a piece's middle landed in the zone of the other chain, read as Boundary, and the arrangement refused. The pin (`planar_regions_boolean`, its `boolean_2d` merging overlapping exact edges) answers 0 regions: a less b is empty, the truth.
+
+**Port.** `chord_cuts` also cuts each chorded curve at the foot of every chord end of the other operand (`ChordEnds`, sorted by x) that lies within the zone of the curve and not within the zone of one of its own even ends. Coincident copies then share vertices and their chords group as one piece, as the pin's edge overlap merges them. Curves apart from each other get no extra cut. The result's basis is still `CHORDED`, owing `ChordArrangement`, as before.
+
+**PF4071** (thread test `a_hole_open_along_the_thread_is_not_filled_in`, "cross hole"). The boolean of the block with a bore and a 4 mm cross hole less the M12 groove answered `Defect(Build)` at finish: `EdgeOutsideDomain`. The cross hole's rim on a flank is an open section whose span ends one ulp past its NURBS fit's knot range (1.365611622468636 against 1.3656116224686359). Its last piece kept that end, and the edge was refused. A closed curve's last piece was already held to its turned curve's range (PF1769); an open curve's was not.
+
+**Port.** `faceface::pieces` ends every piece within a NURBS curve's knot range, open or closed: the span, or a cut at a vertex's foot on the curve's end, an ulp past it is held to the end, as the pin's trim snaps an end within rounding onto its range. The captured case now builds: 19 faces, Full check clean, the cross hole open at (-5.5, 0, 10), volume 29930.0783 from 30206.7616. The pin on operands rebuilt from the same numbers (block, bore and hole by the pin's makers, its own screw sweep at 1.75e-4) gives 29930.1498. Operand `a` agrees to 1e-10. The 0.07 mm³ is the two kernels' grooves, each within its sweep tolerance of the screw surfaces, over about 1200 mm² of flank.
+
+**Tests.**
+- scx-planar `boolean_chorded::one_curve_split_two_ways_less_itself_is_empty`: a plate with a Bézier bump hole, its top curve split at t 0.3, 0.5 and 0.77 in one operand. a − b and b − a are empty; union and intersect are one piece at 55.5 with a hole of three curves, CHORDED. On main each is `Err(Undecided)`.
+- scx-boolean `loop_tests::an_open_sections_pieces_stay_within_its_knot_range`: an open NURBS section with its span, and a cut at its end, an ulp past the knot range. Every piece stays within the range, and the first and last end on it.
+- A boolean test rebuilt in scx from the SolidCraft operands' numbers (scx-make block, cylinders and screw) does not reproduce the ulp: that case builds on main too. So the regression test for PF4071 is the unit test. The SolidCraft records are not checked in.
+
+**Costs** (instructions:u, least of 3, one pinned core, the op less the load. scx: the test profile (opt 2, debug assertions on). Pin: release.)
+
+| | main | fix | pin |
+|---|---|---|---|
+| PF4070 a − b (captured) | 924M (refused `Undecided`) | 1440M (empty) | 817M (empty) |
+| PF4070 a − a rectangle (no curve shared) | 2741.433M | 2741.425M | - |
+| PF4071 cross hole less groove (captured; pin: rebuilt operands, includes the result's volume) | 43.80G (`Defect` at finish) | 44.34G (built) | 16.55G |
+
+- retries: none. slow-downs: none on curves apart (the rectangle case is equal); the shared-curve case was refused before. sampled: none new (PF4070 stays on the chorded route's existing `ChordArrangement`). pin-shape: none. solidcore bugs: none.
+## ph2-tess port slice 5 as built (12-15, PF3497): a free curve's samples, and the tee tip (PF2916)
+
+- Built (PF3497): `scx_tess::sample_curve(curve, interval, spec, proofs, budget, stop)`, the
+  pin's `curve_points` for a curve that is no edge (a wire, a sketch line, a curve being
+  modelled). It is `edge::samples` with no face and no vertex: no face need, no breaks or
+  steps, no size field. A curve whose ends lie within the chord is closed (the pin's rule) and
+  takes the closed floor of three segments; an open one may be one segment (the pin's; an
+  edge keeps its floor of two). The Sample arm starts from four segments on a closed curve,
+  one on an open free curve, two on an open edge. An interval of no width has no samples;
+  `Extent1d` cannot hold the pin's other refused intervals.
+- Errors (ruled 12-15 by the coordinator): `CurveSampleError` in scx-tess-model, with no edge
+  index (`TooFine { needed }`, `NoBound`, `CurveKind { kind }`, `Exhausted`, `Cancelled`,
+  `Sagitta`). The curve sampling below `edge::samples` returns it; the one edge call site maps
+  it with `CurveSampleError::on_edge(edge)` to the same `TessError` as before, so no edge
+  error changes. The `id: EdgeId` parameter that the sampling functions carried only for their
+  errors is gone.
+- Mapping: `solidcore_tess::curve::curve_points -> scx_tess::edge::sample_curve` (ported; it
+  was partial through `sample_edge_curve`).
+- Known difference, kept: under Prove a closed NURBS curve at a chord past its size is three
+  segments, not the pin's four. A NURBS segment's turn is bounded only where an angle is asked
+  (this module's rule, research 72 §14.15). Defer and Sample give the pin's four.
+- Tests (crates/scx-tess/tests/wire.rs), the pin's four `curve.rs` tests stated on scx:
+  `a_free_curves_samples_hold_the_chord_and_end_on_its_ends` (quarter circle, three chords,
+  every mode), `a_free_straight_spline_is_one_chord_and_a_point_interval_has_no_samples`,
+  `a_closed_free_curve_is_four_segments_at_a_coarse_chord` (Prove three, as above), and
+  `a_closed_free_spline_closes_on_itself_and_holds_the_chord_across_its_seam` (unclamped
+  periodic B-splines of degrees 2, 3 and 5, as the pin's `closed_cv_curve` makes them), plus
+  `a_free_curves_errors_name_no_edge`. scx-tess and scx-tess-model: 327 of 327 pass.
+- Cost: no added work on any path that succeeds (one `map_err` on the edge's error path; the
+  Sample arm's start count is a match). Edge sampling is otherwise unchanged.
+- PF2916, the tee tip (`cov-junction-tee-equal-round#3` at chords 1.339 and 0.3347 under
+  `MESH_MIN_ANGLE`; scx sharpest 0.0933 and 0.1111, the pin 0.1169 and 0.1160). Cause:
+  - The sharpest triangle is on face 5 at the tip vertex (0, -8, 0), which is a pole of the
+    blend's surface. It is an ear of the tip edge, `[tip, s1, s2]`, where s1 and s2 are the
+    edge's first two samples.
+  - Shaping does not answer for a triangle on a pole, so `Unshaped::angle` names 0.2076 and
+    0.2274, not this triangle; the pin's `smallest_angle` does the same.
+  - The ear's angle at the tip is about one segment's turn of the tip edge: 0.216 rad over the
+    two segments at chord 1.339.
+  - scx's proved count sizes those segments from the face's tightest curvature, so they are a
+    little shorter than the pin's bisection makes them, and the ear is sharper.
+  - Not a shaping fault, and no mend or crack pass touches the face (checked).
+  - At 0.02 and 0.005 of the diagonal (1.470, 0.3675) scx is 0.1172 and 0.1175, at or above
+    the pin.
+  - Matching it at 1.339 needs the pin's local edge size along the edge (`edge_h`) in place
+    of the face's tightest; that is a design change to the proved count, left to a row.
+- retries: none. slow-downs: none. sampled: no new site (`sample_curve` is the
+  SampledEdgeChord bound site's, as `sample_edge_curve`). solidcore bugs: none. pin-shape:
+  none.
+## PF3625 as built (12-06, fuselage-check-1): the general intersector keeps each side's window and moved copy
+
+**Case.** SolidCraft's aircraft fuselage before `BayUpper` (#210), checked alone at `Scope::Full`
+with the save's settings (`check_record::full_check_of_record`; the record is the app's and is
+not kept here). It has 32 faces: four dense NURBS skins (nets of 3309 x 28, 3889 x 27,
+1847 x 27 and 1198 x 19 points) and planes. It has 109 face pairs. On 12-13 the check did not
+finish in 30 minutes. On main 1507db5998 it finishes: 190 s in release on one core, 250-950 s
+in the test profile depending on load. The difference comes from the rows merged since then
+(PF4238 keeps the boundary plane test's cut per face, which was the 12-13 profile's
+`plane::cut`). Findings: none. Undecided: two `FacesCross` (21/25, 25/74) and three
+`SsiRefused` (25/84 Stalled, 27/62 Unresolved, 62/94 Stalled). The charged work is 101,543,573.
+
+**Where the time goes.** It is the face pairs (`cross::run_pairs`), about 90%. Almost all of
+that is in pairs with the 3309-point skin (f25). One pair, f25/f74 (two skins), asks the
+general intersector about 12,106 box pairs. f51/f62 asks 15,879, and f25/f77 and f25/f86
+about 7,900 each. A face's boxes are cut by the bands' boxes (`corner::less_along`), and the
+two faces' boxes are asked as a product. So one face's box comes back against every box of
+the other face: 101,506 side asks over the whole check, of only 4,551 distinct side boxes.
+Every ask paid two things again:
+
+- `pieces::onto_knots` moves each side's window onto its knot lines. Where a window end lies
+  within the accuracy of a knot, it bounds `|S_u|` (or `|S_v|`) over the strip with
+  `jet1_over`, and on the dense skin that strip runs across thousands of spans. Total: 53 s of
+  a 470 s instrumented run.
+- `Local::surface` copies and moves each surface into the pair's local frame. That is about
+  93,000 control points for f25. Total: 35 s. There were only 64 distinct pairs of surface and
+  frame over 33,484 calls.
+
+**Fix** (`scx-ssi` `general`). Both results depend only on their inputs, so they are now kept
+in the intersector's `CellStore`, next to the cells and cuts (PF3428, PF4238):
+
+- `CellStore::knotted` keys the window on its knots by the surface's place, the extent's bits
+  and the accuracy's bits (`pieces::kept_onto_knots`). Only NURBS sides are kept; others return
+  the extent as before.
+- `CellStore::moved` keys the moved copy by `SideId`, the surface's place and the frame's bits.
+  A refused move is kept as `None`.
+
+Without a store (`intersect`, `intersect_marched`) nothing changes. The bits are the same: the
+move is exact, and the window is a pure function of the surface, the extent and the
+accuracy. Nothing is sampled, retried or loosened.
+
+**Cost** (instructions:u, release, one pinned P-core of the main box, cpu_core + cpu_atom
+summed, whole test less a load-only run of 13.0G):
+
+| record | main 1507db5998 | branch | change |
+|---|---|---|---|
+| fuselage before #210 (Full) | 2146.4G | 1800.7G | -16.1% |
+
+Findings, undecided list and charged work are identical, main vs branch (and the same as a
+test-profile run on main). The pin has no face-pair cross check (ruling 12-09, PF2570), and it
+cannot read SCXB records, so there is no pin number for this record (as for PF3162).
+
+**Left.** The per-ask work that is still repeated is the ask itself: the survey, the field
+path and the march over each box pair. The band proof's lifts are another part
+(`band::laid_along`, `gaps::lift`, `pcurve_edge_gap`, about a fifth). See the hand-back for
+rows.
+
+**Tests** (`scx-ssi`):
+- `general::tests::kept_moves_and_windows_give_the_same_answer`: each marched pair, moved far
+  off so that a frame is used, is asked three times in each order on one store. Every answer is
+  the bits of `intersect`. The store keeps one moved copy per surface and one window per NURBS
+  side.
+- `general::tests::field::a_kept_window_on_its_knots_is_the_one_made_afresh`: the PF2311
+  windows on the PF1241 wall, each asked three times on one store, equal `onto_knots`. Some of
+  them move. There is one entry per window and accuracy.
+
+Removed: none.
+
+retries: none. slow-downs: none (memory: one moved copy per face and frame, and one extent per
+face window, while a body is checked). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3894 as built (12-06, fillet-pinch-1): closed tangent-chain rounds that pinch to a point (pin #31213, #31422)
+
+**Cases.** fillets 31207-fillet-closed-tangent-chain-pinching-at-a-revolve-boss#2 (a revolved
+boss's top: the round's closed chain pinches where its faces are tangent, at a vertex on the
+revolved NURBS face's seam) and 31367-fillet-closed-tangent-chain-pinching-at-a-three-edge-vertex#2.
+Main refused both (`trace_rail` knot line crossed; `BL16: blend_overflow`). The pin answers
+were `input` until the rig read the pin's `mitre_first` turn (area-pin-mitre-first, merged
+ahead of this). The pin builds 16866.973404 and 6025.603629.
+
+**Pin.** #31213 adds `pinched_across_smooth_edges` (not upstream): two blended edges at a vertex
+that both shrink to it, every other ring edge smooth, make a pinch corner, and
+`c3_trace_start` starts the trace reversed from the merged point. #31422 adds
+`vertexuse_of_edge_on_face`: the vertex use on the edge's own side of the seam, so the corner
+reads the vertex where the edge does. scx already had the plan side: `plan::vanishes_at` gives
+`CornerKind::End(EndKind::Vanishes)` when every run's rails vanish at the vertex, and
+`Tracer::close` builds the certified closing piece to the vertex's feet (`Blend::tangent_close`).
+What failed was reading the vertex's feet on a support unrolled across its face's seam, and
+closing exactly on a knot line.
+
+**Fixes.**
+- `trace::same_turn` (scx-blend) moves a foot by whole periods to the knot's turn, also along an
+  axis the support is unrolled across (`Tracer::unrolled`): the boss's vertex inverted onto the
+  copy a length below the rail's (v = -1 for 1), so the closing piece ran a whole turn. This is
+  the scx form of `vertexuse_of_edge_on_face`.
+- `Blend::tangent_close` (scx-surface `blend/close.rs`) reads the piece's point at `s` cut to the
+  piece's own ends: its exact points lie between them, so a piece ending on a NURBS support's
+  knot line (the vertex on the seam) stays on its home piece up to the line and is not rounded
+  past it (`Miss::KnotLine`).
+- `net::meet_at_closing_end` (scx-surface `blend/net.rs`): a closing piece's own end row is made
+  one point where its feet lie within the tolerance (the pin's WR-594 test whole). PF2122 kept
+  this to the point's rounding at run ends, because scx makes vertices apart from the net. At
+  a closing end the rails end at the one point by construction. The two feet here are
+  inversions of the vertex on the NURBS supports, 1.17e-11 apart: past the check's singular
+  bar (1.3e-12) and the rounding, so the Full check read `NearlySingular`. Run ends keep
+  PF2122's rule.
+
+**Result.** Both build Sampled (`TraceContraction`): 16866.973415 and 6025.603639, the pin's
+to 1e-5. They are Full clean, and the count lines read `built sampled pin=built`.
+
+**Mapping.** `fillet_corner::p1::vertexuse_of_edge_on_face` -> `scx_blend::trace::same_turn`
+(replaced); `fillet_corner::p3::pinched_across_smooth_edges` -> `scx_blend::plan::vanishes_at`
+(replaced); `CircularCrossSectionFsg::create_surface_from_curves_of_balls` stays partial (run ends),
+note updated. `c3_trace_start`'s reversal at the merged point is `Tracer::close` (row unchanged).
+
+**Tests.** The pin's PRs add kernel cases only (the two corpus calls), no unit tests. New:
+scx-blend `trace::tests::a_foot_on_an_unrolled_support_goes_to_its_knots_turn`; scx-surface
+`blend::close::tests::a_closing_piece_ending_on_a_knot_line_closes` (the tee on NURBS cylinders,
+the end on an interior knot line; fails without the clamp) and
+`a_closing_piece_s_end_within_the_tolerance_is_one_point` (feet 2e-11 apart make one point;
+fails with the rounding-only join). Test gap: a scx-blend unit pinch on a seam.
+
+**Costs.** Measured as op-only probes: user instructions on one pinned core, release
+build without debug assertions, the pin run once per process. The scx figure is the difftest's
+`scx_run` for the call: the op, its contract check, its volume and the SolidCraft Full check.
+
+| case | pin op | main (refuses) | branch (builds) | branch less the Full check (est.) |
+|---|---|---|---|---|
+| 31207 | 10.27 G | 47.16 G | 144.13 G | about 20 G (1.9x the pin) |
+| 31367 | 8.35 G | 26.47 G | 76.48 G | about 16 G (1.9x the pin) |
+
+On the built bodies the Full check dominates: one thread, release, it takes 16.7 s of 19.4 s
+(31207) and 10.1 s of 12.7 s (31367). The last column scales the total by that wall-time
+share, so it is an estimate. Main refused after a longer search than the branch's build.
+
+- retries: none. slow-downs: none in the op (both cases were refused on main; the build costs about 1.9x the pin's op, and the Full check on the new bodies takes 10-17 s single-threaded, the bulk of the case's cost); the closing-end join is one distance test per closing piece, as before. sampled: no new site (the cases ride the
+  existing `TraceContraction` net). pin-shape: none. solidcore bugs: none.
