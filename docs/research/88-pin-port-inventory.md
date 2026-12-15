@@ -127983,22 +127983,34 @@ exact offset bends more, every such patch each round.
   cell's span that way that round, as the pin does. a08f's four faces take 10 fits a face
   where they took 17 (counted on `decide` calls).
 
-**Costs** (instructions:u, sc_calls `--time-only`, one core, release, best of 3; base is
-PF4462's branch tip, now on main).
+**Where the cap binds.** The pin has no span cap (it stops after `MAX_ROUNDS` and falls back
+to the certified fit); scx keeps its cap. A past cell therefore ranks by its bound, and the cut
+starts at every positive rank: below the cap every past cell is halved, as the pin does; where
+halving all would pass the cap the cut rises toward the worst, as the certified search's does.
 
-| case | Sample: base | + fit grid | + source grid | + pin split (branch) | pin op, certify off |
-|---|---|---|---|---|---|
-| shell-a08fd57b2796 (loft slot to circle) | 37.43 G | 31.71 G | 29.66 G | 32.53 G | 22.20 G |
-| shell-95032809899d (box with lofted tunnel) | 36.84 G | 31.19 G | 29.07 G | 33.03 G | 27.90 G |
-| shell-5f5f4fbdd8d6 (loft slot to circle) | 30.51 G | 26.82 G | 25.17 G | 24.79 G | 20.50 G |
-| shell-17cf74e6af36 (railed loft) | 168.50 G | 165.93 G | 162.62 G | 152.79 G | 71.47 G |
+**Moved deferred nets.** A deferred offset now ends nearer its aim, and `Offset::transformed`
+grew its bound by the Frobenius norm of the map (the root of three for a rotation), which moved
+`scx-record`'s deferred round trip past its aim. A deferred net's estimate is not proved again
+by any reader, so it grows by `mapped_estimate`: the smaller of the Frobenius norm and the root
+of `A^T A`'s largest absolute row sum (Gershgorin, outward intervals), one to the rounding for a
+rigid motion. Proved nets keep `mapped_net` unchanged (their readers re-derive the bound).
 
-Prove (the deferred fit is not called under Prove; checked): a08f 344.2 / 347.9 G, 9503 236.1 / 244.2 G, 5f5f 255.8 / 249.4 G, 17cf 300.5 / 291.7 G base / branch, run-to-run noise of about 1.5% (9503 back to back: 243.1, 246.7 base; 243.1, 242.7 branch).
+**Costs** (instructions:u, sc_calls `--time-only` Sample, op only, one core, release, best of 3;
+main is the branch's base).
 
-The pin's split costs a08f and 9503 a tenth over the grid reads alone (more cells measured in
-fewer rounds) and saves 5f5f and 17cf some; against the base every case is lower. The loft
-shells are 1.2-1.5 times the pin's certify-off run; the railed loft stays dominated by the
-crossing check (PF4323, tier L).
+| case | Sample: main | Sample: branch | pin op, certify off |
+|---|---|---|---|
+| shell-a08fd57b2796 (loft slot to circle) | 36.26 G | 33.61 G | 22.20 G |
+| shell-95032809899d (box with lofted tunnel) | 36.83 G | 33.88 G | 27.90 G |
+| shell-5f5f4fbdd8d6 (loft slot to circle) | 30.51 G | 25.55 G | 20.50 G |
+| shell-17cf74e6af36 (railed loft) | 168.41 G | 157.98 G | 71.47 G |
+| thicken-3b1f (PF4504's case) | 72.64 G | 84.89 G | 60.60 G |
+
+Step by step on the loft shells, the grid reads take 9-18% off and the pin's split moves them by
+-2% to +14% (a08f, 9503 up; 5f5f, 17cf down). On thicken 3b1f the pin's split costs 17% (more
+cells measured a round). Prove reads none of this (the deferred fit is not called under Prove;
+checked): a08f 344.2 / 347.9 G, 9503 236.1 / 244.2 G, 5f5f 255.8 / 249.4 G, 17cf 300.5 / 291.7 G
+base / branch, run-to-run noise of about 1.5%.
 
 **Census.** sc-calls offsets (offset_faces 141, shell 149, thicken 48): 338 of 338 pass under
 Prove, Sample and Defer, base and branch.
@@ -128009,9 +128021,13 @@ more spans along the direction that bends more, checked against the truth. The e
 `procedural::offset` and `approximate` tests pass unchanged (149). No test removed.
 
 - retries: none.
-- slow-downs: a08f and 9503 Sample +10% and +14% against the grid reads alone (the pin's split);
-  both below the base.
+- slow-downs: thicken 3b1f Sample +17% against main (72.6 G -> 84.9 G; the pin's split);
+  the loft shells are all below main.
 - sampled: none new (the deferred fit's existing `Owed::OffsetFit`; how its samples are read and
   where it splits change).
-- solidcore bugs: none. pin-shape: none. forgone: the pin's MAX_ROUNDS cap and certified retry
+- solidcore bugs: none.
+- pin-shape: where halving every past cell would pass scx's span cap, the cut rises toward the
+  worst cells (the pin has no cap: it stops at `MAX_ROUNDS` and refits certified); the pin's
+  shape would be a round cap and a certified retry, which scx does not port.
+- forgone: the pin's MAX_ROUNDS cap and certified retry
   (`sampled_offset`'s fallback) are not ported.
