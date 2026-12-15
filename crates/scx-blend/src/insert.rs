@@ -9518,7 +9518,8 @@ fn rolls(
 
 /// [`off_no_room`] with the concave-overflow trim off, asked where scx's own route refuses: the
 /// pin's retry of a blend that took the trim and failed (`blend_session`, `ConcaveTrim::with
-/// (false)`), read as a second judgement of the refusal, not a rebuild. Where it refuses, owes
+/// (false)`), read as a second judgement of the refusal, not a rebuild, and only for a concave
+/// chain a rail of which took the trim (the pin's `trim.taken`). Where it refuses, owes
 /// [`Owed::PinRetry`] (row RD95).
 ///
 /// # Errors
