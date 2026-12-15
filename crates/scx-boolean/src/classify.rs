@@ -1102,6 +1102,13 @@ fn split_face(
 /// only: a curved sliver within the reach of a plane across an edge (a ball's zone under a
 /// bore's cap, `ops_cases`' clipped sphere at z -8) is no coincident face, and stays
 /// unplaced.
+///
+/// A procedural face on either side is read too, against a face it runs along (the
+/// normals within 45 degrees at the piece's inside point and its foot, [`runs_along`]),
+/// whose bound [`sheet_far`] gives (PF3987: a thread turned 1e-9 into a rod leaves the lens
+/// strip between the rod's wall and the thread's flank alone, every inside point on the
+/// flank's edge with the thread's cap; the cap stands square to the strip, near it only at
+/// the corner, and places nothing).
 fn on_edge_face(
     ops: Operands<'_>,
     m: &Imprint,
@@ -1119,16 +1126,27 @@ fn on_edge_face(
         return Ok(None);
     };
     let plane = |s: &Surface| matches!(s, Surface::Plane(_));
-    if !m.draft.face(f).is_some_and(|v| plane(v.surface())) {
+    let procedural = |s: &Surface| matches!(s, Surface::Procedural(_));
+    let Some(own) = m.draft.face(f).map(Face::surface) else {
         return Ok(None);
-    }
+    };
     let other = ops.of(side.other());
     let Some(edge) = other.edge(e) else {
         return Ok(None);
     };
     let mut placed: Option<(Class, FaceId)> = None;
     for g in edge.fins().map(|fin| fin.face) {
-        if !other.face(g).is_some_and(|gf| plane(gf.surface())) {
+        let Some(gs) = other.face(g).map(Face::surface) else {
+            continue;
+        };
+        let read = if plane(own) && plane(gs) {
+            true
+        } else if procedural(own) || procedural(gs) {
+            runs_along(ops, m, side, f, g, budget, stop)?
+        } else {
+            false
+        };
+        if !read {
             continue;
         }
         let Some(c) = lies_on(ops, m, side, mine, f, g, false, budget, stop)? else {
@@ -1141,6 +1159,35 @@ fn on_edge_face(
         }
     }
     Ok(placed.map(|(c, g)| (c, Some(g))))
+}
+
+/// Whether the draft face `f` of `side` runs along the other operand's face `g`: their
+/// normals at `f`'s inside point and its foot on `g` within 45 degrees, either way. A face
+/// near a piece only across a corner stands square to it.
+// perf: one foot, for a lone piece on an edge with a procedural face only.
+fn runs_along(
+    ops: Operands<'_>,
+    m: &Imprint,
+    side: Side,
+    f: FaceId,
+    g: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(view), Some(gb)) = (m.draft.face(f), ops.of(side.other()).face(g)) else {
+        return Ok(false);
+    };
+    let Some(uv) = view.inner_uv() else {
+        return Ok(false);
+    };
+    let Some(nf) = view.surface().normal(uv, [Approach::Above; 2]) else {
+        return Ok(false);
+    };
+    let foot = face_foot(gb, side.other(), view.surface().point(uv), budget, stop)?;
+    let Some(ng) = gb.surface().normal(foot.uv, [Approach::Above; 2]) else {
+        return Ok(false);
+    };
+    Ok(nf.dot(ng.as_vec()).abs() >= core::f64::consts::FRAC_1_SQRT_2)
 }
 
 /// The class of the draft face `f` of `side` by the first of the points
@@ -1253,6 +1300,7 @@ fn lies_on(
         && !near(slice_far(view.surface(), uv_box, gb.surface()))
         && !near(plane_far(view.surface(), uv_box, gb.surface()))
         && (!strip || !near(wall_far(view.surface(), view.uv_enclosure(), gb.surface())))
+        && !near(sheet_far(view, gb, side.other(), reach, budget, stop)?)
     {
         return Ok(None);
     }
@@ -1287,6 +1335,42 @@ fn wall_far(s: &Surface, uv: Option<Extent2d>, g: &Surface) -> Option<f64> {
         return None;
     };
     strip_gap(c, &uv?, g).map(|(gap, _)| gap)
+}
+
+/// The farthest the piece of `s` over `uv` lies from the face `g` of `side`'s surface
+/// ([`scx_surface::sheet_reach`] from the foot of the piece's middle, cut to `aim`), where
+/// either surface is procedural: no kind's closed form bounds one (PF3987, a thread turned
+/// 1e-9 into a rod, the lens strip between the rod's wall and the thread's flank within
+/// 1e-5 of each other), so neither [`far_from`] nor the other bounds above read the pair.
+/// `None` for any other pair, and where the bound is not had.
+// perf: one foot and up to `sheet_reach`'s pieces of jets, for a procedural pair only and
+// only where no bound above placed the piece.
+pub(crate) fn sheet_far(
+    piece: Face<'_, scx_brep::Drafting<'_>>,
+    g: Face<'_>,
+    side: Side,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BooleanError> {
+    let s = piece.surface();
+    let procedural = |s: &Surface| matches!(s, Surface::Procedural(_));
+    if !procedural(s) && !procedural(g.surface()) {
+        return Ok(None);
+    }
+    let Some(uv) = piece.uv_enclosure().or_else(|| piece.uv_box()) else {
+        return Ok(None);
+    };
+    let (near, _, _) = crate::geom::surface_foot(g, side, s.point(uv.mid()), budget, stop)?;
+    let mut cells = piece.cell_sides();
+    let r = scx_surface::sheet_reach(s, uv, g.surface(), near, aim, |b| {
+        match cells.side_of(*b)? {
+            UvSide::Outside => Some(false),
+            UvSide::Inside => Some(true),
+            UvSide::Near => None,
+        }
+    });
+    Ok(r)
 }
 
 /// The coincidence of the faces `fa` and `gb` over a piece whose box is `piece`: each face's

@@ -149,6 +149,7 @@ mod recognize;
 mod revolution;
 pub mod ruled_strip;
 mod same;
+mod sheet_reach;
 pub mod skinned;
 mod sphere;
 mod spindle;
@@ -251,6 +252,7 @@ pub use recognize::{
 };
 pub use revolution::{Profile, Turned};
 pub use same::same_surface;
+pub use sheet_reach::sheet_reach;
 pub use sphere::Sphere;
 pub use spindle::{SpindlePart, SpindleView, TorusPart};
 pub use spline_circle::{SplineCircle, spline_circle};
