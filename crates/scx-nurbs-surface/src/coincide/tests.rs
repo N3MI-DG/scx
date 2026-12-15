@@ -1,0 +1,585 @@
+// Written for solidcorex. Apache-2.0.
+// Ported from solidcore: the tests of
+// `solidcore/crates/solidcore-kernel/src/surface/bspline_coincide.rs` and
+// `solidcore/crates/solidcore-kernel/src/surface/bspline_coincide/exact_verify.rs` (pin
+// 22ba5d37ce) that reach the moved part, each named after the pin's. Changes: surfaces are `NurbsSurface<3>`; the pin's partial verdicts (`GraphPeelApart`),
+// boundary segments, Stage 2 and tolerance proximity are not moved, so those tests keep only
+// the assertions on what is (marked in each); `clip_domain` cases are dropped (never clipped
+// here). Written here: `a_letter_wall_and_its_taller_twin_are_one_where_both_are`,
+// `apart_surfaces_are_not_certified`.
+//! Tests of the certified coincidence.
+
+use scx_num::fmath::{cos, sin};
+use scx_num::rational::Rational;
+use scx_nurbs::KnotVector;
+
+use super::*;
+use crate::{Net, NurbsSurface, ParamAxis};
+
+type Surf = NurbsSurface<3>;
+
+fn rat(x: f64) -> Rational {
+    exact(x).unwrap_or_else(Rational::zero)
+}
+
+/// A polynomial surface on `u_knots`, `v_knots` from rows `pts[i][j]` (the pin's `make_nurb`).
+fn make_nurb(
+    p: usize,
+    q: usize,
+    u_knots: Vec<f64>,
+    v_knots: Vec<f64>,
+    pts: &[Vec<[f64; 3]>],
+) -> Option<Surf> {
+    let rows = pts.len();
+    let cols = pts.first()?.len();
+    let net = Net::new(rows, cols, pts.concat()).ok()?;
+    let u = KnotVector::new(p, u_knots).ok()?;
+    let v = KnotVector::new(q, v_knots).ok()?;
+    Surf::new(u, v, net, None).ok()
+}
+
+/// A rational surface from Cartesian poles and weights (the pin's `make_rat_nurb`).
+fn make_rat_nurb(
+    p: usize,
+    q: usize,
+    u_knots: Vec<f64>,
+    v_knots: Vec<f64>,
+    pts: &[Vec<[f64; 3]>],
+    weights: &[Vec<f64>],
+) -> Option<Surf> {
+    let rows = pts.len();
+    let cols = pts.first()?.len();
+    let net = Net::new(rows, cols, pts.concat()).ok()?;
+    let w = Net::new(rows, cols, weights.concat()).ok()?;
+    let u = KnotVector::new(p, u_knots).ok()?;
+    let v = KnotVector::new(q, v_knots).ok()?;
+    Surf::new(u, v, net, Some(w)).ok()
+}
+
+fn wavy_cubic_nurb() -> Option<Surf> {
+    let u_knots = vec![0.0, 0.0, 0.0, 0.0, 0.25, 0.75, 1.0, 1.0, 1.0, 1.0];
+    let v_knots = vec![1.0, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0];
+    let mut pts = Vec::new();
+    for i in 0..6 {
+        let mut row = Vec::new();
+        let x = -10.0 + 4.0 * f64::from(i);
+        for j in 0..5 {
+            let y = -8.0 + 4.0 * f64::from(j);
+            let z =
+                3.0 + 1.5 * sin(0.25 * x + 0.1 * y) + 0.7 * cos(0.3 * y - 0.15 * x) + 0.02 * x * y;
+            row.push([x, y, z]);
+        }
+        pts.push(row);
+    }
+    make_nurb(3, 3, u_knots, v_knots, &pts)
+}
+
+/// `s` re-parameterised: axes swapped and flipped as asked (the knots negated and reversed,
+/// the net's lines reversed), then each knot vector scaled and shifted (the pin's
+/// `transform_nurb_dihedral`). The homogeneous poles are kept bit for bit.
+#[expect(clippy::too_many_arguments, reason = "the pin's helper")]
+fn transform_nurb_dihedral(
+    s: &Surf,
+    swap_uv: bool,
+    flip_u: bool,
+    flip_v: bool,
+    u_scale: f64,
+    u_shift: f64,
+    v_scale: f64,
+    v_shift: f64,
+) -> Option<Surf> {
+    let mut t = s.clone();
+    if flip_u {
+        t = t.reversed(ParamAxis::U);
+    }
+    if flip_v {
+        t = t.reversed(ParamAxis::V);
+    }
+    if swap_uv {
+        t = t.swapped();
+    }
+    let (p, q) = (t.degree(ParamAxis::U), t.degree(ParamAxis::V));
+    let uk: Vec<f64> = t
+        .knots(ParamAxis::U)
+        .iter()
+        .map(|k| k * u_scale + u_shift)
+        .collect();
+    let vk: Vec<f64> = t
+        .knots(ParamAxis::V)
+        .iter()
+        .map(|k| k * v_scale + v_shift)
+        .collect();
+    let (u, v) = (KnotVector::new(p, uk).ok()?, KnotVector::new(q, vk).ok()?);
+    match (t.weighted_points(), t.weights()) {
+        (Some(wp), Some(w)) => Surf::from_homogeneous(u, v, wp.clone(), w.clone()).ok(),
+        _ => Surf::new(u, v, t.points().clone(), None).ok(),
+    }
+}
+
+/// The pin's `certify_bspline_coincidence` (the identity map, no prefilters, the certificate
+/// before it is asked to qualify).
+fn cert(a: &Surf, b: &Surf) -> Option<Coincidence> {
+    let a = ExactNet::from_raw(&RawNet::of(a)?)?;
+    let b = ExactNet::from_raw(&RawNet::of(b)?)?;
+    exact_certify_with_map(&a, &b, &ExactAffineMap::identity(false))
+}
+
+#[test]
+fn p8_deferred_prefix_preserves_first_success_boolean() {
+    // Exhaust all 4-map sequences of None, Partial, Full and their legal defer masks. An
+    // ordinary partial must veto any later full; an earlier deferred partial must veto it
+    // upon the exact prefix replay.
+    for code in 0usize..81 {
+        let outcomes = [code % 3, code / 3 % 3, code / 9 % 3, code / 27 % 3];
+        let original = outcomes.into_iter().find(|&v| v != 0) == Some(2);
+        for mask in 0usize..16 {
+            if outcomes
+                .iter()
+                .enumerate()
+                .any(|(i, &v)| v == 2 && (mask & (1 << i)) != 0)
+            {
+                continue;
+            }
+            let mut deferred = Vec::new();
+            let mut result = None;
+            for (i, &v) in outcomes.iter().enumerate() {
+                if (mask & (1 << i)) != 0 {
+                    deferred.push(v);
+                } else if v != 0 {
+                    result = Some(p8_restore_prefix(v, v == 2, &deferred, |&v| {
+                        (v != 0).then_some(v)
+                    }));
+                    break;
+                }
+            }
+            assert_eq!(result == Some(2), original, "code={code}, mask={mask}");
+        }
+    }
+}
+
+#[test]
+fn all_eight_dihedral_orientations_and_affine_domains_certify_exact_identity() {
+    let a = wavy_cubic_nurb().expect("surface");
+    for swap_uv in [false, true] {
+        for flip_u in [false, true] {
+            for flip_v in [false, true] {
+                let b = transform_nurb_dihedral(&a, swap_uv, flip_u, flip_v, 2.5, 3.0, 0.5, -7.0)
+                    .expect("surface");
+                let at = format!("swap_uv={swap_uv} flip_u={flip_u} flip_v={flip_v}");
+                assert!(full(&a, &b, true).is_some(), "whole: {at}");
+                assert!(full(&a, &b, false).is_some(), "overlap: {at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn rational_scaled_weights_degree_elevated_and_swapped_certifies_exact_identity() {
+    // Exact dyadic rational bicubic (degree 3 -> 4 elevation uses exact 1/4, 2/4, 3/4).
+    let u_knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+    let v_knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let mut pts = Vec::new();
+    let mut ws = Vec::new();
+    for i in 0..5 {
+        let mut prow = Vec::new();
+        let mut wrow = Vec::new();
+        for j in 0..4 {
+            let x = f64::from(i) * 2.0;
+            let y = f64::from(j) * 3.0;
+            let z = 1.0 + 0.25 * (x - 2.0) * (x - 2.0) - 0.5 * y + 0.125 * x * y;
+            prow.push([x, y, z]);
+            wrow.push(0.75 + 0.25 * f64::from(i) + 0.125 * f64::from(j));
+        }
+        pts.push(prow);
+        ws.push(wrow);
+    }
+    let a = make_rat_nurb(3, 3, u_knots.clone(), v_knots.clone(), &pts, &ws).expect("a");
+    // Scale all weights by exact dyadic 3.5, elevate u-degree 3->4, swap u<->v, flip u, remap.
+    let ws_scaled: Vec<Vec<f64>> = ws
+        .iter()
+        .map(|r| r.iter().map(|&w| 3.5 * w).collect())
+        .collect();
+    let b_scaled = make_rat_nurb(3, 3, u_knots, v_knots, &pts, &ws_scaled).expect("b");
+    let b_elev = b_scaled.elevate(ParamAxis::U, 1).expect("elevated");
+    let b_swapped =
+        transform_nurb_dihedral(&b_elev, true, true, false, 3.0, -2.0, 0.5, 4.0).expect("b");
+    assert!(full(&a, &b_swapped, true).is_some());
+}
+
+#[test]
+fn reparameterized_subpatch_certifies_via_stage2_and_not_whole_surface() {
+    // Moved: a proper sub-patch never certifies as `whole_surface == true`. Not moved: the
+    // pin's Stage 2 certifies it in overlap mode; Stage 1 alone does not.
+    let u_knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+    let v_knots = vec![1.0, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0];
+    let mut pts = Vec::new();
+    for i in 0..5 {
+        let mut row = Vec::new();
+        let x = -8.0 + 4.0 * f64::from(i);
+        for j in 0..5 {
+            let y = -8.0 + 4.0 * f64::from(j);
+            let z = 3.0 + 0.0625 * x * x - 0.03125 * y * y + 0.03125 * x * y;
+            row.push([x, y, z]);
+        }
+        pts.push(row);
+    }
+    let a = make_nurb(3, 3, u_knots, v_knots, &pts).expect("a");
+    let box_ = scx_num::extent2d::Extent2d::from_bounds(0.0, 1.0, 0.5, 1.5).expect("box");
+    let sub = a.restrict(&box_).expect("sub-patch");
+    let sub_reparam =
+        transform_nurb_dihedral(&sub, true, true, false, 1.0, 5.0, 2.0, -3.0).expect("b");
+    assert!(full(&a, &sub_reparam, true).is_none());
+}
+
+#[test]
+fn partial_coincidence_c2_peel_fixture_preserves_peel_line_and_rejects_full_coincidence() {
+    // S1(u, v) = (u, v, 0.2 u^3 - 0.1 u v + 0.15 v^3) on [0, 1]^2;
+    // S2(u, v) = S1(u, v) + (0, 0, (u - 0.5)_+^3) (a C^2 peel at u = 0.5): adding 0.125 to z
+    // of control row 4 gives exactly (u - 0.5)_+^3. Moved: neither mode qualifies as full,
+    // and the certificate is a partial one (not every overlap cell identical). Not moved:
+    // the pin's peel verdicts and boundary segments.
+    let uk = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+    let vk = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let gu = [0.0, 1.0 / 6.0, 0.5, 5.0 / 6.0, 1.0];
+    let gv = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
+    let mut pts1 = Vec::new();
+    for &u in &gu {
+        let mut row = Vec::new();
+        for &v in &gv {
+            let z = 0.2 * u * u * u - 0.1 * u * v + 0.15 * v * v * v;
+            row.push([u, v, z]);
+        }
+        pts1.push(row);
+    }
+    let mut pts2 = pts1.clone();
+    if let Some(row) = pts2.get_mut(4) {
+        for p in row {
+            p[2] += 0.125;
+        }
+    }
+    let s1 = make_nurb(3, 3, uk.clone(), vk.clone(), &pts1).expect("s1");
+    let s2 = make_nurb(3, 3, uk, vk, &pts2).expect("s2");
+    assert!(full(&s1, &s2, false).is_none());
+    assert!(full(&s1, &s2, true).is_none());
+    let c = cert(&s1, &s2).expect("a partial certificate");
+    assert!(!c.all_overlap_identical);
+}
+
+#[test]
+fn interior_exact_overlap_survives_different_face_corners() {
+    // A and B disagree at all four corners but agree exactly on the middle span [1/4, 3/4]:
+    // rejecting each nonmatching span must not reject the map. Moved: the partial
+    // certificate is found; not moved: the pin's peel verdicts of the outer spans.
+    let u = [0.0, 0.25, 0.75, 1.0];
+    let uk = vec![0.0, 0.0, 0.25, 0.75, 1.0, 1.0];
+    let vk = vec![0.0, 0.0, 1.0, 1.0];
+    let make = |z: [f64; 4]| {
+        let rows: Vec<Vec<[f64; 3]>> = u
+            .into_iter()
+            .zip(z)
+            .map(|(x, h)| vec![[x, 0.0, h], [x, 1.0, h]])
+            .collect();
+        make_nurb(1, 1, uk.clone(), vk.clone(), &rows)
+    };
+    let a = make([0.0; 4]).expect("a");
+    let b = make([1.0, 0.0, 0.0, 1.0]).expect("b");
+    let c = cert(&a, &b).expect("a partial certificate");
+    assert!(!c.all_overlap_identical);
+    assert!(full(&a, &b, false).is_none());
+}
+
+#[test]
+fn adversarial_interior_unsampled_bump_and_proximity_are_not_exact_identity() {
+    // 1. An interior bump: 7x7 bicubic net, identical on all 4 boundaries, center pole
+    //    bumped by 1e-3; every span lies in its support, so no span coincides.
+    let uk = vec![0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0];
+    let vk = uk.clone();
+    let mut pts_a = Vec::new();
+    for i in 0..7 {
+        let mut row = Vec::new();
+        let u = f64::from(i) / 6.0;
+        for j in 0..7 {
+            let v = f64::from(j) / 6.0;
+            row.push([u, v, 0.1 * sin(3.0 * u) * cos(3.0 * v)]);
+        }
+        pts_a.push(row);
+    }
+    let mut pts_b = pts_a.clone();
+    if let Some(p) = pts_b.get_mut(3).and_then(|r| r.get_mut(3)) {
+        p[2] += 1e-3;
+    }
+    let sa = make_nurb(3, 3, uk.clone(), vk.clone(), &pts_a).expect("a");
+    let sb = make_nurb(3, 3, uk, vk, &pts_b).expect("b");
+    assert!(cert(&sa, &sb).is_none());
+    // 2. Delta(u, v) = eps (1 - u^2)(1 - v^2) on [-1, 1]^2, eps = 5e-6: not exact identity
+    //    (the pin's proximity half is not moved).
+    let qk = vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+    let eps = 0.5e-5;
+    let bern = [0.0, 2.0, 0.0];
+    let mut q_a = Vec::new();
+    let mut q_b = Vec::new();
+    for (i, &bui) in bern.iter().enumerate() {
+        let mut ra = Vec::new();
+        let mut rb = Vec::new();
+        let x = -1.0 + i as f64;
+        for (j, &bvj) in bern.iter().enumerate() {
+            let y = -1.0 + j as f64;
+            let z = 0.1 * x * y;
+            ra.push([x, y, z]);
+            rb.push([x, y, z + eps * bui * bvj]);
+        }
+        q_a.push(ra);
+        q_b.push(rb);
+    }
+    let qa = make_nurb(2, 2, qk.clone(), qk.clone(), &q_a).expect("a");
+    let qb = make_nurb(2, 2, qk.clone(), qk, &q_b).expect("b");
+    assert!(cert(&qa, &qb).is_none());
+    assert!(full(&qa, &qb, false).is_none());
+}
+
+/// Ours: the SolidCraft letter walls of PF4463: a cubic-by-linear wall from `z = 39` to
+/// `40`, and the same profile from `z = 38` to `40` on `v` in `[-2, 0]`. The identity map
+/// makes them one over the first's whole domain; the second overhangs it, the overhang
+/// apart (one projection along the wall's normal is univalent over both).
+#[test]
+fn a_letter_wall_and_its_taller_twin_are_one_where_both_are() {
+    let xy = [[0.0, 0.0], [1.0, 0.5], [2.0, -0.25], [3.0, 0.0]];
+    let wall = |v0: f64, z0: f64| {
+        let rows: Vec<Vec<[f64; 3]>> = xy
+            .iter()
+            .map(|&[x, y]| vec![[x, y, z0], [x, y, 40.0]])
+            .collect();
+        make_nurb(
+            3,
+            1,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            vec![v0, v0, 0.0, 0.0],
+            &rows,
+        )
+    };
+    let a = wall(-1.0, 39.0).expect("a");
+    let b = wall(-2.0, 38.0).expect("b");
+    let c = full(&a, &b, false).expect("certified");
+    assert_eq!(
+        c.map,
+        AffineMap {
+            swap_uv: false,
+            au: 1.0,
+            bu: 0.0,
+            av: 1.0,
+            bv: 0.0
+        }
+    );
+    assert_eq!(c.overlap, [0.0, 1.0, -1.0, 0.0]);
+    assert!(c.covers_all_a && !c.covers_all_b);
+    assert!(full(&b, &a, false).is_some());
+    // Not one surface over both whole domains.
+    assert!(full(&a, &b, true).is_none());
+}
+
+/// Ours: two parallel walls a unit apart share no point; the box disproof or the maps'
+/// disproofs leave nothing to certify.
+#[test]
+fn apart_surfaces_are_not_certified() {
+    let wall = |y: f64| {
+        let rows: Vec<Vec<[f64; 3]>> = (0..4)
+            .map(|i| {
+                let x = f64::from(i);
+                vec![[x, y, 0.0], [x, y, 1.0]]
+            })
+            .collect();
+        make_nurb(
+            3,
+            1,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+            &rows,
+        )
+    };
+    let a = wall(0.0).expect("a");
+    assert!(full(&a, &wall(1.0).expect("b"), false).is_none());
+    assert!(full(&a, &wall(1e-9).expect("b"), false).is_none());
+    assert!(full(&a, &a, false).is_some());
+}
+
+// ---- The raw witnesses (the pin's `exact_verify` tests).
+
+fn raw_probe_graph(du: usize, knots: &[f64], rows: &[(f64, f64)], w: f64) -> RawNet {
+    let u_count = rows.len();
+    RawNet {
+        u_degree: du,
+        v_degree: 1,
+        u_count,
+        v_count: 2,
+        u_knots: knots.to_vec(),
+        v_knots: vec![0.0, 0.0, 1.0, 1.0],
+        poles: rows
+            .iter()
+            .flat_map(|&(x, z)| {
+                [0.0, 1.0]
+                    .into_iter()
+                    .map(move |y| [x * w, y * w, z * w, w])
+            })
+            .collect(),
+        domain: [
+            knots.get(du).copied().unwrap_or(0.0),
+            knots.get(u_count).copied().unwrap_or(0.0),
+            0.0,
+            1.0,
+        ],
+    }
+}
+
+fn raw_probe_domain(r: &RawNet) -> [Rational; 4] {
+    r.domain.map(rat)
+}
+
+fn raw_probe(a: &RawNet, b: &RawNet, map: &ExactAffineMap) -> Option<bool> {
+    raw_map_has_point_mismatch(a, b, map, &raw_probe_domain(a), &raw_probe_domain(b))
+}
+
+#[test]
+fn raw_p8_point_disagrees_at_one_ulp_and_can_mark_a_partial_map() {
+    let k = [0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+    let xs = [0.0, 0.25, 0.5, 0.75, 1.0];
+    let a = raw_probe_graph(2, &k, &xs.map(|x| (x, 1.0)), 1.0);
+    let b = raw_probe_graph(2, &k, &xs.map(|x| (x, 1.0 + f64::EPSILON)), 2.0);
+    let id = ExactAffineMap::identity(false);
+    assert_eq!(raw_probe(&a, &b, &id), Some(true));
+    assert_eq!(raw_probe(&a, &a, &id), Some(false));
+    let a = raw_probe_graph(1, &[0.0, 0.0, 1.0, 1.0], &[(0.0, 1.0), (1.0, 1.0)], 1.0);
+    let b = raw_probe_graph(
+        1,
+        &[0.0, 0.0, 0.5, 1.0, 1.0],
+        &[(0.0, 1.0), (0.5, 1.0), (1.0, 2.0)],
+        1.0,
+    );
+    // The map cannot qualify as full; the genuine identical left half is kept by a deferred
+    // exact replay.
+    assert_eq!(raw_probe(&a, &b, &id), Some(true));
+}
+
+#[test]
+fn raw_p8_witness_uses_one_off_knot_probe_when_regular_probes_are_unavailable() {
+    let k = [0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0];
+    let xs = [0.0, 0.25, 0.5, 0.75, 1.0];
+    let a = raw_probe_graph(1, &k, &xs.map(|x| (x, 1.0)), 1.0);
+    let b = raw_probe_graph(
+        1,
+        &k,
+        &xs.map(|x| (x, if x == 0.0 { 2.0 } else { 1.0 })),
+        2.0,
+    );
+    let map = ExactAffineMap::identity(false);
+    let knots = f64_slice_to_exact(&k).expect("knots");
+    for u in [0.25, 0.5, 0.75] {
+        assert!(raw_basis_at(&knots, 1, xs.len(), &rat(u)).is_none());
+    }
+    // Only the first span differs: at u = 1/8 the heights are 1 and 3/2. Equality at the
+    // fallback is still not a positive identity proof.
+    assert_eq!(raw_probe(&a, &b, &map), Some(true));
+    assert_eq!(raw_probe(&a, &a, &map), Some(false));
+}
+
+#[test]
+fn exact_clamped_corner_limits_only_disprove_corresponding_maps() {
+    let k = [0.0, 0.0, 1.0, 1.0];
+    let domain = [0.0, 1.0, 0.0, 1.0];
+    let a = raw_probe_graph(1, &k, &[(0.0, 1.0), (1.0, 2.0)], 1.0);
+    let ac = clamped_corner_intervals(&a, domain).expect("corners");
+    // 2^-600: an extreme but exactly proportional weight gauge.
+    let gauge = f64::from_bits(((-600_i64 + 1023) as u64) << 52);
+    for swap in [false, true] {
+        for flip_u in [false, true] {
+            for flip_v in [false, true] {
+                let mut b = a.clone();
+                // Move the input corners to their independently computed target locations.
+                for u in 0..2_usize {
+                    for v in 0..2_usize {
+                        let x = if flip_u { 1 - u } else { u };
+                        let y = if flip_v { 1 - v } else { v };
+                        let row = if swap { y } else { x };
+                        let col = if swap { x } else { y };
+                        if let (Some(t), Some(s)) =
+                            (b.poles.get_mut(row * 2 + col), a.poles.get(u * 2 + v))
+                        {
+                            *t = s.map(|p| p * gauge);
+                        }
+                    }
+                }
+                let shifted = [2.0, 5.0, -3.0, 0.0];
+                b.u_knots = k.map(|x| 2.0 + 3.0 * x).to_vec();
+                b.v_knots = k.map(|x| -3.0 + 3.0 * x).to_vec();
+                let bc = clamped_corner_intervals(&b, shifted).expect("corners");
+                assert!(!dihedral_corner_mismatch(&ac, &bc, swap, flip_u, flip_v));
+                assert!(dihedral_corner_mismatch(&ac, &bc, swap, !flip_u, flip_v));
+            }
+        }
+    }
+    assert!(clamped_corner_intervals(&a, [0.125, 1.0, 0.0, 1.0]).is_none());
+    let zero_end_span = raw_probe_graph(
+        1,
+        &[0.0, 0.0, 0.0, 1.0, 1.0],
+        &[(0.0, 0.0), (0.0, 1.0), (1.0, 2.0)],
+        1.0,
+    );
+    assert!(clamped_corner_intervals(&zero_end_span, domain).is_none());
+}
+
+#[test]
+fn raw_p8_dihedral_interval_refuses_a_gap_without_changing_exact_matches() {
+    let k = [0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0];
+    let xs = [0.0, 0.25, 0.5, 0.75, 1.0];
+    let a = raw_probe_graph(1, &k, &xs.map(|x| (x, 1.0)), 1.0);
+    let b = raw_probe_graph(
+        1,
+        &k,
+        &xs.map(|x| (x, if x == 0.0 { 2.0 } else { 1.0 })),
+        2.0,
+    );
+    assert!(raw_dihedral_fp_mismatch(&a, &b, false, false, false));
+    let same = raw_probe_graph(1, &k, &xs.map(|x| (x, 1.0)), 1.0e-200);
+    assert!(!raw_dihedral_fp_mismatch(&a, &same, false, false, false));
+    let mut reverse = raw_probe_graph(1, &k, &xs.map(|x| (1.0 - x, 1.0)), 4.0);
+    reverse.u_knots = k.map(|u| u * 3.0 + 2.0).to_vec();
+    assert!(!raw_dihedral_fp_mismatch(&a, &reverse, false, true, false));
+    assert!(raw_dihedral_fp_mismatch(&a, &reverse, false, false, false));
+}
+
+#[test]
+fn raw_p8_witness_nonuniform_rational_point_has_independent_exact_value() {
+    let mut a = raw_probe_graph(1, &[0.0, 0.0, 1.0, 1.0], &[(0.0, 1.0), (1.0, 2.0)], 1.0);
+    // Euclidean u = 0 row has w = 1; u = 1 row has w = 2.
+    a.poles = vec![
+        [0.0, 0.0, 1.0, 1.0],
+        [0.0, 1.0, 1.0, 1.0],
+        [2.0, 0.0, 4.0, 2.0],
+        [2.0, 2.0, 4.0, 2.0],
+    ];
+    let mut b = a.clone();
+    b.u_knots = vec![2.0, 2.0, 5.0, 5.0];
+    b.v_knots = vec![3.0, 3.0, 7.0, 7.0];
+    b.domain = [2.0, 5.0, 3.0, 7.0];
+    let map = ExactAffineMap::dihedral_domain(
+        &raw_probe_domain(&a),
+        &raw_probe_domain(&b),
+        false,
+        false,
+        false,
+    )
+    .expect("map");
+    assert_eq!(raw_probe(&a, &b, &map), Some(false));
+    let half = rat(0.5);
+    let (s, t) = map.apply_pair(&half, &half).expect("image");
+    assert_eq!((s.clone(), t.clone()), (rat(3.5), rat(5.0)));
+    // At the tensor midpoint H is the average of the four homogeneous poles.
+    let expected = [1.0, 0.75, 2.5, 1.5].map(rat);
+    for (net, u, v) in [(&a, &half, &half), (&b, &s, &t)] {
+        let ku = f64_slice_to_exact(&net.u_knots).expect("knots");
+        let kv = f64_slice_to_exact(&net.v_knots).expect("knots");
+        assert_eq!(
+            eval_raw_homogeneous(net, &ku, &kv, u, v),
+            Some(expected.clone())
+        );
+    }
+}
