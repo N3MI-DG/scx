@@ -156,7 +156,7 @@ pub fn boolean_with(
     across: MergeFaces,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    if core::ptr::eq(a, b) {
+    if one_body(a, b) {
         return same_body(a, op, cx);
     }
     // PF3407: a union that could join the sides of an operand's own crevice line is asked a
@@ -211,7 +211,7 @@ pub(crate) fn proved_with(
     inherit: [bool; 2],
     cx: &mut Cx<'_>,
 ) -> Result<(Done<NoItems>, CrossProof), BooleanError> {
-    if core::ptr::eq(a, b) {
+    if one_body(a, b) {
         let done = same_body(a, op, cx)?;
         let proof = CrossProof::new(&done.body, []);
         return Ok((done, proof));
@@ -272,10 +272,20 @@ pub fn manifold(body: &Brep) -> Result<(), BooleanError> {
     }
 }
 
+/// Whether `b` is `a` as a Boolean reads it: the same `&Brep`, or a body of the same
+/// resolution whose every face is one face with a face of `a`
+/// ([`congruent`](crate::twin_faces::congruent): a copy of `a` moved over itself, row
+/// PF4180).
+fn one_body(a: &Brep, b: &Brep) -> bool {
+    core::ptr::eq(a, b)
+        || (a.resolution() == b.resolution() && crate::twin_faces::congruent(Operands { a, b }))
+}
+
 /// `a` combined with itself: the closed form, with no stage run (75 §7, BO20). A union or an
 /// intersection of a body with itself is the body (ids kept, `changes` empty), and the
-/// difference is the empty body, every entity of `a` removed. Only the same `&Brep` counts:
-/// a copy is another operand and goes through the pipeline.
+/// difference is the empty body, every entity of `a` removed. The same `&Brep` counts, and
+/// so does a body [`one_body`] finds is `a` (row PF4180): its entities all go, `a`'s stay.
+/// Any other copy is another operand and goes through the pipeline.
 fn same_body(a: &Brep, op: BooleanOp, cx: &Cx<'_>) -> Result<Done<NoItems>, BooleanError> {
     if a.resolution() != cx.doc.resolution() {
         return Err(BooleanError::Refused(BooleanRefusal::OtherDocument {
