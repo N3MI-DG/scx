@@ -2677,8 +2677,11 @@ fn extrusion_ruling(curve: &Curve, s: &Procedural, over: Extent1d) -> Option<Cur
 /// The [`AngleLine2`] along `axis`, at `other` across it, of a circle or an ellipse over
 /// `over` that is a copy of a conic generator whose point at the angle `phi` is `at(phi)`,
 /// its turn parameter in `range`: the conic is read back from its points at the angles `0`,
-/// `pi / 2` and `pi`, and a curve point's angle on it gives the turn parameter. Of the
-/// angle's turns the one whose parameter at the interval's middle is nearest the range is
+/// `pi / 2` and `pi`, and a curve point's angle on it gives the turn parameter. A circle's
+/// or an ellipse's points are read carried by the offset of the conic's centre from the
+/// curve's: one map for the whole curve, so pieces of it split at a vertex end at one uv
+/// there, as the pin's pieces of one trim curve do (PF4544); a circle's image then stands
+/// off it by at most the centres' offset plus the radii's difference. Of the angle's turns the one whose parameter at the interval's middle is nearest the range is
 /// kept; `None` where the conic is degenerate or the curve's ends fall outside the range.
 fn conic_copy(
     curve: &Curve,
@@ -2707,7 +2710,14 @@ fn conic_copy(
         let (da, db) = (d.dot(a), d.dot(b));
         fmath::atan2((aa * db - ab * da) / det, (bb * da - ab * db) / det)
     };
-    let (th0, thq) = (angle(curve.point(t0)), angle(curve.point(tq)));
+    // A curve with no centre is read where its points stand.
+    let shift = match curve {
+        Curve::Circle(c) => origin - c.frame().origin(),
+        Curve::Ellipse(e) => origin - e.frame().origin(),
+        _ => Vec3::ZERO,
+    };
+    let read = |t: f64| angle(curve.point(t) + shift);
+    let (th0, thq) = (read(t0), read(tq));
     let d = (thq - th0 + PI).rem_euclid(TAU) - PI;
     let sense = if d >= 0.0 {
         Sense::Forward
@@ -4494,6 +4504,25 @@ mod tests {
                 let pc = exact(&c, &s, span(0.0, TAU), 5.0);
                 assert!(matches!(pc, Curve2::AngleLine(_)), "{pc:?}");
             }
+        }
+    }
+
+    #[test]
+    fn pieces_of_one_circle_off_a_rim_meet_in_uv_read_about_its_centre() {
+        // PF4544: a unit circle about z standing `3e-6` off a unit rim, split at `t = 2`:
+        // the two pieces' rim pcurves meet there, and each stands within the offset.
+        let at = |phi: f64| Point3::new(fmath::cos(phi), fmath::sin(phi), 0.0);
+        let f = Frame::new(Point3::new(0.0, 3e-6, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let c = Curve::Circle(Circle::new(f, mm(1.0), Sense::Forward).unwrap());
+        let range = span(0.0, TAU);
+        let piece = |over: Extent1d| conic_copy(&c, over, range, at, AngleAxis::V, 0.0).unwrap();
+        let (a, b) = (piece(span(0.5, 2.0)), piece(span(2.0, 3.5)));
+        let gap = (a.point(2.0) - b.point(2.0)).length();
+        assert!(gap <= 1e-12, "{gap}");
+        for (pc, t) in [(&a, 0.5), (&a, 2.0), (&b, 3.5)] {
+            let q = pc.point(t);
+            let off = (at(TURN.angle(q.y)) - c.point(t)).length();
+            assert!(off <= 3.1e-6, "{t}: {off}");
         }
     }
 
