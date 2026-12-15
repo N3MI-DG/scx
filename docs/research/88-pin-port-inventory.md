@@ -123151,6 +123151,47 @@ Check lines: retries: none. slow-downs: none (one leaves read with seams per uns
 closed multi-link chain; under `varies` a closed-form link is traced as the pin does; at a smooth
 joint one section read on the run-on spine where the own spine holds none). sampled: none. pin-shape: none. solidcore bugs:
 `closed-chamfer-varying-wedge-undersized` (old pin).
+## PF4315 slice 1 as built (12-15, area-setback-ray-3): the step proof takes an arc wall
+
+The fillet case 3662-round-mirror-set-r0-5#2 refuses `Unrolled { Leaves chain 1 (e11), NotMirror { vertex 123 } }`.
+The pin builds it: 98 faces, 245 edges, 149 vertices, volume 47069.155628382876, check clean, the same in its mitre,
+MitreFirst and Auto arms. Probing past that refusal, the routed pass also refused at vertex 16 (the end PF3985
+built on a test body): the step face's wall there, e20, is an arc of the plate's 562 mm cylinder, not a line.
+`free_cap::step` took line walls only, so the cap's proof refused it. The pin's `find_step_wall_crossing` takes
+the wall's curve whatever its kind.
+
+Ported:
+- `free_cap::arc_wall`: a wall that is a circle in the cap's plane whose other face is a cylinder about the circle's
+  axis, of its radius, so that face meets the plane in that circle only. The circle meets the triangle's sides
+  from the vertex at the vertex only and its side between the feet once, strictly between the feet (closed-form
+  roots). The crossing lies on the wall's arc. The arc's piece from the vertex to the crossing is under a quarter
+  turn and bulges toward the cliff's foot.
+- `free_cap::proved` with an arc wall: the step face and the wall's other face are proved by their edges, the
+  wall's circle aside (`ArcWall::holds`). Within the triangle the step face is then bounded by the arc alone, so
+  it lies on its side of the arc and covers the part on the step's side and the arc's lens. The wall's other face
+  meets the plane only in the arc. Every other face is clear of both parts, by the closed-form tests or by its
+  edges with the wall's circle aside (the cap's end face beyond the vertex shares that circle, e21).
+  `Triangle::edges_off_but`, `covered_by_but` and `clear_of_face_but` take the skip.
+- Insertion was already general: `Insert::step_wall` meets the rib with the wall by `Curve::meetings`.
+
+Test: `crates/scx-blend/tests/cliff_and_same_end.rs`, `the_round_ends_on_the_cliffs_end_face_under_an_arc`. The
+PF3985 body with the plate's bottom a cylinder through the block's lower edge, slope 0.054 and radius 562 (the
+case's roof) or 0.2 and 50, r 0.5 and 1, each mirrored. The volume is the body's less `8 r^2 (1 - pi/4)` to
+1e-9; the result passes the whole check and the contract, with 15 faces, 35 edges and 22 vertices. It fails on
+main (refused).
+
+Not in this slice (row PF4356): with vertex 16 built, the routed pass returns `Overflow::End { chain 1, v9,
+face 4, met e13 }`: the section stands past the 0.27 mm step riser. That goes to the crease trim, which mirrors
+turns only and refuses the twelve cylinder x torus turns (v123 and the others) as NotMirror. The pin builds
+those turns in its session (`calc_nx2_vert_fillet_x_fillet`) and then trims (`trim_at_creases`). The end chain
+[4, 31] at v9 (two flush end faces whose shared edge does not cross the round) also needs the one-plane cut that
+PF4356 brings.
+
+Cost: the arc branch runs only where the step face's wall is no line, which was refused before. Caps that built
+before do no added work beyond the line test they already ran. The case's corpus line is unchanged
+(it refuses before v16 is reached).
+
+retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
 
 ## PF4324 as built (12-15, area-ph2-tess-3-1): a thinned sampled wall is capped and named, never refused
 
