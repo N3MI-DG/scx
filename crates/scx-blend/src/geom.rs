@@ -2186,9 +2186,24 @@ fn ready(
                 }
                 true
             }
-            // a run-out end no end face cuts, capped at the vertex (row PT6)
+            // a run-out end no end face cuts, capped at the vertex (row PT6); one whose rail
+            // misses its side edge on the end face, that edge nearest the rail at the vertex,
+            // capped there as at a smooth vertex (row PF4311)
             Some(CornerKind::End(EndKind::RunsOut)) => {
-                crate::corner::runout_cap(body, plan, v, e).is_some()
+                if crate::corner::runout_cap(body, plan, v, e).is_some() {
+                    true
+                } else if let Some(cap) = crate::corner::missed_side_cap(body, plan, v, e) {
+                    let at_v = tv.get(end).copied();
+                    if let Surface::Plane(p) = &cap.plane
+                        && cap.spokes.iter().any(|s| Some(s.t) != at_v)
+                    {
+                        *plane = Some((cap.spokes[0].face, cap.spokes.map(|s| s.t)));
+                        *sq = Some(*p.frame());
+                    }
+                    true
+                } else {
+                    false
+                }
             }
             // an open end (#24959): the rails stop at the vertex's section, on the free edges
             Some(CornerKind::End(EndKind::Open)) => true,
@@ -2315,8 +2330,11 @@ fn ready(
     let mut turned = [None, None];
     let mut owed: [[Option<Owed>; 2]; 2] = [[None; 2]; 2];
     for (end, (v, kind)) in [verts.0, verts.1].into_iter().zip(kinds).enumerate() {
+        // (an end capped at the vertex is cut by its cap, not by an end face: row PT6's has
+        // none, row PF4311's rail misses its side edge on one)
         if kind != Some(CornerKind::End(EndKind::RunsOut))
             || seams.get(end).is_some_and(Option::is_some)
+            || capped.get(end).copied().unwrap_or(false)
         {
             continue;
         }
@@ -7016,6 +7034,17 @@ impl Ctx<'_> {
         // row PF4301), the faces built from the run are Decided as its mark records
         let owed = match self.run.exits().and_then(Owed::site).map(Site::basis) {
             Some(exits) => Some(owed.map_or(exits, |b| exits.join(b))),
+            None => owed,
+        };
+        // where it read a span past the edge's end as holding no exit, that end station not
+        // proved (the decision site ExitPastEnd, row PF4311), likewise
+        let owed = match self
+            .run
+            .exit_past_end()
+            .and_then(Owed::site)
+            .map(Site::basis)
+        {
+            Some(past) => Some(owed.map_or(past, |b| past.join(b))),
             None => owed,
         };
         // over closing pieces (research 80 `BL52d`) the net and rails are certified forward

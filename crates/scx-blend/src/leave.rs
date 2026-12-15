@@ -1155,6 +1155,23 @@ impl<'l> Leaver<'_, 'l> {
         } else {
             (s_out, s_in)
         };
+        // row PF4311: the Sample arm reads an iso line's crossing the proved boxes leave
+        // undecided over the widest window at the rail's `f64` feet over the trace's own
+        // bracket, as the pin's rail classification reads it ([`sampled`])
+        let mut window = [sa.t(), sb.t()];
+        if crossing.is_empty()
+            && let Some(lic) = self.licence
+        {
+            let [lo, hi] = [t_in.min(t_out), t_in.max(t_out)];
+            for (i, &(_, form)) in forms.iter().enumerate() {
+                if matches!(form, Gauge::Iso { .. })
+                    && self.crosses_sampled(lic, form, [lo, hi], budget)?
+                {
+                    crossing.push(i);
+                    window = [lo, hi];
+                }
+            }
+        }
         for i in crossing {
             let Some(&(k, form)) = forms.get(i) else {
                 continue;
@@ -1162,7 +1179,7 @@ impl<'l> Leaver<'_, 'l> {
             let Some(c) = candidates.get(k) else { continue };
             // the Sample arm narrows the proved bracket at the rail's `f64` feet ([`sampled`])
             let root = if let Some(lic) = self.licence {
-                self.root_sampled(lic, c, form, [sa.t(), sb.t()], budget)?
+                self.root_sampled(lic, c, form, window, budget)?
             } else {
                 self.root(c, form, sa, sb, budget)?
             };

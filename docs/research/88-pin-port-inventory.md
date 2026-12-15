@@ -128632,6 +128632,134 @@ sampled: none (a refusal name claims no proof). retries: none. slow-downs: the r
 moves (+4.3M on the block record). solidcore bugs: `hollow-cube-half-wall-offset-builds`. pin-shape: none. forgone: the exact
 `Collapses { short }` overshoot on the renamed refusals (`needs - deepest` still gives it, to the search's
 resolution).
+
+## PF4311 as built (12-15, area-f21-trace-3): F21 on the pin-sized F20 builds under Sample
+
+hell.sc's F21 (the 6.1 mm round of F20's inner rim, edges 130, 132 and 134 on the new F20)
+refused under Sample after PF4306 made F20 the pin's size. It now builds the pin's body.
+
+**Causes and what was built.**
+- plan (`stall_capped`): a stalled end is settled where every rail that left toward it left
+  across an edge at the vertex, onto a face holding the vertex, on the End's cap: on or before
+  the square plane and not before the held cap's plane (`within_cap`, 12-06 ruling: the upper
+  bound). E134's ends leave on the square plane; E130's at V92 leaves 0.0245 mm before it, on
+  the held plane, and still settles. A leave further back along the round settles nothing.
+  The held normal is read by `corner::held_out`; a read whose foot was refused settles nothing
+  (no retry added).
+- trace: the decision site `ExitPastEnd` (Owed 237). Past the edge's end, a span whose end
+  station is not proved (a limit point of the sections, E132 toward t 18.6452) is read as holding
+  no exit; Prove refuses as before. The mark joins the run's faces' records; on F21 it sits
+  under the rails' `SampledTrace` (the lesser kind, which `decided` names).
+- leave: where the proved boxes leave an iso line's crossing undecided over the widest window,
+  the Sample arm reads it at the rail's f64 feet over the trace's bracket (E130 across the
+  chamfer seam E139), owing `LeaveCross`.
+- corner (`cap_by`): a rail whose trace runs out (`TraceEnd::RunsOut`) with its end on the cap's
+  plane ends there. At V88 the F54 rail runs out at its limit point 3.6e-9 off the held plane,
+  so no span brackets a sign change; the pin's End finds the rail's end on its plane
+  (`create_end_cap_patch`).
+- corner (`missed_side_cap`): the round of 134 runs out at V89 and V95, its rail on F47 missing
+  the side edge there (128, 136), which leaves the vertex away from it. This is the pin's
+  `cap_end_whose_rail_misses_side_edge` branch for Q at the vertex: it caps the end on
+  `end_cap_surface`, the smooth End's held plane through the vertex, both rails ending on it.
+  scx ports it onto `corner::smooth_cap`:
+  - the conditions: one rail ran out at the end and the other left its face (the pin's
+    `!both_miss`); the run-out rail crosses nothing on the end face (`runout::crossing` reads
+    `NoCrossing`); the side edge is nearest the rail at the vertex (64 samples, then a 60-step
+    golden section, as the pin does), not touching it, and of the round's convexity; no closing
+    face;
+  - not an End of mixed convexity: both rails' side edges on the end face bend as the round
+    does. Where one does not, the pin types the other rail's end `RailXExtendedEdgeuse`
+    (`fillet_corner::topology`, the `mixed && same` arm), seeks it on the end face continued
+    (`calc_rail_int_end_surface`) and fails there (`RailMissesEndSurface`), so the miss branch
+    is never reached; `end_passing_over_end_face` then refuses. Traced on an instrumented copy
+    of the pin (12-15): the cubic end bar at dx -10 bow 3 and dx 10 bow -3 never reaches
+    `cap_end_whose_rail_misses_side_edge`, while F21's two ends reach it (`first` Ok(None))
+    and are capped;
+  - the pin's order: the cap is the last resort, taken only where the refusal past the side
+    edge's far end finds nothing (end.rs, `matches!(first, Ok(None))`): `runout::past_side_fit`
+    (the pin's `radius_reaching_side_edge_end`) is asked last, and a fit or a failure leaves
+    the end to `missed_end`'s refusal. This keeps the refusals of
+    `run_out::a_rail_past_a_cubic_end_face_s_edge_ends_on_its_continuation`,
+    `a_round_ending_on_a_ridge_names_the_largest_ball_along_its_end_faces_crossing`,
+    `a_round_passing_over_the_face_it_ends_on_is_refused_naming_the_radius_that_fits` and
+    `sc_size::a_round_passing_over_the_face_it_ends_on_names_the_radius_that_fits`;
+  - the wiring: `geom` caps the end with it and skips the end-face run-out for it; `insert`
+    pushes it with PT6's run-out caps.
+
+  The pin's cap at V89 is the triangle (V89, the F47 rail end, the F55 rail end on E138); scx's
+  is the same.
+
+**Result.** 46 -> 53 faces, +16 edges, +9 vertices, as the pin. Four triangular plane caps.
+Full, read under Sample, is clean: nothing listed, nothing undecided. Removed 22.464568258
+against the pin's 22.464765858, 1.98e-4 short (9e-6 relative). The new faces' areas agree with
+the pin's to 3e-5.
+
+Independent check that scx's side is the right one:
+- scx's three rounds are rolling-ball surfaces to 8.6e-8 mm. At 630 points on each round, the
+  ball centre found from the point and its normal lies at 6.1 mm from F47 and from its chamfer
+  face to that residual. Over the rounds' ~250 mm² that bounds scx's volume error by about
+  2e-5 mm³.
+- scx's volume integral is stable to 1e-6 (22.464568258 at relative accuracy 1e-9, 1e-11 and
+  1e-12, stated errors under 7e-6).
+- The pin's mirror rounds (faces 43/44) differ from each other by 1.1e-5 mm²; scx's differ by
+  2e-11. A pin round offset by about 8e-7 mm accounts for both its area deviations (1e-5 to
+  2e-5 on 110 mm²) and the 2e-4 mm³.
+
+So the gap is the pin's surface fit. The pin's F20 volume matches scx's to 1.2e-12, so its
+integrator is not the cause. The test checks scx's value to 1e-6 and the pin's to 2.5e-4.
+
+**Prove** still refuses, first at E134's knot line (`rail_joint`, KnotLine at t 14.8233,
+row PF4461, tier L).
+
+**Cost** (instructions:u, one pinned core, op only: F20 built, then F21 under Sample, minus F20
+alone; best of 3, 3 runs each within 0.01%): scx 6.78G, pin 4.31G (1.57x). The perf atom core
+counted nothing on the pinned core. The plan traces E132's chain 4 times (~97 spans each); at
+1.57x this is left as it is.
+
+**Tests.**
+- `hell_rim_chamfer::f21_rounds_the_chamfers_inner_rim_on_the_new_f20` (un-ignored): Prove
+  refuses; Sample builds the pin's counts and caps, with scx's removal to 1e-6 and the pin's to
+  2.5e-4; Full clean under Sample; the rails marked sampled.
+- `hell_rim_chamfer::f21_under_prove_builds_the_sample_body`: ignored for PF4461.
+- `plan::tests::a_leave_before_the_cap_does_not_settle_the_stall`.
+
+Removed on purpose; each read geometry of the old, undersized F20 that the pin-sized one no
+longer has:
+- `f21_rounds_the_chamfers_inner_rim_with_creases`: the creases of 128 with 130/132 lie on both
+  rounds (PF3781).
+- `f21_under_sample_meets_the_rail_as_the_pin_seeds_it`: those creases record `StepRailMeet`
+  (PF3833).
+- `join_gap::tests::a_side_edge_tangent_at_its_vertex_but_opening_along_it_does_not_join`:
+  the old rib at V89, tangent at its vertex but opening along it, does not join (PF3165). The
+  new F20's ribs at V89 are creases (E138 is not tangent there).
+
+- retries: none.
+- slow-downs: `missed_side_cap` reads 65 side-edge samples against the run's span ends, plus
+  two golden sections, once per run-out end on an end face whose rail ran out. This was not
+  measured apart; it is inside the 6.78G.
+- sampled: `ExitPastEnd` (Sample arm: no exit in the unproved span past the end; Prove arm:
+  refuses) and `LeaveCross` (the iso leave's f64 feet; Prove arm: the proved boxes).
+- pin-shape: none.
+- solidcore bugs: none.
+
+**Fix round (12-15, area-f21-trace-5): a capped stall the pin's fit names is refused.** Branch
+CI failed `t_fillets::a_sampled_trace_that_stalls_is_refused_by_the_pins_past_side_fit`:
+`pt-2ed1184276428415` under Sample landed `unsupported geom_run_out` where the pin refuses it
+too large before any run is traced (`fit_of_end_past_side_edges`, asked from
+`refuse_irregular_balls` before the corners are built). Its trace stalls past the End's plane,
+`stall_capped` settled the stall, and the End then failed in geom, so the stall never reached
+the decision site `StallFit` that names it by that fit (row PF3955). The pin sizes the End
+before it caps anything, so `plan::stall_named_too_large` now asks the same fit
+(`insert::ends_past_side_before_trace`, the StallFit arm's own read, now taking a budget and
+stop instead of the call's context) before a stall is settled by its cap: where it names a
+size the stall stands and StallFit names it, as on main. The test is unchanged; it passes. F21's
+capped stalls name no fit and still build. The pin-tests count line of
+`pt-2ed1184276428415` (default proofs) is main's again, `trace_stalled`; the earlier bless to
+`geom_run_out` is undone. Tests run: that difftest, scx-blend `run_out::`,
+`sc_size::`, `hell_rim_chamfer::`, `stepped_chamfers::`, the plan unit test.
+- slow-downs: the fit is read once per stall `stall_capped` would settle (F21's ends at E134 and
+  E130); not measured apart.
+- retries, sampled, pin-shape, solidcore bugs: as above, none added.
 ## PF4523 slice 1 as built (12-15, area-pt-gap-1): the T-4956 round ends on the ball (pt-341ca86fce90dddb)
 
 **Case.** This is the pin test `a_round_ending_where_a_ball_runs_on_smoothly_past_its_side_edge_ends_on_the_ball` (T-4956, #25596). An R5 round on a housing flange's top outline ends where three faces meet: the flange's concave round, the R20 corner ball, and the short side's round. scx refused it with `trace_undecided`. The pin builds it with V 1743393.108202. These pin steps were missing:

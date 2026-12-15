@@ -4321,11 +4321,12 @@ fn blend_turned(
             let Some((edge, fits)) = radius_fit(&cause) else {
                 return Err(InsertError::Geom { chain, cause });
             };
-            let named = match chamfer_distance_per_radius(body, asks, edge, cx) {
-                Ok(Some(per)) => fits * per,
-                Ok(None) => fits,
-                Err(stopped) => return Err(stopped),
-            };
+            let named =
+                match chamfer_distance_per_radius(body, asks, edge, &mut cx.budget(), cx.stop) {
+                    Ok(Some(per)) => fits * per,
+                    Ok(None) => fits,
+                    Err(stopped) => return Err(stopped),
+                };
             Err(InsertError::Geom {
                 chain,
                 cause: with_fit(cause, named),
@@ -4355,7 +4356,15 @@ fn blend_turned(
                     },
             }),
         ) => Err(
-            match ends_past_side_fit(body, asks.get(ask), edge, offset, fits, cx) {
+            match ends_past_side_fit(
+                body,
+                asks.get(ask),
+                edge,
+                offset,
+                fits,
+                &mut cx.budget(),
+                cx.stop,
+            ) {
                 Ok(Some(refused)) => refused,
                 Ok(None) => e,
                 Err(stopped) => stopped,
@@ -4397,24 +4406,25 @@ fn blend_turned(
 /// [`ends_past_side_fit`] for the asked ball itself (row PF3955): the ball of ask `ask`'s size
 /// at `edge` (a round's radius, an equal chamfer's distance over its distance per radius),
 /// refused too large where an End's rail runs past its side edge at a smaller one.
-fn ends_past_side_before_trace(
+pub(crate) fn ends_past_side_before_trace(
     body: &Brep,
     asks: &[BlendAsk],
     ask: usize,
     edge: EdgeId,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<InsertError>, InsertError> {
     let radius = match asks.get(ask).map(|a| &a.size) {
         Some(crate::Size::Radius(r)) => r.mm(),
         Some(crate::Size::Chamfer(crate::Chamfer::Equal(d))) => {
-            match chamfer_distance_per_radius(body, asks, edge, cx)? {
+            match chamfer_distance_per_radius(body, asks, edge, budget, stop)? {
                 Some(per) if per > 0.0 => d.mm() / per,
                 _ => return Ok(None),
             }
         }
         _ => return Ok(None),
     };
-    ends_past_side_fit(body, asks.get(ask), edge, radius, radius, cx)
+    ends_past_side_fit(body, asks.get(ask), edge, radius, radius, budget, stop)
 }
 
 mod sampled {
@@ -4476,7 +4486,14 @@ mod sampled {
         cx: &Cx<'_>,
     ) -> Result<Unproved<InsertError>, Infallible> {
         Ok(lic.unproved(
-            match super::ends_past_side_before_trace(body, asks, ask, edge, cx) {
+            match super::ends_past_side_before_trace(
+                body,
+                asks,
+                ask,
+                edge,
+                &mut cx.budget(),
+                cx.stop,
+            ) {
                 Ok(Some(named)) => named,
                 Ok(None) => refused,
                 Err(stopped) => stopped,
@@ -4520,7 +4537,8 @@ fn chamfer_distance_per_radius(
     body: &Brep,
     asks: &[BlendAsk],
     edge: EdgeId,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<f64>, InsertError> {
     let Some(ask) = asks.iter().find(|a| a.edges.contains(&edge)) else {
         return Ok(None);
@@ -4528,8 +4546,7 @@ fn chamfer_distance_per_radius(
     let crate::Size::Chamfer(crate::Chamfer::Equal(d)) = ask.size else {
         return Ok(None);
     };
-    let mut budget = cx.budget();
-    let Some((ball, m)) = edge_ball(body, edge, d.mm(), &mut budget, cx.stop)? else {
+    let Some((ball, m)) = edge_ball(body, edge, d.mm(), budget, stop)? else {
         return Ok(None);
     };
     let Some(wedge) = m.wedge else {
@@ -4560,7 +4577,8 @@ fn ends_past_side_fit(
     refused_on: EdgeId,
     offset: f64,
     fits: f64,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<InsertError>, InsertError> {
     let Some(ask) = ask else {
         return Ok(None);
@@ -4572,13 +4590,12 @@ fn ends_past_side_fit(
     if !(offset > 0.0 && fits > 0.0) {
         return Ok(None);
     }
-    let mut budget = cx.budget();
     let mut least: Option<(f64, EdgeId)> = None;
     for &e in &ask.edges {
         let Some(edge) = body.edge(e) else {
             continue;
         };
-        let Some((ball, _)) = edge_ball(body, e, scale, &mut budget, cx.stop)? else {
+        let Some((ball, _)) = edge_ball(body, e, scale, budget, stop)? else {
             continue;
         };
         let tol = crate::chain::accuracy(body, edge);
@@ -4592,8 +4609,8 @@ fn ends_past_side_fit(
                 ball.sides,
                 offset,
                 tol,
-                &mut budget,
-                cx.stop,
+                budget,
+                stop,
             );
             let fit = match found {
                 Ok(fit) => fit,
@@ -9876,8 +9893,12 @@ fn once_routed(
                 return Err(refused);
             }
             // a run-out end no end face cuts, capped at the vertex (row PT6)
+            // row PF4311: or one whose rail misses its side edge on its end face, that edge
+            // nearest the rail at the vertex, capped there as at a smooth vertex
             (CornerRoute::Built(CornerEvent::End(EndKind::RunsOut)), [e]) => {
-                if let Some(cap) = corner::runout_cap(body, plan, *v, *e) {
+                if let Some(cap) = corner::runout_cap(body, plan, *v, *e)
+                    .or_else(|| corner::missed_side_cap(body, plan, *v, *e))
+                {
                     budget.charge(1)?;
                     caps.push(cap);
                 }

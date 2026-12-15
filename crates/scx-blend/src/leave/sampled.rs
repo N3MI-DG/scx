@@ -169,6 +169,36 @@ impl Leaver<'_, '_> {
         g.is_finite().then_some(g)
     }
 
+    /// Row PF4311: whether `gauge` changes sign between the rail's `f64` feet at `ta` and
+    /// `tb` (each read nonzero), where the proved boxes leave its sign undecided over the
+    /// widest window: the pin's rail classification reads the crossing so
+    /// (`curve_on_classify_cached`), and F21's round of 130 leaves the chamfer F53 over its
+    /// smooth seam with the next chamfer where the station's proved box is wider than the
+    /// window (its `u` within 3.2e-4 about a crossing the trace bracketed to 4.5e-6).
+    pub(super) fn crosses_sampled(
+        &self,
+        licence: &Licence<'_>,
+        gauge: Gauge<'_>,
+        [ta, tb]: [f64; 2],
+        budget: &mut Budget,
+    ) -> Result<bool, TraceError> {
+        let Some(a) = soft(self.feet(licence, ta, budget))? else {
+            return Ok(false);
+        };
+        let Some(b) = soft(self.feet(licence, tb, budget))? else {
+            return Ok(false);
+        };
+        Ok(
+            match (
+                self.value_sampled(licence, gauge, &a),
+                self.value_sampled(licence, gauge, &b),
+            ) {
+                (Some(ga), Some(gb)) => ga != 0.0 && gb != 0.0 && (ga > 0.0) != (gb > 0.0),
+                _ => false,
+            },
+        )
+    }
+
     /// The crossing of `g` between the feet `a` and `b`, whose signs differ: regula falsi
     /// with the Illinois step (a bisection where the window did not halve over the last
     /// step), to a few ulps of `t` or a foot where `g` is zero. Its point is the foot at the
