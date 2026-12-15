@@ -1046,6 +1046,50 @@ fn rig_26766_shell_corner_ball_reads_measured_trims() {
     assert!(found.undecided.is_empty(), "{:?}", found.undecided);
 }
 
+/// Row PF3905 (the `NodeRunSampled` site's twin): the cabin block shelled 5 mm (call 2),
+/// whose two rear rounds' offsets meet the R217 cylinder's at a weak saddle. The vertices
+/// at that junction end node runs that certify only far past the ratio limit (reach about
+/// 3.2e-2 against 1e-2). Under Prove the shell is refused; under Defer each such vertex is
+/// built and takes the measured gap of its edges' ends as its accuracy, the bound stated as
+/// `NodeRunSampled`, well within the limit.
+#[test]
+fn rig_26766_cabin_node_run_vertices_take_their_end_gap_under_defer_only() {
+    use scx_brep::op::Proofs;
+    use scx_num::Owed;
+    let path = crate::pin_cases::kernel_cases()
+        .join("shell/26766-shell-cabin-block-with-two-rear-rounds-5-mm-wall.json");
+    let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let recs = records(path.parent().unwrap(), &case);
+    let doc = Document::default();
+    // calls 0 and 1 copy and tag the recorded block; the shell takes it as is
+    let block = case["calls"][0]["inputs"][0].as_str().unwrap();
+    let opened = scx_rig::record::open(&tree(&recs[block]).unwrap(), &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|l| panic!("{block} opens: {}", l.why()));
+    let shell = &case["calls"][2];
+    let params = tree(&shell["params"]).unwrap();
+    let run = |proofs| {
+        let settings = Settings::new().with_budget(BUDGET).with_proofs(proofs);
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ins = [Operand::opened(&opened.body, &opened.index)];
+        guarded(|| scx_rig::ops::run_all("shell", &params, &ins, &mut cx).map(|r| r.bodies))
+    };
+    assert!(run(Proofs::Prove).is_err(), "Prove refuses the node runs");
+    let made = run(Proofs::Defer).unwrap_or_else(|l| panic!("Defer builds: {}", land_text(&l)));
+    let [body] = made.as_slice() else {
+        panic!("one body, got {}", made.len());
+    };
+    let stated: Vec<f64> = body
+        .vertices()
+        .filter_map(|v| v.accuracy())
+        .filter(|r| r.basis.deferred() == Some(Owed::NodeRunSampled))
+        .map(|r| r.acc.length().mm())
+        .collect();
+    assert_eq!(stated.len(), 2, "{stated:?}");
+    assert!(stated.iter().all(|&a| 0.0 < a && a < 1e-3), "{stated:?}");
+}
+
 /// SD47: 1207's round of the bar's top edge after the boss arc round (recorded `b17`). Its
 /// band and corner cuts leave 2,348 asks of the boss cylinder (F0) against the round (F9),
 /// most over parts of the faces far apart; each ask paid the intersector's setup, and the

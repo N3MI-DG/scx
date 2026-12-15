@@ -124695,6 +124695,35 @@ Sampled: none. Solidcore bugs: none. Pin-shape: none.
 - Tests: `sc_smlib_blend::a_round_beside_a_boss_1_mm_clear_of_the_rim_is_cut_by_the_disc_wall` (was the ignored `..._is_too_large`, restated to the pin's current answer); `boss_past_disc_rim::a_boss_foot_blend_past_a_round_disc_rim_is_cut_by_the_disc_wall` (new, the pin test's disc half); `boss_past_disc_rim::a_boss_foot_blend_past_a_rounded_plate_corner_is_cut_by_its_walls` (new, ignored, PF4410); `crease::tests::continued_walls_read_outer_cylinders_and_bores` (the pin's `continued_wall_classifies_planes_outer_cylinders_and_bores`). Not portable: the pin test's `all_on = false` pass (thread fix switches); `corner_reach_factor_scales_acute_unblended_side_edges_by_cot_angle` (its `seam_pieces::within_corner_reach`, #30374, is unported in scx; left unmapped). No test removed.
 - retries: none. slow-downs: none against main (the case was refused; the new work is one Boolean per cylinder wall on cases refused before). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
+## PF4388 slice 1 as built (12-15, area-stadium-rim-1): one meetings call per rim and side in the clipped ends
+
+**What.** `rims_on`'s clipped ends (`Work::clipped`, scx-ssi `general/rims.rs`) asked
+`Curve::meetings` of a rim against the other patch's side line once for every range of the
+side and for both ends of the rim. The inputs (the rim, its range, the side, the side's
+parameter and the range asked) are often the same, and then so is the answer. Each answer is
+now kept in the run (`Work::side_meetings`, keyed by those inputs to the bit) and read again.
+The crossings (`Work::crossings`) ask against trimmed lines and other ranges, so no call of
+theirs has the same inputs as a clipped one, and they are left as they are. Answers are the
+same by construction. The instrumented stadium run gives the same stretches and kinds before
+and after.
+
+**Pin.** The pin's `find_boundary_start_points_under` intersects each boundary iso curve once
+per surface pair. There is no repeated call to share.
+
+**Costs.** instructions:u, op only, best of 3, one pinned core, main `280f61ad88` (G = 1e9):
+
+| case | main Prove | slice Prove | main Sample | slice Sample | pin |
+| --- | --- | --- | --- | --- | --- |
+| r 3, f0 | 34.44G | 33.81G | 13.23G | 12.60G | 3.95G |
+| r 3, fmid | 35.63G | 34.70G | 16.23G | 15.28G | 4.55G |
+| r 2.5, f0 | 54.80G | 54.17G | 16.70G | 16.07G | 4.03G |
+| r 2.5, fmid | 57.32G | 56.48G | 18.83G | 17.97G | 4.56G |
+
+Sample is now 3.2x to 4.0x the pin. Most of what is left in `rims_on` is `Curve::meetings`
+on rims that lie along the other patch's side lines. There, `Curve::proved_places` runs its
+search to `MAX_PAIRS` and gives up, and only then are the overlaps found (slice 2).
+
+- retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF4218 as built (12-06, area-pole-defect-2): a weld's circle with a ball's pole just outside it is held at the touch, as the pin holds it
 
 Two balls overlapping under the resolution, the second's axis a quarter turn round so that its
@@ -124777,3 +124806,128 @@ walls. The pin's volume is 994.3990234059142 at 0.25 and 500.6136217153527 at 0.
 agrees to 4e-15 relative (`scx-offset` `shell_lip_at_tangent`). The SolidCraft calls
 `shell-c6a4` and `shell-e0da` now build. `shell-21bd` (wall 0.5) stays refused; the pin
 refuses it too (`WallsMeetAcross`).
+## PF3905 slice 3 as built (12-06, area-shell-round-end-4): the cabin's walls build under Defer, 5 mm under Sample
+
+**Cause 3: an inner pole on a crease-station edge (E52).** After slice 2, the 5 mm wall built under
+Sample and the Full check failed `CurveShape:InnerPoles` on E52, a `CreaseStations` edge. The fit
+had two triple knots at 406.2393626 and 406.2393634, 9e-7 mm apart in space. They were two cuts of
+the meet (moved breaks of the rear round's net), each kept by `distinct_breaks` because they lie
+more than `SAME_BREAK` of the range apart in parameter. The pin's only space rule for its trace
+points is `SurfaceIntersector::collapse_pole_spans` (#30534): an interior point that bounds a span
+under `INNER_POLE_ZONE` is dropped (the span's interior end first, else its far end, never the
+curve's ends), and only where the merged span keeps its accuracy. scx mirrors it on the
+crease-station cuts (`stations::collapse_poles`). It applies to the joints of `station_meet_from`,
+where a piece whose stations all lie within the zone of its first is a pole, and to the cuts of
+`smooth_image`, where a piece is a pole when its ends and middle lie within the zone. The merged
+piece is fitted and recorded as any other: its deviation stays within the approximation
+tolerance, or the stations double. This is the pin's `span_keeps_accuracy` guard. Ledger:
+`collapse_pole_spans` is partial, with the target `scx_offset::stations::collapse_poles`.
+
+**Cause 4: a pole inside a node-side span under Sample.** `sampled::span_reading` refused a span
+where an inner sample had no normal (a singular point of the net beside the crossing node). The
+pin's `test_span_accuracy` reads only the surface points (their distances from each other and from
+the curve), so such a sample now reads that measure, as an end with no normal already did. Test:
+`an_inner_sample_with_no_normal_reads_the_surface_points` (scx-ssi `general::sampled`), a cone's
+generator through its apex on the plane holding its axis.
+
+**`Owed::NodeRunSampled` (233), bound in place.** This is the ruled 12-15 Sample arm of the node
+run's ratio limit in `replace_core`. A vertex whose node run reaches past `MAX_ACCURACY_RATIO`
+times the zone takes the measured gap of its edges' ends as its accuracy
+(`replace::sampled::node_run_end_gap`: each edge's curve as the plan builds it, at its end at the
+vertex). It does not take the ball's reach. Prove keeps `NodeRunPastLimit`, and its proved arm is
+PF4367 (L). On the cabin, the reaches are 0.023 to 0.039 and the gaps 7.4e-5 to 1.5e-4. Twin:
+`t_rig::rig_26766_cabin_node_run_vertices_take_their_end_gap_under_defer_only`.
+
+**Results** (rig, call 2). The pin builds all three walls with 25 faces, 66 edges and 44 vertices.
+- *Defer:* 3, 5 and 8 mm build, and the check warns with no fail. `rig_count.txt` records Prove
+  and is unchanged; the difftest job's Defer run lands these lines better than recorded.
+- *Sample:* 5 mm builds and the check warns. 3 and 8 mm are still refused `Uncertified` at the
+  node. Their last span into the node has no middle vertex, and its samples read the R217
+  cylinder 2.4e-4 and 1.4e-4 off, past the bar. The pin's trace never writes that span: it ends
+  open at its last good point before the junction. Ruled 12-15: that is the next slice, and the
+  Full check's tube clearance on 3 and 8 mm comes with it.
+- *Prove:* all three are refused (`Unresolved`, `NodeRunPastLimit`), as ruled.
+
+**Cost** (instructions:u, one pinned core, release; for scx, the rig run of the case less a run
+matching nothing, so the Full check and the saves are included as an upper bound; the pin is the
+op alone in a probe on the same input):
+
+| wall | scx (Defer) | pin | ratio |
+|---|---|---|---|
+| 3 mm | 2,018.7G | 41.2G | 49x |
+| 5 mm | 1,564.3G | 46.9G | 33x |
+| 8 mm | 206.2G | 28.2G | 7.3x |
+
+All three were refused before, so this is a slow-down against the pin, not against main (PF4431,
+SD439). It is
+not caused by the stations change: over the 75 crease meets of the rig's shell cases, `smooth_image`
+now moves 12,631 stations, against about 15,600 before (-19%). The pole test adds one station only
+to a piece whose ends lie within the zone. The cuts' stations are read once and reused by the
+pieces' fits at every doubling. `station_meet_from`'s pole test reads stations it already has.
+## PF4351 as built (12-15, area-overflow-2)
+
+**Case.** SolidCraft `blend_fit.rs::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits` (#12906): the top edge of a window 30 mm wide cut through a wall 3 mm thick, chamfered at 4 or 8. SolidCraft names a size in `[3, 3.01)`. Its kernel refuses the chamfer without a size (`NoRoom` at the pin), and the application's search (`kernel-solidcore`'s `chamfer_max_why`, which calls the pin's `fit_search::largest_that_fits`) builds candidates up to 3. scx named only the faces' fit 2.99 (PF3024).
+
+**Change (port of the pin's `blend::fit_search`, new at repin4).** `scx_blend::fit_search` holds the following, as the pin has them:
+- `largest_that_fits`: the grid of three significant digits, the hint and estimate lead (at least 1% under the size refused), the climb after a built estimate, geometric exploration before anything builds, then bisection, all within a budget of candidates;
+- `fit_step`, `candidate_under`, `FIT_CANDIDATES` (22), `FitSearch` and `FitRefusal`.
+
+The only change from the pin is that `blend` is `FnMut`. `FitRefusal::of` reads an `InsertError` as the application reads its kernel's errors:
+- too large, naming its fit where above 0;
+- a stop (another document, an ask with no edges, a vertex not in the body, an edge asked twice, a swept turn of no round, or an exhausted, cancelled or defect kind);
+- otherwise failed at that size.
+
+The pin's thread-local `with_estimated_sizes` becomes the option `BlendOptions::named_fit: NamedFit { Built (default), Estimated }`. Under `Estimated`, `blend_with` names the estimate unbuilt instead of running `fit_named_if_built`'s extra blend, because the search builds the sizes itself.
+
+**Result.** The search climbs from the refusal's 2.99 to 3.0, using 8 candidates, and the next grid size up, 3.001, is refused. The pin probe gives 3.0 too, using 10 candidates, because its kernel's `NoRoom` names no size.
+
+**Cost** (instructions:u; the first request at 8 plus the search; one pinned core; least of 3; op = run less the load-only run; both release; the build server):
+
+| | Op | Run | Load-only |
+|---|---|---|---|
+| scx | 86.8M | 91.60M | 4.81M |
+| The pin | 564.5M | 597.73M | 33.20M |
+
+scx is 0.15x the pin. Main had no search. `blend_with`'s default (`Built`) is unchanged, so no other case changes.
+
+- Tests:
+  - New: `sc_blend_fit::an_equal_chamfer_wider_than_its_wall_reduced_to_fit_builds_in_the_app_s_range`.
+  - New: `fit_search::tests::the_candidate_under_a_bound_is_the_search_s_size_next_below_it` (the pin's `fit_search_tests.rs`).
+  - New: `fit_search::tests::a_monotone_blend_is_searched_to_the_size_next_under_its_limit`.
+  - Not portable here: the pin's `fillet_max_each` grouping and the `chamfer_sides_max_why` scale (application wrappers).
+  - Not ported: `candidate_under`'s use in the pin's `blend_impl` (a round refusal built first at the grid size under its bound). scx refusals carry no bound, so this is row PF4423 (P). It does not change this case's answer: the case is a chamfer, and the search builds its own sizes.
+  - No test removed.
+- retries: none. The search is the caller's own, over sizes it asks; the kernel does not retry. slow-downs: none (the default path is unchanged). sampled: none. solidcore bugs: none. pin-shape: none (the thread-local is an option). forgone: none.
+
+## PF4414 as built (12-15, area-torus-ball-1): a ring torus less a ball inscribed in its tube
+
+**Case.** The torus `R = 10, r = 3` about z less a ball of radius 3 (or 3e-9 smaller) centred on the tube's
+centre circle at angles 0, 0.7 and pi. The pin (22ba5d37ce) builds all six at 1663.43145667 (the smaller ball
+1663.43145701): check-clean at 0.7 and 0, four near-pole trim findings at pi, two `CurveCusp` warnings at 0.7 and
+pi under the smaller ball. Its topology is two coincident edge rings along the meridian of contact, one per side.
+scx main (832de6c5cd) built the touching ball with the circle `RadialOrder` undecided (`Tangent`) and refused the
+smaller ball: `ThinnerThanResolution` at 0.7, `Defect(Trace)` at 0, `SectionBesidePole` at pi. Intersection and
+union of the smaller ball at 0 and pi failed too.
+
+**scx idiom over pin shape.** One edge of four fins (D5) along the meridian, not the pin's two rings:
+1. The tie on that edge is read in closed form by the torus's side of the ball (`scx-check` `radial::ball`, beside
+   PF3355's `sides`): only where the contact circle is the torus's meridian to within the contact tolerance (the
+   ball's dip into the torus, `|q - c| >= r - d`, and the circle's move off the meridian both bounded); unit tests
+   both ways, just inside and just outside the band (radius, centre, a parallel, a tilt).
+2. The smaller ball's 3e-9 wall is pinched into that edge (PF3319's `thin_at_contacts`) with `FeatureRemoved`
+   warnings: the torus's spread about the circle's axis is now bounded by its move off the sphere on the meridian
+   (`guard::meridian_move`, derivation in its doc), and a sphere/torus piece lying along a circle reads that
+   spread too. A pole is no longer read apart from the other face when the first-order step to the crossing is
+   beyond half the radius (`contact::pole_apart`: surfaces tangent at the pole to within rounding find no
+   crossing there; the ball's pole on the meridian of contact at 0 and pi).
+
+**Results.** All six cuts Full clean at the pin's volumes (the touching ball 1663.4314566668525; the smaller
+1663.4314570061445, pin 1663.4314570061597, inside the wall's own volume `2 pi r^2 3e-9`); intersection and union
+of all six Full clean. Tests: `scx-boolean ball_in_tube::a_ball_inscribed_in_a_torus_tube_cuts_it_at_its_meridian`
+(new), `...meets_it_as_the_ball` (now all six), `scx-check radial::ball` unit tests.
+
+Cost: not measured in instructions. Added work: one comparison per sphere pole within reach of a face; one
+closed-form bound per circle tangent section or sphere/torus lying circle in the guard; one closed-form reading
+per tied four-fin circle edge left undecided by sections and sides. The pin's cut takes 0.5-1.6 s per case; scx's
+six cuts with their Full checks 0.09 s together (test profile). sampled: none. solidcore bugs: none (the pin's
+near-pole findings are its check's). pin-shape: none. Ledger: no keys (no pin function ported; scx-side readings).

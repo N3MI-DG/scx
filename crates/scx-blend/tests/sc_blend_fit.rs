@@ -15,14 +15,16 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::InsertError;
-use scx_brep::Brep;
+use scx_blend::fit_search::{FIT_CANDIDATES, FitRefusal, fit_step, largest_that_fits};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, NamedFit, Size, blend_with};
+use scx_brep::{Brep, EdgeId};
 use scx_num::fmath;
 use scx_planar::{Segment, Sense};
+use scx_surface::blend::Section;
 
 use crate::sc::{
-    block, chain, chamfer, cut, edge_at, edges_at, extrude_in, extrude_xy, frame, p2, polygon,
-    rect, refused, revolve_in, round, round_chain, sound, union, vol,
+    block, chain, chamfer, cut, edge_at, edges_at, extrude_in, extrude_xy, frame, mm, p2, polygon,
+    rect, refused, revolve_in, round, round_chain, sound, union, vol, with_cx,
 };
 
 /// The size a too-large refusal names.
@@ -129,8 +131,8 @@ fn a_wall_as_high_as_the_radius_gets_the_round_tangent_to_both_faces() {
 /// `fit_search::largest_that_fits`, building candidates on a grid of three significant
 /// digits) climbs to 3. scx refuses naming the faces' fit (row PF3024, the pin's
 /// `largest_size_on_its_faces`): the wall's 3 less the fit margin, as the kernel's own
-/// estimates are named (`sc_size.rs`'s thin wall); the search over built candidates is row
-/// PF4351.
+/// estimates are named (`sc_size.rs`'s thin wall); the search over built candidates (row
+/// PF4351) is the next test's.
 #[test]
 fn an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits() {
     let wall = block([0.0; 3], [100.0, 3.0, 180.0]);
@@ -144,6 +146,41 @@ fn an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits(
     }
     let c = chamfer(&b, &edge, named).unwrap_or_else(|e| panic!("{named}: {e:?}"));
     sound("fits", &c);
+}
+
+/// The same window chamfer reduced to fit as SolidCraft reduces it (row PF4351, the pin's
+/// `fit_search::largest_that_fits` from `kernel-solidcore`'s `chamfer_max_why`): the search
+/// over built chamfers, led by the refusal's 2.99, ends on a size in SolidCraft's `[3, 3.01)`,
+/// the next size of its grid refused.
+#[test]
+fn an_equal_chamfer_wider_than_its_wall_reduced_to_fit_builds_in_the_app_s_range() {
+    let wall = block([0.0; 3], [100.0, 3.0, 180.0]);
+    let b = cut(&wall, &block([35.0, -1.0, 15.0], [30.0, 5.0, 150.0]));
+    let edge = [edge_at(&b, [50.0, 0.0, 165.0])];
+    let asked = 8.0;
+    let ask = |edges: &[EdgeId], d: f64| BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    let hint = fits(&refused(chamfer(&b, &edge, asked)));
+    let opts = BlendOptions {
+        named_fit: NamedFit::Estimated,
+        ..BlendOptions::default()
+    };
+    let search = largest_that_fits(
+        asked,
+        Some(hint),
+        FIT_CANDIDATES,
+        |d| with_cx(|cx| blend_with(&b, &[ask(&edge, d)], &opts, cx)).map(|m| m.done.body),
+        FitRefusal::of,
+    )
+    .unwrap();
+    let (d, c) = search.found.unwrap();
+    assert!((3.0..3.01).contains(&d), "{d} in {} tries", search.tried);
+    sound("reduced", &c);
+    let past = with_cx(|cx| blend_with(&b, &[ask(&edge, d + fit_step(asked))], &opts, cx));
+    assert!(past.is_err(), "{d} + a step builds");
 }
 
 /// `blend_fit.rs::blends_crossing_each_other_are_refused_naming_the_largest_that_fits`: a rib

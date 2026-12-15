@@ -1334,17 +1334,36 @@ fn replace_core(
         else {
             continue;
         };
-        if !acc.is_finite() || acc > limit {
+        if !acc.is_finite() {
             return Err(ReplaceUnsupported::NodeRunPastLimit { vertex: *v }.into());
         }
+        // Owed::NodeRunSampled (row PF3905, ruled 12-15): the pin's sampled traces carry no
+        // limit on a node run's reach, its trace ending on the junction and the vertex taking
+        // the tolerance its edges need. So under Defer and Sample a vertex whose run reaches
+        // past the ratio limit takes the measured gap of its edges' ends as its accuracy, the
+        // bound deferred; under Prove it is refused (the proved arm is row PF4367).
+        let (acc, basis) = if acc > limit {
+            let est = cx
+                .fork_bound(
+                    BoundSite::NodeRunSampled,
+                    (),
+                    |_, ()| Ok::<_, core::convert::Infallible>(None),
+                    |_, lic, ()| sampled::node_run_end_gap(lic, body, &plan, *v, *p),
+                )
+                .unwrap_or_else(|never| match never {});
+            let (gap, stamp) = cx.settle_bound(est, Some((*v).into()));
+            let Some(gap) = gap else {
+                return Err(ReplaceUnsupported::NodeRunPastLimit { vertex: *v }.into());
+            };
+            (gap, stamp.join(Basis::Measured))
+        } else {
+            (acc, Basis::Measured)
+        };
         let Some(acc) = Accuracy::new(Length::from_mm(acc)) else {
             return Err(ReplaceUnsupported::NodeRunPastLimit { vertex: *v }.into());
         };
         let rec = draft.vertex_mut(*v).ok_or_else(|| absent((*v).into()))?;
-        let mut r = Recorded {
-            acc,
-            basis: Basis::Measured,
-        };
+        let mut r = Recorded { acc, basis };
         if let Some(old) = rec.accuracy.as_deref() {
             r.acc = if old.acc > r.acc { old.acc } else { r.acc };
             r.basis = r.basis.join(old.basis);
@@ -2031,6 +2050,55 @@ pub(crate) struct Sampled {
     /// into, so the body check can read that turn as the crossing's own knee
     /// (`scx_check::knee`, row `PF4296`); a decided branch records its bound already.
     proved: Vec<(Arc<NurbsCurve<3>>, Taken)>,
+}
+
+/// The sampled arms of the replacement's bound sites (research 105, site lint L8).
+mod sampled {
+    use scx_brep::{Brep, EdgeShape, VertexId};
+    use scx_num::cert::{Licence, Unproved};
+    use scx_num::vector3d::Point3;
+
+    /// The Sample arm of `NodeRunSampled`: the accuracy of vertex `v`, placed at `p`, whose
+    /// node run's reach is past the ratio limit: the largest distance from `p` of an end at
+    /// `v` of its edges' curves as the plan builds them (the pin's trace ends on the
+    /// junction, and the vertex takes the tolerance its edges' ends need), rounded up. `None`
+    /// (refused) where no curve ends there or a gap is not finite.
+    // the fork's sampled arm is one call of this function (site lint L7), in the fork's `Result`
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn node_run_end_gap(
+        lic: &Licence<'_>,
+        body: &Brep,
+        plan: &super::Plan,
+        v: VertexId,
+        p: Point3,
+    ) -> Result<Unproved<Option<f64>>, core::convert::Infallible> {
+        let gap = (|| {
+            let mut gap: Option<f64> = None;
+            for e in body.vertex(v)?.edges() {
+                if plan.dropped.contains(&e.id()) {
+                    continue;
+                }
+                let (curve, interval) = match plan.edges.get(&e.id()) {
+                    Some((c, i)) => (c, *i),
+                    None => match e.shape() {
+                        EdgeShape::Curve { curve, interval } => (curve, *interval),
+                        EdgeShape::Collapsed => continue,
+                    },
+                };
+                for (end, t) in e.ends().into_iter().zip([interval.min(), interval.max()]) {
+                    if end == v {
+                        let d = (curve.point(t) - p).length();
+                        if !d.is_finite() {
+                            return None;
+                        }
+                        gap = Some(gap.map_or(d, |g| g.max(d)));
+                    }
+                }
+            }
+            gap.map(|g| g * (1.0 + 4.0 * f64::EPSILON))
+        })();
+        Ok(lic.unproved(gap))
+    }
 }
 
 /// A traced crossing's run beside a crossing node (row PF2491): where two surfaces are

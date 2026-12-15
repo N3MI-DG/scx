@@ -1619,7 +1619,9 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// the blend builds at it: the fit is built once, every ask at it, and where that build is
 /// refused the refusal names no size, never one not shown to build (the pin's
 /// `blend_impl`, #27797, whose `TooLarge` carries every one of those causes;
-/// [`fit_named_if_built`], rows `PF3038`, `PF3315`, `PF3343`).
+/// [`fit_named_if_built`], rows `PF3038`, `PF3315`, `PF3343`); under
+/// [`NamedFit::Estimated`](crate::NamedFit::Estimated) it names the estimate unbuilt (row
+/// `PF4351`, for [`crate::fit_search`]).
 pub fn blend_with(
     body: &Brep,
     asks: &[BlendAsk],
@@ -1643,7 +1645,10 @@ pub fn blend_with(
     };
     blend_given(body, asks, opts, cx)
         .map_err(|refused| cap_refused_as_too_large(body, asks, refused, cx))
-        .map_err(|refused| fit_named_if_built(body, asks, opts, refused, cx))
+        .map_err(|refused| match opts.named_fit {
+            crate::NamedFit::Built => fit_named_if_built(body, asks, opts, refused, cx),
+            crate::NamedFit::Estimated => refused,
+        })
 }
 
 /// A blend refused in the end as a rail off its face whose end face is not its cap (row

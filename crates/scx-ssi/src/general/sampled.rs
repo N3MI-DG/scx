@@ -1631,9 +1631,9 @@ pub(super) struct SpanReading {
 pub(super) const SPAN_POINTS: usize = SPAN_SAMPLES as usize + 2;
 
 /// [`SpanReading`] of the span's points `points` (its start, the inner samples, its end, each
-/// the curve's point and each pcurve's point) on `surfaces`. `None` where an inner sample has no
-/// normal or a reading is not a number. An end with no normal (a pole) reads the pin's measure
-/// alone there.
+/// the curve's point and each pcurve's point) on `surfaces`. `None` where a reading is not a
+/// number. A sample with no normal (a pole) reads the pin's measure alone there (row PF3905:
+/// inner samples too, as the pin's test reads no normal).
 pub(super) fn span_reading(
     points: &[(Point3, [Point2; 2]); SPAN_POINTS],
     surfaces: [&Surface; 2],
@@ -1641,20 +1641,17 @@ pub(super) fn span_reading(
     // each quantity (`on` from each surface, then `dist`) at each point
     let mut q = [[0.0_f64; SPAN_POINTS]; 3];
     for (i, &(p, uv)) in points.iter().enumerate() {
-        let end = i == 0 || i == SPAN_POINTS - 1;
-        let read = match parts(p, uv, surfaces) {
-            Some(r) => r,
-            // a pole at an end: the surface points alone (the pin's measure)
-            None if end => {
-                let [sa, sb] = [surfaces[0].point(uv[0]), surfaces[1].point(uv[1])];
-                Parts {
-                    at: [sa, sb],
-                    on: [sa.distance(p), sb.distance(p)],
-                    delta: None,
-                }
+        // no normal (a pole, or a singular point of a net beside a crossing node): the
+        // surface points alone, the pin's measure (`test_span_accuracy` reads only the
+        // surface points' distances from each other and from the curve; row PF3905)
+        let read = parts(p, uv, surfaces).unwrap_or_else(|| {
+            let [sa, sb] = [surfaces[0].point(uv[0]), surfaces[1].point(uv[1])];
+            Parts {
+                at: [sa, sb],
+                on: [sa.distance(p), sb.distance(p)],
+                delta: None,
             }
-            None => return None,
-        };
+        });
         let Parts { at, on, delta } = read;
         let [sa, sb] = at;
         let [oa, ob] = on;
@@ -1750,6 +1747,45 @@ mod tests {
         // on the crossing: nothing to record
         let r = read(&|_| 0.0);
         assert!(r.bound.1 <= slack && r.dist <= slack);
+    }
+
+    /// Row PF3905: an inner sample with no normal (a cone's apex, as the cabin's crossing node
+    /// sits on a singular point of its net) reads the pin's measure, the surface points alone,
+    /// as an end does. A generator of a cone through its apex on the plane holding its axis:
+    /// the third sample is the apex, and the span reads on both surfaces.
+    #[test]
+    fn an_inner_sample_with_no_normal_reads_the_surface_points() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_surface::{Cone, Plane};
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let cone = Surface::Cone(
+            Cone::new(
+                Frame::new(Point3::ORIGIN, z, x).unwrap(),
+                Length::from_mm(0.0),
+                core::f64::consts::FRAC_PI_4,
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        // (u, v) on the wall is (u, 0, -v)
+        let wall = Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0), x).unwrap(),
+        ));
+        // the generator (v, 0, v): u = 0 on the cone, the apex at v = 0
+        let points: [(Point3, [Point2; 2]); SPAN_POINTS] = std::array::from_fn(|i| {
+            let v = (i as f64 - 2.0) / (SPAN_POINTS - 1) as f64;
+            (
+                Point3::new(v, 0.0, v),
+                [Point2::new(0.0, v), Point2::new(v, -v)],
+            )
+        });
+        assert!(cone.normal(points[2].1[0], [Approach::Above; 2]).is_none());
+        let r = span_reading(&points, [&cone, &wall]).expect("the apex reads");
+        let slack = 1e-12;
+        assert!(r.on.iter().all(|&o| o <= slack), "{:?}", r.on);
+        assert!(r.dist <= slack && r.bound.1 <= slack, "{r:?}");
     }
 
     /// A span folds where an end derivative does not run along its chord: the rot-frame

@@ -173,8 +173,12 @@ type Read<T> = Result<T, InputError>;
 
 /// Argument fields scx added after a capture, at their default (`<argument>`, `, <field>:
 /// <default>`): a capture whose `Debug` lacks the field was made before it and is replayed with
-/// the default, which is what SolidCraft's call (taking the rest by default) asks today.
-const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[("opts", ", edge_overflow: KeepEdges")];
+/// the default, which is what SolidCraft's call (taking the rest by default) asks today. In
+/// the order added: a capture lacks a field and every one added after it.
+const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
+    ("opts", ", edge_overflow: KeepEdges"),
+    ("opts", ", named_fit: Built"),
+];
 
 /// How a case's replay landed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -481,11 +485,20 @@ impl Loaded {
             return Ok(());
         };
         let got = format!("{head}{rebuilt:?}");
-        let older = ADDED_SINCE_CAPTURE
+        // a capture made before the fields added from the `i`th on (in the order added)
+        let added: Vec<&str> = ADDED_SINCE_CAPTURE
             .iter()
             .filter(|(k, _)| *k == key)
-            .fold(got.clone(), |t, (_, field)| t.replacen(field, "", 1));
-        if got == want || older == want {
+            .map(|(_, field)| *field)
+            .collect();
+        let older = |i: usize| {
+            added
+                .get(i..)
+                .unwrap_or_default()
+                .iter()
+                .fold(got.clone(), |t, field| t.replacen(field, "", 1))
+        };
+        if (0..=added.len()).any(|i| older(i) == want) {
             Ok(())
         } else {
             Err(format!("{key} rebuilds otherwise: captured `{want}`, rebuilt `{got}`").into())
