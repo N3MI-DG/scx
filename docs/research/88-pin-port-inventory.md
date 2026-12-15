@@ -127099,6 +127099,54 @@ The two edges 57 and 58 in the tip cost 57 M instructions each (pin 22ba5d37ce `
 
 **Knee fix (check-time-3).** On CI the first tip failed two `round_end_near_tangent` tests (`a_round_missing_tangency_by_1e_4_rad_passes_its_knee_proved`, `a_sampled_crossing_s_knee_is_passed_over_on_its_recorded_bound`). The reads asked the body check's knee `pass` at the reading's place. On the crossing edge, that place is the start of the run's last span (3.7837345). The knee recorded there read that span's least sampled radius, 5.876e-5, against a true radius of 6.0e-5: 2% off, past the test's 1% check. Main asks at the search's place (3.7837077), where the reading is 7.876e-5 against 7.896e-5. Now a read that `pass` passes over is not recorded and does not end the run's test. The run is searched in order as on main, and a failure the search does not take is read at the reading's place after it (`fail(.., kept)`). `ShapeCheck::run_passing` returns the failures passed over, each at the search's place, and `scx_check::curves` keeps only those failures' knees. The knees now match main exactly, and a unit test (`a_reading_passed_over_is_passed_where_the_search_puts_it`) holds it. A curve that passes never calls `pass` or `fail`, so the clean-body counts above are unchanged. On edges 57 and 58 the fixed tip answers in 2.0 and 1.8 ms (release, Sample, another host), with the same verdicts.
 
+
+## PF4473 slice 1 as built (12-15, area-self-merge-1-1): a plane face of one loop that crosses itself
+
+**Cause.** SolidCraft's sc-calls `shell-8abeb143c147` and `shell-f1bb91ff1a8c` (a walled part
+with tabs on its rim, shelled 0.25 and 0.5 inward with the outer face of a tab open) refused in
+scx `TopologyChanges [20]`: the rim top under the tab (scx face 20, the pin's 18) has one loop,
+and inset its outer side moves past the open face, so the loop crosses itself twice. The pin
+builds both (110/320/212, V 2000.1101418763 and 3810.7794655987): its one-loop arm of
+`resolve_crossing_loops_of_face` (not upstream, solidcraft#16983 and #25013) cuts the loop at
+its crossings, closes the 32 stretches into three chains (`classify_one_loop`), keeps the two
+wound counter-clockwise (`chain_orientation`) and turns the clockwise one, under the opening
+(`under_an_opening`) with cavity beyond it (fork 1b016ca's `floor_is_cavity`), into the cavity's
+floor. Its merge then only stitches (56 faces in and out).
+
+**scx.** `scx_local::crossing::resolve_plane_loops_crossing_themselves` (module
+`crossing/plane_itself.rs`), asked by the extended join's gate (`scx_offset::join::gate_one_loops`)
+of a plane face of one loop the gate refuses for its loop, in a shell that opens faces and moves
+every face by one distance; the body is then gated again. A join the gate passes pays nothing
+for it. The face, whose region `scx_planar::Region` refuses as crossing, is cut at its crossings (closed
+form for lines and circles, `curve_crossings` for other curves; a meet at a shared vertex is the
+loop's corner, two lines of one carrier apart along it do not meet), its stretches chained by
+the pin's successor rule, and each chain read as a region: counter-clockwise chains are faces
+(the first stays on the face), a clockwise one is a face on the plane turned over, where one of
+its stretches bounds an open face and the pin's probe (1e-3 of the wall past the chain's middle,
+inside the original body and behind every face within a wall of it) finds cavity. The faces
+share the draft's edges, so the pin's stitching merge has no work here. A meet at another
+vertex, a touch, a run along, a floor under no opening or with no cavity beyond leave the face
+as it was, for the gate (the pin's merge cases: PF1491).
+
+**Results.** 8abe and f1bb build at the pin's counts and volumes, Full clean. sc-calls offsets
+(2026-12-15 drop, 338 cases: offset_faces 141, shell 149, thicken 48) all pass as before; the
+gate refuses no one-loop plane face there, so the pass is never asked (a first build that read
+every one-loop plane face before the gate spent 193 ms over the corpus's 196 calls, up to 66 ms
+on one shell; that is what the gate's own loop reading already costs, so the pass waits for its
+refusal). Of the 32 gap cases
+only 8abe and f1bb are rebuilt. Test `crossing_loops::a_tab_set_in_from_its_walls_side_opens_with_the_floor_turned_over`
+(a wall with a tab set in from its side, open at the tab's outer face, t 0.25 and 0.5, closed-form
+volumes 74.9675 and 136.21; the pin gives 74.9675 and 136.21 with 26/66/42).
+
+**Costs** (instructions:u; scx: sc_calls `--time-only`, the case less the empty run; pin: the
+probe, `shell_with(.., Contract::Closed)`, op run less load run; best of 3):
+
+| case | scx main | scx Prove | scx Sample | pin certify on / off |
+|---|---|---|---|---|
+| shell-8abeb143c147 (-0.25) | refused, 6.0 ms | 127 M (14 ms) | 127 M | 33.89 / 7.55 G |
+| shell-f1bb91ff1a8c (-0.5) | refused, 6.1 ms | 110 M (11 ms) | 110 M | 34.60 / 6.98 G |
+
+- retries: none. slow-downs: none (asked only on the gate's refusal; the gate then runs again on the rebuilt body). sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF4447 slice 2 as built (12-15, area-bool-perf-2): the pin's sampled edge coincidence check, as the Sample arm of judge's run along an edge
 
 - **Case.** 1391 (flange flush on the end of a bent tapered loft, call 6). Under Sample, 43% of

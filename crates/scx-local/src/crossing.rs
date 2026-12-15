@@ -62,12 +62,15 @@
 //!    pcurves are written again.
 //!
 //! **Not built yet** (the face is left as it is, and the caller's check of the loops refuses
-//! it as before): a loop that crosses itself (the pin's `classify_one_loop`), loops that
+//! it as before): loops that
 //! cross at a vertex or touch (the pin's `walls_touch`, `loop_touches_at`), a lens of more than two stretches or
 //! whose walls part on both sides, a lens whose walls pass through each other along more than
 //! one face other than one wall's chain one face deep ([`chain`], PF1283), a curve other
 //! than a line or a circle in the face, and the cavity's floor under an
 //! opening (fork 1b016ca's `floor_is_cavity`: an opposite-sided lens not walled is kept).
+//! A plane face of one loop that crosses itself is
+//! [`resolve_plane_loops_crossing_themselves`]'s (the pin's `classify_one_loop`), run on the
+//! offset's faces once their loops are written.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -100,8 +103,10 @@ use crate::replace::{NewCurve, Work};
 
 mod chain;
 mod itself;
+mod plane_itself;
 
 pub(crate) use itself::{Itself, resolve_loops_crossing_themselves};
+pub use plane_itself::{Cavity, resolve_plane_loops_crossing_themselves};
 
 /// The result kind of [`resolve_crossing_loops`]: its report has nothing besides its work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
