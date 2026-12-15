@@ -2436,6 +2436,10 @@ fn plan_body(
     let mut across: BTreeSet<VertexId> = BTreeSet::new();
     // those joined by the first-order bound, whose second link runs on past the vertex
     let mut behind: BTreeSet<VertexId> = BTreeSet::new();
+    // a chamfer's links mitred at a sharp side edge, which still run on into each other within
+    // the tangency tolerance: one chamfer's wedge chain all the same (the pin's
+    // `chains_among`, row `PF2754`), each chain measured along it ([`Chain::wedge`])
+    let mut mitred: BTreeMap<VertexId, [EdgeId; 2]> = BTreeMap::new();
     for (&v, list) in &at {
         let &[a, b] = list.as_slice() else {
             continue;
@@ -2452,8 +2456,16 @@ fn plan_body(
             let size = size.map_or(0.0, |a| a.size.scale().mm());
             let others = others_at(body, v, &[a, b])?;
             let pair = crate::join_gap::asked([a, b], asks, &ask_of);
+            let chamfer = ask_of
+                .get(&a)
+                .and_then(|&i| asks.get(i))
+                .is_some_and(|x| matches!(x.size, Size::Chamfer(_)));
             match side_at(body, v, pair, &others, size, &mut spans, budget, stop)? {
-                SideAt::Turns => {}
+                SideAt::Turns => {
+                    if chamfer {
+                        mitred.insert(v, [a, b]);
+                    }
+                }
                 SideAt::Smooth => {
                     links.insert(v, [a, b]);
                 }
@@ -2587,6 +2599,11 @@ fn plan_body(
             .map_err(|cause| PlanError::trace(ask, cause))?
             .joined_across(&across, &behind)
             .cornered(!closed && edges.len() == 1 && at_a_corner(body, asks, first));
+        if !closed && let Some((group, open)) = wedge_chain(body, &edges, &mitred)? {
+            let wedge = Chain::rolled(body, &group, size_of(first), open)
+                .map_err(|cause| PlanError::trace(ask, cause))?;
+            chain = chain.wedged(Some(wedge));
+        }
         let bend = bend_of.get(&first).copied().unwrap_or(Bend::Convex);
         let Some(a) = asks.get(ask) else {
             return Err(PlanError::NoEdges { ask });
@@ -3695,6 +3712,81 @@ enum SideAt {
     /// blends share one section all the same ([`crate::join_gap::joins_across`], row `PF1613`),
     /// and how.
     JoinsAcross(crate::join_gap::Across),
+}
+
+/// The wedge chain of the open chain of `edges` (in its order), where it reaches past them:
+/// the chain continued at each end through the joints of `mitred` (a chamfer's links mitred at
+/// a sharp side edge that run on within the tangency tolerance, the pin's `chains_among`),
+/// in `edges`' direction (from their first link on, where it closes), and whether it is
+/// open. `None` where no joint
+/// of `mitred` continues it. Topology reads only.
+fn wedge_chain(
+    body: &Brep,
+    edges: &[EdgeId],
+    mitred: &BTreeMap<VertexId, [EdgeId; 2]>,
+) -> Result<Option<(Vec<EdgeId>, bool)>, PlanError> {
+    let (Some(&first), Some(&last)) = (edges.first(), edges.last()) else {
+        return Ok(None);
+    };
+    let next = |v: VertexId, e: EdgeId| -> Option<EdgeId> {
+        let [a, b] = *mitred.get(&v)?;
+        if a == e {
+            Some(b)
+        } else if b == e {
+            Some(a)
+        } else {
+            None
+        }
+    };
+    // the chain's own ends: where its first link starts and its last ends
+    let [s0, e0] = ends(body, first)?;
+    let entry = match edges.get(1) {
+        Some(&second) => {
+            let [s1, e1] = ends(body, second)?;
+            if s0 == s1 || s0 == e1 { e0 } else { s0 }
+        }
+        None => s0,
+    };
+    let exit = match edges.len() {
+        1 => other_end(body, first, entry)?,
+        n => {
+            let before = edges.get(n - 2).copied().unwrap_or(first);
+            let [s, e] = ends(body, last)?;
+            let [bs, be] = ends(body, before)?;
+            if s == bs || s == be { e } else { s }
+        }
+    };
+    let mut group: Vec<EdgeId> = edges.to_vec();
+    let (mut v, mut cur) = (exit, last);
+    let mut closed = false;
+    while let Some(p) = next(v, cur) {
+        if p == first {
+            closed = true;
+            break;
+        }
+        if group.contains(&p) {
+            break;
+        }
+        group.push(p);
+        v = other_end(body, p, v)?;
+        cur = p;
+    }
+    if !closed {
+        let mut head = Vec::new();
+        let (mut v, mut cur) = (entry, first);
+        while let Some(p) = next(v, cur) {
+            if group.contains(&p) || head.contains(&p) {
+                break;
+            }
+            head.push(p);
+            v = other_end(body, p, v)?;
+            cur = p;
+        }
+        head.reverse();
+        head.extend(group);
+        group = head;
+    }
+    Ok((group.len() > edges.len()).then_some((group, !closed)))
 }
 
 /// Whether two rounds whose edges run on into each other turn there all the same (the pin's

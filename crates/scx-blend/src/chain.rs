@@ -71,6 +71,12 @@ pub struct Chain {
     /// asked edge ends (a corner the blend builds), so that it may start a quarter in where
     /// its middle is off its faces ([`Chain::cornered`]).
     cornered: bool,
+    /// The chamfer's wedge chain, where it reaches past this chain's ends: the asked edges
+    /// that run on into this chain's within [`TANGENCY_TOL`] across sharp side edges, where
+    /// the plan mitres them (the pin's `chains_among`, which `two_offsets` measures one
+    /// chamfer along; row `PF2754`), in this chain's direction. Its
+    /// links' wedges and offsets are read along it ([`crate::wedge::measured`]).
+    wedge: Option<Box<Chain>>,
 }
 
 impl Chain {
@@ -169,6 +175,7 @@ impl Chain {
             behind: Vec::new(),
             sharp: Vec::new(),
             cornered: false,
+            wedge: None,
         })
     }
 
@@ -293,6 +300,21 @@ impl Chain {
     pub(crate) const fn cornered(mut self, cornered: bool) -> Self {
         self.cornered = cornered;
         self
+    }
+
+    /// The chain, told its chamfer's wedge chain where that reaches past it ([`Chain::wedge`],
+    /// row `PF2754`).
+    #[must_use]
+    pub(crate) fn wedged(mut self, wedge: Option<Self>) -> Self {
+        self.wedge = wedge.map(Box::new);
+        self
+    }
+
+    /// The chamfer's wedge chain this chain's links are measured along: the asked edges that
+    /// run on into it within [`TANGENCY_TOL`] past sharp side edges the plan mitres (the
+    /// pin's `chains_among`, row `PF2754`); `None` where it is this chain.
+    pub(crate) fn wedge(&self) -> Option<&Self> {
+        self.wedge.as_deref()
     }
 
     /// Row `PF2602`: whether the chain is one open edge ending at a corner of the blend.

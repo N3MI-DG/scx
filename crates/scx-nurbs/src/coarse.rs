@@ -27,6 +27,35 @@ pub struct Coarse<T> {
     /// The same of the derivatives across it, the curves' points being a surface's lines; 0 for
     /// a curve.
     pub across: f64,
+    /// Each stretch of the shape that is not this one's own spans, in order, with its own
+    /// bounds: `slope` and `across` are the largest of them. Elsewhere the two are the same
+    /// at each parameter, derivatives and all.
+    pub moved: Vec<Moved>,
+}
+
+/// A stretch of a [`Coarse`] shape and how far it is from the shape it was made from there: a
+/// run of spans merged, or a span of a curve whose knots were raised.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moved {
+    /// The stretch's first knot.
+    pub from: f64,
+    /// Its last knot.
+    pub to: f64,
+    /// [`Coarse::slope`] over the stretch.
+    pub slope: f64,
+    /// [`Coarse::across`] over the stretch.
+    pub across: f64,
+}
+
+impl Moved {
+    fn of(from: f64, to: f64, gap: Gap) -> Self {
+        Self {
+            from,
+            to,
+            slope: gap.along,
+            across: gap.across,
+        }
+    }
 }
 
 /// Rounding in a run's comparison, in units of its largest homogeneous coordinate: each
@@ -49,6 +78,9 @@ struct Rows<'a> {
 
 /// A distinct knot, its multiplicity and its first index.
 type Break = (f64, usize, usize);
+
+/// A merge's knots and rows, the largest of its gaps and each stretch's own ([`Rows::merged`]).
+type Merge = (Vec<f64>, Vec<Point>, Gap, Vec<Moved>);
 
 /// How far a merged run's surface lies from the run's.
 #[derive(Clone, Copy, Debug, Default)]
@@ -195,10 +227,11 @@ impl Rows<'_> {
         self.points.chunks_exact(self.columns).nth(i)
     }
 
-    /// The knots and rows with each run merged, and the largest of the runs' gaps; `None` where
-    /// there is no run.
-    fn merged(&self, breaks: &[Break], tolerance: f64) -> Option<(Vec<f64>, Vec<Point>, Gap)> {
+    /// The knots and rows with each run merged, the largest of the runs' gaps and each run's
+    /// (and each raised span's) own; `None` where there is no run.
+    fn merged(&self, breaks: &[Break], tolerance: f64) -> Option<Merge> {
         let mut gap = Gap::default();
+        let mut moved = Vec::new();
         let (mut kept, mut out) = (Vec::new(), Vec::new());
         // The next row to copy; rows between a run's ends are replaced by its two.
         let mut next = 0;
@@ -213,11 +246,14 @@ impl Rows<'_> {
                     // The span itself, for the rounding of its raising.
                     let first = first.saturating_sub(1);
                     let cubics = self.cubics(first, first + 3, &[at, end])?;
-                    gap = gap.max(self.gap(first, &[at, end], &cubics, f64::INFINITY)?);
+                    let own = self.gap(first, &[at, end], &cubics, f64::INFINITY)?;
+                    gap = gap.max(own);
+                    moved.push(Moved::of(at, end, own));
                 }
                 continue;
             };
             gap = gap.max(run.gap);
+            moved.push(Moved::of(at, breaks.get(i + run.spans)?.0, run.gap));
             // The row at a break of a clamped vector, each break inside a run being triple.
             let start = first.saturating_sub(1);
             out.extend_from_slice(
@@ -233,7 +269,7 @@ impl Rows<'_> {
             return None;
         }
         out.extend_from_slice(self.points.get(next * self.columns..)?);
-        Some((kept, out, gap))
+        Some((kept, out, gap, moved))
     }
 
     /// The Hermite cubics over the spans between `breaks`, which run from the row `first` to
@@ -456,7 +492,7 @@ impl CompatibleCurves<3> {
             across,
             raised: false,
         };
-        let (kept, out, gap) = rows.merged(&breaks, tolerance)?;
+        let (kept, out, gap, moved) = rows.merged(&breaks, tolerance)?;
         let n = out.len() / columns;
         let by_curve = || (0..columns).flat_map(|j| out.iter().skip(j).step_by(columns));
         let xyz = by_curve().map(|&[x, y, z, _]| [x, y, z]).collect();
@@ -475,6 +511,7 @@ impl CompatibleCurves<3> {
             gap: gap.at,
             slope: gap.along,
             across: gap.across,
+            moved,
         })
     }
 }
@@ -499,7 +536,7 @@ impl NurbsCurve<3> {
             across: None,
             raised: true,
         };
-        let (kept, out, gap) = rows.merged(&breaks, tolerance)?;
+        let (kept, out, gap, moved) = rows.merged(&breaks, tolerance)?;
         let xyz = out.iter().map(|&[x, y, z, _]| [x, y, z]).collect();
         let knots = KnotVector::new(3, kept).ok()?;
         let shape = if self.weights().is_some() {
@@ -513,6 +550,7 @@ impl NurbsCurve<3> {
             gap: gap.at,
             slope: gap.along,
             across: 0.0,
+            moved,
         })
     }
 }
@@ -703,6 +741,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Each stretch [`Coarse::moved`] lists holds its own move, the largest of them is the
+    /// whole's, and together they are the curve's domain (its knots raised, every span is
+    /// listed): a stretch far from a turned derivative is charged far less than the stretch
+    /// across it, where reading the whole's bound everywhere would charge the turn to all.
+    #[test]
+    fn each_stretch_holds_its_own_move() {
+        let mut breaks: Vec<f64> = (0..=40).map(|i| f64::from(i) / 20.0).collect();
+        // Short spans about a turn near the end, as a fitted net's end has.
+        breaks.splice(37..37, [1.8001, 1.8002, 1.8003]);
+        let c = fitted(&breaks, 0.2, 38, 3.0);
+        let m = c.coarsened(1e-3).unwrap();
+        let mut at = breaks[0];
+        for s in &m.moved {
+            assert_eq!(s.from, at, "{:?}", m.moved);
+            assert!(s.to > s.from);
+            at = s.to;
+        }
+        assert_eq!(at, 2.0);
+        let most = m.moved.iter().map(|s| s.slope).fold(0.0, f64::max);
+        assert_eq!(most, m.slope);
+        for s in &m.moved {
+            let [gap, slope] = apart_within(&c, &m.shape, s.from, s.to);
+            assert!(gap <= m.gap, "{gap} {}", m.gap);
+            assert!(slope <= s.slope, "{s:?}: {slope}");
+        }
+        let far = m
+            .moved
+            .iter()
+            .filter(|s| s.to <= 1.0)
+            .map(|s| s.slope)
+            .fold(0.0, f64::max);
+        assert!(far < 0.1 * m.slope, "{far} {}", m.slope);
+    }
+
+    /// [`apart`] over `[from, to]` alone: the derivatives read from inside it at its ends.
+    fn apart_within(a: &NurbsCurve<3>, b: &NurbsCurve<3>, from: f64, to: f64) -> [f64; 2] {
+        let mut most = [0.0_f64; 2];
+        for i in 0..=96 {
+            let t = from + (to - from) * f64::from(i) / 96.0;
+            let side = if i == 96 {
+                Approach::Below
+            } else {
+                Approach::Above
+            };
+            let (p, q) = (
+                a.derivs::<2>(t, side).unwrap(),
+                b.derivs::<2>(t, side).unwrap(),
+            );
+            most = [most[0].max(off(p[0], q[0])), most[1].max(off(p[1], q[1]))];
+        }
+        most
     }
 
     /// A corner stays a knot of the merged curve, however many spans merge about it, and the

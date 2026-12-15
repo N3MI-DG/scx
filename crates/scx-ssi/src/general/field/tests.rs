@@ -40,6 +40,7 @@ fn out<'a>(ns: &'a Surface, ne: &'a Extent2d, fs: &'a Surface, fe: &'a Extent2d)
         bar: 1e-6,
         floor: 1e-9,
         rule: super::Rule::CERTIFIED,
+        margined: std::sync::OnceLock::new(),
     }
 }
 
@@ -158,5 +159,38 @@ fn a_stretch_proved_past_a_side_places_past_it_at_every_point() {
     for u in [0.0, 59.5] {
         let uv = Extent2d::from_bounds(u, -0.5, u + 0.5, 0.5).unwrap();
         assert_eq!(out.apart_over(uv), None);
+    }
+}
+
+/// Row PF3663: a point whose foot lies past the plane's extent by a rounding, within the pin's
+/// margin (`trace2d::Emit::point_at`, -1e-12 of the extent's width), is on the face under the
+/// march's sampled arm, which records that it owes `Owed::TraceMargin`; under the certified
+/// rule it is past the side. A foot past by more than the margin is past under both.
+#[test]
+fn a_foot_past_the_extent_within_the_pin_s_margin_is_inside_under_the_sampled_arm_only() {
+    let (ns, ne, fs, _) = sides();
+    let stop = Stop::new();
+    let mut budget = Budget::new(u64::MAX / 4);
+    // The circle's point at `u = 0` is (10, 0, 0); the extents end just short of it in x.
+    assert!(
+        (ns.point(Point2::new(0.0, 0.0)) - scx_num::vector3d::Point3::new(10.0, 0.0, 0.0)).length()
+            < 1e-12
+    );
+    for (short, within) in [(1e-12, true), (1e-9, false)] {
+        let fe = Extent2d::from_bounds(5.0, -3.0, 10.0 - short, 3.0).unwrap();
+        let certified = out(&ns, &ne, &fs, &fe);
+        let sampled = Out {
+            rule: super::Rule::SAMPLED,
+            ..out(&ns, &ne, &fs, &fe)
+        };
+        let at = Point2::new(0.0, 0.0);
+        let c = certified.place(at, 0.0, &mut budget, &stop).unwrap();
+        let s = sampled.place(at, 0.0, &mut budget, &stop).unwrap();
+        assert!(
+            !c.inside && certified.margined.get().is_none(),
+            "{short}: certified"
+        );
+        assert_eq!(s.inside, within, "{short}: sampled");
+        assert_eq!(sampled.margined.get().is_some(), within, "{short}: owed");
     }
 }

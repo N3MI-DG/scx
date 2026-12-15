@@ -429,6 +429,7 @@ pub(super) fn coaxial_cylinder(
         None,
         Point2::new(centre, 0.0),
         tube.small,
+        true,
         tol,
         tol + delta,
     )?

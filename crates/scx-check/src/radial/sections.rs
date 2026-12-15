@@ -1086,8 +1086,8 @@ fn curve_clearance(edge: Edge<'_>, p: Point3) -> Option<f64> {
 
 /// How far from `p` the boundaries of the fins' faces other than `edge` stay, each less its
 /// reach (its recorded accuracy, at least `zone`), and `edge`'s own vertices: the ball no
-/// other boundary of the faces enters (the pin's `clearance`). `None` where a distance is
-/// not finite.
+/// other boundary of the faces enters (the pin's `clearance`); a collapsed edge by its
+/// vertex. `None` where a distance is not finite.
 pub(super) fn clearance(edge: Edge<'_>, p: Point3, zone: f64) -> Option<f64> {
     let reach = |r: Option<&Recorded>| reach_mm(r, zone);
     let vertex = |e: Edge<'_>| {
@@ -1110,9 +1110,11 @@ pub(super) fn clearance(edge: Edge<'_>, p: Point3, zone: f64) -> Option<f64> {
                 if e.id() == edge.id() {
                     continue;
                 }
-                free = free
-                    .min(curve_clearance(e, p)? - reach(e.accuracy()))
-                    .min(vertex(e));
+                // A collapsed edge (a ball's pole) is its vertex, read below (PF3112).
+                if !matches!(e.shape(), EdgeShape::Collapsed) {
+                    free = free.min(curve_clearance(e, p)? - reach(e.accuracy()));
+                }
+                free = free.min(vertex(e));
             }
         }
     }
