@@ -72,7 +72,7 @@ mod sign_memo;
 mod spec;
 mod tseries;
 
-pub use body::{area, face_area, mass, volume};
+pub use body::{area, face_area, mass, shell_estimate, volume};
 pub use edge::edge_length;
 pub use enclose::{
     CELL_BUDGET, ORDER, Settle, Sign, SignedVolume, VolumeEnclosure, enclose_net_volume,

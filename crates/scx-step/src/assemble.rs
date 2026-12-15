@@ -59,7 +59,7 @@ use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_mass::{Sign, volume_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{
-    Basis, BoundSite, Cert, Claim, EdgeEnd, Method, Owed, Proofs, Reads, Recorded,
+    Basis, BoundSite, Cert, Claim, DecisionSite, EdgeEnd, Method, Owed, Proofs, Reads, Recorded,
 };
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::domain::ParamDomain;
@@ -96,6 +96,62 @@ mod sampled {
         lic: &Licence<'_>,
     ) -> Result<Unproved<bool>, core::convert::Infallible> {
         Ok(lic.unproved(false))
+    }
+
+    /// The least share of its faces' summed |flux| a shell's estimated volume must reach for
+    /// the shell to keep the sides it is read with on the estimate alone (the pin's
+    /// `ESTIMATE_SHARE`).
+    const ESTIMATE_SHARE: f64 = 1.0 / 16.0;
+
+    /// The relative accuracy the estimate is integrated to: only its sign against a sixteenth
+    /// of the flux is read.
+    const ESTIMATE_ACCURACY: f64 = 1e-3;
+
+    /// The work the certified sign may spend before the shell keeps its sides: the pin's
+    /// `SHELL_SIGN_CELLS` (2^14 cells) at an order-8 cell's charge (100).
+    const SIGN_WORK: u64 = (1 << 14) * 100;
+
+    /// The Sample arm of the decision site `SolidFacesOut` ([`super::Assembler::finish_draft`],
+    /// row PF4357), for a shell whose faces parity left as read: the pin's `solid_faces_out`.
+    /// The shell keeps its sides (`Positive`) when its estimated volume is positive by
+    /// [`ESTIMATE_SHARE`] of its flux; otherwise its certified sign within [`SIGN_WORK`]
+    /// decides, and a sign left undecided (or past that work) keeps the sides as read.
+    pub(super) fn faces_out(
+        lic: &Licence<'_>,
+        body: &scx_brep::Brep,
+        shell: scx_brep::ShellId,
+        budget: &mut scx_num::budget::Budget,
+        stop: &scx_num::budget::Stop,
+    ) -> Result<Unproved<scx_mass::Sign>, scx_mass::MassError> {
+        use scx_brep::op::Scratch;
+        use scx_mass::{MassError, MassUnsupported, RelAccuracy, Sign};
+        let accuracy = RelAccuracy::new(ESTIMATE_ACCURACY)?;
+        match scx_mass::shell_estimate(body, shell, accuracy, &mut Scratch::new(), budget, stop) {
+            Ok((volume, flux)) if volume > ESTIMATE_SHARE * flux => {
+                return Ok(lic.unproved(Sign::Positive));
+            }
+            Err(e @ (MassError::Exhausted { .. } | MassError::Cancelled)) => return Err(e),
+            // An estimate that is not made, or does not support the sides, is certified.
+            Ok(_) | Err(_) => {}
+        }
+        let room = budget.remaining();
+        let mut capped = scx_num::budget::Budget::new(room.min(SIGN_WORK));
+        let sign = scx_mass::volume_sign(body, shell, &mut Scratch::new(), &mut capped, stop);
+        budget
+            .charge(capped.used())
+            .map_err(|_| MassError::Exhausted {
+                limit: budget.limit(),
+            })?;
+        match sign {
+            Ok(s) => Ok(lic.unproved(s)),
+            Err(MassError::Unsupported(MassUnsupported::SignUndecided { .. })) => {
+                Ok(lic.unproved(Sign::Positive))
+            }
+            Err(MassError::Exhausted { .. }) if room > SIGN_WORK => {
+                Ok(lic.unproved(Sign::Positive))
+            }
+            Err(e) => Err(e),
+        }
     }
 }
 pub(crate) use reach::{Reach, feature_reach};
@@ -326,6 +382,9 @@ pub struct Assembler<'a> {
     /// Whether an edge's gap from a spline face was left to its fitted pcurve
     /// ([`Assembled::left_to_fit`]).
     left_to_fit: bool,
+    /// The plan shells some of whose faces parity turned from the file's sides
+    /// ([`Self::orient`]): their side is certified ([`Self::finish_draft`]).
+    reoriented: std::collections::BTreeSet<usize>,
     shells: Vec<ShellSpec>,
     draft: Draft,
     vertices: Vec<(u64, VertexId, Point3)>,
@@ -436,6 +495,7 @@ impl<'a> Assembler<'a> {
             proved_to,
             mode: Proofs::Prove,
             left_to_fit: false,
+            reoriented: std::collections::BTreeSet::new(),
             shells,
             draft: Draft::new(),
             vertices: Vec::new(),
@@ -1126,7 +1186,7 @@ impl<'a> Assembler<'a> {
         )?;
         self.orient(&shells)?;
         self.wedges(&shells)?;
-        let body = self.finish_draft(&shells, budget, cx.stop)?;
+        let body = self.finish_draft(&shells, budget, cx)?;
         if let Some(e) = self.held.take() {
             return Err(e);
         }
@@ -2602,6 +2662,11 @@ impl<'a> Assembler<'a> {
                 }
             }
         }
+        for (&fi, _) in turned.iter().filter(|&(_, &t)| t) {
+            if let Some(&k) = shell_of.get(fi) {
+                self.reoriented.insert(k);
+            }
+        }
         for (fi, f) in self.faces.iter().enumerate() {
             let (Some(plan), Some(pair)) = (self.shells.get(f.shell), shells.get(f.shell)) else {
                 continue;
@@ -2711,8 +2776,10 @@ impl<'a> Assembler<'a> {
         &mut self,
         shells: &[ShellPair],
         budget: &mut Budget,
-        stop: &Stop,
+        cx: &mut Cx<'_>,
     ) -> Result<Brep> {
+        let stop = cx.stop;
+        let mode = self.mode;
         let draft = core::mem::take(&mut self.draft);
         // The file's shells may be inside out: the volume signs below decide, and the
         // second finish checks the result.
@@ -2726,7 +2793,25 @@ impl<'a> Assembler<'a> {
             // The sign is the build's last step and may be long: a stop set before it ends
             // the build here (the pin's check on entering `shell_volume_positive`, #25377).
             stop.check().map_err(|_| BuildError::Cancelled)?;
-            match volume_sign(&body, shell, &mut Scratch::new(), budget, stop) {
+            // The decision site SolidFacesOut (row PF4357): under Sample a shell parity left
+            // as the file wrote it keeps its sides as the pin's `solid_faces_out` keeps them
+            // (an estimate, then a capped sign, and a sign left undecided keeps the sides);
+            // a turned shell, and every shell under Prove and Defer, is certified.
+            let read = !self.reoriented.contains(&k);
+            let at = body
+                .shell(shell)
+                .and_then(|s| s.faces().next())
+                .map(|(f, _)| Entity::Face(f.id()));
+            let sign = cx
+                .fork_decision_when(
+                    DecisionSite::SolidFacesOut,
+                    &mut *budget,
+                    |_, _| Ok(read && !mode.proves()),
+                    |cx, budget| volume_sign(&body, shell, &mut Scratch::new(), budget, cx.stop),
+                    |cx, lic, budget| sampled::faces_out(lic, &body, shell, budget, cx.stop),
+                )
+                .map(|d| cx.settle(d, at));
+            match sign {
                 Ok(Sign::Positive) => {}
                 Ok(Sign::Negative) => turn.push(k),
                 Ok(Sign::Zero) => return Err(BuildError::Flat { shell: entity }),
