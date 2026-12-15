@@ -4907,6 +4907,61 @@ impl BlendNet {
             .map(|n| self.coarsened_as(n))
     }
 
+    /// This net built again over its run with the joint at `t` taken as the run's start
+    /// (`start`) or end: the joints before it (after it) dropped, its span widened to the
+    /// run's end there, so the run beyond it is read on the line's far piece, the piece the
+    /// faces lie on, and the net has no break there. For a face trimmed within the
+    /// tolerance past a joint (a ruled support's old boundary, row PF4480): the pin's net,
+    /// over the face's own run, has none there. `stations` as [`Blend::to_nurbs_across`].
+    ///
+    /// Only a net that proves nothing across its joints (sampled or deferred): the widened
+    /// span is not the one the crossing's box was proved over.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::Joint`] for a certified net or no joint at `t`, and those of
+    /// [`Blend::to_nurbs_across`].
+    pub fn held_at(
+        &self,
+        t: f64,
+        start: bool,
+        stations: &[f64],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, NetError> {
+        if self.how == How::Certified || !self.joints.iter().any(|j| j.t == t) {
+            return Err(NetError::Joint { t });
+        }
+        let joints: Vec<NetJoint> = self
+            .joints
+            .iter()
+            .filter(|j| if start { j.t >= t } else { j.t <= t })
+            .map(|j| {
+                let mut j = *j;
+                if j.t == t {
+                    if start {
+                        j.ts.lo = j.ts.lo.min(self.along.min());
+                    } else {
+                        j.ts.hi = j.ts.hi.max(self.along.max());
+                    }
+                }
+                j
+            })
+            .collect();
+        self.blend
+            .nurbs_across(
+                self.along,
+                &joints,
+                stations,
+                self.tolerance,
+                self.fit,
+                budget,
+                stop,
+                self.how,
+            )
+            .map(|n| self.coarsened_as(n))
+    }
+
     /// [`Self::edited`] before it is coarsened.
     fn edited_fine(
         &self,

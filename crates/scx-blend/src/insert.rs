@@ -9866,6 +9866,9 @@ fn once_routed(
             _ => {}
         }
     }
+    // a net face trimmed a hair past its net's joint: the joint held as its end (row PF4480)
+    crate::turn::hold_end_joints(plan, &mut all, res, budget, cx.stop)
+        .map_err(|_| InsertError::Stopped)?;
     let mut setbacks = Vec::with_capacity(fills.len());
     for (v, fill) in fills {
         budget.charge(1)?;

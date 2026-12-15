@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -52,10 +52,11 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::OnSurface;
-use scx_surface::blend::{Blend, ExactRound, Section, Size};
+use scx_surface::blend::{Blend, ExactRound, NetError, Section, Size};
 use scx_surface::{
-    Closed, CurveKind, CurveSurfaceHit, Cylinder, Definition, PcurveAim, PcurveError, PcurveFit,
-    PcurveFitError, Plane, Surface, SurfaceError, SurfaceKind, fit_pcurve, pcurve_of,
+    BlendSurface, Closed, CurveKind, CurveSurfaceHit, Cylinder, Definition, PcurveAim, PcurveError,
+    PcurveFit, PcurveFitError, Plane, Procedural, Surface, SurfaceError, SurfaceKind, fit_pcurve,
+    pcurve_of,
 };
 
 use crate::corner::{At, CornerError};
@@ -1094,6 +1095,96 @@ pub(crate) fn net_mitre(
     Ok(retried)
 }
 
+/// Each sampled net face's net taken again where an end of the face is trimmed within the
+/// approximation tolerance past a joint of its net (row PF4480): the joint held as the
+/// net's end there ([`scx_surface::blend::BlendNet::held_at`]), so the net has no break just short of the
+/// face's end. A ruled support's old boundary (row PF1955) is a knot line the rails cross;
+/// where a mitre trims a face a hair past it, the sliver of net between the joint and the
+/// face's end leaves the face's edges at the corner undecided against its neighbours. The
+/// pin's net, over the face's run, has no joint there. A net that does not take it again is
+/// kept as it is.
+///
+/// # Errors
+///
+/// [`Stopped`] where the stop flag is set.
+pub(crate) fn hold_end_joints(
+    plan: &Plan,
+    all: &mut [Vec<BlendFace>],
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), Stopped> {
+    for f in all.iter_mut().flatten() {
+        for k in 0..2 {
+            hold_end_joint(plan, f, k, res, budget, stop)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`hold_end_joints`] at face `f`'s end `k`.
+fn hold_end_joint(
+    plan: &Plan,
+    f: &mut BlendFace,
+    k: usize,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), Stopped> {
+    if f.exact.is_some() {
+        return Ok(());
+    }
+    let Surface::Procedural(p) = &f.surface else {
+        return Ok(());
+    };
+    let Definition::Blend(s) = p.definition() else {
+        return Ok(());
+    };
+    let net = s.base();
+    if s.across().is_some() || (net.sampled().is_none() && net.deferred().is_none()) {
+        return Ok(());
+    }
+    let start = k == 0;
+    let ends = f
+        .rails
+        .each_ref()
+        .map(|r| if start { r.over.min() } else { r.over.max() });
+    let [e0, e1] = ends;
+    let end = if start { e0.min(e1) } else { e0.max(e1) };
+    let near = |t: f64| {
+        f.rails
+            .iter()
+            .zip(ends)
+            .any(|(r, e)| (r.curve.point(t) - r.curve.point(e)).length() <= res.approx().mm())
+    };
+    let past = net
+        .joints()
+        .iter()
+        .map(scx_surface::blend::NetJoint::t)
+        .filter(|&t| if start { t < end } else { t > end })
+        .filter(|&t| near(t));
+    let Some(t) = (if start {
+        past.reduce(f64::max)
+    } else {
+        past.reduce(f64::min)
+    }) else {
+        return Ok(());
+    };
+    let stations = run_of(plan, f.edge).map_or(&[][..], Run::stations);
+    let held = match net.held_at(t, start, stations, budget, stop) {
+        Ok(n) => n,
+        Err(NetError::Stopped) => return Err(Stopped),
+        Err(_) => return Ok(()),
+    };
+    let Ok(placed) = BlendSurface::placed(held, s.place(), s.flip()) else {
+        return Ok(());
+    };
+    if let Ok(p) = Procedural::new(Definition::Blend(placed)) {
+        f.surface = Surface::Procedural(Arc::new(p));
+    }
+    Ok(())
+}
+
 /// The ends at the turn of the rails beside the sharp edge of the faces at `a` and `b`
 /// at vertex `v` (each face's rail not on the support the two share, [`pair_at`]).
 ///
@@ -1126,12 +1217,13 @@ pub(crate) fn side_ends(
 /// tolerance to choose the mitre (one crossing) or the split end (two). A rail end that
 /// stands off the edge (a sampled rail, within its bound, row `PF1955`) is read at its
 /// crossing along the edge, not by its stand-off across it; a certified rail ends on the
-/// edge and reads the same either way. Only an end within `reach` of its foot crosses the
-/// edge there: one farther off (a rail run on past the edge's end onto its face continued,
-/// the pin's side-face turn, row `PF1631`) has no crossing on it, and reads as its own end,
-/// not as the edge's end its foot is clamped to. Where no one edge at `v` has the two side
-/// rails' faces (they share a face, or no edge joins them), the rails' own ends, as
-/// [`side_ends`]. The flag says whether both were read on the side edge.
+/// edge and reads the same either way. Only an end within `reach` of its foot, plus its
+/// rail's bound (the most a sampled rail stands off its support, row `PF4480`), crosses the
+/// edge there: one farther off (a rail run on past the edge's end onto its face continued, the
+/// pin's side-face turn, row `PF1631`) has no crossing on it, and reads as its own end, not as
+/// the edge's end its foot is clamped to. Where no one edge at `v` has the two side rails'
+/// faces (they share a face, or no edge joins them), the rails' own ends, as [`side_ends`].
+/// The flag says whether both were read on the side edge.
 ///
 /// # Errors
 ///
@@ -1155,17 +1247,20 @@ pub(crate) fn side_ends_on_edge(
     let Some((curve, interval)) = side_edge_at(body, v, [a1.face, b1.face]) else {
         return Ok((ends, false));
     };
-    let mut on_edge = |p: Point3| match curve.invert_within(p, Some(&interval), budget, stop) {
-        Ok(i) => {
-            let foot = curve.foot_within(&interval, p, i).point;
-            Ok(((foot - p).length() <= reach).then_some(foot))
-        }
-        Err(CurveError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
-        Err(CurveError::Stopped) => Err(CornerError::Stopped),
-        Err(_) => Err(CornerError::Shape),
-    };
+    // a rail stands off its support, and so off the side edge on it, by at most its bound
+    let off = |r: &FaceRail| reach + r.bound.filter(|b| b.is_finite()).unwrap_or(0.0);
+    let mut on_edge =
+        |p: Point3, within: f64| match curve.invert_within(p, Some(&interval), budget, stop) {
+            Ok(i) => {
+                let foot = curve.foot_within(&interval, p, i).point;
+                Ok(((foot - p).length() <= within).then_some(foot))
+            }
+            Err(CurveError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+            Err(CurveError::Stopped) => Err(CornerError::Stopped),
+            Err(_) => Err(CornerError::Shape),
+        };
     let [xa, xb] = ends;
-    match (on_edge(xa)?, on_edge(xb)?) {
+    match (on_edge(xa, off(a1))?, on_edge(xb, off(b1))?) {
         (Some(fa), Some(fb)) => Ok(([fa, fb], true)),
         (fa, fb) => Ok(([fa.unwrap_or(xa), fb.unwrap_or(xb)], false)),
     }
