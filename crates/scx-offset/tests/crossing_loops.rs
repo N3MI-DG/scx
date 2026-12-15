@@ -956,3 +956,33 @@ fn a_hole_carried_out_across_a_frustums_corner_is_drilled_again() {
     assert!((got - want).abs() <= 1e-9 * want, "6: {got} vs {want}");
     assert_eq!(class(&done.body), Class::Solid);
 }
+
+/// Row PF4473 (the pin's one-loop arm of `resolve_crossing_loops_of_face`, solidcraft#16983):
+/// a wall 1.5 x 20 x 5.4 carrying a tab 1.6 x 6 x 3.6 on its top (x 0.15..1.75, y 7..13), set
+/// in 0.15 from the wall's outer side and overhanging its inner side, shelled in open at the
+/// tab's outer face. The wall's top is one loop round the tab's foot; inset, its outer side
+/// moves past the open face, so the top's loop crosses itself twice: the two ends of the top
+/// stay, and the strip between the open face and the moved outer side, turned inside out, is
+/// the cavity's floor (fork 1b016ca's `floor_is_cavity`, under the opening). The cavity, slab
+/// by slab in y: off the tab `(1.5 - 2t) x (5.4 - 2t)` over `(20 - 2t) - (6 - 2t) = 14`; under
+/// the tab, over `6 - 2t`, that and the section from the floor at `5.4 - t` up through the
+/// open face at x 0.15 to the tab's moved top, `(1.75 - t - 0.15) x 3.6`, less the corner
+/// under the overhang, whose underside moves up to `5.4 + t`: `0.25 x 2t`.
+#[test]
+fn a_tab_set_in_from_its_walls_side_opens_with_the_floor_turned_over() {
+    let b = op(
+        &block([0.0; 3], [1.5, 20.0, 5.4]),
+        &block([0.15, 7.0, 5.4], [1.6, 6.0, 3.6]),
+        BooleanOp::Union,
+    );
+    let open = plane_face(&b, [0.15, 10.0, 7.0], [1.0, 0.0, 0.0]);
+    let body = 1.5 * 20.0 * 5.4 + 1.6 * 6.0 * 3.6;
+    for t in [0.25, 0.5] {
+        let low = (1.5 - 2.0 * t) * (5.4 - 2.0 * t);
+        let section = low + (1.75 - t - 0.15) * 3.6 - 0.25 * (2.0 * t);
+        let cavity = low * 14.0 + section * (6.0 - 2.0 * t);
+        let s = with_cx(|cx| shell(&b, &[open], mm(-t), Join::Extend, cx)).unwrap();
+        assert_eq!(class(&s.body), Class::Solid, "wall {t}");
+        near(&format!("wall {t}"), vol(&s.body), body - cavity, 1e-9).unwrap();
+    }
+}

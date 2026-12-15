@@ -185,6 +185,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`g2-setback-fill-hooks`](#g2-setback-fill-hooks): a curvature-continuous setback fill's boundary on a face crosses its rounds' rail lines toward the rounded edge and turns back (a hook), 0.22 r at the default setback.
 - [`g2-fill-bulges-past-planes`](#g2-fill-bulges-past-planes): a G2 corner patch on a convex box corner, set back 11 to 15 at r 5, reaches up to 1.3e-3 past the box's planes inside its trim.
 - [`loft-share-creases-simple-knots`](#loft-share-creases-simple-knots): a loft through smooth spline sections whose knots nearly agree moves them to a shared mean, leaving triple knots where the skin creases between the sections.
+- [`end-tangent-at-interior-knot`](#end-tangent-at-interior-knot): an edge that is one span of a polyline curve reads its neighbour span's tangent at one end, so a round on it is taken to run on tangentially at a sharp corner and is refused as `ContinuesInto`.
 
 **Solver, boxes and queries**
 
@@ -1927,6 +1928,18 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx before PF2889: the same (3523 knots, 118 triple). scx now moves only a break of full multiplicity in its own curve (to the mean, or onto held breaks beside it); a simple or partial knot is held, and moves only to meet held knots a rounding away (`REMOVAL` roundings of 1, as sections of one shape placed apart give). The fuselage column has 3313 knots, all simple: 210 fewer control points per section (3309 against 3519), no C0 knot line, and its closest control points 2.1e-3 apart (1.5e-4 before).
 - Evidence: `scx-make/src/loft/runs.rs` tests `near_simple_knots_of_other_sections_are_held_and_stay_simple`, `held_knots_a_rounding_apart_are_one_simple_knot`, `a_free_corner_moves_onto_a_held_knot_beside_it`; research 88, "PF2889 as built".
 - Seen: current pin (probed).
+
+
+### `end-tangent-at-interior-knot`
+
+**An edge whose curve is one span of a longer curve (a polyline outline written as one degree-1 B-spline, each edge an interval of it) reads, at one of its ends, the tangent of the next span: the pin takes a sharp corner for a tangent run-on, ends the round there at its section (WR-674) and refuses it.**
+
+- Input: sc-calls case `blend_with-11f1de912e69` (SolidCraft): a solid whose bottom outline is a closed degree-1 B-spline through a zig-zag (knots 0 to 18, one span per edge), its sides ruled bilinear patches up to a straight top line. The edge from (8, -202.90117, 0) to (0, -212.90117, 0) (pin edge 30, span [14, 15]) rounded 1.281.
+- Truth (exact arithmetic on the control points): the outline turns at both ends of that span. At (8, -202.90117, 0) the edge before runs (-8.0568, 10.071, 0) and the edge (-8, -10, 0); at (0, -212.90117, 0) the edge runs (-8, -10, 0) and the edge after (-8, 10, 0). The two turns are about 103 degrees, so neither end runs on tangentially: both are corners, where the round ends on the next patches.
+- solidcore (22ba5d37ce, probe `nc1-pinprobe` on the case's STEP): `topology::edge::end_tangent` (`GetEndTangent`) and `fillet_corner::g1::evaluate_tangent` (`sm_TestG1Continuity`) evaluate the curve with `from_left = true` at both ends of the edge's interval. At a span end on an interior knot that is the next span's derivative: edge 29 ([13, 14]) reads (-8, -10, 0) at its end, edge 30 reads (-8, 10, 0) at its end. So `runs_on_past_fillet` and `continuing_edges` find edge 30 running on into edge 29 (and into 31), `drop_end_rib` notes section ends, `bound_open_fillet_ends` finds no single section edge on the cut sheet (`TangentContinuationEndUnsupported`) and `typed_filleting` refuses `ContinuesInto { edge: 30, continues_into: 29 }`.
+- scx: reads each end from its own side (`scx_blend::runout::leaving`, `Approach::Above` at the start and `Below` at the end), so it finds no run-on there. It refuses the case on its own route (Unrolled; building it is beyond the pin). The misread is not ported (coordinator ruling 12-15, PF4490). Building the round is row PF4522 (X).
+- Evidence: research 88, "PF4490 as built (area-nurbs-crease-1)".
+- Seen: pin 22ba5d37ce.
 
 ## Solver, boxes and queries
 
