@@ -525,6 +525,7 @@ use core::cmp::Ordering;
 use core::f64::consts::{FRAC_PI_2, PI};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, FaceUv, face_uv};
@@ -660,8 +661,9 @@ pub(crate) fn run_pairs_marched(
     // Each face's other uses' pcurve boxes as the tubes read them ([`band::KeptBoxes`], row
     // PF3710), kept for its other edges and pairs.
     let mut boxes = band::KeptBoxes::default();
-    // Each face's boundary edges and their boxes ([`bounds`]), read at its first pair and kept
-    // for the rest (row PF3955: the edges' enclosures were read again for every pair).
+    // Each face's boundary edges and their boxes ([`bounds`]), and the face's own box, read at
+    // its first pair and kept for the rest (row PF3955: the edges' enclosures were read again
+    // for every pair; row PF4464: the face's box reads every record of its rim).
     let mut edges = BTreeMap::new();
     // Each face's bounds over the narrow ends it tries ([`narrow::ends`]), kept for its other
     // pairs at any room (row PF3955).
@@ -771,10 +773,69 @@ struct Bound<'a> {
     uv: Option<&'a Curve2>,
 }
 
+/// A face's [`bounds`], with the boxes of their curves' points at each interval's two ends,
+/// in the bounds' order (`Pair::outside` reads them; row PF4464: they were enclosed and
+/// gathered again for every pair). Reads as the list of bounds.
+struct Bounds<'a> {
+    list: Vec<Bound<'a>>,
+    ends: Vec<[Ivl; 3]>,
+    /// The ends' indices by the low side of their boxes along x ([`Self::nearest_end`]).
+    by_x: Vec<(f64, usize)>,
+    /// Whether an end's box has no low side along x to sort by (read every end then).
+    unsorted: bool,
+}
+
+impl<'a> Bounds<'a> {
+    fn new(list: Vec<Bound<'a>>, ends: Vec<[Ivl; 3]>) -> Self {
+        let mut by_x: Vec<(f64, usize)> = ends.iter().map(|e| e[0].lo).zip(0..).collect();
+        by_x.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let unsorted = by_x.iter().any(|(x, _)| x.is_nan());
+        Self {
+            list,
+            ends,
+            by_x,
+            unsorted,
+        }
+    }
+
+    /// The end whose box is least far ([`boxes_far`]) from `p`, within `allowed`, with that
+    /// distance; the first in [`Self::ends`]' order among equals. Read from the ends whose
+    /// boxes start along x within twice `allowed` of `p`'s high side: `boxes_far` is at least
+    /// `|p.x.hi - x.lo|`, so no other is within `allowed` (row PF4464: every end of a face of
+    /// thousands of holes was measured for each piece trimmed).
+    fn nearest_end(&self, p: &[Ivl; 3], allowed: f64) -> Option<(f64, usize)> {
+        let at = p[0].hi;
+        let slack = 2.0 * allowed.abs() + 1e-9 * at.abs().max(1.0);
+        let (lo, hi) = (at - slack, at + slack);
+        // Without a finite window, or with an end unsorted, every end is read.
+        let window = if self.unsorted || !(lo.is_finite() && hi.is_finite()) {
+            self.by_x.as_slice()
+        } else {
+            let first = self.by_x.partition_point(|&(x, _)| x < lo);
+            let last = self.by_x.partition_point(|&(x, _)| x <= hi);
+            self.by_x.get(first..last.max(first)).unwrap_or_default()
+        };
+        window
+            .iter()
+            .filter_map(|&(_, i)| Some((boxes_far(p, self.ends.get(i)?), i)))
+            .filter(|&(d, _)| d <= allowed)
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+    }
+}
+
+impl<'a> core::ops::Deref for Bounds<'a> {
+    type Target = [Bound<'a>];
+
+    fn deref(&self) -> &[Bound<'a>] {
+        &self.list
+    }
+}
+
 /// Whether `e` is a seam of `face`: used more than once, by this face alone. A sheet's free edge,
-/// used once, bounds it.
+/// used once, bounds it. Read from the edge's fins, which name their faces (row PF4464: each use
+/// found behind a fin scans its face's loops, thousands of uses on a plate of many holes).
 fn seam(e: Edge<'_>, face: Face<'_>) -> bool {
-    e.fins().len() > 1 && e.uses().all(|w| w.face().id() == face.id())
+    e.fins().len() > 1 && e.fins().all(|fin| fin.face == face.id())
 }
 
 /// Whether every use of `face` is a pcurve of an edge with a curve: then its boundary in uv
@@ -788,18 +849,22 @@ fn pcurves_on_curves(face: Face<'_>) -> bool {
 }
 
 /// The face's boundary edges: every edge with a curve that is not a [`seam`], each once.
-/// `None` when one cannot be enclosed.
-fn bounds(face: Face<'_>) -> Option<Vec<Bound<'_>>> {
+/// `None` when one cannot be enclosed. Shared, so each pair of the face keeps it without a
+/// copy (row PF4464).
+fn bounds(face: Face<'_>) -> Option<Rc<Bounds<'_>>> {
+    let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
     let mut out: Vec<Bound<'_>> = Vec::new();
+    let mut ends: Vec<[Ivl; 3]> = Vec::new();
     for l in face.loops() {
         for u in l.uses() {
             let e = u.edge();
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 continue;
             };
-            if out.iter().any(|b| b.edge == e.id()) || seam(e, face) {
+            if seen.contains(&e.id()) || seam(e, face) {
                 continue;
             }
+            seen.insert(e.id());
             let p = curve.enclose_over(interval.min(), interval.max());
             let bx = [p.x, p.y, p.z];
             if !bx.iter().all(|c| c.is_finite()) {
@@ -809,6 +874,9 @@ fn bounds(face: Face<'_>) -> Option<Vec<Bound<'_>>> {
                 UseGeom::Pcurve { curve, .. } => Some(curve),
                 UseGeom::Point(_) => None,
             };
+            ends.extend(
+                [interval.min(), interval.max()].map(|t| boxed(curve.point_over(Ivl::new(t, t)))),
+            );
             out.push(Bound {
                 edge: e.id(),
                 curve,
@@ -818,7 +886,7 @@ fn bounds(face: Face<'_>) -> Option<Vec<Bound<'_>>> {
             });
         }
     }
-    Some(out)
+    Some(Rc::new(Bounds::new(out, ends)))
 }
 
 /// Whether a face is asked of `scx_ssi::analytic`'s closed forms: every surface but a NURBS
@@ -1101,10 +1169,21 @@ fn flat_coincident(
     }
 }
 
+/// [`records_near_in`] reading the faces' boxes.
+#[cfg(test)]
+fn records_near(a: Face<'_>, b: Face<'_>, zone: f64) -> Option<Accuracy> {
+    let rims = [Rim::of(a), Rim::of(b)];
+    records_near_in(
+        [(a, &rims[0]), (b, &rims[1])],
+        [a.bounding_box(), b.bounding_box()],
+        zone,
+    )
+}
+
 /// The largest record of the rim edges and vertices of either face that may lie where the
 /// two meet (research 98; rulings 12-08 PF2329 S2 pair reach, option (c)). An edge counts
 /// where its box, grown by its own record, meets the overlap of the faces' boxes. A vertex
-/// where both faces only touch (both use it, no shared edge ends there, [`shared_corner`])
+/// where both faces only touch (both use it, no shared edge ends there, [`TouchCorners`])
 /// does not count (PF3522, PF3367): its record is held in its own ball, by the touch pass's
 /// `kept` and by a crossing piece within it ("Shared corners"); over the whole pair it read a
 /// lens's vertex `7e-5` as the allowance along a cylinder's wall standing `1e-5` over a
@@ -1116,9 +1195,16 @@ fn flat_coincident(
 /// it). A record counts where it is: one on a part of a rim the other face does not reach
 /// does not loosen the pair, while one beside the overlap does, shared or not (the shared
 /// boundary alone is too narrow for `rig_1207`'s round). `None` where none is recorded
-/// there; where a face has no box, every rim edge record counts.
-fn records_near(a: Face<'_>, b: Face<'_>, zone: f64) -> Option<Accuracy> {
-    let overlap = match (a.bounding_box(), b.bounding_box()) {
+/// there; where a face has no box, every rim edge record counts. `boxes` are the faces' boxes
+/// and `faces` carry their [`Rim`]s, which the caller keeps per face (row PF4464: a face's
+/// box reads every record of its rim).
+fn records_near_in(
+    faces: [(Face<'_>, &Rim); 2],
+    boxes: [Option<Extent3d>; 2],
+    zone: f64,
+) -> Option<Accuracy> {
+    let [(a, ra), (b, rb)] = faces;
+    let overlap = match (boxes[0], boxes[1]) {
         // Boxes apart: no point of either rim is near the other face.
         (Some(x), Some(y)) => Some(x.intersect(y)?),
         _ => None,
@@ -1127,7 +1213,9 @@ fn records_near(a: Face<'_>, b: Face<'_>, zone: f64) -> Option<Accuracy> {
         (Some(o), Some(bx)) => !bx.are_disjoint(&o, 0.0),
         _ => true,
     };
-    let mut edges = BTreeSet::new();
+    // Read only where a vertex record could count (row PF4464: the two faces' whole sets,
+    // built for every pair, cost more than the pair on a plate of many holes).
+    let touching = OnceCell::new();
     let mut vertices = BTreeSet::new();
     let mut worst: Option<Accuracy> = None;
     let mut take = |r: Accuracy| {
@@ -1138,28 +1226,29 @@ fn records_near(a: Face<'_>, b: Face<'_>, zone: f64) -> Option<Accuracy> {
     for f in [a, b] {
         for u in f.uses() {
             let e = u.edge();
-            if !edges.insert(e.id()) {
-                continue;
-            }
+            // An edge met twice gives the same record: the largest is kept either way.
             if let Some(r) = e.accuracy()
                 && near(e.bounding_box())
             {
                 take(r.acc);
             }
             for v in [e.start(), e.end()] {
-                if !vertices.insert(v.id()) {
+                let Some(r) = v.accuracy() else {
+                    continue;
+                };
+                if !near(v.bounding_box()) || !vertices.insert(v.id()) {
                     continue;
                 }
                 // A vertex where the faces only touch: its record is held there,
                 // in its own ball (`kept`, and a crossing piece within it, "Shared corners"),
                 // not over the whole pair (PF3522, PF3367).
-                if shared_corner(v, a, b) {
+                if touching
+                    .get_or_init(|| TouchCorners::of([ra, rb]))
+                    .contains(v.id())
+                {
                     continue;
                 }
-                if let Some(r) = v.accuracy()
-                    && near(v.bounding_box())
-                    && vertex_near(v, a, b, r.acc, zone)
-                {
+                if vertex_near(v, faces, r.acc, zone) {
                     take(r.acc);
                 }
             }
@@ -1168,35 +1257,84 @@ fn records_near(a: Face<'_>, b: Face<'_>, zone: f64) -> Option<Accuracy> {
     worst
 }
 
-/// Whether the vertex `v` is a point where a pair only touches: both faces use it (an end of a
-/// boundary edge of each) and no edge the two share ends there. Where a shared edge ends at
-/// it, the faces' meeting runs on from it along that edge, and its record counts for the
-/// pair as the edge's does: `scx-offset` `offset_tube_flare`'s six thick shell has a tangent
-/// corner recorded `2.3e-3` whose traced branch is held undecided `0.016` from it without
-/// it, and two defeature replays' fillet corners read crossings.
-fn shared_corner(v: scx_brep::Vertex<'_>, a: Face<'_>, b: Face<'_>) -> bool {
-    let at_v = |u: scx_brep::Use<'_>| u.edge().ends().contains(&v.id());
-    let joined = a
-        .uses()
-        .filter(|&u| at_v(u))
-        .any(|u| b.uses().any(|w| w.edge().id() == u.edge().id()));
-    !joined && [a, b].into_iter().all(|f| f.uses().any(at_v))
+/// The vertices where a pair only touches: both faces use each (an end of a boundary edge of
+/// each) and no edge the two share ends there. Where a shared edge ends at one, the faces'
+/// meeting runs on from it along that edge, and its record counts for the pair as the edge's
+/// does: `scx-offset` `offset_tube_flare`'s six thick shell has a tangent corner recorded
+/// `2.3e-3` whose traced branch is held undecided `0.016` from it without it, and two
+/// defeature replays' fillet corners read crossings. Read once per pair from the two faces'
+/// [`Rim`]s (row PF4464: asked vertex by vertex, a face of thousands of uses was scanned again
+/// for each of its vertices).
+struct TouchCorners(BTreeSet<VertexId>);
+
+impl TouchCorners {
+    fn of([ra, rb]: [&Rim; 2]) -> Self {
+        let (small, large) = if ra.edges.len() <= rb.edges.len() {
+            (ra, rb)
+        } else {
+            (rb, ra)
+        };
+        let joined: BTreeSet<VertexId> = small
+            .edges
+            .iter()
+            .filter(|(e, _)| large.edges.contains_key(e))
+            .flat_map(|(_, ends)| *ends)
+            .collect();
+        let mut shared = shared_ends([ra, rb]);
+        shared.retain(|v| !joined.contains(v));
+        Self(shared)
+    }
+
+    fn contains(&self, v: VertexId) -> bool {
+        self.0.contains(&v)
+    }
+}
+
+/// A face's rim as an index: each edge its uses run along, with its two ends, and each end
+/// with the edges that end there. Read once per face and kept for its pairs (row PF4464: the
+/// pair's shared and touching vertices, read from both faces' uses for every pair, scanned a
+/// face of thousands of uses once per pair).
+struct Rim {
+    edges: BTreeMap<EdgeId, [VertexId; 2]>,
+    at: BTreeMap<VertexId, Vec<EdgeId>>,
+}
+
+impl Rim {
+    fn of(face: Face<'_>) -> Self {
+        let mut edges = BTreeMap::new();
+        let mut at: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
+        for u in face.uses() {
+            let e = u.edge();
+            if edges.insert(e.id(), e.ends()).is_some() {
+                continue;
+            }
+            let [s, t] = e.ends();
+            at.entry(s).or_default().push(e.id());
+            if t != s {
+                at.entry(t).or_default().push(e.id());
+            }
+        }
+        Self { edges, at }
+    }
+
+    /// Whether `v` ends an edge of the rim.
+    fn has(&self, v: VertexId) -> bool {
+        self.at.contains_key(&v)
+    }
 }
 
 /// Whether the vertex `v` of one face's rim, recorded `acc`, may reach the pair: where it may
 /// lie within `acc` and `zone` of the surface of the face whose rim it is not on.
 fn vertex_near(
     v: scx_brep::Vertex<'_>,
-    a: Face<'_>,
-    b: Face<'_>,
+    faces: [(Face<'_>, &Rim); 2],
     acc: Accuracy,
     zone: f64,
 ) -> bool {
-    let reaches = |f: Face<'_>| f.uses().any(|u| u.edge().ends().contains(&v.id()));
     let reach = acc.length().mm() + zone;
-    [a, b]
+    faces
         .into_iter()
-        .all(|f| reaches(f) || within_surface(f, v.point(), reach, zone))
+        .all(|(f, rim)| rim.has(v.id()) || within_surface(f, v.point(), reach, zone))
 }
 
 /// Whether `p` may lie within `reach` of `face`'s surface over the face's uv box: `false`
@@ -1364,17 +1502,28 @@ fn pair<'n, 'b: 'n>(
     asked: &'n AskedNets<'b>,
     cells: &mut general::KeptCells<'n>,
     boxes: &mut band::KeptBoxes,
-    edges: &mut BTreeMap<FaceId, Option<Vec<Bound<'b>>>>,
+    edges: &mut BTreeMap<FaceId, KeptFace<'b>>,
     narrows: &mut NarrowEnds,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
 ) -> Result<(), CheckError> {
     let (ia, ib) = (a.id(), b.id());
-    let mut kept_bounds = |f: Face<'b>| edges.entry(f.id()).or_insert_with(|| bounds(f)).clone();
+    // The pair's shared vertices, read once (row PF4464: read again at each use, each read
+    // scanning both faces' uses).
+    let corners_kept: OnceCell<Vec<Corner>> = OnceCell::new();
+    let mut kept_face = |f: Face<'b>| {
+        edges
+            .entry(f.id())
+            .or_insert_with(|| (bounds(f), f.bounding_box(), Rc::new(Rim::of(f))))
+            .clone()
+    };
+    let ((bounds_a, box_a, rim_a), (bounds_b, box_b, rim_b)) = (kept_face(a), kept_face(b));
+    let rimmed = [(a, &*rim_a), (b, &*rim_b)];
+    let corners_of = || corners_kept.get_or_init(|| corners_in(body, rimmed));
     // Each face's accuracy joined with the records of the rim edges and vertices near where
-    // the two may meet ([`records_near`]): the pair may cross by such an entity's miss.
-    let near = records_near(a, b, body.resolution().zone().mm());
+    // the two may meet ([`records_near_in`]): the pair may cross by such an entity's miss.
+    let near = records_near_in(rimmed, [box_a, box_b], body.resolution().zone().mm());
     let accs = [a, b].map(|f| match (f.accuracy(), near) {
         (Some(x), Some(n)) => {
             if n > x {
@@ -1403,8 +1552,7 @@ fn pair<'n, 'b: 'n>(
         allowed: Length::from_mm(allowed),
         why,
     };
-    let (Some(ea), Some(eb), Some(ba), Some(bb)) =
-        (a.uv_box(), b.uv_box(), kept_bounds(a), kept_bounds(b))
+    let (Some(ea), Some(eb), Some(ba), Some(bb)) = (a.uv_box(), b.uv_box(), bounds_a, bounds_b)
     else {
         out.undecided.push(open(Why::Enclosure));
         return Ok(());
@@ -1582,7 +1730,7 @@ fn pair<'n, 'b: 'n>(
         None
     };
     // The traced answer, and how far the bands' dropped tube end runs reach from each of
-    // [`corners`] (0 where none, and where nothing is traced).
+    // [`corners_in`] (0 where none, and where nothing is traced).
     let (traced, runs, trims): (Vec<Traced>, Vec<f64>, band::Trims) = if closed.is_some() {
         (Vec::new(), Vec::new(), Vec::new())
     } else {
@@ -1658,7 +1806,7 @@ fn pair<'n, 'b: 'n>(
         // bounds before anything is asked.
         let pads_within = (Ivl::from(pad_a) + Ivl::from(pad_b)).hi
             <= coincident(res, asked_accs[0], asked_accs[1]).mm();
-        let apart = pads_within && shared.is_empty() && corners(body, a, b).is_empty();
+        let apart = pads_within && shared.is_empty() && corners_of().is_empty();
         let [(held_a, lifted_a), (held_b, lifted_b)] = [
             (pads[0], on_net[0], own_speeds[0], accs[0]),
             (pads[1], on_net[1], own_speeds[1], accs[1]),
@@ -1702,7 +1850,7 @@ fn pair<'n, 'b: 'n>(
         // there are cut wide (module doc, "Rim strips"; row PF2470), chosen from the topology
         // before anything is asked.
         let at_corners: Vec<VertexId> = if shared.is_empty() {
-            corners(body, a, b).iter().map(|k| k.vertex).collect()
+            corners_of().iter().map(|k| k.vertex).collect()
         } else {
             Vec::new()
         };
@@ -1844,18 +1992,14 @@ fn pair<'n, 'b: 'n>(
         // A procedural surface asked as itself is refused at the first ask, before any work
         // (module doc, "Blend faces"): no hole would save an ask, so no ball is proved.
         let refused_at_once = [sa, sb].iter().any(|s| matches!(s, Surface::Procedural(_)));
-        let runs: Vec<f64> = corners(body, a, b)
+        let runs: Vec<f64> = corners_of()
             .iter()
             .map(|k| dropped_at(body, &bands, k.vertex))
             .collect();
         // The balls proved, each by its centre and radius: an ask with a box inside one is
         // not asked (module doc, "Corners decided first").
         let mut balls: Vec<(Point3, f64)> = Vec::new();
-        for (k, &least) in corners(body, a, b)
-            .iter()
-            .zip(&runs)
-            .filter(|_| !refused_at_once)
-        {
+        for (k, &least) in corners_of().iter().zip(&runs).filter(|_| !refused_at_once) {
             // With a shared edge, only a vertex a tube drops an end run at is left to the asks
             // near the joint; elsewhere the bands decide it and the ball would save no ask.
             // perf: a ball proved at every shared-edge vertex cost the blend room checks of
@@ -2210,13 +2354,13 @@ fn pair<'n, 'b: 'n>(
         body,
         faces: [a, b],
         bounds: [ba, bb],
-        caps: [a, b].map(span_of),
+        caps: [box_a, box_b].map(span_of_box),
         width: (NEAR * allowed * 0.25).max(f64::MIN_POSITIVE),
         allowed,
         settles: settles(allowed, claims.fold(off, f64::max)),
         offset: 0.0,
         kept: Vec::new(),
-        corners: corners(body, a, b),
+        corners: corners_of().clone(),
         runs,
         trims,
         claim: fitted
@@ -2396,7 +2540,7 @@ fn pair<'n, 'b: 'n>(
     }
     let pair = Pair {
         offset: 2.0 * allowed,
-        kept: kept(body, a, b, allowed),
+        kept: kept(corners_of(), allowed),
         ..pair
     };
     let touched = pair.touch(&items, &touch.points, budget, stop)?;
@@ -2721,13 +2865,20 @@ fn apart_shells(a: Face<'_>, b: Face<'_>) -> bool {
 }
 
 /// The vertices faces `a` and `b` both use (a point loop's, or a vertex of two regions,
-/// BO25), each with its reach (at least the resolution's zone) plus twice `allowed`: a
-/// contact within its reach and the allowance of one is the vertex's (module doc).
-fn kept(body: &Brep, a: Face<'_>, b: Face<'_>, allowed: f64) -> Vec<(Point3, f64)> {
-    corners(body, a, b)
-        .into_iter()
+/// BO25), their [`corners_in`], each with its reach (at least the resolution's zone) plus twice
+/// `allowed`: a contact within its reach and the allowance of one is the vertex's (module
+/// doc).
+fn kept(corners: &[Corner], allowed: f64) -> Vec<(Point3, f64)> {
+    corners
+        .iter()
         .map(|c| (c.at, c.reach + 2.0 * allowed))
         .collect()
+}
+
+/// [`corners_in`] reading the faces' [`Rim`]s.
+#[cfg(test)]
+fn corners(body: &Brep, a: Face<'_>, b: Face<'_>) -> Vec<Corner> {
+    corners_in(body, [(a, &Rim::of(a)), (b, &Rim::of(b))])
 }
 
 /// The vertices faces `a` and `b` both use, each with its reach (its accuracy, at least the
@@ -2736,41 +2887,59 @@ fn kept(body: &Brep, a: Face<'_>, b: Face<'_>, allowed: f64) -> Vec<(Point3, f64
 /// edge of either face that ends there, rounding included. No point lies further inside a
 /// face than its distance from such an edge's end, so a point within `d` of the vertex
 /// scores at most `d` plus the gap (module doc, "Shared corners").
-fn corners(body: &Brep, a: Face<'_>, b: Face<'_>) -> Vec<Corner> {
-    let ends =
-        |f: Face<'_>| -> BTreeSet<VertexId> { f.uses().flat_map(|u| u.edge().ends()).collect() };
-    let of_b = ends(b);
-    ends(a)
-        .intersection(&of_b)
+fn corners_in(body: &Brep, faces: [(Face<'_>, &Rim); 2]) -> Vec<Corner> {
+    let shared = shared_ends(faces.map(|(_, r)| r));
+    if shared.is_empty() {
+        return Vec::new();
+    }
+    // The least distance of each shared vertex from the end of a boundary edge of either face
+    // that ends there, read from the edges ending at it (row PF4464: read vertex by vertex
+    // from the faces' uses, a face of thousands of uses was scanned again for each shared
+    // vertex). A seam's end is no boundary point ([`bounds`] leaves seams out, and scores
+    // read the bounds), so only the other edges' ends give the gap (row `PF2744`).
+    let mut least: BTreeMap<VertexId, f64> = BTreeMap::new();
+    for (f, rim) in faces {
+        for &v in &shared {
+            let Some(p) = body.vertex(v).map(scx_brep::Vertex::point) else {
+                continue;
+            };
+            for e in rim
+                .at
+                .get(&v)
+                .into_iter()
+                .flatten()
+                .filter_map(|&e| body.edge(e))
+            {
+                if seam(e, f) {
+                    continue;
+                }
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    continue;
+                };
+                let (s, t) = (e.start().id(), e.end().id());
+                // a closed edge's one vertex is read at the interval's start
+                let at_ends = [(s, interval.min()), (t, interval.max())];
+                for (k, &(w, at)) in at_ends.iter().enumerate() {
+                    if (k == 1 && t == s) || w != v {
+                        continue;
+                    }
+                    let scale = p.x.abs().max(p.y.abs()).max(p.z.abs()).max(1.0);
+                    // The end's evaluation is within a few ulps of the scale.
+                    let d = (curve.point(at) - p).length() + 64.0 * f64::EPSILON * scale;
+                    least.entry(v).and_modify(|x| *x = x.min(d)).or_insert(d);
+                }
+            }
+        }
+    }
+    shared
+        .iter()
         .filter_map(|&v| body.vertex(v))
         .map(|v| {
             let reach = crate::gaps::reach(v.accuracy(), body.resolution());
-            let p = v.point();
-            let scale = p.x.abs().max(p.y.abs()).max(p.z.abs()).max(1.0);
-            // A seam's end is no boundary point ([`bounds`] leaves seams out, and scores
-            // read the bounds), so only the other edges' ends give the gap (row `PF2744`).
-            let gap = [a, b]
-                .iter()
-                .flat_map(|&f| f.uses().filter(move |u| !seam(u.edge(), f)))
-                .filter_map(|u| {
-                    let e = u.edge();
-                    let EdgeShape::Curve { curve, interval } = e.shape() else {
-                        return None;
-                    };
-                    let at = if e.start().id() == v.id() {
-                        interval.min()
-                    } else if e.end().id() == v.id() {
-                        interval.max()
-                    } else {
-                        return None;
-                    };
-                    // The end's evaluation is within a few ulps of the scale.
-                    Some((curve.point(at) - p).length() + 64.0 * f64::EPSILON * scale)
-                })
-                .fold(reach, f64::min);
+            let gap = least.get(&v.id()).map_or(reach, |&d| reach.min(d));
             Corner {
                 vertex: v.id(),
-                at: p,
+                at: v.point(),
                 reach,
                 gap,
                 recorded: v.accuracy().map(|r| r.acc.length().mm()),
@@ -2779,7 +2948,24 @@ fn corners(body: &Brep, a: Face<'_>, b: Face<'_>) -> Vec<Corner> {
         .collect()
 }
 
-/// A vertex two faces both use ([`corners`]).
+/// The vertices both faces use, an end of a boundary edge of each: the smaller [`Rim`]'s ends
+/// looked up in the larger (row PF4464: a set of every end of a face of thousands of uses,
+/// built for each of its pairs, cost more than the pair).
+fn shared_ends([ra, rb]: [&Rim; 2]) -> BTreeSet<VertexId> {
+    let (small, large) = if ra.at.len() <= rb.at.len() {
+        (ra, rb)
+    } else {
+        (rb, ra)
+    };
+    small
+        .at
+        .keys()
+        .filter(|v| large.has(**v))
+        .copied()
+        .collect()
+}
+
+/// A vertex two faces both use ([`corners_in`]).
 #[derive(Clone, Copy, Debug)]
 struct Corner {
     vertex: VertexId,
@@ -2931,7 +3117,7 @@ fn inner(
             let (bx, by, ends) = match u.geom() {
                 UseGeom::Point(p) => (Ivl::new(p.x, p.x), Ivl::new(p.y, p.y), None),
                 UseGeom::Pcurve { curve, interval } => {
-                    if !u.edge().uses().all(|w| w.face().id() == face.id()) {
+                    if !u.edge().fins().all(|fin| fin.face == face.id()) {
                         continue;
                     }
                     let e = curve.enclose_over(interval.min(), interval.max());
@@ -3035,7 +3221,7 @@ fn seam_lines(face: Face<'_>) -> [Vec<f64>; 2] {
             else {
                 continue;
             };
-            if !u.edge().uses().all(|w| w.face().id() == face.id()) {
+            if !u.edge().fins().all(|fin| fin.face == face.id()) {
                 continue;
             }
             let (o, d) = (line.origin(), line.direction());
@@ -3075,12 +3261,20 @@ fn whole() -> Bracket {
     Bracket::new(0.0, f64::INFINITY).unwrap_or_else(|| unreachable!())
 }
 
+/// [`span_of_box`] reading the face's box.
+#[cfg(test)]
+fn span_of(f: Face<'_>) -> f64 {
+    span_of_box(f.bounding_box())
+}
+
 /// The largest side of a face's box: the depth credited to a point of a face with no
 /// boundary edge (a whole sphere or torus), from which every point is that deep at least.
-fn span_of(f: Face<'_>) -> f64 {
-    f.bounding_box()
-        .map_or(f64::INFINITY, |b| b.max_dimension())
+fn span_of_box(bx: Option<Extent3d>) -> f64 {
+    bx.map_or(f64::INFINITY, |b| b.max_dimension())
 }
+
+/// A face's [`bounds`], its box and its [`Rim`], kept for its pairs.
+type KeptFace<'b> = (Option<Rc<Bounds<'b>>>, Option<Extent3d>, Rc<Rim>);
 
 /// The parts of `span` of the intersection curve `c` that follow none of the `shared` edges:
 /// an edge is followed where all of its samples lie within `tol` of `c`, over the span of
@@ -3858,7 +4052,7 @@ impl From<BodyqError> for Halt {
 struct Pair<'a> {
     body: &'a Brep,
     faces: [Face<'a>; 2],
-    bounds: [Vec<Bound<'a>>; 2],
+    bounds: [Rc<Bounds<'a>>; 2],
     caps: [f64; 2],
     width: f64,
     allowed: f64,
@@ -3870,7 +4064,7 @@ struct Pair<'a> {
     /// The shared vertices a touch's score is held below (with their radii, [`kept`]); none
     /// for the crossing.
     kept: Vec<(Point3, f64)>,
-    /// The vertices both faces use ([`corners`]): no crossing point scores more than its
+    /// The vertices both faces use ([`corners_in`]): no crossing point scores more than its
     /// distance from one plus its gap.
     corners: Vec<Corner>,
     /// How far the bands' dropped tube end runs reach from each corner (in the order of
@@ -3900,14 +4094,6 @@ impl Pair<'_> {
     /// the pair to the search in space. One unit per end cut and per cell asked;
     /// [`Halt::Exhausted`] when the budget runs out.
     fn outside(&self, items: &[Item<'_>], budget: &mut Budget) -> Result<bool, Halt> {
-        // Each face's boundary ends: points of its boundary, from which no point lies
-        // further inside it than from them.
-        let ends: [Vec<[Ivl; 3]>; 2] = self.bounds.each_ref().map(|bs| {
-            bs.iter()
-                .flat_map(|b| [(b.curve, b.over.min()), (b.curve, b.over.max())])
-                .map(|(c, t)| boxed(c.point_over(Ivl::new(t, t))))
-                .collect()
-        });
         for it in items {
             // The faces whose `sd` bounds the item's score, and their charts.
             let scored: &[usize] = match it.target {
@@ -3943,11 +4129,12 @@ impl Pair<'_> {
             if charts.is_empty() {
                 return Ok(false);
             }
-            let near: Vec<[Ivl; 3]> = scored
+            // Each scored face's boundary ends: points of its boundary, from which no point
+            // lies further inside it than from them ([`Bounds::ends`]).
+            let near: Vec<&Bounds<'_>> = scored
                 .iter()
-                .filter_map(|&k| ends.get(k))
-                .flatten()
-                .copied()
+                .filter_map(|&k| self.bounds.get(k))
+                .map(|bs| &**bs)
                 .collect();
             let s0 = match Self::trim(it.curve, (it.s0, it.s1), true, &near, allowed, budget)? {
                 Some(t) => t,
@@ -4003,19 +4190,23 @@ impl Pair<'_> {
         curve: &Curve,
         (s0, s1): (f64, f64),
         from_start: bool,
-        ends: &[[Ivl; 3]],
+        ends: &[&Bounds<'_>],
         allowed: f64,
         budget: &mut Budget,
     ) -> Result<Option<f64>, Halt> {
         let t = if from_start { s0 } else { s1 };
         let p = boxed(curve.point_over(Ivl::new(t, t)));
-        let Some(x) = ends
-            .iter()
-            .map(|x| (boxes_far(&p, x), x))
-            .filter(|(d, _)| *d <= allowed)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, x)| x)
-        else {
+        // The least far end, the first face's among equals, as one list read in order.
+        let mut best: Option<(f64, &[Ivl; 3])> = None;
+        for bs in ends {
+            if let Some((d, i)) = bs.nearest_end(&p, allowed)
+                && let Some(x) = bs.ends.get(i)
+                && best.is_none_or(|(b, _)| d.total_cmp(&b).is_lt())
+            {
+                best = Some((d, x));
+            }
+        }
+        let Some((_, x)) = best else {
             return Ok(None);
         };
         budget.charge(1).map_err(|_| Halt::Exhausted)?;
@@ -4665,7 +4856,7 @@ impl Pair<'_> {
             let c = it.claim / 3.0;
             let need = (Ivl::from(c) + Ivl::from(acc)).hi;
             let mut least = f64::INFINITY;
-            for b in bounds {
+            for b in bounds.iter() {
                 let l = match b.curve {
                     Curve::Line(line) => {
                         let h = hull.get_or_insert_with(|| it.curve.hull_points(s0, s1));
@@ -4934,7 +5125,7 @@ impl Pair<'_> {
             // So too the piece's point alone: within a shared vertex's recorded accuracy of
             // the vertex it is the vertex's and proves no crossing, though the piece is cut on
             // and its parts past the ball are scored as any (PF3367: the pair is no longer
-            // read at the vertex's record, [`records_near`], so its point is held here).
+            // read at the vertex's record, [`records_near_in`], so its point is held here).
             if lower > self.allowed
                 && self
                     .corners
@@ -5586,6 +5777,40 @@ mod tests {
     /// same points over its domain, and past an end the points at the other end. Half a turn
     /// does not close and is asked as it is.
     #[test]
+    fn the_nearest_end_is_read_from_its_window_as_from_every_end() {
+        // A grid of point boxes, some repeated, read by `trim` before the index (row PF4464):
+        // every end measured, the first least far within the allowance kept.
+        let mut seed = 0x2545_f491_u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) % 64) as f64 * 0.25
+        };
+        let mut ends: Vec<[Ivl; 3]> = (0..400)
+            .map(|_| {
+                let (x, y, z) = (next(), next(), next());
+                [Ivl::new(x, x), Ivl::new(y, y), Ivl::new(z, z + 0.01)]
+            })
+            .collect();
+        ends.extend(ends.clone().into_iter().take(40));
+        let bs = Bounds::new(Vec::new(), ends.clone());
+        for _ in 0..300 {
+            let (x, y, z) = (next(), next(), next());
+            let p = [Ivl::new(x, x + 0.1), Ivl::new(y, y), Ivl::new(z, z)];
+            for allowed in [0.0, 0.3, 1.0, 4.0, 40.0, f64::INFINITY] {
+                let every = ends
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| (boxes_far(&p, e), i))
+                    .filter(|&(d, _)| d <= allowed)
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                assert_eq!(bs.nearest_end(&p, allowed), every, "{p:?} {allowed}");
+            }
+        }
+    }
+
+    #[test]
     fn an_exactly_closed_nurbs_face_is_asked_on_its_periodic_cover() {
         use scx_num::frame::Sense;
         let Ok(cylinder) =
@@ -6123,7 +6348,7 @@ mod tests {
         // The gap from the boundary edges' ends alone: those [`bounds`] holds.
         let expected = [side, cap]
             .iter()
-            .flat_map(|&f| bounds(f).unwrap_or_default())
+            .flat_map(|&f| bounds(f).map_or_else(Vec::new, |b| b.to_vec()))
             .filter_map(|b| {
                 let e = body.edge(b.edge)?;
                 let at = if e.start().id() == k.vertex {
@@ -6325,7 +6550,7 @@ mod tests {
             panic!("a cylinder is made")
         };
         let rims = body.faces().find_map(bounds);
-        let Some(mut rim) = rims.and_then(|r| r.into_iter().next()) else {
+        let Some(mut rim) = rims.and_then(|r| r.first().cloned()) else {
             panic!("a cylinder has a rim")
         };
         let (curve, over) = (rim.curve, rim.over);

@@ -1697,11 +1697,13 @@ pub fn check_feature(
             // The body's whole owed list, as `Scope::Full` lists it (PF3765 review F2):
             // `check_since` lists deferrals only on the edges the feature changed (PF2822),
             // so the ones carried on untouched edges and their ends are relisted here.
-            let listed: BTreeSet<Entity> = found.unchecked.iter().map(|&(e, _)| e).collect();
+            // An entry is skipped only where the same entity already owes the same kind: an
+            // edge listed for another kind (the one-point radial read, PF4440) keeps its own.
+            let listed: BTreeSet<(Entity, Owed)> = found.unchecked.iter().copied().collect();
             found.unchecked.extend(
                 scx_brep::op::deferred(body)
                     .into_iter()
-                    .filter(|(e, _)| !listed.contains(e)),
+                    .filter(|x| !listed.contains(x)),
             );
             found.unchecked.sort();
             Ok(found)
@@ -1876,13 +1878,19 @@ fn checked(
         // a sampled decision's entities, under every mode (research 105 §5.2): the check
         // proves gaps, but a branch the pin's samples picked leaves nothing for it to prove
         unchecked.extend(scx_brep::op::decided(body));
-        unchecked.sort();
-        unchecked.dedup();
         let clear = clearance::run(body, budget, cx.stop)?;
         let twins = clearance::edges(body, budget, cx.stop)?;
         let chained = clearance::chains(body, budget, cx.stop)?;
         let tubes = tube::run(body, scope, budget, cx.stop)?;
-        let order = radial::run(body, budget, cx.stop)?;
+        let order = radial::run(body, scope, cx.settings.proofs, budget, cx.stop)?;
+        unchecked.extend(
+            order
+                .unchecked
+                .iter()
+                .map(|&(e, owed)| (Entity::Edge(e), owed)),
+        );
+        unchecked.sort();
+        unchecked.dedup();
         let flaws = health::run(body, budget, cx.stop)?;
         let unnested = nest_loops::run(body, budget, cx.stop)?;
         list.extend(found.list);

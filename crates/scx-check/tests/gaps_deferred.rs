@@ -87,7 +87,7 @@ fn gaps_owed(f: &Findings) -> Vec<(Entity, Owed)> {
     f.unchecked
         .iter()
         .copied()
-        .filter(|&(_, o)| o != Owed::CrossPairs)
+        .filter(|&(_, o)| o != Owed::CrossPairs && o != Owed::RadialOrderAtPoint)
         .collect()
 }
 
@@ -170,7 +170,9 @@ fn a_deferred_use_wider_than_its_edge_reach_is_proved() {
         "{:?}",
         defer.unchecked
     );
-    assert_eq!(defer.spent.work, prove.spent.work);
+    // At `Scope::Feature` Defer reads each edge's radial order at one point (row PF4440,
+    // `Owed::RadialOrderAtPoint`), so it spends no more than Prove; the gaps are the same.
+    assert!(defer.spent.work <= prove.spent.work);
 }
 
 /// The face's surface moved `off` along its normal: every edge of the face stands `off` from
@@ -239,7 +241,13 @@ fn a_deferred_edge_record_never_settles_a_face() {
         // The face-level deferral is listed, not proved (row `PF3341`): no question of the
         // check proves a face's fit.
         assert_eq!(gaps_owed(&defer), vec![(Entity::Edge(e), Owed::OffsetFit)]);
-        assert_eq!(defer.spent.work, prove.spent.work);
+        // the same gap work; at `Scope::Feature` Defer reads the radial order at one point
+        // (row PF4440), so it spends no more than Prove there
+        if scope == Scope::Full {
+            assert_eq!(defer.spent.work, prove.spent.work);
+        } else {
+            assert!(defer.spent.work <= prove.spent.work);
+        }
     }
 }
 

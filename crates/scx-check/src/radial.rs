@@ -93,6 +93,9 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Surface, one_period};
 
+use scx_num::cert::{Basis, BoundSite, Proofs};
+
+use crate::Scope;
 use crate::TIED;
 use crate::error::CheckError;
 use crate::findings::{Finding, Undecided, Why};
@@ -317,6 +320,44 @@ impl<'a> Edgewise<'a> {
             return None;
         }
         Some(by_bend * p.theta.abs())
+    }
+
+    /// Each consecutive pair's angle at `s`, read as the middle's are ([`Edgewise::new`]):
+    /// from each face's leaving direction `sigma N x T` there. `None` where the curve has no
+    /// tangent or a face no normal at `s`.
+    pub(crate) fn thetas_at(&self, s: f64) -> Option<Vec<f64>> {
+        let tan = self.curve.tangent_dir(s, Approach::Above)?.as_vec();
+        let mut dirs = Vec::with_capacity(self.legs.len());
+        for leg in &self.legs {
+            let uv = leg.pc.point(s);
+            let n = match leg.surface.normal(uv, [Approach::Above; 2]) {
+                Some(n) => n,
+                None => leg.surface.stalled_normal(uv)?,
+            };
+            dirs.push(
+                (n.as_vec().cross(tan) * leg.sense.mid())
+                    .normalized()?
+                    .as_vec(),
+            );
+        }
+        self.pairs
+            .iter()
+            .map(|p| {
+                let (da, db) = (*dirs.get(p.a)?, *dirs.get(p.b)?);
+                Some(fmath::atan2(da.cross(db).dot(tan), da.dot(db)))
+            })
+            .collect()
+    }
+
+    /// The parameter `at` of the way along the interval.
+    pub(crate) fn along(&self, at: f64) -> f64 {
+        self.lo + at * (self.hi - self.lo)
+    }
+
+    /// The fins of the pair at `k` of [`Edgewise::pairs`].
+    pub(crate) fn fins(&self, k: usize) -> Option<[Fin; 2]> {
+        let p = self.pairs.get(k)?;
+        Some([self.legs.get(p.a)?.fin, self.legs.get(p.b)?.fin])
     }
 
     /// The consecutive pairs with their middle angles.
@@ -1293,7 +1334,13 @@ impl Leaves {
 
 /// The radial order of every curve edge of `body` with two fins or more, the edges sharing
 /// what is left of `budget` as the gaps do (74 R6).
-pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found, CheckError> {
+pub(crate) fn run(
+    body: &Brep,
+    scope: Scope,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
     let zone = body.resolution().zone().mm();
     let contact = body.resolution().contact();
     let mut out = Found::default();
@@ -1306,7 +1353,7 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
-        one(edge, zone, contact, &mut sub, &mut out);
+        one(edge, zone, contact, scope, proofs, &mut sub, &mut out);
         // A share is at most what is left, so this charge fits.
         budget.record(sub.used().min(share));
     }
@@ -1328,7 +1375,15 @@ fn turns_once(thetas: &[f64]) -> bool {
 
 /// One edge's order into `out`; `contact` is the body's contact tolerance, which a tie is
 /// read past ([`sections`]).
-fn one(edge: Edge<'_>, zone: f64, contact: Length, budget: &mut Budget, out: &mut Found) {
+fn one(
+    edge: Edge<'_>,
+    zone: f64,
+    contact: Length,
+    scope: Scope,
+    proofs: Proofs,
+    budget: &mut Budget,
+    out: &mut Found,
+) {
     let id = edge.id();
     let Some(w) = Edgewise::new(edge, zone) else {
         let at = match edge.shape() {
@@ -1389,7 +1444,26 @@ fn one(edge: Edge<'_>, zone: f64, contact: Length, budget: &mut Budget, out: &mu
                 .is_some_and(|p| !p.tied() && w.lens_theta(p).is_none())
         })
         .collect();
-    match w.certify(&ask, budget) {
+    // The bound site RadialOrderAtPoint (row PF4440, Owed 242, as CrossPairs): a per-feature
+    // check under Defer or Sample reads the order at the pin's one point
+    // (`sampled::radial_order_at_point`); every other check certifies it over the whole edge.
+    let (verdict, stamp) = proofs
+        .fork_bound_when(
+            BoundSite::RadialOrderAtPoint,
+            &mut *budget,
+            (&w, ask.as_slice()),
+            |_, _| Ok(scope == Scope::Feature),
+            |budget, (w, ask)| Ok(w.certify(ask, budget)),
+            |_, lic, (w, ask)| crate::sampled::radial_order_at_point(lic, w, ask),
+        )
+        .unwrap_or_else(|never: core::convert::Infallible| match never {})
+        .into_parts();
+    // the edge is listed owed, by the stamp's kind: the check reads, it records nothing on
+    // the body
+    if let Some(Basis::Deferred { owed }) = stamp.into_basis() {
+        out.unchecked.push((id, owed));
+    }
+    match verdict {
         Verdict::Kept => {}
         Verdict::Swapped { fins, at } => out.list.push(Finding::RadialOrder {
             edge: id,
@@ -1401,6 +1475,17 @@ fn one(edge: Edge<'_>, zone: f64, contact: Length, budget: &mut Budget, out: &mu
                 .push(Undecided::RadialOrder { edge: id, at, why });
         }
     }
+}
+
+/// Whether a pair's angle read `mid` at the middle and `at` at the pin's point, both in
+/// `(-pi, pi]`, has passed through zero between the two: both outside `spread`, of opposite
+/// signs, the shorter way between them through zero. A change of sign through `pi` (two faces
+/// leaving nearly opposite, as along a smooth edge) is no crossing.
+pub(crate) fn crossed(mid: f64, at: f64, spread: f64) -> bool {
+    at.abs() > spread
+        && mid.abs() > spread
+        && at.signum() != mid.signum()
+        && at.abs() + mid.abs() < core::f64::consts::PI
 }
 
 #[cfg(test)]
@@ -1416,7 +1501,7 @@ mod tests {
     use scx_testkit::bodies::{Kind, generate};
 
     use super::kinked::{self, Cfg};
-    use super::{Edgewise, ball_normal_about_axis, bends, kinks, smooth_normal};
+    use super::{Edgewise, ball_normal_about_axis, bends, crossed, kinks, smooth_normal};
 
     /// PF4171: the ball's normal box over a band of latitude about a pole
     /// ([`ball_normal_about_axis`]) holds `sense (p - o)` at every point of the band, the
@@ -1759,5 +1844,14 @@ mod tests {
                 assert_eq!(declined, 0, "K {k}");
             }
         }
+    }
+
+    #[test]
+    fn a_pair_crosses_through_zero_but_not_through_pi() {
+        use core::f64::consts::PI;
+        assert!(crossed(0.2, -0.3, 0.01));
+        assert!(!crossed(PI - 0.1, -(PI - 0.1), 0.01));
+        assert!(!crossed(0.2, 0.3, 0.01));
+        assert!(!crossed(0.2, -0.005, 0.01));
     }
 }
