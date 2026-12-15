@@ -27,7 +27,7 @@ use scx_check::Class;
 use scx_curve::{Curve, CurveError};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Claim, Owed};
+use scx_num::cert::{Basis, Claim, Owed, Proofs};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -3736,6 +3736,93 @@ fn an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continu
     }
     let past = try_built(&file(0.05, 1e-7)).unwrap_err();
     assert!(matches!(past, BuildError::PastPatch { .. }), "{past:?}");
+}
+
+/// [`try_built`] in a context under `proofs`.
+fn try_built_under(ex: &Exchange, proofs: Proofs) -> Result<Built, BuildError> {
+    let r = read(ex, &ReadOptions::default()).unwrap();
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = proofs;
+    let stop = Stop::new();
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    build(ex, &r.bodies[0], &mut cx)
+}
+
+/// Row SD147 (`Owed::StepEdgeGap`): under Sample an edge's gap from a spline face is left to
+/// its fitted pcurve, as the pin takes the trim fit's distance on import. On the elliptic
+/// patch with its arcs on the tube, the sampled build is Prove's body, and the edges record the
+/// deferral. With the arcs 2e-3 mm off the tube (in a file stating 0.01 mm, and in one stating
+/// 1e-7 mm, where that is a raise), the fit cannot place them within the zone, so the body is
+/// built again with their gaps proved: each arc records about the 2e-3 it stands off, as under
+/// Prove, with Prove's raises, the check is clean, and no edge owes the deferral. A sampled
+/// build never keeps an edge off its face.
+#[test]
+fn a_sampled_import_proves_an_edge_standing_off_its_spline_face() {
+    let owes = |b: &Built| {
+        b.body
+            .edges()
+            .filter(|e| {
+                e.accuracy()
+                    .is_some_and(|r| r.basis.deferred() == Some(Owed::StepEdgeGap))
+            })
+            .count()
+    };
+    let accuracies = |b: &Built| {
+        let mut a: Vec<f64> = b
+            .body
+            .edges()
+            .filter_map(|e| e.accuracy().map(|r| r.acc.length().mm()))
+            .filter(|&a| a > 0.0)
+            .collect();
+        a.sort_by(f64::total_cmp);
+        a
+    };
+    let raised = |b: &Built| {
+        b.raised
+            .iter()
+            .filter(|r| r.gap == GapKind::EdgeToFace)
+            .map(|r| r.after)
+            .collect::<Vec<_>>()
+    };
+    for (off, uncertainty) in [(0.0, 1e-7), (2e-3, 0.01), (2e-3, 1e-7)] {
+        let at = format!("{off} in {uncertainty}");
+        let ex = elliptic_patch_off(0.5, (0.3, 2.5), off, uncertainty);
+        let prove = try_built_under(&ex, Proofs::Prove).unwrap();
+        let sample = try_built_under(&ex, Proofs::Sample).unwrap();
+        for b in [&prove, &sample] {
+            assert!(
+                b.findings.list.is_empty() && b.findings.undecided.is_empty(),
+                "{at}: {:?}",
+                b.findings
+            );
+        }
+        assert_eq!(
+            [sample.body.faces().count(), sample.body.edges().count()],
+            [prove.body.faces().count(), prove.body.edges().count()],
+            "{at}"
+        );
+        assert_eq!(owes(&prove), 0, "{at}");
+        assert_eq!(accuracies(&sample), accuracies(&prove), "{at}");
+        assert_eq!(raised(&sample), raised(&prove), "{at}");
+        if off == 0.0 {
+            assert!(accuracies(&sample).is_empty(), "{at}");
+            assert!(owes(&sample) >= 2, "{at}");
+        } else {
+            let arcs = accuracies(&sample);
+            assert!(
+                arcs.len() >= 2 && arcs.iter().all(|&g| (1.9e-3..=2.1e-3).contains(&g)),
+                "{at}: {arcs:?}"
+            );
+            assert_eq!(
+                raised(&sample).len(),
+                usize::from(uncertainty < off) * 2,
+                "{at}"
+            );
+            assert_eq!(owes(&sample), 0, "{at}");
+        }
+    }
 }
 
 /// A quarter cone written as a rational spline patch whose `v` start is collapsed to its apex

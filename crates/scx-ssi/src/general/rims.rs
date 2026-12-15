@@ -29,7 +29,8 @@
 //! ([`Curve::meetings`]), not where it has gone past that by the tolerance.
 //!
 //! Its [`Kind`] is read at its middle, or at the first of the pin's other fractions where both
-//! surfaces have normals and curvatures.
+//! surfaces have normals and curvatures; a stretch read tangent whose normals part at a later
+//! fraction is crossing (row PF3986, [`kind`]).
 //!
 //! The tolerance is the pair's coincidence (the resolution's zone, or an operand's recorded
 //! accuracy where that is wider): a side within it of the other patch is on it. The pin's
@@ -1406,9 +1407,26 @@ pub(super) fn normal(s: &Surface, uv: Point2) -> Option<Vec3> {
 
 /// How the surfaces stand to each other along a stretch (the pin's `compute_curve_type`):
 /// parallel normals without curvatures anywhere are tangent, no normals crossing.
+///
+/// The pin labels the stretch by the first of its fractions where both surfaces answer. Here
+/// a stretch first read tangent whose normals part at a later fraction is crossing: the
+/// surfaces cross along it and touch at points only, as a rod's rim along a thread's start rim
+/// moved `1e-9..1e-8` across it touches the screw wall at one point, where the thread's seam
+/// at the rim's top puts the middle of each half of the rim (row PF3986). Read tangent there,
+/// the stretch was no rim stretch with a touch ([`super::rim_curves::rim_stretch`]), and the
+/// general trace ended the rod's wall section on the rim `0.12` rad short of the touch, the
+/// rod's wall and the screw wall folded through each other between (docs/12
+/// `solidcore-curve-type-at-a-touch`). A coincident read stands as the pin's.
+// perf: a stretch read tangent reads the normals at all 15 fractions (one or more before); a
+// crossing or coincident one still stops where it did. A pair that now holds a crossing
+// stretch with a touch is answered by `rim_stretch`, whose survey of the near-tangent sliver
+// costs more than the general trace it replaces: the rod-into-thread rows of PF3986 (rim-top
+// seam, moved 1e-10..1e-8 either way) take 16.8G-18.0G instructions per operation against
+// main's 5.9G-7.8G and the pin's 3.4G-11.1G (SD429; the cost is row PF4337).
 fn kind(s: [&Surface; 2], pcurves: &[Curve2; 2], over: &Extent1d) -> Kind {
     let ([a, b], [pa, pb]) = (s, pcurves);
     let mut parallel = false;
+    let mut tangent = false;
     for f in KIND_AT {
         let t = over.evaluate(f);
         let (ua, ub) = (pa.point(t), pb.point(t));
@@ -1417,6 +1435,9 @@ fn kind(s: [&Surface; 2], pcurves: &[Curve2; 2], over: &Extent1d) -> Kind {
         };
         if !are_parallel(na, nb) {
             return Kind::Crossing;
+        }
+        if tangent {
+            continue;
         }
         // One tangent frame for both, and the second's bends about the first's normal.
         let su = a.jet::<1>(ua, [Approach::Above; 2]).get(1, 0);
@@ -1428,11 +1449,11 @@ fn kind(s: [&Surface; 2], pcurves: &[Curve2; 2], over: &Extent1d) -> Kind {
         let sign = if na.dot(nb) < 0.0 { -1.0 } else { 1.0 };
         match (bends(a, ua, x, y, 1.0), bends(b, ub, x, y, sign)) {
             (Some(p), Some(q)) if p.agrees(&q) => return Kind::Coincident,
-            (Some(_), Some(_)) => return Kind::Tangent,
+            (Some(_), Some(_)) => tangent = true,
             _ => parallel = true,
         }
     }
-    if parallel {
+    if tangent || parallel {
         Kind::Tangent
     } else {
         Kind::Crossing

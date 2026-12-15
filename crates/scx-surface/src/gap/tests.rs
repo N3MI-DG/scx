@@ -1174,6 +1174,62 @@ fn an_interior_row_of_its_net_is_bounded_by_the_row_there() {
     assert!(nurbs::iso_row_gap(n, &p, &finer, span, None).is_none());
 }
 
+/// A rim edge whose trim is a straight NURBS pcurve along the net's row, its far end a few
+/// ulps short of the row's end (`u` 0.9999999999999993, as a twisted sweep's rims are read
+/// back, booleans case 2005), is bounded from the control points with no search (PF4299):
+/// the pcurve's ends are its end points, not an enclosure an ulp past the row's start, which
+/// read as off the row and sent the gap to a search of every span of a 540-span rim (0.04 s
+/// each, to 1.5e-7, where the row bounds it at rounding).
+#[test]
+fn a_straight_nurbs_trim_along_a_row_ending_short_of_it_is_bounded_by_the_row() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let cubic = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [34.0, 0.0, 4.0],
+        [34.0, 8.0, 3.0],
+        [30.0, 16.0, 5.0],
+        [24.0, 22.0, 4.0],
+        [16.0, 26.0, 3.5],
+    ];
+    let edge = NurbsCurve::new(cubic.clone(), pts.clone(), None).unwrap();
+    let net: Vec<[f64; 3]> = pts
+        .iter()
+        .flat_map(|q| [*q, [q[0] - 8.0, q[1], q[2] + 0.5]])
+        .collect();
+    let linear = KnotVector::new(1, vec![3.0, 3.0, 4.0, 4.0]).unwrap();
+    let n = NurbsSurface::new(cubic, linear, Net::new(5, 2, net).unwrap(), None).unwrap();
+    let trim = |end: f64| {
+        Curve2::Nurbs(Arc::new(
+            NurbsCurve::<2>::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                vec![[0.0, 3.0], [end, 3.0]],
+                None,
+            )
+            .unwrap(),
+        ))
+    };
+    let edge = Curve::Nurbs(Arc::new(edge));
+    let s = Surface::Nurbs(Arc::new(n.clone()));
+    for end in [1.0, 0.999_999_999_999_999_3] {
+        let p = trim(end);
+        let g = nurbs::iso_row_gap(&n, &p, &edge, (0.0, 1.0), None).unwrap();
+        assert!(g <= 1e-12, "{end}: {g}");
+        let mut budget = Budget::new(1_000_000);
+        let b = pcurve_edge_gap(
+            &s,
+            &p,
+            &edge,
+            &over(0.0, 1.0),
+            Aim::Against(1e-9),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!((b.exceeds(1e-9), budget.used()), (Some(false), 0), "{end}");
+    }
+}
+
 /// Row SD7: a polynomial Bézier edge along a clamped row written on other knots (a crease
 /// region's rail: the law's cubic on the round net's row of higher degree and more knots).
 /// The net's row at `v = 0` is the cubic `C` raised to degree 5 with knots inserted at 0.3
