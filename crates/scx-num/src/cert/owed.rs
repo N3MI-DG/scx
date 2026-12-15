@@ -174,4 +174,5 @@ owed_kinds! {
     SideCutTwoPoint = 253, "side_cut_two_point", "solidcore::blend::fillet_geom::p1::two_pnts_intersection", decision;
     SampledCurveMinimum = 249, "sampled_curve_minimum", "solidcore::nurbs::b_spline_curve::p3::BSplineCurve::assert_valid_with", decision;
     SampledDisplayFold = 250, "sampled_display_fold", "solidcore_tess::mesher::sag::refine", decision;
+    RadialOrderAtPoint = 242, "radial_order_at_point", "solidcore::topology::brep::validation::assert_valid::edge::radial_order", bound(in_place);
 }

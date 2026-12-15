@@ -11,7 +11,7 @@ block-shell-in-2-open-top truth=vol scx=truth pin=truth
 block-shell-in-2-closed truth=vol scx=truth pin=truth
 block-shell-out-1-open-top truth=vol scx=truth pin=truth
 block-shell-in-15-open-top-no-room truth=refuse scx=refused:WallTooThin pin=refused:WallLeavesNoRoom
-block-top-moves-in-10-no-room truth=refuse scx=refused:Collapses pin=refused:NoRoom
+block-top-moves-in-10-no-room truth=refuse scx=refused:NoRoom pin=refused:NoRoom
 block-top-moves-out-2 truth=vol scx=truth pin=truth
 ell-prism-shell-in-2-open-top truth=vol scx=truth pin=truth
 cylinder-r5-h10-shell-in-1-open-top truth=vol scx=truth pin=truth

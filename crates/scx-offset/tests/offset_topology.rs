@@ -198,7 +198,7 @@ fn an_l_offset_inward_past_its_short_arm_keeps_the_long_one() {
     // Past 4 nothing is left, and the L is not convex: no overshoot is measured.
     assert!(matches!(
         off(&made.body, &all(&faces, -5.0)),
-        Err(OffsetError::NoSolid)
+        Err(OffsetError::NoRoom { .. })
     ));
 }
 

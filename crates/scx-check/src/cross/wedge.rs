@@ -96,7 +96,7 @@ impl Pair<'_> {
     /// of it); `None` unless there are exactly two.
     pub(super) fn rims_at(&self, k: usize, q: Point3, held: f64) -> Option<[Vec3; 2]> {
         let mut out = Vec::with_capacity(2);
-        for b in self.bounds.get(k)? {
+        for b in self.bounds.get(k)?.iter() {
             for (t, side, sign) in [
                 (b.over.min(), Approach::Above, 1.0),
                 (b.over.max(), Approach::Below, -1.0),
