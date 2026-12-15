@@ -3890,6 +3890,7 @@ impl Found {
                     walls.as_deref().unwrap_or(&[]),
                     surfaces,
                     tol.mm(),
+                    None,
                     budget,
                     stop,
                 )? {

@@ -34,7 +34,9 @@ use crate::error::SsiError;
 /// ([`hermite_spans`]); the whole is then judged by [`sampled_deviation`]. `None` where the
 /// spans do not pass ([`MAX_HERMITE_SPANS`] reached, a span that cannot be halved or an end
 /// that does not solve) or the test fails: the branch is then refused as before. `contact`
-/// is the trace's own proof of how the surfaces meet along the branch.
+/// is the trace's own proof of how the surfaces meet along the branch. The pin's near-tangent
+/// point solve ([`refit_keeping`] with a sampled arm's licence) is not taken: its callers take no
+/// branch where the surfaces touch, and the solve would only mark such ends.
 pub fn refit(
     curve: &NurbsCurve<3>,
     pcurves: &[Curve2; 2],
@@ -44,7 +46,17 @@ pub fn refit(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
-    refit_keeping(curve, pcurves, contact, &[], surfaces, tol, budget, stop)
+    refit_keeping(
+        curve,
+        pcurves,
+        contact,
+        &[],
+        surfaces,
+        tol,
+        None,
+        budget,
+        stop,
+    )
 }
 
 /// [`refit`], keeping the spans `walls` names as traced (ruling 12-12 "PF3006 slice 2 refit
@@ -59,6 +71,11 @@ pub fn refit(
 /// the kept spans' bounds. A named span not found at a knot of `curve` is not kept (its part
 /// is re-traced as before).
 ///
+/// With `pin`, a decision site's sampled arm's licence (the arm runs under
+/// `Proofs::Sample` only), the ends and spans beside a near-tangent crossing are taken as
+/// the pin's point solve and span test take them (row PF4442, [`onto`], [`Span3::pin_measure`]),
+/// owing `Owed::TangentContact`; without it they are not.
+///
 /// [`Certificate::walls`]: super::traced::Certificate::walls
 #[allow(clippy::too_many_arguments)]
 pub fn refit_keeping(
@@ -68,6 +85,7 @@ pub fn refit_keeping(
     walls: &[([Point3; 2], f64)],
     surfaces: [&Surface; 2],
     tol: f64,
+    pin: Option<&Licence<'_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
@@ -77,14 +95,15 @@ pub fn refit_keeping(
     // charged the share at most.
     let share = budget.remaining() / REFIT_BUDGET_SHARE;
     let mut own = Budget::new(share);
+    let pin = pin.is_some();
     let out = refit_within(
-        curve, pcurves, contact, walls, surfaces, tol, &mut own, stop,
+        curve, pcurves, contact, walls, surfaces, tol, pin, &mut own, stop,
     );
     budget.charge(own.used().min(share))?;
     out
 }
 
-/// [`refit_keeping`] within the budget it is given.
+/// [`refit_keeping`] within the budget it is given; `pin` with a sampled arm's licence.
 #[allow(clippy::too_many_arguments)]
 fn refit_within(
     curve: &NurbsCurve<3>,
@@ -93,6 +112,7 @@ fn refit_within(
     walls: &[([Point3; 2], f64)],
     surfaces: [&Surface; 2],
     tol: f64,
+    pin: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
@@ -127,6 +147,7 @@ fn refit_within(
                 [from.1, to.1],
                 strip,
                 &walled_t,
+                pin,
                 budget,
                 stop,
             )?
@@ -160,20 +181,26 @@ fn refit_within(
         .filter(|s| s.walls)
         .map(|s| [s.from, s.to])
         .collect();
-    Ok(
-        deviation_except(&c3, &pcurves, surfaces, tol, &skip, &walled, &by_walls).map(|t| {
-            // An end placed where the surfaces touch owes the tangent proof too.
-            let taken = Taken {
-                dev: t.dev.max(held),
-                owed: if tangent {
-                    Owed::TangentContact
-                } else {
-                    t.owed
-                },
-            };
-            (c3, pcurves, taken)
-        }),
+    let by_pin: Vec<[f64; 2]> = spans
+        .iter()
+        .filter(|s| s.pin_measure && !s.walls && !s.strip)
+        .map(|s| [s.from, s.to])
+        .collect();
+    Ok(deviation_except(
+        &c3, &pcurves, surfaces, tol, &skip, &walled, &by_walls, &by_pin,
     )
+    .map(|t| {
+        // An end placed where the surfaces touch owes the tangent proof too.
+        let taken = Taken {
+            dev: t.dev.max(held),
+            owed: if tangent {
+                Owed::TangentContact
+            } else {
+                t.owed
+            },
+        };
+        (c3, pcurves, taken)
+    }))
 }
 
 /// The spans of `curve` (and its pcurves `uv`, on its knots) that `walls` names with a
@@ -250,6 +277,7 @@ fn kept_spans(
                 strip: false,
                 walls: false,
                 residual: [Some(bound); 2],
+                pin_measure: false,
             },
             bound,
         ));
@@ -358,6 +386,13 @@ pub struct Taken {
 /// the tolerance, as the pin tests it (PF3111).
 pub(super) const PIN_SPAN_TURN: f64 = 20.0 * (std::f64::consts::PI / 180.0);
 
+/// The angle within which the pin takes two surfaces' normals as nearly parallel
+/// (`local_surface_intersect_at`'s `three_degrees`, `surface/surface/p11.rs`; the tracer's
+/// `deg2rad(3.0)`, `compute_point_values` step 7), in radians: under `Proofs::Sample`
+/// [`onto`] then takes the guide's point within the tolerance, or the surfaces' contact
+/// beside the end (row PF4442).
+const PIN_NEAR_TANGENT: f64 = 3.0 * (std::f64::consts::PI / 180.0);
+
 /// The share of the call's remaining budget a refit may spend, as its divisor ([`refit`]).
 const REFIT_BUDGET_SHARE: u64 = 4;
 
@@ -379,7 +414,11 @@ struct Ends3 {
     t: f64,
     space: Jet<3>,
     uv: (Jet<2>, Jet<2>),
-    /// Placed where the surfaces touch ([`onto`]): the derivative is the branch's own.
+    /// Placed where the surfaces touch ([`onto`]; the derivative is the branch's own or the
+    /// line of contact's), or, under `Proofs::Sample`, the guide's point taken by the pin's
+    /// measure where no crossing settles beside a near-tangent one ([`PIN_NEAR_TANGENT`]): a
+    /// span between two such ends is then judged by the pin's measure alone
+    /// ([`Span3::pin_measure`]).
     tangent: bool,
     /// Placed where the normals are within [`NEAR_PARALLEL`] of parallel: beside a tangent
     /// node, where the guide's derivative is no guide ([`hermite_spans`]).
@@ -415,6 +454,13 @@ struct Span3 {
     walls: bool,
     /// Each end's recorded distance to the walls ([`Ends3::residual`]).
     residual: [Option<f64>; 2],
+    /// Under `Proofs::Sample`, both ends placed where the surfaces touch or nearly do
+    /// ([`Ends3::tangent`]): its samples
+    /// judged by the pin's measure alone ([`pin_sample`], row PF4442), as the pin's
+    /// `test_span_accuracy` judges every span. The first-order solve the rest are also held to
+    /// (row `PT16b`) has no conditioning there: its crossing lies the gap over the normals'
+    /// angle away (20980#8: a gap of `5e-9` read as `5.8e-6`).
+    pin_measure: bool,
 }
 
 /// The jet of `c` at `t`, on the side `side` picks.
@@ -453,8 +499,30 @@ fn ends_at(
 /// than `tol` starts from the foot of that point where its surface has a closed form (a
 /// guide beside a sphere's pole, PF2231). `None` where Newton does not settle within a
 /// sixteenth of `tol` (beside a NURBS surface's pole, where its chart is singular and the uv
-/// steps do not contract): the branch then stays refused. On a branch proved
-/// a tangency ([`Contact::Tangent`]) the point is first solved as the surfaces' contact
+/// steps do not contract): the branch then stays refused. With `pin` (the refit under
+/// `Proofs::Sample`, [`refit_keeping`]), two of the pin's rules hold beside a near-tangent
+/// crossing (the normals within [`PIN_NEAR_TANGENT`] of parallel, a transversal branch). Where
+/// Newton does not settle the guide's point is taken where its surface points are within
+/// `tol` of each other and of the branch's point, marked `tangent`, its residual that measure
+/// (row PF4442). The pin's local point solve (`Surface::local_surface_intersect_at`,
+/// `surface/surface/p11.rs`) solves to four times the tolerance, keeps its best point (its
+/// guess included, `LocalSolveNd::solve_it`) and takes it under the distance tolerance, not a
+/// sixteenth of it; beside a near-tangent crossing the nets may not cross at all (20980#8:
+/// `5e-7` apart, normals `4e-15` to `5e-4` from parallel), and Newton's later iterates run
+/// off the branch (by `1e-4`, past any point the edge can join), so the guess is the point
+/// taken. And a settled end there is moved to where the surfaces are parallel, when the
+/// contact solve ([`touching`]) settles from it, marked `tangent`, its direction the line of
+/// contact's: the pin's tracer seeks a parallel point beside every crossing point whose
+/// normals are within three degrees (`SurfaceIntersector::compute_point_values` step 7,
+/// `intersect/surface_intersector/p2.rs`, `surface_local_surface_solve_normalize`), and takes
+/// the previous point's tangent only where none is found and the normals are within
+/// `EFF_ZERO_RAD` of parallel (here [`SAMPLED_PARALLEL`], below). Past the pin, any end whose
+/// normals are within that angle and is no contact takes the branch's own derivative and is
+/// marked `tangent`: the normals' line there is the gap over the angle, and on 20980#8 it
+/// swings `0.3` to `0.5` rad between ends `5e-6` apart, a kink the body check refuses
+/// (`CurveShape:Radius`, `TrimShape:Sharp`); main took that rib as traced and checked clean.
+/// An scx rule kept for review (pin-shape; the pin's own route there is row PF4505). On a
+/// branch proved a tangency ([`Contact::Tangent`]) the point is first solved as the surfaces' contact
 /// ([`touching`]), marked `tangent`, and as a crossing only where that has no root. Where the
 /// surfaces touch at the point (their normals parallel, [`SAMPLED_PARALLEL`]: a tangent
 /// node, where two branches cross) `n_A x n_B` has no direction, and beside one it is
@@ -480,6 +548,7 @@ fn onto(
     side: Approach,
     strip: bool,
     walls: bool,
+    pin: bool,
 ) -> Option<Ends3> {
     let v3 = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     let x0 = Point3::new(e.space.at[0], e.space.at[1], e.space.at[2]);
@@ -513,7 +582,7 @@ fn onto(
     let mut best: Option<f64> = None;
     // Where the surfaces touch along the branch the crossing is a double root, which Newton
     // nears slowly or not at all; the contact there is a simple one.
-    let touch = match contact {
+    let mut touch = match contact {
         Contact::Tangent => touching(x0, n, uv, surfaces, tol),
         Contact::Transversal => None,
     };
@@ -587,6 +656,45 @@ fn onto(
             Point2::new(uv[1].x + ds, uv[1].y + dt),
         ];
     }
+    // Beside a near-tangent crossing where Newton did not settle: the guide's point, where it
+    // is within `tol` by the pin's measure (the pin's acceptance, row PF4442, fn docs).
+    let mut guided = false;
+    if pin && settled.is_none() && contact == Contact::Transversal {
+        let guide = [e.uv.0.at, e.uv.1.at].map(|[u, v]| Point2::new(u, v));
+        if let (Some((pa, au, av)), Some((pb, bu, bv))) = (
+            partials(surfaces[0], guide[0]),
+            partials(surfaces[1], guide[1]),
+        ) && let (Some(na), Some(nb)) = (au.cross(av).normalized(), bu.cross(bv).normalized())
+            && Vec3::from(na).dot(Vec3::from(nb)).abs() >= scx_num::fmath::cos(PIN_NEAR_TANGENT)
+        {
+            let gap = pa.distance(pb).max(pa.distance(x0)).max(pb.distance(x0));
+            if gap <= tol {
+                // its claim is the measure read, not the solve's bar
+                settled = Some((pa + (pb - pa) * 0.5, [(au, av), (bu, bv)], gap, guide));
+                guided = true;
+            }
+        }
+    }
+    // The pin's seek of a point where the surfaces are parallel beside a near-tangent crossing
+    // (row PF4442, fn docs): where the contact solve settles from the end, the end is that
+    // contact, its direction the line of contact's.
+    if pin
+        && touch.is_none()
+        && contact == Contact::Transversal
+        && let Some((_, [(au, av), (bu, bv)], _, at)) = settled
+        && let (Some(na), Some(nb)) = (au.cross(av).normalized(), bu.cross(bv).normalized())
+        && Vec3::from(na).dot(Vec3::from(nb)).abs() >= scx_num::fmath::cos(PIN_NEAR_TANGENT)
+        && let Some(t) = touching(x0, n, at, surfaces, tol)
+    {
+        let r = surfaces[0].point(t.uv[0]).distance(t.at);
+        settled = Some((
+            t.at,
+            t.d1,
+            r.max(surfaces[1].point(t.uv[1]).distance(t.at)),
+            t.uv,
+        ));
+        touch = Some(t);
+    }
     let (m, [(au, av), (bu, bv)], residual, at) = settled?;
     uv = at;
     // PF1280: an end on a surface's pole (a sphere's, a NURBS surface's collapsed side)
@@ -630,15 +738,22 @@ fn onto(
     // whatever its reach (PF3776, ruling 12-13).
     let in_strip = walls || reach.is_some_and(|w| w > tol);
     // The normals' line, where it has a direction and keeps to the branch within the pin's
-    // span turn; beside a tangent node it is rounding and turns off the branch.
-    let normals = (cross.dot(cross) > SAMPLED_PARALLEL)
+    // span turn; beside a tangent node it is rounding and turns off the branch. Under
+    // `pin`, not where the normals are within the pin's near-tangent angle
+    // ([`PIN_NEAR_TANGENT`], row PF4442, an scx rule, not the pin's: fn docs, PF4505): there the
+    // crossing's direction is the gap over the angle, and the line swings by tenths of a
+    // radian from one end to the next (20980#8: `0.3` rad within `5e-6` mm, a curve radius
+    // under the check's).
+    let near_tangent = pin && na.dot(nb).abs() >= scx_num::fmath::cos(PIN_NEAR_TANGENT);
+    let normals = (cross.dot(cross) > SAMPLED_PARALLEL && !near_tangent)
         .then(|| au.cross(av).cross(bu.cross(bv)).normalized())
         .flatten()
         .map(Vec3::from)
         .filter(|c| c.dot(toward).abs() >= scx_num::fmath::cos(PIN_SPAN_TURN));
     // A point of the contact solve is no crossing, whatever the normals' angle: its gap is
-    // computed, not proved, and it owes the contact's proof.
-    let tangent = touch.is_some() || normals.is_none();
+    // computed, not proved, and it owes the contact's proof; so does the guide's point taken
+    // by the pin's measure.
+    let tangent = touch.is_some() || normals.is_none() || guided;
     let along = if let Some(c) = normals.filter(|_| !in_strip) {
         c
     } else if let Some(c) = touch
@@ -1009,6 +1124,7 @@ fn hermite_spans(
     fixed: [Option<f64>; 2],
     strip: bool,
     walled: &[[f64; 2]],
+    pin: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Vec<Span3>, bool)>, SsiError> {
@@ -1020,8 +1136,19 @@ fn hermite_spans(
     // An end is in the strip where it is a kept strip span's (fixed) or the walls' strip is
     // wide there; read only on a branch through a crossing strip.
     let solved = |t: f64, side: Approach| {
-        ends_at(curve, uv, t, side)
-            .and_then(|e| onto(e, contact, surfaces, tol, None, side, strip, in_walls(t)))
+        ends_at(curve, uv, t, side).and_then(|e| {
+            onto(
+                e,
+                contact,
+                surfaces,
+                tol,
+                None,
+                side,
+                strip,
+                in_walls(t),
+                pin,
+            )
+        })
     };
     // The branch's own ends take the guide's derivative from inside any speck span there
     // ([`inside_specks`], row `PF3473`).
@@ -1034,7 +1161,17 @@ fn hermite_spans(
             e.uv.0.d1 = d.uv.0.d1;
             e.uv.1.d1 = d.uv.1.d1;
         }
-        onto(e, contact, surfaces, tol, None, side, strip, in_walls(t))
+        onto(
+            e,
+            contact,
+            surfaces,
+            tol,
+            None,
+            side,
+            strip,
+            in_walls(t),
+            pin,
+        )
     };
     // An end at a kept span ([`refit_keeping`]) is the traced point, not solved. Its residual
     // is its reach to the crossing: the strip's half-width there at twice the kept span's
@@ -1076,6 +1213,7 @@ fn hermite_spans(
                 side,
                 strip,
                 in_walls(e.t),
+                pin,
             )
         })
     };
@@ -1142,6 +1280,7 @@ fn hermite_spans(
             strip: last.strip && next.strip,
             walls: covered(last.t, next.t),
             residual: [last.residual, next.residual],
+            pin_measure: pin && last.tangent && next.tangent,
         };
         // The pin's test (the surface points within `tol` of each other and of the curve's
         // point) and the first-order solve [`sampled_deviation`] judges the whole by: a span
@@ -1174,6 +1313,10 @@ fn hermite_spans(
                         tangent |= d.tangent;
                         true
                     });
+            }
+            if span.pin_measure {
+                tangent = true;
+                return pin_sample(p, uv, surfaces) <= tol;
             }
             apart <= tol
                 && sample_deviation(p, uv, surfaces).is_some_and(|d| {
@@ -1315,7 +1458,7 @@ pub fn sampled_deviation(
     surfaces: [&Surface; 2],
     tol: f64,
 ) -> Option<Taken> {
-    deviation_except(curve, pcurves, surfaces, tol, &[], &[], &[])
+    deviation_except(curve, pcurves, surfaces, tol, &[], &[], &[], &[])
 }
 
 /// [`sampled_deviation`] on every knot span but those `skip` names (each its two knots):
@@ -1325,7 +1468,11 @@ pub fn sampled_deviation(
 /// its two knots: re-traced inside a crossing strip, [`hermite_spans`]) has its samples
 /// judged by both walls ([`strip_sample`]), and its deviation is theirs. A span `by_walls`
 /// names (re-traced inside spans the certificate proved against the walls) has its samples
-/// judged by their distance to both walls alone ([`walls_sample`]).
+/// judged by their distance to both walls alone ([`walls_sample`]). A span `by_pin` names
+/// (re-traced between two ends where the surfaces touch or nearly do, [`Span3::pin_measure`])
+/// has its samples judged by the pin's measure alone ([`pin_sample`]), and owes the tangent
+/// proof.
+#[allow(clippy::too_many_arguments)]
 fn deviation_except(
     curve: &NurbsCurve<3>,
     pcurves: &[Curve2; 2],
@@ -1334,6 +1481,7 @@ fn deviation_except(
     skip: &[[f64; 2]],
     walled: &[([f64; 2], [Option<f64>; 2])],
     by_walls: &[[f64; 2]],
+    by_pin: &[[f64; 2]],
 ) -> Option<Taken> {
     let d = curve.domain();
     if pcurves
@@ -1374,6 +1522,20 @@ fn deviation_except(
                 worst = worst.max(dev.dev);
                 tangent |= dev.tangent;
             }
+            continue;
+        }
+        if by_pin.contains(&[k0, k1]) {
+            for i in 1..=SPAN_SAMPLES {
+                let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+                let uv = [pcurves[0].point(t), pcurves[1].point(t)];
+                let [x, y, z] = curve.point(t, Approach::Above).ok()?;
+                let dev = pin_sample(Point3::new(x, y, z), uv, surfaces);
+                if dev.is_nan() || dev > tol {
+                    return None;
+                }
+                worst = worst.max(dev);
+            }
+            tangent = true;
             continue;
         }
         let walls = walled.iter().find(|(k, _)| *k == [k0, k1]);
@@ -1607,6 +1769,22 @@ fn parts(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> Option<Parts> {
         on: [sa.distance(p), sb.distance(p)],
         delta,
     })
+}
+
+/// The pin's measure of one sample (`test_span_accuracy`, `intersect/surface_intersector/p1.rs`):
+/// the largest of the two surface points' distance from each other and from the curve's
+/// point `p`, each pcurve's point `uv` on its surface. NaN where a point is not a number.
+fn pin_sample(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> f64 {
+    let [qa, qb] = [surfaces[0].point(uv[0]), surfaces[1].point(uv[1])];
+    [qa.distance(qb), qa.distance(p), qb.distance(p)]
+        .into_iter()
+        .fold(0.0, |m: f64, x| {
+            if m.is_nan() || x.is_nan() {
+                f64::NAN
+            } else {
+                m.max(x)
+            }
+        })
 }
 
 /// One sample of [`sampled_deviation`]: the curve's point `p` and each pcurve's point `uv`
