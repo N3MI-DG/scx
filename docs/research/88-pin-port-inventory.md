@@ -124864,6 +124864,47 @@ not caused by the stations change: over the 75 crease meets of the rig's shell c
 now moves 12,631 stations, against about 15,600 before (-19%). The pole test adds one station only
 to a piece whose ends lie within the zone. The cuts' stations are read once and reused by the
 pieces' fits at every doubling. `station_meet_from`'s pole test reads stations it already has.
+## PF3905 slice 4 as built (12-06, area-shell-round-end-5): 3 and 8 mm stay refused under Sample
+
+**Docs only. No code changes, so no test.** The slice looked for a Sample route that ends the 3 mm and 8 mm
+cabin traces at the junction as the pin does. Every route tried either changes the junction or
+refuses the run. Ruled 12-15, option (C): 3 mm and 8 mm stay refused `Uncertified` under Sample;
+5 mm builds; Defer builds all three (slice 3).
+
+**What the pin does.** `trace_curve_with` ends its trace at the junction: `test_point_with` snaps
+the accepted step's point onto the start, end or through target it passed. The span ending there
+is not span-tested. Only its uv images are certified, by `approach_certified`
+(`span_images_certified`, `MAX_APPROACH_POINTS` = 16). The pin's curves meet at v30, within
+8.45e-5 and 8.76e-5 (3 mm).
+
+**Why no scx march start follows pin e41.** At 3 mm, the crossing node's tangent is
+(-0.270, -0.482, 0.833), which matches pin e41. The march's next solved vertex, 6.9e-3 away, has
+tangent (0.086, -0.499, 0.862). But the chord between them is (-0.96, -0.14, 0.25), nearly
+perpendicular to both tangents. On scx's surfaces, the section runs beside the node's line,
+about 6.9e-3 to one side, and does not pass through the node. The node's stated error is 3.47e-4,
+20 times less than that offset. `mid_vert` finds no point between the two vertices, so the
+span cannot be split. Its samples read the R217 cylinder 2.4e-4 to 7.0e-4 off (the bar is
+`RESIDUAL * tol`) and the intersection 0.028 off. 8 mm behaves the same way.
+
+The cause is upstream of the march. scx's offset round (surface 1) stands 5.9e-7 off pin face
+13. Where it meets the cylinder at a grazing angle near v30, that moves the section by about
+5e-3. That is row PF4452. Under Defer, the branch builds through the node's bound, and replace's
+noded exemption (`to_surfaces` is not judged beside a crossing node) hides the same offset.
+
+**Routes tried and dropped:**
+
+| Route | Result |
+|---|---|
+| (a) End the trace open: drop the end span into the node | 3 and 8 mm build, check-warned, 0 fail. But the junction vertex is 9.96e-3 / 9.65e-3 off (3 mm), against 1.46e-4 under Defer and 8.5e-5 in the pin. Rejected as a fix. |
+| Pin snap: take the node-end span by what its samples read, under its own Owed | The march keeps the span. Replace then judges the branch loose (`on_surface` 7.6e-4 past `within`), the sampled refit fails, and the pick refuses. Owed 240 withdrawn. |
+| (B) Under Sample, take the node-end span by the Prove arm's bound, as Defer does | The Prove arm concedes nothing on that span either (its residual is past the bar). 3 and 8 mm are then refused `Unresolved`. Defer builds only because its march chose other vertices. |
+
+**Results** (rig, call 2). These are unchanged from slice 3:
+- *Defer:* all three build.
+- *Sample:* 5 mm builds; 3 and 8 mm are refused.
+- *Prove:* all three are refused.
+
+**Cost:** no code changed, so no cost change; see slice 3 for the table against the pin.
 ## PF4351 as built (12-15, area-overflow-2)
 
 **Case.** SolidCraft `blend_fit.rs::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits` (#12906): the top edge of a window 30 mm wide cut through a wall 3 mm thick, chamfered at 4 or 8. SolidCraft names a size in `[3, 3.01)`. Its kernel refuses the chamfer without a size (`NoRoom` at the pin), and the application's search (`kernel-solidcore`'s `chamfer_max_why`, which calls the pin's `fit_search::largest_that_fits`) builds candidates up to 3. scx named only the faces' fit 2.99 (PF3024).
