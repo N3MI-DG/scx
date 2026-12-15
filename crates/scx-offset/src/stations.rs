@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, INNER_POLE_ZONE};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -489,13 +489,11 @@ fn station_meet_from(
         // one cubic between joints, joined C0 at each (row `PF3961`: the meet's curvature
         // jumps where the faces' surfaces change polynomial and where it runs on past the
         // crease's ends); every cut lies on a station, `2 n` stations apart
+        let pieces = pole_free(&points, &cuts, &joints, steps);
         let mut c: Option<scx_nurbs::NurbsCurve<3>> = None;
         let (mut dev, mut joint) = (0.0_f64, 0.0_f64);
         let mut from_at = 0;
-        for (j, cut) in cuts.iter().enumerate().skip(1) {
-            if j + 1 < cuts.len() && !joints.contains(cut) {
-                continue;
-            }
+        for j in pieces {
             let Some(segment) = points.get(from_at..=j * steps) else {
                 return Ok(None);
             };
@@ -1323,14 +1321,56 @@ fn smooth_image(
         .chain([hi])
         .chain(core::iter::once(last_t).filter(|&last| hi < last))
         .collect();
-    let pieces = cuts.windows(2).filter_map(|w| match *w {
-        [a, b] if a < b => Some((a, b)),
-        _ => None,
+    let cuts: Vec<f64> = cuts.windows(2).fold(
+        cuts.first().copied().into_iter().collect(),
+        |mut v: Vec<f64>, w| {
+            if let [a, b] = *w
+                && a < b
+            {
+                v.push(b);
+            }
+            v
+        },
+    );
+    // a piece no wider than Test 15's zone is merged into its neighbour (`collapse_poles`,
+    // row PF3905): its ends and middle moved all within the zone of its start
+    // perf: one more station a piece whose ends lie within the zone; the cuts' stations are
+    // read once here and reused by the pieces' fits at every doubling (fewer than before)
+    let last = cuts.len().saturating_sub(1);
+    let at_cut: Vec<Option<(Point3, f64)>> = cuts.iter().map(|&t| moved(t, budget)).collect();
+    let ends = collapse_poles((1..=last).collect(), last, |from, to| {
+        let (Some(&a), Some(&b), Some(&Some((p, _))), Some(&Some((q, _)))) = (
+            cuts.get(from),
+            cuts.get(to),
+            at_cut.get(from),
+            at_cut.get(to),
+        ) else {
+            return false;
+        };
+        q.distance(p) < INNER_POLE_ZONE
+            && moved(0.5 * (a + b), budget).is_some_and(|(m, _)| m.distance(p) < INNER_POLE_ZONE)
     });
+    let pieces = core::iter::once(0)
+        .chain(ends)
+        .collect::<Vec<usize>>()
+        .windows(2)
+        .filter_map(|w| match *w {
+            [i, j] => Some((cuts.get(i).copied()?, cuts.get(j).copied()?)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    // the pieces' end stations are the cuts' (each piece's fit reads its ends at every
+    // doubling): read from `at_cut`, not moved again
+    let moved_at = |t: f64, budget: &mut Budget| -> Option<(Point3, f64)> {
+        match cuts.binary_search_by(|c| c.total_cmp(&t)) {
+            Ok(i) => at_cut.get(i).copied().flatten(),
+            Err(_) => moved(t, budget),
+        }
+    };
     let mut curve: Option<scx_nurbs::NurbsCurve<3>> = None;
     let (mut dev, mut off, mut joint) = (0.0_f64, 0.0_f64, 0.0_f64);
     for (a, b) in pieces {
-        let piece = match smooth_piece((a, b), &moved, Some(&on), within, budget, stop)? {
+        let piece = match smooth_piece((a, b), &moved_at, Some(&on), within, budget, stop)? {
             Piece::Fitted(piece) => piece,
             Piece::Parts => return Ok(Smooth::Parts),
             Piece::Refused => return Ok(Smooth::Refused),
@@ -1422,6 +1462,62 @@ fn moved_breaks(
         }
     }
     distinct_breaks(out, (lo, hi))
+}
+
+/// The indices into `cuts` the meet's pieces end at (each joint, and the last cut), with a
+/// joint dropped where a piece it bounds would be an inner pole: every one of the piece's
+/// stations (`points`, `steps` a piece between cuts) within [`INNER_POLE_ZONE`] of its first,
+/// as the pin's trace drops a point bounding such a span (`SurfaceIntersector::
+/// collapse_pole_spans`, #30534: the span's interior end first, else its far one, never the
+/// meet's ends). Two joints of one meet a rounding of a knot line apart in space (the cabin
+/// shell's rear round, row PF3905) would write a span the body check fails
+/// ([`ShapeTest::InnerPoles`](scx_curve::ShapeTest)). The merged piece is fitted and
+/// recorded as any other (its deviation within the approximation tolerance, else the
+/// stations double), as the pin keeps the drop only where `span_keeps_accuracy` passes.
+fn pole_free(points: &[(f64, Point3)], cuts: &[f64], joints: &[f64], steps: usize) -> Vec<usize> {
+    let last = cuts.len().saturating_sub(1);
+    let ends: Vec<usize> = (1..=last)
+        .filter(|&j| j == last || cuts.get(j).is_some_and(|c| joints.contains(c)))
+        .collect();
+    let pole = |from: usize, to: usize| {
+        points.get(from * steps..=to * steps).is_some_and(|seg| {
+            seg.first()
+                .is_some_and(|&(_, p0)| seg.iter().all(|&(_, p)| p.distance(p0) < INNER_POLE_ZONE))
+        })
+    };
+    collapse_poles(ends, last, pole)
+}
+
+/// The piece ends `ends` (indices into the cuts, the last `last`, the start 0 implied) with
+/// an end dropped wherever `pole(from, to)` reads the piece between two of them as an inner
+/// pole, as the pin's `SurfaceIntersector::collapse_pole_spans` drops a trace point (#30534):
+/// the piece's interior end before it first, merging it into the piece before, else (the
+/// first piece) its far end, merging it into the piece after; never the start or `last`.
+fn collapse_poles(
+    mut ends: Vec<usize>,
+    last: usize,
+    mut pole: impl FnMut(usize, usize) -> bool,
+) -> Vec<usize> {
+    let mut i = 0;
+    while i < ends.len() {
+        let from = if i == 0 {
+            0
+        } else {
+            ends.get(i - 1).copied().unwrap_or(0)
+        };
+        let Some(&to) = ends.get(i) else { break };
+        if !pole(from, to) {
+            i += 1;
+        } else if i > 0 {
+            ends.remove(i - 1);
+            i -= 1;
+        } else if to != last {
+            ends.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    ends
 }
 
 /// `breaks` sorted, each kept only more than [`SAME_BREAK`] of the span inside `(lo, hi)` and
@@ -1725,6 +1821,32 @@ mod tests {
             25.0,
         ];
         assert_eq!(distinct_breaks(breaks, (lo, hi)), vec![20.0, 25.0]);
+    }
+
+    /// A joint whose piece of the meet would be an inner pole (all its stations within
+    /// Test 15's zone of the first) is dropped, the piece merged into the one before (the
+    /// pin's `collapse_pole_spans`, row PF3905): two joints 9e-7 apart in space, as on the
+    /// cabin shell's rear round, leave one; a first piece that is a pole merges into the one
+    /// after; the meet's last end is never dropped; pieces wider than the zone are kept.
+    #[test]
+    fn a_joint_bounding_a_pole_piece_is_dropped_as_the_pin_collapses_pole_spans() {
+        let at = |xs: &[f64]| -> Vec<(f64, Point3)> {
+            xs.iter()
+                .enumerate()
+                .map(|(i, &x)| (i as f64, Point3::new(x, 0.0, 0.0)))
+                .collect()
+        };
+        let cuts = [0.0, 1.0, 2.0, 3.0];
+        let joints = [1.0, 2.0];
+        // steps 2: stations 0..=6, cuts at stations 0, 2, 4, 6
+        let wide = at(&[0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0]);
+        assert_eq!(pole_free(&wide, &cuts, &joints, 2), vec![1, 2, 3]);
+        let inner = at(&[0.0, 0.5, 1.0, 1.0 + 4.5e-7, 1.0 + 9e-7, 2.0, 3.0]);
+        assert_eq!(pole_free(&inner, &cuts, &joints, 2), vec![2, 3]);
+        let first = at(&[0.0, 4e-7, 8e-7, 1.0, 2.0, 2.5, 3.0]);
+        assert_eq!(pole_free(&first, &cuts, &joints, 2), vec![2, 3]);
+        let tail = at(&[0.0, 0.5, 1.0, 1.5, 2.0, 2.0 + 4e-7, 2.0 + 8e-7]);
+        assert_eq!(pole_free(&tail, &cuts, &joints, 2), vec![1, 3]);
     }
 
     /// The gap's sign from the loop convention alone (row PF3232), on a box's edge: the top

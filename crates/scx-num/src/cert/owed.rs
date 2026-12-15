@@ -161,4 +161,5 @@ owed_kinds! {
     FoundCurveEnd = 232, "found_curve_end", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::reaches_found_curve_end", pending;
     SolidFacesOut = 231, "solid_faces_out", "solidcore_step::kernel::solid_faces_out", decision;
     ScrewCylinderSampled = 236, "screw_cylinder_sampled", "solidcore::surface::procedural_sweep::cylinder_section::intersect", decision;
+    NodeRunSampled = 233, "node_run_sampled", "solidcore::intersect::surface_intersector::p4::trace_curve_with", bound(in_place);
 }
