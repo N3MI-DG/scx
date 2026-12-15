@@ -559,9 +559,10 @@ fn an_ellipse_in_halves_sweeps_one_wall() {
 /// a Full-clean body of the exact volume. The arch `y(x)` has area `A = 936/5`, and its half
 /// past the axis the moment `M = 17307/32` about it; the stretches overlap by `2 M` (the arch
 /// decreasing there, `min(y(x), y(z)) = y(max(x, z))`) and the near side adds `M pi/2`
-/// (Pappus). Unjoined, the stretch's middle span wall and the far side's revolution, tangent
-/// along the section's rim, are not yet intersected at the span joint on the rim (an
-/// unresolved NURBS-procedural pair, PF2641's rest): a typed refusal, never a wrong body.
+/// (Pappus). Unjoined, the stretch's middle span wall and the far side's revolution are tangent
+/// along the section's rim (an unresolved NURBS-procedural pair, PF2641's rest). The Sample
+/// arm now passes over the pairs near that rim, as the pin passes over those near its boundary
+/// curves (PF3638), so the same body builds, in 11 faces, Full clean at the same volume.
 #[test]
 fn a_joined_run_past_a_bend_s_axis_builds_exact() {
     let (r, _) = arch();
@@ -598,11 +599,10 @@ fn a_joined_run_past_a_bend_s_axis_builds_exact() {
     let (area, moment) = (936.0 / 5.0, 17307.0 / 32.0);
     let want = 2.0 * l * area - 2.0 * moment + moment * FRAC_PI_2;
     close(volume(&s.body), want, 1e-9);
-    let w = run(&[]).unwrap_err();
-    assert!(
-        matches!(w, MakeError::Unsupported(Unsupported::CornerJoin(_))),
-        "{w:?}"
-    );
+    let w = run(&[]).unwrap();
+    assert_eq!(w.body.faces().len(), 11);
+    clean(&w.body, Class::Solid);
+    close(volume(&w.body), want, 1e-9);
 }
 
 /// A 10 by 6 rectangle whose bottom is drawn as two lines meeting at `x = 4`, counter-clockwise
