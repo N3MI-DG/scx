@@ -126612,3 +126612,58 @@ Display census over the SolidCraft call bodies (1861 bodies, Prove/Defer/Sample)
 unchanged on every body; Defer and Sample change 28 bodies, 63 faces per mode (54 more
 triangles, 9 fewer, 0 lost, 0 newly unmeshed). Triangles on changed faces 201 886 -> 13 880,
 almost all one sphere face (192 180 -> 2 236, 275 ms -> 12 ms).
+
+
+## PF4493 as built (12-06, bool-calls-2): Stage 2 sub-patch maps of the coincidence certificate
+
+**Why.** The SolidCraft text-engrave calls `0c0972048f41` and `7471a3f615e4` pair each letter
+wall with its own profile reversed over a taller extent (`u -> -u` on a reversed knot vector,
+`v` unchanged, B's `v` range 3.5 against A's 1). No Stage 0 or Stage 1 map carries one domain
+onto the other, so slice 1 (PF4463) left them to the general method's sampled rim trace. The
+pin certifies them in Stage 2 of `certify_bspline_coincidence_inner`.
+
+**What moved.** `scx_nurbs_surface::coincide::propose` (new): the pin's
+`propose_subpatch_maps` (nine probe points of each surface, inverted by Gauss-Newton,
+`newton_on_piece(_from)`, onto the other's pieces that `point_in_piece_box_and_normal` admits:
+padded box, then the control-net normal cone of `derivative_hull_vectors`),
+`map_from_jacobians` (diagonal or anti-diagonal parameter Jacobian, tangent planes within
+`1e-5`), `refine_and_snap_map` (slopes re-read from two inversions per axis across the
+overlap, ends snapped onto knots within `1e-10`), `push_unique_map`, at most 24 candidates;
+`ExactAffineMap::rationalize_f64_map`/`from_f64_map` (`rationalized_map`, `exact_map`) and
+`rationalize_f64`; `AffineMap::apply_clamped` and `pullback_rect`. `coincide::certify` runs
+Stage 2 after Stage 1 as the pin does (after the piece-box disproof), each candidate through
+the same raw-point prefilter and exact check (`try_exact`). Nothing here is sampled: a
+proposal proves nothing and only the exact check certifies.
+
+**Departures (results identical in kind).** The floating pieces are `crate::bezier::patches`
+(blossomed, with error bounds not read) in the pin's order (`v` spans outer), not the pin's
+floating Boehm pieces; each piece keeps its box (the pin passes its cached boxes once P8 asks;
+`cached_proposal_boxes_preserve_affine_candidate_order` checks the two agree). `eval_bez_cell`
+and `bernstein_and_deriv` are slice 1's; `BernRatio` gets back the pin's `nearest` for the
+normal cone.
+
+**Tests.** `coincide::tests`: `reparameterized_subpatch_certifies_via_stage2_and_not_whole_surface`
+now asserts the Stage 2 certificate (swapped map, all of B, part of A) and no whole-surface
+certificate; `cached_proposal_boxes_preserve_affine_candidate_order` (the pin's test of the same
+name: proposals on a restricted wavy cubic are not empty);
+`a_letter_wall_and_its_reversed_taller_twin_are_one_where_both_are` (the two calls' shape: map
+`u -> -u`, overlap is all of A and part of B, both argument orders, no whole-surface certificate).
+
+**Costs** (instructions, the boolean call only, release, best of 3; scx = probe call minus
+load; pin = its boolean on the same case in SolidCraft's test, perf gated to that call):
+
+| call | scx Sample main | scx Sample PF4493 | scx Prove main | scx Prove PF4493 | pin |
+|---|---|---|---|---|---|
+| `0c0972048f41` | 83.25 G | 36.84 G | 133.84 G | 84.42 G | 22.24 G |
+| `7471a3f615e4` | 83.36 G | 37.04 G | 134.03 G | 84.52 G | 24.21 G |
+| `6641c187894f` | 22.77 G | 22.90 G | 84.40 G | 87.50 G | 26.86 G |
+
+retries: none new. Stage 2 after Stage 1 is the pin's own staged candidate search; every
+candidate goes through the exact check, and `refine_and_snap_map` keeps the unrefined map when
+an inversion fails, as the pin does.
+slow-downs: Stage 2 runs on every NURBS pair whose Stage 1 fails (the pin's work; `// perf:`
+on `propose_subpatch_maps` and `full`). `6641c187894f`, where Stage 2 finds no map, pays +0.6% (Sample) and +3.7% (Prove).
+sampled: none (proposals prove nothing; only the exact check certifies).
+solidcore bugs: none.
+pin-shape: none.
+forgone: none.
