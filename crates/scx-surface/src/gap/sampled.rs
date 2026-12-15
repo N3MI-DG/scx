@@ -15,8 +15,8 @@
 //! The pin's sampled curve/curve gap (row `PF3498`, `SmCurve::CurveMaxDistanceBetween`) is
 //! scx-curve's [`sampled_curve_curve_gap`], given here too.
 
-pub use scx_curve::{CurveGapSamples, sampled_curve_curve_gap};
 use scx_curve::Curve;
+pub use scx_curve::{CurveGapSamples, sampled_curve_curve_gap};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Unproved};
 use scx_num::extent1d::Extent1d;
