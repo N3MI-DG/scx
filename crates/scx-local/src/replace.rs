@@ -81,7 +81,7 @@ use scx_brep::seam::seam_frame;
 use scx_brep::{Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, VertexId};
 use scx_curve::{Circle, Curve, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Mark, Method, Owed, Proofs, Reads, Recorded};
+use scx_num::cert::{Basis, BoundSite, Cert, Claim, Mark, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -469,6 +469,49 @@ pub enum Offsetting<'a> {
     },
 }
 
+/// A new surface's distance from the surface it stands in for (a fitted net's from the exact
+/// offset), as an offset hands it to [`replace_faces_opened`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fit {
+    /// Proved: the surface lies within the accuracy of what it stands in for.
+    Proved(Accuracy),
+    /// The construction's own estimate, its proof deferred as `basis` says (an offset net
+    /// fitted by the pin's sampled rule, `Owed::OffsetFit`; a revolution's meridian fit,
+    /// `Owed::FitWithin`). Read only where the proofs accept its bound site's deferred bound
+    /// as stated ([`Proofs::accepts`]: under `Proofs::Defer` and `Proofs::Sample`, research 105
+    /// §2.2), so a saddle end reads the deferred net's allowance there as the pin's shell ends
+    /// its trace on the junction of its sampled sheets (`end_on_previous_tangent`, row
+    /// `PF4296`); under `Proofs::Prove` it is not read (row `PF2873`).
+    Deferred {
+        /// The estimate.
+        acc: Accuracy,
+        /// Its basis, `Basis::Deferred` with the proof it owes.
+        basis: Basis,
+    },
+}
+
+impl Fit {
+    /// The accuracies `proofs` may read of `fits`: every proved one, and each deferred one
+    /// whose bound site's deferred bound `proofs` accepts as stated (an acceptance point of
+    /// `BoundSite::OffsetFit` and `BoundSite::FitWithin`); a deferred estimate of any other
+    /// kind is never read.
+    pub(super) fn read(fits: BTreeMap<FaceId, Self>, proofs: Proofs) -> BTreeMap<FaceId, Accuracy> {
+        fits.into_iter()
+            .filter_map(|(face, fit)| match fit {
+                Self::Proved(acc) => Some((face, acc)),
+                Self::Deferred { acc, basis } => {
+                    let read = match basis.deferred() {
+                        Some(Owed::OffsetFit) => proofs.accepts(BoundSite::OffsetFit, &basis),
+                        Some(Owed::FitWithin) => proofs.accepts(BoundSite::FitWithin, &basis),
+                        _ => false,
+                    };
+                    read.then_some((face, acc))
+                }
+            })
+            .collect()
+    }
+}
+
 /// [`replace_faces_crossing`] for an offset (`offsetting`); for a shell's cavity, its faces
 /// not replaced include `open`, the shell's open faces (the pin's shell faces). A wall
 /// tangent to a flat open face and
@@ -480,10 +523,11 @@ pub enum Offsetting<'a> {
 /// method (an offset's tangent-ended crease met at stations, row `PF1511`): each such edge is
 /// written with its record, and its pcurves are fitted within it.
 ///
-/// `fits` are the certified fit accuracies of the new surfaces that are fitted nets (an
-/// offset's net, within its bound of the exact offset): where a traced section misses a known
-/// vertex at a saddle junction of two surfaces, at least one such, it may end there
-/// (`saddle_end`, row `PF2256`).
+/// `fits` are the fit accuracies of the new surfaces that are fitted nets (an offset's net,
+/// within its bound of the exact offset): where a traced section misses a known vertex at a
+/// saddle junction of two surfaces, at least one such, it may end there (`saddle_end`, row
+/// `PF2256`). A [`Fit::Deferred`] estimate is read only where the caller's proofs accept its
+/// bound site's deferred bound as stated ([`Proofs::accepts`], row `PF4296`).
 ///
 /// # Errors
 ///
@@ -492,11 +536,12 @@ pub fn replace_faces_opened(
     body: &Brep,
     with: &[(FaceId, Surface)],
     (given, records): (BTreeMap<EdgeId, Curve>, BTreeMap<EdgeId, Arc<Recorded>>),
-    fits: BTreeMap<FaceId, Accuracy>,
+    fits: BTreeMap<FaceId, Fit>,
     images: BTreeMap<VertexId, Point3>,
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
+    let fits = Fit::read(fits, cx.settings.proofs);
     let opening = match offsetting {
         Offsetting::Faces => (BTreeSet::new(), Pinches::Part),
         Offsetting::Body { open } => (open.clone(), Pinches::Kept),
@@ -1961,6 +2006,12 @@ pub(crate) struct Sampled {
     /// The edges ended on a vertex their section misses at a saddle junction of fitted
     /// surfaces ([`saddle_end`], row `PF2256`), with the vertex missed and the miss.
     saddle: BTreeMap<EdgeId, (VertexId, Accuracy)>,
+    /// Each certified branch that proves the crossing (`CurveBound::ToIntersection`), with its
+    /// certificate as a record: written only on an edge ended at a saddle junction, whose
+    /// curve turns there as tightly as the hyperbola its fitted surfaces part the junction
+    /// into, so the body check can read that turn as the crossing's own knee
+    /// (`scx_check::knee`, row `PF4296`); a decided branch records its bound already.
+    proved: Vec<(Arc<NurbsCurve<3>>, Taken)>,
 }
 
 /// A traced crossing's run beside a crossing node (row PF2491): where two surfaces are
@@ -3260,6 +3311,22 @@ impl Work<'_, '_> {
                 pieces.push((piece, b.ends));
                 continue;
             }
+            // A certified crossing's certificate, kept for a saddle end (`Sampled::proved`).
+            if decided.is_none()
+                && let (general::CurveBound::ToIntersection(_), Some(sampled)) =
+                    (c.curve, self.sampled.as_mut())
+            {
+                let cert = c.curve.cert(Reads::NONE);
+                if let Some(acc) = Accuracy::new(cert.bound) {
+                    sampled.proved.push((
+                        Arc::clone(&b.curve),
+                        Taken {
+                            acc,
+                            basis: Basis::Certified(cert),
+                        },
+                    ));
+                }
+            }
             // A decided branch: the edge built on it records the bound its samples read, the
             // larger of its distance from the intersection and from each surface.
             if let (Some(basis), Some(sampled)) = (decided, self.sampled.as_mut()) {
@@ -4164,7 +4231,7 @@ impl Work<'_, '_> {
         e: EdgeId,
         pieces: &'p [IntersectionCurve],
         ends: [Point3; 2],
-    ) -> Result<Option<(&'p IntersectionCurve, usize, Accuracy)>, LocalError> {
+    ) -> Result<Option<(&'p IntersectionCurve, usize, Accuracy, Point3)>, LocalError> {
         if self.sampled.is_none() || self.fits.is_empty() {
             return Ok(None);
         }
@@ -4176,14 +4243,18 @@ impl Work<'_, '_> {
         let mut reach: BTreeMap<usize, Option<f64>> = BTreeMap::new();
         for pc in pieces {
             let mut d = [f64::INFINITY; 2];
-            for (dk, &p) in d.iter_mut().zip(&ends) {
+            let mut on = [f64::NAN; 2];
+            for ((dk, tk), &p) in d.iter_mut().zip(&mut on).zip(&ends) {
                 if let Ok(i) = self.feet.invert(&pc.curve, p, None, self.budget, self.stop) {
                     *dk = i.foot().distance;
+                    *tk = i.foot().at;
                 }
             }
             let [d0, d1] = d;
             let [p0, p1] = ends;
-            for (k, held, miss, at) in [(0, d1, d0, p0), (1, d0, d1, p1)] {
+            let [t0, t1] = on;
+            for (k, held, miss, at, tip, from) in [(0, d1, d0, p0, t0, t1), (1, d0, d1, p1, t1, t0)]
+            {
                 if !(held <= self.tol && miss > self.tol) {
                     continue;
                 }
@@ -4198,12 +4269,21 @@ impl Work<'_, '_> {
                 // where the second-order reach no longer describes the surfaces (PF2726: a
                 // near-flat saddle's reach of metres let a piece of another branch, 2.6 off
                 // the vertex, end on it).
-                if let Some(r) = r
-                    && miss <= r
-                    && miss <= self.res.zone().mm() * MAX_ACCURACY_RATIO
-                    && let Some(acc) = Accuracy::new(Length::from_mm(miss))
-                {
-                    return Ok(Some((pc, k, acc)));
+                // The end is taken where the section leaves its knee about the junction, as
+                // the pin's last span runs straight onto it (`saddle_end::past_knee`); where
+                // that end misses past the limits, at the tip, as before (its knee then read
+                // by the edge's record, `Sampled::proved`).
+                let Some(r) = r else {
+                    continue;
+                };
+                let past = saddle_end::past_knee(&pc.curve, tip, from, at);
+                for (end, miss) in past.into_iter().chain([(at, miss)]) {
+                    if miss <= r
+                        && miss <= self.res.zone().mm() * MAX_ACCURACY_RATIO
+                        && let Some(acc) = Accuracy::new(Length::from_mm(miss))
+                    {
+                        return Ok(Some((pc, k, acc, end)));
+                    }
                 }
             }
         }
@@ -4399,7 +4479,9 @@ impl Work<'_, '_> {
                 None => Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point()),
             }
         };
-        let (p0, p1) = (place(v0)?, place(v1)?);
+        let (mut p0, mut p1) = (place(v0)?, place(v1)?);
+        // A saddle-ended edge's end, where its section leaves the knee (`saddle_ended`).
+        let mut cut = None;
         let faces = self.around(e)?;
         let closed = v0 == v1;
         let (mut curve, may_turn) = match new {
@@ -4458,15 +4540,21 @@ impl Work<'_, '_> {
                         sampled.edges.insert(e, dev);
                     }
                     Some(joint)
-                } else if let Some((pc, k, miss)) = self.saddle_ended(e, sure, [p0, p1])? {
+                } else if let Some((pc, k, miss, end)) = self.saddle_ended(e, sure, [p0, p1])? {
+                    cut = Some((k, end));
                     // The miss is the end's, recorded on the vertex it misses (the pin raises
                     // a vertex for a vertex-edge gap); the curve, a traced section on both
                     // surfaces, keeps its own trace's record (research 98, ruling (i)).
                     let v = if k == 0 { v0 } else { v1 };
                     if let Some(sampled) = self.sampled.as_mut() {
+                        // its trace's record: the sampled or decided one, else the certified
+                        // crossing's certificate (`Sampled::proved`, row PF4296)
                         if let Curve::Nurbs(n) = &pc.curve
-                            && let Some(&(_, dev)) =
-                                sampled.curves.iter().find(|(c, _)| Arc::ptr_eq(c, n))
+                            && let Some(&(_, dev)) = sampled
+                                .curves
+                                .iter()
+                                .chain(&sampled.proved)
+                                .find(|(c, _)| Arc::ptr_eq(c, n))
                         {
                             sampled.edges.insert(e, dev);
                         }
@@ -4490,6 +4578,11 @@ impl Work<'_, '_> {
                 (curve, true)
             }
         };
+        match cut {
+            Some((0, end)) => p0 = end,
+            Some((_, end)) => p1 = end,
+            None => {}
+        }
         let old_dir = old.jet::<1>(old_ivl.min(), Approach::Above).d[0];
         let mut t0 = self
             .feet
