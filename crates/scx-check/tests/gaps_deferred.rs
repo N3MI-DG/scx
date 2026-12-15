@@ -128,10 +128,14 @@ fn a_deferred_use_within_reach_is_taken_as_stated_and_unchecked() {
     same_verdicts(&prove, &defer);
     assert!(prove.unchecked.is_empty());
     assert_eq!(gaps_owed(&defer), want);
-    // A body that is not the operation's own result proves every record.
+    // An import's check takes it as stated too (row PF2830: such a record is the importer's
+    // fitting writer's own); a stitched body's proves every record.
     let import = checked(&b, Proofs::Defer, Scope::Import);
-    assert!(import.unchecked.is_empty(), "{import:?}");
+    assert_eq!(gaps_owed(&import), want);
     same_verdicts(&import, &checked(&b, Proofs::Prove, Scope::Import));
+    let stitched = checked(&b, Proofs::Defer, Scope::Stitched);
+    assert!(stitched.unchecked.is_empty(), "{stitched:?}");
+    same_verdicts(&stitched, &checked(&b, Proofs::Prove, Scope::Stitched));
 }
 
 #[test]

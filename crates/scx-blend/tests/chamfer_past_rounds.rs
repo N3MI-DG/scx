@@ -147,13 +147,12 @@ fn a_chamfer_chain_past_its_corner_rounds_comes_to_a_sharp_inner_corner() {
         off >= (w - 2.0 * r) * 4.5 - 1e-6 && off <= w * 4.5 + 1e-6,
         "{off}"
     );
-    // as deep as the slab: refused (the pin names a size below it that builds; scx refuses the
-    // runs rolling off the sides naming none, as before `PF3899`: row `PF4290`)
+    // as deep as the slab: refused, naming a size below it that builds, as the pin does (row
+    // `PF4290`)
     let e = blend(&b, &[chamfer_ask(rim(&b), h)]).unwrap_err();
-    if let Some(fits) = crate::sc::b4::named_fit(&e) {
-        assert!(fits > 0.0 && fits < h, "{fits}");
-        blend(&b, &[chamfer_ask(rim(&b), fits)]).unwrap_or_else(|e| panic!("{fits}: {e:?}"));
-    }
+    let fits = crate::sc::b4::named_fit(&e).unwrap_or_else(|| panic!("{e:?}"));
+    assert!(fits > 0.0 && fits < h, "{fits}");
+    blend(&b, &[chamfer_ask(rim(&b), fits)]).unwrap_or_else(|e| panic!("{fits}: {e:?}"));
 }
 
 /// The pin's `convex_trapezoid_chamfered_past_its_corner_rounds` (#12127): a trapezoidal prism

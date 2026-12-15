@@ -26,10 +26,18 @@
 //! the uses beside them instead: their coordinate along the closed direction stays affine in
 //! the edge's parameter (the same kind, a line), each now meeting its neighbour, so every row
 //! of the face covers one period. The tilted uses' gaps from the seam edge are certified, and
-//! the tilt is kept only where each is within the file's stated accuracy (all or none): the
-//! vertex's standoff bounds the gap at the tilt's ends, but between them it is read on the
-//! surface (a sphere's band, a torus's half: the size across the closed direction is not affine
-//! along the seam, so the gap inside can pass the standoff). A kept tilt's gaps are recorded.
+//! recorded: the vertex's standoff bounds the gap at the tilt's ends, but between them it is
+//! read on the surface (a sphere's band, a torus's half: the size across the closed direction
+//! is not affine along the seam, so the gap inside can pass the standoff).
+//!
+//! A gap past the file's stated accuracy is kept too, as the pin keeps its clamped rim
+//! (PF4265): the pin covers the gap with the edge's tolerance, raised and named in a warning
+//! (`raise_edges`, `cover_edge`); scx records the certified gap on the use, and the caller
+//! reports it as a raise past the allowance, as for every other raised gap. The pin's 1 mm
+//! cap on a raised tolerance is SMLib's limit, not ported (ruling 12-05, io slice 16): a
+//! recorded accuracy that encloses the gap is true to its record. A tilt opens no band between
+//! faces (the face still covers one period, its own seam edge the gap's other side), so the
+//! body's volume does not depend on it.
 //!
 //! The check reads each use from its start and leaves its end to the next use's start (its
 //! gap to the vertex held by the vertex's and edges' recorded accuracies). A neighbour that
@@ -107,9 +115,8 @@ fn twins(edges: &[EdgeId]) -> Vec<Option<usize>> {
 /// pcurves run past it by more than [`SEAM_ROUND`] of the period but by no more than they miss
 /// the uses beside them that end on the seam, or tilts the seam edge's uses onto a closed form
 /// beside them that starts past it, its chord past `zone` ([`seated`]), and records each moved
-/// use's certified gap from its edge's curve as its bound. A tilt is kept only where each of
-/// its uses' certified gaps is within `allowance`, the file's stated accuracy; else its uses
-/// stay as written. `entities` names each edge's source entity for a refusal.
+/// use's certified gap from its edge's curve as its bound (past the file's accuracy too, as the
+/// pin raises its edge: PF4265). `entities` names each edge's source entity for a refusal.
 ///
 /// # Errors
 ///
@@ -120,7 +127,6 @@ pub(super) fn onto_seam(
     surface: &Surface,
     records: &mut [LoopRecord],
     zone: f64,
-    allowance: f64,
     entities: &BTreeMap<EdgeId, u64>,
     budget: &mut Budget,
     stop: &Stop,
@@ -152,9 +158,9 @@ pub(super) fn onto_seam(
             .collect();
         let edges: Vec<EdgeId> = record.uses.iter().map(|u| u.edge).collect();
         let twin = twins(&edges);
-        let Seated { moved, tilts } = seated(&mut geoms, &twin, &closed, &chord, zone, allowance);
-        // Each moved use's certified gap; a tilt's group is kept only where every gap is
-        // within the allowance, else its uses stay as written.
+        let Seated { moved, tilts } = seated(&mut geoms, &twin, &closed, &chord, zone);
+        // Each moved use's certified gap; a tilt's group is kept whole where each of its
+        // uses has a pcurve and curve to read, else its uses stay as written.
         let mut kept: Vec<(usize, Option<f64>)> = Vec::with_capacity(moved.len());
         for i in moved {
             if let Some(c) = moved_gap(
@@ -172,9 +178,7 @@ pub(super) fn onto_seam(
                     gaps.push((i, c.bound));
                 }
             }
-            if gaps.len() == group.len()
-                && gaps.iter().all(|(_, b)| b.is_none_or(|b| b <= allowance))
-            {
+            if gaps.len() == group.len() {
                 kept.extend(gaps);
             }
         }
@@ -281,15 +285,14 @@ struct Certified {
 /// A closed-form pcurve past the seam has no points to move: the seam edge's two uses are
 /// tilted onto it instead ([`tilted`]), where its chord at the tilt's ends, `chord` between
 /// places on the surface, is past `zone` (within it the check takes the loop as one period, as
-/// on main) and within `allowance`. Returns the uses moved: the NURBS ones and each tilt's group, whose
-/// certified gaps the caller holds to `allowance` (all or none per group).
+/// on main). Returns the uses moved: the NURBS ones and each tilt's group (whose uses the caller
+/// keeps all or none).
 fn seated(
     uses: &mut [(Sense, UseGeom)],
     twin: &[Option<usize>],
     closed: &[Closed],
     chord: &dyn Fn(Point2, Point2) -> f64,
     zone: f64,
-    allowance: f64,
 ) -> Seated {
     let n = uses.len();
     let mut out = Seated::default();
@@ -379,7 +382,7 @@ fn seated(
             }
         }
         if let Some(seam) = seam {
-            let mut group = tilted(uses, &ends, seam, k, lo, hi, round, chord, zone, allowance);
+            let mut group = tilted(uses, &ends, seam, k, lo, hi, round, chord, zone);
             group.sort_unstable();
             if !group.is_empty() {
                 out.tilts.push(group);
@@ -391,8 +394,7 @@ fn seated(
 }
 
 /// The uses [`seated`] moved: NURBS pcurves put on the seam, and each tilt's group of seam
-/// uses (its uses' indices), kept only where every use's certified gap is within the
-/// allowance.
+/// uses (its uses' indices), kept only where every use's gap can be read.
 #[derive(Debug, Default, PartialEq)]
 struct Seated {
     moved: Vec<usize>,
@@ -453,11 +455,9 @@ fn window(
 /// only ends there, the next use's start on the seam is where the check reads the vertex, the
 /// loop covers one period as written, and that vertex stays. A use's place along `k` must be
 /// affine in its parameter (a line, or an angle line whose angle runs the other way): it stays
-/// so, through its two new ends. The tilt is tried only where each tilted use's chord at both
-/// its ends (the vertex's standoff, which its certified gap cannot be under) is within
-/// `allowance`, and where some use's chord is past `zone` (within it nothing needs moving).
-/// Between its ends the gap can be larger (a sphere's band): the caller certifies each use's
-/// gap and keeps the tilt only where all are within `allowance`.
+/// so, through its two new ends. The tilt is taken only where some use's chord at its ends
+/// (the vertex's standoff) is past `zone` (within it nothing needs moving). Between its ends
+/// the gap can be larger (a sphere's band): the caller certifies and records each use's gap.
 fn tilted(
     uses: &mut [(Sense, UseGeom)],
     ends: &[(Point2, Point2)],
@@ -468,7 +468,6 @@ fn tilted(
     round: f64,
     chord: &dyn Fn(Point2, Point2) -> f64,
     zone: f64,
-    allowance: f64,
 ) -> Vec<usize> {
     let n = uses.len();
     let Seam { a, b, .. } = seam;
@@ -559,7 +558,7 @@ fn tilted(
             .into_iter()
             .map(|p| chord(p, p + step * most))
             .fold(0.0f64, f64::max);
-        if !(reach <= allowance && t1 > t0) {
+        if t1 <= t0 {
             return Vec::new();
         }
         farthest = farthest.max(reach);

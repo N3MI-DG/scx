@@ -207,3 +207,48 @@ fn a_torus_ringed_round_a_cylinder_along_its_inner_equator_is_clean_in_every_ope
         }
     }
 }
+
+#[test]
+fn a_sphere_tangent_to_the_inner_equator_builds_through_the_crossing_node() {
+    // PF3963: the ring torus R 0.6 r 0.03 and a sphere of radius r + d centred d out from its
+    // centre circle at angle 0.7 (d 1e-4): the sphere touches the inner equator from outside
+    // the tube there, and the two intersection loops cross at that point. The general method
+    // cannot isolate the crossing at the resolution; the Sample arm takes it as a crossing
+    // node (`Owed::SampledNode`). The pin builds all three: intersection 1.1415693819001e-4,
+    // union 1.0659247897971e-2, torus less sphere 1.0545015814987e-2. The torus less the
+    // sphere is two lobes that meet at that one point: the Full check reports the vertex there
+    // as not manifold (the pin's check does not), its only finding.
+    use scx_testkit::bodies::made::sphere;
+    let doc = Document::default();
+    let (big, r, at, d) = (0.6f64, 0.03f64, 0.7f64, 1e-4f64);
+    // The intersection's volume by quadrature of the circles' lens areas per height (1e-12).
+    let and = 1.141_569_381_85e-4;
+    let vt = 2.0 * PI * PI * big * r * r;
+    let vs = 4.0 / 3.0 * PI * (r + d).powi(3);
+    let pl = places()[0];
+    let t = ring(&pl, [0.0; 3], 0.0, big, r, doc);
+    let c = [(big + d) * at.cos(), (big + d) * at.sin(), 0.0];
+    let s = sphere(&pl.frame(c, Z, X), mm(r + d), &doc).unwrap().body;
+    for (op, want) in [
+        (BooleanOp::Intersect, and),
+        (BooleanOp::Union, vt + vs - and),
+        (BooleanOp::Subtract, vt - and),
+    ] {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let b = boolean(&t, &s, op, &mut cx).unwrap().body;
+        let v = volume(&b);
+        assert!((v - want).abs() <= 1e-9 * want, "{op:?}: {v} vs {want}");
+        let ck = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        if op == BooleanOp::Subtract {
+            assert!(
+                ck.list.len() == 1
+                    && matches!(ck.list[0], scx_check::Finding::VertexNotManifold { .. }),
+                "{op:?}: {:?}",
+                ck.list
+            );
+        } else {
+            assert!(ck.list.is_empty(), "{op:?}: {:?}", ck.list);
+        }
+    }
+}

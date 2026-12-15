@@ -90,7 +90,7 @@ pub(super) fn turned(
     let r = r.mm();
     let Some(Reading::Still {
         still, off, focal, ..
-    }) = read(ask, true, budget, stop)?
+    }) = read(ask, true, &[], budget, stop)?
     else {
         return Ok(None);
     };
@@ -508,6 +508,10 @@ pub(crate) struct Open {
 /// whether or not the other face carries the chain on at them ([`Open::partial`], pin #2652),
 /// naming the face's least radius there.
 ///
+/// The zone is read at the edge's points, as the size named for a ball the enclosure check
+/// refused reads it (the pin's `creation_ball_zone_open(.., false)`); [`open_where_touching`]
+/// reads it where the ball touches the faces.
+///
 /// # Errors
 ///
 /// The budget's and the stop's.
@@ -516,6 +520,50 @@ pub(crate) fn open_zone(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Open>, TraceError> {
+    Ok(zone(ask, &[], budget, stop)?.map(|(open, _)| open))
+}
+
+/// [`open_zone`], a zone the edge's points find open on a face read by its curvature read
+/// again where the ball touches its faces ([`focal::contacts`]; solidcraft #23594, the pin's
+/// `ball_zone`): the face's radius at the edge itself is not where the ball rolls, and the
+/// round takes that strip away. The second reading only lifts the first: where it finds the
+/// zone open too, the first one's answer stands (its radius named).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn open_where_touching(
+    ask: &Ask<'_, '_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Open>, TraceError> {
+    let Some((open, by_curvature)) = zone(ask, &[], budget, stop)? else {
+        return Ok(None);
+    };
+    // the pin solves the contacts unless both faces are analytic; they change only a face
+    // read by its curvature, so only that one asks for them here
+    if !by_curvature {
+        return Ok(Some(open));
+    }
+    let contacts = focal::contacts(ask, budget, stop)?;
+    if contacts.iter().all(Option::is_none) {
+        return Ok(Some(open));
+    }
+    Ok(zone(ask, &contacts, budget, stop)?.map(|_| open))
+}
+
+/// [`open_zone`] read with `contacts` (none: at the edge's points), and whether the face was
+/// read by its curvature ([`focal`]).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn zone(
+    ask: &Ask<'_, '_>,
+    contacts: &[Option<[Point2; 2]>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Open, bool)>, TraceError> {
     let (Section::Circle, Size::Constant(r)) = (ask.blend.section(), ask.blend.size()) else {
         return Ok(None);
     };
@@ -528,16 +576,17 @@ pub(crate) fn open_zone(
         return Ok(None);
     }
     let margin = crate::plan::FIT_MARGIN * crate::chain::accuracy(ask.body, edge);
-    let (c, k, named, focal) = match read(ask, true, budget, stop)? {
+    let (c, k, named, focal) = match read(ask, true, contacts, budget, stop)? {
         Some(Reading::Partial { k, least }) => {
             let Some(&face) = ask.faces.get(k) else {
                 return Ok(None);
             };
-            return Ok(Some(Open {
+            let open = Open {
                 face,
                 fits: (least - margin).max(0.0),
                 partial: true,
-            }));
+            };
+            return Ok(Some((open, true)));
         }
         Some(Reading::Still {
             still,
@@ -562,7 +611,7 @@ pub(crate) fn open_zone(
     let spine = ask.blend.spine();
     let (_, over) = curve_of(ask.body, ask.edge)?;
     let mut open = false;
-    for (vertex, join) in ends.iter().zip(ask.joins) {
+    for (end, (vertex, join)) in ends.iter().zip(ask.joins).enumerate() {
         let v = vertex.point();
         if join.is_some() || ask.rims.runs_on(vertex.id(), ask.edge) {
             continue;
@@ -611,7 +660,8 @@ pub(crate) fn open_zone(
             false
         } else if focal {
             // the focal curve at this end's own foot
-            let Some((here, dir)) = focal::at_end(ask, k, v, r, budget, stop)? else {
+            let Some((here, dir)) = focal::at_end(ask, k, (end, v), r, contacts, budget, stop)?
+            else {
                 return Ok(None);
             };
             let meets = foot_on(
@@ -634,11 +684,12 @@ pub(crate) fn open_zone(
     if !open {
         return Ok(None);
     }
-    Ok(Some(Open {
+    let open = Open {
         face,
         fits: (named - margin).max(0.0),
         partial: false,
-    }))
+    };
+    Ok(Some((open, focal)))
 }
 
 /// The ball of radius `r` standing still in a sphere of its radius (to a share of the
@@ -670,6 +721,7 @@ const SECTION_STEPS: usize = 50;
 fn read(
     ask: &Ask<'_, '_>,
     held: bool,
+    contacts: &[Option<[Point2; 2]>],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Reading>, TraceError> {
@@ -703,9 +755,8 @@ fn read(
     // the pole's face must carry the chain on at both ends, or the round is not built; a face
     // as wide as the ball along part of the edge only is open whatever its ends (pin #2652)
     if held && !held_on(ask, 1 - k) {
-        return Ok(
-            by_curvature(ask, k, budget, stop)?.filter(|r| matches!(r, Reading::Partial { .. }))
-        );
+        return Ok(by_curvature(ask, k, contacts, budget, stop)?
+            .filter(|r| matches!(r, Reading::Partial { .. })));
     }
     let own = if k == 0 { s0 } else { s1 };
     let (Some(&face), Some(&seed)) = (ask.faces.get(k), ask.seeds.get(k)) else {
@@ -721,7 +772,7 @@ fn read(
     };
     let Some((surface, deviation)) = read else {
         // not proved a cylinder or torus over its box: read along the edge by its curvature
-        return by_curvature(ask, k, budget, stop);
+        return by_curvature(ask, k, contacts, budget, stop);
     };
     let Some((uv, _)) = foot_on(&surface, own.surface().point(seed), None, budget, stop)? else {
         return Ok(None);
@@ -767,7 +818,7 @@ pub(crate) fn stands(
         return Ok(false);
     };
     Ok(matches!(
-        read(ask, false, budget, stop)?,
+        read(ask, false, &[], budget, stop)?,
         Some(Reading::Still { .. })
     ))
 }
@@ -817,6 +868,7 @@ impl Reading {
 fn by_curvature(
     ask: &Ask<'_, '_>,
     k: usize,
+    contacts: &[Option<[Point2; 2]>],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Reading>, TraceError> {
@@ -824,7 +876,8 @@ fn by_curvature(
         return Ok(None);
     };
     let r = r.mm();
-    let key = Key::of(ask, k);
+    // a reading at the ball's contacts (solidcraft #23594) is the station's own: not kept
+    let key = Key::of(ask, k).filter(|_| contacts.is_empty());
     let kept = ask.rims.still_read(ask.edge);
     if let (Some(key), Some(kept)) = (&key, kept)
         && kept.key == *key
@@ -832,7 +885,7 @@ fn by_curvature(
     {
         return Ok(Some(kept.reading.clone()));
     }
-    Ok(match focal::along(ask, k, r, budget, stop)? {
+    Ok(match focal::along(ask, k, r, contacts, budget, stop)? {
         focal::Match::Full {
             centre,
             along: Some(along),

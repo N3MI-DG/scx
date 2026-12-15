@@ -12,7 +12,10 @@
 //! so the two pieces on the cylinder, on the same two supports, are one surface, traced on
 //! across the seam with the wall unrolled there (`geom/groups.rs` `on_a_seam`,
 //! `trace/joined_run.rs`). The volume is the pin's for the same features (SolidCraft's design
-//! with the other features suppressed, run on the pin).
+//! with the other features suppressed, run on the pin). Since pin #30528 (row PF4066) the
+//! chamfer holds its setbacks at every station, and the wall link's rail then rolls off the
+//! wall over its smooth seam with the bar's side and back on it (row PF4306): five faces, the
+//! pin 22ba5d37ce's count and volume.
 //!
 //! **PF2647, PF2702.** A bar `|y| <= 10` ending in a half disc of radius 10, its other end's
 //! corners cut 3 at 45 degrees onto a boss `|y| <= 7` (Chamfer2 and Extrude2), `0 <= z <= 20`.
@@ -186,9 +189,11 @@ fn rim_minus_y(b: &Brep) -> Vec<EdgeId> {
         .collect()
 }
 
-/// The pin's volumes for Extrude1, Fillet1 and Extrude3, and after Chamfer4 (pin 303f928276).
+/// The pin's volumes for Extrude1, Fillet1 and Extrude3 (pin 303f928276), and after Chamfer4
+/// (pin 22ba5d37ce on this body, its #30528 held setbacks; 303f928276's 107842.485 was
+/// undersized, docs/12 `closed-chamfer-varying-wedge-undersized`).
 const PIN_HOLED: f64 = 108_467.933_354_975_82;
-const PIN_CHAMFERED: f64 = 107_842.485_382_202_74;
+const PIN_CHAMFERED: f64 = 107_491.267_608_907;
 
 #[test]
 fn a_chamfer_round_a_rim_split_at_the_walls_seam_is_one_face_across_the_seam() {
@@ -199,13 +204,16 @@ fn a_chamfer_round_a_rim_split_at_the_walls_seam_is_one_face_across_the_seam() {
     let done = chamfered(&body, rim.clone(), 5.0);
     let b = &done.done.body;
     full_clean(b);
-    // one face on the arc's wall and one on the disc across the wall's seam (the pin's three
-    // split the disc's at the seam)
+    // the wall link's rail leaves the wall over its smooth seam with the bar's side and comes
+    // back on it before the join (row PF4306, the pin's TangentRollover split): five faces, as
+    // the pin's (9/27 faces/edges to 15/40); the chamfer at the asked 5 all round (row PF4066,
+    // the pin's #30528 setbacks held at every station)
     let mut faces: Vec<_> = done.made.iter().map(scx_blend::MadeFace::face).collect();
     faces.sort_unstable();
     faces.dedup();
-    assert_eq!(faces.len(), 2);
-    assert_eq!(b.faces().count(), body.faces().count() + 2);
+    assert_eq!(faces.len(), 5);
+    assert_eq!(b.faces().count(), body.faces().count() + 6);
+    assert_eq!(b.edges().count(), body.edges().count() + 13);
     let got = vol(b);
     assert!(
         (got - PIN_CHAMFERED).abs() <= 1e-9 * PIN_CHAMFERED,

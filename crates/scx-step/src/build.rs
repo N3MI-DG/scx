@@ -19,7 +19,7 @@ use scx_brep::{
 use scx_check::{Finding, Scope};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::frame::Sense;
@@ -104,9 +104,27 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
     let (body, flat) = left
         .as_ref()
         .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
-    let (body_out, mut parts) = run(ex, body, cx, None, None, work)?;
-    parts.notes.splice(0..0, flat.iter().copied());
-    finished(body, body_out, parts, None, cx, work)
+    let made = |proofs, cx: &mut Cx<'_>, work: &mut Budget| {
+        let (made, spline) = run_under(ex, body, cx, (None, None), proofs, work);
+        let built = made.and_then(|(body_out, mut parts)| {
+            parts.notes.splice(0..0, flat.iter().copied());
+            finished(body, body_out, parts, None, cx, work)
+        });
+        (built, spline)
+    };
+    // Under Defer and Sample a spline face's edges keep the gaps their fitted pcurves show
+    // (`Owed::StepEdgeGap`, row SD147). An edge that stands off its face past the zone is not
+    // placed so: the build is refused, or its check finds the edge off. Such a body is built
+    // again with every gap proved, as under Prove, so a sampled build never keeps an edge off
+    // its face. A stop is never built again.
+    let proofs = cx.settings.proofs;
+    match made(proofs, cx, work) {
+        (Ok(b), _) if b.findings.list.is_empty() => Ok(b),
+        (Err(e), _) if e.kind() == ErrorKind::Cancelled || cx.stop.is_set() => Err(e),
+        // perf: a second build, of a refused or faulted spline body under Defer or Sample only
+        (_, true) if !cx.proves() => made(Proofs::Prove, cx, work).0,
+        (first, _) => first,
+    }
 }
 
 /// Runs a whole build, every step of it, on one budget of `cx`'s limit (row PF1836): the
@@ -722,77 +740,97 @@ fn run(
     outer: Option<Extent3d>,
     work: &mut Budget,
 ) -> Result<(Brep, Assembled)> {
-    let shells = body
-        .shells
-        .iter()
-        .map(|s| ShellSpec {
-            entity: s.entity,
-            role: s.role,
-            reversed: s.reversed,
-        })
-        .collect();
-    let mut b = Reading {
-        ex,
-        body,
-        curveless: None,
-        owed: Vec::new(),
-        reader: Reader::new(ex, body.context.units),
-        asm: {
-            let asm = Assembler::new(
-                cx.doc,
-                body.kind,
-                body.context.uncertainty,
-                body.proved_to,
-                shells,
-                join,
-            );
-            match outer {
-                Some(o) => asm.within_body(o),
-                None => asm,
-            }
-        },
-        joins: Joins::default(),
-        poly_sides: BTreeMap::new(),
-        next_side: past_last_entity(ex),
-    };
-    b.joins(body, cx.doc.resolution().zone().mm(), work, cx.stop);
-    // A surface may be stated as a quadric within the body's allowance (SP2b), lowered as the
-    // gaps' reach is where an edge is shorter than twice it (PF2387's feature reach): a quadric
-    // further off its spline than that would stand an edge off its face by more than the edge
-    // is long, and the edge would be taken for no edge (PF2030).
-    let zone = cx.doc.resolution().zone().mm();
-    let within = feature_reach(b.asm.allowance(), b.shortest_edge(body), zone);
-    let accuracy = Accuracy::new(Length::from_mm(within)).ok_or(BuildError::Pending {
-        entity: body.entity,
-        waits: Waits::OtherSurface,
-    })?;
-    for (k, shell) in body.shells.iter().enumerate() {
-        let kept: Vec<_> = shell
-            .faces
+    run_under(ex, body, cx, (join, outer), Proofs::Prove, work).0
+}
+
+/// [`run`] with the assembly's forked sites under `proofs` ([`Assembler::under`]), and
+/// whether a face of the body is a spline's (where, under Defer and Sample, an edge's gap was
+/// left to its fitted pcurve: `Owed::StepEdgeGap`), refused or not.
+fn run_under(
+    ex: &Exchange,
+    body: &ImportedBody,
+    cx: &mut Cx<'_>,
+    (join, outer): (Option<f64>, Option<Extent3d>),
+    proofs: Proofs,
+    work: &mut Budget,
+) -> (Result<(Brep, Assembled)>, bool) {
+    let mut spline = false;
+    let made = (|| {
+        let shells = body
+            .shells
             .iter()
-            .filter(|p| !b.joins.dropped.contains(&p.entity))
+            .map(|s| ShellSpec {
+                entity: s.entity,
+                role: s.role,
+                reversed: s.reversed,
+            })
             .collect();
-        for plan in kept {
-            let mut rec = geom::Recognize {
-                accuracy,
-                budget: &mut *work,
-                stop: cx.stop,
-            };
-            let f = b.face(plan, k, &mut rec)?;
-            b.asm.add_face(f);
+        let mut b = Reading {
+            ex,
+            body,
+            curveless: None,
+            owed: Vec::new(),
+            reader: Reader::new(ex, body.context.units),
+            asm: {
+                let asm = Assembler::new(
+                    cx.doc,
+                    body.kind,
+                    body.context.uncertainty,
+                    body.proved_to,
+                    shells,
+                    join,
+                )
+                .under(proofs);
+                match outer {
+                    Some(o) => asm.within_body(o),
+                    None => asm,
+                }
+            },
+            joins: Joins::default(),
+            poly_sides: BTreeMap::new(),
+            next_side: past_last_entity(ex),
+        };
+        b.joins(body, cx.doc.resolution().zone().mm(), work, cx.stop);
+        // A surface may be stated as a quadric within the body's allowance (SP2b), lowered as the
+        // gaps' reach is where an edge is shorter than twice it (PF2387's feature reach): a quadric
+        // further off its spline than that would stand an edge off its face by more than the edge
+        // is long, and the edge would be taken for no edge (PF2030).
+        let zone = cx.doc.resolution().zone().mm();
+        let within = feature_reach(b.asm.allowance(), b.shortest_edge(body), zone);
+        let accuracy = Accuracy::new(Length::from_mm(within)).ok_or(BuildError::Pending {
+            entity: body.entity,
+            waits: Waits::OtherSurface,
+        })?;
+        for (k, shell) in body.shells.iter().enumerate() {
+            let kept: Vec<_> = shell
+                .faces
+                .iter()
+                .filter(|p| !b.joins.dropped.contains(&p.entity))
+                .collect();
+            for plan in kept {
+                let mut rec = geom::Recognize {
+                    accuracy,
+                    budget: &mut *work,
+                    stop: cx.stop,
+                };
+                let f = b.face(plan, k, &mut rec)?;
+                b.asm.add_face(f);
+            }
         }
-    }
-    for owed in b.owed.drain(..) {
-        cx.scratch.owe(owed, None);
-    }
-    let finished = b.asm.finish_on(cx, work);
-    // A step that saw the stop may have decided short of its answer (a join left unmade, a
-    // sign not refined), so a stopped build has no body, whatever the finish gave (the pin's
-    // `read_at`, #25377).
-    if cx.stop.is_set() {
-        return Err(BuildError::Cancelled);
-    }
-    finished
+        for owed in b.owed.drain(..) {
+            cx.scratch.owe(owed, None);
+        }
+        spline = b.asm.has_spline_face();
+        let finished = b.asm.finish_on(cx, work);
+        // A step that saw the stop may have decided short of its answer (a join left unmade, a
+        // sign not refined), so a stopped build has no body, whatever the finish gave (the pin's
+        // `read_at`, #25377).
+        if cx.stop.is_set() {
+            return Err(BuildError::Cancelled);
+        }
+        finished
+    })();
+    (made, spline)
 }
 
 /// One body of `ex` built as [`import`] builds it, under `opts`: [`build_closing_gaps`] when

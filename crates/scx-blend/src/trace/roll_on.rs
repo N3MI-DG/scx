@@ -934,6 +934,13 @@ pub(crate) fn joins_at_crossing(
     let (Some(run), Some(nx)) = (runs.get(k), runs.get(next)) else {
         return false;
     };
+    joins_at_crossing_on(run, nx, at, tol)
+}
+
+/// [`joins_at_crossing`] onto the run `nx` that ends at the join: the next link's run, or the
+/// piece that runs on its faces to the join there (row `PF4306`, the roll-on off and back
+/// onto them mid-link).
+pub(crate) fn joins_at_crossing_on(run: &Run, nx: &Run, at: Crossing, tol: f64) -> bool {
     let join = TraceEnd::Join { vertex: at.vertex };
     let Some(e) = (0..2).find(|&e| nx.ends().iter().all(|r| r.get(e) == Some(&join))) else {
         return false;

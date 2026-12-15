@@ -593,7 +593,7 @@ pub(crate) fn run(
             face,
             fits,
             partial,
-        }) = still::open_zone(ask, budget, stop)?
+        }) = still::open_where_touching(ask, budget, stop)?
     {
         // just below the face's radius the ball rolls, but its round may still have no
         // section between the edge's ends: then the size named is the one at which it first
