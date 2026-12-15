@@ -53,6 +53,20 @@
 //! not proved, and the pair is not taken. At #21215's split corners only one pair passes,
 //! the pin's topology.
 //!
+//! **At the mitre** (row PF4402, SolidCraft's shell of a plate whose front runs tangent into
+//! a round, with a lip ending on the tangent line). Where neither pair passes the cone test,
+//! the pin's vertex still has a place: its mitre (`construction::mitres::vertices::
+//! solve_vertex_mitre`) meets the faces' offset tangent planes at the old point, which
+//! concur there, two of them one plane across the tangent edge. The edges whose faces meet
+//! there end at that point; the round's edges end where their own sections end, and the
+//! pin closes the two faces' loops between them with a segment each
+//! (`step_gaps::close_loop_gap`), on one line: an edge between those two faces. So the pair
+//! taken is the one whose `A` lies on all four new tangent planes at the old point's foot,
+//! within the tolerance, where exactly one does; its `B` is the triple point as above, and
+//! the new edge runs on `F_k` and `F_{k+2}` as above. The cone test is not asked: at a lip
+//! standing on the face beside the round, the lip's end face bounds the body on neither side
+//! of the corner, and the pin's own `curved_corner_split` declines there too.
+//!
 //! A given edge whose curve misses its vertex's new place (row `PF2667`, a chord a Boolean's
 //! lens collapse left within its stated accuracy of one face but not on it, moved by the
 //! caller with the other): the vertex splits into that place and the curve's crossing with
@@ -249,6 +263,7 @@ impl Work<'_, '_> {
         // continued surface, so the edges tell nothing.
         let side = [-1.0; 4];
         let mut found: Option<(usize, Point3, Point3)> = None;
+        let mut pairs: Vec<(usize, Point3, Point3)> = Vec::new();
         for k in 0..2 {
             // `A` on `F_k, F_{k+1}, F_{k+2}`: edge `k`'s section on `F_{k+2}`, or edge
             // `k + 1`'s on `F_k`; `B` on `F_{k+2}, F_{k+3}, F_k`: edge `k + 2`'s on `F_k`, or
@@ -273,6 +288,7 @@ impl Work<'_, '_> {
             if a.distance(b) <= self.tol {
                 continue;
             }
+            pairs.push((k, a, b));
             let inside = |me: &mut Self, i: usize, x: Point3| -> Result<bool, LocalError> {
                 let s = side.get(i % 4).copied().ok_or_else(|| absent(v.into()))?;
                 let h = match new.get(i % 4) {
@@ -303,6 +319,10 @@ impl Work<'_, '_> {
                 found = Some((k, a, b));
             }
         }
+        let found = match found {
+            Some(f) => Some(f),
+            None => self.at_mitre(old, &new, &pairs)?,
+        };
         let Some((k, a, b)) = found else {
             return Ok(None);
         };
@@ -758,6 +778,46 @@ impl Work<'_, '_> {
             return Ok(None);
         }
         Ok(Some(across * own < 0.0))
+    }
+
+    /// The pair of a curved corner whose cone test took neither (module docs, "At the
+    /// mitre"): the one whose `A` is where the four faces' new tangent planes at the old
+    /// point meet, the pin's mitre vertex. `None` where those planes do not concur there for
+    /// exactly one pair.
+    fn at_mitre(
+        &mut self,
+        old: Point3,
+        new: &[Side],
+        pairs: &[(usize, Point3, Point3)],
+    ) -> Result<Option<(usize, Point3, Point3)>, LocalError> {
+        if pairs.is_empty() {
+            return Ok(None);
+        }
+        // Each face's new tangent plane at the old point's foot.
+        let mut planes: Vec<Flat> = Vec::new();
+        for side in new {
+            match side {
+                Side::Flat(f) => planes.push(*f),
+                Side::Curved(c) => {
+                    let (uv, _) = self.foot(c, old)?;
+                    let Some(n) = c.normal(uv, [Approach::Above; 2]) else {
+                        return Ok(None);
+                    };
+                    let n = n.as_vec();
+                    planes.push(Flat {
+                        n,
+                        d: n.dot(c.point(uv).to_vec()),
+                    });
+                }
+            }
+        }
+        let mut hit = pairs
+            .iter()
+            .filter(|(_, a, _)| planes.iter().all(|f| f.height(*a).abs() <= self.tol));
+        Ok(match (hit.next(), hit.next()) {
+            (Some(&p), None) => Some(p),
+            _ => None,
+        })
     }
 
     /// How far `x` stands from curved surface `s` along its normal at `x`'s foot; `None`

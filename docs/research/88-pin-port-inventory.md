@@ -124784,6 +124784,28 @@ one host; pin: union, volume and check(All) less a load-only run, release, anoth
 | R 5, o 1e-6, s 9e-6, up | 1.33G | 238.2M | 2.90G |
 | R 20, o 1e-6, s 1e-5, vfar | 40.29G | 239.6M | 3.08G |
 
+## PF4402 as built (12-15, area-shell-1 slice 1): a lip ending on a round's tangent line shells at the pin's mitre
+
+SolidCraft's shells of a plate with a lip (two calls, walls 0.25 and 0.125) were refused
+`TopologyChanges`. The lip's end face stands on the line where the plate's front turns
+tangent into a rounded corner, so four faces meet at its foot: the front, the round, the
+top and the lip's end. Moved in, the lip's end and the tangent line part, and no point lies
+on all four new surfaces. The curved split's cone test (the pin's `curved_corner_split`)
+declines it, because the lip's end bounds the body on neither side of the corner. The pin's
+`curved_corner_split` declines it too. The pin instead places the vertex at its mitre
+(`mitres::vertices::solve_vertex_mitre`): the moved tangent planes at the old point concur
+there, and the front and the round share one plane. `step_gaps::close_loop_gap` then closes
+the front's and the top's loops with one straight segment each, on one line.
+
+As built: `scx_local::replace::split::Work::at_mitre`. Where neither pair passes the cone
+test, the split takes the pair whose `A` lies on all four new tangent planes at the old
+point's foot, if exactly one pair does. The new edge runs between `F_k` and `F_{k+2}` as
+before, on their planes' line or their section. Measured on the pin, with the same body
+written to STEP and shelled by solidcore: 29 faces, 77 edges and 51 vertices at both
+walls. The pin's volume is 994.3990234059142 at 0.25 and 500.6136217153527 at 0.125. scx
+agrees to 4e-15 relative (`scx-offset` `shell_lip_at_tangent`). The SolidCraft calls
+`shell-c6a4` and `shell-e0da` now build. `shell-21bd` (wall 0.5) stays refused; the pin
+refuses it too (`WallsMeetAcross`).
 ## PF3905 slice 3 as built (12-06, area-shell-round-end-4): the cabin's walls build under Defer, 5 mm under Sample
 
 **Cause 3: an inner pole on a crease-station edge (E52).** After slice 2, the 5 mm wall built under
