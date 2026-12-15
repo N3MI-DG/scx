@@ -129226,3 +129226,45 @@ The controls give the same answers as scx: the hairpin at h = 200 is reparametri
 - The findings are the same: shapes 4; Full 3, plus 6 undecided.
 - The pin cannot take b817 whole. Its `assert_valid` on edges 57 and 58 is 26.6 ms, at most 232 M each (check-time-3).
 - The splitter changes run only inside the heal's split edit. `least_inside` costs 16 radius readings per knot span, once per `small_radius` that fails test 14.
+
+## PF4605 slice 1 as built (12-15, area-sc911-touching-1): the loose reader splits a loop passing a point twice
+
+**What failed.** SolidCraft's sheet and planar callers hand scx the profile as the pin's
+readers take it: a loose `Region2`, read with `Region::from_loose`, which builds with
+`Region::new` and refuses touching loops. The pin's reader (`prism::sheet::region_loops_with_data`)
+orients each loop and splits it at a repeated start (`prism::profile::simple_loops_with_data`,
+within ten tolerances), keeps segments no longer than the resolution (`short_runs`), and never
+checks touches. Three SolidCraft shapes reached scx refused: a hole loop through one point
+twice (two diamonds meeting at the origin), an outline through one point twice (a cut-out
+whose corner meets the outline; a circle split into two arcs touching the outline's edge),
+and outlines with a sub-resolution step (a strip 0.2 µm thin; a notch's edge 1.8e-5 long).
+
+**Port.** `Region::drawn` gains the split (`split_at_repeats`): where a loop passes a point
+twice within the resolution (`passes_twice`, sweep over starts sorted by x), the loop is
+closed and cut there into pieces, each pinched to the others at that point. Pieces that run
+the loop's own way are material, the others holes, as the pin reads them. The split is kept
+only where the pieces are one region the pinch rule holds: an outer loop with exactly one
+material piece (the rest its holes), or a hole loop whose pieces are all holes. Anything else
+(two squares meeting at a corner, a hole holding an island) stays one loop and is refused as
+before. `Region::from_loose_drawn` is the loose reader on that route: each loop through
+`without_short` at the zone (the pin's short-run rule as `Region::new_collapsing` already
+ports it), then `Region::drawn`, then `Drawn::into_region`. Loops given apart that meet at a
+vertex of each (`shared_vertices`, within the resolution) are taken as drawn there too: the
+pin's reader checks no touch, and here the meeting is a pinch.
+
+Tests (`scx-planar/tests/drawn_loops.rs`): a hole through a point twice is two holes pinched
+there; an outline through a point twice is the outline and a hole pinched to it; loops no one
+region holds are still refused; SolidCraft's bend web (circle as two arcs touching the panel
+edge) reads as a pinched hole of area 96·40 − 9π; SolidCraft's strip a hair off its faces
+reads without the strip; a hole given with a corner on a vertex of the outline is pinched there.
+
+SolidCraft at gate 911's tree with the adapter on `from_loose_drawn`: `a_hole_reaching_into_a_bend`
+passes. The rest now get past the profile and stop further on: the cut-out corner, the two
+diamonds' cut and the spline notch at "planar boolean: a meet or a point test is undecided" (pinched operands in
+`arrange_boolean`), the strip at the two sides 0.2 µm apart (a sliver under the resolution,
+which needs removing, not merging).
+
+- retries: none. slow-downs: `passes_twice` and `shared_vertices` sort each profile's segment
+  starts once (n log n in its segments) on the loose reader; profiles that need neither
+  build as before. sampled: none. pin-shape: none. solidcore bugs: none. forgone: the pin
+  keeps sub-resolution runs; scx merges them away (sub-resolution is gone).
