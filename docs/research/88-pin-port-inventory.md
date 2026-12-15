@@ -122492,6 +122492,80 @@ torus-y rows), the pin one call per process (op run less load-only run).
 - retries: `write_loops` writes the loops again after `end_at_pole` changes the draft (imprint.rs, the `CrossesPole` arm), once per edge, as it already does after recording an `OffSurface` gap (PF606). The writer's refusal reports the crossing; the edge is re-ended from the geometry (vertex reach), not retried with other settings. Declared here for the coordinator's reading; no Owed tag added.
 - slow-downs: `closes_whole` adds one pass over each merged group's uses (`inside` and a scan) before the walk; not measurable on the cases above (torus U/S within 0.2% of main). Corpus case-cost not run (per gate batch).
 - sampled: none. pin-shape: none. solidcore bugs: none new (PF3104 aslant is `bug:hair-apart-balls-whole-ball`).
+## ball-imprint port slice 2 as built (12-15, area-ball-imprint-1): PF3112 (the difference)
+
+**Case.** A 45-degree frustum about z (base 12, top 2, height 10) or a cone to its apex (base
+10, height 10), less a ball on the axis at z = 5 of the inscribed radius (`7/sqrt 2`,
+`5/sqrt 2`) plus `dr`, under the 1e-5 resolution. Union and intersection were already built
+at the pin's volumes (slice 1); the difference was not.
+
+**Ball standing out (`dr` 1e-7..1e-5).** The ball crosses the wall in two circles
+`~2 sqrt(2 r dr)` apart along it (6e-4 at 1e-7), a band of the ball outside the cone between
+them, so the shell less the ball falls into two pieces. `coaxial::line_circle` read a line
+no deeper than the tolerance into a meridian circle as one touch at its foot, the torus's
+contact reading, for the ball's great circle too, and the difference joined the two pieces
+along one circle (Full-dirty: `VertexNotManifold`, `EdgesWithinCoincidence`). The pin reads
+Sphere x Cone (and x Cylinder) through `Sphere::intersect_with_cone_into` ->
+`line_coplanar_circle_intersect`, with no contact tolerance (its `revolved_contact_tol`,
+#15049, is for surfaces of revolution and the torus only): two crossings unless they lie
+within the tolerance of each other with the foot on the circle, or the foot lies on the
+circle more nearly than the crossings found (the depth is rounding). `Meridian::Circle` now
+carries `contact` (a ball false, a torus true) and `line_circle` takes the pin's rule for a
+ball. All three ops build Full-clean; the difference is two pieces at the pin's volume (1e-12
+relative), union and intersection keep the pin's volumes with the band's faces.
+
+**Ball inside (`dr` -3e-6..0).** One touch circle, a wall under the resolution pinched to an
+edge of four fins (PF3319). `guard::thinner` refused it `ThinnerThanResolution`: the pair's
+spread (`along_spread`) had no arm for a circle, so it was infinite. `guard::circle_spread`
+bounds it as the PF3347 line arm does, from each surface's move onto the circle's axis (the
+ball's centre offset; a cylinder, cone or torus's frame offset and tilt over the circle's
+reach) plus a rounding of the circle's size. Built, the four-fin circle's order stayed
+undecided (`RadialOrder`, Tangent): `scx_check::radial::sections::clearance` returned none
+for the ball's pole edges (`curve_clearance` has no curve for a collapsed edge). A collapsed
+edge is a point, its vertex: it is now read by its vertex term alone, which is its exact
+clearance. Not the pin's reading: `tangent_sections::boundary_clearance` returns none for
+an edge without a curve too (the pin's body is valid all the same; why its tie reading does
+not meet that edge was not traced). Built Full-clean, the
+closed form `V_cone - V_ball`, the pin's volume to 13 digits.
+
+**Not taken (row suggested).** A ball a hair off the axis (frustum 1e-6 and 1e-5, apex cone
+4e-6): the pin reads it in the plane of the cone's seam line (axis offset within its
+tolerance) else through its general intersector, and builds all three valid; scx builds
+1e-6 Full-dirty (`VertexNotManifold`, seam `EdgesWithinCoincidence`: the seam edges'
+crossings disagree with the snapped touch circle) and refuses 1e-5 and the apex 4e-6
+`ThinnerThanResolution`. A seam-plane reading was tried and dropped (it broke the 1e-5 union
+and intersection, and the apex 4e-6 became `Defect(Build)`). A wall exactly the resolution
+(`dr = -1e-5`) stays refused (ruling (e), depth at the zone); the pin pinches it.
+
+**Mapping.**
+- `geom::geom_utility::p1::line_coplanar_circle_intersect`, `_distinct` -> `scx_ssi::analytic::coaxial::line_circle` (replaced, now with the pin's ball reading: `contact` false is the pin's `contact_tolerance` 0; true keeps the torus/revolution contact reading)
+- `topology::brep::validation::assert_valid::tangent_sections::boundary_clearance` -> `scx_check::radial::sections::clearance` (note: scx reads a collapsed edge by its vertex; the pin has no such edge and returns none for a curveless one)
+- `surface::sphere::Sphere::intersect_with_cone_into`: unchanged mapping (`scx_ssi::analytic::section`), note: the coaxial ball reading now matches it.
+
+**Tests.** scx-boolean new `ball_in_cone::a_cone_less_a_ball_a_hair_past_inscribed_falls_in_two`
+(frustum 1e-7, 1e-6, 3e-6, 1e-5; apex 3e-6; pin volumes; Full-dirty on main) and
+`ball_in_cone::a_cone_less_a_ball_a_hair_inside_keeps_its_wall_pinched_to_a_circle` (frustum
+-1e-6, -3e-6, 0; apex -3e-6; closed form; refused on main). scx-ssi
+`coaxial::tests::a_line_a_hair_into_a_ball_s_circle_crosses_it_twice_and_a_tube_s_once`. No
+pin tests to port (the pin's line/circle tests cover its own tolerance bands, ported with the
+algo area).
+
+**Changed test (on purpose).** scx-ssi `coaxial::depth_rule`: the sphere-cylinder case with
+the wall half the tolerance into the ball (radius 2) now wants two crossings 3.5e-4 apart,
+as the pin finds (no contact tolerance for a ball), where the SS4 depth rule wanted one
+touch. The other depths and the sphere-sphere cases are unchanged.
+
+**Costs.** Op-only instructions:u, one pinned core, release build, best of 3, the pin one
+call per process (op run less load-only run). Union and intersection cost more on the branch
+where the ball stands out: they now carry the band's faces (5 and 3 faces, main 3 and 1).
+
+| case, op U / I / S | pin | main | branch |
+|---|---|---|---|
+| frustum dr 3e-6 | 300.2M / 302.0M / 306.0M | 8.8M / 9.9M / 24.8M (S dirty) | 18.1M / 18.0M / 23.7M |
+| frustum dr 1e-6 | 1,348M / 1,697M / 1,580M | 9.6M / 10.8M / 27.2M (S dirty) | 18.2M / 19.2M / 25.0M |
+| frustum dr -3e-6 | 69.7M / 126.0M / 68.0M | 7.5M / 8.3M / 6.4M refused | 8.1M / 9.0M / 20.8M |
+| apex dr 3e-6 | 1,383M / 1,657M / 1,643M | 9.7M / 11.2M / 27.7M (S dirty) | 17.8M / 19.3M / 30.6M |
+
 ## PF4328 as built (12-15, area-repin-fillet-new-2): a plate with non-square corners rounds whole at half its thickness (pin #28773)
 
 **Case.** `pt-3d7a82ba89b7d0a7#0`, the pin test capture of an upright parallelogram plate (corners (0, 0), (40, 0), (50, 30), (10, 30), 6 thick) with all twelve edges rounded 3. The pin's #28773 (merge 4c020bded5c, solidcore#3577) builds it; scx failed `blend_corner_solve`.

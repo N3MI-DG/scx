@@ -126,6 +126,7 @@ pub(super) fn opposite(
             None,
             Point2::new(big, 0.0),
             small,
+            true,
             tol,
             slack,
         );
