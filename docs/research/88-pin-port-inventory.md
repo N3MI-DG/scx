@@ -129327,3 +129327,13 @@ R2 at -0.05 Sample is 48.2G, against 45.6G before; that is noise on a hybrid CPU
 trigger does no root search there. The trigger costs one generator bisection (64 samples and
 80 halvings) for each matching seam end, and nothing on bodies with no asked screw flank.
 Sampled: none new. Retries: none. Slow-downs: none (Prove at 1.2x the pin is under the 2x line).
+
+**Pin tests** (12-16, thread-corner-3). Of `inner_rail`'s three unit tests:
+`moving_to_or_across_a_seam_is_symmetric_and_requires_a_resolved_source_side` is ported as is;
+`only_a_complete_revolution_can_be_recharted_in_either_uv_order` is ported as
+`only_a_complete_revolution_can_be_turned` (half and three quarters of a turn read as the tube
+but prove no period; a whole turn does). Two of its cases are not carried: a turn one rounding
+step short closes here, because a net's period is proved to the rounding scale
+(`NurbsSurface::with_period`), and a net closed in `v` is never a seam here.
+`the_seam_turn_preserves_an_oblique_screw_axis` is not portable: scx turns the net by half its
+`u` period and builds no frame about the screw's axis.

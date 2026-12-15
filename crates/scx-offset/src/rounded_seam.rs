@@ -481,4 +481,32 @@ mod tests {
             assert!(!reaches_meridian(sign * t, 0.0, err, t));
         }
     }
+
+    /// The pin's `only_a_complete_revolution_can_be_recharted_in_either_uv_order`: a round
+    /// is turned only where its net is a whole turn about the axis; half a turn reads as the
+    /// same tube but proves no period to turn in. Not carried: the pin's turn short by one
+    /// rounding step (a net closes here to the rounding scale, `NurbsSurface::with_period`,
+    /// so that one closes), and its swapped-uv half (a net closed in `v` is never a seam here).
+    #[test]
+    fn only_a_complete_revolution_can_be_turned() {
+        use scx_num::extent2d::Extent2d;
+        use scx_num::frame::{Frame, Sense};
+        use scx_surface::Torus;
+
+        // the torus's uv are turns
+        let torus = Torus::new(
+            Frame::WORLD,
+            Length::from_mm(5.0),
+            Length::from_mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        for (arc, full) in [(0.5, false), (0.75, false), (1.0, true)] {
+            let over = Extent2d::from_bounds(0.0, 0.0, arc, 0.25).unwrap();
+            let s = Surface::Nurbs(torus.to_nurbs(&over).unwrap().with_periods().into());
+            let t = tube(&s, 1e-9).unwrap();
+            assert!((t.major - 5.0).abs() <= 1e-12 && (t.minor - 2.0).abs() <= 1e-12);
+            assert_eq!(closed_spline(&s).is_some(), full, "arc {arc}");
+        }
+    }
 }
