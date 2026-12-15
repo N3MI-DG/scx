@@ -7,8 +7,9 @@
 //! its boxes are as tight as the unturned body's; along the world axes they are loose (a
 //! turned round's box spans its whole rim), and the gate named faces the heal never reaches.
 //!
-//! Where no frame holds every deleted face (mitred chamfers deleted together), or that frame's
-//! axes are the world axes up to order and sign (every body built along
+//! Where no frame holds every deleted face (mitred chamfers deleted together), a round's axis
+//! completed by another deleted face's direction turned square to it is taken (row PF4092);
+//! where there is no such round either, or that frame's axes are the world axes up to order and sign (every body built along
 //! the axes), the reach is held in world coordinates and every box is the one it was, bit for
 //! bit. Any frame is correct: each box holds what it bounds in its own frame, and every test
 //! reads points and boxes in the same frame. The choice only makes the boxes tight.
@@ -67,8 +68,11 @@ impl Held {
     /// are not its own: they are taken from another face's direction square to the axis where
     /// one is, else from the world where the axis lies along a world axis (a hole whose seam
     /// is turned in a body built along the axes, PF1485), else its frame as made.
-    /// World coordinates where no frame holds them all (mitred chamfers deleted together), or
-    /// where it lies along the axes: the boxes then are the ones they were, bit for bit.
+    /// Where no frame holds them all (mitred chamfers deleted together), the first round's axis
+    /// completed by another face's direction turned square to it (row PF4092: a chamfer run
+    /// round rounded corners, its cones' axis and its strips' normals); world coordinates where
+    /// there is none either, or where the frame lies along the axes: the boxes then are the
+    /// ones they were, bit for bit.
     pub(crate) fn of(body: &Brep, faces: &[FaceId]) -> Self {
         let along = |v: &Vec3| {
             let m = v.x.abs().max(v.y.abs()).max(v.z.abs());
@@ -90,9 +94,19 @@ impl Held {
         }
         let square = |a: &Vec3, b: &Vec3| a.dot(*b).abs() <= ALONG_AXES;
         let mut frames = Vec::with_capacity(made.len());
+        // Where no frame holds every face: a round's axis completed by another face's direction
+        // turned square to it (mitred chamfers round a rounded corner: the cone's axis and a
+        // strip's normal give the block's frame, row PF4092).
+        let mut leaning = Vec::new();
         for (axes, round) in made {
             if round {
                 let z = axes[2];
+                let parallel = |d: &Vec3| (1.0 - d.dot(z).abs()).abs() <= ALONG_AXES;
+                for d in dirs.iter().filter(|d| !square(d, &z) && !parallel(d)) {
+                    if let Some(x) = (*d - z * d.dot(z)).normalized().map(|u| *u) {
+                        leaning.push([x, z.cross(x), z]);
+                    }
+                }
                 // Each made square to the axis, so the three stay a rotation to rounding.
                 for d in dirs.iter().filter(|d| square(d, &z)) {
                     if let Some(x) = (*d - z * d.dot(z)).normalized().map(|u| *u) {
@@ -105,7 +119,7 @@ impl Held {
             }
             frames.push(axes);
         }
-        let Some(axes) = shared(frames, &dirs) else {
+        let Some(axes) = shared(frames, &dirs).or_else(|| leaning.first().copied()) else {
             return Self::WORLD;
         };
         if axes.iter().all(along) {

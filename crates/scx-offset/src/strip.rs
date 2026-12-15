@@ -22,6 +22,21 @@
 //! of the body with the strip deleted, N1 and N2 extended to meet. The pin mates the rails'
 //! offsets across the strip in its executive; deleting the face before the offset is the same
 //! body.
+//!
+//! **Sectors of a band** (the pin's #32038, solidcraft#31609; row `PF4092`). Where the chamfer
+//! between a side and a bottom runs on round a rounded corner, the corner's piece is a sector
+//! of a cone: one loop of four edges, two opposite arcs on N1 (the corner's cylinder) and N2
+//! (the bottom), two ends on the plane strips beside it. A plane square to an axis, a cylinder
+//! and a cone about it are the revolutions of lines of the half-plane (r, z) through the axis
+//! (r the distance from it, z the height along it), and inset by d each is the revolution of
+//! its line moved d in that half-plane while the line's part in question stays at r > 0. The
+//! sector's section is a strip's, so the same test on the three meridian lines decides it
+//! ([`closed_section`]): both arcs convex and the ridge of N1' and N2' on the sector's inset or
+//! inside it. Where that ridge still stands off the axis the sector is eliminated as a strip is
+//! (N1' and N2' meet across it). Where it has passed the axis and N1 or N2 is a cylinder, that
+//! cylinder has no inset either (a wall of the corner's radius or more, [`crate::drop`]): the
+//! sector is eliminated with it and the planes beside the cylinder meet in a sharp corner. A
+//! cone past the axis goes on above its new apex, and its sector is kept.
 
 use std::collections::BTreeSet;
 
@@ -30,7 +45,10 @@ use scx_local::TANGENT_ANGLE;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::extinct::{Halfspace, plane_of};
+use scx_surface::Surface;
+
+use crate::closes::Meridian;
+use crate::extinct::{Halfspace, one_sided, plane_of};
 
 /// The pin's `gamma(64)` (Higham's `γ_n = n u / (1 - n u)`): the bound on the triple product of
 /// three unit normals parallel to one direction, rounding only.
@@ -39,15 +57,30 @@ fn gamma_64() -> f64 {
     nu / (1.0 - nu)
 }
 
-/// The faces of `asks` that are plane strips eliminated by their inward offset (module docs).
-pub(crate) fn eliminated(body: &Brep, asks: &[(FaceId, Length)]) -> BTreeSet<FaceId> {
+/// The faces of `asks` that are plane strips or sectors of a band eliminated by their inward
+/// offset (module docs), and the cylinders beside the sectors that go with them
+/// ([`Eliminated::WithItsCylinder`]).
+pub(crate) fn eliminated(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+) -> (BTreeSet<FaceId>, BTreeSet<FaceId>) {
     let tol = body.resolution().xsect().mm();
     let asked: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
-    asks.iter()
-        .filter(|&&(_, along)| along.mm() < 0.0)
-        .filter(|&&(f, along)| rails(body, f, -along.mm(), tol, &asked).is_some())
-        .map(|&(f, _)| f)
-        .collect()
+    let mut faces = BTreeSet::new();
+    let mut cylinders = BTreeSet::new();
+    for &(f, along) in asks.iter().filter(|&&(_, along)| along.mm() < 0.0) {
+        match rails(body, f, -along.mm(), tol, &asked) {
+            Some(Eliminated::Mated) => {
+                faces.insert(f);
+            }
+            Some(Eliminated::WithItsCylinder(c)) => {
+                faces.insert(f);
+                cylinders.insert(c);
+            }
+            None => {}
+        }
+    }
+    (faces, cylinders)
 }
 
 /// The face beyond edge `e` of face `p`: its one other fin's face.
@@ -61,17 +94,23 @@ fn neighbour(body: &Brep, p: FaceId, e: EdgeId) -> Option<FaceId> {
     other.next().is_none().then_some(f)
 }
 
-/// The two rails of plane face `p` where its inset by `d` is empty between them; `None` for
-/// any other face. `moved` are the faces the offset moves (a neighbour left in place is no
-/// rail).
-fn rails(
-    body: &Brep,
-    p: FaceId,
-    d: f64,
-    tol: f64,
-    moved: &BTreeSet<FaceId>,
-) -> Option<[EdgeId; 2]> {
-    let strip = plane_of(body, p)?;
+/// What an inward offset makes of a face ([`rails`]) that is empty between its rails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Eliminated {
+    /// The neighbours' offsets meet across it.
+    Mated,
+    /// A sector beside a cylinder (this face) as thin as the wall, which has no inset either:
+    /// the corner is the cylinder's other neighbours' (module docs, "Sectors of a band").
+    WithItsCylinder(FaceId),
+}
+
+/// Whether face `p`, a plane strip or a sector of a band of revolution, is empty between two
+/// opposite rails once inset by `d` (module docs), and how; `None` for any other face. `moved`
+/// are the faces the offset moves (a neighbour left in place is no rail).
+fn rails(body: &Brep, p: FaceId, d: f64, tol: f64, moved: &BTreeSet<FaceId>) -> Option<Eliminated> {
+    if !one_sided(body, p) {
+        return None;
+    }
     let face = body.face(p)?;
     let mut loops = face.loops();
     let lp = loops.next()?;
@@ -93,7 +132,19 @@ fn rails(
         if ea == eb || f1 == f2 || !moved.contains(&f1) || !moved.contains(&f2) {
             continue;
         }
-        let (Some(n1), Some(n2)) = (plane_of(body, f1), plane_of(body, f2)) else {
+        let (Some(strip), Some(n1), Some(n2)) =
+            (plane_of(body, p), plane_of(body, f1), plane_of(body, f2))
+        else {
+            let Some(ridge) = closed_section(body, [p, f1, f2], d, tol) else {
+                continue;
+            };
+            if ridge > tol {
+                return Some(Eliminated::Mated);
+            }
+            // past the axis only a cylinder is gone; a cone goes on above its new apex
+            if let Some(&c) = [f1, f2].iter().find(|&&f| is_cylinder(body, f)) {
+                return Some(Eliminated::WithItsCylinder(c));
+            }
             continue;
         };
         let across = n1.outward.cross(n2.outward);
@@ -114,8 +165,116 @@ fn rails(
             continue;
         };
         if rail_1 < -tol && rail_2 < -tol && ridge <= tol {
-            return Some([ea, eb]);
+            return Some(Eliminated::Mated);
         }
+    }
+    None
+}
+
+/// Whether face `f` lies on a cylinder.
+fn is_cylinder(body: &Brep, f: FaceId) -> bool {
+    body.face(f)
+        .is_some_and(|face| matches!(face.surface(), Surface::Cylinder(_)))
+}
+
+/// The line of face `f`'s meridian about the axis through `origin` along the unit `axis`, as a
+/// [`Halfspace`] of the half-plane (x the distance from the axis, z the height along it, y
+/// zero) with its normal out of the material; `None` for a face that is no plane, cylinder or
+/// cone about that axis ([`Meridian`]), or whose surface at the middle of its uv box is not on
+/// that line within `tol` (a cone's other nappe) or has no normal there. The pin's
+/// `eliminated_strip::meridian_plane`.
+fn meridian_plane(
+    body: &Brep,
+    f: FaceId,
+    origin: Point3,
+    axis: Vec3,
+    tol: f64,
+) -> Option<Halfspace> {
+    let face = body.face(f)?;
+    let surface = face.surface();
+    let line = Meridian::of(surface, origin, axis, tol)?;
+    let uv = face.uv_box()?.mid();
+    let at = surface.point(uv);
+    let normal = scx_bodyq::outward_normal(body, f, uv).ok()??;
+    let from = at - origin;
+    let height = from.dot(axis);
+    let radial = from - axis * height;
+    let r = radial.length();
+    // off the line by no more than the tolerance; a plane's point may lie on the axis
+    let off = (line.n.0 * r + line.n.1 * height - line.c).abs();
+    if off.is_nan() || off > tol {
+        return None;
+    }
+    let away = if r > 0.0 { normal.dot(radial) / r } else { 0.0 };
+    let out = line.n.0 * away + line.n.1 * normal.dot(axis);
+    if out.is_nan() || out == 0.0 {
+        return None;
+    }
+    let sign = out.signum();
+    Some(Halfspace {
+        origin: Point3::new(line.n.0 * line.c, 0.0, line.n.1 * line.c),
+        outward: Vec3::new(sign * line.n.0, 0.0, sign * line.n.1),
+    })
+}
+
+/// The distance from the axis of the point where the insets by `d` of the meridian lines `a`
+/// and `b` ([`meridian_plane`]) cross; `None` where they are parallel or it is not finite. The
+/// pin's `eliminated_strip::crossing_radius`.
+fn crossing_radius(a: Halfspace, b: Halfspace, d: f64) -> Option<f64> {
+    let det = a.outward.x * b.outward.z - a.outward.z * b.outward.x;
+    let ca = a.outward.dot(a.origin - Point3::ORIGIN) - d;
+    let cb = b.outward.dot(b.origin - Point3::ORIGIN) - d;
+    let r = (ca * b.outward.z - cb * a.outward.z) / det;
+    r.is_finite().then_some(r)
+}
+
+/// Where the first of `faces` is a surface of revolution between the other two, all three
+/// planes, cylinders or cones about one axis, and its inset by `d` is empty between theirs
+/// (module docs, "Sectors of a band"): the distance from the axis of the ridge of the
+/// neighbours' insets, zero or less where it has passed the axis. `None` for any other faces.
+/// The pin's `eliminated_strip::closed_section`.
+fn closed_section(body: &Brep, faces: [FaceId; 3], d: f64, tol: f64) -> Option<f64> {
+    let [p, f1, f2] = faces;
+    // the axis: the first cylinder's or cone's of the three
+    let (origin, axis) = faces.iter().find_map(|&f| match body.face(f)?.surface() {
+        Surface::Cylinder(c) => Some((c.frame().origin(), *c.frame().z())),
+        Surface::Cone(c) => Some((c.frame().origin(), *c.frame().z())),
+        _ => None,
+    })?;
+    let (Some(strip), Some(n1), Some(n2)) = (
+        meridian_plane(body, p, origin, axis, tol),
+        meridian_plane(body, f1, origin, axis, tol),
+        meridian_plane(body, f2, origin, axis, tol),
+    ) else {
+        return None;
+    };
+    // N1' and N2' meet, and neither meets the face within the tangency angle
+    let parallel = scx_num::fmath::sin(TANGENT_ANGLE);
+    if [(n1, n2), (strip, n1), (strip, n2)].iter().any(|(a, b)| {
+        let sine = a.outward.cross(b.outward).length();
+        sine.is_nan() || sine <= parallel
+    }) {
+        return None;
+    }
+    // the face's two circles, and the neighbours' ridge before the inset, lie off the axis
+    let off_axis = [
+        crossing_radius(strip, n1, 0.0),
+        crossing_radius(strip, n2, 0.0),
+        crossing_radius(n1, n2, 0.0),
+    ]
+    .iter()
+    .all(|r| r.is_some_and(|r| r > tol));
+    if !off_axis {
+        return None;
+    }
+    let (rail_1, rail_2, ridge) = (
+        rail_from(strip, n1, n2)?,
+        rail_from(strip, n2, n1)?,
+        ridge_outside(strip, n1, n2, d)?,
+    );
+    // both circles convex, and the neighbours' ridge on the face's inset or inside it
+    if rail_1 < -tol && rail_2 < -tol && ridge <= tol {
+        return crossing_radius(n1, n2, d);
     }
     None
 }
