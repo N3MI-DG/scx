@@ -121131,6 +121131,37 @@ refuses or fails the rest).
 - retries: none (a foot's and an overlap's reading decided from the geometry). slow-downs: none measured; work added: one nearest-edge read per first foot not read inside, and an edge inversion plus the knife-edge rule per overlap (`// perf:` at `on_smooth_seam`); case-cost not run (per gate batch, the coordinator's). sampled: none. pin-shape: none. solidcore bugs: none.
 - Tests: `crease_strip_fit::a_crease_round_as_wide_as_the_strip_is_rolled_in_closed_form` (0.4 charges at most three times 0.39's budget units, with and without holes: 1.75x on the branch, 9.0x on main, 19069 to 2118). The pin has no test of the cost; no test removed.
 - Mapping: `solidcore::blend::fillet_tangent_rollover::tangent_rollover_supports -> + scx_blend::closed::on_smooth_seam + closed::rides_smooth_seam` (the past-the-tolerance rule, now read by the closed-form run).
+## PF4304 as built (12-15, area-touch-coil-1): contact decides a coil about a post fast
+
+**Case.** SolidCraft's Join preview (`join_pieces::addition`, UI test `coil_axis_field_passes_named_and_custom_directions_with_a_profile`) asks `scx_bodyq::contact` whether a helical coil swept along a tilted axis touches cylinders near it, and ran past 300 s. Carried as `scx-paths` `tests/coil_contact.rs`: a 4-turn screw sweep of a 1 x 0.4 rectangle at radius 5 about a tilted axis (1, 2, 3), against a radius-2 post, apart; the same coaxial (Z) and across (Y), and one touching (X axis, post at 30).
+
+**Cause.** Two costs on main, both in the branch and bound:
+- Every witness projected with the certified global foot (`face_foot`, `edge_foot`) onto the coil's procedural walls and NURBS edges: about 12 000 units a pair.
+- The lower bounds were boxes, levels and rounds: a turning wall's boxes stay wide about the post until its cells are tiny, so the search cut the coil very fine (1.7M units on the coaxial case alone, 55M on the tilted one).
+
+The pin's route is not comparable: `Body::meets` meshes both bodies and tests the meshes (`shell_groups::meshes_meet`), so it has no witness and no bounds to port.
+
+**Change** (`scx_bodyq::contact`):
+- Witnesses project by Newton from the part's middle ([`Surface::point_near`], [`Curve::point_near`], new): any points of the two boundaries bound the gap above, so the upper bound needs no certified foot. The lower bound does not read the foot.
+- `band_gap`, a new lower bound: a cylinder, a screw sweep with no radial law (the band read from its profile's box at one `u`), a circle, or an edge on such a face keeps its distance from an axis within a band. The map to (distance, height) is 1-Lipschitz, so the band against the other part's reach (box corners for the greatest, interval arithmetic for the least, narrowed by its own band moved onto this axis and, for a plane cell, by its face's edges) and the heights bound the gap below.
+- The witness's golden section runs only where its line search lowered the best pair (most polished a pair already matched).
+
+**Result.** The same answers as main on all four (apart, apart, apart, touching), in both modes (contact has no mode fork). Tilted coil: lower bound 0.0007, upper 2.0 (main 0.0021 / 2.0, the tolerance is 0).
+
+**Cost** (instructions:u, one pinned core, least of 3; contact alone = the run less the run that stops before the call; scx release test profile on one host, the pin's release probe on another, so the ratio is approximate):
+
+| case | main | branch | pin | branch / pin |
+|---|---|---|---|---|
+| tilted (1, 2, 3), apart | 159,007M | 5,083M | 1,318M | 3.9 |
+| coaxial (Z), apart | 1,151,889M | 769M | 1,740M | 0.44 |
+| across (Y), apart | 129,392M | 124M | 415M | 0.30 |
+| X, post at 30, touching | 106M | 106M | 1,096M | 0.10 |
+
+- The tilted case stays 3.9x the pin: docs/13 entry. Its time is the witness (projections, doubling and golden steps); with witnesses off the search spends 10k units.
+- Tried and dropped: gating the doubling as well as the golden section (164k units against 321k, but the upper bound worse, 2.02 against 2.0); skipping the face test for a foot in a cell proved inside (no change).
+- retries: none. slow-downs: none measured (the touching case, where the bands do not close, is unchanged); work added: two `band_gap` bounds a pair, each a few box reads, a plane cell's also its face's edge pieces (`// perf:` in `lower`). sampled: none (the Newton feet bound above, they decide nothing). pin-shape: none. solidcore bugs: none.
+- Tests: `scx-paths` `coil_contact` (the tilted coil apart at tolerances 0, 1e-3 and 1e-2 within 2M units, the post at 30 within 10k; coaxial under 5000; across under 2000; touching); `scx-surface` `point_near` (Newton feet on a screw wall and a screw path). The pin has no contact cost test; no test removed.
+- Mapping: none (`Body::meets` stays mapped to `scx_bodyq::contact::faces_contact`; the pin's mesh test is not ported).
 ## PF3999 as built (12-06)
 
 Row: rod ∪ block (and rod − block) volume read NaN at rise 3e-5 (L10 d0 -1.1e-5 and -5e-6;
