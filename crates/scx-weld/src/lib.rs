@@ -41,6 +41,7 @@
 //! | `ObtuseToe` refused because the ball folds; `planar_and_foot` then lays the foot blend | the same: the planar crown refuses it and two distances go to the foot (row `LP3-A`); other legs stay refused |
 //! | `beads_among(k, parts: &mut [&mut Brep], joints, sizes, sagitta, spans, ends) -> Brep`, joints of faces or edges, corners joined by `corner_beads`, the beads one body | [`beads`]`(&[&Brep], &[`[`BeadJoint`]`], Crown, &`[`BeadRun`]`, &Cx) -> Vec<`[`Weld`]`>`, a weld per corner group (`PF530`), corners it cannot make refused as [`BeadsError::Corner`] with a [`CornerWhy`] |
 //! | `FootBlend` (#15129): toes by Newton in the station plane, a cubic net through rational section rows, the stations doubled to the fit, proved by Krawczyk | the same toes, proved, and the pin's certified Hermite net where the feet's series are enclosed (else the net sampled to the fit, owed `FootNet`); one body built by `spline_body` (PF110 #25235's strip faces are its fitted loops) |
+//! | `holes_under(parts, joints, sagitta, spans) -> Vec<HoleUnder>` (#29090): a toe over a hole of its face (an inner loop whose rim is proved convex) is built over and told; parts with no face of more than one loop answer at once | [`holes_under`]`(&[&Brep], &[`[`BeadJoint`]`], &`[`BeadRun`]`, &Cx) -> Vec<`[`HoleUnder`]`>`, the same holes (a rim proved convex on any faces, not only beside a plane), the same quick answer; the beads built over them (the room, the toes and the strip leave the holes out) |
 //! | `BeadSpan::along(&[(f64, f64)])`, fractions of the edge's length; `BeadEnd {Square, Taper, Round}` (#23931) | [`BeadRun::new`]`(&[(f64, f64)], [`[`BeadEnd`]`; 2])`, refused typed ([`BeadRefusal::Span`], [`BeadRefusal::NoSpan`], [`BeadRefusal::SpansOverlap`]); [`bead`] takes it (row `FB-c`), and [`beads`] on every joint (`PF590`) |
 //! | `span_segments`: a shaped end's zone the bead's height (taper) or reach (round) at the span's end, `FootRamp`'s leg law over it, the span too short refused | the same zones by arc length, the height and reach exact on the end's section (the pin's 65 samples), refused as [`BeadRefusal::SpanShort`]; the zones' feet proved under the leg law to a quarter of the legs (`PF591`, the pin's `prove_law`), nearer the tip searched, the nets sampled, owed `FootRamp` |
 //! | `ends_at_sagitta_fit`: a sagitta's fit named only where the spans hold their shaped ends at it | the same: at the fit, a span too short for its ends is refused in its place |
@@ -65,7 +66,9 @@ mod symbol;
 mod tee;
 
 pub use bead::{Bead, BeadFaces, Joint, NoItems, bead};
-pub use beads::{BeadJoint, BeadsError, CornerBuild, Leaning, Weld, beads, beads_with};
+pub use beads::{
+    BeadJoint, BeadsError, CornerBuild, HoleUnder, Leaning, Weld, beads, beads_with, holes_under,
+};
 pub use corner::{CornerWhy, OutsideCorner};
 pub use error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported, JointFailure};
 pub use joints::{

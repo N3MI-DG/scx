@@ -61,6 +61,7 @@ fn joint<'a>(
         leg,
         form: None,
         onward: std::sync::Arc::default(),
+        holes: std::sync::Arc::default(),
     };
     Joint {
         edge: Some(EdgeId::from_raw(0)),

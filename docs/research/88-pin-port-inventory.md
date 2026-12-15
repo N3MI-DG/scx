@@ -122145,3 +122145,88 @@ Check lines:
 - slow-downs: none. Prove and Defer counts are unchanged; a proved section carries no pcurves through the join.
 - pin-shape: none.
 - solidcore bugs: none.
+## weld-hole port slice 1 as built (12-15, area-weld-hole-1): PF4094, a bead over a hole under its toe (#29090)
+
+- What: the pin's #29090 lets a fillet weld's toe lie over a hole of its face and tells the
+  caller which parts have one (`holes_under`). scx-weld had no hole handling: such a joint was
+  refused with the leg that fits.
+- Built:
+  - `scx_weld::onward::hole_loops`: a hole is an inner loop (`LoopRecord::is_outer` false)
+    whose every rim edge `scx_bodyq::convex_along` proves `Convex` with the pin's `RIM_FALLS`
+    margin (2e-5). Faces of fewer than two loops have none. A budget or stop ends the call;
+    any other error or undecided edge leaves the loop in the face, as the pin does.
+  - Station toes (`Joint::toe_outside` with `over_holes`, `toe_off_any`) and the strip proof
+    (`strip_off_face` with `Rims::NotHoles`) leave out the holes of the face and of the faces
+    a toe runs on onto past a split. The side step beside the root (`of_faces`) still counts
+    holes, as the pin's `face_holds` does there.
+  - The flat bead's closed-form room (`room::room`, `bead.rs`, `carry.rs`) leaves the holes
+    out too. They are read only once the room is short of the leg. That is exact: leaving a
+    loop out only widens the room. It is not a retry.
+  - `scx_bodyq::face_contains_except` (the pin's `face_holds_except` / `holds_against`)
+    classifies a point with given loops left out.
+  - The public query `scx_weld::holes_under(parts, joints, run, cx) -> Vec<HoleUnder>`:
+    - it proves each strip against the holes' rims only (`Rims::HolesOnly`), via
+      `Joint::strips_over_holes`;
+    - parts with no face of more than one loop get an answer at once;
+    - spans are checked when the `BeadRun` is made, not per query (the pin's `check_within`).
+- Beyond the pin: a rim proved convex between two curved faces counts as a hole. An example
+  is a dimple cut by a ball into a rod's side. The pin's `rim_falls_away` needs one planar face
+  and keeps such a rim in the face.
+  - The departure is kept because the pin's rule gives a wrong refusal there. On a rod
+    welded to a plate with legs 6, the pin builds the plain ring (1922.6414) over a box pocket
+    under the strip and tells the hole. On a ball dimple of the same depth in the same place,
+    it refuses with leg 1.268, marked "does not build", and tells no hole.
+  - scx builds the plain ring over both and tells both. This is checked by
+    `a_dimple_in_a_curved_face_on_the_strip_is_built_over_as_a_pocket_is`, and the pin's
+    answer is catalogued as docs/12 `weld-dimple-rim-not-a-hole`.
+- Not a hole, as in the pin:
+  - a pocket that straddles a sphere's seam, whose rim is part of the face's one loop (scx's
+    `no_toe_on_a_ball_names_a_leg_its_strip_holds` is unchanged);
+  - a rod's end circle;
+  - a boss (concave rim);
+  - a notch open to the face's outer loop;
+  - a hole that cuts the joint, which is a gap.
+- Tests ported from the pin, in `scx-weld/tests/beads.rs`:
+  - `a_hole_under_the_strip_is_built_over`
+  - `the_hole_under_the_strip_is_told_on_its_side`, which also covers spans that meet
+  - `the_hole_query_answers_none_at_once_for_parts_with_no_hole`
+  - `a_hole_cutting_the_joint_is_a_gap_not_a_hole_under_the_toe`
+  - `a_toe_inside_a_hole_at_a_station_is_built_over`
+  - `a_boss_on_the_strip_is_still_refused`
+  - `a_toe_past_a_short_rod_s_end_is_still_refused`
+  - `a_hole_past_a_split_of_the_toe_s_face_is_built_over_and_told`
+  - `one_body_keeps_its_exact_bead_over_a_hole`
+- Other new tests:
+  - `onward::tests::faces_tell_their_holes_from_bosses_and_ends`, a unit test;
+  - `scx-bodyq reads::a_face_with_its_hole_left_out_holds_the_points_over_the_hole`.
+- Tests updated to the pin's new outcomes:
+  - hole between spans: the span over the hole now builds;
+  - the notch is now an edge notch;
+  - both rod pocket tests: built over;
+  - low web with a hole: the fit is now 3.
+- Tests renamed (none removed):
+  - `a_hole_under_the_strip_between_the_stations_names_the_leg_that_fits` became
+    `a_hole_under_the_strip_is_built_over`;
+  - `a_pocket_*_names_the_leg_that_fits` became `a_pocket_*_is_built_over`.
+- Cost: instructions:u, op only (the full run less the parts-only run), best of 3, one pinned
+  core, release with debug-assertions off.
+
+  | case | main 07ed93e8ab | this branch | pin 22ba5d37ce |
+  |---|---|---|---|
+  | two parts, hole under the base's strip | 12.6M, refused | 338.0M, built 1800 | 2,268.7M, built 1800 |
+  | two parts, no hole | 342.0M | 338.9M | 2,257.7M |
+  | `holes_under`, holed parts | — | 0.67M, [base] | 17.8M, [base] |
+  | `holes_under`, no hole | — | 0.00M | 0.00M |
+  | one body, toe in a hole, convex crown 1 | 0.03M, refused | 1.02M, built | 2,554.1M, built |
+  | one body, no hole, convex crown 1 | 0.93M | 0.93M | 90.9M |
+
+- Results:
+  - With no hole, scx's cost is unchanged.
+  - Over a hole, scx builds at the cost of the plain case, at 0.15x and 0.0004x the pin.
+  - Added work is one `convex_along` per inner-loop rim edge per support. It is read lazily
+    and only on faces with more than one loop.
+- retries: none.
+- slow-downs: none. The refused cases now build, at the plain bead's cost.
+- sampled: none. The hole classification is proved.
+- solidcore bugs: `weld-dimple-rim-not-a-hole`. It is fixed in scx, not carried.
+- pin-shape: none.
