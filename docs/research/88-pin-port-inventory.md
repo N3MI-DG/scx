@@ -123440,3 +123440,30 @@ Small pin-route rows (notes/pin-route out-sp2, out-sp3), each against the pin's 
   tolerance (the pin's factor; more spans, not counted). Others: none.
 - sampled: PF3494 inside the existing `BlendNet` deferred arm (`Basis::Deferred{BlendNet}`),
   no new site. solidcore bugs: none. pin-shape: none.
+
+## quick-port-3 slice 2 as built (12-15, area-qp3-2): PF3180, PF3264, PF3634
+
+- **PF3180** (scx-import-sc tests): the pin's SolidCraft test
+  `a_loop_corner_within_its_tolerance_of_a_pole_is_a_pole` ported as
+  `a_loop_corner_within_its_reach_of_a_near_pole_is_a_pole`: a spline pyramid's sides with
+  the top collapsed to a 1e-7 square build with a collapsed edge across the top. The pin
+  refuses the 1e-8 vertex tolerance case; scx builds it (the reach is never under the zone:
+  sub-resolution is gone, 12-12): a divergence past the pin. A 1e-3 top is refused as by
+  the pin.
+- **PF3264** (scx-blend tests): the as-is R3 on the R2-mitred cube corner equals the pin's
+  (9 faces, valid, volume 7929.9109913536295 to 1e-9 relative); added to
+  `three_rounds_at_a_corner_torus`. No code change.
+- **PF3634** (scx-stitch `orient.rs`): a sheet set whose parity labelling takes both sides
+  of a face is labelled again across only the edges whose uses' normals (turned as labelled)
+  lie within 165 degrees at the edge's start, middle and end (the pin's `orient_body` and
+  `faceuse_collect_adjacent` with its angle; an unreadable normal agrees, as the pin's zero
+  normal), each part made one way on its own; a part that still takes both sides is
+  `StitchRefusal::GatheredBothSides { operand, edge }`. Sets with an edge of three or more
+  fins are left as before (no radial order read). Test orient
+  `a_moebius_band_is_gathered_both_sides_and_refused`.
+- PF3306 (pin `sampled_other_trims_gap`) closed not-needed: scx records a bound per use
+  (PF3744, PF3758, PF3509), so there is no shared raise to lower; ledger note updated.
+
+- retries: none. slow-downs: none (PF3634's second gather runs only on a set that took both
+  sides, which was left as it was before).
+- sampled: none. solidcore bugs: none. pin-shape: none.
