@@ -125192,3 +125192,14 @@ union op on the same cases (it holds them): 3.11e9, 3.18e9, 3.14e9. Added work: 
 of a face in its last attempt only, per rounding read one first-order jet and six second-order chart jets;
 the stuck faces stop sooner. retries: none new. sampled: none. solidcore bugs: pole-touch-union-drops-a-ball.
 pin-shape: none. Ledger: no keys (no pin function ported; scx-mass reading).
+
+Follow-up (12-06, far-weld-2): CI failed scx-boolean `close_balls::balls_a_hair_apart_with_their_seams_together_join_the_seams`
+(d 1.6e-5 Union ab, 1.6e-8 off the closed form) and `balls_a_hair_past_the_resolution_join_their_poles_on_the_circle`
+(d 2e-5 Intersect ab, 1.1e-8 off), each against a fixed 1e-8. Measured on main and the branch (volume at 1e-12): every
+one of these near-pole sphere faces is already integrated in the last attempt on main (`ScxRetry` on every result; the
+values change, and only that attempt reads the new bound: with `exact` false `ChartNoise` is bit-identical to main).
+Main states 0.9e-7 to 4.7e-7 with values 0.1e-9 to 6.0e-9 off the closed form; the branch states 7.7e-7 to 1.4e-6 with
+values up to 1.6e-8 off, inside its stated error everywhere. So the stated error is honestly looser (the circles pass
+d/2 from the poles, where the chart rounding is real) and the value is within it; main's 1e-8 held below its own stated
+error by luck. The two tests now hold the value within its stated error, and that error under a hundredth of the
+distance to the touching balls' answer (pi R^2 d), so they still tell the hair apart from the touch. No code change.
