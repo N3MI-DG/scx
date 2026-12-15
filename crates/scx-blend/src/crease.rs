@@ -6097,34 +6097,182 @@ fn keep_side(
         .body)
 }
 
-/// A planar wall a concave turned round's rail runs past ([`fill_walls`]): a point on it, its
-/// outward unit normal, and its face.
+/// `w` kept on the material side of the cylinder of `radius` about the line through `origin`
+/// along `axis`, continued past `w`'s extent: `w` with the solid cylinder (`inside`) or less
+/// it (a bore). Its seam ruling is put on the far side from `centre`, the turned round's.
+fn keep_in_cylinder(
+    w: &Brep,
+    centre: Point3,
+    origin: Point3,
+    axis: Vec3,
+    radius: f64,
+    inside: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, CreaseError> {
+    let Some(b) = w.bounding_box() else {
+        return Ok(w.clone());
+    };
+    // the box's extent along the axis, from `origin`
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for q in b.corners() {
+        let s = (q - origin).dot(axis);
+        lo = lo.min(s);
+        hi = hi.max(s);
+    }
+    let margin = 1.0 + (hi - lo);
+    let away = centre - origin;
+    let away = away - axis * away.dot(axis);
+    let hint = unit(-away)
+        .or_else(|| unit(axis.cross(Vec3::new(1.0, 0.0, 0.0))))
+        .or_else(|| unit(axis.cross(Vec3::new(0.0, 1.0, 0.0))))
+        .ok_or(CreaseError::NoRound)?;
+    let frame =
+        Frame::new(origin + axis * (lo - margin), axis, hint).ok_or(CreaseError::NoRound)?;
+    let solid = scx_make::cylinder(
+        &frame,
+        Length::from_mm(radius),
+        Length::from_mm(hi - lo + 2.0 * margin),
+        cx,
+    )
+    .map_err(CreaseError::Make)?
+    .body;
+    let op = if inside {
+        BooleanOp::Intersect
+    } else {
+        BooleanOp::Subtract
+    };
+    Ok(boolean(w, &solid, op, cx)
+        .map_err(CreaseError::Boolean)?
+        .body)
+}
+
+/// A wall a concave turned round's rail runs past ([`fill_walls`]): its surface continued past
+/// its face ([`Continued`]), and its face.
 #[derive(Clone, Copy, Debug)]
 struct FillWall {
-    at: Point3,
-    normal: Vec3,
+    wall: Continued,
     face: FaceId,
+}
+
+/// A wall's surface continued past its face, with its outward side (the pin's
+/// `fillet_overflow::ContinuedWall`, #31695): a plane, or a cylinder (which continues as
+/// itself) about an axis along the turned round's.
+#[derive(Clone, Copy, Debug)]
+enum Continued {
+    /// A plane through `at`, `normal` its unit normal away from the material.
+    Plane { at: Point3, normal: Vec3 },
+    /// A cylinder of `radius` about the line through `origin` along the unit `axis`;
+    /// `inside` where the material lies inside it (an outer rim), not where outside (a bore).
+    Cylinder {
+        origin: Point3,
+        axis: Vec3,
+        radius: f64,
+        inside: bool,
+    },
+}
+
+impl Continued {
+    /// The wall of face `g` continued past it: a plane, or a cylinder whose axis runs along
+    /// `along` (a unit vector); `None` for any other face (the pin's `ContinuedWall::of`, here
+    /// kept to the walls square to the round's face).
+    fn of(body: &Brep, g: FaceId, along: Vec3) -> Option<Self> {
+        let face = body.face(g)?;
+        match face.surface() {
+            Surface::Plane(_) => {
+                let normal = crate::runout::outward(body, g)?;
+                let Surface::Plane(q) = face.surface() else {
+                    return None;
+                };
+                Some(Self::Plane {
+                    at: q.frame().origin(),
+                    normal,
+                })
+            }
+            Surface::Cylinder(c) => {
+                let frame = c.frame();
+                let axis = Vec3::from(frame.z());
+                if axis.cross(along).length() > crate::fill_past_rim::SQUARE {
+                    return None;
+                }
+                let uv = Point2::new(0.0, 0.0);
+                let n = Vec3::from(c.normal(uv));
+                let w = c.point(uv) - frame.origin();
+                let radial = w - axis * w.dot(axis);
+                let out = if face.shell(scx_brep::FaceSide::Front).region().is_solid() {
+                    -n
+                } else {
+                    n
+                };
+                let dot = radial.dot(out);
+                if dot == 0.0 {
+                    return None;
+                }
+                Some(Self::Cylinder {
+                    origin: frame.origin(),
+                    axis,
+                    radius: c.radius().mm(),
+                    inside: dot > 0.0,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the circle of centre `c` and radius `rho` in a plane square to `axis` (the
+    /// round's) lies wholly on the material side of the wall, at least `tol` from it.
+    fn behind(&self, c: Point3, rho: f64, axis: Vec3, tol: f64) -> bool {
+        match *self {
+            Self::Plane { at, normal } => {
+                let along = normal.dot(axis);
+                let across = (normal - axis * along).length();
+                (c - at).dot(normal) + rho * across <= -tol
+            }
+            Self::Cylinder {
+                origin,
+                axis: a,
+                radius,
+                inside,
+            } => {
+                let w = c - origin;
+                let d = (w - a * w.dot(a)).length();
+                if inside {
+                    d + rho <= radius - tol
+                } else {
+                    d - rho >= radius + tol
+                }
+            }
+        }
+    }
+
+    /// Whether the wall stands square to a face square to `axis`: a plane holding `axis`, a
+    /// cylinder about a line along it.
+    fn square(&self, axis: Vec3) -> bool {
+        match *self {
+            Self::Plane { normal, .. } => normal.dot(axis).abs() <= crate::fill_past_rim::SQUARE,
+            Self::Cylinder { axis: a, .. } => {
+                a.cross(axis).length() <= crate::fill_past_rim::SQUARE
+            }
+        }
+    }
 }
 
 /// The walls that trim a concave turned round whose rail runs off its face (row PF2225, the
 /// pin's `concave_blend_walls_past`, #28050): on each of the round's faces that is a plane
-/// square to the axis, every other face across one of its edges whose plane the rail's circle
-/// reaches past. Each such wall is a plane square to the face, the edge's circle and the
-/// other foot's circle lie wholly behind it (so the rim is convex and the round stands on
-/// the face where it starts), and the round is the whole ring less what lies past the walls,
-/// continued up into the void. `None` (refused as before) where a wall the rail reaches is
-/// not so, or no wall is reached.
+/// square to the axis, every other face across one of its edges whose surface, continued
+/// ([`Continued`]), the rail's circle reaches past. Each such wall is a plane square to the
+/// face or a cylinder about a line along the axis (row PF3042, the pin's #31695: a boss's
+/// foot running out over a round disc's rim), the edge's circle and the other foot's circle
+/// lie wholly behind it (so the rim is convex and the round stands on the face where it
+/// starts), and the round is the whole ring less what lies past the walls, continued up into
+/// the void. `None` (refused as before) where a wall the rail reaches is not so, or no wall
+/// is reached.
 ///
 /// The pin decides per rail end where its trace leaves the face, and tries the trimmed
 /// round first, then (on any failure) the untrimmed one; here the walls are read from the
 /// face's own edges up front and the trimmed round is the only one taken (no retry).
 fn fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
     let t = r.turned?;
-    let behind = |c: Point3, rho: f64, at: Point3, n: Vec3| {
-        let along = n.dot(t.axis);
-        let across = (n - t.axis * along).length();
-        (c - at).dot(n) + rho * across <= -tol
-    };
     // the circle about the axis through `q`: its centre and radius
     let circle = |q: Point3| {
         let c = t.centre + t.axis * (q - t.centre).dot(t.axis);
@@ -6151,32 +6299,20 @@ fn fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
                 if g == *f || walls.iter().any(|w| w.face == g) {
                     continue;
                 }
-                let gf = body.face(g)?;
-                let reach = match (gf.surface(), crate::runout::outward(body, g)) {
-                    (Surface::Plane(q), Some(n)) => {
-                        let at = q.frame().origin();
-                        let past = !behind(rail_c, rail_r, at, n);
-                        (past, Some((at, n)))
-                    }
-                    // a curved face across: the rail must stay clear of its edge (not read)
-                    _ => (true, None),
-                };
-                let (past, plane) = reach;
-                if !past {
+                // a plane, or a cylinder along the axis (the pin's #31695); any other face
+                // across: the rail must stay clear of its edge (not read)
+                let wall = Continued::of(body, g, t.axis);
+                if wall.is_some_and(|w| w.behind(rail_c, rail_r, t.axis, tol)) {
                     continue;
                 }
-                let (at, n) = plane?;
-                if n.dot(t.axis).abs() > crate::fill_past_rim::SQUARE
-                    || !behind(t.centre, t.radius, at, n)
-                    || !behind(foot_c, foot_r, at, n)
+                let wall = wall?;
+                if !wall.square(t.axis)
+                    || !wall.behind(t.centre, t.radius, t.axis, tol)
+                    || !wall.behind(foot_c, foot_r, t.axis, tol)
                 {
                     return None;
                 }
-                walls.push(FillWall {
-                    at,
-                    normal: n,
-                    face: g,
-                });
+                walls.push(FillWall { wall, face: g });
             }
         }
     }
@@ -6333,14 +6469,27 @@ fn turned_region(
     let Some(mut w_body) = joined else {
         return Err(CreaseError::NoRound);
     };
-    // each wall a concave round is kept behind ([`fill_walls`]): a box on its inner side
+    // each wall a concave round is kept behind ([`fill_walls`]): a box on a plane's inner
+    // side, a cylinder continued past the region's height on a cylinder's (the pin's #31695)
     for wall in walls {
-        let n = -wall.normal;
-        let Some(e1) = unit(t.axis.cross(n)).or_else(|| unit(x0.cross(n))) else {
-            return Ok(Err(RollWhy::Concave));
-        };
-        let foot = t.centre - n * (t.centre - wall.at).dot(n);
-        w_body = keep_side(&w_body, foot, n, e1, big, cx)?;
+        match wall.wall {
+            Continued::Plane { at, normal } => {
+                let n = -normal;
+                let Some(e1) = unit(t.axis.cross(n)).or_else(|| unit(x0.cross(n))) else {
+                    return Ok(Err(RollWhy::Concave));
+                };
+                let foot = t.centre - n * (t.centre - at).dot(n);
+                w_body = keep_side(&w_body, foot, n, e1, big, cx)?;
+            }
+            Continued::Cylinder {
+                origin,
+                axis,
+                radius,
+                inside,
+            } => {
+                w_body = keep_in_cylinder(&w_body, t.centre, origin, axis, radius, inside, cx)?;
+            }
+        }
     }
     // an end on a wall along the axis ([`turned_end_wall`]): less the solid it bounds
     for e in cuts
@@ -6591,6 +6740,78 @@ mod tests {
             off: [false; 2],
         };
         (r, [cut(x0, 1.0), cut(x0 + 10.0, -1.0)])
+    }
+
+    /// The pin's `continued_wall_classifies_planes_outer_cylinders_and_bores` (#31695): a
+    /// cylinder's wall keeps its material inside, a bore's outside, and a circle about an axis
+    /// along the wall is behind it only wholly on the material side, `tol` clear; a wall about
+    /// an axis across the round's is not read.
+    #[test]
+    fn continued_walls_read_outer_cylinders_and_bores() {
+        let doc = scx_brep::Document::default();
+        let (settings, mut scratch) = (Settings::new(), Scratch::new());
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let mm = Length::from_mm;
+        let rod = scx_make::cylinder(&Frame::WORLD, mm(9.0), mm(5.0), &mut cx).unwrap();
+        let block = scx_make::block(
+            &Frame::new(Point3::new(-10.0, -10.0, 0.0), z, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+            [mm(20.0), mm(20.0), mm(5.0)],
+            &mut cx,
+        )
+        .unwrap()
+        .body;
+        let hole = scx_make::cylinder(&Frame::WORLD, mm(4.0), mm(5.0), &mut cx)
+            .unwrap()
+            .body;
+        let bored = boolean(&block, &hole, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        let tol = doc.resolution().approx().mm();
+        let outer = Continued::of(&rod.body, rod.faces.wall, z).unwrap();
+        assert!(
+            matches!(outer, Continued::Cylinder { inside: true, .. }),
+            "{outer:?}"
+        );
+        // the circle of radius 2 about (6, 0) reaches 8 < 9: behind; about (7.5, 0), 9.5: not
+        assert!(outer.behind(Point3::new(6.0, 0.0, 9.0), 2.0, z, tol));
+        assert!(!outer.behind(Point3::new(7.5, 0.0, 9.0), 2.0, z, tol));
+        // a wall across the round's axis is not read
+        assert!(Continued::of(&rod.body, rod.faces.wall, Vec3::new(1.0, 0.0, 0.0)).is_none());
+        let bore = bored
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let inner = Continued::of(&bored, bore, z).unwrap();
+        assert!(
+            matches!(inner, Continued::Cylinder { inside: false, .. }),
+            "{inner:?}"
+        );
+        // the circle of radius 1 about (6, 0) keeps 5 > 4 from the axis: behind; about (4.5, 0),
+        // 3.5: not
+        assert!(inner.behind(Point3::new(6.0, 0.0, 1.0), 1.0, z, tol));
+        assert!(!inner.behind(Point3::new(4.5, 0.0, 1.0), 1.0, z, tol));
+        // a plane: the block's +x side, its outward normal +x
+        let side = bored
+            .faces()
+            .find(|f| match f.surface() {
+                Surface::Plane(p) => {
+                    (p.frame().origin().x - 10.0).abs() < 1e-12
+                        && Vec3::from(p.frame().z())
+                            .cross(Vec3::new(1.0, 0.0, 0.0))
+                            .length()
+                            < 1e-12
+                }
+                _ => false,
+            })
+            .unwrap()
+            .id();
+        let plane = Continued::of(&bored, side, z).unwrap();
+        assert!(plane.square(z));
+        assert!(plane.behind(Point3::new(5.0, 0.0, 1.0), 4.0, z, tol));
+        assert!(!plane.behind(Point3::new(5.0, 0.0, 1.0), 6.0, z, tol));
     }
 
     #[test]

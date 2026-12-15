@@ -21,7 +21,7 @@ use crate::sc::b4::base::{
     plane_xy, polygon, round_ask, union, vol,
 };
 use crate::sc::b4::{
-    Side, blended, chamfer_sides, fillet_turn, law_ask, moved, named_fit, open, pick,
+    Side, blended, chamfer_sides, fillet_turn, law_ask, moved, named_fit, open, outside, pick,
     removed_by_balls, reversed, saved, spline_prism,
 };
 use scx_blend::{InsertError, TurnChoice};
@@ -173,7 +173,7 @@ fn on_base(offset: f64) -> Brep {
 /// SolidCraft `blend_smlib.rs::a_round_beside_a_face_that_narrows_to_a_point_is_refused_naming_it`
 /// (#16404): the boss's base circle touches the base's rim at (0, -25, 15), where the top face
 /// between them narrows to a point; a round of the base circle is refused at any radius naming
-/// that point. The pin's second half is [`a_round_beside_a_boss_1_mm_clear_of_the_rim_is_too_large`].
+/// that point. The pin's second half is [`a_round_beside_a_boss_1_mm_clear_of_the_rim_is_cut_by_the_disc_wall`].
 #[test]
 fn a_round_beside_a_face_that_narrows_to_a_point_is_refused_naming_it() {
     let touching = on_base(7.5);
@@ -191,16 +191,63 @@ fn a_round_beside_a_face_that_narrows_to_a_point_is_refused_naming_it() {
     }
 }
 
+/// The added volume of a concave round of radius `r` about a boss of `r_boss` standing
+/// `offset` off the centre of a disc of `r_disc`, clipped to the disc's wall continued up:
+/// Simpson's rule over the quarter turn of the section, each slice the boss's circle grown by
+/// the round's width there, met with the disc (SolidCraft's slice-integrated volume, #31695).
+fn clipped_round_added(r_disc: f64, r_boss: f64, offset: f64, r: f64) -> f64 {
+    use core::f64::consts::{FRAC_PI_2, PI};
+    use scx_num::fmath::{acos, cos};
+    let lens = |r1: f64, r2: f64, d: f64| -> f64 {
+        if d >= r1 + r2 {
+            return 0.0;
+        }
+        if d <= (r1 - r2).abs() {
+            let small = r1.min(r2);
+            return PI * small * small;
+        }
+        let a1 = acos(((d * d + r1 * r1 - r2 * r2) / (2.0 * d * r1)).clamp(-1.0, 1.0));
+        let a2 = acos(((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2)).clamp(-1.0, 1.0));
+        let t = ((-d + r1 + r2) * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2))
+            .max(0.0)
+            .sqrt();
+        r1 * r1 * a1 + r2 * r2 * a2 - 0.5 * t
+    };
+    let boss = PI * r_boss * r_boss;
+    let n = 128_u32;
+    let dth = FRAC_PI_2 / f64::from(n);
+    let mut sum = 0.0;
+    for i in 0..=n {
+        let th = f64::from(i) * dth;
+        let w = r * (1.0 - cos(th));
+        let extra = lens(r_disc, r_boss + w, offset) - boss;
+        let wt = if i == 0 || i == n {
+            1.0
+        } else if i % 2 == 1 {
+            4.0
+        } else {
+            2.0
+        };
+        sum += wt * extra * r * cos(th);
+    }
+    sum * dth / 3.0
+}
+
 /// The second half of SolidCraft
-/// `blend_smlib.rs::a_round_beside_a_face_that_narrows_to_a_point_is_refused_naming_it`: with
-/// the boss 1 mm clear of the rim R2 is too large, fitting under 1 mm (the pin builds 0.999).
+/// `blend_smlib.rs::a_round_beside_a_face_that_narrows_to_a_point_is_refused_naming_it`, as
+/// the pin answers it since #31695 (row PF3042): with the boss 1 mm clear of the rim, R2
+/// runs out over the rim and is cut by the disc's wall continued up. It builds Full clean,
+/// adds the slice-integrated volume of the round clipped to the disc, and leaves the air
+/// just past the rim outside.
 #[test]
-#[ignore = "PF3042: scx fails R2 beside a boss 1 mm clear of the rim with blend_unrolled, not too large"]
-fn a_round_beside_a_boss_1_mm_clear_of_the_rim_is_too_large() {
+fn a_round_beside_a_boss_1_mm_clear_of_the_rim_is_cut_by_the_disc_wall() {
     let clear = on_base(6.5);
-    let e = fillet(&clear, &[p3(17.5, -6.5, 15.0)], 2.0).unwrap_err();
-    let fits = named_fit(&e).unwrap_or_else(|| panic!("{e:?}"));
-    assert!(fits > 0.98 && fits <= 1.0, "fits {fits}");
+    let built = fillet(&clear, &[p3(17.5, -6.5, 15.0)], 2.0).unwrap();
+    full_clean(&built, "clear boss R2");
+    let added = vol(&built) - vol(&clear);
+    let want = clipped_round_added(25.0, 17.5, 6.5, 2.0);
+    assert!((added - want).abs() < 1e-3, "added {added} vs {want}");
+    assert!(outside(&built, p3(0.0, -25.05, 16.0)));
 }
 
 /// SolidCraft `blend_smlib.rs::a_distance_angle_refusal_names_the_limiting_face_and_first_distance`:
