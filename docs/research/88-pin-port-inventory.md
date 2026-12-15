@@ -121687,6 +121687,10 @@ builds cost what the sweep costs from other starts: the same ratio to the pin as
 
 - Tests: `a_smaller_full_disc_round_a_tight_stadium_sweeps_from_each_pieces_end` (scx-make sweep_stadium)
   now runs all ten starts (it skipped fmid and rmid). It fails on main.
+- CI round: `a_joined_run_past_a_bend_s_axis_builds_exact` (scx-make sweep_joined) expected the
+  unjoined run past a bend's axis to refuse (`CornerJoin`: the stretch's span wall against the far
+  side's revolution, tangent along the section's rim). The same pass-over now builds it, in 11 faces
+  (7 joined), Full clean, at the joined run's closed-form volume to 1e-9. The test now asserts that.
 - retries: none. slow-downs: +0.7% on bodies that reach the searched arm (the rim read). sampled: the
   existing Owed::InteriorStart site (`general::searched`), whose pass-over now also covers rims. pin-shape:
   none. solidcore bugs: none.
