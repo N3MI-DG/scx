@@ -123021,3 +123021,67 @@ assertions off; the pin one call per process.
 - Tests: `scx-step` `tests/seam_vertex_off.rs`: the sphere and torus at +9 um now import with the raise reported (were asserted refused); new `a_seam_vertex_past_the_accuracy_imports_with_the_raise_reported` (rods 0.02, 0.5, 0.7 mm, tube 0.02 mm: Full-clean, closed-form volume, gap the standoff's chord, raise reported). The rod and tube at 0.02 mm were asserted refused in `a_seam_vertex_within_the_zone_stays_and_past_the_accuracy_stays_refused` (renamed `..._or_only_ending_past_it_stays`); that assertion moved to the new test as "imports". Unit (`onto_seam/tests.rs`): the "past the allowance nothing moves" check removed on purpose (it proved the dropped filter); a 0.3-radius standoff now tilts.
 - Cost (instructions:u, one pinned core, best of 3, test profile with debug assertions off, parse + read + build minus an empty run; pin: SolidCraft's `step_import_unchecked` minus file load, release): sphere +9e-3 main 16.38M refused / tip 29.66M built / pin 612.84M; torus +9e-3 33.83M refused / 90.63M built / 786.02M; rod 2e-2 1.89M refused / 16.70M built / 203.81M; sphere +3.2e-3 (built on both) 32.75M / 28.01M (the chord prefilter gone); rod-1e-6-ok (unmoved) 16.8846M / 16.8850M (+0.002%).
 - slow-downs: tube 0.7 mm off, refused on both: main 18.23M (`FaceWraps`) -> tip 116.71G (`SignUndecided`, the volume enclosure run to its end on a body whose seam gap is its size; pin 897.04M, builds). No exact early test found that does not also refuse the pin-built cases (the scx `GapPastBody` ratio would refuse the sphere at +9 um). SD row asked for. retries: none. sampled: none. solidcore bugs: none. pin-shape: none (the tilt is PF4226's scx idiom; the pin clamps its rim).
+
+
+
+## PF4306 + PF4066 as built (area-f20-truth-2)
+
+**Cause.** hell.sc F20 (equal 5 mm chamfer of the three rim edges round the elliptic hole
+through the wall) differed between pins: ba1011fe0d 106769.2196 (43 faces), 1dd23931a8
+106418.0018 (46/105/59). An independent integrator (setbacks of 5 along each face, sections in
+the rim's normal planes; `truth.py`, the predecessor's) gives 955.97 removed, the new pin 976.67
+and the old 625.45: the old pin (and scx, which matched it) was 35% short (docs/12
+`closed-chamfer-varying-wedge-undersized`). The integrator reads the new pin's own rails as
+968.87, so it is good to about 1%.
+
+**PF4066.** The pin's #30839 (`two_offsets::unanchored_chain_offsets_vary`) holds the setbacks
+stationwise on an unanchored closed equal-chord chain whose links' wedges vary: `wedge.rs`
+`offsets_vary`, `Measured::varies`, `Narrowest`, with the pin's unit test
+`unanchored_chain_wedge_variation_triggers_stationwise_past_tolerance` (f20-truth-1's port).
+
+**PF4306.** With the setbacks held, the wall link (E125, on the concave cylinder F6 and the
+hole F47) has its wall rail leave F6 over the smooth seam E12 onto the plane F2 at t 14.031 and
+come back at 15.616, before its join at V78. The pin's trace splits the fillet geometry at each
+tangent crossing (`ProcessRollOver`, `Recovery::segments`): F6 splits in two. scx:
+- plan (`back_on`): round a closed chain of several links, a run left unsettled for want of a
+  crossing reads its leaves with the smooth seams' crossings; a smooth one whose other rail runs
+  on to the join, with no link there on the face rolled onto, rolls on as a chained roll-on
+  (`roll_on_chained`) that must come back onto the run's own faces and reach the join: the
+  pieces (F2/F47, then F6/F47 to V78) are seams with `next` the run itself. A crossing that does
+  not come back is refused there (`Backed::Refused`), not sent to the insert.
+- the c1 link E124 crosses onto F6 before V78 (row PF3165): `crossing_ball` now lets the
+  next link's rail on the face crossed onto be a Boundary (it rolls off and back), so the join's
+  section moves as before, and the roll-on joins at the crossing against the piece back on F6
+  (`joins_at_crossing_on`), not against the run cut at its crossing.
+- insert (`Insert::back_on`): the seam E12 is notched at the piece's two ends on F2
+  (`notch_at`), the piece's rail fills the notch, and F6 is relooped with the rail of the piece
+  back on it (`reloop`): two faces.
+
+**Result.** F20: 106418.0018140 (pin 106418.001814141, 1.2e-12), +6/+13/+7 as the pin (40/92/52
+-> 46/105/59 there; scx's base has 94 edges), Full clean. F21 on the new F20 refuses in the
+trace (row PF4311): its two tests are ignored on purpose; they passed on the old, undersized
+F20.
+
+**Regressions fixed (f20-truth-3).** The PF4066 port also sent three closed chains that build
+on main to the stationwise route, where they failed:
+- `creased_island` / `creased_side_edges` (`Rib` at V27 / V130): under `varies` the links with
+  a closed form (a line wall between a plane and a rod) kept their own constant offsets (0.2978
+  against the held 0.3), so the held rails beside them missed the joints by 4.5e-3. The pin holds
+  every link not between planes (`stationwise = varying_chain && equal_chamfer && !planes`), a
+  closed form too; scx now does (`trace::run`, `m.varies`). The pin 22ba5d37ce on the scx
+  bodies: island adds 1.080314857 creased and tangent alike (scx 1.080314857 / ...859), 12/27/18
+  -> 20/43/26; groove 3.109445333 (scx 3.109445384), 26/63/42 -> 34/79/50; Full clean. Main's
+  answers were undersized as F20's were (0.905547814, 2.199303586).
+- `hell_chamfer`'s rim split at the wall's seam (`Loop` F5): the handoff's reading (the plan not
+  taking `back_on`) was out of date: the plan takes it, but the trace's crossing section on the
+  wall link (E32) lay 0.15 past its start, outside its own spine, so neither link moved and the
+  piece back on F5 met no rail. At a smooth joint the section is now read on the spine run on
+  along the crossing link (`spine_past`, the pin's one spine of the smooth sequence holding
+  `rolled_sides`' one Join section), as F20's turned joint already was. Now the pin's answer on
+  that body: 107491.267608828 (pin 107491.267608907), 9/27 -> 15/40 faces/edges, five blend
+  faces, Full clean; the test's old pin value (303f928276, 107842.485) was undersized.
+
+Check lines: retries: none. slow-downs: none (one leaves read with seams per unsettled run of a
+closed multi-link chain; under `varies` a closed-form link is traced as the pin does; at a smooth
+joint one section read on the run-on spine where the own spine holds none). sampled: none. pin-shape: none. solidcore bugs:
+`closed-chamfer-varying-wedge-undersized` (old pin).
