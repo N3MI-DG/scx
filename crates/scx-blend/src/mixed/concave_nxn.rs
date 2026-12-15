@@ -454,129 +454,157 @@ pub(crate) fn corner(
     // 86.7e9 instructions against 13.8e9 at cylinder 20, test profile against the pin's
     // release), mostly NURBS surface enclosures (`enclose::piece_in`, `homogeneous`) of the
     // refined fill; not yet traced to its caller
-    let pin = crate::overflow::leaves_past(body, plan, v)
+    let pin_first = crate::overflow::leaves_past(body, plan, v)
         || !crate::corner::equal_sizes(plan, asks, &[edge_of(a)?, edge_of(b)?]);
-    // a chamfered K (row `PF2421`): the corner kinks at fa and fb, where K's flat strip and
-    // A's or B's round meet at an angle ([`kinked_fill`]); the sides leave those points at
-    // zero speed, K's side the line between them
-    let kinked = !pin && chamfer;
-    let (s0, s1) = if pin || kinked {
-        (uk1 - uk0, uk1 - uk0)
-    } else {
-        (
-            slope(&srf_k, k0, &srf_b, b0).map_err(patch)?,
-            slope(&srf_k, k1, &srf_a, a0).map_err(patch)?,
-        )
-    };
-    // a kinked corner's sides leave fa and fb at zero speed ([`kinked_fill`]): K's the line
-    // between them, A's and B's their sections
-    let (pc_k, pc_a, pc_b) = if kinked {
-        (vec![k0, k0, k1, k1], vec![a0, a0, a1], vec![b0, b0, b1])
-    } else {
-        (
-            in_params(k0, k1, [s0, s1]),
-            in_params(a0, a1, [0.0, 0.0]),
-            in_params(b0, b1, [0.0, 0.0]),
-        )
-    };
-    let side_k = image_of(&srf_k, &pc_k).map_err(patch)?;
-    let mut side_a = image_of(&srf_a, &pc_a).map_err(patch)?;
-    let mut side_b = image_of(&srf_b, &pc_b).map_err(patch)?;
-    let (conic, across) = match &top_chart {
-        TChart::Plane(p) => {
-            let lift = |q: Point2| {
-                p.frame().origin() + p.frame().x().as_vec() * q.x + p.frame().y().as_vec() * q.y
-            };
-            // T's in-plane normal to the side, n x c' (c' by the numerator of its derivative)
-            let across = side_t
-                .across(&lift, p.frame().z().as_vec())
-                .ok_or(patch(MixedStep::Table))?;
-            (side_t.crv(&lift), across)
-        }
-        TChart::Turn(c) => side_on(&c.srf, &side_t, [1.0, 1.0]).map_err(patch)?,
-        TChart::Own(c) => side_on(&c.srf, &side_t, c.metric).map_err(patch)?,
-    };
-    // (row `PF2738`) a net round's side meets the side on `T` at its mate, which leaves there
-    // along the round's rail ([`net_mate`], the pin's incoming rail tangent): the round's own
-    // `S_u` at that foot. The side's field read off the net is the net's `S_u` instead, off the
-    // rail by the net's accuracy (2e-8 rad on a cubic wall's top round, past the first-order
-    // bound), so its end there is turned onto the side on `T`'s tangent ([`end_along`]); the
-    // pin's fill reads no field
-    //
-    // (row `PF2843`) The turn is bounded: it is taken only where the net's certificate bounds
-    // how far its `S_u` stands from the round's ([`held`]), and refused past that angle. A
-    // net with no such certificate keeps its field (the route before row `PF2738`).
-    if !pin {
-        for (i, srf, end, side, at) in [
-            (a, &srf_a, a1, &mut side_a, 1.0),
-            (b, &srf_b, b1, &mut side_b, 0.0),
-        ] {
-            let f = face_at(all, x_of(&xs, i)?)?;
-            if f.exact.is_some() {
-                continue;
-            }
-            let field = algebra::eval(&side.1, 1.0).map_err(patch)?;
-            if let Some(cap) = held(f, srf, end, field).map_err(patch)? {
-                let along = tangent(&conic, at).map_err(patch)?;
-                side.1 = end_along(&side.0, &side.1, 1, along, cap).map_err(patch)?;
-            }
-        }
-    }
-    let size = 1.0
-        + points
-            .iter()
-            .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
-            .fold(0.0, f64::max)
-        + fa.distance(tb).max(fb.distance(ta));
-    // (row `PF2253`) the ring saddle torus where the sides lie on one, decided from the
-    // shapes before any fill is made
-    let ring = match (&top_chart, pin) {
-        (TChart::Plane(p), false) => {
-            let shape = |all: &mut [Vec<BlendFace>], i: usize| {
-                Ok::<_, CornerError>(face_at(all, x_of(&xs, i)?)?.surface.clone())
-            };
-            let rounds = [shape(all, k)?, shape(all, a)?, shape(all, b)?];
-            ring_torus(p, &rounds, points, &side_t, [s0, s1], tol, size)
-        }
-        _ => None,
-    };
-    let face = if let Some(t) = ring {
-        Surface::Torus(t)
-    } else if kinked {
-        // K's ribbon along L, K's rail direction, toward T
-        let x = match &face_at(all, x_of(&xs, k)?)?.exact {
-            Some(scx_surface::blend::ExactRound::Plane(pl)) => pl.frame().x().as_vec(),
-            _ => return Err(patch(MixedStep::Table)),
+    // the corner's shape by the fill `pin` names: the sides, their pcurves, the side on `T`
+    // and the face
+    let shape = |all: &mut [Vec<BlendFace>], pin: bool| -> Result<Shaped, CornerError> {
+        // a chamfered K (row `PF2421`): the corner kinks at fa and fb, where K's flat strip and
+        // A's or B's round meet at an angle ([`kinked_fill`]); the sides leave those points at
+        // zero speed, K's side the line between them
+        let kinked = !pin && chamfer;
+        let (s0, s1) = if pin || kinked {
+            (uk1 - uk0, uk1 - uk0)
+        } else {
+            (
+                slope(&srf_k, k0, &srf_b, b0).map_err(patch)?,
+                slope(&srf_k, k1, &srf_a, a0).map_err(patch)?,
+            )
         };
-        let toward = (ta - fa) + (tb - fb);
-        let along = if toward.dot(x) >= 0.0 { x } else { -x };
-        let reach = 0.5 * (fa.distance(ta) + fb.distance(tb));
-        let srf = kinked_fill(
-            &side_k.0,
-            along * reach,
-            &side_a,
-            &side_b,
-            &conic,
-            &across,
-            size,
-        )?;
-        Surface::Nurbs(Arc::new(algebra::srf_to_bspline(&srf).map_err(patch)?))
-    } else {
-        coons_face(
+        // a kinked corner's sides leave fa and fb at zero speed ([`kinked_fill`]): K's the line
+        // between them, A's and B's their sections
+        let (pc_k, pc_a, pc_b) = if kinked {
+            (vec![k0, k0, k1, k1], vec![a0, a0, a1], vec![b0, b0, b1])
+        } else {
+            (
+                in_params(k0, k1, [s0, s1]),
+                in_params(a0, a1, [0.0, 0.0]),
+                in_params(b0, b1, [0.0, 0.0]),
+            )
+        };
+        let side_k = image_of(&srf_k, &pc_k).map_err(patch)?;
+        let mut side_a = image_of(&srf_a, &pc_a).map_err(patch)?;
+        let mut side_b = image_of(&srf_b, &pc_b).map_err(patch)?;
+        let (conic, across) = match &top_chart {
+            TChart::Plane(p) => {
+                let lift = |q: Point2| {
+                    p.frame().origin() + p.frame().x().as_vec() * q.x + p.frame().y().as_vec() * q.y
+                };
+                // T's in-plane normal to the side, n x c' (c' by the numerator of its derivative)
+                let across = side_t
+                    .across(&lift, p.frame().z().as_vec())
+                    .ok_or(patch(MixedStep::Table))?;
+                (side_t.crv(&lift), across)
+            }
+            TChart::Turn(c) => side_on(&c.srf, &side_t, [1.0, 1.0]).map_err(patch)?,
+            TChart::Own(c) => side_on(&c.srf, &side_t, c.metric).map_err(patch)?,
+        };
+        // (row `PF2738`) a net round's side meets the side on `T` at its mate, which leaves there
+        // along the round's rail ([`net_mate`], the pin's incoming rail tangent): the round's own
+        // `S_u` at that foot. The side's field read off the net is the net's `S_u` instead, off the
+        // rail by the net's accuracy (2e-8 rad on a cubic wall's top round, past the first-order
+        // bound), so its end there is turned onto the side on `T`'s tangent ([`end_along`]); the
+        // pin's fill reads no field
+        //
+        // (row `PF2843`) The turn is bounded: it is taken only where the net's certificate bounds
+        // how far its `S_u` stands from the round's ([`held`]), and refused past that angle. A
+        // net with no such certificate keeps its field (the route before row `PF2738`).
+        if !pin {
+            for (i, srf, end, side, at) in [
+                (a, &srf_a, a1, &mut side_a, 1.0),
+                (b, &srf_b, b1, &mut side_b, 0.0),
+            ] {
+                let f = face_at(all, x_of(&xs, i)?)?;
+                if f.exact.is_some() {
+                    continue;
+                }
+                let field = algebra::eval(&side.1, 1.0).map_err(patch)?;
+                if let Some(cap) = held(f, srf, end, field).map_err(patch)? {
+                    let along = tangent(&conic, at).map_err(patch)?;
+                    side.1 = end_along(&side.0, &side.1, 1, along, cap).map_err(patch)?;
+                }
+            }
+        }
+        let size = 1.0
+            + points
+                .iter()
+                .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+                .fold(0.0, f64::max)
+            + fa.distance(tb).max(fb.distance(ta));
+        // (row `PF2253`) the ring saddle torus where the sides lie on one, decided from the
+        // shapes before any fill is made
+        let ring = match (&top_chart, pin) {
+            (TChart::Plane(p), false) => {
+                let shape = |all: &mut [Vec<BlendFace>], i: usize| {
+                    Ok::<_, CornerError>(face_at(all, x_of(&xs, i)?)?.surface.clone())
+                };
+                let rounds = [shape(all, k)?, shape(all, a)?, shape(all, b)?];
+                ring_torus(p, &rounds, points, &side_t, [s0, s1], tol, size)
+            }
+            _ => None,
+        };
+        let face = if let Some(t) = ring {
+            Surface::Torus(t)
+        } else if kinked {
+            // K's ribbon along L, K's rail direction, toward T
+            let x = match &face_at(all, x_of(&xs, k)?)?.exact {
+                Some(scx_surface::blend::ExactRound::Plane(pl)) => pl.frame().x().as_vec(),
+                _ => return Err(patch(MixedStep::Table)),
+            };
+            let toward = (ta - fa) + (tb - fb);
+            let along = if toward.dot(x) >= 0.0 { x } else { -x };
+            let reach = 0.5 * (fa.distance(ta) + fb.distance(tb));
+            let srf = kinked_fill(
+                &side_k.0,
+                along * reach,
+                &side_a,
+                &side_b,
+                &conic,
+                &across,
+                size,
+            )?;
+            Surface::Nurbs(Arc::new(algebra::srf_to_bspline(&srf).map_err(patch)?))
+        } else {
+            coons_face(
+                pin,
+                [
+                    &(side_k.0.clone(), side_k.1.clone()),
+                    &(side_a.0.clone(), side_a.1.clone()),
+                    &(side_b.0.clone(), side_b.1.clone()),
+                ],
+                &conic,
+                &across,
+                &top_chart,
+                &side_t,
+                [(&srf_k, k0, k1), (&srf_a, a0, a1), (&srf_b, b0, b1)],
+                size,
+            )?
+        };
+        Ok(Shaped {
             pin,
-            [
-                &(side_k.0.clone(), side_k.1.clone()),
-                &(side_a.0.clone(), side_a.1.clone()),
-                &(side_b.0.clone(), side_b.1.clone()),
-            ],
-            &conic,
-            &across,
-            &top_chart,
-            &side_t,
-            [(&srf_k, k0, k1), (&srf_a, a0, a1), (&srf_b, b0, b1)],
-            size,
-        )?
+            pcs: [pc_k, pc_a, pc_b],
+            sides: [side_k, side_a, side_b],
+            conic,
+            face,
+        })
     };
+    // (row `PF2845`) where the exact G1 fill has no solution (the corner's twists do not
+    // agree, or a side's tangent leaves its neighbour's tangent plane at a corner: the
+    // NURBS wall's corners at `K` 1.5, the drafted wall's at draft 0), the corner is the
+    // pin's own fill, which it builds every concave N x N corner with (`corner_blend_4` and
+    // WR-547): its ribs Sampled ([`Owed::MixedCorner`]), as past the corner. Decided by the
+    // exact fill's own solves, which have no other answer there; not a retry of one method
+    let shaped = match shape(all, pin_first) {
+        Err(e) if !pin_first && !chamfer && exact_unmet(&e) => shape(all, true)?,
+        r => r?,
+    };
+    let Shaped {
+        pin,
+        pcs: [pc_k, pc_a, pc_b],
+        sides: [side_k, side_a, side_b],
+        conic,
+        face,
+    } = shaped;
 
     // the rails trimmed to the corner's points
     let unit = Extent1d::new(0.0, 1.0).ok_or(refuse(ConcaveNxNStep::NoRoom))?;
@@ -685,6 +713,30 @@ pub(crate) fn corner(
             (tb, vec![top]),
         ],
     })
+}
+
+/// A concave N x N corner's shape ([`corner`]): whether it is the pin's fill, the pcurves
+/// of `K`'s, `A`'s and `B`'s sides on their rounds, those sides with their fields, the side
+/// on `T` and the face.
+struct Shaped {
+    pin: bool,
+    pcs: [Vec<[f64; 2]>; 3],
+    sides: [(Crv, Crv, Crv); 3],
+    conic: Crv,
+    face: Surface,
+}
+
+/// The exact G1 fill's conditions have no solution (row `PF2845`): the twists at the
+/// corners do not agree, or a side's tangent leaves its neighbour's tangent plane.
+const fn exact_unmet(e: &CornerError) -> bool {
+    matches!(
+        e,
+        CornerError::Mixed(MixedError::ConcaveNxN {
+            step: ConcaveNxNStep::Patch {
+                step: MixedStep::TwistsIncompatible | MixedStep::SideLeavesTangentPlane,
+            },
+        })
+    )
 }
 
 /// The corner face where it is not the ring torus: the pin's fill past the corner (`pin`,

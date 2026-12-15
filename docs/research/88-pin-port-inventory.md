@@ -127825,6 +127825,66 @@ blend face ever carry bound 0, it is an exact definition and the arm must take i
 - retries: none. slow-downs: none (no code path changed). sampled: none.
 - solidcore bugs: none. pin-shape: none. forgone: none.
 
+## PF4403 slice 3 as built (12-15, area-sc-defects-4): a rail over a round's G1 seam onto a cone is read on the net's iso line (the pin's `SM_FV_RAIL_X_EDGEUSE`)
+
+- **Case.** SolidCraft's df345a96e22f and f3e81be6ead7: a cylinder on a 45 degree cone frustum with a dovetail bar welded on, the two hyperbolas where the bar's sides meet the cone rounded at 13 (exact nets). The bottom loop (cone circle, the two rounds' bottom edges, the bar's sides) is rounded at radius 2, Mitre. The pin builds [10,22,14] -> [15,33,20], V 54757.619077845 -> 54705.715523786 (f3e81be6ead7: 53629.854556906 -> 53582.681134283), valid. scx refused `Rib`.
+- **Cause.** At each joint of the bottom round's link on a side round with its link on the cone, the rail on the side round leaves it across the round's G1 seam onto the cone 7.7e-3 short of the joint. `leave_read`'s pass for an analytic face across a smooth seam reads the crossing through the support's fence; a NURBS support (the side round's net) has none, so the pass skipped it, `crossing_ball` found no crossing and the insert refused.
+- **Port.** Where the support has no fence and the seam is smooth, the crossing is read on the edge's pcurve when it is an iso line of the net (`iso::iso`, `Gauge::Iso`), as the NURBS-face-across pass already does. This is the pin's rail crossing of the side edge (`SM_FV_RAIL_X_EDGEUSE`).
+- **Result.** Both cases build, the Full check finding nothing, at the pin's volume: 54705.715523785184, 53582.68113428236, solid, 17/39/24. The pin has 15/33/20: it joins the two links on one shared section at those joints (`make_join_topology`), and scx rolls a 7.7e-3 piece on between them (`Seam` ends). Matching it needs the spine run on past a circle's end (`spine_past` is NURBS-only) and a fix to the insert's reuse of a shared Join rib's vertices, which a probe showed refusing `Rib` on a rebuilt body: row PF4540.
+- **Census.** All 99 SolidCraft blend gap cases before and after: only these two change (refused `Rib` -> built).
+- **Test.** `join_round_seam_on_cone`: the body rebuilt from a revolve, a dovetail polyhedron and two exact rounds, at the pin's operand and result volumes to 1e-6, Prove and Sample, 17 faces. On that body the Full check finds nothing but leaves the roll-on pieces' pairs undecided (`SsiRefused` `Unresolved`): a gap, named in the test, not asserted.
+- **Cost** (release, op only, wall; scx on the gate host, the pin on the main box, so the wall times are rough):
+
+| case | before | Prove | Sample | pin |
+|---|---|---|---|---|
+| df345a96e22f | refused `Rib` | 16.1G (400 ms) | 4.2G (102 ms) | 1527-1623 ms |
+| f3e81be6ead7 | refused `Rib` | 16.2G (403 ms) | 4.2G (103 ms) | 1642-1738 ms |
+## PF2845 slice 1 as built (12-15, area-nxn-corner-1): a concave N x N corner with no exact G1 fill takes the pin's fill
+
+**What differed (re-run 12-15 on main d3b2c2013, both modes, the pin 22ba5d37ce on each case).** The census covers 57 concave N x N corners on two walls:
+
+- the cubic wall, bulge 0.2..1.2, `K` 0.3..1.5;
+- the drafted spline wall, draft -0.087..0.087, `K` 0.3, 0.6, 1.0.
+
+Every other edge is rounded 0.5. Results:
+
+- **Under Prove**, scx refused n:0.4:1.5, n:0.6:1.5, d:0:0.6 and d:0:1.0 with `TwistsIncompatible`. The pin builds all four valid.
+- **Under Sample** (SolidCraft's default), every one of the 57 corners refused `SideLeavesTangentPlane`. A net round's certificate is deferred there, so row PF2843's `held` gives no bound and row PF2738's turn of the net's field onto the side on `T` is not taken. The exact fill's first-order solve then fails at the mate.
+- **The six drafted cases at draft +0.05 and +0.087** are refused `TaperRefusal::Folds` by the taper before the blend runs, in both modes. The pin builds them. That is slice 2.
+- **The pin refuses every n:*:0.3 case** (NotSolid, Invalid). scx builds them. They are beyond the pin.
+
+**Pin route.** The pin fills every concave N x N corner with `create_corner_patch_default_with`, which is `corner_blend_4` followed by WR-547's `make_coons_patch_tangent_to_sides`. scx already has both: `concave_nxn::pin_fill` and `tangent_sides::tangent_to_sides`, under `Owed::MixedCorner`. scx used them only where a side leaves its face (`overflow::leaves_past`) or the sizes differ. Otherwise it built its own exact G1 Coons fill.
+
+**Port.** `concave_nxn::corner` builds the corner's shape (sides, pcurves, the side on `T`, the face) in one closure, `shape(all, pin)`. Where the exact fill's own solves refuse, it builds the shape with the pin's fill instead (`exact_unmet`). This applies to `TwistsIncompatible` (twists that no G1 patch takes) and `SideLeavesTangentPlane` (the first-order solve off the side's tangent plane), on a corner that is not chamfered. The pin's fill is already the Sample arm of that site, with the same Owed code and census, and there is no new Owed code.
+
+The switch is not a retry of one method. The exact system has no solution there, and the pin's route is the only one left. A chamfered `K` keeps its kinked fill and its refusal.
+
+Results:
+
+- **Prove:** the four cases build Full-clean. Their volumes are within 1.1e-5 rel of the pin's (d:0:0.6 -3.3e-6, d:0:1.0 -3.6e-6, n:0.6:1.5 4.4e-6, n:0.4:1.5 1.09e-5). The corner seams are within 0.006 deg.
+- **Sample:** all 51 cases outside the taper's six build Full-clean. They stand within 2.0e-5 rel of the pin, the same spread as the Prove bodies, which stay on the exact fill where it solves.
+
+Every case built on main still builds, in both modes, with the same volume under Prove.
+
+Tests (scx-difftest `t_blend_replay`):
+
+- `pf2845_concave_nxn_corners_with_no_exact_fill_take_the_pins_fill` (the four, Prove);
+- `pf2845_under_sample_a_net_rounds_concave_nxn_corner_takes_the_pins_fill` (n:0.8:1.0 and d:-0.05:0.6 under Sample).
+
+Mapping: `solidcore::blend::fillet_corner::p3::FilletCorner::create_corner_patch_default_with -> scx_blend::mixed::concave_nxn::corner (shape(all, true) where exact_unmet; pin_fill + tangent_to_sides)`.
+
+**Costs.** instructions:u for the blend op only (the body built, then the load-only run subtracted), release build, one pinned core. The pin figure is its `blend` on the same bodies (22ba5d37ce). Values in G:
+
+| case | Sample | Prove | pin | Sample/pin | Prove/pin |
+|---|---|---|---|---|---|
+| n:0.4:1.5 | 148.7 | 176.8 | 97.1 | 1.53 | 1.82 |
+| n:0.6:1.5 | 149.1 | 176.9 | 93.5 | 1.59 | 1.89 |
+| d:0:0.6 | 11.1 | 41.2 | 11.1 | 1.00 | 3.70 |
+| d:0:1.0 | 130.9 | 149.5 | 47.1 | 2.78 | 3.17 |
+| n:0.8:1.0 | 130.6 | 152.8 | 86.8 | 1.50 | 1.76 |
+| d:-0.05:0.6 | 41.7 | 226.4 | 14.9 | 2.79 | 15.2 |
+
+Main refused the first four in both modes and the last two under Sample, so there is no main figure on them. Under Prove, main on the last two took the same route at the same cost (the exact fill solves there). On the four, Prove first runs the exact fill to its refusal and then the pin's fill. That attempt is in the Prove figure. Above twice the pin under Sample: d:0:1.0 and d:-0.05:0.6. Under Prove, everything but the cubic wall is above twice the pin, and d:-0.05:0.6 is 15x. This blend's cost is not traced here; it is a slow-down row for the coordinator.
 ## PF4475 as built (12-15, area-refuse-kind-3)
 
 SolidCraft drop `blend_with-5d1a795292b9`: round r 4.378 of a closed rim (edge 322, r 22 at
@@ -128024,3 +128084,36 @@ scx's loops cannot hold today. A mesher-side rotated chart would be an own desig
 gap where both meshes meet the chord. Under Prove cd9a plans to 696 triangles, holding the
 chord on every face (worst proved bound 0.0148 against 0.06): Prove refines only until its
 enclosure proves the chord and angle, with no display-size lattice.
+## PF4532 as built (12-15, area-sc-shell-3 slice 1): a meeting pair is named only where the room shows a cavity
+
+The pin's `meeting_planar_insets` finds the planar pairs whose insets meet on one plane and then asks
+`shell_wall_room` on the same faces and wall; `MeetingInsets::refuse` names `WallsMeetAcross` only when that
+witness shows a cavity (#18239). scx's `meeting.rs` (PF4420) named the pair without the witness.
+
+**Port.** `scx_offset::meeting::meeting_insets` now runs the pair search (`narrowest_pair`, unchanged) and, once
+a pair is found, `room::wall_room(body, open, wall)`; it names the pair only on `WallRoom::Room`. `NotShown`,
+`NoWalls` or a body the room test does not read keep the shell's own refusal, as the pin leaves such an inset
+to the offset. Stops and running out pass through. `shell` reads it as before: only after an inward shell is
+refused otherwise, and never after `WallTooThin`.
+
+**Partial.** The pin's #22783 exemption (both faces in branches its empty-cell certificate removed) is not
+ported: scx has no such set where it reads the search (after a refusal; it keeps a met protrusion solid, PF855).
+
+**Census** (sc-calls offsets corpus, 338 cases, and the 32 offset gap cases replayable from their bodies,
+outcome and refusal name, main b83205c5a0 vs branch): no case changed. The six SolidCraft shells named
+`WallsMeetAcross` at the pin's kind (21bd, 571d, 77f5, 9ad6, aab5, f5d2) keep it (the room search finds their
+cavity, as the pin's); corpus `shell-62b926a6a982` keeps `WallsMeetAcross` (recorded `WallsTouch/Touch` at
+capture; no pin answer). No difftest offset case names the pair.
+
+**Tests** (`scx-offset meeting::tests`): `a_ribs_meeting_sides_are_named_where_the_block_keeps_a_cavity`
+(the ribbed block at 0.5, open or closed: named, 0.5) and `a_slab_twice_the_wall_thick_has_a_pair_and_no_cavity`
+(a slab 1 thick: the pair search finds the 0.5 pair, no cavity, not named). The pin has no unit test of
+`meeting_planar_insets` to port.
+
+**Cost** (instructions:u, whole `sc_calls --only <case>` run, dev profile, one core, main box; refusals only):
+21bd 41.5M -> 45.7M; 571d 478.0M -> 492.2M; 77f5 372.1M -> 386.2M; 9ad6 368.7M -> 382.9M; aab5 368.8M -> 382.9M;
+f5d2 478.0M -> 492.2M; 62b9 52.5M -> 67.0M. The added 4-15M is the room search, run once a pair is found on an
+already refused shell. The pin's figures are not available: the pin cannot read these scx-record bodies.
+sampled: none (the room search is the pin's sampled search; a refusal name claims no proof). retries: none.
+slow-downs: the room search on refusals with a meeting pair (above). solidcore bugs: none. pin-shape: none.
+forgone: none.
