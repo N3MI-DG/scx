@@ -710,9 +710,12 @@ fn across_seams_the_chain_is_planned_whole() {
 /// round's link's wall rail leaves the wall across the corner line to the back face before its
 /// join with the slope's link, past which the chain ends: the pin's `make_nx1_corner_topology`
 /// (one solver for the tangent chain, its rail ending where it meets the side edge at the end
-/// corner) builds each, 26 faces, its check valid (scx 27: the roll-on piece is a face of its own). scx refused them as rolling on off the round
-/// (`RollOn`); the roll-on piece now runs to the join with its wall rail ending at that edge.
-/// The removed volumes are the pin's (22ba5d37ce, the same call) within 2e-6.
+/// corner) builds each, 26 faces, its check valid. scx refused them as rolling on off the
+/// round (`RollOn`); the roll-on piece now runs to the join with its wall rail ending at that
+/// edge. The pin's one geometry for the tangent chain splits only where a rail's face changes,
+/// so the round's link's piece back on the groove is one face with the groove's link: scx's
+/// two share one net and merge (row `PF4479`; the piece is read against its edge on the
+/// joined spine). The removed volumes are the pin's (22ba5d37ce, the same call) within 2e-6.
 #[test]
 fn the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds() {
     let (s, top) = (1.85, 5.1);
@@ -727,8 +730,8 @@ fn the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_
             let out = chamfered_in(&b, s, top, d, order).unwrap_or_else(|e| panic!("{d}: {e:?}"));
             assert_eq!(class(&out), Class::Solid, "{d} {order:?}");
             let removed = sharp - vol(&out);
-            // the pin's 26 faces: scx keeps the roll-on piece a face of its own (one more)
-            assert_eq!(out.faces().count(), 27, "{d} {order:?}");
+            // the pin's 26 faces
+            assert_eq!(out.faces().count(), 26, "{d} {order:?}");
             assert!(
                 (removed - pin).abs() < 2e-6,
                 "{d} {order:?}: removed {removed}, the pin {pin}"
