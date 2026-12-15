@@ -664,3 +664,31 @@ fn a_free_curves_errors_name_no_edge() {
         })
     );
 }
+
+/// PF4324: a sampled curve past the pin's 20 000 segments (a straight spline 100 long at an
+/// edge length of 0.0025, which asks 65 536) has its segments spread along all of it, each a
+/// 16 384th or a 32 768th of it. The pin's bisection, depth first, laid the cap's segments
+/// over the curve's start and kept the rest of it as the few long ones left on its stack
+/// (docs/12 `divide-cap-starves-the-range-end`).
+#[test]
+fn a_sampled_curve_past_its_segment_cap_is_spread_along_it() {
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let line = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(
+            knots,
+            vec![[0.0; 3], [50.0, 0.0, 0.0], [100.0, 0.0, 0.0]],
+            None,
+        )
+        .unwrap(),
+    ));
+    let s = spec(0.01).with_edge_length(mm(0.0025)).unwrap();
+    let samples = free(&line, unit(), &s, Proofs::Sample);
+    let n = samples.segments();
+    assert!((16_384..=20_000).contains(&n), "{n}");
+    let mut params = vec![0.0];
+    params.extend_from_slice(samples.params());
+    params.push(1.0);
+    let gaps: Vec<f64> = params.windows(2).map(|w| w[1] - w[0]).collect();
+    let most = gaps.iter().copied().fold(0.0, f64::max);
+    assert!(most <= 1.0 / 16_384.0 * (1.0 + 1e-9), "{most}");
+}

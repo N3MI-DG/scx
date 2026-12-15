@@ -2009,6 +2009,7 @@ mod sampled {
         budget: &mut Budget,
     ) -> Result<Unproved<Result<Plan, CurveSampleError>>, Infallible> {
         let plan = (|| -> Result<Plan, CurveSampleError> {
+            #[derive(Clone, Copy)]
             struct Seg {
                 a: f64,
                 b: f64,
@@ -2045,11 +2046,10 @@ mod sampled {
                 });
                 pb = pa;
             }
-            let mut pieces: Vec<Piece> = Vec::new();
-            let mut worst: f64 = 0.0;
-            while let Some(sg) = stack.pop() {
-                budget.charge(1)?;
-                let Seg { a, b, pa, pb, .. } = sg;
+            // A segment read: whether it holds, its sag, its middle's parameter and the
+            // curve's points at its middle and quarters.
+            let judge = |sg: &Seg| {
+                let Seg { a, b, pa, pb, .. } = *sg;
                 let m = 0.5 * (a + b);
                 let pm = sg.mid.unwrap_or_else(|| curve.point(m));
                 let (q1, q3) = (
@@ -2069,35 +2069,56 @@ mod sampled {
                     .angle
                     .is_none_or(|angle| !(sag > need.floor && bend > angle));
                 let fine = short && straight && bend <= QUARTER_TURN && sag <= need.chord;
-                let capped =
-                    sg.depth >= SAMPLED_DEPTH || pieces.len() + stack.len() >= SAMPLED_SEGMENTS;
-                if fine || capped {
-                    worst = worst.max(sag);
-                    pieces.push(Piece {
-                        lo: a,
-                        hi: b,
-                        count: 1,
-                        m2: 0.0,
-                        kink: 0.0,
-                    });
-                } else {
-                    let depth = sg.depth + 1;
-                    stack.push(Seg {
-                        a: m,
-                        b,
-                        pa: pm,
-                        pb,
-                        mid: Some(q3),
-                        depth,
-                    });
-                    stack.push(Seg {
-                        a,
+                (fine || sg.depth >= SAMPLED_DEPTH, sag, m, pm, q1, q3)
+            };
+            let halves = |sg: &Seg, m: f64, pm: Point3, q1: Point3, q3: Point3| {
+                let depth = sg.depth + 1;
+                [
+                    Seg {
+                        a: sg.a,
                         b: m,
-                        pa,
+                        pa: sg.pa,
                         pb: pm,
                         mid: Some(q1),
                         depth,
-                    });
+                    },
+                    Seg {
+                        a: m,
+                        b: sg.b,
+                        pa: pm,
+                        pb: sg.pb,
+                        mid: Some(q3),
+                        depth,
+                    },
+                ]
+            };
+            let piece = |sg: &Seg| Piece {
+                lo: sg.a,
+                hi: sg.b,
+                count: 1,
+                m2: 0.0,
+                kink: 0.0,
+            };
+            let mut pieces: Vec<Piece> = Vec::new();
+            let mut worst: f64 = 0.0;
+            let start: Vec<Seg> = stack.iter().rev().copied().collect();
+            while let Some(sg) = stack.pop() {
+                if pieces.len() + stack.len() >= SAMPLED_SEGMENTS {
+                    // perf: an edge asking more than the cap's segments is bisected again, level
+                    // by level.
+                    pieces.clear();
+                    worst = levels(lic, start, &judge, &halves, &piece, &mut pieces, budget)?;
+                    break;
+                }
+                budget.charge(1)?;
+                let (fine, sag, m, pm, q1, q3) = judge(&sg);
+                if fine {
+                    worst = worst.max(sag);
+                    pieces.push(piece(&sg));
+                } else {
+                    let [l, r] = halves(&sg, m, pm, q1, q3);
+                    stack.push(r);
+                    stack.push(l);
                 }
             }
             Ok(Plan {
@@ -2106,6 +2127,83 @@ mod sampled {
             })
         })();
         Ok(lic.unproved(plan))
+    }
+
+    /// [`bisected`]'s segments for an edge that asks more than [`SAMPLED_SEGMENTS`]: every
+    /// segment failing is halved a level at a time, and at the level that would pass the cap
+    /// the room left goes to failing segments evenly spaced along the edge; a segment left
+    /// unhalved is kept as it is. Depth first, the pin's bisection (`mesher::edges::bisect_at`)
+    /// gives the cap's segments to the edge's start and keeps the rest of it as the few long
+    /// segments left on its stack (PF4324; docs/12 `divide-cap-starves-the-range-end`). The
+    /// largest sag measured. Under the licence of [`bisected`].
+    fn levels<S, J, H, P>(
+        _lic: &Licence<'_>,
+        start: Vec<S>,
+        judge: &J,
+        halves: &H,
+        piece: &P,
+        pieces: &mut Vec<Piece>,
+        budget: &mut Budget,
+    ) -> Result<f64, CurveSampleError>
+    where
+        J: Fn(&S) -> (bool, f64, f64, Point3, Point3, Point3),
+        H: Fn(&S, f64, Point3, Point3, Point3) -> [S; 2],
+        P: Fn(&S) -> Piece,
+    {
+        // Each segment, and its sag where it holds or is kept.
+        let mut segs: Vec<(S, Option<f64>)> = start.into_iter().map(|s| (s, None)).collect();
+        loop {
+            let mut split = Vec::new();
+            for (i, (sg, done)) in segs.iter_mut().enumerate() {
+                if done.is_some() {
+                    continue;
+                }
+                budget.charge(1)?;
+                let (fine, sag, m, pm, q1, q3) = judge(sg);
+                if fine {
+                    *done = Some(sag);
+                } else {
+                    split.push((i, sag, m, pm, q1, q3));
+                }
+            }
+            let room = SAMPLED_SEGMENTS.saturating_sub(segs.len());
+            if split.is_empty() || room == 0 {
+                for (i, sag, ..) in split {
+                    if let Some((_, done)) = segs.get_mut(i) {
+                        *done = Some(sag);
+                    }
+                }
+                break;
+            }
+            let n = split.len();
+            let take: Vec<_> = if n <= room {
+                split
+            } else {
+                (0..room)
+                    .filter_map(|k| split.get(k * n / room).copied())
+                    .collect()
+            };
+            let mut next = Vec::with_capacity(segs.len() + take.len());
+            let mut t = take.into_iter().peekable();
+            for (i, (sg, done)) in segs.into_iter().enumerate() {
+                match t.peek() {
+                    Some(&(j, _, m, pm, q1, q3)) if j == i => {
+                        t.next();
+                        let [l, r] = halves(&sg, m, pm, q1, q3);
+                        next.push((l, None));
+                        next.push((r, None));
+                    }
+                    _ => next.push((sg, done)),
+                }
+            }
+            segs = next;
+        }
+        let mut worst: f64 = 0.0;
+        for (sg, sag) in &segs {
+            worst = worst.max(sag.unwrap_or(0.0));
+            pieces.push(piece(sg));
+        }
+        Ok(worst)
     }
 }
 

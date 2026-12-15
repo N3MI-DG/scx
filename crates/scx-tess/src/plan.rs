@@ -53,7 +53,12 @@ use crate::{Mesh, PlanStats, TessSpec};
 /// [`crate::MAX_ANGLE_BOUNDARY`] segments, and each face on its curved edges, is named in
 /// [`PlanStats::relaxed_faces`] (the crowded-face decision site,
 /// [`Owed::RelaxedAngle`](scx_num::cert::Owed::RelaxedAngle), its mark in
-/// [`PlanStats::relaxed_basis`]). Other edges and planes are
+/// [`PlanStats::relaxed_basis`]). Under both, a sampled face whose lattice lines were thinned
+/// to the lattice cap (a helical pipe's wall of many turns at a fine chord) is refined by at
+/// most the pin's `MAX_REFINE` points and then drawn as it is, past the chord where it must,
+/// never refused: it is named in [`PlanStats::over_chord`] with the sag measured (the thinned
+/// grid's bound site, [`Owed::ThinnedGrid`](scx_num::cert::Owed::ThinnedGrid), its mark in
+/// [`PlanStats::over_chord_basis`]; the pin's `over_tolerance`, row PF4324). Other edges and planes are
 /// meshed as under [`Proofs::Prove`], and the analytic curved faces keep their proved bounds (their lattice is spaced at the pin's
 /// display size, as [`crate::display_mesh`]'s); no proof that decides the mesh's shape (a
 /// mend, a crossing) is skipped. Such a plan is for drawing only: an export, a mass or a
