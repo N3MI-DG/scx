@@ -104,6 +104,7 @@ mod sc_blend_record_shell;
 mod sc_hollowed_rim;
 mod screw_flank;
 mod shell_cavity_certs;
+mod shell_chamfer_corner;
 mod shell_corner_lobes;
 mod shell_cut_ball;
 mod shell_drilled_tip;
