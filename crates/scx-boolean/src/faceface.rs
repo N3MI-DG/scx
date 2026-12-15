@@ -5783,8 +5783,15 @@ fn pairs(
         beside.extend(seed.spans.iter().copied());
     }
     let mut readings = found.readings.clone();
+    let twins = crate::twin_faces::TwinFaces::of(ops, &found.pairs);
     for &(fa, fb) in &found.pairs {
         stop.check()?;
+        // A pair standing for one operand's own two faces meets only where stage 2 found
+        // (`TwinFaces`, row PF4180).
+        if twins.stand_in(fa, fb) {
+            budget.charge(1)?;
+            continue;
+        }
         let (Some(face_a), Some(face_b), Some(pa), Some(pb)) = (
             ops.a.face(fa),
             ops.b.face(fb),

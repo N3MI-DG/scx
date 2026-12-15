@@ -2998,9 +2998,10 @@ fn carries_on(e: &InsertError) -> bool {
 
 /// (pin #25477, #23551) The asked edges of one round that have no length at its radius: a
 /// line between two planes as long as the round's diameter (to the body's resolution), at
-/// each end a corner where exactly three asked edges meet, lines square to each other between
-/// planes, so the two corner balls are one ball (a plate's upright edge rounded at half the
-/// plate's thickness). With the radius; `None` unless every ask is a circular round of that
+/// each end a corner where exactly three asked edges meet, lines between planes, the short
+/// one square to the other two (its own two planes may meet at any angle, pin #28773), so the
+/// two corner balls are one ball (a plate's upright edge rounded at half the plate's
+/// thickness). With the radius; `None` unless every ask is a circular round of that
 /// one radius, no setback is asked, at least one edge is such a short edge, every such edge
 /// is convex (not an L plate's inner corner), and no corner holds two of them (a cube's or a
 /// square bar's corner, which is not a full round).
@@ -3053,19 +3054,23 @@ fn full_round_shorts(
         let length = d.length();
         (planes && length > 0.0).then(|| (d * (1.0 / length), length))
     };
-    // three asked lines meet at `v`, square to each other
+    // three asked lines meet at `v`, `own` square to the other two: square to the cap, the
+    // plane they span, which it does not lie on. Rounded first, `own` leaves a cylinder whose
+    // axis is square to the cap, so the ball touching the cap and that cylinder stands still
+    // on the axis, and the cap's rounds over the cylinder's arc are that ball's sphere
+    // whatever angle `own`'s two planes make (pin #28773, solidcore#3577: a plate with
+    // chamfered or other non-square corners).
     let square_corner = |v: VertexId, own: EdgeId| -> Option<[EdgeId; 3]> {
         let star: Vec<EdgeId> = body.vertex(v)?.edges().map(scx_brep::Edge::id).collect();
         let [a, b, c] = <[EdgeId; 3]>::try_from(star).ok()?;
         if !([a, b, c].contains(&own) && [a, b, c].iter().all(|e| asked.contains(e))) {
             return None;
         }
-        let dirs = [a, b, c].map(|e| line_from(e, v));
-        let [Some((u, _)), Some((w, _)), Some((x, _))] = dirs else {
-            return None;
+        let (u, _) = line_from(own, v)?;
+        let square = |e: EdgeId| {
+            e == own || line_from(e, v).is_some_and(|(w, _)| u.dot(w).abs() <= res / (2.0 * r))
         };
-        let square = |p: Vec3, q: Vec3| p.dot(q).abs() <= res / (2.0 * r);
-        (square(u, w) && square(w, x) && square(u, x)).then_some([a, b, c])
+        [a, b, c].into_iter().all(square).then_some([a, b, c])
     };
     let mut budget = cx.budget();
     let mut shorts = Vec::new();
@@ -3105,8 +3110,9 @@ fn full_round_shorts(
 /// upright edge's two corner balls one ball. Built in two turns: those short edges first, then
 /// the other asked edges with the arcs the first turn left on the faces it rounds to (the
 /// sharp edges of the faces it made), so no round of no length is ever asked. Here (one
-/// radius, convex edges, square corners whose balls coincide) either order takes the same
-/// solid. The changes are the two turns' composed; each [`MadeFace`] names its ask in `asks`,
+/// radius, convex short edges square to the caps they end on, corners whose balls coincide)
+/// either order takes the same solid, whatever angle the short edges' own faces make (pin
+/// #28773). The changes are the two turns' composed; each [`MadeFace`] names its ask in `asks`,
 /// a cap's face the ask of the short edge whose face it bounds, its chain numbered on from the
 /// first turn's chains.
 ///
@@ -9749,6 +9755,7 @@ fn once_routed(
         stood: Vec::new(),
         held: Vec::new(),
         cornered: Vec::new(),
+        bendable: Vec::new(),
         joined: Vec::new(),
         planar: Vec::new(),
         stepped: Vec::new(),
@@ -10633,6 +10640,10 @@ struct Insert<'a> {
     /// Each rib's edge that turns a corner ([`Rib::corner`], row `PF4137`), split there once
     /// the faces are written.
     cornered: Vec<(EdgeId, f64)>,
+    /// Each marched rib's edge (a [`Rib::sampled`] record; both pieces of a cornered one), cut short of an
+    /// end where it bends tighter than the curve check's radius test allows, the turn its own
+    /// piece ([`scx_curve::bend_pieces`], row `PF4052`), once the faces are written.
+    bendable: Vec<EdgeId>,
     /// The shared sections of plain Joins ([`FaceEnd::Join`]): each blend face ends on its
     /// own rib's iso, which the pin's Join holds within the intersection tolerance of the
     /// one section both share (row `PF115`, [`Insert::owe_between`]).
@@ -11767,6 +11778,82 @@ impl Insert<'_> {
                 .split_edge(id, t)
                 .map_err(|_| InsertError::Rib { vertex })?;
             new_edges.push(piece);
+            if self.bendable.contains(&id) {
+                self.bendable.push(piece);
+            }
+        }
+        // a marched rib that bends tighter than the curve check's radius test allows at an end
+        // (two surfaces crossing nearly tangent beside the vertex, row PF4052): the turn is
+        // cut off as its own edge, on its own parameter, so its tolerance scales with its own
+        // box; the rest keeps the rib's parameter. Each piece keeps the rib's record.
+        // perf: two radius readings per marched rib; the check's searches only on a rib whose
+        // end reads below the tolerance
+        for id in core::mem::take(&mut self.bendable) {
+            let Some(e) = self.draft.edge(id) else {
+                continue;
+            };
+            let Some(EdgeShape::Curve {
+                curve: Curve::Nurbs(c),
+                interval,
+            }) = e.shape()
+            else {
+                continue;
+            };
+            // a crossing whose knee the check passes over as the definition's own (row
+            // PF2147) is left whole
+            if e.accuracy()
+                .is_some_and(|r| scx_check::reads_knees(&r.basis))
+            {
+                continue;
+            }
+            let vertex = e.ends()[0];
+            // the check's least edge length: the edge's recorded accuracy, at least the zone
+            let least = e
+                .accuracy()
+                .map_or(0.0, |r| r.acc.length().mm())
+                .max(self.res.zone().mm());
+            let (c, interval) = (Arc::clone(c), *interval);
+            let trimmed;
+            let piece = if interval == c.domain() {
+                &*c
+            } else {
+                let Ok(t) = c.trimmed(interval) else {
+                    continue;
+                };
+                trimmed = t;
+                &trimmed
+            };
+            let pieces = match scx_curve::bend_pieces(piece, self.res, budget, self.stop) {
+                Ok(p) => p,
+                Err(scx_curve::PropertyError::Exhausted(x)) => {
+                    return Err(InsertError::Exhausted(x));
+                }
+                Err(scx_curve::PropertyError::Stopped) => return Err(InsertError::Stopped),
+                // a curve the check cannot read is kept whole, as the check reads it
+                Err(_) => continue,
+            };
+            // a piece no longer than the check's least edge length is not cut off: its chord,
+            // which its length is no shorter than, must pass that length
+            let long = |p: &scx_curve::BendPiece| match (
+                piece.point(p.over.min(), Approach::Above),
+                piece.point(p.over.max(), Approach::Below),
+            ) {
+                (Ok(a), Ok(b)) => {
+                    let d: f64 = a.iter().zip(&b).map(|(x, y)| (x - y) * (x - y)).sum();
+                    d.sqrt() > least
+                }
+                _ => false,
+            };
+            if pieces.len() < 2 || !pieces.iter().all(long) {
+                continue;
+            }
+            let parts: Vec<(Extent1d, scx_curve::ParamShift)> =
+                pieces.iter().map(|p| (p.over, p.shift)).collect();
+            let ids = self
+                .draft
+                .split_edge_into(id, &parts)
+                .map_err(|_| InsertError::Rib { vertex })?;
+            new_edges.extend(ids.into_iter().skip(1));
         }
         self.owe_between(&new_edges)?;
         for f in all.iter().flatten() {
@@ -15667,6 +15754,9 @@ impl Insert<'_> {
         }
         if let Some(t) = rib.corner {
             self.cornered.push((id, t));
+        }
+        if rib.sampled.is_some() && matches!(rib.curve, Curve::Nurbs(_)) {
+            self.bendable.push(id);
         }
     }
 

@@ -358,6 +358,179 @@ fn what_is_not_a_plate_s_full_round_stays_refused() {
     assert!(round(&l, all, 3.0).is_err(), "L plate r 3");
 }
 
+/// The polygon `corners` (counter-clockwise) in the plane at `o` spanned by `x` and `z * x`,
+/// extruded `by` along the unit `z`.
+fn plate_of(corners: &[(f64, f64)], o: [f64; 3], z: [f64; 3], x: [f64; 3], by: f64) -> Brep {
+    let n = corners.len();
+    let at = |i: usize| Point2::new(corners[i % n].0, corners[i % n].1);
+    let sides = (0..n).map(|i| Segment::line(at(i), at(i + 1))).collect();
+    let doc = Document::default();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    extrude(
+        &region,
+        &frame(o, z, x),
+        Span::new(mm(0.0), mm(by)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+/// Pin #28773 (solidcore#3577): a plate whose upright faces meet at any angle, all its edges
+/// rounded at half its thickness, is a full round too. Rounding all edges of a convex solid at
+/// one radius r is its opening (shrink by r, then swell by r), whatever its corners' angles,
+/// so the solid is the outline shrunk by r at the mid-plane and swelled by r. By Steiner's
+/// formula for a convex polygon of area A and perimeter P shrunk by r, with exterior angles
+/// `e_i`, the shrunk polygon has area A - P r + r^2 S and perimeter P - 2 r S, where S is the
+/// sum of `tan(e_i / 2)`; the solid's volume and area then follow as for the rectangle above.
+/// The cases: the issue's plate 100 x 100 x 20 with its upright corners chamfered 32 (135
+/// degree corners), a triangle (60), a regular hexagon (120), an irregular pentagon, a square
+/// with one corner chamfered (90 and 135 together) and a parallelogram (about 72 and 108,
+/// the pin test case `pt-3d7a82ba89b7d0a7`), each in both orders of the edges.
+#[test]
+fn a_plate_with_corners_that_are_not_square_at_half_its_thickness_is_a_full_round() {
+    type Plate = (&'static str, Vec<(f64, f64)>, f64);
+    let hexagon: Vec<(f64, f64)> = (0..6)
+        .map(|i| {
+            let (s, c) = fmath::sin_cos(f64::from(i) * PI / 3.0);
+            (50.0 * c, 50.0 * s)
+        })
+        .collect();
+    // (name, the outline counter-clockwise, the thickness); the radius is half the thickness
+    let plates: Vec<Plate> = vec![
+        (
+            "chamfered square (the issue)",
+            vec![
+                (-18.0, -50.0),
+                (18.0, -50.0),
+                (50.0, -18.0),
+                (50.0, 18.0),
+                (18.0, 50.0),
+                (-18.0, 50.0),
+                (-50.0, 18.0),
+                (-50.0, -18.0),
+            ],
+            20.0,
+        ),
+        (
+            "triangle",
+            vec![(-60.0, -40.0), (60.0, -40.0), (0.0, 64.0)],
+            20.0,
+        ),
+        ("regular hexagon", hexagon, 20.0),
+        (
+            "pentagon",
+            vec![
+                (-50.0, -40.0),
+                (45.0, -45.0),
+                (60.0, 20.0),
+                (0.0, 55.0),
+                (-55.0, 10.0),
+            ],
+            20.0,
+        ),
+        (
+            "square, one corner chamfered",
+            vec![
+                (-50.0, -50.0),
+                (50.0, -50.0),
+                (50.0, 18.0),
+                (18.0, 50.0),
+                (-50.0, 50.0),
+            ],
+            20.0,
+        ),
+        (
+            "parallelogram",
+            vec![(0.0, 0.0), (40.0, 0.0), (50.0, 30.0), (10.0, 30.0)],
+            6.0,
+        ),
+    ];
+    for (name, corners, thickness) in &plates {
+        let r = thickness / 2.0;
+        let n = corners.len();
+        let (mut area, mut perimeter, mut turns) = (0.0, 0.0, 0.0);
+        for i in 0..n {
+            let (p, q, o) = (corners[(i + n - 1) % n], corners[i], corners[(i + 1) % n]);
+            area += (q.0 * o.1 - o.0 * q.1) / 2.0;
+            perimeter += fmath::hypot(o.0 - q.0, o.1 - q.1);
+            let (a, b) = ((q.0 - p.0, q.1 - p.1), (o.0 - q.0, o.1 - q.1));
+            turns += fmath::tan(fmath::atan2(a.0 * b.1 - a.1 * b.0, a.0 * b.0 + a.1 * b.1) / 2.0);
+        }
+        let (shrunk_area, shrunk_perimeter) = (
+            area - perimeter * r + r * r * turns,
+            perimeter - 2.0 * r * turns,
+        );
+        let want_volume = 2.0 * r * shrunk_area
+            + shrunk_perimeter * PI * r * r / 2.0
+            + 4.0 * PI * r * r * r / 3.0;
+        let want_area = 2.0 * shrunk_area + shrunk_perimeter * PI * r + 4.0 * PI * r * r;
+        let b = plate_of(
+            corners,
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            *thickness,
+        );
+        for reversed in [false, true] {
+            let case = format!("{name} r {r}, reversed {reversed}");
+            let mut edges: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
+            if reversed {
+                edges.reverse();
+            }
+            let made = round(&b, edges, r).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &made);
+            assert!(retried(&made), "{case}");
+            assert!(
+                rel(vol(&made), want_volume) < 1e-9,
+                "{case}: volume {} vs {want_volume}",
+                vol(&made)
+            );
+            let got = surface_area(&made);
+            assert!(
+                rel(got, want_area) < 1e-9,
+                "{case}: area {got} vs {want_area}"
+            );
+        }
+    }
+}
+
+/// Pin #28773 keeps one more plate refused: the parallelogram plate swept on a slant, its
+/// uprights not square to its top and bottom, whose corner balls are one point too. Its
+/// uprights are longer than the plate's thickness, so here no edge is a short of no length.
+/// Built as the slab 0 <= z <= 6, 0 <= y <= 30 cut to 0 <= x - y / 3 - 0.3 z <= 40: the
+/// parallelogram (0, 0), (40, 0), (50, 30), (10, 30) swept along (0.3, 0, 1).
+#[test]
+fn a_leaning_parallelogram_plate_at_half_its_thickness_stays_refused() {
+    let slab = block([-20.0, 0.0, 0.0], [100.0, 30.0, 6.0]);
+    let normal = Vec3::new(1.0, -1.0 / 3.0, -0.3);
+    let width = 40.0 / normal.length();
+    let normal = normal * (1.0 / normal.length());
+    let along = Vec3::new(1.0, 0.0, 0.0).cross(normal);
+    let along = along * (1.0 / along.length());
+    let big = [
+        (-200.0, -200.0),
+        (200.0, -200.0),
+        (200.0, 200.0),
+        (-200.0, 200.0),
+    ];
+    let cut = plate_of(
+        &big,
+        [0.0; 3],
+        [normal.x, normal.y, normal.z],
+        [along.x, along.y, along.z],
+        width,
+    );
+    let b = op(&slab, &cut, BooleanOp::Intersect);
+    assert_eq!(b.faces().len(), 6, "a parallelepiped");
+    let all: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
+    assert_eq!(all.len(), 12);
+    assert!(
+        round(&b, all, 3.0).is_err(),
+        "leaning parallelogram plate r 3"
+    );
+}
+
 // ------------------------------------------------------------------- #23930
 
 /// #23833's plate: an 80 x 50 x 8 plate with a 30 x 8 pocket 5 deep along x, and a round
