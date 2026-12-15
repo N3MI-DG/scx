@@ -128020,6 +128020,70 @@ Sample is within 2x of the pin in plain and rot. Far is still SD13's repeated ar
   and rotfar, each of u/rt/tr) `Uncertified` at the touch (ledger row).
 - forgone: the turned frame under Prove (general survey, `Sharp` `3.4e-5`; PF4543) and the
   rod-minus-thread `UvGap` contract finding (every frame and mode, before and after; PF4544).
+
+## PF4501 as built (12-15, area-tess-sag-1): a thin round's folds held by their sag under Sample, as the pin's
+
+The pin's `mesher::sag::refine` holds every triangle by its sag alone (`|(p - c) . n| <= tol`).
+It reads no fold. scx's sampled analytic face (`curved::sampled_bound`) failed any triangle
+facing away from the surface. On SolidCraft's `issue_851` round (tube 0.001 on a ring of 21,
+sc-calls body `022aedaea180`, face 11) the triangles across the tube face away however finely
+they are cut, so the face was refined to the refinement cap (PF4476) and drawn in 40 254.
+
+- Under `Proofs::Sample` only, the display fold's decision site
+  (`Owed::SampledDisplayFold`, code 250, class decision, pin method
+  `solidcore_tess::mesher::sag::refine`; its fork is `grid::Grids::folds`, and its sampled arm
+  is `sampled::holds_folds`) lets `sampled_bound` hold such a triangle by its sag. The triangle
+  is marked as not leaning, so it is not unfolded, as a grid fold under its floor already was.
+  A face that kept one is named in `PlanStats::folds_held`, and the site's mark is in
+  `PlanStats::folds_basis` (`folds_owe`).
+- `Proofs::Defer` decides as Prove: the facing check stays (ruling 12-15).
+- Display census over the SolidCraft call bodies (1864 bodies, Prove/Defer/Sample, against main
+  after PF4476): one plan changes, 851 under Sample. Its face 11 goes from 40 254 triangles (the
+  refinement cap reached) to 254. No face is lost, nothing newly fails, and Prove and Defer are
+  unchanged everywhere.
+- Costs: instructions:u of `display_plan` alone (body load subtracted), on one core. scx is the
+  dev build; the pin's `plan` is release, on its own body built by the same SolidCraft test.
+
+  | body | Prove | Defer | Sample main -> branch | pin `plan` |
+  |---|---|---|---|---|
+  | 022ae `issue_851`, capture chord 0.673 | 19.9G | 1.27G | 1.27G -> 0.014G | 0.007G (82 tris) |
+  | 022ae, display chord | 44.1G | 1.74G | 1.74G -> 0.012G | |
+  | c04646 sliver rim, capture chord | 0.17G | 0.22G | 0.22G -> 0.22G | |
+  | cd9a offset-round cut, display chord | 0.009G | 0.035G | 0.035G -> 0.035G | 0.084G (1824 tris) |
+
+  The pin draws 851's round in 125 triangles at the display chord; scx draws it in 254.
+- Test: scx-tess `defer_folds.rs`.
+- sampled: Owed::SampledDisplayFold (decision, Sample only). pin-shape: none.
+
+## PF4511 (sphere corners) investigated, reverted, moved to tier L (12-15, area-tess-sag-1)
+
+SolidCraft's offset-round cut (body `cd9a2745fa0f`) draws each corner ball in 92 triangles under
+Defer and Sample; the pin draws 120 (1824 in all, scx 1600). Both meet the chord. The cause is
+in the body's frame, not in the mesher. The pin's vertex offset
+(`BSplineSurface::create_sphere_from_arcs`) revolves an arc about the axis through the centre
+and one corner of the patch, so the pole sits on that corner and the patch is a uv box with a
+degenerate pole side. The pin's `grid::quad` grids it 7 x 7. The pin's blend corners are a
+`BallPatch` of the same layout. Neither has an edge at the pole: pin cd9a has 60 edges and 32
+vertices, the same as scx. scx's `scx_blend::corner::sphere_on` puts the poles a quarter turn
+off the patch, so the octant is three-sided and goes to the division grid.
+
+The pin's frame was tried in `sphere_on` (the pole on the first foot, the face closed at the
+pole by a collapsed edge, `CornerFace::pole`). cd9a then planned to exactly the pin's 1824. The
+sc-calls answers kept every verdict, volume and Full check; two blend answers gained pole edges.
+But the scx-blend and scx-offset tests failed 23 times:
+- 13 topology counts against the pin's: the pin has no pole edge. These were `pin_move_pm1_3a`
+  x2, `quadric_ball` x7, `sc_kernel_rounds` box and L-block, `sc_defects`, and `edge_turns`.
+- `remove_nurbs`: one face removed where 20 were.
+- `Rib` refusals on four-foot apex balls (`crowded_ball`, `pf1297_pin_built_corners`).
+- `Pcurve(NoClosedForm Circle/Sphere)` on `law_turn`'s three variable laws.
+- `Refused(Collapsed)` when the rounded body is rounded or offset again (`sc::b5::rounds`, and
+  scx-offset `offset_round` ell prism rounded by one then two).
+
+Reverted. The pin's route is a corner parameterisation with a degenerate side and no edge, which
+scx's loops cannot hold today. A mesher-side rotated chart would be an own design for a count
+gap where both meshes meet the chord. Under Prove cd9a plans to 696 triangles, holding the
+chord on every face (worst proved bound 0.0148 against 0.06): Prove refines only until its
+enclosure proves the chord and angle, with no display-size lattice.
 ## PF4532 as built (12-15, area-sc-shell-3 slice 1): a meeting pair is named only where the room shows a cavity
 
 The pin's `meeting_planar_insets` finds the planar pairs whose insets meet on one plane and then asks
