@@ -123643,6 +123643,66 @@ retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape:
 - For SolidCraft (swap-time): show a warning per `PlanStats::over_chord` entry, "face N drawn
   past the chord: sag S (lattice thinned to K, refinement capped)", and `over_chord_owe()` as the
   plan's owed mark, as the pin's `over_tolerance` was shown.
+
+## thread-perf port slice 1 as built (12-06, area-thread-perf-2-1): PF4337, the rim stretch's rest by the pin's route under Sample
+
+The seam-2 rod-into-thread rows answer the rod's wall against the screw wall through
+`rim_curves::rim_stretch` (PF3986). Its rest (`Pair::rest`) marched the curves from the rim
+starts with a proved march and then proved a plan for every pair left (`plans_beside`: the
+critical solves and halving apart of `examined`), in every mode: about 0.9 s of the 1.45 s op,
+16.8-18.0G instructions against the pin's 1.0-5.8G on the same cases. The pin takes the same
+route with no proof: `trace_curve` from the boundary starts, then
+`find_interior_curves_from_node_pairs` (p4.rs:816), which searches each leaf pair from its
+middles by `surface_local_surface_intersect`, passes over a pair whose box meets a curve
+found and a start `is_point_on_curve` (p1.rs:2031), and traces the rest.
+
+As built, `rim_stretch` takes the march's `Rule`, the arm of `DecisionSite::MarchCert` the
+pair is asked under, and `Pair` keeps it:
+
+- the march from the rim starts runs under it (the pin's span test under Sample, as the
+  general route's march does), where it was proved in every mode;
+- under the sampled arm `settled` proves no plan: every pair left after `leave_found` is set
+  aside and searched from its middles (`interior::start`, the pin's local solve), as the pin
+  searches its leaf pairs. A start is passed over when the caller's `known` says it was found
+  before the search, the pin's `is_point_on_curve` over `out.curves_3d`: a stretch or a
+  branch marched from the starts runs within reach of it (`runs_near` over the boxes kept for
+  `leave_found`, as the pin reads its curves' box trees), the reach the coincidence (plus the
+  branch's bound), or the crossing's own band at the start where that is wider
+  (`rim_curves::band`, `tol` over the sine of the walls' angle, which `stands_for` already
+  read); or it is in a crossing stretch's strip (`Pair::in_strip`, as for a start on a side).
+  The band is the walls near tangency: at the turned row moved `1e-11` back under the rim, a
+  start the search lands `1.38e-4` off the branch marched from the touch, its walls `0.07` rad
+  apart, is that branch, and traced it ran down it to the touch and stalled (`Unresolved`, all
+  four operations at seams 0, 2 and 3 under Sample, before the band).
+
+The Prove arm is unchanged (each pair's plan proved).
+
+Census (the 192-row rod matrix: two frames, four seams, six moves, four operations): under
+`Proofs::Sample` every row builds as on main (same volumes to 10 digits, same refusals, 8
+of 192, all as on main); under `Proofs::Prove` the same.
+
+Cost (instructions:u, op less load, best of 3, release, turned frame, seam 2; M):
+
+| move | op | pin | main Prove | main Sample | Prove | Sample |
+|---|---|---|---|---|---|---|
+| +1e-8 | u / ur / rt / tr | 5832 / 3160 / 5816 / 3153 | 17021 / 17255 / 17413 / 17252 | 14929 / 15445 / 15347 / 15439 | 17020 / 17256 / 17413 / 17252 | 6015 / 6527 / 6432 / 6520 |
+| +1e-9 | u / ur / rt / tr | 1116 / 1018 (refused) / 1116 / 1019 (refused) | 17008 / 17167 / 17402 / 17164 | 14931 / 15379 / 15353 / 15375 | 17008 / 17169 / 17398 / 17164 | 6141 / 6590 / 6560 / 6585 |
+| -1e-8 | u / ur / rt / tr | 5448 / 5371 / 5430 / 5364 | 17988 / 18175 / 17489 / 18180 | 15908 / 16363 / 15426 / 16368 | 17988 / 18172 / 17486 / 18179 | 6997 / 7453 / 6515 / 7456 |
+| -1e-10 | u / ur / rt / tr | 4321 / 4012 / 4307 / 4006 | 17279 / 17489 / 17537 / 17484 | 15174 / 15664 / 15461 / 15659 | 17276 / 17487 / 17536 / 17480 | 6343 / 6833 / 6629 / 6831 |
+
+Sample is 2.2-2.5x faster than main's Sample and 1.0-2.1x the pin where the pin builds
+(the pin's +1e-9 answers are a refusal's cost). What is left under Sample is the rim reading
+(`sides_touch`, `rims_on` and `rims`, about 0.2 s, `rims` searching again the sides
+`rims_on` searched) and the rest of the boolean. The Prove arm keeps its 17-18G (tier L).
+
+sampled: the Sample arm's starts passed over (`known`: the reach and the band read at the
+start, not enclosed), under `DecisionSite::MarchCert`'s sampled arm, the answer's
+`Owed::InteriorStart` as the general route's search; the band is read as `stands_for`
+reads it (`Owed::RimStripWidth`'s reading).
+solidcore bugs: none.
+pin-shape: none (a closure the caller hands `settled`, no out-params).
+retries: none.
+slow-downs: none (Prove unchanged; Sample's `known` costs one box walk per start).
 ## PF4353 as built (12-15, area-wall-rail-1): the sampled exit search brackets its exit as Prove does
 
 Main went red on `scx-blend` `wall_rail_on_rim::a_round_whose_wall_rail_runs_along_the_rim_of_the_round_above_builds_in_every_mode` (row PF4088): under Sample the bottom round refused (`PassesOverEndFace { edge 3, face 2 }`, fits 9.99). Cause: the merge of PF4301 (`ExitSamples`, Owed 225) after PF4088. Of the merges between 1f1060f831 and 90e7100b2d, only PF4301 touches the exit search (RFN2a and BI1 do not), and the merges after PF4301 do not build without the `stop` fix in 90e7100b2d, so the cause was found by tracing at main rather than by a build bisect. The Sample arm `Tracer::sampled_exit` read the wall rail's quarter at t 0.00151 on the face on the rails' interpolant and the next one past the end plane, then bracketed from there. The rail runs along the first round's rim within the tolerance, so `skip_halves` landed the bracket's outside end on a station a few 1e-8 past the inside end that read off the face by rounding (a graze, held). PF4088's search for an on-face station looks only between that station and the outside end, all of which is past the end face's corner. The exit was taken 0.07 mm before the corner, so the rail did not leave through the end face. Prove's certified search brackets the same exit at the corner (t 3e-8).
