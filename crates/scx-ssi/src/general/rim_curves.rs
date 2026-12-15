@@ -104,6 +104,33 @@ pub(super) fn trace(
     }
 }
 
+/// The stretches of the sides of `s[0]` over `e[0]` and of `s[1]` over `e[1]` that lie along
+/// the other patch ([`rims`]), as curves over their ranges: the pin's boundary curves, which
+/// its interior step finds before it searches the leaf pairs, and passes over the pairs near
+/// them (`is_near_curve` in `find_interior_curves_from_node_pairs`). Unlike [`trace`], the
+/// stretches are kept where a side is undecided: the pin keeps the boundary curves it found on
+/// such a side too (row PF3638). Empty unless both have NURBS forms.
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] when `budget` runs out, [`SsiError::Stopped`] when `stop` is set.
+pub(super) fn rim_stretches(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    acc: [Accuracy; 2],
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(Curve, Extent1d)>, SsiError> {
+    let tol = coincident(res, acc[0], acc[1]).mm();
+    let images = Sides::imaged([a, b], [ae, be]).images;
+    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol);
+    let found = rims(pair.s, pair.e, res, Length::from_mm(tol), budget, stop)?;
+    Ok(found.map_or_else(Vec::new, |f| {
+        f.stretches.into_iter().map(|s| (s.curve, s.over)).collect()
+    }))
+}
+
 /// The along reading's answer (`Ok`), or the touch's point where it gives none (`Err`).
 pub(super) type Reading = Result<(Traced, Owed), Point3>;
 
@@ -561,6 +588,7 @@ impl Pair<'_> {
             None,
             None,
             Rule::CERTIFIED,
+            &[],
             budget,
             stop,
         )

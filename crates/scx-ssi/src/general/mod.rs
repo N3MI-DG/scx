@@ -89,9 +89,10 @@ pub use zeros::{
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use scx_curve::Curve2;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Decision, DecisionSite, Owed, Proofs};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
@@ -1199,6 +1200,7 @@ fn surveyed(
         aim,
         gaps,
         rule,
+        &[],
         budget,
         stop,
     )
@@ -1208,7 +1210,8 @@ fn surveyed(
 /// [`surveyed`]; with `search`, the pairs the survey leaves undecided are searched from their
 /// middles instead of refusing it ([`interior`], row PF1053 step 2), each point that
 /// converges a seed of the march. The flag says whether any pair was so searched: the answer
-/// then rests on the search.
+/// then rests on the search. The pairs searched skip those near `rims` too: curves found
+/// before the search, as the pin's boundary curves (row PF3638).
 fn settled(
     [a, b]: [&Surface; 2],
     [ae, be]: [&Extent2d; 2],
@@ -1219,6 +1222,7 @@ fn settled(
     aim: Option<Length>,
     gaps: Option<[f64; 2]>,
     rule: Rule,
+    rims: &[(Curve, Extent1d)],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, bool), SsiError> {
@@ -1401,12 +1405,15 @@ fn settled(
     };
     let mut m = marched(&seeds, budget)?;
     // The pin's order (`find_interior_curves_from_node_pairs`, after the boundary traces):
-    // each pair set aside, unless a curve found so far passes its boxes, is searched from its
-    // middles; a point that converges off every curve found seeds the march again.
+    // each pair set aside, unless a curve found so far (or a rim found before) passes its
+    // boxes, is searched from its middles; a point that converges off every curve found seeds
+    // the march again.
     for pair in &aside {
         budget.charge(1)?;
         stop.check()?;
-        if interior::passed(pair, &m.branches, tol, budget, stop)? {
+        if interior::passed(pair, &m.branches, tol, budget, stop)?
+            || interior::passed_rims(pair, rims, tol, budget, stop)?
+        {
             continue;
         }
         let Some((point, uv)) = interior::start([a, b], [ae, be], pair, tol) else {
@@ -1537,8 +1544,10 @@ fn surrounds(b: &Branch, uv: Point2) -> bool {
 /// undecided is set aside and searched from its middles instead of refusing
 /// ([`settled`] with its search, the pin's `find_interior_curves_from_node_pairs` with
 /// `Surface::local_surface_intersect`, as [`rim_curves`] searches the rest of two patches met
-/// along their sides). The march's spans are proved; what is sampled is that a pair the search
-/// passes over holds no curve, and that a curve it seeds is all the pair holds: the answer owes
+/// along their sides). A pair near a side of one patch that lies along the other is passed over,
+/// as the pin passes over those near its boundary curves, the sides read even where one is
+/// undecided ([`rim_curves::rim_stretches`]). The march's spans are proved; what is sampled is
+/// that a pair the search passes over holds no curve, and that a curve it seeds is all the pair holds: the answer owes
 /// `Owed::InteriorStart`. `None` where no pair was undecided (the refusal came from elsewhere)
 /// or the survey or the march refuses: the caller keeps its refusal. Operands in the march's one
 /// order ([`key`]), turned back.
@@ -1567,6 +1576,9 @@ fn searched(
             // Shared rims are [`marched`]'s answer, which refused: nothing to search.
             return Ok(None);
         }
+        // The sides that lie along the other patch: the pin's boundary curves, near which it
+        // passes over the pairs it searches (row PF3638).
+        let rims = rim_curves::rim_stretches([a, b], [ae, be], acc, res, budget, stop)?;
         settled(
             [a, b],
             [ae, be],
@@ -1577,6 +1589,7 @@ fn searched(
             Some(within),
             None,
             Rule::CERTIFIED,
+            &rims,
             budget,
             stop,
         )
