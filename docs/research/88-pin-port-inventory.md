@@ -124500,3 +124500,61 @@ before main refused (the PF3963 near-tangent survey cost, already a Q item). (1e
   before): its rims are sampled at 65 points where the pin samples 17, and the grid's lines
   run through the rims' nodes. That edge count comes from the torus's display size
   (`Rules::display_cap` reads the tube's bend), not from this slice.
+
+## PF4089 as built (12-15, area-bend-tip-2): a bend cut's piece the zone leaves on a boundary is decided at the pin's band
+
+- **Gap.** A tip of a lone bend's profile past the axis, wider than the zone, refused
+  `BendCut(Undecided)`: the tip `(2 + e - 6, -3), (2 + e, 0), (2 + e - 6, 3)` closed 4 behind
+  (`e` 1.7e-5 to 2.2e-5; its edges `atan(1 / 2)` off the axis's normal, so it is `e` across
+  where it crosses the axis, inscribed circle 0.62 `e`), and the same with half-width 1 at
+  `e` 4e-5 to 5e-5 and 0.5 at 7e-5 to 1e-4. The stretch of the axis inside the tip has its
+  middle 8.9e-6 (`e` 2e-5) from the tip's sides and both ends on them, so the arrangement's
+  point test (`Region::classify` at the zone, then `by_ends`) answers `Boundary`.
+- **Pin route.** SolidCraft `kernel-solidcore/src/smlib_sweeps.rs`: `swept_run` ->
+  `bends_reached` -> `halves_across`, which cuts the profile with
+  `prism::planar_regions_boolean(&[region], &[half], Intersect, 1e-7)` (solidcore_ops'
+  planar boolean, scx `boolean_chorded`, the tolerance its resolution), turns each side with
+  `Brep::revolve` and unites them. Every piece is decided at a 1e-7 band. The route audit's
+  recipe ("use the boundary's own zone") did not hold: the pin's band is its cut's 1e-7.
+- **Change.** `scx_planar::boolean_with_sources_points(a, b, op, (res, points), ..)`: as
+  `boolean_with_sources`, but a point test `res` leaves on a boundary is decided again by
+  `Region::classify_within(m, points)` (the same certified interval test with the band
+  `points`). Crossings, vertex merging and tracing stay at `res`, so it answers differently
+  only where `boolean_with_sources` answers `Undecided`. `bent::sides` asks it with
+  `PIN_CUT` = 1e-7. A whole cut at 1e-7 was tried and dropped: sub-zone tips re-wrapped at
+  the zone refused `Profile(Degenerate(Short))` and turned frames gave `NeedsFit`.
+- **API.** New `pub fn boolean_with_sources_points`; `Region::classify_within` (crate).
+  `arrange`/`arrange_boolean` take `(Resolution, Option<Resolution>)`.
+- **Results.** Grid of half-width {3, 1, 0.5} x turn {pi/2, 1, 3pi/4} x `e` {1.2e-5 .. 1e-4}
+  x frames {plain, turned, far}: no case worse; 63 refusals on main -> 9. Every newly built
+  case is the truth, Full and testkit clean, except far-frame quarter turn at `e` 2e-5 (built,
+  testkit `UvGap`, as main already builds `e` 2.5e-5 there). Left: turned frame, half-width
+  3, `e` 2e-5 (`Defect(Pcurve(NeedsFit))`, pin refuses: status 1025); plain, half-width 1 at
+  4e-5 and 0.5 at 7e-5 (`CornerJoin(Defect(UndecidedSpan))`, pin refuses: "an edge not read
+  exactly in the plane").
+- **Pin on the same inputs.** Builds the quarter and `3 pi / 4` at `e` 2e-5 (414.6889108,
+  622.0333662, the truth), refuses 1 rad ("not a closed solid"; scx builds it), refuses
+  every half-width <= 1 case; builds `e` 1.7e-5 4.0e-5 short (docs/12
+  `lone-bend-near-axis-refused-or-short`, PF4408).
+- **Found, not fixed.** Half-width 1 at `e` 3e-5 (crossings exactly the zone apart): main
+  removes the tip `Opened` with bound ~7e-15 but the volume is 6e-5 to 1.4e-4 short (PF4409,
+  X; on main before this slice, the pin refuses).
+- **Tests.** scx-make sweep `a_tip_past_a_lone_bends_axis_wider_than_the_zone_is_turned_whole`
+  (plain + far, three turns, 15 profiles: truth within the mass error + 1e-10, Full and testkit
+  clean, nothing removed; fails on main with `BendCut(Undecided)`); scx-planar region_sources
+  `a_tip_past_a_line_under_twice_the_zone_is_cut_at_the_finer_band` (`boolean_with_sources`
+  `Undecided`, the new entry the 3-segment tip of area `e^2 / 2`, sources 2 A + 1 B). None
+  removed.
+- **Mapping.** app `halves_across` (its 1e-7 cut band) -> `bent::sides` +
+  `scx_planar::boolean_with_sources_points`. Ledger: no pin function (SolidCraft app code).
+- retries: none (one-pass decision fork at the boundary answer). slow-downs: one more point
+  test, only on pieces that refused before. sampled: none. solidcore bugs:
+  `lone-bend-near-axis-refused-or-short` (new). pin-shape: none. forgone: none.
+- Cost (the op alone, instructions:u on one core, net of a run that builds the inputs only;
+  quarter turn, half-width 3, plain frame; the pin's `kernel-solidcore::sweep`, one call per
+  process, net of a skip run):
+
+  | `e` | main | branch | pin |
+  |---|---|---|---|
+  | 2e-5 | 0.69M (refused) | 20.43M | 890.6M |
+  | 5e-5 | 18.76M | 18.77M | 772.7M |

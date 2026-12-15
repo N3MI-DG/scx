@@ -29,6 +29,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`round-fit-inside-rolling-ball`](#round-fit-inside-rolling-ball): a round between a cylinder and a sphere is fitted up to 3.7e-5 inside the rolling-ball surface, so the body is a little too small.
 - [`rim-rounds-corner-joined-low`](#rim-rounds-corner-joined-low): rounds of a chamfer's inner rim that overlap past a nearly flat rib are joined in one section at each corner, so the body is 3.9e-4 too small.
 - [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
+- [`lone-bend-near-axis-refused-or-short`](#lone-bend-near-axis-refused-or-short): a section within about 1.5e-5 of a lone bend's axis is refused, and a tip past the axis wider than the zone is built up to 1.1e-4 short.
 - [`sector-sweep-depends-on-start`](#sector-sweep-depends-on-start): a bar swept round a 296 to 302 degree sector, the path started in the middle of its arc, builds about 2 short; started at a corner it is refused.
 - [`constant-law-corner-coons-patch`](#constant-law-corner-coons-patch): three rounds by constant radius laws at a block's corner meet in a Coons patch, not the corner ball.
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
@@ -3708,6 +3709,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (22ba5d37ce, release probe of `kernel-solidcore::sweep`): radius 1000, 3.1 rad, `e` 9e-6: "SMLib's result is not a closed solid"; radius 2, 2.9 rad, `e` 3e-6: an imprint fails in the union (`certified_vertex_gaps`); `e` 9e-6: not a closed solid; 2.9 and 3.1 rad, `e` -7e-6 and -9e-6 (radius 2 and 1000): built with 13 faces but its check refuses it (16 failed tests). It builds the truth at 3.1 rad `e` 1e-6 and 9e-6 (radius 2), 1e-6 (radius 1000), and 2.9 rad `e` 5e-6.
 - scx: each builds Full clean within its records' bound of the truth (PF4275, PF4273).
 - Evidence: research 88, "PF4275, PF4273 (part) and PF4274 as built".
+- Seen: pin 22ba5d37ce.
+
+### `lone-bend-near-axis-refused-or-short`
+
+**A pin bug (the sweep's by-sides run): a section reaching within about 1.5e-5 of a lone bend's axis is refused, and a tip past the axis wider than the zone is built short.**
+
+- Input: a lone bend of radius 2 about `+y` (no stretches), turned a quarter, 1 rad or `3 pi / 4`. (a) The 6 x 6 square reaching `e` past the axis, `|e|` 1e-5 to 1.5e-5. (b) The tip `(2 + e - 6, -3), (2 + e, 0), (2 + e - 6, 3)` closed 4 behind (its edges `atan(1 / 2)` off the axis's normal, `e` across where it crosses the axis), `e` 1.2e-5 to 1.7e-5.
+- Truth: Pappus over the two sides of the axis, each turned on its own (research 88, "PF4089 as built"); the quarter-turned tip 414.6894386 at `e` 1.2e-5, 414.6891087 at 1.7e-5, 414.6889108 at 2e-5.
+- solidcore (22ba5d37ce, release probe of `kernel-solidcore::sweep`): (a) "SMLib's result is not a closed solid" for the square at 1 rad, `e` -1.1e-5, -1.01e-5 and 1.2e-5, at `3 pi / 4`, `e` 1.42e-5, and a quarter turned, `e` 1e-5 (a quarter turned, 1.5e-5, 2e-5 and -2e-5 build the truth). (b) the quarter-turned tip builds 414.6893255 at `e` 1.2e-5 (1.1e-4 short), 3.3e-5 short at 1.4e-5, 414.6890687 at 1.7e-5 (4.0e-5 short); turned 1 rad, 7.2e-5 short at 1.2e-5 and "not a closed solid" at 2e-5. A quarter and `3 pi / 4` turned at 2e-5 and 2.2e-5 build the truth.
+- scx: the tips wider than the zone (`e` 1.7e-5 and up) build the truth, Full clean (PF4089); those thinner are removed with a recorded bound.
+- Evidence: research 88, "PF4089 as built (area-bend-tip-2)".
 - Seen: pin 22ba5d37ce.
 
 ### `sector-sweep-depends-on-start`
