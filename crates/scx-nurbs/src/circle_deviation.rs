@@ -196,10 +196,7 @@ pub fn hausdorff_about_circle(
     ib: Extent1d,
     circle: &RefCircle,
 ) -> Result<Option<f64>> {
-    let r = circle.radius;
-    if !(r.is_finite() && r > 0.0) {
-        return Err(CircleDeviationError::Radius { radius: r });
-    }
+    let r = checked_radius(circle)?;
     check_range(a, ia)?;
     check_range(b, ib)?;
     if r < R_MIN {
@@ -212,6 +209,48 @@ pub fn hausdorff_about_circle(
     let Some(nb) = Near::of(b, ib, &frame, r)? else {
         return Ok(None);
     };
+    through(&na, &nb, &frame, r)
+}
+
+/// [`hausdorff_about_circle`] of the curve `a` over `ia` against itself: twice its distance
+/// from the arc of `circle` between its ends' angles, both ways (module docs, "Two curves"
+/// with `b` the same curve). The same bound, every rounding included, read off one pass over
+/// the curve instead of two (row PF4518: `Curve::as_arc_within` proves each piece of a
+/// rational quadratic this way).
+///
+/// # Errors
+///
+/// Those of [`hausdorff_about_circle`].
+pub fn hausdorff_self_about_circle(
+    a: &NurbsCurve<3>,
+    ia: Extent1d,
+    circle: &RefCircle,
+) -> Result<Option<f64>> {
+    let r = checked_radius(circle)?;
+    check_range(a, ia)?;
+    if r < R_MIN {
+        return Ok(None);
+    }
+    let frame = Frame::of(circle)?;
+    let Some(na) = Near::of(a, ia, &frame, r)? else {
+        return Ok(None);
+    };
+    through(&na, &na, &frame, r)
+}
+
+/// The circle's radius, finite and above zero.
+fn checked_radius(circle: &RefCircle) -> Result<f64> {
+    let r = circle.radius;
+    if r.is_finite() && r > 0.0 {
+        Ok(r)
+    } else {
+        Err(CircleDeviationError::Radius { radius: r })
+    }
+}
+
+/// The bound between the curves `na` and `nb` describe, through the circle of radius `r` in
+/// `frame` (module docs, "Two curves").
+fn through(na: &Near, nb: &Near, frame: &Frame, r: f64) -> Result<Option<f64>> {
     // `b`'s ends on `a`'s side, so that all four ends' angles share `a`'s chart
     if !(na.on_side(nb.u0) && na.on_side(nb.u1)) {
         return Ok(None);

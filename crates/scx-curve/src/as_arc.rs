@@ -7,7 +7,7 @@
 //! through three points of the curve, and the claim is proved: over each piece (the curve's
 //! spans within the range, halved until each turns less than a quarter) the curve and the
 //! circle's arc between the piece's ends are within the tolerance of each other both ways,
-//! every rounding counted ([`hausdorff_about_circle`]). The arc runs from the range's start
+//! every rounding counted ([`hausdorff_self_about_circle`]). The arc runs from the range's start
 //! the way the pieces turn, by the sum of their turns.
 //!
 //! | pin | here |
@@ -26,7 +26,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
-use scx_nurbs::circle_deviation::{RefCircle, hausdorff_about_circle};
+use scx_nurbs::circle_deviation::{RefCircle, hausdorff_self_about_circle};
 
 use crate::{Circle, Curve};
 
@@ -157,7 +157,7 @@ fn proved_piece(
             continue;
         }
         // the piece against itself: twice its distance from the arc between its ends
-        let h = hausdorff_about_circle(n, piece, n, piece, reference).ok()??;
+        let h = hausdorff_self_about_circle(n, piece, reference).ok()??;
         if h > tol {
             return None;
         }

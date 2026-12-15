@@ -18,7 +18,9 @@ use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Vec3;
-use scx_nurbs::circle_deviation::{CircleDeviationError, R_MIN, RefCircle, hausdorff_about_circle};
+use scx_nurbs::circle_deviation::{
+    CircleDeviationError, R_MIN, RefCircle, hausdorff_about_circle, hausdorff_self_about_circle,
+};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
 fn ext(a: f64, b: f64) -> Extent1d {
@@ -94,6 +96,53 @@ fn an_arc_is_no_distance_from_itself() {
     let c = circle(1.15, 4.0, 248.0, 7.0);
     let d = bound(&a, ext(0.0, 1.0), &a, ext(0.0, 1.0), &c);
     assert!(d <= allowance(), "{d} vs {}", allowance());
+}
+
+/// PF4518: a curve against itself in one pass gives the two-curve bound to the bit, refusals
+/// and `None` alike: a quarter arc and its halves about their own circle and about one a
+/// little off, a cubic along the quarter, and a radius below `R_MIN`.
+#[test]
+fn a_curve_against_itself_in_one_pass_gives_the_pairs_bound() {
+    let quarter_arc = quarter(1.15, 4.0, 248.0, 7.0, 0.5);
+    let cubic = cubic_along(2.0, 3, 1e-7);
+    let cases = [
+        (&quarter_arc, ext(0.0, 1.0), circle(1.15, 4.0, 248.0, 7.0)),
+        (&quarter_arc, ext(0.0, 0.5), circle(1.15, 4.0, 248.0, 7.0)),
+        (
+            &quarter_arc,
+            ext(0.25, 1.0),
+            circle(1.15 + 1e-6, 4.0, 248.0, 7.0),
+        ),
+        (&cubic, ext(0.0, 3.0), circle(2.0, 0.0, 0.0, 0.0)),
+        (&cubic, ext(1.0, 2.5), circle(2.0, 0.0, 0.0, 0.0)),
+        (
+            &quarter_arc,
+            ext(0.0, 1.0),
+            circle(R_MIN * 0.5, 4.0, 248.0, 7.0),
+        ),
+        (
+            &quarter_arc,
+            ext(0.0, 1.0),
+            circle(f64::NAN, 4.0, 248.0, 7.0),
+        ),
+    ];
+    for (a, ia, c) in cases {
+        let pair = hausdorff_about_circle(a, ia, a, ia, &c);
+        let one = hausdorff_self_about_circle(a, ia, &c);
+        match (pair, one) {
+            (Ok(Some(x)), Ok(Some(y))) => assert_eq!(x.to_bits(), y.to_bits(), "{x} vs {y}"),
+            (Ok(None), Ok(None)) => {}
+            // by their text: a NaN radius is no equal of itself
+            (Err(x), Err(y)) => assert_eq!(format!("{x:?}"), format!("{y:?}")),
+            (x, y) => panic!("{x:?} vs {y:?}"),
+        }
+    }
+    let past =
+        hausdorff_self_about_circle(&quarter_arc, ext(0.0, 1.5), &circle(1.15, 4.0, 248.0, 7.0));
+    assert!(
+        matches!(past, Err(CircleDeviationError::Range { .. })),
+        "{past:?}"
+    );
 }
 
 /// Two quarter arcs of radii `r` and `r + δ` about one centre, the second also raised by `ε`:
