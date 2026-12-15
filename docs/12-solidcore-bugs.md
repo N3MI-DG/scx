@@ -3861,3 +3861,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: the same volume, 26 faces, 67 edges, 32 vertices; Full fails it with `EdgesWithinCoincidence`. Building it clean is row PF4418 (X).
 - Evidence: research 88, "PF4403 slice 1 as built (area-sc-defects-1)".
 - Seen: pin 22ba5d37ce.
+
+### `barrel-shell-11-loop-gap-refusal`
+
+**Shelling SolidCraft's barrel 11 inward with the bottom open, the pin refuses on its loop-gap check, although the result is a valid body: the barrel with a sealed lemon void.**
+
+- Input: SolidCraft's barrel (an arc of radius 24 about `(-10, 13.4)` from `z = 0` to `26.8`, two flat caps, turned about `z`), shelled 11 inward, the bottom cap (centroid `(0, 0, 0)`, normal `-z`) open, Join::Extend.
+- Truth (closed form): the inner meridian is the arc of radius 13 about `(-10, 13.4)`. It crosses the axis at `z = 13.4 - sqrt(69)`, and the top moves down to 15.8. The side is 7.28 from the axis at the floor, so the cavity does not reach it. The result is the barrel less that lemon, a void: two shells, volume 13479.281804002.
+- solidcore (22ba5d37ce, release probe of `shell` on scx's STEP of the barrel): `OffsetRefused { face: Some(1), why: LoopGapUncertified }`. At 12 the same probe builds the same shape (volume 13610.976066038, the closed form).
+- scx: builds it, Full clean, two shells, the closed-form volume within 1e-6 (`scx-offset` `sc_b12::barrel::walls_of_11_and_12_seal_the_lemon_cavity_off_the_open_floor`, row PF4466). SolidCraft's barrel test expects 11 to refuse, taking the pin's refusal as a vanished cavity.
+- Evidence: research 88, "PF4466 as built (area-shell-3da9-1)".
+- Seen: pin 22ba5d37ce.

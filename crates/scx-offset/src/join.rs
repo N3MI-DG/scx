@@ -1553,6 +1553,19 @@ pub(crate) fn plane_loops(
     x: Vec3,
     y: Vec3,
 ) -> Option<Vec<Vec<Segment>>> {
+    plane_loops_reading(face, o, x, y, None)
+}
+
+/// [`plane_loops`], a rational quadratic NURBS edge also read as the circular arc it is
+/// proved within `arc_tol` of ([`Curve::as_arc_within`], the pin's `create_analytic_curve`
+/// read-back), its proved distance held as the arc's own ([`Segment::held_on_circle`]).
+pub(crate) fn plane_loops_reading(
+    face: Face<'_>,
+    o: Point3,
+    x: Vec3,
+    y: Vec3,
+    arc_tol: Option<f64>,
+) -> Option<Vec<Vec<Segment>>> {
     let z = x.cross(y);
     let at = |p: Point3| Point2::new((p - o).dot(x), (p - o).dot(y));
     let mut loops: Vec<Vec<Segment>> = Vec::new();
@@ -1565,6 +1578,26 @@ pub(crate) fn plane_loops(
                     curve: Curve::Line(_),
                     ..
                 } => Segment::line(at(s), at(e)),
+                EdgeShape::Curve {
+                    curve: curve @ Curve::Nurbs(_),
+                    interval,
+                } => {
+                    let (c, _, dist) = curve.as_arc_within(*interval, arc_tol?)?;
+                    // the arc's circle runs the curve's way (`as_arc`): forward
+                    let turn = c.frame().z().as_vec().dot(z) * u.sense().sign();
+                    let sense = if turn > 0.0 {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    };
+                    let acc =
+                        |r: Option<&scx_num::Recorded>| r.map_or(0.0_f64, |r| r.acc.length().mm());
+                    let held = dist
+                        .max(acc(u.edge().accuracy()))
+                        .max(acc(u.start().accuracy()))
+                        .max(acc(u.end().accuracy()));
+                    Segment::arc(at(c.frame().origin()), at(s), at(e), sense).held_on_circle(held)
+                }
                 EdgeShape::Curve {
                     curve: Curve::Circle(c),
                     ..

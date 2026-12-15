@@ -14,7 +14,8 @@
 //! disc's complement:
 //!
 //! - **Revolved**: every face a plane across one axis, a cylinder, cone, sphere or torus
-//!   about it, or a plane holding the axis (an open one only; the cavity turns past the
+//!   about it, a revolution of a circular arc about it (a barrel's side), or a plane holding
+//!   the axis (an open one only; the cavity turns past the
 //!   body's ends, so it runs out through them). Read in the half-plane `(ρ, z)` of the
 //!   meridian half way round the body's turn.
 //! - **Prism**: every face a plane or cylinder along one direction, between two caps
@@ -67,7 +68,7 @@ use scx_planar::{Region, RegionBooleanError, RegionOp, Segment};
 use scx_surface::{Plane, Surface};
 
 use crate::error::{OffsetDefect, OffsetError};
-use crate::join::{Join, Offset, plane_loops};
+use crate::join::{Join, Offset, plane_loops_reading};
 use crate::shell::{Shelled, solid_boolean as boolean};
 
 /// How close two directions are to parallel (the sine of their angle).
@@ -847,7 +848,7 @@ fn section_regions(
     let report = cut.report;
     let mut regions = Vec::new();
     for face in cut.body.faces() {
-        let Some(mut loops) = plane_loops(face, at, x, y) else {
+        let Some(mut loops) = plane_loops_reading(face, at, x, y, Some(res.zone().mm())) else {
             return Ok(None);
         };
         if loops.is_empty() {
@@ -1693,6 +1694,56 @@ fn add_side(
     }
 }
 
+/// A procedural revolution whose generator is a circular arc in a plane holding the axis (an
+/// arc turned about a line in its plane: a barrel's side, a spindle torus's part), `None` for
+/// any other surface: the generator as NURBS (exact for a conic) proved a circular arc within
+/// `tol` ([`scx_curve::Curve::as_arc`], the pin's `create_analytic_curve` read-back).
+fn arc_revolution(s: &Surface, tol: f64) -> Option<ArcRevolution> {
+    let Surface::Procedural(p) = s else {
+        return None;
+    };
+    let scx_surface::Definition::Revolution(r) = p.definition() else {
+        return None;
+    };
+    let n = r.generator_nurbs()?;
+    let domain = n.domain();
+    let curve = scx_curve::Curve::Nurbs(std::sync::Arc::new(n));
+    let (circle, _) = curve.as_arc(domain, tol)?;
+    let (o, axis) = (r.origin(), r.axis().as_vec());
+    let fr = circle.frame();
+    let (centre, plane) = (fr.origin(), fr.z().as_vec());
+    let radius = circle.radius().mm();
+    // the circle's plane holds the axis
+    if plane.dot(axis).abs() > PARALLEL || plane.dot(centre - o).abs() > tol {
+        return None;
+    }
+    // the generator's half-plane: its radial direction at a point of it
+    let g = curve.point(0.5 * (domain.min() + domain.max())) - o;
+    let radial = (g - axis * g.dot(axis)).normalized()?;
+    Some(ArcRevolution {
+        origin: o,
+        axis,
+        centre,
+        rho: (centre - o).dot(radial.as_vec()),
+        radius,
+    })
+}
+
+/// A revolution of a circular arc ([`arc_revolution`]).
+struct ArcRevolution {
+    /// A point of the axis.
+    origin: Point3,
+    /// The axis's unit direction.
+    axis: Vec3,
+    /// The circle's centre.
+    centre: Point3,
+    /// The centre's distance from the axis in the generator's half-plane, negative past the
+    /// axis.
+    rho: f64,
+    /// The circle's radius.
+    radius: f64,
+}
+
 /// The reading of a body of revolution (module docs), or `None`.
 fn revolved(body: &Brep, opened: &std::collections::BTreeSet<FaceId>, t: f64) -> Option<Reading> {
     let tol = body.resolution().zone().mm();
@@ -1703,7 +1754,13 @@ fn revolved(body: &Brep, opened: &std::collections::BTreeSet<FaceId>, t: f64) ->
             Surface::Cylinder(c) => c.frame(),
             Surface::Cone(c) => c.frame(),
             Surface::Torus(c) => c.frame(),
-            _ => continue,
+            s => {
+                if let Some(arc) = arc_revolution(s, tol) {
+                    axis = Some((arc.origin, arc.axis));
+                    break;
+                }
+                continue;
+            }
         };
         axis = Some((fr.origin(), fr.z().as_vec()));
         break;
@@ -1756,7 +1813,8 @@ fn revolved(body: &Brep, opened: &std::collections::BTreeSet<FaceId>, t: f64) ->
                 parallel(c.frame().z().as_vec(), a) && off(c.frame().origin()) <= tol
             }
             Surface::Sphere(s) => off(s.frame().origin()) <= tol,
-            _ => false,
+            s => arc_revolution(s, tol)
+                .is_some_and(|arc| parallel(arc.axis, a) && off(arc.origin) <= tol),
         };
         if !ok {
             return None;
@@ -1840,6 +1898,27 @@ fn revolved(body: &Brep, opened: &std::collections::BTreeSet<FaceId>, t: f64) ->
                 Side::Circle {
                     c,
                     r: tr.minor().mm(),
+                    inside,
+                }
+            }
+            // A revolution of a circular arc (a barrel's side, a spindle torus's lemon or
+            // apple): the arc's circle in the meridian half-plane, its centre on either side
+            // of the axis.
+            s if arc_revolution(s, tol).is_some() => {
+                let arc = arc_revolution(s, tol)?;
+                let (q, out) = outward(f)?;
+                let (rho, h, r) = mer(q);
+                let radial = r.normalized()?.as_vec();
+                let c = [arc.rho, (arc.centre - o).dot(y)];
+                let n = [out.dot(radial), out.dot(y)];
+                reach = reach.max(c[0].abs() + arc.radius);
+                let inside = (rho - c[0]) * n[0] + (h - c[1]) * n[1] > 0.0;
+                if inside {
+                    round = round_side(f, c, arc.radius, &flat, None, true, tol);
+                }
+                Side::Circle {
+                    c,
+                    r: arc.radius,
                     inside,
                 }
             }
