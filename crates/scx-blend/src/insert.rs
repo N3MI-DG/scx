@@ -6382,7 +6382,15 @@ fn across_seams(
         crate::plan::plan_across_seams_after(body, asks, tolerance, &plan, budget, stop, proofs);
     match again {
         Ok(p) if !p.on_neighbours() && !unsettled(&p) && unsettled(&plan) => Ok(p),
-        Ok(p) if p.on_neighbours() && p.overflows().is_empty() && off(&plan) => Ok(p),
+        // row PF4478: an overflow the plan before had too (another chain's leave, which the
+        // insert answers as it would on that plan) does not hold the plan across seams back
+        Ok(p)
+            if p.on_neighbours()
+                && off(&plan)
+                && p.overflows().iter().all(|o| plan.overflows().contains(o)) =>
+        {
+            Ok(p)
+        }
         Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(InsertError::Plan(e)),
         _ => Ok(plan),
     }
@@ -12581,6 +12589,7 @@ impl Insert<'_> {
                         || chained_on
                         || after_chained
                         || creased
+                        || self.meets_piece(f)
                     {
                         self.free_pieces
                             .push((r.face(), news, [first, last], ends[0]));
@@ -12613,8 +12622,13 @@ impl Insert<'_> {
                 // a sliver's rail (row PF1495): spliced once the far edge is re-ended; and
                 // (row PF2489) another link's run across a sliver's face rolled off, which
                 // takes the place the rounded edge leaves there
+                // row PF4478: a link's run on a smooth neighbour of its face that rolls back
+                // onto it toward its join (a roll-on piece meeting the next link's there):
+                // the face it lies on holds no edge it takes the place of, so its rail is
+                // spliced where the seam it rolls back over is re-ended ([`Self::back_over`])
                 if self.rolls.sliver_rail(r.face(), f.edge())
                     || (self.rolls.sliver_off(r.face()) && !self.uses(r.face(), f.edge()))
+                    || self.rolls_back_from(r.face(), f.edge())
                 {
                     self.free_pieces
                         .push((r.face(), news, [first, last], ends[0]));
@@ -13578,7 +13592,8 @@ impl Insert<'_> {
             .seams()
             .iter()
             .find(|s| {
-                s.next.is_none()
+                // row PF4478: or a chained roll-on's piece meeting the next link's there
+                (s.next.is_none() || s.meets)
                     && s.at.vertex == v
                     && runs.get(s.run).is_some_and(|r| r.edge() == e)
             })
@@ -13615,10 +13630,43 @@ impl Insert<'_> {
         planned
             .seams()
             .iter()
-            .filter(|s| s.next.is_none() && s.at.vertex == v)
+            .filter(|s| (s.next.is_none() || s.meets) && s.at.vertex == v)
             .filter_map(|s| runs.get(s.run))
             .filter(|r| r.edge() == e)
             .all(|r| own.iter().all(|f| r.faces().contains(f)))
+    }
+
+    /// Row `PF4478`: whether roll-on piece `f` of a chained roll-on ends at its join where it
+    /// meets the next link's piece ([`crate::plan::Seam::meets`]): the two pieces' rails on
+    /// each support fill one gap end to end, so they are spliced together (`joined_on`).
+    fn meets_piece(&self, f: &BlendFace) -> bool {
+        let Some(planned) = corner::planned_of(self.plan, f.edge()) else {
+            return false;
+        };
+        let Some(runs) = planned.trace().map(crate::trace::Trace::runs) else {
+            return false;
+        };
+        planned.seams().iter().any(|s| {
+            s.meets
+                && runs.get(s.run).is_some_and(|r| r.edge() == f.edge())
+                && f.ends()
+                    .iter()
+                    .any(|e| matches!(e, FaceEnd::Join { vertex, .. } if *vertex == s.at.vertex))
+        })
+    }
+
+    /// Row `PF4478`: whether `e`'s run lies on `face`, a smooth neighbour of `e`'s own faces
+    /// holding no use of `e` nor rolled onto in its place, and rolls back onto its own face
+    /// toward an end ([`Self::end_run_on_own`]).
+    fn rolls_back_from(&self, face: FaceId, e: EdgeId) -> bool {
+        if self.uses(face, e) || self.rolls.replaced(face, e, &self.cleared).0 != e {
+            return false;
+        }
+        self.draft.edge(e).is_some_and(|x| {
+            x.ends()
+                .iter()
+                .any(|&v| self.end_seam(e, v).is_some() && !self.end_run_on_own(e, v))
+        })
     }
 
     /// Row `PF2489`: the other end `a` of a link `e` at `v` whose run on a smooth neighbour

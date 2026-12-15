@@ -125867,6 +125867,67 @@ built. Suggested follow-up row.
 
 Test: `chain_beside_a_window::the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds`.
 
+## PF4478 as built (12-15, area-unrolled-3): two links' roll-on pieces meeting at their join
+
+sc-calls body `715ef369` (the 1.85 part at the top 5.1), the chain and the window's top edge
+chamfered 0.3 in one call (row `PF4438`, case `a030dddf743d`): scx refused it, the pin builds
+it, 26 faces, removing 0.252268933. At 0.3 both the round's link and the slope's link leave
+their own faces before their join: each one's rail on the wall runs on to the join, while its
+other rail rolls over onto the round. The pin builds one fillet geometry per smooth edge
+sequence and splits its faces only where a rail crosses an edge of its support
+(`create_smooth_edge_sequence`, `split_fillet_geom`), so on the round the two links' parts are
+one face running through the join. scx traced each link's roll-on toward the join (row
+`BL16u`) but expected the last piece to run onto the next link's run there, which lies off the
+round, and refused.
+
+The pin route, in scx's terms:
+
+- `trace::roll_on::chained`: where the piece toward the join finds no next link on its own
+  faces (and the chain is not closed round), `meets_at` looks for the other link at the join
+  whose run lies on the face the piece kept, not on the face rolled onto, with its rail on the
+  kept face running to the join and its other rail ending short of it on its face's boundary
+  (`TraceEnd::Boundary`, that link's own roll-on toward the join). The seam to it is marked
+  `Seam::meets`.
+- `plan::unmet_pieces`: once the chain's pieces are traced, each `meets` piece must have
+  another `meets` piece at the same vertex on the same two faces whose feet agree within
+  tolerance (`roll_on::pieces_meet`). Otherwise it is refused as before (`RollOn`).
+- `plan_run_out` plans across seams where the plan it re-routes did (`on_neighbours`), so the
+  rolled pieces keep their route. `insert::across_seams` takes the plan across seams where
+  its only overflows were in the plan before it too (another chain's leave, answered by the
+  insert as on that plan).
+- `insert`: a `meets` seam ends its run at the join as an end seam does (`end_seam`,
+  `end_run_on_own`). The run's rail on the neighbour it rolls back from, a face holding no use
+  of its edge (`rolls_back_from`), is a free piece spliced where that seam is re-ended. The
+  two meeting pieces are free pieces too (`meets_piece`), joined end to end on each support
+  (`joined_on`).
+
+Moved: 0.3 builds with 26 faces, either order, removing 0.252270478 (the pin 0.252268933,
+1.5e-6). 0.2274 to 0.25 and 0.2812 are unchanged.
+
+The fillets corpus's ten `18823-chain-and-wall-window-*-bands-apart#3` calls (chamfer about
+0.4) now take this route too. They still build as the pin does, at the same rank, with the
+pin's volume. Their first owed proof is now `RailBand` (was `NurbsEdgeFoot`), and the count is
+blessed to match.
+
+Costs (instructions:u, the op alone, release, one core; main before, this slice, the pin's
+`blend_with` and its volume):
+
+| case | main S | slice S | main P | slice P | pin |
+|---|---|---|---|---|---|
+| 0.3 (`a030dddf743d`) | refused | 369.6M | refused | 1428.0M | 779.3M |
+| 0.25 (`843946902917`) | 222.4M | 221.7M | 1499.9M | 1498.4M | 754.7M |
+| 0.2274 (`4cd6c43dae6f`) | 262.9M | 262.4M | 1105.5M | 1104.4M | 735.9M |
+
+At 0.3 Sample is under half the pin and Prove is 1.8x it. Prove pays for the proofs on the
+round's two pieces and the joined march (the known `perf:` of row SD279). Under tier L the
+Prove path's perf is post-swap.
+
+Test: `chain_beside_a_window::the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds`
+(0.3 added).
+
+- retries: none. slow-downs: none (the case was refused). sampled: none. pin-shape: none.
+  solidcore bugs: none.
+
 ## PF4479 as built (12-15, area-unrolled-3): the round's link's piece on the groove is one face with the groove's link
 
 sc-calls body `715ef369` (the 1.85 part at the top 5.1), the chain and the window's top edge
