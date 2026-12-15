@@ -26,9 +26,13 @@
 //!    vertices' largest coordinate) form classes, which must be pairwise within it; a
 //!    vertex with none is a class of its own.
 //! 2. Two curve edges are copies when each has two fins, they share no face, their ends lie
-//!    in the same two classes and both directed [`curve_curve_gap`]s are proved within the
-//!    pair's coincidence (no assumed correspondence). An edge with two or more possible
-//!    partners, or a gap the search cannot decide, leaves the body as it is.
+//!    in the same two classes and their Hausdorff distance is proved within the pair's
+//!    coincidence (no assumed correspondence): by the pin's bound
+//!    ([`Curve::coincident_within`](scx_curve::Curve::coincident_within), a few hull reads),
+//!    else by both directed [`curve_curve_gap`]s. A pair with a stretch proved farther
+//!    ([`Curve::proved_beyond`](scx_curve::Curve::proved_beyond)) is none, unsearched. An
+//!    edge with two or more possible partners, or a gap the search cannot decide, leaves the
+//!    body as it is.
 //! 3. Only classes at the ends of copies are merged, so vertices that merely touch (two
 //!    cubes saved meeting at a corner) stay apart, and no edge may have both ends in one
 //!    merged class.
@@ -45,7 +49,7 @@
 //! |---|---|
 //! | `split_end_joins`: a grid of vertices per `tolerance_scale` (`power_of_two`, `grid_cell`), close pairs by distance to the least tolerance, classes by `join_root` | one sweep along the vertices' widest axis at the largest coincidence, pairs by [`coincidence_reach_3d`] (the Boolean's own rule), classes by union-find |
 //! | `classes_coincide` | the same: every pair of a class within coincidence |
-//! | copy pairs: `edge_faces`, `copy_of` (same curve kind, coincident ends, body tolerance) | two fins each, no shared face, the same end classes, both certified directed gaps within coincidence (any curve kinds) |
+//! | copy pairs: `edge_faces`, `copy_of` (same curve kind, coincident ends, body tolerance), `coincidence_bound` (a pair it does not bound is not joined) | two fins each, no shared face, the same end classes (any curve kinds); the same bound ([`Curve::coincident_within`](scx_curve::Curve::coincident_within)), then, where it does not prove the pair and no stretch is proved farther, both certified directed gaps within coincidence |
 //! | `copies_all_glued`, else restore and glue only copies already sharing ends | all or nothing: the body is returned untouched |
 //! | `glue_self_touching_edges` / `glue_copies_sharing_ends` | one edge of four fins in radial order, the sectors' shells linked |
 
@@ -480,6 +484,17 @@ fn copies(
     };
     let acc = |r: Option<&scx_num::cert::Recorded>| r.map_or(Accuracy::ZERO, |r| r.acc);
     let allowance = reach(acc(ex.accuracy()), acc(ey.accuracy()));
+    // The pin's bound proves a copy, and a stretch proved far a pair that is none, each in a
+    // few hull and box reads; the searched gaps only where neither does.
+    if cx
+        .proved_beyond(ix, cy, iy, allowance, stop)
+        .map_err(|_| StitchError::Cancelled)?
+    {
+        return Ok(Copy::No);
+    }
+    if let Some(gap) = cx.coincident_within(ix, cy, iy, allowance) {
+        return Ok(Copy::Yes(gap));
+    }
     let mut worst = 0.0_f64;
     for (a, ia, b, ib) in [(cx, ix, cy, iy), (cy, iy, cx, ix)] {
         let r = curve_curve_gap(a, ia, b, ib, Aim::Against(allowance), budget, stop);

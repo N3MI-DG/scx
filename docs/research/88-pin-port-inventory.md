@@ -120980,6 +120980,50 @@ Two differences from the pin, each a row:
 
 - retries: none. slow-downs: +0.002% on equal chamfers along a chain of arcs (`bridge_at` asked per arc, declining). sampled: none (closed form; the cone is exact). pin-shape: none. solidcore bugs: none.
 
+## stitch-gap port slice 3 as built (12-15, area-ph2-stitch-gap): PF3766 (touching joins)
+
+**Pin functions ported.** `solidcore::boolean::api_brep::coincidence_bound` with the bounds it
+reads, `certified_segment_hausdorff` and `certified_chain_hausdorff` (`nurbs/crv_deviation.rs`),
+as `scx_curve::Curve::coincident_within` (new scx-curve module `coincide`): a certified bound of
+two curve pieces' Hausdorff distance, never sampled and with no search. It tries the circle
+certificate, then the same-parameter bound of two NURBS curves over overlapping intervals
+(`scx_nurbs::deviation::distance_within` over the common interval plus each piece past it), then
+the chain (pieces paired by steered feet, each pair bounded through its chord by hull points),
+until one is within the ask. scx shape: any curve kinds (the hull points of
+`Curve::hull_points`), rational curves bounded directly (the pin's `unweighted` twins are not
+needed), no kind-pair table.
+
+**Site.** scx-stitch `touch::copies` (the pin's `glue_copies_sharing_ends` copy test), in every
+mode: the pin's bound proves a copy; `Curve::proved_beyond` (new, not in the pin: a short middle
+stretch of either curve proved farther than the allowance from the other, by
+`Curve::proved_apart`) sets apart a pair that is none; the two certified `curve_curve_gap`s
+only where neither decides. The pin does not search: a pair its bound does not prove is not
+glued. Here such a pair is still searched, so no copy the search proves is lost.
+
+**Tests.** scx-curve `coincide::tests`: a line and a NURBS copy, two lines a gap apart (bound
+at the gap, none below it), an arc on unrelated parameters (chain), a rational pair on one
+parameterisation, a sliver past the common interval, and two arcs between one pair of ends
+proved beyond.
+
+**Census** (side-channel only: the old searched test run beside the new one on every copy
+pair in the tests of scx-curve, scx-stitch, scx-step and scx-import-sc): 203 pairs reached
+the gap test, all with the same decision (15 copies, 188 not).
+
+**Costs** (instructions:u, release, debug assertions off, one pinned core; the difftest's
+2005-closed-sweep-twisted-cut-inside-a-torus run less an empty run):
+
+| | before | after | join_touching off |
+|---|---|---|---|
+| Prove | 87.61G | 68.65G | 68.65G |
+| Sample | 75.07G | 56.14G | 56.15G |
+
+join_touching's share falls from 19.0G to nothing measurable. Its two pairs on this case are
+NURBS curves 11.3 apart with shared ends; the bound cannot prove them (they are no copies) and
+the search took 0.4 s each to bracket them, where a middle stretch is now proved beyond in a
+few box reads. The rest of the case is outside the touching join.
+
+retries: none. slow-downs: none. sampled: none (certified in every mode). pin-shape: none.
+solidcore bugs: none new.
 ## PF3978 (area-cyl-thin-touch-1) as built (12-06): both seams inside two parallel cylinders' lens are no second line
 
 **Was.** Two parallel cylinders overlapping under the coincidence (A r 12.5, 5 or 50 on the z axis
