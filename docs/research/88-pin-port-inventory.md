@@ -121282,3 +121282,56 @@ Family ph2-stitch-gap, item (b): the pin's `is_arc_base` / `Curve::is_arc`, `Cur
 - `Curve::is_domain_boundary`: the pin's callers move SMLib seam UV trim copies across the domain (face/p1, brep/p9). scx pcurves belong to one use each and seams are typed, so there is no copy to move: not needed.
 
 retries: none. slow-downs: none (test and ledger only). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## ph2-tess port slice 4 as built (12-15, PF3773): the edge chord a bound site, the crowded-face relax a decision site
+
+- Built (ruled 12-15): the two display-plan sites of the ph2-tess family become real forks, so
+  `display_plan` reads no mode itself and its `MODE_READERS` entry (site lint L3) is gone.
+  - Edge chord: `Owed::SampledEdgeChord` (202) is class `bound(rerun)` (was `pending`).
+    `edge::samples` forks each NURBS curve at `BoundSite::SampledEdgeChord`: the Prove arm is
+    the enclosure count (`nurbs`), the sampled arm (Defer and Sample) the pin's bisection,
+    moved into `edge::sampled::bisected` under the licence. The stamp's basis
+    (`Basis::Deferred`) rides in `EdgeSamples::basis` (`owed()` reads it), `wire::Leveled`
+    collects the edges and the basis, and the plan carries them in `PlanStats::sampled_edges`
+    and the new `PlanStats::edges_basis` (`edges_owe()` reads it, so no library code names the
+    kind outside the fork). The old `sampled()` and `sampled_edges()` helpers are gone; every
+    caller passes the mode (`Proofs`) where a `Quality` was.
+  - Crowded-face relax: `Owed::RelaxedAngle` (221) is class `decision` (was `pending`).
+    `wire::wire_levels_for` forks at `DecisionSite::RelaxedAngle` with `fork_decision_when`,
+    asked up front only where the spec asks an angle and a meshed face is crowded (the pin's
+    first round, `wire::crowded`), so a plan that relaxes nothing owes nothing. Prove arm: every
+    level 0; sampled arm (Sample only): `wire::sampled::relax_crowded_faces`, the pin's relax as
+    slice 2 built it. The mark (`Basis::Decided`) goes to the new `PlanStats::relaxed_basis`
+    (`relaxed_owe()` reads it). `plan_run` takes one `proofs` for both sites (was `edges` and
+    `relax`).
+  - Defer is unchanged in what it builds (edges sampled, angle kept); Prove is unchanged.
+  - Owed docs: `SampledEdgeChord.md` (Twin
+    `display_plan::a_sampled_plan_names_its_sampled_edges`) and `RelaxedAngle.md` (Twin
+    `sc_b27_display::a_face_crowded_with_holes_gets_a_coarser_angle_and_bounded_work`)
+    rewritten for their classes.
+- Mapping: `solidcore_tess::mesher::edges::bisect_at -> scx_tess::edge::sampled::bisected`
+  (whole, the bound site's sampled arm); `solidcore_tess::mesher::relax_crowded_faces ->
+  scx_tess::wire::sampled::relax_crowded_faces` (whole, the decision site's sampled arm).
+- Tests: `display_plan::a_sampled_plan_names_its_sampled_edges` also asserts the edges' basis
+  (`Deferred{SampledEdgeChord}` under Sample, none under Prove);
+  `sc_b27_display::a_face_crowded_with_holes_gets_a_coarser_angle_and_bounded_work` asserts the
+  decided basis under Sample and that Defer keeps the full angle on the crowded plate with no
+  mark. scx-tess and scx-tess-model: 322 of 322 pass. No pin test applies (the pin has no
+  sites); none removed.
+- Cost: instructions:u (cpu_core), release, one pinned core, best of 3, the 28-section
+  fuselage's display plan at SolidCraft's display tolerance, op only (the loft run
+  subtracted; the loft itself reads 21,564.8M to 21,567.3M across runs, about 4M of noise):
+
+  | mode | main eb838d1afd | this branch | pin (`plan`, slice 3's figure) |
+  |---|---|---|---|
+  | Prove | 99,243.5M, 78,062 tris | 99,246.3M, 78,062 tris (+0.003%, within noise) | |
+  | Defer | 311.2M, 11,510 tris | 307.4M, 11,510 tris | 690.9M, 13,418 tris |
+  | Sample | 311.2M, 11,510 tris | 307.8M, 11,510 tris | |
+
+  The bend length is now worked out for every NURBS edge beside a gridded face, Prove too
+  (only the sampled arm reads it): closed form, a few flops per use; Prove's count above
+  shows no change. The crowded check (`wire::crowded`) is one pass over the face uses,
+  under Sample with an angle only.
+- retries: none. slow-downs: none measured (Prove +0.003%, within the loft's noise); added work: the bend length for every NURBS edge with grids (closed form) and one pass over face uses under Sample. sampled: `edge::samples` (SampledEdgeChord): prove+sample,
+  bound(rerun); `wire::wire_levels_for` (RelaxedAngle): prove+sample, decision. solidcore
+  bugs: none. pin-shape: none.

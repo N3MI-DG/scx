@@ -75,6 +75,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_brep::{Brep, Face, UseGeom};
 use scx_num::budget::Budget;
+use scx_num::cert::Proofs;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
@@ -1358,9 +1359,9 @@ fn coarse(net: &NurbsSurface<3>, tolerance: f64) -> Option<Near> {
 pub(crate) struct Grids {
     faces: Vec<OnceCell<Option<Box<Grid>>>>,
     quality: Quality,
-    /// How the body's NURBS edges are held to the chord ([`crate::edge`]): sampled only under
-    /// [`scx_num::cert::Proofs::Sample`].
-    edges: Quality,
+    /// The mode the body's NURBS edges are held to the chord under ([`crate::edge`]): sampled
+    /// where it takes their bound site (`BoundSite::SampledEdgeChord`).
+    edges: Proofs,
     /// When a proved grid's cells are bounded.
     cells: Cells,
     /// The longest side of a sampled grid's lattice in this body
@@ -1381,19 +1382,19 @@ impl Grids {
         Self {
             faces: vec![OnceCell::new(); body.face_slots()],
             quality: Quality::Proved,
-            edges: Quality::Proved,
+            edges: Proofs::Prove,
             cells,
             most: f64::INFINITY,
         }
     }
 
     /// Grids for the faces of `body`: proved ([`Grid::of`]) or, for a display mesh only,
-    /// sampled ([`Grid::sampled`]); its NURBS edges held to the chord as `edges` says.
+    /// sampled ([`Grid::sampled`]); its NURBS edges held to the chord under the mode `edges`.
     pub(crate) fn of_quality(
         body: &Brep,
         spec: &TessSpec,
         quality: Quality,
-        edges: Quality,
+        edges: Proofs,
     ) -> Self {
         let most = match quality {
             Quality::Proved => f64::INFINITY,
@@ -1408,8 +1409,8 @@ impl Grids {
         }
     }
 
-    /// How the body's NURBS edges are held to the chord.
-    pub(crate) const fn edges(&self) -> Quality {
+    /// The mode the body's NURBS edges are held to the chord under.
+    pub(crate) const fn edges(&self) -> Proofs {
         self.edges
     }
 

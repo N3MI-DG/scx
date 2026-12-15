@@ -2,10 +2,13 @@
 //! [`wireframe`]: a body's vertices and edge polylines, the part of its [`Mesh`] every face
 //! shares.
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId};
-use scx_curve::Curve;
-use scx_num::budget::{Budget, Stop};
+use core::convert::Infallible;
 
+use scx_brep::{Brep, Edge, EdgeId, FaceId};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, DecisionSite, Proofs};
+
+use crate::MAX_ANGLE_BOUNDARY;
 use crate::edge::{EdgeSamples, insert_parameters, sample_edge_for};
 use crate::error::{TessDefect, TessError, TessRefusal};
 use crate::grid::{Cells, Grids};
@@ -13,7 +16,7 @@ use crate::ids::edge_index;
 use crate::mesh::{EdgePolyline, Mesh};
 use crate::spec::TessSpec;
 use crate::stats::RefusedEdge;
-use crate::{MAX_ANGLE_BOUNDARY, MAX_RELAX};
+use scx_tess_model::EdgeIndex;
 
 /// The vertices and edge polylines of `body` under `spec`, with no triangles: the points a
 /// face's triangulation must use on its boundary.
@@ -66,17 +69,44 @@ pub(crate) fn wire_for(
     stop: &Stop,
 ) -> Result<(Mesh, Vec<Vec<f64>>), TessError> {
     wire_levels_for(
-        body, spec, meshed, grids, stations, refused, false, budget, stop,
+        body,
+        spec,
+        meshed,
+        grids,
+        stations,
+        refused,
+        Proofs::Prove,
+        budget,
+        stop,
     )
-    .map(|(mesh, params, _)| (mesh, params))
+    .map(|w| (w.mesh, w.params))
 }
 
-/// A wireframe, its sample parameters ([`wire`]) and each face slot's relaxed level
-/// ([`wire_levels_for`]).
-pub(crate) type Leveled = (Mesh, Vec<Vec<f64>>, Vec<u8>);
+/// A wireframe and what [`wire_levels_for`] found making it.
+pub(crate) struct Leveled {
+    /// The wireframe.
+    pub(crate) mesh: Mesh,
+    /// Its sample parameters ([`wire`]).
+    pub(crate) params: Vec<Vec<f64>>,
+    /// Each face slot's relaxed level.
+    pub(crate) levels: Vec<u8>,
+    /// The crowded-face decision site's mark ([`Basis::Decided`] of
+    /// [`Owed::RelaxedAngle`](scx_num::cert::Owed::RelaxedAngle)) where its sampled arm
+    /// chose the levels; `None` where every level is 0 by the mode.
+    pub(crate) relaxed_basis: Option<Basis>,
+    /// The edges of its polylines whose chord was measured, not proved (each owing
+    /// [`Owed::SampledEdgeChord`](scx_num::cert::Owed::SampledEdgeChord)), in edge order.
+    pub(crate) sampled_edges: Vec<EdgeIndex>,
+    /// Their edge chord bound site's mark ([`Basis::Deferred`] of
+    /// [`Owed::SampledEdgeChord`](scx_num::cert::Owed::SampledEdgeChord)); `None` where
+    /// [`Leveled::sampled_edges`] is empty.
+    pub(crate) edges_basis: Option<Basis>,
+}
 
-/// [`wire_for`], with each face slot's relaxed level beside it ([`relax_crowded_faces`], where
-/// `relax` asks: the display plan's Sample arm; every level 0 otherwise):
+/// [`wire_for`], with each face slot's relaxed level beside it: the crowded-face decision site
+/// (`DecisionSite::RelaxedAngle`, row PF3222) under the mode `relax`, whose sampled arm is
+/// [`sampled::relax_crowded_faces`] (under [`Proofs::Sample`], where the spec asks an angle;
+/// every level 0 otherwise):
 /// its faces' meshes are held to [`TessSpec::relaxed`] at that level, so a face never cuts the
 /// edges a crowded face's relaxing left coarse back to the full turning bound.
 #[allow(clippy::too_many_arguments)]
@@ -87,7 +117,7 @@ pub(crate) fn wire_levels_for(
     grids: &Grids,
     stations: &[Vec<f64>],
     mut refused: Option<&mut Vec<RefusedEdge>>,
-    relax: bool,
+    relax: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Leveled, TessError> {
@@ -110,13 +140,35 @@ pub(crate) fn wire_levels_for(
             s => sampled.push(s),
         }
     }
-    let levels = if relax {
-        relax_crowded_faces(body, spec, meshed, grids, &all, &mut sampled, budget, stop)?
-    } else {
-        vec![0; body.face_slots()]
+    // The crowded-face decision site (PF3222): the pin relaxes a face's turning bound by the
+    // segment counts its sampled edges give; Prove and Defer keep the asked angle on every
+    // face. Chosen up front: only where the spec asks an angle and a meshed face is crowded
+    // (the pin's first round), so a plan that relaxes nothing owes nothing.
+    let at = Crowd {
+        body,
+        spec,
+        grids,
+        all: &all,
+        stop,
     };
+    let levels = relax.fork_decision_when(
+        DecisionSite::RelaxedAngle,
+        &mut (&mut sampled, &mut *budget),
+        at,
+        |(out, _), at| Ok(spec.angle().is_some() && crowded(at, meshed, out)),
+        |_, _| Ok::<_, Infallible>(Ok(vec![0; body.face_slots()])),
+        |(out, budget), lic, at| sampled::relax_crowded_faces(lic, &at, meshed, out, budget),
+    );
+    let levels = match levels {
+        Ok(levels) => levels,
+        Err(never) => match never {},
+    };
+    let mut relaxed_basis = None;
+    let levels = levels.settle_with(|m| relaxed_basis = Some(m.site().basis()))?;
     let mut edges = Vec::with_capacity(all.len());
     let mut params = Vec::with_capacity(all.len());
+    let mut sampled_edges = Vec::new();
+    let mut edges_basis = None;
     for (e, samples) in all.into_iter().zip(sampled) {
         let id = e.id();
         let sampled = samples.and_then(|mut samples| {
@@ -153,6 +205,10 @@ pub(crate) fn wire_levels_for(
         points.extend((base..after).map(|i| i as u32));
         points.push(end);
         positions.extend_from_slice(samples.points());
+        if let Some(basis) = samples.basis() {
+            sampled_edges.push(edge_index(id));
+            edges_basis = Some(basis);
+        }
         edges.push(EdgePolyline {
             edge: edge_index(id),
             points,
@@ -168,119 +224,204 @@ pub(crate) fn wire_levels_for(
         edges,
         chord_bound: Vec::new(),
     };
-    Ok((mesh, params, levels))
+    sampled_edges.sort_unstable();
+    Ok(Leveled {
+        mesh,
+        params,
+        levels,
+        relaxed_basis,
+        sampled_edges,
+        edges_basis,
+    })
 }
 
-/// Bounded work for the turning bound (the pin's `relax_crowded_faces`), the display plan's
-/// Sample arm (under Prove and Defer nothing is relaxed),
-/// each face it reaches owing [`Owed::RelaxedAngle`](scx_num::cert::Owed::RelaxedAngle)
-/// (pending; named in `PlanStats::relaxed_faces`):
-/// a meshed face whose
-/// boundary takes more than [`MAX_ANGLE_BOUNDARY`] segments has its curved edges sampled again
-/// under [`TessSpec::relaxed`], one level more each round up to [`MAX_RELAX`], so a plate with
-/// a thousand small holes is not a hundred times the work to draw each hole round. The chord
-/// still holds; only the turning bound is let go. An edge keeps one set of samples for both
-/// its faces, at the coarser of their levels, so every rim of a crowded face gets the same
-/// share whatever the order of the faces. An edge whose coarser sampling is refused keeps the
-/// finer samples it has, as the pin's does; running out of budget or being stopped ends it.
-/// Gives each face slot's level: the most of its edges', 0 for a face none of whose edges was
-/// relaxed (every face when the spec has no turning bound).
-#[allow(clippy::too_many_arguments)]
-fn relax_crowded_faces(
-    body: &Brep,
-    spec: &TessSpec,
-    meshed: impl Fn(FaceId) -> bool + Copy,
-    grids: &Grids,
-    all: &[Edge<'_>],
-    sampled: &mut [Result<EdgeSamples, TessError>],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Vec<u8>, TessError> {
-    let mut faces = vec![0u8; body.face_slots()];
-    if spec.angle().is_none() {
-        return Ok(faces);
+/// The sampled arm of the crowded-face decision site (`DecisionSite::RelaxedAngle`, row
+/// PF3222).
+mod sampled {
+    use core::convert::Infallible;
+
+    use scx_brep::{Brep, Edge, EdgeShape, FaceId};
+    use scx_curve::Curve;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Licence, Unproved};
+
+    use crate::edge::{EdgeSamples, sample_edge_for};
+    use crate::error::TessError;
+    use crate::grid::Grids;
+    use crate::spec::TessSpec;
+    use crate::{MAX_ANGLE_BOUNDARY, MAX_RELAX};
+
+    use super::Crowd;
+
+    /// Bounded work for the turning bound (the pin's `relax_crowded_faces`), the sampled arm of
+    /// the crowded-face decision site (`DecisionSite::RelaxedAngle`; under Prove and Defer
+    /// nothing is relaxed), each face it reaches named in `PlanStats::relaxed_faces`:
+    /// a meshed face whose
+    /// boundary takes more than [`MAX_ANGLE_BOUNDARY`] segments has its curved edges sampled again
+    /// under [`TessSpec::relaxed`], one level more each round up to [`MAX_RELAX`], so a plate with
+    /// a thousand small holes is not a hundred times the work to draw each hole round. The chord
+    /// still holds; only the turning bound is let go. An edge keeps one set of samples for both
+    /// its faces, at the coarser of their levels, so every rim of a crowded face gets the same
+    /// share whatever the order of the faces. An edge whose coarser sampling is refused keeps the
+    /// finer samples it has, as the pin's does; running out of budget or being stopped ends it.
+    /// Gives each face slot's level: the most of its edges', 0 for a face none of whose edges was
+    /// relaxed (every face when the spec has no turning bound).
+    ///
+    /// Its `Result` is the fork's arm shape; the refusal it may give rides inside the
+    /// unproved value.
+    #[allow(clippy::too_many_arguments, clippy::unnecessary_wraps)]
+    pub(super) fn relax_crowded_faces(
+        lic: &Licence<'_>,
+        at: &Crowd<'_, '_>,
+        meshed: impl Fn(FaceId) -> bool + Copy,
+        sampled: &mut [Result<EdgeSamples, TessError>],
+        budget: &mut Budget,
+    ) -> Result<Unproved<Result<Vec<u8>, TessError>>, Infallible> {
+        let Crowd {
+            body,
+            spec,
+            grids,
+            all,
+            stop,
+        } = *at;
+        Ok(lic.unproved(levels(
+            lic, body, spec, meshed, grids, all, sampled, budget, stop,
+        )))
     }
-    let slot: Vec<Option<usize>> = {
-        let mut slot = vec![None; body.edge_slots()];
-        for (k, e) in all.iter().enumerate() {
-            if let Some(s) = slot.get_mut(e.id().index()) {
-                *s = Some(k);
-            }
+
+    /// [`relax_crowded_faces`]'s levels; its `Result` is the budget's refusal, which rides
+    /// inside the unproved value.
+    #[allow(clippy::too_many_arguments)]
+    fn levels(
+        _: &Licence<'_>,
+        body: &Brep,
+        spec: &TessSpec,
+        meshed: impl Fn(FaceId) -> bool + Copy,
+        grids: &Grids,
+        all: &[Edge<'_>],
+        sampled: &mut [Result<EdgeSamples, TessError>],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<u8>, TessError> {
+        let mut faces = vec![0u8; body.face_slots()];
+        if spec.angle().is_none() {
+            return Ok(faces);
         }
-        slot
-    };
-    let boundaries: Vec<(FaceId, Vec<usize>)> = body
-        .faces()
-        .filter(|f| meshed(f.id()))
-        .map(|f| {
-            (
-                f.id(),
-                f.uses()
-                    .filter_map(|u| slot.get(u.edge().id().index()).copied().flatten())
-                    .collect(),
-            )
-        })
-        .collect();
-    let curved = |k: usize| {
-        all.get(k).is_some_and(|e| {
-            matches!(e.shape(), EdgeShape::Curve { curve, .. } if !matches!(curve, Curve::Line(_)))
-        })
-    };
-    let segments =
-        |s: &Result<EdgeSamples, TessError>| s.as_ref().map_or(0, |s| s.points().len() + 1);
-    let mut level = vec![0u8; all.len()];
-    for l in 1..=MAX_RELAX {
-        let mut crowded: Vec<usize> = boundaries
-            .iter()
-            .filter(|(_, es)| {
-                es.iter()
-                    .map(|&k| sampled.get(k).map_or(0, segments))
-                    .sum::<usize>()
-                    > MAX_ANGLE_BOUNDARY
-            })
-            .flat_map(|(_, es)| es.iter().copied())
-            .filter(|&k| level.get(k).is_some_and(|v| *v < l) && curved(k))
-            .collect();
-        crowded.sort_unstable();
-        crowded.dedup();
-        if crowded.is_empty() {
-            break;
-        }
-        let relaxed = spec.relaxed(l);
-        for k in crowded {
-            let (Some(&e), Some(out)) = (all.get(k), sampled.get_mut(k)) else {
-                continue;
-            };
-            if out.is_ok() {
-                match sample_edge_for(
-                    e,
-                    &relaxed,
-                    meshed,
-                    Some(grids),
-                    grids.edges(),
-                    budget,
-                    stop,
-                ) {
-                    Ok(s) => *out = Ok(s),
-                    Err(e) if e.ends_run() => return Err(e),
-                    Err(_) => {}
+        let slot: Vec<Option<usize>> = {
+            let mut slot = vec![None; body.edge_slots()];
+            for (k, e) in all.iter().enumerate() {
+                if let Some(s) = slot.get_mut(e.id().index()) {
+                    *s = Some(k);
                 }
             }
-            if let Some(v) = level.get_mut(k) {
-                *v = l;
+            slot
+        };
+        let boundaries: Vec<(FaceId, Vec<usize>)> = body
+            .faces()
+            .filter(|f| meshed(f.id()))
+            .map(|f| {
+                (
+                    f.id(),
+                    f.uses()
+                        .filter_map(|u| slot.get(u.edge().id().index()).copied().flatten())
+                        .collect(),
+                )
+            })
+            .collect();
+        let curved = |k: usize| {
+            all.get(k).is_some_and(|e| {
+                matches!(e.shape(), EdgeShape::Curve { curve, .. } if !matches!(curve, Curve::Line(_)))
+            })
+        };
+        let segments =
+            |s: &Result<EdgeSamples, TessError>| s.as_ref().map_or(0, |s| s.points().len() + 1);
+        let mut level = vec![0u8; all.len()];
+        for l in 1..=MAX_RELAX {
+            let mut crowded: Vec<usize> = boundaries
+                .iter()
+                .filter(|(_, es)| {
+                    es.iter()
+                        .map(|&k| sampled.get(k).map_or(0, segments))
+                        .sum::<usize>()
+                        > MAX_ANGLE_BOUNDARY
+                })
+                .flat_map(|(_, es)| es.iter().copied())
+                .filter(|&k| level.get(k).is_some_and(|v| *v < l) && curved(k))
+                .collect();
+            crowded.sort_unstable();
+            crowded.dedup();
+            if crowded.is_empty() {
+                break;
+            }
+            let relaxed = spec.relaxed(l);
+            for k in crowded {
+                let (Some(&e), Some(out)) = (all.get(k), sampled.get_mut(k)) else {
+                    continue;
+                };
+                if out.is_ok() {
+                    match sample_edge_for(
+                        e,
+                        &relaxed,
+                        meshed,
+                        Some(grids),
+                        grids.edges(),
+                        budget,
+                        stop,
+                    ) {
+                        Ok(s) => *out = Ok(s),
+                        Err(e) if e.ends_run() => return Err(e),
+                        Err(_) => {}
+                    }
+                }
+                if let Some(v) = level.get_mut(k) {
+                    *v = l;
+                }
             }
         }
+        for (f, es) in &boundaries {
+            if let Some(slot) = faces.get_mut(f.index()) {
+                *slot = es
+                    .iter()
+                    .filter_map(|&k| level.get(k).copied())
+                    .max()
+                    .unwrap_or(0);
+            }
+        }
+        Ok(faces)
     }
-    for (f, es) in &boundaries {
-        if let Some(slot) = faces.get_mut(f.index()) {
-            *slot = es
-                .iter()
-                .filter_map(|&k| level.get(k).copied())
-                .max()
-                .unwrap_or(0);
+}
+
+/// What the crowded-face decision site reads ([`wire_levels_for`]): the body, the spec, its
+/// grids, every edge of the body in order, and the stop.
+struct Crowd<'a, 'b> {
+    body: &'a Brep,
+    spec: &'a TessSpec,
+    grids: &'a Grids,
+    all: &'a [Edge<'b>],
+    stop: &'a Stop,
+}
+
+/// Whether a face `meshed` keeps is bounded by more than [`MAX_ANGLE_BOUNDARY`] segments of
+/// `sampled` (the samples of `at`'s edges, in order): the crowded-face rule's first round, read
+/// before its decision site's arm runs. A refused edge counts no segments.
+fn crowded(
+    at: &Crowd<'_, '_>,
+    meshed: impl Fn(FaceId) -> bool,
+    sampled: &[Result<EdgeSamples, TessError>],
+) -> bool {
+    let Crowd { body, all, .. } = *at;
+    let mut segments = vec![0usize; body.edge_slots()];
+    for (e, s) in all.iter().zip(sampled) {
+        if let (Some(n), Ok(s)) = (segments.get_mut(e.id().index()), s) {
+            *n = s.points().len() + 1;
         }
     }
-    Ok(faces)
+    body.faces().filter(|f| meshed(f.id())).any(|f| {
+        f.uses()
+            .filter_map(|u| segments.get(u.edge().id().index()))
+            .sum::<usize>()
+            > MAX_ANGLE_BOUNDARY
+    })
 }
 
 fn too_fine(edge: EdgeId, needed: usize) -> TessError {

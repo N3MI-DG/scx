@@ -446,6 +446,13 @@ fn a_sampled_plan_names_its_sampled_edges() {
         stats.edges_owe(),
         Some(scx_num::cert::Owed::SampledEdgeChord)
     );
+    // The bound site's mark: a deferred bound, not a debt.
+    assert_eq!(
+        stats.edges_basis,
+        Some(scx_num::cert::Basis::Deferred {
+            owed: scx_num::cert::Owed::SampledEdgeChord
+        })
+    );
     for line in &p.mesh().edges {
         if nurbs.contains(&line.edge) {
             assert!(
@@ -466,7 +473,9 @@ fn a_sampled_plan_names_its_sampled_edges() {
         Some(scx_num::cert::Owed::SampledEdgeChord)
     );
     assert_eq!(dstats.deferred_sag, stats.deferred_sag);
-    assert!(run(Proofs::Prove).unwrap().1.sampled_edges.is_empty());
+    let (_, pstats) = run(Proofs::Prove).unwrap();
+    assert!(pstats.sampled_edges.is_empty());
+    assert_eq!(pstats.edges_basis, None);
 }
 
 /// PF4030: a thin helical ramp (`data/thin_helical_ramp.txt`, its walls 0.016 mm apart at a

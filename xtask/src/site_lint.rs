@@ -75,11 +75,6 @@ pub(crate) const MODE_READERS: &[(&str, &str, &str)] = &[
         "pcurve_gap_under",
         "PcurveEdgeGap's fork gated to Sample only, Defer kept as it was (row PF3744's brief)",
     ),
-    (
-        "scx-tess/src/plan.rs",
-        "display_plan",
-        "the display plan's crowded-face angle relax, its Sample arm (Owed::RelaxedAngle, row PF3222), pending; its NURBS edge samples defer under Defer and Sample (Owed::SampledEdgeChord)",
-    ),
 ];
 
 /// Modules named `sampled` that hold debt (A) code, no site's arm, by file (L8): their

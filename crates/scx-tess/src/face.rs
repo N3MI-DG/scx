@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::frame::Sense;
 use scx_num::interval::round_up;
 use scx_num::units::Length;
@@ -264,8 +264,7 @@ pub(crate) fn plan_with(
         guides,
         Capture::default(),
         Quality::Proved,
-        Quality::Proved,
-        false,
+        Proofs::Prove,
         budget,
         stop,
     )?;
@@ -290,9 +289,10 @@ pub(crate) struct Capture {
     pub(crate) corners: bool,
 }
 
-/// [`plan_with`], its NURBS faces held to the chord as `quality` asks ([`Quality`]), its NURBS
-/// edges as `edges` asks, a crowded face's turning bound relaxed where `relax` says (the
-/// Sample arm, [`wire_levels_for`]), and with
+/// [`plan_with`], its NURBS faces held to the chord as `quality` asks ([`Quality`]), its sites
+/// under the mode `proofs`: its NURBS edges sampled where it takes their bound site (each named
+/// in [`PlanStats::sampled_edges`]), a crowded face's turning bound relaxed where it takes that
+/// decision site ([`wire_levels_for`]), and with
 /// `uv` what [`Capture`] asks: the triangles the faces' meshing wrote,
 /// each with its corners' `uv` ([`Written`]), for the display isoparm lines
 /// ([`crate::isoparms`]); each mesh triangle's corners, for a display plan ([`crate::plan`]).
@@ -304,14 +304,13 @@ pub(crate) fn plan_run(
     guides: &[FaceGuides],
     uv: Capture,
     quality: Quality,
-    edges: Quality,
-    relax: bool,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Mesh, PlanStats, Captured), TessError> {
     let mut stats = PlanStats::default();
     let mut keep = vec![false; body.face_slots()];
-    let grids = Grids::of_quality(body, spec, quality, edges);
+    let grids = Grids::of_quality(body, spec, quality, proofs);
     let mut jobs = Vec::with_capacity(body.faces().len());
     for face in body.faces() {
         let guided = guides
@@ -337,19 +336,22 @@ pub(crate) fn plan_run(
         }
     }
     let kept = |keep: &[bool], f: FaceId| keep.get(f.index()).copied().unwrap_or(false);
-    let (mesh, params, levels) = wire_levels_for(
+    let wired = wire_levels_for(
         body,
         spec,
         |f| kept(&keep, f),
         &grids,
         stations,
         Some(&mut stats.unsampled_edges),
-        relax,
+        proofs,
         budget,
         stop,
     )?;
-    stats.relaxed_faces = relax_jobs(&mut jobs, &levels, spec, &grids);
-    let mut on = (mesh, params);
+    stats.relaxed_faces = relax_jobs(&mut jobs, &wired.levels, spec, &grids);
+    stats.relaxed_basis = wired.relaxed_basis;
+    stats.sampled_edges = wired.sampled_edges;
+    stats.edges_basis = wired.edges_basis;
+    let mut on = (wired.mesh, wired.params);
     for refused in &stats.unsampled_edges {
         let Some(edge) = body.edge(edge_id(refused.edge)) else {
             continue;

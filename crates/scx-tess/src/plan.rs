@@ -43,14 +43,16 @@ use crate::{Mesh, PlanStats, TessSpec};
 /// measured, not a bound. Its NURBS edges are sampled too, the pin's way: bisected until the
 /// sag measured at each segment's quarter points holds the chord
 /// (`solidcore_tess::mesher::edges::bisect_at`), with no enclosure of the curve. Each such
-/// edge is named in [`PlanStats::sampled_edges`]
-/// ([`Owed::SampledEdgeChord`](scx_num::cert::Owed::SampledEdgeChord)), its polyline's chord
+/// edge is named in [`PlanStats::sampled_edges`] (the edge chord's bound site,
+/// [`Owed::SampledEdgeChord`](scx_num::cert::Owed::SampledEdgeChord), its mark in
+/// [`PlanStats::edges_basis`]), its polyline's chord
 /// the sag measured: an edge chord only sets how far a display mesh is refined, and
 /// [`Proofs::Prove`]'s plan of the same body discharges it. [`Proofs::Sample`] does all that,
 /// and relaxes a crowded face's turning bound the pin's way: a face bounded by more than
 /// [`crate::MAX_ANGLE_BOUNDARY`] segments, and each face on its curved edges, is named in
-/// [`PlanStats::relaxed_faces`]
-/// ([`Owed::RelaxedAngle`](scx_num::cert::Owed::RelaxedAngle)). Other edges and planes are
+/// [`PlanStats::relaxed_faces`] (the crowded-face decision site,
+/// [`Owed::RelaxedAngle`](scx_num::cert::Owed::RelaxedAngle), its mark in
+/// [`PlanStats::relaxed_basis`]). Other edges and planes are
 /// meshed as under [`Proofs::Prove`], and the analytic curved faces keep their proved bounds (their lattice is spaced at the pin's
 /// display size, as [`crate::display_mesh`]'s); no proof that decides the mesh's shape (a
 /// mend, a crossing) is skipped. Such a plan is for drawing only: an export, a mass or a
@@ -71,31 +73,10 @@ pub fn display_plan(
     } else {
         Quality::Proved
     };
-    // The deferring arm of the edges' site (PF3519, `Owed::SampledEdgeChord`): a NURBS edge
-    // sampled the pin's way, by the sag measured at sample points, under Defer and Sample (a
-    // display mesh only sets how far it is refined: no refusal or route reads the chord); under
-    // Prove its enclosures prove the chord.
-    let edges = quality;
-    // The Sample arm of a crowded face's turning bound (PF3222, `Owed::RelaxedAngle`): under
-    // Prove and Defer the asked angle stays a bound on every face.
-    let relax = proofs.samples();
-    let (mesh, mut stats, captured) = plan_run(
-        body,
-        spec,
-        &[],
-        &[],
-        capture,
-        quality,
-        edges,
-        relax,
-        budget,
-        stop,
-    )?;
+    let (mesh, mut stats, captured) =
+        plan_run(body, spec, &[], &[], capture, quality, proofs, budget, stop)?;
     if quality == Quality::Sampled {
         stats.deferred_sag = sampled_faces(body, &mesh);
-    }
-    if edges == Quality::Sampled {
-        stats.sampled_edges = crate::edge::sampled_edges(body, &mesh);
     }
     let plan = emit(body, mesh, &captured.corners, spec, &mut stats)?;
     Ok((plan, stats))
