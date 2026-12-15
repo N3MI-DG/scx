@@ -127960,3 +127960,58 @@ Sample is within 2x of the pin in plain and rot. Far is still SD13's repeated ar
   and rotfar, each of u/rt/tr) `Uncertified` at the touch (ledger row).
 - forgone: the turned frame under Prove (general survey, `Sharp` `3.4e-5`; PF4543) and the
   rod-minus-thread `UvGap` contract finding (every frame and mode, before and after; PF4544).
+
+## PF4513 loft shell fits as built (12-06, area-shell-calls-2 slice 2): one grid a cell, and the pin's split
+
+**Cause.** After PF4462 the deferred fit (`Stated`) of SolidCraft's loft shells still read the
+fitted net's points one at a time (`fit.point`, de Boor over the whole net, for each of a
+cell's 7 by 7 middles), and read the base's patches with both directions' Bernstein values made
+again at every point. Its search halved only the spans ranked within half the largest each
+round, so a face took 14-19 fits (17 a face on a08f). The pin's sampled fit (`offset_net` with
+`Judge::Sampled`, `sampled_patch_bound`) reads each patch's points on the offset patch itself
+and the base's patches, and splits every patch past the tolerance across the direction the
+exact offset bends more, every such patch each round.
+
+**scx.** Three changes, the proved search untouched:
+- `Stated::cell` reads the fit's 49 points with `NurbsSurface::eval_grid` (each basis once a
+  parameter, `point` bit for bit).
+- `SurfaceFn::eval_grid_f64` (point by point by default) reads the source on the same grid; the
+  offset's `Source` reads it on the base's patches (`fast::Patches::grid_point_normals`, each
+  direction's Bernstein values once a parameter), the same values as `eval_f64`.
+- `Measure::splits_each_past` (true for `Stated`): every cell past the aim gives its whole rank
+  to the direction it bends more (the larger of its `eu`, `ev`), so the search halves each such
+  cell's span that way that round, as the pin does. a08f's four faces take 10 fits a face
+  where they took 17 (counted on `decide` calls).
+
+**Costs** (instructions:u, sc_calls `--time-only`, one core, release, best of 3; base is
+PF4462's branch tip, now on main).
+
+| case | Sample: base | + fit grid | + source grid | + pin split (branch) | pin op, certify off |
+|---|---|---|---|---|---|
+| shell-a08fd57b2796 (loft slot to circle) | 37.43 G | 31.71 G | 29.66 G | 32.53 G | 22.20 G |
+| shell-95032809899d (box with lofted tunnel) | 36.84 G | 31.19 G | 29.07 G | 33.03 G | 27.90 G |
+| shell-5f5f4fbdd8d6 (loft slot to circle) | 30.51 G | 26.82 G | 25.17 G | 24.79 G | 20.50 G |
+| shell-17cf74e6af36 (railed loft) | 168.50 G | 165.93 G | 162.62 G | 152.79 G | 71.47 G |
+
+Prove (the deferred fit is not called under Prove; checked): a08f 344.2 / 347.9 G, 9503 236.1 / 244.2 G, 5f5f 255.8 / 249.4 G, 17cf 300.5 / 291.7 G base / branch, run-to-run noise of about 1.5% (9503 back to back: 243.1, 246.7 base; 243.1, 242.7 branch).
+
+The pin's split costs a08f and 9503 a tenth over the grid reads alone (more cells measured in
+fewer rounds) and saves 5f5f and 17cf some; against the base every case is lower. The loft
+shells are 1.2-1.5 times the pin's certify-off run; the railed loft stays dominated by the
+crossing check (PF4323, tier L).
+
+**Census.** sc-calls offsets (offset_faces 141, shell 149, thicken 48): 338 of 338 pass under
+Prove, Sample and Defer, base and branch.
+
+**Tests.** New `scx-surface` `approximate::tests::the_sampled_search_splits_each_cell_past_the_aim_across_its_bend`:
+a donut's sampled fit at three aims ends within, uncertified, its cells one per span pair and
+more spans along the direction that bends more, checked against the truth. The existing
+`procedural::offset` and `approximate` tests pass unchanged (149). No test removed.
+
+- retries: none.
+- slow-downs: a08f and 9503 Sample +10% and +14% against the grid reads alone (the pin's split);
+  both below the base.
+- sampled: none new (the deferred fit's existing `Owed::OffsetFit`; how its samples are read and
+  where it splits change).
+- solidcore bugs: none. pin-shape: none. forgone: the pin's MAX_ROUNDS cap and certified retry
+  (`sampled_offset`'s fallback) are not ported.
