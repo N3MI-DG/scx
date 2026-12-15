@@ -79,7 +79,6 @@ fn edge_ends(b: &Brep) -> Vec<(Point3, Point3)> {
 }
 
 #[test]
-#[ignore = "PF3053: a square corner is matched 15 degrees off its rounded corner's middle"]
 fn loft_joins_a_corner_to_the_middle_of_a_rounded_corner() {
     let doc = Document::default();
     for square_first in [true, false] {

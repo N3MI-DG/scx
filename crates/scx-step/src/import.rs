@@ -506,6 +506,17 @@ pub enum Note {
         /// Whether the gaps between the pieces are within the file's stated uncertainty.
         within_uncertainty: bool,
     },
+    /// A shell the file calls closed (a `CLOSED_SHELL`) whose faces do not close, in a body
+    /// that lists no open shell: it is read as the sheet it is, its open edges left open
+    /// (row PF3026, the pin's `OpenBody` issue, "imported as an open body (the shell is not
+    /// closed)", kernel `step_in/mod.rs`). A body the file declares a surface (an
+    /// `OPEN_SHELL`, or a surface model listing one) is open by definition and is not noted,
+    /// nor is a body read as surfaces after a refusal ([`Note::ImportedAsSurfaces`])
+    /// or kept as a sheet of exterior voids ([`Note::ExteriorVoidsKept`]).
+    ClosedShellOpen {
+        /// The shell.
+        shell: u64,
+    },
     /// The face's spline patch ended a little short of its edges: it is continued past its
     /// knot range by its end pieces' own polynomials (the same surface on the old range) to
     /// put them on it.

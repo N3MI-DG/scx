@@ -345,6 +345,37 @@ fn a_ring_sweeps_along_lines_and_an_arc() {
     close(volume(&go("sweep", &p, &[]).unwrap()), PI * 16.0 * length);
 }
 
+/// SolidCraft `a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds`
+/// (`crates/engine/tests/unit/cmd/sweep_options_tests.rs`, row PF3060): a 12 x 24 rectangle
+/// square to a rim of four quarter arcs of one circle, swept round it following the path, is
+/// the pin's rotational sweep (`sweep_placed`'s arc route): the ring of two cylinders and two
+/// flat rings, 4 faces, not a column of walls per arc; its volume by Pappus.
+#[test]
+fn a_sweep_round_four_arcs_of_one_circle_makes_whole_walls() {
+    let quarter = |j: u32| {
+        let start = f64::from(j) * FRAC_PI_2;
+        format!(
+            r#"{{"arc": {{"axis": [0.0, 0.0, 1.0], "center": [0.0, 0.0, 30.0], "radius": 60.0,
+            "reference": [1.0, 0.0, 0.0], "start": {start:?}, "end": {:?}}}}}"#,
+            start + FRAC_PI_2
+        )
+    };
+    let path = list(&(1..5).map(quarter).collect::<Vec<_>>());
+    let c = [[48.0, 30.0], [60.0, 30.0], [60.0, 54.0], [48.0, 54.0]];
+    let profile = list(
+        &(0..4)
+            .map(|i| {
+                let (a, b) = (c[i], c[(i + 1) % 4]);
+                line([0.0, a[0], a[1]], [0.0, b[0], b[1]])
+            })
+            .collect::<Vec<_>>(),
+    );
+    let p = format!(r#"{{"cap": true, "frame": "follow", "path": {path}, "profile": {profile}}}"#);
+    let b = go("sweep", &p, &[]).unwrap();
+    assert_eq!(b.faces().len(), 4);
+    close(volume(&b), TAU * 54.0 * 12.0 * 24.0);
+}
+
 /// ladder 003: a disc swept along a planar cubic Bezier (Sampled, `Owed::PathSkin`), within
 /// the skin's accuracy of Pappus.
 #[test]

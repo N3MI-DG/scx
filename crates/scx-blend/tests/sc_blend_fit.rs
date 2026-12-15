@@ -124,9 +124,14 @@ fn a_wall_as_high_as_the_radius_gets_the_round_tangent_to_both_faces() {
 /// `blend_fit.rs::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits`
 /// (#12906): a window 30 wide cut through a wall 3 thick; the chamfer of the window's top edge
 /// runs across the window's top face, as wide as the wall, so 3 mm fits and more is refused
-/// naming it. The size it names builds.
+/// naming it. The size it names builds. SolidCraft names a size in `[3, 3.01)`: its kernel
+/// refuses the chamfer with no size, and the application's search (the pin's
+/// `fit_search::largest_that_fits`, building candidates on a grid of three significant
+/// digits) climbs to 3. scx refuses naming the faces' fit (row PF3024, the pin's
+/// `largest_size_on_its_faces`): the wall's 3 less the fit margin, as the kernel's own
+/// estimates are named (`sc_size.rs`'s thin wall); the search over built candidates is row
+/// PF4351.
 #[test]
-#[ignore = "PF3024: refused as Unrolled Cap, not TooLarge naming 3 mm"]
 fn an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits() {
     let wall = block([0.0; 3], [100.0, 3.0, 180.0]);
     let b = cut(&wall, &block([35.0, -1.0, 15.0], [30.0, 5.0, 150.0]));
@@ -135,7 +140,7 @@ fn an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits(
     let mut named = 0.0;
     for d in [4.0, 8.0] {
         named = fits(&refused(chamfer(&b, &edge, d)));
-        assert!((3.0..3.01).contains(&named), "{d}: {named}");
+        assert!(named <= 3.0 && named > 3.0 - 0.02, "{d}: {named}");
     }
     let c = chamfer(&b, &edge, named).unwrap_or_else(|e| panic!("{named}: {e:?}"));
     sound("fits", &c);

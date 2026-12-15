@@ -1642,7 +1642,37 @@ pub fn blend_with(
         opts
     };
     blend_given(body, asks, opts, cx)
+        .map_err(|refused| cap_refused_as_too_large(body, asks, refused, cx))
         .map_err(|refused| fit_named_if_built(body, asks, opts, refused, cx))
+}
+
+/// A blend refused in the end as a rail off its face whose end face is not its cap (row
+/// PF3024: a window's top edge in a wall thinner than the chamfer, the rail across the
+/// window's top face past the wall's far side): the pin fails it inside the blend and its
+/// application names the largest size that builds (#12906), so it is refused as too large
+/// where its fit on its own faces names a size ([`faces_fit`]), else as it is. Only the
+/// blend's last answer: a pass that recovers from such a rail (another route, a later
+/// pass) keeps doing so.
+fn cap_refused_as_too_large(
+    body: &Brep,
+    asks: &[BlendAsk],
+    refused: InsertError,
+    cx: &mut Cx<'_>,
+) -> InsertError {
+    if !matches!(
+        refused,
+        InsertError::Unrolled {
+            why: RollWhy::Cap { .. },
+            ..
+        }
+    ) {
+        return refused;
+    }
+    match faces_fit(body, asks, cx, FitScope::All) {
+        Ok(Some(too_large)) => too_large,
+        Ok(None) => refused,
+        Err(stopped) => stopped,
+    }
 }
 
 /// The size an ask of one size is given in, the size a fit is named in.

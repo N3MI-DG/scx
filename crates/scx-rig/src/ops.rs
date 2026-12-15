@@ -560,7 +560,12 @@ fn screw_sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Ran, Land> {
 /// carries it as drawn ([`scx_make::Orientation::Parallel`], in the profile's own plane, with
 /// no least crossing: the pin's `SweepFrame::Translate` takes any path that leaves that plane).
 /// Along lines and arcs the sweep is exact; along a NURBS piece it is Sampled
-/// (`Owed::PathSkin`, the pin's curve sweep). An open sweep is [`sweep_open`].
+/// (`Owed::PathSkin`, the pin's curve sweep). An open sweep is [`sweep_open`]. With
+/// `frame: follow`, a path of arcs about one axis (`scx_paths::path_as_arc`, a whole turn at
+/// most) is the pin's rotational sweep (`sweep_placed`'s arc route, `create_rotational_sweep`,
+/// row PF3060): the profile turned about the axis ([`turned`]), one wall a profile segment
+/// however many arcs the path has (four quarter arcs of one circle make a ring of 4 faces,
+/// where the walls piece by piece make 16).
 fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Ran, Land> {
     let translate = match get(p, "frame").as_str() {
         Some("follow") => false,
@@ -575,6 +580,20 @@ fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Ran, Land> {
     }
     if get(p, "cap").as_bool() == Some(false) {
         return sweep_open(p, &segs, translate, cx);
+    }
+    // the pin's arc route (a path of arcs is no line, the route before it)
+    let zone = cx.doc.resolution().zone().mm();
+    // (one arc's walls along it are already the turn's, one column; a profile the revolve
+    // does not take, the walls along the path take, as before)
+    if !translate
+        && segs.len() > 1
+        && let Some(arc) = scx_paths::path_as_arc(&segs, zone)
+    {
+        let profile = get(p, "profile");
+        match turned(profile, arc.centre, arc.axis.as_vec(), arc.angle, false, cx) {
+            Err(Land::Unsupported(_)) => {}
+            ran => return ran,
+        }
     }
     let (frame, shape) = sweep_frame(p, &segs, translate, cx)?;
     let path = scx_paths::PointPath {

@@ -200,28 +200,11 @@ fn a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds() {
     }
 }
 
-/// The faces of SolidCraft's ring for `a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds`
-/// (`crates/engine/tests/unit/cmd/sweep_options_tests.rs`): the rim's four quarter arcs, one
-/// circle, give the ring of two cylinders and two flat rings, 4 faces.
-#[test]
-#[ignore = "PF3060: a face column per path piece, 16 faces"]
-fn a_sweep_round_four_arcs_of_one_circle_makes_whole_walls() {
-    let pieces: Vec<Piece> = (1..5)
-        .map(|j| {
-            let t = f64::from(j) * FRAC_PI_2;
-            Piece::Arc {
-                centre: p3(0.0, 0.0, 30.0),
-                axis: UnitVec3::checked(scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0)).unwrap(),
-                start: p3(60.0 * t.cos(), 60.0 * t.sin(), 30.0),
-                angle: FRAC_PI_2,
-            }
-        })
-        .collect();
-    let plane = frame([0.0; 3], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]);
-    let r = region(rect([-60.0, 30.0], [-48.0, 54.0]), vec![]);
-    let b = swept(&r, &plane, &path(&pieces));
-    assert_eq!(b.faces().len(), 4);
-}
+// SolidCraft's `a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds` (four
+// quarter arcs of one circle, the ring of 4 faces) is the pin's `sweep_placed` arc route, a
+// rotational sweep chosen before any sweep is built: it is tested where scx ports that
+// dispatch, scx-rig's `sweep` op (`tests/ops.rs`, row PF3060). `sweep` itself builds walls
+// piece by piece, a column per arc.
 
 /// SolidCraft `a_sweep_from_a_body_face_works_with_construction_projections`
 /// (`crates/engine/tests/unit/cmd/sweep_options_tests.rs`): the top face of the 10 x 10 x 10

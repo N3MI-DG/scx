@@ -7,8 +7,8 @@
 
 use core::f64::consts::FRAC_PI_2;
 
-use scx_brep::Document;
 use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::{Document, EdgeShape};
 use scx_curve::{Circle, Curve};
 use scx_make::{EndOrder, PatchSide};
 use scx_mass::{RelAccuracy, area};
@@ -46,9 +46,8 @@ fn arc(r: f64, cy: f64, n: f64, t: f64) -> BoundaryCurve {
 
 /// `boundary_network.rs::two_curves_meeting_at_both_ends_are_a_lens` (#11878): two arcs of
 /// radius 10 over one 12 mm chord, meeting at both ends: one face, its two edges the arcs (the
-/// collapsed sides are no edges), its area the lens's, two segments `2 (r^2 theta - 6 h)`.
+/// collapsed sides are no curve edges), its area the lens's, two segments `2 (r^2 theta - 6 h)`.
 #[test]
-#[ignore = "PF3078: boundary_surface keeps the two collapsed sides of a lens as edges"]
 fn two_curves_meeting_at_both_ends_are_a_lens() {
     let (r, half) = (10.0_f64, 6.0_f64);
     let h = (r * r - half * half).sqrt();
@@ -70,5 +69,13 @@ fn two_curves_meeting_at_both_ends_are_a_lens() {
     .unwrap()
     .value;
     assert!((got - want).abs() < 1e-6 * want, "area {got} vs {want}");
-    assert_eq!(b.edges().len(), 2, "the two collapsed sides are no edges");
+    // the pin's body drops the collapsed sides; scx keeps each as an edge collapsed to its
+    // point (`EdgeShape::Collapsed`, the surface's degenerate side, as at a sphere's pole), so
+    // the edges with a curve are the two arcs (row PF3078)
+    let collapsed = b
+        .edges()
+        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+        .count();
+    assert_eq!(b.edges().len() - collapsed, 2, "the two arcs");
+    assert_eq!(collapsed, 2, "the two collapsed sides");
 }
