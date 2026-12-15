@@ -123833,3 +123833,56 @@ cases). No pin test (no pin PR; the pin builds it in its general route). sampled
 new (the e = 0 `LoopLeftOpen` and the inside-edge failures are the pin's, already scx-better). pin-shape: none.
 Ledger: no keys (scx's own weld route kept; the pin answers through its general intersector, no separate
 function to port).
+
+## PF4360 slice 1 as built (12-06): a round whose side rail crosses a smooth edge onto a plane before its end (the pin's #31876)
+
+Branch `area-pin-carry-2`. On the strip step, past chain B's event, the round of S/U has its side rail cross the smooth edge L|P onto the slanted plane P before the end face E cuts it. The pin builds this since #31876. scx refused it: `Crossing` at the end faces, `RollOn`, or `Unrolled Off`.
+
+**The pin.** `support_plan` plans the end before the trace when the fixed face, the end face and the reached face are planes, the end face is clear of the ball sections at the smooth edges (`seam_cut`), and there is one transfer onto another surface. Its walk finds every crossing and rail end as a root on quadric loci. `p5/planned` splits the traced round at each crossing, builds each piece beyond it by its exact class, and runs the last piece a radius past the bound. The end face then cuts it in the merge.
+
+**scx.** No plan object. The trace's certified crossings take its place (`crate::leave::leaves_in`):
+- `plan::mid_link` (row PF1157's part-way roll-on gate) also accepts a smooth crossing past the End's plane square to the edge, if that crossing lies short of the end faces (`inside_end_faces`). Every face at the vertex other than the run's own and the one rolled onto must be a plane. The crossing must be on the material side of each by more than the tolerance. The ball section at the crossing must be clear of each (`section_clear`): the arc's extremum along the face's normal, or else a foot, behind it by more than the tolerance. This is the pin's `seam_cut` gate.
+- `plan::end_reach` covers a piece that stands on two planes (the kept face and the face rolled onto) with plane end faces. It gives the piece's centre line (the planes' offsets' intersection, forward toward the end) and the length along it until the ball stands past every end plane by its size and the tolerance. This is the pin's last piece run a radius past the bound.
+- `trace::roll_on::march_piece` (the free end path, `Crossing::beyond`) marches that piece on the line, not on the run's spine past its end. On own2 the edge S/U is an ellipse arc that turns back past E: its extension never passed E, so the piece stopped short (`RollOn`). The insert's end-face cut then ends both rails on E, as for any free end.
+
+**Truth.** These are the pin's strip_step bodies: closed-form vertices, and volumes by an exact section integral (error under 5e-8).
+
+| case (one-face strip) | truth | pin | scx main | scx after |
+|---|---|---|---|---|
+| own1u B r1 | 30298.215698098 | built | Crossing | 30298.215698103 |
+| own1u B r2 | 30291.951511617 | built | built | built, same |
+| own2u B r1.5 | 24077.251231078 | built | Crossing | built, within 1e-5 |
+| own2u B r2.5 | (pin) | built | Unrolled Off | Unrolled Off (open) |
+
+Every case built is checked against the truth in five ways: convex, mirrored, the other pick order, and both turns. One vertex of own1u B r2 sits 1.27e-9 from the closed form, so the test's vertex bound is 2e-9 (the pin's is 1e-9). That vertex is the end of an intersection curve.
+
+**Cost** (instructions:u of the round alone, the body's build taken off; pin release, scx test profile):
+
+| case | pin | scx main | scx after |
+|---|---|---|---|
+| own1u B r1 | 3.11 G | 0.91 G (refused) | 1.94 G |
+| own1u B r2 | 3.02 G | 3.67 G | 2.20 G |
+| own2u B r1.5 | 3.17 G | 1.75 G (refused) | 3.20 G |
+| own2u B r2.5 | 3.55 G | 4.51 G (refused) | 4.51 G (refused) |
+
+Within the pin everywhere it builds. own1u r2 is cheaper than main: the piece runs on its line rather than the ellipse past E.
+
+**Open, still under PF4360 (ignored tests name it).**
+- The split strip: the side rail crosses the split U|L (row PF2402's split cross) and then L|P. That second roll-on is not built (`Crossing`).
+- Chain A on the split strip: `RollOn`.
+- The corner of both chains on the split strip: `CornerSolve NotNet`.
+- own2u B r2.5: `Unrolled Off` at the chain's turn.
+- 1e-4 past the end face's last touch (split strip).
+
+**Tests.** Now active:
+- `a_round_past_a_smooth_edge_of_a_one_face_strip_is_the_same_body` (own1u r1 and r2, own2u r1.5, each convex, mirrored, the other pick order and both turns)
+- `a_round_past_a_smooth_edge_of_a_one_face_strip_and_a_far_round_are_the_two_apart` (new)
+
+Added, ignored under PF4360: `a_larger_round_past_a_smooth_edge_of_a_one_face_strip_is_the_same_body` (own2u r2.5). No tests removed.
+
+**Ledger.**
+- `seam_cut`, `plan_end_supports`, `plan_end`, `walk_from`, `finish_plan`, `run_out_of`, `apply_end_plans`, `apply_end_plan`, `end_last_piece` and `of_end` are partial.
+- The quadric-locus helpers (`locus_roots`, `trig_roots`, `spine_through`, `Reader::*` and the rest) are replaced by the certified leaves.
+- The placed-vertex bookkeeping (`rail_vertex`, `rail_of`, `section_of`, `place`) is not-needed.
+
+Sampled: none new. Solidcore bugs: none. Pin-shape: none (no plan object or setter; the gate is two pure functions of the body and the run).
