@@ -41,7 +41,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, CurveError, Line2, Meeting};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{DecisionSite, MarkSampled, Proofs, Site};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -647,6 +647,76 @@ pub(super) enum Cut {
     End(SsiError),
 }
 
+/// A side's search refused ([`Work::search`]), with the site whose sampled arm refused.
+#[derive(Debug)]
+struct Met {
+    error: SurfaceError,
+    sampled: Option<Site>,
+}
+
+impl From<SurfaceError> for Met {
+    fn from(error: SurfaceError) -> Self {
+        Self {
+            error,
+            sampled: None,
+        }
+    }
+}
+
+impl MarkSampled for Met {
+    fn sampled(site: Site, inner: Self) -> Self {
+        Self {
+            error: inner.error,
+            sampled: Some(site),
+        }
+    }
+
+    fn unmark(self) -> Result<(Site, Self), Self> {
+        match self.sampled {
+            Some(site) => Ok((
+                site,
+                Self {
+                    error: self.error,
+                    sampled: None,
+                },
+            )),
+            None => Err(self),
+        }
+    }
+}
+
+/// The sampled arm of `DecisionSite::RimSidesSeeded` (row PF4388).
+mod sampled {
+    use scx_curve::Curve;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Licence, Proofs, Unproved};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::units::Resolution;
+    use scx_surface::{CurveSurfaceHit, Surface, intersect_curve_ranged_seeded_under};
+
+    use super::Met;
+
+    /// The sampled arm of `DecisionSite::RimSidesSeeded` beside the certified search of a
+    /// side ([`super::Work::search`]): the side met as the pin's
+    /// `find_boundary_start_points_under` meets an iso boundary curve, by
+    /// `Surface::global_curve_intersect` (`surface_global_curve_intersect`): the coincidence
+    /// check's middle foot and the meetings by seeds and Newton
+    /// ([`intersect_curve_ranged_seeded_under`]), a curve lying on the surface broken into its
+    /// stretches by meetings asked under `proofs`.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn sides_seeded(
+        licence: &Licence<'_>,
+        proofs: Proofs,
+        (c, ce, s, se): (&Curve, &Extent1d, &Surface, &Extent2d),
+        res: Resolution,
+        run: &mut (&mut Budget, &Stop),
+    ) -> Result<Unproved<(Vec<CurveSurfaceHit>, bool)>, Met> {
+        intersect_curve_ranged_seeded_under(licence, proofs, c, ce, s, se, res, run.0, run.1)
+            .map_err(Met::from)
+    }
+}
+
 impl From<SurfaceError> for Cut {
     fn from(e: SurfaceError) -> Self {
         match e {
@@ -840,16 +910,28 @@ impl Work<'_> {
         // pf87's block edge on the loft's top side). The rim keeps its NURBS curve for every
         // other step.
         let line = rim.curve.as_line().map(Curve::Line);
-        let (hits, _) = intersect_curve_ranged_under(
-            self.proofs,
-            line.as_ref().unwrap_or(&rim.curve),
-            &over,
-            other.s,
-            &other.e,
-            Resolution::new(Length::from_mm(self.tol)).unwrap_or(self.res),
-            self.budget,
-            self.stop,
-        )?;
+        let curve = line.as_ref().unwrap_or(&rim.curve);
+        let res = Resolution::new(Length::from_mm(self.tol)).unwrap_or(self.res);
+        let proofs = self.proofs;
+        let at = (curve, &over, other.s, &other.e);
+        // Decision site `RimSidesSeeded` (row PF4388): under Sample the side is met as the
+        // pin's `find_boundary_start_points_under` meets its iso boundary curves, by
+        // `Surface::global_curve_intersect`'s seeds and Newton. The rims are asked under
+        // Sample only inside the sampled arm of `MarchCert` (`Rule::proofs`), whose answer
+        // carries that mark; the seeds' mark adds nothing there, so it is not kept.
+        let (hits, _) = proofs
+            .fork_decision(
+                DecisionSite::RimSidesSeeded,
+                &mut (&mut *self.budget, self.stop),
+                at,
+                |run, (c, ce, s, se)| {
+                    intersect_curve_ranged_under(proofs, c, ce, s, se, res, run.0, run.1)
+                        .map_err(Met::from)
+                },
+                |run, licence, at| sampled::sides_seeded(licence, proofs, at, res, run),
+            )
+            .map_err(|m| Cut::from(m.error))?
+            .settle_with(|_| ());
         let mut decided = true;
         for hit in hits {
             let found = match hit {
