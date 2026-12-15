@@ -128071,6 +128071,38 @@ Sample is within 2x of the pin in plain and rot. Far is still SD13's repeated ar
 - forgone: the turned frame under Prove (general survey, `Sharp` `3.4e-5`; PF4543) and the
   rod-minus-thread `UvGap` contract finding (every frame and mode, before and after; PF4544).
 
+## PF4534 as built (12-06, area-closed-rim-1): a Join's line past the intersection tolerance takes the lifted trim
+
+**Case.** The grooved part of solidcore #18823 (a prism with a sloped top, a groove of radius 3 cut along the slope, both groove rims rounded at 1) with a vertical hole of radius `r` through `(x0, -5)`. The hole's top rim is a closed chain of five links, tangent at each joint. A round of 0.1 over it refused `InsertError::Unbounded` under Prove and Sample on four holes: r1.0 x1.66, r1.0 x2.2, r1.5 x1.66 and r2.0 x1.9. The pin builds all four (18 to 20 faces).
+
+**Cause.** Where the round's link meets the slope's, the round's rail crosses the round's tangent edge onto the slope before the links meet. Both links therefore end on one shared section (PF1006/PF1017). The slope link's net and the round link's net each carry that section's arc, at different parameters: they agree as point sets to 2e-6 but differ by up to 1.95e-4 at the same parameter. `with_rib` kept the second face's own iso line because it lay within the pin's slip reach (50 tolerances, `SLIP_REACH`). `Insert::owe_between` then checked the joined edge at the same parameter to the intersection tolerance (2e-5), found it Off and refused it `Unbounded`.
+
+**Pin route.** `section_trim_on_other_round` (p5.rs:1774) tests the slip at 50 tolerances and otherwise keeps the line. The pin does not check a Join's edge to the intersection tolerance, so it keeps the line. Where the line slips, the pin lifts the edge onto the face, which is the route scx already ports in `with_rib`.
+
+**Port (route B, approved by main).** At a plain Join the slip reach is `min(50 tol, xsect)` (`insert::slip_reach`). Everywhere else it stays the pin's 50 tolerances. A Join line within 50 tolerances but past xsect now takes the edge lifted onto the face: the closed-form pcurve, or a fit on the net proved within tolerance. That is the pin's own route for a slipped line. Only lines that scx refused before take the new path. Tests: `closed_tangent_rim` (scx-blend). It covers both modes, Full check Solid, the contract with contacts refused, and removed volume within 1e-6 of the pin.
+
+**Answers** (removed volume, scx Prove / Sample, against the pin): r1.0 x1.66 0.035383085 / 0.035382970 (pin 0.035383167); r1.0 x2.2 0.038838792 / 0.038838542 (0.038838773); r1.5 x1.66 0.048402522 / 0.048402100 (0.048402581); r2.0 x1.9 0.062634415 / 0.062634182 (0.062634444). scx makes 17 faces in every case. The pin also splits the rim's faces at the groove's seams.
+
+**Census.** Base dab5321280 against the tip, each blessed under Prove and under Sample. Four files were compared: t_fillets pin tests (1716 rows), fillets (364) and bt (202), and blend replay (302). There were 0 changes in all 8 comparisons.
+
+**Costs.** instructions:u for the op only (the blend plus the volume after it, minus a run that builds the part and skips the op), release test build, best of 2 on one pinned core. The pin figure is its probe (`solid.fillet` on the same part, 22ba5d37ce) measured the same way. Values in G:
+
+| hole | pin | scx Sample | scx Prove |
+|---|---|---|---|
+| r1.0 x1.66 | 13.19 | 3.06 (0.23x) | 24.69 (1.87x) |
+| r1.0 x2.2 | 10.51 | 2.87 (0.27x) | 22.22 (2.11x) |
+| r1.5 x1.66 | 12.55 | 3.19 (0.25x) | 29.59 (2.36x) |
+| r2.0 x1.9 | 19.02 | 3.11 (0.16x) | 37.21 (1.96x) |
+
+On main every case refused, so there is no before figure. The lifted fit itself (the two Join lines that now lift, timed side-channel) takes 2.5 ms of a 245-270 ms op under Sample and 4-5 ms of 1.7-2.8 s under Prove: about 1% and 0.2%. The Prove figure above twice the pin is the rest of the Prove path, not this route (Prove-path perf is tier L).
+
+- retries: none.
+- slow-downs: none on cases that built before (census). The four cases now run on to the lifted fit, about 1% of their op.
+- sampled: none new. The lifted fit is the existing certified path, or `on_net` within tolerance.
+- solidcore bugs: none.
+- pin-shape: at a plain Join the slip reach is `min(50 tol, xsect)`, where the pin uses 50 tol.
+- forgone: route A, keeping the line within 50 tolerances and recording its same-parameter gap on the use as the pin does (PF4545, tier L).
+- tests: the pin's T-4812 case remains not portable (an app .sc design). The four 18823 hole cases are ported from the pin probe as `closed_tangent_rim`.
 ## PF4513 loft shell fits as built (12-06, area-shell-calls-2 slice 2): one grid a cell, and the pin's split
 
 **Cause.** After PF4462 the deferred fit (`Stated`) of SolidCraft's loft shells still read the
