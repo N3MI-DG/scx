@@ -56,6 +56,9 @@
 //!   angles from its control net ([`NurbsSurface::net_constants`]) or a grid of evaluations;
 //! - [`NurbsSurface::length_across_side`]: how far a surface runs past one side of a box,
 //!   as a certified enclosure ([`across`], PT47).
+//! - [`coincide`]: two nets certified one surface where both are, under an identity or
+//!   dihedral map of their parameters, in exact arithmetic (the pin's
+//!   `certify_nurbs_full_coincidence`, PF4463).
 //!
 //! The by-value edits (insertion, elevation, splitting, reversal, swapping, transformation)
 //! and the enclosures build on these types (research 63 §2.5 and §2.6, NS3 and NS4).
@@ -68,6 +71,7 @@ mod across_tests;
 mod bernstein;
 pub mod bezier;
 pub mod closure;
+pub mod coincide;
 mod collapse;
 mod compatible;
 pub mod constants;
