@@ -5964,6 +5964,7 @@ fn crossed_apart(
                 // the chain runs from rail 0's end: the cut first where rail 0 is the side rail
                 cut_first: *i == 0,
                 off: [None; 2],
+                gap: None,
             },
             [(_, f0, r0), (_, f1, r1)] => FaceEnd::SideCuts {
                 vertex: v,
@@ -6167,6 +6168,7 @@ fn side_turn(
             ribs: Box::new([shared, cut]),
             cut_first,
             off: [None; 2],
+            gap: None,
         };
     }
     Ok(())
@@ -6580,6 +6582,7 @@ fn chord_side_turn(
             ribs: Box::new([shared, cut]),
             cut_first,
             off: [None; 2],
+            gap: None,
         };
     }
     Ok(())

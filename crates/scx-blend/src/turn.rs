@@ -61,7 +61,7 @@ use scx_surface::{
 use crate::corner::{At, CornerError};
 use crate::retried::Retried;
 use crate::rib_march::Miss;
-use crate::{BlendFace, Corner, CornerKind, FaceEnd, FaceRail, Plan, Rib, Run};
+use crate::{BlendFace, Corner, CornerKind, FaceEnd, FaceRail, Plan, Rib, Run, SideGap};
 
 mod closing;
 mod sampled;
@@ -1221,8 +1221,21 @@ pub(crate) fn net_side_turn(
     // `extended_sides(.., 10.0 * gap_dist)`, row `PF1631`)
     let (small_curve, small_over) = run_on_side(small_side, small.2, 10.0 * gap)?;
     let from = end(small_side, small.2);
+    // the small side rail's end on the sharp edge, the pin's "Small" vertex (`new_vert_s`)
+    let small_at = small_side.curve.point(from);
     let (tx, x, _) =
         first_meeting(&small_curve, small_over, from, large_on, res, budget, stop)?.ok_or(apart)?;
+    // a run past the rail's end no longer than the zone is no run (12-12 sub-resolution
+    // ruling, row `PF4342` option A): `x` and the rail's end are one place, the mitre and the
+    // cut end at the rail's end, and the pin's bevel gap there, thinner than the resolution,
+    // goes ([`SideGap::Gone`]), the side face kept on its own surface
+    let beyond = !small_side.over.contains_value(tx, 0.0);
+    let runon = (x - small_at).length();
+    let (tx, x) = if beyond && runon <= res.zone().mm() {
+        (from, small_at)
+    } else {
+        (tx, x)
+    };
     let row_a = row(a0).ok_or(CornerError::NotNet { edge: fa.edge })?;
     let nets = Nets {
         s: [&sa, &sb],
@@ -1250,7 +1263,7 @@ pub(crate) fn net_side_turn(
     let side_f = body.face(side_face).ok_or(CornerError::Faces)?;
     let side_box = side_f.uv_box().ok_or(CornerError::Shape)?;
     // the small side rail meets the large round past its run, on the side surface continued
-    let runs_on = !small_side.over.contains_value(tx, 0.0);
+    let runs_on = beyond && runon > res.zone().mm();
     // the side surface continued as the pin continues it there (`adjust_concave_corner_
     // topology`'s `extended_sides(.., 10.0 * gap_dist)`, registered by
     // `add_extended_original_surface_with_map`, row `PF1726`): an analytic surface is its own
@@ -1278,7 +1291,9 @@ pub(crate) fn net_side_turn(
     // end at the turn (the pin's large rail's `FilletXSideFace` vertex on the extended side
     // surface); else at its end on the sharp edge (row `PF1144`)
     let large_end = end(large_side, large.2);
-    let Some((low_t, low, _)) = first_meeting(
+    // a rail that crosses the side surface only at its end on the sharp edge (its end the
+    // meeting, found at its start by no search) ends there
+    let (low_t, low) = match first_meeting(
         &large_side.curve,
         large_side.over,
         large_end,
@@ -1286,9 +1301,10 @@ pub(crate) fn net_side_turn(
         res,
         budget,
         stop,
-    )?
-    else {
-        return Err(apart);
+    )? {
+        Some((t, p, _)) => (t, p),
+        None if !runs_on => (large_end, large_side.curve.point(large_end)),
+        None => return Err(apart),
     };
     let large_surface = if large_face.exact.is_some() {
         large_face.surface.clone()
@@ -1314,6 +1330,17 @@ pub(crate) fn net_side_turn(
         stands: None,
         standoff: None,
         corner: None,
+    };
+    // the pin's bevel gap: a face of its own where the run-on is longer than the zone, else
+    // gone (option A), none where the small rail meets the large round within its run
+    let side_gap = if runs_on {
+        grown.map(|_| SideGap::Patch { at: small_at })
+    } else if beyond {
+        Some(SideGap::Gone {
+            area: 0.5 * gap * runon,
+        })
+    } else {
+        None
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;
@@ -1378,6 +1405,10 @@ pub(crate) fn net_side_turn(
                 // rail
                 cut_first: !shared_first,
                 off: [None; 2],
+                // the gap between the small rail's run-on, the cut and the sharp edge is its
+                // own face on the side surface grown (the pin's `bevel_gap_patch`, row
+                // `PF4342`)
+                gap: side_gap,
             },
             (true, None) => return Err(CornerError::Faces),
             (false, rest) => {
@@ -4221,6 +4252,7 @@ fn exact_side_turn(
             ribs: Box::new([shared, cut]),
             cut_first: i_deep == 0,
             off: [None; 2],
+            gap: None,
         };
     }
     Ok(retried)
@@ -4599,6 +4631,7 @@ pub(crate) fn stepped_mitre(
             ribs: Box::new([seam(on_n), run_on]),
             cut_first: j == 0,
             off: [None, Some(gap)],
+            gap: None,
         }
     };
     let cut_rib = if let Some((on_blend, on_side, rec)) = cut_marched {
@@ -4667,6 +4700,7 @@ pub(crate) fn stepped_mitre(
         ribs: ribs_e,
         cut_first: i == 1,
         off: [fitted, None],
+        gap: None,
     };
     let f = face_mut(all, at_n)?;
     let edge = f.edge;

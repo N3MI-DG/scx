@@ -523,3 +523,27 @@ fn a_merge_keeps_the_absorbed_mark() {
     assert_eq!(basis(d.vertex(v1).unwrap().accuracy()), Some(DECIDED));
     assert_eq!(basis(d.edge(e1).unwrap().accuracy()), Some(DECIDED));
 }
+
+/// Row `PF4342`: a warning a step notes for its operation's report is taken by the operation
+/// from its mark, in order, once; a refused route's warnings go with its other notes.
+#[test]
+fn a_noted_warning_is_taken_once_and_a_refused_route_drops_it() {
+    use scx_brep::FaceId;
+    use scx_brep::op::{Removal, Scratch, Warning};
+    let gone = |f: u32| Warning {
+        entity: Entity::Face(FaceId::from_raw(f)),
+        kind: WarningKind::FeatureRemoved {
+            how: Removal::Collapsed,
+        },
+    };
+    let mut scratch = Scratch::new();
+    let op = scratch.owed_mark();
+    scratch.note_warning(gone(1));
+    // a route tried and refused: its warning goes with it
+    let route = scratch.owed_mark();
+    scratch.note_warning(gone(2));
+    drop(scratch.take_owed(route));
+    scratch.note_warning(gone(3));
+    assert_eq!(scratch.take_warnings(op), vec![gone(1), gone(3)]);
+    assert!(scratch.take_warnings(op).is_empty(), "taken once");
+}
