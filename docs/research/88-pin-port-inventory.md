@@ -128071,6 +128071,76 @@ Sample is within 2x of the pin in plain and rot. Far is still SD13's repeated ar
 - forgone: the turned frame under Prove (general survey, `Sharp` `3.4e-5`; PF4543) and the
   rod-minus-thread `UvGap` contract finding (every frame and mode, before and after; PF4544).
 
+## PF4513 loft shell fits as built (12-06, area-shell-calls-2 slice 2): one grid a cell, and the pin's split
+
+**Cause.** After PF4462 the deferred fit (`Stated`) of SolidCraft's loft shells still read the
+fitted net's points one at a time (`fit.point`, de Boor over the whole net, for each of a
+cell's 7 by 7 middles), and read the base's patches with both directions' Bernstein values made
+again at every point. Its search halved only the spans ranked within half the largest each
+round, so a face took 14-19 fits (17 a face on a08f). The pin's sampled fit (`offset_net` with
+`Judge::Sampled`, `sampled_patch_bound`) reads each patch's points on the offset patch itself
+and the base's patches, and splits every patch past the tolerance across the direction the
+exact offset bends more, every such patch each round.
+
+**scx.** Three changes, the proved search untouched:
+- `Stated::cell` reads the fit's 49 points with `NurbsSurface::eval_grid` (each basis once a
+  parameter, `point` bit for bit).
+- `SurfaceFn::eval_grid_f64` (point by point by default) reads the source on the same grid; the
+  offset's `Source` reads it on the base's patches (`fast::Patches::grid_point_normals`, each
+  direction's Bernstein values once a parameter), the same values as `eval_f64`.
+- `Measure::splits_each_past` (true for `Stated`): every cell past the aim gives its whole rank
+  to the direction it bends more (the larger of its `eu`, `ev`), so the search halves each such
+  cell's span that way that round, as the pin does. a08f's four faces take 10 fits a face
+  where they took 17 (counted on `decide` calls).
+
+**Where the cap binds.** The pin has no span cap (it stops after `MAX_ROUNDS` and falls back
+to the certified fit); scx keeps its cap. A past cell therefore ranks by its bound, and the cut
+starts at every positive rank: below the cap every past cell is halved, as the pin does; where
+halving all would pass the cap the cut rises toward the worst, as the certified search's does.
+
+**Moved deferred nets.** A deferred offset now ends nearer its aim, and `Offset::transformed`
+grew its bound by the Frobenius norm of the map (the root of three for a rotation), which moved
+`scx-record`'s deferred round trip past its aim. A deferred net's estimate is not proved again
+by any reader, so it grows by `mapped_estimate`: the smaller of the Frobenius norm and the root
+of `A^T A`'s largest absolute row sum (Gershgorin, outward intervals), one to the rounding for a
+rigid motion. Proved nets keep `mapped_net` unchanged (their readers re-derive the bound).
+
+**Costs** (instructions:u, sc_calls `--time-only` Sample, op only, one core, release, best of 3;
+main is the branch's base).
+
+| case | Sample: main | Sample: branch | pin op, certify off |
+|---|---|---|---|
+| shell-a08fd57b2796 (loft slot to circle) | 36.26 G | 33.61 G | 22.20 G |
+| shell-95032809899d (box with lofted tunnel) | 36.83 G | 33.88 G | 27.90 G |
+| shell-5f5f4fbdd8d6 (loft slot to circle) | 30.51 G | 25.55 G | 20.50 G |
+| shell-17cf74e6af36 (railed loft) | 168.41 G | 157.98 G | 71.47 G |
+| thicken-3b1f (PF4504's case) | 72.64 G | 84.89 G | 60.60 G |
+
+Step by step on the loft shells, the grid reads take 9-18% off and the pin's split moves them by
+-2% to +14% (a08f, 9503 up; 5f5f, 17cf down). On thicken 3b1f the pin's split costs 17% (more
+cells measured a round). Prove reads none of this (the deferred fit is not called under Prove;
+checked): a08f 344.2 / 347.9 G, 9503 236.1 / 244.2 G, 5f5f 255.8 / 249.4 G, 17cf 300.5 / 291.7 G
+base / branch, run-to-run noise of about 1.5%.
+
+**Census.** sc-calls offsets (offset_faces 141, shell 149, thicken 48): 338 of 338 pass under
+Prove, Sample and Defer, base and branch.
+
+**Tests.** New `scx-surface` `approximate::tests::the_sampled_search_splits_each_cell_past_the_aim_across_its_bend`:
+a donut's sampled fit at three aims ends within, uncertified, its cells one per span pair and
+more spans along the direction that bends more, checked against the truth. The existing
+`procedural::offset` and `approximate` tests pass unchanged (149). No test removed.
+
+- retries: none.
+- slow-downs: thicken 3b1f Sample +17% against main (72.6 G -> 84.9 G; the pin's split);
+  the loft shells are all below main.
+- sampled: none new (the deferred fit's existing `Owed::OffsetFit`; how its samples are read and
+  where it splits change).
+- solidcore bugs: none.
+- pin-shape: where halving every past cell would pass scx's span cap, the cut rises toward the
+  worst cells (the pin has no cap: it stops at `MAX_ROUNDS` and refits certified); the pin's
+  shape would be a round cap and a certified retry, which scx does not port.
+- forgone: the pin's MAX_ROUNDS cap and certified retry
+  (`sampled_offset`'s fallback) are not ported.
 ## PF4526 as built (12-15, area-plate-corner-1): a grazing side turn's cut traced point to point under Sample
 
 - **Cause.** On the leaning plate (`join_across_leaning_side_edge`), at a side-face turn of 1 or 3 degrees (plate-sweep `(1, 0.01, 0.2)` and `(3, 0.1, 0.2)`), the large round meets the small round's side face at a grazing angle beside the sharp edge. `turn::net_side_turn` cuts the large round by the side face between two given points: `x`, where the small side rail meets the round, and `low`, the large side rail's end. Under Sample the rails are sampled fits and stand 0.6e-6 to 1.4e-6 off the side face. `rib_march::between` solves each end onto both surfaces, which moves it about `e / sin k` across: 3.4e-5 at 1 degree and 2.7e-5 at 3 degrees, past `reach` (2.4e-5). The march declines, and `corner::side_march` returning `None` refused the turn with `CornerSolve Apart` (the 1-degree gap is 3.5e-5). Under Prove the rails are exact (1e-11 off) and the march builds the 3-degree case.
