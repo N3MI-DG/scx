@@ -26,7 +26,7 @@
 //! partial. The arcs link through their crossings into chains: exactly within a cell, by
 //! place across cells.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
 use scx_algo::bernstein::{Bernstein2, Bounded, Half, RootLimits, bernstein_roots};
@@ -2082,16 +2082,27 @@ type Segment = Option<Vec<f64>>;
 #[derive(Default)]
 struct Memo {
     segments: BTreeMap<(bool, u64, u64, u64), Segment>,
+    /// The corners, as grid points, of the squares whose zero set is a span of the rim
+    /// ([`Class::Rim`], [`Class::Corner`]): a traced chain continues the rim run there.
+    rim_ends: BTreeSet<(u64, u64)>,
     signs: BTreeMap<(u64, u64), bool>,
     /// The squares whose field was made again about them ([`Class::About`]), by level and
     /// grid corner, with that field. They do not overlap: a square split from one is not
     /// made again.
     locals: BTreeMap<(u32, u64, u64), (usize, Bounded)>,
     /// The levels in `locals`.
-    levels: std::collections::BTreeSet<u32>,
+    levels: BTreeSet<u32>,
 }
 
 impl Memo {
+    /// Takes the corners of `q`, a square whose zero set is a span of the rim
+    /// ([`Memo::rim_ends`]).
+    fn add_rim_square(&mut self, q: &Square) {
+        let [s0, s1, t0, t1] = q.grid();
+        self.rim_ends
+            .extend([(s0, t0), (s1, t0), (s0, t1), (s1, t1)]);
+    }
+
     /// Takes `g` as the field of square `q` ([`Memo::locals`]). A sign already read at a
     /// grid point is kept: one sign per point, and each segment's crossings agree with the
     /// signs at its ends.
@@ -2177,6 +2188,12 @@ impl<R: Rules> Cell<'_, R> {
         } else {
             memo.local(line, line, a, b)
         };
+        let at_rim_run = if horizontal {
+            [(a, line), (b, line)]
+        } else {
+            [(line, a), (line, b)]
+        }
+        .map(|p| memo.rim_ends.contains(&p));
         let out = if let Some(([s0, s1, t0, _], g)) = local {
             let side = (s1 - s0) as f64;
             let (o_line, o_along) = if horizontal { (t0, s0) } else { (s0, t0) };
@@ -2185,10 +2202,10 @@ impl<R: Rules> Cell<'_, R> {
                 (a - o_along) as f64 / side,
                 (b - o_along) as f64 / side,
             ];
-            self.crossings(g, horizontal, at, [line, a, b], ends)
+            self.crossings(g, horizontal, at, [line, a, b], ends, at_rim_run)
         } else {
             let at = [line, a, b].map(|x| x as f64 / SCALE);
-            self.crossings(&self.g, horizontal, at, [line, a, b], ends)
+            self.crossings(&self.g, horizontal, at, [line, a, b], ends, at_rim_run)
         };
         memo.segments.insert((horizontal, line, a, b), out.clone());
         out
@@ -2210,6 +2227,8 @@ impl<R: Rules> Cell<'_, R> {
 
     /// The crossings of the segment `[a, b]` of the line `line` (grid units) of field `g`,
     /// which holds it at `at`: the line and the segment's ends in `g`'s own unit square.
+    /// `at_rim_run` marks the ends that are corners of a square whose zero set is a span
+    /// of the rim ([`Memo::rim_ends`]).
     fn crossings(
         &self,
         g: &Bounded,
@@ -2217,6 +2236,7 @@ impl<R: Rules> Cell<'_, R> {
         at: [f64; 3],
         [line, a, b]: [u64; 3],
         ends: [bool; 2],
+        at_rim_run: [bool; 2],
     ) -> Segment {
         let [c, ga, gb] = at;
         let (fa, fb) = (a as f64 / SCALE, b as f64 / SCALE);
@@ -2304,11 +2324,13 @@ impl<R: Rules> Cell<'_, R> {
             // the window of a cell's side all along it (a plane 1e-7 beside a dome's seam)
             // had its crossings moved onto the side, so far from the curve that its arcs'
             // ends missed half the bar, and each assembly split one more square along the
-            // side, without end.
+            // side, without end. Not at a corner of a square whose zero set is a span of
+            // the rim: the traced chain continues the rim run at that corner
+            // (`join_rim_runs`), and one ending beside it would leave the run's end loose.
             let k = usize::from(!at_start);
             let x = match near.get(k) {
                 Some(&(1, x))
-                    if small > 4.0 * err
+                    if (small > 4.0 * err && at_rim_run.get(k) == Some(&false))
                         || self.rim_corner(horizontal, line, if at_start { a } else { b }) =>
                 {
                     x
@@ -2400,7 +2422,7 @@ fn drop_ring_arcs(
         }
         keep
     });
-    let used: std::collections::BTreeSet<PortKey> = arcs.iter().flat_map(|a| a.ports).collect();
+    let used: BTreeSet<PortKey> = arcs.iter().flat_map(|a| a.ports).collect();
     for k in keys {
         if !used.contains(&k) {
             ports.remove(&k);
@@ -3787,8 +3809,12 @@ impl Trace {
             }
             Class::Split => split_into(cell, &q, bbox, false, &mut self.todo)?,
             Class::Loop => split_into(cell, &q, bbox, true, &mut self.todo)?,
-            Class::Rim(span) => self.rims.push(((q.i, q.j, q.level), span)),
+            Class::Rim(span) => {
+                self.memo.add_rim_square(&q);
+                self.rims.push(((q.i, q.j, q.level), span));
+            }
             Class::Corner(spans) => {
+                self.memo.add_rim_square(&q);
                 self.rims
                     .extend(spans.map(|span| ((q.i, q.j, q.level), span)));
             }
