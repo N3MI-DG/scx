@@ -372,7 +372,7 @@ pt-3cb09821bbcb09c2#0 built - pin=built -
 pt-3ccb98b2a68f321a#0 built - pin=built -
 pt-3d036630673917e3#0 built - pin=built -
 pt-3d6bbe34967c1dc3#0 built sampled pin=built owed=PinRetry
-pt-3d7a82ba89b7d0a7#0 failed - pin=built blend_corner_solve
+pt-3d7a82ba89b7d0a7#0 built sampled pin=built owed=PinRetry
 pt-3d7d735224ab1824#0 built - pin=built -
 pt-3d829da6383856c0#0 built - pin=built -
 pt-3dac9c39714f0df5#0 built - pin=built -
