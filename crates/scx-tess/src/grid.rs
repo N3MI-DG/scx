@@ -76,7 +76,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_brep::{Brep, Face, UseGeom};
 use scx_num::budget::Budget;
-use scx_num::cert::{Basis, BoundSite, Proofs};
+use scx_num::cert::{Basis, BoundSite, DecisionSite, Proofs};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
@@ -219,7 +219,7 @@ pub(crate) struct Grid {
     /// lattice and the edges' steps only: no triangle is held to it.
     cap: Option<f64>,
     /// Where a sampled grid's lines were thinned to the lattice cap ([`crate::sampled::thin`]),
-    /// that bound: its refinement is the thinned grid's bound site ([`Grid::refine_cap`]).
+    /// that bound, named beside the refinement's own cap ([`Grid::refine_cap`]).
     thinned: Option<RefineCap>,
     /// The mode a sampled grid's sites are under (the plan's); `Prove` for a proved grid.
     mode: Proofs,
@@ -1650,10 +1650,43 @@ impl Grids {
         self.edges
     }
 
+    /// The display fold's decision site (row PF4501,
+    /// [`Owed::SampledDisplayFold`](scx_num::cert::Owed::SampledDisplayFold)), asked of a
+    /// sampled display plan's analytic curved faces: under [`Proofs::Sample`] its sampled arm
+    /// ([`crate::sampled::holds_folds`], the pin's `mesher::sag::refine`, which reads no fold)
+    /// holds a triangle facing away from the surface by its sag alone, and this is the site's
+    /// mark ([`crate::curved::Rules::folds`]); otherwise (`None`) such a triangle fails, as
+    /// every proved one and every one under [`Proofs::Defer`], which decides as Prove does.
+    pub(crate) fn folds(&self) -> Option<Basis> {
+        let sampled = matches!(self.quality, Quality::Sampled);
+        let held = self.edges.fork_decision_when(
+            DecisionSite::SampledDisplayFold,
+            &mut (),
+            (),
+            |(), ()| Ok::<_, Infallible>(sampled),
+            |(), ()| Ok(false),
+            |(), lic, ()| crate::sampled::holds_folds(lic),
+        );
+        let held = match held {
+            Ok(held) => held,
+            Err(never) => match never {},
+        };
+        let mut basis = None;
+        let held = held.settle_with(|m| basis = Some(m.site().basis()));
+        basis.filter(|_| held)
+    }
+
     /// The body's longest lattice side for a display mesh ([`crate::sampled::longest`]),
     /// infinite for the proved mesh.
     pub(crate) const fn most(&self) -> f64 {
         self.most
+    }
+
+    /// The refinement cap of an analytic curved face in this body's mesh
+    /// ([`refine_cap`]): its sampled bound's faces are capped as a sampled
+    /// grid's are (PF4476).
+    pub(crate) fn refine_cap(&self) -> (Option<usize>, Option<Basis>) {
+        refine_cap(self.edges, self.quality == Quality::Sampled)
     }
 
     /// [`Grid::of`] `face`, of the body, under the one spec these are asked with ([`Grid::sampled`]
@@ -2641,26 +2674,12 @@ impl Grid {
         self.thinned
     }
 
-    /// The most points the face's refinement may add, by the thinned grid's bound site (row
-    /// PF4324): none (the chord is held, as many points as it asks) where the mode proves or
-    /// the lattice was not thinned; the pin's `MAX_REFINE` where its sampled arm takes a
-    /// thinned lattice ([`crate::sampled::capped`]), with the site's mark.
+    /// The most points the face's refinement may add, by the refinement cap's bound site
+    /// ([`refine_cap`], rows PF4324, PF4476): none where the mode proves or the
+    /// grid is proved; the pin's `MAX_REFINE` where its sampled arm takes a sampled grid, with
+    /// the site's mark.
     pub(crate) fn refine_cap(&self) -> (Option<usize>, Option<Basis>) {
-        let thinned = self.thinned.is_some();
-        let est = self.mode.fork_bound_when(
-            BoundSite::ThinnedGrid,
-            &mut (),
-            (),
-            |(), ()| Ok::<_, Infallible>(thinned),
-            |(), ()| Ok(None),
-            |(), lic, ()| crate::sampled::capped(lic),
-        );
-        let est = match est {
-            Ok(est) => est,
-            Err(never) => match never {},
-        };
-        let (most, stamp) = est.into_parts();
-        (most, stamp.into_basis())
+        refine_cap(self.mode, self.sampled)
     }
 
     /// [`Grid::side`] at `bend`, or the box's span where that is not finite.
@@ -3961,6 +3980,30 @@ fn bisect(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
 }
 
 mod reach;
+
+/// The refinement cap of a face in a plan under `mode`, by the bound site of
+/// [`Owed::ThinnedGrid`](scx_num::cert::Owed::ThinnedGrid) (rows PF4324, PF4476): none (the
+/// chord is held, as many points as it asks, a face that cannot hold it refused) where the mode
+/// proves or the face is not `sampled`; the pin's [`crate::sampled::MAX_REFINE`] where the Sample arm takes a
+/// sampled face ([`crate::sampled::capped`]), with the site's mark. A sampled face is a NURBS or procedural
+/// face's sampled grid or an analytic face's sampled bound (`curved::sampled_bound`, PF4407):
+/// the pin's `mesher::sag::refine` refines every face so and never refuses one.
+pub(crate) fn refine_cap(mode: Proofs, sampled: bool) -> (Option<usize>, Option<Basis>) {
+    let est = mode.fork_bound_when(
+        BoundSite::ThinnedGrid,
+        &mut (),
+        (),
+        |(), ()| Ok::<_, Infallible>(sampled),
+        |(), ()| Ok(None),
+        |(), lic, ()| crate::sampled::capped(lic),
+    );
+    let est = match est {
+        Ok(est) => est,
+        Err(never) => match never {},
+    };
+    let (most, stamp) = est.into_parts();
+    (most, stamp.into_basis())
+}
 
 #[cfg(test)]
 mod tests {

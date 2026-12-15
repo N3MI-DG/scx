@@ -54,12 +54,18 @@ use crate::{Mesh, PlanStats, TessSpec};
 /// [`crate::MAX_ANGLE_BOUNDARY`] segments, and each face on its curved edges, is named in
 /// [`PlanStats::relaxed_faces`] (the crowded-face decision site,
 /// [`Owed::RelaxedAngle`](scx_num::cert::Owed::RelaxedAngle), its mark in
-/// [`PlanStats::relaxed_basis`]). Under both, a sampled face whose lattice lines were thinned
-/// to the lattice cap (a helical pipe's wall of many turns at a fine chord) is refined by at
-/// most the pin's `MAX_REFINE` points and then drawn as it is, past the chord where it must,
-/// never refused: it is named in [`PlanStats::over_chord`] with the sag measured (the thinned
-/// grid's bound site, [`Owed::ThinnedGrid`](scx_num::cert::Owed::ThinnedGrid), its mark in
-/// [`PlanStats::over_chord_basis`]; the pin's `over_tolerance`, row PF4324). Other edges and planes are
+/// [`PlanStats::relaxed_basis`]), and keeps an analytic curved face's triangle that faces away
+/// from the surface, held by its sag alone as the pin's `mesher::sag::refine` holds every
+/// triangle, where Prove and Defer refine it (a thin round's tube): the face is named in
+/// [`PlanStats::folds_held`] (the display fold's decision site,
+/// [`Owed::SampledDisplayFold`](scx_num::cert::Owed::SampledDisplayFold), its mark in
+/// [`PlanStats::folds_basis`], row PF4501). Under both, a sampled face (a sampled grid, its lattice lines
+/// thinned to the lattice cap or not, or an analytic face read by its sampled bound) is refined
+/// by at most the pin's `MAX_REFINE` points and then drawn as it is, past the chord or folded
+/// where it must, never refused, so no face leaves the display: where its refinement stopped
+/// short it is named in [`PlanStats::over_chord`] with the sag measured (the refinement cap's
+/// bound site, [`Owed::ThinnedGrid`](scx_num::cert::Owed::ThinnedGrid), its mark in
+/// [`PlanStats::over_chord_basis`]; the pin's `over_tolerance`, rows PF4324, PF4476). Other edges and planes are
 /// meshed as under [`Proofs::Prove`] (an analytic curved face's lattice is spaced at the pin's
 /// display size and its sag measured, as [`crate::display_mesh`]'s); no proof that decides the mesh's shape (a
 /// mend, a crossing) is skipped. Such a plan is for drawing only: an export, a mass or a

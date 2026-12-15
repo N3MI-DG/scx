@@ -664,6 +664,9 @@ pub fn intersect_lens(
         // method (both Prove and Sample). perf: a control-net box test per NURBS pair; exact
         // knot and pole comparisons over at most ten maps where the boxes meet (PF4463:
         // replaces a sampled trace of each coincident letter wall).
+        // Only NURBS pairs: the pin's `is_exact_bspline_definition` (PF4496) takes exact
+        // definitions (bound 0), which scx holds as NURBS or analytic surfaces; a procedural
+        // face is a fit (a blend's bound is above 0) and is left out, as the pin leaves it.
         (Surface::Nurbs(x), Surface::Nurbs(y))
             if let Some(o) = overlap::certified(x, ae, y, be) =>
         {
@@ -867,6 +870,8 @@ pub fn section_by_plane(
     )
 }
 
+#[cfg(test)]
+mod exact_net_tests;
 #[cfg(test)]
 mod sampled_tests;
 #[cfg(test)]

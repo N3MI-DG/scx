@@ -123708,6 +123708,102 @@ body's less `8 r^2 (1 - pi/4)` to 1e-9, and the result is Full-check clean and p
   past the chord: sag S (lattice thinned to K, refinement capped)", and `over_chord_owe()` as the
   plan's owed mark, as the pin's `over_tolerance` was shown.
 
+## PF4476 as built (12-15, area-defer-face-1): no face leaves the display under Defer and Sample
+
+- The cases: SolidCraft's sc-calls drop `2026-12-16-defer-holes`, six `display_plan` calls under
+  `Proofs::Defer` that left faces unmeshed where `Proofs::Prove` meshes them (the sliver rim
+  certified and with certify off, the M30x1 fine thread, the taper, issue_851's r = 0.001 round
+  and the joined loft frame), each with its Prove control. On main they left 9 faces out:
+  `Refinement` (a triangle still past its bound after `ROUNDS`) and, on the certify-off rim,
+  two `Folded`.
+- The pin's route: `mesher::sag::refine` refuses no face. It stops at `MAX_REFINE` added points
+  with the mesh as it is (`Cap::Refine`, the face in `over_tolerance`), splits no side inside the
+  face shorter than `tol * 1e-3`, and reads no fold. The display plan (`refine`, `plan_or_fill`)
+  has no fold check at all: a folded triangle is kept as it is and nothing is flipped.
+- Ported: the refinement cap of PF4324 (`Owed::ThinnedGrid`, 227, trigger widened, same proof
+  owed and pin method) now covers every sampled face: every sampled grid, thinned or not
+  (`Grid::refine_cap`), and every analytic face read by its sampled bound (`Rules::with_cap`, from
+  `Grids::refine_cap`, PF4407's `curved::sampled_bound`). Both go through
+  `scx_tess::grid::refine_cap`, one fork of the site. Under the cap, `curved::refine` (a) keeps
+  a failing triangle unsplit when its sides inside the face are all at most `chord * 1e-3`
+  (`curved::inner_sides_short`, `sampled::SHORTEST`, the pin's `shortest`); (b) at a Folded exit
+  (a repeated centroid, an unfold that repeats, sticks or runs out of `UNFOLDS`) keeps the face
+  as it is instead of refusing it; (c) gives a failing triangle the middle of its longest side
+  inside the face, not its centroid (`curved::longest_inner`; boundary and crease segments are
+  never split), as the pin splits a side inside the face (Rivara's longest side). (b) is parity,
+  not a new rule: the pin's display plan has no fold check. (c) is what made the certify-off
+  rim fast: its thinned lattice crosses the rim's rounds in about 1 200 congruent triangles
+  whose long sides (7.6 chords) bend 1.4 chords; a centroid keeps every side, so each failed
+  again every round to the cap (48 016 tris, 1.2 s), where one split of the long side mends
+  it (3 764 tris, 33 ms). A face whose refinement stopped short is named in
+  `PlanStats::over_chord` with its measured sag (caps `[Refine]`). A sampled face that meets the chord inside the cap is not
+  named, as before. Prove sets no cap: every proved plan, and `display_mesh`, is unchanged.
+- The sc-calls runner reads the drop's new `expect.every_face_meshed` (a display plan's
+  `unmeshed` empty, `scx_rig::calls::Answer::unmeshed`). All 12 cases pass. scx-tess
+  `tests/defer_faces.rs` plans five of the bodies under Prove, Defer and Sample, every face drawn.
+  The 851 body is covered by its sc-calls case alone (a minute under Defer before TS1, SD440; 257 ms on it).
+- Census, base vs branch, mesh hash per plan (dev build):
+  - **All 1867 sc-calls bodies of at most 400 faces, at SolidCraft's display tolerance** (chord
+    max(size 1e-3, 1e-3), 20 degrees), each under Prove, Defer and Sample: 5337 of 5601 plans
+    have the same hash, every Prove plan among them. The other 264 (Defer and Sample) gain 3
+    faces each (851's torus f11, 542 216 tris; cdf5537e4074 f0, 1 354; d70d16ad270b f29, 3 433)
+    and move 348 faces already drawn on main: 296 with fewer triangles, 52 with more (at most
+    +224, a9a2bc919fd9 f0; the most saved -1 744, 8edf381cfbbd f0), each still within the chord,
+    the side split (c) refining where the centroid did. The census's plans took 89.6 s on main,
+    76.9 s now.
+  - **The six bodies at their capture chords** (no angle): every face refused on main is drawn.
+    Defer, tris per face then over the chord (`over_chord`, measured sag), and the pin's own
+    body at the same chord:
+
+    | case | faces drawn now | over the chord | pin |
+    |---|---|---|---|
+    | fddda rim, certified | f27 5 774, f29 15 426 (25 868 in all) | none | 422 tris, 8 faces |
+    | c04646 rim, certify off | f27 878, f29 2 028, f31 100 (3 764) | none | 422 tris, 8 faces |
+    | ec224 M30x1 thread | f35 2 172 (2 770) | none | 904 tris, 22 faces (its flanks 140, 129) |
+    | 08993 taper | f6 2 240 (9 956) | none | 90 tris, 11 faces |
+    | de933 joined loft | f3 49 656 (190 514) | f3 0.088 mm, f15 0.564 mm (chord 0.028) | 157 340 tris, 19 faces, none capped |
+    | 022ae issue_851 | f11 211 480 (211 582) | none (capped, measured within) | 82 tris |
+
+    Moved on purpose: de933 f15 (a lofted NURBS wall, the pin's face 6 by area: 6 488 tris,
+    within the chord) met the chord on main uncapped at 81 931 tris (Prove 10 653). It now stops
+    at the pin's `MAX_REFINE`, 43 439 tris, named in `over_chord` at 0.564 mm. Uncapped, the side
+    split meets the chord at 79 117: the sampled reading (its `SEEN` margin, PF4407) asks about
+    twelve times the pin's points on this wall, which the cap cuts short. The cap is the pin's.
+    How sparingly the sampled reading refines is a display-mesh perf gap of its own. 022ae
+    plane f1: 17 to 66 tris, the edge it shares with the torus split apart for the torus's mesh.
+    The side split also moves faces drawn on main in these bodies: 08993 f7 30 690 to 6 064,
+    de933's walls (f16 12 988 to 10 980, f30 27 134 to 22 652, and their mirrors), ec224 f35's
+    606 (centroids, a refusal on main) to 2 172.
+- Costs: instructions:u of `display_plan` alone (the body load subtracted), one P-core,
+  cpu_core and cpu_atom summed. scx in the dev build (opt-level 2); the pin's plan in release,
+  on its own body built by the same SolidCraft test (the thread as M30x1, both ends tipped).
+
+  | case | scx Prove | Defer main | Defer / Sample now | pin `plan` |
+  |---|---|---|---|---|
+  | fddda sliver rim, certified | 0.18G | 47.4G (2 faces out) | 4.65G / 4.65G | 0.057G |
+  | c04646 sliver rim, certify off | 0.17G | 2.60G (3 faces out) | 0.22G / 0.22G | 0.057G |
+  | ec224 M30x1 thread | 0.39G | 0.07G (1 out) | 0.14G / 0.14G | 0.073G |
+  | 08993 taper | 0.17G | 13.3G (1 out) | 0.91G / 0.91G | 0.006G |
+  | de933 joined loft | 2.23G | 9.40G (1 out) | 6.55G / 6.55G | 3.65G |
+  | 022ae issue_851 r = 0.001 | 19.9G | 47.3G (1 out) | 632G / 632G | 0.007G |
+
+  Against the pin: scx's proved plan alone is 3 to 28 times the pin's on these bodies (the
+  rim 0.17G against 0.057G), so the Defer plans' distance from the pin is mostly the plan's
+  own; on top of it the sampled reading refines more densely than the pin's side test (fddda
+  f29 15 426 tris, de933 f15 above). Both are perf rows of their own, not this one's.
+
+  **On TS1 (PF4487 slice 1, rebased on it):** 022ae at its capture chord plans under Defer in
+  257 ms (dev), 26 866 tris, its torus f11 26 813 and drawn, none over the chord: the
+  minute below was the old lattice's, gone with TS1's division-line seeds.
+
+  The slow-downs (before TS1). 022ae is SD440 / PF4487: its torus (tube 1e-3) is seeded with a lattice
+  of 85 735 points, Prove too (219 013 tris, against the pin's 82 for the whole body). Under the
+  sampled read 35k of its 171k triangles face away from the surface normal, so it reaches the
+  cap in round 1. After that, the chords split apart along its edges rebuild the CDT about 16
+  times, and the face is planned about 3.5 times (`Cdt::fan` 59%). The real fix is the torus's
+  lattice seeding. At SolidCraft's display tolerance it plans in 2.7 s (8.1 s to refuse on
+  main). ec224 (0.07G to 0.14G) draws its thread flank, which it refused before.
+
 ## quick-port-3 slice 1 as built (12-15, area-qp3-1): PF2958, PF3494, PF3678
 
 Small pin-route rows (notes/pin-route out-sp2, out-sp3), each against the pin's source.
@@ -127202,7 +127298,7 @@ classification certified for an Off chain, as `leave::leaves` certifies a traced
 | notched L floor, inside chamfer 5 / 8 | TooLarge 2.99 RailLeavesFace | built wrong (Prove too; PF4521) | TooLarge 2.99 |
 | square pyramid apex chamfer 15 | built, V 420.867 | Unrolled Off, Crowded | same (judged fits; build is PF4499) |
 | f5d742 (concave, rail off everywhere) | ConcaveOverflow | Unrolled | same (undecided; PF4500) |
-| 5d1a79 (closed edge) | TooLarge 1.999 RunsIntoMaterial | Unrolled | same (closed edges undecided; PF4475) |
+| 5d1a79 (closed edge) | TooLarge 1.999 RunsIntoMaterial | Unrolled | TooLarge 1.99 at the pin's face point (PF4475: into the material) |
 
 **Measured** (instructions:u, best of 3, one pinned core, release): 162f8c whole replay (load,
 Full check, call) 34.52M before, 37.21M after (+2.69M, the judgement); the pin's op (run less
@@ -127728,3 +127824,346 @@ CI on the first tip failed three tests. Each failure came from the rows' intende
   - The reason is the same in all four: the split route then accepts a short piece cut round the sharp tip. Under the pin's rule the tip piece passes tests 14 and 13 against its own small box. The pin's `validate_split_3d_cusp_edge` checks exactly those, so the pin very likely splits these too, but that was not run on the pin.
   - The diff and findings are kept on side branch `area-check-time-4-trims` for that row.
 - **`scx-step` `a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_sampled_full_check` and `sc_b19::rounds::a_tube_with_a_fitted_edge_across_its_closed_splines_start_full_check_decides`.** Under Sample both tubes still check clean, Solid, with nothing undecided. They now also owe `SampledCurveMinimum`, as PF4439 intends: these are the fitted edges the whole-curve enclosure does not clear (b18: edges 0, 2, 5, 7, 8), and the pin's sampled minimiser reads them. The tests accept that tag. Prove and Defer still owe nothing.
+
+## bool-coincide slice 1 as built (12-06, bool-coincide-1): PF4496 replaced; PF4494, PF4497 not on the pin route
+
+**The pin's route.** The only production use of `bspline_coincide` in the pin's kernel is
+`Surface::base_coincidence_check` (p8; called from `topology_intersector` p1 and face p3):
+`is_exact_bspline_definition` on both sides, then `certify_nurbs_full_coincidence`, which
+answers only `qualifies_as_full_coincidence`.
+
+- PF4494 (the graph-peel verdicts and exact boundary segments of a partial coincidence):
+  `qualifies_as_full_coincidence` needs every overlap cell identical, so the peel never changes
+  the kernel's answer. The boundary segments are read only by `solidcore-ssi`
+  `patches::bspline_coincide::check`, and `solidcore-ssi` is linked into goldens and its
+  corpus runner, not into the kernel. Closed by the coordinator; ledger not-needed (22
+  `bspline_coincide` keys and the 12 `solidcore_ssi::patches::bspline_coincide` keys). Exact
+  bounds for a partial NURBS coincidence in place of the sampled rim trace go beyond the
+  pin's boolean: PF4515 (X).
+- PF4497 (`certify_nurbs_within_tolerance` / `certify_nets_within_tolerance`): no non-test
+  caller anywhere in the pin. Closed; ledger not-needed (17 keys, the proximity certifier's own
+  helpers; `eval_cell_at_uv`, `bern_product_ratios` and `derivative_hull_vectors` are shared
+  with PF4495 and Stage 2 and left to those rows).
+- PF4496 (`is_exact_bspline_definition`): replaced by BC1's arm taking `Surface::Nurbs`
+  pairs only. The pin's guard admits a B-spline net whose definition it is exactly: bound 0
+  (`net_is_fitted` is false only where the procedural definition's bound is 0: an exact round,
+  a corner, a drafted face, a section blend). scx holds those as analytic surfaces
+  (`ExactRound::surface`) or `Surface::Nurbs` (corners, drafts, carried nets). Every scx
+  procedural face is a fit: a blend face's bound is its net's certified bound, above 0 even
+  for a plain round between two planes (1.1e-12), so the pin's guard leaves every one out.
+
+**A first build read blend faces anyway** (`Procedural::exact_net`, which is about where a
+face's points lie, not about its definition). CI hung on `scx-blend` `twisted_sweep::
+twisted_rim_rounds`: past 2250 s against 24.4 s on main (release, capped at 120 s locally:
+timed out). Not a loop: six certificate runs on the rim rounds' fitted nets (rational, 461 to
+725 knots by 6), 6.7 to 28.8 s each, none certified. With the pin's guard (bound 0) no blend
+face qualifies, so the arm was dropped rather than kept dead.
+
+**Census (probe build of main 23a57dac31 logging every pair at `intersect_lens` whose
+certificate gives any answer, full or partial, and every non-exact procedural pair).**
+sc-calls corpus (1824 cases): no certificate of any kind, no blend exact-net pair (non-exact:
+4 revolution-NURBS, 2 sweep-sweep). slowest-29 drop: `6641c187894f` 222 full NURBS pairs
+(BC1), `0c0972048f41` / `7471a3f615e4` none at Stage 1 (Stage 2, PF4493), no partial
+anywhere, 9360 sweep-sweep pairs (fitted, excluded by the pin too). Boolean corpus
+(`booleans_corpus_progress`): none at all. Boolean pin-tests corpus: one full NURBS pair, no
+partial, no blend. No case moves.
+
+**Tests.** scx-ssi `analytic::exact_net_tests::
+a_plain_round_s_blend_face_is_a_fit_the_certificate_does_not_read` holds the premise: should a
+blend face ever carry bound 0, it is an exact definition and the arm must take it. None removed.
+
+- retries: none. slow-downs: none (no code path changed). sampled: none.
+- solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4403 slice 3 as built (12-15, area-sc-defects-4): a rail over a round's G1 seam onto a cone is read on the net's iso line (the pin's `SM_FV_RAIL_X_EDGEUSE`)
+
+- **Case.** SolidCraft's df345a96e22f and f3e81be6ead7: a cylinder on a 45 degree cone frustum with a dovetail bar welded on, the two hyperbolas where the bar's sides meet the cone rounded at 13 (exact nets). The bottom loop (cone circle, the two rounds' bottom edges, the bar's sides) is rounded at radius 2, Mitre. The pin builds [10,22,14] -> [15,33,20], V 54757.619077845 -> 54705.715523786 (f3e81be6ead7: 53629.854556906 -> 53582.681134283), valid. scx refused `Rib`.
+- **Cause.** At each joint of the bottom round's link on a side round with its link on the cone, the rail on the side round leaves it across the round's G1 seam onto the cone 7.7e-3 short of the joint. `leave_read`'s pass for an analytic face across a smooth seam reads the crossing through the support's fence; a NURBS support (the side round's net) has none, so the pass skipped it, `crossing_ball` found no crossing and the insert refused.
+- **Port.** Where the support has no fence and the seam is smooth, the crossing is read on the edge's pcurve when it is an iso line of the net (`iso::iso`, `Gauge::Iso`), as the NURBS-face-across pass already does. This is the pin's rail crossing of the side edge (`SM_FV_RAIL_X_EDGEUSE`).
+- **Result.** Both cases build, the Full check finding nothing, at the pin's volume: 54705.715523785184, 53582.68113428236, solid, 17/39/24. The pin has 15/33/20: it joins the two links on one shared section at those joints (`make_join_topology`), and scx rolls a 7.7e-3 piece on between them (`Seam` ends). Matching it needs the spine run on past a circle's end (`spine_past` is NURBS-only) and a fix to the insert's reuse of a shared Join rib's vertices, which a probe showed refusing `Rib` on a rebuilt body: row PF4540.
+- **Census.** All 99 SolidCraft blend gap cases before and after: only these two change (refused `Rib` -> built).
+- **Test.** `join_round_seam_on_cone`: the body rebuilt from a revolve, a dovetail polyhedron and two exact rounds, at the pin's operand and result volumes to 1e-6, Prove and Sample, 17 faces. On that body the Full check finds nothing but leaves the roll-on pieces' pairs undecided (`SsiRefused` `Unresolved`): a gap, named in the test, not asserted.
+- **Cost** (release, op only, wall; scx on the gate host, the pin on the main box, so the wall times are rough):
+
+| case | before | Prove | Sample | pin |
+|---|---|---|---|---|
+| df345a96e22f | refused `Rib` | 16.1G (400 ms) | 4.2G (102 ms) | 1527-1623 ms |
+| f3e81be6ead7 | refused `Rib` | 16.2G (403 ms) | 4.2G (103 ms) | 1642-1738 ms |
+## PF2845 slice 1 as built (12-15, area-nxn-corner-1): a concave N x N corner with no exact G1 fill takes the pin's fill
+
+**What differed (re-run 12-15 on main d3b2c2013, both modes, the pin 22ba5d37ce on each case).** The census covers 57 concave N x N corners on two walls:
+
+- the cubic wall, bulge 0.2..1.2, `K` 0.3..1.5;
+- the drafted spline wall, draft -0.087..0.087, `K` 0.3, 0.6, 1.0.
+
+Every other edge is rounded 0.5. Results:
+
+- **Under Prove**, scx refused n:0.4:1.5, n:0.6:1.5, d:0:0.6 and d:0:1.0 with `TwistsIncompatible`. The pin builds all four valid.
+- **Under Sample** (SolidCraft's default), every one of the 57 corners refused `SideLeavesTangentPlane`. A net round's certificate is deferred there, so row PF2843's `held` gives no bound and row PF2738's turn of the net's field onto the side on `T` is not taken. The exact fill's first-order solve then fails at the mate.
+- **The six drafted cases at draft +0.05 and +0.087** are refused `TaperRefusal::Folds` by the taper before the blend runs, in both modes. The pin builds them. That is slice 2.
+- **The pin refuses every n:*:0.3 case** (NotSolid, Invalid). scx builds them. They are beyond the pin.
+
+**Pin route.** The pin fills every concave N x N corner with `create_corner_patch_default_with`, which is `corner_blend_4` followed by WR-547's `make_coons_patch_tangent_to_sides`. scx already has both: `concave_nxn::pin_fill` and `tangent_sides::tangent_to_sides`, under `Owed::MixedCorner`. scx used them only where a side leaves its face (`overflow::leaves_past`) or the sizes differ. Otherwise it built its own exact G1 Coons fill.
+
+**Port.** `concave_nxn::corner` builds the corner's shape (sides, pcurves, the side on `T`, the face) in one closure, `shape(all, pin)`. Where the exact fill's own solves refuse, it builds the shape with the pin's fill instead (`exact_unmet`). This applies to `TwistsIncompatible` (twists that no G1 patch takes) and `SideLeavesTangentPlane` (the first-order solve off the side's tangent plane), on a corner that is not chamfered. The pin's fill is already the Sample arm of that site, with the same Owed code and census, and there is no new Owed code.
+
+The switch is not a retry of one method. The exact system has no solution there, and the pin's route is the only one left. A chamfered `K` keeps its kinked fill and its refusal.
+
+Results:
+
+- **Prove:** the four cases build Full-clean. Their volumes are within 1.1e-5 rel of the pin's (d:0:0.6 -3.3e-6, d:0:1.0 -3.6e-6, n:0.6:1.5 4.4e-6, n:0.4:1.5 1.09e-5). The corner seams are within 0.006 deg.
+- **Sample:** all 51 cases outside the taper's six build Full-clean. They stand within 2.0e-5 rel of the pin, the same spread as the Prove bodies, which stay on the exact fill where it solves.
+
+Every case built on main still builds, in both modes, with the same volume under Prove.
+
+Tests (scx-difftest `t_blend_replay`):
+
+- `pf2845_concave_nxn_corners_with_no_exact_fill_take_the_pins_fill` (the four, Prove);
+- `pf2845_under_sample_a_net_rounds_concave_nxn_corner_takes_the_pins_fill` (n:0.8:1.0 and d:-0.05:0.6 under Sample).
+
+Mapping: `solidcore::blend::fillet_corner::p3::FilletCorner::create_corner_patch_default_with -> scx_blend::mixed::concave_nxn::corner (shape(all, true) where exact_unmet; pin_fill + tangent_to_sides)`.
+
+**Costs.** instructions:u for the blend op only (the body built, then the load-only run subtracted), release build, one pinned core. The pin figure is its `blend` on the same bodies (22ba5d37ce). Values in G:
+
+| case | Sample | Prove | pin | Sample/pin | Prove/pin |
+|---|---|---|---|---|---|
+| n:0.4:1.5 | 148.7 | 176.8 | 97.1 | 1.53 | 1.82 |
+| n:0.6:1.5 | 149.1 | 176.9 | 93.5 | 1.59 | 1.89 |
+| d:0:0.6 | 11.1 | 41.2 | 11.1 | 1.00 | 3.70 |
+| d:0:1.0 | 130.9 | 149.5 | 47.1 | 2.78 | 3.17 |
+| n:0.8:1.0 | 130.6 | 152.8 | 86.8 | 1.50 | 1.76 |
+| d:-0.05:0.6 | 41.7 | 226.4 | 14.9 | 2.79 | 15.2 |
+
+Main refused the first four in both modes and the last two under Sample, so there is no main figure on them. Under Prove, main on the last two took the same route at the same cost (the exact fill solves there). On the four, Prove first runs the exact fill to its refusal and then the pin's fill. That attempt is in the Prove figure. Above twice the pin under Sample: d:0:1.0 and d:-0.05:0.6. Under Prove, everything but the cubic wall is above twice the pin, and d:-0.05:0.6 is 15x. This blend's cost is not traced here; it is a slow-down row for the coordinator.
+## PF4475 as built (12-15, area-refuse-kind-3)
+
+SolidCraft drop `blend_with-5d1a795292b9`: round r 4.378 of a closed rim (edge 322, r 22 at
+`z = 4`), the top outer rim of a 2 mm boss (wall face 199, `z` 2..4) standing on a pocket's
+floor, its foot a concave rim, in a plate whose bottom is at `z = 0`. The pin
+refuses `TooLarge { size: 1.999, why: RunsIntoMaterial }` at the boss's foot, the point
+`(167.99, 237.66, 2.0)`. Traced on the pin (gdb, the pin's own STEP read): the class is
+`RoundIntoMaterial` (`choose_cliff_overflow`, p3.rs 3619), from `rails_fit_their_faces_with_
+crossings_with_ops`'s `!on_face` arm, where `inside_material` finds the face edge nearest the
+rail's point at the edge's middle concave. `mixed_end_runs_with_ops` runs at the vertex but
+pushes no run: the mixed end run named in the row's brief is not the route. The fit is
+`note_fit_on_its_faces` (the wall's height less the margin). scx reached the judgement
+because its analytic closed-rim roll takes no circle off the rim's axis (the part's other
+holes: `RollWhy::NotLine`), and the crease trim's region then ran past the plate's bottom
+(`Blocked { face: 6 }`).
+
+Built: `off_judge` reads closed edges where each rail is wholly on or wholly off its face
+(partly on: undecided, as before), and for a convex, non-chord round whose rail is nowhere on its
+face, open or closed edge, takes the face edge nearest the foot at the station nearest the
+edge's middle (`nearest_edge`, sampled chords, as the crossing reading): concave there is
+`Judged::IntoMaterial`, answered `InsertError::IntoMaterial` before the overflow's other classes
+(the pin's order), which `blend_turned` names `TooLarge` by `faces_fit`. Same decision site
+`OffChainOverflowJudged`; its Owed doc names the new reading.
+
+| case | pin | before | after (Sample; Prove unchanged) |
+|---|---|---|---|
+| 5d1a79 | TooLarge 1.999 RunsIntoMaterial, (167.99, 237.66, 2.0) | Unrolled Off, Blocked | TooLarge 1.99, face 199 at (167.99, 237.66, 2.0) |
+| boss r 22 x 2 in a pocket, off-axis hole, r 4.378 (test) | (the drop's shape) | Unrolled Blocked | TooLarge 1.99 at the foot |
+| same, no off-axis hole | (not run) | built (analytic roll, docs/12 cliff rule) | same: the judgement is not reached |
+
+The size differs in the margin only: scx's fit margin is the body's zone, 1000 x 1e-5; the
+pin's is its edge tolerance, 1000 x 1e-6 on the STEP read.
+
+- sampled: `off_judge` (the new closed-edge and into-material readings), at
+  `OffChainOverflowJudged` (246); Owed doc updated.
+- retries: none. slow-downs: none (one extra edge reading per rail nowhere on its face, on an
+  Off chain whose roll is not built, under Sample). solidcore bugs: none. pin-shape: none.
+- forgone: a run off between the ends judged into the material at its leave point (the pin's
+  `inside_material` at `d_leave`); a closed edge's partial runs; the pin's `wraps` class.
+- Ledger: `rails_fit_their_faces_with_crossings_with_ops` and `inside_material` notes.
+- Test: `scx-blend` `overflow_no_room::a_boss_rim_round_taller_than_the_boss_is_too_large_under_sample`.
+- Ruled (12-15): Sample refuses `RoundIntoMaterial` only where the analytic roll is not built;
+  the roll's build stays (docs/12 `cliff-overflow-round-into-wall-refused` is an scx fix, not
+  reverted). That the boss's answer turns on a hole off its axis (the roll's `NotLine`) is row
+  PF4541 (tier X: the pin refuses too).
+## PF4519 and PF4514 as built (12-15, wedge-prove-1): a section crossing a crossing stretch at its touch arrives along the touch's null direction
+
+**The case.** PF3594's wedge: the rod moved `3e-6` down along `y` under the thread seamed at
+its start rim's top (`rod_into_thread`, `SEAMS[2]`). There are three operations in each of four
+frames. Under Sample all 12 built, but in plain, far and rotfar the Full check reported
+`TrimShape Sharp` (`2.5e-5`) at the deep branch's start beside the touch, with `CurveShape
+Radius` on edges 14 and 15 (PF4519). Under Prove those 9 were refused `SsiPair Uncertified`
+(PF4514).
+
+**Cause.** Since TR1 (PF3986) the rim stretch is `Crossing`, and the sections are marched by
+`rim_curves::rim_stretch` with the stretch as `Along`. A section that lands on the stretch at
+the point where the surfaces touch ends there with `March::along_end`. PF3008's rule then made
+its tangent the stretch's own, oriented the way the walk arrives, on the reasoning that the
+section arrives along the stretch. On a crossing stretch it does not: the section crosses it.
+In the plain frame the walk arrived along `(0, -0.03, 1.0)` and the stretch's tangent is
+`(0, 1, 0)`. The last Hermite span therefore left the touch along the surfaces' normal: its first
+control leg went `1.7e-5` up in `y` and the curve then came back. That is the `2.5e-5` sharp
+trim, and its pcurve's first leg had zero length. The refit (`refit_keeping`) of the deep
+branch could not solve that end onto the walls. Under Sample, WS1 kept the branch as traced;
+under Prove it was refused.
+
+**Fix.** `AlongNode::along` is now an `Arrival`: `Along(tau)` on a stretch whose walls do not
+cross (PF3008's rule, unchanged), or `Across` on a crossing stretch (`Along::strip` set). There
+the section arrives along the touch's null direction nearest the walk's approach `d`, the same
+reading `touch_vert` makes at a touch end. Where the touch has no null directions it arrives
+along `d`. In the plain frame the null directions are the stretch's `(0, ±1, 0)` and
+`±(0, 0.513, 0.858)`, and the walk takes `(0, 0.513, 0.858)`. With that end, the deep branch
+refits, and its sampled record owes `Owed::TangentContact` (a `pending` class).
+
+**Pin.** The closest pin analogue is `end_on_previous_tangent` (`surface_intersector::p4`): a
+trace that runs onto a singular point ends there on the tangent of its last point before the
+junction. scx takes the touch's null direction instead, which is the branch's own limit
+tangent through the tangency; the approach is only used where the touch has none. The pin's rule
+was tried in its place: arriving along the approach also removes the hook under Sample (all
+12 build, Full clean), but under Prove the 9 cases in plain, far and rotfar are still refused
+`SsiPair { Procedural, Cylinder, Uncertified }` at the touch. The refit cannot solve the deep
+branch's end there, because the approach is about 32 degrees off the branch's limit tangent
+in plain. So the null direction is kept, and it is recorded as pin-shape on the ledger row.
+
+**Results.** All 12 build under Sample and under Prove, at the moved rod's volume and within
+`2e-6` of the pin's. They are Full clean in every frame and mode except the turned frame under
+Prove. Under Prove the records are the pending classes `BoundaryCurve`, `RimStripWidth`,
+`NurbsEdgeFoot`, `TangentContact` and `NetGap`. No decision class is recorded: WS1's kept-as-traced
+arm (`decided`) is not taken. Rod minus thread still has one contract finding (`UvGap`, a
+pcurve joint past `JOINT_UV`) in every frame and mode, as before this change. The tests
+therefore ask the Full check and not the contract.
+
+**Open.** The turned frame under Prove is traced by the general survey (its pair reads no rim
+stretch). Its sections still carry `TrimShape Sharp` (`3.4e-5` / `3.8e-5`) and `CurveShape
+Radius` on edges 14 and 15, with an `Owed::ScxRetry` record from the imprint's late splice. The
+output is the same as at TR1's first parent. PF4543.
+
+**Tests** (`scx-make/tests/rod_into_thread.rs`): all 12 under Prove and under Sample (build,
+volume against the analytic volume and within `2e-6` of the pin's), with a Full-clean check in
+every frame except the turned frame under Prove. `turned_builds_under` takes `Checks`: none,
+Full, or the contract and Full.
+
+**Census** (base `b83205c5a0` against the tip, release builds). The pin's Boolean tests
+(`pin_tests_booleans_progress`, 1327 calls, the count file blessed at each end) are identical
+under `SCX_DIFFTEST_PROOFS=sample` and `=prove`: Sample has 1321 built, 2 input, 1 refused and 3
+unsupported; Prove has 1324 built, 2 input and 1 refused. The sc-calls (`t_sc_calls`, all 16 shards,
+each case at its recorded proofs) pass at both ends. That gives 0 built to not built, and 0
+outcome changes.
+
+**Costs** (instructions:u, best of 3, one pinned core: the operation alone, the operands' build
+subtracted; release; S = Sample, P = Prove). The pin's figures are PF3594's (its operation is
+unchanged):
+
+| frame | op | S | P | pin |
+|---|---|---|---|---|
+| plain | u / rt / tr | 4.25G / 3.21G / 4.25G | 10.13G / 8.94G / 10.14G | 2.33G / 2.32G / 2.36G |
+| rot | u / rt / tr | 3.23G / 2.32G / 3.23G | 7.23G / 6.23G / 6.95G | 2.35G / 2.10G / 1.92G |
+| far | u / rt / tr | 10.09G / 6.94G / 10.10G | 16.21G / 12.85G / 16.22G | 2.20G / 2.22G / 2.61G |
+| rotfar | u / rt / tr | 5.49G / 4.50G / 5.50G | 18.01G / 16.81G / 18.01G | 2.70G / 2.48G / 2.75G |
+
+Before this change, Prove was refused in plain, far and rotfar. The change adds one null-direction
+reading for each section that arrives at a crossing stretch's touch (two per operation here).
+Sample is within 2x of the pin in plain and rot. Far is still SD13's repeated arc proof (PF3594).
+
+- sampled: no new site. The new Prove builds record only pending classes (`BoundaryCurve` 106,
+  `RimStripWidth` 192, `NurbsEdgeFoot` 7, `TangentContact` 45 from the refit's samples, `NetGap`
+  186), which Prove runs softened (ruling 12-12).
+- retries: none. slow-downs: none beyond the reading above.
+- solidcore bugs: none.
+- pin-shape: the arrival tangent at a crossing stretch's touch is the touch's null direction
+  nearest the approach. The pin's `end_on_previous_tangent` keeps the trace's tangent before the
+  junction. With the pin's rule, Sample stays Full clean, but Prove refuses 9 of 12 (plain, far
+  and rotfar, each of u/rt/tr) `Uncertified` at the touch (ledger row).
+- forgone: the turned frame under Prove (general survey, `Sharp` `3.4e-5`; PF4543) and the
+  rod-minus-thread `UvGap` contract finding (every frame and mode, before and after; PF4544).
+
+## PF4501 as built (12-15, area-tess-sag-1): a thin round's folds held by their sag under Sample, as the pin's
+
+The pin's `mesher::sag::refine` holds every triangle by its sag alone (`|(p - c) . n| <= tol`).
+It reads no fold. scx's sampled analytic face (`curved::sampled_bound`) failed any triangle
+facing away from the surface. On SolidCraft's `issue_851` round (tube 0.001 on a ring of 21,
+sc-calls body `022aedaea180`, face 11) the triangles across the tube face away however finely
+they are cut, so the face was refined to the refinement cap (PF4476) and drawn in 40 254.
+
+- Under `Proofs::Sample` only, the display fold's decision site
+  (`Owed::SampledDisplayFold`, code 250, class decision, pin method
+  `solidcore_tess::mesher::sag::refine`; its fork is `grid::Grids::folds`, and its sampled arm
+  is `sampled::holds_folds`) lets `sampled_bound` hold such a triangle by its sag. The triangle
+  is marked as not leaning, so it is not unfolded, as a grid fold under its floor already was.
+  A face that kept one is named in `PlanStats::folds_held`, and the site's mark is in
+  `PlanStats::folds_basis` (`folds_owe`).
+- `Proofs::Defer` decides as Prove: the facing check stays (ruling 12-15).
+- Display census over the SolidCraft call bodies (1864 bodies, Prove/Defer/Sample, against main
+  after PF4476): one plan changes, 851 under Sample. Its face 11 goes from 40 254 triangles (the
+  refinement cap reached) to 254. No face is lost, nothing newly fails, and Prove and Defer are
+  unchanged everywhere.
+- Costs: instructions:u of `display_plan` alone (body load subtracted), on one core. scx is the
+  dev build; the pin's `plan` is release, on its own body built by the same SolidCraft test.
+
+  | body | Prove | Defer | Sample main -> branch | pin `plan` |
+  |---|---|---|---|---|
+  | 022ae `issue_851`, capture chord 0.673 | 19.9G | 1.27G | 1.27G -> 0.014G | 0.007G (82 tris) |
+  | 022ae, display chord | 44.1G | 1.74G | 1.74G -> 0.012G | |
+  | c04646 sliver rim, capture chord | 0.17G | 0.22G | 0.22G -> 0.22G | |
+  | cd9a offset-round cut, display chord | 0.009G | 0.035G | 0.035G -> 0.035G | 0.084G (1824 tris) |
+
+  The pin draws 851's round in 125 triangles at the display chord; scx draws it in 254.
+- Test: scx-tess `defer_folds.rs`.
+- sampled: Owed::SampledDisplayFold (decision, Sample only). pin-shape: none.
+
+## PF4511 (sphere corners) investigated, reverted, moved to tier L (12-15, area-tess-sag-1)
+
+SolidCraft's offset-round cut (body `cd9a2745fa0f`) draws each corner ball in 92 triangles under
+Defer and Sample; the pin draws 120 (1824 in all, scx 1600). Both meet the chord. The cause is
+in the body's frame, not in the mesher. The pin's vertex offset
+(`BSplineSurface::create_sphere_from_arcs`) revolves an arc about the axis through the centre
+and one corner of the patch, so the pole sits on that corner and the patch is a uv box with a
+degenerate pole side. The pin's `grid::quad` grids it 7 x 7. The pin's blend corners are a
+`BallPatch` of the same layout. Neither has an edge at the pole: pin cd9a has 60 edges and 32
+vertices, the same as scx. scx's `scx_blend::corner::sphere_on` puts the poles a quarter turn
+off the patch, so the octant is three-sided and goes to the division grid.
+
+The pin's frame was tried in `sphere_on` (the pole on the first foot, the face closed at the
+pole by a collapsed edge, `CornerFace::pole`). cd9a then planned to exactly the pin's 1824. The
+sc-calls answers kept every verdict, volume and Full check; two blend answers gained pole edges.
+But the scx-blend and scx-offset tests failed 23 times:
+- 13 topology counts against the pin's: the pin has no pole edge. These were `pin_move_pm1_3a`
+  x2, `quadric_ball` x7, `sc_kernel_rounds` box and L-block, `sc_defects`, and `edge_turns`.
+- `remove_nurbs`: one face removed where 20 were.
+- `Rib` refusals on four-foot apex balls (`crowded_ball`, `pf1297_pin_built_corners`).
+- `Pcurve(NoClosedForm Circle/Sphere)` on `law_turn`'s three variable laws.
+- `Refused(Collapsed)` when the rounded body is rounded or offset again (`sc::b5::rounds`, and
+  scx-offset `offset_round` ell prism rounded by one then two).
+
+Reverted. The pin's route is a corner parameterisation with a degenerate side and no edge, which
+scx's loops cannot hold today. A mesher-side rotated chart would be an own design for a count
+gap where both meshes meet the chord. Under Prove cd9a plans to 696 triangles, holding the
+chord on every face (worst proved bound 0.0148 against 0.06): Prove refines only until its
+enclosure proves the chord and angle, with no display-size lattice.
+## PF4532 as built (12-15, area-sc-shell-3 slice 1): a meeting pair is named only where the room shows a cavity
+
+The pin's `meeting_planar_insets` finds the planar pairs whose insets meet on one plane and then asks
+`shell_wall_room` on the same faces and wall; `MeetingInsets::refuse` names `WallsMeetAcross` only when that
+witness shows a cavity (#18239). scx's `meeting.rs` (PF4420) named the pair without the witness.
+
+**Port.** `scx_offset::meeting::meeting_insets` now runs the pair search (`narrowest_pair`, unchanged) and, once
+a pair is found, `room::wall_room(body, open, wall)`; it names the pair only on `WallRoom::Room`. `NotShown`,
+`NoWalls` or a body the room test does not read keep the shell's own refusal, as the pin leaves such an inset
+to the offset. Stops and running out pass through. `shell` reads it as before: only after an inward shell is
+refused otherwise, and never after `WallTooThin`.
+
+**Partial.** The pin's #22783 exemption (both faces in branches its empty-cell certificate removed) is not
+ported: scx has no such set where it reads the search (after a refusal; it keeps a met protrusion solid, PF855).
+
+**Census** (sc-calls offsets corpus, 338 cases, and the 32 offset gap cases replayable from their bodies,
+outcome and refusal name, main b83205c5a0 vs branch): no case changed. The six SolidCraft shells named
+`WallsMeetAcross` at the pin's kind (21bd, 571d, 77f5, 9ad6, aab5, f5d2) keep it (the room search finds their
+cavity, as the pin's); corpus `shell-62b926a6a982` keeps `WallsMeetAcross` (recorded `WallsTouch/Touch` at
+capture; no pin answer). No difftest offset case names the pair.
+
+**Tests** (`scx-offset meeting::tests`): `a_ribs_meeting_sides_are_named_where_the_block_keeps_a_cavity`
+(the ribbed block at 0.5, open or closed: named, 0.5) and `a_slab_twice_the_wall_thick_has_a_pair_and_no_cavity`
+(a slab 1 thick: the pair search finds the 0.5 pair, no cavity, not named). The pin has no unit test of
+`meeting_planar_insets` to port.
+
+**Cost** (instructions:u, whole `sc_calls --only <case>` run, dev profile, one core, main box; refusals only):
+21bd 41.5M -> 45.7M; 571d 478.0M -> 492.2M; 77f5 372.1M -> 386.2M; 9ad6 368.7M -> 382.9M; aab5 368.8M -> 382.9M;
+f5d2 478.0M -> 492.2M; 62b9 52.5M -> 67.0M. The added 4-15M is the room search, run once a pair is found on an
+already refused shell. The pin's figures are not available: the pin cannot read these scx-record bodies.
+sampled: none (the room search is the pin's sampled search; a refusal name claims no proof). retries: none.
+slow-downs: the room search on refusals with a meeting pair (above). solidcore bugs: none. pin-shape: none.
+forgone: none.
