@@ -1090,6 +1090,63 @@ fn rig_26766_cabin_node_run_vertices_take_their_end_gap_under_defer_only() {
     assert!(stated.iter().all(|&a| 0.0 < a && a < 1e-3), "{stated:?}");
 }
 
+/// PF4452: the cabin block's rear rounds open with their canal (the pin record's exact round
+/// with its leader, proved on the net), so the shell offsets them to the moved canal, exactly,
+/// as the pin's `create_offset_surface` does, rather than a fitted net 4.75e-6 off the exact
+/// offset. That fit moved the section where it grazes the R217 cylinder by about 5e-3 off the
+/// junction node (PF3905 slice 4); on the moved canal the section passes through it, and every
+/// wall builds under Sample at the pin's volume (the pin's own, measured on its probe: 3 mm
+/// 14,816,635.976 mm^3, 5 mm 24,621,617.541, 8 mm 39,220,340.776).
+#[test]
+fn rig_26766_cabin_rounds_offset_to_their_moved_canal_and_build_under_sample() {
+    use scx_brep::op::Proofs;
+    let pin = [
+        (3, 14_816_635.976_298_459),
+        (5, 24_621_617.540_703_505),
+        (8, 39_220_340.776_296_064),
+    ];
+    for (wall, want) in pin {
+        let path = crate::pin_cases::kernel_cases().join(format!(
+            "shell/26766-shell-cabin-block-with-two-rear-rounds-{wall}-mm-wall.json"
+        ));
+        let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let recs = records(path.parent().unwrap(), &case);
+        let doc = Document::default();
+        let block = case["calls"][0]["inputs"][0].as_str().unwrap();
+        let opened =
+            scx_rig::record::open(&tree(&recs[block]).unwrap(), &mut PlainCx::new().cx(&doc))
+                .unwrap_or_else(|l| panic!("{block} opens: {}", l.why()));
+        // the two rounds carry their proved canal
+        let canals = opened
+            .body
+            .faces()
+            .filter(
+                |f| matches!(f.surface(), scx_surface::Surface::Nurbs(n) if n.canal().is_some()),
+            )
+            .count();
+        assert_eq!(canals, 2, "{wall} mm");
+        let params = tree(&case["calls"][2]["params"]).unwrap();
+        let settings = Settings::new()
+            .with_budget(BUDGET)
+            .with_proofs(Proofs::Sample);
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ins = [Operand::opened(&opened.body, &opened.index)];
+        let made =
+            guarded(|| scx_rig::ops::run_all("shell", &params, &ins, &mut cx).map(|r| r.bodies))
+                .unwrap_or_else(|l| panic!("{wall} mm builds under Sample: {}", land_text(&l)));
+        let [body] = made.as_slice() else {
+            panic!("{wall} mm: one body, got {}", made.len());
+        };
+        let got = scx_volume(body).unwrap();
+        assert!(
+            rel(got, want) < 1e-6,
+            "{wall} mm: {got} against the pin's {want}"
+        );
+    }
+}
+
 /// SD47: 1207's round of the bar's top edge after the boss arc round (recorded `b17`). Its
 /// band and corner cuts leave 2,348 asks of the boss cylinder (F0) against the round (F9),
 /// most over parts of the faces far apart; each ask paid the intersector's setup, and the
