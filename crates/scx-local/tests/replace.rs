@@ -435,6 +435,65 @@ fn a_nurbs_side_is_extended_to_meet_a_raised_top() {
     );
 }
 
+/// Row PF3905 (26766's cabin block, the R40 round's E33): [`block_with_a_nurbs_side`] with a
+/// collapsed edge on the NURBS side at its corner `(10, 10, 10)`, used after the use that
+/// arrives there, as a record keeps a trim edge shorter than the resolution. The side's net
+/// is flat and collapses nowhere: the edge is a pole of no surface.
+fn block_with_a_collapsed_trim_edge() -> (scx_make::Made<scx_make::BlockFaces>, Brep) {
+    let (m, b) = block_with_a_nurbs_side();
+    let side = m.faces.sides[1];
+    let corner = Point3::new(10.0, 10.0, 10.0);
+    let face = b.face(side).unwrap();
+    let s = face.surface().clone();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let uv = s
+        .invert(corner, None, None, &mut budget, &stop)
+        .unwrap()
+        .foot()
+        .at;
+    let at = face
+        .uses()
+        .position(|u| u.end().point().distance(corner) <= 1e-12)
+        .unwrap();
+    let top = face.uses().nth(at).unwrap().end().id();
+    let doc = Document::default();
+    let mut d = b.edit();
+    let trim = d
+        .add_edge(scx_brep::EdgeGeom::new(EdgeShape::Collapsed, [top, top]))
+        .unwrap();
+    d.edit_face(side, |rec| {
+        rec.loops.first_mut().unwrap().uses.insert(
+            at + 1,
+            scx_brep::EdgeUse::new(trim, Sense::Forward, scx_brep::UseGeom::Point(uv)),
+        );
+    })
+    .unwrap();
+    (m, d.finish(&doc).map_err(|u| u.cause).unwrap().0)
+}
+
+/// Row PF3905: a collapsed edge that is a pole of none of its faces' surfaces (a trim edge
+/// shorter than the resolution) goes when its vertex moves, and the vertex is met as any
+/// other: the top lowered to `z = 7` or raised to `z = 13` gives the block of that height, with
+/// the edge gone. It used to be refused `Collapsed`, the edge taken for a pole that the new
+/// surfaces leave.
+#[test]
+fn a_collapsed_trim_edge_that_is_no_pole_goes_with_its_moved_vertex() {
+    let (m, b) = block_with_a_collapsed_trim_edge();
+    let collapsed = |b: &Brep| {
+        b.edges()
+            .filter(|e| matches!(e.geometry().shape, EdgeShape::Collapsed))
+            .count()
+    };
+    assert_eq!(collapsed(&b), 1);
+    for h in [7.0, 13.0] {
+        let done = replace(&b, &[(m.faces.top, plane(h, 1.0))]).unwrap();
+        close(vol(&done.body), 100.0 * h);
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(collapsed(&done.body), 0);
+        assert_eq!(done.body.edges().len(), 12);
+    }
+}
+
 #[test]
 fn a_kept_nurbs_side_is_continued_by_its_reach_and_the_move() {
     // Row PT80c, the pin's local_extension_reach: the top raised by h = 3 meets the side's
