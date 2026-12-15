@@ -128975,3 +128975,48 @@ profile with debug assertions on, which over-counts scx; the pin is release):
 The refused R2 0.05 costs less than on main. It now refuses at edge 30's flipped ends instead of edge 26's section.
 Sampled: none. Retries: none. Slow-downs: none measured (`moved_arc` runs only where both
 faces' quadric images fail on an arc edge: one arc proof and nine samples).
+
+## check-memo port slice 1 as built (12-15, area-check-memo-1, PF4571): surface health kept in the caller's scratch
+
+The pin's `geom::check_memo` keeps a kernel-wide set of clean content digests (`geom::content`, a
+Mersenne-61 polynomial) and skips `face_shape`/`surface_assert_valid` for a face whose digest is in it.
+scx keeps no hidden state: the check keeps each surface's health answer in the caller's
+`scx_brep::op::Scratch` (`memo_under`, under the check's `Proofs`).
+
+**Port.** `scx_check::health::run` takes the scratch. The key is the surface's record bytes
+(`scx_record::Record::put`, plus a procedural surface's net and bound and the net its definition's test
+reads), folded by `scx_brep::op::bits_key` (moved out of `scx-mass`, which now uses it too), and the
+full bytes are compared on a hit, so a key collision cannot pass a surface it has not tested. The kept
+value is the answer (flaws and the `Owed::SurfaceHealth` basis), not a clean bit, so a sampled answer stays
+owed and replays on a hit; a hit charges the recorded work, so a warm check spends the same budget and stops
+at the same limits as a cold one. Only tests that run on a net are kept (NURBS, blend, offset, in-volume):
+a revolution's, extrusion's, sweep's or drafted wall's test costs less than writing its key. The
+`check`/`check_edit` docs say a caller keeps one scratch across features (`Scratch::end_pass` per rebuild);
+the SolidCraft side is in the swap-time notes.
+
+**Mapping.** `check_memo::face_clean` -> `scx_check::health::run` (partial: faces' surfaces only, no
+edge or vertex neighbourhoods yet); `begin`/`end` -> `Scratch::memo_under`/`Miss::keep` (partial);
+`salt` partial (surface health reads no kernel input; later slices key scope, resolution, proofs);
+`surface_id` -> `health::bits` (replaced); `geom::content` digests -> record bytes + `bits_key`
+(replaced).
+
+**Costs** (instructions:u, op only, best of 3, Sample/Defer/Prove; main a45be5c139 vs branch):
+
+| case | cold main -> branch | same body checked again in the same scratch, main -> branch | pin cold / warm |
+|---|---|---|---|
+| check_edit-c6260bffe48c (20 blend faces, health 686M) | 4233/14575/21289 -> 4273/14615/21321 (keys +38M) | 4016/14361/17699 -> 3366/13722/17049 (-650M) | 8155 / 7426 |
+| check_edit-000e52442b89 (48 sweeps) | 726/45829/45988 -> 727/45829/45988 | unchanged | 6061 / 6089 |
+| check_edit-4fef258863d9 (no tested surface) | unchanged | unchanged | 8591 / 3296 |
+
+The key writing (38M on c6260, 5.5% of its health test) is the only cold cost; before sweeps were left out
+it also cost 000e 37M for no gain. The base-then-edit warm path gains little on c6260 (2 of 20 surfaces
+shared, -50M): its edited faces are new surfaces. The pin's large warm gain on 4fef comes from edge and
+vertex neighbourhoods, which are the next slice.
+
+**Tests.** `surface_health`: `a_warm_check_gives_the_cold_answer` (every proofs mode and scope, memo vs
+fresh scratch equal), `the_folded_surface_s_flaws_and_owed_basis_replay`,
+`a_warm_check_stops_where_the_cold_one_stops`, `a_rebuilt_twin_hits_and_a_moved_point_misses`;
+`health::tests::a_procedural_key_follows_its_definition`.
+
+sampled: none new (`Owed::SurfaceHealth` replays). retries: none. slow-downs: key writing per kept surface
+(38M on c6260 cold). pin-shape: none. forgone: none. solidcore bugs: none.
