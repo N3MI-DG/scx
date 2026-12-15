@@ -250,6 +250,63 @@ fn a_boss_round_touching_the_pocket_floor_round_builds_on_every_side() {
     }
 }
 
+/// Row `PF4355` (pin #31415's 24200 case, `fillets_bt`): the boss round's band overlapping the
+/// floor round's by more than a vertex's reach but less than the pin's solver tolerance (4e-5
+/// at the default zone). The two rails cross twice, 0.039 apart about the touch, and lie up to
+/// the overlap apart between. The pin's `curve_contacts` reads the run as one stretch, which
+/// its stitch makes one edge; here each rail is split at both crossings and the two pieces
+/// between are one edge: the floor's one loop passes through both crossings, no face of the
+/// three runs through another, and each crossing owes the meeting it is not proved.
+#[test]
+fn a_boss_round_overlapping_the_floor_round_by_under_the_pins_tolerance_shares_one_edge() {
+    let r = 1.0;
+    for d in [-3e-5, -2.5e-5, -3.5e-5] {
+        for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            for seam in [PI, 0.6131] {
+                let case = format!("d {d:e} side ({dx}, {dy}) seam {seam}");
+                let b = pocket_with_boss(dx, dy, 2.0 * r + d, r, seam);
+                let touch = Point3::new(dx * (20.0 - r), dy * (20.0 - r), 3.0);
+                // the two crossings, each a vertex of the floor and both rounds, no other
+                // vertex near the touch
+                let near: Vec<Point3> = b
+                    .vertices()
+                    .map(scx_brep::Vertex::point)
+                    .filter(|p| (*p - touch).length() < 0.1)
+                    .collect();
+                assert_eq!(near.len(), 2, "{case}: {near:?}");
+                let at = faces_at(&b, touch, 0.1);
+                assert_eq!(at.len(), 3, "{case}: {at:?}");
+                assert!(at.iter().all(|f| f.1 == 1), "{case}: {at:?}");
+                assert!(loops_apart(&b), "{case}");
+                // the two crossings are one edge apart, shared by the two rounds
+                let shared = b
+                    .edges()
+                    .filter(|e| {
+                        let ends = e.ends().map(|v| b.vertex(v).unwrap().point());
+                        ends.iter().all(|p| near.contains(p))
+                    })
+                    .count();
+                assert_eq!(shared, 1, "{case}");
+                let owes: Vec<_> = owed(&b)
+                    .into_iter()
+                    .filter(|o| o.0 != Owed::RailBand)
+                    .collect();
+                assert!(
+                    owes.len() == 2
+                        && owes.iter().all(|o| o.0 == Owed::RailMeetings
+                            && o.1
+                                .is_some_and(|p| near.iter().any(|q| (*q - p).length() < 1e-9))),
+                    "{case}: {owes:?}"
+                );
+                let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+                assert!(report.list.is_empty(), "{case}: {report:?}");
+                let (v, e) = (vol(&b), expected(r));
+                assert!((v - e).abs() / e < 1e-9, "{case}: {v} vs {e}");
+            }
+        }
+    }
+}
+
 /// A plate's 40 x 40 pocket with a boss whose side towards the wall at x = 20 is an arc of
 /// radius 500, its crest at x = 18 and its ends at y = `-half` and `half`. The wall's foot and
 /// the arc's are each rounded 1, so the two rails touch at (19, 0, 3) and lie within a
