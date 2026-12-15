@@ -22,7 +22,8 @@
 //! - test 12: a local least of the speed inside the curve below the tolerance
 //!   ([`ShapeTest::Speed`]): a ten-thousandth of the control box's diagonal over the
 //!   parameter length (the pin's `bounded_scale`);
-//! - test 14: the radius of curvature below that tolerance ([`ShapeTest::Radius`]);
+//! - test 14: the radius of curvature below the same box over at most one parameter unit (the
+//!   pin's `bounded_radius_tol`, row PF4510: a radius is a length) ([`ShapeTest::Radius`]);
 //! - test 15: the `degree + 1` control points of a span all within a tenth of the default zone
 //!   of the first ([`ShapeTest::InnerPoles`], the pin's `HasInternalPole`).
 //!
@@ -111,6 +112,15 @@ const ENCLOSED_PIECES: usize = 8;
 /// pin's `bounded_scale` tolerance is the control box's diagonal over the parameter length over
 /// this.
 pub const BOUNDED_SCALE_PARTS: f64 = 10_000.0;
+
+/// Test 14's radius tolerance for a curve whose control box has diagonal `size` over a
+/// parameter length `len`: the box over at most one parameter unit, over
+/// [`BOUNDED_SCALE_PARTS`] (the pin's `bounded_radius_tol`, row PF4510). A radius is a length,
+/// so a parameter length below 1 does not raise it as it raises test 12's speed tolerance.
+#[must_use]
+pub(crate) fn bounded_radius_tol(size: f64, len: f64) -> f64 {
+    (size / len.max(1.0)) / BOUNDED_SCALE_PARTS
+}
 
 /// Cosine of the pin's `SM_CONTINUITY_ANGLE` (one degree), as `AssertValid` writes it.
 pub const COSINE_TOL: f64 = 0.999_847_695_156_391_3;
@@ -385,6 +395,10 @@ impl ShapeCheck {
             // Tests 12 and 14, run by run.
             let size = box_diagonal(c, lo, hi);
             let tol = (size / domain.length()) / BOUNDED_SCALE_PARTS;
+            // Row PF4510: a radius is a length, so test 14's tolerance is the box over at most
+            // one parameter unit (the pin's `bounded_radius_tol`): a short parameter span raises
+            // the speed's tolerance, not the radius's.
+            let radius_tol = bounded_radius_tol(size, domain.length());
             let edge = EFF_ZERO * (1.0 + domain.length());
             let breaks: Vec<f64> = distinct_inner(c.knots()).copied().collect();
             // Row PF4158: every run's readings before any search ([`Run::read_slow`],
@@ -410,7 +424,7 @@ impl ShapeCheck {
                     let stopped = (a == lo_t && stops[0]) || (b == hi_t && stops[1]);
                     *read = (
                         run.read_slow(tol),
-                        (!stopped).then(|| run.read_tight(tol, &breaks)).flatten(),
+                        (!stopped).then(|| run.read_tight(radius_tol, &breaks)).flatten(),
                     );
                     for (test, at) in [(ShapeTest::Speed, read.0), (ShapeTest::Radius, read.1)] {
                         if let Some(at) = at
@@ -434,10 +448,11 @@ impl ShapeCheck {
                     edge,
                 };
                 // The pin's screen first (`enclosed_bounds`, solidcraft#11574): a run whose
-                // speed and radius are proved past `tol` piece by piece needs neither search.
+                // speed and radius are proved past their tolerances piece by piece needs
+                // neither search.
                 // Not at a stopped end, whose stretch the radius test reads.
                 let stopped_end = (a == lo_t && stops[0]) || (b == hi_t && stops[1]);
-                if !stopped_end && run.enclosed_clears(&breaks, tol, budget, stop)? {
+                if !stopped_end && run.enclosed_clears(&breaks, tol, radius_tol, budget, stop)? {
                     continue;
                 }
                 let mut slow_at = None;
@@ -471,14 +486,14 @@ impl ShapeCheck {
                     // (a reparametrised regular end, `C'' x C''' = 0`: its certified limit,
                     // [`ShapeCheck::limit_start`])
                     let from = self
-                        .stretch(end, tol)
+                        .stretch(end, radius_tol)
                         .map(|(s, local)| (2.0 * s, local))
-                        .or_else(|| self.limit_start(end, tol));
+                        .or_else(|| self.limit_start(end, radius_tol));
                     // a planar end's passed stretch is proved to hold no turn of its own
                     // ([`ShapeCheck::grows`]); a tangent end's is the pin's reading, as it was
                     let from = match (from, self.ends.get(end)) {
                         (Some((from, local)), Some(EndSupport::BoundsPlane)) => {
-                            Self::grows(&local, end, from, tol, budget, stop)?
+                            Self::grows(&local, end, from, radius_tol, budget, stop)?
                                 .then_some((from, local))
                         }
                         (from, _) => from,
@@ -486,7 +501,7 @@ impl ShapeCheck {
                     match from {
                         Some((from, local)) => {
                             let cleared =
-                                Self::cleared(&local, end, from, (at, b - a), tol, budget, stop)?;
+                                Self::cleared(&local, end, from, (at, b - a), radius_tol, budget, stop)?;
                             if let Some(slot) = skip.get_mut(end) {
                                 *slot = Some(cleared);
                             }
@@ -498,7 +513,7 @@ impl ShapeCheck {
                         }
                     }
                 }
-                match run.radius_test(tol, skip, slow_at, budget, stop)? {
+                match run.radius_test(radius_tol, skip, slow_at, budget, stop)? {
                     None => {}
                     Some(Verdict::Fails(at)) => {
                         if let Some(v) = fail(ShapeTest::Radius, at, true) {
@@ -1484,13 +1499,14 @@ impl Run<'_> {
         Ok(out)
     }
 
-    /// Whether the run's speed and radius of curvature are both proved past `tol` (the pin's
+    /// Whether the run's speed is proved past `tol` and its radius of curvature past
+    /// `radius_tol` (row PF4510; the pin's
     /// `enclosed_bounds` and `bound_clears`, solidcraft#11574): on each knot span the first two
     /// derivatives over a piece are enclosed ([`Curve::enclose_derivs_centred`]); the speed is
     /// at least the box of `C'`'s distance from the origin, the radius `|C'|^3 / |C' x C''|` at
     /// least that distance cubed over the largest length of the box of `C' x C''`. A piece
     /// whose bounds do not clear is halved, up to [`ENCLOSED_PIECES`] pieces a span; both
-    /// bounds must clear `tol` by the pin's relative margin `1e-9` on every span. `false`, and
+    /// bounds must clear their tolerances by the pin's relative margin `1e-9` on every span. `false`, and
     /// the searches run, wherever a span does not clear.
     // perf: at most ENCLOSED_PIECES enclosures a span, in place of both property searches on
     // a run they clear (row PF4440: a blend's check spent ~76% in those searches).
@@ -1498,15 +1514,16 @@ impl Run<'_> {
         &self,
         breaks: &[f64],
         tol: f64,
+        radius_tol: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, PropertyError> {
-        let clears = |bound: f64| bound >= tol * (1.0 + 1e-9);
+        let clears = |bound: f64, tol: f64| bound >= tol * (1.0 + 1e-9);
         let piece = |x: f64, y: f64| -> bool {
             let [d1, d2] = self.curve.enclose_derivs_centred::<2>(Ivl::new(x, y)).d;
             let sq = |v: f64| Ivl::from(v) * Ivl::from(v);
             let speed = (sq(d1.x.mig()) + sq(d1.y.mig()) + sq(d1.z.mig())).sqrt().lo;
-            if !(speed.is_finite() && clears(speed)) {
+            if !(speed.is_finite() && clears(speed, tol)) {
                 return false;
             }
             let cross = [
@@ -1525,7 +1542,7 @@ impl Run<'_> {
             }
             let s = Ivl::from(speed);
             let radius = (s * s * s / Ivl::from(turn)).lo;
-            radius.is_finite() && clears(radius)
+            radius.is_finite() && clears(radius, radius_tol)
         };
         let (a, b) = (self.a, self.b);
         let mut cuts = vec![a];
@@ -1764,7 +1781,7 @@ mod tests {
             let breaks: Vec<f64> = distinct_inner(check.curve.knots()).copied().collect();
             let mut budget = Budget::new(10_000);
             let clears = run
-                .enclosed_clears(&breaks, 1e-3, &mut budget, &Stop::new())
+                .enclosed_clears(&breaks, 1e-3, 1e-3, &mut budget, &Stop::new())
                 .unwrap();
             let mut budget = Budget::new(100_000);
             (clears, check.run(&mut budget, &Stop::new()).unwrap())
@@ -1811,6 +1828,44 @@ mod tests {
             assert!(matches!(test, ShapeTest::Speed | ShapeTest::Radius));
             assert!((at - 0.5).abs() < 1e-5, "{test:?} {at}");
         }
+    }
+
+    /// Row PF4510: test 14's tolerance is the box over at most one parameter unit (the pin's
+    /// `bounded_radius_tol`), not the speed's box over the parameter length. The parabola
+    /// `(0,0) (1,h) (2,0)` has its least radius `1/h` at its apex. With `h = 30` (radius 0.033,
+    /// box diagonal about 15.1: tolerance 1.5e-3) it passes on `[0, 0.01]` as on `[0, 1]`;
+    /// the speed's tolerance there, 0.15, would fail it. With `h = 1000` (radius 1e-3, box
+    /// about 500: tolerance 0.05) it fails on either.
+    #[test]
+    fn test_14_reads_its_tolerance_over_at_most_one_parameter_unit() {
+        let parabola = |h: f64, len: f64| {
+            let knots = KnotVector::new(2, vec![0., 0., 0., len, len, len]).unwrap();
+            let pts = vec![[0., 0., 0.], [1., h, 0.], [2., 0., 0.]];
+            let check = ShapeCheck {
+                curve: Arc::new(NurbsCurve::new(knots, pts, None).unwrap()),
+                ends: [EndSupport::Free; 2],
+                res: Resolution::DEFAULT,
+            };
+            check
+                .run(&mut Budget::new(1_000_000), &Stop::new())
+                .unwrap()
+        };
+        for len in [0.01, 1.0] {
+            assert_eq!(parabola(30.0, len), ShapeVerdict::Passes, "{len}");
+            let fails = parabola(1000.0, len);
+            assert!(
+                matches!(
+                    fails,
+                    ShapeVerdict::Fails {
+                        test: ShapeTest::Radius,
+                        ..
+                    }
+                ),
+                "{len}: {fails:?}"
+            );
+        }
+        assert!((bounded_radius_tol(20.0, 0.5) - 2e-3).abs() < 1e-15);
+        assert!((bounded_radius_tol(20.0, 4.0) - 5e-4).abs() < 1e-15);
     }
 
     /// Three cubic spans meeting at knots held three times (`C^0`), on `[0, 3]`, through

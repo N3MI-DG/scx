@@ -38255,7 +38255,7 @@ solidcore::mass::loop_area::polynomial_derivs_at	solidcore-kernel	mass/loop_area
 solidcore::mass::loop_area::taylor_cell	solidcore-kernel	mass/loop_area.rs	234	15	mass	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
 solidcore::nurbs::b_spline_curve::p1::BSplineCurve::create_circle_segment_tol	solidcore-kernel	nurbs/b_spline_curve/p1.rs	1925	20	curve	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
 solidcore::nurbs::b_spline_curve::p1::BSplineCurve::create_circle_segment_with	solidcore-kernel	nurbs/b_spline_curve/p1.rs	1976	56	curve	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
-solidcore::nurbs::b_spline_curve::p3::bounded_radius_tol	solidcore-kernel	nurbs/b_spline_curve/p3.rs	336	3	curve	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
+solidcore::nurbs::b_spline_curve::p3::bounded_radius_tol	solidcore-kernel	nurbs/b_spline_curve/p3.rs	336	3	curve	ported	scx_curve::shape_check::bounded_radius_tol	JUDGED	PF4510	test 14 reads the box over at most one parameter unit in every mode (Prove too), its enclosure screen included; split_sharp_ends keeps bounded_scale as the pin does
 solidcore::nurbs::b_spline_curve::p3::stretch_clears	solidcore-kernel	nurbs/b_spline_curve/p3.rs	853	111	curve	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
 solidcore::nurbs::b_spline_curve::p3::BSplineCurve::trim_metric_matrix	solidcore-kernel	nurbs/b_spline_curve/p3.rs	1581	8	curve	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
 solidcore::nurbs::b_spline_curve::p3::BSplineCurve::trim_has_internal_pole	solidcore-kernel	nurbs/b_spline_curve/p3.rs	1593	14	curve	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
