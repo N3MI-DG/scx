@@ -309,11 +309,8 @@ fn kept_bits(
         EndSupport::FacesTangent => 1,
         EndSupport::BoundsPlane => 2,
     }));
-    bits.push(match proofs {
-        Proofs::Prove => 0,
-        Proofs::Defer => 1,
-        Proofs::Sample => 2,
-    });
+    // the mode by what it allows: proves (0), defers (1), defers and samples (2)
+    bits.push(u8::from(proofs.defers()) + u8::from(proofs.samples()));
     Some(bits)
 }
 
