@@ -269,3 +269,76 @@ fn shared_bezier_holes_come_back_exact_in_an_intersection() {
         assert!(matches!(curves[0], Segment::Bezier(_)));
     }
 }
+
+/// `c` cut at `t` by de Casteljau's construction: the two Béziers of the same curve.
+fn split_at(c: &[Point2], t: f64) -> (Vec<Point2>, Vec<Point2>) {
+    let (mut lo, mut hi) = (vec![c[0]], vec![*c.last().unwrap()]);
+    let mut row = c.to_vec();
+    while row.len() > 1 {
+        row = row
+            .windows(2)
+            .map(|w| {
+                p(
+                    w[0].x + t * (w[1].x - w[0].x),
+                    w[0].y + t * (w[1].y - w[0].y),
+                )
+            })
+            .collect();
+        lo.push(row[0]);
+        hi.push(*row.last().unwrap());
+    }
+    hi.reverse();
+    (lo, hi)
+}
+
+/// A 10 x 6 plate with [`bump_hole`]'s hole, its top one Bézier, or the same curve cut in two
+/// at `t` (two operands holding one hole, each split its own way).
+fn plate_with_bump(split: Option<f64>) -> Region {
+    let mut hole = bump_hole(2.0, 2.0);
+    if let Some(t) = split {
+        let Segment::Bezier(top) = hole[2] else {
+            unreachable!()
+        };
+        let (lo, hi) = split_at(top.controls(), t);
+        let piece = |c: &[Point2]| Segment::Bezier(scx_planar::Bezier::new(c).unwrap());
+        hole.splice(2..3, [piece(&lo), piece(&hi)]);
+    }
+    let pts = [p(0.0, 0.0), p(10.0, 0.0), p(10.0, 6.0), p(0.0, 6.0)];
+    let outer = (0..4)
+        .map(|i| Segment::line(pts[i], pts[(i + 1) % 4]))
+        .collect();
+    Region::new(outer, vec![hole], res()).unwrap()
+}
+
+/// Two operands holding one curved hole, one with its curve as one Bézier and one cut in two
+/// (row PF4070, SolidCraft's sheet cut taken again after a later cut, its hole refitted): each
+/// less the other is empty, as the pin answers, and their union and intersection are the plate
+/// with the hole, the hole's top exact Béziers again. Cut only at its own even chord ends, each
+/// curve's chord chain crossed the other's all along, millimetres apart from the resolution
+/// (a 0.14 chord on the bump sags about 4e-3): a sliver region the curves do not hold, or a
+/// piece left undecided on the other's chain (the SolidCraft sheet, where the two fits differ
+/// by 2e-10 and the sags by about the resolution).
+#[test]
+fn one_curve_split_two_ways_less_itself_is_empty() {
+    let truth = 60.0 - 4.5;
+    for t in [0.3, 0.5, 0.77] {
+        let (a, b) = (plate_with_bump(None), plate_with_bump(Some(t)));
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            assert!(run(x, y, RegionOp::Subtract).is_empty(), "t {t}");
+        }
+        for op in [RegionOp::Union, RegionOp::Intersect] {
+            let pieces = run(&a, &b, op);
+            assert_eq!(pieces.len(), 1, "{op:?} t {t}");
+            let region = &pieces[0].region;
+            assert!(
+                close(region.area(), truth),
+                "{op:?} t {t}: {}",
+                region.area()
+            );
+            assert_eq!(pieces[0].basis, Some(CHORDED));
+            let h = &region.holes()[0];
+            let lines = h.segments().iter().filter(|s| !s.is_general()).count();
+            assert_eq!(lines, 3, "{op:?} t {t}: {:?}", h.segments());
+        }
+    }
+}
