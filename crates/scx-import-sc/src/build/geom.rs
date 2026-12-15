@@ -533,9 +533,10 @@ pub(crate) fn surface(
                     .ok_or(B::Structure(record::StructureCause::LabelWithoutForm))??;
                 offset(o, n, budget, stop)
             }
-            BlendDefinition::Procedural(_)
-            | BlendDefinition::ExactRound(_)
-            | BlendDefinition::BlendOffset(_) => Ok((form()?, Kept::Form(Why::Blend))),
+            BlendDefinition::ExactRound(r) => Ok((canal_on(form()?, r), Kept::Form(Why::Blend))),
+            BlendDefinition::Procedural(_) | BlendDefinition::BlendOffset(_) => {
+                Ok((form()?, Kept::Form(Why::Blend)))
+            }
         },
         S::Sweep { .. } => Ok((form()?, Kept::Form(Why::Sweep))),
         s @ (S::Spline { .. } | S::RationalSpline { .. }) => {
@@ -543,6 +544,41 @@ pub(crate) fn surface(
                 nurbs_surface(s).ok_or(B::Structure(record::StructureCause::FormOnWrongKind))??;
             Ok((net(n), Kept::Form(Why::Spline)))
         }
+    }
+}
+
+/// An exact round's net with its canal kept on it (the pin's `ExactRound` leader, row
+/// PF4452): where the round has a leader and the net is proved on the canal surface of the
+/// round's radius about it ([`NurbsSurface::with_proved_canal`], the pin's `lies_on_canal`),
+/// so that its offset is the moved canal, exactly, as the pin's `create_offset_surface`
+/// takes it. A net the proof refuses, or a round without a leader, stays the plain net.
+fn canal_on(s: Surface, r: &record::blend::ExactRoundDefinition) -> Surface {
+    let (Surface::Nurbs(n), Some(leader)) = (&s, &r.leader) else {
+        return s;
+    };
+    let Some(spine) = leader_curve(leader) else {
+        return s;
+    };
+    let map = scx_nurbs_surface::SpineMap {
+        a: r.leader_map.a,
+        b: r.leader_map.b,
+        along_v: r.leader_map.along_v,
+    };
+    match NurbsSurface::clone(n).with_proved_canal(spine, map, r.radius.abs()) {
+        Ok(tagged) => Surface::Nurbs(std::sync::Arc::new(tagged)),
+        Err(_) => s,
+    }
+}
+
+/// A leader record (points weighted where rational) as a curve in space.
+fn leader_curve(c: &record::blend::NurbsCurveRecord) -> Option<NurbsCurve<3>> {
+    if c.dim != 3 || !c.points_3d {
+        return None;
+    }
+    let kv = KnotVector::new(c.degree as usize, c.knots.clone()).ok()?;
+    match &c.weights {
+        Some(w) => NurbsCurve::from_homogeneous(kv, c.points.clone(), w.clone()).ok(),
+        None => NurbsCurve::new(kv, c.points.clone(), None).ok(),
     }
 }
 

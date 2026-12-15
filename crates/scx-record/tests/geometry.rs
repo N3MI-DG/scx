@@ -1223,3 +1223,99 @@ fn a_rational_plane_curve_refuses_a_bad_weight_or_coordinate() {
     let t = from_txt::<NurbsCurve<2>>(&swap_word(&txt(&c), "1.5", "NaN")).unwrap_err();
     assert_eq!(t.cause, ReadCause::NonFinite);
 }
+
+// ---- a net's canal (format 19, row PF4452) ---------------------------------------------
+
+/// The circle of radius `r` about `c` in the plane, rational quadratic on nine points.
+fn circle(c: [f64; 2], r: f64) -> NurbsCurve<2> {
+    let s = core::f64::consts::FRAC_1_SQRT_2;
+    let unit = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 0.0],
+    ];
+    let knots = vec![
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    NurbsCurve::new(
+        KnotVector::new(2, knots).unwrap(),
+        unit.iter()
+            .map(|p| [c[0] + r * p[0], c[1] + r * p[1]])
+            .collect(),
+        Some(vec![1.0, s, 1.0, s, 1.0, s, 1.0, s, 1.0]),
+    )
+    .unwrap()
+}
+
+/// A torus net of tube 3 about the circle of radius 10, proved on its canal about that
+/// circle.
+fn canal_net() -> NurbsSurface<3> {
+    let net =
+        NurbsSurface::swung(&circle([10.0, 0.0], 3.0), &circle([0.0, 0.0], 1.0), 1.0).unwrap();
+    let c = circle([0.0, 0.0], 10.0);
+    let spine = NurbsCurve::new(
+        c.knot_vector().clone(),
+        c.points().iter().map(|p| [p[0], p[1], 0.0]).collect(),
+        c.weights().map(<[f64]>::to_vec),
+    )
+    .unwrap();
+    let map = scx_nurbs_surface::SpineMap {
+        a: 0.0,
+        b: 1.0,
+        along_v: true,
+    };
+    net.with_proved_canal(spine, map, 3.0).unwrap()
+}
+
+#[test]
+fn a_nets_canal_survives_its_record_proved_again_on_read() {
+    let net = canal_net();
+    let want = net.canal().unwrap().clone();
+    round_trip(&net);
+    for back in [
+        from_bin::<NurbsSurface<3>>(&bin(&net)).unwrap(),
+        from_txt::<NurbsSurface<3>>(&txt(&net)).unwrap(),
+    ] {
+        assert_eq!(back.canal(), Some(&want));
+    }
+    assert!(txt(&net).contains("canal"));
+    // a net without a canal writes none
+    let plain =
+        NurbsSurface::swung(&circle([10.0, 0.0], 3.0), &circle([0.0, 0.0], 1.0), 1.0).unwrap();
+    assert!(!txt(&plain).contains("canal"));
+    assert!(
+        from_bin::<NurbsSurface<3>>(&bin(&plain))
+            .unwrap()
+            .canal()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_canal_the_net_is_off_is_not_taken_on_the_records_word() {
+    let net = canal_net();
+    let t = txt(&net);
+    // the radius is the last number before the form's head; make it 3.5
+    let at = t.find("canal").unwrap();
+    let head = t[at..].find('\n').map(|n| at + n).unwrap();
+    let rest = &t[head..];
+    let radius_line = rest
+        .lines()
+        .skip(1)
+        .find(|l| l.trim() == "3")
+        .unwrap()
+        .to_owned();
+    let bad = t.replacen(
+        &format!("\n{radius_line}\n"),
+        &format!("\n{}\n", radius_line.replace('3', "3.5")),
+        1,
+    );
+    assert_ne!(bad, t);
+    assert!(from_txt::<NurbsSurface<3>>(&bad).is_err());
+}

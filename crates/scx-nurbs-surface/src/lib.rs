@@ -67,6 +67,9 @@ pub mod across;
 mod across_tests;
 mod bernstein;
 pub mod bezier;
+pub mod canal;
+#[cfg(test)]
+mod canal_tests;
 pub mod closure;
 mod collapse;
 mod compatible;
@@ -120,6 +123,7 @@ mod weight_zeros;
 
 pub use across::{Across, AcrossError, SideDiameter};
 pub use bernstein::BernsteinForm;
+pub use canal::{Canal, CanalError, SpineMap};
 pub use collapse::{
     Collapse, MEAN_BASIS, ON_RANGE_SLACK, OntoKnots, PoleNormal, PoleNormalRead,
     RATIONAL_BOUND_LEVELS,
