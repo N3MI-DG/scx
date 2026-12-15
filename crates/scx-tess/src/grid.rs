@@ -1133,6 +1133,57 @@ impl Crease {
     }
 }
 
+/// The creases' places across their lines, by axis, sorted (PF914): [`Grid::past`]'s question,
+/// whether one lies between a point and a crease, asked by a search, not a scan of every crease
+/// for every point of the face and every crease.
+struct CreaseIndex {
+    u: Vec<f64>,
+    v: Vec<f64>,
+}
+
+impl CreaseIndex {
+    fn of(creases: &[Crease]) -> Self {
+        let sorted = |axis: ParamAxis| {
+            // A NaN place is between no two points (the test's product is NaN): left out.
+            let mut at: Vec<f64> = creases
+                .iter()
+                .filter(|d| d.axis == axis && !d.at.is_nan())
+                .map(|d| d.at)
+                .collect();
+            at.sort_unstable_by(f64::total_cmp);
+            at
+        };
+        Self {
+            u: sorted(ParamAxis::U),
+            v: sorted(ParamAxis::V),
+        }
+    }
+
+    /// Whether `between` holds for a place of `c`'s axis: the answer asking each gives, where
+    /// `between(d)` is `d != c.at && (d - x) * (d - c.at) <= 0.0`. Inside
+    /// `[min(x, c.at), max(x, c.at)]` it holds for every place but `c.at` itself. Outside, only
+    /// where the product underflows to zero; it grows away from the interval on each side, so
+    /// the nearest place outside on each side is the only one to ask.
+    fn any(&self, c: Crease, x: f64, between: impl Fn(f64) -> bool) -> bool {
+        let at = match c.axis {
+            ParamAxis::U => &self.u,
+            ParamAxis::V => &self.v,
+        };
+        if x.is_nan() || c.at.is_nan() {
+            return at.iter().any(|&d| between(d));
+        }
+        let (lo, hi) = (x.min(c.at), x.max(c.at));
+        let i0 = at.partition_point(|&d| d < lo);
+        let i1 = at.partition_point(|&d| d <= hi);
+        let inside = at.get(i0..i1).unwrap_or(&[]);
+        let held = |d: Option<&f64>| d.is_some_and(|&d| between(d));
+        inside.first().is_some_and(|&d| d != c.at)
+            || inside.last().is_some_and(|&d| d != c.at)
+            || i0.checked_sub(1).is_some_and(|i| held(at.get(i)))
+            || held(at.get(i1))
+    }
+}
+
 /// The C0 knot lines of `net` strictly inside the box `(lo, hi)` that stay creases, `u` lines
 /// first, and what the others charge (row PF1817).
 ///
@@ -2819,6 +2870,7 @@ impl Grid {
                 }
             }
         }
+        let index = CreaseIndex::of(&self.creases);
         for &c in &self.creases {
             let span = match c.axis {
                 ParamAxis::U => self.hi.x - self.lo.x,
@@ -2868,7 +2920,7 @@ impl Grid {
                 // it to one place, so there every foot is the point's place to the zone and
                 // says nothing of an edge along the crease; moved, its segment to the pole
                 // runs off its edge across the face (PF3866).
-                if mesh.is_none() || *pole || *by_pole || self.past(c, *p) {
+                if mesh.is_none() || *pole || *by_pole || self.past(&index, c, *p) {
                     continue;
                 }
                 let place = surface.point(foot);
@@ -3026,18 +3078,14 @@ impl Grid {
     /// one `p` is on, or one a move of `p` onto `c` would cross. On a face with poles (one
     /// that is its net, [`Grid::poles`]) the box's sides across the axis count too: they are
     /// the net's ends, where its knot lines end as at a crease.
-    fn past(&self, c: Crease, p: Point2) -> bool {
+    fn past(&self, index: &CreaseIndex, c: Crease, p: Point2) -> bool {
         let x = c.across(p);
         let (lo, hi) = match c.axis {
             ParamAxis::U => (self.lo.x, self.hi.x),
             ParamAxis::V => (self.lo.y, self.hi.y),
         };
         let between = |d: f64| d != c.at && (d - x) * (d - c.at) <= 0.0;
-        (!self.poles.is_empty() && (between(lo) || between(hi)))
-            || self
-                .creases
-                .iter()
-                .any(|d| d.axis == c.axis && between(d.at))
+        (!self.poles.is_empty() && (between(lo) || between(hi))) || index.any(c, x, between)
     }
 
     /// Moves the end of a boundary segment that crosses a crease at `uv` onto it: the end
@@ -5155,5 +5203,64 @@ mod tests {
         assert!(asked.bounded_whole().is_none());
         let whole = Grid::over_box_as(&surface, (lo, hi), &spec, Cells::OnAsk).unwrap();
         assert!(whole.bounded_whole().is_some());
+    }
+
+    /// PF914: the sorted crease index answers `past`'s question as the scan of every crease
+    /// did, ties, signed zeros, places a product underflows across, and NaN included.
+    #[test]
+    fn the_crease_index_answers_as_the_scan() {
+        let places = [
+            -1.0,
+            -0.0,
+            0.0,
+            1e-170,
+            2e-170,
+            3e-170,
+            0.25,
+            0.5,
+            0.5,
+            0.75,
+            1.0,
+            f64::NAN,
+        ];
+        let mut creases = Vec::new();
+        for (k, &at) in places.iter().enumerate() {
+            let axis = if k % 3 == 0 {
+                ParamAxis::V
+            } else {
+                ParamAxis::U
+            };
+            creases.push(Crease { axis, at });
+            creases.push(Crease {
+                axis: ParamAxis::U,
+                at,
+            });
+        }
+        let index = CreaseIndex::of(&creases);
+        let xs = [
+            -2.0,
+            -1.0,
+            -0.5,
+            -0.0,
+            0.0,
+            5e-171,
+            1e-170,
+            1.5e-170,
+            4e-170,
+            0.25,
+            0.3,
+            0.5,
+            0.9,
+            1.0,
+            2.0,
+            f64::NAN,
+        ];
+        for &c in &creases {
+            for &x in &xs {
+                let between = |d: f64| d != c.at && (d - x) * (d - c.at) <= 0.0;
+                let scan = creases.iter().any(|d| d.axis == c.axis && between(d.at));
+                assert_eq!(index.any(c, x, between), scan, "{c:?} x {x}");
+            }
+        }
     }
 }
