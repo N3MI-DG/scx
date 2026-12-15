@@ -87,6 +87,7 @@ pub use zeros::{
 };
 
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
@@ -687,19 +688,32 @@ fn moved(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, Option<Owed>), SsiError> {
+    let mut store = store;
     let (ae, be) = (
-        &pieces::onto_knots(a, ae, acc[0]),
-        &pieces::onto_knots(b, be, acc[1]),
+        &pieces::kept_onto_knots(store.as_deref_mut(), a, ae, acc[0]),
+        &pieces::kept_onto_knots(store.as_deref_mut(), b, be, acc[1]),
     );
-    let local =
-        local::Local::of(a, ae, b, be).and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
     // The sides as the store keys them: the surfaces given, in the frame they are asked in.
-    let frame = local.as_ref().map_or([0; 3], |(l, _, _)| l.bits());
-    let id = |s: &Surface| SideId {
+    let id = |s: &Surface, frame: [u64; 3]| SideId {
         at: std::ptr::from_ref(s).addr(),
         frame,
     };
-    let mut keep: Keep<'_> = store.map(|st| (st, [id(a), id(b)]));
+    // Each surface's move into the frame is kept with the store for the pair's other asks
+    // and later pairs in the same frame (row PF3625).
+    let mut moved_in = |l: &local::Local, s: &Surface| -> Option<Arc<Surface>> {
+        match store.as_deref_mut() {
+            Some(st) => st
+                .moved
+                .entry(id(s, l.bits()))
+                .or_insert_with(|| l.surface(s).map(Arc::new))
+                .clone(),
+            None => l.surface(s).map(Arc::new),
+        }
+    };
+    let local =
+        local::Local::of(a, ae, b, be).and_then(|l| Some((l, moved_in(&l, a)?, moved_in(&l, b)?)));
+    let frame = local.as_ref().map_or([0; 3], |(l, _, _)| l.bits());
+    let mut keep: Keep<'_> = store.map(|st| (st, [id(a, frame), id(b, frame)]));
     let mut here = |a: &Surface, b: &Surface| {
         // A rim stretch with a touch on it is answered by the along reading, decided before
         // the survey from the sides alone (row PF3007, `rim_curves::rim_stretch`): never
@@ -785,7 +799,7 @@ fn moved(
     };
     if let Some((l, la, lb)) = local {
         let (t, owed) = here(&la, &lb).map_err(|e| l.error(e))?;
-        Ok((l.traced(compacted(t, [&la, &lb], budget))?, owed))
+        Ok((l.traced(compacted(t, [&*la, &*lb], budget))?, owed))
     } else {
         let (t, owed) = here(a, b)?;
         Ok((compacted(t, [a, b], budget), owed))

@@ -71,9 +71,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::{Brep, Face, FaceId, UvSide};
+use scx_local::Fit;
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Owed};
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -121,9 +122,9 @@ pub(crate) enum Meet {
         /// rule's stated estimate where the net is deferred.
         bound: f64,
         /// Whether the net was fitted by the pin's sampled rule under `Proofs::Defer`
-        /// (`Owed::OffsetFit`, row PF2827): its bound is then an estimate, kept out of the
-        /// join's fits map ([`Meet::fit`], row PF2873), and the caller notes the deferral on
-        /// the face (`Cx::defer_at`, row PF2852).
+        /// (`Owed::OffsetFit`, row PF2827): its bound is then an estimate, in the join's
+        /// fits map marked deferred ([`Meet::fit`], rows PF2873, PF4296), and the caller notes
+        /// the deferral on the face (`Cx::defer_at`, row PF2852).
         deferred: bool,
         /// What the base's continuation owes ([`scx_surface::extend_ruled_by_margin`]: the
         /// closure test's `Owed::SurfaceClosure`), for the caller to note on the face.
@@ -136,28 +137,37 @@ pub(crate) enum Meet {
 }
 
 impl Meet {
-    /// The fit accuracy of a stand-in fitted to the exact offset: a net's certified bound, a
-    /// revolution's bound from its offset meridian's fit (row PF2849); `None` for a closed
-    /// form, a moved round, no stand-in, or a fit deferred under `Proofs::Defer`, whose bound
-    /// is only an estimate (only proved fits enter the join's fits map, rows PF2849, PF2873).
-    pub(crate) fn fit(&self) -> Option<Accuracy> {
-        match *self {
+    /// The fit of a stand-in fitted to the exact offset: a net's certified bound, a
+    /// revolution's bound from its offset meridian's fit (row PF2849), each proved; a fit
+    /// deferred under `Proofs::Defer` or `Proofs::Sample` is its stated estimate, marked
+    /// deferred with what it owes (`Owed::OffsetFit` for a net, `Owed::FitWithin` for a
+    /// meridian), which the replacement reads only where the proofs accept it (rows PF2873,
+    /// PF4296). `None` for a closed form, a moved round or no stand-in.
+    pub(crate) fn fit(&self) -> Option<Fit> {
+        let (bound, basis) = match *self {
             Self::Net {
+                bound, deferred, ..
+            } => (
                 bound,
-                deferred: false,
-                ..
-            }
-            | Self::Revolved {
+                deferred.then_some(Basis::Deferred {
+                    owed: Owed::OffsetFit,
+                }),
+            ),
+            Self::Revolved {
+                bound, deferred, ..
+            } => (
                 bound,
-                deferred: false,
-                ..
-            } => Accuracy::new(Length::from_mm(bound)),
-            Self::Net { deferred: true, .. }
-            | Self::Revolved { deferred: true, .. }
-            | Self::Exact(_)
-            | Self::Round(_)
-            | Self::No(_) => None,
-        }
+                deferred.then_some(Basis::Deferred {
+                    owed: Owed::FitWithin,
+                }),
+            ),
+            Self::Exact(_) | Self::Round(_) | Self::No(_) => return None,
+        };
+        let acc = Accuracy::new(Length::from_mm(bound))?;
+        Some(match basis {
+            None => Fit::Proved(acc),
+            Some(basis) => Fit::Deferred { acc, basis },
+        })
     }
 }
 
@@ -571,10 +581,20 @@ mod tests {
                 panic!("not the revolved route under {proofs:?}");
             };
             assert_eq!(*deferred, proofs.defers());
+            let acc = Accuracy::new(Length::from_mm(*bound)).unwrap();
             if proofs == Proofs::Prove {
-                assert_eq!(meet.fit().unwrap().length().mm(), *bound);
+                assert_eq!(meet.fit(), Some(Fit::Proved(acc)));
             } else {
-                assert!(meet.fit().is_none(), "a deferred fit is recorded");
+                assert_eq!(
+                    meet.fit(),
+                    Some(Fit::Deferred {
+                        acc,
+                        basis: Basis::Deferred {
+                            owed: Owed::FitWithin
+                        }
+                    }),
+                    "a deferred fit is marked deferred"
+                );
             }
             assert!(*bound > 0.0 && *bound <= aim, "{bound:e} against {aim:e}");
             let (us, vs) = (fb.x_interval(), fb.y_interval());
@@ -646,12 +666,13 @@ mod tests {
         (body, wall)
     }
 
-    /// Row PF2873: a net fitted to a NURBS face's offset enters the join's fits map
-    /// (`Meet::fit`) with its certified bound under Prove; under Defer it is the pin's sampled
-    /// fit (row PF2827), marked deferred, and its stated estimate enters no map. Both nets
-    /// stand within the aim of the exact offset by their bound.
+    /// Rows PF2873, PF4296: a net fitted to a NURBS face's offset enters the join's fits map
+    /// (`Meet::fit`) with its certified bound under Prove; under Defer and Sample it is the
+    /// pin's sampled fit (row PF2827), and its stated estimate enters marked deferred at the
+    /// `OffsetFit` bound site, never as proved. Both nets stand within the aim of the exact
+    /// offset by their bound.
     #[test]
-    fn a_deferred_offset_net_enters_no_fits_map() {
+    fn a_deferred_offset_net_enters_the_fits_map_marked_deferred() {
         let (body, wall) = plate_with_a_bump();
         let face = body.face(wall).unwrap();
         let aim = body.resolution().approx().mm();
@@ -677,10 +698,20 @@ mod tests {
             };
             assert_eq!(*deferred, proofs.defers());
             assert!(*bound > 0.0 && *bound <= aim, "{bound:e} against {aim:e}");
+            let acc = Accuracy::new(Length::from_mm(*bound)).unwrap();
             if proofs.defers() {
-                assert!(meet.fit().is_none(), "a deferred fit is recorded");
+                assert_eq!(
+                    meet.fit(),
+                    Some(Fit::Deferred {
+                        acc,
+                        basis: Basis::Deferred {
+                            owed: Owed::OffsetFit
+                        }
+                    }),
+                    "a deferred fit is marked deferred"
+                );
             } else {
-                assert_eq!(meet.fit().unwrap().length().mm(), *bound);
+                assert_eq!(meet.fit(), Some(Fit::Proved(acc)));
             }
         }
     }

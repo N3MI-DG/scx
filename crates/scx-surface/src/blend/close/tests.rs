@@ -109,21 +109,7 @@ impl Tee {
         let c = self.centre(0.1);
         let uv = self.uv(&cyls, c);
         let sides: [Side; 2] = core::array::from_fn(|i| side_towards(&cyls[i], uv[i], c));
-        let frame = Frame::new(
-            Point3::ORIGIN,
-            Vec3::new(-1.0, 1.0, 0.0),
-            Vec3::new(0.0, 0.0, 1.0),
-        )
-        .unwrap();
-        let spine = Curve::Ellipse(
-            Ellipse::new(
-                frame,
-                mm(self.big),
-                mm(self.big * 2.0_f64.sqrt()),
-                Sense::Forward,
-            )
-            .unwrap(),
-        );
+        let spine = self.spine();
         let [a, b] = cyls;
         Blend::new(
             [
@@ -135,6 +121,25 @@ impl Tee {
             Section::Circle,
         )
         .unwrap()
+    }
+
+    /// The spine, `(R sin t, R sin t, R cos t)`.
+    fn spine(&self) -> Curve {
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(-1.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        Curve::Ellipse(
+            Ellipse::new(
+                frame,
+                mm(self.big),
+                mm(self.big * 2.0_f64.sqrt()),
+                Sense::Forward,
+            )
+            .unwrap(),
+        )
     }
 
     /// The offset points of the feet `uv` on the two cylinders, by the closed-form normal.
@@ -496,4 +501,101 @@ fn a_closing_piece_near_the_tangent_point_leaves_no_internal_pole() {
     assert_eq!(d.x_interval().min(), 0.0);
     let [x, y, z] = net.net().point_over([0.0, d.y_interval().min()], ABOVE);
     assert!(Point3::new(x, y, z).distance(Point3::new(0.0, 0.0, tee.big)) <= 1e-9);
+}
+
+/// A closing piece that ends on a NURBS support's interior knot line (row `PF3894`, #31207: a
+/// pinch at a vertex on the support's seam, the end's foot on the line itself) closes: the
+/// piece's points lie between its ends, so its enclosure is read on the home piece up to the
+/// line, not a rounding past it into the next piece.
+#[test]
+fn a_closing_piece_ending_on_a_knot_line_closes() {
+    use scx_num::extent2d::Extent2d;
+    use scx_nurbs_surface::ParamAxis;
+    let tee = &TEES[0];
+    let cyls = tee.cylinders();
+    let period = 2.0 * core::f64::consts::PI * tee.big;
+    let over = Extent2d::from_bounds(0.0, -2.0 * tee.big, period, 2.0 * tee.big).unwrap();
+    let nets: [Surface; 2] = core::array::from_fn(|i| {
+        let Surface::Cylinder(k) = &cyls[i] else {
+            unreachable!()
+        };
+        Surface::Nurbs(Arc::new(k.to_nurbs(&over).unwrap()))
+    });
+    let c = tee.centre(0.1);
+    let uv = tee.uv(&cyls, c);
+    let sides: [Side; 2] = core::array::from_fn(|i| side_towards(&nets[i], uv[i], c));
+    let b = Blend::new(
+        [
+            Support::new(Arc::new(nets[0].clone()), sides[0], rail(uv[0])),
+            Support::new(Arc::new(nets[1].clone()), sides[1], rail(uv[1])),
+        ],
+        tee.spine(),
+        Size::Constant(mm(tee.r)),
+        Section::Circle,
+    )
+    .unwrap();
+    // the top, a half turn from the seam, is on an interior knot line of each net: the end's
+    // `u` there exactly
+    let mut end = tee.uv(&cyls, tee.centre(0.0));
+    for (e, s) in end.iter_mut().zip(&nets) {
+        let Surface::Nurbs(n) = s else { unreachable!() };
+        let knot = n
+            .knots(ParamAxis::U)
+            .iter()
+            .copied()
+            .find(|k| (k - e.x).abs() <= 1e-9 * period)
+            .unwrap();
+        assert!(knot > 0.0 && knot < period);
+        e.x = knot;
+    }
+    for t0 in [1e-3, 1e-4] {
+        let c = tee.centre(t0);
+        let s = b.station_from(t0, tee.uv(&cyls, c)).unwrap();
+        let k = b.rail_knot(&s, Approach::Above).unwrap();
+        let close = b.tangent_close(&k, 0.0, end, 1e-6).unwrap();
+        assert!(close.gap() <= 1e-6, "{}", close.gap());
+    }
+}
+
+/// A closing piece's own end is one point where its feet lie apart within the tolerance, past
+/// the rounding a run's own end keeps to (the pin's WR-594 test whole, row `PF3894`): the
+/// feet given 2e-11 apart (two inversions of a pinch's vertex on a net support, #31207,
+/// 1.2e-11) make the net's end row one point, every control point the feet's midpoint.
+#[test]
+fn a_closing_piece_s_end_within_the_tolerance_is_one_point() {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+
+    use super::super::NetFit;
+
+    let tee = &TEES[0];
+    let b = tee.blend();
+    let cyls = tee.cylinders();
+    let t0 = 1e-3;
+    let s = b.station_from(t0, tee.uv(&cyls, tee.centre(t0))).unwrap();
+    let k = b.rail_knot(&s, Approach::Above).unwrap();
+    let mut end = tee.uv(&cyls, tee.centre(0.0));
+    // the second foot moved along its cylinder's axis, 2e-11 in space
+    end[1].y += 2e-11;
+    let feet = [cyls[0].point(end[0]), cyls[1].point(end[1])];
+    let apart = feet[0].distance(feet[1]);
+    assert!(apart > 1e-11 && apart < 3e-11, "{apart}");
+    let close = b.tangent_close(&k, 0.0, end, 1e-6).unwrap();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let net = b
+        .to_nurbs(
+            Extent1d::new(t0, 0.1).unwrap(),
+            1e-6,
+            NetFit::Exact,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+    let n = net.closed(&[close]).unwrap();
+    let row = n.net().points().row(0).unwrap().to_vec();
+    let mid = feet[0].midpoint(feet[1]);
+    for p in &row {
+        let d = Point3::new(p[0], p[1], p[2]).distance(mid);
+        assert!(d <= 1e-14 * (1.0 + mid.distance(Point3::ORIGIN)), "{row:?}");
+    }
 }
