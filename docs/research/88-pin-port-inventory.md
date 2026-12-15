@@ -123151,6 +123151,71 @@ Check lines: retries: none. slow-downs: none (one leaves read with seams per uns
 closed multi-link chain; under `varies` a closed-form link is traced as the pin does; at a smooth
 joint one section read on the run-on spine where the own spine holds none). sampled: none. pin-shape: none. solidcore bugs:
 `closed-chamfer-varying-wedge-undersized` (old pin).
+
+## quick-port-2 port slice 1 as built (12-15, area-quick-port-2-1): PF4163, PF4294, PF3226, PF4289
+
+### PF4163: a round beside two flats moved alike keeps its radius
+
+Case: a 20 x 20 x 10 block with its four vertical edges filleted r 3, the flats x = 20 and
+y = 20 offset by d (`offset_faces`). The pin keeps every round at r 3 (d -0.5: 3725.243,
+d 1.5: 4545.243). scx offset the round between the two flats to r + d (d -0.5: 3731.14).
+
+The pin's route (`OffsetFacesExecutive::collect`, `reblend`): every blend beside a moved face
+that is not picked itself is taken off and put back at the size the user gave it. scx's
+`blends::found` instead offset a constant-radius round with the faces when both its supports
+moved by the same distance (`Route::Exact` at r + d). Fix (scx-offset `blends.rs`): where
+faces of a body are offset and the rest kept (`Picks::Read`), a constant-radius round that
+was not asked itself is followed (`Route::Reblend`) even when both supports move alike, and
+keeps its radius. A whole-body offset (every face moved) is unchanged: there the round is
+offset with the body, as in the pin's whole-body offset.
+
+Test (scx-offset `arc_between`): `flats_moved_past_a_fillet_keep_it_a_round` changes on
+purpose: its truth was the r + d round; it is now every round at rf (the pin's answer), and
+d -0.5 is added (the pin's probe case). One, four and profile rounds, world and turned frames.
+`offset_blends::a_circular_round_with_both_supports_moved_is_its_exact_offset` changes on
+purpose too: the round not asked keeps radius 2 at d 1 (pin 1201.416), and the case that read
+it collapsed to a sharp edge at d -3 is removed: the pin keeps the round there (481.416), which
+the test now asserts. The round asked with its supports is still offset to r + d.
+
+Cost (instructions:u, op only: the run minus a run that stops before the offset, best of 3,
+release; four r 3, d -0.5):
+
+| offset | main | branch | pin |
+|---|---|---|---|
+| four rounds r 3, two flats -0.5 | 18.6M | 18.6M | 1.70G |
+
+### PF4294: a drop across a periodic NURBS seam
+
+The pin splits a dropped curve where it crosses the periodic seam of a NURBS surface
+(`drop_curve_splitting_seams`, `SeamWrap`, `drop_point_near_seam`, `seam_crossing`). scx's
+`trace_drop` unwraps the periodic coordinate along its march, and the imprint cuts the face's
+seam itself, so the split is not needed. New test (scx-surface `drop_fit`):
+`a_drop_across_a_nurbs_periodic_seam_is_one_piece`: the radius-10 cylinder as a periodic NURBS
+net, a line dropped across its seam, one piece, within approx of the foot. Ledger: the seam
+functions are not-needed; `boundary_start_points` stays partial (no breaks at the surface's
+C0 iso lines); the point tests and `DropPt` map to `trace_drop` and `trim_by_dropped_curves`.
+
+### PF3226: a boss against the inner wall under Sample
+
+The ignored Prove test `a_boss_against_the_inner_wall_is_clean` fails Full at
+`EdgeOffFace AtAllowance` (1.0000000000065e-5). The pin never runs a Full check here (only
+volumes), so this is no pin route. New test (scx-plastic `sc_b30_plastic`):
+`a_boss_against_the_inner_wall_is_clean_under_sample`: the same body is Full clean, a solid,
+under `Proofs::Sample`. The Prove allowance stays with the row, retiered to L (pin-route
+audit: Sample is the pin's sampled gap).
+
+### PF4289: the pin's PiecewiseMerge has no wider class
+
+Read the pin's `piecewise_merge` / `piecewise_merge_related` (boolean merge p3.rs:614, 652,
+called by `SmOffsetExecutive` p1.rs:2718): one `PartialMerge` boolean per surface of the other
+operand, with no same-surface face merge of its own. On the offset path the only same-surface
+merges are the opt-in sheet wall merge (`merge_sheet_side_walls`, walls onto their planes) and
+the blend's sweep unsplit. So scx-offset `unsplit` merges no narrower class than the pin; no
+case added.
+
+- retries: none. slow-downs: none (18.58M before, 18.59M after).
+- sampled: no new site (PF3226's test runs the existing Sample arms).
+- pin-shape: none. solidcore bugs: none.
 ## PF4103 as built (12-06): the tests of five pin merges, run on scx
 
 Tests only, no logic. Each pin merge's own cases are kept as scx tests; each failure is a row,

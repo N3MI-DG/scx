@@ -34,6 +34,9 @@
 //!   `get_create_extended_surface` and `replace_implicit_offsets`; row `PF770`, #24797): the
 //!   offset of a chord section is no chord of the moved supports. One not asked, and a smooth
 //!   round, are not: [`BlendWhy::NotExact`].
+//!   Except a constant-radius round not asked itself where faces of a body are offset and
+//!   the rest kept (the pin's `OffsetFacesExecutive`): it is followed, as below, and keeps
+//!   its radius (the pin's `collect` and `reblend`, row `PF4163`).
 //! - Otherwise (one support moves, or neither and an end face does): the blend is removed
 //!   ([`scx_local::delete_faces`], `LO5`), the other faces are offset as without blends, and
 //!   the blend is made again on the supports' new edge at its recorded size and section
@@ -254,7 +257,15 @@ fn found(
             }
             return Err(unsupported(f, BlendWhy::Distance));
         }
-        let route = if moves == Moves::Offset && d1 == d2 && d1 != 0.0 {
+        // A constant-radius round not asked itself, where faces of a body are offset and the
+        // rest kept, is taken off and put back at its own radius even where both its supports
+        // move alike, as the pin's `OffsetFacesExecutive::collect` follows every blend beside
+        // a moved face (`reblend`: the round keeps the size the user gave it; row PF4163).
+        let followed = picks == Picks::Read
+            && !asked.contains_key(&f)
+            && section == Section::Circle
+            && matches!(size, AskSize::Radius(_));
+        let route = if moves == Moves::Offset && d1 == d2 && d1 != 0.0 && !followed {
             // A chain is made again whole, at one size.
             if linked.contains(&f) {
                 return Err(unsupported(f, BlendWhy::Chain));

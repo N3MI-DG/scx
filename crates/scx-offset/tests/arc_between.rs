@@ -157,7 +157,7 @@ fn flats_moved_past_a_fillet_keep_it_a_round() {
                 face_at(&b, at([20.0, 10.0, 5.0])),
                 face_at(&b, at([10.0, 20.0, 5.0])),
             ];
-            for d in [1.5 * closing, closing - 3.0 * zone, 0.5 * closing] {
+            for d in [1.5 * closing, closing - 3.0 * zone, 0.5 * closing, -0.5] {
                 let case = format!("{name} {frame} d {d}");
                 let mv = with_cx(|cx| move_faces(&b, &flats, Motion::Offset(mm(d)), cx));
                 assert!(
@@ -170,8 +170,9 @@ fn flats_moved_past_a_fillet_keep_it_a_round() {
                     "{case}: move {:?}",
                     mv.map(|x| x.body.faces().len())
                 );
-                // The offset keeps the round: the one between the two flats offset with them
-                // (radius rf + d, tangent to both), the others as they were (main's answer).
+                // The offset keeps every round at its radius rf: the one between the two
+                // flats is put back tangent to both moved flats, the others as they were
+                // (the pin's answer, row PF4163: four r 3, d -0.5 is 3725.243).
                 let Some(n) = rounds else { continue };
                 let asks = [(flats[0], mm(d)), (flats[1], mm(d))];
                 let of = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))
@@ -183,7 +184,7 @@ fn flats_moved_past_a_fillet_keep_it_a_round() {
                 );
                 sound(&case, &of.body);
                 let s = 20.0 + d;
-                let corners = (rf + d) * (rf + d) + (n - 1.0) * rf * rf;
+                let corners = n * rf * rf;
                 let truth = H * (s * s - (1.0 - FRAC_PI_4) * corners);
                 let v = vol(&of.body);
                 assert!(

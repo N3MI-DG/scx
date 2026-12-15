@@ -349,3 +349,40 @@ fn a_line_is_marched_onto_a_spindle_torus_apple() {
     let got = worst(&c, ext(0.0, 1.0), &pieces[0], foot);
     assert!(got <= aim, "{got} past {aim}");
 }
+
+/// PF4294: the pin splits a drop where it crosses a NURBS surface's periodic seam
+/// (`drop_curve_splitting_seams`, `SeamWrap`, `seam_crossing`, `drop_point_near_seam`);
+/// `trace_drop` unwraps the periodic coordinate along its march instead. A line across the
+/// seam of a whole cylinder of radius 10 made a periodic NURBS net drops to one piece, a
+/// curve with no jump at the seam, within the approximation tolerance of the cylinder's
+/// foot at every sampled parameter.
+#[test]
+fn a_drop_across_a_nurbs_periodic_seam_is_one_piece() {
+    let aim = res().approx().mm();
+    let cylinder = Cylinder::new(world(), mm(10.0), Sense::Forward).unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, TAU * 10.0, 40.0).unwrap();
+    let net = cylinder.to_nurbs(&over).unwrap().with_periods();
+    let nurbs = Surface::Nurbs(Arc::new(net));
+    assert!(
+        matches!(
+            nurbs.domain().u,
+            scx_num::domain::ParamDomain::Periodic { .. }
+        ),
+        "the net is periodic in u: {:?}",
+        nurbs.domain().u
+    );
+    // the seam is the ruling at angle 0, through (10, 0, z); the line crosses it at z 12
+    let c = Curve::Line(Line::new(p(12.0, -4.0, 10.0), Vec3::new(0.0, 8.0, 4.0)).unwrap());
+    let e = ext(0.0, 1.0);
+    let (pieces, basis) =
+        trace_drop(&c, e, &nurbs, res(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(
+        basis,
+        Basis::Sampled {
+            owed: Owed::DropTrace
+        }
+    );
+    assert_eq!(pieces.len(), 1, "one piece across the seam");
+    let got = worst(&c, e, &pieces[0], cylinder_foot(10.0));
+    assert!(got <= aim, "{got} past {aim}");
+}
