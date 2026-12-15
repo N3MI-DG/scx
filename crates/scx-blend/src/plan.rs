@@ -435,6 +435,9 @@ pub(crate) struct Seam {
     /// A chained roll-on's piece (row `BL16u`), traced with the plan to find where it rolls
     /// on again: its index in the chain's [`Planned::rolled`].
     pub(crate) traced: Option<usize>,
+    /// Row `PF4478`: the piece meets the piece of link `next` at the join, both rolled over
+    /// onto the same round before it (`trace::roll_on::meets_at`), not `next`'s run.
+    pub(crate) meets: bool,
 }
 
 impl Planned {
@@ -705,6 +708,7 @@ fn roll_on(
             boundary: l.edge(),
             scale,
             traced: Some(rolled.len() - 1),
+            meets: false,
         }]);
     }
     if let Some(next) = roll_on_next(body, t.runs(), k, at) {
@@ -743,7 +747,7 @@ fn roll_on(
                 stop,
             )?
         {
-            return Ok(chained_seams(pieces, next, k, piece, scale, rolled));
+            return Ok(chained_seams(pieces, next, k, piece, scale, false, rolled));
         }
         // anywhere else (and an across roll-on that is not built: its one piece is refused
         // by name as before, `GeomError::RollOn`) the piece runs on the next link's supports
@@ -755,6 +759,7 @@ fn roll_on(
             boundary: l.edge(),
             scale,
             traced: None,
+            meets: false,
         }]);
     }
     // a piece not built where the chain's edge runs on smoothly past the crossing's vertex
@@ -788,7 +793,14 @@ fn roll_on(
         stop,
     )?
     .ok_or_else(|| unbuilt(edge))?;
-    Ok(chained_seams(pieces, next, k, piece, scale, rolled))
+    // row PF4478: at this site the link found is on the last piece's faces (or is the run
+    // itself round a closed chain), except where the piece meets that link's own piece
+    let meets = next != k
+        && pieces
+            .last()
+            .zip(t.runs().get(next))
+            .is_some_and(|(p, n)| p.2.faces() != n.faces());
+    Ok(chained_seams(pieces, next, k, piece, scale, meets, rolled))
 }
 
 /// Row `PF1929`: whether the roll-on of `runs[k]` past `at` onto `runs[next]` is across both
@@ -849,16 +861,20 @@ fn crease_on_closed(
 }
 
 /// The seams of a chained roll-on's `pieces` past run `k` (rows `BL16u`, `PF1929`), the first
-/// piece face `piece`, each traced into `rolled`, the last onto run `next` at the join.
+/// piece face `piece`, each traced into `rolled`, the last onto run `next` at the join (or,
+/// where `meets`, onto `next`'s own piece there, row `PF4478`).
+#[allow(clippy::too_many_arguments)]
 fn chained_seams(
     pieces: Vec<(Crossing, EdgeId, Run)>,
     next: usize,
     k: usize,
     piece: usize,
     scale: f64,
+    meets: bool,
     rolled: &mut Vec<Run>,
 ) -> Vec<Seam> {
-    let mut seams = Vec::with_capacity(pieces.len());
+    let count = pieces.len();
+    let mut seams = Vec::with_capacity(count);
     let mut from = k;
     for (i, (at, boundary, run)) in pieces.into_iter().enumerate() {
         seams.push(Seam {
@@ -869,6 +885,7 @@ fn chained_seams(
             boundary,
             scale,
             traced: Some(rolled.len()),
+            meets: meets && i + 1 == count,
         });
         rolled.push(run);
         from = piece + i;
@@ -1700,6 +1717,32 @@ fn round_unmet(t: &Trace, seams: &[Seam], rolled: &[Run]) -> Option<TraceError> 
     })
 }
 
+/// Row `PF4478`: the refusal of the first roll-on piece marked as meeting its link's own
+/// piece at the join ([`Seam::meets`]) where no other such piece there meets it on the same
+/// section ([`crate::trace::roll_on_pieces_meet`]); `None` where each one does.
+fn unmet_pieces(seams: &[Seam], rolled: &[Run], tol: f64) -> Option<TraceError> {
+    let piece = |s: &Seam| s.traced.and_then(|i| rolled.get(i));
+    for (i, s) in seams.iter().enumerate().filter(|(_, s)| s.meets) {
+        let v = s.at.vertex;
+        let met = piece(s).is_some_and(|p| {
+            seams.iter().enumerate().any(|(j, o)| {
+                j != i
+                    && o.meets
+                    && o.at.vertex == v
+                    && piece(o).is_some_and(|q| crate::trace::roll_on_pieces_meet(p, q, v, tol))
+            })
+        });
+        if !met {
+            return Some(TraceError::RollOn {
+                edge: piece(s).map_or(s.boundary, Run::edge),
+                boundary: s.boundary,
+                face: s.at.onto,
+            });
+        }
+    }
+    None
+}
+
 /// Row `PF2381`: the leaves of the run of a closed chain of one link ([`one_closed`]) with
 /// the crossings of smooth seams read too ([`crate::leave::leaves_in`]), where a rail had
 /// no crossing without them: each such crossing rolls on round the chain to the edge's
@@ -2413,7 +2456,9 @@ pub(crate) fn plan_across_seams_after(
 /// roll or crease would refuse, decided up front (row `PF1204`, `insert.rs` `runs_out_first`),
 /// so a blend the roll builds keeps its route and its work. `before`
 /// is that plan, of the same asks: a chain it traced on its own faces,
-/// each link from its middle, is not traced again (row `PF840`).
+/// each link from its middle, is not traced again (row `PF840`). Where `before` was planned
+/// across seams ([`Plan::on_neighbours`], row `PF4478`: a chain's rolled-off face settled
+/// there, another chain's leave left), so is this one, its rolled-on pieces planned as there.
 pub(crate) fn plan_run_out(
     body: &Brep,
     asks: &[BlendAsk],
@@ -2430,7 +2475,7 @@ pub(crate) fn plan_run_out(
         budget,
         stop,
         true,
-        false,
+        before.on_neighbours(),
         TracePast::No,
         Some(before),
         &[],
@@ -3247,7 +3292,15 @@ fn plan_body(
                 let mut back_done = Vec::with_capacity(back.len());
                 for (k, l, pieces) in back {
                     let piece = t.runs().len() + seams.len();
-                    seams.extend(chained_seams(pieces, k, k, piece, scale, &mut rolled));
+                    seams.extend(chained_seams(
+                        pieces,
+                        k,
+                        k,
+                        piece,
+                        scale,
+                        false,
+                        &mut rolled,
+                    ));
                     back_done.push((k, l));
                 }
                 let mut crossed: Vec<(usize, usize, usize)> = Vec::new();
@@ -3306,6 +3359,11 @@ fn plan_body(
                         }
                     }
                     seams.extend(made);
+                }
+                // row PF4478: each piece that meets its link's own piece at the join (both
+                // rolled over onto the same round before it) meets it on the join's section
+                if let Some(cause) = unmet_pieces(&seams, &rolled, tolerance.mm()) {
+                    return Err(PlanError::trace(ask, cause));
                 }
                 // row PF2381: round a closed chain of one link the pieces from its run's two
                 // ends meet past the edge's vertex, on the same faces there
