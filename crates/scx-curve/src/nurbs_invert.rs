@@ -635,6 +635,32 @@ fn range(curve: &NurbsCurve<3>, p: Point3, domain: Option<&Extent1d>) -> Option<
     })
 }
 
+/// A point of `curve` over `domain` near `p`, by Newton from `start` alone (no search, so
+/// a local nearest only): its parameter. `None` where `p` is not finite, `domain` misses
+/// the curve's own, or no point evaluates. Each Newton step is one unit of `budget`.
+pub(crate) fn local_foot(
+    curve: &NurbsCurve<3>,
+    p: Point3,
+    domain: &Extent1d,
+    start: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, CurveError> {
+    let Some((domain, true)) = range(curve, p, Some(domain)) else {
+        return Ok(None);
+    };
+    let mut search = Search {
+        curve,
+        q: p,
+        domain,
+        best_sq: f64::INFINITY,
+        best_t: start,
+        eps: 0.0,
+    };
+    search.newton(start, budget, stop)?;
+    Ok(search.best_sq.is_finite().then_some(search.best_t))
+}
+
 /// The nearest point of a degree-1 `curve` to `p` over `domain`, in closed form ([`linear`]):
 /// inside `domain` when it meets the curve's own, as [`invert`]. It takes no budget.
 ///
