@@ -129227,6 +129227,53 @@ The controls give the same answers as scx: the hairpin at h = 200 is reparametri
 - The pin cannot take b817 whole. Its `assert_valid` on edges 57 and 58 is 26.6 ms, at most 232 M each (check-time-3).
 - The splitter changes run only inside the heal's split edit. `least_inside` costs 16 radius readings per knot span, once per `small_radius` that fails test 14.
 
+## check-memo port slice 2 as built (12-16, area-check-memo-1/-2, PF4571): curve scans kept in the caller's scratch
+
+The pin's `check_memo::edge_clean` skips an edge's geometric tests when the edge's neighbourhood digest
+is clean. Its curve shape tests (12 and 14 on each NURBS edge, `ShapeCheck`) read only the curve, the
+piece's ends, what the edge says of them, the resolution and the proofs. They ask the edge's faces only
+whether a failure is a true knee. So `scx_check::curves::run` keeps each edge's scan in the caller's
+`Scratch`, and does not hold a clean bit.
+
+**Port.** The key is everything the scan reads except the knee answers:
+- the curve's record bits;
+- the piece's ends [lo, hi] and the resolution zone (f64 bits);
+- the two `EndSupport` codes;
+- the mode, as its place in `Proofs::ALL`. The key only tells the modes apart; the scan's own forks still
+  choose the arm, as site-lint L3 requires.
+
+These bytes are compared in full. The kept `Scan` holds the verdict, the failures passed over, the sampled
+arm's `Mark` and every knee asked, with its answer.
+
+A kept scan is read only when both hold:
+- its recorded work is within the edge's share, since a smaller share might run out where the scan did not;
+- every recorded knee, asked again of this edge, answers the same (face, parameter, reading, radius).
+
+Otherwise the scan runs again and its result is not kept. On a hit the recorded work is charged to the
+edge's sub-budget and the `Mark` replays into `unchecked`. So a warm check answers, spends and stops as a
+cold one does. Two things are not kept: the `every` reading (the cusp heal's `shapes`) and an `Err` (ran
+out, stopped, refused).
+
+**Mapping.** `check_memo::edge_clean` -> `scx_check::curves::run` (partial: the gaps, vertex and edge-use
+tests are left for later slices); `edge_geometry_id` -> the curve's record bits (replaced).
+
+**Costs** (instructions:u, op only, best of 3, release, main box P-core; base = slice 1's head, head =
+56151f57f0; Sample/Defer/Prove):
+
+| case | cold base -> head | same body checked again, base -> head | base-then-edit warm, base -> head | pin cold / warm |
+|---|---|---|---|---|
+| check_edit-c6260bffe48c | 4273/14615/21321 -> 4290/14634/21336 | 3366/13722/17049 -> 1731/10160/13450 | 4223/14577/21288 -> 4105/14297/21008 | 8155 / 7426 |
+| check_edit-4fef258863d9 | 3226/12974/20260 -> 3236/12984/20271 | 3201/12948/20275 -> 1864/8647/15978 | 3225/12973/20276 -> 2359/10188/17491 | 8591 / 3296 |
+| check_edit-000e52442b89 | 727/45829/45988 -> 763/45865/46024 | 680/45766/45969 -> 470/45451/45654 | 763/45996/46112 (unchanged) | 6061 / 6089 |
+
+The cold key cost (writing the curve records) is 15M on c6260, 10M on 4fef and 35M on 000e, the same in
+every mode. That is the only cold cost.
+
+**Tests.** `curve_shape::a_warm_curve_check_gives_the_cold_answer` (one scratch across every proofs
+mode) and `curve_shape::a_warm_curve_check_runs_out_where_the_cold_one_does` (budget limits stepped).
+
+sampled: none new (the curve scan's `Owed::SampledCurveMinimum` mark replays). retries: none. slow-downs:
+cold key writes, as above. pin-shape: none. forgone: none. solidcore bugs: none.
 ## PF4605 slice 1 as built (12-15, area-sc911-touching-1): the loose reader splits a loop passing a point twice
 
 **What failed.** SolidCraft's sheet and planar callers hand scx the profile as the pin's

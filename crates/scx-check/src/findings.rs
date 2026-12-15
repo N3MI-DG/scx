@@ -1440,7 +1440,9 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
         let mut knees = Vec::new();
         let mut list = trims::run_on(body, only, &mut knees, budget, cx.stop)?;
         let proofs = cx.settings.proofs;
-        let shaped = curves::run_on(body, only, true, proofs, &mut knees, budget, cx.stop)?;
+        let shaped = curves::run_on(
+            body, cx.scratch, only, true, proofs, &mut knees, budget, cx.stop,
+        )?;
         list.extend(shaped.list);
         let mut undecided = shaped.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1975,7 +1977,14 @@ fn checked(
             list.extend(looped.list);
             undecided.extend(looped.undecided);
             list.extend(trims::run(body, &mut knees, budget, cx.stop)?);
-            let shaped = curves::run(body, cx.settings.proofs, &mut knees, budget, cx.stop)?;
+            let shaped = curves::run(
+                body,
+                cx.scratch,
+                cx.settings.proofs,
+                &mut knees,
+                budget,
+                cx.stop,
+            )?;
             list.extend(shaped.list);
             undecided.extend(shaped.undecided);
             // the edges whose tests 12 and 14 the pin's sampled minimiser read (row PF4439)
