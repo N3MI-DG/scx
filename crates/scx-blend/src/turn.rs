@@ -63,6 +63,7 @@ use crate::retried::Retried;
 use crate::rib_march::Miss;
 use crate::{BlendFace, Corner, CornerKind, FaceEnd, FaceRail, Plan, Rib, Run};
 
+mod closing;
 mod sampled;
 
 /// The traced run of edge `e`.
@@ -1518,6 +1519,41 @@ fn traced_mitre(
             retried: owed,
         })
         .ok_or(CornerError::Trace(SsiError::Untraced { at: n.x }))
+}
+
+/// Where the shared rails of a turn at `v` cross ahead of the vertex along the rail of the
+/// round whose other face closes to a point there ([`closing::closing_edge`],
+/// [`closing::crossing_ahead`]): each round's face and its rail on the shared support, read
+/// beside the vertex at the vertex's foot on it. `None` where no face closes there or the
+/// rails' osculating circles meet nowhere ahead along that rail.
+///
+/// # Errors
+///
+/// Those of [`rail_foot`].
+fn closing_crossing(
+    body: &Brep,
+    v: VertexId,
+    rounds: [(&BlendFace, &FaceRail); 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, CornerError> {
+    let [(fa, ra), (fb, rb)] = rounds;
+    let Some(closing) = closing::closing_edge(body, v, [fa.edge, fb.edge]) else {
+        return Ok(None);
+    };
+    let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
+    let mut rails = Vec::with_capacity(2);
+    for (f, r) in [(fa, ra), (fb, rb)] {
+        let (t, _) = rail_foot(r, vertex, budget, stop)?;
+        let Some(rail) = closing::RailAtVertex::of_edge(body, f.edge, v, r.curve.point(t)) else {
+            return Ok(None);
+        };
+        rails.push(rail);
+    }
+    let Ok(rails) = <[closing::RailAtVertex; 2]>::try_from(rails) else {
+        return Ok(None);
+    };
+    Ok(closing::crossing_ahead(rails, closing))
 }
 
 /// The crossing of shared rails `a` and `b` nearest `near`, by alternating feet from
@@ -3933,7 +3969,11 @@ fn exact_side_turn(
     let (c, cgap) = if past {
         past_crossing(s0, d0).ok_or(apart)?
     } else {
-        crossing(s0, d0, vertex, budget, stop)?
+        // where a round's other face closes to a point at the vertex, the rails cross ahead
+        // of it along that round's rail, not beside the vertex (the pin's `rails_crossing`
+        // with its closing rail, #30686): the feet start from that crossing, to second order
+        let near = closing_crossing(body, v, [(fs, s0), (fd, d0)], budget, stop)?.unwrap_or(vertex);
+        crossing(s0, d0, near, budget, stop)?
     };
     if !(cgap <= reach) {
         return Err(CornerError::Apart { gap: cgap });

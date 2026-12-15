@@ -120554,3 +120554,71 @@ do (the moved-cap control); the gap to the pin is the screwed flank's meet, PF39
   built moved-cap case does; the thread gap to the pin is PF3907's SD row); sampled: none (the round is read off its net
   within the zone, proved, and the moved surfaces are rigid images). pin-shape: none.
   solidcore bugs: none.
+
+## PF3895 as built (12-06, area-pocket-cone-round-1): a pocket's rim round where a chamfered side runs tangent into a cone
+
+Row `PF3895` (tier S, repin4), pin #30686. Four fillets corpus cases round a pocket's rim where a chamfer's top edge runs tangent into a cone's circle. On main, `rim-round-chamfer-edge-and-cone-end-r1` and `rim-round-chamfer-edge-capped-at-cone-r1` were unsupported (BL10, `blend_corner End(AtSmooth)`), and `rim-round-chamfer-edge-into-cone-edge-r1` failed in `blend_corner_solve`. The fourth, `rim-round-cone-end-runs-out-into-chamfer-r1`, already built at truth. The pin builds all four.
+
+**Cause.**
+- `plan::at_smooth` took the cone's circle as the edge the round runs on into at the smooth vertex. But the chamfer face (C) closes to a point there. No rail on C reaches the plane through the vertex square to the edge, whatever the radius: it crosses onto the cone first. The pin's `blend_face_closes_at` sees this and gives no `End` at the smooth vertex.
+- In the turn at that vertex (`turn::exact_side_turn`), the shared rails run side by side past the vertex and cross ahead of it. `turn::crossing` alternated feet from the vertex and stalled between them (`Apart`, gap 0.204). The pin starts from `rails_crossing` with its closing rail: the second-order crossing ahead along the rail whose face closes.
+
+**Port.**
+- `plan::face_closes_at` (the pin's `blend_face_closes_at`). Another edge of one of `e`'s faces must:
+  - leave the vertex along `e` (within `PIN_TANGENCY_SIN`);
+  - be sharp in `e`'s bend;
+  - not lie between faces tangent there.
+  Its face beyond must also meet `e`'s other face along an edge at the vertex. `at_smooth` then gives no AtSmooth edge, so the End goes on the face beyond.
+  - Without that edge the End stays at the smooth vertex. This is the ball rim touching the face beyond at a point, #2175.
+- `turn/closing.rs` (new) ports `rails_crossing`'s closing branch:
+  - `RailAtVertex::of_edge`, the edge's 2-jet at the vertex, read towards the rail;
+  - `closing_edge` (the pin's `closing_rail`);
+  - `crossing_ahead`;
+  - `rail_crossings` and `plane_rail_crossings` (osculating circles in the rails' plane, verbatim).
+- `turn::closing_crossing` reads each rail at the vertex's foot on it. `exact_side_turn` starts `crossing`'s feet from that point instead of from the vertex. Where no face closes, or no crossing lies ahead, it starts from the vertex as before.
+
+**Not ported (not needed; scx builds the cases at truth without them):**
+- `side_edgeuse_at_vertex`: scx walks the fins of the vertex's edges.
+- `calc_end_edge_geom`'s `radius_reaching_side_edge_end` gate, and the `closes` branch of `cap_end_whose_rail_misses_side_edge`. scx's OnEndFace route builds the capped end.
+- `surface_plane_curve`'s start pad: scx traces with the certified scx-ssi plane section.
+- `leaving_direction`: it duplicates `runout::leaving`.
+
+**Cases** (volume; truth is the corpus's closed form):
+
+| case | main | tip | pin | truth |
+|---|---|---|---|---|
+| rim-round-chamfer-edge-and-cone-end-r1 | unsupported BL10 | built sampled (SideFaceTurn), 12941.592482 | 12941.592482 | 12941.592480765 |
+| rim-round-chamfer-edge-capped-at-cone-r1 | unsupported BL10 | built sampled (RailEnd), 12943.297672 | 12943.297672 | 12943.297671585 |
+| rim-round-chamfer-edge-into-cone-edge-r1 | failed blend_corner_solve | built sampled (SideFaceTurn), 12939.589967 | 12939.589967 | 12939.589966953 |
+| rim-round-cone-end-runs-out-into-chamfer-r1 | built truth | unchanged | built | |
+
+- fillets_count: only these three lines move.
+- rig_count: the three cases go from unsupported/failed (rig=none) to built truth.
+
+**Costs.** instructions:u, best of 3, one pinned core, op only:
+- scx: release profile (debug assertions off). The op is the `t_fillets` call stopped after `blend_with`, less the same call stopped before it (load about 79M).
+- main: the same binary with the two new paths switched off.
+- pin: a 22ba5d37ce release probe of `blend_ordered` on the case's record, less a load-only run (18M).
+
+| case | main | tip | pin |
+|---|---|---|---|
+| chamfer-edge-and-cone-end | 30.0M (unsupported) | 317.1M (built) | 5734.8M |
+| chamfer-edge-capped-at-cone | 6.0M (unsupported) | 212.5M (built) | 2461.1M |
+| chamfer-edge-into-cone-edge | 44.3M (failed) | 152.0M (built) | 13504.6M |
+| cone-end-runs-out-into-chamfer (unchanged) | 323.6M | 323.6M (+2.0k) | 2442.4M |
+
+The added work: `face_closes_at` runs only once `at_smooth` has found its continuing edge. `closing_crossing` adds two `rail_foot` calls per non-past `exact_side_turn`, at a vertex with exactly one side edge. On the unchanged case it costs +2.0k instructions.
+
+**Tests.**
+- Pin #30686 `p2` test `rails_crossing`: ported as `turn::closing` `a_rail_whose_face_closes_at_the_vertex_meets_the_other_ahead_of_it`. It also covers closing = 1.
+- New: `parallel_lines_and_a_rail_shrunk_to_a_point_have_no_crossing`.
+- `surface_plane_curve` start-pad unit test: not portable (scx traces with scx-ssi's plane section, not that tracer).
+- The four corpus cases: covered by fillets_count and rig_count.
+- Test gap: the #2175 negative case for `face_closes_at` (in coord test-gaps).
+- No test removed.
+
+- retries: none.
+- slow-downs: none (the three cases go from refused to built at 1/18 to 1/89 of the pin; +2.0k instructions on the unchanged case).
+- sampled: none new. The cases owe the existing `SideFaceTurn` (exact side turn) and `RailEnd` sites.
+- solidcore bugs: none.
+- pin-shape: none.
