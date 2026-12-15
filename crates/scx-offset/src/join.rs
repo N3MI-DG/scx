@@ -69,7 +69,7 @@ use scx_ssi::SsiError;
 use scx_surface::{SideMargins, Surface};
 
 use crate::error::{
-    OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
+    NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
 };
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
@@ -640,6 +640,8 @@ fn replaced_on_nets(
         })
         .map(|(&f, _)| f)
         .collect();
+    let caps = crate::round_end::fixed_caps(body, &distances);
+    let mut cap_rails: BTreeMap<EdgeId, Curve> = BTreeMap::new();
     let room = gap_room(
         body,
         &crate::stations::gaps(body, &alongs, &on_nets, budget, stop)?,
@@ -727,6 +729,31 @@ fn replaced_on_nets(
         }
         alongs.insert(face, along.mm());
     }
+    // A thread's end round asked with its land and not its cap stays on the cap (row
+    // `PF4279`, `crate::round_end`): its offset moved along its axis, its edges with the cap
+    // and the land given. Decided from the source body before any face was offset.
+    if !caps.is_empty() {
+        for (face, s) in &mut with {
+            let Some(fixed) = caps.get(face) else {
+                continue;
+            };
+            let along = alongs.get(face).copied().unwrap_or(0.0);
+            let off_cap = || {
+                OffsetError::Unsupported(OffsetUnsupported::Net {
+                    face: *face,
+                    why: NetWhy::OffCap,
+                })
+            };
+            let (shift, edges) =
+                crate::round_end::on_cap(body, *face, fixed, along).ok_or_else(off_cap)?;
+            let moved = s.transformed(&shift).map_err(|_| off_cap())?.0;
+            if let Some(exact) = exacts.get_mut(face) {
+                *exact = exact.transformed(&shift).map_err(|_| off_cap())?.0;
+            }
+            *s = moved;
+            cap_rails.extend(edges);
+        }
+    }
     // An edge between two faces tangent along it and moved alike is moved along their shared
     // normal, not met: their nets touch there and have no transverse section (row `PF81`).
     // So is one whose other face holds it moved (row `PF773`, [`crate::smooth::moved_edges`]).
@@ -737,6 +764,7 @@ fn replaced_on_nets(
     let mut images = crate::smooth::vertex_images(body, &alongs);
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
     let (mut given, mut records) = crate::smooth::moved_edges(body, &alongs, &new, budget, stop);
+    given.extend(cap_rails);
     crate::smooth::carried_end_images(body, (&given, &records), &new, &mut images, budget, stop);
     // A chord a lens collapse left off its curved face moves with its plane (row `PF2667`).
     crate::coincident::off_chords(

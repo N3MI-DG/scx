@@ -136,8 +136,8 @@ fn starts() -> Vec<(String, Vec<Piece>)> {
     out
 }
 
-fn full_disc(doc: Document) -> Region {
-    let (a, b) = (Point2::new(0.0, -R), Point2::new(0.0, R));
+fn full_disc(doc: Document, r: f64) -> Region {
+    let (a, b) = (Point2::new(0.0, -r), Point2::new(0.0, r));
     let o = Point2::new(0.0, 0.0);
     Region::new(
         vec![
@@ -152,12 +152,17 @@ fn full_disc(doc: Document) -> Region {
 
 /// The plain sweep of the full disc along `pieces`, square to the path at its start.
 fn swept(pieces: &[Piece], doc: Document) -> Brep {
+    swept_disc(pieces, doc, R)
+}
+
+/// [`swept`] with a disc of radius `r`.
+fn swept_disc(pieces: &[Piece], doc: Document, r: f64) -> Brep {
     let t = pieces[0].tangents().unwrap().0.as_vec();
     let start = ends(&pieces[0]).0;
     let frame = Frame::new(start, t, Vec3::new(0.0, 1.0, 0.0).cross(t)).unwrap();
     let path = Path::new(pieces, doc.resolution()).unwrap();
     sweep(
-        &full_disc(doc),
+        &full_disc(doc, r),
         &frame,
         &path,
         &PathFrame::Shaped(Shape::PLAIN),
@@ -231,6 +236,46 @@ fn a_full_disc_round_a_tight_stadium_sweeps_from_every_start() {
         assert!(
             (v - STADIUM).abs() <= 1e-9 * STADIUM,
             "{name}: volume {v} want {STADIUM}"
+        );
+    }
+}
+
+/// The stadium's volume with a disc of radius `r` (over `D`, under `2 D`), as [`STADIUM`]:
+/// the two stretches' cylinders less their lens, and two Pappus ends, each end's disc part
+/// past its axis turning inside the cylinder.
+fn stadium_volume(r: f64) -> f64 {
+    let a = PI * r * r;
+    let lens = 2.0 * r * r * fmath::acos(D / r) - D * (4.0 * r * r - 4.0 * D * D).sqrt();
+    let h = (r * r - D * D).sqrt();
+    let segment = r * r * fmath::acos(D / r) - D * h;
+    let m = D * segment - 2.0 / 3.0 * h * h * h;
+    (2.0 * a - lens) * L + 2.0 * PI * (a * D - m)
+}
+
+#[test]
+fn a_smaller_full_disc_round_a_tight_stadium_sweeps_from_each_pieces_end() {
+    // PF3638: a disc of radius 2.5. The second union (the stretch and its end against the
+    // next stretch) left pairs of pieces of the next stretch's cylinder against the end's
+    // spindle wall undecided (`SsiPair { Cylinder, Procedural, Unresolved }`). The pin searches
+    // such pairs from their middles (`find_interior_curves_from_node_pairs`) and finds nothing
+    // there; so does the general intersector's sampled arm now (`Owed::InteriorStart`). From
+    // each piece's end it builds Full clean at the closed form, the pin's 620.2973730119826.
+    // From the middle of a stretch the search seeds a point by the end's axis whose march
+    // stalls: still refused there (PF3638 open).
+    let (doc, r) = (Document::default(), 2.5);
+    let want = stadium_volume(r);
+    assert!(
+        (want - 620.297_373_011_982_6).abs() <= 1e-9 * want,
+        "{want}"
+    );
+    for (name, pieces) in starts() {
+        if name.ends_with("mid") {
+            continue;
+        }
+        let v = clean_volume(&swept_disc(&pieces, doc, r), doc);
+        assert!(
+            (v - want).abs() <= 1e-9 * want,
+            "{name}: volume {v} want {want}"
         );
     }
 }
