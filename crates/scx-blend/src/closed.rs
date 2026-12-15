@@ -322,6 +322,11 @@ impl<'a> Rims<'a> {
         self.asked.contains(&e)
     }
 
+    /// The plan's asked edges ([`Rims::asked`]).
+    pub(crate) fn asked_edges(&self) -> &[EdgeId] {
+        &self.asked
+    }
+
     /// Whether an asked edge other than `own` ends at `v`: the chain runs on there into
     /// another blended edge's round (the pin's `end_runs_on`).
     fn runs_on(&self, v: VertexId, own: EdgeId) -> bool {
@@ -2358,6 +2363,42 @@ fn padded(b: &Extent2d) -> Option<Extent2d> {
 
 fn up(x: f64) -> f64 {
     scx_num::interval::round_up(x)
+}
+
+/// Row PF4468 (the pin's #20026, `fillet_solver::p4::another_on_vertex_tip_shares_a_rail_end`):
+/// the ends `(edge, vertex)` of `asked` edges other than `own` at a vertex other than `tip`
+/// that shares a far end with `tip` (the other vertex of an edge at each, the pin's
+/// `rail_far_ends`): the tangent bore seam's two chamfered edges, each ending at its own
+/// vertex on the seam, their rails starting at the same pair of vertices. Decided on the
+/// vertices, not on distances, as the pin's; the caller asks which of them are tangent
+/// ends (the pin's on-vertex tips).
+pub(crate) fn tips_sharing_rail_ends(
+    body: &Brep,
+    asked: &[EdgeId],
+    tip: VertexId,
+    own: EdgeId,
+) -> Vec<(EdgeId, VertexId)> {
+    let far = |v: VertexId| -> Vec<VertexId> {
+        body.vertex(v).map_or_else(Vec::new, |vx| {
+            vx.edges()
+                .flat_map(|e| [e.start().id(), e.end().id()])
+                .filter(|w| *w != v)
+                .collect()
+        })
+    };
+    let ends = far(tip);
+    let mut out = Vec::new();
+    for &e in asked.iter().filter(|&&e| e != own) {
+        let Some(edge) = body.edge(e) else {
+            continue;
+        };
+        for w in [edge.start().id(), edge.end().id()] {
+            if w != tip && far(w).iter().any(|x| ends.contains(x)) {
+                out.push((e, w));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
