@@ -4698,7 +4698,11 @@ fn run<R: Reach>(
     // row PF1703, may end short of the edge's). A link into a corner is traced sampled as
     // the pin's is (row PF3825): its corner is solved on the runs as traced. A link with one
     // such end is sampled from it (row PF4468, [`Tracer::start_at_tangent_end`]): the pin starts
-    // its trace at the tangent point and runs away from it.
+    // its trace at the tangent point and runs away from it. A run on a support ruled past
+    // its face (row PF1955, [`Tracer::ruled`]) is traced by the certified arm: the sampled
+    // march across the old side's knot line ends in a loop the certified one does not
+    // (pt-9e4f424c58ab9c8a, pt-da588ecde74236e9, 13682-chamfer-one-arc-of-a-square-to-circle-
+    // loft-rim-d1; each built by the pin and by the certified trace), a route chosen up front.
     let tracer = match rims.proofs().fork_decision_when(
         DecisionSite::SampledTrace,
         &mut (),
@@ -4706,6 +4710,7 @@ fn run<R: Reach>(
         |(), t| {
             Ok(t.sampled.is_none()
                 && t.past == [false; 2]
+                && t.ruled == [false; 2]
                 && whole.is_some_and(|w| w.allows(budget))
                 && samples_from_end(
                     body,
