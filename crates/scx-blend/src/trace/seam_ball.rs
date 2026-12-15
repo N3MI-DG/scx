@@ -296,6 +296,33 @@ pub(super) fn plane_misses(
 pub(super) struct SeamBall {
     pub(super) centre: Point3,
     pub(super) tangent: Vec3,
+    /// The proved root on the seam's own parameter, the seam's point there, and a bound on
+    /// that point's distance from the seam's point at the exact root.
+    pub(super) at: f64,
+    pub(super) foot: Point3,
+    pub(super) bound: f64,
+}
+
+/// Where a run that ends at a seam ball (row `PF2076`) crosses its support's smooth seam:
+/// the rail whose face the seam bounds reaches the seam at the ball, tangent to the face
+/// across, which the ball rolls on onto (the pin's trace leaves its support's domain there).
+/// Proved by [`seam_ball`]'s Krawczyk test on the seam's parameter, so it is the plan's
+/// smooth crossing of that rail at that end ([`crate::Leave`]) without a crossing read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SeamCross {
+    /// The rail that reaches the seam.
+    pub(crate) rail: usize,
+    /// The seam: a smooth edge at the end's vertex.
+    pub(crate) seam: EdgeId,
+    /// The face across the seam.
+    pub(crate) onto: FaceId,
+    /// The rail's foot on the seam, its parameter on the seam's curve, and a certified bound
+    /// on the foot's distance from the exact crossing.
+    pub(crate) foot: Point3,
+    pub(crate) at: f64,
+    pub(crate) bound: f64,
+    /// The end's vertex.
+    pub(crate) vertex: VertexId,
 }
 
 /// Step 2 (module docs): the seam ball at the end vertex `v` of edge `e`, whose supports
@@ -314,7 +341,7 @@ pub(super) fn seam_ball(
     scale: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<SeamBall>, TraceError> {
+) -> Result<Option<(SeamBall, SeamCross)>, TraceError> {
     let Some(vertex) = body.vertex(v) else {
         return Ok(None);
     };
@@ -347,8 +374,20 @@ pub(super) fn seam_ball(
         };
         let (curve, [t0, t1]) = curve_of(body, xid)?;
         let at_v = if x.start().id() == v { t0 } else { t1 };
+        let Some(&onto) = fins.iter().find(|f| Some(*f) != faces.get(k)) else {
+            continue;
+        };
         if let Some(ball) = root_on(curve, [t0, t1], at_v, *own, *other, ok, s.side().sign())? {
-            return Ok(Some(ball));
+            let cross = SeamCross {
+                rail: k,
+                seam: xid,
+                onto,
+                foot: ball.foot,
+                at: ball.at,
+                bound: ball.bound,
+                vertex: v,
+            };
+            return Ok(Some((ball, cross)));
         }
     }
     Ok(None)
@@ -407,17 +446,42 @@ fn root_on(
     let Some(tangent) = m_own.cross(m_other).normalized() else {
         return Ok(None);
     };
+    let at = root.mid();
+    let foot = curve.point(at);
+    // the seam's points over the proved root hold the exact crossing: the box's diagonal
+    // from the foot bounds its distance
+    let over = curve
+        .jet_over::<Ivl, 0>(root, scx_nurbs::Approach::Above)
+        .point;
+    let bound = [(over.x, foot.x), (over.y, foot.y), (over.z, foot.z)]
+        .into_iter()
+        .map(|(b, p)| {
+            let d = (Ivl::from(b.hi) - Ivl::from(p))
+                .mag()
+                .max((Ivl::from(p) - Ivl::from(b.lo)).mag());
+            Ivl::from(d) * Ivl::from(d)
+        })
+        .fold(Ivl::from(0.0), |a, b| a + b)
+        .sqrt()
+        .hi;
     Ok(Some(SeamBall {
         centre,
         tangent: tangent.as_vec(),
+        at,
+        foot,
+        bound,
     }))
 }
+
+/// A seam-ball end: the centre, the spine's tangent there, and the rail's crossing.
+pub(super) type SeamBallEnd = (Point3, Vec3, SeamCross);
 
 /// The seam balls (module docs) that end the link `e` over `[ta, tb]` of `curve`, its
 /// supports on `faces` at offsets `o`: at each end whose normal plane is proved to hold no
 /// centre ([`plane_misses`]) and whose seam ball is proved ([`seam_ball`]), that ball and the
 /// centre curve's tangent there, forward along the link (toward the other end's seam ball,
-/// or the edge's point there); `None` at every other end, which keeps the edge's plane.
+/// or the edge's point there), with the rail's crossing of the seam there ([`SeamCross`]);
+/// `None` at every other end, which keeps the edge's plane.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ends(
     body: &Brep,
@@ -430,7 +494,7 @@ pub(super) fn ends(
     scale: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<[Option<(Point3, Vec3)>; 2], TraceError> {
+) -> Result<[Option<SeamBallEnd>; 2], TraceError> {
     let [Some(a), Some(b)] = [0, 1].map(|k| Offset::of(supports.get(k)?, *o.get(k)?)) else {
         return Ok([None, None]);
     };
@@ -449,15 +513,15 @@ pub(super) fn ends(
     }
     let [s, t] = balls;
     let [ps, pt] = jets.each_ref().map(|j| j.point);
-    let from = s.map_or(ps, |b| b.centre);
-    let to = t.map_or(pt, |b| b.centre);
-    let forward = |b: SeamBall| {
+    let from = s.map_or(ps, |(b, _)| b.centre);
+    let to = t.map_or(pt, |(b, _)| b.centre);
+    let forward = |(b, cross): (SeamBall, SeamCross)| {
         let k = if b.tangent.dot(to - from) < 0.0 {
             -1.0
         } else {
             1.0
         };
-        (b.centre, b.tangent * k)
+        (b.centre, b.tangent * k, cross)
     };
     Ok([s.map(forward), t.map(forward)])
 }
