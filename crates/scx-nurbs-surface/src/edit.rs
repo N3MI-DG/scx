@@ -614,7 +614,7 @@ impl NurbsSurface<3> {
     /// ([`CompatibleCurves::coarsened`]): `None` where `axis` is not cubic or no two spans merge.
     /// Over the same domain. The merged surface is near this one, not its image, so a period
     /// of this one is kept only where [`NurbsSurface::with_period`] proves it again on the
-    /// merged net (PF827).
+    /// merged net (PF827). Its [`Coarse::moved`] stretches are along `axis`.
     #[must_use]
     pub fn coarsened(&self, axis: ParamAxis, tolerance: f64) -> Option<Coarse<Self>> {
         let other = match axis {
@@ -637,6 +637,7 @@ impl NurbsSurface<3> {
             gap: c.gap,
             slope: c.slope,
             across: c.across,
+            moved: c.moved,
         })
     }
 }

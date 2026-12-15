@@ -393,6 +393,10 @@ pub struct CutShort {
     /// Whether the joint's start and its end are where the other face's part ends (an end
     /// that is the edge's own end is not).
     pub ends: [bool; 2],
+    /// Whether the joint's start and its end face another stretch of the same edge on the
+    /// other face that is a joint too: a gap in the joint (a hole, slot or notch in that
+    /// part), not the part's end (the pin's `CutShort::gaps`, #28970).
+    pub gaps: [bool; 2],
     /// The proof owed where the stretch was found at sampled stations
     /// ([`Owed::JointStretchSampled`]); `None` where it was found in closed form (a line
     /// edge in a planar face's plane).
@@ -491,15 +495,15 @@ pub fn joints_found_between(
             // a stretch's end may lie up to a margin inside the joint it repeats, and that
             // joint's own end up to a margin inside its edge
             let slack = tol + 2.0 * found.margin;
-            for stretch in found.runs {
-                if stretch.interval == interval || !meet(curve, stretch.interval, &mut budget, id)?
-                {
-                    continue;
-                }
+            let pieces = found.runs.into_iter().filter(|s| s.interval != interval);
+            for (stretch, gaps) in
+                kept_with_gaps(pieces, |s| meet(curve, s.interval, &mut budget, id))?
+            {
                 let cut = CutShort {
                     length: length_of(curve, stretch.interval, tol, id)?,
                     edge_length: length_of(curve, interval, tol, id)?,
                     ends: stretch.ends,
+                    gaps,
                     owed: found.owed,
                 };
                 let piece = FaceJoint {
@@ -548,6 +552,28 @@ pub fn joints_found_between(
         found.push((FoundJoint { joint, cut_short }, ends));
     }
     Ok(found.into_iter().map(|(j, _)| j).collect())
+}
+
+/// The stretches of one edge that `keep` takes, in order, each with whether its start and
+/// its end face another stretch taken: a gap in the joint ([`CutShort::gaps`]; the pin's
+/// `kept_with_gaps`, #28970). A stretch left out is no joint, so an end facing only that is
+/// where the bead stops, not a gap.
+fn kept_with_gaps<T, E>(
+    stretches: impl IntoIterator<Item = T>,
+    mut keep: impl FnMut(&T) -> Result<bool, E>,
+) -> Result<Vec<(T, [bool; 2])>, E> {
+    let mut kept = Vec::new();
+    for s in stretches {
+        if keep(&s)? {
+            kept.push(s);
+        }
+    }
+    let last = kept.len().saturating_sub(1);
+    Ok(kept
+        .into_iter()
+        .enumerate()
+        .map(|(at, s)| (s, [at > 0, at < last]))
+        .collect())
 }
 
 /// The length of `curve` over `interval`, the middle of a certified bracket no wider than
@@ -687,6 +713,19 @@ pub struct MeetRead {
     /// face along several stretches (an opening in a plate under a web), or along several
     /// edges.
     pub joints: usize,
+    /// Every joint found, in the joints' order: its ends and its length, as
+    /// [`MeetRead::ends`] and [`MeetRead::length`] give the first's (the pin's
+    /// `MeetRead::each`, #28970).
+    pub each: Vec<JointRead>,
+}
+
+/// One joint of a [`MeetRead`] as [`meet_read`] reads it (the pin's `JointRead`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointRead {
+    /// Its start and end, in the order its spans count from.
+    pub ends: [Point3; 2],
+    /// Its length along its own curve, between its ends.
+    pub length: f64,
 }
 
 /// How closely [`meet_read`] reads the first joint's length: the width of its certified
@@ -695,15 +734,16 @@ const JOINT_LENGTH_ACCURACY: f64 = 1e-12;
 
 /// The joints between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]`
 /// ([`joints_found_between`]) read for a weld (the pin's `meet_read`, #27265 and #27563):
-/// the angle at the middle of the first joint, the joints cut short where a part ends, the
-/// first joint's ends and length, and how many joints there are; `None` where the faces meet
-/// along no edge of either. The length is the middle of a certified bracket asked no wider
-/// than the pin's 1e-12; a line's and a circle's are closed forms.
+/// the angle at the middle of the first joint, the joints cut short where a part ends (or at
+/// a gap), every joint's ends and length (#28970), the first's again on their own, and how
+/// many joints there are; `None` where the faces meet along no edge of either. Each length
+/// is the middle of a certified bracket asked no wider than the pin's 1e-12; a line's and a
+/// circle's are closed forms.
 ///
 /// # Errors
 ///
 /// Those of [`joints_found_between`] and [`between_angle`]; [`JointError::NoLength`] where
-/// the first joint's curve has no length over it.
+/// a joint's curve has no length over it.
 pub fn meet_read(
     parts: [&Brep; 2],
     faces: [FaceId; 2],
@@ -713,15 +753,88 @@ pub fn meet_read(
     let Some(first) = found.first() else {
         return Ok(None);
     };
+    // perf: every joint's length is read, not only the first's (the pin's #28970 reads them
+    // all for the gap notice); one closed form for each line or circle joint
+    let each = found
+        .iter()
+        .map(|j| joint_ends(&j.joint).map(|(ends, length)| JointRead { ends, length }))
+        .collect::<Result<Vec<_>, _>>()?;
     let angle = between_angle(parts, faces, &first.joint, cx)?;
-    let (ends, length) = joint_ends(&first.joint)?;
+    let Some(&JointRead { ends, length }) = each.first() else {
+        return Ok(None);
+    };
     Ok(Some(MeetRead {
         angle,
         cut_short: found.iter().filter_map(|j| j.cut_short).collect(),
         ends,
         length,
         joints: found.len(),
+        each,
     }))
+}
+
+/// How many stretches the joints `each` make and their length in all (the pin's
+/// `bead::stretches` over `cad_geom::chain::stretches`, #28970): joints whose ends meet
+/// within `reach` (mm) are one stretch (a ring of arcs, or an edge split by a vertex, is
+/// one); a joint in more than one stretch stops at a gap and restarts past it.
+#[must_use]
+pub fn stretches(each: &[JointRead], reach: f64) -> JointStretches {
+    fn root(up: &[usize], mut i: usize) -> usize {
+        while let Some(&next) = up.get(i) {
+            if next == i {
+                break;
+            }
+            i = next;
+        }
+        i
+    }
+    let near = |p: Point3, q: Point3| (p - q).length_squared() <= reach * reach;
+    // each joint's stretch: the lowest joint it is joined to, end to end
+    let mut up: Vec<usize> = (0..each.len()).collect();
+    for (i, a) in each.iter().enumerate() {
+        for (j, b) in each.iter().enumerate().skip(i + 1) {
+            if a.ends.iter().any(|&p| b.ends.iter().any(|&q| near(p, q))) {
+                let (ri, rj) = (root(&up, i), root(&up, j));
+                if let Some(slot) = up.get_mut(ri.max(rj)) {
+                    *slot = ri.min(rj);
+                }
+            }
+        }
+    }
+    JointStretches {
+        count: (0..each.len()).filter(|&i| root(&up, i) == i).count(),
+        length: each.iter().map(|j| j.length).sum(),
+    }
+}
+
+/// What [`stretches`] reads of a meet's joints.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointStretches {
+    /// How many stretches the joints make: more than one where a joint stops at a gap.
+    pub count: usize,
+    /// The joints' length in all.
+    pub length: f64,
+}
+
+/// Where to look into the gap between a joint ending at `ends` and one starting again at
+/// `past` (the pin's `cad_geom::chain::gap_probe`, #28970): the middle of the gap between
+/// their nearest ends, nearest by the largest of the three axis differences as the pin
+/// measures it, a quarter of the gap's length so measured off it against `normal`, and no
+/// more than `most`. A wall's side over a notch is read there: its face stops at the joint
+/// line in the gap where the joint runs on past the notch. `most` keeps the probe near the
+/// line, where a face that runs on across it is still met however narrow it is. `None`
+/// where either has no end.
+#[must_use]
+pub fn gap_probe(ends: &[Point3], past: &[Point3], normal: Vec3, most: f64) -> Option<Point3> {
+    let apart = |a: Point3, b: Point3| {
+        let d = a - b;
+        d.x.abs().max(d.y.abs()).max(d.z.abs())
+    };
+    let (a, b) = ends
+        .iter()
+        .flat_map(|&a| past.iter().map(move |&b| (a, b)))
+        .min_by(|x, y| apart(x.0, x.1).total_cmp(&apart(y.0, y.1)))?;
+    Some(a.midpoint(b) - normal * (apart(a, b) / 4.0).min(most))
 }
 
 /// The start and the end of `joint` over its interval, and its length between them along
@@ -756,4 +869,30 @@ pub(crate) fn check_parts(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kept_with_gaps;
+
+    /// Pin #28970 (`a_gap_is_only_between_stretches_kept`): a gap is told only between
+    /// stretches that are kept: an end facing a stretch that is no joint is where the bead
+    /// stops.
+    #[test]
+    fn a_gap_is_only_between_stretches_kept() {
+        let flags = |keep: [bool; 3]| -> Vec<(usize, [bool; 2])> {
+            kept_with_gaps(0..3_usize, |&i| Ok::<_, ()>(keep.get(i) == Some(&true)))
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            flags([true, true, true]),
+            vec![(0, [false, true]), (1, [true, true]), (2, [true, false])]
+        );
+        // the last stretch is no joint: the middle one stops at its end, with no gap there
+        assert_eq!(
+            flags([true, true, false]),
+            vec![(0, [false, true]), (1, [true, false])]
+        );
+        assert_eq!(flags([false, true, false]), vec![(1, [false, false])]);
+    }
 }

@@ -18,6 +18,14 @@
 //! moves no two points apart, so meridians more than `tol + delta` apart are surfaces more
 //! than `tol` apart: that is the only `Empty` here, besides the extents' heights apart.
 //! Between `tol` and `tol + delta` the answer is [`Closed::General`].
+//!
+//! A ball against a cylinder or a cone (a line and the ball's circle) is read as the pin
+//! reads it (`Sphere::intersect_with_cone`, `line_coplanar_circle_intersect` with no contact
+//! tolerance, PF3112): a line into the circle crosses it twice unless the two crossings lie
+//! within the tolerance of each other. A ball a hair larger than a cone's inscribed ball
+//! crosses its wall in two circles millimetres apart, not one touch: a shell less that ball
+//! falls in two. The torus's tube keeps the contact reading (`revolved_contact_tol`, #15049):
+//! a line no deeper than the tolerance into it is one touch.
 
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -142,10 +150,12 @@ impl Revolution {
             Form::Sphere { r } => Meridian::Circle {
                 c: Point2::new(0.0, h0),
                 r,
+                contact: false,
             },
             Form::Torus { big, small } => Meridian::Circle {
                 c: Point2::new(big, h0),
                 r: small,
+                contact: true,
             },
         }
     }
@@ -162,8 +172,9 @@ enum Meridian {
         apex: Option<Point2>,
         heights: [f64; 2],
     },
-    /// The circle about `c` of radius `r`.
-    Circle { c: Point2, r: f64 },
+    /// The circle about `c` of radius `r`: a ball's (`contact` false) or a torus's tube
+    /// (`contact` true, module docs).
+    Circle { c: Point2, r: f64, contact: bool },
 }
 
 /// Where two meridians meet.
@@ -196,9 +207,9 @@ fn meet(m1: &Meridian, m2: &Meridian, tol: f64, slack: f64) -> Option<Meet> {
                 heights: h2,
             },
         ) => lines([p1, p2], [u1, u2], [a1, a2], [h1, h2], tol, slack),
-        (Meridian::Line { p, u, apex, .. }, Meridian::Circle { c, r, .. })
-        | (Meridian::Circle { c, r, .. }, Meridian::Line { p, u, apex, .. }) => {
-            line_circle(p, u, apex, c, r, tol, slack)
+        (Meridian::Line { p, u, apex, .. }, Meridian::Circle { c, r, contact })
+        | (Meridian::Circle { c, r, contact }, Meridian::Line { p, u, apex, .. }) => {
+            line_circle(p, u, apex, c, r, contact, tol, slack)
         }
         (Meridian::Circle { c: c1, r: r1, .. }, Meridian::Circle { c: c2, r: r2, .. }) => {
             circles(c1, r1, c2, r2, tol, slack).map(|m| match m {
@@ -276,13 +287,17 @@ fn lines(
     (near > slack).then(|| Meet::Points(Vec::new()))
 }
 
-/// A line and a circle: two crossings, a touch, or none.
+/// A line and a circle: two crossings, a touch, or none. With `contact`, a line no deeper
+/// than `tol` into the circle is one touch; without, it is one only when its two crossings
+/// lie within `tol` of each other (module docs).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn line_circle(
     p: Point2,
     u: Vec2,
     apex: Option<Point2>,
     c: Point2,
     r: f64,
+    contact: bool,
     tol: f64,
     slack: f64,
 ) -> Option<Meet> {
@@ -299,13 +314,20 @@ pub(super) fn line_circle(
             return None;
         }
         found.push((foot, Tangent));
-    } else if r - dist <= tol {
-        // The line no deeper than the tolerance into the circle: one touch.
-        found.push((foot, Tangent));
     } else {
         let half = ((r - dist) * (r + dist)).sqrt();
-        found.push((p + u * (t0 - half), Transversal));
-        found.push((p + u * (t0 + half), Transversal));
+        let (q0, q1) = (p + u * (t0 - half), p + u * (t0 + half));
+        // For a ball, the pin's reading: one touch where the crossings are one point within
+        // the tolerance, or where the foot lies on the circle more nearly than the crossings
+        // found do (the depth is rounding).
+        let one = contact || 2.0 * half <= tol || r - dist < ((q0 - c).length() - r).abs();
+        if r - dist <= tol && one {
+            // The line no deeper than the tolerance into the circle: one touch.
+            found.push((foot, Tangent));
+        } else {
+            found.push((q0, Transversal));
+            found.push((q1, Transversal));
+        }
     }
     found.retain(|(q, _)| q.x >= -tol);
     if !found.is_empty() {
