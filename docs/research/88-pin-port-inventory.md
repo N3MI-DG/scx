@@ -127409,3 +127409,30 @@ probe, `shell_with(.., Contract::Closed)`, op run less load run; best of 3):
 | r 3, mid start | 10.522G | 8.001G | 8.005G | 1.76 | 4.55G | 34.41G -> 34.40G |
 | r 2.5, start 0 | 12.084G | 12.083G | 8.319G | 2.06 | 4.03G | 54.15G -> 54.10G |
 | r 2.5, mid start | 14.056G | 14.068G | 10.313G | 2.26 | 4.56G | 56.45G -> 56.40G |
+
+## PF4499 as built (apex-trim-1 slice 1, 12-06)
+
+**Case.** The pin's `create_pyramid(origin, 20, 10)`, its apex edge chamfered 15. The pin builds a valid body, volume 1333.333 to 420.867197261. scx refused it `Unrolled { Off, Crowded }` at the apex, a vertex of four edges.
+
+**Pin route.** The general session (`create_fillet_brep`, `insert_fillet_intersection_topology`, `original_delete_faces`) continues the chamfer's sheet past the apex and trims it where it meets the side faces there. On this convex body that is the pyramid cut by the chamfer's plane.
+
+**Port.** At a vertex of four edges, `crease::short_face` caps the round on the end face whose plane both rails reach first (PF1436). At the apex each rail reaches the other end face's plane first, so no one face ends the round. `short_face` now answers `Short::Crossed` there (both faces planar, the order more than `tol` apart), and `end_cut` runs the region on past the vertex (`run_on`), as `line_cap` already does past one end face. The run-on keeps its checks: every edge at the vertex is convex (`convex_edges_at`), and the faces it changes are checked after the Boolean (`ran_past`). Exact planes and the Boolean throughout: no sampled site, every mode.
+
+**Answers.** 8, 12 and 15 build at the volume of the planes' polytope (to 1e-6 relative; at 15, the pin's 420.867197261), Full check Solid, 6 faces, under Prove and Sample (`apex_trim`). 8 and 12 built on main already.
+
+**Census** (same binary with the new arm on and off; Sample and Prove): t_fillets fillets 364, pin tests 1716, bt 202 rows: 0 changes. sc-calls 1819 cases: 0 fail, the same `changed` lines.
+
+**Costs.** instructions:u, best of 3 on one pinned core of one host, release build. Op only: the run minus the load-only run.
+
+| case | pin 22ba5d37ce | scx Sample | scx Prove |
+|---|---|---|---|
+| pyramid apex chamfer 15 | 70.04 M | 20.20 M (0.29x) | 20.91 M (0.30x) |
+
+On main the case refused after about 3.6 M (Sample) and 4.3 M (Prove).
+
+- retries: none.
+- slow-downs: none measured. The run-on adds the Boolean of the region on the cases it now builds. No refused case runs further: the 0-change census.
+- sampled: none.
+- solidcore bugs: none.
+- pin-shape: none.
+- forgone: none.

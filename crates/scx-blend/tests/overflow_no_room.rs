@@ -226,17 +226,14 @@ fn the_holder_top_used_up_is_refused_with_no_room_under_sample() {
 /// The pin builds the square pyramid's apex chamfer at 15 (volume 1333.333 to 420.867): its
 /// rails run off their triangles past the apex, across the side edges there, which the corner
 /// trims. The judgement reads it so (no overflow between the ends): it is not refused
-/// `NoRoom` in any mode. scx does not build it yet (the crease trim refuses the corner of four
-/// edges), a separate gap.
+/// `NoRoom` in any mode, and the crease trim builds it, running on past the apex (row
+/// PF4499; its volume is `apex_trim`'s).
 #[test]
 fn a_pyramid_apex_chamfer_past_its_faces_is_not_refused_no_room() {
     let (body, e) = pyramid();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         assert!(chamfer_with(&body, e, 2.0, proofs).is_ok());
         let got = chamfer_with(&body, e, 15.0, proofs);
-        assert!(
-            matches!(got, Err(InsertError::Unrolled { .. })),
-            "{proofs:?}: {got:?}"
-        );
+        assert!(got.is_ok(), "{proofs:?}: {got:?}");
     }
 }
