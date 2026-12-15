@@ -121029,3 +121029,70 @@ one call per process, volume at 1e-10). Main and branch are the same code.
 
 - retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none.
 - solidcore bugs: `rod-sliver-over-top-dropped` (entry extended with these cases).
+
+## PF4056 as built (12-06, area-rim-dent-2): a lens past the capture distance in S and I
+
+A rim dipping under a block's top by less than the resolution, leaning so little that its lens
+runs along the wall past the capture distance (a 60 degree widening frustum leaning `3e-4` or
+`1e-3`, `9.9e-6` under: `1.9e-2` against a capture of `0.01`), was left as main built it in
+every operation: `lone_lens` held a lens only within the capture distance (12-12 PF3411 item
+4). The subtraction kept a dent (8 / 15 / 10 block first, 4 / 6 / 4 cone first) and the
+intersection a lens. The pin keeps the block whole (6 / 12 / 8, 4000.0), the cone whole
+(1145.7629) and gives no intersection.
+
+**Route.** The pin reads the rim as lying on the top: its zone tolerance there is `1e-5`
+(`sized_tolerances`, SMLib's size band), so the dip is within tolerance and no crossing is
+made. That is the tolerance model scx replaced with the sub-resolution rule (thinner than the
+resolution is removed, named and recorded), and `lone_lens` is scx's own route for this
+contact (PF3411, PF3435, PF3383). No pin function maps to it (ledger: none), so nothing is
+ported; the existing route is extended as the coordinator's 12-14 ruling allows. Stage 4
+already carries the selection (`Interference::pinch`). Where it does not unite (subtraction,
+intersection), no vertex is kept between the operands' solids at the lens, so a lens surely
+under the resolution is held past the capture distance too: each operand whole, or nothing,
+with the removal named and recorded. The union keeps the crossing as ruled. A circle whose own
+face is coincident with the plane (a pin's end cap tilted against a block's face,
+`near_touch_tilt`) is the coincidence's lens, which names and records it, so it is not held
+again (without this check that cap got a second `Collapsed` record over the same geometry).
+
+**Moved** (U/S/I, both orders, Full check). The probe covers frustums of half-angle 5 to 60
+degrees, both ends, leaning `3e-4`, `1e-3` and `1e-2`, `1e-7` to `9.9e-6` under, and cylinders
+leaning `2e-6` to `0.5`, `1e-12` to `2e-5` under: 630 rows. Against main, 68 rows changed, all
+subtractions and intersections at `1e-6` to `9.9e-6` under: dent to whole, lens to empty, and
+`Defect(Trace)` (15 degrees narrowing and 45 widening, `9.9e-6` under) or `Defect(Build)` (60
+narrowing, block first) to whole or empty. Every changed row is Full clean and matches the pin
+(run on each). Unions and lean `1e-2` rows are unchanged. The pin also refuses or builds dents
+at `1e-2` and `9.9e-6` (it gives 9 / 18 / 12), where scx already keeps each whole.
+
+**Tests.** The ignored `pf3511_a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens`
+was removed on purpose: its cases (`9.9e-6` under, leans `3e-4` to `1e-2`) now all pass and run
+in `a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens`, with the
+`pf3511_lens` split. New: `a_lens_past_the_capture_distance_is_removed_from_a_subtraction_and_an_intersection`
+(20 frustum cases and 5 cylinder cases, S and I both orders: whole at the closed-form volume
+or empty, named and recorded, Full clean). `near_touch_tilt::a_cap_dent_under_the_resolution_is_named_and_recorded_in_both_subtractions`
+guards the coincident-cap exclusion.
+
+**Cost** (instructions:u, best of 3, core 3 of one host. scx is the test profile with debug
+assertions off, the op run less the operands-only run. The pin is a release probe, one call per
+process, the op run less the load-only run. Thousands of instructions):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 60 widening, lean `1e-3`, `9.9e-6` under, S block first | 9597 (dent) | 5769 | 125119 |
+| same, S cone first | 9824 (dent) | 7252 | 645224 |
+| same, I block first / cone first | 36291 / 39076 (lens) | 5924 / 5979 | 115362 / 71906 |
+| 60 widening, lean `3e-4`, S block / cone first | 9550 / 9783 (dent) | 5735 / 7216 | 131835 / 649897 |
+| 15 narrowing, lean `1e-3`, `9.9e-6`, S block first | 8330 (refused) | 5612 | 142255 |
+| same, I cone first | 6460 (refused) | 5625 | 81003 |
+| 45 widening, lean `1e-3`, `9.9e-6`, S cone first | 6406 (refused) | 7035 | 639213 |
+| 60 narrowing, lean `1e-3`, `9.9e-6`, S block first | 7977 (refused) | 5478 | 142883 |
+| 60 narrowing, lean `1e-3`, `5e-6`, I block first | 9436 (lens) | 5564 | 116669 |
+| 5 widening, lean `3e-4`, `5e-6`, S block first | 9391 (dent) | 5576 | 104354 |
+| cylinder lean `1e-5`, `5e-6`, S block first / I cylinder first | 8752 / 8222 | 5648 / 5625 | 352502 / 66080 |
+| 60 widening, lean `1e-3`, `5e-6`, U block first (unchanged) | 10279 | 10279 | 163934 |
+| 60 widening, lean `1e-3`, `1e-6`, S block first (unchanged) | 5788 | 5784 | 134019 |
+
+Every built case is far under the pin. The one refused case that now builds and costs more than
+main's refusal is 45 widening S cone first (+9.8%, built at 1.1% of the pin's cost).
+
+Check lines: sampled: none. retries: none. slow-downs: none (one scan of the stage's coincident pairs per
+lens `lone_lens` reads). pin-shape: none. solidcore bugs: none.
