@@ -510,13 +510,42 @@ fn squarer(body: &Brep, edges: &[EdgeId], [a, b]: [f64; 2]) -> Option<bool> {
 /// A cap on an end face's plane across which a step face's wall runs ([`step`], row
 /// `PF3985`) is proved by its two parts instead: every face clear of each, but the step face,
 /// which covers the part on its side.
+///
+/// Where the wall is an arc ([`ArcWall`], row `PF4315`), the step face and the wall's other
+/// face are proved by their edges instead of by the part on the cliff's side, whose chord
+/// the arc bulges past: each meets the triangle by no edge but the wall (the step face
+/// keeps its spoke's edge on the triangle's side), so within the triangle the step face lies
+/// on its side of the arc, which covers the part on the step's side and the arc's lens, and
+/// the wall's other face, a cylinder about the arc's axis, meets the cap's plane in the arc
+/// only.
 fn proved(body: &Brep, e: EdgeId, cap: &Cap) -> bool {
     triangle(body, e, cap).is_some_and(|tri| match step(body, cap, &tri) {
-        Some((host, [a, b])) => {
+        Some((host, [a, b], arc)) => {
             Extent3d::hull([tri.o, tri.feet[0], tri.feet[1]]).is_some_and(|bx| {
                 body.faces_meeting(bx).all(|f| {
-                    clear_one(f, &a, true, bx)
-                        && ((f.id() == host && b.covered_by(f, bx)) || clear_one(f, &b, true, bx))
+                    let id = f.id();
+                    match arc {
+                        Some(w) if id == host => {
+                            let skip = |g: scx_brep::Edge<'_>| w.holds(g, tri.tol);
+                            tri.edges_off_but(f, bx, &skip) && b.covered_by_but(f, bx, &skip)
+                        }
+                        Some(w) if id == w.face => {
+                            tri.edges_off_but(f, bx, &|g: scx_brep::Edge<'_>| w.holds(g, tri.tol))
+                        }
+                        // another face with an edge on the wall's circle (the cap's end face
+                        // beyond the vertex): that edge is off both parts
+                        Some(w) => {
+                            let skip = |g: scx_brep::Edge<'_>| w.holds(g, tri.tol);
+                            [&a, &b].into_iter().all(|t| {
+                                clear_one(f, t, true, bx) || t.clear_of_face_but(f, bx, &skip)
+                            })
+                        }
+                        None => {
+                            clear_one(f, &a, true, bx)
+                                && ((id == host && b.covered_by(f, bx))
+                                    || clear_one(f, &b, true, bx))
+                        }
+                    }
                 })
             })
         }
@@ -527,8 +556,10 @@ fn proved(body: &Brep, e: EdgeId, cap: &Cap) -> bool {
 /// Where the cap on an end face's plane `cap` has a split spoke whose next edge's other face
 /// is a step face, a plane face flush with the cap, whose other edge at the vertex (its wall)
 /// is a line in the cap's plane across the open triangle `tri` and on past the side between
-/// the feet (row `PF3985`): the step face and the triangle's two parts either side of the
-/// wall, the part on the other spoke's side first. `None` for any other cap.
+/// the feet (row `PF3985`), or an arc so placed ([`arc_wall`], row `PF4315`): the step face,
+/// the triangle's two parts either side of the wall (the part on the other spoke's side
+/// first, cut at the wall's crossing of the side between the feet), and the wall where it is
+/// an arc. `None` for any other cap.
 ///
 /// That is the pin's `finish_nx1_end` for a cliff and a side of the round's convexity
 /// ([`cliff_and_same`]): the cap is the cliff's end face extended, and the rail on the other
@@ -539,7 +570,11 @@ fn proved(body: &Brep, e: EdgeId, cap: &Cap) -> bool {
 /// `split_smooth_end_at_step_face`). The two parts are proved as one cap each is: no face
 /// meets the open part on the cliff's side, and none but the step face, which covers it,
 /// meets the open part on the step's side, so the section bounds what the round takes there.
-fn step(body: &Brep, cap: &Cap, tri: &Triangle) -> Option<(FaceId, [Triangle; 2])> {
+fn step(
+    body: &Brep,
+    cap: &Cap,
+    tri: &Triangle,
+) -> Option<(FaceId, [Triangle; 2], Option<ArcWall>)> {
     cap.on?;
     let tol = tri.tol;
     let v = cap.vertex;
@@ -568,8 +603,19 @@ fn step(body: &Brep, cap: &Cap, tri: &Triangle) -> Option<(FaceId, [Triangle; 2]
         let (Some(wall), None) = (walls.next(), walls.next()) else {
             return None;
         };
+        // an arc for a wall (row PF4315): the pin's `find_step_wall_crossing` takes the
+        // wall's curve whatever its kind
         if !is_line(wall, tol) {
-            return None;
+            let (x, arc) = arc_wall(body, tri, v, wall, host, k)?;
+            if found.is_some() {
+                return None;
+            }
+            let x = tri.o + tri.u * x[0] + tri.w * x[1];
+            let part = |feet| Triangle { feet, ..*tri };
+            let [a, b] = tri.feet;
+            let (mine, other) = if k == 0 { (a, b) } else { (b, a) };
+            found = Some((host, [part([other, x]), part([x, mine])], Some(arc)));
+            continue;
         }
         let far = if wall.start().id() == v {
             wall.end().point()
@@ -605,9 +651,150 @@ fn step(body: &Brep, cap: &Cap, tri: &Triangle) -> Option<(FaceId, [Triangle; 2]
         let part = |feet| Triangle { feet, ..*tri };
         let [a, b] = tri.feet;
         let (mine, other) = if k == 0 { (a, b) } else { (b, a) };
-        found = Some((host, [part([other, x]), part([x, mine])]));
+        found = Some((host, [part([other, x]), part([x, mine])], None));
     }
     found
+}
+
+/// A step face's wall that is an arc ([`arc_wall`], row `PF4315`): the edge, its other face,
+/// and its circle's centre, axis and radius.
+#[derive(Debug, Clone, Copy)]
+struct ArcWall {
+    wall: EdgeId,
+    face: FaceId,
+    centre: Point3,
+    axis: Vec3,
+    radius: f64,
+}
+
+impl ArcWall {
+    /// Whether edge `g` is the wall or an arc of the wall's circle: [`arc_wall`] proved that
+    /// circle meets the triangle in the wall's piece from the vertex to the crossing only.
+    fn holds(&self, g: scx_brep::Edge<'_>, tol: f64) -> bool {
+        g.id() == self.wall
+            || matches!(
+                g.shape(),
+                EdgeShape::Curve { curve: scx_curve::Curve::Circle(c), .. }
+                    if Vec3::from(c.frame().z()).cross(self.axis).length() <= ALONG
+                        && (c.frame().origin() - self.centre).length() <= tol
+                        && (c.radius().mm() - self.radius).abs() <= tol
+            )
+    }
+}
+
+/// Where the wall of step face `host` at `v` is an arc in the triangle's plane whose other
+/// face is a cylinder about the arc's axis, of its radius (so that face meets the plane in
+/// the arc's circle only), and the circle crosses the triangle's side between the feet once,
+/// strictly between them, and its other sides only at the vertex: the crossing in the plane's
+/// axes, and the wall (row `PF4315`). The arc's piece from the vertex to the crossing is
+/// under a quarter turn and bulges toward the other spoke's foot (spoke `k` is the step's),
+/// so it lies in the part on the cliff's side, the lens between it and its chord the step
+/// face's. `None` otherwise.
+fn arc_wall(
+    body: &Brep,
+    tri: &Triangle,
+    v: VertexId,
+    wall: scx_brep::Edge<'_>,
+    host: FaceId,
+    k: usize,
+) -> Option<([f64; 2], ArcWall)> {
+    let tol = tri.tol;
+    let EdgeShape::Curve {
+        curve: scx_curve::Curve::Circle(c),
+        interval,
+    } = wall.shape()
+    else {
+        return None;
+    };
+    let fr = c.frame();
+    let z = Vec3::from(fr.z());
+    if tri.n.cross(z).length() > ALONG || (fr.origin() - tri.o).dot(tri.n).abs() > tol {
+        return None;
+    }
+    let face = wall.fins().map(|f| f.face).find(|&f| f != host)?;
+    let Surface::Cylinder(cy) = body.face(face)?.surface() else {
+        return None;
+    };
+    let axis = Vec3::from(cy.frame().z());
+    let r = c.radius().mm();
+    if axis.cross(z).length() > ALONG
+        || (fr.origin() - cy.frame().origin()).cross(axis).length() > tol
+        || (cy.radius().mm() - r).abs() > tol
+    {
+        return None;
+    }
+    let cc = tri.flat(fr.origin());
+    // the circle's crossings of the segment from `p` to `q`, as fractions along it
+    let roots = |p: [f64; 2], q: [f64; 2]| -> Option<Vec<f64>> {
+        let g = [q[0] - p[0], q[1] - p[1]];
+        let h = [p[0] - cc[0], p[1] - cc[1]];
+        let a = g[0] * g[0] + g[1] * g[1];
+        let b = 2.0 * (h[0] * g[0] + h[1] * g[1]);
+        let c0 = h[0] * h[0] + h[1] * h[1] - r * r;
+        let disc = b * b - 4.0 * a * c0;
+        if !(a > 0.0) || disc.is_nan() {
+            return None;
+        }
+        if disc < 0.0 {
+            return Some(Vec::new());
+        }
+        let sq = disc.sqrt();
+        let len = a.sqrt();
+        Some(
+            [(-b - sq) / (2.0 * a), (-b + sq) / (2.0 * a)]
+                .into_iter()
+                .filter(|s| *s * len >= -tol && (*s - 1.0) * len <= tol)
+                .collect(),
+        )
+    };
+    let o = [0.0, 0.0];
+    let [f0, f1] = [tri.flat(tri.feet[0]), tri.flat(tri.feet[1])];
+    // the sides from the vertex: the circle passes through it there only
+    for f in [f0, f1] {
+        let len = fmath::hypot(f[0], f[1]);
+        if !roots(o, f)?.iter().all(|s| s * len <= tol) {
+            return None;
+        }
+    }
+    let side = fmath::hypot(f1[0] - f0[0], f1[1] - f0[1]);
+    let [at] = roots(f0, f1)?[..] else {
+        return None;
+    };
+    if !(at * side > tol && (1.0 - at) * side > tol) {
+        return None;
+    }
+    let x = [f0[0] + at * (f1[0] - f0[0]), f0[1] + at * (f1[1] - f0[1])];
+    let x3 = tri.o + tri.u * x[0] + tri.w * x[1];
+    let scx_num::invert::Inversion::Inside(foot) = c.invert(x3, Some(interval)) else {
+        return None;
+    };
+    if !(foot.distance <= tol) {
+        return None;
+    }
+    let t_v = if wall.start().id() == v {
+        interval.min()
+    } else {
+        interval.max()
+    };
+    if !((foot.at - t_v).abs() < core::f64::consts::FRAC_PI_2) {
+        return None;
+    }
+    let mid = tri.flat(c.point(0.5 * (foot.at + t_v)));
+    let other = if k == 0 { f1 } else { f0 };
+    let (bulge, toward) = (side_of(o, x, mid), side_of(o, x, other));
+    if !(bulge * toward > 0.0) {
+        return None;
+    }
+    Some((
+        x,
+        ArcWall {
+            wall: wall.id(),
+            face,
+            centre: fr.origin(),
+            axis: z,
+            radius: r,
+        },
+    ))
 }
 
 /// Whether face `f`, whose box meets `bx`, is proved clear of `tri` ([`clear`]'s test).
@@ -1418,7 +1605,18 @@ impl Triangle {
     /// (row `PF922`): none of them meets the open triangle, so the part of the face's plane
     /// in it lies wholly in the face or wholly off it, and a point of that part is off it.
     fn clear_of_face(&self, f: scx_brep::Face<'_>, bx: Extent3d) -> bool {
-        if !self.edges_off(f, bx) {
+        self.clear_of_face_but(f, bx, &|_| false)
+    }
+
+    /// [`Self::clear_of_face`], the edges `skip` takes aside: an arc wall's circle, which
+    /// meets the open triangle nowhere ([`arc_wall`], row `PF4315`).
+    fn clear_of_face_but(
+        &self,
+        f: scx_brep::Face<'_>,
+        bx: Extent3d,
+        skip: &dyn Fn(scx_brep::Edge<'_>) -> bool,
+    ) -> bool {
+        if !self.edges_off_but(f, bx, skip) {
             return false;
         }
         let Surface::Plane(p) = f.surface() else {
@@ -1442,13 +1640,24 @@ impl Triangle {
     /// the open triangle, so the triangle lies wholly in the face or wholly off it, and its
     /// centre is in it.
     fn covered_by(&self, f: scx_brep::Face<'_>, bx: Extent3d) -> bool {
+        self.covered_by_but(f, bx, &|_| false)
+    }
+
+    /// [`Self::covered_by`], the edges `skip` takes aside: an arc wall's circle, which meets
+    /// the open triangle nowhere ([`arc_wall`], row `PF4315`).
+    fn covered_by_but(
+        &self,
+        f: scx_brep::Face<'_>,
+        bx: Extent3d,
+        skip: &dyn Fn(scx_brep::Edge<'_>) -> bool,
+    ) -> bool {
         let Surface::Plane(p) = f.surface() else {
             return false;
         };
         let m = Vec3::from(p.frame().z());
         self.n.cross(m).length() <= ALONG
             && (p.frame().origin() - self.o).dot(self.n).abs() <= self.tol
-            && self.edges_off(f, bx)
+            && self.edges_off_but(f, bx, skip)
             && self.side_at(f, self.centre()) == Some(scx_brep::UvSide::Inside)
     }
 
@@ -1472,12 +1681,21 @@ impl Triangle {
         f.contains_uv(uv)
     }
 
-    /// Whether no edge of `f` meets the open triangle: a curved one whose box misses `bx`,
-    /// or a line whose part within the tolerance of the plane lies apart from it.
-    fn edges_off(&self, f: scx_brep::Face<'_>, bx: Extent3d) -> bool {
+    /// Whether no edge of `f` but those `skip` takes (an arc wall's circle, row `PF4315`)
+    /// meets the open triangle: a curved one whose box misses `bx`, or a line whose part
+    /// within the tolerance of the plane lies apart from it.
+    fn edges_off_but(
+        &self,
+        f: scx_brep::Face<'_>,
+        bx: Extent3d,
+        skip: &dyn Fn(scx_brep::Edge<'_>) -> bool,
+    ) -> bool {
         let tol = self.tol;
         f.loops().flat_map(scx_brep::Loop::uses).all(|u| {
             let g = u.edge();
+            if skip(g) {
+                return true;
+            }
             if !is_line(g, tol) {
                 return g.bounding_box().is_some_and(|b| b.intersect(bx).is_none());
             }
