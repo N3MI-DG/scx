@@ -29,6 +29,7 @@
 pub mod analytic;
 mod error;
 pub mod general;
+pub mod two_point;
 pub mod views;
 
 pub use error::{Refusal, SingularKind, SsiError};

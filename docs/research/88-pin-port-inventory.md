@@ -125176,6 +125176,57 @@ pin. Declared slow-down; an exact up-front test for a cusp round that keeps noth
 `keeps_nothing` reads a knife chamfer's limit) would restore main's cost.
 
 sampled: none. solidcore bugs: none (the pin is right). retries: none.
+## PF4379 as built (12-06, shell-slant-perf-1): an offset's sections over each face's box grown by its margin
+
+**Pin.** The shell's `mate_edges` meets two offset faces over their extended surfaces'
+domains (`get_create_extended_surface`). A record's analytic surface is made over its face's
+box (`surface_from_parameters`: a cylinder's base line and angles span the face), and the
+executive continues each surface Ruled by its face's margin, the reach of its neighbours'
+offsets and the offset itself (`record_extension_reach`, `extended_by_margin`).
+
+**scx.** `replace_faces_opened` met every pair over the work box: the body's box grown by its
+diagonal and twice the farthest move, each open direction then grown again by that box's
+diagonal. On shell 26766 the disc's cylinders were traced along about 6800 mm of axis (a 980-knot
+section) for a part some 100 mm across. The offset now hands replace each face's margin
+(`scx_offset::margin::extension_margin`, the port of the pin's reach, already read for the
+nets' creases): the section at a replaced edge is sought over each face's box grown by its
+margin (`Work::face_extent`), the feet of its corners on the new surface, where both faces are
+moved. A pair with a kept face (a shell's open face, a local offset's neighbour) keeps the work
+box: a moved face running on tangent past its edge meets a kept one beyond the margin
+(`a_capsule_open_at_its_dome`: the cavity's wall meets the open dome 3 mm past the edge, its
+margin 1 mm, a tangent edge adding no reach). The pin opens its shell faces its own way (#25032),
+not by meeting the kept surface. A face with no margin, no box, or feet with no range keeps the
+work box too. A periodic direction keeps its whole turn
+(the pin's continues the face's angles by the margin). Vertex hits and the other callers of the
+work box (blends, drafts, deletes, extends) are unchanged.
+
+**Costs.** User instructions, op only (case less load), best of 3 on one core; the pin one call
+per process.
+
+| case | Sample main | Sample branch | Prove main | Prove branch | pin certify off / on |
+|---|---|---|---|---|---|
+| 26766 slanted flat 2 mm | 18.77 G | 16.64 G | 56.04 G | 53.89 G | 4.44 / 19.8 G |
+| 3 mm | 21.40 G | 19.14 G | 62.38 G | 60.12 G | 3.27 / 21.2 G |
+| both edges rounded 4 mm | 45.00 G | 42.84 G | 103.32 G | 101.15 G | 11.17 / 75.7 G |
+| half mm | 18.11 G | 15.94 G | 33.31 G | 31.27 G | 4.08 / 24.3 G |
+
+All four still build the truth. The section solve's root finding (`zeros::root1`) falls from
+5.9 % to 1.2 % of the 2 mm Sample profile. The margins are now read for every face where only
+the nets' creases read them before: a few stations per edge, inside the saving above.
+
+**Tests.** New `scx-local` `replace::reach_extent_tests::a_face_given_a_margin_is_met_over_its_box_grown_by_it`:
+a block's plane face given a 2 mm margin is met over its 10 mm sides plus 2 mm each way; with no
+margin it keeps the work box's extent. `offset_shell::a_capsule_open_at_its_dome` holds the
+two-moved-faces rule (sized at every pair it refused, `TopologyChanges`). No test removed.
+
+- retries: none.
+- slow-downs: none (the margins' stations, above).
+- sampled: one use more of a sampled sizing, no new result site: the margin is read at stations
+  as the pin reads it (`margin.rs` **Sampled**, the nets' margins' basis, `Owed::ReachSampled`
+  unrecorded as there). It sizes the search only; a section cut short by it leaves its vertex
+  unmet, the gap refusal, never a wrong body.
+- solidcore bugs: none. pin-shape: none.
+- Ledger: `record_extension_reach`, `mate_edges` notes.
 
 ## PF4342 + PF4391 as built (12-15, area-repin-fillet-new-3)
 
@@ -125414,3 +125465,43 @@ The rounded cases under Sample go from 1.37x the pin to 1.26x: the definition ch
 - retries: none. slow-downs: the check of two Sample-built tilted bodies exhausts its 1 << 24 budget on one face pair (Clean at 1 << 28; row PF4460); the seed settle is one Newton (at most `NEWTON_STEPS` linearisations) per edge seed whose proved box is not one point. sampled: none new. solidcore bugs: none. pin-shape: none. forgone: none.
 
 **The rest of the area (rulings 12-06).** `cylinder_section`'s `monotone_crossing`, `net_strictly_off_cylinder`, `wall_iso_trim`, `prove_wall_trim`, `wall_profile_coordinate` and `partial_cylinder_face` are replaced by `scx_ssi::analytic::screw` (`crossings`, `clear_of`, `helices`' given pcurve and angular cut). `wall_chart_error` and `exact_section_rail_error` are partial: scx spends the whole fit bound where the pin bounds the rail locally against the exact section (by `section_order`'s `Flank::inverse`); row PF4459 holds them, with `meridian_separator`, which is ported nowhere. `refined_net`'s cubic lift is not needed (the pin reaches it only by re-offsetting a reopened degree-3 net; scx caches rebuild from records); its quadratic refinement is replaced by `Screw`'s stations and `lift_error_bound`. `section_order` is not ported in this area.
+## PF4399 as built (12-15, area-thicken-slow-1): the offset fold test stops at a point not above 0
+
+**Cause.** PF4321 (`2e7acedb00`) has `Offset::regular_on`'s `fold` ask
+`NurbsSurface::certify_offset_regular` (the pin's `certify_regular_on`) first. On a patch the
+polynomial cannot certify, scx quartered on to `MAX_REGULARITY_PATCHES` (20 000): for a real fold
+(shell 12 of a sculpted box into its walls) and for a sculpted form whose reduced normal vanishes
+at a corner (thicken 0.1). That was 8 to 10 s per thicken call and 4 s per shell call on
+SolidCraft's sc-calls cases. The pin stops at a patch whose middle is below 0 by proving a fold
+(`proved_fold`). scx's port does not prove folds and left the stop out.
+
+**scx.** A patch that is not certified ends the test at once, `NotCertified`, when one of these
+is not above 0: `Q` at its middle, `Q` at a corner, or `X'^2` at a corner (a corner coefficient is
+the form's value there). This is the gate of the pin's fold witness, widened to a zero and to the
+corners. No piece holding such a point is certified, so the answer is the one the quartering
+reached. Every caller's enclosures decide as before. Results are unchanged: every polynomial
+call on the four cases now ends at its first patch.
+
+**Costs.** User instructions, call only, best of 3 on one core. scx is measured with sc_calls
+`--time-only` per case. The pin is measured with a probe on the same bodies (written to STEP by
+scx), op run less load run.
+
+| case | c9b77dc407 | main 42fedc9cab | branch | pin |
+|---|---|---|---|---|
+| thicken-3806004931e8 (out 0.1) | 0.59 G | 220.05 G | 0.62 G | 15.83 G (built, same volume) |
+| thicken-18261fafe24c (in 0.1) | 0.58 G | 220.05 G | 0.61 G | 18.00 G (built, same volume) |
+| shell-92dd7dc04e5f (-12, closed) | 12.76 G | 127.95 G | 12.98 G | 0.88 G (refused WallFolds) |
+| shell-3da9c6cda540 (-12, open face 2) | 6.88 G | 39.16 G | 6.88 G | 78.21 G (built; open face taken by index after STEP, order not checked) |
+
+What remains over c9b77dc407, 2 to 5 %, is the other work merged since. Wall clock on a loaded
+server for the same runs: thicken about 30 to 50 ms, shells 0.5 and 0.9 to 1.0 s.
+
+**Tests.** New `scx-nurbs-surface` `fold::regular::tests::a_point_not_above_zero_ends_the_offset_test`:
+a cylinder folded past its axis, a square collapsed to a line, and a bilinear patch with no normal
+at a corner are each `NotCertified` at their first patch. The cylinder short of its axis is still
+`Regular`. PF4321's `a_net_base_is_cleared_by_the_pins_polynomial_first` passes. No test removed.
+
+- retries: none. slow-downs: none.
+- sampled: none (certified in every mode).
+- solidcore bugs: none. pin-shape: none.
+- Ledger: `certify_regular_on` note.

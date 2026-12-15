@@ -294,6 +294,32 @@ impl OffsetForms {
         self.q0.f.eval(0.5, 0.5) - x * self.q1.f.eval(0.5, 0.5)
     }
 
+    /// Whether `Q` at the patch's middle, or `X'^2` or `Q` at one of its corners (a corner
+    /// coefficient is the form's value there), is not above 0: a point where no piece
+    /// holding it is certified ([`NurbsSurface::certify_offset_regular`]; `X'^2` must be
+    /// above 0 for [`Self::certified`], and at 0 the reduced normal vanishes).
+    fn not_above_zero_at_a_point(&self) -> bool {
+        // `x > 0.0` is false for NaN too.
+        let above = |x: f64| x > 0.0;
+        if !above(self.middle()) {
+            return true;
+        }
+        let corners = |f: &Bernstein2| -> [f64; 4] {
+            let ((du, dv), c) = (f.degrees(), f.coefficients());
+            let at = |i: usize| c.get(i).copied().unwrap_or(f64::NAN);
+            [at(0), at(dv), at(du * (dv + 1)), at(du * (dv + 1) + dv)]
+        };
+        let (q0, q1, x2) = (
+            corners(&self.q0.f),
+            corners(&self.q1.f),
+            corners(&self.x2.f),
+        );
+        q0.into_iter()
+            .zip(q1)
+            .zip(x2)
+            .any(|((q0, q1), x2)| !above(x2) || !above(q0 - x2.sqrt() * q1))
+    }
+
     fn quarters(&self) -> [Self; 4] {
         let r = |u: Half, v: Half| Self {
             q0: self.q0.quarter(u, v),
@@ -439,13 +465,24 @@ impl NurbsSurface<3> {
     /// first, up to [`MAX_REGULARITY_PATCHES`] patches. [`Regularity::NotCertified`] past
     /// that, for a patch on a pole's band (the pin's factored forms at a distance are not
     /// ported: the offset's own fold check reads the band from the factor), and for forms
-    /// that are not finite. No fold is looked for: where `Q` is negative the budget runs
-    /// out.
+    /// that are not finite. No fold is proved, but a patch not certified with a point where
+    /// `Q` (its middle or a corner) or `X'^2` (a corner) is not above 0 ends the test at once,
+    /// [`Regularity::NotCertified`]: the gate of the pin's fold witness (`middle < 0` in
+    /// `certify_regular_on`), widened to a zero and to the corners, where a reduced normal
+    /// that vanishes shows first. No piece holding that point is certified (its least
+    /// coefficient, less its bound, would have to rise above the form's value there), so
+    /// quartering on only spends the patches (row PF4399: a fold of a shell 12 into its
+    /// walls, a sculpted form's collapsed corner, 20,000 patches each, seconds).
     ///
     /// # Errors
     ///
     /// Those of [`NurbsSurface::bernstein_over`].
     pub fn certify_offset_regular(&self, d: f64, over: Extent2d) -> Result<Regularity> {
+        Ok(self.offset_regular_counted(d, over)?.0)
+    }
+
+    /// [`Self::certify_offset_regular`], with the number of patches examined.
+    fn offset_regular_counted(&self, d: f64, over: Extent2d) -> Result<(Regularity, usize)> {
         let spans = |axis, lo: f64, hi: f64| -> Vec<f64> {
             let mut c = vec![lo];
             c.extend(
@@ -483,11 +520,11 @@ impl NurbsSurface<3> {
                     }
                 };
                 if poles.iter().any(on_band) {
-                    return Ok(Regularity::NotCertified);
+                    return Ok((Regularity::NotCertified, 0));
                 }
                 let form = self.bernstein_over(&b)?;
                 let Some(forms) = OffsetForms::new(form.coordinates(), form.weight(), d) else {
-                    return Ok(Regularity::NotCertified);
+                    return Ok((Regularity::NotCertified, 0));
                 };
                 stack.push((forms.middle(), forms));
             }
@@ -498,8 +535,9 @@ impl NurbsSurface<3> {
             if forms.certified() {
                 continue;
             }
-            if examined > MAX_REGULARITY_PATCHES {
-                return Ok(Regularity::NotCertified);
+            // Not above 0 at a point: never certified (see above).
+            if forms.not_above_zero_at_a_point() || examined > MAX_REGULARITY_PATCHES {
+                return Ok((Regularity::NotCertified, examined));
             }
             let mut quarters: Vec<(f64, OffsetForms)> = forms
                 .quarters()
@@ -509,7 +547,7 @@ impl NurbsSurface<3> {
             quarters.sort_by(|a, b| b.0.total_cmp(&a.0));
             stack.extend(quarters);
         }
-        Ok(Regularity::Regular)
+        Ok((Regularity::Regular, examined))
     }
 }
 
@@ -747,6 +785,56 @@ mod tests {
         .unwrap();
         let s = NurbsSurface::new(k.clone(), k, net, None).unwrap();
         assert_eq!(s.certify_regular().unwrap(), Regularity::NotCertified);
+    }
+
+    /// Row PF4399: a patch not certified with a point where `Q` or `X'^2` is not above 0
+    /// ends the offset's test at once. The quarter cylinder of radius 5 offset 6 in folds
+    /// everywhere (`Q < 0`), the square collapsed to a line has no normal, and a flat
+    /// bilinear patch whose sides leave its first corner along one line has none at that
+    /// corner: each is
+    /// [`Regularity::NotCertified`] at its first patch, where the quartering ran to
+    /// [`MAX_REGULARITY_PATCHES`] before. The cylinder offset short of its axis is still
+    /// proved.
+    #[test]
+    fn a_point_not_above_zero_ends_the_offset_test() {
+        use crate::pole_factor::tests::rational;
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let quarter = rational(
+            2,
+            1,
+            &[
+                &[([5.0, 0.0, 0.0], 1.0), ([5.0, 0.0, 10.0], 1.0)],
+                &[([5.0, 5.0, 0.0], h), ([5.0, 5.0, 10.0], h)],
+                &[([0.0, 5.0, 0.0], 1.0), ([0.0, 5.0, 10.0], 1.0)],
+            ],
+        );
+        let all = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        assert_eq!(
+            quarter.offset_regular_counted(-6.0, all).unwrap(),
+            (Regularity::NotCertified, 1)
+        );
+        assert_eq!(
+            square(0.0, [0.0; 4])
+                .offset_regular_counted(1.0, all)
+                .unwrap(),
+            (Regularity::NotCertified, 1)
+        );
+        let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let pts = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let pinched = NurbsSurface::new(k.clone(), k, Net::new(2, 2, pts).unwrap(), None).unwrap();
+        assert_eq!(
+            pinched.offset_regular_counted(0.5, all).unwrap(),
+            (Regularity::NotCertified, 1)
+        );
+        assert_eq!(
+            quarter.offset_regular_counted(-4.0, all).unwrap().0,
+            Regularity::Regular
+        );
     }
 
     /// A quarter of the cylinder of radius 5 about `z` (its normal `S_u x S_v` outward):
