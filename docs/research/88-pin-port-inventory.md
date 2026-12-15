@@ -120776,6 +120776,72 @@ Pin #28584 (#27064, at pin 1dd23931a8) moves a whole cylinder wall between two p
 - Costs (op alone, instructions:u, best of 3 on one pinned core, one host; scx release probe, pin release probe; op run minus the load-only run): parted pins side out 0.02: main refuses at 4.00M, branch builds at 33.60M, pin 669.7M (0.050x the pin). M6 through hole made smaller (2.5 -> 2.458734): main 4.44M, branch 14.65M (3.3x main), pin 512.3M (0.029x the pin).
 - slow-downs: every whole cylinder wall the general move built before now takes the ring (a revolve and a Boolean): 3.3x main on the M6 hole, still 0.029x the pin; `// perf:` at the route in join.rs; an SD row is asked of the coordinator. Case-cost not run (per gate batch, by the coordinator).
 
+## PF4272 as built (12-06, area-peg-perf-1): a tangent end that touches is marched before the trace
+
+Row PF4272 (S, everyday-op perf). The fillet case `report-drafted-peg-front-round-r2#3` was
+reported at 3.919 G instructions against the pin's 0.599 G. That figure was the whole difftest
+run, including the contract checks and the volume. Measured alone, the op was 1.341 G against
+the pin's 0.628 G (2.1x).
+
+**Where the time went.** The round's end face 6 (a cone) meets the round at a tangent end.
+`Ctx::cut_between` ran `cut_through` first, and the general intersector traced the cut
+(about 41% of the op). The trace came back `RibTrace { cause: Uncertified }` because it
+cannot certify a cut through a touch. The fallback `marched_rib` then built the rib from the
+tangent end (`rib_march::from_tangent_end`, about 46% of the op). The trace was wasted work,
+the same pattern as SD293.
+
+**The pin's route.** The pin's `calc_fillet_int_side_face_with_context_and_error_info`
+(`fillet_geom/p5.rs`) never intersects into a tangent end. When a fillet vertex
+`is_tangent_end()`, it goes straight to `tangent_end_rib_at_seam` (WR-600).
+
+**As built.**
+- `rib_march::tangent_end` reads which rail end is the tangent end, from the rail ends' feet,
+  with the same `State::tangent` test `from_tangent_end` uses. It also returns the sine of
+  the angle between the normals there.
+- `Ctx::rib_feet` holds the feet computation, now shared with `marched_rib`.
+- `Ctx::at_tangent_end` takes the route only where the surfaces touch: normals within
+  `TOUCH = 1e-5` rad. Over the fillet corpus, tangent-by-construction ends read at most
+  about 1e-10 (three at 3-5e-7). The deliberate near miss
+  `24512-round-end-misses-tangency-by-1e-4-rad` reads 1e-4. Taken first there, the march
+  builds a rib that fails SolidCraft's curve check (`CurveShape:Radius`, `TrimShape:Sharp`),
+  so the near miss keeps the old order.
+- At a touch, `cut_between` runs only the closed forms first (`cut_through(.., traced:
+  false)`). If they give no cut, it marches the rib. Only if the march does not close does the
+  general intersector run, and then the march is not repeated.
+- This is narrower than the pin. The pin's tangent end is topological (a tangent side edge,
+  degrees-level tolerance) and has no general cut at all.
+
+**Costs.** instructions:u, op alone (`PEG_REPS` repeats inside the difftest), release build,
+one pinned core. The pin column is the recorder's step: `from_record`, the op, and its mass
+and `assert_valid` landing.
+
+| case | main | tip | pin |
+| --- | --- | --- | --- |
+| report-drafted-peg-front-round-r2#3 | 1341.2M | 781.2M (-42%) | 627.8M |
+| report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 | 98519.8M | 10007.4M (-90%) | 10181.7M |
+| 24512-round-disc-rim-ends-where-a-wall-leaves-it-inwards#5 | 365.5M | 829.6M (+127%) | 5737.3M |
+| 10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 | 553.5M | 586.2M (+6%) | 3404.7M |
+| 23831-round-boss-meets-1-deg-drafted-pocket-wall#7 | 484.0M | 484.4M | not run |
+
+Budget work over the fillet corpus: 48 of 364 cases change. 27 go down and 21 go up. The sum
+over the changed cases falls from 3.28M to 0.87M. The largest rise is the disc rim (4393 to
+8356). There the general trace succeeded cheaply, and the march's Prove certification of the
+rib (`pcurve_edge_gap`, interval NURBS evaluation) costs more than that trace.
+
+**Census.** The fillets corpus, `blend_replay` and `rig` progress tests were run blessed on
+main and on the tip. No count file moves. Every fillets outcome row has the same result, kind
+and volume. Only the work counts change.
+
+**Tests.**
+- `scx-blend` `rib_march::tests::tangent_end_reads_which_rail_end_the_round_touches_its_end_at`
+  is new. It checks the touching end in either order (sine within 1e-12), two crossings, and
+  coincident ends.
+- No test is removed.
+
+retries: none new. At a touch, the march now comes before the general intersector, not after
+it (the SD293 fallback stays for other ends). slow-downs: the disc rim (+127%, still under the
+pin) and 10876 (+6%). sampled: none new (marched ribs keep `RibTangentEnd`). pin-shape: none.
+solidcore bugs: none.
 ## ph2-tess port slice 3 as built (12-14): Defer samples edge chords; RelaxedAngle marked
 
 - Built: `display_plan` under `Proofs::Defer` now samples its NURBS edges the pin's way, as
@@ -120992,3 +121058,81 @@ side (the file's nine tests 8.4 s wall on the branch, the longest 8.4 s; its slo
 none. pin-shape: none. solidcore bugs: `parallel-cylinders-near-touch-union-seam-in-lens` (new).
 Ledger: no pin function (the pin has no held touch; its general route builds 154+190 of these and
 refuses or fails the rest).
+## PF4293 as built (12-15, area-first-exit-perf-1): the crease round as wide as the strip in closed form
+
+**Case.** The #3553 plate's crease round at 0.4 (PF3798, `tests/crease_strip_fit.rs`): built since PF3798, but marched, at 9.85G instructions against the pin's 1.62G (4.9x and more on one host); 0.39 and 0.5 cost under 0.15G.
+
+**Cause.** At 0.39 every link is the closed-form run (`closed::run`, a torus or cylinder round, nothing marched). At 0.4 the ball's foot on the strip lies on the strip's smooth edge with the side wall, so the closed form gave the link up twice: `ball` took a foot not read inside its face only on a join's edge, and `crossings` gave up on any overlap (the rail lies on the side wall's surface all along). The general trace then marched each link with its rail along that edge: every span's cell near the boundary, so `Tracer::first_exit` halved it to `CELL_DEPTH` (912 exit searches, 6840 cells, 3192 proved stations, 1916 edge reads for the eight links).
+
+**Port first.** The pin's rule is `tangent_rollover_supports` (already ported for the trace's first station by PF3798): a side rolls over a smooth far edge only where its contact lies past it by more than the body's tolerance, so a contact on the edge is on its face. The pin builds this round on its exact surfaces. The closed form now reads that rule too:
+- `closed::on_smooth_seam`: a first foot within the tolerance of an edge of its face that the knife-edge rule reads `Smooth` for the ball's radius is on its face (`trace::edge_within`, now `pub(crate)`, finds the edge).
+- `closed::rides_smooth_seam`: an overlap with the surface across such a seam, the rail's point at the overlap's middle within the tolerance and the edge's accuracy of the edge, is no crossing: the rail runs on the seam. A crossing of another edge, a tangent contact and every other overlap are as before.
+`Tracer::first_exit` is unchanged (Prove and Sample): this case no longer reaches it. A rail along a smooth edge on a face the closed form does not take (a NURBS support) still pays the halving; no such case is measured.
+
+**Result.** Identical bodies at 0.4, 0.39 and 0.5, with and without holes: volumes to 1e-9 (0.4: 1907.776108195 / 1794.678772666, the closed form's 2.70982259148 removed), faces 18 / 33. The rig's fillet rows (SCX_RIG_ONLY=fillets/) as blessed.
+
+**Cost** (instructions:u, one pinned core, least of 3; scx release; op = run less the plate-only run; the pin: its release probe, one call per process, op less load; all on one host):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 0.4 | 9,850M | 118M | 1,620M |
+| 0.4 holes | 9,861M | 131M | 2,183M |
+| 0.39 | 84M | 84M | 1,650M |
+| 0.39 holes | 97M | 97M | 2,214M |
+| 0.5 | 147M | 147M | 3,051M (refused) |
+| 0.5 holes | 160M | 160M | 4,520M (refused) |
+| 0.4, Sample | 1,057M | 111M | |
+| 0.4 holes, Sample | 1,065M | 122M | |
+
+- retries: none (a foot's and an overlap's reading decided from the geometry). slow-downs: none measured; work added: one nearest-edge read per first foot not read inside, and an edge inversion plus the knife-edge rule per overlap (`// perf:` at `on_smooth_seam`); case-cost not run (per gate batch, the coordinator's). sampled: none. pin-shape: none. solidcore bugs: none.
+- Tests: `crease_strip_fit::a_crease_round_as_wide_as_the_strip_is_rolled_in_closed_form` (0.4 charges at most three times 0.39's budget units, with and without holes: 1.75x on the branch, 9.0x on main, 19069 to 2118). The pin has no test of the cost; no test removed.
+- Mapping: `solidcore::blend::fillet_tangent_rollover::tangent_rollover_supports -> + scx_blend::closed::on_smooth_seam + closed::rides_smooth_seam` (the past-the-tolerance rule, now read by the closed-form run).
+## PF3999 as built (12-06)
+
+Row: rod ∪ block (and rod − block) volume read NaN at rise 3e-5 (L10 d0 -1.1e-5 and -5e-6;
+L100 d0 -9.9e-6 rise 3e-5, -1e-6 and 0 rise 1.5e-5), main too (rod-bump-warn-1, 12-14).
+
+Cause: no NaN left the kernel. The review probe read `scx_mass::volume`'s `Err` as NaN (its
+`vol` helper mapped any error to `f64::NAN`); the error was `Defect(StepControl)`, the conic
+trim rounding PF3959 fixed. The probe's base predates PF3959. With PF3959's `face.rs` change
+reverted on today's main, all fifteen (five cases × block ∪ rod, rod ∪ block, rod − block)
+fail `Defect(StepControl)` again; with it, every one measures. No kernel change in this row.
+
+Check over the whole rod family on main d0658803 (L 10 and 100; d0 -3e-5 .. 5e-6, nine values;
+rise 5e-6 .. 1e-2, six; both directions along x; block − rod, block ∩ rod, block ∪ rod,
+rod ∩ block, rod ∪ block, rod − block: 1296 booleans): every built body's volume and error are
+finite; no mass error anywhere. 6 refuse `ThinnerThanResolution` (L100 d0 -1e-5 block − rod,
+open row PF3873; the pin builds them). Against the closed form (the circular segment's area
+integrated along the axis, as `rod_sliver_mass::over_top`), every body measures within its
+stated error and the recorded removals' bounds except 114: the seam starting within the zone
+under the top (d0 >= -1e-5) and the bump over it under the zone high (d0 + rise <= 1e-5).
+There union and intersection (both orders) drop the bump whole, with no `Removed` record and
+no warning (block ∪ rod = the block, block ∩ rod = the rod), and rod − block is empty, recorded
+in some cases (L10 d0 -5e-6 rise 1.5e-5: bound 3.9e-3) but not others (L10 d0 -9.9e-6 rise
+1.5e-5). The pin on the same cases is order-dependent: rod ∪ block keeps the bump (true),
+block ∪ rod drops it, rod − block is empty. Suggested row below; not NaN, so not this row.
+
+The 15 row cases against the closed form: value within 4.8e-11 at L10 and 8.7e-10 at L100 of
+it; the stated error is honest but loose there (L10 union 1.4e-7 to 1.9e-7, L100 union 4.4e-5 to
+1.0e-4, L100 rod − block 6.1e-6 to 1.8e-5 on a sliver of 5.2e-6 to 6.4e-6): the trim rounding
+PF3959 counts into the sample's error.
+
+Test (scx-boolean `rod_sliver_mass`): `the_rod_familys_sliver_far_caps_measure_finite_in_every_order`,
+the row's five cases × block ∪ rod, rod ∪ block, rod − block: value and error finite, the
+closed form within the error and within 1e-11 of the block, no retry owed. It fails on main
+with PF3959 reverted. `over_top` now takes the rod's length.
+
+Cost (instructions:u, best of 3, one pinned core; scx test profile with debug assertions ON,
+the op run minus the load-only run, then the op+volume run minus the op run; the pin release,
+one call per process, volume at 1e-10). Main and branch are the same code.
+
+| case | scx op ab / ba / rod−blk | scx volume ab / ba | pin op ab / ba / rod−blk | pin volume ab / ba |
+|---|---|---|---|---|
+| L10 -1.1e-5 3e-5 | 4.68M / 5.23M / 4.65M | 0.91M / 0.92M | 733M / 131M / 111M (empty) | 6.9M / 239M |
+| L10 -5e-6 3e-5 | 5.16M / 5.71M / 5.12M | 0.95M / 0.94M | 1356M (refused) / 820M / 464M (refused) | - / 54M |
+| L100 -9.9e-6 3e-5 | 5.09M / 5.63M / 5.04M | 0.91M / 0.91M | 1576M (refused) / 533M / 161M (refused) | - / 52M |
+| L100 -1e-6 1.5e-5 | 5.13M / 5.66M / 5.07M | 0.92M / 0.91M | 513M / 174M (refused) / 167M (empty) | 6.7M / - |
+| L100 0 1.5e-5 | 4.54M / 5.26M / 4.69M | 0.92M / 0.92M | 674M / 382M / 367M (empty) | 6.8M / 240M |
+
+- retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none.
+- solidcore bugs: `rod-sliver-over-top-dropped` (entry extended with these cases).

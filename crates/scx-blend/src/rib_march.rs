@@ -1068,6 +1068,42 @@ const MAX_SPANS: usize = 1024;
 /// The most Newton steps one section's point takes (the pin's).
 const SECTION_STEPS: usize = 40;
 
+/// Which of `ends` (each a point and its feet on `a` and `b`) is the tangent end of the round
+/// `a` and end surface `b`, where the other is not, and the sine of the angle between the
+/// surfaces' unit normals there: within [`State::tangent`]'s thousandth of a radian, as
+/// [`from_tangent_end`] reads its ends.
+/// `None` where neither or both are, the ends coincide within `4 tol`, or a surface has no
+/// normal at a foot. Read before any cut, so a tangent end's rib is solved from it and never
+/// intersected into it (the pin's `calc_fillet_int_side_face` at a tangent end, WR-600).
+pub(crate) fn tangent_end(
+    a: &Surface,
+    b: &Surface,
+    dom: [Option<Extent2d>; 2],
+    ends: [(Point3, [Point2; 2]); 2],
+    tol: f64,
+) -> Option<(usize, f64)> {
+    let pair = Pair {
+        s: [a, b],
+        dom,
+        tol,
+    };
+    let [(p0, uv0), (p1, uv1)] = ends;
+    let chord = p1 - p0;
+    let len = chord.length();
+    if len.is_nan() || len <= 4.0 * tol {
+        return None;
+    }
+    let (start, fin) = (pair.state(uv0)?, pair.state(uv1)?);
+    start.turn()?;
+    fin.turn()?;
+    let sine = |s: &State| s.turn().map_or(f64::NAN, Vec3::length);
+    match (start.tangent(chord), fin.tangent(chord)) {
+        (None, Some(_)) => Some((0, sine(&start))),
+        (Some(_), None) => Some((1, sine(&fin))),
+        _ => None,
+    }
+}
+
 /// The rib of the round `a` and end surface `b` from `ends[0]` to `ends[1]` where one end
 /// is a tangent end (the two surfaces touch there; the flatter one, where both normals' angles
 /// are under the limit), solved section by section from that
@@ -2942,6 +2978,38 @@ mod tests {
                 assert!(sine <= 1e-9, "{sine:e}");
             }
         }
+    }
+
+    /// The round of `a_tangent_end_rib_follows_an_analytic_round` (the unit cylinder about
+    /// `(9, 0, 0)` along y, inside the end cylinder `x^2 + y^2 = 100`): it touches the end at
+    /// section angle 0 and crosses it at 1.2. [`tangent_end`] reads the touch as the tangent
+    /// end in either order, before any cut (row PF4272, the pin's `calc_fillet_int_side_face`
+    /// at a tangent end); two crossings (1.2 and -1.2) hold none, and neither do two ends
+    /// within `4 tol`.
+    #[test]
+    fn tangent_end_reads_which_rail_end_the_round_touches_its_end_at() {
+        let end = cylinder(10.0);
+        let axis = Frame::new(
+            Point3::new(9.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let round =
+            Surface::Cylinder(Cylinder::new(axis, Length::from_mm(1.0), Sense::Forward).unwrap());
+        let cut = |s: f64| {
+            let x = 9.0 + fmath::cos(s);
+            Point3::new(x, (100.0 - x * x).max(0.0).sqrt(), fmath::sin(s))
+        };
+        let touch = feet(&round, &end, cut(0.0));
+        let cross = feet(&round, &end, cut(1.2));
+        let below = feet(&round, &end, cut(-1.2));
+        let read = |ends| tangent_end(&round, &end, [None, None], ends, TOL);
+        let (k, sine) = read([touch, cross]).unwrap();
+        assert!(k == 0 && sine <= 1e-12, "{sine:e}");
+        assert_eq!(read([cross, touch]).map(|(k, _)| k), Some(1));
+        assert_eq!(read([below, cross]), None);
+        assert_eq!(read([touch, touch]), None);
     }
 
     /// The round of `a_tangent_end_rib_follows_an_analytic_round` with its axis turned by

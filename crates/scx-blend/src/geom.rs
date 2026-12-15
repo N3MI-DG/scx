@@ -4669,7 +4669,7 @@ impl Ctx<'_> {
         )
         .ok_or(general)?;
         let plane = Surface::Plane(Plane::new(frame));
-        self.cut_through_on(surface, &re, f, (&plane, raw), p, None, budget)
+        self.cut_through_on(surface, &re, f, (&plane, raw), p, None, true, budget)
     }
 
     /// The rib of a Join across a sharp side edge between two cones of one quadratic form
@@ -5601,13 +5601,29 @@ impl Ctx<'_> {
                     cause: SsiError::Untraced { at: p[0] },
                 });
         }
-        match self.cut_through(surface, re, f, p, end, budget) {
+        // a tangent end's rib is solved from that end outward and never intersected into it
+        // (the pin's `calc_fillet_int_side_face`, WR-600; row PF4272): decided from the rail
+        // ends' feet before any cut, so the general intersector's trace, which cannot certify
+        // a cut through a touch, is not paid first. A closed form's cut still stands first,
+        // and where the march does not close on the rib the general intersector takes it
+        let touch = past.is_none() && self.at_tangent_end(surface, re, f, p, budget)?;
+        if touch {
+            match self.cut_through(surface, re, f, p, end.as_ref(), false, budget) {
+                Err(GeomError::RibNeedsGeneral { .. }) => {}
+                found => return found,
+            }
+            if let Some(rib) = self.marched_rib(surface, re, f, p, on, march, None, None, budget)? {
+                return Ok(rib);
+            }
+        }
+        match self.cut_through(surface, re, f, p, end.as_ref(), true, budget) {
             // perf: SD293 (PF2559): the general intersector's trace that comes back loose
             // (the cone wall's single ruling round ending on the tangent torus) is paid
             // before the march replaces it, 66 ms of the op's 0.27 s at r 1.1 (its refit no
-            // longer, `intersect_within`); the op is 2.6-3.3x the pin's at r 1.0-1.3
+            // longer, `intersect_within`); the op is 2.6-3.3x the pin's at r 1.0-1.3. A tangent
+            // end that touches is marched before the trace (above, PF4272)
             Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. }))
-                if past.is_none() =>
+                if past.is_none() && !touch =>
             {
                 self.marched_rib(surface, re, f, p, on, march, None, None, budget)?
                     .ok_or(refused)
@@ -5846,32 +5862,9 @@ impl Ctx<'_> {
             Some((continued, grown)) => (continued.unwrap_or_else(|| face.surface()), grown),
             None => (face.surface(), None),
         };
-        let bounded = |s: &Surface, e: Option<&Extent2d>| match s {
-            Surface::Nurbs(n) => e.copied().or_else(|| Some(n.domain())),
-            _ => None,
+        let Some((dom, ends)) = self.rib_feet(surface, re, fs, p, budget)? else {
+            return Ok(None);
         };
-        let dom = [bounded(surface, Some(re)), bounded(fs, None)];
-        let mut ends = [(p[0], [Point2::new(0.0, 0.0); 2]); 2];
-        for (end, q) in ends.iter_mut().zip(p) {
-            end.0 = q;
-            for (k, s) in [surface, fs].into_iter().enumerate() {
-                // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
-                let inverted = s.invert(
-                    q,
-                    None,
-                    dom.get(k).copied().flatten().as_ref(),
-                    budget,
-                    self.stop,
-                );
-                let Some(i) = crate::foot::on_surface(inverted)? else {
-                    return Ok(None);
-                };
-                let foot = i.into_foot();
-                if let Some(slot) = end.1.get_mut(k) {
-                    *slot = foot.at;
-                }
-            }
-        }
         let reach = 4.0 * self.tol + self.run.bound();
         let tol = march.tol;
         // a tangent end's rib is solved from that end outward (row `PT11d`), else marched; a
@@ -5985,15 +5978,88 @@ impl Ctx<'_> {
         }
     }
 
+    /// The bounded domains a rib of the round `surface` (over `re`) and end surface `fs` is
+    /// solved in, and the rail ends `p` with their feet on each: `None` where a foot is
+    /// undecided (row `PF1555`), any other failure the step's refusal.
+    fn rib_feet(
+        &self,
+        surface: &Surface,
+        re: &Extent2d,
+        fs: &Surface,
+        p: [Point3; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<RibFeet>, GeomError> {
+        let bounded = |s: &Surface, e: Option<&Extent2d>| match s {
+            Surface::Nurbs(n) => e.copied().or_else(|| Some(n.domain())),
+            _ => None,
+        };
+        let dom = [bounded(surface, Some(re)), bounded(fs, None)];
+        let mut ends = [(p[0], [Point2::new(0.0, 0.0); 2]); 2];
+        for (end, q) in ends.iter_mut().zip(p) {
+            end.0 = q;
+            for (k, s) in [surface, fs].into_iter().enumerate() {
+                let inverted = s.invert(
+                    q,
+                    None,
+                    dom.get(k).copied().flatten().as_ref(),
+                    budget,
+                    self.stop,
+                );
+                let Some(i) = crate::foot::on_surface(inverted)? else {
+                    return Ok(None);
+                };
+                let foot = i.into_foot();
+                if let Some(slot) = end.1.get_mut(k) {
+                    *slot = foot.at;
+                }
+            }
+        }
+        Ok(Some((dom, ends)))
+    }
+
+    /// Whether rail ends `p` hold a tangent end of the round `surface` and end face `f`
+    /// ([`crate::rib_march::tangent_end`]): there the rib is solved from that end outward
+    /// and never intersected into it, the pin's route (`calc_fillet_int_side_face` at a
+    /// tangent end, WR-600; row PF4272). Only a round with a section order of contact
+    /// ([`crate::rib_march::contact_order`]) takes that rib, and only at a touch: the normals
+    /// within [`TOUCH`]. A near miss (a crossing at `1e-4` rad, still a tangent end to the
+    /// march's thousandth of a radian) keeps the cut first: the march from it takes the
+    /// crossing's knee sharper than the curve check passes.
+    fn at_tangent_end(
+        &self,
+        surface: &Surface,
+        re: &Extent2d,
+        f: FaceId,
+        p: [Point3; 2],
+        budget: &mut Budget,
+    ) -> Result<bool, GeomError> {
+        if crate::rib_march::contact_order(self.run.blend()).is_none() {
+            return Ok(false);
+        }
+        let Some(face) = self.body.face(f) else {
+            return Ok(false);
+        };
+        let fs = face.surface();
+        let Some((dom, ends)) = self.rib_feet(surface, re, fs, p, budget)? else {
+            return Ok(false);
+        };
+        let tol = self.res.approx().mm();
+        Ok(crate::rib_march::tangent_end(surface, fs, dom, ends, tol)
+            .is_some_and(|(_, sine)| sine <= TOUCH))
+    }
+
     /// [`Self::cut_between`] by the certified cut: the closed forms, then the general
-    /// intersector, over the face's box or `end`, the box past it ([`Self::end_box`]).
+    /// intersector (unless `traced` is false: the closed forms alone, refused
+    /// [`GeomError::RibNeedsGeneral`] past them), over the face's box or `end`, the box past it
+    /// ([`Self::end_box`]).
     fn cut_through(
         &self,
         surface: &Surface,
         re: &Extent2d,
         f: FaceId,
         p: [Point3; 2],
-        end: Option<EndBox>,
+        end: Option<&EndBox>,
+        traced: bool,
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
         let general = GeomError::RibNeedsGeneral {
@@ -6002,7 +6068,16 @@ impl Ctx<'_> {
         };
         let face = self.body.face(f).ok_or(general)?;
         let raw = face.uv_box().ok_or(general)?;
-        self.cut_through_on(surface, re, f, (face.surface(), raw), p, end, budget)
+        self.cut_through_on(
+            surface,
+            re,
+            f,
+            (face.surface(), raw),
+            p,
+            end,
+            traced,
+            budget,
+        )
     }
 
     /// [`Self::cut_through`] by the surface `fs` over its uv box `raw`, that of end face `f`
@@ -6015,7 +6090,8 @@ impl Ctx<'_> {
         f: FaceId,
         (fs, raw): (&Surface, Extent2d),
         p: [Point3; 2],
-        end: Option<EndBox>,
+        end: Option<&EndBox>,
+        traced: bool,
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
         let e = self.edge();
@@ -6023,21 +6099,17 @@ impl Ctx<'_> {
         let reach = self.rib_reach();
         // a rail end past the face's box: the cut runs on over the surface's continuation
         // (row `PT10c`)
-        let ext;
         let (fs, raw, grown) = match end {
             Some(EndBox {
                 surface,
                 over,
                 grown,
                 ..
-            }) => {
-                ext = surface;
-                (ext.as_ref().unwrap_or(fs), over, grown)
-            }
+            }) => (surface.as_ref().unwrap_or(fs), *over, *grown),
             None => (fs, raw, None),
         };
         let fe = padded(&raw).ok_or(general)?;
-        let pieces = self.cut_pieces(surface, re, f, fs, [&fe, &raw], budget)?;
+        let pieces = self.cut_pieces(surface, re, f, fs, [&fe, &raw], traced, budget)?;
         for piece in pieces {
             let mut feet = [None; 2];
             for (slot, q) in feet.iter_mut().zip(p) {
@@ -6294,6 +6366,7 @@ impl Ctx<'_> {
         f: FaceId,
         fs: &Surface,
         [fe, raw]: [&Extent2d; 2],
+        traced: bool,
         budget: &mut Budget,
     ) -> Result<Vec<CutPiece>, GeomError> {
         let e = self.edge();
@@ -6324,6 +6397,9 @@ impl Ctx<'_> {
             Closed::Solved(
                 Intersection::Empty | Intersection::Coincident(_) | Intersection::Mixed { .. },
             ) => Err(general),
+            // the closed forms only (a tangent end's cut, row PF4272): the march is tried
+            // before the general intersector
+            _ if !traced => Err(general),
             _ => {
                 let within = self.res.approx();
                 // a loose piece is refused below, so its runs are not refitted (SD293). The
@@ -8393,6 +8469,15 @@ enum OnFace {
     /// (`fillet_corner/topology/nx1_end.rs`).
     Extended,
 }
+
+/// The sine of the angle between the round's and the end surface's normals at a rail end up to
+/// which [`Ctx::at_tangent_end`] reads a touch (row PF4272): surfaces tangent by construction
+/// agree there to about `1e-10` over the fillet corpus, a deliberate near miss is `1e-4` off.
+const TOUCH: f64 = 1e-5;
+
+/// A rib's bounded domains on the round and its end surface, and its rail ends with their
+/// feet on each ([`Ctx::rib_feet`]).
+type RibFeet = ([Option<Extent2d>; 2], [(Point3, [Point2; 2]); 2]);
 
 /// The box `b` taken to the points `feet` on `s`, each periodic parameter taken to its turn
 /// nearest the box's middle (row PF3215).

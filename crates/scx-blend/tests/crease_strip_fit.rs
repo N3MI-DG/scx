@@ -150,11 +150,11 @@ fn plate_with_cut_round_top(holes: bool) -> Brep {
     b
 }
 
-/// The crease's loop (its four straight edges and four arcs) rounded `r`.
-fn round_the_crease(b: &Brep, r: f64) -> Result<Brep, InsertError> {
+/// Points on the crease's loop: its four straight edges and four arcs.
+fn crease_points() -> [[f64; 3]; 8] {
     let x = 9.0 + (1.0_f64 - 0.16).sqrt();
     let d = (1.0 + (1.0_f64 - 0.16).sqrt()) * FRAC_1_SQRT_2;
-    let picked = [
+    [
         [x, 0.0, 2.4],
         [-x, 0.0, 2.4],
         [0.0, x + 10.0, 2.4],
@@ -163,8 +163,12 @@ fn round_the_crease(b: &Brep, r: f64) -> Result<Brep, InsertError> {
         [-8.0 - d, 18.0 + d, 2.4],
         [-8.0 - d, -18.0 - d, 2.4],
         [8.0 + d, -18.0 - d, 2.4],
-    ];
-    rounded(b, &picked, r)
+    ]
+}
+
+/// The crease's loop rounded `r`.
+fn round_the_crease(b: &Brep, r: f64) -> Result<Brep, InsertError> {
+    rounded(b, &crease_points(), r)
 }
 
 /// The crease round on the plate with or without its holes: a valid solid, one solid, less
@@ -231,5 +235,34 @@ fn a_crease_round_as_wide_as_the_strip_builds_by_its_closed_form() {
             taken_at_04()
         );
         assert!(at(0.39) > at(0.4) && at(0.4) > at(0.5), "holes {holes}");
+    }
+}
+
+/// The budget units the crease round `r` on `b` charges.
+fn charged(b: &Brep, r: f64) -> u64 {
+    let ask = BlendAsk {
+        edges: crease_points().iter().map(|&p| edge_at(b, p)).collect(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let mut px = PlainCx::new();
+    blend(b, &[ask], &mut px.cx(&Document::default())).unwrap();
+    px.charged()
+}
+
+/// Row PF4293: the crease round at 0.4 is the closed-form run, as 0.39's is: each foot on the
+/// strip lies on the strip's smooth edge with the side wall, and the rail along that edge rides
+/// it (on the strip, the pin's past-the-tolerance rule), so nothing is marched. It charges
+/// under three times what 0.39 does (1.75 times); marched, with an exit test at every cell
+/// along that edge, it charged 9 times as much (19069 units to 0.39's 2118).
+#[test]
+fn a_crease_round_as_wide_as_the_strip_is_rolled_in_closed_form() {
+    for holes in [false, true] {
+        let b = plate_with_cut_round_top(holes);
+        let (at, below) = (charged(&b, 0.4), charged(&b, 0.39));
+        assert!(
+            at <= 3 * below,
+            "holes {holes}: 0.4 charged {at}, 0.39 {below}"
+        );
     }
 }
