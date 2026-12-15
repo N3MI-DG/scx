@@ -129312,6 +129312,18 @@ Tests: `the_grid_disproof_skips_a_map_only_where_no_cell_can_be_identical` (wall
 - pin-shape: none.
 - forgone: the float port of the grid check and the piece-box disproof (side branch kept on the main box), forgone for the certified witnesses.
 - solidcore bugs: none.
+## PF4609 slice 1 as built (12-15, area-sc911-knots-1): the walled round under Sample, its rim compact
+
+**What failed.** SolidCraft gate 911, group G13: the filleted spline blob (a closed fit spline through seven points, extruded 10, its top rim rounded by 2). Its rim on the top face held 346 control points in Bézier form (every inner joint a knot three times), where the pin gives one compact quintic of 111; the SolidCraft tests `a_filleted_spline_walls_rim_is_the_profiles_offset_as_one_compact_spline`, `a_sketch_on_a_filleted_spline_walls_top_face_gets_the_rim_as_one_spline` and `a_design_saved_with_the_rim_in_two_pieces_keeps_them` read that rim.
+
+**Causes, three.** (1) `Blend::nurbs` skipped the walled net under the sampled fit (SolidCraft's default), so the round was the Hermite net; the pin's `wall_and_plane_round` runs whatever "Certify geometry" says. (2) Under Prove the walled net refused this profile: SolidCraft keeps the fitted closed profile as one edge in Bézier form (each joint a knot three times, the curve C2 there), and `NurbsCurve::embed` will not put it on the plane foot's knots (each profile knot four times at degree 5). The pin reads the profile on those knots by its pieces' blossoms (`profile_on_knots`), exact for a curve smoother than its knots. (3) Even where the walled net was built, the rail on the plane was the net's row in Bézier form; the pin replaces the rails by the rows on the fit's knots.
+
+**Port.** `nurbs` routes the walled net under every fit; under Sample a walled refusal (the foot's fit, a span not proved; not a stop or a budget) takes the pin's own fallback, the traced (Hermite) net, with `Owed::PinRetry` on the net (RD81). `walled::on_knots` is `profile_on_knots` (used where `embed` refuses); each span's apex row is still bounded against the spine's own piece by the walled certificate, so a curve not in the space is caught there. The net keeps the foot (`BlendNet::walled_foot`, `None` for a net read back), and `geom::foot_copy` makes it the plane rail when the net's plane row is the foot on the net's Bézier knots within the round's tolerance (the gap certified by knot insertion and added to the rail's bound, as `wall_copy` does for the wall).
+
+**Differs from the pin.** The wall rail stays the net's Bézier-form row (351 points on the blob) where the pin's is the profile on the fit's knots; `wall_copy` gives the spine copy only where the spine embeds. Not read by any SolidCraft test; a follow-up if wanted.
+
+**Tests.** `extrusion_round::a_rounded_fitted_closed_spline_has_its_rim_as_one_compact_spline` (SolidCraft's blob, under Prove and Sample: solid, rim degree 5 with 111 < 178 points, no inner knot five times, within 4e-6 of the profile's offset by 2).
+- retries: Owed::PinRetry on the Sample fallback to the Hermite net (RD81, now ported under Sample). slow-downs: see the hand-back costs. sampled: none new (the walled net is certified under both fits). pin-shape: none. solidcore bugs: none.
 
 
 ## PF4563 as built (12-15, area-cci-sample-1/2): under Sample, meetings take the pin's seeded curve-curve route

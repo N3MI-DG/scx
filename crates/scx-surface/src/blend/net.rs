@@ -107,7 +107,7 @@ use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
-use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use super::breaks;
@@ -2787,6 +2787,18 @@ fn closing_sampled(blend: &Blend, layout: Layout, c: &TangentClose, a: &Knot, b:
 
 // ------------------------------------------------------------------- the net
 
+/// A walled net's plane foot as its fit gave it ([`BlendNet::walled_foot`]): what the build
+/// hands its rails, not part of the net's value. A net read back has none, and equals the
+/// net it was stored from.
+#[derive(Debug, Clone)]
+struct Foot(Option<std::sync::Arc<NurbsCurve<3>>>);
+
+impl PartialEq for Foot {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// A blend's net over a run of spine parameters, with its spans' certificates (module
 /// docs).
 #[derive(Debug, Clone, PartialEq)]
@@ -2805,8 +2817,12 @@ pub struct BlendNet {
     leader: Leader,
     net: NurbsSurface<3>,
     /// What the net owes: [`Owed::PinRetry`] where a walled net's plane foot took the pin's
-    /// retry (RD80, [`Blend::to_nurbs_walled`]); `None` otherwise.
+    /// retry (RD80, [`Blend::to_nurbs_walled`]), or where under the sampled fit a walled net
+    /// was refused and the Hermite net built instead (the pin's traced build, RD81);
+    /// `None` otherwise.
     owed: Option<Owed>,
+    /// A walled net's plane foot as its fit gave it ([`BlendNet::walled_foot`]).
+    foot: Foot,
     /// The coarse net its faces read, where [`BlendNet::coarsened`] merged spans (row PF2287).
     coarse: Option<coarse::Coarse>,
     /// The reserve [`BlendNet::coarsened`] was asked to leave, where it was asked.
@@ -3004,13 +3020,38 @@ impl Blend {
             return Ok(net);
         }
         // a round between a plane and a wall extruded from its profile has its walled net
-        // (row PF2149), decided from the definition and the run in the same way
-        if how != How::Sampled
-            && fit == NetFit::Exact
-            && let Some(net) = self.to_nurbs_walled(along, tolerance, budget, stop)?
-        {
-            return Ok(net);
+        // (row PF2149), decided from the definition and the run in the same way. The pin
+        // builds it whatever "Certify geometry" says (`wall_and_plane_round`, row PF4609),
+        // so the sampled fit takes it too; there a walled net refused (its fit or a span not
+        // proved) is the pin's own fallback, the traced (Hermite) net, owing the retry (RD81)
+        if fit == NetFit::Exact {
+            match self.to_nurbs_walled(along, tolerance, budget, stop) {
+                Ok(Some(net)) => return Ok(net),
+                Ok(None) => {}
+                Err(e) if how == How::Sampled && walled_falls_back(&e) => {
+                    let mut net =
+                        self.nurbs_hermite(along, stations, tolerance, fit, budget, stop, how)?;
+                    net.owed = Some(Owed::PinRetry);
+                    return Ok(net);
+                }
+                Err(e) => return Err(e),
+            }
         }
+        self.nurbs_hermite(along, stations, tolerance, fit, budget, stop, how)
+    }
+
+    /// [`Blend::nurbs`]'s Hermite net: every round but a revolved or walled one.
+    #[allow(clippy::too_many_arguments)]
+    fn nurbs_hermite(
+        &self,
+        along: Extent1d,
+        stations: &[f64],
+        tolerance: f64,
+        fit: NetFit,
+        budget: &mut Budget,
+        stop: &Stop,
+        how: How,
+    ) -> Result<BlendNet, NetError> {
         if let Section::Smooth { order, .. } = self.section()
             && fit != NetFit::Exact
         {
@@ -3924,9 +3965,24 @@ fn build_led(
         leader,
         net,
         owed: None,
+        foot: Foot(None),
         coarse: None,
         reserve: None,
     })
+}
+
+/// Whether a walled net's refusal under the sampled fit falls back to the Hermite net (the
+/// pin's traced build, RD81): its plane foot's fit or a span not proved, but not a stop or
+/// a budget run out.
+fn walled_falls_back(e: &NetError) -> bool {
+    match e {
+        NetError::NotProved { .. } => true,
+        NetError::Offset(c) => !matches!(
+            c,
+            scx_curve::CurveError::Stopped | scx_curve::CurveError::Exhausted(_)
+        ),
+        _ => false,
+    }
 }
 
 /// The net of `spans` in order, each its run and `degree + 1` rows along `u` (the last row
@@ -4252,6 +4308,7 @@ impl BlendNet {
             leader: Leader::Spine,
             net,
             owed: None,
+            foot: Foot(None),
             coarse: None,
             reserve: None,
         };
@@ -4553,6 +4610,16 @@ impl BlendNet {
     #[must_use]
     pub const fn owed(&self) -> Option<Owed> {
         self.owed
+    }
+
+    /// A walled net's plane foot as its fit gave it ([`Blend::to_nurbs_walled`]): the offset
+    /// of the spine as one compact quintic, each knot as many times as the fit holds it,
+    /// where the net stores the same curve in Bézier form (every inner span end a knot
+    /// `degree` times). The pin's rail on the plane (`wall_and_plane_round` replaces the
+    /// traced rail by this row). `None` for every other net, and for a net read back.
+    #[must_use]
+    pub fn walled_foot(&self) -> Option<&std::sync::Arc<NurbsCurve<3>>> {
+        self.foot.0.as_ref()
     }
 
     /// The spans in order as stored, read from the net's rows.
