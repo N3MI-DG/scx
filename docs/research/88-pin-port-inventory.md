@@ -121923,3 +121923,55 @@ share, so it is an estimate. Main refused after a longer search than the branch'
 
 - retries: none. slow-downs: none in the op (both cases were refused on main; the build costs about 1.9x the pin's op, and the Full check on the new bodies takes 10-17 s single-threaded, the bulk of the case's cost); the closing-end join is one distance test per closing piece, as before. sampled: no new site (the cases ride the
   existing `TraceContraction` net). pin-shape: none. solidcore bugs: none.
+## PF3985 as built (12-06, area-setback-ray-2): a cliff and a side of the round's convexity, the cap cut by a step's wall
+
+The fillet case 3662-round-mirror-set-r0-5 (solidcore#3662, the pin's #30143) refused at vertex 16 with
+`ViaSetback { End(OnEndFace), Crowded }`. At that end, five edges meet: the round's edge, a cliff side (e109), a
+side that bends the way the round does (e133), and two middle edges (e20, e21: the plate's bottom edge on either
+side). The pin's `finish_nx1_end` takes its multi-neighbour branch for one side of the round's convexity
+(`same`). It first refuses a cusp side (`cusp_side_edge`), then ends the round on the cliff's end face. The other
+rail runs on to that face's plane (`OnExtendEdge`, S ∩ P). scx's `free_cap::end_plane` did not have this branch,
+so the end fell to the free cap's square plane and its proof refused it.
+
+Ported:
+- `free_cap::cliff_and_same`: the pin's same branch (draft by setback-ray-1, finished here). It refuses a sharp
+  side that leaves the vertex along the round's edge within the pin's 10 degrees (`corner::PIN_TANGENCY_COS`).
+  A side that is smooth to its end face is no cusp, because the pin passes over tangential side edge uses.
+  It is taken only where faces stand between the end faces (two middle edges or more). One middle edge stays
+  `BL14h`'s cut by both, as before.
+- The cap on the cliff's plane is crossed by the plate's bottom edge e21, which leaves the vertex in that plane.
+  e21 is the wall of the end face on the other side (the block's end face below the plate, a step face flush
+  with the cap). `free_cap::step` finds that wall: a line in the cap's plane that runs from the vertex across
+  the open triangle to past the side between the feet. It is the only other edge of the step face at the
+  vertex. `free_cap::proved` then proves the triangle in two parts: every face is clear of the part on the
+  cliff's side, and every face but the step face is clear of the part on the step's side. The step face covers
+  that part (`Triangle::covered_by`: no edge of it meets the part, and the part's centre is inside it). The
+  closed-form tests are as before (`Triangle::edges_off` is split out of `clear_of_face`).
+- Insertion: the pin's step split (`split_smooth_end_at_step_face`, already ported as `Insert::step_wall` /
+  `cut_step` for smooth ends, PF2525) now also runs for a cap built into its end face. The rib is split where
+  it crosses the wall. The step face takes the rib's piece below the wall. The wall re-ends at the crossing,
+  and its piece to the vertex closes the end face's extension with the rib's other piece. The vertex is then
+  left between two edges on one line between the same two faces. It is joined as a continuation (PF994's
+  `join_curves_at`), so the plate's bottom edge runs on whole, as the pin's does.
+
+Test: `crates/scx-blend/tests/cliff_and_same_end.rs` uses the case's shape, a block hanging under a plate's end
+whose bottom leans through the block's lower edge. It runs leans 0.2 and 0.05, r 0.5 and 1, each mirrored in
+x = 0. Each result has the closed-form volume `800 - 8 r^2 (1 - pi/4)` to 1e-9, passes the whole check and the
+contract, and has the pin's topology (15 faces, 35 edges, 22 vertices). A pin probe on the same body builds the
+same volume (799.570796326795 at r 0.5) and counts.
+
+Corpus: 3662-round-mirror-set-r0-5#2 moves from setback Crowded to unsupported `BL16: blend_unrolled NotMirror`
+at vertex 123 (row PF4315, not this row). This is blessed on purpose: the later refusal ranks below a setback in
+the count file's order. With the 12-15 probe of `blend_past_touching`'s two arms, the mitre arm and the Auto arm
+both refuse the same `Unrolled { Leaves chain 1 (e11) onto face 31 via e99, NotMirror { vertex 123 } }`.
+`larger_fit` hides nothing there: both arms stop at v123. The rig line stays unsupported (the reason text
+moves from blend_via_setback to blend_unrolled; it is not worse).
+
+Cost (op only, instructions:u, one pinned core, best of 3, the test profile with debug assertions off; the
+pin release, one call per process): the test body at lean 0.2, r 0.5, main refused 5.13M; branch built 5.19M;
+pin built 125.8M (another host). The branch is 0.04x the pin. 3662 refuses on both sides and now runs on to
+v123 before it refuses; that is not measured per op (the gate batch's case-cost covers it).
+
+retries: none. slow-downs: the refused-before body now builds (5.19M vs main's refusal at 5.13M); the step test
+costs one walk of the step face's loop at caps on an end face's plane. sampled: none. solidcore bugs: none.
+pin-shape: none.

@@ -10614,7 +10614,8 @@ struct Insert<'a> {
     /// What rails owe for being read at samples only (row `PF853`).
     open: Vec<OpenRail>,
     /// Each side edge's corner kept between it and its continuation (row `TB16`), joined
-    /// once the insert is done (row `PF994`).
+    /// once the insert is done (row `PF994`); and the vertex of a cap built into its end face
+    /// across a step face's wall (row `PF3985`).
     continued: Vec<VertexId>,
     /// Each vertex first recorded by a rail end owed at samples ([`Owed::RailEnd`]), its
     /// accuracy measured again from what is built once the insert is done ([`remeasured`],
@@ -14765,9 +14766,11 @@ impl Insert<'_> {
             }
             // a step face in the cap's plane whose wall the rib crosses (the pin's
             // `split_smooth_end_at_step_face`, #25498): no spoke, the step face is cut by the
-            // rib instead and the cap ends on the wall ([`Self::step_wall`])
+            // rib instead and the cap ends on the wall ([`Self::step_wall`]); also a cap on an
+            // end face's plane, built into it, whose step face lies beneath that wall (row
+            // PF3985, `free_cap::step`)
             if s.kind == SpokeKind::Split
-                && wall.is_none()
+                && (wall.is_none() || cap.on.is_some())
                 && stepped.is_none()
                 && let Some(cross) = self.step_wall(v, host, rib, plane, budget)?
             {
@@ -14824,6 +14827,12 @@ impl Insert<'_> {
             faces.push(cross.wall_face);
         }
         if let Some(w) = into {
+            // a cap built into its end face across a step face's wall (row PF3985): the
+            // vertex is left between the wall's piece to it and the end face's own edge on
+            // the same line, one edge as the pin's is, joined once the insert is done
+            if stepped.is_some() {
+                self.continued.push(v);
+            }
             let on: Vec<(EdgeId, Curve2, Extent1d)> = pieces
                 .into_iter()
                 .map(|(id, _, pc, interval)| (id, pc, interval))
