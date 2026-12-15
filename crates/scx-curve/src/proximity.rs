@@ -172,7 +172,7 @@ pub struct TangentCone {
 }
 
 /// An upper bound of the distance from `p` to the segment from `a` to `b`.
-fn segment_distance(p: Point3, a: Point3, b: Point3) -> f64 {
+pub(crate) fn segment_distance(p: Point3, a: Point3, b: Point3) -> f64 {
     let along = b - a;
     let w = p - a;
     let len2 = along.dot(along);
@@ -863,7 +863,7 @@ pub(crate) fn foot_on(
 /// enclosures and the piece bounds, so this only steers the path. It replaces a certified
 /// global drop ([`foot_on`]) that cost up to a tenth of a cone-wall round's op (SD8,
 /// PF1231).
-fn steer_foot(curve: &Curve, (lo, hi): (f64, f64), p: Point3, start: f64) -> f64 {
+pub(crate) fn steer_foot(curve: &Curve, (lo, hi): (f64, f64), p: Point3, start: f64) -> f64 {
     let start = start.clamp(lo, hi);
     let mut t = start;
     for _ in 0..crate::invert::POLISH_STEPS {
@@ -930,7 +930,7 @@ fn as_nurbs(c: &Curve, (a, b): (f64, f64)) -> Option<(Arc<NurbsCurve<3>>, Extent
 /// `hausdorff_about_circle` in `proved_near`): where one of them is a circle and both are
 /// circles or NURBS curves, a bound of their Hausdorff distance through that circle. `None`
 /// where it gives none.
-fn about_circle(a: &Curve, ia: (f64, f64), b: &Curve, ib: (f64, f64)) -> Option<f64> {
+pub(crate) fn about_circle(a: &Curve, ia: (f64, f64), b: &Curve, ib: (f64, f64)) -> Option<f64> {
     let circle = circle_of(a).or_else(|| circle_of(b))?;
     let (na, ra) = as_nurbs(a, ia)?;
     let (nb, rb) = as_nurbs(b, ib)?;

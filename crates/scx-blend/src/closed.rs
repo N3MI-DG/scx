@@ -21,6 +21,8 @@
 //!    on every analytic surface); the foot must be the radius off the centre and inside its
 //!    face. A ball whose feet are off its faces there is read at a joined end instead
 //!    ([`Ask::from`]), where a foot is on its face's boundary, on the edge out of the join.
+//!    A foot within the tolerance of a smooth seam of its face is on the face (row `PF4293`,
+//!    [`on_smooth_seam`]).
 //! 3. **Bound.** The rail is the spine's copy through the foot, so its distance to the
 //!    exact foot curve is affine along a line and constant about a circle: the largest
 //!    residual at the reach's ends and middle (the distance from the rail's point to the
@@ -32,7 +34,8 @@
 //!    cut by the rail in closed form ([`intersect_curve`]): a crossing counts where its
 //!    point is on the edge as [`crate::leaves`] judges it, and the first along each way from
 //!    the middle ends the rail there, with its [`Leave`] made at once. A tangent contact or
-//!    an overlap is the general trace's. A crossing read at a limit that joins nothing is
+//!    an overlap is the general trace's, but for a rail riding a smooth seam of its face
+//!    ([`rides_smooth_seam`]), which crosses nothing there. A crossing read at a limit that joins nothing is
 //!    sought again past it ([`inside_limit`]): a face across at a small angle has it farther
 //!    in. With no crossing the rail joins the next edge or runs out at the march's limit.
 //! 5. **Rails.** Each rail's pcurve on its support is [`pcurve_of`]'s closed form.
@@ -1056,7 +1059,9 @@ fn ball(
             let Some(&face) = ask.faces.get(j) else {
                 return Ok(None);
             };
-            if !on_join_edge(ask.rims, ask.edge, ask.from, face, foot.1, budget, stop)? {
+            if !on_join_edge(ask.rims, ask.edge, ask.from, face, foot.1, budget, stop)?
+                && !on_smooth_seam(ask, face, foot.1, r, budget, stop)?
+            {
                 return Ok(None);
             }
         }
@@ -1122,6 +1127,82 @@ fn on_join_edge(
         }
     }
     Ok(false)
+}
+
+/// Row `PF4293`: whether the foot `p` on `face`, which the face's region does not tell inside,
+/// lies within the tolerance of an edge of the face across which the face runs on smoothly
+/// (the knife-edge rule reads the edge `Smooth` for a ball of radius `r`): the ball touches
+/// the face beyond at the same point with the same normal, so the foot is on its face. The
+/// trace's first station reads its feet so (row `PF3798`, `trace::on_smooth_seam`), after the
+/// pin's `tangent_rollover_supports`, which rolls a side over a smooth far edge only where its
+/// contact lies past it by more than the body's tolerance. The #3553 plate's crease round at
+/// 0.4 has every foot on the strip on the strip's smooth edge with the side wall.
+/// perf: one nearest-edge read per foot not read inside, and the knife-edge rule on that edge
+/// only where it lies within the tolerance (row PF4293)
+fn on_smooth_seam(
+    ask: &Ask<'_, '_>,
+    face: FaceId,
+    p: Point3,
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let Some(seam) = crate::trace::edge_within(ask.body, face, p, ask.tol, budget, stop)? else {
+        return Ok(false);
+    };
+    smooth_seam(ask, seam, r, budget, stop)
+}
+
+/// Whether `edge`, a boundary edge of a support's face, is a smooth seam other than the run's
+/// own edge: the knife-edge rule reads it `Smooth` for a ball of radius `r`.
+fn smooth_seam(
+    ask: &Ask<'_, '_>,
+    edge: EdgeId,
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    if edge == ask.edge {
+        return Ok(false);
+    }
+    match crate::sides(ask.body, edge, r, budget, stop) {
+        Err(TraceError::Smooth { .. }) => Ok(true),
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
+        _ => Ok(false),
+    }
+}
+
+/// Row `PF4293`: whether `rail`, found lying on the surface across the candidate's edge over
+/// `t` (an overlap, step 4), rides that edge: a smooth seam of its face ([`smooth_seam`]) for
+/// the run's constant radius, the rail's point in the middle of the overlap within the
+/// tolerance (and the edge's accuracy) of the edge over its interval. The rail is on both
+/// the face's surface and the surface across, which meet along the seam, so it runs on the
+/// seam and leaves the face nowhere there: on the face, as its first foot was read
+/// ([`on_smooth_seam`]). A crossing of another edge where it leaves the seam is still cut,
+/// and a tangent contact is still the general trace's.
+fn rides_smooth_seam(
+    ask: &Ask<'_, '_>,
+    rail: &Curve,
+    t: &Extent1d,
+    c: &Candidate<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let (DefSize::Constant(r), Section::Circle) = (ask.blend.size(), ask.blend.section()) else {
+        return Ok(false);
+    };
+    let Some(domain) = Extent1d::new(c.interval[0], c.interval[1]) else {
+        return Ok(false);
+    };
+    let p = rail.point(t.mid());
+    budget.charge(1)?;
+    let near = match c.curve.invert_within(p, Some(&domain), budget, stop) {
+        Ok(Inversion::Inside(f)) => up(f.distance) <= ask.tol + c.accuracy,
+        Err(scx_curve::CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(scx_curve::CurveError::Stopped) => return Err(TraceError::Stopped),
+        Ok(Inversion::Outside(_)) | Err(_) => false,
+    };
+    Ok(near && smooth_seam(ask, c.edge, r.mm(), budget, stop)?)
 }
 
 /// The ball that stands still on a circle spine's axis (row `BL31b`): the round is the
@@ -1859,6 +1940,13 @@ fn crossings(
             }
             if matches!(h, CurveSurfaceHit::Overlap { .. }) && seam_at_end(ask, face, rail, c) {
                 // a seam out of the edge's own corner, splitting the face (row `BL14e`)
+                continue;
+            }
+            if let CurveSurfaceHit::Overlap { t } = &h
+                && rides_smooth_seam(ask, rail, t, c, budget, stop)?
+            {
+                // the rail runs along a smooth seam of its face, on the face beyond too (row
+                // PF4293, [`on_smooth_seam`]): it crosses nothing there
                 continue;
             }
             if matches!(h, CurveSurfaceHit::Overlap { .. }) && ridden == Some(c.edge) {

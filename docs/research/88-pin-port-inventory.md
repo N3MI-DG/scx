@@ -120980,6 +120980,157 @@ Two differences from the pin, each a row:
 
 - retries: none. slow-downs: +0.002% on equal chamfers along a chain of arcs (`bridge_at` asked per arc, declining). sampled: none (closed form; the cone is exact). pin-shape: none. solidcore bugs: none.
 
+## stitch-gap port slice 3 as built (12-15, area-ph2-stitch-gap): PF3766 (touching joins)
+
+**Pin functions ported.** `solidcore::boolean::api_brep::coincidence_bound` with the bounds it
+reads, `certified_segment_hausdorff` and `certified_chain_hausdorff` (`nurbs/crv_deviation.rs`),
+as `scx_curve::Curve::coincident_within` (new scx-curve module `coincide`): a certified bound of
+two curve pieces' Hausdorff distance, never sampled and with no search. It tries the circle
+certificate, then the same-parameter bound of two NURBS curves over overlapping intervals
+(`scx_nurbs::deviation::distance_within` over the common interval plus each piece past it), then
+the chain (pieces paired by steered feet, each pair bounded through its chord by hull points),
+until one is within the ask. scx shape: any curve kinds (the hull points of
+`Curve::hull_points`), rational curves bounded directly (the pin's `unweighted` twins are not
+needed), no kind-pair table.
+
+**Site.** scx-stitch `touch::copies` (the pin's `glue_copies_sharing_ends` copy test), in every
+mode: the pin's bound proves a copy; `Curve::proved_beyond` (new, not in the pin: a short middle
+stretch of either curve proved farther than the allowance from the other, by
+`Curve::proved_apart`) sets apart a pair that is none; the two certified `curve_curve_gap`s
+only where neither decides. The pin does not search: a pair its bound does not prove is not
+glued. Here such a pair is still searched, so no copy the search proves is lost.
+
+**Tests.** scx-curve `coincide::tests`: a line and a NURBS copy, two lines a gap apart (bound
+at the gap, none below it), an arc on unrelated parameters (chain), a rational pair on one
+parameterisation, a sliver past the common interval, and two arcs between one pair of ends
+proved beyond.
+
+**Census** (side-channel only: the old searched test run beside the new one on every copy
+pair in the tests of scx-curve, scx-stitch, scx-step and scx-import-sc): 203 pairs reached
+the gap test, all with the same decision (15 copies, 188 not).
+
+**Costs** (instructions:u, release, debug assertions off, one pinned core; the difftest's
+2005-closed-sweep-twisted-cut-inside-a-torus run less an empty run):
+
+| | before | after | join_touching off |
+|---|---|---|---|
+| Prove | 87.61G | 68.65G | 68.65G |
+| Sample | 75.07G | 56.14G | 56.15G |
+
+join_touching's share falls from 19.0G to nothing measurable. Its two pairs on this case are
+NURBS curves 11.3 apart with shared ends; the bound cannot prove them (they are no copies) and
+the search took 0.4 s each to bracket them, where a middle stretch is now proved beyond in a
+few box reads. The rest of the case is outside the touching join.
+
+retries: none. slow-downs: none. sampled: none (certified in every mode). pin-shape: none.
+solidcore bugs: none new.
+## PF3978 (area-cyl-thin-touch-1) as built (12-06): both seams inside two parallel cylinders' lens are no second line
+
+**Was.** Two parallel cylinders overlapping under the coincidence (A r 12.5, 5 or 50 on the z axis
+over z 0..10; B r 12.5, 5 or 3 over z 2..8, `depth` 1e-7 to 9.9e-6 into A; a
+probe over the row's grid), A's seam inside the lens (`alpha/2` off the ruling, or a chord end `+-alpha`)
+and B's anywhere but on the ruling or at the mirror point: 592 of the 4320 thin checks of those
+placements wrong on main c9b77dc407, all unions: one solid up to the crevice's volume over
+`va + vb` (4.4e-7 at r 12.5/12.5, 1e-7 deep; the crevice closed out to where the walls stand the
+zone apart, `2 x^3 / (6 R)` per unit height), `NonManifold`, `Defect(Build)`, or D5 with two
+four-fin edges. Two causes in `seam_strip`:
+1. `seam_strips` read a held section's seam beside it on the first side only (`break 'side` after
+   `touch_strip` found it): with A's seam on one side of the ruling and B's on the other, B's seam
+   and its rim stretches stayed, split the touch, the line was no sole link and the crevice was
+   closed (`mouth::sole_links`).
+2. With both seams on one side, the stretch from the line's end to the farther seam is two lying
+   pieces of one rim, split at the nearer seam's end; `touch_strip` matched only a single piece by
+   its ends, so reading both sides left the two outer pieces dangling (`NonManifold`, B first).
+
+**Now.** `seam_strips` reads each side's seam beside the held section (`continue 'side`);
+`seam_strip::stretch` takes the pieces between the two points, or else the one run of a single
+edge's pieces on one face from the line's end to the seam's end. The proof is unchanged
+(`classify::strip_gap` over the uv box of the four ends, within the coincidence).
+
+**The pin** (22ba5d37ce, release probe `ctt1-pinprobe`, the same 9600 placements x ops): over the
+1440 in-scope unions it refuses 1009 (`Status(1001)` 937, `LoopLeftOpen` 72), builds 190 two lumps
+and 154 one solid at the truth, 17 one solid 1e-7..3e-7 over, and 70 bodies its own check fails
+(docs/12 `parallel-cylinders-near-touch-union-seam-in-lens`). Of main's 592 wrong cases the pin
+builds 74 correctly (parity: main one solid 2.8e-7..4.0e-7 over at depth 1e-6, 2e-6, pin one
+solid at the truth) and fails the other 518 (beyond the pin, X); all 592 build D5 now. The 16
+r 50/3 1e-7 common parts the row's probe read as short records are the probe's lens formula
+(PF4011), not records.
+
+**Census** (the probe, 9600 checks, main c9b77dc407 -> this tip, lens by the series of PF4011):
+in scope (A's seam inside the lens, depth under 1e-5) bad 592 -> 0 (unions: 172 + 184 one
+solid over the lens, 12 Defect(Build), 96 + 128 NonManifold; A first + B first); also moved, from
+answers the probe passes: 108 + 132 one solid within the lens's slack, 56 D5 with two four-fin
+edges; every one now D5, volume `va + vb`); out of scope 0
+better, 70 moved at depth exactly 1e-5 (the coincidence): one solid Full clean (or refused, 26)
+-> D5 Radial clean, as every other seam placement at 1e-5 already gives on main (160/160); the
+probe reads 1e-5 as not thin, so it counts these 70 as unclean. The pin there refuses 54 and
+builds one solid in 16. The depth ruling's boundary, as in PF3885's fix round: for review.
+
+Tests: `parallel_cylinders_seam` holds A's seam at `alpha/2`, `+-alpha` with B's at 0, 1/4, 1/2,
+-1/2, 1, -1, 1.5, -1.5, 2, 3 beta (was -1/2, -1, 1, 3 with the PF3978 unions unasserted), r 12.5/12.5
+and 12.5/5, depths 2e-6, 6e-6, 9e-6, 2e-5, all six ops; split into four tests (three new:
+`..._with_a_seam_half_way_inside_the_lens_read_alike`, `..._on_a_chord_end_...`,
+`..._on_the_other_chord_end_...`) so they run side by side; the shared body is `read_alike`.
+None removed. No pin test (the pin has no held touch). test-gaps: leaned/skewed and r 50/3.
+
+**Costs** (instructions:u, op only (run minus the operands' load), best of 3, one pinned core,
+same host; scx test program with debug assertions and overflow checks off; pin 22ba5d37ce release
+probe, one call per process less the load-only run; r 12.5/12.5 unless noted; A's seam at k alpha,
+B's at f beta; U = B first):
+
+| case (depth, k, f, op) | main | branch | pin |
+|---|---|---|---|
+| 2e-6, 1/2, 1, A u B | 54.50M one solid, +3.7e-7 | 7.53M D5 | 90.51M one solid (truth) |
+| 2e-6, 1/2, 1, B u A | 101.34M one solid, +3.7e-7 | 7.88M D5 | 185.28M Status(1001) |
+| 1e-6, 1/2, 1/2, B u A | 98.21M one solid, +4.0e-7 | 8.01M D5 | 126.26M one solid (truth) |
+| 5e-6, 1/2, -1, B u A | 138.43M one solid | 6.94M D5 | 300.47M Status(1001) |
+| 2e-6, 1, 1/4, A u B | 51.33M one solid | 7.92M D5 | 162.26M Status(1001) |
+| 2e-6, 0, 1, A u B (unchanged) | 5.602M D5 | 5.602M D5 | 161.07M Status(1001) |
+| 2e-6, 1/2, -1/2, A u B (unchanged) | 6.051M D5 | 6.053M D5 | 93.54M LoopLeftOpen |
+| 2e-6, 0, 1, A n B (unchanged) | 7.639M empty | 7.638M empty | 68.05M empty |
+| 2e-6, 1/2, 1, A - B (unchanged) | 45.087M | 45.086M | 109.44M |
+| 2e-5, 0, 1, A u B (no touch) | 718.93M | 718.93M | 332.19M |
+
+The moved unions drop the second stage-4 pass (the crevice closed) and cost 7-14 % of main's.
+Unchanged cases within 2.5k (0.04 %): the second side's `touch_strip` where a held section has a
+seam on each side, and `stretch`'s run search only where no single piece joins the two points.
+
+Check lines: retries: none (the route is chosen up front; `stretch`'s search over runs is a read,
+not a retry). slow-downs: none measured (table; unchanged cases +0.04 % at most); the
+`parallel_cylinders_seam` tests grow from 1344 to 2208 booleans, split into four tests run side by
+side (the file's nine tests 8.4 s wall on the branch, the longest 8.4 s; its slowest was 12.7 s on main). sampled:
+none. pin-shape: none. solidcore bugs: `parallel-cylinders-near-touch-union-seam-in-lens` (new).
+Ledger: no pin function (the pin has no held touch; its general route builds 154+190 of these and
+refuses or fails the rest).
+## PF4293 as built (12-15, area-first-exit-perf-1): the crease round as wide as the strip in closed form
+
+**Case.** The #3553 plate's crease round at 0.4 (PF3798, `tests/crease_strip_fit.rs`): built since PF3798, but marched, at 9.85G instructions against the pin's 1.62G (4.9x and more on one host); 0.39 and 0.5 cost under 0.15G.
+
+**Cause.** At 0.39 every link is the closed-form run (`closed::run`, a torus or cylinder round, nothing marched). At 0.4 the ball's foot on the strip lies on the strip's smooth edge with the side wall, so the closed form gave the link up twice: `ball` took a foot not read inside its face only on a join's edge, and `crossings` gave up on any overlap (the rail lies on the side wall's surface all along). The general trace then marched each link with its rail along that edge: every span's cell near the boundary, so `Tracer::first_exit` halved it to `CELL_DEPTH` (912 exit searches, 6840 cells, 3192 proved stations, 1916 edge reads for the eight links).
+
+**Port first.** The pin's rule is `tangent_rollover_supports` (already ported for the trace's first station by PF3798): a side rolls over a smooth far edge only where its contact lies past it by more than the body's tolerance, so a contact on the edge is on its face. The pin builds this round on its exact surfaces. The closed form now reads that rule too:
+- `closed::on_smooth_seam`: a first foot within the tolerance of an edge of its face that the knife-edge rule reads `Smooth` for the ball's radius is on its face (`trace::edge_within`, now `pub(crate)`, finds the edge).
+- `closed::rides_smooth_seam`: an overlap with the surface across such a seam, the rail's point at the overlap's middle within the tolerance and the edge's accuracy of the edge, is no crossing: the rail runs on the seam. A crossing of another edge, a tangent contact and every other overlap are as before.
+`Tracer::first_exit` is unchanged (Prove and Sample): this case no longer reaches it. A rail along a smooth edge on a face the closed form does not take (a NURBS support) still pays the halving; no such case is measured.
+
+**Result.** Identical bodies at 0.4, 0.39 and 0.5, with and without holes: volumes to 1e-9 (0.4: 1907.776108195 / 1794.678772666, the closed form's 2.70982259148 removed), faces 18 / 33. The rig's fillet rows (SCX_RIG_ONLY=fillets/) as blessed.
+
+**Cost** (instructions:u, one pinned core, least of 3; scx release; op = run less the plate-only run; the pin: its release probe, one call per process, op less load; all on one host):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 0.4 | 9,850M | 118M | 1,620M |
+| 0.4 holes | 9,861M | 131M | 2,183M |
+| 0.39 | 84M | 84M | 1,650M |
+| 0.39 holes | 97M | 97M | 2,214M |
+| 0.5 | 147M | 147M | 3,051M (refused) |
+| 0.5 holes | 160M | 160M | 4,520M (refused) |
+| 0.4, Sample | 1,057M | 111M | |
+| 0.4 holes, Sample | 1,065M | 122M | |
+
+- retries: none (a foot's and an overlap's reading decided from the geometry). slow-downs: none measured; work added: one nearest-edge read per first foot not read inside, and an edge inversion plus the knife-edge rule per overlap (`// perf:` at `on_smooth_seam`); case-cost not run (per gate batch, the coordinator's). sampled: none. pin-shape: none. solidcore bugs: none.
+- Tests: `crease_strip_fit::a_crease_round_as_wide_as_the_strip_is_rolled_in_closed_form` (0.4 charges at most three times 0.39's budget units, with and without holes: 1.75x on the branch, 9.0x on main, 19069 to 2118). The pin has no test of the cost; no test removed.
+- Mapping: `solidcore::blend::fillet_tangent_rollover::tangent_rollover_supports -> + scx_blend::closed::on_smooth_seam + closed::rides_smooth_seam` (the past-the-tolerance rule, now read by the closed-form run).
 ## PF3999 as built (12-06)
 
 Row: rod ∪ block (and rod − block) volume read NaN at rise 3e-5 (L10 d0 -1.1e-5 and -5e-6;
@@ -121046,3 +121197,74 @@ Mapping:
 - `solidcore::surface::surface::p8::Surface::whole_surface_coincidence` -> not needed (unit-test only, re-checked at 22ba5d37ce)
 
 Tests: the pin's `normal_off_a_singularity_is_the_surface_normal` (plane, off a pole) is already covered by `off_a_pole_it_is_the_normal` (the fork returns the limit there, `the_fork_keeps_the_certified_limit_where_it_answers`). Added: `a_pole_of_order_four_takes_the_pins_mean_normal` (closed form and the pin's figures), `a_cone_apex_of_order_above_three_has_no_mean_as_in_the_pin`, `the_fork_keeps_the_certified_limit_where_it_answers`, and bodyq `a_pole_normal_is_the_limit_or_the_pins_mean_marked_sampled`. The pin has no test of the mean at a real pole. Gap line added to coord/test-gaps.md.
+## PF4056 as built (12-06, area-rim-dent-2): a lens past the capture distance in S and I
+
+A rim dipping under a block's top by less than the resolution, leaning so little that its lens
+runs along the wall past the capture distance (a 60 degree widening frustum leaning `3e-4` or
+`1e-3`, `9.9e-6` under: `1.9e-2` against a capture of `0.01`), was left as main built it in
+every operation: `lone_lens` held a lens only within the capture distance (12-12 PF3411 item
+4). The subtraction kept a dent (8 / 15 / 10 block first, 4 / 6 / 4 cone first) and the
+intersection a lens. The pin keeps the block whole (6 / 12 / 8, 4000.0), the cone whole
+(1145.7629) and gives no intersection.
+
+**Route.** The pin reads the rim as lying on the top: its zone tolerance there is `1e-5`
+(`sized_tolerances`, SMLib's size band), so the dip is within tolerance and no crossing is
+made. That is the tolerance model scx replaced with the sub-resolution rule (thinner than the
+resolution is removed, named and recorded), and `lone_lens` is scx's own route for this
+contact (PF3411, PF3435, PF3383). No pin function maps to it (ledger: none), so nothing is
+ported; the existing route is extended as the coordinator's 12-14 ruling allows. Stage 4
+already carries the selection (`Interference::pinch`). Where it does not unite (subtraction,
+intersection), no vertex is kept between the operands' solids at the lens, so a lens surely
+under the resolution is held past the capture distance too: each operand whole, or nothing,
+with the removal named and recorded. The union keeps the crossing as ruled. A circle whose own
+face is coincident with the plane (a pin's end cap tilted against a block's face,
+`near_touch_tilt`) is the coincidence's lens, which names and records it, so it is not held
+again (without this check that cap got a second `Collapsed` record over the same geometry).
+Two more guards came from the first CI run (four `WideVertex` failures in `rod_under_top` and
+`thin_at_the_zone`): the lens must be shared, past the plane into its face's material (the
+circle's centre on the face's outer side; a rod's far rim rising out of a block's top bounds a
+bump of the rod alone), and every section and lying piece of the stage must lie inside it (a
+rod whose wall then crosses the top past the resolution keeps the vertex at the dip).
+
+**Moved** (U/S/I, both orders, Full check). The probe covers frustums of half-angle 5 to 60
+degrees, both ends, leaning `3e-4`, `1e-3` and `1e-2`, `1e-7` to `9.9e-6` under, and cylinders
+leaning `2e-6` to `0.5`, `1e-12` to `2e-5` under: 630 rows. Against main, 68 rows changed, all
+subtractions and intersections at `1e-6` to `9.9e-6` under: dent to whole, lens to empty, and
+`Defect(Trace)` (15 degrees narrowing and 45 widening, `9.9e-6` under) or `Defect(Build)` (60
+narrowing, block first) to whole or empty. Every changed row is Full clean and matches the pin
+(run on each). Unions and lean `1e-2` rows are unchanged. The pin also refuses or builds dents
+at `1e-2` and `9.9e-6` (it gives 9 / 18 / 12), where scx already keeps each whole.
+
+**Tests.** The ignored `pf3511_a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens`
+was removed on purpose: its cases (`9.9e-6` under, leans `3e-4` to `1e-2`) now all pass and run
+in `a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens`, with the
+`pf3511_lens` split. New: `a_lens_past_the_capture_distance_is_removed_from_a_subtraction_and_an_intersection`
+(20 frustum cases and 5 cylinder cases, S and I both orders: whole at the closed-form volume
+or empty, named and recorded, Full clean). `near_touch_tilt::a_cap_dent_under_the_resolution_is_named_and_recorded_in_both_subtractions`
+guards the coincident-cap exclusion.
+
+**Cost** (instructions:u, best of 3, core 3 of one host. scx is the test profile with debug
+assertions off, the op run less the operands-only run. The pin is a release probe, one call per
+process, the op run less the load-only run. Thousands of instructions):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 60 widening, lean `1e-3`, `9.9e-6` under, S block first | 9597 (dent) | 5769 | 125119 |
+| same, S cone first | 9824 (dent) | 7252 | 645224 |
+| same, I block first / cone first | 36291 / 39076 (lens) | 5924 / 5979 | 115362 / 71906 |
+| 60 widening, lean `3e-4`, S block / cone first | 9550 / 9783 (dent) | 5735 / 7216 | 131835 / 649897 |
+| 15 narrowing, lean `1e-3`, `9.9e-6`, S block first | 8330 (refused) | 5612 | 142255 |
+| same, I cone first | 6460 (refused) | 5625 | 81003 |
+| 45 widening, lean `1e-3`, `9.9e-6`, S cone first | 6406 (refused) | 7035 | 639213 |
+| 60 narrowing, lean `1e-3`, `9.9e-6`, S block first | 7977 (refused) | 5478 | 142883 |
+| 60 narrowing, lean `1e-3`, `5e-6`, I block first | 9436 (lens) | 5564 | 116669 |
+| 5 widening, lean `3e-4`, `5e-6`, S block first | 9391 (dent) | 5576 | 104354 |
+| cylinder lean `1e-5`, `5e-6`, S block first / I cylinder first | 8752 / 8222 | 5648 / 5625 | 352502 / 66080 |
+| 60 widening, lean `1e-3`, `5e-6`, U block first (unchanged) | 10279 | 10279 | 163934 |
+| 60 widening, lean `1e-3`, `1e-6`, S block first (unchanged) | 5788 | 5784 | 134019 |
+
+Every built case is far under the pin. The one refused case that now builds and costs more than
+main's refusal is 45 widening S cone first (+9.8%, built at 1.1% of the pin's cost).
+
+Check lines: sampled: none. retries: none. slow-downs: none (one scan of the stage's coincident pairs per
+lens `lone_lens` reads). pin-shape: none. solidcore bugs: none.

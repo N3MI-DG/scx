@@ -53,6 +53,7 @@ mod chart;
 pub mod chart_invert;
 pub mod circle_gap;
 mod close_gap;
+pub mod coincide;
 mod conic;
 mod conic_length;
 pub mod cubic;
