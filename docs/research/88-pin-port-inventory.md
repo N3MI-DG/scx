@@ -125555,6 +125555,65 @@ test to port: the pin PR history has no test for this geometry. No test removed.
 - solidcore bugs: none. pin-shape: none. forgone: none.
 - Ledger: no pin key (scx-only mouth mechanism).
 
+## PF3536 as built (12-06, trace-defect-1): a line and a circle meeting only at a lens's ends
+
+**Cause.** A frustum's rim leaning 3e-4 or 1e-3 and dipping 9.9e-6 under a block's top (half
+15 narrowing, half 45 widening) refused the union `Defect(Trace)` in both orders. Stage 2 makes
+the rim's tangent point at its lowest point and the dip's two crossings beside it. The cap's
+section (a line) is cut at crossing, tangent point, crossing. The merge leaves the chord's end
+at the tangent vertex 1e-5 inside the rim, its direction along the rim's there. So at that
+vertex the arc and the chord leave along one line, and their curvatures (the arc's 0.5, the
+chord's 0) read the chord outside the rim, though it lies inside. Two arrivals took the same
+way on and the walk revisited a half-edge. The lens rule read a lens by its middles only where
+one curve lies past the other's plane band (PF3331). Here the two meet exactly at the crossing,
+so that rule did not apply. The half 5 and half 60 frustums built only because their chord
+happened to fall on the side the curvatures read.
+
+**Fix (coordinator ruling 12-15, for review).** `Build::line_circle_apart`, a third proof in
+`lens_apart`. Take a line and a circle that join the same two vertices. The line meets the
+circle's plane projection at the roots of one quadratic (closed form), and every common point
+of the curves projects to one of those roots. The proof holds when each root lies past the line
+edge's span (past its rounding) or within the zone of a lens vertex. A root at a tangency, with
+the discriminant within its rounding, proves nothing. An unproved tie keeps main's reading. The
+lens is then read by its middles, as for PF3331. Two lines are already covered by `lines_lens`
+(PF4064). There is no tolerance widening and no constant.
+
+**Pin.** The pin has no such walk and builds these through its coincidence route: one solid,
+counts 9 / 19 / 13 (or 11 / 20 / 13 cone first at half 45), vol 4031.015431286041 and
+4031.015431286820 (half 15), 4527.787565801778 and 4527.787565802693 (half 45). scx builds one
+solid, Full clean, 9 / 18 / 12 in both orders (as it does the half 60 frustums; the pin keeps
+the tangent vertex on the cap's chord in some orders). Its volumes are the pin's within 1e-12
+relative. Lean 1e-2 (the lens gone, two solids) and the subtractions and intersections are
+unchanged.
+
+**Costs** (instructions:u, op only, release without debug assertions, best of 3 on one core; M):
+
+| half, lean, order | main | branch | pin |
+|---|---|---|---|
+| 15, 3e-4, block first | 8.63 (refused) | 10.65 | 174.41 |
+| 15, 3e-4, cone first | 6.79 (refused) | 10.87 | 107.09 |
+| 15, 1e-3, block first | 8.72 (refused) | 10.70 | 160.67 |
+| 15, 1e-3, cone first | 6.76 (refused) | 10.76 | 109.72 |
+| 45, 3e-4, block first | 8.52 (refused) | 10.65 | 112.90 |
+| 45, 3e-4, cone first | 6.74 (refused) | 10.65 | 93.22 |
+| 45, 1e-3, block first | 8.72 (refused) | 10.65 | 108.69 |
+| 45, 1e-3, cone first | 6.72 (refused) | 10.51 | 88.87 |
+| 60, 1e-3, block first (built before) | 9.705 | 9.707 | - |
+| 60, 1e-3, cone first (built before) | 9.693 | 9.695 | - |
+
+A case built before costs the same (+0.02%).
+
+**Tests.** scx-boolean `point_touch::a_rim_dipping_a_hair_inside_the_resolution_unites_through_its_crossings`
+covers the four cases in both orders: one solid, 9 / 18 / 12, the pin's volume, Full clean. It
+fails on main (`Defect(Trace)`). The lens test's docs now point at it. No pin test to port. No
+test removed.
+
+- retries: none. slow-downs: one quadratic per lens tie at a traced vertex whose two edges are a
+  line and a circle, only where the plane-band reading has not decided (`// perf:` at
+  `line_circle_apart`); built cases unchanged in cost.
+- sampled: none (closed form). solidcore bugs: none. pin-shape: none. forgone: none.
+- Ledger: no pin key (scx-only walk rule).
+
 ## PF4450 as built (12-15, area-tess-crease-1-1)
 
 **Cause.** The flange (`fillets/report-round-branch-tube-under-flange-ledge`, step 20) display
