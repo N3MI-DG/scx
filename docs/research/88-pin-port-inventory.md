@@ -120979,3 +120979,33 @@ Two differences from the pin, each a row:
 | chamfer 3 | 40802392 (refused) | 201333052 (built) |
 
 - retries: none. slow-downs: +0.002% on equal chamfers along a chain of arcs (`bridge_at` asked per arc, declining). sampled: none (closed form; the cone is exact). pin-shape: none. solidcore bugs: none.
+
+## PF4293 as built (12-15, area-first-exit-perf-1): the crease round as wide as the strip in closed form
+
+**Case.** The #3553 plate's crease round at 0.4 (PF3798, `tests/crease_strip_fit.rs`): built since PF3798, but marched, at 9.85G instructions against the pin's 1.62G (4.9x and more on one host); 0.39 and 0.5 cost under 0.15G.
+
+**Cause.** At 0.39 every link is the closed-form run (`closed::run`, a torus or cylinder round, nothing marched). At 0.4 the ball's foot on the strip lies on the strip's smooth edge with the side wall, so the closed form gave the link up twice: `ball` took a foot not read inside its face only on a join's edge, and `crossings` gave up on any overlap (the rail lies on the side wall's surface all along). The general trace then marched each link with its rail along that edge: every span's cell near the boundary, so `Tracer::first_exit` halved it to `CELL_DEPTH` (912 exit searches, 6840 cells, 3192 proved stations, 1916 edge reads for the eight links).
+
+**Port first.** The pin's rule is `tangent_rollover_supports` (already ported for the trace's first station by PF3798): a side rolls over a smooth far edge only where its contact lies past it by more than the body's tolerance, so a contact on the edge is on its face. The pin builds this round on its exact surfaces. The closed form now reads that rule too:
+- `closed::on_smooth_seam`: a first foot within the tolerance of an edge of its face that the knife-edge rule reads `Smooth` for the ball's radius is on its face (`trace::edge_within`, now `pub(crate)`, finds the edge).
+- `closed::rides_smooth_seam`: an overlap with the surface across such a seam, the rail's point at the overlap's middle within the tolerance and the edge's accuracy of the edge, is no crossing: the rail runs on the seam. A crossing of another edge, a tangent contact and every other overlap are as before.
+`Tracer::first_exit` is unchanged (Prove and Sample): this case no longer reaches it. A rail along a smooth edge on a face the closed form does not take (a NURBS support) still pays the halving; no such case is measured.
+
+**Result.** Identical bodies at 0.4, 0.39 and 0.5, with and without holes: volumes to 1e-9 (0.4: 1907.776108195 / 1794.678772666, the closed form's 2.70982259148 removed), faces 18 / 33. The rig's fillet rows (SCX_RIG_ONLY=fillets/) as blessed.
+
+**Cost** (instructions:u, one pinned core, least of 3; scx release; op = run less the plate-only run; the pin: its release probe, one call per process, op less load; all on one host):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 0.4 | 9,850M | 118M | 1,620M |
+| 0.4 holes | 9,861M | 131M | 2,183M |
+| 0.39 | 84M | 84M | 1,650M |
+| 0.39 holes | 97M | 97M | 2,214M |
+| 0.5 | 147M | 147M | 3,051M (refused) |
+| 0.5 holes | 160M | 160M | 4,520M (refused) |
+| 0.4, Sample | 1,057M | 111M | |
+| 0.4 holes, Sample | 1,065M | 122M | |
+
+- retries: none (a foot's and an overlap's reading decided from the geometry). slow-downs: none measured; work added: one nearest-edge read per first foot not read inside, and an edge inversion plus the knife-edge rule per overlap (`// perf:` at `on_smooth_seam`); case-cost not run (per gate batch, the coordinator's). sampled: none. pin-shape: none. solidcore bugs: none.
+- Tests: `crease_strip_fit::a_crease_round_as_wide_as_the_strip_is_rolled_in_closed_form` (0.4 charges at most three times 0.39's budget units, with and without holes: 1.75x on the branch, 9.0x on main, 19069 to 2118). The pin has no test of the cost; no test removed.
+- Mapping: `solidcore::blend::fillet_tangent_rollover::tangent_rollover_supports -> + scx_blend::closed::on_smooth_seam + closed::rides_smooth_seam` (the past-the-tolerance rule, now read by the closed-form run).
