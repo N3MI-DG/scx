@@ -121630,3 +121630,63 @@ Removed: none.
 
 retries: none. slow-downs: none (memory: one moved copy per face and frame, and one extent per
 face window, while a body is checked). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## ph2-ssi-march-3 slice 1 as built (12-15, area-ph2-ssi-march-3): the searched arm passes over pairs near the rims (PF3638)
+
+**Cause.** From a stretch's middle (fmid, rmid) the stadium sweep's disc of radius 2.5 refused
+`CornerJoin(SsiPair { Cylinder, Procedural, Unresolved })`. The pair is the next stretch's cylinder
+(axis +x, r 2.5, x 5..10) against a half of the end's spindle wall: a revolution of the disc's arc past
+the axis, with poles at (10, +-1.5, 0). The wall's u=0 meridian lies on the cylinder's end rim circle at
+x=10, tangent there; the rest of the half wall is inside the cylinder. So the whole intersection is that
+tangent rim arc, on both extents' boundaries. The survey left the pairs beside the rim undecided. The
+Sample arm (`general::searched`) searched them from their middles and landed at (9.99978, 0.2388, 0.4886),
+where the gap is quadratic (sin of the normals 4.5e-4). That point is next to the rim's tangency, not on
+a transverse curve, so the march's corrector converged linearly onto the tangency and stalled.
+
+The pin decomposes the wall another way (a full-turn surface of revolution on [0,1]^2). Its boundary
+step finds the rim as one curve per pair (instrumented: one boundary curve, nothing in the interior), and
+`find_interior_curves_from_node_pairs` passes over every leaf pair near a found curve (`is_near_curve`,
+boundary curves included) before its local solve. scx's side search (`rims`) does find the stretch
+(Tangent, the wall's u=0 side). It leaves the cylinder's VHigh rim circle undecided, though: the
+curve/surface search ends `Undecided` where the circle leaves the wall through its pole (scx-surface
+`nurbs_hits`, the at-floor arm). `rim_curves::trace` takes no answer with an undecided side, so the
+stretch was never used.
+
+**Fix.** `searched` reads the rim stretches before its search (`rim_curves::rim_stretches`), keeping them
+where a side is undecided, as the pin keeps the boundary curves it found. `settled` passes over each
+set-aside pair that one of them runs through (`interior::passed_rims`, the same box test as
+`interior::passed` uses for the branches). This is the pin's `is_near_curve` against its boundary curves.
+Only the Sample arm passes stretches; every other caller of `settled` passes none, so nothing else
+changes. The answer still owes `Owed::InteriorStart` (a curve within a pair's width of the rim is not
+seen). Arms: pending, as before (the Prove arm still refuses). No new constants or tolerances.
+
+A first try left the pairs near the rims out of the survey's candidates (`Candidates::leave_found`, as
+`rim_curves` does after its own stretches). It split f0's six pairs into 34, and `settled` then refused f0,
+which main builds. The pin's order is the aside loop, so the test went there.
+
+**Rows.**
+- PF3638 closed for r 2.5: the stadium builds Full clean from all 10 starts at the closed form (the pin's
+  620.2973730119826; fmid 620.2973730119825 on the pin). r 3.0 builds from all ten on main and the
+  branch alike (the pin: rmid 866.7507849000613).
+- Not done: the pole end in `nurbs_hits` (a curve along a meridian that leaves through the pole is left
+  `Undecided`). Fixing it there would let `rim_curves::trace` answer this pair whole. A suggested row is
+  in the hand-back.
+
+**Costs** (instructions:u, cpu_atom + cpu_core, debug assertions off, release; one sweep each):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| r 2.5 f0 | 5.889e10 | 5.929e10 (+0.7%) | 6.87e9 |
+| r 2.5 fmid | refuses at 7.354e9 | 6.186e10 | 1.006e10 |
+| r 2.5 rmid | refuses at 7.392e9 | 5.936e10 | - |
+| r 3.0 fmid | 4.011e10 | 4.012e10 | 9.48e9 |
+
+The pin's numbers come from an instrumented copy (about 40 debug lines), so they are a little high. f0 already
+reached the searched arm on main. Its +0.7% is the rim read there (one side search per searched pair). The new
+builds cost what the sweep costs from other starts: the same ratio to the pin as before.
+
+- Tests: `a_smaller_full_disc_round_a_tight_stadium_sweeps_from_each_pieces_end` (scx-make sweep_stadium)
+  now runs all ten starts (it skipped fmid and rmid). It fails on main.
+- retries: none. slow-downs: +0.7% on bodies that reach the searched arm (the rim read). sampled: the
+  existing Owed::InteriorStart site (`general::searched`), whose pass-over now also covers rims. pin-shape:
+  none. solidcore bugs: none.
