@@ -162,7 +162,9 @@ fn a_feature_check_with_no_pairs_owes_them_all_under_defer() {
 #[test]
 fn a_sampled_full_check_keeps_settled_pairs_and_proved_crossings() {
     let full = |b: &Brep, proofs| {
-        with_cx(b, proofs, |cx| scx_check::check(b, cx, Scope::Full).unwrap())
+        with_cx(b, proofs, |cx| {
+            scx_check::check(b, cx, Scope::Full).unwrap()
+        })
     };
     let clean = cavity();
     let sample = full(&clean, Proofs::Sample);
