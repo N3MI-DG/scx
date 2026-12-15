@@ -1204,29 +1204,27 @@ fn a_rod_moved_a_nanometre_across_the_rim_top_s_seam_builds() {
     }
 }
 
-/// PF3845: the turned rod moved `1e-10` back, the thread seamed at its rim's top. Its
-/// section's radius reading at the walls' near-tangent knee is the true crossing's (within
-/// the sag bound of its record), but the section is the Boolean's refit, its record
-/// `Sampled` owing `TracedSpan`, which the knee rule did not read. It now reads it as a
-/// decided record (ruling 12-13): the knee passes and the edge is listed unchecked, owing
-/// that proof; the body has no Full finding and is not proved. Its uses leave a uv gap and
-/// a vertex off its edge past the test tolerances, as on main: not asserted here.
+/// PF3845, PF3986: the turned rod moved `1e-10` back, the thread seamed at its rim's top.
+/// Its section was the Boolean's refit through the walls' near-tangent knee, its record
+/// `Sampled` owing `TracedSpan`, which the knee rule reads as decided (ruling 12-13; the rule
+/// keeps its scx-check `knee` tests). Since PF3986 the rod's rim reads as a crossing stretch
+/// with a touch, and the along reading ends the section at the touch: no knee is read and no
+/// edge owes a traced span. The body has no Full finding. Its uses leave a uv gap and a
+/// vertex off its edge past the test tolerances, as on main: not asserted here.
 #[test]
-fn a_turned_rod_moved_back_reads_its_sampled_section_s_knee_unchecked() {
+fn a_turned_rod_moved_a_tenth_nanometre_back_ends_its_section_at_the_touch() {
     let turned = frame([0.0; 3], [0.3, -0.5, 0.8], [0.7, 0.6, 0.1]);
     for (key, full) in rim_top_row(&turned, -1e-10, false) {
         assert!(full.list.is_empty(), "{key}: {:?}", full.list);
-        assert!(!full.knees.is_empty(), "{key}");
+        assert!(full.knees.is_empty(), "{key}: {:?}", full.knees);
         assert!(
-            !full.unchecked.is_empty()
-                && full.unchecked.iter().all(|(e, owed)| matches!(
-                    (e, owed),
-                    (scx_brep::Entity::Edge(_), scx_num::cert::Owed::TracedSpan)
-                )),
+            !full
+                .unchecked
+                .iter()
+                .any(|(_, owed)| *owed == scx_num::cert::Owed::TracedSpan),
             "{key}: {:?}",
             full.unchecked
         );
-        assert!(!full.is_proved(), "{key}");
     }
 }
 
@@ -1262,6 +1260,27 @@ fn a_turned_rod_moved_a_nanometre_back_across_the_rim_top_s_seam_places_its_lens
     let turned = frame([0.0; 3], [0.3, -0.5, 0.8], [0.7, 0.6, 0.1]);
     for (key, full) in rim_top_row(&turned, -1e-9, false) {
         assert!(full.list.is_empty(), "{key}: {:?}", full.list);
+    }
+}
+
+/// PF3986: the turned rod moved `1e-9` and `1e-8` across, the thread seamed at its rim's top.
+/// The rod's rim lies along the thread's start rim within the coincidence, and the walls
+/// cross along it but touch at one point of each half, the middle of the half: the stretch's
+/// kind read there alone was tangent, so the pair was no rim stretch with a touch and the
+/// general trace ended the rod's wall section on the rim `0.12` rad short of the touch, the
+/// rod's wall and the screw wall folding through each other between (`RadialOrder` on the
+/// rod less the thread; at `1e-9` the other three answers read `TrimShape` and `CurveShape`
+/// too). A stretch whose normals part at any of the pin's fractions is crossing, and the
+/// along reading answers the pair. All four build at the moved rod's volume with no Full
+/// finding (the pin builds all four at `1e-8`, and at `1e-9` builds the union and the rod
+/// less the thread and refuses the other two, status 1001; its volumes stand `9e-7` off).
+#[test]
+fn a_turned_rod_moved_across_the_rim_top_s_seam_ends_its_section_at_the_touch() {
+    let turned = frame([0.0; 3], [0.3, -0.5, 0.8], [0.7, 0.6, 0.1]);
+    for dx in [1e-9, 1e-8] {
+        for (key, full) in rim_top_row(&turned, dx, true) {
+            assert!(full.list.is_empty(), "{dx} {key}: {:?}", full.list);
+        }
     }
 }
 
