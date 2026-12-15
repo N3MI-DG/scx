@@ -121268,6 +121268,50 @@ main's refusal is 45 widening S cone first (+9.8%, built at 1.1% of the pin's co
 
 Check lines: sampled: none. retries: none. slow-downs: none (one scan of the stage's coincident pairs per
 lens `lone_lens` reads). pin-shape: none. solidcore bugs: none.
+## arm-end-1 slice 1 as built (12-06): PF4012, PF4003, PF4004, turned arm-end rounds under a wall
+
+Branch area-arm-end-1, on PF3898 (`wall_carried_down`) and PF3983 (the arc's run-on). All three are 24512-family cases the pin builds and scx refused after PF3898's guard. The pin's construction is `F = B - (R \ P)`: R the rounds of the chain, P the walls' foot (the body's slab just above the face, moved down through the band).
+
+- **PF4012** (the arc alone at r 0.8, 0.9, 1; was `Crowded`). The arc's section at J reaches under the cylinder from d = 0.78 in, and no straight round is asked there; `carry_wall_on` looked for one. Now, where the far end's cut is PF3983's touching plane (the round runs on past J out of the part), the run-on is the same turn continued and is taken less the wall's solid with the rest of the region, once the wall's face covers the run-on's angles too (`covers_turn` over the sweep plus the run). No new Boolean: the region was already taken less the solid.
+- **PF4003** (a D-wall: the 42 cylinder running on as its tangent plane from a0; was `NotPlane` from PF3898's guard). Ported the pin's `P`: where the wall's face does not cover the band, `turned_end_wall` keeps the end but marks it `EndWall::on_foot` (`crease_end::Foot`, `crease::turned_foot`: one of the round's faces is a plane square to the axis, and the end face stands above it at the vertex). `crease::carried_foot` builds P as the pin does: the body less everything outside a slab from the face up by 1.5 r, checked upright (the pin's `stands_upright`: every face a plane along or square to the face normal, or a cylinder along it), moved down by 1.25 r (the pin's `DEPTH`, `MARGIN`). Every round of the chain is taken less P (`less_foot`, skipped where the boxes are apart). The cylinder-solid route stays first where the face covers the band (no change there).
+- **PF4004** (a split straight edge under the wall; was `Crowded`). Two causes: the split, where the side wall stays one face, is a vertex of two edges, which `end_cut` refused (now a plain join, cut on the shared section, `CornerKind::Join(Plain)` only); and the wall was carried onto the first straight only. `carry_straight` now carries it piece by piece until a piece's section at its far end is clear of the solid (`EndWall::clear_of`), each piece with the same `moves_off` and `covers_hull` guards. The tilted placement was the same two-edge vertex (its side wall stayed one face; the world placement of [0.2, 0.4] happened to keep edges there).
+
+Pin functions: `wall_carried_down::plan` (foot slab, `down`, DEPTH/MARGIN), `stands_upright` (upright check), `chain_of` (carried on along the chain), ops `round_ending_under_a_wall` / `build` (R \ P). Ledger: those five rows' targets and notes; they stay `partial` (the straight edge picked alone carried on along the arc, and a wall outline turning at the touch point, are still refused).
+
+Results (removed volume; the pin 22ba5d37ce on the same bodies; all Full clean):
+
+| case | main | branch | pin | truth |
+|---|---|---|---|---|
+| arc alone r 0.8 / 0.9 / 1 | Crowded | 0.501657165 / 0.638239247 / 0.791951425 | same | closed form (`arc_alone` with the wall) same to 1e-9 |
+| D-wall a0 68.5, r 1 (arc + straight) | NotPlane | 9.510652280 | 9.510652280 | numeric 9.510587338 (reads +6.5e-5, as on the whole cylinder) |
+| D-wall a0 67, r 1 | NotPlane | 9.515551573 | 9.515551573 | numeric +6.8e-5 |
+| D-wall arc alone r 1, a0 68.5 / 67 | NotPlane | 0.786665711 / 0.791550683 | same | - |
+| D-wall r 0.5, a0 68.5 / 67 / 66 (4 long) | NotPlane / NotPlane / built | 2.404532221 / 2.404791489 / 2.404791734 | TooLarge refused (68.5, 67) | numeric +1.5e-5 |
+| splits [0.2], [0.1, 0.2, 0.35], [1.0], r 1 and 1.5 | Crowded | 9.515955459, 21.231950789 | same | closed form |
+| splits [0.2, 0.4] tilted 3D, r 1 | Crowded | 9.515955459 | (world) same | closed form |
+| rw 41.9 r 0.5 / 1 | RibNeedsGeneral / NotPlane | unchanged | - | - |
+| cylinder 42 r 0.3-1.9, taller walls, rw 42.05-42.3, no wall | built | identical | | |
+
+D-wall r 0.5 is beyond the pin (it refuses `TooLarge`); scx builds it within the numeric truth's own offset.
+
+Tests (`wall_carried_down.rs`): + `a_round_on_the_arc_alone_still_under_the_wall_at_its_end_runs_on_less_the_wall` (PF4012, r 0.8/0.9/1 at the pin and the closed form to 1e-8); + `a_round_under_the_wall_along_a_split_straight_edge_carries_the_wall_on` (PF4004, four splits world + one tilted, r 1 and 1.5 to the closed form 1e-6); `a_round_whose_wall_runs_on_as_a_plane_over_the_band_is_refused` became `..._carries_the_walls_foot` (PF4003: r 1 both picks and the arc alone at the pin's volumes to 1e-8, r 0.5 built under the cylinder's closed form by < 1e-3). `arc_alone` (closed form) now keeps the part under the cylinder past J (no change below r 0.78). Removed on purpose: the D-wall refusal asserts (they proved PF3898's guard refused the D-wall; it now builds at the pin's volume). No pin test to port (the pin's own tests are PF3898's, all already ported or noted).
+
+Costs (instructions:u, op-only = op run less load run, best of 3, one pinned core, release without debug assertions; main 56dd5961eb, pin 22ba5d37ce on the same bodies):
+
+| case | main (refused) | branch | pin |
+|---|---|---|---|
+| arc alone r 0.8 | 10.6M | 1038M | 10354M |
+| arc alone r 1 | 10.0M | 1112M | 10329M |
+| D-wall a0 68.5 r 1, both | 15.2M | 675M | 8285M |
+| D-wall a0 68.5 r 1, arc alone | 8.4M | 778M | 11647M |
+| split [0.2] r 1 | 26.0M | 2017M | 7043M |
+| split [1.0] r 1 | 24.7M | 1711M | 7041M |
+| whole cylinder r 1 (built on main) | 1652M | 1652M | 6985M |
+| rw 41.9 r 1 (refused both) | 25.6M | 18.4M | - |
+
+No slow-down on cases main built (the foot and carry routes are taken only where main refused). Added work where it now builds: the foot route is one slab Boolean and a move for the foot, and one more Boolean per region of the chain (`// perf:` at `less_foot`); split pieces each carry the wall's solid off their region, as the unsplit straight did.
+
+retries: none (the cover check picks the foot route up front). slow-downs: none on built cases. sampled: none (exact). pin-shape: none (the foot is the pin's body slab, built with scx's slab and Boolean helpers). solidcore bugs: none.
 
 ## stitch-gap port slice 4 as built (12-15, area-ph2-stitch-gap-4): the pin's arc and line samplers need no Sample arm
 

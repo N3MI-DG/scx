@@ -176,9 +176,11 @@ use scx_make::{MakeError, Span, Turn, extrude, polyhedron, revolve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -190,7 +192,7 @@ use scx_surface::blend::{
 use scx_surface::{Definition, ProceduralError, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
-use crate::crease_end::EndWall;
+use crate::crease_end::{EndWall, Foot};
 use crate::flat::{Flats, line_of};
 use crate::overflow::past_cap;
 use crate::region_writer::RegionError;
@@ -1410,16 +1412,41 @@ fn prepare(
     // a turned round ended on a wall along its axis, the wall still over its other end
     let mut ends_of = ends_of;
     carry_wall_on(body, &rounds, &mut ends_of, tol).map_err(refuse)?;
+    // a wall's real foot carried down (row PF4003), one per chain ended on one: every round
+    // of that chain is taken less it, as the pin's `F = B - (R \ P)`
+    let mut feet: Vec<(usize, Brep)> = Vec::new();
+    for (r, cuts) in rounds.iter().zip(&ends_of) {
+        for f in cuts.iter().flatten().filter_map(|c| c.end_wall?.foot()) {
+            if feet.iter().any(|(chain, _)| *chain == r.chain) {
+                return Err(refuse(RollWhy::NotPlane { face: f.face }));
+            }
+            let crowded = rounds
+                .iter()
+                .any(|o| o.chain == r.chain && o.taper.is_some());
+            let p = carried_foot(body, &f, cx).map_err(|cause| InsertError::Crease {
+                chain: r.chain,
+                cause,
+            })?;
+            match p {
+                Some(p) if !crowded => feet.push((r.chain, p)),
+                _ => return Err(refuse(RollWhy::NotPlane { face: f.face })),
+            }
+        }
+    }
     let ends_cuts = ends_of.clone();
     for ((r, cuts), walls) in rounds.iter().zip(ends_of).zip(&walls_of) {
         budget.charge(1)?;
+        let foot = feet
+            .iter()
+            .find(|(chain, _)| *chain == r.chain)
+            .map(|(_, p)| p);
         let made = if let Some(t) = r.turned {
-            turned_region(r, &t, &cuts, walls, budget, cx)
+            turned_region(r, &t, &cuts, walls, foot, budget, cx)
         } else {
             let [Some(c0), Some(c1)] = cuts else {
                 return Err(refuse(RollWhy::Short { edge: r.edge }));
             };
-            region(r, &[c0, c1], budget, cx)
+            region(r, &[c0, c1], foot, budget, cx)
         };
         // a region that is not made, run on or not, answers its own cause (row PF1965: a
         // run-on's was named `Cap`, which hid it)
@@ -1977,7 +2004,7 @@ pub(crate) fn tangent_ring(
         end_wall: None,
         touches: false,
     };
-    let region = turned_region(&r, &t, &[Some(cut), None], &[], budget, cx)
+    let region = turned_region(&r, &t, &[Some(cut), None], &[], None, budget, cx)
         .map_err(|cause| InsertError::Crease { chain: 0, cause })?;
     let Ok((w, round)) = region else {
         return Err(corner);
@@ -3164,11 +3191,17 @@ fn end_cut(
     es.dedup();
     // an end on two end faces at a vertex of four edges, cut by one of them alone (row
     // PF1436, [`short_face`]; a turned round's, row PF2306, [`turned_short_face`]); any other
-    // vertex of more than three edges is crowded
+    // vertex of more than three edges is crowded. A vertex of two edges only splits the
+    // chain's edge between the same two faces (row PF4004: a straight edge split where its
+    // side face is one plane across the split): a plain join of the chain's links, cut on
+    // the shared section as at any other ([`section_cut`])
     let short = es.len() == 4
         && r.taper.is_none()
         && plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::End(EndKind::OnEndFace));
-    if es.len() != 3 && !short {
+    let split = es.len() == 2
+        && plan.corner(v).map(crate::Corner::kind)
+            == Some(CornerKind::Join(crate::JoinKind::Plain));
+    if es.len() != 3 && !short && !split {
         return Err(RollWhy::Crowded { vertex: v });
     }
     let at = vx.point();
@@ -3904,9 +3937,22 @@ fn turned_end_wall(
     // the wall's face over every angle where the region meets its solid (the 12-14 guard)
     let (o, out, [lo, hi]) = turned_section(r, t, 0.0)?;
     let rho = (o - t.centre).dot(out);
-    if !wall.covers_turn(t.centre, out, t.axis, t.sweep, [rho + lo, rho + hi], tol) {
-        return None;
-    }
+    let wall = if wall.covers_turn(t.centre, out, t.axis, t.sweep, [rho + lo, rho + hi], tol) {
+        wall
+    } else {
+        // another face of the wall stands over part of the band (row PF4003: a D-wall, the
+        // cylinder running on as its tangent plane): the wall's real foot is carried down,
+        // the pin's `P`, where the round rolls on a flat face square to the axis and `g`
+        // stands above it at `v`
+        wall.on_foot(turned_foot(
+            r,
+            t,
+            body,
+            (g, face.surface(), face.uv_extent()?),
+            at,
+            tol,
+        )?)
+    };
     let (d, _, _) = at_end(r, v);
     Some(Cut {
         at,
@@ -3921,6 +3967,39 @@ fn turned_end_wall(
         end_wall: Some(wall),
         touches: false,
     })
+}
+
+/// The foot ([`Foot`], row PF4003) a turned round `r` ended at `at` on the face `g` (surface
+/// `s`, a cylinder along the turn's axis, its uv extent `uv`) carries down: where one of the
+/// round's faces is a plane square to the axis (the face it rolls on, its outward normal
+/// `up`) and `g` stands above that plane (its extent along the axis past `at`'s level on
+/// the side of `up`), so a wall stands on the face there. `None` otherwise: `g` is no wall
+/// (the side face of a disc the round's own face tops, below the level).
+fn turned_foot(
+    r: &Round,
+    t: &Turned,
+    body: &Brep,
+    (g, s, uv): (FaceId, &Surface, Extent2d),
+    at: Point3,
+    tol: f64,
+) -> Option<Foot> {
+    let (_, radius) = r.circle?;
+    let Surface::Cylinder(c) = s else {
+        return None;
+    };
+    let up = r.faces.iter().find_map(|&f| {
+        let n = crate::runout::outward(body, f)?;
+        (n.cross(t.axis).length() <= 1e-12).then_some(n)
+    })?;
+    let z: Vec3 = c.frame().z().into();
+    let level = (at - c.frame().origin()).dot(z);
+    let [lo, hi] = [c.to_step(uv.min()).y, c.to_step(uv.max()).y];
+    let above = if up.dot(z) > 0.0 {
+        hi > level + tol
+    } else {
+        lo < level - tol
+    };
+    above.then(|| Foot::of(at, up, radius, g))
 }
 
 /// The turned round `r`'s section turned to `angle` from the edge's start: the edge's point
@@ -3965,6 +4044,10 @@ fn carry_wall_on(
             .filter_map(|(k, c)| Some((k, c.as_ref()?.end_wall?)))
             .collect();
         for (k, wall) in walls {
+            // a wall's real foot is carried down through the whole chain ([`carried_foot`])
+            if wall.foot().is_some() {
+                continue;
+            }
             let Some(&far_v) = r.ends.get(1 - k) else {
                 continue;
             };
@@ -3973,49 +4056,109 @@ fn carry_wall_on(
             if wall.clear(far, tol) {
                 continue;
             }
-            let j = rounds
-                .iter()
-                .position(|o| o.chain == r.chain && o.edge != r.edge && o.ends.contains(&far_v))
-                .ok_or(crowded)?;
-            let o = rounds.get(j).ok_or(crowded)?;
-            if o.turned.is_some() || o.taper.is_some() {
-                return Err(crowded);
+            // the far end run on past its vertex out of the part ([`turned_cap`]'s touching
+            // plane, row PF3983) with no round asked there (row PF4012, #24512's arc alone at
+            // radius 0.8 to 1): the region run on is the same turn continued, taken less the
+            // wall's solid with the rest, as the pin's `F = B - (R \ P)` takes the round run
+            // on less the wall's foot; where the wall's face covers the run on too
+            if let Some(c) = ends_of
+                .get(i)
+                .and_then(|cuts| cuts.get(1 - k))
+                .and_then(Option::as_ref)
+                .filter(|c| c.touches)
+            {
+                let end = if k == 0 { t.sweep } else { 0.0 };
+                let run = run_past(r, &t, end, c.at, c.normal, tol).ok_or(crowded)?;
+                let from = if k == 0 { 0.0 } else { -run };
+                let (o, out, [lo, hi]) = turned_section(r, &t, from).ok_or(crowded)?;
+                let rho = (o - t.centre).dot(out);
+                let sweep = t.sweep + run;
+                if !wall.covers_turn(t.centre, out, t.axis, sweep, [rho + lo, rho + hi], tol) {
+                    return Err(crowded);
+                }
+                continue;
             }
-            let at = body.vertex(far_v).ok_or(crowded)?.point();
-            let (d, feet, _) = at_end(o, far_v);
-            let bulge = bulge(o).ok_or(crowded)?;
-            let mut pts = vec![at, at + feet[0], at + feet[1]];
-            if bulge > 0.0 {
-                let (ua, ub) = (unit(feet[0]).ok_or(crowded)?, unit(feet[1]).ok_or(crowded)?);
-                pts.extend([
-                    at - (ua + ub) * bulge,
-                    at + feet[0] + ua * bulge,
-                    at + feet[1] + ub * bulge,
-                ]);
+            // the straight rounds the chain runs on into, each taken less the solid, until one's
+            // section at its far end is clear of it (row PF4004: the straight edge split while
+            // still under the wall, the pin's chain carried on round after round)
+            let (mut from, mut prev) = (far_v, r.edge);
+            loop {
+                let j = rounds
+                    .iter()
+                    .position(|o| o.chain == r.chain && o.edge != prev && o.ends.contains(&from))
+                    .ok_or(crowded)?;
+                let Some(next) =
+                    carry_straight(body, rounds, ends_of, &wall, (j, from), (crowded, tol))?
+                else {
+                    break;
+                };
+                prev = rounds.get(j).ok_or(crowded)?.edge;
+                from = next;
             }
-            if !wall.moves_off(&pts, d) {
-                return Err(crowded);
-            }
-            // the wall's face over every angle where that region meets its solid
-            let other = o.ends.iter().find(|&&e| e != far_v).ok_or(crowded)?;
-            let run = body.vertex(*other).ok_or(crowded)?.point() - at;
-            let ends: Vec<Point3> = pts.iter().flat_map(|&p| [p, p + run]).collect();
-            if !wall.covers_hull(&ends, tol) {
-                return Err(crowded);
-            }
-            let kk = usize::from(o.ends.first() != Some(&far_v));
-            let slot = ends_of
-                .get_mut(j)
-                .and_then(|cuts| cuts.get_mut(kk))
-                .and_then(Option::as_mut)
-                .ok_or(crowded)?;
-            if slot.end_wall.is_some() {
-                return Err(crowded);
-            }
-            slot.end_wall = Some(wall);
         }
     }
     Ok(())
+}
+
+/// The straight round `rounds[j]` that a turned round's chain runs on into at `from`, its
+/// section there under the wall's solid ([`carry_wall_on`]): its region taken less that solid
+/// too, at its end at `from`, where every line of it runs on away from the wall's axis
+/// ([`EndWall::moves_off`]) and the wall's face covers every angle at which it meets the solid
+/// ([`EndWall::covers_hull`]). Its other end where its section there is still under the solid
+/// (the chain carried on again), else `None`; `crowded` (at the turned round's far end) for
+/// any other.
+fn carry_straight(
+    body: &Brep,
+    rounds: &[Round],
+    ends_of: &mut [[Option<Cut>; 2]],
+    wall: &EndWall,
+    (j, from): (usize, VertexId),
+    (crowded, tol): (RollWhy, f64),
+) -> Check<Option<VertexId>> {
+    let o = rounds.get(j).ok_or(crowded)?;
+    if o.turned.is_some() || o.taper.is_some() {
+        return Err(crowded);
+    }
+    let section = |v: VertexId| -> Check<(Vec3, Vec<Point3>)> {
+        let at = body.vertex(v).ok_or(crowded)?.point();
+        let (d, feet, _) = at_end(o, v);
+        let bulge = bulge(o).ok_or(crowded)?;
+        let mut pts = vec![at, at + feet[0], at + feet[1]];
+        if bulge > 0.0 {
+            let (ua, ub) = (unit(feet[0]).ok_or(crowded)?, unit(feet[1]).ok_or(crowded)?);
+            pts.extend([
+                at - (ua + ub) * bulge,
+                at + feet[0] + ua * bulge,
+                at + feet[1] + ub * bulge,
+            ]);
+        }
+        Ok((d, pts))
+    };
+    let (d, pts) = section(from)?;
+    if !wall.moves_off(&pts, d) {
+        return Err(crowded);
+    }
+    // the wall's face over every angle where that region meets its solid
+    let other = *o.ends.iter().find(|&&e| e != from).ok_or(crowded)?;
+    let at = body.vertex(from).ok_or(crowded)?.point();
+    let run = body.vertex(other).ok_or(crowded)?.point() - at;
+    let ends: Vec<Point3> = pts.iter().flat_map(|&p| [p, p + run]).collect();
+    if !wall.covers_hull(&ends, tol) {
+        return Err(crowded);
+    }
+    let kk = usize::from(o.ends.first() != Some(&from));
+    let slot = ends_of
+        .get_mut(j)
+        .and_then(|cuts| cuts.get_mut(kk))
+        .and_then(Option::as_mut)
+        .ok_or(crowded)?;
+    if slot.end_wall.is_some() {
+        return Err(crowded);
+    }
+    slot.end_wall = Some(*wall);
+    // its section at the other end, in a plane holding the axis's direction
+    let (_, far) = section(other)?;
+    Ok((!wall.clear_of(&far, tol)).then_some(other))
 }
 
 /// The open end of the circular round `r` at a crease `v` (row `PT7b`): an edge `c` at `v`
@@ -5372,7 +5515,7 @@ fn corner_piece(
             plane(at - x.dir * reach, x.dir),
             plane(at + x.dir * reach, -x.dir),
         ];
-        region(x, &cuts, budget, cx)
+        region(x, &cuts, None, budget, cx)
     };
     let a = match past(r, rb.reach, cx, budget)? {
         Ok((a, _)) => a,
@@ -5426,6 +5569,7 @@ fn with_gaps(
 fn region(
     r: &Round,
     cuts: &[Cut; 2],
+    foot: Option<&Brep>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Check<(Brep, FaceId)>, CreaseError> {
@@ -5583,7 +5727,7 @@ fn region(
     // an end on a curved end face ([`end_wall`]): less the solid its surface bounds, or kept
     // inside it, made as long as the region along its axis
     for (c, (far, v)) in cuts.iter().zip(cuts.iter().rev().zip(r.ends)) {
-        let Some(e) = c.end_wall else {
+        let Some(e) = c.end_wall.filter(|e| e.foot().is_none()) else {
             continue;
         };
         if !e.holds(far.at, far.normal) {
@@ -5603,6 +5747,10 @@ fn region(
         w = boolean(&w, &solid, op, cx)
             .map_err(CreaseError::Boolean)?
             .body;
+    }
+    // a wall's real foot carried down through the chain (row PF4003)
+    if let Some(p) = foot {
+        w = less_foot(w, p, cx)?;
     }
     let round = w
         .faces()
@@ -5832,6 +5980,89 @@ fn crossed_slab(
 /// `w` less what lies on the far side of the plane through `foot` square to the unit `n`
 /// (kept: the side `n` points to), by a box of half-width `big` about `foot` (`e1` square to
 /// `n`).
+/// The foot `f` of what stands on the flat face a round rolls on ([`Foot`], row PF4003): the
+/// pin's `P` of `wall_carried_down` (#30079), the body's slab from the face's plane up by the
+/// foot's height, moved down by its depth through the round's band. `None` where nothing
+/// stands there, or where what stands there is not upright (a face of the slab not a plane
+/// along or square to the face's normal, nor a cylinder along it): the pin's plan asks the
+/// walls to stand upright over the slab (`stands_upright`), else it has no plan.
+fn carried_foot(body: &Brep, f: &Foot, cx: &mut Cx<'_>) -> Result<Option<Brep>, CreaseError> {
+    let Some(b) = body.bounding_box() else {
+        return Ok(None);
+    };
+    let Some(e1) = unit(f.up.cross(Vec3::X)).or_else(|| unit(f.up.cross(Vec3::Y))) else {
+        return Ok(None);
+    };
+    let e2 = f.up.cross(e1);
+    // a square about the face's point past the body's extent
+    let big = b.max_distance_to_point(f.level) + 1.0;
+    let mut corners = Vec::with_capacity(8);
+    for lift in [0.0, f.height] {
+        for (s1, s2) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            corners.push(f.level + e1 * (s1 * big) + e2 * (s2 * big) + f.up * lift);
+        }
+    }
+    let rings = oriented(
+        &corners,
+        vec![
+            vec![0, 1, 2, 3],
+            vec![4, 5, 6, 7],
+            vec![0, 1, 5, 4],
+            vec![1, 2, 6, 5],
+            vec![2, 3, 7, 6],
+            vec![3, 0, 4, 7],
+        ],
+    );
+    let slab = polyhedron(&corners, &rings, cx)
+        .map_err(CreaseError::Make)?
+        .body;
+    let above = boolean(body, &slab, BooleanOp::Intersect, cx)
+        .map_err(CreaseError::Boolean)?
+        .body;
+    if above.faces().next().is_none() {
+        return Ok(None);
+    }
+    let upright = above.faces().all(|face| match face.surface() {
+        Surface::Plane(p) => {
+            let n: Vec3 = p.frame().z().into();
+            n.dot(f.up).abs() <= 1e-12 || n.cross(f.up).length() <= 1e-12
+        }
+        Surface::Cylinder(c) => Vec3::from(c.frame().z()).cross(f.up).length() <= 1e-12,
+        _ => false,
+    });
+    if !upright {
+        return Ok(None);
+    }
+    let mut draft = above.edit();
+    if draft
+        .transform(&Affine::translation(f.up * -f.depth), cx.doc)
+        .is_err()
+    {
+        return Ok(None);
+    }
+    let Ok((moved, _)) = draft.finish(cx.doc) else {
+        return Ok(None);
+    };
+    Ok(Some(moved))
+}
+
+/// `w` less the foot `p` carried down ([`carried_foot`]); `w` itself where their boxes are
+/// apart (the Boolean would take nothing).
+// perf: PF4003: one more Boolean per region of a chain under a foot (and the foot's own slab
+// Boolean and move once per chain); taken only where the wall's face does not cover the band
+// (refused before), 0.08x to 0.11x the pin's op on the 24512 D-wall cases.
+fn less_foot(w: Brep, p: &Brep, cx: &mut Cx<'_>) -> Result<Brep, CreaseError> {
+    let (Some(a), Some(b)) = (w.bounding_box(), p.bounding_box()) else {
+        return Ok(w);
+    };
+    if a.min_distance(&b) > 0.0 {
+        return Ok(w);
+    }
+    Ok(boolean(&w, p, BooleanOp::Subtract, cx)
+        .map_err(CreaseError::Boolean)?
+        .body)
+}
+
 fn keep_side(
     w: &Brep,
     foot: Point3,
@@ -5961,6 +6192,7 @@ fn turned_region(
     t: &Turned,
     cuts: &[Option<Cut>; 2],
     walls: &[FillWall],
+    foot: Option<&Brep>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Check<(Brep, FaceId)>, CreaseError> {
@@ -6111,7 +6343,12 @@ fn turned_region(
         w_body = keep_side(&w_body, foot, n, e1, big, cx)?;
     }
     // an end on a wall along the axis ([`turned_end_wall`]): less the solid it bounds
-    for e in cuts.iter().flatten().filter_map(|c| c.end_wall) {
+    for e in cuts
+        .iter()
+        .flatten()
+        .filter_map(|c| c.end_wall)
+        .filter(|e| e.foot().is_none())
+    {
         let Some(b) = w_body.bounding_box() else {
             return Ok(Err(RollWhy::Section));
         };
@@ -6121,6 +6358,10 @@ fn turned_region(
         w_body = boolean(&w_body, &solid, BooleanOp::Subtract, cx)
             .map_err(CreaseError::Boolean)?
             .body;
+    }
+    // a wall's real foot carried down through the chain (row PF4003)
+    if let Some(p) = foot {
+        w_body = less_foot(w_body, p, cx)?;
     }
     // the round's face: the torus (or the chord's cone, plane or cylinder) through the feet
     // and the section's middle, each taken at another angle
