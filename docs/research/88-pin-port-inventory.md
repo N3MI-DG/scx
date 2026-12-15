@@ -122350,6 +122350,79 @@ dropping it removes no geometry. No warning or Removed record is emitted, and th
 - solidcore bugs: `weld-dimple-rim-not-a-hole`. It is fixed in scx, not carried.
 - pin-shape: none.
 
+
+
+## PF4244 as built (12-06, area-loose-span-1): a loose corner's record counts only where it is, in stage 4's lying spans
+
+The case: the loose-corner block of `tests/reach_cap.rs` (corner moved `2e-5` along the diagonal, record `1e-4`) with a
+0.2 block whose corner is set on the loose vertex, turned to `(-1,-1,-1)`, `(-1,3,2)` or `(1,-3,-2)`.
+
+- **Why main refused.**
+  - `(-1,-1,-1)`, `LooseSpan` on the loose block's z edge: the edge runs `6e-5` within the small block's base face, from
+    the merged corner to where it crosses that block's edge, `4.9e-5` from the corner. That crossing is inside the
+    corner's record, so stage 3 merged it into the corner (`points::end_near`), and the span's far end was left with no
+    cut.
+  - `(-1,3,2)`, `(1,-3,-2)`, `Piece`: the small block's x edge crosses the face `y = 0` to `(1.2e-4, 0, 1e-4)`, `1e-4`
+    off that face's z edge. Stage 4 read the piece at the face's accuracy for the whole edge (`face_accuracy_for_edge`),
+    which the corner's `1e-4` widens because the corner ends the edge. The piece was therefore judged to lie along the z
+    edge, but the merge does not cut the z edge there.
+- **Fix** (`faceface::lying`, `contact::face_accuracy_for_piece`). A vertex's record counts for a lying piece only where
+  the whole piece stays within that vertex's coincidence (`Curve::stays_within`, proved on the hull), or where the vertex's
+  foot falls inside the piece. A piece that starts at a merged point holding its edge's own end vertex and runs to an
+  open end adds nothing (`read_by_end_vertex`) in either of two cases:
+  - it stays within that vertex's coincidence;
+  - its open end stands off the face past the face's own accuracy for the piece but within the widened accuracy.
+
+  `scx-check` nest (test 6): `samples` leaves out the vertices and edges of `x` that `y` also uses, because they lie on
+  `y`. A side read there would be the record's slack, which is how the `(-1,-1,-1)` union failed `NotNested`.
+
+  No constant, tolerance or Defect was added, and no Defect is mapped to a refusal.
+- **Grid** (`{-3..3}^3` turns × 2 second axes × 6 ops, 4032 calls, plain and far frames alike):
+  - clean results: 1965 on main, 2364 on the tip. Moved to clean: 148 built-broken, 147 `Piece`, 104 `LooseSpan`.
+  - `LooseSpan`: 52 calls now give an empty result, and 864 now refuse `Seeds` (B lying `2e-5` inside A's faces, a
+    stage-6 gap).
+  - 51 `Piece` now refuse `ThinnerThanResolution` or `NonManifold`.
+  - Nothing is worse, and no volume changed among calls clean on both.
+- **Named cases:**
+  - `(-1,-1,-1)`: all six ops build (the intersection is empty).
+  - `(-1,3,2)`: five ops build; `a - b` is refused as `ThinnerThanResolution`.
+  - `(1,-3,-2)`: both differences build; the union is refused as `NonManifold` and the intersection as `Thinner`.
+  - The pin (CheckLevel::All) refuses with `Status(1001)` or builds results that fail its check on every one of these.
+    Across the grid it builds 903 clean results against the tip's 2364.
+- **Tests** (`reach_cap.rs`): `a_corner_edge_crossing_merged_into_its_corner_ends_the_span`,
+  `a_piece_leaving_a_loose_corner_is_read_past_its_record`,
+  `a_piece_leaving_a_loose_corner_cuts_no_edge_it_does_not_meet`. All three fail on main.
+
+retries: none. sampled: none. pin-shape: none. slow-downs: a second accuracy pass per lying piece, only on faces with a
+wider entity; one foot per open piece from a vertex; one pass over `y`'s faces per shell pair in nest. Refused calls that
+now run further: `(1,-3,-2)` union is 2.89M → 3.17M instructions, and `(0,0,1)` union is 4.55M → 5.18M.
+
+## PF4244 round 2 fix (12-06, area-loose-span-4): an edge between two merged points places no component
+
+The round-2 sweep (`reach_cap` review probe, 75600 calls per frame) left 22 calls clean on main and `NotNested` on the
+branch, all the same frame: the 0.2 block on the loose corner, out of the big block along `+x`, `-y`, `-z`, turned
+`1e-3..0.1` about `(0, 1, -1)`, `a - b`; plus 3 union-order differences (`1000.0` against `1000.008`) on that frame.
+
+- **Cause** (main too). The small block's edge from the corner leans out of the big block's faces `y = 0` and `z = 0`
+  alike and meets the big block's x edge `2.9e-3` along (`off = 2e-5`); the merge holds a point at each end of that
+  piece. `classify::by_middles` placed the whole small block by the first edge middle it read `In`: that piece's
+  middle, `off / 2` inside both faces (exactly the zone for `off = 2e-5`, read `In` or `On` by the last bit). So
+  `a, b` lost the small block from the union (`1000`), kept all of it as the intersection, and made `a - b` a cavity
+  outside its solid (`999.992`). Main's nest test passed that cavity only because it read the merged corner (the
+  record's slack); round 1 stopped reading shared vertices there, so the wrong body showed.
+- **Fix.** `by_middles` reads an edge whose two ends are both merged points (`Imprint::points`) last: it may run along
+  the other operand from one meeting to the next, within a hair of its boundary. Its answer is kept and given only where
+  no other middle tried answers (passing such edges over outright failed 6 tests on CI: lens strips between cylinders, balls, a sweep corner join and the seed check, whose pieces then had no middle left to read). One look through the merged points per end of each edge read. No constant, tolerance, retry or Defect added.
+- **Pin.** Refuses `a, b` on these frames (`Status(1001)`); where it builds (`b, a`, and the far frame `a, b` at
+  `th = 0.01`) it gives union `1000.008`, `a - b` `1000`, `b - a` `0.008`: the branch now gives these in both orders.
+- **Test.** `reach_cap.rs::an_edge_between_two_merged_points_does_not_place_its_block` (fails before the fix).
+- Left: the size-12 far frame (rot 0, `th = 1e-5`, `dl = 5e-5` along x) unions differ by order by `4.8e-7`
+  (`1728.0199998` against `1728.0200003`); the pin gives the same two volumes, so it is pin parity, and main refuses
+  all six. Its `a - b` is refused `ThinnerThanResolution` where the pin builds `0.02` (main refuses too).
+
+retries: none. sampled: none. pin-shape: none. solidcore bugs: none new (the order difference above is the pin's
+too). slow-downs: one merged-point lookup per edge end tried in `by_middles`; a component whose first middles sat on
+such edges reads one more point.
 ## ball-imprint port slice 1 as built (12-15, area-ball-imprint-1): PF3103, PF3109
 
 **PF3103.** Two r5 balls 5.623e-6 (and 6e-6) apart along (0.6, 0.8, 0), square to their
