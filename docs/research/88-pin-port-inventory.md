@@ -124648,3 +124648,49 @@ SolidCraft's own test suite, run with every scx call recorded and reduced to one
 **Replay at main 3fb7789d** (release, best of 3): 1,819 of 1,824 pass; calls 52.9 s in all. Skipped under rows: the four thicken/shell slow-downs since the capture's c9b77dc407 (PF4399, SD436: thicken 61 ms -> 8.7 s and 58 ms -> 8.1 s, shell 530 ms -> 4.5 s and 315 ms -> 1.8 s), and blend_with-edc6f5e1f6cf, refused `trace_too_tight` when captured and now built, its body passing Full, where SolidCraft's test expects the refusal (PF4400). 11 display plans changed their triangle counts (reported, not failed). The drop's gaps (PF4401-PF4404) and perf rows (PF4405) are not cases.
 
 Sampled: none. Solidcore bugs: none. Pin-shape: none.
+
+## PF4407 as built (12-15, area-tess-parity-3-1): analytic faces take the pin's sag reading under Sample and Defer
+
+- Cause: `hole_round_revolved`'s round (a torus R 8, r 1) meshed 2048 triangles in Sample and
+  Defer display plans against the pin's 512. Its rim edges were sampled as the pin samples
+  them (16 segments a half circle, the pin's `edge_h` 2.195 from `mesher::size::face_size`);
+  `curved::refine` then cut each rim side twice, as `Rules::side_fails` and `Rules::bound`
+  read the torus's tube radius every way, so a 1.4 mm chord on the r 7 / r 8 parallel "failed
+  alone" (its true sag about 0.034, the chord 0.0436). The pin's `mesher::sag::refine` reads
+  the sag at each triangle's middle and its inner sides' middles and never splits a boundary
+  side.
+- Built: under a display size (Sample and Defer display plans), an analytic curved face's
+  triangle that `Rules::bound` does not hold is held by `curved::sampled_bound`, the pin's
+  `mesher::sag` reading (`sampled::sag_read` over `sampled::SEEN`, as a sampled NURBS grid
+  reads it; `Owed::SampledDisplayMesh` reused, the same proof owed, the same pin method), and
+  no boundary side is cut from the face. A triangle the closed-form bound holds is held by it
+  without a reading (perf: one normal against four evaluations; the bound is over the true
+  sag). `PlanStats::deferred_sag` names every curved face with triangles (analytic ones too).
+  Prove is unchanged: the 71-body display corpus's Prove meshes are identical.
+- Test: scx-step `sc_b18_step::a_revolved_round_displays_at_the_pins_rim_count` (torus 512
+  triangles, body 784, the pin's counts, Sample and Defer; measured sag within the chord;
+  Prove finer). `display_plan::a_deferred_plan_is_the_sampled_display_mesh_and_names_its_sampled_faces`
+  now names the analytic faces too.
+- Triangles and cost (display meshing alone, instructions:u best of 3 on one core, net of the
+  read), main 11602af4 -> this slice -> pin:
+  - `hole_round_revolved` (chord size/1000, 20°): 2512 -> 784 -> 784 triangles;
+    72.9M -> 15.9M -> 28.9M.
+  - `washer`: 896 -> 896 -> 1344 triangles; 22.5M -> 22.7M -> 48.3M.
+  - 71-body display corpus (SolidCraft's display tolerance, Sample): 87064 -> 87056
+    triangles, two bodies moved by 4 each (part vents, housing); 2520.6M -> 2541.1M (+0.8%)
+    (pin: 90126 triangles, 3748.3M); no body unmeshed, no pinched or open edge
+    (`pinched_violations`) in either.
+- Owed: `SampledDisplayMesh` (reused) at the analytic faces' Sample arm; no Prove arm needed
+  (Prove keeps the closed-form bound).
+## PF3042 as built (12-15, area-overflow-1)
+
+**Case.** SolidCraft `blend_smlib.rs::a_round_beside_a_face_that_narrows_to_a_point_is_refused_naming_it`, second half: a boss of 17.5 on a disc of 25 (height 15), 6.5 off centre, so the top face leaves 1 mm between the boss's foot and the rim; an R2 round of the foot. Main refused it `Unrolled { Leaves, why: Concave }`: `crease::fill_walls` read only planar walls past the rim. The pin answered TooLarge (0.999) before #31695; since #31695 it builds the round run out over the rim and cut by the disc's wall continued up, and SolidCraft's test asserts that.
+
+**Change (port of #31695's `fillet_overflow::ContinuedWall`).** `crease::Continued` is the wall continued past its face: the plane (as before) or a cylinder about a line along the turned round's axis, with its material side (`inside` for an outer rim, not for a bore; the pin's `material_inside`). `fill_walls` takes either, under the same conditions as the planar walls: the edge's circle and the other foot's circle wholly behind the wall, the rail's circle past it (`Continued::behind`, closed form for a circle against a plane or a coaxial-direction cylinder). `turned_region` keeps the region inside the wall's cylinder (`keep_in_cylinder`: a solid cylinder over the region's extent along the axis, intersected, or subtracted for a bore), as it keeps it behind a plane with `keep_side`. The pin's sheet trim pieces (`creases_with_surface`, `edge_on_continued_wall`, `continued_cylinder_covering`, the rim-tip absorption in `extend`) are the Boolean's section and sewing here.
+
+**Result.** The case builds Full clean, adding 95.84054089865 mm3 (the pin 95.84054089866; the pin test's slice integral to 1e-3), the air at (0, -25.05, 16) outside. The pin test `issue_31695_boss_foot_runs_out_over_round_disc_rim`'s disc half builds at its volume (to 1e-2) on every case: discs 20/50/200 with the 0.5 mm strip, chamfer and round, sizes 0.5, 0.6, 1, 2, both seam placements. Its rounded-plate half (R8 corner rounds, boss overhanging the +y side) is refused for chamfer 0.4 to 1.2 and round 0.4, 1 (`EndFaces { Unrolled { Off, why: Chain } }`; chamfer 0.3 and 1.4 build at the pin's volume): PF4410 (P), its test ignored. The rounded-plate walls do not hold the boss's foot circle behind them, so the cylinder-wall port does not reach them either way.
+
+**Cost** (instructions:u, P cores, one pinned core, least of 3, op = blend run less the load-only run, both release, the build server): scx 403.1M (458.2M - 55.1M); the pin 1604.8M (2025.3M - 420.5M), 0.25x the pin. Main refused this case. Other cases: only concave turned rounds whose rail crosses a rim onto a cylinder reach the new arm (refused before with `Concave` at once); planar walls are read as before.
+
+- Tests: `sc_smlib_blend::a_round_beside_a_boss_1_mm_clear_of_the_rim_is_cut_by_the_disc_wall` (was the ignored `..._is_too_large`, restated to the pin's current answer); `boss_past_disc_rim::a_boss_foot_blend_past_a_round_disc_rim_is_cut_by_the_disc_wall` (new, the pin test's disc half); `boss_past_disc_rim::a_boss_foot_blend_past_a_rounded_plate_corner_is_cut_by_its_walls` (new, ignored, PF4410); `crease::tests::continued_walls_read_outer_cylinders_and_bores` (the pin's `continued_wall_classifies_planes_outer_cylinders_and_bores`). Not portable: the pin test's `all_on = false` pass (thread fix switches); `corner_reach_factor_scales_acute_unblended_side_edges_by_cot_angle` (its `seam_pieces::within_corner_reach`, #30374, is unported in scx; left unmapped). No test removed.
+- retries: none. slow-downs: none against main (the case was refused; the new work is one Boolean per cylinder wall on cases refused before). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.

@@ -36,8 +36,9 @@ use crate::{Mesh, PlanStats, TessSpec};
 ///
 /// **Proofs** (research 99, PF2835). Under [`Proofs::Prove`] the mesh is [`crate::plan`]'s,
 /// bit for bit. Under [`Proofs::Defer`] its faces are held as [`crate::display_mesh`]'s: the
-/// NURBS and procedural faces are held to the chord by the sag measured at sample points, so the
-/// proof of their chord bound, which only sets how far a display mesh is refined, is
+/// curved faces (NURBS, procedural and, PF4407, analytic) are held to the chord by the sag
+/// measured at sample points, the pin's `mesher::sag`, and no boundary side is cut from a face,
+/// so the proof of their chord bound, which only sets how far a display mesh is refined, is
 /// skipped. Each such face is named in [`PlanStats::deferred_sag`]
 /// ([`Owed::SampledDisplayMesh`](scx_num::cert::Owed::SampledDisplayMesh)); its [`Mesh::chord_bound`](crate::Mesh) entry is the sag
 /// measured, not a bound. Its edges are sampled too, the pin's way: bisected until the
@@ -59,8 +60,8 @@ use crate::{Mesh, PlanStats, TessSpec};
 /// never refused: it is named in [`PlanStats::over_chord`] with the sag measured (the thinned
 /// grid's bound site, [`Owed::ThinnedGrid`](scx_num::cert::Owed::ThinnedGrid), its mark in
 /// [`PlanStats::over_chord_basis`]; the pin's `over_tolerance`, row PF4324). Other edges and planes are
-/// meshed as under [`Proofs::Prove`], and the analytic curved faces keep their proved bounds (their lattice is spaced at the pin's
-/// display size, as [`crate::display_mesh`]'s); no proof that decides the mesh's shape (a
+/// meshed as under [`Proofs::Prove`] (an analytic curved face's lattice is spaced at the pin's
+/// display size and its sag measured, as [`crate::display_mesh`]'s); no proof that decides the mesh's shape (a
 /// mend, a crossing) is skipped. Such a plan is for drawing only: an export, a mass or a
 /// check takes [`crate::plan`]'s proved mesh.
 pub fn display_plan(
@@ -88,20 +89,17 @@ pub fn display_plan(
     Ok((plan, stats))
 }
 
-/// The faces of `mesh` a sampled run held to the chord by measured sag: its NURBS and
-/// procedural faces with triangles ([`crate::grid`]'s `Grid::sampled`), in face order.
+/// The faces of `mesh` a sampled run held to the chord by measured sag: its curved faces with
+/// triangles (a NURBS or procedural face's sampled grid, `Grid::sampled`; an analytic one's
+/// `curved::sampled_bound`, PF4407), in face order. A plane's triangles are exact.
 fn sampled_faces(body: &Brep, mesh: &Mesh) -> Vec<FaceIndex> {
     let mut faces: Vec<FaceIndex> = mesh
         .chord_bound
         .iter()
         .map(|(f, _)| *f)
         .filter(|f| {
-            body.face(face_id(*f)).is_some_and(|face| {
-                matches!(
-                    face.surface(),
-                    scx_surface::Surface::Nurbs(_) | scx_surface::Surface::Procedural(_)
-                )
-            })
+            body.face(face_id(*f))
+                .is_some_and(|face| !matches!(face.surface(), scx_surface::Surface::Plane(_)))
         })
         .collect();
     faces.sort_unstable();

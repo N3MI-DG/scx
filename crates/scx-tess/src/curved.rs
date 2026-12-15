@@ -1928,17 +1928,35 @@ pub(crate) fn curved_face(
         }
         _ => None,
     };
-    let plain = |c: &Corners| rules.bound(surface, c);
+    // A display mesh under Sample or Defer (the body's longest lattice side set: the sampled
+    // grids' quality) reads each triangle's sag at sample points, the pin's `mesher::sag`, and
+    // never cuts a boundary side from the face (PF4407, [`sampled_bound`]); the proved mesh
+    // holds every triangle to its closed-form bound and cuts a side that fails alone.
+    let sampled = rules.most.is_finite();
+    let sides = crate::sampled::Sides::default();
+    // perf: under Sample a triangle the closed-form bound holds is held by it, read no further
+    // (the bound is over the true sag, so the reading could only pass it too, but for the
+    // reading's SEEN margin): the reading costs four evaluations where the bound costs one
+    // normal, and most triangles pass it.
+    let held = |c: &Corners| {
+        let proved = rules.bound(surface, c);
+        if sampled && proved.is_none() {
+            sampled_bound(rules, surface, c, &sides)
+        } else {
+            proved
+        }
+    };
+    let plain = |c: &Corners| held(c);
     let sized = |c: &Corners| {
         if rules.ask.long_corners(c.at, SLACK) {
             None
         } else {
-            rules.bound(surface, c)
+            held(c)
         }
     };
     let bound: &dyn Fn(&Corners) -> Option<Held> = if rules.ask.is_set() { &sized } else { &plain };
     let side = |c: &Corners, i: usize, j: usize| {
-        rules.side_fails(surface, c, i, j) || side_folds(surface, c, i, j)
+        !sampled && (rules.side_fails(surface, c, i, j) || side_folds(surface, c, i, j))
     };
     refine(
         mesh,
@@ -1948,13 +1966,57 @@ pub(crate) fn curved_face(
         chord,
         bound,
         &side,
-        false,
+        sampled,
         rules.zone,
         fallback,
         None,
         budget,
         stop,
     )
+}
+
+/// The Sample arm of an analytic curved face's chord in a display mesh (PF4407,
+/// [`Owed::SampledDisplayMesh`](scx_num::cert::Owed::SampledDisplayMesh), reused: the same
+/// proof is owed, the same pin method): the pin's `mesher::sag::refine`, which holds every
+/// face's triangles, analytic or not, to the chord by the sag measured at each one's middle and
+/// its inner sides' middles ([`crate::sampled::sag_read`], over [`crate::sampled::SEEN`], as a
+/// sampled NURBS grid reads it). A boundary side is never read nor cut: it is an edge's
+/// segment, held by the edge's own sampling and shared with the face beside (the pin splits
+/// only sides inside the face). A triangle longer than the spec's edge length or folded over
+/// the surface (its normal against the surface's at its middle) fails, as a sampled grid's.
+/// The proved arm is [`Rules::bound`]: on a torus it reads the tube's radius every way, so a
+/// rim's chord on a wide parallel failed alone and was halved twice over the pin's
+/// (`hole_round_revolved`'s round, 2048 triangles against the pin's 512).
+fn sampled_bound(
+    rules: &Rules,
+    surface: &Surface,
+    t: &Corners,
+    sides: &crate::sampled::Sides,
+) -> Option<Held> {
+    let [a, b, c] = t.at;
+    if let Some(e) = rules.edge {
+        let longest = [(b - a), (c - b), (a - c)]
+            .iter()
+            .map(|v| v.length_squared())
+            .fold(0.0, f64::max);
+        if longest > e * e * (1.0 + SLACK) {
+            return None;
+        }
+    }
+    let n = (b - a).cross(c - a);
+    let ns = surface
+        .normal(middle(t.uv, t.pole), [Approach::Above; 2])?
+        .as_vec();
+    let up = n.dot(ns);
+    if up <= 0.0 {
+        return None;
+    }
+    let sag = crate::sampled::sag_read(surface, t, None, Some(sides), None)?;
+    let seen = |x: f64| x / crate::sampled::SEEN;
+    (seen(sag.bend) <= rules.chord * (1.0 + SLACK)).then(|| Held {
+        sag: seen(sag.shown).max(sag.edge),
+        leans: leans(up, n),
+    })
 }
 
 /// The place on the face of a loop's corner at the vertex `at`, where the use `prev` ends and
