@@ -10549,6 +10549,8 @@ type RibKey = (VertexId, Option<usize>);
 struct StepCross {
     /// The wall: the step face's other edge at the vertex.
     wall: EdgeId,
+    /// The wall's end there: the vertex, or a chained spoke's far vertex (row `PF4356`).
+    at: VertexId,
     /// The wall's other face.
     wall_face: FaceId,
     /// The crossing.
@@ -11880,6 +11882,15 @@ impl Insert<'_> {
                 // a capped pole stays on the faces that still reach it, and leaves the loop of
                 // a face the round cut away from it (one rim edge ending at a pole, PF1624)
                 self.drop_stale_poles(v)?;
+                // a cap whose spokes took every edge there away (a chained spoke's, row
+                // PF4356) leaves the vertex on none
+                if self
+                    .draft
+                    .vertex(v)
+                    .is_some_and(|x| x.edges().next().is_none())
+                {
+                    self.draft.remove_vertex(v);
+                }
             }
         }
         self.continued.extend(extended.iter().map(|x| x.vertex));
@@ -14761,8 +14772,58 @@ impl Insert<'_> {
         // the step face a spoke's edge bounds, cut by the rib ([`Self::step_wall`]): the
         // spoke's foot, the face and the crossing
         let mut stepped: Option<(VertexId, FaceId, StepCross)> = None;
+        // a chained spoke's short edge and far vertex (row PF4356): the step face's wall is
+        // there
+        let chain = cap.spokes.iter().find_map(|s| match s.kind {
+            SpokeKind::Chain { far, .. } => Some((s.next, far)),
+            _ => None,
+        });
         for s in &cap.spokes {
             spend(budget, self.stop)?;
+            // the chained spoke (row PF4356): the short edge goes from its support and the
+            // step face, and the edge on past it re-ends at the rail's end, its other face the
+            // wall the cap is built into, which the rib and the step's wall close
+            if let SpokeKind::Chain { far, on } = s.kind {
+                let next = s.next;
+                let across = self
+                    .draft
+                    .edge(on)
+                    .ok_or_else(|| bad.clone())?
+                    .fins()
+                    .map(|f| f.face)
+                    .find(|f| *f != s.face)
+                    .ok_or_else(|| bad.clone())?;
+                if wall != Some(across) {
+                    return Err(bad);
+                }
+                let step = self
+                    .draft
+                    .edge(next)
+                    .ok_or_else(|| bad.clone())?
+                    .fins()
+                    .map(|f| f.face)
+                    .find(|f| *f != s.face)
+                    .ok_or_else(|| bad.clone())?;
+                self.vertex_at(v, s.foot, Some(s.face))?;
+                self.vertex_at(v, s.foot, Some(across))?;
+                for face in [s.face, step] {
+                    let left = self.draft.edit_face(face, |rec| {
+                        let before: usize = rec.loops.iter().map(|l| l.uses.len()).sum();
+                        for l in &mut rec.loops {
+                            l.uses.retain(|u| u.edge != next);
+                        }
+                        before - rec.loops.iter().map(|l| l.uses.len()).sum::<usize>()
+                    });
+                    if left != Some(1) {
+                        return Err(InsertError::Loop { face });
+                    }
+                }
+                self.draft.remove_edge(next);
+                self.reend(on, far, v, budget)?;
+                faces.push(s.face);
+                into = Some(across);
+                continue;
+            }
             // the whole edge is the spoke (row BL38c): it leaves its support's loop, where
             // the rail now ends on its far vertex, and bounds the cap beside its other face
             if s.kind == SpokeKind::Whole {
@@ -14927,7 +14988,7 @@ impl Insert<'_> {
             if s.kind == SpokeKind::Split
                 && (wall.is_none() || cap.on.is_some())
                 && stepped.is_none()
-                && let Some(cross) = self.step_wall(v, host, rib, plane, budget)?
+                && let Some(cross) = self.step_wall(v, chain, host, rib, plane, budget)?
             {
                 stepped = Some((p, host, cross));
                 continue;
@@ -14985,8 +15046,8 @@ impl Insert<'_> {
             // a cap built into its end face across a step face's wall (row PF3985): the
             // vertex is left between the wall's piece to it and the end face's own edge on
             // the same line, one edge as the pin's is, joined once the insert is done
-            if stepped.is_some() {
-                self.continued.push(v);
+            if let Some((.., cross)) = &stepped {
+                self.continued.push(cross.at);
             }
             let on: Vec<(EdgeId, Curve2, Extent1d)> = pieces
                 .into_iter()
@@ -15047,9 +15108,15 @@ impl Insert<'_> {
     ///
     /// The pin asks its general curve intersection within its 3D tolerance; here
     /// [`Curve::meetings`] within the reach, the one meeting search. An overlap is no crossing.
+    ///
+    /// Where the cap's other spoke is chained (`chain`, its short edge and that edge's far
+    /// vertex, [`SpokeKind::Chain`], row `PF4356`), the wall is `host`'s other edge at the far
+    /// vertex instead: the pin's search carried one vertex on, the short edge going with the
+    /// spoke (the pin builds that end by its crease trim, `trim_at_creases`, row `PF4376`).
     fn step_wall(
         &self,
         v: VertexId,
+        chain: Option<(EdgeId, VertexId)>,
         host: FaceId,
         rib: EdgeId,
         plane: &Surface,
@@ -15084,13 +15151,19 @@ impl Insert<'_> {
             .draft
             .face(host)
             .ok_or(InsertError::Loop { face: host })?;
+        // at a chained spoke's far vertex where there is one (row PF4356), its short edge
+        // aside
+        let (short, at) = match chain {
+            Some((short, far)) => (Some(short), far),
+            None => (None, v),
+        };
         let mut walls: Vec<EdgeId> = Vec::new();
         for u in face.record().loops.iter().flat_map(|l| &l.uses) {
             let at_v = self
                 .draft
                 .edge(u.edge)
-                .is_some_and(|g| g.ends().contains(&v));
-            if at_v && !walls.contains(&u.edge) {
+                .is_some_and(|g| g.ends().contains(&at));
+            if at_v && Some(u.edge) != short && !walls.contains(&u.edge) {
                 walls.push(u.edge);
             }
         }
@@ -15126,6 +15199,7 @@ impl Insert<'_> {
                 }
                 return Ok(Some(StepCross {
                     wall,
+                    at,
                     wall_face,
                     point,
                     t_rib,
@@ -15137,7 +15211,8 @@ impl Insert<'_> {
 
     /// The pin's `split_smooth_end_at_step_face` (#25498): the cap at `v` whose rib `rib`
     /// crosses the wall of step face `host` ([`Self::step_wall`]) is split there. The wall
-    /// re-ends at the crossing, and its piece from there to `v` is a new edge between the
+    /// re-ends at the crossing, and its piece from there to its end at `v` (or at a chained
+    /// spoke's far vertex, [`StepCross::at`], row `PF4356`) is a new edge between the
     /// wall's other face and the cap. The rib's edge keeps its piece outside the step face,
     /// and its piece from the spoke's foot `foot` to the crossing is a new edge that closes
     /// the step face's gap in place of the spoke ([`Insert::stepped`], the round takes both).
@@ -15169,12 +15244,13 @@ impl Insert<'_> {
         else {
             return Err(bad);
         };
+        let w = cross.at;
         let k = match wall_geom.ends {
-            [a, _] if a == v => 0,
-            [_, b] if b == v => 1,
+            [a, _] if a == w => 0,
+            [_, b] if b == w => 1,
             _ => return Err(bad),
         };
-        self.reend(cross.wall, v, v, budget)?;
+        self.reend(cross.wall, w, v, budget)?;
         let re = self
             .draft
             .edge(cross.wall)
@@ -15188,9 +15264,9 @@ impl Insert<'_> {
             return Err(bad);
         }
         let (piece, ends) = if k == 0 {
-            (Extent1d::new(wall_over.min(), cut.min()), [v, x])
+            (Extent1d::new(wall_over.min(), cut.min()), [w, x])
         } else {
-            (Extent1d::new(cut.max(), wall_over.max()), [x, v])
+            (Extent1d::new(cut.max(), wall_over.max()), [x, w])
         };
         let piece = piece
             .filter(|p| p.length() > 0.0)

@@ -69,6 +69,15 @@ const KNOWN: &[Known] = &[
         row: "PF2248",
         under: None,
     },
+    // Input defect: the operand's face 4 (the tab's end riser) already fails LoopsCross, its
+    // wall arc crossing the earlier round's arc at the tab's far corner, the same witness and
+    // edges; the round ends at the riser's other corner and leaves that crossing as it is.
+    Known {
+        case: "fillets:3662-round-mirror-set-r0-5#2",
+        kinds: "LoopsCross",
+        row: "PF4380",
+        under: None,
+    },
 ];
 
 /// The check's slow list: `<suite>:<case> <row>: <why>` per line.

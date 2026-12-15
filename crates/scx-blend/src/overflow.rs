@@ -825,6 +825,23 @@ fn open_cut(draft: &mut Draft, r: &Roll, cleared: &mut Cleared) -> Result<EdgeId
 /// row `BL10`) or a set-back join of unequal rounds (row `BL14e`), and past it: its window
 /// starts at or beyond the vertex's spine parameter.
 pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave: &Leave) -> bool {
+    // a free cap's chained spoke (row PF4356): the rail ends on the edge the spoke runs on
+    // along, where it leaves its support onto the face the cap is built into, so a leave on
+    // that edge whose window reaches the end is the cap's
+    let chained = |v: VertexId, edge: EdgeId| {
+        matches!(
+            plan.corner(v).map(crate::Corner::kind),
+            Some(CornerKind::End(EndKind::OnEndFace))
+        ) && matches!(
+            crate::free_cap::free_cap(body, plan, v, edge),
+            Ok(Some(cap)) if cap.spokes.get(leave.rail).is_some_and(|s| {
+                matches!(s.kind, crate::corner::SpokeKind::Chain { on, .. } if on == leave.edge)
+            })
+        )
+    };
+    if reaches_end(body, plan, chain, run, leave, chained) {
+        return true;
+    }
     past(body, plan, chain, run, leave, |v, edge| {
         // a join of unequal rounds is set back from the vertex (row `BL14e`): past it the
         // round is cut away, as at a cap
@@ -875,6 +892,28 @@ pub(crate) fn leaves_past(body: &Brep, plan: &Plan, v: VertexId) -> bool {
 
 /// Whether `leave` of the chain's run `run` lies past the vertex it leaves at, a vertex `at`
 /// accepts (given with the run's edge).
+/// Whether `leave` of the chain's run `run` is at its end vertex as `at` reads it, its window
+/// reaching the end of the run's edge.
+fn reaches_end(
+    body: &Brep,
+    plan: &Plan,
+    chain: usize,
+    run: usize,
+    leave: &Leave,
+    at: impl FnOnce(VertexId, EdgeId) -> bool,
+) -> bool {
+    let Some((v, edge, interval)) = run_end(body, plan, chain, run, leave) else {
+        return false;
+    };
+    let [a, b] = leave.t();
+    at(v, edge)
+        && if leave.end() == 0 {
+            a.min(b) <= interval.min()
+        } else {
+            a.max(b) >= interval.max()
+        }
+}
+
 fn past(
     body: &Brep,
     plan: &Plan,
@@ -883,33 +922,41 @@ fn past(
     leave: &Leave,
     at: impl FnOnce(VertexId, EdgeId) -> bool,
 ) -> bool {
-    let Some(r) = plan
-        .chains()
-        .get(chain)
-        .and_then(crate::Planned::trace)
-        .and_then(|t| t.runs().get(run))
-    else {
+    let Some((v, edge, interval)) = run_end(body, plan, chain, run, leave) else {
         return false;
-    };
-    let Some(edge) = body.edge(r.edge()) else {
-        return false;
-    };
-    let EdgeShape::Curve { interval, .. } = edge.shape() else {
-        return false;
-    };
-    let end = leave.end();
-    let v = if end == 0 {
-        edge.start().id()
-    } else {
-        edge.end().id()
     };
     let [a, b] = leave.t();
-    at(v, r.edge())
-        && if end == 0 {
+    at(v, edge)
+        && if leave.end() == 0 {
             a.max(b) <= interval.min()
         } else {
             a.min(b) >= interval.max()
         }
+}
+
+/// The vertex at `leave`'s end of the chain's run `run`, the run's edge and its interval.
+fn run_end(
+    body: &Brep,
+    plan: &Plan,
+    chain: usize,
+    run: usize,
+    leave: &Leave,
+) -> Option<(VertexId, EdgeId, Extent1d)> {
+    let r = plan
+        .chains()
+        .get(chain)
+        .and_then(crate::Planned::trace)
+        .and_then(|t| t.runs().get(run))?;
+    let edge = body.edge(r.edge())?;
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return None;
+    };
+    let v = if leave.end() == 0 {
+        edge.start().id()
+    } else {
+        edge.end().id()
+    };
+    Some((v, r.edge(), *interval))
 }
 
 /// The plan's overflows built across, in plan order (rows `BL16`, research 80): each
