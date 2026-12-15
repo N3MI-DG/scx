@@ -125583,3 +125583,78 @@ retry). slow-downs: Sample +9.5% against 881 on op881 (a larger, correct body); 
 turning spine knot costs one more feet solve than before (none elsewhere). sampled: no new
 site; the one-sided difference is inside the SampledTrace arm (Owed 199) and `feet_jet`'s
 existing fallback. solidcore bugs: none new. pin-shape: none. forgone: none.
+## PF4085 as built (12-06, area-weld-pole-5): a weld round a ball's pole inside its circle builds one solid between two balls
+
+Nearpole unions (two balls overlapping under the resolution, the second off the first's pole by
+`p` of the weld radius toward azimuth `psi` from the seam; R 0.5, 5 and 20, overlaps 1e-6 and
+5e-6, both orders): the pin (22ba5d37ce) builds all 540 as one solid, check valid. Main held
+every union at p 0.999 and 0.9999 (the pole inside the circle within the zone of its rim) and
+the 24 at p 1 and 1.0001 a quarter turn from the seam.
+
+What changed (scx's weld band is scx's own route; the pin has no weld, so there is no pin
+function to port and no ledger key moves):
+1. `classify::welded`: a lying piece of the weld's pair that meets one of the weld's edges at a
+   vertex and lies within the band's box (a ball's seam beside its pole, read along it by
+   stage 4) bounds the band as the weld's curve does.
+2. `weld::reaches_pole_along_seam` (closed form) and `faceface::pole_mark_within`: a circle that
+   reaches a pole along the ball's seam is cut at the pole's vertex within the pole zone
+   (resolution zone plus the reach), not `res / sqrt 2`.
+3. `weld::passes_pole`: between two balls the pole inside the rim's foot no longer holds by
+   itself; the fit-tolerance and seam-graze holds exempt a pole inside the circle that it
+   reaches along the seam; `weld()`'s seam-graze hold exempts a circle cut at a pole
+   (`cut_at_pole`).
+
+Narrowed after the review probe (weld-pole-review-2's far-frame grid: balls and ball-on-block,
+frames up, tilt, far, far2, vfar; 38610 unions):
+- The pole-inside hold stays for any pair but two balls. Dropped for every pair, 787 ball-on-
+  block unions (pole inside the circle, s -1e-6 to -1e-5) went from held to `Defect(Loops)` or
+  a Full-unclean solid in every frame.
+- The along-seam exemption needs the pole inside the circle (past `rounding`). With the circle
+  through the pole (p 1) a quarter turn from the seam, give or take 1e-4 to 1e-3, the band
+  built in one operand order and was refused (`ThinnerThanResolution`, the band's flood in
+  `classify::welded`) in the other, or ended `Defect(Loops)` at R 20 (thin_lens
+  `a_weld_along_a_seams_meridian_through_a_pole_is_held_in_both_orders`). The passes_pole inputs
+  are the same in both orders there: the side is rounding's, as PF3997 review 2 found. Those stay
+  held as on main; the pin builds them one solid (probe below), owed.
+
+Census (upright frame, nearpole; main 105523b1a2 vs tip):
+
+| p | main | tip | pin |
+|---|---|---|---|
+| 0.999 | 60 held | 28 one, 32 held | 60 one |
+| 0.9999 | 60 held | 60 one | 60 one |
+| 1, 1.0001 | 36 one, 24 held | unchanged | 60 one |
+| 1.001 | 12 one, 48 held | unchanged (PF4218 holds) | 60 one |
+| others | one | one | one |
+
+0.999 built: R 0.5 all 20, R 5 at psi pi/2 and 3pi/2 (8). All exact volume, Full-clean, the
+weld's `Closed` record. Review grid: 0 worse of 38610; 4860 two-ball unions (972 per frame,
+the pole inside the circle) held -> one solid, exact volume and area, Full-clean. The R 0.5
+dog-leg in far frames (PF3997 review 2) does not come back in any frame.
+
+Left (the pin builds one solid in each; rows filed, tier P):
+- PF4469, 0.999 R 20 (x20 held): with the hold off the build fails `DogLeg` at the seam crossing (pole
+  1.5e-5 off the circle, past the reach).
+- PF4470, 0.999 R 5 psi pi/4 (x4): the seam crossing and the pole's mark stand 7.4e-6 apart unmerged,
+  the piece between them dropped as a scrap; psi 0 and pi (x8) stay held (crossing nearest).
+- PF4471, p 1 / 1.0001 a quarter turn from the seam (x24 nearpole, the seam-meridian family): built
+  one order, refused the other once the hold is lifted; the pin builds all (pin
+  probe, b's axis along x, R 0.5/5/20, o 1e-7/5e-6, psi pi/2, pi/2-1e-4,
+  pi/2-1e-3, 3pi/2, 3pi/2+1e-4, both orders: 60/60 one, check valid).
+
+Costs (instructions:u, op alone, best of 3, one P-core; scx from the test profile, debug
+assertions on, which inflates scx by about a third; pin release):
+
+| case (o 1e-6) | main | tip | pin |
+|---|---|---|---|
+| R 5 p 0.999 psi pi/2 (now one) | 0.0074G (held) | 0.427G | 2.90G |
+| R 5 p 0.9999 psi 0 (now one) | 0.0167G (held) | 0.108G | 3.56G |
+| R 0.5 p 0.999 psi 0 (now one) | 0.0166G (held) | 0.081G | 3.47G |
+| R 20 p 0.999 psi 0 (held both) | 0.0156-0.0175G | 0.0150-0.0156G | 3.83G |
+
+Tests: thin_lens `a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch` now covers
+0.9999 (one solid at every radius and azimuth) and expects one solid at 0.999 for R 0.5 and for
+R 5 at pi/2, 3pi/2. No pin tests (the pin has no weld). retries: none. slow-downs: two closed
+forms per pole per weld (reaches_pole_along_seam, cut_at_pole), only where a weld is made; the
+held case R 20 costs as on main (table). sampled: none. solidcore bugs: none. pin-shape: none.
+forgone: none.

@@ -6188,7 +6188,13 @@ fn pairs(
         // `sqrt 2` ([`weld_seams`], as `weld`'s `passes_pole` builds it); a circle passing
         // farther off has its pole points read as before PF3997.
         let mark_within = core::f64::consts::FRAC_1_SQRT_2 * res.zone().mm();
-        let marks_pole = welded && weld_passes_pole(ops, &of, &found_here.curves, mark_within);
+        let marks_pole = welded
+            && weld_passes_pole(
+                ops,
+                &of,
+                &found_here.curves,
+                (mark_within, reach, res.zone().mm() + reach),
+            );
         if !marks_pole {
             pole_points(
                 &of,
@@ -6578,10 +6584,10 @@ fn weld_passes_pole(
     ops: Operands<'_>,
     of: &[Of<'_>; 2],
     curves: &[(IntersectionCurve, bool)],
-    within: f64,
+    (within, reach, pole_zone): (f64, f64, f64),
 ) -> bool {
     curves.iter().any(|(c, _)| {
-        let Curve::Circle(_) = &c.curve else {
+        let Curve::Circle(circle) = &c.curve else {
             return false;
         };
         let cuts = Cuts::new(&c.curve, &c.span);
@@ -6594,9 +6600,36 @@ fn weld_passes_pole(
                     .filter_map(|e| body.edge(e))
                     .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
                     .filter_map(|e| body.vertex(e.ends()[0]))
-                    .any(|v| cuts.at(v.point(), within).is_some())
+                    .any(|v| {
+                        let within = pole_mark_within(
+                            body,
+                            o.face,
+                            circle,
+                            v.point(),
+                            (within, reach, pole_zone),
+                        );
+                        cuts.at(v.point(), within).is_some()
+                    })
         })
     })
+}
+
+/// How near a weld's `circle` must pass `pole` (a pole of `face`) to be cut at the pole's
+/// vertex: within `mark_within` (the resolution's zone over `sqrt 2`, PF3997), or within
+/// `pole_zone` where the circle reaches the pole along the face's seam
+/// ([`crate::weld::reaches_pole_along_seam`], PF4085).
+fn pole_mark_within(
+    body: &scx_brep::Brep,
+    face: Face<'_>,
+    circle: &scx_curve::Circle,
+    pole: Point3,
+    (mark_within, reach, pole_zone): (f64, f64, f64),
+) -> f64 {
+    if crate::weld::reaches_pole_along_seam(body, face, circle, pole, (reach, pole_zone)) {
+        pole_zone
+    } else {
+        mark_within
+    }
 }
 
 /// The points where a weld's curve ([`crate::weld`]) passes a seam of either face, each a new
@@ -6697,7 +6730,9 @@ fn weld_seams(
                 {
                     continue;
                 }
-                if let Some(t) = cuts.at(pole, mark_within) {
+                let within =
+                    pole_mark_within(body, o.face, circle, pole, (mark_within, reach, pole_zone));
+                if let Some(t) = cuts.at(pole, within) {
                     marks.push((k, Mark::Pole(v, pole), t, c.curve.point(t)));
                 }
             }

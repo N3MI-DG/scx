@@ -544,6 +544,29 @@ fn welded(
             Side::B => b,
         };
         let mut bounds = edges.clone();
+        // A stretch of either face's own edge (a ball's seam beside its pole) that the weld's
+        // curve runs along within the reach stands for that piece of the curve (stage 4 reads
+        // the piece along the edge and writes the edge's stretch as lying on the other face,
+        // PF3419): it bounds the band as the curve does (PF4085: a circle round a pole that
+        // leaves along the seam's meridian, its piece from the seam's crossing to the pole
+        // read along the seam). Only a lying piece of the weld's pair that meets one of the
+        // weld's edges at a vertex and lies within the band's box.
+        let ends_of = |e: EdgeId| m.draft.edge(e).map(scx_brep::Edge::ends);
+        let weld_ends: BTreeSet<_> = edges.iter().filter_map(|&e| ends_of(e)).flatten().collect();
+        for (l, piece) in ff.lying.iter().zip(&m.lying) {
+            let Some(e) = *piece else { continue };
+            let other = match l.side {
+                Side::A => 1,
+                Side::B => 0,
+            };
+            let pair = w.pairs().any(|p| p.get(other) == Some(&l.face));
+            if pair
+                && ends_of(e).is_some_and(|v| v.iter().any(|x| weld_ends.contains(x)))
+                && within(e)
+            {
+                bounds.insert(e);
+            }
+        }
         if let Some(b) = &w.beside {
             // The plane's side: the one whose face differs between the two pairs.
             let side = if b.faces[0] == w.faces[0] {
