@@ -128428,6 +128428,37 @@ The edge then kept a sliver span past its own seam cut: a certified blend net al
   (instructions:u, test profile, one core, best of 3): pot 564.04M -> 562.83M, tee 290.33M ->
   288.24M; the pin's tee union 446.04M (release).
 - sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF3436, PF3522 checked (12-15, area-thin-res-10): both built by earlier rows; tests added
+
+- Grid (scx-boolean point_touch geometry: block 20 x 20 x 10, cylinder r 2 leaning `a`, its
+  rim's lowest point `lift` under the top): leans 0.1, 0.5, 1e-3, 1e-5, 2e-6 at lifts -9e-6,
+  -9.99e-6, -1e-5, -1.001e-5, -1.1e-5, -2e-5; and the PF3522 long cylinders (L 30, 100, 400)
+  at leans 2e-6, 1e-5, 1e-5/15 and 5e-5/15 (the wall leaving the far top edge 1e-5 and 5e-5
+  over it), lifts 0 to -5e-6; U, S and I, both orders. The pin (22ba5d37ce) and main
+  (23018ce899) on the same inputs.
+- PF3522: every long case builds Full clean under Prove on main (360 of 360); the pin is
+  valid on 318 and invalid on 42 (the -1e-6 and -5e-6 unions at the low leans). The
+  ShellsTouch went with PF3367/PF3368 (a shared vertex's record held in its own ball).
+- PF3436: no refusal is left. TouchSpread at leans 0.1/0.5 went with PF3435/PF3511 (the dip
+  classed at the zone, its crossings taken); Defect(Trace) at lean 2e-6, -2e-5, also gone (now
+  Full clean, one solid each way; the pin builds it but its check finds it invalid). At
+  exactly -1e-5 every operation builds, and the Full check is clean under Sample at every
+  lean (the pin's check passes at 0.1, 0.5, 1e-3; its union is invalid at 1e-5 and 2e-6, and
+  it refuses the 0.1 union cylinder first, Status 1001). Under Prove the check finds no
+  defect but leaves the rim's stretch held on the top undecided (`EdgeOffFace`,
+  `AtAllowance`; lean 2e-6 union `FacesCross`): the dip is the zone itself, the bracket
+  [9.99999995e-6, 1.00000004e-5] straddles 1e-5 by rounding. Where scx and the pin differ in
+  shape at the zone (the pin reads leans 0.5 and 1e-3 as a touch, scx keeps the lens as a
+  crossing) it is the 12-12 ruling: nothing at the resolution is removed.
+- Tests (point_touch): `a_rim_dipping_exactly_the_resolution_builds_every_operation`
+  (U/S/I, both orders, Prove: builds, no defect; Sample: Full clean),
+  `a_low_lean_rim_dipping_twice_the_resolution_crosses_clean`, and two cases added to
+  `a_low_lean_wall_leaving_the_top_low_unites_full_clean` (far-edge heights 1e-5, 5e-5).
+  None removed. No pin PR tests (no pin PR for these rows).
+- retries: none. slow-downs: none (no code change). sampled: none. solidcore bugs: none
+  (the pin's invalid unions at leans 1e-5/2e-6 are outside these rows). pin-shape: none.
+  forgone: none.
 ## PF4533 as built (12-15, area-sc-shell-3 slice 2): a refused inward face move is named by the room behind it
 
 The pin's `offset_faces_with` asks `face_offset_room_of_proved` before an inward move (every face but the
