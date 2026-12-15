@@ -10,7 +10,9 @@
 //! An aircraft's fuselage skin was such a face (its box `u` in `[-0.28, 0.28]` on a net
 //! periodic over `[0, 1]`): the edge-face test read only the part of the face's box inside
 //! the net's domain, met no edge below the cut, and a section ending at such an edge was
-//! refused `Defect(LooseSection)`. Every volume is a closed form.
+//! refused `Defect(LooseSection)`, and a point test's ray out through the face's part past the
+//! domain met nothing, so a union kept a block inside the solid as a second lump (row
+//! `PF4297`). Every volume is a closed form.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -73,9 +75,10 @@ fn ring(from: usize) -> impl Iterator<Item = [f64; 2]> {
     (0..=16).map(move |k| SECTION[(from + k) % 16])
 }
 
-/// The barrel, cut at the section's start, periodic in `u`.
-fn barrel() -> NurbsSurface<3> {
-    let pts = ring(0).flat_map(|[x, y]| [[x, y, 0.0], [x, y, HEIGHT]]);
+/// The barrel, cut at the section's start, periodic in `u`, turned a half turn about `z`
+/// where `turn` is -1 (every `x` and `y` times `turn`).
+fn barrel(turn: f64) -> NurbsSurface<3> {
+    let pts = ring(0).flat_map(|[x, y]| [[turn * x, turn * y, 0.0], [turn * x, turn * y, HEIGHT]]);
     let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     NurbsSurface::new(around(), up, Net::new(17, 2, pts.collect()).unwrap(), None)
         .unwrap()
@@ -84,12 +87,13 @@ fn barrel() -> NurbsSurface<3> {
 }
 
 /// The prism from `(5, -2)` up the right side, round the corner to `(2, 5)` and back along
-/// the chord: area 9 (the triangle 6 and the corner's parabolic segment 3), volume 90.
-fn prism() -> Brep {
+/// the chord: area 9 (the triangle 6 and the corner's parabolic segment 3), volume 90; turned
+/// a half turn about `z` where `turn` is -1, as [`barrel`].
+fn prism(turn: f64) -> Brep {
     let (a, b) = ([5.0, -2.0], [2.0, 5.0]);
-    let at = |[x, y]: [f64; 2], z: f64| Point3::new(x, y, z);
+    let at = |[x, y]: [f64; 2], z: f64| Point3::new(turn * x, turn * y, z);
     let arc = |z: f64| {
-        let pts = ring(14).map(|[x, y]| [x, y, z]).collect();
+        let pts = ring(14).map(|[x, y]| [turn * x, turn * y, z]).collect();
         Curve::Nurbs(Arc::new(NurbsCurve::new(around(), pts, None).unwrap()))
     };
     let line = |p: Point3, q: Point3| Curve::Line(Line::new(p, q - p).unwrap());
@@ -117,32 +121,25 @@ fn prism() -> Brep {
         loops: vec![loops],
         pcurves: Vec::new(),
     };
-    let out = Vec3::new(-7.0, -3.0, 0.0);
+    let out = Vec3::new(-7.0 * turn, -3.0 * turn, 0.0);
+    let east = Vec3::new(turn, 0.0, 0.0);
     let body = SplineBody {
         collapsed: Vec::new(),
         faces: vec![
             face(
-                Surface::Nurbs(Arc::new(barrel())),
+                Surface::Nurbs(Arc::new(barrel(turn))),
                 vec![(0, f), (1, f), (2, r), (3, r)],
             ),
             face(
-                plane(
-                    points[0],
-                    Vec3::new(0.0, 0.0, -1.0),
-                    Vec3::new(1.0, 0.0, 0.0),
-                ),
+                plane(points[0], Vec3::new(0.0, 0.0, -1.0), east),
                 vec![(4, r), (0, r)],
             ),
             face(
-                plane(
-                    points[3],
-                    Vec3::new(0.0, 0.0, 1.0),
-                    Vec3::new(1.0, 0.0, 0.0),
-                ),
+                plane(points[3], Vec3::new(0.0, 0.0, 1.0), east),
                 vec![(2, f), (5, f)],
             ),
             face(
-                plane(points[1], out, Vec3::new(3.0, -7.0, 0.0)),
+                plane(points[1], out, Vec3::new(3.0 * turn, -7.0 * turn, 0.0)),
                 vec![(4, f), (3, f), (5, r), (1, r)],
             ),
         ],
@@ -159,8 +156,19 @@ const X0: f64 = 4.8;
 
 /// The block `x` in `[X0, 6]`, `y` in `ys`, `z` in `[3, 7]`.
 fn block(ys: [f64; 2]) -> Brep {
-    let p = |x: f64, y: f64| Point2::new(x, y);
-    let c = [p(X0, ys[0]), p(6.0, ys[0]), p(6.0, ys[1]), p(X0, ys[1])];
+    boxed([X0, 6.0], ys, 1.0)
+}
+
+/// The block `x` in `xs`, `y` in `ys`, `z` in `[3, 7]`, turned a half turn about `z` where
+/// `turn` is -1.
+fn boxed(xs: [f64; 2], ys: [f64; 2], turn: f64) -> Brep {
+    let p = |x: f64, y: f64| Point2::new(turn * x, turn * y);
+    let c = [
+        p(xs[0], ys[0]),
+        p(xs[1], ys[0]),
+        p(xs[1], ys[1]),
+        p(xs[0], ys[1]),
+    ];
     let outer = (0..4)
         .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
         .collect();
@@ -202,7 +210,7 @@ fn near(got: f64, want: f64) {
 /// each side of a whole period (`[7, 9]` as built).
 #[test]
 fn the_prisms_curved_face_runs_across_the_nets_cut() {
-    let body = prism();
+    let body = prism(1.0);
     solid(&body);
     near(volume(&body), 90.0);
     let wall = body
@@ -227,7 +235,7 @@ fn corner_part() -> f64 {
 /// `(5 - X0) x 3` and the corner's part, 4 high.
 #[test]
 fn a_block_through_the_face_below_the_nets_cut_is_cut_out() {
-    let body = prism();
+    let body = prism(1.0);
     let side = 5.0 - X0;
     for (ys, inside) in [
         ([-1.0, 1.0], side * 2.0 * 4.0),
@@ -244,5 +252,42 @@ fn a_block_through_the_face_below_the_nets_cut_is_cut_out() {
         .body;
         solid(&cut);
         near(volume(&cut), 90.0 - inside);
+    }
+}
+
+/// A block wholly inside the prism, beside its curved face, is absorbed by a union: the prism
+/// comes back whole, one lump of volume 90 (row `PF4297`). Beside the right side (`y` in
+/// `[-1, 1]`, the face's span inside the net's domain) and in the corner (`y` in `[2.2, 2.8]`,
+/// the span past the domain's end, the net's first span again), each as built and turned a half
+/// turn about `z`, so the point test's rays leave through other faces. No section bounds the
+/// block, so the union classifies it by a point test against the prism; where the edge-face
+/// search read only the face's part inside the net's domain, a ray out through the corner span
+/// met nothing, the block read as outside, and the union kept it as a second lump with its skin
+/// in the outside region. An aircraft's fuselage skin did this to the pads joined beside it
+/// (SolidCraft's -y pad boxes, absorbed only on the +y side); `PF3595` fixed the search.
+#[test]
+fn a_block_inside_beside_the_face_across_the_nets_cut_is_absorbed() {
+    for turn in [1.0, -1.0] {
+        let body = prism(turn);
+        for (xs, ys) in [([4.6, 4.95], [-1.0, 1.0]), ([4.6, 4.8], [2.2, 2.8])] {
+            let doc = Document::default();
+            let joined = boolean(
+                &body,
+                &boxed(xs, ys, turn),
+                BooleanOp::Union,
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap_or_else(|e| panic!("{turn} {ys:?}: {e:?}"))
+            .body;
+            assert_eq!(
+                joined.faces().count(),
+                body.faces().count(),
+                "{turn} {ys:?}"
+            );
+            let solids = joined.regions().filter(|r| r.is_solid()).count();
+            assert_eq!((solids, joined.shells().count()), (1, 2), "{turn} {ys:?}");
+            solid(&joined);
+            near(volume(&joined), 90.0);
+        }
     }
 }
