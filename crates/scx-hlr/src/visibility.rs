@@ -24,6 +24,7 @@
 //!    the reason.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, Event};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UvSide};
@@ -1168,6 +1169,7 @@ impl<'a> Work<'a, '_> {
                     // the pin's `Rev::silhouette` polylines: chords of the exact contour
                     SilhouetteCurve::Torus(t) => Drawn::Torus(t.clone()),
                     SilhouetteCurve::Traced(t) => Drawn::Curve(Curve::Nurbs(t.curve().clone())),
+                    SilhouetteCurve::Spline(c) => Drawn::Curve(Curve::Nurbs(Arc::clone(c))),
                 };
                 let mut item = Item {
                     body: i,
