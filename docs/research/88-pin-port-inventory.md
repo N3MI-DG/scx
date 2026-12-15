@@ -127824,3 +127824,50 @@ blend face ever carry bound 0, it is an exact definition and the arm must take i
 
 - retries: none. slow-downs: none (no code path changed). sampled: none.
 - solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF2845 slice 1 as built (12-15, area-nxn-corner-1): a concave N x N corner with no exact G1 fill takes the pin's fill
+
+**What differed (re-run 12-15 on main d3b2c2013, both modes, the pin 22ba5d37ce on each case).** The census covers 57 concave N x N corners on two walls:
+
+- the cubic wall, bulge 0.2..1.2, `K` 0.3..1.5;
+- the drafted spline wall, draft -0.087..0.087, `K` 0.3, 0.6, 1.0.
+
+Every other edge is rounded 0.5. Results:
+
+- **Under Prove**, scx refused n:0.4:1.5, n:0.6:1.5, d:0:0.6 and d:0:1.0 with `TwistsIncompatible`. The pin builds all four valid.
+- **Under Sample** (SolidCraft's default), every one of the 57 corners refused `SideLeavesTangentPlane`. A net round's certificate is deferred there, so row PF2843's `held` gives no bound and row PF2738's turn of the net's field onto the side on `T` is not taken. The exact fill's first-order solve then fails at the mate.
+- **The six drafted cases at draft +0.05 and +0.087** are refused `TaperRefusal::Folds` by the taper before the blend runs, in both modes. The pin builds them. That is slice 2.
+- **The pin refuses every n:*:0.3 case** (NotSolid, Invalid). scx builds them. They are beyond the pin.
+
+**Pin route.** The pin fills every concave N x N corner with `create_corner_patch_default_with`, which is `corner_blend_4` followed by WR-547's `make_coons_patch_tangent_to_sides`. scx already has both: `concave_nxn::pin_fill` and `tangent_sides::tangent_to_sides`, under `Owed::MixedCorner`. scx used them only where a side leaves its face (`overflow::leaves_past`) or the sizes differ. Otherwise it built its own exact G1 Coons fill.
+
+**Port.** `concave_nxn::corner` builds the corner's shape (sides, pcurves, the side on `T`, the face) in one closure, `shape(all, pin)`. Where the exact fill's own solves refuse, it builds the shape with the pin's fill instead (`exact_unmet`). This applies to `TwistsIncompatible` (twists that no G1 patch takes) and `SideLeavesTangentPlane` (the first-order solve off the side's tangent plane), on a corner that is not chamfered. The pin's fill is already the Sample arm of that site, with the same Owed code and census, and there is no new Owed code.
+
+The switch is not a retry of one method. The exact system has no solution there, and the pin's route is the only one left. A chamfered `K` keeps its kinked fill and its refusal.
+
+Results:
+
+- **Prove:** the four cases build Full-clean. Their volumes are within 1.1e-5 rel of the pin's (d:0:0.6 -3.3e-6, d:0:1.0 -3.6e-6, n:0.6:1.5 4.4e-6, n:0.4:1.5 1.09e-5). The corner seams are within 0.006 deg.
+- **Sample:** all 51 cases outside the taper's six build Full-clean. They stand within 2.0e-5 rel of the pin, the same spread as the Prove bodies, which stay on the exact fill where it solves.
+
+Every case built on main still builds, in both modes, with the same volume under Prove.
+
+Tests (scx-difftest `t_blend_replay`):
+
+- `pf2845_concave_nxn_corners_with_no_exact_fill_take_the_pins_fill` (the four, Prove);
+- `pf2845_under_sample_a_net_rounds_concave_nxn_corner_takes_the_pins_fill` (n:0.8:1.0 and d:-0.05:0.6 under Sample).
+
+Mapping: `solidcore::blend::fillet_corner::p3::FilletCorner::create_corner_patch_default_with -> scx_blend::mixed::concave_nxn::corner (shape(all, true) where exact_unmet; pin_fill + tangent_to_sides)`.
+
+**Costs.** instructions:u for the blend op only (the body built, then the load-only run subtracted), release build, one pinned core. The pin figure is its `blend` on the same bodies (22ba5d37ce). Values in G:
+
+| case | Sample | Prove | pin | Sample/pin | Prove/pin |
+|---|---|---|---|---|---|
+| n:0.4:1.5 | 148.7 | 176.8 | 97.1 | 1.53 | 1.82 |
+| n:0.6:1.5 | 149.1 | 176.9 | 93.5 | 1.59 | 1.89 |
+| d:0:0.6 | 11.1 | 41.2 | 11.1 | 1.00 | 3.70 |
+| d:0:1.0 | 130.9 | 149.5 | 47.1 | 2.78 | 3.17 |
+| n:0.8:1.0 | 130.6 | 152.8 | 86.8 | 1.50 | 1.76 |
+| d:-0.05:0.6 | 41.7 | 226.4 | 14.9 | 2.79 | 15.2 |
+
+Main refused the first four in both modes and the last two under Sample, so there is no main figure on them. Under Prove, main on the last two took the same route at the same cost (the exact fill solves there). On the four, Prove first runs the exact fill to its refusal and then the pin's fill. That attempt is in the Prove figure. Above twice the pin under Sample: d:0:1.0 and d:-0.05:0.6. Under Prove, everything but the cubic wall is above twice the pin, and d:-0.05:0.6 is 15x. This blend's cost is not traced here; it is a slow-down row for the coordinator.
