@@ -431,6 +431,63 @@ fn a_joint_a_sliver_from_a_spines_knot_is_at_it() {
     }
 }
 
+/// Row PF4411: a sampled knot within two difference steps of a knot of the spine where the
+/// feet turn (a double knot of a cubic spine: the feet's derivative takes two values there)
+/// reads its derivative on its own piece, and at the knot itself on its side, as the
+/// certified knot does from that side. The central difference across the knot mixed both
+/// pieces' values (on hell.sc F20 the march crept to a stall about such a knot). Across the
+/// knot the sampled knot is read again from the other side.
+#[test]
+fn a_sampled_knot_by_a_turning_spine_knot_reads_its_own_side() {
+    let b = corner(knotted(2, 1.0));
+    let d = super::SAMPLED_STEP * 2.0;
+    let mut turned = 0.0_f64;
+    for (t, side) in [
+        (1.0, Approach::Below),
+        (1.0, Approach::Above),
+        (1.0 - 0.5 * d, Approach::Above),
+        (1.0 + 1.5 * d, Approach::Below),
+    ] {
+        let s = station::solve(&b, t).unwrap();
+        let k = b.rail_knot_sampled(&s, side).unwrap();
+        // the certified derivative on the piece `t` is on (at the knot, `side`'s)
+        let own = if t < 1.0 {
+            Approach::Below
+        } else if t > 1.0 {
+            Approach::Above
+        } else {
+            side
+        };
+        let proved = b.rail_knot(&s, own).unwrap();
+        let other = b
+            .rail_knot(
+                &s,
+                if own == Approach::Below {
+                    Approach::Above
+                } else {
+                    Approach::Below
+                },
+            )
+            .unwrap();
+        for i in 0..4 {
+            let (dx, want) = (k.velocity()[i], proved.velocity()[i]);
+            assert!(
+                (dx - want).abs() <= 1e-6 * (1.0 + want.abs()),
+                "{t} {side:?} {i}: {dx} {want}"
+            );
+            turned = turned.max((other.velocity()[i] - want).abs());
+        }
+        assert_eq!(k.side(), side);
+    }
+    // the feet do turn at the knot, far more than the differences' error
+    assert!(turned > 1e-3, "{turned}");
+    // across the knot the other side's difference
+    let s = station::solve(&b, 1.0).unwrap();
+    let below = b.rail_knot_sampled(&s, Approach::Below).unwrap();
+    let above = b.rail_knot_sampled(&s, Approach::Above).unwrap();
+    assert_eq!(b.rail_knot_across(&below).unwrap(), above);
+}
+
 /// Row PF3856: the sampled rail reads its stations as the pin's sampled trace does, Newton's
 /// feet with no proof. Where the proofs hold they are the proved stations' values, so the
 /// knots' rates and the spans' deviations are those read from proved stations.
@@ -443,7 +500,7 @@ fn a_sampled_rail_reads_the_proved_stations_values() {
     let mut knots = Vec::new();
     for t in ts {
         let s = station::solve(&b, t).unwrap();
-        let k = b.rail_knot_sampled(&s).unwrap();
+        let k = b.rail_knot_sampled(&s, Approach::Above).unwrap();
         let d = super::SAMPLED_STEP * (1.0 + t.abs());
         let (lo, hi) = (proved(t - d, x(&s)), proved(t + d, x(&s)));
         for i in 0..4 {
