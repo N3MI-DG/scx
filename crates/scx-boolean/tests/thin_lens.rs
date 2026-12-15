@@ -1371,6 +1371,88 @@ fn a_weld_clipped_by_its_face_closes_across_the_edge() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// PF4146: a ball whose touch (its lowest point) lies just past a block's top edge, 1e-4 to
+/// 3e-3 beyond it, dipping under the top by `o` under the resolution: the ball still overlaps
+/// the block about the edge (its circle on the top's plane, `sqrt(2 R o)` across, reaches
+/// back over the edge). The pin (22ba5d37ce) builds all twelve as one solid, check-clean, of
+/// the exact union's volume. Welded across the edge as a touch on the top beside the edge is
+/// (PF4075): one solid, Full-clean, the crevice named `Closed` and recorded, the volume within
+/// the record's bound of the exact union's (the block and the ball less the overlap, at most
+/// the cap). Both orders. Built as two solids overlapping, Full `ShellsTouch`, unnamed and
+/// unrecorded before PF4146. Control: a ball whose lens stays short of the edge (apart from
+/// the block across it by under the resolution) stays two solids, unnamed, as in the pin.
+#[test]
+fn a_weld_whose_touch_lies_just_past_the_edge_closes_across_it() {
+    let doc = doc(1e-5);
+    let zone = doc.resolution().zone().mm();
+    let block_v = 20.0 * 20.0 * 10.0;
+    let ball_v = 4.0 / 3.0 * PI * R * R * R;
+    let mut wrong = Vec::new();
+    for o in [1e-6, 5e-6] {
+        for e in [1e-4, 1e-3, 3e-3] {
+            let blk = block(
+                &at([-10.0, -10.0, -10.0]),
+                [20.0, 20.0, 10.0].map(Length::from_mm),
+                &doc,
+            )
+            .unwrap()
+            .body;
+            let b = ball([10.0 + e, 0.0, R - o], doc);
+            let want = block_v + ball_v - cap(R, o);
+            for (order, (x, y)) in [(&blk, &b), (&b, &blk)].into_iter().enumerate() {
+                let tag = format!("o {o} past {e} order {order}");
+                match run_done(x, y, BooleanOp::Union, doc) {
+                    Ok(done) if solids(&done.body) == 1 => {
+                        wrong.extend(weld_closed(&done, want, cap(R, o), zone, &tag));
+                        wrong.extend(full_clean(&done.body, doc, &tag));
+                    }
+                    other => wrong.push(format!("{tag}: {:?}", other.map(|d| solids(&d.body)))),
+                }
+            }
+        }
+    }
+    // Past the lens: the cap stays off the top (its circle short of the edge), the ball apart
+    // from the block across the edge by under the resolution. Not welded (gaps are not,
+    // `WELD_GAPS`): two solids, Full-clean, nothing named or recorded, as the pin builds them.
+    for (o, e) in [(1e-6, 5e-3), (5e-6, 8e-3), (1e-6, 2e-2)] {
+        let blk = block(
+            &at([-10.0, -10.0, -10.0]),
+            [20.0, 20.0, 10.0].map(Length::from_mm),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let b = ball([10.0 + e, 0.0, R - o], doc);
+        for (order, (x, y)) in [(&blk, &b), (&b, &blk)].into_iter().enumerate() {
+            let tag = format!("apart o {o} past {e} order {order}");
+            match run_done(x, y, BooleanOp::Union, doc) {
+                Ok(done)
+                    if solids(&done.body) == 2
+                        && done.report.warnings.is_empty()
+                        && done.body.removed().is_empty() =>
+                {
+                    wrong.extend(full_clean(&done.body, doc, &tag));
+                }
+                other => wrong.push(format!(
+                    "{tag}: {:?}",
+                    other.map(|d| (solids(&d.body), d.report.warnings.len()))
+                )),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A finding for `tag` where `b` fails the full check.
+fn full_clean(b: &Brep, doc: Document, tag: &str) -> Option<String> {
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match scx_check::check(b, &mut cx, scx_check::Scope::Full) {
+        Ok(f) if f.list.is_empty() && f.undecided.is_empty() => None,
+        other => Some(format!("{tag}: full {other:?}")),
+    }
+}
+
 /// PF4075's control: a ball of radius 2 whose touch lies on a small block's convex edge (the
 /// block's face `x = 2 - o` meeting its face `y = 0` through the touch), so the weld is clipped
 /// through its middle. Its seam turned away from the block, nothing of the seam reads; turned

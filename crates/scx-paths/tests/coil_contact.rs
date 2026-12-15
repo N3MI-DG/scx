@@ -134,3 +134,82 @@ fn a_coil_touching_a_post_meets_it() {
     let (m, _, _) = meets(&coil(Vec3::new(1.0, 0.0, 0.0)), 30.0, 1e-3, 20_000);
     assert!(m);
 }
+
+/// The work the turned-post pairs may spend: about twice what they take (40k, 0.86M and
+/// 66k units; on main, before the circles' exact boxes and the kept cell sides, 413k,
+/// 1.1M and 82k).
+const UNITS_Y: u64 = 100_000;
+const UNITS_TILTED: u64 = 1_800_000;
+const UNITS_TILTED_30: u64 = 150_000;
+
+/// The post at `(x, 0, 0)` as SolidCraft hands it over (PF4304's records): radius 10, height
+/// 5, its frame turned about z so its seam stands at 35 degrees, not on x.
+fn turned_post(x: f64) -> Brep {
+    let at = Frame::new(
+        Point3::new(x, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.817_868_193_157_977_4, 0.575_405_612_260_173_8, 0.0),
+    )
+    .unwrap();
+    cylinder(&at, Length::from_mm(10.0), Length::from_mm(5.0), &doc())
+        .unwrap()
+        .body
+}
+
+/// The Join preview's question as SolidCraft asks it: within `gap` (twice a ten-thousandth
+/// of the larger body), aimed [`Aim::near`]; the answer and the work spent, panicking past
+/// `units`.
+fn preview(coil: &Brep, post: &Brep, gap: f64, units: u64) -> (bool, u64) {
+    let mut budget = Budget::new(units);
+    let c = scx_bodyq::contact(coil, post, Aim::near(gap), &mut budget, &Stop::new())
+        .unwrap_or_else(|e| panic!("within {gap}: {e}"));
+    let m = c.meets(gap).unwrap_or_else(|| panic!("undecided {c:?}"));
+    (m, budget.used())
+}
+
+/// PF4304's slowest pairs, with the posts turned as SolidCraft makes them (on the posts
+/// TC1 tested, square to the axes, the boxes of the caps' edges are exact; turned, their
+/// interval form boxed a cap 13.9 about its axis and the coil about y took 413k units):
+/// the coil about y is 0.82 off the post at the origin (its inner wall against the post's
+/// far top corner), the tilted coil 0.28 off it and 3 off the post at 30, the coil about z
+/// 1 off it; the coil about x reaches the post at 30.
+#[test]
+fn coils_round_turned_posts_decide_within_their_work() {
+    let cases = [
+        (
+            Vec3::new(0.0, 1.0, 0.0),
+            0.0,
+            1.156_944_743_842_67e-2,
+            UNITS_Y,
+        ),
+        (
+            Vec3::new(1.0, 2.0, 3.0),
+            0.0,
+            1.358_446_704_095_084_1e-2,
+            UNITS_TILTED,
+        ),
+        (
+            Vec3::new(1.0, 2.0, 3.0),
+            30.0,
+            1.358_446_704_095_084_1e-2,
+            UNITS_TILTED_30,
+        ),
+        (
+            Vec3::new(0.0, 0.0, 1.0),
+            0.0,
+            1.131_804_033_333_682_5e-2,
+            20_000,
+        ),
+    ];
+    for (axis, x, gap, units) in cases {
+        let (m, used) = preview(&coil(axis), &turned_post(x), gap, units);
+        assert!(!m, "{axis:?} post at {x}: {used}");
+    }
+    let (m, _) = preview(
+        &coil(Vec3::new(1.0, 0.0, 0.0)),
+        &turned_post(30.0),
+        7.944_739_005_734_034e-3,
+        20_000,
+    );
+    assert!(m);
+}

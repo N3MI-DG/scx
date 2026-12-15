@@ -123160,6 +123160,155 @@ Check lines: retries: none. slow-downs: none (one leaves read with seams per uns
 closed multi-link chain; under `varies` a closed-form link is traced as the pin does; at a smooth
 joint one section read on the run-on spine where the own spine holds none). sampled: none. pin-shape: none. solidcore bugs:
 `closed-chamfer-varying-wedge-undersized` (old pin).
+## PF4111 as built (12-06, area-sweep-short-1): the sr3 "short" sweeps are the mitre body
+
+**Finding.** No code change. sr3's census reported 1499 bodies "short" (1798 on main 2c8e074d6). Its truth was the union of the section's placements, and that truth predates the PF3469 ruling (Brett 12-13: a sharp sweep corner is mitre-trimmed). The pairs short "in one sweep direction only" are the section on the loop's inside: `R[a, b]` forward is `R[-b, -a]` back, the same body. Inside a convex corner the union fills two squares the mitre leaves out. On the D on legs 1 the bar `[0.15, 0.5]` gives `2 (2 a (b - a) + a^2)` = 0.21. scx builds 3.486759, which is the closed-form inset ring `A(-0.15) - A(-0.5)`, and the pin builds the same.
+
+**Pin and truth.**
+- Truth: an independent mitre truth. Shapely mitre offsets of the path's polygon (arcs at 3000 and 6000 steps, Richardson) give the slice area, integrated over the section's height.
+- Pin: 22ba5d37ce, SolidCraft's `kernel-solidcore` `sweep`, release. It ran on 1840 corner starts, f0 and r0, of every sr3 path, section and bar.
+- scx: main 2c8e074d6 on the full sr3 set, 10039 rows. A row's pin figure is its path's corner start, same section and direction; scx has been start-invariant since PF4039.
+
+| scx on main | rows |
+|---|---|
+| built, equal to the pin | 3586 |
+| built, above the pin (the pin short: docs/12 `sweep-bend-at-corner-cut-short`; arc corners: `arc-corner-box-cut-short`, joint-half) | 2156 |
+| built, the pin errors | 87 |
+| built, the pin not run (the three other rectangles) | 1338 |
+| refused, the pin builds | 1807 |
+| refused, the pin errors | 532 |
+| refused, the pin not run | 533 |
+
+- No built row is below the pin.
+- On every path whose corners are all line-line (D on legs 1 and 6, D slant, V base, slab, triangle tip, L, the four rectangles), every built row matches the mitre truth, except for rows where the truth itself fails:
+  - The slab `[0.45, 1.5]` inset reaches its fillets' radius. scx gives 20.736803, which is the closed form `(10 - 2d)(4 - 2d) - 2 (1 - pi/4)(1.5 - d)^2` at 0.45, minus 7.
+  - Rectangles with an inset past their fillets: scx gives the closed forms. For example, `rect two opp r1` `[-2.5, 2.5]` gives 594.742255.
+  - Triangles whose inset passes the D's arc axis.
+- Above the mitre truth, never below it: 100 D slant and 29 triangle-tip rows, plus 11 Tri3.5 rows on D legs 6 and the V base. Each is a by-sides run past a bend's axis. scx builds the swept union at the corners next to that run, as `cornered` documents, where the pin cuts the mitre. For example, the triangle tip `[-1, 2.5]` gives scx 71.699691 against 71.555323 from the pin.
+- sweep-review-1's short sector 60 under Tri3 and Tri4 is fixed on main: 53.761442 against the pin's 53.761442.
+- The 1807 refusals where the pin builds are PF4361 (sweep-review-4's FIX 2 refusals, kept until PF3469).
+
+**Test:** `scx-make` `tests/sweep.rs` `a_bar_to_one_side_of_the_d_on_legs_is_the_mitred_ring_either_way_round`. It covers the D on legs 1 at `[0.15, 0.5]` and on legs 6 at `[0.15, 0.5]`, `[0.3, 1]` and `[0.45, 1.5]`, inside and outside, both ways. It checks the closed-form rings, no warning and Full clean. No test removed.
+
+- retries: none.
+- slow-downs: none (no code change).
+- sampled: none.
+- solidcore bugs: none new. The pin's short bodies are `sweep-bend-at-corner-cut-short`.
+- pin-shape: none.
+- forgone: none.
+- The census harness (sr3, an uncommitted probe) still carries its union truth. The mitre census tool used here is outside the repository: gen.py, mitre.py and census.py in the builder's notes.
+
+## PF4304 and PF4330 as built (12-15, area-coil-touch-2-1): exact circle boxes and kept cell sides in contact
+
+SolidCraft's coil test past 300 s ran an scx without TC1 (PF4304's first fix). On main every
+logged pair decides in under a second, but the posts SolidCraft makes have their frames turned
+about z (seam at 35 degrees), which TC1's tests, with posts square to the axes, did not cover.
+In a turned frame the interval form of a circle evaluates `cos` and `sin` apart and boxes a cap
+edge of radius 10 at 13.9 about its axis; the band and reach gaps on the caps, read from those
+edge boxes, then never close, and the coil about y took 413k units where the square post takes
+244.
+
+Two changes, both in `scx_bodyq::contact`:
+
+- `arc_box`: a circle piece's box is exact per coordinate (`o + A cos(t - phi)`: the ends'
+  values, plus `o +- A` when the extreme's angle may be in the span, to well past rounding),
+  met with the interval form. Local to contact; moving it into `Circle::point_over` is PF4366.
+- `Sides`: one `Face::cell_sides` per face for the whole search, in place of
+  `Face::side_of_cell` per cell (same answers; the pcurve enclosures are kept). The pin's
+  counterpart is the per-face trim-box precompute in `query::contact`.
+
+The pin's own route (Bezier-hull piece pairs, six alternating closest-point projections) is not
+ported: PF4365 (Q).
+
+**Costs** (instructions:u, release, one pinned core, least of 3, the op alone: a run less its
+load-only run; scx on SolidCraft's records, the pin on the same shapes built natively, as STEP
+import makes its walls NURBS and costs it 3-9x more):
+
+| pair (gap) | main | branch | pin | units main / branch |
+|---|---|---|---|---|
+| coil about z, post at 0 (1.13e-2) | 1.02G | 0.88G | 6.29G | 2,741 / 2,741 |
+| coil about y, post at 0 (1.16e-2) | 17.27G | 2.85G | 2.08G | 413,479 / 40,240 |
+| tilted coil, post at 0 (1.36e-2) | 13.38G | 10.90G | 3.73G | 1,105,985 / 858,627 |
+| tilted coil, post at 30 (1.36e-2) | 1.54G | 1.36G | 0.71G | 82,395 / 66,156 |
+| coil about x, touching post at 30 (7.9e-3) | 0.10G | 0.10G | 0.03G | 73 / 73 |
+
+All answers unchanged (four apart, one touching). The tilted coil about the post at the origin
+is still 2.9x the pin: of what remains, range reads about 36%, Newton witnesses 31%, cell sides
+18%, surface boxes 11%; PF4365 holds the pin route if it is to close further. Square posts, for
+reference: z 0.77G to 0.71G, tilted 5.14G to 4.89G, the rest unchanged.
+
+Tests: `coils_round_turned_posts_decide_within_their_work` (scx-paths `coil_contact`): the five
+pairs with SolidCraft's turned posts and gaps, under unit caps about twice the work now; on main
+the coil about y takes 413k against a cap of 100k. `an_arcs_box_holds_it_and_is_tight_in_a_turned_frame`
+(scx-bodyq contact unit test): in a turned and tipped frame, both senses, whole turns and arcs,
+the box holds 20,001 sampled points and is within 1e-6 of their extremes.
+
+retries: none. slow-downs: none. sampled: none (both changes are certified bounds). pin-shape:
+none. solidcore bugs: none. forgone: PF4365 (the pin's Bezier-hull + six-projection route).
+## quick-port-2 port slice 1 as built (12-15, area-quick-port-2-1): PF4163, PF4294, PF3226, PF4289
+
+### PF4163: a round beside two flats moved alike keeps its radius
+
+Case: a 20 x 20 x 10 block with its four vertical edges filleted r 3, the flats x = 20 and
+y = 20 offset by d (`offset_faces`). The pin keeps every round at r 3 (d -0.5: 3725.243,
+d 1.5: 4545.243). scx offset the round between the two flats to r + d (d -0.5: 3731.14).
+
+The pin's route (`OffsetFacesExecutive::collect`, `reblend`): every blend beside a moved face
+that is not picked itself is taken off and put back at the size the user gave it. scx's
+`blends::found` instead offset a constant-radius round with the faces when both its supports
+moved by the same distance (`Route::Exact` at r + d). Fix (scx-offset `blends.rs`): where
+faces of a body are offset and the rest kept (`Picks::Read`), a constant-radius round that
+was not asked itself is followed (`Route::Reblend`) even when both supports move alike, and
+keeps its radius. A whole-body offset (every face moved) is unchanged: there the round is
+offset with the body, as in the pin's whole-body offset.
+
+Test (scx-offset `arc_between`): `flats_moved_past_a_fillet_keep_it_a_round` changes on
+purpose: its truth was the r + d round; it is now every round at rf (the pin's answer), and
+d -0.5 is added (the pin's probe case). One, four and profile rounds, world and turned frames.
+`offset_blends::a_circular_round_with_both_supports_moved_is_its_exact_offset` changes on
+purpose too: the round not asked keeps radius 2 at d 1 (pin 1201.416), and the case that read
+it collapsed to a sharp edge at d -3 is removed: the pin keeps the round there (481.416), which
+the test now asserts. The round asked with its supports is still offset to r + d.
+
+Cost (instructions:u, op only: the run minus a run that stops before the offset, best of 3,
+release; four r 3, d -0.5):
+
+| offset | main | branch | pin |
+|---|---|---|---|
+| four rounds r 3, two flats -0.5 | 18.6M | 18.6M | 1.70G |
+
+### PF4294: a drop across a periodic NURBS seam
+
+The pin splits a dropped curve where it crosses the periodic seam of a NURBS surface
+(`drop_curve_splitting_seams`, `SeamWrap`, `drop_point_near_seam`, `seam_crossing`). scx's
+`trace_drop` unwraps the periodic coordinate along its march, and the imprint cuts the face's
+seam itself, so the split is not needed. New test (scx-surface `drop_fit`):
+`a_drop_across_a_nurbs_periodic_seam_is_one_piece`: the radius-10 cylinder as a periodic NURBS
+net, a line dropped across its seam, one piece, within approx of the foot. Ledger: the seam
+functions are not-needed; `boundary_start_points` stays partial (no breaks at the surface's
+C0 iso lines); the point tests and `DropPt` map to `trace_drop` and `trim_by_dropped_curves`.
+
+### PF3226: a boss against the inner wall under Sample
+
+The ignored Prove test `a_boss_against_the_inner_wall_is_clean` fails Full at
+`EdgeOffFace AtAllowance` (1.0000000000065e-5). The pin never runs a Full check here (only
+volumes), so this is no pin route. New test (scx-plastic `sc_b30_plastic`):
+`a_boss_against_the_inner_wall_is_clean_under_sample`: the same body is Full clean, a solid,
+under `Proofs::Sample`. The Prove allowance stays with the row, retiered to L (pin-route
+audit: Sample is the pin's sampled gap).
+
+### PF4289: the pin's PiecewiseMerge has no wider class
+
+Read the pin's `piecewise_merge` / `piecewise_merge_related` (boolean merge p3.rs:614, 652,
+called by `SmOffsetExecutive` p1.rs:2718): one `PartialMerge` boolean per surface of the other
+operand, with no same-surface face merge of its own. On the offset path the only same-surface
+merges are the opt-in sheet wall merge (`merge_sheet_side_walls`, walls onto their planes) and
+the blend's sweep unsplit. So scx-offset `unsplit` merges no narrower class than the pin; no
+case added.
+
+- retries: none. slow-downs: none (18.58M before, 18.59M after).
+- sampled: no new site (PF3226's test runs the existing Sample arms).
+- pin-shape: none. solidcore bugs: none.
 ## PF4103 as built (12-06): the tests of five pin merges, run on scx
 
 Tests only, no logic. Each pin merge's own cases are kept as scx tests; each failure is a row,
@@ -123390,3 +123539,61 @@ retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape:
 - retries: none. slow-downs: `meet_read` +0.9% (every joint's length read, as the pin; `// perf:`
   at the site). sampled: no new site (the stretches keep their existing
   `Owed::JointStretchSampled` where found at stations). solidcore bugs: none.
+
+## PF4146 as built (12-06, edge-dip-1): a ball's touch just past a block's edge is welded across it
+
+The row: a ball whose lowest point lies just past a block's top edge (centre 1e-4 to 3e-3 beyond it) and dips
+under the top by `o` under the resolution (1e-6, 5e-6). Its lens still reaches back over the edge, so the ball
+overlaps the block there. Main built the union as two overlapping solids, Full `ShellsTouch` at the edge, with no
+warning and no record, in both orders.
+
+The pin (22ba5d37ce, `make_box` + `make_sphere` + `boolean` Union, this grid) builds all 12 as one solid, check
+clean, of the exact union's volume (off -7.3e-12 to -1.1e-13 for o 1e-6, -1.9e-10 to -6.7e-11 for o 5e-6). So
+this is a parity row, not beyond-pin (the pin-audit note that the pin refuses 9/12 does not hold on this grid
+and pin). With the touch on the edge itself (e = 0) the pin refuses `LoopLeftOpen` and main builds; with it a
+little inside the top the pin gives two solids check-bad, `Status(1001)` or loses the ball, and main welds
+(PF4075). Neither is changed here.
+
+What changed (scx-boolean):
+
+- **The touch past the edge is read from the closed forms** (`weld::clipped_ball_touch`). The plane-ball pair
+  answers empty, because the face's extent clips the touch out. Where the ball's deepest point into the plane's
+  material overlaps it past rounding and under the resolution, and its lens (`sqrt(depth (2 R - depth))` about
+  the touch) reaches one straight convex edge to a plane's face (`edge_beside`), that point is the touch.
+  `weld` then makes the PF4075 weld about it, across the edge (`Beside`), exactly as for a touch on the face.
+  Every other empty answer is as before. Decided up front from closed forms, no retry, nothing sampled.
+- **A weld's open end on an edge stands `near` off** (`faceface`, `edge_end`'s `stand`). The weld's curve
+  stands `near` (gap sqrt 2 plus rounding) off each face by construction, as a mouth's line does. With the
+  touch past the edge, the top's arc ends 0.0105 along the edge, where the ball stands 1.0001e-5 off the edge:
+  just past the reach alone, so the end was refused `LooseSection`. Inside the top (PF4075) the same end stood
+  9.997e-6 off, under it by luck of the grid.
+
+Grid (union, block [-10,10]^2 x [-10,0], ball R 5 at (10 + e, 0, 5 - o), both orders):
+
+| o | e past edge | main | branch | pin |
+|---|---|---|---|---|
+| 1e-6 | 1e-4, 1e-3, 3e-3 | 2 solids, Full ShellsTouch, no warning/record | 1 solid, Full clean, 3 Closed warnings, 1 record, volume within bound | 1 solid, check clean |
+| 5e-6 | 1e-4, 1e-3, 3e-3 | same | same | same |
+| 1e-6 / 5e-6 / 1e-6 | 5e-3 / 8e-3 / 2e-2 (lens short of the edge) | 2 solids, Full clean, nothing named | unchanged | 2 solids, check clean |
+
+weld-clip-review-1's probe (360 lines: brief, osweep, esweep, seam, corner, far, dihedral, hole, onedge), main vs
+branch: exactly the 12 PF4146 lines change, all to one Full-clean solid; 348 unchanged.
+
+Cost (instructions:u, op only, best of 3, one pinned core, release build):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| e 1e-3 o 5e-6, ab / ba | 4.24M / 3.23M | 112.5M / 112.7M | 2548M |
+| e 3e-3 o 1e-6, ab / ba | 4.24M / 3.24M | 48.9M / 49.1M | 289M |
+
+Main's figure is the wrong two-solid answer. The branch is 0.04x and 0.17x the pin. For comparison the PF4075 weld
+inside the top (e 3e-3 inside, o 5e-6) costs 21.8M on the branch; the past-edge weld's extra is mostly the
+pcurve/arc interval certification of the longer arcs (perf record), not the new reading. Other plane-ball union
+pairs answered empty pay a few closed-form lengths; an edge walk only where the ball overlaps the plane under
+the resolution.
+
+Tests: `thin_lens::a_weld_whose_touch_lies_just_past_the_edge_closes_across_it` (12 cases + 6 control
+cases). No pin test (no pin PR; the pin builds it in its general route). sampled: none. solidcore bugs: none
+new (the e = 0 `LoopLeftOpen` and the inside-edge failures are the pin's, already scx-better). pin-shape: none.
+Ledger: no keys (scx's own weld route kept; the pin answers through its general intersector, no separate
+function to port).

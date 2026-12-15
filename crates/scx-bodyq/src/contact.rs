@@ -64,7 +64,7 @@ use core::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, FaceNode, Region, UvSide};
-use scx_curve::Curve;
+use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -346,6 +346,7 @@ pub(crate) fn faces_within(
         }
     }
     let mut out = Vec::new();
+    let (mut sides_a, mut sides_b) = (Sides::default(), Sides::default());
     while let Some((pa, pb)) = todo.pop() {
         stop.check()?;
         budget.charge(1)?;
@@ -362,8 +363,12 @@ pub(crate) fn faces_within(
             }
             _ => continue,
         };
-        let (part, body) = if split_a { (&pa, a) } else { (&pb, b) };
-        for kid in split(part, Some(body), budget)?.unwrap_or_default() {
+        let (part, body, sides) = if split_a {
+            (&pa, a, &mut sides_a)
+        } else {
+            (&pb, b, &mut sides_b)
+        };
+        for kid in split(part, Some(body), budget, sides)?.unwrap_or_default() {
             todo.push(if split_a { (kid, pb) } else { (pa, kid) });
         }
     }
@@ -570,6 +575,7 @@ impl Ord for Pair<'_> {
 /// face with no box, or a cell for each listed face.
 fn tops<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Result<Vec<Part<'a>>, BodyqError> {
     let mut out = Vec::new();
+    let mut sides = Sides::default();
     if let Some(list) = list {
         let mut ids = list.to_vec();
         ids.sort_unstable();
@@ -580,7 +586,7 @@ fn tops<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Result<Vec<Part<'a>>, Bo
                 .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
                     entity: Entity::Face(id),
                 }))?;
-            if let Some(c) = face_cell(face, face.bounding_box())? {
+            if let Some(c) = face_cell(face, face.bounding_box(), &mut sides)? {
                 out.push(Part::Cell(c));
             }
         }
@@ -598,7 +604,7 @@ fn tops<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Result<Vec<Part<'a>>, Bo
     }
     for &id in tree.unboxed() {
         if let Some(face) = body.face(id)
-            && let Some(c) = face_cell(face, None)?
+            && let Some(c) = face_cell(face, None, &mut sides)?
         {
             out.push(Part::Cell(c));
         }
@@ -634,10 +640,17 @@ fn rims<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Vec<Part<'a>> {
         .collect()
 }
 
-/// The piece of `of` over `span`, its box enclosed by the curve's interval form; `None`
-/// when it is not finite, or for a probe with no span.
+/// The piece of `of` over `span`, its box enclosed by the curve's interval form (a
+/// circle's by [`arc_box`] too, the narrower of the two); `None` when it is not finite, or
+/// for a probe with no span.
 fn piece<'a>(of: Of<'a>, span: Option<(&'a Curve, f64, f64)>) -> Option<Piece<'a>> {
     let p = match (span, of) {
+        (Some((c @ Curve::Circle(k), t0, t1)), _) => {
+            let p = c.point_over(Ivl::new(t0, t1));
+            let a = arc_box(k, t0, t1);
+            let meet = |x: Ivl, y: Ivl| Ivl::new(x.lo.max(y.lo), x.hi.min(y.hi));
+            Point3::new(meet(p.x, a.x), meet(p.y, a.y), meet(p.z, a.z))
+        }
         (Some((c, t0, t1)), _) => c.point_over(Ivl::new(t0, t1)),
         (None, Of::Edge(edge)) => {
             let q = edge.start().point();
@@ -652,28 +665,90 @@ fn piece<'a>(of: Of<'a>, span: Option<(&'a Curve, f64, f64)>) -> Option<Piece<'a
     Some(Piece { of, span, bx })
 }
 
+/// A certified box of circle `k` over angles `t0..t1`, each coordinate exact to rounding.
+/// A coordinate is `o + a cos t + b sin t = o + A cos(t - phi)` with `A = hypot(a, b)`: over
+/// the range it reaches its ends' values, and `o + A` (`o - A`) only where `phi` (`phi +
+/// pi`) falls in it, give or take a turn. The interval form of the circle evaluates `cos`
+/// and `sin` apart, so in a frame turned off the coordinate axes its box is up to `sqrt 2`
+/// times too wide (row PF4304: a post's cap edge, radius 10, boxed to 13.9 about its
+/// axis, which kept a coil's band from closing on it). An extreme is taken whenever its
+/// angle may be in the range, to well past rounding, so the box only ever widens.
+fn arc_box(k: &Circle, t0: f64, t1: f64) -> Point3<Ivl> {
+    let f = k.frame();
+    let r = Ivl::from(k.radius().mm());
+    let s = k.sense().sign();
+    let ends = [Ivl::from(t0), Ivl::from(t1)].map(|t| k.point_over(t));
+    let (x, y, o) = (f.x().as_vec(), f.y().as_vec(), f.origin());
+    let coord = |xi: f64, yi: f64, oi: f64, e0: Ivl, e1: Ivl| {
+        let (a, b) = (r * Ivl::from(xi), r * Ivl::from(s * yi));
+        let amp = (a * a + b * b).sqrt();
+        let phi = scx_num::fmath::atan2(s * yi, xi);
+        // whether `at + 2 k pi` may lie in `t0..t1` for some whole `k`
+        let slack = 1e-9 * (1.0 + t0.abs().max(t1.abs()));
+        let hits = |at: f64| {
+            let k = ((t0 - slack - at) / core::f64::consts::TAU).ceil();
+            at + k * core::f64::consts::TAU <= t1 + slack
+        };
+        let mut v = e0.hull(e1);
+        if hits(phi) {
+            v = v.hull(Ivl::from(oi) + amp);
+        }
+        if hits(phi + core::f64::consts::PI) {
+            v = v.hull(Ivl::from(oi) - amp);
+        }
+        v
+    };
+    Point3::new(
+        coord(x.x, y.x, o.x, ends[0].x, ends[1].x),
+        coord(x.y, y.y, o.y, ends[0].y, ends[1].y),
+        coord(x.z, y.z, o.z, ends[0].z, ends[1].z),
+    )
+}
+
 /// The cell of `face`'s whole uv box, its box cut to `hint` (the face's own box); `None`
 /// when the face's boundary proves the box holds none of it.
-fn face_cell(face: Face<'_>, hint: Option<Extent3d>) -> Result<Option<Cell<'_>>, BodyqError> {
+fn face_cell<'a>(
+    face: Face<'a>,
+    hint: Option<Extent3d>,
+    sides: &mut Sides<'a>,
+) -> Result<Option<Cell<'a>>, BodyqError> {
     let uv = face
         .uv_box()
         .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
-    Ok(cell(face, uv, None, hint)?.flatten())
+    Ok(cell(face, uv, None, hint, sides)?.flatten())
+}
+
+/// Each face's [`Face::cell_sides`], kept for the whole search: a quadtree's cells near one
+/// point halve the same trim pieces down the same ranges, so the pcurves' enclosures one
+/// cell works out serve the next (scx's counterpart of the pin's trim boxes, made once a
+/// face, `query::contact::trim_boxes`). The answers are [`Face::side_of_cell`]'s, bit for bit.
+#[derive(Default)]
+struct Sides<'a>(std::collections::BTreeMap<FaceId, scx_brep::CellSides<'a>>);
+
+impl<'a> Sides<'a> {
+    /// [`Face::side_of_cell`] of `uv`.
+    fn of(&mut self, face: Face<'a>, uv: Extent2d) -> Option<UvSide> {
+        self.0
+            .entry(face.id())
+            .or_insert_with(|| face.cell_sides())
+            .side_of(uv)
+    }
 }
 
 /// The cell of `face` over `uv` (`parent` its parent cell's side): `Ok(None)` when its
 /// face proves it empty or its box misses `hint`, wrapped so a caller tells "empty" from
 /// "made". Surfaces with no box over a bounded uv box are a defect.
 #[allow(clippy::option_option)]
-fn cell(
-    face: Face<'_>,
+fn cell<'a>(
+    face: Face<'a>,
     uv: Extent2d,
     parent: Option<UvSide>,
     hint: Option<Extent3d>,
-) -> Result<Option<Option<Cell<'_>>>, BodyqError> {
+    sides: &mut Sides<'a>,
+) -> Result<Option<Option<Cell<'a>>>, BodyqError> {
     let side = match parent {
         Some(UvSide::Inside) => UvSide::Inside,
-        _ => face.side_of_cell(uv).unwrap_or(UvSide::Near),
+        _ => sides.of(face, uv).unwrap_or(UvSide::Near),
     };
     if side == UvSide::Outside {
         return Ok(Some(None));
@@ -694,7 +769,11 @@ fn cell(
 
 /// The quarters of `c` (halves when one direction cannot be cut in floating point), each
 /// made with [`cell`]; `None` when neither direction can be cut.
-fn quarters<'a>(c: &Cell<'a>, budget: &mut Budget) -> Result<Option<Vec<Cell<'a>>>, BodyqError> {
+fn quarters<'a>(
+    c: &Cell<'a>,
+    budget: &mut Budget,
+    sides: &mut Sides<'a>,
+) -> Result<Option<Vec<Cell<'a>>>, BodyqError> {
     let (lo, hi, mid) = (c.uv.min(), c.uv.max(), c.uv.mid());
     let can = |l: f64, m: f64, h: f64| l < m && m < h;
     let us: &[(f64, f64)] = if can(lo.x, mid.x, hi.x) {
@@ -717,7 +796,7 @@ fn quarters<'a>(c: &Cell<'a>, budget: &mut Budget) -> Result<Option<Vec<Cell<'a>
             let Some(uv) = Extent2d::from_bounds(u0, v0, u1, v1) else {
                 continue;
             };
-            if let Some(Some(q)) = cell(c.face, uv, Some(c.side), None)? {
+            if let Some(Some(q)) = cell(c.face, uv, Some(c.side), None, sides)? {
                 out.push(q);
             }
         }
@@ -1501,6 +1580,8 @@ fn search<'a>(
     };
     // the least lower bound of a pair that cannot be cut finer
     let mut stuck = f64::INFINITY;
+    // each body's cells' sides, kept for the search
+    let (mut sides_a, mut sides_b) = (Sides::default(), Sides::default());
     let reached = |heap: &BinaryHeap<Pair<'a>>, best: &Best, stuck: f64| {
         let floor = heap
             .peek()
@@ -1560,12 +1641,12 @@ fn search<'a>(
                 [false, true]
             };
             for split_a in order {
-                let (part, body) = if split_a {
-                    (&top.a, a)
+                let (part, body, sides) = if split_a {
+                    (&top.a, a, &mut sides_a)
                 } else {
-                    (&top.b, Some(b))
+                    (&top.b, Some(b), &mut sides_b)
                 };
-                let Some(kids) = split(part, body, budget)? else {
+                let Some(kids) = split(part, body, budget, sides)? else {
                     continue;
                 };
                 for k in kids {
@@ -1595,6 +1676,7 @@ fn split<'a>(
     part: &Part<'a>,
     body: Option<&'a Brep>,
     budget: &mut Budget,
+    sides: &mut Sides<'a>,
 ) -> Result<Option<Vec<Part<'a>>>, BodyqError> {
     match part {
         Part::Node(n) => {
@@ -1609,14 +1691,16 @@ fn split<'a>(
             for &(id, bx) in n.faces() {
                 budget.charge(1)?;
                 if let Some(face) = body.face(id)
-                    && let Some(c) = face_cell(face, Some(bx))?
+                    && let Some(c) = face_cell(face, Some(bx), sides)?
                 {
                     out.push(Part::Cell(c));
                 }
             }
             Ok(Some(out))
         }
-        Part::Cell(c) => Ok(quarters(c, budget)?.map(|q| q.into_iter().map(Part::Cell).collect())),
+        Part::Cell(c) => {
+            Ok(quarters(c, budget, sides)?.map(|q| q.into_iter().map(Part::Cell).collect()))
+        }
         Part::Piece(e) => {
             let Some((c, t0, t1)) = e.span else {
                 return Ok(None);
@@ -2105,4 +2189,61 @@ fn hull_reach(s: &NurbsSurface<3>, uv: Extent2d, n: Vec3) -> Option<f64> {
         .map_while(|k| hulls.get(k))
         .map(|h| h.range_along(n).hi)
         .reduce(f64::max)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    //! [`arc_box`] against points of the arc (row PF4304).
+
+    use super::arc_box;
+    use scx_curve::Circle;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    /// A circle of radius 10 in a frame turned 35 degrees about z and tipped, run either
+    /// way: over whole turns and over arcs, its box holds every sampled point, and its
+    /// sides come within rounding of the sampled extremes (the interval form's are up to
+    /// `sqrt 2` times too wide here).
+    #[test]
+    fn an_arcs_box_holds_it_and_is_tight_in_a_turned_frame() {
+        let frame = Frame::new(
+            Point3::new(3.0, -2.0, 1.0),
+            Vec3::new(0.1, -0.2, 1.0),
+            Vec3::new(0.817_868_193_157_977_4, 0.575_405_612_260_173_8, 0.0),
+        )
+        .unwrap();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let k = Circle::new(frame, Length::from_mm(10.0), sense).unwrap();
+            for (t0, t1) in [
+                (0.0, core::f64::consts::TAU),
+                (0.3, 1.9),
+                (-2.0, 0.4),
+                (5.0, 8.0),
+            ] {
+                let b = arc_box(&k, t0, t1);
+                let n = 20_000;
+                let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+                for i in 0..=n {
+                    let p = k.point(t0 + (t1 - t0) * f64::from(i) / f64::from(n));
+                    for (j, (x, c)) in [p.x, p.y, p.z].into_iter().zip([b.x, b.y, b.z]).enumerate()
+                    {
+                        assert!(
+                            c.lo <= x && x <= c.hi,
+                            "{t0}..{t1} axis {j}: {x} outside {c:?}"
+                        );
+                        lo[j] = lo[j].min(x);
+                        hi[j] = hi[j].max(x);
+                    }
+                }
+                for (j, c) in [b.x, b.y, b.z].into_iter().enumerate() {
+                    assert!(
+                        lo[j] - c.lo < 1e-6 && c.hi - hi[j] < 1e-6,
+                        "{t0}..{t1} axis {j}: {c:?}"
+                    );
+                }
+            }
+        }
+    }
 }
