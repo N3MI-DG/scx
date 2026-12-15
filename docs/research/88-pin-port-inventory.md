@@ -124931,3 +124931,36 @@ closed-form bound per circle tangent section or sphere/torus lying circle in the
 per tied four-fin circle edge left undecided by sections and sides. The pin's cut takes 0.5-1.6 s per case; scx's
 six cuts with their Full checks 0.09 s together (test profile). sampled: none. solidcore bugs: none (the pin's
 near-pole findings are its check's). pin-shape: none. Ledger: no keys (no pin function ported; scx-side readings).
+## PF3941 as built (12-15, dome-seam-1): a section within the window of a cell side all along it
+
+- **Case.** dome-tack-1's sweep: the unit NURBS ball mapped by the axes (3, 0, 0), (0, 2, 0), (0, 0, 1.5) about
+  (1, 2, 3) (diag; mirror flips the first axis) against a block whose face is the plane `y = 2 +- 2e-7`, parallel to
+  the seam's plane. Union, cut and common each ran past 180 s on main. The pin builds all six valid in 0.3 s each.
+- **Cause** (`zeros::Cell::crossings`). The section runs about 3.5e-7 (in the cell's unit square) beside the seam, and
+  beside the knot line `u = 0.5` opposite it, all along them. A grid line's root that lies within the window of a
+  segment's end (a quarter of the coincidence, at most an eighth of the segment) was taken at that end, the corner
+  on the seam. The arc from it then missed half the bar at that end, read over `s` (column bound 77 mm) or over `t`
+  (9.8e-6 mm), so `square_arcs` refused the square. `Trace::close` split it and assembled the whole graph again.
+  The split moved the failure one square along the seam, so the trace split one square per assembly with no end
+  (2500 assemblies of about 7700 squares in 90 s).
+- **Fix.** Where the field at that end is signed past four times its rounding, the one root in the window is taken
+  where it lies, as PF2290 already did at a corner of the traced extent. The end's sign is sure, so no segment of
+  this line or of the line across it has a root at the end, and the root lies inside the segment. Every segment is
+  read once for both squares that share it, so the squares agree on the crossing. No new constant, no new refusal.
+- **Results** (sweep of 5 maps x 14 cases x 3 ops, main -> branch; every volume built is exact). Hang -> built:
+  diag and mirror `y = +-1e-7` (planes 37, 38), checking `TrimShape` `Sharp`; diag and mirror 49 (normal tilted
+  -1e-7 about the poles), clean. Refused -> clean: tack+ and tack- 43 and 49, tack- 45, shear 45 and 49. Refused ->
+  built with `Sharp`: the seam-parallel planes at 1e-9 and 1e-7 (35-38) on tack+, tack- and shear, and 43 on diag,
+  mirror and shear; diag and mirror 35 check `CurveShape` `InnerPoles` instead. What is left is not this cause: those
+  sections pass within 1e-7 of the ball's poles, and the pcurve turns half a period in `u` beside the pole (PF3940
+  slice 2). Plane 45 on tack+, diag and mirror refuses "the pcurve writer refused a traced loop" (refused or hung on
+  main). Planes 32 (PF3943) and the cylinders (PF3942) are unchanged. Two shear cases took over 200 s under load:
+  the boolean takes 0.37 s, the Full check of the `Sharp` result 105 s.
+- **Cost.** diag `y = 2 + 2e-7` union: main > 120 s (no answer), branch boolean 0.45 s, pin 0.38 s for the whole
+  run (boolean, volume, check). tack+ plane 37 union: main refuses in 2.2 s, branch builds in 0.8 s, pin 0.27 s.
+  The new test (four ops of two planes and the PF3450 pair) runs in 5.7 s.
+
+- retries: none. slow-downs: none (fewer assemblies; the added test is one comparison per window root). sampled: none.
+  pin-shape: none. solidcore bugs: none.
+- Other checks: scx-ssi tests pass; scx-boolean tests pass; clippy `--all-targets -D warnings`; `cargo fmt --check`;
+  `cargo xtask lint`.

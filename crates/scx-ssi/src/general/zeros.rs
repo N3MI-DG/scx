@@ -2297,11 +2297,19 @@ impl<R: Rules> Cell<'_, R> {
             // line, and the crossing of the side through it is a second end there: taken
             // at the corner, an arc clipping the corner would have both its ends at one
             // point and no length (PF2290, the PF2280 corner clip over a net face). The
-            // one root in the window is then taken where it lies.
+            // one root in the window is then taken where it lies. So it is where the field
+            // at that end is signed past four times its rounding (PF3941): the end's sign is
+            // then sure, no segment of this line or of the line across it has a root at the
+            // end, and the root lies inside the segment. Taken at the end, a curve within
+            // the window of a cell's side all along it (a plane 1e-7 beside a dome's seam)
+            // had its crossings moved onto the side, so far from the curve that its arcs'
+            // ends missed half the bar, and each assembly split one more square along the
+            // side, without end.
             let k = usize::from(!at_start);
             let x = match near.get(k) {
                 Some(&(1, x))
-                    if self.rim_corner(horizontal, line, if at_start { a } else { b }) =>
+                    if small > 4.0 * err
+                        || self.rim_corner(horizontal, line, if at_start { a } else { b }) =>
                 {
                     x
                 }

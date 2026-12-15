@@ -32,6 +32,7 @@ mod cusp_fold;
 mod cylinder_ball_meshes;
 mod dipped_ball;
 mod dome_seam_graze;
+mod dome_seam_parallel;
 mod drum;
 mod far_balls_mass;
 mod far_cylinders;
