@@ -364,15 +364,11 @@ impl<'s> Pair<'s> {
 }
 
 impl Pair<'_> {
-    /// The mode the sides' meetings are asked under ([`rims`]): [`Proofs::Sample`] where the
-    /// pair is asked under the sampled arm of `DecisionSite::MarchCert` (which only
-    /// [`Proofs::Sample`] runs), else [`Proofs::Prove`].
+    /// The mode the sides' meetings are asked under ([`rims`]): the one the pair's march is
+    /// asked under ([`Rule::proofs`]), [`Proofs::Prove`] for a pair asked outside the fork of
+    /// `DecisionSite::MarchCert`.
     const fn proofs(&self) -> Proofs {
-        if self.rule.samples() {
-            Proofs::Sample
-        } else {
-            Proofs::Prove
-        }
+        self.rule.proofs()
     }
 
     /// The sides' search ([`rims`]); `None` where it gives nothing or left a side undecided.

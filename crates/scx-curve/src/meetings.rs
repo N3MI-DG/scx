@@ -27,13 +27,12 @@
 //! fits of one curve) is given as one point.
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{DecisionSite, Licence, Owed, Proofs};
+use scx_num::cert::{DecisionSite, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::Approach;
 
 use crate::places::{LEAF, MAX_PAIRS, Pieces, joined, near};
 use crate::proximity::foot_on;
-use crate::sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
 use crate::{Curve, CurveError, Degenerate, Part};
 
 /// The points of a stretch between two breaks that are dropped on the other curve.
@@ -104,6 +103,10 @@ pub struct Meetings {
     /// not proved and owe [`Owed::LongOverlapSampled`].
     pub owed: Option<Owed>,
 }
+
+/// What [`Search::gives_up`] answers: whether the search is sure to give up, and what
+/// [`Curve::proved_along`] said of each overlap it was asked of, by index.
+type GivesUp = (bool, Vec<Option<bool>>);
 
 /// A curve over its range.
 struct Ranged<'a> {
@@ -338,11 +341,7 @@ impl Search<'_, '_> {
     ///
     /// The pin's `global_coincidence_checker`, which its curve intersector runs where its
     /// search has not settled, samples the gap; this proves it.
-    fn gives_up(
-        &mut self,
-        found: &[[Pair; 2]],
-        pad: f64,
-    ) -> Result<(bool, Vec<Option<bool>>), CurveError> {
+    fn gives_up(&mut self, found: &[[Pair; 2]], pad: f64) -> Result<GivesUp, CurveError> {
         let reach = self.reach;
         let mut said = vec![None; found.len()];
         if pad.is_nan() || pad > reach {
@@ -379,54 +378,6 @@ impl Search<'_, '_> {
             .iter()
             .all(|e| a.over.contains_value(e.t[0], 0.0) && b.over.contains_value(e.t[1], 0.0));
         long && inside
-    }
-
-    /// The sampled arm of [`DecisionSite::LongOverlapSampled`] beside [`Search::gives_up`]:
-    /// whether one of the overlaps `found` is long and inside both ranges as there, and the
-    /// other curve's points over it, at the pin's samples, lie within the reach of this
-    /// curve's stretch. The pin's `global_coincidence_checker` (its curve intersector runs it
-    /// where its search has not settled) drops the four ends, then reads the gap between the
-    /// first and last drop by `curve_max_distance_between` at the larger degree plus 3
-    /// samples, `max_needed` the tolerance ([`sampled_curve_curve_gap`]); the overlap's ends
-    /// here are its drops. Nothing is proved: no answer of [`Curve::proved_along`] is given.
-    fn gives_up_sampled(
-        &mut self,
-        licence: &Licence<'_>,
-        found: &[[Pair; 2]],
-        pad: f64,
-    ) -> Result<bool, CurveError> {
-        let reach = self.reach;
-        if pad.is_nan() || pad > reach {
-            return Ok(false);
-        }
-        let a = self.c[0].curve;
-        let b = self.c[1].curve;
-        let samples = CurveGapSamples::coincidence(a, b);
-        for [x, y] in found {
-            if !self.dooms(*x, *y) {
-                continue;
-            }
-            let (Some(this), Some(that)) = (
-                Extent1d::new(x.t[0].min(y.t[0]), x.t[0].max(y.t[0])),
-                Extent1d::new(x.t[1].min(y.t[1]), x.t[1].max(y.t[1])),
-            ) else {
-                continue;
-            };
-            // the pin's `this` is this curve; it samples `other` over the drops' range
-            let gap = sampled_curve_curve_gap(
-                licence,
-                (b, &that),
-                (a, &this),
-                samples,
-                Some(reach),
-                self.budget,
-                self.stop,
-            )?;
-            if gap.is_some_and(|g| g.mm() <= reach) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     /// Whether two pairs are one point of each curve, the stretch between them within the
@@ -634,10 +585,7 @@ impl Curve {
                 &mut search,
                 (&found, pad),
                 |s, (found, pad)| s.gives_up(found, pad),
-                |s, licence, (found, pad)| {
-                    let doomed = s.gives_up_sampled(licence, found, pad)?;
-                    Ok(licence.unproved((doomed, Vec::new())))
-                },
+                |s, licence, (found, pad)| sampled::gives_up(s, licence, found, pad),
             )?;
             let mut mark = None;
             let doomed;
@@ -732,6 +680,65 @@ impl Curve {
             proved: sure,
             owed,
         })
+    }
+}
+
+/// The sampled arm of `DecisionSite::LongOverlapSampled` (row PF4388).
+mod sampled {
+    use scx_num::cert::{Licence, Unproved};
+    use scx_num::extent1d::Extent1d;
+
+    use super::{GivesUp, Pair, Search};
+    use crate::CurveError;
+    use crate::sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
+
+    /// The sampled arm of `DecisionSite::LongOverlapSampled` beside [`Search::gives_up`]:
+    /// whether one of the overlaps `found` is long and inside both ranges as there, and the
+    /// other curve's points over it, at the pin's samples, lie within the reach of this
+    /// curve's stretch. The pin's `global_coincidence_checker` (its curve intersector runs it
+    /// where its search has not settled) drops the four ends, then reads the gap between the
+    /// first and last drop by `curve_max_distance_between` at the larger degree plus 3
+    /// samples, `max_needed` the tolerance ([`sampled_curve_curve_gap`]); the overlap's ends
+    /// here are its drops. Nothing is proved: no answer of [`Curve::proved_along`] is given.
+    pub(super) fn gives_up(
+        search: &mut Search<'_, '_>,
+        licence: &Licence<'_>,
+        found: &[[Pair; 2]],
+        pad: f64,
+    ) -> Result<Unproved<GivesUp>, CurveError> {
+        let reach = search.reach;
+        let no = |licence: &Licence<'_>| licence.unproved((false, Vec::new()));
+        if pad.is_nan() || pad > reach {
+            return Ok(no(licence));
+        }
+        let a = search.c[0].curve;
+        let b = search.c[1].curve;
+        let samples = CurveGapSamples::coincidence(a, b);
+        for [x, y] in found {
+            if !search.dooms(*x, *y) {
+                continue;
+            }
+            let (Some(this), Some(that)) = (
+                Extent1d::new(x.t[0].min(y.t[0]), x.t[0].max(y.t[0])),
+                Extent1d::new(x.t[1].min(y.t[1]), x.t[1].max(y.t[1])),
+            ) else {
+                continue;
+            };
+            // the pin's `this` is this curve; it samples `other` over the drops' range
+            let gap = sampled_curve_curve_gap(
+                licence,
+                (b, &that),
+                (a, &this),
+                samples,
+                Some(reach),
+                search.budget,
+                search.stop,
+            )?;
+            if gap.is_some_and(|g| g.mm() <= reach) {
+                return Ok(licence.unproved((true, Vec::new())));
+            }
+        }
+        Ok(no(licence))
     }
 }
 
