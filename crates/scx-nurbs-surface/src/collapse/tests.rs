@@ -573,7 +573,7 @@ fn quartic_patch() -> NurbsSurface<3> {
 fn a_pole_of_order_four_takes_the_pins_mean_normal() {
     let s = quartic_patch();
     let u: f64 = 0.01;
-    let c = [-1.0, 0.0, 4.0 * u.powi(3)];
+    let c = [-1.0, 0.0, 4.0 * u * u * u];
     let want = c.map(|x| x / len(c));
     for v in [0.0, 0.4, 1.0] {
         assert!(matches!(

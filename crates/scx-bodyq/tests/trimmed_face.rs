@@ -192,7 +192,7 @@ fn a_pole_normal_is_the_limit_or_the_pins_mean_marked_sampled() {
         let x = pole_face_sample(4, v);
         let n = x.normal.unwrap();
         let u: f64 = 0.01;
-        let c = scx_num::vector3d::Vec3::new(-1.0, 0.0, 4.0 * u.powi(3));
+        let c = scx_num::vector3d::Vec3::new(-1.0, 0.0, 4.0 * u * u * u);
         let want = c / c.length();
         assert!(
             (n.x - want.x).abs() + n.y.abs() + (n.z - want.z).abs() < 1e-15,
