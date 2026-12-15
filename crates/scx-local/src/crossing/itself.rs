@@ -345,6 +345,8 @@ fn resolve_face(
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
         open: BTreeSet::new(),
+        inverts: false,
+        cut: BTreeSet::new(),
     };
     let corners = work.work_box(&BTreeSet::new())?;
     let tol = work.tol;

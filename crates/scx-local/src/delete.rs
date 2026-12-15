@@ -576,6 +576,8 @@ fn closed_facing(
         node_runs: Vec::new(),
         held: Held::WORLD,
         open: BTreeSet::new(),
+        inverts: false,
+        cut: BTreeSet::new(),
     };
     // What `apply` refuses is returned as it is; the fallbacks below are for the plan, and for
     // the loops it leaves to be checked once built.
