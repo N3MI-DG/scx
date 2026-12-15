@@ -22,6 +22,7 @@ use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_surface::Surface;
 
 use super::rim_curves::{branch_reach, crossing_reach};
+use super::traced::{End, Ends, Node};
 use crate::analytic::Contact;
 use crate::error::SsiError;
 
@@ -1425,6 +1426,59 @@ fn deviation_except(
             owed: Owed::TracedSpan,
         }
     })
+}
+
+/// Whether an end of a branch with ends `ends` is one of `nodes` where the surfaces touch
+/// (their normals parallel, [`SAMPLED_PARALLEL`], as the samples read it): the end a refit
+/// cannot place, the crossing solve there being a double root. Sampled, as the samples' own
+/// reading is; `false` where a normal is undefined.
+#[must_use]
+pub fn ends_at_touch(ends: &Ends, nodes: &[Node], surfaces: [&Surface; 2]) -> bool {
+    let Ends::Open { start, end } = *ends else {
+        return false;
+    };
+    [start, end].iter().any(|e| match *e {
+        End::Node(k) => nodes
+            .get(k)
+            .is_some_and(|n| touches(n.uv, surfaces) == Some(true)),
+        End::Rim(_) => false,
+    })
+}
+
+/// `pcurves` held to the bounded directions of their `surfaces`' domains: each NURBS
+/// pcurve's control points clamped into the range (a periodic or unbounded direction is
+/// left as it is). The pin clamps every point its march places to the surfaces' uv domains
+/// (`SurfaceIntersector`'s `uv_domains[i].clamp_point`, in its march and its
+/// `refine_point`); under the march's sampled arm a refit's solved span ends
+/// ([`refit_keeping`]) and a branch kept as traced ([`ends_at_touch`]) may stand past a rim
+/// by the solve's rounding. The curve stays within the convex hull of its control
+/// points, so it lies inside the domain; it moves by no more than the largest clamp.
+#[must_use]
+pub fn within_domains(pcurves: &[Curve2; 2], surfaces: [&Surface; 2]) -> [Curve2; 2] {
+    let into = |d: &ParamDomain, x: f64| match *d {
+        ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
+        ParamDomain::AtLeast { from, .. } => x.max(from),
+        ParamDomain::AtMost { to, .. } => x.min(to),
+        _ => x,
+    };
+    let mut out = pcurves.clone();
+    for (p, s) in out.iter_mut().zip(surfaces) {
+        let Curve2::Nurbs(n) = p else { continue };
+        let dom = s.domain();
+        let points: Vec<[f64; 2]> = n
+            .points()
+            .iter()
+            .map(|&[u, v]| [into(&dom.u, u), into(&dom.v, v)])
+            .collect();
+        if points.as_slice() == n.points() {
+            continue;
+        }
+        let weights = n.weights().map(<[f64]>::to_vec);
+        if let Ok(c) = NurbsCurve::new(n.knot_vector().clone(), points, weights) {
+            *p = Curve2::Nurbs(Arc::new(c));
+        }
+    }
+    out
 }
 
 /// Whether the surfaces touch at `uv` (their normals parallel, [`SAMPLED_PARALLEL`], as

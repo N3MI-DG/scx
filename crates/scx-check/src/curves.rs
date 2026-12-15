@@ -146,19 +146,30 @@ pub(crate) fn run_on(
             continue;
         }
         // a test 14 failure the edge's certificate and its faces' closed forms prove to be the
-        // crossing's own knee is passed over (PF2147); asked only of a failure
-        let mut passed = Vec::new();
+        // crossing's own knee is passed over (PF2147); asked only of a failure, and the knees
+        // kept are those of the failures the check passed over (it may ask of a run's reading
+        // first, row PF4158)
+        let mut asked = Vec::new();
         let mut pass = |test: ShapeTest, at: f64| match knee_at(edge, test, at) {
             Some(k) => {
-                passed.push(k);
+                asked.push((test, at, k));
                 true
             }
             None => false,
         };
-        let verdict = check.run_passing(&mut pass, &mut sub, stop);
-        if matches!(verdict, Ok(ShapeVerdict::Passes)) {
-            knees.extend(passed);
-        }
+        let verdict = check
+            .run_passing(&mut pass, &mut sub, stop)
+            .map(|(verdict, passed)| {
+                if verdict == ShapeVerdict::Passes {
+                    knees.extend(passed.iter().filter_map(|&(test, at)| {
+                        asked
+                            .iter()
+                            .find(|&&(t, a, _)| (t, a) == (test, at))
+                            .map(|&(_, _, k)| k)
+                    }));
+                }
+                verdict
+            });
         match verdict {
             Ok(ShapeVerdict::Passes) => {}
             Ok(ShapeVerdict::Fails { test, at }) => {

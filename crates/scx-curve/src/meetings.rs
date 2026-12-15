@@ -100,7 +100,9 @@ pub struct Meetings {
     /// and owes
     /// [`Owed::MeetingOverlapSampled`]. Under [`Proofs::Sample`], where a long overlap read
     /// at the pin's samples ended the search ([`Curve::meetings_under`]), its overlaps are
-    /// not proved and owe [`Owed::LongOverlapSampled`].
+    /// not proved and owe [`Owed::LongOverlapSampled`]. Otherwise under [`Proofs::Sample`]
+    /// an overlap read within the reach at the pin's samples, its proof not asked, owes
+    /// [`Owed::OverlapReadSampled`].
     pub owed: Option<Owed>,
 }
 
@@ -538,7 +540,11 @@ impl Curve {
     /// decides it, at its samples (the sampled arm of [`DecisionSite::LongOverlapSampled`],
     /// row PF4388), and an answer it ends owes [`Owed::LongOverlapSampled`]
     /// ([`Meetings::owed`]); under [`Proofs::Prove`] and [`Proofs::Defer`] it is proved, as
-    /// [`Curve::meetings`] proves it.
+    /// [`Curve::meetings`] proves it. Each overlap found is then, under [`Proofs::Sample`],
+    /// read at the pin's samples in place of its proof (the sampled arm of
+    /// [`DecisionSite::OverlapReadSampled`]): within the reach it owes
+    /// [`Owed::OverlapReadSampled`], past it [`Owed::MeetingOverlapSampled`] as Prove's failed
+    /// proof does.
     ///
     /// # Errors
     ///
@@ -659,13 +665,28 @@ impl Curve {
         for (i, [x, y]) in overlaps.into_iter().enumerate() {
             let (low, high) = (x.t[1].min(y.t[1]), x.t[1].max(y.t[1]));
             if let (Some(a), Some(b)) = (Extent1d::new(x.t[0], y.t[0]), Extent1d::new(low, high)) {
-                if owed.is_none()
-                    && !match said.get(i).copied().flatten() {
-                        Some(along) => along,
-                        None => self.proved_along(other, x.t, y.t, reach, search.budget, stop)?,
-                    }
-                {
-                    owed = Some(Owed::MeetingOverlapSampled);
+                if owed.is_none() {
+                    let known = said.get(i).copied().flatten();
+                    // proved when `Curve::proved_along` proves the path pairing the ends
+                    let decided = proofs.fork_decision(
+                        DecisionSite::OverlapReadSampled,
+                        &mut search,
+                        [x, y],
+                        |s, [x, y]| {
+                            let along = if let Some(along) = known {
+                                along
+                            } else {
+                                let [a, b] = [s.c[0].curve, s.c[1].curve];
+                                a.proved_along(b, x.t, y.t, s.reach, s.budget, s.stop)?
+                            };
+                            Ok::<_, CurveError>((!along).then_some(Owed::MeetingOverlapSampled))
+                        },
+                        |s, licence, ends| sampled::read_overlap(s, licence, ends),
+                    )?;
+                    let mut mark = None;
+                    let read = decided.settle_with(|m| mark = Some(m.site().owed()));
+                    // a read past the reach owes what Prove's failed proof owes
+                    owed = read.or(mark);
                 }
                 meets.push(Meeting::Overlap {
                     over: [a, b],
@@ -683,9 +704,10 @@ impl Curve {
     }
 }
 
-/// The sampled arm of `DecisionSite::LongOverlapSampled` (row PF4388).
+/// The sampled arms of `DecisionSite::LongOverlapSampled` and
+/// `DecisionSite::OverlapReadSampled` (row PF4388).
 mod sampled {
-    use scx_num::cert::{Licence, Unproved};
+    use scx_num::cert::{Licence, Owed, Unproved};
     use scx_num::extent1d::Extent1d;
 
     use super::{GivesUp, Pair, Search};
@@ -739,6 +761,44 @@ mod sampled {
             }
         }
         Ok(no(licence))
+    }
+
+    /// The sampled arm of `DecisionSite::OverlapReadSampled` (row PF4388) beside the proof
+    /// of an overlap found ([`Curve::proved_along`]): the overlap from `x` to `y` read as the
+    /// pin's `global_coincidence_checker` reads it, the other curve's points over its stretch
+    /// at the larger degree plus 3 even samples against this curve's stretch
+    /// ([`sampled_curve_curve_gap`], `max_needed` the reach). `None` where they read within
+    /// the reach: the overlap then owes the site's kind (the mark). Past the reach, or where
+    /// the read gives no gap, `Owed::MeetingOverlapSampled`, what Prove's failed proof owes:
+    /// a certified foot further than the reach from this curve's stretch is a point of the
+    /// other's that no path within the reach pairs, so `proved_along` would not prove it
+    /// either. Nothing here proves; the overlap is kept either way, as under Prove.
+    pub(super) fn read_overlap(
+        search: &mut Search<'_, '_>,
+        licence: &Licence<'_>,
+        [x, y]: [Pair; 2],
+    ) -> Result<Unproved<Option<Owed>>, CurveError> {
+        let reach = search.reach;
+        let a = search.c[0].curve;
+        let b = search.c[1].curve;
+        let owes = Some(Owed::MeetingOverlapSampled);
+        let (Some(this), Some(that)) = (
+            Extent1d::new(x.t[0].min(y.t[0]), x.t[0].max(y.t[0])),
+            Extent1d::new(x.t[1].min(y.t[1]), x.t[1].max(y.t[1])),
+        ) else {
+            return Ok(licence.unproved(owes));
+        };
+        let gap = sampled_curve_curve_gap(
+            licence,
+            (b, &that),
+            (a, &this),
+            CurveGapSamples::coincidence(a, b),
+            Some(reach),
+            search.budget,
+            search.stop,
+        )?;
+        let within = gap.is_some_and(|g| g.mm() <= reach);
+        Ok(licence.unproved(if within { None } else { owes }))
     }
 }
 
@@ -865,5 +925,86 @@ mod tests {
         assert_eq!(met(&near, Proofs::Defer).owed, proved.owed);
         let far = met(&ellipse(true, 1.5 * REACH, 1), Proofs::Sample);
         assert_ne!(far.owed, Some(Owed::LongOverlapSampled));
+    }
+
+    /// Row PF4388 (`Owed::OverlapReadSampled`): an overlap too short to end the search is,
+    /// under `Proofs::Sample`, read at the pin's samples in place of its proof, and owes the
+    /// site's kind, the same overlaps given. Prove proves both (the same ellipse, reversed,
+    /// and 0.95 of the reach apart, over a stretch this short). Defer answers as Prove.
+    #[test]
+    fn an_overlap_read_at_the_pins_samples_skips_the_proof_under_sample_only() {
+        let whole = Extent1d::new(0.0, 4.0).unwrap();
+        let part = Extent1d::new(1.0, 1.05).unwrap();
+        let a = ellipse(false, 0.0, 0);
+        let met = |b: &Curve, proofs: Proofs| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            a.meetings_under(proofs, part, b, whole, REACH, &mut budget, &stop)
+                .unwrap()
+        };
+        for b in [ellipse(true, 0.0, 1), ellipse(true, 0.95 * REACH, 2)] {
+            let prove = met(&b, Proofs::Prove);
+            assert!(
+                prove
+                    .meets
+                    .iter()
+                    .any(|x| matches!(x, Meeting::Overlap { .. }))
+            );
+            assert_eq!(prove.owed, None);
+            assert_eq!(met(&b, Proofs::Defer), prove);
+            let sample = met(&b, Proofs::Sample);
+            assert_eq!(sample.owed, Some(Owed::OverlapReadSampled));
+            assert_eq!(sample.meets, prove.meets);
+        }
+    }
+
+    /// Row PF4388: where the read of `sampled::read_overlap` goes past the reach, the overlap
+    /// owes `MeetingOverlapSampled`, and `Curve::proved_along` does not prove the same ends:
+    /// a point of the other curve's stretch further than the reach from this curve's is paired
+    /// by no path within the reach. The other's stretch here runs half a unit past this one's.
+    #[test]
+    fn an_overlap_read_past_the_reach_owes_what_the_failed_proof_owes() {
+        let whole = Extent1d::new(0.0, 4.0).unwrap();
+        let a = ellipse(false, 0.0, 0);
+        // b(s) = a(4 - s): b over [1, 2.5] is a over [1.5, 3], against a over [1, 2]
+        let b = ellipse(true, 0.0, 1);
+        let ends = [
+            super::Pair {
+                t: [1.0, 2.5],
+                gap: 0.0,
+            },
+            super::Pair {
+                t: [2.0, 1.0],
+                gap: 0.0,
+            },
+        ];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut search = Search {
+            c: [Ranged::new(&a, whole, REACH), Ranged::new(&b, whole, REACH)],
+            reach: REACH,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let read = Proofs::Sample
+            .fork_decision(
+                scx_num::cert::DecisionSite::OverlapReadSampled,
+                &mut search,
+                ends,
+                |_, _| Ok::<_, CurveError>(None),
+                |s, licence, ends| super::sampled::read_overlap(s, licence, ends),
+            )
+            .unwrap()
+            .settle_with(|_| ());
+        assert_eq!(read, Some(Owed::MeetingOverlapSampled));
+        let along = a
+            .proved_along(
+                &b,
+                ends[0].t,
+                ends[1].t,
+                REACH,
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap();
+        assert!(!along);
     }
 }

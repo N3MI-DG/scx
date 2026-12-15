@@ -1790,16 +1790,51 @@ fn a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused() {
             }
         }
     }
-    // Sections fitted off the cutter by the skew (5e-6), or near-meeting axes the closed form
-    // no longer snaps and the general path does not yet resolve (1e-5). With the seam turned
-    // 45 degrees, 1e-5 builds since a loop closed on a seam is cut there (row PF4331). With
-    // the seam along z the march leaves its branch where the two branches nearly meet and
-    // passes one node twice, a loop the march still refuses; the pin builds it (Subtract
-    // [8, 23, 15], volume 7013.026644699), by its general march, a port of its own.
-    log.expect(
-        &["d 0.00001, seam [0.0, 0.0, 1.0] Subtract: ssi_pair"],
-        true,
+    // With the seam turned 45 degrees, 1e-5 builds since a loop closed on a seam is cut there
+    // (row PF4331); with the seam along z since the cutter's seam and the bore's, crossed a
+    // resolution apart, are crossed as one (row PF4498), as the pin builds it (Subtract
+    // [8, 23, 15], volume 7013.026644699).
+    log.expect(&[], true);
+}
+
+/// The bore and the near-meeting bore of
+/// [`a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused`] at `d = 1e-5`, the
+/// cutter's seam along `z`: the section crosses the cutter's seam at `(13, 10 + d, 13)` and the
+/// bore's at `(13, 10, 13)`, a resolution apart. The march crosses both there as one (row
+/// PF4498; it refused `ssi_pair` before, a closing span across the period), and every
+/// operation is its closed form, the pin's volume each (Subtract 7013.026644699, Union
+/// 7635.061990110, Intersect 421.486677655), one solid.
+#[test]
+fn two_seams_a_resolution_apart_are_crossed_as_one_in_every_operation() {
+    let (r, d) = (3.0, 1e-5);
+    let common = 2.0 * PI * r * r * 20.0 / 2.0 - 16.0 * r * r * r / 3.0;
+    let bored_v = 8000.0 - PI * r * r * 20.0;
+    let bored = go(
+        &blk([0.0; 3], [20.0; 3]),
+        &cyl([10.0, 10.0, -1.0], r, 22.0),
+        BooleanOp::Subtract,
     );
+    let xc = cyl_on(
+        &frame([-1.0, 10.0 + d, 10.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        r,
+        22.0,
+    );
+    for (op, want) in [
+        (BooleanOp::Subtract, bored_v - common),
+        (BooleanOp::Union, bored_v + PI * r * r * 22.0 - common),
+        (BooleanOp::Intersect, common),
+    ] {
+        let label = format!("{op:?}");
+        let got = go(&bored, &xc, op);
+        proved(&got, &label);
+        assert_eq!(solids(&got), 1, "{label}");
+        let band = (1e-7 * want).max(d * area(&got));
+        let v = volume(&got);
+        assert!(
+            (v - want).abs() <= band,
+            "{label}: {v} against {want} within {band}"
+        );
+    }
 }
 
 /// Two cylinders of radius 3 and height 10 side by side, overlapping by `ov`, united: up to

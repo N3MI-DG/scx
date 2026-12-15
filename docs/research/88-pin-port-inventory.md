@@ -125841,6 +125841,78 @@ forms per pole per weld (reaches_pole_along_seam, cut_at_pole), only where a wel
 held case R 20 costs as on main (table). sampled: none. solidcore bugs: none. pin-shape: none.
 forgone: none.
 
+## PF4471 as built (12-06, area-weld-pole-6 slice 1): a weld's circle through a ball's pole along its seam's meridian builds one solid in both operand orders
+
+The circle through the first ball's pole (`p` 1 and 1.0001) a quarter turn from its seam
+(azimuth `pi/2`, `3pi/2`, and the seam-meridian family's `pi/2 - 1e-4`, `3pi/2 + 1e-4`): with
+the hold lifted the band built in one operand order and was refused (`ThinnerThanResolution`,
+the band's flood in `classify::welded`) in the other. PF3997 review 2 read that as the side of
+the seam's plane the circle passes on being rounding's, and held it at the touch
+(`passes_pole`'s seam-touch clause, `grazes_seam` with `touch`). The pin (22ba5d37ce) builds
+every one of them as one body, check valid. Dumped, that body is a point touch, not a weld:
+2 faces (the two balls kept whole), 2 edges (the seams; 3 where the touch cuts a seam, psi 0),
+5 vertices (the four poles and one touch vertex at the midpoint of the balls' nearest
+points), every tolerance 1e-5, volume the two balls' sum. scx's `Held` is the same topology
+returned as two solids meeting at the point (2 regions to the pin's one body). Welding here
+goes past the pin: one solid of exact volume, the band recorded (`Closed`), at least as correct.
+The same holds at p 0.999 (PF4469, PF4470, PF4506: held, the pin's topology, tier X).
+
+Cause: `imprint::Build::vertices`. The touch's stage-3 point and the pole's mark
+(`weld_seams`) are two merged points, both anchored at the pole's vertex. Anchored on `a`'s
+side, the two share `a`'s draft vertex; on `b`'s side each made a copy of `b`'s vertex, so the
+circle's section ran between the two copies, with no fins, and closed no loop. The side the
+circle passes the seam on was never the cause.
+
+What changed (scx's weld band is scx's own route; the pin has no weld, so no pin function is
+ported and no ledger key moves):
+1. `imprint::Build::vertices`: two merged points at one of `b`'s vertices share its draft
+   vertex, as at `a`'s.
+2. `weld::passes_pole`: the seam-touch clause is gone, and `grazes_seam` loses its `touch`
+   argument.
+3. `weld::cut_at_pole` (which exempts a circle cut at a pole from `weld()`'s seam-graze hold)
+   is narrowed so the graze hold still catches what it must, now that the touch clause no longer
+   holds it first:
+   - the `res / sqrt 2` cut counts only where every seam crossing lies within `pole_zone` of the
+     circle's point nearest the pole (`weld_seams` drops such a crossing as the pole's);
+   - the along-seam cut (PF4085) needs the pole inside the circle past `rounding`, as
+     `passes_pole`'s `along` does.
+   Without this, at R 20 `pi/2 - 1e-3` the circle crosses the seam a second time 2.7e-5 from
+   the pole, past the zone. The piece between them runs within the reach of the seam, and the
+   result was `Defect(Loops)` in both orders. It stays held, as on main (PF4506).
+
+Census (upright frame, nearpole, 540 unions; main 11d3b6a65a vs tip): 56 held -> one solid,
+0 worse. The 56 are p 1 and 1.0001 at `pi/2`, `3pi/2` (R 0.5, 5, 20, overlaps 1e-6, 5e-6, both
+orders: 48) and p 1.001 R 0.5 at the same azimuths (8). All are Full-clean with exact volume,
+recorded as the weld's `Closed` removal (`Collapsed` where the seam's cut merges at the pole).
+Seam-meridian family (b's axis along x, R 0.5/5/20, o 1e-7/5e-6, five azimuths, both orders):
+56 of 60 one solid. The 4 still held are R 20 `pi/2 - 1e-3`, held in both orders (PF4506). Pin:
+60 of 60 one body (the point touch above).
+
+Far-frame grid (balls and ball-on-block; frames up, tilt, far, far2, vfar; 38820 unions; main
+vs tip): 2430 held -> one (486 per frame), 0 worse.
+
+Tests: thin_lens `a_weld_along_a_seams_meridian_through_a_pole_is_the_same_in_both_orders`
+(was `..._is_held_in_both_orders`; it now expects one solid in both orders, and held in both
+at R 20 `pi/2 - 1e-3`). `a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch` no
+longer holds the quarter-turn azimuths at p 1 (and 1.001 for R 0.5). No test removed. No pin
+tests (the pin has no weld).
+
+retries: none. slow-downs: `cut_at_pole` reads the seam's crossings (closed form, one per
+seam) only where a weld is made and its circle grazes a seam; the 56 cases now built pay
+for the band where main stopped at the touch (costs below). sampled: none. solidcore bugs:
+none. pin-shape: none. forgone: none.
+
+Costs (instructions:u, op alone, best of 3, one P-core; scx from the test profile, debug
+assertions on; pin release; main's held figures from PF4085's table, the same touch path):
+
+| case (o 1e-6) | main (held) | tip (one solid) | pin (touch) |
+|---|---|---|---|
+| R 5 p 1 psi pi/2 | 0.007-0.018G | 0.055G | 2.98G |
+| R 20 p 1.0001 psi 3pi/2 | 0.007-0.018G | 0.129G | 3.11G |
+| R 0.5 p 1.001 psi pi/2 | 0.007-0.018G | 0.066G | 2.99G |
+
+Sample and Prove take the same route here (no sampled site on the weld's path).
+
 ## PF4438 as built (12-15, area-unrolled-2): a chain's rail ending at the end corner's side edge before the join
 
 sc-calls body `715ef369` (solidcore #18823's slot wall, the 1.85 part at the top 5.1): the
@@ -126650,6 +126722,133 @@ reverted, so they are not from this branch.
 
   The branch's Prove is 0.17x the pin's. A Join not across an oblique side edge does no new work, apart from one scan of the plan's runs per Join end.
 - retries: none. slow-downs: none measured; the added work is per Join end across a sharp side edge (one curve foot search and the scan above). sampled: no new site. The moved ends' gaps are recorded under the face's existing sampled basis (its Owed code) where it has one, else certified by `cover_ends`. solidcore bugs: none. pin-shape: none. forgone: `trace::section_feet` reads the side-edge foot as row PF1955's `turn::side_ends_on_edge` does; whichever lands second folds the two into one function.
+
+## PF3594 as built (12-15, wedge-slow-1): the rim-top seam wedge under Sample, the pin's boundary route
+
+**The case.** The rod moved `3e-6` down along `y` under the thread seamed at its start rim's
+top (`rod_into_thread`, `SEAMS[2]`, `d = [0, -3e-6]`): union, rod minus thread, thread minus
+rod, each in four frames (plain, turned `0.7`, moved far, turned `2.1` and moved far). The
+row's 900 s did not reproduce on current main: the operations take under 1.5 s. On 12-13 the
+slow part was the Full check of the results in the turned and far frames (over 150 s). It now
+takes 0.14 to 0.32 s in every frame.
+
+**A built-to-refused regression on main.** At `b5af94715` all 12 built under Prove and Sample.
+Bisected (`--first-parent`) to the merge of TR1 (PF3986, `rims::kind`), after which 9 of the 12
+(all but the turned frame, under every mode) were refused `SsiPair Uncertified`. TR1 reads
+the rim halves `Crossing`, as the pin does (`compute_curve_type` returns crossing for both,
+under `find_boundary_start_points_under`). So scx now takes the pin's boundary route
+(`rim_curves::rim_stretch`). Its deep branch runs from a stretch node where the surfaces touch
+(normals parallel to `1e-13`) to the rod's far rim. Its certificate bounds it at `2.36e-5`, and
+the pin's span reading is `2.34e-5`, both past the zone. `faceface::traced` judges it by its
+bounds (ruling 12-13 (A), PF3824) and calls `refit_keeping`, whose first span end, at the
+touch, does not solve onto the walls (the crossing there is a double root). The pin keeps its
+marched curve and builds all 12, check-clean.
+
+**Fix (the Sample arm only, ruling 12-15).** When the refit finds no spans and the branch ends at
+a node where the surfaces touch (`scx_ssi::general::ends_at_touch`, the samples' own
+`SAMPLED_PARALLEL` reading), the branch is kept as traced. That is only where the march's
+sampled arm took the pair (`decided`, MarchCert's one fork, PF3302), so only under
+`Proofs::Sample`. It is recorded Sampled at its certificate's stated bound and owes
+`Owed::TangentContact`, with the MarchCert decision beside it. Prove and Defer refuse as
+before. This narrows 12-13 (A) for that class.
+
+**Pcurves held to the domains.** The pin clamps every uv point its march and its
+`refine_point` place into the surfaces' domains (`uv_domains[i].clamp_point`).
+`scx_ssi::general::within_domains` does the same to the control points of a refit's pcurves
+and of a branch kept as above, only under the march's sampled arm (`decided`). Without it, the turned-far
+rod-minus-thread result had a refit pcurve `2e-6` past the thread's `u = 0` rim, and the
+draft's finish refused it (`OutsideDomain`). Applied to every refit (Prove included), it broke
+`scx-ssi` `tangent::a_torus_touches_a_cylinder_along_their_common_rim` (the refit then fails)
+and left a sharp trim in `sweep_joined::a_joined_run_past_a_bend_s_axis_builds_exact`, so it is
+Sample-only and after the refit's judgement. The deviation is recorded as judged before the
+clamp, which moves a pcurve by at most its largest clamp.
+
+**Prove.** The turned frame builds, and the other 9 are still refused `Uncertified`. Cause:
+TR1 routes the rim halves through `rim_stretch`, whose deep branch from the tangent node is
+bounded past the zone, and Prove has no arm that takes it. A row of its own (coordinator).
+
+**Results.** All 12 build under Sample, with volumes matching the analytic one to `1e-9`
+(the pin's are `9e-7` under in every frame, its own volume accuracy). The Full check is clean
+in the turned frame. In plain and far it reports one `TrimShape Sharp` at the kept branch's
+start beside the touch (`2.5e-5`).
+
+**Tests** (`scx-make/tests/rod_into_thread.rs`): all 12 under Sample (build, volume against
+the analytic volume and within `2e-6` of the pin's), and the turned frame under Prove.
+`turned_builds_under` takes the proofs and whether to run the contract and Full check.
+
+**Costs** (instructions:u, the operation alone, operands' build subtracted; release; S = Sample,
+P = Prove; before = `b5af94715` where all 12 built, now refused except rot):
+
+| frame | op | S | P | pin |
+|---|---|---|---|---|
+| plain | u / rt / tr | 6.15G / 6.03G / 7.23G | refused | 2.33G / 2.32G / 2.36G |
+| rot | u / rt / tr | 4.21G / 3.47G / 4.45G | 7.89G / 6.31G / 7.13G | 2.35G / 2.10G / 1.92G |
+| far | u / rt / tr | 10.68G / 7.88G / 10.63G | refused | 2.20G / 2.22G / 2.61G |
+| rotfar | u / rt / tr | 8.46G / 6.53G / 7.89G | refused | 2.70G / 2.48G / 2.75G |
+
+Sample is within 2x of the pin only in the rot frame. In far u, 50% of the operation is
+`faceface::runs_along`, and 39% is the edge's arc proof (`Curve::as_arc_within`, then
+`circle_deviation::hausdorff_about_circle`). That is SD13 (declared at the site): the proof is
+paid again by every circle against the same degree-2 rational edge, so it is repeated work, and
+more of it in the far frames.
+## PF4388 slice 4 as built (12-15, area-stadium-rim-4): under Sample an overlap found is read at the pin's samples, not proved
+
+**What.** Every overlap that `Curve::meetings_under` finds was proved by `Curve::proved_along`
+between its paired ends in every mode; one it did not prove owed `MeetingOverlapSampled` (Owed
+133, class `pending`). On the stadium sweep those proofs were 22 to 31% of the op under Sample
+(slice 3's profile). The proof is now the decision site `DecisionSite::OverlapReadSampled`
+(Owed 248, class `decision`): under `Proofs::Prove` and `Proofs::Defer` it is `proved_along` as
+before (the answer slice 2's `Search::gives_up` already gave is reused); under `Proofs::Sample`
+it is `sampled::read_overlap`, the pin's `global_coincidence_checker` read: the other curve's
+points over its stretch, at the larger degree plus 3 even samples, against this curve's stretch
+(`sampled_curve_curve_gap`, `max_needed` the reach), as slice 3 reads a long overlap. Within the
+reach the overlap owes `OverlapReadSampled`; past it (or where the read gives no gap) it owes
+`MeetingOverlapSampled`, as Prove's failed proof does. The overlaps given are the same in every
+mode; only `Meetings::owed` differs. 133 stays `pending`, so Prove's mark is unchanged. Where
+slice 3's long-overlap arm already ended the search (`LongOverlapSampled`), nothing more is
+asked, as before.
+
+**Why a read past the reach matches Prove's answer.** `proved_along` true proves each curve's
+stretch between the paired ends within the reach of the other's, both ways. The read's gap is
+the distance from a point of the other curve's stretch to its foot on this curve's stretch by
+`Curve::invert_within`, the certified nearest point within the range (lines, circles and NURBS;
+an ellipse, parabola or hyperbola foot outside the range is the nearer end, an upper bound).
+A certified gap past the reach is a point of the other's stretch that no path within the reach
+pairs, so `proved_along` cannot prove those ends. Test
+`an_overlap_read_past_the_reach_owes_what_the_failed_proof_owes` (the other's stretch half a unit
+past this one's: the read owes 133 and `proved_along` is false). The only readers of the mode,
+scx-ssi `rims`/`rims_on` and scx-surface `nurbs_hits` stretches, do not read `Meetings::owed`.
+Census (stadium cases under Sample, the arm instrumented to run `proved_along` beside the read):
+r 3 f0 28, r 3 mid 31, r 2.5 f0 42, r 2.5 mid 45 overlaps; every read within the reach (largest
+6.29e-6 against the reach 1e-5) and every proof true: 0 disagreements. Volumes unchanged
+(866.7507849000611, 620.2973730119825), Full clean, base and head.
+
+**Pin.** `solidcore::curve::curve::p6::Curve::global_coincidence_checker` (p6.rs:1732) and
+`curve_max_distance_between` (p6.rs:1172); recipe from slice 3 held.
+
+**Tests.** `meetings::tests::an_overlap_read_at_the_pins_samples_skips_the_proof_under_sample_only`
+(the Owed doc's twin: a short overlap, which the long-overlap arm leaves, owes 248 under Sample,
+nothing under Prove and Defer, the same meetings given) and
+`an_overlap_read_past_the_reach_owes_what_the_failed_proof_owes`. No test removed.
+
+**Costs** (instructions:u, the op alone, best of 3, stadium sweep, one pinned core, release,
+same host; main 1985d42d before, this slice, the pin from slices 2 and 3):
+
+| case | main S | slice S | x pin | main P | slice P | pin |
+|---|---|---|---|---|---|---|
+| r 3, f0 | 9.08G | 7.66G | 1.94 | 33.54G | 33.52G | 3.95G |
+| r 3, mid | 12.13G | 10.55G | 2.32 | 34.40G | 34.40G | 4.55G |
+| r 2.5, f0 | 16.08G | 12.08G | 3.00 | 54.11G | 54.11G | 4.03G |
+| r 2.5, mid | 17.97G | 14.04G | 3.08 | 56.41G | 56.42G | 4.56G |
+
+**What remains.** Next in slice 3's profile: scx-boolean `faceface::runs_along` (8 to 17%), which
+is judge's run proof, the site of Owed 247 EdgeCoincidenceSampled held by the bool-perf builder:
+left alone here. Then `nurbs_hits::searched` in the rims' search (13 to 17%).
+
+- retries: none. slow-downs: none (Prove unchanged within 0.05%; Sample reads at most degree
+  plus 3 feet where it asked `proved_along`). sampled: `DecisionSite::OverlapReadSampled` in
+  `Curve::meetings_under`, Owed 248, arms Prove `proved_along` / Sample `sampled::read_overlap`
+  (prove+sample). pin-shape: none. solidcore bugs: none. forgone: none.
 ## PF4462 fit eval as built (12-06, area-shell-calls-1): the deferred fit reads a net's offset on its patches
 
 **Cause.** SolidCraft's loft shells (sc-calls a08f, 9503, 5f5f; Sample) spend 53-67% of the
@@ -126761,3 +126960,141 @@ uses before the face is written; a face whose uses are exact is resolved as befo
 - retries: none (the route is decided from the face's held uses before writing). slow-downs:
   none (faster). sampled: none. solidcore bugs: none. pin-shape: none (the pin's re-drop of
   the trim is a fit; the run-on pcurve is the exact one, existing heal code). forgone: none.
+
+## PF4493 as built (12-06, bool-calls-2): Stage 2 sub-patch maps of the coincidence certificate
+
+**Why.** The SolidCraft text-engrave calls `0c0972048f41` and `7471a3f615e4` pair each letter
+wall with its own profile reversed over a taller extent (`u -> -u` on a reversed knot vector,
+`v` unchanged, B's `v` range 3.5 against A's 1). No Stage 0 or Stage 1 map carries one domain
+onto the other, so slice 1 (PF4463) left them to the general method's sampled rim trace. The
+pin certifies them in Stage 2 of `certify_bspline_coincidence_inner`.
+
+**What moved.** `scx_nurbs_surface::coincide::propose` (new): the pin's
+`propose_subpatch_maps` (nine probe points of each surface, inverted by Gauss-Newton,
+`newton_on_piece(_from)`, onto the other's pieces that `point_in_piece_box_and_normal` admits:
+padded box, then the control-net normal cone of `derivative_hull_vectors`),
+`map_from_jacobians` (diagonal or anti-diagonal parameter Jacobian, tangent planes within
+`1e-5`), `refine_and_snap_map` (slopes re-read from two inversions per axis across the
+overlap, ends snapped onto knots within `1e-10`), `push_unique_map`, at most 24 candidates;
+`ExactAffineMap::rationalize_f64_map`/`from_f64_map` (`rationalized_map`, `exact_map`) and
+`rationalize_f64`; `AffineMap::apply_clamped` and `pullback_rect`. `coincide::certify` runs
+Stage 2 after Stage 1 as the pin does (after the piece-box disproof), each candidate through
+the same raw-point prefilter and exact check (`try_exact`). Nothing here is sampled: a
+proposal proves nothing and only the exact check certifies.
+
+**Departures (results identical in kind).** The floating pieces are `crate::bezier::patches`
+(blossomed, with error bounds not read) in the pin's order (`v` spans outer), not the pin's
+floating Boehm pieces; each piece keeps its box (the pin passes its cached boxes once P8 asks;
+`cached_proposal_boxes_preserve_affine_candidate_order` checks the two agree). `eval_bez_cell`
+and `bernstein_and_deriv` are slice 1's; `BernRatio` gets back the pin's `nearest` for the
+normal cone.
+
+**Tests.** `coincide::tests`: `reparameterized_subpatch_certifies_via_stage2_and_not_whole_surface`
+now asserts the Stage 2 certificate (swapped map, all of B, part of A) and no whole-surface
+certificate; `cached_proposal_boxes_preserve_affine_candidate_order` (the pin's test of the same
+name: proposals on a restricted wavy cubic are not empty);
+`a_letter_wall_and_its_reversed_taller_twin_are_one_where_both_are` (the two calls' shape: map
+`u -> -u`, overlap is all of A and part of B, both argument orders, no whole-surface certificate).
+
+**Costs** (instructions, the boolean call only, release, best of 3; scx = probe call minus
+load; pin = its boolean on the same case in SolidCraft's test, perf gated to that call):
+
+| call | scx Sample main | scx Sample PF4493 | scx Prove main | scx Prove PF4493 | pin |
+|---|---|---|---|---|---|
+| `0c0972048f41` | 83.25 G | 36.84 G | 133.84 G | 84.42 G | 22.24 G |
+| `7471a3f615e4` | 83.36 G | 37.04 G | 134.03 G | 84.52 G | 24.21 G |
+| `6641c187894f` | 22.77 G | 22.90 G | 84.40 G | 87.50 G | 26.86 G |
+
+retries: none new. Stage 2 after Stage 1 is the pin's own staged candidate search; every
+candidate goes through the exact check, and `refine_and_snap_map` keeps the unrefined map when
+an inversion fails, as the pin does.
+slow-downs: Stage 2 runs on every NURBS pair whose Stage 1 fails (the pin's work; `// perf:`
+on `propose_subpatch_maps` and `full`). `6641c187894f`, where Stage 2 finds no map, pays +0.6% (Sample) and +3.7% (Prove).
+sampled: none (proposals prove nothing; only the exact check certifies).
+solidcore bugs: none.
+pin-shape: none.
+forgone: none.
+## PF4498 as built (12-06, area-near-bore-1): two seams a resolution apart are crossed as one
+
+**Case.** A 20 mm block bored along `z` (radius 3 at x = y = 10), less (or united with, or in
+common with) a cylinder of radius 3 along `x` whose axis passes `d` from the bore's, its seam
+along `z` (`ops_cases`, `a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused`).
+At `d = 1e-5` scx refused `ssi_pair` (`Unresolved`, a march `Uncertified` at (13, 10, 10)) in all
+three operations and both modes; the pin builds them (Subtract [8, 23, 15] 7013.026644699, Union
+7635.061990110, Intersect 421.486677655, under 0.4 s).
+
+**Cause.** Not a branch jump. scx's march follows the section through both near-crossings at
+y = 7 and y = 13 (its curvature bound takes the step from 0.13 down to 5e-4 there and back,
+apex 0.0077 off the axis plane, `sqrt(6 d)`): the one loop A (13, 10, 7), B (7, 10, 7), C (7, 10,
+13), D (13, 10, 13), as the pin traces it. At D the loop crosses the cutter's seam (`z' = 3`, at
+`y = 10 + d`) and the bore's (`x' = 3`, at `y = 10`) a resolution apart. Seeded at D (on the bore's
+seam, 1.1e-5 in `u` before the cutter's), the walk crossed the bore's seam at once and came back to
+D across the cutter's seam: the step that met the start seed closed the loop with its last vertex
+on the cutter's far side (`u = 18.82`) and its first at `u = 1.1e-5`, so the closing span crossed
+the whole period and did not certify. Walked from A (the room check's march), it cut a run of two
+vertices 1e-5 long between the two seams, one node at both ends (the PF4331 "node passed twice").
+
+**The pin.** Its traces end at each surface's seam (boundary start points; instrumented copy of
+the pin, `trace_curve_with`): D' (cutter's seam) to C, D' to D (a two-point curve 1e-5 long), D to
+A, A to C; the build takes D and D' as one vertex (15 vertices against 16 with the seam turned 45
+degrees). Its marcher keeps the branch through the near-crossings by its span test (tolerance
+5e-6, three rejected spans of 0.336 near the seams), as scx's step bounds do.
+
+**Fix.** Where the walk is moved across a seam it also moves across every other seam it is on
+within the coincidence in uv (`Self::uv_tol`) and leaves by (`March::seams_beside`): before, only
+the same surface's other seam (a torus's corner, PF1165); now the other surface's seams too. One
+seam node at D, no run of no length, the closing span on the near side. Results: all three
+operations at `d = 1e-5`, seam along `z`, build in Sample and Prove at the pin's volumes (Subtract
+[8, 23, 15], the pin's counts). The test's expected refusal list is now empty.
+
+**Sweep** (d 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 0; seam along `z` and turned 45 degrees; Subtract,
+Union, Intersect; Sample and Prove): main refused the 6 cases d = 1e-5 seam `z`, the branch builds
+all 72, every volume the pin's to the printed 1e-9; the pin builds all 36. Counts differ from the
+pin's elsewhere as on main (Union [12, 25, 17] against [13, 27, 18]: scx keeps fewer faces).
+
+**Cost** (instructions:u, op only, d = 1e-5 seam `z`, one core, best of 3): scx Subtract 1.310e9,
+Union 1.355e9, Intersect 1.323e9, Sample and Prove alike; the pin 3.254e9, 3.247e9, 3.252e9.
+
+**Tests.** `ops_cases::two_seams_a_resolution_apart_are_crossed_as_one_in_every_operation` (new:
+the three operations at d = 1e-5, seam `z`, closed forms; refused on main);
+`a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused` expects no refusal. None
+removed. No pin test covers it (the pin's own case is scx's).
+
+retries: none. slow-downs: none added (a check of up to three seams per seam crossing).
+sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+
+## PF4158 as built (12-06, check-time-1): a run's certified readings before any search
+
+**Case.** On Fillet3's old defective body (T-4812, the 817 cut), edges 57 and 58 are cubic curves with 386 spans. Every inner knot is held three times, so each span is a run of its own. About 300 of these runs are packed into a 5 um hairpin, each about 4e-8 long, with a near cusp just past its start. `ShapeCheck::run` took 593 s on edge 57 and 658 s on edge 58 (24.2M and 26.9M units), and both ended in `Fails { Radius }`. The first run of the hairpin is the slow one: its searches could not separate its near cusp, left it undecided, and only then went on to the next runs.
+
+**Pin route.** `BSplineCurve::assert_valid_with` (p3.rs) does not test run by run. It tries the certified clears first (`span_bounds`, `enclosed`, linear minimum speed). If those don't clear, it runs one sampled `global_property_analysis` (SMLib `GlobalPropertyAnalysis`, MinimizeFirstDerivative / MinimizeRadiusOfCurvature) over the whole domain and reads the minima it returns. It takes 26.6 ms on curve 57 and 27.2 ms on curve 58. Porting that sampled minimiser is row PF4439 (P).
+
+**Fix.** When only the first failure is asked for (`run`, `run_passing`; not `failures`), `ShapeCheck::scan` now reads every run before any search:
+- `Run::read_slow` reads the speed at the run's ends and middle on runs between two inner knots, and fails test 12 if one is enclosed below `tol`.
+- `Run::read_tight` reads the radius at the run's ends and middle on runs with no stopped curve end, and fails test 14 if one is enclosed below `tol`.
+A radius reading that `pass` passes over (a true knee) ends that run's test 14, just as a passed-over search failure does. Both reads are certified enclosures, so there is no Owed tag, and the fix applies in every mode. On the hairpin, the enclosures of the first two runs hold the tolerance, but the reads of the later runs prove the failure. Each edge now answers in about 3 ms, with `Fails { Radius }` at 14.2616493 (edge 57) and 14.2616504 (edge 58). The pin's failures lie in the same hairpin: test 14 at 14.2616492 and 14.2616493.
+
+**Costs.** Release build, Sample, `ShapeCheck::run` per edge, Free ends, wall time:
+
+| edge | main 91a474d3 | tip | pin 22ba5d37ce `assert_valid` |
+|---|---|---|---|
+| 57 | 592.8 s | 2.6 ms | 26.6 ms |
+| 58 | 658.0 s | 2.9 ms | 27.2 ms |
+
+Every other edge of the body gives the same verdict as on main. The reads add at most six point enclosures per run.
+
+Slow-down count, instructions:u, release build, best of 3 on one pinned P-core of the main box, `ShapeCheck::run` per edge (Free ends) or `scx_check::check`, base 16e774b487 vs tip. Measured on clean bodies, so the base is not dominated by the 593 s edges:
+
+| body, mode, what | base | tip | change |
+|---|---|---|---|
+| Fillet3 clean body (abs), Prove, every curve edge | 19.2196 G | 19.7627 G | +2.8% |
+| Fillet3 clean body (abs), Prove, `check` Full | 189.147 G | 189.741 G | +0.3% |
+| Fillet3 main body, Sample, every curve edge except 57 and 58 | 1.5284 G | 1.6269 G | +6.4% |
+| Fillet3 main body, Sample, edges 57 and 58 | about 21 min | 0.717 G, of which 0.603 G is loading the body | 0.114 G for both |
+
+The two edges 57 and 58 in the tip cost 57 M instructions each (pin 22ba5d37ce `assert_valid` on the same curve file: 243 M for the whole process, 10.5 M of it process start-up and a one-span curve, so at most 232 M). The tip's whole-body counts on b817 (the 817 cut, Sample): every curve edge 1.680 G (0.603 G of it body load), `check` Full 3.395 T. The pin cannot take these bodies (its probe reads STEP, and the STEP the probe writes has no solid it can read), so there is no pin figure for the whole-body rows. The base was not counted on the main body for `check` Full or for edges 57 and 58 under perf: each of the two edges runs the 593 s and 658 s searches.
+
+`check` Full on b817 costs 3.4 T (280 s wall on a loaded host) and reports the same two curve failures at the same parameters, 14.2616493 and 14.2616504. It was not split by edge: Full asks for every failure (`ShapeCheck::failures`), which this slice leaves unchanged (the reads apply only when the first failure is asked: `run`, `run_passing`), and it also runs the surface checks.
+
+**Knee fix (check-time-3).** On CI the first tip failed two `round_end_near_tangent` tests (`a_round_missing_tangency_by_1e_4_rad_passes_its_knee_proved`, `a_sampled_crossing_s_knee_is_passed_over_on_its_recorded_bound`). The reads asked the body check's knee `pass` at the reading's place. On the crossing edge, that place is the start of the run's last span (3.7837345). The knee recorded there read that span's least sampled radius, 5.876e-5, against a true radius of 6.0e-5: 2% off, past the test's 1% check. Main asks at the search's place (3.7837077), where the reading is 7.876e-5 against 7.896e-5. Now a read that `pass` passes over is not recorded and does not end the run's test. The run is searched in order as on main, and a failure the search does not take is read at the reading's place after it (`fail(.., kept)`). `ShapeCheck::run_passing` returns the failures passed over, each at the search's place, and `scx_check::curves` keeps only those failures' knees. The knees now match main exactly, and a unit test (`a_reading_passed_over_is_passed_where_the_search_puts_it`) holds it. A curve that passes never calls `pass` or `fail`, so the clean-body counts above are unchanged. On edges 57 and 58 the fixed tip answers in 2.0 and 1.8 ms (release, Sample, another host), with the same verdicts.
