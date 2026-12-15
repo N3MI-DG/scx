@@ -124532,3 +124532,50 @@ before main refused (the PF3963 near-tangent survey cost, already a Q item). (1e
 | frustum on axis dr 3e-6 S | 297.0M | 22.1M | 18.0M |
 
 U and I at 1e-6 cost twice main's: they now carry the band's faces (main read one touch, 3 and 1 faces).
+## PF4297 as built (12-15, area-magpad-union-1): a pad inside the fuselage is absorbed (fixed on main by PF3595)
+
+SolidCraft's aircraft (gate 776, scx f962f05ed2) joined the two -y MagPad boxes into Fuselage as separate lumps:
+feature 241 MagPadFus0L step 5 went 35 faces/1 lump to 41/2, feature 249 MagPadFus1L step 13 46/2 to 52/3, while
+the +y mirror (feature 237 step 1) was absorbed. Each is one `boolean(a, b, Union)` of a 6-face box wholly inside
+the fuselage's material, no face crossing.
+
+**Cause.** No section bounds the box, so stage 6 classifies it by `classify_point` against a at a point of its
+first edge. Every ray from the -y box leaves through the fuselage skin, a NURBS face across the cut of a net
+periodic in u (its box u in [-0.28, 0.28]). The edge-face search clipped the face's uv box to the net's domain,
+so it searched only [0, 0.28], the +y half (the -y half, u < 0, the net's end read again, was not searched): a ray through the -y half met nothing, was clean with no hit, and read
+the box as outside. Union kept it, its skin in the outside region. On f962f05ed2 `classify_point(a, (316, -22,
+-2.5))` (inside the box) is region 0; on main it is region 1. A first-parent bisect of main (f962f05ed2..main)
+puts the change at 09bf0f4971 (merge LS2, area-loose-section-1), whose code is PF3595 430637f4c4 "read a face box
+across a closed net's cut on both sides" in scx-surface nurbs_hits.
+
+**On main (a7f08bc1c7)**, the records in the drop (sha256s checked): 237 32 faces/1 lump (unchanged), 241 35
+faces/1 lump, 249 46 faces/2 lumps: the box is absorbed in each and the answer is a. (249's a already carries
+241's stray lump from the old run; that lump is the record's, not this union's.) 813 and 815 (call texts only, no
+records) were absorbed already at gate 776.
+
+**Pin.** The pin cannot read the 143 MB records and scx-step refuses to write 241's a (`SignUndecided` on shell 1,
+the body with the +y bolt-hole void). 237's a (32 faces, the fuselage before any pad) writes; the pin's union of
+it with 241's b (the -y box) and with 237's b (the +y box) each gives 32 faces, 1 shell, 1 lump, volume
+13118909.1136 (the pin's `volume_at(1e-10)`): the box absorbed on both sides. scx main on the same 237a + 241b
+gives 32 faces, 1 lump.
+
+**Test.** `scx-make cut_across_net_seam::a_block_inside_beside_the_face_across_the_nets_cut_is_absorbed`: the
+PF3595 prism (curved face across a periodic barrel's cut) unioned with a block wholly inside beside the curved
+face, on its span inside the net's domain (the side) and on its span past the domain's end (the corner), each as
+built and turned a half turn about z (`prism`, `barrel` and the new `boxed` take the turn). It asserts the prism's
+face count, one solid region and two shells, Full clean, contract, and volume 90. With the PF3595 split turned
+off locally (`seam_parts` forced to `None`) it fails on the corner block, as built: 10 faces, not 4 (the block kept
+as a lump), as the aircraft did. The aircraft records themselves are not checked in (143 MB each; diagnosis only).
+
+**Checker gap.** `check_kept` (scx_check `check_feature` / `Scope::Feature`) passed both bad bodies because no
+scope of `scx_check::check` runs the shell-nesting test: test 6 (`nest::nested`: in the outside region every
+shell lies outside every other) is only in `contract` / `contract_since`. The bad body's stray box is one 6-face
+lump whose faces have the solid box region on one side and the outside on the other, lying inside region 1's
+material; no faces cross or touch, so `Scope::Full`'s pair tests do not see it either. The pin's check has the
+same hole (`AssertValid` test 12 tests inner shells of bounded regions only; test 8 only that the infinite region
+is the right one), so this is an scx-side tooling row, not parity.
+
+Cost: no code changed. Op only (instructions:u, union run minus load-only run, best of 3, one pinned core, main
+box): scx main 11.79G on 237a + 241b and 11.79G on 241a + 241b (test profile, debug assertions on); the pin 389.98G
+on 237a + 241b (release, STEP in). scx is about 0.03x the pin. sampled: none. solidcore bugs: none. pin-shape: none. Ledger: no keys (no
+pin function ported; the fix is PF3595's, already on main).
