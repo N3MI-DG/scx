@@ -1471,6 +1471,92 @@ fn at_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
             .is_some_and(|ahead| ahead.abs() <= body.resolution().approx().mm())
 }
 
+/// Row PF4311: whether the stall of `run`'s march toward its end `end` at the vertex `v`
+/// ([`crate::trace::Run::stall`]) lies past the End's cap there, every rail that left its
+/// face toward that end having left it on the End's cap: on or before the plane square to the
+/// edge at `v` and not before the held cap's plane ([`within_cap`], to the approximation
+/// tolerance; on the square plane where the cap is square) across an edge at `v`,
+/// onto a face that holds `v`, read in `ls`. The End's cap through the vertex and those
+/// leaves cuts the round there, so the march past it is not part of the round and its stall
+/// settles nothing: the pin's End caps the round there and drops its trace past the cap
+/// (F21's rounds on F20's chamfers: each chamfer-side rail reaches the seam with the next
+/// chamfer at the square plane through the rim's corner (E134), or 0.0245 mm before it
+/// (E130 at V92, where the held cap passes through that leave), the pin's triangular cap
+/// through the vertex, `make_end_at_smooth_vertex` / `create_end_cap_patch`).
+fn stall_capped(body: &Brep, run: &Run, ls: &[Leave], end: usize, v: VertexId) -> bool {
+    let Some(stall) = run.stall(end) else {
+        return false;
+    };
+    let TraceError::Stalled { t: at, .. } = stall else {
+        return false;
+    };
+    let tol = body.resolution().approx().mm();
+    let outward = if end == 0 { -1.0 } else { 1.0 };
+    let Some(point) = body.vertex(v).map(scx_brep::Vertex::point) else {
+        return false;
+    };
+    // the held cap's normal out through the vertex: a leave before the square plane counts
+    // only as far back as the held plane, which passes through the rails' ends; a read whose
+    // foot was refused (a pin retry) settles nothing
+    let Some(held) = crate::corner::held_out(body, run, v) else {
+        return false;
+    };
+    let mut left = 0;
+    for rail in 0..2 {
+        let boundary = run
+            .ends()
+            .get(rail)
+            .and_then(|e| e.get(end))
+            .is_some_and(|e| matches!(e, TraceEnd::Boundary { .. }));
+        if !boundary {
+            continue;
+        }
+        left += 1;
+        let on_plane = ls.iter().any(|l| {
+            l.rail() == rail
+                && l.end() == end
+                && body.edge(l.edge()).is_some_and(|g| g.ends().contains(&v))
+                && face_holds(body, l.onto(), v)
+                && ahead_of_cap(body, run, v, l).is_some_and(|ahead| {
+                    let held = held.map(|m| (l.point() - point).dot(m));
+                    within_cap(ahead, held, tol)
+                })
+                && l.t().iter().all(|&t| (at - t) * outward > 0.0)
+        });
+        if !on_plane {
+            return false;
+        }
+    }
+    left > 0
+}
+
+/// Row PF4311, in the pin's order: whether ask `ask`'s asked ball on `run`'s edge is refused
+/// too large before any run is traced, an End's rail running past its side edge's far end at
+/// that ball (the pin's `fit_of_end_past_side_edges`, asked in `refuse_irregular_balls`
+/// before the corners are built; scx's decision site `StallFit` names a stalled trace by it,
+/// [`crate::insert::ends_past_side_before_trace`]). The pin sizes that End before it caps
+/// anything, so a stall such a fit names is not settled by the End's cap ([`stall_capped`]):
+/// it is refused, and named, as the stall it is (pt-2ed1184276428415).
+///
+/// perf: the fit is read only for a stall [`stall_capped`] would settle; F21's two (not
+/// measured apart).
+fn stall_named_too_large(
+    body: &Brep,
+    asks: &[BlendAsk],
+    ask: usize,
+    run: &Run,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    match crate::insert::ends_past_side_before_trace(body, asks, ask, run.edge(), budget, stop) {
+        Ok(named) => Ok(named.is_some()),
+        Err(crate::InsertError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+        Err(crate::InsertError::Stopped) => Err(PlanError::Stopped),
+        // a fit not read names nothing: the cap stands
+        Err(_) => Ok(false),
+    }
+}
+
 /// Row PF2414: whether the smooth crossing `l` of a rail of `run` is cut by the cap at `v`,
 /// where the chain ends (no other run's edge meets `v`): the crossing lies on the End's plane
 /// ([`at_cap`]), so the rail reaches its seam just where the cap cuts the round and nothing
@@ -1643,6 +1729,19 @@ fn past_end_plane(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
 
 /// How far the crossing `l` of a rail of `run` lies ahead of the End's plane at `v`, square
 /// to the edge there, back along the run; `None` without the vertex or the edge's tangent.
+/// Row PF4311: whether a leave `ahead` before the plane square to the edge at the vertex
+/// (positive before it, toward the round) and `held` along the held cap's outward normal
+/// (`None` where the cap is the square plane) lies on the End's cap or between its two
+/// planes: on or before the square plane, and not before the held one, each to `tol`. A
+/// leave further back along the round than the cap reaches is the rail's own, not the cap's.
+fn within_cap(ahead: f64, held: Option<f64>, tol: f64) -> bool {
+    ahead >= -tol
+        && match held {
+            Some(h) => h >= -tol,
+            None => ahead <= tol,
+        }
+}
+
 fn ahead_of_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<f64> {
     let vertex = body.vertex(v)?;
     // the edge leaving `v` points back along the run
@@ -3052,7 +3151,9 @@ fn plan_body(
                     // past the turn, which the turn's solve cuts back at the rails' crossing
                     // before the stall (F21's corners: the side rail on the shared support never
                     // leaves it, the other's sections close on a limit point), so it is settled
-                    // as run out there
+                    // as run out there; row PF4311: one past the End's plane, every rail that left
+                    // toward the end having left on that plane ([`stall_capped`]), is cut by the
+                    // End's cap before the stall
                     for end in 0..2 {
                         let rolls_on = rolled
                             .as_ref()
@@ -3061,10 +3162,18 @@ fn plan_body(
                             Some(&v) => turn_of_two(body, v, run.edge(), &order, &links)?,
                             None => false,
                         };
+                        let capped = match ev.get(end) {
+                            Some(&v) if run.stall(end).is_some() => {
+                                stall_capped(body, run, &ls, end, v)
+                                    && !stall_named_too_large(body, asks, ask, run, budget, stop)?
+                            }
+                            _ => false,
+                        };
                         if let Some(stalled) = run.stall(end)
                             && !to_ends.iter().any(|(l, _)| l.end() == end)
                             && !rolls_on
                             && !turn_end
+                            && !capped
                         {
                             return Err(PlanError::trace(ask, stalled));
                         }
@@ -6378,7 +6487,7 @@ fn irregular_link(
 
 #[cfg(test)]
 mod tests {
-    use super::{BTreeMap, EdgeId, HIGHEST_ORDER, dropped, height_series, turn_of_two};
+    use super::{BTreeMap, EdgeId, HIGHEST_ORDER, dropped, height_series, turn_of_two, within_cap};
     use scx_brep::Document;
     use scx_curve::{Circle, Curve, Line};
     use scx_num::budget::{Budget, Stop};
@@ -6535,5 +6644,21 @@ mod tests {
         for (k, (got, want)) in c.iter().zip(want).enumerate() {
             assert!((got - want).abs() <= 1e-12, "order {k}: {got} vs {want}");
         }
+    }
+
+    /// Row PF4311: a capped stall is settled only by a leave on the End's cap. F21's leave
+    /// of 130 at V92 lies 0.0245 mm before the square plane, on the held cap's plane through
+    /// the vertex: it settles. One 0.5 mm before the square plane and 0.47 mm before the
+    /// held one is the rail's own leave back along the round: it does not; nor does one past
+    /// the square plane, or one before a square cap.
+    #[test]
+    fn a_leave_before_the_cap_does_not_settle_the_stall() {
+        let tol = 1e-6;
+        assert!(within_cap(0.0245, Some(0.0), tol));
+        assert!(within_cap(0.0, None, tol));
+        assert!(within_cap(0.01, Some(0.002), tol));
+        assert!(!within_cap(0.5, Some(-0.47), tol));
+        assert!(!within_cap(-0.01, Some(0.01), tol));
+        assert!(!within_cap(0.0245, None, tol));
     }
 }

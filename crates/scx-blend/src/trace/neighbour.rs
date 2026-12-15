@@ -202,6 +202,7 @@ pub(super) fn on_neighbour(
             swapped: tracer.swapped,
             sampled: tracer.sampled,
             exits: tracer.exits,
+            exit_past_end: None,
             proofs: tracer.proofs,
         };
         let reading = Reading {

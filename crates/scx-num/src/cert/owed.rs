@@ -175,4 +175,5 @@ owed_kinds! {
     SampledCurveMinimum = 249, "sampled_curve_minimum", "solidcore::nurbs::b_spline_curve::p3::BSplineCurve::assert_valid_with", decision;
     SampledDisplayFold = 250, "sampled_display_fold", "solidcore_tess::mesher::sag::refine", decision;
     RadialOrderAtPoint = 242, "radial_order_at_point", "solidcore::topology::brep::validation::assert_valid::edge::radial_order", bound(in_place);
+    ExitPastEnd = 237, "exit_past_end", "solidcore::blend::fillet_intersector::FilletIntersector::compute_next_point", decision;
 }

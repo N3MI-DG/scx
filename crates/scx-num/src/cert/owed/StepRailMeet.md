@@ -9,6 +9,6 @@ half of the op under Sample. A meeting no seed's Newton reaches is missed (the t
 refuses `Apart`, as where there is none). A decision site (class `decision`): the meeting
 places the cut's and the seam's end, recorded `Basis::Decided` on the seam rib, settled only
 by a re-run of the feature under Prove.
-Twin: scx-blend::hell_rim_chamfer::f21_under_sample_meets_the_rail_as_the_pin_seeds_it
+Twin: scx-blend::stepped_chamfers::the_chamfer_chain_over_the_fold_under_sample_meets_the_rail_as_under_prove
 Owed: every meeting of the rail with the kept face isolated (the certified search), which scx
 has under Prove; a re-run under `Proofs::Prove` replaces the meeting.

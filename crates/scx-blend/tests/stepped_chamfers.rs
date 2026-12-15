@@ -24,7 +24,7 @@ use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId, Touch, VertexId}
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{MassSpec, RelAccuracy, edge_length, face_area, mass, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -993,6 +993,38 @@ fn the_chamfer_chain_over_the_fold_meets_the_cases_analytic_volume() {
     let out = chamfered(&part(), &[DOWN, COVE, SLOPE, UP], 1.0).done.body;
     sound(&out);
     let (v, truth) = (vol(&out), 33_218.622_695_4);
+    assert!(v >= truth && v - truth <= 0.16, "{v} against {truth}");
+}
+
+/// The sampled twin of the decision site `StepRailMeet` (row PF3833): the chain over the fold
+/// stepped at the cove meets its rail on the kept face under `Proofs::Sample` by the pin's
+/// seeds and Newton, and builds the body the certified search builds under Prove.
+#[test]
+fn the_chamfer_chain_over_the_fold_under_sample_meets_the_rail_as_under_prove() {
+    let part = part();
+    let asks = [BlendAsk {
+        edges: [DOWN, COVE, SLOPE, UP]
+            .iter()
+            .map(|p| edge_at(&part, *p))
+            .collect(),
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(1.0))),
+        section: Section::Chord,
+    }];
+    let under = |proofs: Proofs| {
+        let doc = Document::default();
+        let mut settings = Settings::new();
+        settings.proofs = proofs;
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend(&part, &asks, &mut cx).unwrap().done.body
+    };
+    let (sampled, proved) = (under(Proofs::Sample), under(Proofs::Prove));
+    sound(&sampled);
+    assert_eq!(counts(&sampled), counts(&proved));
+    // the seeded meeting lands within 1e-5 mm3 of the isolated one (5.5e-6 here), both
+    // inside the case's analytic bar
+    let (v, p, truth) = (vol(&sampled), vol(&proved), 33_218.622_695_4);
+    assert!((v - p).abs() <= 1e-5, "{v} against {p}");
     assert!(v >= truth && v - truth <= 0.16, "{v} against {truth}");
 }
 

@@ -109,6 +109,7 @@ fn march_past(
         swapped: [None, None],
         sampled: run.sampled,
         exits: run.exits,
+        exit_past_end: run.exit_past_end,
         proofs: run.proofs,
     };
     // each rail's control at the span's end the march leaves from
