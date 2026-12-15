@@ -3,16 +3,19 @@
 //! and Newton for a vertex's foot on a NURBS face ([`DecisionSite::SurfaceFoot`]) and for the
 //! middle foot of an edge's coincidence check against one
 //! ([`DecisionSite::CoincidenceCheck`]), and (row PF3756) for where that edge meets the face
-//! ([`DecisionSite::CurveSurfaceSeeds`]). Each takes the arm's licence, so none can be called
+//! ([`DecisionSite::CurveSurfaceSeeds`]). Stage 4's piece read along a face's edge with no
+//! closed form is read at the pin's coincidence samples ([`edge_coincides`],
+//! [`DecisionSite::EdgeCoincidenceSampled`], row PF4447). Each takes the arm's licence, so none can be called
 //! from a Prove arm. A refusal is the Prove arm's own ([`Refusal`]): the budget, the stop, a
 //! surface's defect.
 //!
 //! [`DecisionSite::SurfaceFoot`]: scx_num::cert::DecisionSite::SurfaceFoot
 //! [`DecisionSite::CoincidenceCheck`]: scx_num::cert::DecisionSite::CoincidenceCheck
 //! [`DecisionSite::CurveSurfaceSeeds`]: scx_num::cert::DecisionSite::CurveSurfaceSeeds
+//! [`DecisionSite::EdgeCoincidenceSampled`]: scx_num::cert::DecisionSite::EdgeCoincidenceSampled
 
-use scx_brep::Face;
-use scx_curve::Curve;
+use scx_brep::{EdgeId, Face};
+use scx_curve::{Curve, CurveGapSamples, sampled_curve_curve_gap};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Licence, Mark, Proofs, Unproved};
 use scx_num::extent1d::Extent1d;
@@ -153,4 +156,44 @@ pub(crate) fn classified(
     crate::classify::classify(ops, ff, m, Reading::sampled(licence), run.0, run.1)
         .map(|c| licence.unproved(c))
         .map_err(Refusal::of)
+}
+
+/// The sampled arm of `DecisionSite::EdgeCoincidenceSampled` (row PF4447) beside the paired
+/// path's proof in [`crate::faceface::runs_along`]: whether the piece of `curve` over `t`
+/// runs along `side`'s edge `e` (`edge`) between `feet`, the feet of the piece's two ends, as
+/// the pin's `global_coincidence_checker` reads a section against a face's edge in its edge
+/// intersector (`intersect_edges_mut`): the piece's ends within `reach` of their drops on the
+/// edge, then the gap between the drops by `curve_max_distance_between` at the larger degree
+/// plus 3 even samples, `max_needed` the reach ([`sampled_curve_curve_gap`]; the pin's `this`
+/// is the section, its `other` the edge, whose points are sampled). Nothing is proved.
+pub(crate) fn edge_coincides(
+    licence: &Licence<'_>,
+    (curve, t): (&Curve, Extent1d),
+    (edge, feet, e, side): (&Curve, [f64; 2], EdgeId, Side),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Unproved<bool>, Refusal> {
+    let no = |licence: &Licence<'_>| Ok(licence.unproved(false));
+    let [s0, s1] = feet;
+    let ends_on = [(t.min(), s0), (t.max(), s1)]
+        .into_iter()
+        .all(|(a, b)| curve.point(a).distance(edge.point(b)) <= reach);
+    let Some(stretch) = Extent1d::new(s0.min(s1), s0.max(s1)) else {
+        return no(licence);
+    };
+    if !ends_on {
+        return no(licence);
+    }
+    let gap = sampled_curve_curve_gap(
+        licence,
+        (edge, &stretch),
+        (curve, &t),
+        CurveGapSamples::coincidence(curve, edge),
+        Some(reach),
+        budget,
+        stop,
+    )
+    .map_err(|err| Refusal::of(crate::faceface::curve_failed(err, e, side)))?;
+    Ok(licence.unproved(gap.is_some_and(|g| g.mm() <= reach)))
 }

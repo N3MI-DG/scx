@@ -127147,3 +127147,74 @@ probe, `shell_with(.., Contract::Closed)`, op run less load run; best of 3):
 | shell-f1bb91ff1a8c (-0.5) | refused, 6.1 ms | 110 M (11 ms) | 110 M | 34.60 / 6.98 G |
 
 - retries: none. slow-downs: none (asked only on the gate's refusal; the gate then runs again on the rebuilt body). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF4447 slice 2 as built (12-15, area-bool-perf-2): the pin's sampled edge coincidence check, as the Sample arm of judge's run along an edge
+
+- **Case.** 1391 (flange flush on the end of a bent tapered loft, call 6). Under Sample, 43% of
+  scx's op was one `Curve::proved_along` proof in `faceface::judge` -> `runs_along`: a section
+  piece lying along an operand edge, proved within the reach on the paired path.
+- **Pin route.** `intersect_edges_mut` runs `Curve::global_coincidence_checker` (curve/curve/p6.rs
+  1732): it drops the curves' ends on each other, then reads `curve_max_distance_between` at the
+  higher degree + 3 samples against the tolerance. `classify_edge_interval` then returns early,
+  since the midpoint is classified already. Nothing is proved.
+- **Port.**
+  - New decision site `DecisionSite::EdgeCoincidenceSampled` (Owed 247, `decision`), one
+    `fork_decision` in `runs_along` (faceface.rs). Prove: the paired path's proof, unchanged.
+    Sample: `sampled::edge_coincides`, the piece's ends within the reach of the edge's feet, then
+    `scx_curve::sampled_curve_curve_gap` at `CurveGapSamples::coincidence` (the pin's sample
+    count), read against the reach.
+  - A sampled "yes" returns `RunProof::Coincided(mark)`. judge records the site's basis
+    (`Basis::Decided{EdgeCoincidenceSampled}`) per (side, edge) in `FaceFace::coincided`;
+    imprint records it on one piece of the edge; the proof stage's banned edges include them.
+  - A sampled "no" goes on to the vertex-ball retry, `proved_apart` and the seam steps, as
+    under Prove (the `LongOverlapSampled` precedent): a proof of the paired path implies the
+    samples read "yes", so no "yes" is lost.
+  - `stretch_leaves` (PF3832) runs only for `Unproved`, not for `Coincided`: the census below
+    moves no case, so it is skipped.
+- **Test.** `vertex_ball::a_curve_within_an_edges_coincidence_is_read_along_it_at_the_pins_samples_under_sample_only`
+  (the Owed's `Twin:`): an R=1e5 arc tangent to the cube's top front edge over x in [0.1, 0.9]
+  (sag 8e-7) is `Proved` under Prove and `Coincided` under Sample, owed
+  `EdgeCoincidenceSampled`; the arc's tail lifted 0.03 is `Apart` under Sample.
+- **Census** (booleans corpus, 394 calls, Sample): `built pin` 53, `built sampled` 45, `built
+  truth` 12, `built truth+pin` 244, `built unchecked` 22, `unsupported operand` 18, as on main.
+  The five Sample-only differences from the count file (four `TraceMargin`, 011 pleated loft's
+  `InteriorStart`) are main's, unchanged. Prove is the same code.
+- **Costs** (instructions:u, the op alone by `pin-cost.sh`, release, one core):
+
+| case | main S | S | main P | P | pin |
+|---|---|---|---|---|---|
+| 1391 #6 | 1.038G | 0.487G | 1.448G | 1.448G | 0.526G |
+| 793 (#6 + #13 and judging) | 5.793G | 5.793G | 19.030G | 19.029G | 2.705G |
+| 20780 | 0.082G | 0.082G | 0.082G | 0.082G | 0.504G |
+
+  1391 under Sample is 0.93x the pin.
+- **793 (task 2).** `pin-cost.sh` on `793#13` removes only call 13's pin row, so its pin figure
+  is one call (2.70G) while scx's runs both calls of the case (5.79G under Sample): the 2.14x
+  is one pin call against two scx calls. With both rows removed the pin's two calls cost 5.22G
+  (call 6 2.55G, call 13 2.70G; recorded 0.31G), so scx under Sample is 1.11x the pin on the
+  case, and Prove (19.03G) 3.65x. Both kernels spend most of it in the result's volume and
+  area (scx about 68% in `scx_mass`, `KnotVector::span_of` under `Curve2` points of the
+  fitted pcurves the largest self cost; the pin about 70% in `mass::integrator`'s
+  `kronrod15_integrate` over `OdeIsoCurveLength`), so no single boolean step of the pin
+  explains a gap, and none is ported.
+- retries: none new (a sampled "no" runs the Prove path's existing steps). slow-downs: none
+  measured; the added work is one sampled gap check per piece along an edge under Sample.
+  sampled: `crates/scx-boolean/src/faceface.rs` `runs_along`, `EdgeCoincidenceSampled`, arms
+  prove + sample. pin-shape: none. solidcore bugs: none. forgone: none.
+## PF4388 slices 5 and 6 as built (12-15, area-stadium-rim-5): under Sample the rims' sides are met by the pin's seeds, and the fallback search takes the march's rule
+
+**Pin route.** Where scx meets each side of one NURBS patch with the other patch (`rims::Work::search`, under `rim_curves::rim_stretch` and `rim_stretches`), the pin's `find_boundary_start_points_under` (intersect/surface_intersector/p3.rs:634) meets each iso boundary curve with the other surface by `surface_global_curve_intersect` (`Surface::global_curve_intersect`): the coincidence check's middle foot, then seeds from patch and curve-piece boxes that meet, then Newton from each.
+
+**Slice 5.** New decision site `RimSidesSeeded` (Owed 251, class `decision`) at `Work::search`. Prove and Defer keep the certified search (`intersect_curve_ranged_under`). Sample runs `scx_surface::intersect_curve_ranged_seeded_under`: `MidFoot::Sampled` plus `Hunt::Seeded` under one licence (the route `intersect_curve_seeded` already gives `StepRailMeet`), with overlap meetings asked under the caller's proofs. The rims are asked under Sample only inside `MarchCert`'s sampled arm, which already marks the answer, so this site's mark is not kept separately. Twin: `scx-ssi::general::tests::rims::a_curved_side_met_by_the_pins_seeds_crosses_where_the_certified_search_finds_it`.
+
+**Slice 6.** `general::searched` is the Sample-only fallback that runs after the general method refuses Unresolved, and it owes `InteriorStart`. It asked its rim stretches and its `settled` survey under `Rule::CERTIFIED`, so even under Sample it ran the certified side searches and `Survey::plans_beside`, which proves every pair's critical points. It now takes the march's rule, which is `MarchCert`'s sampled arm under Sample. `settled` then sets every pair aside and searches each one from its middles: the pin's `find_interior_curves_from_node_pairs`, the PF4337 branch that already existed. The sides go through slice 5's seeded route. Under Prove the rule is `Rule::CERTIFIED`, as before. No new Owed kind: the march's mark and `InteriorStart` cover it. `plans_beside` itself is not a pin function. It is scx's proved plan step, and the pin's counterpart at this point is the leaf-pair search that slice 6 now takes.
+
+**Census.** Stadium sweep, 4 cases, with slices 5 and 6. Under Sample every seeded side search was also run certified and the two were compared: 40 distinct searches were the same (kinds, contacts, and parameters to 1e-6), and none was a line. The one other search was refused by the certified search as Undecided at t 2.1978 (r 3, mid start), where the seeded route gave an answer. Sample against Prove: all 4 cases built, with the same volumes (866.7507849000611 and 620.2973730119825), Full 0, undecided 0, 2 shells. 0 cases went from built to not built.
+
+**Costs.** op-only instructions:u, best of 3, one pinned core, base d3cb09ac48:
+
+| case | base S | slice 5 S | slices 5+6 S | x pin | pin | Prove base -> tip |
+|---|---|---|---|---|---|---|
+| r 3, start 0 | 7.589G | 7.588G | 7.595G | 1.92 | 3.95G | 33.54G -> 33.52G |
+| r 3, mid start | 10.522G | 8.001G | 8.005G | 1.76 | 4.55G | 34.41G -> 34.40G |
+| r 2.5, start 0 | 12.084G | 12.083G | 8.319G | 2.06 | 4.03G | 54.15G -> 54.10G |
+| r 2.5, mid start | 14.056G | 14.068G | 10.313G | 2.26 | 4.56G | 56.45G -> 56.40G |
