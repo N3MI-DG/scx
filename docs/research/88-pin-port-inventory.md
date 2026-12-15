@@ -129878,3 +129878,21 @@ Tests: `quadric::tests::best_is_where_three_planes_meet_and_none_below_rank_thre
 - Tests: scx-make `extrude_sheet::a_circle_of_two_half_arcs_extruded_open_joined_is_one_tube`, `extrude_sheet::an_open_half_circle_of_two_arcs_and_a_line_joined_is_two_walls`, `drawn_profiles::a_lobed_profile_extruded_with_its_arcs_joined_sweeps_one_wall_per_circle_run` (each also checks the as-given entry keeps a wall per arc).
 - Cost: the as-given entries are unchanged (one extra branch per ring). The joined entries do one `join_circle_runs` walk per loop or chain.
 - sampled: none. retries: none. slow-downs: none (not measured: no op changes on the as-given entries). solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4602 slice 1 as built (12-15, area-sc911-sketch-1): sketch projection keeps the pin's exact kinds
+
+**Causes.** Gate 911 group G4: nine SolidCraft sketch-projection tests got splines or lines where the pin gives conics, arcs or exact splines. Two kernel causes:
+
+- A circle's stretch at a slant (whole-body projection, tilted plane). `read_in_plane` reads it as one rational quadratic spline with double inner knots, as the pin's `planar_curves_within` does. The pin's outline tidy (`ops::outline::tidy_stretch`) then cuts that spline into its conic spans (`eval::outline::pieces::conic_spans`) before `round_conics` makes arcs of the circular ones. scx had no such cut: the ledger judged `conic_spans` not-needed (DC-27) because `scx_hlr::outline` images are exact conics, but SolidCraft's outline reads edge stretches through `read_in_plane`, not through those images.
+- A revolved spline seen square to its axis. The pin charts a free-form patch that is a revolution as one (`hlr.rs`, `revolution(1e-9)`), and `Rev::silhouette`'s square-to-axis arm gives the profile turned onto the outline, exactly. scx traced such a net's silhouette, and gave a procedural revolution none (`Why::Freeform`), so SolidCraft fell back to the mesh (lines).
+
+**Port.** `scx_planar::tidy::conic_spans`: a degree-2 spline with clamped ends, double inner knots and positive end weights, as its `Segment::conic` spans, the pin's weight cap kept; `None` otherwise. `scx_hlr`: `Run::turned` (freeform.rs), reached before tracing, for a procedural revolution or a net that `net_revolution` reads within 1e-9 mm, square to the axis within 4 ulps (the pin's test). Each meridian turned to the radial `±(axis × d)` is a `SilhouetteCurve::Spline` (control points turned, weights and knots kept), `Exactness::Exact`, trimmed by its line of constant turn in uv through the traced curve's uv trim (now `trim_uv`); the turn is read by inverting three points, which must agree with the curve's own parameter.
+
+**Adapter.** coord/swap-time-solidcraft.md "sc-911 G4": `tidied()` calls `conic_spans` for stretches; `plane_silhouettes` projects `SilhouetteCurve::Spline` exactly; `join_bezier_pieces` joins with `scx_make::loft::joined_pieces` (the pin's widths that keep the speed; cause of test 133, no scx change).
+
+Tests: `tidy::tests::a_rational_spline_with_double_knots_is_its_conic_spans`, `edge_projection::a_tilted_circles_stretch_is_its_conic_spans`, `revolve_conic::a_revolved_cubic_seen_square_to_its_axis_has_its_profile_turned_as_silhouettes`.
+- retries: none.
+- slow-downs: a revolution's face seen square to its axis now does three inversions instead of a trace (less work); a procedural revolution that had no silhouette now has two exact ones. Other faces: one `net_revolution` read per NURBS face before tracing (one pass over the net, nothing fitted).
+- sampled: none.
+- pin-shape: none.
+- solidcore bugs: none.
