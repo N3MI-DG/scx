@@ -121923,3 +121923,48 @@ share, so it is an estimate. Main refused after a longer search than the branch'
 
 - retries: none. slow-downs: none in the op (both cases were refused on main; the build costs about 1.9x the pin's op, and the Full check on the new bodies takes 10-17 s single-threaded, the bulk of the case's cost); the closing-end join is one distance test per closing piece, as before. sampled: no new site (the cases ride the
   existing `TraceContraction` net). pin-shape: none. solidcore bugs: none.
+
+## PF4322 as built (12-06): unsettled face pairs owed under Sample
+
+**Row.** PF4322 (P, Brett 12-15, extending PF3765). The pin's check asks no face pair at any
+level (`check_brep`: pointer tests, Brep tests 0-21, face, loop and edge tests; no face/face
+crossing test), so a pair scx's crossing search cannot settle has no pin answer to port. Under
+`Proofs::Sample` such a pair is now owed rather than undecided.
+
+**Built.** `scx_check::findings::checked`, the face-pair part of every check that asks pairs
+(`check` at `Scope::Full`, `check_since`/`check_feature` at `Scope::Feature` on the pairs a
+feature touched): under `Proofs::Sample` the undecided items of `cross::run_pairs`
+(`FacesCross`, `ShellsTouch`, `SsiRefused`, `FacesTangent`: unresolved, stalled, spent or at
+the allowance) go through `owed_open_pairs`, which lists each face of such a pair in
+`Findings::unchecked` as `Owed::CrossPairs` (209), the record PF3765 already gives unasked
+pairs. Any other kind stays undecided. Proved crossings (`Finding::FacesCross`,
+`Finding::ShellsTouch`) stay findings in every mode. Prove and Defer are unchanged (Defer keeps
+the pair undecided as the ruling says). The fork is the existing mode reader of `checked`
+(`cx.samples()`, beside the PF3509 edge/face gap arm; site lint L3's reason updated), not a
+second `fork_bound` of `BoundSite::CrossPairs`, whose one fork stays `check_feature`'s (L1).
+The kind's doc (`owed/CrossPairs.md`) states the new case. The ops' own crossing decisions
+(`faces_cross`, `faces_cross_new`, `faces_cross_since`, `faces_cross_except`,
+`faces_cross_pairs`) are not changed: they decide an op's route, not SolidCraft's check.
+
+**Effect.** A body whose only open items are face pairs reads clean but not proved under
+Sample (`is_clean`, not `is_proved`); SolidCraft (Certify off -> Sample) marks those faces
+unchecked instead of warning undecided. Verified on PF2921's crevice (the seated screw's
+union at 1.9e-5): Prove and Defer leave the walls' pairs `FacesCross` `Exhausted`; Sample owes
+their faces, nothing undecided.
+
+**Tests.** scx-check `check_feature::a_sampled_full_check_keeps_settled_pairs_and_proved_crossings`
+(settled clean: the cavity proved under Sample as under Prove; proved crossing: the poking
+cavity's four crossings found under Sample, nothing owed); scx-boolean
+`interference::a_crevice_pair_the_check_cannot_settle_is_owed_under_sample_only` (unsettled:
+owed under Sample, in `check` at Full and in `check_feature`; still undecided under Prove and
+Defer). No pin tests (no pin function).
+
+**Census.** The difftest suites and the rig check results under Prove (`checks::checked`,
+`Settings::new()`), so their count files and census lines do not move with this row; the L*
+rows of `coord` out-chk are Sample readings of the same bodies.
+
+- retries: none. slow-downs: none (the same pairs are asked; only open answers are filed
+  differently). sampled: site `scx-check findings.rs checked` (face-pair open answers), tag
+  `CrossPairs` (209, bound in_place), arms: Prove arm = the certified crossing search (undecided
+  when it cannot settle), Sample arm = owe the pair; pin method none. pin-shape: none.
+  solidcore bugs: none.
