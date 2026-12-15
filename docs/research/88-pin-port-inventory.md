@@ -128111,6 +128111,8 @@ Net Sample 29.02G -> 28.14G. r 2.5 start 0 is 5.2% worse (1.82x -> 1.91x the pin
 - slow-downs: r 2.5 start 0 Sample 7.327G -> 7.709G (+5.2%); r 3 cases and Prove within 0.02%.
 - sampled: `nurbs_hits/seeded.rs` `Search::seeded`, Owed::CurveSurfaceSeeds (existing site, Sample arm; Prove arm is the certified search) now also owes Owed::CoincidentRange for drop ranges (prove+sample: Prove takes the certified search); cases: stadium r 2.5.
 - solidcore bugs: none. pin-shape: none. forgone: none.
+
+**valley::piece probe (12-15, stadium-rim-7).** The pin's counterpart of `valley::piece` (`field::trace_or_floors`) is `find_tangent_curves` with its `TangentTracer`, which is scx `tangent::trace`. Tried as the Sample route in a probe, not committed. Sample op: r 3 start 0 18.45G, r 3 mid start 21.03G, r 2.5 start 0 12.24G, r 2.5 mid start 14.06G (2 to 3 times the table above). Both mid-start cases refused `Unsupported(CornerJoin(SsiPair Procedural vs Cylinder, Untraced))`. Not viable: `valley::piece` stays. The remaining lever is `Curve::meetings_under` (PF4563).
 ## PF4534 as built (12-06, area-closed-rim-1): a Join's line past the intersection tolerance takes the lifted trim
 
 **Case.** The grooved part of solidcore #18823 (a prism with a sloped top, a groove of radius 3 cut along the slope, both groove rims rounded at 1) with a vertical hole of radius `r` through `(x0, -5)`. The hole's top rim is a closed chain of five links, tangent at each joint. A round of 0.1 over it refused `InsertError::Unbounded` under Prove and Sample on four holes: r1.0 x1.66, r1.0 x2.2, r1.5 x1.66 and r2.0 x1.9. The pin builds all four (18 to 20 faces).
