@@ -7718,11 +7718,11 @@ fn sections(
     // (`knot_within_pole`, `NurbsCurve::pole_free_cut`). A cut a few thousandths of a micron
     // short of the closing point began the turned curve with a span the check refuses as an
     // inner pole (PF2054: a radial bore's rim closed 2.3e-9 short of the bore's seam). An
-    // interior knot never moves a cut: the cut is the vertex's foot, where the section may
-    // cross a face's seam, and a cut moved past it left a piece across the seam whose
-    // pcurve jumps (two NURBS spheres, the knot 5.7e-13 before the crossing); nor does a
-    // piece end short of its cut, which leaves the edge off its vertex (blends, shells and
-    // seam turns then refused the trim).
+    // interior knot other than a joint (below) never moves a cut: the cut is the vertex's
+    // foot, where the section may cross a face's seam, and a cut moved past it left a piece
+    // across the seam whose pcurve jumps (two NURBS spheres, the knot 5.7e-13 before the
+    // crossing); nor does a piece end short of its cut, which leaves the edge off its vertex
+    // (blends, shells and seam turns then refused the trim).
     if let (Curve::Nurbs(n), true) = (&c.curve, closed) {
         let zone = ops.a.resolution().zone().mm();
         let d = n.domain();
@@ -7739,6 +7739,23 @@ fn sections(
             {
                 cut.0 = d.min();
             }
+        }
+    }
+    // A joint of a B-spline (a knot of multiplicity at least its degree, as [`joined`] writes
+    // where a traced branch crossed a face's seam or a pole) is where the curve's two pieces
+    // meet, and the node the seam cut placed. A cut whose piece to it is a pole lands on it,
+    // as the pin's edge trim lands on a knot (`knot_within_pole`,
+    // [`NurbsCurve::joint_free_cut`]): the vertex on the seam's edge fell an ulp to a few
+    // `1e-13` past the joint, and the edge ending there kept a sliver span past its own seam
+    // cut, which a net along the edge cannot hold (PF2772: the pot's handle junction ended
+    // at `30.442563999054446` beside its seam knot at `...443`; PF2687's `EndSliver`). Only
+    // joints move a cut: a knot inside a smooth piece never does (above).
+    if let Curve::Nurbs(n) = &c.curve {
+        let zone = ops.a.resolution().zone().mm();
+        for cut in &mut cuts {
+            cut.0 = n
+                .joint_free_cut(cut.0, zone)
+                .map_err(|_| BooleanError::Defect(BooleanDefect::LooseSection { faces }))?;
         }
     }
     cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));

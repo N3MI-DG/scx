@@ -390,6 +390,30 @@ impl<const D: usize> NurbsCurve<D> {
         self.knot_within_pole(&knots, t, zone, ends)
     }
 
+    /// [`NurbsCurve::pole_free_cut`] with the joints alone as the knots a cut may land on:
+    /// the interior knots of multiplicity at least the degree, where the curve is only
+    /// continuous (two pieces meet there, as a traced intersection's arcs joined at a seam
+    /// node do). The cut lands on such a joint where the piece between is a pole, as the
+    /// pin's `knot_within_pole` lands an edge trim on a knot; a knot inside a smooth piece
+    /// never moves it, and nor do the domain's ends.
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsCurve::pole_free_cut`].
+    pub fn joint_free_cut(&self, t: f64, zone: f64) -> Result<f64> {
+        if !t.is_finite() {
+            return Err(NurbsError::ParameterNotFinite { parameter: t });
+        }
+        let (p, d) = (self.degree(), self.domain());
+        let knots: Vec<f64> = self
+            .knot_vector()
+            .breakpoints()
+            .filter(|&(k, m)| m >= p || k <= d.min() || k >= d.max())
+            .map(|(k, _)| k)
+            .collect();
+        self.knot_within_pole(&knots, t, zone, false)
+    }
+
     /// [`NurbsCurve::pole_free_cut`] over the distinct `knots`.
     fn knot_within_pole(&self, knots: &[f64], t: f64, zone: f64, ends: bool) -> Result<f64> {
         let Some(hi_at) = knots.iter().position(|&k| k > t) else {
