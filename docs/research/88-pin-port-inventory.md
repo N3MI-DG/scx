@@ -120304,15 +120304,16 @@ build (base 68e981d4ee):
 
 | corpus (Sample) | base | PF3304 |
 |---|---|---|
-| booleans corpus | 6668.4G | 6667.3G |
-| booleans pin tests | 12822.1G | 12820.2G |
-| fillets pin tests | 10239.3G | 10239.4G |
+| booleans corpus | 6668.4G | 6668.1G |
+| booleans pin tests | 12822.1G | 12822.7G |
+| fillets pin tests | 10239.3G | 10239.5G |
 
 No measured win: scx's certified classification is a small share of its Boolean (the
 classification's rays mostly meet analytic faces, and the certified box search on the NURBS
 ones is cheap beside stage 4), where the pin's certified LSI was the slow part #25788 cut
-(5.1 s to 2.5 s on its cut design). The port is for parity of the Sample mode. Census: no
-status change in the three corpora under Sample beyond owed tags.
+(5.1 s to 2.5 s on its cut design). The port is for parity of the Sample mode. Census: under
+Sample the three corpora's count files (every case's outcome, volume check and owed tag) are
+the same as base, line for line, so no case's outcome or volume differs.
 
 - retries: none. slow-downs: none (the fork's gate reads each face's kind once per pass).
 - sampled: `SampledRoots` at the Boolean's stage 6, prove+sample.
