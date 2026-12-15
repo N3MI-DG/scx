@@ -48,6 +48,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
+use scx_surface::{Definition, Surface};
 
 use crate::along::{Edge, Faces, Field, Side, Tm};
 use crate::error::{BodyqError, BodyqRefusal};
@@ -177,7 +178,79 @@ pub fn tube_regularity(
         sigma,
         pieces: pieces(&along, sides),
     };
+    // A circle between two surfaces turned about its axis: `max u . k` is one value all along
+    // it, enclosed at points of the edge ([`Tube::circle_bounds`]); the tube is regular where
+    // `(d + tol) max u . k < 1`, kept a tolerance clear of the pinch, and folds where
+    // `d max u . k >= 1`, both decided in rounded interval arithmetic (the pin's #33291).
+    let faces: Vec<_> = e.fins().map(|f| f.face).collect();
+    if let [fa, fc] = faces[..]
+        && let (Some(fa), Some(fc)) = (body.face(fa), body.face(fc))
+        && let Some((lo, hi)) = tube.circle_bounds(fa.surface(), fc.surface(), body)
+    {
+        stop.check()?;
+        let tol = Ivl::from(body.resolution().zone().mm());
+        if ((Ivl::from(d) + tol) * Ivl::from(hi)).hi < 1.0 {
+            return Ok(TubeRegularity::Regular);
+        }
+        if (Ivl::from(d) * Ivl::from(lo)).lo >= 1.0 {
+            return Ok(TubeRegularity::Folds {
+                largest: largest_clear(hi, tol.lo),
+            });
+        }
+    }
     tube.decide(d, budget, stop)
+}
+
+/// The axis of `surface` where it is turned about a line (a plane square to it, a cylinder,
+/// a cone, a sphere, a torus or a surface of revolution): a point of it, its unit direction,
+/// and whether the surface is a plane (whose normal through its origin is an axis, as is any
+/// line parallel to it); `None` for any other surface, a blend's included (the pin's
+/// `tangent_edge::revolution_axis`, #33291).
+fn revolution_axis(surface: &Surface) -> Option<(Vec3, Vec3, bool)> {
+    let frame = |f: &scx_num::frame::Frame, plane| {
+        Some((
+            f.origin() - scx_num::vector3d::Point3::ORIGIN,
+            *f.z(),
+            plane,
+        ))
+    };
+    match surface {
+        Surface::Plane(p) => frame(p.frame(), true),
+        Surface::Cylinder(c) => frame(c.frame(), false),
+        Surface::Cone(c) => frame(c.frame(), false),
+        Surface::Sphere(s) => frame(s.frame(), false),
+        Surface::Torus(t) => frame(t.frame(), false),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Revolution(r) => Some((
+                r.origin() - scx_num::vector3d::Point3::ORIGIN,
+                *r.axis(),
+                false,
+            )),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The largest radius `r` proved to keep a tube a tolerance `tol` clear of its fold where
+/// `max u . k <= hi`: `(r + tol) hi < 1` in rounded interval arithmetic; `None` for none (the
+/// pin's `tangent_edge::largest_clear`, #33291).
+fn largest_clear(hi: f64, tol: f64) -> Option<f64> {
+    if !(hi.is_finite() && hi > 0.0) {
+        return None;
+    }
+    let mut r = (Ivl::from(1.0) / Ivl::from(hi)).lo - tol;
+    for _ in 0..64 {
+        if r.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+            return None;
+        }
+        if ((Ivl::from(r) + Ivl::from(tol)) * Ivl::from(hi)).hi < 1.0 {
+            return Some(r);
+        }
+        // a few units in the last place down
+        r -= r * 4.0 * f64::EPSILON;
+    }
+    None
 }
 
 /// The edge's first pieces: cut at its curve's knots and its faces' pcurves'.
@@ -307,6 +380,45 @@ impl Tube<'_, '_> {
         } else {
             Run::Regular
         })
+    }
+
+    /// Where the edge is an arc of a circle on two surfaces turned about the circle's axis
+    /// (a plane square to it, a coaxial cylinder, cone, sphere, torus or surface of revolution;
+    /// not two planes), the enclosure `(lo, hi)` of `max over the arc of u . k`, which is then
+    /// one value all along the edge; `None` otherwise (the pin's
+    /// `tangent_edge::circle_tube_bounds`, #33291). Every point of such an edge is every other
+    /// turned about the axis, the normals and the curvature vector with it, so the value is
+    /// `cos(theta) / rho` everywhere (`rho` the edge's distance from the axis, `theta` the least
+    /// angle between the arc and the direction to the axis). It is enclosed at the edge's ends,
+    /// quarters and middle by [`Tube::bounds`] over each single point, and the enclosures are
+    /// joined (the lowest lower end, the highest upper end). The bound over pieces of the edge
+    /// is wider by the pieces' width, and proved only part of a rim's radius.
+    fn circle_bounds(&self, a: &Surface, c: &Surface, body: &Brep) -> Option<(f64, f64)> {
+        let (sa, sc) = (revolution_axis(a)?, revolution_axis(c)?);
+        // the axis: of the surface that is not a plane (two planes make a line, not a circle)
+        let ((o, axis, _), other) = match (sa.2, sc.2) {
+            (true, true) => return None,
+            (true, false) => (sc, sa),
+            _ => (sa, sc),
+        };
+        let tol = body.resolution().zone().mm().max(1e-12);
+        let parallel = axis.cross(other.1).length() <= 1e-12;
+        let off = other.0 - o;
+        let on_axis = (off - axis * off.dot(axis)).length() <= tol;
+        // a plane's normal only needs to be along the axis; another surface's axis is the
+        // same line
+        if !parallel || (!other.2 && !on_axis) {
+            return None;
+        }
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for j in 0..=4u32 {
+            let s = self.edge.lo + (self.edge.hi - self.edge.lo) * f64::from(j) / 4.0;
+            let (l, h) = self.bounds(s, s)?;
+            lo = lo.min(l);
+            hi = hi.max(h);
+        }
+        // (a lower end of minus infinity: the normals not read, no fold proved)
+        hi.is_finite().then_some((lo, hi))
     }
 
     /// `[lower, upper]` of `max over the arc of u . k` on `[a, z]` (module docs): `None`

@@ -656,3 +656,91 @@ fn a_screw_prism_s_paths_carry_the_wall_s_net_bound() {
         );
     }
 }
+
+/// The drum of the pin's #33277: a cylinder of radius 1 and height 1 about the upright line
+/// at distance 10 from the z axis, turned to `-140` degrees and lowered by its share of the
+/// rise, `0.5 * 140 / 360` (the pin's `screwed(&drum, -140.0, 140.0, 0.5)`).
+fn drum_at_the_start() -> Brep {
+    let (s, c) = scx_num::fmath::sin_cos((-140f64).to_radians());
+    let at = Frame::new(
+        Point3::new(10.0 * c, 10.0 * s, -0.5 - 0.5 * 140.0 / 360.0),
+        Vec3::Z,
+        Vec3::X,
+    )
+    .unwrap();
+    cylinder(&at, mm(1.0), mm(1.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// The pin's #33277 `a_drum_screwed_about_a_parallel_axis`: the drum screwed about the z axis
+/// through 280 degrees, rising 0.5 a turn. At each distance `rho` from the axis its slice, in
+/// the angle and height, is a rectangle `2 alpha(rho)` by 1 carried along `(Theta, h Theta)`
+/// (`h` the rise per radian), less than a whole turn, so the volume is
+/// `pi + 20 Theta + h Theta pi`. Its flat ends sweep thin ramps whose walls start along the
+/// turn at the drum's seam (the pin built those walls on their curves continued past the
+/// ends so that its own flat-corner check passes them).
+#[test]
+fn a_drum_screwed_about_a_parallel_axis() {
+    use core::f64::consts::PI;
+    let theta = 280f64.to_radians();
+    let h = 0.5 / TAU;
+    let s = sweep(&drum_at_the_start(), screw(theta, 0.5)).unwrap();
+    // the pin checks its body (the flat corners included); scx's Full check of it is clean
+    let d = doc();
+    let report =
+        scx_check::check(&s.body, &mut PlainCx::new().cx(&d), scx_check::Scope::Full).unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    assert_eq!(report.class, scx_check::Class::Solid);
+    let v = volume(&s.body);
+    let exact = PI + 20.0 * theta + h * theta * PI;
+    assert!(
+        (v - exact).abs() <= 1e-6 * exact,
+        "volume {v}, exact {exact}"
+    );
+}
+
+/// The pin's #33277 `a_drum_screwed_across_a_ring_sector` (brep-bench
+/// swept/drum-screwed-across-ring-sector): that drum's helical groove milled through a ring
+/// sector (radius 8 to 12, height -1 to 1, 60 degrees). The pin's figures are the bench's,
+/// two independent kernels' agreement: volume 62.570053654649996, area 200.4542804525.
+#[test]
+fn a_drum_screwed_across_a_ring_sector() {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let p = [[8.0, -1.0], [12.0, -1.0], [12.0, 1.0], [8.0, 1.0]];
+    let lines: Vec<Segment> = (0..4)
+        .map(|i| Segment::line(Point2::from(p[i]), Point2::from(p[(i + 1) % 4])))
+        .collect();
+    let section = Region::new(lines, vec![], doc().resolution()).unwrap();
+    // the section in the xz plane (its x the radius, its y the height), turned about z
+    let xz = Frame::new(Point3::new(0.0, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+    let sector = scx_make::revolve(
+        &section,
+        &xz,
+        scx_make::Turn::Partial {
+            from: 0.0,
+            to: 60f64.to_radians(),
+        },
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let s = sweep(&drum_at_the_start(), screw(280f64.to_radians(), 0.5)).unwrap();
+    let cut = boolean_of(&sector, &s.body, BooleanOp::Subtract);
+    let v = volume(&cut);
+    let a = scx_mass::area(
+        &cut,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let (pv, pa) = (62.570_053_654_649_996, 200.454_280_452_5);
+    assert!(
+        (v - pv).abs() <= 1e-6 * pv && (a - pa).abs() <= 1e-6 * pa,
+        "volume {v} (pin {pv}), area {a} (pin {pa})"
+    );
+}
