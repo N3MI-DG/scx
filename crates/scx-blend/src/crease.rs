@@ -6048,6 +6048,9 @@ fn carried_foot(body: &Brep, f: &Foot, cx: &mut Cx<'_>) -> Result<Option<Brep>, 
 
 /// `w` less the foot `p` carried down ([`carried_foot`]); `w` itself where their boxes are
 /// apart (the Boolean would take nothing).
+// perf: PF4003: one more Boolean per region of a chain under a foot (and the foot's own slab
+// Boolean and move once per chain); taken only where the wall's face does not cover the band
+// (refused before), 0.08x to 0.11x the pin's op on the 24512 D-wall cases.
 fn less_foot(w: Brep, p: &Brep, cx: &mut Cx<'_>) -> Result<Brep, CreaseError> {
     let (Some(a), Some(b)) = (w.bounding_box(), p.bounding_box()) else {
         return Ok(w);
