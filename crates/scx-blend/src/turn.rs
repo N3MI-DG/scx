@@ -994,7 +994,7 @@ pub(crate) fn net_mitre(
     else {
         return Err(CornerError::Faces);
     };
-    let ([xa, xb], on_edge) = side_ends_on_edge(body, v, all, [a, b], budget, stop)?;
+    let ([xa, xb], on_edge) = side_ends_on_edge(body, v, all, [a, b], reach, budget, stop)?;
     let gap = (xa - xb).length();
     if !(gap <= reach) {
         return Err(CornerError::Apart { gap });
@@ -1126,9 +1126,12 @@ pub(crate) fn side_ends(
 /// tolerance to choose the mitre (one crossing) or the split end (two). A rail end that
 /// stands off the edge (a sampled rail, within its bound, row `PF1955`) is read at its
 /// crossing along the edge, not by its stand-off across it; a certified rail ends on the
-/// edge and reads the same either way. Where no one edge at `v` has the two side rails'
-/// faces (they share a face, or no edge joins them), the rails' own ends, as [`side_ends`].
-/// The flag says whether they were read on the side edge.
+/// edge and reads the same either way. Only an end within `reach` of its foot crosses the
+/// edge there: one farther off (a rail run on past the edge's end onto its face continued,
+/// the pin's side-face turn, row `PF1631`) has no crossing on it, and reads as its own end,
+/// not as the edge's end its foot is clamped to. Where no one edge at `v` has the two side
+/// rails' faces (they share a face, or no edge joins them), the rails' own ends, as
+/// [`side_ends`]. The flag says whether both were read on the side edge.
 ///
 /// # Errors
 ///
@@ -1139,6 +1142,7 @@ pub(crate) fn side_ends_on_edge(
     v: VertexId,
     all: &[Vec<BlendFace>],
     [a, b]: [At; 2],
+    reach: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<([Point3; 2], bool), CornerError> {
@@ -1152,13 +1156,19 @@ pub(crate) fn side_ends_on_edge(
         return Ok((ends, false));
     };
     let mut on_edge = |p: Point3| match curve.invert_within(p, Some(&interval), budget, stop) {
-        Ok(i) => Ok(curve.foot_within(&interval, p, i).point),
+        Ok(i) => {
+            let foot = curve.foot_within(&interval, p, i).point;
+            Ok(((foot - p).length() <= reach).then_some(foot))
+        }
         Err(CurveError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
         Err(CurveError::Stopped) => Err(CornerError::Stopped),
         Err(_) => Err(CornerError::Shape),
     };
     let [xa, xb] = ends;
-    Ok(([on_edge(xa)?, on_edge(xb)?], true))
+    match (on_edge(xa)?, on_edge(xb)?) {
+        (Some(fa), Some(fb)) => Ok(([fa, fb], true)),
+        (fa, fb) => Ok(([fa.unwrap_or(xa), fb.unwrap_or(xb)], false)),
+    }
 }
 
 /// The curve and interval of the one edge at vertex `v` between faces `[f, g]` (two different
@@ -1257,7 +1267,7 @@ pub(crate) fn net_side_turn(
         [a, b]
     };
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
-    let ([xa, xb], _) = side_ends_on_edge(body, v, all, [a, b], budget, stop)?;
+    let ([xa, xb], _) = side_ends_on_edge(body, v, all, [a, b], reach, budget, stop)?;
     let gap = (xa - xb).length();
     // the large round: its side rail's end on the sharp edge the farther from the vertex
     // (the pin's `pnt_l`)

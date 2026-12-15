@@ -5867,7 +5867,8 @@ pub(crate) fn mitre(
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
         // apart where their side rails cross the side edge apart (the pin's
         // `adjust_topology_nx2`, [`crate::turn::side_ends_on_edge`])
-        let ([xa, xb], _) = crate::turn::side_ends_on_edge(body, v, all, [a, b], budget, stop)?;
+        let ([xa, xb], _) =
+            crate::turn::side_ends_on_edge(body, v, all, [a, b], reach, budget, stop)?;
         let apart = !((xa - xb).length() <= reach);
         // on one plane support, their side rails leaving apart: the pin's concave corner
         // with its bevel-gap patch (row `PF4342`, #31415), as a round and a net's (row
