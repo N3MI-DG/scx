@@ -124783,6 +124783,65 @@ one host; pin: union, volume and check(All) less a load-only run, release, anoth
 | R 0.5, o 5e-6, s 1.3e-5, vfar | 1.70G | 239.2M | 4.23G |
 | R 5, o 1e-6, s 9e-6, up | 1.33G | 238.2M | 2.90G |
 | R 20, o 1e-6, s 1e-5, vfar | 40.29G | 239.6M | 3.08G |
+
+## PF3905 slice 3 as built (12-06, area-shell-round-end-4): the cabin's walls build under Defer, 5 mm under Sample
+
+**Cause 3: an inner pole on a crease-station edge (E52).** After slice 2, the 5 mm wall built under
+Sample and the Full check failed `CurveShape:InnerPoles` on E52, a `CreaseStations` edge. The fit
+had two triple knots at 406.2393626 and 406.2393634, 9e-7 mm apart in space. They were two cuts of
+the meet (moved breaks of the rear round's net), each kept by `distinct_breaks` because they lie
+more than `SAME_BREAK` of the range apart in parameter. The pin's only space rule for its trace
+points is `SurfaceIntersector::collapse_pole_spans` (#30534): an interior point that bounds a span
+under `INNER_POLE_ZONE` is dropped (the span's interior end first, else its far end, never the
+curve's ends), and only where the merged span keeps its accuracy. scx mirrors it on the
+crease-station cuts (`stations::collapse_poles`). It applies to the joints of `station_meet_from`,
+where a piece whose stations all lie within the zone of its first is a pole, and to the cuts of
+`smooth_image`, where a piece is a pole when its ends and middle lie within the zone. The merged
+piece is fitted and recorded as any other: its deviation stays within the approximation
+tolerance, or the stations double. This is the pin's `span_keeps_accuracy` guard. Ledger:
+`collapse_pole_spans` is partial, with the target `scx_offset::stations::collapse_poles`.
+
+**Cause 4: a pole inside a node-side span under Sample.** `sampled::span_reading` refused a span
+where an inner sample had no normal (a singular point of the net beside the crossing node). The
+pin's `test_span_accuracy` reads only the surface points (their distances from each other and from
+the curve), so such a sample now reads that measure, as an end with no normal already did. Test:
+`an_inner_sample_with_no_normal_reads_the_surface_points` (scx-ssi `general::sampled`), a cone's
+generator through its apex on the plane holding its axis.
+
+**`Owed::NodeRunSampled` (233), bound in place.** This is the ruled 12-15 Sample arm of the node
+run's ratio limit in `replace_core`. A vertex whose node run reaches past `MAX_ACCURACY_RATIO`
+times the zone takes the measured gap of its edges' ends as its accuracy
+(`replace::sampled::node_run_end_gap`: each edge's curve as the plan builds it, at its end at the
+vertex). It does not take the ball's reach. Prove keeps `NodeRunPastLimit`, and its proved arm is
+PF4367 (L). On the cabin, the reaches are 0.023 to 0.039 and the gaps 7.4e-5 to 1.5e-4. Twin:
+`t_rig::rig_26766_cabin_node_run_vertices_take_their_end_gap_under_defer_only`.
+
+**Results** (rig, call 2). The pin builds all three walls with 25 faces, 66 edges and 44 vertices.
+- *Defer:* 3, 5 and 8 mm build, and the check warns with no fail. `rig_count.txt` records Prove
+  and is unchanged; the difftest job's Defer run lands these lines better than recorded.
+- *Sample:* 5 mm builds and the check warns. 3 and 8 mm are still refused `Uncertified` at the
+  node. Their last span into the node has no middle vertex, and its samples read the R217
+  cylinder 2.4e-4 and 1.4e-4 off, past the bar. The pin's trace never writes that span: it ends
+  open at its last good point before the junction. Ruled 12-15: that is the next slice, and the
+  Full check's tube clearance on 3 and 8 mm comes with it.
+- *Prove:* all three are refused (`Unresolved`, `NodeRunPastLimit`), as ruled.
+
+**Cost** (instructions:u, one pinned core, release; for scx, the rig run of the case less a run
+matching nothing, so the Full check and the saves are included as an upper bound; the pin is the
+op alone in a probe on the same input):
+
+| wall | scx (Defer) | pin | ratio |
+|---|---|---|---|
+| 3 mm | 2,018.7G | 41.2G | 49x |
+| 5 mm | 1,564.3G | 46.9G | 33x |
+| 8 mm | 206.2G | 28.2G | 7.3x |
+
+All three were refused before, so this is a slow-down against the pin, not against main (PF4431,
+SD439). It is
+not caused by the stations change: over the 75 crease meets of the rig's shell cases, `smooth_image`
+now moves 12,631 stations, against about 15,600 before (-19%). The pole test adds one station only
+to a piece whose ends lie within the zone. The cuts' stations are read once and reused by the
+pieces' fits at every doubling. `station_meet_from`'s pole test reads stations it already has.
 ## PF4351 as built (12-15, area-overflow-2)
 
 **Case.** SolidCraft `blend_fit.rs::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits` (#12906): the top edge of a window 30 mm wide cut through a wall 3 mm thick, chamfered at 4 or 8. SolidCraft names a size in `[3, 3.01)`. Its kernel refuses the chamfer without a size (`NoRoom` at the pin), and the application's search (`kernel-solidcore`'s `chamfer_max_why`, which calls the pin's `fit_search::largest_that_fits`) builds candidates up to 3. scx named only the faces' fit 2.99 (PF3024).
