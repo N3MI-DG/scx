@@ -127184,6 +127184,46 @@ answers `None` with no work).
   8, sections 10.5 and 19.5 for 12.5 and 32). Off the notch the true chamfer reaches
   `y = 5 + d`. Sample now refuses as the pin does (coordinator ruling (a)); Prove's wrong build
   is row PF4521.
+
+## PF4521 as built (12-15, area-refuse-kind-3): a concave chamfer's fill wall only past a rim along the whole edge
+
+**Cause.** `crease::line_fill_walls` (row PF4458) took as a fill wall every face across an edge
+of a round's plane face whose surface holds the edge's direction and which the rail passes.
+On an L block whose floor is notched for `x` in 15..25 back to `y = 8`, the inside chamfer at
+5 and 8 has its floor rail at `y = 10` and `y = 13`. The notch's back wall `y = 8` was taken,
+and the fill was kept behind it over the whole edge. The result was Full-clean but wrong: a
+step face at `y = 8` along all 40 mm, volume 6820 at 5 and 7180 at 8 (sections 10.5 and 19.5
+for 12.5 and 32). The pin refuses both (`TooLarge` 2.99).
+
+**The pin.** Its fill walls come from two routes. `concave_blend_rims_of_face` covers a chamfer
+whose rail is nowhere on its face, and every rim of that face is a wall. `concave_blend_walls_past`
+covers a rail that runs off the face and back, and its walls are the rims it crosses: here the
+notch's side walls `x = 15` and `x = 25`, never the back wall. Its build then fails, and it
+refuses.
+
+**Built.** `line_fill_walls` takes a rim's face as a wall only where the rim runs the edge's
+whole length (`runs_along`: its ends reach both of the edge's ends along it, to the
+tolerance), which is the rail being nowhere on the face. A shorter rim gives `None`, the
+region as before PF4458, and the crease trim's lip check refuses it `Unrolled Concave`. Under
+Sample the judgement `OffChainOverflowJudged` refuses it first, `TooLarge` 2.99, as the pin.
+The walls of `concave_blend_walls_past` (the rims crossed, square to the edge) are not ported;
+the ledger notes say so.
+
+**Answers.**
+
+| case | pin | main | branch |
+|---|---|---|---|
+| notched L, chamfer 5 / 8, Prove | TooLarge 2.99 | built wrong (6820 / 7180) | Unrolled Concave |
+| notched L, chamfer 5 / 8, Sample | TooLarge 2.99 | TooLarge 2.99 (PF4488) | same |
+| notched L, chamfer 2 / 3 | built | 6480 / 6580 | same (exact, `6400 + 20 d^2`) |
+| PF4458 walled plates (`sc_sides`), slot wall (`chain_beside_a_window`) | built | built | same |
+
+- Tests: `scx-blend` `overflow_no_room::a_notched_floor_inside_chamfer_past_the_notch_is_not_cut_over_its_whole_length`
+  (Full-clean exact volumes at 2 and 3; Prove refuses at 5 and 8).
+- retries: none. slow-downs: not measured. The added work is one dot product per candidate
+  wall's rim, and the refusal comes at the same lip check as before PF4458.
+- sampled: none. solidcore bugs: none. pin-shape: none. forgone: none (the build past the pin,
+  a fill bounded by the notch's walls across it only, is beyond the pin, tier X if wanted).
 ## PF4403 slice 2 as built (12-15, area-sc-defects-3): a rail ending a hair off its end face's edge ends on it (the pin's `calc_rail_int_edgeuse`)
 
 - **Case.** SolidCraft's 2362cb7b62b7, d46132e4f50e (its mirror) and 2fb4973e5f1c: a cylinder on a 45 degree cone frustum with a dovetail bar welded on. The concave hyperbola where the cone meets a bar side is rounded at radius 13 (Mitre). The pin builds [8,16,10] -> [9,20,13], V 62925.580347669 -> 62977.571629666 (2fb4973e5f1c: 53541.426964027 -> 53581.667762804), valid. scx refused `Loop` at the cylinder face.
