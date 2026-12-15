@@ -10882,8 +10882,19 @@ fn lying(
         let t = home(t);
         let at = ends.map(|i| i.and_then(|i| merged(points, i)));
         // A piece between two points the merge holds, one in a ball of a wider vertex of the
-        // face and one outside every such ball, is read where each sample is (PF4244).
-        let leaves_ball = matches!(at, [Some(_), Some(_)])
+        // face and one outside every such ball, is read where each sample is (PF4244), unless
+        // both are the edge's own vertices: the whole edge then lies on the face by the ball's
+        // record, and the other operand's edges from the same ball are read against this
+        // edge's faces at that record all along; read here by place alone, the two reads
+        // disagree (the review sweep's unions differ by order), so it is read as they are.
+        let own_end = |p: &Point| {
+            let on = match side {
+                Side::A => &p.on[0],
+                Side::B => &p.on[1],
+            };
+            ed.ends().iter().any(|v| on.contains(&On::Vertex(*v)))
+        };
+        let leaves_ball = matches!(at, [Some(p), Some(q)] if !(own_end(p) && own_end(q)))
             && by_place.in_ball(ops, curve.point(t.min()))
                 != by_place.in_ball(ops, curve.point(t.max()));
         let verdict = judge(
