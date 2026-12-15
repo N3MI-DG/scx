@@ -117,3 +117,32 @@ fn taper_draws_every_face() {
 fn joined_loft_draws_every_face() {
     every_face_drawn("de933c66c69f", 0.028_437_341_203_329_202, &[3]);
 }
+
+/// The lofted wall of `joined_loft_draws_every_face` (face 15) under Sample (row PF4538): the
+/// failing triangles' sides are split as the pin's `mesher::sag::refine` splits them, by its
+/// test (the side whose middle sags most), so the lattice's long cells stay long. Inserted into
+/// the Delaunay triangulation the face took 79 117 triangles to meet the chord, past the cap
+/// (43 439 drawn, named over the chord); split so it is drawn in 9 847 (the pin's own wall
+/// 6 488). The triangles the pin's test keeps sag at most 1.064 of the chord by the sampled
+/// bound's reading (which scales the sag read by 16/15), and the face is named so.
+#[test]
+fn joined_loft_wall_is_split_as_the_pin_splits_it() {
+    let doc = Document::default();
+    let b = body("de933c66c69f", doc);
+    let chord = 0.028_437_341_203_329_202;
+    let spec = TessSpec::new(Length::from_mm(chord), b.resolution()).unwrap();
+    let (p, stats) = display_plan(
+        &b,
+        &spec,
+        Proofs::Sample,
+        &mut Budget::new(1 << 32),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(p.unmeshed.is_empty(), "faces left out {:?}", p.unmeshed);
+    let wall = p.mesh.face_of.iter().filter(|f| f.index() == 15).count();
+    assert!((1..12_000).contains(&wall), "the wall drawn in {wall}");
+    for o in stats.over_chord.iter().filter(|o| o.face.index() == 15) {
+        assert!(o.sag.mm() <= chord * 1.07, "the wall's sag {}", o.sag.mm());
+    }
+}

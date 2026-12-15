@@ -1312,6 +1312,8 @@ fn inner_sides_short(c: &Corners, chord: f64) -> bool {
 /// as the pin's `mesher::sag::refine` splits a side inside the face (Rivara's longest side): a
 /// centroid keeps every side, and a lattice too coarse across its bend (a round's, its long
 /// sides across it) keeps its long sides failing, a centroid each round to the cap (PF4476).
+/// Only where the face's sides are not split in place ([`split_sides`]: a face with a pole or
+/// one shaped).
 fn longest_inner(c: &Corners) -> Option<usize> {
     if c.pole.iter().any(|&p| p) {
         return None;
@@ -2468,6 +2470,11 @@ pub(crate) fn refine(
     let mut tris;
     let mut worst: f64;
     let mut round = 0;
+    // Under a cap the failing triangles' sides are split in place ([`split_sides`]), but on a
+    // face with a pole (whose middles, taken off the pole, may fall on an edge through it and
+    // leave the first triangulation's slivers there) or one shaped after (which reads a
+    // Delaunay triangulation): those take points into the triangulation, as before.
+    let in_place = cap.is_some() && s.shape.is_none() && !s.pole.iter().any(|&p| p);
     let mut unfolds = 0;
     let mut leaning: Vec<[u32; 3]> = Vec::new();
     let mut cuts: Vec<[u32; 2]> = Vec::new();
@@ -2658,11 +2665,14 @@ pub(crate) fn refine(
                             }
                         }
                         if !held {
-                            let side = cap.and_then(|_| longest_inner(&c)).map(|i| match i {
-                                0 => [t0, t1],
-                                1 => [t1, t2],
-                                _ => [t2, t0],
-                            });
+                            let side = cap
+                                .filter(|_| !in_place)
+                                .and_then(|_| longest_inner(&c))
+                                .map(|i| match i {
+                                    0 => [t0, t1],
+                                    1 => [t1, t2],
+                                    _ => [t2, t0],
+                                });
                             added.push(match side {
                                 Some(e) => side_middle(s, e).ok_or_else(lost)?,
                                 None => centroid(c.uv),
@@ -2769,7 +2779,24 @@ pub(crate) fn refine(
                 round += 1;
                 continue;
             }
-            // Under a cap, at most its points are added.
+            // Under a cap the failing triangles' sides are split as the pin's
+            // `mesher::sag::refine` splits them ([`split_sides`], PF4538), up to the cap's
+            // points, in this triangulation: no point goes into the Delaunay one, which would
+            // turn the lattice's cells, long along the way the face hardly bends, toward square
+            // and ask for points both ways (de933's lofted wall f15: 79 117 triangles to meet
+            // the chord against 9 847 split so; the pin's own wall 6 488).
+            if let Some(room) = room
+                && in_place
+            {
+                l.passed.extend(l.fresh.drain(..));
+                let done = split_sides(s, &mut tris, &reader, &l.passed, chord.mm(), room)
+                    .ok_or_else(lost)?;
+                worst = done.worst;
+                leaning = done.leaning;
+                failing = done.failing;
+                capped = done.capped;
+                break;
+            }
             if let Some(room) = room {
                 added.truncate(room);
             }
@@ -3791,6 +3818,15 @@ pub(crate) fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Op
         let uv = side_middle(s, [p, q])?;
         let m = u32::try_from(s.uv.len()).ok()?;
         s.push(uv, surface.point(uv), None, false);
+        cut_at(s, [p, q], m);
+    }
+    Some(())
+}
+
+/// Cuts at the point `m` the segment, crease, guide chain, fan and ring sides of `s` that run
+/// between `p` and `q` (either way round).
+fn cut_at(s: &mut Points, [p, q]: [u32; 2], m: u32) {
+    {
         for k in 0..s.segments.len() {
             if let Some(seg) = s.segments.get_mut(k)
                 && (*seg == [p, q] || *seg == [q, p])
@@ -3813,7 +3849,6 @@ pub(crate) fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Op
             s.ring.push(([m, b], depth));
         }
     }
-    Some(())
 }
 
 /// Splits each of `fans` with the side `[x, y]` (either way round) in two at `m`, keeping its
@@ -4652,6 +4687,332 @@ fn read_once<T: Copy>(slot: Option<&mut Option<T>>, read: impl FnOnce() -> T) ->
         Some(kept) => *kept.get_or_insert_with(read),
         None => read(),
     }
+}
+
+/// What [`split_sides`] leaves of a face: the most its triangles were read off the surface
+/// (those that hold), the ones that lean, the ones still failing, and whether it stopped at its
+/// points or with a triangle failing.
+struct SplitSides {
+    worst: f64,
+    leaning: Vec<[u32; 3]>,
+    failing: Vec<[u32; 3]>,
+    capped: bool,
+}
+
+/// A side by its ends, the lower first.
+const fn side_of(a: u32, b: u32) -> (u32, u32) {
+    if a < b { (a, b) } else { (b, a) }
+}
+
+/// The widest corner, past which a triangle is split along its longest side, alone and along
+/// a propagation path (the pin's `mesher::sag::refine`, `flat_long_side(.., 150.0)` and
+/// `(.., 90.0)`), in degrees.
+const FLAT_ALONE: f64 = 150.0;
+const FLAT_ACROSS: f64 = 90.0;
+
+/// Twice a triangle's area in space, as a share of its longest side squared, at or below which
+/// [`split_sides`] makes no such triangle: no area to draw.
+const FLAT_AREA: f64 = 1e-6;
+
+/// The refinement of a capped (sampled) face ([`Capping`], row PF4538): the pin's
+/// `mesher::sag::refine` over the triangulation `tris` of `s`, adding at most `room` points.
+///
+/// Each triangle `reader` fails has the side the pin's test picks split at its `uv` middle
+/// ([`crate::sampled::pin_split`]: the side inside the face whose middle lies farthest from the
+/// surface, past the chord or with the centroid past it), both triangles on it together, so the
+/// face stays conforming. A triangle the pin's test keeps is kept as it is, failing or not, so no
+/// more is split than the pin splits. A side on the face's boundary (one triangle on it) or a pole
+/// cap's fan is never split, nor any segment but a crease's or guide's (an edge's a slit has a
+/// triangle either side of); a crease's or guide's segment inside the face is, cut at the new
+/// point ([`cut_at`]), as the pin splits every side inside the face. Nor a side whose split
+/// would make a triangle with no area in space ([`FLAT_AREA`]), as a pole's middle on an edge
+/// through the pole would. A triangle whose widest
+/// corner is past [`FLAT_ALONE`] splits its longest side instead, and a split never crosses a
+/// triangle whose corner opposite its longest side is past [`FLAT_ACROSS`]: that side is split
+/// first, along the path (Rivara's longest-edge propagation, the pin's; its lengths grow, so it
+/// ends). Every triangle a split makes is read again. The triangulation is no longer Delaunay:
+/// cells long along the way a face hardly bends stay long. Whether a triangle holds is
+/// `reader`'s, as for any other face (the pin reads the same points, [`sampled_bound`],
+/// [`crate::grid`]). `known` are triangles read before that held.
+fn split_sides(
+    s: &mut Points,
+    tris: &mut Vec<[u32; 3]>,
+    reader: &Reader<'_>,
+    known: &Passed,
+    chord: f64,
+    room: usize,
+) -> Option<SplitSides> {
+    let surface = reader.surface;
+    let shortest = chord * crate::sampled::SHORTEST;
+    let mut segments: std::collections::HashSet<
+        (u32, u32),
+        BuildHasherDefault<crate::shape::SideHasher>,
+    > = s.segments.iter().map(|&[a, b]| side_of(a, b)).collect();
+    // Never split: the pole caps' fan sides and the segments that are neither a crease's nor a
+    // guide's (an edge's, a slit's given twice included).
+    let free: std::collections::HashSet<(u32, u32), BuildHasherDefault<crate::shape::SideHasher>> =
+        s.creases
+            .iter()
+            .map(|&[a, b]| side_of(a, b))
+            .chain(s.guides.iter().flat_map(|g| {
+                g.windows(2).filter_map(|w| match *w {
+                    [a, b] => Some(side_of(a, b)),
+                    _ => None,
+                })
+            }))
+            .collect();
+    let fans: std::collections::HashSet<(u32, u32), BuildHasherDefault<crate::shape::SideHasher>> =
+        s.fans
+            .iter()
+            .flat_map(|&[a, b, c]| [side_of(a, b), side_of(b, c), side_of(c, a)])
+            .chain(
+                s.segments
+                    .iter()
+                    .map(|&[a, b]| side_of(a, b))
+                    .filter(|e| !free.contains(e)),
+            )
+            .collect();
+    let mut sides: HashMap<(u32, u32), Vec<u32>, BuildHasherDefault<crate::shape::SideHasher>> =
+        HashMap::default();
+    for (ti, t) in tris.iter().enumerate() {
+        let ti = u32::try_from(ti).ok()?;
+        for [a, b] in turns(*t) {
+            sides.entry(side_of(a, b)).or_default().push(ti);
+        }
+    }
+    let inner = |sides: &HashMap<(u32, u32), Vec<u32>, _>, e: (u32, u32)| {
+        !fans.contains(&e) && sides.get(&e).is_some_and(|v: &Vec<u32>| v.len() == 2)
+    };
+    // Each triangle's reading while it stands, `None` till read.
+    let mut read: Vec<Option<Option<Held>>> = tris
+        .iter()
+        .map(|t| known.get(&turned(*t)).map(|h| Some(*h)))
+        .collect();
+    let limit = s.uv.len().saturating_add(room);
+    let mut queue: Vec<u32> = (0..u32::try_from(tris.len()).ok()?).rev().collect();
+    let mut boundary = None;
+    let mut capped = false;
+    let length = |s: &Points, (a, b): (u32, u32)| {
+        Some((*s.at.get(a as usize)? - *s.at.get(b as usize)?).length())
+    };
+    while let Some(ti) = queue.pop() {
+        if s.uv.len() >= limit {
+            capped = true;
+            break;
+        }
+        let t = *tris.get(ti as usize)?;
+        let held = if let Some(h) = *read.get(ti as usize)? {
+            h
+        } else {
+            let h = match reader.read(s, t, &mut boundary)? {
+                Read::Holds(h) => Some(h),
+                // A boundary segment failing alone is not cut here: no point inside mends
+                // it, and the triangle is kept as it is, as the pin keeps it.
+                Read::Cut(_) | Read::Fails => None,
+            };
+            *read.get_mut(ti as usize)? = Some(h);
+            h
+        };
+        if held.is_some() {
+            continue;
+        }
+        // The side the pin's test splits (its `sag_of` and centroid), none where it keeps the
+        // triangle: no more is split than the pin splits.
+        let (mut c, _) = reader.corners_of(s, t, &mut boundary)?;
+        let ts = turns(t);
+        let mut len = [0.0; 3];
+        for ((rim, l), [a, b]) in c.rim.iter_mut().zip(len.iter_mut()).zip(ts) {
+            *rim = !inner(&sides, side_of(a, b));
+            *l = length(s, (a, b))?;
+        }
+        let split = crate::sampled::pin_split(surface, &c, chord, len)
+            .and_then(|k| ts.get(k))
+            .map(|&[a, b]| side_of(a, b));
+        let Some(mut split) = split else { continue };
+        if let Some(long) = flat_long_side(s, &sides, &fans, t, FLAT_ALONE, shortest) {
+            split = long;
+        }
+        let mut from = ti;
+        while let Some(&across) = sides
+            .get(&split)
+            .and_then(|on| on.iter().find(|&&o| o != from))
+        {
+            match tris
+                .get(across as usize)
+                .and_then(|&o| flat_long_side(s, &sides, &fans, o, FLAT_ACROSS, shortest))
+            {
+                Some(long) if long != split => (split, from) = (long, across),
+                _ => break,
+            }
+        }
+        let (p, q) = split;
+        let (ua, ub) = (*s.uv.get(p as usize)?, *s.uv.get(q as usize)?);
+        let (pa, pb) = (*s.pole.get(p as usize)?, *s.pole.get(q as usize)?);
+        // In `u` the end's off a pole, as the pin's `Poles::mean`.
+        let y = 0.5 * (ua.y + ub.y);
+        let m = match (pa, pb) {
+            (true, false) => Point2::new(ub.x, y),
+            (false, true) => Point2::new(ua.x, y),
+            _ => Point2::new(0.5 * (ua.x + ub.x), y),
+        };
+        // A side whose middle so is an end (one along a pole's line, on a face whose pole runs
+        // in `v`) is not split: its point would repeat the end, or put the pole's place twice.
+        if m == ua || m == ub {
+            continue;
+        }
+        // Nor where a triangle it makes would have no area in space: the middle on the line of
+        // its side's other two points (a side from a pole along an edge that runs through it).
+        let at_m = surface.point(m);
+        let mut flat = false;
+        for &o in sides.get(&split).map_or(&[][..], Vec::as_slice) {
+            let ot = *tris.get(o as usize)?;
+            let c = ot.into_iter().find(|&x| x != p && x != q)?;
+            let at_c = *s.at.get(c as usize)?;
+            for end in [p, q] {
+                let at_e = *s.at.get(end as usize)?;
+                let (x, y) = (at_e - at_c, at_m - at_c);
+                let longest = x
+                    .length_squared()
+                    .max(y.length_squared())
+                    .max((at_m - at_e).length_squared());
+                flat |= x.cross(y).length() <= FLAT_AREA * longest;
+            }
+        }
+        if flat {
+            continue;
+        }
+        // The triangle is looked at again when the split was another's, on its way.
+        if from != ti {
+            queue.push(ti);
+        }
+        let mi = u32::try_from(s.uv.len()).ok()?;
+        s.push(m, at_m, None, false);
+        if segments.remove(&split) {
+            cut_at(s, [p, q], mi);
+            // The boundary's sides, as read, are cut too.
+            if let Some(on) = boundary.as_mut()
+                && let Ok(k) = on.binary_search(&[p.min(q), p.max(q)])
+            {
+                on.remove(k);
+                for e in [[p.min(mi), p.max(mi)], [q.min(mi), q.max(mi)]] {
+                    if let Err(k) = on.binary_search(&e) {
+                        on.insert(k, e);
+                    }
+                }
+            }
+            segments.insert(side_of(p, mi));
+            segments.insert(side_of(mi, q));
+        }
+        // Each triangle on the side becomes two, in its own winding.
+        for o in sides.remove(&split).unwrap_or_default() {
+            let ot = *tris.get(o as usize)?;
+            let [a, b, c] = (0..3)
+                .map(|k| rotated(ot, k))
+                .find(|[a, b, _]| side_of(*a, *b) == split)?;
+            let new = u32::try_from(tris.len()).ok()?;
+            *tris.get_mut(o as usize)? = [a, mi, c];
+            tris.push([mi, b, c]);
+            *read.get_mut(o as usize)? = None;
+            read.push(None);
+            if let Some(on) = sides.get_mut(&side_of(b, c)) {
+                for x in on.iter_mut().filter(|x| **x == o) {
+                    *x = new;
+                }
+            }
+            sides.entry(side_of(a, mi)).or_default().push(o);
+            sides.entry(side_of(mi, b)).or_default().push(new);
+            let across = sides.entry(side_of(mi, c)).or_default();
+            across.extend([o, new]);
+            queue.extend([o, new]);
+        }
+    }
+    // What the face is left with: each triangle's reading, those not read yet read now.
+    let mut worst = 0.0_f64;
+    let mut leaning = Vec::new();
+    let mut failing = Vec::new();
+    for (t, r) in tris.iter().zip(&read) {
+        let held = match r {
+            Some(h) => *h,
+            None => match reader.read(s, *t, &mut boundary)? {
+                Read::Holds(h) => Some(h),
+                Read::Cut(_) | Read::Fails => None,
+            },
+        };
+        match held {
+            Some(h) => {
+                worst = worst.max(h.sag);
+                if h.leans {
+                    leaning.push(*t);
+                }
+            }
+            None => failing.push(*t),
+        }
+    }
+    let capped = capped || !failing.is_empty();
+    Some(SplitSides {
+        worst,
+        leaning,
+        failing,
+        capped,
+    })
+}
+
+/// Triangle `t` turned to start at its corner `k`.
+fn rotated(t: [u32; 3], k: usize) -> [u32; 3] {
+    let [a, b, c] = t;
+    match k % 3 {
+        0 => [a, b, c],
+        1 => [b, c, a],
+        _ => [c, a, b],
+    }
+}
+
+/// Three side lengths turned to start at side `k`.
+fn rotated_f([a, b, c]: [f64; 3], k: usize) -> [f64; 3] {
+    match k % 3 {
+        0 => [a, b, c],
+        1 => [b, c, a],
+        _ => [c, a, b],
+    }
+}
+
+/// Triangle `t`'s sides as it winds.
+fn turns([a, b, c]: [u32; 3]) -> [[u32; 2]; 3] {
+    [[a, b], [b, c], [c, a]]
+}
+
+/// The longest side of `t` where the corner opposite it is wider than `degrees` and the side
+/// lies inside the face (two triangles on it, no pole cap's fan side) and is longer than
+/// `shortest` (the pin's `mesher::sag::flat_long_side`).
+fn flat_long_side<H: std::hash::BuildHasher>(
+    s: &Points,
+    sides: &HashMap<(u32, u32), Vec<u32>, H>,
+    fans: &std::collections::HashSet<(u32, u32), H>,
+    t: [u32; 3],
+    degrees: f64,
+    shortest: f64,
+) -> Option<(u32, u32)> {
+    let at = |i: u32| s.at.get(i as usize).copied();
+    let ts = turns(t);
+    let mut l = [0.0; 3];
+    for (x, [a, b]) in l.iter_mut().zip(ts) {
+        *x = (at(b)? - at(a)?).length();
+    }
+    let k = (0..3).max_by(|&i, &j| {
+        l.get(i)
+            .copied()
+            .unwrap_or(0.0)
+            .total_cmp(&l.get(j).copied().unwrap_or(0.0))
+    })?;
+    let [long, a, b] = rotated_f(l, k);
+    let [p, q] = *ts.get(k)?;
+    let side = side_of(p, q);
+    let inside =
+        !fans.contains(&side) && sides.get(&side).is_some_and(|v| v.len() == 2) && long > shortest;
+    let flat = a > 0.0
+        && b > 0.0
+        && (a * a + b * b - long * long) / (2.0 * a * b) < cos(degrees.to_radians());
+    (inside && flat).then_some(side)
 }
 
 #[cfg(test)]
