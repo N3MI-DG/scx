@@ -54,8 +54,8 @@ pub(crate) use joined_run::{JoinedRun, joined_run};
 pub(crate) use past_end::past_end;
 pub(crate) use roll_on::{
     Crossing, Toward, chained as roll_on_chained, joins_at_crossing as roll_on_joins_at_crossing,
-    next_of as roll_on_next, next_on as roll_on_next_on, piece as roll_on_piece,
-    to_end as roll_on_to_end,
+    joins_at_crossing_on as roll_on_joins_at_crossing_on, next_of as roll_on_next,
+    next_on as roll_on_next_on, piece as roll_on_piece, to_end as roll_on_to_end,
 };
 pub(crate) use sections::SETTLED;
 pub(crate) use sections::{
@@ -1566,7 +1566,8 @@ fn trace_links(
         }
         let mut moved = Vec::new();
         for (from, fe, jf, to, te, jt) in [(a, ea, k, b, eb, next), (b, eb, next, a, ea, k)] {
-            let Some((t, c)) = centre::crossing_ball(body, from, fe, to, te, budget, stop)? else {
+            let cb = centre::crossing_ball(body, from, fe, to, te, budget, stop)?;
+            let Some((t, c)) = cb else {
                 continue;
             };
             // a NURBS spine holds no section past its own end: at a turned joint the section

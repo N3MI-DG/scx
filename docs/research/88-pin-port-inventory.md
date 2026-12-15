@@ -122833,3 +122833,56 @@ no budget spent. Without the change it has no row bound.
 
 retries: none. slow-downs: none. sampled: none (certified in every mode). pin-shape: none.
 solidcore bugs: none.
+
+
+
+## PF4306 + PF4066 as built (area-f20-truth-2)
+
+**Cause.** hell.sc F20 (equal 5 mm chamfer of the three rim edges round the elliptic hole
+through the wall) differed between pins: ba1011fe0d 106769.2196 (43 faces), 1dd23931a8
+106418.0018 (46/105/59). An independent integrator (setbacks of 5 along each face, sections in
+the rim's normal planes; `truth.py`, the predecessor's) gives 955.97 removed, the new pin 976.67
+and the old 625.45: the old pin (and scx, which matched it) was 35% short (docs/12
+`closed-chamfer-varying-wedge-undersized`). The integrator reads the new pin's own rails as
+968.87, so it is good to about 1%.
+
+**PF4066.** The pin's #30839 (`two_offsets::unanchored_chain_offsets_vary`) holds the setbacks
+stationwise on an unanchored closed equal-chord chain whose links' wedges vary: `wedge.rs`
+`offsets_vary`, `Measured::varies`, `Narrowest`, with the pin's unit test
+`unanchored_chain_wedge_variation_triggers_stationwise_past_tolerance` (f20-truth-1's port).
+
+**PF4306.** With the setbacks held, the wall link (E125, on the concave cylinder F6 and the
+hole F47) has its wall rail leave F6 over the smooth seam E12 onto the plane F2 at t 14.031 and
+come back at 15.616, before its join at V78. The pin's trace splits the fillet geometry at each
+tangent crossing (`ProcessRollOver`, `Recovery::segments`): F6 splits in two. scx:
+- plan (`back_on`): round a closed chain of several links, a run left unsettled for want of a
+  crossing reads its leaves with the smooth seams' crossings; a smooth one whose other rail runs
+  on to the join, with no link there on the face rolled onto, rolls on as a chained roll-on
+  (`roll_on_chained`) that must come back onto the run's own faces and reach the join: the
+  pieces (F2/F47, then F6/F47 to V78) are seams with `next` the run itself. A crossing that does
+  not come back is refused there (`Backed::Refused`), not sent to the insert.
+- the c1 link E124 crosses onto F6 before V78 (row PF3165): `crossing_ball` now lets the
+  next link's rail on the face crossed onto be a Boundary (it rolls off and back), so the join's
+  section moves as before, and the roll-on joins at the crossing against the piece back on F6
+  (`joins_at_crossing_on`), not against the run cut at its crossing.
+- insert (`Insert::back_on`): the seam E12 is notched at the piece's two ends on F2
+  (`notch_at`), the piece's rail fills the notch, and F6 is relooped with the rail of the piece
+  back on it (`reloop`): two faces.
+
+**Result.** F20: 106418.0018140 (pin 106418.001814141, 1.2e-12), +6/+13/+7 as the pin (40/92/52
+-> 46/105/59 there; scx's base has 94 edges), Full clean. F21 on the new F20 refuses in the
+trace (row PF4311): its two tests are ignored on purpose; they passed on the old, undersized
+F20.
+
+**Open (handed on, not merged).** The PF4066 port also sends three closed chains that build on
+main to the stationwise route, where they now fail: `hell_chamfer`'s rim split at the wall's seam
+(the same rim on an earlier body, `Loop` F5: the plan's `back_on` reads the crossing onto F4 but
+`roll_on_next` finds a link there, so the PF4306 route is not taken), and `creased_island` /
+`creased_side_edges` (`Rib` at V27 / V130, where the stationwise links meet at their creases).
+The pin (22ba5d37ce, STEP of the scx bodies) builds all three creased cases: the island adds
+1.080314857 creased and tangent alike (12/27/18 -> 20/43/26), the groove 3.109445333 (26/63/42 ->
+34/79/50), valid.
+
+Check lines: retries: none. slow-downs: none (one leaves read with seams per unsettled run of a
+closed multi-link chain). sampled: none. pin-shape: none. solidcore bugs:
+`closed-chamfer-varying-wedge-undersized` (old pin).

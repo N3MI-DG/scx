@@ -512,6 +512,32 @@ impl Planned {
         &self.seams
     }
 
+    /// Row `PF4306`: each roll-on off a run's own face and back onto it mid-link, round a
+    /// closed chain of several links ([`back_on`]): the run's edge, the seam crossed there and
+    /// back, the face rolled off and the face rolled onto. Its first piece is the one whose
+    /// seam's run is the run it comes back to.
+    pub(crate) fn backs(&self) -> Vec<Back> {
+        let Some(runs) = self.trace().map(Trace::runs) else {
+            return Vec::new();
+        };
+        if !self.chain.is_closed() || self.chain.links().len() < 2 {
+            return Vec::new();
+        }
+        self.seams
+            .iter()
+            .filter(|s| s.next == Some(s.run))
+            .filter_map(|s| {
+                let run = runs.get(s.run)?;
+                Some(Back {
+                    edge: run.edge(),
+                    boundary: s.boundary,
+                    off: *run.faces().get(s.at.rail)?,
+                    onto: s.at.onto,
+                })
+            })
+            .collect()
+    }
+
     /// Drops the roll-ons to the End at `vertex` (row `PF1002`, [`Toward::End`]), for
     /// [`Plan::end_on_round`]: each run that rolled on there ends at its crossing, and the
     /// later pieces' faces move down one each.
@@ -628,6 +654,7 @@ fn roll_on(
     chain_on: bool,
     round_closed: bool,
     to_end: Option<Run>,
+    seams: &[Seam],
     tried: &mut bool,
     rolled: &mut Vec<Run>,
     joined: &mut Vec<(usize, Crossing)>,
@@ -680,9 +707,20 @@ fn roll_on(
         }]);
     }
     if let Some(next) = roll_on_next(body, t.runs(), k, at) {
+        // row PF4306: where the next link's run rolled off its faces and back onto them before
+        // the join, the piece back on them is its end there
+        let back = seams
+            .iter()
+            .filter(|s| s.next == Some(next) && s.at.vertex == vertex)
+            .filter_map(|s| s.traced.and_then(|i| rolled.get(i)))
+            .find(|p| t.runs().get(next).is_some_and(|n| n.faces() == p.faces()));
+        let joins = match (back, t.runs().get(k)) {
+            (Some(p), Some(run)) => crate::trace::roll_on_joins_at_crossing_on(run, p, at, tol),
+            _ => crate::trace::roll_on_joins_at_crossing(t.runs(), k, next, at, tol),
+        };
         // the next link already joins at the crossing (row PF1029, ruling 12-05): the run
         // ends there, on the join's section, and no piece rolls over ground the link covers
-        if crate::trace::roll_on_joins_at_crossing(t.runs(), k, next, at, tol) {
+        if joins {
             joined.push((k, at));
             return Ok(Vec::new());
         }
@@ -1547,6 +1585,134 @@ fn round_closed_leaves(
         Err(TraceError::Stopped) => Err(PlanError::Stopped),
         Err(_) => Ok(None),
     }
+}
+
+/// Row `PF4306`: a roll-on off a run's own face and back onto it mid-link, as the insert
+/// writes it ([`Planned::backs`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Back {
+    /// The run's edge.
+    pub(crate) edge: EdgeId,
+    /// The smooth seam crossed off and back.
+    pub(crate) boundary: EdgeId,
+    /// The face rolled off and back onto: the consumed band runs across it to the seam.
+    pub(crate) off: FaceId,
+    /// The face rolled onto, notched at the seam between the two crossings.
+    pub(crate) onto: FaceId,
+}
+
+/// A roll-on off and back onto a run's own faces mid-link (row `PF4306`, [`back_on`]): the
+/// run's index, its leave, and the pieces of the chained roll-on past it, the last back on the
+/// run's own faces and running on to its join.
+type BackOn = (usize, Leave, Pieces);
+
+/// A chained roll-on's pieces ([`roll_on_chained`]): each crossing, its seam and its run.
+type Pieces = Vec<(Crossing, EdgeId, Run)>;
+
+/// Row `PF4306`: the leaves of run `k` of `t`, a link of a closed chain of several links, with
+/// the crossings of smooth seams read too ([`crate::leave::leaves_in`]), where a rail had no
+/// crossing without them and each smooth one is a roll-on off the run's face and back onto it
+/// before the join: the run's other rail runs on to the join at that end, no link at the join
+/// lies on the face rolled onto ([`roll_on_next`]), and the chained roll-on past the crossing
+/// ([`roll_on_chained`]) comes back onto the run's own two faces and reaches the join there.
+/// Each such leave with its pieces ([`Backed::On`]); [`Backed::Refused`] where a smooth
+/// crossing leaves the run's face mid-link, its other rail running on to the join and no link
+/// there on the face rolled onto, but the roll-on past it does not come back (the run would
+/// end at its crossing with nothing past it, and the insert could not close the face it left:
+/// the plan refuses it); [`Backed::Not`] otherwise (the run stays unsettled, as before).
+///
+/// The pin's route: its trace splits the rail at each tangent crossing and retraces the part
+/// past it on the face beyond (`ProcessRollOver`, `Recovery::segments`), so a rail that
+/// leaves its face over a smooth edge and comes back is three pieces of fillet geometry.
+///
+/// # Errors
+///
+/// The march's own, the budget's and the stop's.
+fn back_on(
+    body: &Brep,
+    t: &Trace,
+    k: usize,
+    bridged: [bool; 2],
+    (tol, scale): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Backed, TraceError> {
+    let Some(run) = t.runs().get(k) else {
+        return Ok(Backed::Not);
+    };
+    let Some(vertices) = body.edge(run.edge()).map(scx_brep::Edge::ends) else {
+        return Ok(Backed::Not);
+    };
+    let ls = match crate::leave::leaves_in(body, run, true, bridged, budget, stop) {
+        Ok(ls) => ls,
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+        Err(_) => return Ok(Backed::Not),
+    };
+    let mut out = Vec::new();
+    for l in ls.iter().filter(|l| l.smooth()) {
+        let Some(&vertex) = vertices.get(l.end()) else {
+            return Ok(Backed::Not);
+        };
+        // the run's other rail runs on to the join at that end
+        let kept = run
+            .ends()
+            .get(1 - l.rail())
+            .and_then(|e| e.get(l.end()))
+            .copied();
+        if kept != Some(TraceEnd::Join { vertex }) {
+            return Ok(Backed::Not);
+        }
+        let [lo, hi] = l.t();
+        let at = Crossing {
+            t: 0.5 * (lo + hi),
+            end: l.end(),
+            vertex,
+            onto: l.onto(),
+            rail: l.rail(),
+            to: Toward::Join,
+            swing: 0.0,
+        };
+        if roll_on_next(body, t.runs(), k, at).is_some() {
+            return Ok(Backed::Not);
+        }
+        match roll_on_chained(
+            body,
+            t.runs(),
+            k,
+            at,
+            l.edge(),
+            false,
+            true,
+            tol,
+            scale,
+            budget,
+            stop,
+        )? {
+            Some((pieces, n))
+                if n == k
+                    && pieces.len() > 1
+                    && pieces.last().is_some_and(|p| p.2.faces() == run.faces()) =>
+            {
+                out.push((*l, pieces));
+            }
+            _ => return Ok(Backed::Refused),
+        }
+    }
+    if out.is_empty() {
+        return Ok(Backed::Not);
+    }
+    Ok(Backed::On(ls, out))
+}
+
+/// What [`back_on`] finds of a run's mid-link roll-ons (row `PF4306`).
+enum Backed {
+    /// Each roll-on comes back onto the run's faces: the run's leaves, each such leave with
+    /// its chained pieces.
+    On(Vec<Leave>, Vec<(Leave, Pieces)>),
+    /// A rail leaves its face mid-link and does not come back: refused.
+    Refused,
+    /// No such roll-on.
+    Not,
 }
 
 /// The leaves of run `k` of `t` with the crossings of smooth seams onto analytic faces read
@@ -2592,6 +2758,9 @@ fn plan_body(
             Ok(mut t) => {
                 let mut left = Vec::with_capacity(t.runs().len());
                 let mut rolls = Vec::new();
+                // row PF4306: the mid-link roll-ons off and back onto a run's own faces round a
+                // closed chain of several links, traced when their leaves were read
+                let mut back: Vec<BackOn> = Vec::new();
                 let mut ran_out = Vec::new();
                 let mut ends_to: Vec<(usize, Leave, Run)> = Vec::new();
                 for (k, run) in t.runs().iter().enumerate() {
@@ -2624,6 +2793,35 @@ fn plan_body(
                             && matches!(unsettled, Some(TraceError::NoCrossing { .. })) =>
                         {
                             round_closed_leaves(body, run, bridged, budget, stop)?
+                        }
+                        r => r,
+                    };
+                    // row PF4306: round a closed chain of several links, a rail that crosses a
+                    // smooth seam part way along its link and back again before the join rolls
+                    // on over it and back onto its own face (the pin's rollover splits the
+                    // rail at each tangent crossing, `ProcessRollOver`)
+                    let rolled = match rolled {
+                        None if !neighbours
+                            && chain.is_closed()
+                            && !one_closed(&chain)
+                            && matches!(unsettled, Some(TraceError::NoCrossing { .. })) =>
+                        {
+                            let at = (tolerance.mm(), a.size.scale().mm());
+                            match back_on(body, &t, k, bridged, at, budget, stop)
+                                .map_err(|cause| PlanError::trace(ask, cause))?
+                            {
+                                Backed::On(ls, pieces) => {
+                                    back.extend(pieces.into_iter().map(|(l, p)| (k, l, p)));
+                                    Some(ls)
+                                }
+                                Backed::Refused => {
+                                    if let Some(cause) = unsettled {
+                                        return Err(PlanError::trace(ask, cause));
+                                    }
+                                    None
+                                }
+                                Backed::Not => None,
+                            }
                         }
                         r => r,
                     };
@@ -2752,6 +2950,10 @@ fn plan_body(
                     });
                     let size = a.size.scale().mm();
                     for l in ls.iter().filter(|l| l.smooth()) {
+                        if back.iter().any(|(j, m, _)| *j == k && m == l) {
+                            rolls.push((k, *l));
+                            continue;
+                        }
                         let cut = cut_at_seam(body, &ls, l, tolerance, budget, stop)?
                             || match ev.get(l.end()) {
                                 Some(&v) => {
@@ -2844,6 +3046,11 @@ fn plan_body(
                             rolls.push((k, *l));
                             continue;
                         }
+                        // row PF4306: off and back onto the run's own faces mid-link (taken
+                        // above), no overflow
+                        if back.iter().any(|(j, m, _)| *j == k && m == l) {
+                            continue;
+                        }
                         // row PF2381: round a closed chain of one link, a smooth seam's
                         // crossing rolls on round the chain (taken above), no overflow
                         if !ends_there
@@ -2881,6 +3088,15 @@ fn plan_body(
                         .cmp(&(m, b.end()))
                         .then(toward(a).total_cmp(&toward(b)))
                 });
+                // row PF4306: the roll-ons off and back onto a run's own faces first, so a
+                // link that rolls on at their join meets the piece back on the run's faces
+                // there, not the run cut at its crossing
+                let mut back_done = Vec::with_capacity(back.len());
+                for (k, l, pieces) in back {
+                    let piece = t.runs().len() + seams.len();
+                    seams.extend(chained_seams(pieces, k, k, piece, scale, &mut rolled));
+                    back_done.push((k, l));
+                }
                 let mut crossed: Vec<(usize, usize, usize)> = Vec::new();
                 for (k, l) in rolls {
                     if crossed.contains(&(k, l.end(), l.rail())) {
@@ -2906,6 +3122,9 @@ fn plan_body(
                         split_crosses.push(cross.0);
                         continue;
                     }
+                    if back_done.contains(&(k, l)) {
+                        continue;
+                    }
                     let made = roll_on(
                         body,
                         &t,
@@ -2918,6 +3137,7 @@ fn plan_body(
                         (chain.is_closed() && l.slight && !l.smooth())
                             || (one_closed(&chain) && l.smooth() && !neighbours),
                         to_end,
+                        &seams,
                         tried,
                         &mut rolled,
                         &mut joined,

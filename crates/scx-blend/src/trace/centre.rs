@@ -238,9 +238,6 @@ pub(super) fn crossing_ball(
         [a, Some(TraceEnd::Boundary { bracket })] if joined(a.as_ref()) => (1, bracket),
         _ => return Ok(None),
     };
-    if !next.ends().iter().all(|e| joined(e.get(j))) {
-        return Ok(None);
-    }
     let (faces, theirs) = (run.faces(), next.faces());
     let (Some(&off), Some(&kept)) = (faces.get(k), faces.get(1 - k)) else {
         return Ok(None);
@@ -251,6 +248,15 @@ pub(super) fn crossing_ball(
     let Some(across) = (0..2).find(|&m| theirs.get(m).is_some_and(|f| !faces.contains(f))) else {
         return Ok(None);
     };
+    // row PF4306: `next`'s rail on the face rolled onto may leave it before the join, over a
+    // smooth seam, and come back on it (the pin's TangentRollover split, hell.sc F20 E125):
+    // the plan's piece back on it runs to the join's section ([`crate::plan`]'s `back_on`)
+    let reaches = next.ends().iter().enumerate().all(|(m, e)| {
+        joined(e.get(j)) || (m == across && matches!(e.get(j), Some(TraceEnd::Boundary { .. })))
+    });
+    if !reaches {
+        return Ok(None);
+    }
     let Some(&onto) = theirs.get(across) else {
         return Ok(None);
     };
