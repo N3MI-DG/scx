@@ -1118,9 +1118,9 @@ fn tips(outer: &[Segment], turn: f64, zone: f64) -> (Vec<Segment>, Slots, Vec<Re
             // PF4409: the cut keeps the near side as a loop counterclockwise, from `a` through
             // `p` and `q` to `b` where the profile runs that way, else from `b` through `q`
             // and `p` to `a`. Where the stretch `p q` then continues the line before it at the
-            // zone ([`scx_planar::line_continues`]: its far end within the zone of that line,
-            // crossings exactly the zone apart on tip edges 9.5 degrees off the axis's normal)
-            // the cut traces the two as one line, from `a` to `q` (or `b` to `p`): the near
+            // zone ([`scx_planar::line_continues`]: within the pin's half degree of it, the
+            // shorter's far end within the zone of the longer's line; PF4453: a tip edge
+            // 9.5 degrees off the axis's normal never does) the cut traces the two as one line, from `a` to `q` (or `b` to `p`): the near
             // side's corner at `p` (or `q`) moves onto it, under the zone, and the sliver
             // between goes with it. That triangle `u p q` is recorded as collapsed, its bound
             // its area turned at most `|u.x|` from the axis (Pappus, its farthest point).

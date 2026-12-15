@@ -442,20 +442,21 @@ fn a_tip_past_a_line_under_twice_the_zone_is_cut_at_the_finer_band() {
     assert_eq!((by(A), by(B)), (2, 1));
 }
 
-/// PF4409: the near side of a tip cut off along a line at its crossings `2 w e / l` apart
-/// (`w` 1, `l` 6). The stretch between the crossings leaves the tip's edge before it at 99.5
-/// degrees, its far end `cos(atan(1 / 6))` of its length from that edge's line: within the
-/// zone at `e` 3.04e-5 (9.99e-6), so the cut traces the edge and the stretch as one line
-/// and the corner is gone (5 segments, the sliver `y (l - e)` of area with it, `y = w e / l`), and clear of
-/// it at 3.05e-5 (1.003e-5: 6 segments, the corner kept). [`line_continues`] answers which,
-/// before the cut, as the trace reads it.
+/// PF4409, PF4453: the near side of a tip cut off along a line at its crossings `2 w e / l`
+/// apart (`w` 1, `l` 6). The stretch between the crossings leaves the tip's edge before it at
+/// 80.5 degrees, its far end `cos(atan(1 / 6))` of its length from that edge's line: within the
+/// zone at `e` 3.04e-5 (9.99e-6), clear of it at 3.05e-5 (1.003e-5). The pin joins two
+/// straight edges only where they run on within its parallel angle (half a degree,
+/// `is_topological_vertex`), so the trace keeps the corner at either reach (6 segments) and
+/// the cut loses nothing (PF4453; main joined at 3.04e-5 and dropped the sliver `y (l - e)`).
+/// [`line_continues`] answers which, before the cut, as the trace reads it.
 #[test]
-fn a_stretch_ending_within_the_zone_of_the_edge_before_it_continues_it() {
+fn a_stretch_turning_off_the_edge_before_it_never_continues_it() {
     let res = Resolution::DEFAULT;
     let zone = res.zone().mm();
     let fine = Resolution::new(Length::from_mm(1e-7)).unwrap();
     let (w, l) = (1.0, 6.0);
-    for (e, joined) in [(3.04e-5, true), (3.05e-5, false)] {
+    for e in [3.04e-5, 3.05e-5] {
         let y = w * e / l;
         let (a, from, to) = (p(e - l, -w), p(0.0, -y), p(0.0, y));
         let pts = [
@@ -490,15 +491,102 @@ fn a_stretch_ending_within_the_zone_of_the_edge_before_it_continues_it() {
         )
         .unwrap();
         assert_eq!(cut.len(), 1, "e {e:e}");
-        assert_eq!(
-            line_continues((a, from), (from, to), zone),
-            joined,
-            "e {e:e}"
-        );
+        assert!(!line_continues((a, from), (from, to), zone), "e {e:e}");
         let n = cut[0].region.outer().segments().len();
-        assert_eq!(n, if joined { 5 } else { 6 }, "e {e:e}");
+        assert_eq!(n, 6, "e {e:e}");
         let lost = profile.area() - cut[0].region.area();
-        let sliver = if joined { y * (l - e) } else { 0.0 };
-        assert!((lost - sliver).abs() <= 1e-12, "e {e:e}: lost {lost:e}");
+        assert!(lost.abs() <= 1e-12, "e {e:e}: lost {lost:e}");
+    }
+}
+
+/// PF4453: two line pieces meeting at a vertex nothing else meets are one line where the pin's
+/// planar boolean joins its two straight edges (`is_topological_vertex`, then
+/// `prepare_vertex_join`): their directions within half a degree, and the shorter's far end
+/// within the zone of the longer's line. Each case is read off the drawing (zone 1e-5):
+/// - a long edge then a short one turning 1 degree: the short one's far end is within the
+///   zone (3e-4 sin 1 degree, 5.2e-6) but the turn is past the angle: two lines;
+/// - a short edge (1e-3) then a long one (10) turning 0.005 rad (0.29 degree): the short one's
+///   start is 1e-3 sin 0.005, 5.0e-6, from the long one's line: one line, though the long
+///   one's far end is 0.05 from the short one's line;
+/// - a short edge then a long one turning 0.02 rad (1.15 degree): past the angle, two lines;
+/// - the same as the second, 0.009 rad (0.52 degree) and its start 9.0e-6 off: past the
+///   angle; at 0.008 rad (8.0e-6 off) one line.
+#[test]
+fn lines_are_one_where_the_pin_joins_their_edges() {
+    let zone = Resolution::DEFAULT.zone().mm();
+    let turned =
+        |o: Point2, len: f64, angle: f64| p(o.x + len * angle.cos(), o.y + len * angle.sin());
+    let o = p(0.0, 0.0);
+    let cases = [
+        (10.0, 3e-4, 1f64.to_radians(), false),
+        (1e-3, 10.0, 0.005, true),
+        (1e-3, 10.0, 0.02, false),
+        (1e-3, 10.0, 0.009, false),
+        (1e-3, 10.0, 0.008, true),
+        (10.0, 1e-3, 0.008, true),
+    ];
+    for (la, lb, angle, one) in cases {
+        let v = p(o.x + la, o.y);
+        let far = turned(v, lb, angle);
+        assert_eq!(
+            line_continues((o, v), (v, far), zone),
+            one,
+            "{la} then {lb} turning {angle}"
+        );
+        // either way round
+        assert_eq!(
+            line_continues((far, v), (v, o), zone),
+            one,
+            "{lb} then {la} turning {angle}"
+        );
+    }
+}
+
+/// PF4453: a square's bottom edge broken at a vertex `d` below the line 1e-3 from its corner
+/// (the two pieces turning 0.23 degree, the corner 1e-3 sin 0.23 degree, 4e-6, from the long piece's
+/// line): the pin joins the two straight edges, so the region boolean traces them as one line,
+/// the square's 4 segments, the triangle the vertex stood out by (`10 d / 2`, 2e-5) gone. At `d` 4e-5 (the turn
+/// 2.3 degrees) the vertex stays: 5 segments, nothing lost.
+#[test]
+fn a_vertex_a_hair_off_an_edge_is_joined_as_the_pin_joins_it() {
+    let res = Resolution::DEFAULT;
+    for (d, one) in [(4e-6, true), (4e-5, false)] {
+        let pts = [
+            p(0.0, 0.0),
+            p(1e-3, -d),
+            p(10.0, 0.0),
+            p(10.0, 10.0),
+            p(0.0, 10.0),
+        ];
+        let segs = (0..5)
+            .map(|i| Segment::line(pts[i], pts[(i + 1) % 5]))
+            .collect();
+        let profile = Region::new(segs, vec![], res).unwrap();
+        let cover = {
+            let c = [p(-1.0, -1.0), p(11.0, -1.0), p(11.0, 11.0), p(-1.0, 11.0)];
+            Region::new(
+                (0..4)
+                    .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+                    .collect(),
+                vec![],
+                res,
+            )
+            .unwrap()
+        };
+        let out = boolean_with_sources(
+            &[&profile],
+            &[&cover],
+            RegionOp::Intersect,
+            res,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(out.len(), 1, "d {d:e}");
+        let n = out[0].region.outer().segments().len();
+        assert_eq!(n, if one { 4 } else { 5 }, "d {d:e}");
+        let lost = profile.area() - out[0].region.area();
+        let sliver = if one { 0.5 * 10.0 * d } else { 0.0 };
+        assert!((lost - sliver).abs() <= 1e-12, "d {d:e}: lost {lost:e}");
     }
 }
