@@ -45,7 +45,9 @@
 //! search, the distance to the other rail itself a golden-section minimum around its sample:
 //! a meeting is a point where the two lie within the reach, placed at the middle of the short
 //! run over which they do ([`run_middle`], row `PF575`): rails whose bands overlap by less than the
-//! reach cross twice in it and meet between. One meeting per pair is taken. Where the
+//! reach cross twice in it and meet between. Rails that overlap by more, up to the pin's
+//! tolerance (the join), meet at both crossings and run together between ([`lens`], row
+//! `PF4355`). One meeting per pair is taken otherwise. Where the
 //! nearest samples are an end both share and the rails come near again past it, the search
 //! refines each other local nearest sample too (row `PF785`), so a touch inside two rails that
 //! share an end is found and splits them, as the pin's every `curve_contacts` point does.
@@ -225,6 +227,11 @@ impl<'a> Sampled<'a> {
 
 /// The meetings of every pair of rails of different faces on one support, `reach` the
 /// distance within which two points are one vertex and `surface` a support's surface.
+/// `join` (at least `reach`) is the distance within which two rails touch rather than cross
+/// ([`judge`]): the pin's (`split_touching_rails` takes `curve_contacts` within the solvers'
+/// largest tolerance, row `PF4327`), so rails whose bands overlap by less than it are no
+/// crossing. Where they overlap by less than `reach` they meet once, between their two
+/// crossings; by more, they meet at both, and run together between ([`lens`], row `PF4355`).
 /// `past_ends` says whether a crossing lies past free ends of both blends' edges (the pin's
 /// band check, `FilletSession::bands_crossing_past_ends`, #22798): such a crossing is noted
 /// and the other pairs are judged on, as the pin judges them; any other crossing refuses at
@@ -239,9 +246,11 @@ pub(crate) fn meetings<'s>(
     surface: impl Fn(FaceId) -> Option<&'s Surface>,
     past_ends: impl Fn(&Cross) -> bool,
     reach: f64,
+    join: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Met, TouchError> {
+    let join = join.max(reach);
     // the rails, unsampled: a blend with no two faces' rails on one support, or only straight
     // ones that lie apart, pays nothing past this list
     let mut found = Vec::new();
@@ -313,11 +322,16 @@ pub(crate) fn meetings<'s>(
         let (Some(Some(a)), Some(Some(b))) = (sampled.get(i), sampled.get(j)) else {
             continue;
         };
-        match judge(a, b, || surface(a.on.face()), reach) {
-            Ok(Some(met)) => out.at.push(Meeting {
-                proved: once || only_touch(a, b, met.point, reach, stop)?,
-                ..met
-            }),
+        match judge(a, b, || surface(a.on.face()), join) {
+            Ok(Some(met)) => {
+                match surface(a.on.face()).and_then(|on| lens(a, b, &met, on, reach)) {
+                    Some(pair) => out.at.extend(pair),
+                    None => out.at.push(Meeting {
+                        proved: once || only_touch(a, b, met.point, join, stop)?,
+                        ..met
+                    }),
+                }
+            }
             Ok(None) => out.open.push([a, b].map(|s| [s.chain, s.face, s.rail])),
             Err(point) => {
                 let cross = Cross {
@@ -1522,6 +1536,92 @@ fn refine(
         along: false,
     };
     (Some(met), true)
+}
+
+/// Row `PF4355`: the two crossings of rails `a` and `b` that meet at `met` across a lens, each
+/// a meeting inside both rails from which the two run together (the pin's `curve_contacts`
+/// stretch, which its stitch and `fillet_brep_pieces_along` make one edge). Rails whose
+/// bands overlap by less than the join ([`meetings`]) but by more than `reach` lie further
+/// apart than one vertex between their crossings; one meeting between them (row `PF575`)
+/// left each round's face running through the other's there. Split at both crossings, the
+/// two pieces between are one edge ([`crate::insert`]'s parting, row `PF972`). `None` where
+/// the rails lie within `reach` at the meeting (one meeting is one vertex there), where a
+/// crossing is not found within two quarter samples of it on each side, or lies within
+/// `reach` of an end of either rail.
+// perf: up to 2 x (16 + HALVE) offsets and two inversions per meeting whose rails lie
+// further apart than the reach (row PF4355)
+fn lens(
+    a: &Sampled<'_>,
+    b: &Sampled<'_>,
+    met: &Meeting,
+    on: &Surface,
+    reach: f64,
+) -> Option<[Meeting; 2]> {
+    /// Eighth steps out from the meeting, two quarter samples each way.
+    const OUT: usize = 16;
+    if met.a.end.is_some() || met.b.end.is_some() || 2.0 * met.gap <= reach {
+        return None;
+    }
+    let closed = (b.curve.point(b.over.min()) - b.curve.point(b.over.max())).length() <= reach;
+    let off = |t: f64| offset(b, on, closed, met.b.t, a.curve.point(t));
+    let mid = off(met.a.t)?;
+    let side = mid > 0.0;
+    let step = a.over.length() / ((SAMPLES - 1) as f64) / 4.0;
+    let crossing = |sign: f64| -> Option<f64> {
+        let mut inner = met.a.t;
+        for i in 1..=OUT {
+            let t = met.a.t + sign * step * (i as f64) / 8.0;
+            if !(a.over.min()..=a.over.max()).contains(&t) {
+                return None;
+            }
+            if (off(t)? > 0.0) != side {
+                let (mut lo, mut hi) = (inner, t);
+                for _ in 0..HALVE {
+                    let m = 0.5 * (lo + hi);
+                    if (off(m)? > 0.0) == side {
+                        lo = m;
+                    } else {
+                        hi = m;
+                    }
+                }
+                return Some(0.5 * (lo + hi));
+            }
+            inner = t;
+        }
+        None
+    };
+    let (t0, t1) = (crossing(-1.0)?, crossing(1.0)?);
+    let inside = |s: &Sampled<'_>, p: Point3| {
+        [s.over.min(), s.over.max()]
+            .iter()
+            .all(|&t| (s.curve.point(t) - p).length() > reach)
+    };
+    let at = |t: f64| -> Option<Meeting> {
+        let p = a.curve.point(t);
+        let Ok(Inversion::Inside(foot)) = b.curve.invert(p, Some(&b.over)) else {
+            return None;
+        };
+        let q = b.curve.point(foot.at);
+        if foot.distance > reach || !inside(a, p) || !inside(b, q) {
+            return None;
+        }
+        let rail = |s: &Sampled<'_>, t: f64| RailAt {
+            chain: s.chain,
+            face: s.face,
+            rail: s.rail,
+            t,
+            end: None,
+        };
+        Some(Meeting {
+            a: rail(a, t),
+            b: rail(b, foot.at),
+            point: p + (q - p) * 0.5,
+            gap: 0.5 * foot.distance,
+            proved: false,
+            along: true,
+        })
+    };
+    Some([at(t0)?, at(t1)?])
 }
 
 /// One side of the run about a nearest point ([`run_middle`]).
