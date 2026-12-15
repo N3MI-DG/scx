@@ -126320,3 +126320,45 @@ them; it is the next row.
 
 Ledger: 102 `bspline_coincide` keys mapped (rule `bool-calls-1-1`; `certify_nurbs_full_coincidence`,
 `certify_bspline_coincidence_inner` and `exact_certify_with_map` partial).
+
+
+## A section's end beside a grazing edge crossing as built (12-15, dome-seam-5, PF3942)
+
+A rod (radius 0.25 of the dome's smaller tilted axis) whose wall passes 1e-9 inside the
+tilted NURBS dome's seam at its equator point: the seam edge dips under the rod's wall by a
+hair there, and stage 2 reads its two crossings as one merged point `q`. The rod's section
+across the dome ends on the seam at a true crossing `p` 4.7e-5 from `q`, within `q`'s reach
+(8.0e-5), so [`edge_end`] leaves it ("nearer, the cut was missed") and every op was refused
+(a section ends at no merged point).
+
+The pin builds one vertex there, at `p`, tolerance 5e-5 (its vertex dump on tack+ cyl0:3,
+U, S and I alike): the section's end and the seam's grazing crossing are one vertex
+definition, placed by the steeper crossing (`VertexDefinition::place_by_crossing`, WR-410,
+#1059: the smaller misplacement bound, gap over sine), its tolerance holding the graze.
+
+scx: `faceface::missed_end` takes the merged point `q` next to the end's certified foot on
+the rim edge when `p` is within the reach and `q`'s gap of `q`, `q` is a contact of the
+other face, and the edge's stretch from `q` to `p` is proved within that of the other face's
+surface (`curve_surface_gap`, certified); `move_to_ends` then moves `q` to `p` and grows its
+gap by the move (every member stood within the old gap of the old place). A point two ends
+would move is a loose section, as before.
+
+- Results (dome sweep, 5 maps): tack+ and tack- cyl z0=0 and z0=0.6 U/S/I go from refused
+  to Full-clean; cyl0:3 volumes are the pin's (U 1152.511500613562, S 376.8096108383, I
+  36.89806370850032). cyl0.6:3 U/S, which the pin fails, build within 2.4e-7 / 7.2e-7 of
+  the truth.
+- Test: `dome_seam_parallel::a_rod_grazing_a_domes_seam_cuts_it` (tacked, tacked back,
+  diagonal, mirrored maps; Full-clean, cut + common = ball, union - cut = rod, tacked common
+  the pin's volume within 1e-7).
+- Ledger: `place_by_crossing` gains the scx site (still replaced: scx places no vertex
+  definitions; this one case of its rule is ported where the section's end meets a graze).
+- diag and mirror cyl z0=0 U/S/I also go from refused to Full-clean (U within 2.1e-7, S
+  7.4e-7, I -1.0e-5 of the closed-form volume). Pin fails, scx builds: tack+/tack- cyl
+  z0=0.6 U/S, checked against truth (closed-form volume): U 2.4e-7, S 7.2e-7. No other row
+  of the sweep moved; none lost.
+- Cost (tack+ cyl0:3, whole case with the operands' build, instructions:u): before, refused,
+  1.60G; now built, U 1.71G, S 1.72G, I 1.72G. The pin's probe (its build, op and check): U
+  4.1G, S 6.8G, I 2.7G.
+- retries: none. slow-downs: none (+7% over the refusal it replaces, the build it now
+  finishes). sampled: none (the foot and the stretch are certified). solidcore bugs: none.
+  pin-shape: none. forgone: none.
