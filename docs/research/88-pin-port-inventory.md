@@ -121510,3 +121510,52 @@ main's line for line.
 - retries: none. slow-downs: none measured (Prove +0.003%, within the loft's noise); added work: the bend length for every NURBS edge with grids (closed form) and one pass over face uses under Sample. sampled: `edge::samples` (SampledEdgeChord): prove+sample,
   bound(rerun); `wire::wire_levels_for` (RelaxedAngle): prove+sample, decision. solidcore
   bugs: none. pin-shape: none.
+
+## PF4296 as built (12-06, area-shell-disc-1): a saddle-ended edge ends past its knee, and a deferred net's fit is read where the proofs accept it
+
+**Cases.** Three rig cases: shell/26766-shell-disc-with-slanted-flat-2-mm-wall#2, -3-mm-wall#2 and -both-edges-rounded-4-mm-wall#2. The pin builds all three in both certify modes, with V 96901.3283, 143348.1129 and 188379.0707. On main, Prove built them but the check failed CurveShape:Radius on the saddle-ended edge (edge 22; edges 28 and 29 for the 4 mm case). Defer and Sample refused them with offset_unsupported_topology_change. The half-mm case built truth in every mode and is unchanged.
+
+**Why Defer and Sample took another route.** Under Defer and Sample the cavity's NURBS wall is the pin's sampled net (PF2827, `Owed::OffsetFit`). PF2873 kept its estimate out of the join's fits map. With `fits` empty, `Work::saddle_ended` (PF2256, the pin's `end_on_previous_tangent`) had no allowance to read, so the edge whose section misses its vertex found no piece through both ends. The gap did not close, and the shell refused. The pin's shell ends the trace on the junction in both certify modes.
+
+**Why Prove failed the check.** The fitted surfaces part the saddle junction into a hyperbola. The traced section passes the vertex at the miss `m` (1.29e-3 for 2 mm, 9.5e-4 for 3 mm, 2.35e-3 for 4 mm). The edge ended at the tip, the foot of the vertex, where the hyperbola turns at about 1.7e-4. That turn is below the radius tolerance of test 14. The knee rule (PF2147) cannot pass it under Prove. The certified edge had no record, and even with its certificate (2.2e-6) recorded, the readings disagree with the crossing's curvature by 2x. Near the tip the surfaces are nearly tangent. The certified trace holds its distance to the crossing there, but not its turning: its radius readings scatter from 1.4e-5 to 25 within 1e-4 of the tip. The pin's trace takes no such points. `last_before_junction` passes over the junction's estimates, and `end_on_previous_tangent` ends the last span on the junction along the previous point's tangent.
+
+**Fix.**
+- `scx-local` `replace::Fit` (new, public): `Proved(Accuracy)` or `Deferred { acc, basis }`. scx-offset's `Meet::fit` hands the join's fits over as `Fit` values. A deferred net is `Basis::Deferred { owed: Owed::OffsetFit }`, and a deferred meridian is `Owed::FitWithin`. `Fit::read`, at the start of `replace_faces_opened`, keeps every proved fit. It keeps a deferred one only at the acceptance point `Proofs::accepts(BoundSite::OffsetFit | FitWithin, ..)`, which is true under Defer and Sample. Under Prove nothing deferred is read, as PF2873 ruled. Both kinds' docs now name `Fit::read` on their `Accepts:` line.
+- `saddle_end::past_knee` (new): the edge ends where its section, read back from the tip towards its other end, is first `sqrt 2 m` from the junction. On a hyperbola of tip distance `m`, that is the point with `cosh u = sqrt 2`, past the knee by the knee's own size. The distances are read along the curve from `m/64` by `2^(1/4)` up to `4m`. `Work::saddle_ended` takes that end when its miss is within the reach and the validity limit (`MAX_ACCURACY_RATIO` zones). Otherwise it keeps the tip, as before. The vertex records the miss of the end it took (Sampled `Owed::SaddleReach`, unchanged).
+- At the tip fallback the knee is read on the edge's record. A certified `ToIntersection` branch's certificate is now kept (`Sampled::proved`), and it is written only on a saddle-ended edge, so `knee::true_knee` sees a Certified `CurveToIntersection` there. A decided or sampled branch was already recorded. The 2 mm case takes this path under Defer and Sample: its past-knee end misses by 1.07e-2, past the 1e-2 limit, so the tip (7.2e-3) stays.
+- Ends taken (miss before -> after): 2 mm Prove 1.29e-3 -> 1.92e-3; 3 mm 9.51e-4 -> 1.35e-3 in every mode; 4 mm 2.35e-3 -> 3.40e-3 in every mode; half-mm Prove 1.96e-3 -> 2.85e-3.
+
+**Pin-shape.** The pin cuts its trace's points back and steps along a tangent onto the junction. scx keeps its traced section and ends the edge past the knee, leaving the gap on the vertex record. No points are replaced, and no tangent span is built. The vertex's recorded miss grows by up to `sqrt 2`.
+
+**Result.** The three cases are built truth with a clean check under Prove, Defer and Sample. Shell rig (`SCX_RIG_ONLY=shell/`, 256 rows, 86 checks), under each mode against rig_count: only these three lines change (check-fails -> built truth).
+
+**Costs** (instructions:u, one pinned core, best of 3, release, op only: the case run with the check off, less the same run with the shell call skipped):
+
+| case | mode | main | fix | pin (certify on / off) |
+|---|---|---|---|---|
+| 2 mm | Prove | 69.429G (built, check-fails) | 62.615G (-9.8%) | 19.792G |
+| 2 mm | Defer | 14.481G (refused) | 29.587G (builds) | 4.439G (off) |
+| 2 mm | Sample | 11.946G (refused) | 23.373G (builds) | 4.439G (off) |
+| 3 mm | Prove | 80.762G (built, check-fails) | 73.814G (-8.6%) | 21.200G |
+| 3 mm | Defer | 23.139G (refused) | 36.232G (builds) | 3.274G (off) |
+| 3 mm | Sample | 20.410G (refused) | 31.150G (builds) | 3.274G (off) |
+| 4 mm rounded | Prove | 134.616G (built, check-fails) | 126.558G (-6.0%) | 75.660G |
+| 4 mm rounded | Defer | 44.445G (refused) | 82.597G (builds) | 11.169G (off) |
+| 4 mm rounded | Sample | 39.730G (refused) | 65.929G (builds) | 11.169G (off) |
+
+- Prove is 6-10% cheaper: the edge stops short of the knee's dense spans.
+- Defer and Sample cost more because main refused part way through; they now build.
+- The pin numbers are from its shell probe (`solidcore_ops::offset::shell`, all upstream fixes, release), less its load-only run.
+- scx is 1.7-3.5x the pin under Prove and 5-10x it under Sample. That gap predates this change (the certified trace of the near-tangent section runs to 80-89k knots under Prove); it is not opened here.
+
+**Tests.**
+- `scx-local` `saddle_end::tests::a_deferred_fit_is_read_only_where_the_proofs_accept_it` (new): under Prove only the proved entry is read; under Defer and Sample the OffsetFit and FitWithin estimates are read too.
+- `scx-local` `saddle_end::tests::a_saddle_end_is_taken_past_the_knee_towards_the_other_end` (new): a straight branch at miss `m` ends `m` along it (distance in `[sqrt 2 m, 1.56 m]`), on the other end's side. There is no end when the other end is nearer, or on a branch through the junction.
+- `scx-offset` `meets::a_deferred_offset_net_enters_the_fits_map_marked_deferred` (renamed from `..._enters_no_fits_map`) and `a_revolved_offset_records_its_fit_under_prove_and_defer`: they assert `Fit::Proved` under Prove and `Fit::Deferred` with the owed kind under Defer and Sample. Removed: none.
+
+**Report lines.**
+- retries: none.
+- slow-downs: none (see costs).
+- sampled: the saddle reach is a bound acceptance point. Its Prove arm reads proved fits only; its Defer/Sample arm reads the deferred `OffsetFit` / `FitWithin` estimate as stated. The vertex miss stays Sampled `SaddleReach` (172). `past_knee` adds no new kind.
+- pin-shape: as above. scx ends past the knee where the pin steps along a tangent onto the junction.
+- solidcore bugs: none.
