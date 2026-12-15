@@ -251,7 +251,7 @@ pub use recognize::{
     recognize_revolution, recognize_written, surface_shape,
 };
 pub use revolution::{Profile, Turned};
-pub use same::same_surface;
+pub use same::{same_surface, uv_twin_gap};
 pub use sheet_reach::sheet_reach;
 pub use sphere::Sphere;
 pub use spindle::{SpindlePart, SpindleView, TorusPart};

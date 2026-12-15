@@ -19,7 +19,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Region;
-use scx_surface::Surface;
+use scx_surface::{Surface, uv_twin_gap};
 use scx_teeth::InvoluteRack;
 use scx_teeth::section::outline_loop;
 
@@ -146,6 +146,127 @@ fn a_double_helical_gear_with_an_off_centre_bore_unions_its_mirrored_halves() {
     .unwrap()
     .body;
     doubles(&a);
+}
+
+/// Row PF4180: a double helical gear and its own mirror across its middle (as an edit that
+/// moves a body over itself makes) union to the gear. Each wall of one lies on a wall of the
+/// other as one path sweep under two placements a rounding apart (one half's mirror composed
+/// with the mirror back), each cap on a cap: the copy is the gear, and the union is the gear
+/// as it stands, with no stage run (the pin runs its stages, 434G instructions on
+/// SolidCraft's gear).
+#[test]
+fn a_double_helical_gear_unions_its_own_mirror_to_itself() {
+    let doc = Document::default();
+    let a = half(6, 20.0);
+    let gear = boolean(
+        &a,
+        &mirrored(&a),
+        BooleanOp::Union,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let mut plain = PlainCx::with_budget(1 << 30);
+    let made = boolean(
+        &gear,
+        &mirrored(&gear),
+        BooleanOp::Union,
+        &mut plain.cx(&doc),
+    )
+    .unwrap();
+    let check = scx_check::check(&made.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(
+        check.list.is_empty() && check.class == Class::Solid,
+        "{:?}",
+        check.list
+    );
+    let (got, want) = (volume(&made.body), volume(&gear));
+    assert!(
+        (got - want).abs() <= 1e-6 * want,
+        "volume {got}, the gear's {want}"
+    );
+    // One body: the closed form, no stage run.
+    assert_eq!(plain.charged(), 0);
+    let ids = |b: &Brep| b.faces().map(scx_brep::Face::id).collect::<Vec<_>>();
+    assert_eq!(ids(&made.body), ids(&gear));
+}
+
+/// Row PF4180, the walls alone: the gear with a boss on its top, mirrored across its middle,
+/// is not the gear (the boss is below it now, and the bottom cap holds the boss's rim), so the
+/// union goes through the stages. Each twisted wall of one still lies on a wall of the other
+/// under a placement a rounding apart: stage 4 reads those pairs as one surface and leaves
+/// every other pair of the two copies' walls to stage 2's shared edges. The union is the
+/// mirrored body, which holds the gear.
+#[test]
+fn a_double_helical_gear_unions_a_mirrored_copy_with_a_boss() {
+    let doc = Document::default();
+    let a = half(6, 20.0);
+    let gear = boolean(
+        &a,
+        &mirrored(&a),
+        BooleanOp::Union,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let at = Frame::new(Point3::new(0.0, 0.0, 2.0 * LEN - 1.0), Vec3::Z, Vec3::X).unwrap();
+    let boss = cylinder(
+        &at,
+        Length::from_mm(2.0),
+        Length::from_mm(3.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let bossed = boolean(&gear, &boss, BooleanOp::Union, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let b = mirrored(&bossed);
+    let mut plain = PlainCx::with_budget(1 << 30);
+    let made = boolean(&gear, &b, BooleanOp::Union, &mut plain.cx(&doc)).unwrap();
+    let check = scx_check::check(&made.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(
+        check.list.is_empty() && check.class == Class::Solid,
+        "{:?}",
+        check.list
+    );
+    let (got, want) = (volume(&made.body), volume(&bossed));
+    assert!(
+        (got - want).abs() <= 1e-6 * want,
+        "volume {got}, the bossed gear's {want}"
+    );
+    eprintln!(
+        "GC charged {} faces {}",
+        plain.charged(),
+        made.body.faces().len()
+    );
+}
+
+/// Row PF4180: a twisted wall and the same wall mirrored and mirrored back are one surface on
+/// one uv a rounding apart ([`uv_twin_gap`]); moved 1 mm along the axis as well, the bound is
+/// at least the 1 mm.
+#[test]
+fn a_twisted_wall_mirrored_back_is_one_surface_on_one_uv() {
+    let doc = Document::default();
+    let a = half(6, 20.0);
+    let back = mirrored(&mirrored(&a));
+    let mut d = back.edit();
+    d.transform(&Affine::translation(Vec3::new(0.0, 0.0, 1.0)), &doc)
+        .unwrap();
+    let up = d.finish(&doc).unwrap().0;
+    let mut walls = 0;
+    for (f, (g, h)) in a.faces().zip(back.faces().zip(up.faces())) {
+        if !matches!(f.surface(), Surface::Procedural(_)) {
+            continue;
+        }
+        let over = || f.bounding_box();
+        let near = uv_twin_gap(f.surface(), g.surface(), over).unwrap();
+        assert!(near <= 1e-9, "{near}");
+        let far = uv_twin_gap(f.surface(), h.surface(), over).unwrap();
+        assert!(far >= 1.0, "{far}");
+        walls += 1;
+    }
+    assert!(walls > 0);
 }
 
 /// Each use on a twisted wall of `b`: the count certified and the count in all.

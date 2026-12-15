@@ -88,6 +88,7 @@ mod strip_crossing;
 mod tangent_along;
 mod trim;
 mod trim_dropped;
+mod twin_faces;
 mod weld;
 mod wires;
 mod witness;
