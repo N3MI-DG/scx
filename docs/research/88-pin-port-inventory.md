@@ -128975,6 +128975,31 @@ profile with debug assertions on, which over-counts scx; the pin is release):
 The refused R2 0.05 costs less than on main. It now refuses at edge 30's flipped ends instead of edge 26's section.
 Sampled: none. Retries: none. Slow-downs: none measured (`moved_arc` runs only where both
 faces' quadric images fail on an arc edge: one arc proof and nine samples).
+## ledger-blend-84 port slice 1 as built (12-06, area-ledger-blend84-1): PF2076 route (a) steps 1-4, a centre-curve run ends at a proved seam ball
+
+- Case: pt-b66d (the pin's `the_fuzz_round_near_a_focal_distance_builds_within_its_budget`, fuzz body b27, edges 28 and 22, r 2.99). Edge 28's round: a ball of 2.99 inside a 3 mm round's cylinder, against a sphere of 10; the offsets meet in a centre loop of radius about 0.01 at y 37.82, and no normal plane of the edge holds a ball. The pin builds it (16 faces, V 5550.953984), its leader running from the seam ball on the x = 0 seam to the one on the z = 7.5 seam.
+- pin -> scx: the leader's ends where the offsets' intersection leaves the support's domain (`c3_trace_start`'s through points, `c4_trace`'s intersector) -> `trace::seam_ball` (partial: the plan's roll-on past the seams is left).
+  1. `seam_ball::plane_misses`: an open link end's normal plane is proved to hold no centre: boxes of the plane (two free coordinates, the third solved in rounded intervals) inside the sphere offset's bounds, each cleared where either offset's implicit form (plane, sphere, cylinder in closed form) excludes 0. Undecided (no sphere offset, another kind of support, a box that floats cannot split, or `MOST_BOXES` boxes) keeps the edge's route.
+  2. `seam_ball::seam_ball`: on the support face's smooth edge at that vertex (scx-blend `sides` reads it Smooth), `c(s) = q(s) + o m(q(s))` on the other support's offset, a regular root of one unknown: Newton (`scx_algo::krawczyk::newton`, now with `Invert for [[f64; 1]; 1]`) and Krawczyk's test on the seam's own parameter, the root inside the seam edge. The three-offset system is singular there (the neighbour's offset is tangent to the tube), so it is not proved in 3-D.
+  3. `open_centre_spine(.., chord)`: such a run steps by its end centres' chord over 256, not the edge's length (a ball's width round a loop of 0.016).
+  4. `run`'s `on_centre`: the middle station of such a run is solved from the feet of the spine's own middle centre; the run is not extended past a seam-ball end (the centre curve past it is the far face's).
+- Result: pt-b66d traces and refuses in the plan: `BL10: blend_corner End(AtSmooth { edge: EdgeId(19) })` (was `trace_station`). Step 5 (the pin's faces 3 and 1: the roll-on round on plane x = 0 + sphere from the bottom seam ball's section down to the z = 0 face, and the join with edge 22's round at the top seam ball's section) is the next piece: coord/notes/area-ledger-blend-84-handoff.md.
+- Unchanged elsewhere: t_rig `fillets/` (972 lines, bless rewrote nothing) and blend_replay (bless rewrote nothing).
+- Cost, pt-b66d alone (instructions:u, one pinned core, the one-case test run): main 0.332 G (refused at the trace's station) -> branch 183.7 G (refused in the plan), most of it the net's series certification of the traced run. The pin builds the case in 13 s.
+- Tests: + scx-blend `trace::seam_ball::tests::the_edge_start_plane_of_the_near_focal_round_is_proved_to_hold_no_centre`, `a_plane_through_a_centre_is_not_proved_to_miss`, `the_seam_ball_is_the_closed_form_root_on_the_seam_line` (against the closed form `(0.49)^2 + (s - 50)^2 + 4.5^2 = 12.99^2`), `a_root_off_the_seam_edge_is_no_seam_ball`. None removed.
+- sampled: none (both decisions proved in rounded intervals). retries: none (decided up front; an end not proved keeps the edge's plane). slow-downs: pt-b66d 0.332 G -> 183.7 G while it still refuses (the trace now runs); `plane_misses` adds up to `MOST_BOXES` interval boxes per open end on centre-curve runs whose supports are analytic with a sphere. solidcore bugs: none. pin-shape: none.
+
+## PF2076 slice 2 as built (12-15, pt-gap-2): pt-b66d builds, the roll-on past a seam-ball end
+
+- Case: pt-b66d (slice 1 above). Slice 1 left it refused in the plan (`BL10: blend_corner End(AtSmooth)`); main then refused it at the trace's station (`trace_station`, the count's line).
+- pin -> scx: the pin's faces 3 and 1 past the seam balls (the leader's rails trimmed at the through points, the roll-on round on the far face to the End) -> `Run::seam_cross` + `leave::leaves_read` + the plan's seam-ball arm (`onto_ends`), and `Planned`'s seam end on the piece's own first station (partial: c3_trace_start).
+  1. The run keeps, per seam-ball end, its rail's crossing of the seam there (`trace::SeamCross`: seam, onto face, foot, parameter, bound), from `seam_ball::ends`.
+  2. `leaves_read` adds that crossing as a smooth leave where the rail ran out at the ball. Under `Proofs::Sample` the rail's exits are read by samples (ExitSamples, Owed 225) and the rail reads as leaving across a boundary at the ball's own station (`Boundary{[5.148, 5.148]}`): a Boundary end whose bracket holds the ball's parameter is the same crossing (the pin classifies a rail's end point on the edge it lies on, `SetUpRailPoint`), and that boundary is not read again as a crossing (it was read as no crossing, so the run stayed unsettled and the roll-on went unasked, `trace_continues_tangentially`).
+  3. The plan's arm for such a run (no other leave unsettled) hands the seam-ball ends to `onto_ends` as open ends; the roll-on piece marches on its own spine from the ball's station plane to the End's.
+- Result: pt-b66d builds in both modes, 16 faces; the ported pin test gives V within 1e-6 of the pin's 5550.953986. Count line `built sampled pin=built owed=PinRetry` (an existing declared retry on its path). Under Prove its certified net of about 12k spans fails the inner-pole check (PF2287, `checks::KNOWN` under Prove; its 73 s check is slow-listed); Sample's net passes.
+- Cost, pt-b66d op only (pin-cost, instructions:u, one pinned core): pin 43.07 G; scx Sample 0.18 G (0.004x), Prove 270.78 G (6.29x: the certified net, about 12k spans; a Prove-path slow-down with a sampled path, tier L). Main refused it at the trace's station (0.332 G).
+- Tests: + scx-difftest `t_focal_round::the_fuzz_round_near_a_focal_distance_builds` (the pin's `blend_overflow_first` test, under Sample). None removed.
+- sampled: none new (ExitSamples is the existing Owed 225 site; its Boundary-at-ball arm reads the same crossing Prove proves). retries: none new. solidcore bugs: none. pin-shape: none.
 
 ## check-memo port slice 1 as built (12-15, area-check-memo-1, PF4571): surface health kept in the caller's scratch
 
@@ -129225,3 +129250,24 @@ adapted test (coord/swap-time-solidcraft.md, "sc-911 G11").
   `a_level_has_at_most_its_targets_triangles` added (odd targets).
 - Retries: none. Slow-downs: a level now makes at most one more collapse than before (one
   queue step); not measured, as it is one collapse of thousands.
+## PF4645 as built (12-15, lens-regress-1): the pin's grid disproof of coincidence maps, its witnesses enclosed
+
+**What was slow.** A SolidCraft bench of `hell_with_a_chamfer` under Sample saw its Sweep1 boolean go from 675 ms (gate 911) to 5265 ms (gate 928); the pin takes 0.60 s. At gate 911 scx had no NURBS coincidence certificate. BC1 (PF4463 slice 1) put `coincide::full` on every NURBS-NURBS pair `intersect_lens` reads, in every mode, as the pin does (`base_coincidence_check` runs the same certificate under every proofs mode, so the pin has no sampled arm here). BC2 (PF4493, Stage 2) added the proposed sub-patch maps. Neither ported the pin's `fp_map_definitely_not_identical`, the common-grid check that throws a candidate map away before its exact Bézier pieces are built. Without it every map that passes the corner and dihedral checks built `ExactNet`, and `raw_map_has_point_mismatch` gives up past degree 8 or 256 knots, which a sweep's nets reach.
+
+**Pin route.** `certify_bspline_coincidence_inner`, `try_exact`: corner/dihedral mismatch defers the map (to be grid-checked if read again), then `fp_map_definitely_not_identical` (map b's knots onto a's axes, `build_common_grid_checked`, evaluate both nets at each cell's middle, the map is not the identity if every cell's points are further apart than `1e-6·mag + 1024·eps·mag`), then the exact point mismatch, then the exact certificate. The pin also has a float disproof on the Bézier piece boxes.
+
+**Port.** `coincide::raw_map_grid_disproved` is the pin's grid check with certified witnesses: each cell's middle is mapped through the exact map's coefficients enclosed in intervals (`enclose_rational`), both points come from the interval de Boor (`eval_raw_interval_point`), and a cell disproves only if the enclosures are further apart than the pin's tolerance. An interval witness of non-identity is a proof, so the check never disproves more than the pin's and Prove gets the speed too: no fork, no Owed tag. A merged break within `knot_merge_eps` of the grid makes it inconclusive (as the pin). `coincide::common_grid` is `build_common_grid_checked`. The grid runs after the exact point mismatch rather than before it (that check is cheaper and skips the same maps); a deferred map read again by `p8_restore_prefix` is grid-checked first, as in the pin. The pin's float piece-box disproof is not ported: floats would disprove where the exact pieces do not (forgone, below).
+
+**Rows.** This is the pin-current half of PF4495 (the fp grid disproof); its post-pin changes (pin PRs #31553, #32774) stay with PF4495.
+
+**Costs.** The nine slowest SolidCraft booleans of the 12-15 sc-calls capture (Sample), base da4e21d288 against the tip, same host: wall times base 3.7-9.2 s, tip 4.1-8.8 s per case, within the host's noise; instructions:u level (one case base 145.4 G / 150.3 G, tip 146.7 G / 148.4 G over two runs). The certificate is 0.1% of their profile on both, so they do not reach the route. A synthetic pair (3x1 walls 1e-3 apart, 200 and 300 spans) costs 0.57 / 1.02 ms on base and 0.72 / 1.15 ms on the tip. The Sweep1 boolean of `hell_with_a_chamfer` (the regression) is measured in SolidCraft and reported with slice 2, which ports the new pin's boolean-question route (#31553, #32774).
+
+**Census.** sc-calls (1833 cases, the difftest set) under Sample and under Prove, base da4e21d288 against the tip: the same verdicts in both modes (1832 pass; `blend_with-edc6f5e1f6cf` fails on both, unchanged). No builds lost.
+
+Tests: `the_grid_disproof_skips_a_map_only_where_no_cell_can_be_identical` (walls 1e-3 apart disproved under identity and swapped identity; a wall against itself and walls 1e-7 apart not; `full` still certifies twins), `narrow_2_pow_neg_48_knot_not_erased_by_fp_prefilter` (the pin test's prefilter half: a 2^-48 knot span keeps the map).
+- retries: none.
+- slow-downs: none measured (above); the Sweep1 figures follow with slice 2.
+- sampled: no new site.
+- pin-shape: none.
+- forgone: the float port of the grid check and the piece-box disproof (side branch kept on the main box), forgone for the certified witnesses.
+- solidcore bugs: none.

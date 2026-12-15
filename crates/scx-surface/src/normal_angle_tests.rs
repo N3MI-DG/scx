@@ -272,6 +272,35 @@ fn a_cone_wall_s_interval_is_its_one_angle() {
     }
 }
 
+/// PF4606 (SolidCraft's countersink overhang at its angle limit): a cone wall's normals all
+/// make one angle `phi` with its axis, so the interval from the axis is `[phi, phi]` and from
+/// a direction tilted `t` off it `[|phi - t|, phi + t]`, to the pin's rounding (`gamma(16) pi`,
+/// under `1e-14`), not to the pieces' fine angle: a 45 degree countersink reads exactly 135
+/// degrees from the build direction. Both senses, both signs of the half-angle.
+#[test]
+fn a_cone_wall_s_interval_is_its_closed_form_to_rounding() {
+    for sense in [Sense::Forward, Sense::Reversed] {
+        for angle in [FRAC_PI_4, -FRAC_PI_4, 0.4] {
+            let of = crate::Cone::new(Frame::WORLD, Length::from_mm(4.5), angle, sense).unwrap();
+            let cone = Surface::Cone(of);
+            // a wall on the radius's side of the apex, away from it
+            let wall = if angle > 0.0 {
+                uv(0.0, -2.0, 1.0, 0.0)
+            } else {
+                uv(0.0, 0.0, 1.0, 2.0)
+            };
+            let z = Vec3::new(0.0, 0.0, 1.0);
+            let n = of.normal(Point2::new(0.3, wall.mid().y)).unwrap().as_vec();
+            let phi = fmath::acos(n.dot(z));
+            holds(at(&cone, wall, z), [phi, phi], 1e-14);
+            holds(at(&cone, wall, -z), [PI - phi, PI - phi], 1e-14);
+            let t = 0.3_f64;
+            let tilted = Vec3::new(fmath::sin(t), 0.0, fmath::cos(t));
+            holds(at(&cone, wall, tilted), [(phi - t).abs(), phi + t], 1e-14);
+        }
+    }
+}
+
 /// No interval for a direction of no length or not finite, or a box not finite; a budget
 /// that runs out is an error.
 #[test]

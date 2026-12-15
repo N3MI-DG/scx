@@ -488,10 +488,21 @@ impl Planned {
                 _ if i == s.piece => 1 - s.at.end,
                 _ => continue,
             };
+            // a piece to the End starts on its own spine's first station: the crossing's,
+            // or (row PF2076) its seam ball's plane, where the run's own end is
+            let t = match s.traced.and_then(|r| self.rolled.get(r)) {
+                Some(piece) if i == s.piece && s.at.to == Toward::End => piece
+                    .rails()
+                    .get(s.at.rail)
+                    .and_then(|r| r.get(end))
+                    .copied()
+                    .unwrap_or(s.at.t),
+                _ => s.at.t,
+            };
             if let Some(slot) = out.get_mut(end) {
                 *slot = Some(SeamEnd {
                     vertex: s.at.vertex,
-                    t: s.at.t,
+                    t,
                     joined: false,
                 });
             }
@@ -3130,6 +3141,30 @@ fn plan_body(
                             let r = &rims;
                             onto_ends(body, ask, &t, k, bridged, open, &ls, at, b, r, budget, stop)?
                                 .owing(&mut retried)
+                        }
+                        // row PF2076: a run that ends at a seam ball, its rail's crossing of
+                        // the seam proved with the ball: the roll-on to the End past it, as
+                        // a crossing the march left open there
+                        (None, None)
+                            if !neighbours && (0..2).any(|end| run.seam_cross(end).is_some()) =>
+                        {
+                            let at = (tolerance.mm(), a.size.scale().mm());
+                            let b = &bend_of;
+                            let r = &rims;
+                            let seam = |l: &Leave| {
+                                run.seam_cross(l.end())
+                                    .is_some_and(|c| c.rail == l.rail() && c.seam == l.edge())
+                            };
+                            let others: Vec<Leave> =
+                                ls.iter().filter(|l| !seam(l)).copied().collect();
+                            let open = [0, 1].map(|end| {
+                                open.get(end).copied().unwrap_or(false)
+                                    || ls.iter().any(|l| l.end() == end && seam(l))
+                            });
+                            onto_ends(
+                                body, ask, &t, k, bridged, open, &others, at, b, r, budget, stop,
+                            )?
+                            .owing(&mut retried)
                         }
                         // row PF2489: across seams too, where a run on a smooth neighbour
                         // crosses back onto its edge's own face part way to the chain's end
