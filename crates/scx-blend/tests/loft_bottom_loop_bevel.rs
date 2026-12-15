@@ -6,8 +6,11 @@
 //! each result is one sound solid, its removed volume within the leading-order closed form's
 //! band, and the volume falls as the size grows. Row `PF4342` builds the rounds: at every
 //! size here the pin's bevel gap is thinner than the resolution and goes (option A), so the
-//! rounds also check its warning and record, and their volumes against the pin's. The
-//! chamfers wait on row `PF4424` (the smallest refuses its mitre since MS1's measure).
+//! rounds also check its warning and record, and their volumes against the pin's. Row
+//! `PF4424`: the chamfers of 0.01 to 0.03, whose corners are direct mitres, build under Sample
+//! by the pin's two-point trace (`MitreTwoPointTrace`); Prove refuses them (`Untraced`) since
+//! MS1's mitre measure. The wider chamfers build, but the Full check's intersector stalls at
+//! the concave corners (row `PF4467`).
 
 #![allow(
     clippy::unwrap_used,
@@ -18,16 +21,20 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::op::{Removal, WarningKind};
-use scx_brep::{Brep, Entity};
+use scx_brep::{Brep, Document, EdgeId, Entity};
+use scx_check::{Class, Scope};
 use scx_make::loft::{Loft, Section, loft};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_planar::Segment;
 use scx_surface::blend::Section as Cross;
 
-use crate::sc::{arc, chamfer, edges_at, frame, sound, with_cx};
+use crate::sc::{arc, edges_at, frame, sound, with_cx};
 
 /// Where the two circles of the outline cross, at scale 1: x and the angles from each
 /// circle's centre (the big one's about the origin, the small one's about (4, 0)).
@@ -67,9 +74,9 @@ fn volume(b: &Brep) -> f64 {
     scx_mass::volume(
         b,
         scx_mass::RelAccuracy::new(1e-9).unwrap(),
-        &mut scx_brep::op::Scratch::new(),
+        &mut Scratch::new(),
         &mut scx_num::budget::Budget::unlimited(),
-        &scx_num::budget::Stop::new(),
+        &Stop::new(),
     )
     .unwrap()
     .value
@@ -78,7 +85,7 @@ fn volume(b: &Brep) -> f64 {
 const S0: f64 = 0.985;
 
 /// The bottom loop's two arcs, picked at their far sides.
-fn bottom(b: &Brep) -> Vec<scx_brep::EdgeId> {
+fn bottom(b: &Brep) -> Vec<EdgeId> {
     edges_at(b, &[[-20.5 * S0, 0.0, 0.0], [22.0 * S0, 0.0, 0.0]])
 }
 
@@ -88,10 +95,32 @@ fn perimeter() -> f64 {
     20.5 * S0 * (TAU - 2.0 * big) + 18.0 * S0 * (2.0 * small)
 }
 
-/// The pin's chamfers: the removed volume within 15% of the leading-order equal chamfer's
-/// `d²/2` along the loop (the wall meets the base at about 102 degrees, sin 0.98).
+/// The equal chamfer of `edges` at `d` under `proofs`.
+fn chamfered(b: &Brep, edges: &[EdgeId], d: f64, proofs: Proofs) -> Result<Brep, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+        section: Cross::Chord,
+    };
+    blend(b, &[ask], &mut cx).map(|d| d.done.body)
+}
+
+/// The pin's chamfers at every size, under Sample: each one solid, its removed volume within
+/// 15% of the leading-order equal chamfer's `d²/2` along the loop (the wall meets the base at
+/// about 102 degrees, sin 0.98), the volume falling as the size grows. Row `PF4424`: the
+/// chamfers whose corners are direct mitres (0.01 to 0.03) build by the pin's two-point
+/// trace (`MitreTwoPointTrace`) and are sound; Prove refuses them, no certified trace of the
+/// mitre yet. From 0.05 the Full check finds nothing, but its faces-crossing search stalls
+/// at the concave corners' face pairs (row `PF4467`, tier X: the pin's check never asks), so
+/// those sizes allow undecided pairs.
 #[test]
-#[ignore = "PF4424: chamfer 0.01 refuses Mitre Untraced since MS1's mitre measure"]
 fn the_bottom_loop_of_a_two_circle_loft_chamfers_at_every_size() {
     let body = band();
     sound("band", &body);
@@ -102,8 +131,18 @@ fn the_bottom_loop_of_a_two_circle_loft_chamfers_at_every_size() {
     for d in [
         0.01, 0.02, 0.03, 0.05, 0.08, 0.09, 0.1, 0.12, 0.15, 0.17, 0.18, 0.2, 0.25, 0.35,
     ] {
-        let c = chamfer(&body, &edges, d).unwrap_or_else(|e| panic!("chamfer {d}: {e:?}"));
-        sound(&format!("chamfer {d}"), &c);
+        let c = chamfered(&body, &edges, d, Proofs::Sample)
+            .unwrap_or_else(|e| panic!("chamfer {d}: {e:?}"));
+        if d <= 0.03 {
+            sound(&format!("chamfer {d}"), &c);
+        } else {
+            // PF4467: undecided pairs allowed, no findings
+            let report = with_cx(|cx| scx_check::check(&c, cx, Scope::Full).unwrap());
+            assert!(
+                report.list.is_empty() && report.class == Class::Solid,
+                "chamfer {d}: {report:?}"
+            );
+        }
         let v = volume(&c);
         let removed = base - v;
         let approx = 0.5 * d * d * perimeter();
@@ -116,6 +155,11 @@ fn the_bottom_loop_of_a_two_circle_loft_chamfers_at_every_size() {
         }
         last = Some(v);
     }
+    let err = chamfered(&body, &edges, 0.01, Proofs::Prove).unwrap_err();
+    assert!(
+        matches!(err, InsertError::Mitre { .. }),
+        "Prove waits on Owed::MitreTwoPointTrace (238), the mitre certified: {err:?}"
+    );
 }
 
 /// The pin's volumes of the rounds (its `issue_31041_chamfer_loft_bottom_loop_concave_corners`
