@@ -121535,3 +121535,122 @@ main's line for line.
 | PF4071 cross hole less groove (captured; pin: rebuilt operands, includes the result's volume) | 43.80G (`Defect` at finish) | 44.34G (built) | 16.55G |
 
 - retries: none. slow-downs: none on curves apart (the rectangle case is equal); the shared-curve case was refused before. sampled: none new (PF4070 stays on the chorded route's existing `ChordArrangement`). pin-shape: none. solidcore bugs: none.
+## ph2-tess port slice 5 as built (12-15, PF3497): a free curve's samples, and the tee tip (PF2916)
+
+- Built (PF3497): `scx_tess::sample_curve(curve, interval, spec, proofs, budget, stop)`, the
+  pin's `curve_points` for a curve that is no edge (a wire, a sketch line, a curve being
+  modelled). It is `edge::samples` with no face and no vertex: no face need, no breaks or
+  steps, no size field. A curve whose ends lie within the chord is closed (the pin's rule) and
+  takes the closed floor of three segments; an open one may be one segment (the pin's; an
+  edge keeps its floor of two). The Sample arm starts from four segments on a closed curve,
+  one on an open free curve, two on an open edge. An interval of no width has no samples;
+  `Extent1d` cannot hold the pin's other refused intervals.
+- Errors (ruled 12-15 by the coordinator): `CurveSampleError` in scx-tess-model, with no edge
+  index (`TooFine { needed }`, `NoBound`, `CurveKind { kind }`, `Exhausted`, `Cancelled`,
+  `Sagitta`). The curve sampling below `edge::samples` returns it; the one edge call site maps
+  it with `CurveSampleError::on_edge(edge)` to the same `TessError` as before, so no edge
+  error changes. The `id: EdgeId` parameter that the sampling functions carried only for their
+  errors is gone.
+- Mapping: `solidcore_tess::curve::curve_points -> scx_tess::edge::sample_curve` (ported; it
+  was partial through `sample_edge_curve`).
+- Known difference, kept: under Prove a closed NURBS curve at a chord past its size is three
+  segments, not the pin's four. A NURBS segment's turn is bounded only where an angle is asked
+  (this module's rule, research 72 §14.15). Defer and Sample give the pin's four.
+- Tests (crates/scx-tess/tests/wire.rs), the pin's four `curve.rs` tests stated on scx:
+  `a_free_curves_samples_hold_the_chord_and_end_on_its_ends` (quarter circle, three chords,
+  every mode), `a_free_straight_spline_is_one_chord_and_a_point_interval_has_no_samples`,
+  `a_closed_free_curve_is_four_segments_at_a_coarse_chord` (Prove three, as above), and
+  `a_closed_free_spline_closes_on_itself_and_holds_the_chord_across_its_seam` (unclamped
+  periodic B-splines of degrees 2, 3 and 5, as the pin's `closed_cv_curve` makes them), plus
+  `a_free_curves_errors_name_no_edge`. scx-tess and scx-tess-model: 327 of 327 pass.
+- Cost: no added work on any path that succeeds (one `map_err` on the edge's error path; the
+  Sample arm's start count is a match). Edge sampling is otherwise unchanged.
+- PF2916, the tee tip (`cov-junction-tee-equal-round#3` at chords 1.339 and 0.3347 under
+  `MESH_MIN_ANGLE`; scx sharpest 0.0933 and 0.1111, the pin 0.1169 and 0.1160). Cause:
+  - The sharpest triangle is on face 5 at the tip vertex (0, -8, 0), which is a pole of the
+    blend's surface. It is an ear of the tip edge, `[tip, s1, s2]`, where s1 and s2 are the
+    edge's first two samples.
+  - Shaping does not answer for a triangle on a pole, so `Unshaped::angle` names 0.2076 and
+    0.2274, not this triangle; the pin's `smallest_angle` does the same.
+  - The ear's angle at the tip is about one segment's turn of the tip edge: 0.216 rad over the
+    two segments at chord 1.339.
+  - scx's proved count sizes those segments from the face's tightest curvature, so they are a
+    little shorter than the pin's bisection makes them, and the ear is sharper.
+  - Not a shaping fault, and no mend or crack pass touches the face (checked).
+  - At 0.02 and 0.005 of the diagonal (1.470, 0.3675) scx is 0.1172 and 0.1175, at or above
+    the pin.
+  - Matching it at 1.339 needs the pin's local edge size along the edge (`edge_h`) in place
+    of the face's tightest; that is a design change to the proved count, left to a row.
+- retries: none. slow-downs: none. sampled: no new site (`sample_curve` is the
+  SampledEdgeChord bound site's, as `sample_edge_curve`). solidcore bugs: none. pin-shape:
+  none.
+## PF3625 as built (12-06, fuselage-check-1): the general intersector keeps each side's window and moved copy
+
+**Case.** SolidCraft's aircraft fuselage before `BayUpper` (#210), checked alone at `Scope::Full`
+with the save's settings (`check_record::full_check_of_record`; the record is the app's and is
+not kept here). It has 32 faces: four dense NURBS skins (nets of 3309 x 28, 3889 x 27,
+1847 x 27 and 1198 x 19 points) and planes. It has 109 face pairs. On 12-13 the check did not
+finish in 30 minutes. On main 1507db5998 it finishes: 190 s in release on one core, 250-950 s
+in the test profile depending on load. The difference comes from the rows merged since then
+(PF4238 keeps the boundary plane test's cut per face, which was the 12-13 profile's
+`plane::cut`). Findings: none. Undecided: two `FacesCross` (21/25, 25/74) and three
+`SsiRefused` (25/84 Stalled, 27/62 Unresolved, 62/94 Stalled). The charged work is 101,543,573.
+
+**Where the time goes.** It is the face pairs (`cross::run_pairs`), about 90%. Almost all of
+that is in pairs with the 3309-point skin (f25). One pair, f25/f74 (two skins), asks the
+general intersector about 12,106 box pairs. f51/f62 asks 15,879, and f25/f77 and f25/f86
+about 7,900 each. A face's boxes are cut by the bands' boxes (`corner::less_along`), and the
+two faces' boxes are asked as a product. So one face's box comes back against every box of
+the other face: 101,506 side asks over the whole check, of only 4,551 distinct side boxes.
+Every ask paid two things again:
+
+- `pieces::onto_knots` moves each side's window onto its knot lines. Where a window end lies
+  within the accuracy of a knot, it bounds `|S_u|` (or `|S_v|`) over the strip with
+  `jet1_over`, and on the dense skin that strip runs across thousands of spans. Total: 53 s of
+  a 470 s instrumented run.
+- `Local::surface` copies and moves each surface into the pair's local frame. That is about
+  93,000 control points for f25. Total: 35 s. There were only 64 distinct pairs of surface and
+  frame over 33,484 calls.
+
+**Fix** (`scx-ssi` `general`). Both results depend only on their inputs, so they are now kept
+in the intersector's `CellStore`, next to the cells and cuts (PF3428, PF4238):
+
+- `CellStore::knotted` keys the window on its knots by the surface's place, the extent's bits
+  and the accuracy's bits (`pieces::kept_onto_knots`). Only NURBS sides are kept; others return
+  the extent as before.
+- `CellStore::moved` keys the moved copy by `SideId`, the surface's place and the frame's bits.
+  A refused move is kept as `None`.
+
+Without a store (`intersect`, `intersect_marched`) nothing changes. The bits are the same: the
+move is exact, and the window is a pure function of the surface, the extent and the
+accuracy. Nothing is sampled, retried or loosened.
+
+**Cost** (instructions:u, release, one pinned P-core of the main box, cpu_core + cpu_atom
+summed, whole test less a load-only run of 13.0G):
+
+| record | main 1507db5998 | branch | change |
+|---|---|---|---|
+| fuselage before #210 (Full) | 2146.4G | 1800.7G | -16.1% |
+
+Findings, undecided list and charged work are identical, main vs branch (and the same as a
+test-profile run on main). The pin has no face-pair cross check (ruling 12-09, PF2570), and it
+cannot read SCXB records, so there is no pin number for this record (as for PF3162).
+
+**Left.** The per-ask work that is still repeated is the ask itself: the survey, the field
+path and the march over each box pair. The band proof's lifts are another part
+(`band::laid_along`, `gaps::lift`, `pcurve_edge_gap`, about a fifth). See the hand-back for
+rows.
+
+**Tests** (`scx-ssi`):
+- `general::tests::kept_moves_and_windows_give_the_same_answer`: each marched pair, moved far
+  off so that a frame is used, is asked three times in each order on one store. Every answer is
+  the bits of `intersect`. The store keeps one moved copy per surface and one window per NURBS
+  side.
+- `general::tests::field::a_kept_window_on_its_knots_is_the_one_made_afresh`: the PF2311
+  windows on the PF1241 wall, each asked three times on one store, equal `onto_knots`. Some of
+  them move. There is one entry per window and accuracy.
+
+Removed: none.
+
+retries: none. slow-downs: none (memory: one moved copy per face and frame, and one extent per
+face window, while a body is checked). sampled: none. pin-shape: none. solidcore bugs: none.

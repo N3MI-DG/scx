@@ -478,6 +478,64 @@ fn kept_cells_give_the_same_answer_work_and_cut() {
     }
 }
 
+/// PF3625: each surface moved into the pair's local frame is kept with the store and read
+/// again by the pair's later asks in that frame, and each NURBS side's window moved onto its
+/// knots likewise; the answer is the bits of [`intersect`] at every ask. Each marched pair
+/// moved far off (so a frame is used), asked three times in each order on one store: one
+/// moved copy a surface, one window a NURBS side. (A dense net was copied and moved again
+/// for every ask, thousands of asks a face pair on a fuselage skin.)
+#[test]
+fn kept_moves_and_windows_give_the_same_answer() {
+    let far = scx_num::math::Affine::translation(Vec3::new(4.0e5, -3.0e5, 2.5e5));
+    let bits = |t: &Traced| {
+        points(t)
+            .iter()
+            .flat_map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+            .collect::<Vec<_>>()
+    };
+    for pair in marched_pairs() {
+        let [(a, ae), (b, be)] = pair.map(|(s, e)| (s.transformed(&far).unwrap().0, e));
+        let nurbs = [&a, &b]
+            .iter()
+            .filter(|s| matches!(s, Surface::Nurbs(_)))
+            .count();
+        let mut kept = super::KeptCells::new();
+        for _ in 0..3 {
+            for [(x, xe), (y, ye)] in [[(&a, &ae), (&b, &be)], [(&b, &be), (&a, &ae)]] {
+                let want = intersect(
+                    x,
+                    xe,
+                    y,
+                    ye,
+                    acc(),
+                    res(),
+                    zone(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                let got = super::intersect_kept(
+                    x,
+                    xe,
+                    y,
+                    ye,
+                    acc(),
+                    res(),
+                    zone(),
+                    &mut kept,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert_eq!(bits(&got), bits(&want));
+            }
+        }
+        assert_eq!(kept.store.moved.len(), 2);
+        assert!(kept.store.moved.values().all(Option::is_some));
+        assert_eq!(kept.store.knotted.len(), nurbs);
+    }
+}
+
 #[test]
 fn swapping_the_operands_gives_the_same_points() {
     // NURBS against NURBS is marched in one order of the operands: the same points either

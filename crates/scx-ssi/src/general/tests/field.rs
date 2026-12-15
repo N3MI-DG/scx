@@ -40,7 +40,7 @@ use crate::SsiError;
 use crate::analytic::{self, Intersection, Overlap};
 use crate::general::implicit::Implicit;
 use crate::general::net::Net;
-use crate::general::pieces::onto_knots;
+use crate::general::pieces::{CellStore, kept_onto_knots, onto_knots};
 use crate::general::{NodeKind, OnSurface, SharedRegion, Traced, intersect};
 
 /// The accuracy the traces run at: coarse, so a debug run stays quick.
@@ -1342,6 +1342,45 @@ fn a_window_moves_onto_its_knots_as_the_partials_bound_alone_moves_it() {
         }
     }
     assert!(moved > 0, "no window moved");
+}
+
+/// PF3625: a window moved onto its knots is kept with the store by the surface, the window
+/// and the accuracy, and a later ask of the same three reads the bits made afresh: the PF2311
+/// windows on the PF1241 wall, each asked three times on one store, one entry a window and
+/// accuracy. (A face's asks repeat its windows against each box of the other face; on a
+/// dense net the strip bound was worked out again for each.)
+#[test]
+fn a_kept_window_on_its_knots_is_the_one_made_afresh() {
+    let wall = extrusion_wall();
+    let offsets = [0.0, 4.4e-16, 2.2e-13, 1e-9, 1e-3, 3.0];
+    let mut store = CellStore::default();
+    let mut asked = std::collections::BTreeSet::new();
+    let mut moved = 0;
+    for acc in [0.0_f64, 1e-9, 1e-3] {
+        let accuracy = Accuracy::new(mm(acc.max(1e-300))).unwrap();
+        for &du in &offsets {
+            for &dv in &offsets {
+                let e = rect(
+                    7.897_082_456_191_729 - du,
+                    -dv,
+                    16.427_816_185_652_09 + du,
+                    10.0 + dv,
+                );
+                let want = onto_knots(&wall, &e, accuracy);
+                for _ in 0..3 {
+                    let got = kept_onto_knots(Some(&mut store), &wall, &e, accuracy);
+                    assert_eq!(format!("{got:?}"), format!("{want:?}"), "{e:?} at {acc}");
+                }
+                moved += usize::from(want != e);
+                asked.insert((
+                    [e.x_min(), e.y_min(), e.x_max(), e.y_max()].map(f64::to_bits),
+                    accuracy.length().mm().to_bits(),
+                ));
+            }
+        }
+    }
+    assert!(moved > 0, "no window moved");
+    assert_eq!(store.knotted.len(), asked.len());
 }
 
 // --- a patch beside the plane's extent --------------------------------------------------
