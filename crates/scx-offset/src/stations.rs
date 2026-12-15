@@ -1338,7 +1338,7 @@ fn smooth_image(
     // read once here and reused by the pieces' fits at every doubling (fewer than before)
     let last = cuts.len().saturating_sub(1);
     let at_cut: Vec<Option<(Point3, f64)>> = cuts.iter().map(|&t| moved(t, budget)).collect();
-    let ends = collapse_poles((1..=last).collect(), last, |from, to| {
+    let ends = collapse_poles((1..=last).collect(), |from, to| {
         let (Some(&a), Some(&b), Some(&Some((p, _))), Some(&Some((q, _)))) = (
             cuts.get(from),
             cuts.get(to),
@@ -1485,39 +1485,20 @@ fn pole_free(points: &[(f64, Point3)], cuts: &[f64], joints: &[f64], steps: usiz
                 .is_some_and(|&(_, p0)| seg.iter().all(|&(_, p)| p.distance(p0) < INNER_POLE_ZONE))
         })
     };
-    collapse_poles(ends, last, pole)
+    collapse_poles(ends, pole)
 }
 
-/// The piece ends `ends` (indices into the cuts, the last `last`, the start 0 implied) with
-/// an end dropped wherever `pole(from, to)` reads the piece between two of them as an inner
-/// pole, as the pin's `SurfaceIntersector::collapse_pole_spans` drops a trace point (#30534):
-/// the piece's interior end before it first, merging it into the piece before, else (the
-/// first piece) its far end, merging it into the piece after; never the start or `last`.
-fn collapse_poles(
-    mut ends: Vec<usize>,
-    last: usize,
-    mut pole: impl FnMut(usize, usize) -> bool,
-) -> Vec<usize> {
-    let mut i = 0;
-    while i < ends.len() {
-        let from = if i == 0 {
-            0
-        } else {
-            ends.get(i - 1).copied().unwrap_or(0)
-        };
-        let Some(&to) = ends.get(i) else { break };
-        if !pole(from, to) {
-            i += 1;
-        } else if i > 0 {
-            ends.remove(i - 1);
-            i -= 1;
-        } else if to != last {
-            ends.remove(i);
-        } else {
-            i += 1;
-        }
-    }
-    ends
+/// The piece ends `ends` (indices into the cuts, the last the meet's end, the start 0
+/// implied) with an end dropped wherever `pole(from, to)` reads the piece between two of them
+/// as an inner pole: the pin's `SurfaceIntersector::collapse_pole_spans` (#30534), the one
+/// rule [`scx_curve::collapse_pole_spans`] keeps for every run (a field trace's vertices
+/// too). The piece's interior end before it goes first, merging it into the piece before,
+/// else (the first piece) its far end, merging it into the piece after; never the start or
+/// the last. Every merge is taken: a piece's stations are the meet's own.
+fn collapse_poles(ends: Vec<usize>, pole: impl FnMut(usize, usize) -> bool) -> Vec<usize> {
+    let mut kept: Vec<usize> = core::iter::once(0).chain(ends).collect();
+    scx_curve::collapse_pole_spans(&mut kept, pole, |_, _| true);
+    kept.split_off(1)
 }
 
 /// `breaks` sorted, each kept only more than [`SAME_BREAK`] of the span inside `(lo, hi)` and

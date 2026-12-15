@@ -782,7 +782,11 @@ fn scx_run(c: &Call) -> Land {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     match rig(&c.op, &kind_params(c.kind), &bodies, &mut cx) {
         Ok(d) => {
-            boundaries::look(&d.body);
+            // not under the cost tooling's op-only mode (`coord/pin-cost.sh`): the pin's
+            // recorder runs the operation, its volume and area, without the harness's look
+            if crate::proofs::op_only().is_none() {
+                boundaries::look(&d.body);
+            }
             let empty = d.body.faces().next().is_none();
             Land::Built(Shape {
                 empty,

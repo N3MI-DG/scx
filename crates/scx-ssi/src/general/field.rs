@@ -3834,6 +3834,78 @@ fn prepared(
     Some((vs, ends))
 }
 
+/// The pin's `collapse_pole_spans` (`intersect/surface_intersector/p2.rs`, #30534), on a
+/// run's vertices bound for [`branch`] (the dense cubic): a chord no longer than test 15's
+/// zone ([`INNER_POLE_ZONE`]) is a span the body check reads as an inner pole, so one of its
+/// ends is dropped and the chord merges into its neighbour, in the pin's order
+/// ([`scx_curve::collapse_pole_spans`], the one rule a crease meet's stations keep too). A
+/// run with no short chord is returned unchanged, after one pass.
+///
+/// The pin asks whether the merged span keeps the trace's accuracy by sampling it against
+/// both surfaces (`run_span_keeps_accuracy`). Here it is proved, as [`prepared`]'s end
+/// drop proves its own: with `m` dropped and `k` the short chord's other end, the merged
+/// chord lies at each parameter within `|m - k|` of the chord it replaces (the two differ
+/// by `s (k - m)`), so `k`'s bound takes the larger of the two ends' bounds plus that gap.
+/// A merge is taken only where `k`'s new bound stays within the bar. The branch's
+/// certificate ([`branch`]) adds the chain's `sag` to the vertices' bounds, so a merged run
+/// may pass the bar by it; the caller then refits the branch as any loose one, from the
+/// surfaces (a plane 1e-9 off a dome's seam plane: clean, where merging only within the bar
+/// less the sag left short chords the check refused). A run one of whose bounds passes the
+/// bar less the sag before any merge is loose already and is left as it is: merges there left
+/// a branch the refit could not write (refused `Uncertified`, a plane 1e-9 off the seam plane
+/// of a dome tilted the other way).
+///
+/// A run the march proves ([`proved`]) is left as it is: its vertices on the nets' knot
+/// lines bound its spans.
+///
+/// Work: one pass over the run where no chord is short (every run the check passed before).
+/// Otherwise one pass for the largest bound, the helper's scan, and one pass to keep the
+/// vertices left: `O(n)` per merge (the kept indices' tail moves down).
+fn collapse_pole_spans(vs: &mut Vec<Placed>, bar: f64, sag: f64) {
+    let short = |a: &Placed, b: &Placed| (b.p - a.p).length() <= INNER_POLE_ZONE;
+    if !vs.windows(2).any(|w| matches!(w, [a, b] if short(a, b))) {
+        return;
+    }
+    let worst = vs.iter().map(|v| v.err).fold(0.0_f64, f64::max);
+    if worst.is_nan() || worst > bar - sag {
+        return;
+    }
+    let mut bounds: Vec<(f64, f64)> = vs.iter().map(|v| (v.err, v.residual)).collect();
+    let mut kept: Vec<usize> = (0..vs.len()).collect();
+    let at = |i: usize| vs.get(i).map(|v| v.p);
+    scx_curve::collapse_pole_spans(
+        &mut kept,
+        |a, b| matches!((vs.get(a), vs.get(b)), (Some(a), Some(b)) if short(a, b)),
+        // The bound of `k` once `m` beside it is dropped, where it stays within the bar.
+        |m, k| {
+            let (Some(p), Some(q), Some(&(em, rm)), Some(&(ek, rk))) =
+                (at(m), at(k), bounds.get(m), bounds.get(k))
+            else {
+                return false;
+            };
+            let err = up(ek.max(em) + up((q - p).length()));
+            if err > bar {
+                return false;
+            }
+            if let Some(slot) = bounds.get_mut(k) {
+                *slot = (err, rk.max(rm));
+            }
+            true
+        },
+    );
+    let mut next = kept.iter().peekable();
+    let mut i = 0;
+    vs.retain_mut(|v| {
+        let keep = next.next_if_eq(&&i).is_some();
+        if let Some(&(err, residual)) = bounds.get(i).filter(|_| keep) {
+            v.err = err;
+            v.residual = residual;
+        }
+        i += 1;
+        keep
+    });
+}
+
 /// The march's certificate proves a run's spans within the bar over this (an eighth): its
 /// step's room (`FIT`) is then that of the trace, so its spans come out about as close as
 /// the chords' were.
@@ -5443,7 +5515,8 @@ pub(super) fn traced(
             };
             // The march solved its ends on the seam itself (PF1528); the cubic's are moved
             // there the same way, so the arcs either side of a seam node meet.
-            let vs = on_seams(&out, vs, ends, &traced.nodes, &mut seam_at, budget, stop)?;
+            let mut vs = on_seams(&out, vs, ends, &traced.nodes, &mut seam_at, budget, stop)?;
+            collapse_pole_spans(&mut vs, out.bar, chain.sag);
             let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
             // The crossing nodes the run ends at, proved once each (row PF2498).
             let mut nodes = [None, None];
@@ -5519,7 +5592,8 @@ pub(super) fn traced(
         )? {
             let first = run.first().map(|v| (v.p, v.uv, v.q));
             let built = match prepared(&out, run, cuts, closed) {
-                Some((vs, ends)) => {
+                Some((mut vs, ends)) => {
+                    collapse_pole_spans(&mut vs, out.bar, chain.sag);
                     let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
                     branch(
                         &out,

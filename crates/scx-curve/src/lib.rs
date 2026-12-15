@@ -77,6 +77,7 @@ mod places;
 pub mod planar_closest;
 pub mod plane_of;
 mod point_solve;
+mod pole_spans;
 mod projected;
 mod property;
 pub mod proximity;
@@ -112,6 +113,7 @@ pub use pair::{
 };
 pub use places::Place;
 pub use point_solve::{DropTo, Dropped, Pick, PointAnswer, PointQuery};
+pub use pole_spans::collapse_pole_spans;
 pub use projected::{ProjectedCurve, Projection, ProjectionError};
 pub use property::{Extreme, Measure, Property, PropertyError, Zero};
 pub use shape_check::{

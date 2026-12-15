@@ -1076,6 +1076,16 @@ fn scx_run(c: &Call) -> Land {
         return scx_opened(c);
     }
     let land = scx_built_from(c, |body, changes, work, asks, cx, input| {
+        if crate::proofs::op_only().is_some() {
+            // the cost tooling's like-for-like mode (`coord/pin-cost.sh`): the operation and its
+            // volume, as the pin's recorder runs them, without the harness's checks
+            return Land::Built {
+                volume: scx_volume(&body),
+                contract: Ok(()),
+                work,
+                owed: sampled::owed(&body),
+            };
+        }
         boundaries::look_from(&body, input, changes);
         let contract = keeps_contract(&body, input, cx)
             .and_then(|()| forward::check(&body, one_size(asks), ZONE_DEFAULT));

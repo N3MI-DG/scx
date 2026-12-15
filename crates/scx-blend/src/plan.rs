@@ -3159,6 +3159,7 @@ fn plan_body(
                                     || onto_next
                                     || face_holds(body, l.onto(), v)
                                     || end_face_corner(body, run, l, v).is_some()
+                                    || at_end_corner_side(body, &chain, run, l)
                                     || past_end.is_some_and(|p: PastEnd| p.takes(body, run, l, v))
                                     || past_end_faces(body, run, &ls, l, v, budget, stop)?
                                     || rolled_back(body, &rolled_over, run, l, v, budget, stop)?
@@ -6145,6 +6146,47 @@ fn at_a_corner(body: &Brep, asks: &[BlendAsk], e: EdgeId) -> bool {
         v.edges()
             .any(|o| o.id() != e && asks.iter().any(|a| a.edges.contains(&o.id())))
     })
+}
+
+/// Row `PF4438`: whether leave `l` of `run` is its rail's end at a side edge of the chain's
+/// end corner, before the run's own end: the rail crosses an edge `x` at an end vertex `v`
+/// of the open chain, `x` not the end link's edge, and `x` bounds both the rail's face and
+/// the end link's (the pin's `make_nx1_corner_topology`: a tangent chain is one solver, whose
+/// rail ends where it meets the side edge use beside the filleted one at the corner,
+/// wherever along the chain that is). The end face beyond `x` cuts the round there.
+fn at_end_corner_side(body: &Brep, chain: &Chain, run: &Run, l: &Leave) -> bool {
+    if chain.is_closed() {
+        return false;
+    }
+    let (Some(first), Some(last)) = (chain.links().first(), chain.links().last()) else {
+        return false;
+    };
+    let Some(face) = run.faces().get(l.rail()).copied() else {
+        return false;
+    };
+    let x = l.edge();
+    let Some(side) = body.edge(x) else {
+        return false;
+    };
+    if !side.fins().any(|f| f.face == face) {
+        return false;
+    }
+    let end_of = |link: &crate::chain::Link, start: bool| {
+        body.edge(link.edge()).map(|e| {
+            let v = if start == link.is_forward() {
+                e.start().id()
+            } else {
+                e.end().id()
+            };
+            (link.edge(), v, e.fins().any(|f| f.face == face))
+        })
+    };
+    [end_of(first, true), end_of(last, false)]
+        .into_iter()
+        .flatten()
+        .any(|(link, v, on_face)| {
+            on_face && x != link && (side.start().id() == v || side.end().id() == v)
+        })
 }
 
 /// Whether a loop of `face` passes through `v`.

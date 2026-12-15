@@ -7529,6 +7529,18 @@ fn sections(
     }
     // An opened mouth's circle no merged point cuts: cut where the quadric face's boundary
     // edges cross it (PF2787, [`mouth_ends`]).
+    // An opened mouth's line: cut where a boundary edge of either face crosses it inside its
+    // span (PF3529, [`mouth_line_ends`]).
+    if opened && !closed && matches!(c.curve, Curve::Line(_)) {
+        for (t, end) in mouth_ends(ops, of, c, &on_curve, reach, budget, stop)? {
+            if held(end.point.at, &cuts, fresh) {
+                continue;
+            }
+            let [found, added] = points;
+            cuts.push((t, found.len() + added.len() + fresh.len()));
+            fresh.push(end);
+        }
+    }
     if opened && closed && cuts.is_empty() {
         for (t, end) in mouth_ends(ops, of, c, &on_curve, reach, budget, stop)? {
             let [found, added] = points;
@@ -9824,6 +9836,9 @@ fn mouth_ends(
     stop: &Stop,
 ) -> Result<Vec<(f64, EdgeEnd)>, BooleanError> {
     let mut out: Vec<(f64, EdgeEnd)> = Vec::new();
+    if matches!(c.curve, Curve::Line(_)) {
+        return mouth_line_ends(ops, of, c, on_curve, reach, budget, stop);
+    }
     let Curve::Circle(circle) = &c.curve else {
         return Ok(out);
     };
@@ -9906,6 +9921,144 @@ fn mouth_ends(
                     spans: Vec::new(),
                 },
             ));
+        }
+    }
+    Ok(out)
+}
+
+/// The points where the boundary edges of either face of an opened pair cross one of its
+/// mouth's lines `c` inside the line's span (PF3529), each with the line's parameter: a new
+/// merged point on the edge at its crossing and on the other face at its foot there, as
+/// [`mouth_ends`] makes them on a circle.
+///
+/// A mouth's line ([`crate::mouth`]) runs the length of the pair's crevice, and stage 2 cuts
+/// it only where the faces' rims meet it at its ends. A hole in a face along the crevice (a
+/// bar across two touching pins, its section arcs crossing the touch line) has rim edges
+/// crossing the line inside its span, where no merged point lies, so the line ran across the
+/// hole uncut: its pieces crossed the hole's rim with no vertex, and where a cylinder's seam
+/// lies on the touch line the hole joined the face's outer cycle and was traced as a hole no
+/// piece holds (`Defect(Trace)`). Each edge is crossed with the plane through the line and
+/// the face's normal there, in closed form for an analytic edge, and a crossing is kept only
+/// where it lies within the reach and the line's stand-off of the line, at a parameter
+/// inside its span, and no cut there is held already (the line's ends).
+///
+/// perf: one curve-plane intersection per boundary edge of the two faces, per line of an
+/// opened mouth (two lines per opened pair).
+fn mouth_line_ends(
+    ops: Operands<'_>,
+    of: &[Of<'_>; 2],
+    c: &IntersectionCurve,
+    on_curve: &Cuts<'_>,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(f64, EdgeEnd)>, BooleanError> {
+    let mut out: Vec<(f64, EdgeEnd)> = Vec::new();
+    let (t0, t1) = (c.span.min(), c.span.max());
+    let (p0, p1) = (c.curve.point(t0), c.curve.point(t1));
+    let Some(dir) = (p1 - p0).normalized() else {
+        return Ok(out);
+    };
+    let length = p0.distance(p1);
+    let within = reach + c.near.mm();
+    let Some(fine) = Resolution::new(ops.a.resolution().zone() * (1.0 / 1024.0)) else {
+        return Ok(out);
+    };
+    let [oa, ob] = *of;
+    for (mine, other) in [(oa, ob), (ob, oa)] {
+        let side = mine.side;
+        let k = usize::from(side == Side::B);
+        // The plane through the line and the face's normal at the line's middle.
+        let mid = c.curve.point(c.span.mid());
+        let foot = face_foot(mine.face, side, mid, budget, stop)?;
+        let Some(n) = mine
+            .face
+            .surface()
+            .normal(foot.uv, [Approach::Above; 2])
+            .map(scx_num::vector3d::UnitVec3::as_vec)
+        else {
+            continue;
+        };
+        let Some(frame) = Frame::new(p0, dir.as_vec().cross(n), dir.as_vec()) else {
+            continue;
+        };
+        let flat = Surface::Plane(scx_surface::Plane::new(frame));
+        let w = 2.0 * within;
+        let Some(uv) = Extent2d::from_bounds(-w, -w, length + w, w) else {
+            continue;
+        };
+        let mut edges: Vec<EdgeId> = mine
+            .face
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .map(|u| u.record().edge)
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        for e in edges {
+            let Some(ed) = ops.of(side).edge(e) else {
+                continue;
+            };
+            let EdgeShape::Curve { curve, interval } = ed.shape() else {
+                continue;
+            };
+            budget.charge(1)?;
+            let hits =
+                scx_surface::intersect_curve(curve, interval, &flat, &uv, fine, budget, stop)
+                    .map_err(|x| crate::given::of_edge_face(x, side, e, curve, other.face.id()))?;
+            for h in hits {
+                let scx_surface::CurveSurfaceHit::Point {
+                    t: te, point: p, ..
+                } = h
+                else {
+                    continue;
+                };
+                // Inside the span, past the reach of either end (the ends are cut already).
+                if p.distance(p0) <= within
+                    || p.distance(p1) <= within
+                    || out.iter().any(|(_, x)| x.point.at.distance(p) <= within)
+                {
+                    continue;
+                }
+                let Some(t) = on_curve.at(p, within) else {
+                    continue;
+                };
+                if t <= t0 || t >= t1 {
+                    continue;
+                }
+                let at = face_foot(other.face, other.side, p, budget, stop)?;
+                let mut on: [Vec<On>; 2] = [Vec::new(), Vec::new()];
+                if let Some(slot) = on.get_mut(k) {
+                    slot.push(On::Edge { edge: e, t: te });
+                }
+                if let Some(slot) = on.get_mut(1 - k) {
+                    slot.push(On::Face {
+                        face: other.face.id(),
+                        uv: at.uv,
+                    });
+                }
+                let gap = at.distance.max(c.curve.point(t).distance(p));
+                out.push((
+                    t,
+                    EdgeEnd {
+                        faces: if side == Side::A {
+                            [mine.face.id(), other.face.id()]
+                        } else {
+                            [other.face.id(), mine.face.id()]
+                        },
+                        point: Point {
+                            at: p,
+                            anchor: None,
+                            gap,
+                            on,
+                            tangent: false,
+                            banded: false,
+                            crossed: 0.0,
+                        },
+                        spans: Vec::new(),
+                    },
+                ));
+            }
         }
     }
     Ok(out)
