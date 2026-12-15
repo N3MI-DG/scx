@@ -17,6 +17,9 @@ use core::f64::consts::PI;
 
 use scx_boolean::BooleanOp;
 use scx_brep::Brep;
+use scx_num::budget::{Budget, Stop};
+use scx_surface::Surface;
+use scx_tess::{MeshTolerance, extent, plan, spec_for};
 
 use crate::sc::b10::{box_solid, cylinder, rel, shells, sound, sphere, try_run, vol};
 
@@ -460,6 +463,80 @@ fn half_cylinder_intersection_scales_with_the_solid() {
             sound(&format!("{op:?} at scale {k}"), &got);
             let v = vol(&got) / (k * k * k);
             assert!(rel(v, want) < 1e-9, "{op:?} at scale {k}: {v} vs {want}");
+        }
+    }
+}
+
+/// SolidCraft's `scale_invariant` seed PF4305: a cylinder of radius 7.5 along y whose wall
+/// touches the plane x = 30 along the line z = 0, and a 5 mm box standing on that line (its
+/// edge x = 30, z = 0). Their union is the two solids touching along the box's edge, the
+/// cylinder's wall slit along it: a loop out along the straight edge and back, two points in
+/// the wall's uv, which the curved mesher refused (the wall had no triangle at any scale; the
+/// seed's 0.05 is where proptest's shrinking stopped). Every face meshes at SolidCraft's
+/// validity tolerance (`coarse_tolerance`: a hundredth of the body, 1 um to 1 mm) and at the
+/// display one, either way round and at every scale; the wall's facets cover it (their area
+/// is its own less the chords' sag, `1 - 2 chord / r`), and the mesh's volume is the
+/// solids' to the chord over their area.
+#[test]
+fn cylinder_touching_a_box_edge_union_meshes_every_face() {
+    let (a, b) = (
+        Prim::Cyl {
+            at: [22.5, 5.0, 0.0],
+            axis: 1,
+            r: 7.5,
+            h: 20.0,
+        },
+        Prim::Box {
+            at: [30.0, 7.5, 0.0],
+            size: [5.0; 3],
+        },
+    );
+    let (wall, caps) = (2.0 * PI * 7.5 * 20.0, 2.0 * PI * 7.5 * 7.5);
+    let (v, area) = (PI * 7.5 * 7.5 * 20.0 + 125.0, wall + caps + 150.0);
+    for k in [0.05, 1.0, 40.0] {
+        for (x, y) in [(a, b), (b, a)] {
+            let what = format!("{x:?} with {y:?} at scale {k}");
+            let u = try_run(&x.scaled(k).body(), &y.scaled(k).body(), BooleanOp::Union).unwrap();
+            sound(&what, &u);
+            assert!(rel(vol(&u), v * k * k * k) < 1e-9, "{what}: {}", vol(&u));
+            let size = extent(&u);
+            for tol in [
+                MeshTolerance::chord((size * 0.01).clamp(1e-3, 1.0)),
+                MeshTolerance::display_of(size),
+            ] {
+                let spec = spec_for(&tol, &u).unwrap();
+                let (m, stats) = plan(&u, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+                assert!(stats.unmeshed.is_empty(), "{what}: {:?}", stats.unmeshed);
+                let (mut volume, mut covered) = (0.0, 0.0);
+                for (t, f) in m.triangles.iter().zip(&m.face_of) {
+                    let [p, q, r] = t.map(|i| m.positions[i as usize]);
+                    let (e, g) = (q - p, r - p);
+                    volume += (p - scx_num::vector3d::Point3::ORIGIN).dot(e.cross(g)) / 6.0;
+                    let face = u.face(scx_tess::face_id(*f)).unwrap();
+                    if matches!(face.surface(), Surface::Cylinder(_)) {
+                        covered += 0.5 * e.cross(g).length();
+                    }
+                }
+                for face in u.faces() {
+                    assert!(
+                        m.face_of.iter().any(|f| scx_tess::face_id(*f) == face.id()),
+                        "{what}: face {:?} has no triangle",
+                        face.id()
+                    );
+                }
+                let chord = tol.chord;
+                let want = wall * k * k;
+                assert!(
+                    covered <= want * (1.0 + 1e-9)
+                        && covered >= want * (1.0 - 2.0 * chord / (7.5 * k)),
+                    "{what}: the wall's facets cover {covered} of {want}"
+                );
+                assert!(
+                    (volume - v * k * k * k).abs() <= chord * area * k * k,
+                    "{what}: mesh volume {volume} vs {}",
+                    v * k * k * k
+                );
+            }
         }
     }
 }

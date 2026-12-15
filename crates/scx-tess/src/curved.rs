@@ -2113,7 +2113,10 @@ pub(crate) fn gather(
         let to = s.uv.len();
         match to - from {
             0 | 1 => {}
-            2 => return Err(lost()),
+            // Two points (a loop out along a straight edge and back, as a union leaves where a
+            // wall touches the other solid along a line, PF4305) are a slit: its side given
+            // both ways, the face on both sides of it, as the pin's `cdt::slits` reads a side
+            // a loop runs along twice.
             _ => {
                 for k in from..to {
                     let next = if k + 1 == to { from } else { k + 1 };

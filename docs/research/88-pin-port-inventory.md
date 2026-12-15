@@ -121389,6 +121389,32 @@ Family ph2-stitch-gap, item (b): the pin's `is_arc_base` / `Curve::is_arc`, `Cur
 
 retries: none. slow-downs: none (test and ledger only). sampled: none. solidcore bugs: none. pin-shape: none.
 
+## PF4305 as built (12-06, area-scale-union-1): a two-point loop in a curved face is a slit
+
+SolidCraft's `boolean_props::scale_invariant` seed (gate 866): the union of a cylinder of radius 7.5 along y at
+(22.5, 5, 0) and a 5 mm box at (30, 7.5, 0). The cylinder's wall touches the plane x = 30 along z = 0, which is
+the box's edge, so the union is the two solids touching along that edge (9 faces, check-clean, the same count as
+the pin). The wall keeps the touch line as an inner loop of one straight edge used both ways. Its edge
+polyline has only its two ends, so `scx_tess::curved::gather` read a loop of two points and refused the wall
+(`TessDefect::Triangulation`). The wall had no triangle, and SolidCraft's `validity()` reported "1 face(s)
+don't mesh". This happened at every scale (0.05, 1 and 40) and in either operand order. Scale was not the cause:
+0.05 is just where proptest's shrinking stopped. The pin meshes all 9 faces at every scale, because its
+`mesher::cdt::slits` reads a side that a loop runs along twice as a slit, with the region on both sides of it.
+scx's CDT already does the same with a doubled segment (the grid's crease slits rely on it). The fix drops
+gather's two-point refusal: the loop's two segments are the side given both ways.
+
+New test: scx-boolean `sc_b10_props::cylinder_touching_a_box_edge_union_meshes_every_face`. It runs scales
+0.05, 1 and 40, both orders, at SolidCraft's validity tolerance and at the display tolerance. Every face has
+a triangle. The wall's facets cover its area less the chords' sag. The mesh volume matches the solids' volume
+to the chord times their area.
+
+Cost (display plan of the union at scale 1, op only, instructions:u, best of 3): main 1.90M (wall refused,
+70 triangles); branch 15.35M (wall meshed, 1482 triangles; test profile, debug assertions on); pin
+`Body::mesh` at `display_tolerance` 33.46M (release, one call per process; another host). The branch is 0.46x the
+pin.
+
+retries: none. slow-downs: the newly meshed wall costs 13.4M over main's refusal (it is meshed instead of
+refused); no other path changes. sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF2834 as built (12-15, area-ph2-ssi-solve slice 2): the seeded arm's boundary-iso step
 
 The Sample arm of `CurveSurfaceSeeds` (`nurbs_hits::seeded::Search::seeded`, row PF3756) gave
