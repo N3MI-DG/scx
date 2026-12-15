@@ -16644,7 +16644,10 @@ impl Insert<'_> {
                 }
             })
             .ok_or_else(|| bad.clone())?;
-        turn_outer(&mut uses, &grown, face)?;
+        // the run-on and the cut keep the senses the side face's loop gave them and the new
+        // edge runs back against the side face's use, so the gap's loop is the side face's
+        // complement on the same surface: no uv area test (one across a revolution's seam
+        // can read the loop turned; row `PF1726`'s revolved cone)
         let id = self.draft.add_face(FaceRecord::new(
             grown,
             rec.sides,
