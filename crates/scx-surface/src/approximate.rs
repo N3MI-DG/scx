@@ -2302,14 +2302,19 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Stated<'_, S> {
         let at = |(lo, hi): (f64, f64), k: usize| lo + (hi - lo) * ((k as f64 + 0.5) / n as f64);
         let mut f = Vec::with_capacity(n * n);
         let mut worst = 0.0_f64;
-        for k in 0..n {
-            for l in 0..n {
-                let (u, v) = (at(cell.u, k), at(cell.v, l));
+        // The fit's points at the middles on one grid, each basis once (row PF4513): the
+        // pin reads them on the fit's Bezier patch of the cell (`sampled_patch_bound`,
+        // `eval3`); `eval_grid` is `point` bit for bit.
+        let (us, vs): (Vec<f64>, Vec<f64>) =
+            (0..n).map(|k| (at(cell.u, k), at(cell.v, k))).unzip();
+        let mut on_fit = vec![[0.0; D]; n * n];
+        fit.eval_grid(&us, &vs, [Approach::Above; 2], &mut on_fit)?;
+        for (&u, row) in us.iter().zip(on_fit.chunks_exact(n)) {
+            for (&v, &s) in vs.iter().zip(row) {
                 let x = self.0.eval_f64(u, v);
                 if !x.iter().all(|c| c.is_finite()) {
                     return Err(ApproximateError::SourceNotFinite { u, v });
                 }
-                let s = fit.point([u, v], [Approach::Above; 2])?;
                 let gap = x
                     .iter()
                     .zip(s)
