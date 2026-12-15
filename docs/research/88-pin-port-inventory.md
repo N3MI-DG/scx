@@ -124931,6 +124931,34 @@ closed-form bound per circle tangent section or sphere/torus lying circle in the
 per tied four-fin circle edge left undecided by sections and sides. The pin's cut takes 0.5-1.6 s per case; scx's
 six cuts with their Full checks 0.09 s together (test profile). sampled: none. solidcore bugs: none (the pin's
 near-pole findings are its check's). pin-shape: none. Ledger: no keys (no pin function ported; scx-side readings).
+
+## PF4398 as built (12-15, defer-stall-1)
+
+**Case.** scx-blend `creased_island`: the tangent creased island (fold 0 and 4e-8), chamfer 0.3 round the floor loop. Prove and Sample built at the pin's volume (1.0803148567); Defer refused `Net { edge 37, Stalled { t [2.36019, 2.36051], estimate 8.9e-6 } }`. The pin with "Certify geometry" off builds it at 1.0803148566 (both folds), so this is a parity row.
+
+**Cause.** Not PF3494's stall stop itself but what it exposed. The failing spans end at interior knots of the spine (t = 0 and t = 2.360510). A sampled knot (`net::sampled_knot`, used by the Defer and Sample nets) took the central difference across the knot, the mean of the two sides' derivatives, so the span beside it left its section by a distance proportional to its length: each halving halved the estimate exactly (7.7e-5, 3.9e-5, ... 8.9e-6), with the other half at 1e-14. Under Sample (no factor 2) it got under the allowance 5e-6 at the floor; under Defer (factor 2) the halvings that were rounded just over half counted as stalled, and the fourth refused.
+
+**Change (the pin's route).** The pin's sampled span check reads the span's end station on the pieces before it (`sampled_span_error`, `solve_before`), as scx's proved knot reads its series from above and below. `sampled_knot` at an interior knot of the spine now takes each side's own one-sided difference of second order, `(-3 q(t) + 4 q(t+h) - q(t+2h)) / 2h` and its mirror (`Knot::before` for the span ending there); first order where the farther station does not solve, the other side's where one side has none (the same choice as the central difference's ends had). Elsewhere unchanged.
+
+**Result.** Defer builds both folds at the pin's volume, Full clean. Sample's net on these runs converges sooner (cheaper, same volume within the test's bound). Prove unchanged (its knots read series).
+
+**Tests.** `creased_island::a_chamfer_round_a_tangent_island_adds_the_pin_s_volume` now runs Defer too. New `net::tests::a_sampled_knot_at_a_spines_knot_takes_each_side_s_derivative`: on `knotted(1..=3)` the Sampled and Deferred knot at t = 1 match the proved knot's two sides to 1e-6 (and at multiplicity 3 the sides differ by more than 1e-3). No pin test to port (the pin's refinement has no unit test of the end station's side).
+
+**Cost** (instructions:u, one pinned core, best of 3; scx release test build, op = the chamfer less the run without it; pin release probe, one call per process):
+
+| case | mode | main 280f61ad | branch | pin |
+|---|---|---|---|---|
+| fold 0 | Defer | 4.302G (refused) | 4.496G | 2.166G (certify off) |
+| fold 4e-8 | Defer | 4.366G (refused) | 4.568G | 2.414G (certify off) |
+| fold 0 | Sample | 1.024G | 0.938G | 2.166G (certify off) |
+| fold 4e-8 | Sample | 1.061G | 0.976G | 2.414G (certify off) |
+| fold 0 | Prove | 9.827G | 9.827G | 9.399G (certify on) |
+| fold 4e-8 | Prove | 9.895G | 9.895G | 13.012G (certify on) |
+
+- retries: none (the one-sided/first-order/other-side choice is by which stations solve, the shape the central difference already had; not a retry after a refusal).
+- slow-downs: two more station solves per interior spine knot of a sampled net (`// perf:` at the site). Defer here is 2.08x / 1.89x the pin's certify-off op (it traces as Prove does); not added by this row.
+- sampled: none new (the Defer net stays under Owed::BlendNet, the Sample net under its existing kinds).
+- solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF3941 as built (12-15, dome-seam-1): a section within the window of a cell side all along it
 
 - **Case.** dome-tack-1's sweep: the unit NURBS ball mapped by the axes (3, 0, 0), (0, 2, 0), (0, 0, 1.5) about
