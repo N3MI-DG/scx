@@ -121510,3 +121510,28 @@ main's line for line.
 - retries: none. slow-downs: none measured (Prove +0.003%, within the loft's noise); added work: the bend length for every NURBS edge with grids (closed form) and one pass over face uses under Sample. sampled: `edge::samples` (SampledEdgeChord): prove+sample,
   bound(rerun); `wire::wire_levels_for` (RelaxedAngle): prove+sample, decision. solidcore
   bugs: none. pin-shape: none.
+
+## PF4070, PF4071 as built (12-15, area-sc-tests-1): two SolidCraft tests failing on scx since gate 815/817
+
+**PF4070** (sheet test `cuts_take_what_each_takes_alone_in_any_order_folded_or_flat`). The planar boolean refused `Undecided` ("a meet or a point test is undecided"). Both operands hold one curve, the r3 hole running into the bend, fitted as an arc plus 17 degree-7 Béziers in one and an arc plus 19 in the other (the fits agree within 2.2e-10). `boolean_chorded` cut each copy into its own 24 even chords. The two chains cross each other within the zone, so a piece's middle landed in the zone of the other chain, read as Boundary, and the arrangement refused. The pin (`planar_regions_boolean`, its `boolean_2d` merging overlapping exact edges) answers 0 regions: a less b is empty, the truth.
+
+**Port.** `chord_cuts` also cuts each chorded curve at the foot of every chord end of the other operand (`ChordEnds`, sorted by x) that lies within the zone of the curve and not within the zone of one of its own even ends. Coincident copies then share vertices and their chords group as one piece, as the pin's edge overlap merges them. Curves apart from each other get no extra cut. The result's basis is still `CHORDED`, owing `ChordArrangement`, as before.
+
+**PF4071** (thread test `a_hole_open_along_the_thread_is_not_filled_in`, "cross hole"). The boolean of the block with a bore and a 4 mm cross hole less the M12 groove answered `Defect(Build)` at finish: `EdgeOutsideDomain`. The cross hole's rim on a flank is an open section whose span ends one ulp past its NURBS fit's knot range (1.365611622468636 against 1.3656116224686359). Its last piece kept that end, and the edge was refused. A closed curve's last piece was already held to its turned curve's range (PF1769); an open curve's was not.
+
+**Port.** `faceface::pieces` ends every piece within a NURBS curve's knot range, open or closed: the span, or a cut at a vertex's foot on the curve's end, an ulp past it is held to the end, as the pin's trim snaps an end within rounding onto its range. The captured case now builds: 19 faces, Full check clean, the cross hole open at (-5.5, 0, 10), volume 29930.0783 from 30206.7616. The pin on operands rebuilt from the same numbers (block, bore and hole by the pin's makers, its own screw sweep at 1.75e-4) gives 29930.1498. Operand `a` agrees to 1e-10. The 0.07 mm³ is the two kernels' grooves, each within its sweep tolerance of the screw surfaces, over about 1200 mm² of flank.
+
+**Tests.**
+- scx-planar `boolean_chorded::one_curve_split_two_ways_less_itself_is_empty`: a plate with a Bézier bump hole, its top curve split at t 0.3, 0.5 and 0.77 in one operand. a − b and b − a are empty; union and intersect are one piece at 55.5 with a hole of three curves, CHORDED. On main each is `Err(Undecided)`.
+- scx-boolean `loop_tests::an_open_sections_pieces_stay_within_its_knot_range`: an open NURBS section with its span, and a cut at its end, an ulp past the knot range. Every piece stays within the range, and the first and last end on it.
+- A boolean test rebuilt in scx from the SolidCraft operands' numbers (scx-make block, cylinders and screw) does not reproduce the ulp: that case builds on main too. So the regression test for PF4071 is the unit test. The SolidCraft records are not checked in.
+
+**Costs** (instructions:u, least of 3, one pinned core, the op less the load. scx: the test profile (opt 2, debug assertions on). Pin: release.)
+
+| | main | fix | pin |
+|---|---|---|---|
+| PF4070 a − b (captured) | 924M (refused `Undecided`) | 1440M (empty) | 817M (empty) |
+| PF4070 a − a rectangle (no curve shared) | 2741.433M | 2741.425M | - |
+| PF4071 cross hole less groove (captured; pin: rebuilt operands, includes the result's volume) | 43.80G (`Defect` at finish) | 44.34G (built) | 16.55G |
+
+- retries: none. slow-downs: none on curves apart (the rectangle case is equal); the shared-curve case was refused before. sampled: none new (PF4070 stays on the chorded route's existing `ChordArrangement`). pin-shape: none. solidcore bugs: none.
