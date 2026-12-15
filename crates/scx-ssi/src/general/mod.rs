@@ -102,6 +102,7 @@ use scx_surface::Surface;
 
 use crate::error::{Refusal, SingularKind, SsiError};
 use march::Rule;
+pub(crate) use march::solve4;
 use pieces::{CellStore, Keep, SideId, turned};
 use touch_end::{TouchEnd, touch_end};
 pub use touch_end::{ball_box, height_hessian, height_hessian_over, tangency};
