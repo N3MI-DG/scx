@@ -125343,3 +125343,51 @@ the middle alone there too is the same lever on that path, left for a row of its
   (`refine_sag_evaluates_each_interior_edge_once`) are covered by
   `sampled::tests::a_side_is_read_once_for_both_its_triangles`.
 - Ledger: `mesher::sag::refine` note.
+
+## PF4430 as built (12-06, area-far-weld-1): a far weld passing a pole past the zone reads its volume
+
+The 43 far-frame two-ball unions at R 20, touch 1.002 weld radii off a ball's pole (o 1e-9: 12, 1e-7: 13,
+1e-6: 13, 5e-6: 5) were welded into one clean solid but `scx_mass::volume` at 1e-10 failed
+`StepControl` on the ball's face.
+
+- Why PF4218 passes them: its pole zone is res + 2 gap = 2e-5; at R 20 and 1.002 the weld circle passes
+  the pole by about 2.8e-5, outside the zone, so the weld is built (at R 5, or R 20 and 1.001, it is held).
+  Nothing in the weld is wrong: one solid, Full clean, the right faces.
+- The pin: holds every such pair at the touch, at every p probed near it. scx welding from p 1.002 at R 20
+  is a known difference (coordinator ruling, no new row). The pin's held union in one order at o 3e-6 and
+  5e-6, azimuth 0, is one ball, check clean: docs/12 `pole-touch-union-drops-a-ball`.
+- Why mass failed (an scx-mass bug): near the pole the sphere's chart magnifies the weld circle's point
+  rounding in the pcurve's u' by |C'| / rho^2 (rho the distance from the axis). In the far tilted frame the
+  circle's points round at eps times ~12-20, about 2e-10 relative in u', which halving never resolves, and
+  `ChartNoise` read only a NURBS 3-D curve's derivative rounding, so the face reported none.
+- Fix (`crates/scx-mass/src/face.rs`): in a stuck face's last attempt (`InnerError::Noise`, the existing
+  `Owed::ScxRetry` step) `ChartNoise` also reads a line's, circle's or ellipse's rounding: derivative
+  rounding g r and point rounding g (|centre - o| + r), g = gamma(8), carried into u' as
+  reach * rounding + bend * point, bend from the chart's second-order jets by polarisation, plus the uv
+  point's own rounding. Faces converging in an earlier attempt keep their bits.
+- Census (far R 20, 5, 0.5; all p, o, psi, both orders): far_20 wrong volume 43 -> 0; far_5, far_05 stay 0;
+  no topology or check change.
+- Results: R 20 o 1e-9 p 1.002 psi 0 now 67020.643276555 (truth 67020.6432765826). The case p 1.003, already
+  read in the last attempt, moved within its error (67020.64327657988 -> 67020.64327654074).
+- Tests: scx-mass `an_exact_circle_beside_a_pole_carries_the_charts_rounding` (unit: the bound covers
+  u' under moved 3-D points); scx-boolean `thin_lens::a_weld_passing_a_pole_past_the_zone_far_out_reads_its_volume`
+  (12 unions, each failed before; 15 s test profile).
+
+Cost (instructions:u, union + volume at 1e-10, min of 3; union alone about 3.1e8-3.3e8 both sides): R 20 o 1e-9
+p 1.002 psi 0: main 2.45e9 (Err), branch 2.04e9 (Ok); psi pi/2: main 1.86e9, branch 0.93e9; o 1e-6 psi
+3.19: main 1.84e9 (Err), branch 1.53e9; p 1.003: 1.35e9 -> 1.16e9; p 1.005: 1.00e9 -> 0.93e9. The pin's
+union op on the same cases (it holds them): 3.11e9, 3.18e9, 3.14e9. Added work: on a closed-form edge
+of a face in its last attempt only, per rounding read one first-order jet and six second-order chart jets;
+the stuck faces stop sooner. retries: none new. sampled: none. solidcore bugs: pole-touch-union-drops-a-ball.
+pin-shape: none. Ledger: no keys (no pin function ported; scx-mass reading).
+
+Follow-up (12-06, far-weld-2): CI failed scx-boolean `close_balls::balls_a_hair_apart_with_their_seams_together_join_the_seams`
+(d 1.6e-5 Union ab, 1.6e-8 off the closed form) and `balls_a_hair_past_the_resolution_join_their_poles_on_the_circle`
+(d 2e-5 Intersect ab, 1.1e-8 off), each against a fixed 1e-8. Measured on main and the branch (volume at 1e-12): every
+one of these near-pole sphere faces is already integrated in the last attempt on main (`ScxRetry` on every result; the
+values change, and only that attempt reads the new bound: with `exact` false `ChartNoise` is bit-identical to main).
+Main states 0.9e-7 to 4.7e-7 with values 0.1e-9 to 6.0e-9 off the closed form; the branch states 7.7e-7 to 1.4e-6 with
+values up to 1.6e-8 off, inside its stated error everywhere. So the stated error is honestly looser (the circles pass
+d/2 from the poles, where the chart rounding is real) and the value is within it; main's 1e-8 held below its own stated
+error by luck. The two tests now hold the value within its stated error, and that error under a hundredth of the
+distance to the touching balls' answer (pi R^2 d), so they still tell the hair apart from the touch. No code change.

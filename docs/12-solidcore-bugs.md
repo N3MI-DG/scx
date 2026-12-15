@@ -107,6 +107,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`dipping-corner-union-status-1001`](#dipping-corner-union-status-1001): the same dipping corner, flat 1e-6, united block-first fails with Status(1001).
 - [`sector-mitred-bar-round-short`](#sector-mitred-bar-round-short): a bar swept round a sector of 285 to 296 degrees, mitred at its arc's corners, comes out short with no warning; from 298 degrees the pin errors.
 - [`bands-past-the-other-edge-read-clear`](#bands-past-the-other-edge-read-clear): rounds of a slot's floor or a post's uprights past the face they share are refused naming no size, or a size that is refused too.
+- [`pole-touch-union-drops-a-ball`](#pole-touch-union-drops-a-ball): two equal balls overlapping by a few resolutions, one touching just off the other's pole, unite to one ball in one order, with a clean check.
 
 **Wrong intersections, projections and sections**
 
@@ -1224,6 +1225,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: builds the truth, Full clean, no warning, from every start both ways at 285 to 305 degrees (each piece's start, and inside a piece, which is swept as from its first corner, PF4039): each arc lead is swept alone and cut by its own mitre, the arc's run by both mitres (PF4040). From 310 degrees under `[-1, 4.5]` (320 under `[0, 4.5]`) it refuses `TightArc`, as scx main.
 - Evidence: `crates/scx-make/tests/sweep.rs::a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred`; research 88, "PF4040 as built".
 - Seen: pin 1dd23931a8.
+
+### `pole-touch-union-drops-a-ball`
+
+**Two balls of equal radius overlapping by a few resolutions, one's touch just off the other's pole, unite to one ball: the other is lost, with a clean check.**
+
+- Input: resolution 1e-5. Ball a of radius R at (731.3, -412.7, 255.9) framed with z along (0.3, -0.5, 0.81); ball b of radius R framed with a's x and z swapped, its centre 2R - o from a's along a direction 1.002 weld radii (sqrt(R (1e-5 + o))) off a's pole, at azimuth 0; a ∪ b.
+- Truth: two balls less their common lens, closed form: 6.702064327658e4 at R 20, o 5e-6.
+- solidcore (22ba5d37ce, release probe of `solidcore_ops::boolean`): at o 3e-6 and 5e-6, R 0.5, 5 and 20, a ∪ b is one ball (3.351032163829e4 at R 20; 5.235987755983e2 at R 5), counts [2, 3, 5], its check clean; b ∪ a is right (6.702064327658e4). At azimuth 0.02 or π both orders are right; at o 9e-6 both are refused `NotSolid`.
+- scx: welds them into one solid with the right volume in both orders (PF4430).
+- Evidence: research 88, "PF4430 as built".
+- Seen: pin 22ba5d37ce.
 
 ## Wrong intersections, projections and sections
 
