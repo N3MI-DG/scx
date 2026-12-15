@@ -86,6 +86,27 @@ impl Turned {
         .body
     }
 
+    /// [`Self::cylinder`] with its seam toward `seam` (in the untilted frame).
+    fn cylinder_seam(&self, at: [f64; 3], seam: [f64; 3], r: f64, h: f64) -> Brep {
+        let p = self.turn(at);
+        let z = self.turn([0.0, 0.0, 1.0]);
+        let x = self.turn(seam);
+        let frame = Frame::new(
+            Point3::new(self.o[0] + p[0], self.o[1] + p[1], self.o[2] + p[2]),
+            Vec3::new(z[0], z[1], z[2]),
+            Vec3::new(x[0], x[1], x[2]),
+        )
+        .unwrap();
+        made::cylinder(
+            &frame,
+            Length::from_mm(r),
+            Length::from_mm(h),
+            &Document::default(),
+        )
+        .unwrap()
+        .body
+    }
+
     fn block(&self, at: [f64; 3], size: [f64; 3]) -> Brep {
         let doc = Document::default();
         made::block(&self.frame(at), size.map(Length::from_mm), &doc)
@@ -360,6 +381,46 @@ fn two_touching_cylinders_under_a_block_keep_their_lines_far_off() {
                     "{what}: {got} against {want}"
                 );
             }
+        }
+    }
+}
+
+/// PF3529: two pins of radius 0.07 touching along a line, and a bar across both (through the
+/// crevice). Each pin's seam on the touch line or turned away from it, in turn and with the
+/// pins united first, in the axis frame and turned near and far. The opened mouth's lines
+/// are cut where the bar's section arcs on the pins' walls cross them (a hole in the wall
+/// along the crevice): main left them uncut and refused every order with a seam on the touch
+/// line (`Defect(Trace)`), the hole joined to the wall's outer cycle. One solid, Full clean,
+/// the crevice recorded closed, the pin's volume (0.009301589337, every order) plus no more
+/// than the recorded bound.
+#[test]
+fn a_bar_across_two_touching_pins_closes_the_crevice_with_a_seam_on_the_touch_line() {
+    let r = 0.07;
+    let pin = 0.009_301_589_337;
+    let frames = [("axis", Turned::axis())].into_iter().chain(turned());
+    for (name, t) in frames {
+        let bar = t.block([1.45, -0.12, 0.05], [0.1, 0.24, 0.05]);
+        let p1s = t.cylinder_seam([1.5, -r, -0.14], [0.0, 1.0, 0.0], r, 0.3);
+        let p2s = t.cylinder_seam([1.5, r, -0.14], [0.0, -1.0, 0.0], r, 0.3);
+        let p1 = t.cylinder([1.5, -r, -0.14], r, 0.3);
+        let p2 = t.cylinder([1.5, r, -0.14], r, 0.3);
+        let p1s_bar = union(&p1s, &bar, name);
+        for (what, body) in [
+            ("p1, bar, p2", in_turn(&[&p1, &bar, &p2], name)),
+            ("p1s, bar, p2s", in_turn(&[&p1s, &bar, &p2s], name)),
+            ("p1, bar, p2s", in_turn(&[&p1, &bar, &p2s], name)),
+            ("p1s, bar, p2", in_turn(&[&p1s, &bar, &p2], name)),
+            ("(p1s u p2s) u bar", in_turn(&[&p1s, &p2s, &bar], name)),
+            ("(p1 u p2) u bar", in_turn(&[&p1, &p2, &bar], name)),
+            (
+                "bar u (p1s u p2s)",
+                union(&bar, &union(&p1s, &p2s, name), name),
+            ),
+            ("(p1s u bar) u p2", union(&p1s_bar, &p2, name)),
+            ("p2 u (p1s u bar)", union(&p2, &p1s_bar, name)),
+            ("(p1 u bar) u p2s", in_turn(&[&p1, &bar, &p2s], name)),
+        ] {
+            assert_joined(&body, Some(pin), &format!("{name} {what}"));
         }
     }
 }
