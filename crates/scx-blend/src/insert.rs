@@ -4436,8 +4436,7 @@ mod sampled {
         body: &Brep,
         plan: &crate::Plan,
         asks: &[BlendAsk],
-        chain: usize,
-        edge: EdgeId,
+        (chain, edge, trim): (usize, EdgeId, bool),
         tol: f64,
         budget: &mut scx_num::budget::Budget,
         cx: &mut Cx<'_>,
@@ -4446,7 +4445,7 @@ mod sampled {
         // told against their faces. Proof owed: the leave classification certified for an
         // Off chain. Pin method: rails_fit_their_faces_judged_with_ops, side_edge_ends,
         // inside_material
-        let judged = crate::off_judge::judged(body, plan, asks, chain, tol, budget, cx.stop)?;
+        let judged = crate::off_judge::judged(body, plan, asks, chain, trim, tol, budget, cx.stop)?;
         let refused = match judged {
             Some(crate::off_judge::Judged::Off) => {
                 crate::overflow::no_room(body, plan, asks, chain, budget, cx.stop)?
@@ -9217,14 +9216,20 @@ fn once(
         // this is decided here from the edge's kind, before either: the round's sheet traced
         // on the supports continued and cut at the body's faces (the pin's
         // `FilletSession::trim_at_creases`), written as `W` and taken from the body
-        // ([`crate::cone_wall`]); where that does not build, the refusal is the crease
-        // trim's for a curved edge, given at once
+        // ([`crate::cone_wall`]); where that does not build, the pin's refusal by class where
+        // its retry with the concave-overflow trim off judges a rail off its face (row PF4500,
+        // as below), else the crease trim's for a curved edge, given at once
         if let Some(edge) = off_curved(body, plan, asks, &overflow) {
-            let made = crate::cone_wall::cone_wall(body, plan, asks, None, budget, cx)?
-                .ok_or_else(|| InsertError::Unrolled {
+            let Some(made) = crate::cone_wall::cone_wall(body, plan, asks, None, budget, cx)?
+            else {
+                if let Some(refused) = off_retried(body, plan, asks, &overflow, budget, cx)? {
+                    return Err(refused);
+                }
+                return Err(InsertError::Unrolled {
                     overflow: Box::new(overflow),
                     why: RollWhy::NotLine { edge },
-                })?;
+                });
+            };
             crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
             return Ok(made);
         }
@@ -9233,7 +9238,7 @@ fn once(
             // a round off its face the roll does not take, refused by the pin's class before
             // the crease trim where the pin judges a rail off its face between the edge's ends
             // (the pin's `choose_cliff_overflow`, row PF4488)
-            if let Some(refused) = off_no_room(body, plan, asks, &overflow, budget, cx)? {
+            if let Some(refused) = off_no_room(body, plan, asks, (&overflow, true), budget, cx)? {
                 return Err(refused);
             }
             // a closed concave round at a cylinder boss's foot whose rail leaves the other
@@ -9244,7 +9249,17 @@ fn once(
                 crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
                 return Ok(made);
             }
-            let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
+            // where the crease trim refuses, the pin's retry with the concave-overflow trim
+            // off ([`off_no_room`], row PF4500): refused by class where the trim had let a
+            // rail fill its face
+            let made = match crate::crease::crease(body, plan, asks, overflow, budget, cx) {
+                Err(refused @ InsertError::Unrolled { .. }) => {
+                    return Err(
+                        off_retried(body, plan, asks, &overflow, budget, cx)?.unwrap_or(refused)
+                    );
+                }
+                made => made?,
+            };
             crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
             return Ok(made);
         }
@@ -9501,10 +9516,33 @@ fn rolls(
     }
 }
 
+/// [`off_no_room`] with the concave-overflow trim off, asked where scx's own route refuses: the
+/// pin's retry of a blend that took the trim and failed (`blend_session`, `ConcaveTrim::with
+/// (false)`), read as a second judgement of the refusal, not a rebuild. Where it refuses, owes
+/// [`Owed::PinRetry`] (row RD95).
+///
+/// # Errors
+///
+/// As [`off_no_room`].
+fn off_retried(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    overflow: &Overflow,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let refused = off_no_room(body, plan, asks, (overflow, false), budget, cx)?;
+    if refused.is_some() {
+        cx.scratch.owe(Owed::PinRetry, None);
+    }
+    Ok(refused)
+}
+
 /// The pin's refusal by class of `overflow`, an [`Overflow::Off`] chain whose roll is not built
 /// (row PF4488): under `Proofs::Sample`, where the pin's judgement of its rails
-/// ([`crate::off_judge`], the decision site `OffChainOverflowJudged`) puts a rail off its
-/// face between the edge's ends and the pin's class of the overflow refuses it
+/// ([`crate::off_judge`], the decision site `OffChainOverflowJudged`), its concave-overflow
+/// trim on or off (`trim`, row PF4500), puts a rail off its face between the edge's ends and the pin's class of the overflow refuses it
 /// ([`crate::overflow::no_room`]), [`InsertError::NoRoom`]; where it puts a convex round's
 /// rail into the material, [`InsertError::IntoMaterial`] (row PF4475); otherwise `None`, and
 /// the crease trim goes on. Under Prove the judgement has no certified arm yet: `None`.
@@ -9516,7 +9554,7 @@ fn off_no_room(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
-    overflow: &Overflow,
+    (overflow, trim): (&Overflow, bool),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
@@ -9524,11 +9562,12 @@ fn off_no_room(
         return Ok(None);
     };
     let tol = cx.doc.resolution().approx().mm();
+    let at = (chain, edge, trim);
     let d = cx.fork_decision(
         scx_num::cert::DecisionSite::OffChainOverflowJudged,
         (),
         |_, ()| Ok(None),
-        |cx, lic, ()| sampled::off_no_room(lic, body, plan, asks, chain, edge, tol, budget, cx),
+        |cx, lic, ()| sampled::off_no_room(lic, body, plan, asks, at, tol, budget, cx),
     )?;
     Ok(cx.settle(d, None))
 }

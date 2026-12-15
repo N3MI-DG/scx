@@ -128323,3 +128323,44 @@ already refused shell. The pin's figures are not available: the pin cannot read 
 sampled: none (the room search is the pin's sampled search; a refusal name claims no proof). retries: none.
 slow-downs: the room search on refusals with a meeting pair (above). solidcore bugs: none. pin-shape: none.
 forgone: none.
+
+
+## PF4500 as built (apex-trim-2, 12-06)
+
+**Case.** f5d742, SolidCraft's `thin_groove_with_spline_corner_walls_chamfers_past_its_rim`: the chamfer 0.3 of a thin groove's floor loop (8 edges) whose walls meet at spline corners. Each floor face is narrower than 0.3 everywhere, so the rail on it is off it at every station. The pin refuses `NoRoom` (`ConcaveOverflow`, no fit named). scx refused `Unrolled { NotLine }` (the curved edge's cone-wall route, which does not build), in every mode.
+
+**Pin route.** `rails_fit_their_faces_judged_with_ops`: a concave chamfer's rail nowhere on its face, every other edge of the face a convex two-faced rim, is not an overflow but is filled up to the walls past the rims (`concave_blend_rims_of_face`, #24779). The session takes that trim, fails to build, and `blend_session` retries the blend with the trim off (`ConcaveTrim::with(false)`): the rail is now off its face, and `choose_cliff_overflow` refuses the overflow by its class.
+
+**Port.**
+- `scx_blend::rims::rims_of_face` is the pin's test: chord section, concave bend, each other edge of the face two-faced, not concave (`plan::character`). It reads topology and convexity only, with no sampling.
+- `off_judge::judged` takes the trim. With the trim on, a concave rail nowhere on its face fits where `rims_of_face` names rims, and the chain's other rails decide. Any other such rail stays undecided, so the build tries it: never refused before scx builds. With the trim off, such a rail overflows.
+- `insert.rs` asks the trim-off judgement only where scx's own build refuses: after the cone wall does not build (the curved edge's `NotLine`), and after the crease trim's `Unrolled`. That is the pin's retry (`insert::off_retried`, Owed::PinRetry where it refuses, RD95). Under Sample the class refusal replaces the Unrolled. It never stands in place of a build. Under Prove it is unchanged (no certified arm, Owed 246 as PF4488).
+- One port of the pin's function: `rims_of_face`. `crease::line_fill_walls` (PF4458, PF4521) is the fill's construction and stays wider than the pin's test: gating it by `rims_of_face` turned three builds into refusals (bt 20515 pocket floor beside a slot #7, #22, #25, the pin refuses them), so it was left as it was and its comment points here.
+
+**Answers.** f5d742 Sample: `TooLarge { edge 69, fits 0.24362 }`, through the existing NoRoom-to-TooLarge sizing of the overflowing edge (PF4488). The pin names no fit. It builds 0.2436 (29 faces, valid), as does scx (Full-clean, Prove and Sample), so the named fit is true.
+
+Why the kinds differ (read in an instrumented pin probe, 22ba5d37ce): the pin's `note_fit_on_its_faces` is asked for each of the 8 overflowing solvers, and `fit_size::sizing_of` returns `None` for all of them. They are `ConstDist` solvers whose chamfer holds its setback at every station (`station_setback()` is `Some`: the closed loop's links have no planar wedge, pin #30528). `sizing_of` sizes a ConstDist solver only without a station setback, so no fit is noted and the ops error stays `NoRoom`. scx's `edge_sizing` sizes an equal chamfer as its ball, measuring the one edge as its own chain, where the stationwise test (`varies`) is false. Porting the pin's exception needs the asked chain's stationwise reading in `edge_sizing`, and it changes every stationwise chamfer's refusal, not this case alone. Left to its own row (PF4555). Prove: `Unrolled NotLine` as before. Test `spline_groove_chamfer` (the body as a text record); `rims` unit tests (an L step's three rims; a round, a convex chamfer and a slot floor between two walls have none).
+
+**Census** (same binary, the new arms on and off):
+- t_fillets fillets 364 and bt 202: 0 changes in either mode.
+- pin tests 1716 under Sample: 2 move from Unsupported (`blend_unrolled Concave`) to refused `blend_too_large`, pin refused (pt-34d9b975e8e893d6#0, pt-a909e066246e6c3a#0). 0 changes under Prove.
+- sc-calls 1819: 0 fail, the same changed lines.
+- The 96 blend cases of the 12-15 gap drop: only f5d742 moves (Sample). 0 built->not built.
+
+**Costs.** f5d742 whole run, instructions:u, best of 3, one pinned core, same host:
+
+| | main | branch |
+|---|---|---|
+| scx Sample (refused) | 3.33 G | 8.15 G |
+| scx Prove (refused) | 3.28 G | 3.28 G |
+| pin (refused NoRoom, whole run) | 28.4 G | |
+
+Of the 4.82 G added: 1.44 G is the trim-off judgement and class, and 3.38 G is the existing fit sizing (`faces_fit`) the class refusal runs. Refusals only: no build path changes cost.
+
+- retries: RD95, `insert::off_retried`: the pin's `blend_session` retry with the concave trim off (`ConcaveTrim::with(false)`), read as a second judgement on scx's refusal, not a rebuild. Owes PinRetry where it refuses.
+- slow-downs: f5d742 Sample refusal 3.33 G to 8.15 G (still 0.29x the pin's whole run). Refusals only.
+- sampled: the judgement's existing site OffChainOverflowJudged (Owed 246); no new site.
+- solidcore bugs: none.
+- pin-shape: none (the pin's session flag is a `trim` argument of the judgement).
+- forgone: the pin's trim-on build of the fill up to the walls is not ported here. scx builds what its own routes build, and refuses with the pin's class where they do not.
+- forgone: PF4555, the pin's `sizing_of` naming no fit for a stationwise equal chamfer (`ConstDist` with a station setback). Until then f5d742 refuses TooLarge 0.2436 where the pin refuses NoRoom.
