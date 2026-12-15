@@ -70,6 +70,9 @@ type CornerNormals = Vec<[Vec3; 3]>;
 pub enum Target {
     /// Collapse while at least this many triangles would remain: a lower limit.
     Triangles(usize),
+    /// Collapse while more than this many triangles remain: an upper limit the guards may
+    /// still stop short of (the pin's `Collapser::collapse_to`, which display levels use).
+    AtMost(usize),
 }
 
 /// What [`reduce`] reports beside the mesh (R8).
@@ -136,9 +139,14 @@ pub fn reduce(
     if let Some(n) = normals {
         check_normals(mesh, n)?;
     }
-    let Target::Triangles(target) = target;
+    // A collapse removes two triangles (boundary vertices are kept): collapse while
+    // `remaining >= floor`.
+    let floor = match target {
+        Target::Triangles(target) => target.saturating_add(2),
+        Target::AtMost(target) => target.saturating_add(1),
+    };
     let mut work = Work::new(mesh, normals)?;
-    work.run(target, budget, stop)?;
+    work.run(floor, budget, stop)?;
     let collapsed = work.remaining != mesh.triangles().len();
     let (out, out_normals) = work.finish()?;
     let deviation = match within {
@@ -349,9 +357,10 @@ impl<'a> Work<'a> {
         Ok(work)
     }
 
-    fn run(&mut self, target: usize, budget: &mut Budget, stop: &Stop) -> Result<(), MeshError> {
+    /// Collapses while at least `floor` triangles remain.
+    fn run(&mut self, floor: usize, budget: &mut Budget, stop: &Stop) -> Result<(), MeshError> {
         let mut ranks: Vec<Rank> = Vec::new();
-        while self.remaining >= target.saturating_add(2) {
+        while self.remaining >= floor {
             let Some(Reverse((priority, _, from))) = self.queue.pop() else {
                 break;
             };

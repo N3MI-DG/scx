@@ -1109,7 +1109,8 @@ mod tests {
 
     /// Row PF4388 (`Owed::OverlapReadSampled`): an overlap too short to end the search is,
     /// under `Proofs::Sample`, read at the pin's samples in place of its proof, and owes the
-    /// site's kind, the same overlaps given. Prove proves both (the same ellipse, reversed,
+    /// site's kind, the same overlaps given (under Sample found by the pin's coincidence check,
+    /// row PF4563). Prove proves both (the same ellipse, reversed,
     /// and 0.95 of the reach apart, over a stretch this short). Defer answers as Prove.
     #[test]
     fn an_overlap_read_at_the_pins_samples_skips_the_proof_under_sample_only() {
@@ -1133,7 +1134,32 @@ mod tests {
             assert_eq!(met(&b, Proofs::Defer), prove);
             let sample = met(&b, Proofs::Sample);
             assert_eq!(sample.owed, Some(Owed::OverlapReadSampled));
-            assert_eq!(sample.meets, prove.meets);
+            // the pin's coincidence check (row PF4563 slice 2) finds the same stretch; its
+            // ends' gaps are its drops', not the certified search's
+            assert_eq!(sample.meets.len(), prove.meets.len());
+            for (x, y) in sample.meets.iter().zip(&prove.meets) {
+                let (
+                    Meeting::Overlap {
+                        over: [p, q],
+                        reversed: r,
+                        gap_at_ends: g,
+                    },
+                    Meeting::Overlap {
+                        over: [s, t],
+                        reversed: u,
+                        ..
+                    },
+                ) = (x, y)
+                else {
+                    panic!("{x:?} {y:?}");
+                };
+                assert_eq!(r, u);
+                assert!(*g <= REACH);
+                for (e, f) in [(p, s), (q, t)] {
+                    assert!((e.min() - f.min()).abs() < 1e-9, "{x:?} {y:?}");
+                    assert!((e.max() - f.max()).abs() < 1e-9, "{x:?} {y:?}");
+                }
+            }
         }
     }
 
