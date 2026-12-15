@@ -125845,6 +125845,50 @@ built. Suggested follow-up row.
 
 Test: `chain_beside_a_window::the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds`.
 
+## PF4479 as built (12-15, area-unrolled-3): the round's link's piece on the groove is one face with the groove's link
+
+sc-calls body `715ef369` (the 1.85 part at the top 5.1), the chain and the window's top edge
+chamfered 0.2274 to 0.25 in one call (row `PF4438`): scx built 27 faces to the pin's 26. The
+pin builds one geometry per tangent chain and splits it only where a rail's face changes
+(`create_smooth_edge_sequence`, `split_fillet_geom_in`), so its groove face runs on over the
+round's link's part on the groove. In scx that part is the round's link's roll-on piece back
+on the groove (supports groove and wall), joined to the groove's link at their vertex, and the
+two were not grouped (`geom::groups`, row `PF2489`).
+
+Cause. Two misreadings of a member's ends:
+
+- `groups::group` kept a member's run-on (row PF1008) only at the group's own ends, reading
+  the member's inner ends as `[from.is_some(), to.is_some()]`. `from` and `to` are the
+  member's end indices toward its neighbours, not slots: the groove's link joined at its
+  end 0 was read as inner at its end 1, where its run runs on past its cut, and the group
+  was dropped. Now inner is the end index named by `from` or `to`, turned to the joined
+  spine's order as `ahead` is.
+- Grouped, the piece is read against its edge on the joined spine (`BlendFace::against`,
+  its ends in the spine's order). `Insert::is_piece` and the old ends of `Insert::all`
+  paired the face's ends with its edge's ends in the edge's order, so the piece read as
+  its link's run and its rail was put in place of an edge its face does not use (`Loop`).
+  Both now turn the edge's ends where the face is against it.
+
+Moved: 0.2274, 0.2312 and 0.25 build with 26 faces, either order, removed volumes as before
+(the pin's within 2e-6).
+
+Costs (instructions:u, the op alone, release, one core; main before, this slice, the pin's
+`blend_with` and its volume):
+
+| case | main S | slice S | main P | slice P | pin |
+|---|---|---|---|---|---|
+| 0.2274 (`4cd6c43dae6f`) | 259.1M | 262.9M | 1065.9M | 1105.5M | 735.9M |
+| 0.25 (`843946902917`) | 217.6M | 222.4M | 1451.3M | 1499.9M | 754.7M |
+
+The 1.5% to 3.7% is the group's joined march over the two links and its one net (the known
+`perf:` of row SD279: the joined march repeats the members' runs).
+
+Test: `chain_beside_a_window::the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds`
+(27 faces to 26).
+
+- retries: none. slow-downs: the joined march (SD279), +1.5% to +3.7%. sampled: none.
+  pin-shape: none. solidcore bugs: none.
+
 ## PF4458 as built (12-15, area-unrolled-2): a concave chamfer past its face's end filled to the end face continued
 
 SolidCraft `blend.rs` group E (sc-calls `walled_plate`, 4 cases): a concave chamfer, 5 along
@@ -126362,3 +126406,76 @@ would move is a loose section, as before.
 - retries: none. slow-downs: none (+7% over the refusal it replaces, the build it now
   finishes). sampled: none (the foot and the stretch are certified). solidcore bugs: none.
   pin-shape: none. forgone: none.
+## PF4445 + PF4447 as built (12-15, area-bool-perf-1): the pin's sampled pcurve fit, and its coplanar circles
+
+**PF4445 (793 coil split, call 13).** Under `Proofs::Sample` the pcurve fit search
+(`scx_surface::fit_pcurve::spline_pcurve`) proves no span. A span whose samples are within the
+aim is taken at what they saw, as the pin's fit takes a span (`test_span_accuracy`). The fit
+then states twice the largest distance seen (`sampled_stated`), also taken at the pin's samples
+of the whole trim (`pcurve_trim_seen_gap`, the same `s` the `PcurveEdgeGap` check's sampled arm
+reads). That is the pin's `sampled_trim_raise_distance`, `2 s`, and the fit is `deferred`, so
+the gap is recorded `Deferred{PcurveEdgeGap}`. The site is still `BoundSite::PcurveEdgeGap`,
+whose one fork is `pcurve_gap_under`. `spline_pcurve` reads `samples()` (MODE_READERS). Prove
+and Defer are unchanged.
+
+**PF4447 (20780 clipped sphere bore).** `scx_boolean::coplanar_circles` ports the pin's
+`CoplanarCircles` (`prepare`, `arcs_within`, the concentric branch included) and the loop of
+its `curve_runs_along` over it (`arcs_run_along`: the arc is halved, the midpoint dropped
+onto the edge, up to `RUN_ALONG_PIECES` 1024 pieces). Coplanarity and the apex tests use
+exact expansions. The angles come from the pin's `PlaneFrame::polar`, scx's correctly rounded
+`atan2` counted at the pin's error. `runs_along` tries it first for two circles; where it
+proves nothing, `circles_run_along` and the paired path run as before. An scx circle is exact,
+so the pin's NURB radial band (`CircleNurbSegments`) is zero. Tests: the pin's two #18065 arc
+tests, 20780's concentric rims a hair inside the reach, and two circles in two planes.
+
+**Census** (booleans corpus, 394 calls). Prove and Defer: identical, the gate passes. Sample:
+`built pin` 53, `built sampled` 45, `built truth` 12, `built truth+pin` 244, `built unchecked`
+22, `unsupported operand` 18, with and without the fit change. 20780 moves `built sampled
+owed=RunAlongSampled` to `built truth+pin`; 793#13 moves `built sampled owed=ScxRetry` to
+`built pin`. The five Sample-only differences from the Prove count file (four
+`TraceMargin` and 011 pleated loft's `InteriorStart`) land the same with the fit change
+reverted, so they are not from this branch.
+
+**Costs** (instructions:u, the op alone, Sample / Prove / pin):
+
+| case | before S | S | P | pin |
+|---|---|---|---|---|
+| 793 #6 | 0.644G | 0.645G | 1.675G | 0.401G |
+| 793 #13 | 4.263G | 0.961G | 11.854G | 0.424G |
+| 20780 | 0.402G | 0.016G | 0.016G | 0.083G |
+
+- retries: none. slow-downs: none. sampled: the fit search's Sample arm (`PcurveEdgeGap`,
+  existing Owed). pin-shape: none. solidcore bugs: none. forgone: 1391 (flange on a bent
+  loft) is not here: the pin never runs `curve_runs_along` on it, so the chord tube is no
+  parity fix.
+
+## PF4403 slice 1 as built (12-15, area-sc-defects-3): a Join across a sharp side edge ends both links on one section (the pin's `make_join_topology`)
+
+- **Case.** SolidCraft's 708563958131 (a round 0.12 along a ridge of NURBS faces, chain 17-15-14-12, Mitre, Auto and Swept): the pin builds [51,126,84] -> [55,135,89], V 4624.105370862, valid. scx refused `Rib` at vertex 15. At the Join (PF1613's JoinCut route), the side edge between the links' other faces is oblique to the first edge. So the first link's rail leaves its face across the side edge 2.0e-4 short of the plane through the vertex, the other rail runs on to the plane, and the rib taken there missed the rail end by more than the match reach.
+- **Pin route.** `make_join_topology` (join.rs 942) builds one shared section, the first link's, between two vertices:
+  - `SM_FV_RAIL_X_EDGEUSE`: the first link's rail crossing the side edge, `calc_rail_int_edgeuse`;
+  - `SM_FV_MATE`: the same ball's foot on the face both links roll on.
+  Both blends' rails end on those two vertices. The pin's result carries tolerances of 8.0e-5 to 9.9e-5 there.
+- **Port.**
+  - `Run::side_crossing`: the first link's crossing rail stands off the vertex plane past its tolerance. The Join section is then the first link's at that crossing (`Run::section_at`), and the first link's other rail ends there too (`Run::end_join_rail_at`). The second link is cut by that section's plane as before.
+  - `trace::section_feet`: the section's two vertices, per rail of each link. One is the Mate. The other is the first link's crossing rail end, projected onto the one side edge at the vertex between the links' non-shared faces (curve invert + foot). Both are recorded on both runs (`Run::joined_feet`).
+  - In insert:
+    - Each rail end at such a Join takes the vertex at its foot (`Insert::rail_end_vertex`, row PF1955's signature). The rail end's distance from it is recorded under the face's sampled basis where that owes it, else certified once the edges are in (`cover_ends`).
+    - The shared rib runs between the two feet (`Insert::joined_rib`).
+    - The two links' rails meeting at the joined vertex split neither (`Insert::meet_at_join`; before this, a touch knot at the second link's own rail end left a 1.6e-4 tail and two coincident vertices).
+  - No change to any reach, bar or match constant.
+- **Result.**
+  - 708563958131 (and its Mitre, Auto and Swept variants) builds [55,135,89], V 4624.105370840 (pin 4624.105370862, 4.8e-12 relative), Full-clean, under Prove.
+  - Sample gives V 4624.105370833 and Defer 4624.105370833, the same topology, Full-clean.
+  - The moved ends' vertex accuracies are 1.63e-4 to 1.65e-4. The pin's tolerances are 8.0e-5 to 9.9e-5 (it halves the gap); scx records the whole gap.
+- **Test.** `join_across_leaning_side_edge`: `chamfers_join_across_arcs`' plate with its top cut by a plane sloping 0.001 to 0.1 along the arcs, so the vertical side edge is oblique to the section. Four sizes build Full-clean and solid with the plate's faces. Before this slice the first case refused `Rib`.
+- **Cost** (instructions:u, the op alone: run less the load-only run, release, one call per process, one pinned core, server-class host, best of 2):
+
+| code | Prove | Sample | Defer |
+|---|---|---|---|
+| main (base debe994691) | refused `Rib` | not run | not run |
+| branch | 8.52G (390 ms) | 2.96G (140 ms) | 5.05G (292 ms) |
+| pin (release, the same case) | 50.5G (2.0 s) | | |
+
+  The branch's Prove is 0.17x the pin's. A Join not across an oblique side edge does no new work, apart from one scan of the plan's runs per Join end.
+- retries: none. slow-downs: none measured; the added work is per Join end across a sharp side edge (one curve foot search and the scan above). sampled: no new site. The moved ends' gaps are recorded under the face's existing sampled basis (its Owed code) where it has one, else certified by `cover_ends`. solidcore bugs: none. pin-shape: none. forgone: `trace::section_feet` reads the side-edge foot as row PF1955's `turn::side_ends_on_edge` does; whichever lands second folds the two into one function.

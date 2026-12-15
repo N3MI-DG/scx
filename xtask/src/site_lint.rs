@@ -75,6 +75,11 @@ pub(crate) const MODE_READERS: &[(&str, &str, &str)] = &[
         "pcurve_gap_under",
         "PcurveEdgeGap's fork gated to Sample only, Defer kept as it was (row PF3744's brief)",
     ),
+    (
+        "scx-surface/src/fit_pcurve.rs",
+        "spline_pcurve",
+        "PcurveEdgeGap's fit-search Sample arm: no span proved, a span taken on its samples as the pin's test_span_accuracy, the fit stating the pin's sampled raise 2 s (row PF4445); its one fork is pcurve_gap_under's",
+    ),
 ];
 
 /// Modules named `sampled` that hold debt (A) code, no site's arm, by file (L8): their

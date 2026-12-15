@@ -115,7 +115,7 @@ use crate::turned_back::TurnedBack;
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
     EdgeTurn, EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib,
-    SetbackWhy, SideGap, TurnChoice, TurnKind, classify,
+    SetbackWhy, SideGap, TraceEnd, TurnChoice, TurnKind, classify,
 };
 
 /// The most work [`Insert::piece_of_next`] may take to find a spoke's ends on a curved edge.
@@ -9810,6 +9810,7 @@ fn once_routed(
         cornered: Vec::new(),
         bendable: Vec::new(),
         joined: Vec::new(),
+        joined_ends: Vec::new(),
         planar: Vec::new(),
         stepped: Vec::new(),
         met,
@@ -10183,7 +10184,7 @@ fn open_run_outs(
             _ => None,
         };
         for (k, ends) in run.ends().iter().enumerate() {
-            let Some(crate::TraceEnd::RunsOut { t: reached }) = ends.get(end) else {
+            let Some(TraceEnd::RunsOut { t: reached }) = ends.get(end) else {
                 continue;
             };
             let mut pieces: Vec<([usize; 3], &FaceRail)> = all
@@ -10751,6 +10752,9 @@ struct Insert<'a> {
     /// own rib's iso, which the pin's Join holds within the intersection tolerance of the
     /// one section both share (row `PF115`, [`Insert::owe_between`]).
     joined: Vec<EdgeId>,
+    /// The rail ends moved onto another link's Join section (row PF4403,
+    /// [`Insert::joined_foot`]): each such vertex covers its edges' ends once they are in.
+    joined_ends: Vec<VertexId>,
     /// The plain Joins' ribs of the faces of a planar group (row `PF2540`, [`BlendFace`]'s
     /// `plane_group`), each with its face's group: once per face that ends on it.
     planar: Vec<(EdgeId, (usize, usize))>,
@@ -11133,6 +11137,9 @@ impl Insert<'_> {
                             cause: GeomError::Empty { edge: e },
                         })?;
                 corners.extend(ends);
+                // a face read against its edge (row PF2489) has its ends the other way (row
+                // PF4479)
+                let ends = if f.against { [ends[1], ends[0]] } else { ends };
                 olds.push(seam_keys(f, ends));
             }
             rails.push(self.rails(got, &olds, chain, &knots, budget)?);
@@ -11178,6 +11185,19 @@ impl Insert<'_> {
                 _ => None,
             })
             .collect();
+        // row PF4403: the Join sections other links' ends are cut by, the first link's rib
+        let mut sections: Vec<(VertexId, &Rib, [Point3; 2])> = Vec::new();
+        for got in all {
+            for f in got {
+                for (k, end) in f.ends().iter().enumerate() {
+                    if let FaceEnd::Join { vertex, rib } = end
+                        && let Some((_, feet, true)) = self.joined_end(f, k)
+                    {
+                        sections.push((*vertex, rib, feet));
+                    }
+                }
+            }
+        }
         for (c, got) in all.iter().enumerate() {
             let mut chain_ribs = Vec::with_capacity(got.len());
             for (r, f) in got.iter().enumerate() {
@@ -11202,7 +11222,13 @@ impl Insert<'_> {
                             } else {
                                 rib
                             };
-                            let id = self.shared(*vertex, None, rib)?;
+                            // row PF4403: a Join across a sharp side edge shares the first
+                            // link's rib, the section both end on, on its two vertices
+                            let section = sections.iter().find(|(v, ..)| v == vertex);
+                            let id = match section {
+                                Some(&(_, own, feet)) => self.joined_rib(*vertex, own, feet)?,
+                                None => self.shared(*vertex, None, rib)?,
+                            };
                             self.joined.push(id);
                             if let Some(g) = f.plane_group {
                                 self.planar.push((id, g));
@@ -11491,6 +11517,11 @@ impl Insert<'_> {
                 chain_ribs.push([a, b]);
             }
             ribs.push(chain_ribs);
+        }
+        // row PF4403: each rail end moved onto another link's Join section records its gap
+        for v in std::mem::take(&mut self.joined_ends) {
+            budget.charge(1)?;
+            self.cover_ends(v);
         }
         // the other edges at the corners, back to the rails' ends, once each; a bounded side
         // edge a rail ran past is continued to it instead (row TB16)
@@ -12280,10 +12311,12 @@ impl Insert<'_> {
                 cuts.sort_by(|a, b| a.0.t.total_cmp(&b.0.t));
                 // row PF2639: each end and cut of the rail is told apart from other new
                 // vertices by its run's bound there, not by the worst span of any run
-                let first = self.vertex_within(
+                let first = self.rail_end_vertex(
+                    f,
+                    j,
+                    0,
                     ends[0],
                     r.curve().point(over.min()),
-                    Some(r.face()),
                     self.end_reach(chain, f, r, over.min(), is_piece),
                 )?;
                 let mut inner = Vec::with_capacity(cuts.len());
@@ -12333,10 +12366,12 @@ impl Insert<'_> {
                         knots.push((t, id));
                     }
                 }
-                let last = self.vertex_within(
+                let last = self.rail_end_vertex(
+                    f,
+                    j,
+                    1,
                     ends[1],
                     r.curve().point(over.max()),
-                    Some(r.face()),
                     self.end_reach(chain, f, r, over.max(), is_piece),
                 )?;
                 knots.push((over.max(), last));
@@ -13028,6 +13063,9 @@ impl Insert<'_> {
         }
         let mut knots = Vec::with_capacity(2 * meetings.at.len());
         for m in meetings.at {
+            if self.meet_at_join(all, &m) {
+                continue;
+            }
             let rail = |at: &crate::touch::RailAt| {
                 all.get(at.chain)
                     .and_then(|got| got.get(at.face))
@@ -13091,6 +13129,24 @@ impl Insert<'_> {
             };
         }
         Ok(knots)
+    }
+
+    /// Row PF4403: whether meeting `m` is a rail's end at a Join across a sharp side edge
+    /// against the other link's rail there: both end on the section's one vertex
+    /// ([`Insert::joined_foot`]), as the pin's `make_join_topology` makes them, so the two
+    /// rails meet at that vertex and split neither.
+    fn meet_at_join(&self, all: &[Vec<BlendFace>], m: &crate::touch::Meeting) -> bool {
+        let face = |at: &crate::touch::RailAt| all.get(at.chain).and_then(|got| got.get(at.face));
+        let joined_at = |f: &BlendFace, k: usize| match f.ends().get(k) {
+            Some(FaceEnd::Join { vertex, .. }) if self.joined_end(f, k).is_some() => Some(*vertex),
+            _ => None,
+        };
+        [(&m.a, &m.b), (&m.b, &m.a)].into_iter().any(|(at, other)| {
+            let (Some(k), Some(fa), Some(fb)) = (at.end, face(at), face(other)) else {
+                return false;
+            };
+            joined_at(fa, k).is_some_and(|v| (0..2).any(|j| joined_at(fb, j) == Some(v)))
+        })
     }
 
     /// Row `PF3143`: a rail that touches another edge of its support at one point inside
@@ -13426,12 +13482,75 @@ impl Insert<'_> {
         }
     }
 
+    /// The vertex rail `j` of face `f` ends on at its end `k` (at old vertex `at`, its end
+    /// point `p`): where the end is cut by another link's Join section (row PF4403,
+    /// [`Self::joined_foot`]), the vertex at that section's foot, the rail end's distance from
+    /// it recorded on it (as the face's sampled basis owes it, else certified once the
+    /// edges are in, [`cover_ends`]); else [`Self::vertex_within`] within `reach`. (Row
+    /// `PF1955` reads a turn mitre's shared side vertex here too: one function for both.)
+    fn rail_end_vertex(
+        &mut self,
+        f: &BlendFace,
+        j: usize,
+        k: usize,
+        at: VertexId,
+        p: Point3,
+        reach: Reach,
+    ) -> Result<VertexId, InsertError> {
+        let face = f.rails().get(j).map(FaceRail::face);
+        let Some(x) = self.joined_foot(f, j, k) else {
+            return self.vertex_within(at, p, face, reach);
+        };
+        let id = self.vertex_within(at, x, face, reach)?;
+        let gap = (p - x).length();
+        let basis = f.sampled();
+        if let Some(owed) = basis.and_then(|b| b.owed()) {
+            self.owe(id, gap, owed);
+        } else if let Some(b) = basis.filter(|b| b.owes().is_some()) {
+            mark_vertex(self.draft, id, gap, b);
+        } else {
+            self.joined_ends.push(id);
+        }
+        Ok(id)
+    }
+
+    /// Row PF4403: where face `f`'s end `k` is a plain Join across a sharp side edge
+    /// ([`crate::Run::joined_feet`]), the vertex rail `j` ends at: the shared section's end on
+    /// that rail's side, the pin's `make_join_topology` (each blend's rail there ends at the
+    /// section's vertex, `make_rail_edgeuse_on`).
+    fn joined_foot(&self, f: &BlendFace, j: usize, k: usize) -> Option<Point3> {
+        let (run, feet, _) = self.joined_end(f, k)?;
+        let face = f.rails().get(j).map(FaceRail::face)?;
+        let j = run.faces().iter().position(|&g| g == face)?;
+        feet.get(j).copied()
+    }
+
+    /// Row PF4403: where face `f`'s end `k` is a plain Join across a sharp side edge, its run,
+    /// the section's two vertices per rail of the run and whether the run is the first link
+    /// there, whose rib the section is ([`Insert::joined_foot`]).
+    fn joined_end(&self, f: &BlendFace, k: usize) -> Option<(&crate::Run, [Point3; 2], bool)> {
+        let FaceEnd::Join { vertex, .. } = f.ends().get(k)? else {
+            return None;
+        };
+        let run = self
+            .plan
+            .chains()
+            .iter()
+            .filter_map(crate::Planned::trace)
+            .flat_map(crate::trace::Trace::runs)
+            .find(|run| run.edge() == f.edge())?;
+        let (feet, first) = run.joined_feet(*vertex)?;
+        Some((run, feet, first))
+    }
+
     /// Whether `f` is a roll-on's piece past a seam (row `BL47b`): its seam end is at the
     /// join, not at its edge's own vertex there (the run before the seam ends at its own).
     fn is_piece(&self, f: &BlendFace) -> bool {
         let Some(ends) = self.draft.edge(f.edge()).map(scx_brep::Edge::ends) else {
             return false;
         };
+        // a face read against its edge (row PF2489) has its ends the other way (row PF4479)
+        let ends = if f.against { [ends[1], ends[0]] } else { ends };
         // row PF2075: on a closed edge a face ending at a seam is a piece of the round round
         // it, whatever vertex the seam is at
         let closed = ends[0] == ends[1];
@@ -14383,6 +14502,49 @@ impl Insert<'_> {
         let id = self.rib(vertex, rib.curve(), rib.over())?;
         self.sampled(id, rib);
         self.ribs.push((key, id));
+        Ok(id)
+    }
+
+    /// Row PF4403: the shared section rib `rib` at the Join `vertex` across a sharp side edge,
+    /// as [`Insert::shared`] makes it, but its ends the section's two vertices `feet` (the
+    /// pin's `make_join_topology`: the section edge runs between its `SM_FV_RAIL_X_EDGEUSE`
+    /// and `SM_FV_MATE` vertices), each rib end at the nearer; their gaps are recorded once
+    /// the edges are in.
+    fn joined_rib(
+        &mut self,
+        vertex: VertexId,
+        rib: &Rib,
+        feet: [Point3; 2],
+    ) -> Result<EdgeId, InsertError> {
+        let key = (vertex, None);
+        if let Some(&(_, id)) = self.ribs.iter().find(|(k, _)| *k == key) {
+            return Ok(id);
+        }
+        let (curve, over) = (rib.curve(), rib.over());
+        let [p, q] = [over.min(), over.max()].map(|t| curve.point(t));
+        let [x, y] = feet;
+        let [fp, fq] = if (p - x).length() + (q - y).length() <= (p - y).length() + (q - x).length()
+        {
+            [x, y]
+        } else {
+            [y, x]
+        };
+        let a = self.vertex_at(vertex, fp, None)?;
+        let b = self.vertex_at(vertex, fq, None)?;
+        if a == b {
+            return Err(InsertError::Rib { vertex });
+        }
+        let id = self.draft.add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: curve.clone(),
+                interval: over,
+            },
+            [a, b],
+        ))?;
+        self.draft.derive(id, Origin::Vertex(vertex))?;
+        self.sampled(id, rib);
+        self.ribs.push((key, id));
+        self.joined_ends.extend([a, b]);
         Ok(id)
     }
 
