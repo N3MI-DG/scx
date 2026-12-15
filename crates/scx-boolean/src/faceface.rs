@@ -3785,7 +3785,7 @@ impl Found {
                 // Spans proved against the walls in a crossing strip stay as traced (PF3006,
                 // ruling 12-12 option (A)); the rest is re-traced between them.
                 let walls = c.walls.clone();
-                let Some((curve, pcurves, dev)) = refit_keeping(
+                match refit_keeping(
                     &b.curve,
                     &b.pcurves,
                     b.contact(),
@@ -3794,13 +3794,43 @@ impl Found {
                     tol.mm(),
                     budget,
                     stop,
-                )?
-                else {
-                    return Err(uncertified(&b.curve));
-                };
-                b.curve = Arc::new(curve);
-                b.pcurves = pcurves;
-                Some(dev)
+                )? {
+                    Some((curve, pcurves, dev)) => {
+                        b.curve = Arc::new(curve);
+                        // Under the march's sampled arm (`decided`) the refit's pcurves are
+                        // held to the surfaces' bounded domains, as the pin holds each point
+                        // its refine places (row PF3594, [`general::within_domains`]).
+                        b.pcurves = if decided.is_some() {
+                            general::within_domains(&pcurves, surfaces)
+                        } else {
+                            pcurves
+                        };
+                        Some(dev)
+                    }
+                    // The Sample arm of the refit's decision (row PF3594): a branch that ends
+                    // at a node where the surfaces touch, whose refit finds no Hermite spans
+                    // (its end there, where the walls are tangent, does not solve onto them),
+                    // is kept as traced and recorded at what its certificate states, owing
+                    // the tangent proof. The pin keeps its marched curve there: a rod moved
+                    // `3e-6` down along the thread's start rim, seamed at the rim's top, has
+                    // both rim halves labelled crossing (`compute_curve_type`, under
+                    // `find_boundary_start_points_under`) and builds every operation from the
+                    // boundary route's curves. Its pcurves are held to the surfaces' bounded
+                    // domains as the pin holds every marched point
+                    // ([`general::within_domains`]). Taken only where the march's sampled arm
+                    // took the branch (`decided`, MarchCert's fork, PF3302); otherwise
+                    // refused as before.
+                    None if decided.is_some()
+                        && general::ends_at_touch(&b.ends, &t.nodes, surfaces) =>
+                    {
+                        b.pcurves = general::within_domains(&b.pcurves, surfaces);
+                        Some(Taken {
+                            dev: stated_dev(c),
+                            owed: Owed::TangentContact,
+                        })
+                    }
+                    None => return Err(uncertified(&b.curve)),
+                }
             } else {
                 owed.map(|owed| Taken {
                     dev: stated_dev(c),
