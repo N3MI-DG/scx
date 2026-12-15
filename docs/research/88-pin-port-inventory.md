@@ -125391,3 +125391,43 @@ values up to 1.6e-8 off, inside its stated error everywhere. So the stated error
 d/2 from the poles, where the chart rounding is real) and the value is within it; main's 1e-8 held below its own stated
 error by luck. The two tests now hold the value within its stated error, and that error under a hundredth of the
 distance to the touching balls' answer (pi R^2 d), so they still tell the hair apart from the touch. No code change.
+## PF4399 as built (12-15, area-thicken-slow-1): the offset fold test stops at a point not above 0
+
+**Cause.** PF4321 (`2e7acedb00`) has `Offset::regular_on`'s `fold` ask
+`NurbsSurface::certify_offset_regular` (the pin's `certify_regular_on`) first. On a patch the
+polynomial cannot certify, scx quartered on to `MAX_REGULARITY_PATCHES` (20 000): for a real fold
+(shell 12 of a sculpted box into its walls) and for a sculpted form whose reduced normal vanishes
+at a corner (thicken 0.1). That was 8 to 10 s per thicken call and 4 s per shell call on
+SolidCraft's sc-calls cases. The pin stops at a patch whose middle is below 0 by proving a fold
+(`proved_fold`). scx's port does not prove folds and left the stop out.
+
+**scx.** A patch that is not certified ends the test at once, `NotCertified`, when one of these
+is not above 0: `Q` at its middle, `Q` at a corner, or `X'^2` at a corner (a corner coefficient is
+the form's value there). This is the gate of the pin's fold witness, widened to a zero and to the
+corners. No piece holding such a point is certified, so the answer is the one the quartering
+reached. Every caller's enclosures decide as before. Results are unchanged: every polynomial
+call on the four cases now ends at its first patch.
+
+**Costs.** User instructions, call only, best of 3 on one core. scx is measured with sc_calls
+`--time-only` per case. The pin is measured with a probe on the same bodies (written to STEP by
+scx), op run less load run.
+
+| case | c9b77dc407 | main 42fedc9cab | branch | pin |
+|---|---|---|---|---|
+| thicken-3806004931e8 (out 0.1) | 0.59 G | 220.05 G | 0.62 G | 15.83 G (built, same volume) |
+| thicken-18261fafe24c (in 0.1) | 0.58 G | 220.05 G | 0.61 G | 18.00 G (built, same volume) |
+| shell-92dd7dc04e5f (-12, closed) | 12.76 G | 127.95 G | 12.98 G | 0.88 G (refused WallFolds) |
+| shell-3da9c6cda540 (-12, open face 2) | 6.88 G | 39.16 G | 6.88 G | 78.21 G (built; open face taken by index after STEP, order not checked) |
+
+What remains over c9b77dc407, 2 to 5 %, is the other work merged since. Wall clock on a loaded
+server for the same runs: thicken about 30 to 50 ms, shells 0.5 and 0.9 to 1.0 s.
+
+**Tests.** New `scx-nurbs-surface` `fold::regular::tests::a_point_not_above_zero_ends_the_offset_test`:
+a cylinder folded past its axis, a square collapsed to a line, and a bilinear patch with no normal
+at a corner are each `NotCertified` at their first patch. The cylinder short of its axis is still
+`Regular`. PF4321's `a_net_base_is_cleared_by_the_pins_polynomial_first` passes. No test removed.
+
+- retries: none. slow-downs: none.
+- sampled: none (certified in every mode).
+- solidcore bugs: none. pin-shape: none.
+- Ledger: `certify_regular_on` note.
