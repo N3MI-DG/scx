@@ -9355,7 +9355,7 @@ impl<'a> Tracer<'a> {
             } else {
                 let (out, at) = track.out_to(t, at);
                 return self
-                    .bracket(j, a, b, track.inside, out, at, budget)
+                    .bracket(j, a, b, track.inside, out, at, budget, stop)
                     .map(Some);
             }
         }
