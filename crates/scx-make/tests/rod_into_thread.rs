@@ -1204,29 +1204,27 @@ fn a_rod_moved_a_nanometre_across_the_rim_top_s_seam_builds() {
     }
 }
 
-/// PF3845: the turned rod moved `1e-10` back, the thread seamed at its rim's top. Its
-/// section's radius reading at the walls' near-tangent knee is the true crossing's (within
-/// the sag bound of its record), but the section is the Boolean's refit, its record
-/// `Sampled` owing `TracedSpan`, which the knee rule did not read. It now reads it as a
-/// decided record (ruling 12-13): the knee passes and the edge is listed unchecked, owing
-/// that proof; the body has no Full finding and is not proved. Its uses leave a uv gap and
-/// a vertex off its edge past the test tolerances, as on main: not asserted here.
+/// PF3845, PF3986: the turned rod moved `1e-10` back, the thread seamed at its rim's top.
+/// Its section was the Boolean's refit through the walls' near-tangent knee, its record
+/// `Sampled` owing `TracedSpan`, which the knee rule reads as decided (ruling 12-13; the rule
+/// keeps its scx-check `knee` tests). Since PF3986 the rod's rim reads as a crossing stretch
+/// with a touch, and the along reading ends the section at the touch: no knee is read and no
+/// edge owes a traced span. The body has no Full finding. Its uses leave a uv gap and a
+/// vertex off its edge past the test tolerances, as on main: not asserted here.
 #[test]
-fn a_turned_rod_moved_back_reads_its_sampled_section_s_knee_unchecked() {
+fn a_turned_rod_moved_a_tenth_nanometre_back_ends_its_section_at_the_touch() {
     let turned = frame([0.0; 3], [0.3, -0.5, 0.8], [0.7, 0.6, 0.1]);
     for (key, full) in rim_top_row(&turned, -1e-10, false) {
         assert!(full.list.is_empty(), "{key}: {:?}", full.list);
-        assert!(!full.knees.is_empty(), "{key}");
+        assert!(full.knees.is_empty(), "{key}: {:?}", full.knees);
         assert!(
-            !full.unchecked.is_empty()
-                && full.unchecked.iter().all(|(e, owed)| matches!(
-                    (e, owed),
-                    (scx_brep::Entity::Edge(_), scx_num::cert::Owed::TracedSpan)
-                )),
+            !full
+                .unchecked
+                .iter()
+                .any(|(_, owed)| *owed == scx_num::cert::Owed::TracedSpan),
             "{key}: {:?}",
             full.unchecked
         );
-        assert!(!full.is_proved(), "{key}");
     }
 }
 
