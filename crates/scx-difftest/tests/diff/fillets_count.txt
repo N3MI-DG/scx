@@ -146,14 +146,14 @@
 2903-original-rim-chamfer#0 built truth pin=built -
 2903-original-rim-round#0 built truth pin=built -
 2907-chamfer-two-end-outlines-rounded-top#3 built truth pin=built -
-31207-fillet-closed-tangent-chain-pinching-at-a-revolve-boss#2 unsupported - pin=input trace_rail (along the edge: the rails over t in [6.362493267010802, 6.362493386220091]: a NURBS support's knot line is crossed)
-31367-fillet-closed-tangent-chain-pinching-at-a-three-edge-vertex#2 unsupported - pin=input BL16: blend_overflow
-31466-fillet-round-r0-25-traced-from-where-a-torus-and-a-cone-touch#2 built MISSED pin=input owed=TraceContraction
-31466-fillet-round-r1-traced-from-where-a-torus-and-a-cone-touch#2 built MISSED pin=input owed=TraceContraction
-31466-fillet-round-r2-traced-from-where-a-torus-and-a-cone-touch#2 built MISSED pin=input owed=TraceContraction
-31466-fillet-round-r3-traced-from-where-a-torus-and-a-cone-touch#2 built MISSED pin=input owed=TraceContraction
-31466-fillet-round-traced-from-where-a-torus-and-a-cone-touch#2 built MISSED pin=input owed=TraceContraction
-31466-fillet-small-round-traced-from-where-a-torus-and-a-cone-touch#2 built MISSED pin=input owed=TraceContraction
+31207-fillet-closed-tangent-chain-pinching-at-a-revolve-boss#2 unsupported - pin=built trace_rail (along the edge: the rails over t in [6.362493267010802, 6.362493386220091]: a NURBS support's knot line is crossed)
+31367-fillet-closed-tangent-chain-pinching-at-a-three-edge-vertex#2 unsupported - pin=built BL16: blend_overflow
+31466-fillet-round-r0-25-traced-from-where-a-torus-and-a-cone-touch#2 built sampled pin=built owed=TraceContraction
+31466-fillet-round-r1-traced-from-where-a-torus-and-a-cone-touch#2 built sampled pin=built owed=TraceContraction
+31466-fillet-round-r2-traced-from-where-a-torus-and-a-cone-touch#2 built sampled pin=built owed=TraceContraction
+31466-fillet-round-r3-traced-from-where-a-torus-and-a-cone-touch#2 built sampled pin=built owed=TraceContraction
+31466-fillet-round-traced-from-where-a-torus-and-a-cone-touch#2 built sampled pin=built owed=TraceContraction
+31466-fillet-small-round-traced-from-where-a-torus-and-a-cone-touch#2 built sampled pin=built owed=TraceContraction
 318-fillet-plate-top-outline-as-tall-as-wall#3 built truth pin=built -
 324-fillet-over-hole-cut-by-overlong-cylinder#3 built truth pin=built -
 324-fillet-over-hole-overlap#3 built truth pin=built -
@@ -161,7 +161,7 @@
 334-fillet-top-outline-after-concave-rounds#3 built truth pin=built -
 3369-fillet-edge-ends-on-tangent-seam#3 built truth pin=built -
 3655-chamfer-edge-order-box#3 built truth pin=built -
-3662-round-mirror-set-r0-5#2 setback - pin=input Crowded
+3662-round-mirror-set-r0-5#2 setback - pin=built Crowded
 3753-circular-pattern-of-hole-and-its-rim-chamfer#3 built truth pin=built -
 3779-chamfer-all-spline-spans#3 built - pin=built -
 3779-fillet-all-spline-spans#3 built sampled pin=built owed=MitreNet

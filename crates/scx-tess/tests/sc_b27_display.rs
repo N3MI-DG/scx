@@ -23,13 +23,17 @@ use std::collections::BTreeMap;
 
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
-use scx_tess::{DISPLAY_ANGLE, Mesh, MeshTolerance, extent, face_index, spec_for, tessellate};
+use scx_tess::{
+    DISPLAY_ANGLE, MAX_ANGLE_BOUNDARY, Mesh, MeshTolerance, PlanStats, display_plan, extent,
+    face_index, spec_for, tessellate,
+};
 use scx_testkit::bodies::made::{Span, block, cylinder, extrude};
 
 fn mm(v: f64) -> Length {
@@ -53,6 +57,20 @@ fn mesh(b: &Brep, t: MeshTolerance) -> Mesh {
 
 fn round(b: &Brep) -> Mesh {
     mesh(b, MeshTolerance::display(display_tol(b)))
+}
+
+/// The display plan's Sample arm at the display tolerance, and its stats.
+fn sampled(b: &Brep) -> (Mesh, PlanStats) {
+    let spec = spec_for(&MeshTolerance::display(display_tol(b)), b).unwrap();
+    let (plan, stats) = display_plan(
+        b,
+        &spec,
+        Proofs::Sample,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    (plan.mesh().clone(), stats)
 }
 
 fn coarse(b: &Brep) -> Mesh {
@@ -351,19 +369,17 @@ fn an_arc_the_chord_tolerance_already_divides_finely_is_left_alone() {
 /// plate. At the full angle the top and bottom faces would each be bounded by more than
 /// 20 000 segments; the pin samples a face bounded by more than its `MAX_ANGLE_BOUNDARY`
 /// (4096, solidcore-tess mesher/size.rs) segments again at twice the angle, every rim the
-/// same share.
+/// same share. scx does so in the display plan's Sample arm, which names the faces relaxed;
+/// under Prove the angle stays a bound on every face.
 #[test]
-#[ignore = "PF3222: scx-tess has no crowded-face angle budget (pin MAX_ANGLE_BOUNDARY)"]
 fn a_face_crowded_with_holes_gets_a_coarser_angle_and_bounded_work() {
-    // The pin's MAX_ANGLE_BOUNDARY (solidcore-tess mesher/size.rs).
-    const MAX_ANGLE_BOUNDARY: usize = 4096;
     let centres: Vec<Point2> = (0..50)
         .flat_map(|i| {
             (0..20).map(move |j| q(30.0 + 60.0 * f64::from(i), 25.0 + 50.0 * f64::from(j)))
         })
         .collect();
     let b = plate_with_holes(&centres, 2.0);
-    let (coarse, round) = (coarse(&b), round(&b));
+    let (coarse, (round, stats)) = (coarse(&b), sampled(&b));
     for z in [0.0, 2.0] {
         assert!(
             boundary(&coarse, z) < 6 * centres.len(),
@@ -392,9 +408,20 @@ fn a_face_crowded_with_holes_gets_a_coarser_angle_and_bounded_work() {
     );
     assert!(round.triangles.len() < 4 * coarse.triangles.len());
     assert_eq!(open_sides(&round), 0);
-    // A plate with few holes keeps the full angle.
+    // Named: the plate's two crowded faces and the 1000 walls their rims run round.
+    assert_eq!(
+        stats.relaxed_faces.len(),
+        2 + centres.len(),
+        "{}",
+        stats.relaxed_faces.len()
+    );
+    // A plate with few holes keeps the full angle, and names nothing.
     let few = plate_with_holes(&centres[..40], 2.0);
-    assert!(rim(&self::round(&few), centres[0], 2.0, 2.0).0 >= 18);
+    let (m, stats) = sampled(&few);
+    assert!(rim(&m, centres[0], 2.0, 2.0).0 >= 18);
+    assert!(stats.relaxed_faces.is_empty());
+    // Under Prove the crowded plate keeps the angle too.
+    assert!(rim(&self::round(&b), centres[0], 2.0, 2.0).0 >= 18);
 }
 
 /// The 1000-hole plate's kernel half that holds today: the display mesh is closed and every

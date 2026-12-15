@@ -76,14 +76,17 @@
 //! axis, toward the plane, have air just below them; the lowest such point past the zone is
 //! where the lump comes back, read exactly (a plane leans one way; a cylinder square to the
 //! axis and a sphere part their leaning points at their axis's or centre's height). The
-//! run-on ends there at most, so what comes back, and all of the lump above that height, is
-//! kept. Only at or above the entry's own rise, though: the height the material the origin
-//! sits in (or the face it sits on) stands before it first leans toward the plane. A cap
-//! below that would leave the entry's rise standing over the hole's mouth (a lip just over a
-//! tilted hole's face, a ball's lower rim round a datum inside it), so there the lump is
-//! drilled whole, as before. A lump that only closes round the origin (below) is drilled
-//! whole too. A face of another kind that leans both ways is not read (the lump is drilled
-//! whole through it, as before).
+//! lump is then drilled only up to the entry's own rise R, the height the material the origin
+//! sits in (or the face it sits on) stands before it first leans toward the plane: the run-on
+//! ends at R, so what comes back, and all of the lump above R (a wall joining it to the
+//! entry beside the hole), is kept (PF3736; SolidCraft's `hole_run_on_clearing` keeps the
+//! entry lump's piece above its rise, cut out of its tools). Only where the lump comes back
+//! at or above R, though. Below it (a lip just over a tilted hole's face, a ball's lower rim
+//! round a datum inside it) the lump is drilled whole, as before (PF3181 review, item 1). A
+//! lump that only closes round the origin (below) is drilled whole too. A face of another
+//! kind that leans both ways is not read (the lump is drilled whole through it, as before).
+//! Another entry lump standing above the rise still refuses ([`CutCause::RunOnBlocked`]):
+//! no plane across the axis parts the two.
 //!
 //! **Entering** (PF3182). A datum on the body enters it only where the axis goes into the
 //! material there, read by the normals out of the material of the faces at the origin: on a
@@ -541,10 +544,11 @@ fn run_on(
     }
     // The entry's own rise R, read once when a re-entry asks for it: `None` until then.
     let mut own: Option<f64> = None;
-    // The entry's top, the lowest re-entry (PF3181) and the kept lumps: an entry lump that
-    // comes back after air at or above its own rise is drilled only up to where it first
-    // does. `held` are the entry lumps that hold the origin (in or on them); a lump that closes
-    // round it, or a start face's rise past air (PF3801), keeps main's reading (drilled whole).
+    // The entry's top, the run-on's cap where an entry lump comes back after air (PF3181)
+    // and the kept lumps: an entry lump that comes back at or above its own rise is drilled
+    // only up to that rise, all of it above kept (PF3736). `held` are the entry lumps that
+    // hold the origin (in or on them); a lump that closes round it, or a start face's rise
+    // past air (PF3801), keeps main's reading (drilled whole).
     let mut parted = |entry: &BTreeSet<RegionId>, held: &BTreeSet<RegionId>, cx: &mut Cx<'_>| {
         let (mut top, mut back_at, mut kept) = (0.0_f64, f64::INFINITY, Vec::new());
         for &(lump, span) in &spans {
@@ -557,10 +561,10 @@ fn run_on(
                         Some(r) => r,
                         None => *own.insert(own_rise(body, &met, at, class, &heights, zone, cx)?),
                     };
-                    // Below the entry's own rise the cap would leave the mouth covered:
-                    // keep main's reading there (PF3181 review, item 1).
+                    // Below the entry's own rise keeping the lump above it would leave the
+                    // mouth covered: keep main's reading there (PF3181 review, item 1).
                     if u + zone >= rise {
-                        again = Some(u);
+                        again = Some(rise);
                     }
                 }
                 if let Some(u) = again {
@@ -591,7 +595,8 @@ fn run_on(
             kept: None,
         });
     }
-    // A re-entry below another entry lump's top: no plane parts them.
+    // Another entry lump standing above the rise where one comes back: no plane parts them.
+    // (SolidCraft cuts the part above the rise out of its tools there; PF3736 follow-up.)
     if back_at < top {
         return Err(fail(f, Stage::Make, CutCause::RunOnBlocked));
     }

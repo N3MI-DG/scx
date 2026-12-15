@@ -426,8 +426,8 @@ fn sampled_foot(
     d.settle_with(|_| {})
 }
 
-/// Row PF3627: the pin's global point solve in scx's form (`sampled_invert`, seeds from the
-/// patch tree and Newton) finds the certified foot of a point near a bumpy surface of 16384
+/// Row PF3627: the pin's global point solve in scx's form (`sampled_invert`, the pin's
+/// guesses on the control net, row PF3677, and Newton) finds the certified foot of a point near a bumpy surface of 16384
 /// patches, in a few thousand units (a handful of patches, as the certified search), and
 /// its foot is placed against the domain as `invert` places it.
 #[test]
@@ -466,9 +466,9 @@ fn a_sampled_foot_near_the_surface_is_the_certified_one() {
     }
 }
 
-/// Row PF3627: the sampled foot takes further starts from the nearest leaves the walk
-/// reaches, so a query above two ridges, whose first seed may lie on the lower one, still
-/// finds the higher ridge's foot; and a foot within `tol` of the query takes none.
+/// Rows PF3627, PF3677: the sampled foot takes further starts from the control net's local
+/// minima, nearest first, so a query above two ridges, started on the lower one, still finds
+/// the higher ridge's foot; and a foot within `tol` of the query takes none.
 #[test]
 fn a_sampled_foot_takes_further_starts_only_off_the_surface() {
     let m = 16;
@@ -511,4 +511,40 @@ fn a_sampled_foot_takes_further_starts_only_off_the_surface() {
         .unwrap()
         .foot();
     assert!(foot.distance < 1e-9, "{}", foot.distance);
+}
+
+/// Row PF3677 (foot-review-1 N1): points on random surfaces of every degree, knot and
+/// weight kind (105 surfaces, 40 points each), and the sampled foot in the pin's start order
+/// (the net's nearest triangle, the grid where the net may lie far from its surface, the
+/// retry and the net's local minima). Off the surface by more than `tol` for 279 of the 4200,
+/// where the pin's global point solve on the same surfaces and points is off for 290 (264
+/// of them the same points) and scx's earlier start order (the first leaf's best corner and
+/// the leaves after it) for 2532.
+#[test]
+fn a_sampled_foot_of_a_point_on_a_random_surface_misses_no_more_than_the_pins() {
+    let stop = Stop::new();
+    let tol = 1e-5;
+    let mut surfaces = randoms(0xf00d);
+    surfaces.extend(randoms(0xbeef));
+    let mut rng = Rng::new(0x3677);
+    let (mut total, mut off) = (0, 0);
+    for n in &surfaces {
+        let d = n.domain();
+        for _ in 0..40 {
+            let (u, v) = (
+                d.x_interval().min() + d.x_interval().length() * rng.next_f64(),
+                d.y_interval().min() + d.y_interval().length() * rng.next_f64(),
+            );
+            let s = n.point([u, v], ABOVE).unwrap();
+            let p = Point3::new(s[0], s[1], s[2]);
+            let mut budget = Budget::unlimited();
+            let found = sampled_foot(n, p, None, tol, &mut budget, &stop).unwrap();
+            total += 1;
+            if found.foot().distance > tol {
+                off += 1;
+            }
+        }
+    }
+    assert_eq!(total, 4200);
+    assert!(off <= 290, "{off} of {total} off the surface");
 }

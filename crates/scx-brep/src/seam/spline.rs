@@ -89,6 +89,18 @@ pub(super) struct Closed {
     period: f64,
 }
 
+impl Closed {
+    /// The net read.
+    pub(super) fn net(&self) -> Arc<NurbsSurface<3>> {
+        Arc::clone(&self.net)
+    }
+
+    /// One period of `u` from the domain's start.
+    pub(super) fn period_range(&self) -> Option<Extent1d> {
+        Extent1d::new(self.start, self.start + self.period)
+    }
+}
+
 /// The closed B-spline under `surface`: a net with a period in `u` and none in `v`, or the
 /// linear extrusion of a closed B-spline generator (the pin's `spline_seam_at`, its extrusion
 /// arm), read by its exact net.

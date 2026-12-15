@@ -833,34 +833,37 @@ fn a_tube_on_the_datum_that_stops_short_of_the_first_wall_is_kept() {
     }
 }
 
-/// PF3181: a Ø10 hole 2 deep from a datum inside the lower plate (z = 3) at (8, 20), its
+/// PF3181/PF3736: a Ø10 hole from a datum inside the lower plate (z = 3) at (8, 20), its
 /// run-on column over the wall (x < 5) that joins the plates. The column's material is one
 /// lump holding the origin, but along the axis it comes back after air at the upper plate's
-/// floor (z = 14): the run-on ends there. It takes the lower plate's `pi 25 5` and the wall's
-/// segment in the column up to z = 14 (`8 (25 acos 0.6 - 12)`), and leaves the upper plate
-/// whole (main drilled the upper plate's disc too). The gouge of the wall's strip inside the
-/// column (x 3..5, z 6..14) is an interim, not the meaning: SolidCraft keeps everything
-/// above the entry's rise, and a wall beside a hole should be left alone (tool minus kept
-/// material, PF3736 in the PF3183 class).
+/// floor (z = 14). The entry's own rise is the lower plate's top face (z = 6): the lump is
+/// drilled up to there, and its part above (the wall's strip inside the column, x 3..5,
+/// z 6..14, and the upper plate) is kept: the run-on ends there, as SolidCraft keeps
+/// everything above the entry's rise. 2 deep it takes the lower plate's `pi 25 5`; through,
+/// `pi 25 6`. (Main drilled the upper plate's disc too; PF3181 left the wall's strip gouged
+/// up to z = 14, `8 (25 acos 0.6 - 12)` more.)
 #[test]
-fn an_entry_that_comes_back_after_air_is_drilled_up_to_where_it_does() {
+fn an_entry_that_comes_back_after_air_keeps_what_stands_above_its_rise() {
     let part = slotted_part();
-    let h = Hole {
-        at: down(8.0, 20.0, 3.0),
-        shape: Shape::Simple { diameter: 10.0 },
-        depth: Depth::Blind(2.0),
-    };
-    let b = drilled(&part, &h);
-    sound("re-entry", &b);
-    let segment = 25.0 * scx_num::fmath::acos(0.6) - 3.0 * 4.0;
-    near(
-        vol(&part) - vol(&b),
-        PI * 25.0 * 5.0 + 8.0 * segment,
-        "removed",
-    );
-    assert!(!solid_at(&b, [8.0, 20.0, 2.0]) && solid_at(&b, [8.0, 20.0, 0.5]));
-    assert!(!solid_at(&b, [4.0, 20.0, 10.0]) && solid_at(&b, [2.0, 20.0, 10.0]));
-    assert!(solid_at(&b, [8.0, 20.0, 15.0]), "the upper plate is whole");
+    for (depth, removed) in [
+        (Depth::Blind(2.0), PI * 25.0 * 5.0),
+        (Depth::Through, PI * 25.0 * 6.0),
+    ] {
+        let h = Hole {
+            at: down(8.0, 20.0, 3.0),
+            shape: Shape::Simple { diameter: 10.0 },
+            depth,
+        };
+        let b = drilled(&part, &h);
+        sound("re-entry", &b);
+        near(vol(&part) - vol(&b), removed, "removed");
+        assert!(!solid_at(&b, [8.0, 20.0, 2.0]) && !solid_at(&b, [4.0, 20.0, 5.5]));
+        assert!(
+            solid_at(&b, [4.0, 20.0, 6.5]) && solid_at(&b, [4.0, 20.0, 10.0]),
+            "the wall beside the hole stays"
+        );
+        assert!(solid_at(&b, [8.0, 20.0, 15.0]), "the upper plate is whole");
+    }
 }
 
 /// A tube about the z axis, radii 4 and 15, from z = 0 to 40, its seams on the side of

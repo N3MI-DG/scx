@@ -2220,7 +2220,10 @@ fn assert_full_but_pf3541(b: &Brep, what: &str) {
 /// crossing (PF3541, as [`assert_full_but_pf3541`]): a lone bend's sides past its axis from a quarter
 /// turn on in a turned or far frame, which main refused (`CornerJoin`) and PF3544 builds.
 /// The order of the two walls about their shared meridian near the pole is the radial
-/// pass's to certify (a residual reported with PF3544).
+/// pass's to certify (a residual reported with PF3544). Also the walls' pairs by the axis
+/// the check's certified crossing test leaves `Unresolved` (`SsiRefused`): the far frame's
+/// half turn R100 r5 past by 1.2e-5 and 2e-5, which main refused and the general
+/// intersector's search of undecided pairs (`Owed::InteriorStart`) builds at the truth.
 fn assert_full_but_radial_exhausted(b: &Brep, what: &str) {
     let found =
         scx_check::check(b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
@@ -2229,6 +2232,10 @@ fn assert_full_but_radial_exhausted(b: &Brep, what: &str) {
         match u {
             scx_check::Undecided::RadialOrder {
                 why: scx_check::Why::Exhausted,
+                ..
+            }
+            | scx_check::Undecided::SsiRefused {
+                cause: scx_ssi::SsiError::Unresolved { .. },
                 ..
             } => {}
             // a half turn's spindle meridians, as [`assert_full_but_pf3541`]
@@ -3217,6 +3224,115 @@ fn a_dart_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed_in_any_frame() 
                     }
                 }
             }
+        }
+    }
+}
+
+/// PF3861: a triangle and a kite whose apex is short of a lone bend's axis by the zone to
+/// 1.01 zones, turned 1 rad: the apex's inner edge, an arc of radius `e` over the turn, is
+/// `2 e sin(1 / 2)` (0.96 e) across, under the zone, and each line ending there moves by a
+/// sliver `e sin(phi)` thick (0.45 e and 0.71 e), under it too, so the apex turns on the
+/// axis (`Removal::Collapsed`, warned: 12-12, thinner than the resolution is gone), the
+/// body within the record's bound of the truth. A circle as near keeps its exact ring
+/// torus (no vertex there). Main refused all of these `ShortPiece` on 12-06; PF3464's band
+/// (`lone_short`) builds them. The pin builds the three shapes here (its own check refuses
+/// the triangle at 1.01 and 1.005 zones and the circle at 1.01 and 1.005), the kite
+/// exactly. Plain and far frames (the far frame reads the circle at the zone exactly as
+/// within the band by rounding, so that one case is left out there).
+#[test]
+fn a_triangle_or_kite_apex_the_zone_short_of_a_one_radian_lone_bend_is_collapsed() {
+    let (rho, theta, zone) = (2.0, 1.0, 1e-5);
+    for (f, frame) in plain_and_far().iter().enumerate() {
+        for k in [1.0, 1.001, 1.005, 1.01] {
+            let a = rho - k * zone;
+            let tri = [[a - 6.0, -3.0], [a, 0.0], [a - 6.0, 3.0]];
+            let kite = [[a - 6.0, 0.0], [a - 3.0, -3.0], [a, 0.0], [a - 3.0, 3.0]];
+            for (name, p) in [("triangle", &tri[..]), ("kite", &kite[..])] {
+                let what = format!("frame {f}, {name} {k} zones short");
+                let m = lone_in(frame, &[polygon(p)], rho, theta)
+                    .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                let how = scx_brep::op::Removal::Collapsed;
+                assert_recorded(&m.body, &m.faces, pappus(p, rho, theta), how, &what);
+            }
+            // the far frame reads a circle at the zone exactly as within the band by
+            // rounding (the knife-edge): its wall is then the horn torus, recorded and warned
+            if f > 0 && k == 1.0 {
+                continue;
+            }
+            let what = format!("frame {f}, circle {k} zones short");
+            let c = a - 3.0;
+            let m = lone_in(frame, &[vec![circle([c, 0.0], 3.0, true)]], rho, theta)
+                .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            assert_full(&m.body, &what);
+            let bad = violations(&m.body.edit(), Tolerance::default());
+            assert!(bad.is_empty(), "{what}: {bad:?}");
+            assert!(
+                m.body.removed().is_empty() && m.faces.warnings.is_empty(),
+                "{what}"
+            );
+            let truth = theta * 9.0 * PI * (rho - c);
+            let mass = measure_to(&m.body, 1e-13).unwrap();
+            let off = (mass.volume - truth).abs();
+            assert!(
+                off <= mass.error.volume + 1e-12 * truth,
+                "{what}: off {off:e}"
+            );
+        }
+    }
+}
+
+/// PF3860 (tier X, beyond the pin): the kite the zone to 1.05 zones short of a lone bend's
+/// axis, turned 2.2 rad to 2.7 rad, outside the band, so swept exactly (PF3373: its apex's
+/// cone walls are the revolutions of their lines). It builds with no Full finding, testkit
+/// clean, nothing removed, the volume Pappus's; Full leaves at most the two caps' edges at
+/// the apex undecided (`LoopsCross`, `Why::Precision`). The pin's own check refuses every
+/// one of these (`Bad Gap: Edge/Vertex`), so deciding them is beyond the pin; this guards
+/// the build (main refused them `DogLeg` before PF3373).
+#[test]
+fn a_kite_the_zone_short_of_a_lone_bends_axis_past_a_quarter_turn_builds() {
+    let (rho, zone) = (2.0, 1e-5);
+    for theta in [2.2, 3.0 * FRAC_PI_4, 2.5, 2.7] {
+        for k in [1.0, 1.01, 1.02, 1.05] {
+            let a = rho - k * zone;
+            let kite = [[a - 6.0, 0.0], [a - 3.0, -3.0], [a, 0.0], [a - 3.0, 3.0]];
+            let what = format!("kite, turn {theta}, {k} zones short");
+            let m = lone_in(&plain(), &[polygon(&kite)], rho, theta)
+                .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            let found = scx_check::check(
+                &m.body,
+                &mut PlainCx::new().cx(&doc()),
+                scx_check::Scope::Full,
+            )
+            .unwrap();
+            assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+            assert!(found.undecided.len() <= 2, "{what}: {:?}", found.undecided);
+            for u in &found.undecided {
+                assert!(
+                    matches!(
+                        u,
+                        scx_check::Undecided::LoopsCross {
+                            why: scx_check::Why::Precision,
+                            ..
+                        }
+                    ),
+                    "{what}: {u:?}"
+                );
+            }
+            assert!(
+                violations(&m.body.edit(), Tolerance::default()).is_empty(),
+                "{what}"
+            );
+            assert!(
+                m.body.removed().is_empty() && m.faces.warnings.is_empty(),
+                "{what}"
+            );
+            let truth = pappus(&kite, rho, theta);
+            let mass = measure_to(&m.body, 1e-13).unwrap();
+            let off = (mass.volume - truth).abs();
+            assert!(
+                off <= mass.error.volume + 1e-12 * truth,
+                "{what}: off {off:e}"
+            );
         }
     }
 }
@@ -4696,6 +4812,33 @@ fn a_circle_past_a_lone_bends_axis_sweeps_its_lens_once_in_any_frame() {
     }
 }
 
+/// PF4230 (plain frame): a circle past a lone bend's axis by `5e-5` to `3e-4`, a quarter and
+/// three quarters round. The sides' union left pairs of pieces of the two procedural walls
+/// undecided on the axis (`CornerJoin(SsiPair { Procedural, Procedural, Unresolved })`). The
+/// pin searches such pairs from their middles (`find_interior_curves_from_node_pairs`) and
+/// finds no curve there; so does the general intersector's sampled arm now
+/// (`Owed::InteriorStart`): the body builds at the swept volume (the lens counted as in
+/// [`a_circle_past_a_lone_bends_axis_by_the_zone_sweeps_its_lens_once`]), with no finding. The
+/// Full check's own crossing test is certified and leaves the walls' pair undecided on the
+/// axis from `1e-4` on. The turned and far frames still refuse (`Nurbs { EdgeSurface }`).
+#[test]
+fn a_circle_past_a_lone_bends_axis_sweeps_a_quarter_and_three_quarters_round() {
+    for e in [5e-5, 1e-4, 3e-4] {
+        for angle in [FRAC_PI_2, 1.5 * PI] {
+            let what = format!("bend {angle}, past by {e:e}");
+            let b = touching_circle(e, angle).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            let found =
+                scx_check::check(&b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full)
+                    .unwrap();
+            assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+            assert!(found.undecided.len() <= 1, "{what}: {:?}", found.undecided);
+            let v = measure_to(&b, 1e-13).unwrap().volume;
+            let want = touching_circle_truth(e, angle) + 2.0 * angle * lens_moment(e);
+            assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} vs {want}");
+        }
+    }
+}
+
 /// PF3346: [`touching_circle`] in the world `frame` (the bend's plane its xz, the axis along
 /// its y through `(2, 0, 0)`).
 fn touching_circle_in(frame: &Frame, e: f64, angle: f64) -> Result<Brep, MakeError> {
@@ -5871,6 +6014,120 @@ fn a_whole_turn_keeps_the_pins_band_both_sides() {
                     mass.volume
                 );
             }
+        }
+    }
+}
+
+/// PF3850: the square past the bends' axes of a closed path with no corner, by more than the
+/// pin's band (radius 2: 1.41e-5): the rounded square of [`rounded_square`] (from a side's
+/// start and from halfway round a bend, its first and last pieces that bend's halves) and a
+/// whole turn, the square 6 high placed even or 2 / 4 about the path, so its sides each way
+/// across the path differ (6 - e inside, e outside). SolidCraft's `swept_run` sweeps every such
+/// bend by sides, whatever the section, and builds each one exactly; the sides and stretches
+/// are the swept point set round a path with no corner, so scx does too: Full and testkit
+/// clean, nothing recorded, the truth `h (24 l + pi (6 - e)^2 - 4 e^2)` (rounded square) and
+/// `pi (6 - e)^2 h` (whole turn, the far side's tube inside the near side's disc), as the pin
+/// gives them. Before, a section not mirrored about the path, a path started on a bend and
+/// a whole turn were each left to the walls, which refused them (`TightArc`).
+#[test]
+fn a_closed_path_past_its_bends_axes_beyond_the_pins_band_sweeps_by_sides() {
+    let rho = 2.0;
+    let whole = [Piece::Arc {
+        centre: p3(rho, 0.0, 0.0),
+        axis: unit(0.0, 1.0, 0.0),
+        start: Point3::ORIGIN,
+        angle: TAU,
+    }];
+    for e in [5e-5, 1e-4] {
+        let r1 = 6.0 - e;
+        for (y0, y1) in [(-3.0, 3.0), (-2.0, 4.0)] {
+            let h = y1 - y0;
+            let paths = [
+                (
+                    "side",
+                    rounded_square(rho, false),
+                    h * (480.0 + PI * r1 * r1 - 4.0 * e * e),
+                ),
+                (
+                    "mid",
+                    rounded_square(rho, true),
+                    h * (480.0 + PI * r1 * r1 - 4.0 * e * e),
+                ),
+                ("whole", whole.to_vec(), PI * r1 * r1 * h),
+            ];
+            for (name, pieces, truth) in paths {
+                let what = format!("{name}, e = {e:e}, y {y0}..{y1}");
+                let m = swept_square(&pieces, rho, e, (y0, y1))
+                    .unwrap_or_else(|err| panic!("{what}: {err:?}"));
+                let b = m.body;
+                assert_full(&b, &what);
+                let bad = violations(&b.edit(), Tolerance::default());
+                assert!(bad.is_empty(), "{what}: {bad:?}");
+                assert!(b.removed().is_empty(), "{what}: {:?}", b.removed());
+                let mass = measure_to(&b, 1e-13).unwrap();
+                let off = (mass.volume - truth).abs();
+                assert!(
+                    off <= mass.error.volume,
+                    "{what}: volume {} vs {truth} (off {off:e})",
+                    mass.volume
+                );
+            }
+        }
+    }
+}
+
+/// PF3850: the square reaching `e` past the axis of a bend between two stretches turning near
+/// a half turn (2.7 to 3.1 rad), radius 1000 (the pin's band 1.41e-4), `e` from 2e-5 to
+/// 1.3e-4: within the pin's band. Past about 2.64 rad the walls' meeting runs further per
+/// unit reach (`e tan(theta / 2)`) than `turns`' spread test lets a vertex turn in place
+/// (`4 e sin(theta / 2) + zone`), so the band past the axis is the reach where that test stops
+/// passing, never under the zone, and beyond it the bend sweeps by sides, as SolidCraft's
+/// `swept_run` sweeps every bend its profile reaches past. Full and testkit clean, within the
+/// records' bound of the truth (a fin under the resolution gone where its far side is thin),
+/// each one the pin builds within 2.3e-10 of the same volume. Before, the vertex turned in
+/// place and `turns` refused it (`TightArc`).
+#[test]
+fn a_bend_near_a_half_turn_past_the_spread_test_sweeps_by_sides() {
+    let cases: &[(f64, &[f64])] = &[
+        (2.7, &[3e-5, 5e-5, 7e-5, 1e-4, 1.3e-4]),
+        (2.9, &[3e-5, 5e-5, 7e-5, 1e-4, 1.3e-4]),
+        (3.1, &[5e-5, 1e-4]),
+    ];
+    for &(theta, es) in cases {
+        for &e in es {
+            let what = format!("theta {theta}, e = {e:e}");
+            let (made, truth) = walled_square(e, 1000.0, theta);
+            let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+            let b = m.body;
+            assert_full(&b, &what);
+            let bad = violations(&b.edit(), Tolerance::default());
+            assert!(bad.is_empty(), "{what}: {bad:?}");
+            // every record warned of its kind (the union's closed fin is warned on each face
+            // it leaves, three for its one record, as main warns it at radius 2: PF4278)
+            let mut said: Vec<_> = m
+                .faces
+                .warnings
+                .iter()
+                .filter_map(|w| match w.kind {
+                    WarningKind::FeatureRemoved { how } => Some(how),
+                    _ => None,
+                })
+                .collect();
+            let mut kept: Vec<_> = b.removed().iter().map(|r| r.how).collect();
+            for v in [&mut said, &mut kept] {
+                v.sort_unstable();
+                v.dedup();
+            }
+            assert_eq!(said, kept, "{what}: {:?}", m.faces.warnings);
+            let bound: f64 = b.removed().iter().map(|r| r.bound).sum();
+            let mass = measure_to(&b, 1e-13).unwrap();
+            let off = (mass.volume - truth).abs();
+            // the radius-1000 placement's rounding (2.3e-10 here, the pin's alike)
+            assert!(
+                off <= bound + mass.error.volume + 1e-12 * truth,
+                "{what}: volume {} vs {truth} (off {off:e}, bound {bound:e})",
+                mass.volume
+            );
         }
     }
 }

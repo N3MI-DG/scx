@@ -1248,6 +1248,7 @@ fn trace_links(
             .copied()
             .unwrap_or([None; 2])
     };
+    let crossings = Crossings::default();
     let whole = ChainSamples {
         body,
         chain,
@@ -1300,6 +1301,7 @@ fn trace_links(
         route: None,
         crossed: [false; 2],
         whole: Some(&whole),
+        crossings: Some(&crossings),
         stop,
     };
     // per link, its end on the section of the link before across a sharp side edge by the
@@ -2252,6 +2254,10 @@ struct LinkAsk<'a, 'b> {
     /// Row PF3742: whether the link's chain may be traced sampled, asked once for the whole
     /// chain ([`ChainSamples`]); `None` (a first station's read) keeps the certified march.
     whole: Option<&'a ChainSamples<'a>>,
+    /// Row PF4258: the crossings [`planes_may_fold`] found for the chain's links, kept for the
+    /// links' later starts in the same trace ([`Crossings`]); `None` (a first station's read)
+    /// keeps none.
+    crossings: Option<&'a Crossings>,
     stop: &'a Stop,
 }
 
@@ -2352,6 +2358,7 @@ impl LinkAsk<'_, '_> {
             self.route,
             self.crossed,
             self.whole,
+            self.crossings,
             budget,
             self.stop,
         )
@@ -2634,6 +2641,7 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
                 route: None,
                 crossed: [false; 2],
                 whole: None,
+                crossings: None,
                 stop,
             },
             retried: unfolded.retried,
@@ -3628,6 +3636,7 @@ fn run<R: Reach>(
     route: Option<(bool, bool)>,
     crossed: [bool; 2],
     whole: Option<&ChainSamples<'_>>,
+    crossings: Option<&Crossings>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
@@ -4627,6 +4636,7 @@ fn run<R: Reach>(
                             |t, budget| centre_at(&tracer, &reading, [ta, tb], t, budget, stop),
                             centre_over_piece(&tracer.blend, &at_first),
                             !tracer.knots_by_newton(),
+                            crossings.map(|c| (c, e)),
                             tol,
                             budget,
                             stop,
@@ -4873,6 +4883,7 @@ fn planes_may_fold(
     mut centre_at: impl FnMut(f64, &mut Budget) -> Result<Option<Point3>, TraceError>,
     mut centre: impl FnMut([f64; 2], f64, &mut Budget) -> Result<Option<Vec3<Ivl>>, TraceError>,
     pieces: bool,
+    known: Option<(&Crossings, EdgeId)>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -4937,24 +4948,66 @@ fn planes_may_fold(
         }
         None => vec![(over, None)],
     };
+    // row PF4258: the Sample arm of the run's `SampledTrace` site (a run traced sampled,
+    // `pieces` false) finds the crossings the pin's way, by samples and Newton
+    // ([`Curve::property_zeros_sampled`], the pin's `GlobalPropertyAnalysis` local solve),
+    // in place of the certified search (hell.sc F21: an 806-knot spline edge whose `κ r`
+    // lies near 1 along most of its run, 6.3-11 s a search). The run already carries the
+    // site's mark (`Basis::Decided`), and this choice is that arm's (as PF3872's Newton knots
+    // are): the kind's doc records the crossings of `κ r = 1` proved as owed, as the Prove
+    // arm's search proves them
+    let sampled = !pieces;
     let zeros = |r: f64, budget: &mut Budget| -> Result<Option<Vec<f64>>, TraceError> {
+        // the same search asked again for the link (a later start of it in the same trace)
+        // takes the first's answer (row PF4258: three of F21's four searches were one)
+        let key = known.map(|(_, e)| CrossingsKey {
+            edge: e,
+            over: [a, b],
+            still_end,
+            r,
+            tol,
+            sampled,
+        });
+        if let (Some((seen, _)), Some(key)) = (known, &key)
+            && let Some(found) = seen.get(key)
+        {
+            return Ok(found.0);
+        }
         let mut out = Vec::new();
         for &(o, rc) in &halves {
             // the reversed curve's parameter `u` is `-t`
             let sign = if rc.is_some() { -1.0 } else { 1.0 };
-            match rc
-                .unwrap_or(curve)
-                .property_zeros(o, Property::Radius(r), tol / r, budget, stop)
-            {
-                Ok(zeros) => out.extend(zeros.iter().flat_map(|z| match z {
-                    Zero::At(t) | Zero::Near(t) => vec![sign * t],
-                    Zero::Along(x) => vec![sign * x.min(), sign * x.max()],
-                })),
+            let c = rc.unwrap_or(curve);
+            let found = if sampled {
+                c.property_zeros_sampled(o, Property::Radius(r), tol / r, budget, stop)
+                    .map(|ts| ts.into_iter().map(|t| sign * t).collect::<Vec<_>>())
+            } else {
+                c.property_zeros(o, Property::Radius(r), tol / r, budget, stop)
+                    .map(|zeros| {
+                        zeros
+                            .iter()
+                            .flat_map(|z| match z {
+                                Zero::At(t) | Zero::Near(t) => vec![sign * t],
+                                Zero::Along(x) => vec![sign * x.min(), sign * x.max()],
+                            })
+                            .collect()
+                    })
+            };
+            match found {
+                Ok(ts) => out.extend(ts),
                 Err(PropertyError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
                 Err(PropertyError::Stopped) => return Err(TraceError::Stopped),
                 Err(PropertyError::Stationary { at, .. }) => out.push(sign * at),
-                Err(_) => return Ok(None),
+                Err(_) => {
+                    if let (Some((seen, _)), Some(key)) = (known, key) {
+                        seen.keep(key, None);
+                    }
+                    return Ok(None);
+                }
             }
+        }
+        if let (Some((seen, _)), Some(key)) = (known, key) {
+            seen.keep(key, Some(out.clone()));
         }
         Ok(Some(out))
     };
@@ -5052,7 +5105,9 @@ fn planes_may_fold(
     // but a fraction of a percent of it (its spline edge's `κ r` lies near 1 over a long
     // stretch, so each search refines some 7,400-12,600 pieces), the four probes and two
     // end solves well under a millisecond. `κ near`'s search, which can only turn a fold
-    // found into none, is asked only once a probe finds one
+    // found into none, is asked only once a probe finds one. PF4258: a search asked again
+    // for the same link takes its first answer (every mode), and a sampled run finds the
+    // crossings by samples (hell.sc F21: 615G to 8.7G under Sample; Prove unchanged)
     let probes: Vec<(f64, f64)> = at
         .iter()
         .map(|&t| (t, f64::INFINITY))
@@ -5109,6 +5164,52 @@ fn planes_may_fold(
         return Ok((false, pieces));
     }
     Ok((folds, pieces && !folds))
+}
+
+/// Row PF4258: the crossings of `κ r = 1` [`planes_may_fold`] found on the links of one
+/// chain's trace, by what was asked, so that a link started again (a later start of the
+/// same link, [`started`]) takes the first search's answer instead of searching again. A
+/// search stopped or out of budget is not kept.
+#[derive(Default)]
+struct Crossings(std::sync::Mutex<Vec<(CrossingsKey, Kept)>>);
+
+/// A [`Crossings`] answer: [`planes_may_fold`]'s search's, `None` where it found none it
+/// could use.
+#[derive(Clone)]
+struct Kept(Option<Vec<f64>>);
+
+/// What a [`Crossings`] answer was asked for: the link's edge (its curve, as [`run`] reads
+/// it from the body), the run searched and whether its high end is held in, the size, the
+/// tolerance and the arm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CrossingsKey {
+    edge: EdgeId,
+    over: [f64; 2],
+    still_end: bool,
+    r: f64,
+    tol: f64,
+    sampled: bool,
+}
+
+impl Crossings {
+    /// The answer kept for `key`, if one was.
+    fn get(&self, key: &CrossingsKey) -> Option<Kept> {
+        self.read()
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    }
+
+    /// Keeps `found` for `key`.
+    fn keep(&self, key: CrossingsKey, found: Option<Vec<f64>>) {
+        self.read().push((key, Kept(found)));
+    }
+
+    fn read(&self) -> std::sync::MutexGuard<'_, Vec<(CrossingsKey, Kept)>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// The least share of the run a piece of [`pieces_hold`] is halved to.
@@ -5314,11 +5415,44 @@ fn feet_off(
         let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
         if tracer.point_side(k, uv)? == UvSide::Outside
             && !(at_end && on_boundary(tracer, face, *foot, budget, stop)?)
+            && !on_smooth_seam(tracer, reading, k, *foot, budget, stop)?
         {
             return Ok(Some(face));
         }
     }
     Ok(None)
+}
+
+/// Row `PF3798`: whether `foot`, the foot on `reading.faces[k]` that the face's region tells
+/// outside, lies within the tracer's tolerance of an edge of that face that runs on smoothly
+/// into the face beyond ([`neighbour::smooth_neighbours`]), so on the face. There the ball
+/// touches the face beyond at the same point with the same normal, and the side is on its
+/// face, not rolled over: the pin's `tangent_rollover_supports` rolls a side over a smooth
+/// far edge only where its contact lies past that edge by more than the body's tolerance.
+/// The crease round of the #3553 plate at 0.4 (the ball touching the strip of the r 1 round
+/// exactly at the strip's smooth edge with the side wall) has every middle foot on that
+/// edge, a few rounding errors outside on the corner tori: read off, its whole chain went
+/// to the overflow and was refused (`Crowded`), where the pin traces it on the strip and
+/// takes the strip whole. A foot so near a sharp edge stays off, the overflow's, as before
+/// (pt-4c10d463, [`on_boundary`]).
+/// perf: one nearest-edge read per foot read outside, and the face's smooth neighbours only
+/// where that edge lies within the tolerance (row PF3798)
+fn on_smooth_seam(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    k: usize,
+    foot: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let (Some(&face), Some(&other)) = (reading.faces.get(k), reading.faces.get(1 - k)) else {
+        return Ok(false);
+    };
+    let Some(seam) = edge_within(tracer.body, face, foot, tracer.tol, budget, stop)? else {
+        return Ok(false);
+    };
+    let smooth = neighbour::smooth_neighbours(tracer, face, other, budget, stop)?;
+    Ok(smooth.iter().any(|(e, _)| *e == seam))
 }
 
 /// Row `PF1171`: whether the centre curve of a ball rolled on `supports` along `curve` is a
@@ -5420,8 +5554,22 @@ fn foot_on_boundary(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
+    edge_within(body, face, foot, tol, budget, stop).map(|x| x.is_some())
+}
+
+/// The edge of `face` nearest `foot`, where it lies within `tol` of `foot`, each edge by its
+/// distance to the edge itself ([`crate::geom::nearest_run`]); an edge whose inversion is
+/// refused is passed over.
+fn edge_within(
+    body: &Brep,
+    face: FaceId,
+    foot: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, TraceError> {
     let Some(f) = body.face(face) else {
-        return Ok(false);
+        return Ok(None);
     };
     let runs = f.loops().flat_map(scx_brep::Loop::uses).filter_map(|u| {
         let x = u.record().edge;
@@ -5437,7 +5585,7 @@ fn foot_on_boundary(
         Err(crate::flat::Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
         Err(crate::flat::Halt::Stopped) => return Err(TraceError::Stopped),
     };
-    Ok(nearest.nearest.is_some_and(|(d, _)| d <= tol))
+    Ok(nearest.nearest.filter(|(d, _)| *d <= tol).map(|(_, x)| x))
 }
 
 /// Row `PF1087`: the first open end of `[ta, tb]`, or of a link joined at both ends either end
@@ -9545,6 +9693,7 @@ mod tests {
                 pt,
                 at,
                 true,
+                None,
                 tol,
                 &mut budget,
                 &stop,
@@ -9604,6 +9753,7 @@ mod tests {
                 pt,
                 at,
                 false,
+                None,
                 1e-9,
                 &mut budget,
                 &stop,
@@ -9649,6 +9799,7 @@ mod tests {
                 pt,
                 at,
                 true,
+                None,
                 1e-9,
                 &mut budget,
                 &stop,
@@ -9704,6 +9855,7 @@ mod tests {
                     pt,
                     at,
                     true,
+                    None,
                     1e-9,
                     &mut budget,
                     &stop,
@@ -9805,6 +9957,7 @@ mod tests {
                 pt,
                 at,
                 true,
+                None,
                 1e-9,
                 &mut budget,
                 &stop,
@@ -9852,6 +10005,7 @@ mod tests {
                 pt,
                 at,
                 pieces,
+                None,
                 1e-9,
                 &mut budget,
                 &stop,
@@ -9901,6 +10055,7 @@ mod tests {
                 pt,
                 at,
                 true,
+                None,
                 1e-9,
                 &mut budget,
                 &stop,
