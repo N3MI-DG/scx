@@ -19116,7 +19116,13 @@ impl Insert<'_> {
                     };
                     let over = interval(id).ok_or(bad)?;
                     let stop = self.stop;
-                    if let Some(got) = against_rib(f, rib, edge_curve(id), res, tol, budget, stop) {
+                    // row PF4534: a plain Join's line is held to the reach the shared section
+                    // is checked to ([`Insert::owe_between`]), not the pin's slip reach alone
+                    let join = matches!(f.ends().get(k), Some(FaceEnd::Join { .. }));
+                    let reach = slip_reach(join, res, tol);
+                    if let Some(got) =
+                        against_rib(f, rib, edge_curve(id), res, (tol, reach), budget, stop)
+                    {
                         let (geom, bound) = got?;
                         let mut u = EdgeUse::new(id, sense, geom);
                         u.bound = bound;
@@ -20423,7 +20429,7 @@ fn against_rib(
     rib: &Rib,
     edge: Option<(&Curve, Extent1d)>,
     res: Resolution,
-    tol: f64,
+    (tol, reach): (f64, f64),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Result<Placed, InsertError>> {
@@ -20432,7 +20438,7 @@ fn against_rib(
     let span = rib.over();
     let [p0, p1] = [rib.curve().point(span.min()), rib.curve().point(span.max())];
     if (start - p1).length() >= (start - p0).length() {
-        return with_rib(f, rib, curve, over, res, tol, budget, stop);
+        return with_rib(f, rib, curve, over, res, (tol, reach), budget, stop);
     }
     // the edge's pcurve is taken as the reversed edge's (which runs from this face's rib's
     // start, as its own pcurve does: from a pole it is the meridian leaving it) run back
@@ -20516,7 +20522,7 @@ fn with_rib(
     curve: &Curve,
     over: Extent1d,
     res: Resolution,
-    tol: f64,
+    (tol, reach): (f64, f64),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Result<Placed, InsertError>> {
@@ -20526,7 +20532,7 @@ fn with_rib(
     let own = [over.min(), 0.5 * (over.min() + over.max()), over.max()]
         .iter()
         .all(|&t| (rib.curve().point(t) - curve.point(t)).length() <= near);
-    if (over == rib.over() || own) && !slips(rib.curve(), curve, over, SLIP_REACH * tol) {
+    if (over == rib.over() || own) && !slips(rib.curve(), curve, over, reach) {
         return None;
     }
     let side = InsertError::Side { edge: f.edge() };
@@ -20566,6 +20572,17 @@ const SLIP_SAMPLES: u32 = 16;
 /// in `section_trim_on_other_round`, the drop's own tolerance, as `p4::create_uv_curve` drops
 /// a section's ends).
 const SLIP_REACH: f64 = 50.0;
+
+/// How far a rib's point may stand from its edge's at the same parameter before the rib is
+/// read as slipping ([`with_rib`]): the pin's [`SLIP_REACH`] tolerances, and at a plain Join
+/// no farther than the intersection tolerance its shared section is checked to
+/// ([`Insert::owe_between`], row PF4534). A Join's line kept within the pin's slip reach
+/// but past that one was refused there; it takes the edge lifted onto the face instead, the
+/// pin's route for a slipped line.
+fn slip_reach(join: bool, res: Resolution, tol: f64) -> f64 {
+    let pin = SLIP_REACH * tol;
+    if join { pin.min(res.xsect().mm()) } else { pin }
+}
 
 /// Whether `rib`, a join's section over the interval `over` of the edge `curve`, puts a point
 /// farther than `reach` from the edge's at the same parameter, at any of the [`SLIP_SAMPLES`]
