@@ -31,6 +31,8 @@ use crate::unroll;
 /// parameter at that link's own parameter.
 pub(crate) struct JoinedRun {
     pub(crate) run: Run,
+    /// The spine joined across the group's links (the run's own once marched).
+    pub(crate) spine: Spine,
     /// Per link after the first, in order: `(joint, at, scale)`, the link's own parameter
     /// `u` read at spine parameter `joint + (u - at) / scale`.
     maps: Vec<(f64, f64, f64)>,
@@ -140,6 +142,7 @@ fn march_joined(
     }
     let mut out = JoinedRun {
         run: first.clone(),
+        spine: spine.clone(),
         maps,
     };
     let Some((limit, past)) = to(&out) else {
