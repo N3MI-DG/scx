@@ -28,6 +28,7 @@ use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -45,8 +46,16 @@ const CREASE: f64 = 4e-8;
 const FLOOR: f64 = 19.75;
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    under(Proofs::default(), f)
+}
+
+fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
@@ -160,6 +169,15 @@ fn side_edges(body: &Brep) -> Vec<EdgeId> {
     edges
 }
 
+/// The chamfer of 0.3 round the part's floor loop.
+fn floor_chamfer(part: &Brep) -> [BlendAsk; 1] {
+    [BlendAsk {
+        edges: floor_loop(part),
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(0.3))),
+        section: Section::Chord,
+    }]
+}
+
 /// The volume and its estimated error.
 fn vol(b: &Brep) -> (f64, f64) {
     let v = volume(
@@ -179,12 +197,15 @@ fn vol(b: &Brep) -> (f64, f64) {
 /// accuracy, at least the zone, of its true surface, moving the volume by that times its
 /// area).
 fn chamfer_added(part: &Brep) -> (f64, f64) {
-    let asks = [BlendAsk {
-        edges: floor_loop(part),
-        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(0.3))),
-        section: Section::Chord,
-    }];
-    let out = with_cx(|cx| blend(part, &asks, cx)).unwrap().done.body;
+    chamfer_added_under(part, Proofs::default())
+}
+
+/// [`chamfer_added`] under `proofs`.
+fn chamfer_added_under(part: &Brep, proofs: Proofs) -> (f64, f64) {
+    let out = under(proofs, |cx| blend(part, &floor_chamfer(part), cx))
+        .unwrap()
+        .done
+        .body;
     let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
     assert!(found.is_clean(), "{:?}", found.list);
     assert_eq!(found.class, Class::Solid);
@@ -261,5 +282,25 @@ fn a_chamfer_round_a_creased_island_runs_on_as_round_a_tangent_one() {
         (creased - tangent).abs() <= e0 + e1,
         "{creased} against {tangent}, within {}",
         e0 + e1
+    );
+}
+
+/// Row `PF2754`: a fold of a hundredth of a radian, well past what the chamfer resolves. The
+/// side edges are sharp and each line-to-arc joint is mitred, but the floor loop's edges still
+/// run on into each other within the pin's tangency tolerance, so the chamfer is measured
+/// along the whole loop (the pin's `chains_among`): a closed chain with no planar link whose
+/// links' wedges vary, held at every station (row `PF4066`). Each joint's rails then meet on
+/// the side edge, as the pin's `adjust_topology_nx2` finds them, and the mitre needs no split.
+/// Measured link by link, the arcs' rails missed the lines' by 0.02 at the joints and the
+/// stepped mitre was refused (`NotNet`). Under Sample the mitre is the intersector's sampled
+/// branch: the chamfer adds the pin's 1.0803143258 (the pin's chamfer of this part, 12-15)
+/// within the build's claims.
+#[test]
+fn a_chamfer_round_an_island_folded_a_hundredth_holds_its_setbacks_round_the_loop() {
+    const PIN: f64 = 1.080_314_325_809_0;
+    let (added, e) = chamfer_added_under(&part(1e-2), Proofs::Sample);
+    assert!(
+        (added - PIN).abs() <= e,
+        "{added} against the pin's {PIN}, within {e}"
     );
 }

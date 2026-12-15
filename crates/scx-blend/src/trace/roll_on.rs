@@ -28,6 +28,7 @@ use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, RailSpan, Side, Size, Spine, Support, rail_curve};
 
@@ -51,6 +52,12 @@ pub(crate) struct Crossing {
     /// piece's first ball is the run's turned over the crease ([`over_crease`]), matched
     /// within the tolerance alone. 0 across a smooth seam.
     pub(crate) swing: f64,
+    /// Row `PF4360`: where the piece to a free end stands on two planes with plane end faces,
+    /// how far it runs along its centre line (the unit direction forward toward the end), from
+    /// the run's ball at the crossing, for its ball to stand past every end face (the pin
+    /// builds its last piece on past the end face, `p5/planned`): the piece is marched on that
+    /// line, not the run's spine past its end. `None` elsewhere.
+    pub(crate) beyond: Option<(f64, Vec3)>,
 }
 
 /// What a roll-on's piece runs to past its crossing, the one place its target is named.
@@ -261,7 +268,7 @@ fn over_crease(
     onto: &scx_surface::Surface,
     uv: scx_num::vector2d::Point2,
     swap: usize,
-    spine: scx_num::vector3d::Vec3,
+    spine: Vec3,
 ) -> Option<(scx_num::vector3d::Point3, [scx_num::vector3d::Point3; 2])> {
     let keep = 1 - swap;
     let c = before.centre();
@@ -368,7 +375,11 @@ fn march_piece(
         // to the run's own limit there, until both rails leave their faces as the run's did,
         // for the end faces round the vertex to cut
         Toward::End if matches!(kept_end, Some(TraceEnd::Boundary { .. })) => {
-            run.lims.get(at.end).copied()
+            let dir = if at.end == 1 { 1.0 } else { -1.0 };
+            match at.beyond {
+                Some((length, _)) => Some(at.t + dir * length),
+                None => run.lims.get(at.end).copied(),
+            }
         }
         _ => None,
     };
@@ -444,7 +455,15 @@ fn march_piece(
     // (`ProcessRollOver`). The run's centre curve past the crossing is the ball's on the
     // support it has left, and its planes fold about the rolled ball's centre (the rollover
     // ends of `end_rail_rollover`, r 1.75). The run's own spine where the run is on the edge's.
-    let spine = if at.to == Toward::End && !free && own.spine().single() != Some(edge_curve) {
+    let spine = if let (Some((_, ahead)), true) = (at.beyond, free) {
+        // row PF4360: the piece on two planes runs on their offsets' intersection, the line
+        // through the run's ball at the crossing, at unit speed from `at.t` toward the end
+        let forward = ahead * dir;
+        let Ok(line) = scx_curve::Line::new(before.centre() - forward * at.t, forward) else {
+            return Ok(None);
+        };
+        Spine::from(scx_curve::Curve::Line(line))
+    } else if at.to == Toward::End && !free && own.spine().single() != Some(edge_curve) {
         let side = if dir > 0.0 {
             Approach::Above
         } else {
@@ -846,6 +865,7 @@ pub(crate) fn chained(
             rail,
             to: at.to,
             swing,
+            beyond: None,
         };
         pieces.push((at, boundary, m.run));
         (at, boundary) = (next_at, l.edge());

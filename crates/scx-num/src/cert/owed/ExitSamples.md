@@ -2,9 +2,11 @@ Where a round's rail leaves its face in a traced span (row PF4301; `Tracer::exit
 march's exit search of each span whose cell is not proved inside the face): under
 `Proofs::Sample` the rail's feet are read at the span's quarters, on its Hermite interpolant,
 and at its end station, each by the point-in-face test (`Tracer::sampled_exit`). The first
-foot read off the face is solved as a station and read again; an exit is bracketed from the
-last foot on the face, with the held-foot rule of the certified search (`Track`,
-`Tracer::held_on_face`). The pin traces its rails on the extended supports and classifies
+foot read off the face is solved as a station and read again; held within the tolerance of the
+boundary it is on the face (`Track`, `Tracer::held_on_face`), else the rail leaves in that
+quarter and the certified search reads that quarter alone, at the whole span's cell depth
+(`Tracer::first_exit`, row PF4353): the exit is bracketed as under Prove. Only which spans hold
+an exit is read from the samples. The pin traces its rails on the extended supports and classifies
 each against the face's boundaries after the trace (`classify_rail`, its
 `curve_on_classify_cached`); scx keeps the exit inside the march, and this arm is its own
 faster sampled read of it (the 12-15 rule: Sample mode is for speed). Under `Proofs::Prove`

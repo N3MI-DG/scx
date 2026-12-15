@@ -66,7 +66,7 @@ use super::traced::{
     Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
     Strip, Touch, Traced,
 };
-use super::{key, settled};
+use super::{Known, key, settled};
 use crate::error::SsiError;
 
 /// Where `s[0]` over `e[0]` meets `s[1]` over `e[1]`, from their sides first (module docs).
@@ -89,7 +89,7 @@ pub(super) fn trace(
 ) -> Result<Option<(Traced, Owed)>, SsiError> {
     let tol = coincident(res, acc[0], acc[1]).mm();
     let Sides { images, found } = kept.unwrap_or_else(|| Sides::imaged([a, b], [ae, be]));
-    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol);
+    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
     let found = match found {
         Found::Read(found) => found,
         Found::Unread => pair.rims(budget, stop)?,
@@ -124,7 +124,7 @@ pub(super) fn rim_stretches(
 ) -> Result<Vec<(Curve, Extent1d)>, SsiError> {
     let tol = coincident(res, acc[0], acc[1]).mm();
     let images = Sides::imaged([a, b], [ae, be]).images;
-    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol);
+    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
     let found = rims(pair.s, pair.e, res, Length::from_mm(tol), budget, stop)?;
     Ok(found.map_or_else(Vec::new, |f| {
         f.stretches.into_iter().map(|s| (s.curve, s.over)).collect()
@@ -181,7 +181,10 @@ impl Sides {
 /// gives none.
 ///
 /// The touch is read at stations along the stretch, and the stretch is a sampled range
-/// ([`rims`]): the route is sampled, and so is the answer (`Owed::BoundaryCurve`).
+/// ([`rims`]): the route is sampled, and so is the answer (`Owed::BoundaryCurve`). `rule` is
+/// the march's, the arm of `DecisionSite::MarchCert` the pair is asked under: under its
+/// sampled arm the curves from the starts are marched by the pin's span test and the rest of
+/// the patches is searched by the pin's route ([`Pair::rest`], row PF4337).
 ///
 /// # Errors
 ///
@@ -191,6 +194,7 @@ pub(super) fn rim_stretch(
     [ae, be]: [&Extent2d; 2],
     acc: [Accuracy; 2],
     res: Resolution,
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Result<Reading, Sides>, SsiError> {
@@ -199,7 +203,7 @@ pub(super) fn rim_stretch(
     // added to what is found on it ([`widened`]).
     let tol = coincident(res, acc[0], acc[1]).mm();
     let mut sides = Sides::imaged([a, b], [ae, be]);
-    let pair = Pair::of([a, b], &sides.images, [ae, be], acc, res, tol);
+    let pair = Pair::of([a, b], &sides.images, [ae, be], acc, res, tol, rule);
     let Some(on) = sides_touch(pair.s, pair.e, tol, budget, stop)? else {
         return Ok(Err(sides));
     };
@@ -319,6 +323,8 @@ struct Pair<'s> {
     /// The pair's coincidence: a side within it of the other patch lies on it.
     tol: f64,
     swap: bool,
+    /// The march's rule: the arm of `DecisionSite::MarchCert` the pair is asked under.
+    rule: Rule,
 }
 
 impl<'s> Pair<'s> {
@@ -331,6 +337,7 @@ impl<'s> Pair<'s> {
         acc: [Accuracy; 2],
         res: Resolution,
         tol: f64,
+        rule: Rule,
     ) -> Self {
         let [a, b] =
             [(a, &images[0]), (b, &images[1])].map(|(s, i)| i.as_ref().map_or(s, |(n, _)| n));
@@ -343,6 +350,7 @@ impl<'s> Pair<'s> {
             res,
             tol,
             swap,
+            rule,
         }
     }
 }
@@ -441,7 +449,7 @@ impl Pair<'_> {
         for p in &found.points {
             match classify(self.s, self.e, p, tol, budget, stop)? {
                 Class::Touch => touches.push(self.touch(p)),
-                Class::Start if !self.in_strip(p, &found.stretches) => starts.push(*p),
+                Class::Start if !self.in_strip(p.uv, &found.stretches) => starts.push(*p),
                 Class::Start | Class::Beside => {}
             }
         }
@@ -578,6 +586,40 @@ impl Pair<'_> {
             .candidates_mut()
             .leave_found(&mut met, budget, stop)
             .map_err(Cut::End)?;
+        // The Sample arm of `DecisionSite::MarchCert` takes the rest by the pin's route
+        // (`find_interior_curves_from_node_pairs`, row PF4337): every pair left is searched
+        // from its middles ([`settled`] under a sampled rule), and a start near a curve found
+        // before is passed over, as the pin passes a start on its boundary curves
+        // (`is_point_on_curve`): within the coincidence of a stretch, or of a branch marched
+        // from the starts grown by its bound, or within the crossing's own band at the start
+        // (where the walls near tangency cannot tell the start from a curve found,
+        // [`stands_for`]), by the curves' boxes kept above (as the pin reads its curves' box
+        // trees); or in a crossing stretch's strip, where the stretch stands for the crossing
+        // ([`Pair::in_strip`], as for a start on a side). The Prove arm proves each pair's
+        // plan, as before.
+        let reach: Vec<f64> = stretches
+            .iter()
+            .map(|_| tol)
+            .chain(
+                traced
+                    .branches
+                    .iter()
+                    .map(|b| tol + b.certificate.curve.to_surfaces().mm()),
+            )
+            .collect();
+        let mut known = |p: Point3, uv: [Point2; 2], budget: &mut Budget, stop: &Stop| {
+            let at = Extent3d::hull([p]).ok_or(Cut::Undecided)?;
+            let band = band(self.s, tol, uv).unwrap_or(0.0);
+            for ((c, over), &far) in curves.iter_mut().zip(&reach) {
+                if runs_near(c, *over, &at, far.max(band), budget, stop)
+                    .map_err(Cut::End)?
+                    .is_some()
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(self.in_strip(uv, stretches))
+        };
         let (mut out, searched) = settled(
             [a, b],
             [ae, be],
@@ -587,8 +629,9 @@ impl Pair<'_> {
             &[],
             None,
             None,
-            Rule::CERTIFIED,
+            self.rule,
             &[],
+            self.rule.samples().then_some(&mut known as &mut Known<'_>),
             budget,
             stop,
         )
@@ -665,9 +708,10 @@ impl Pair<'_> {
             None,
             None,
             self.swap,
-            // The along reading's own march is proved in every mode (sampled already: the
-            // answer owes `Owed::BoundaryCurve`); MarchCert is the general route's.
-            Rule::CERTIFIED,
+            // The march's rule (row PF4337): under the sampled arm of `DecisionSite::MarchCert`
+            // the spans are taken by the pin's span test, as its `trace_curve` takes them;
+            // proved otherwise.
+            self.rule,
             budget,
             stop,
         )
@@ -915,25 +959,25 @@ impl Pair<'_> {
         })
     }
 
-    /// Whether start `p` lies in the coincidence strip of a crossing stretch (row PF3006,
-    /// slice 2): its foot on the stretch's side (the side's parameter held at `p`'s on the
-    /// stretch's own patch) is inside the stretch, and `p` stands across the side from it by at
-    /// most `tol / rate`, `rate` the rate the walls close at there going across the side (as
-    /// [`Pair::strip`] reads it): the walls stand within the coincidence all the way from the
-    /// side to `p`. The stretch, which the answer takes as the section there, stands in for
-    /// the crossing that starts at `p` (the wedge between them is thinner than the resolution,
-    /// recorded by [`Pair::strip`]), so `p` is no start of its own.
+    /// Whether a start at `uv` lies in the coincidence strip of a crossing stretch (row PF3006,
+    /// slice 2): its foot on the stretch's side (the side's parameter held at the start's on
+    /// the stretch's own patch) is inside the stretch, and the start stands across the side
+    /// from it by at most `tol / rate`, `rate` the rate the walls close at there going across
+    /// the side (as [`Pair::strip`] reads it): the walls stand within the coincidence all the
+    /// way from the side to the start. The stretch, which the answer takes as the section
+    /// there, stands in for the crossing that starts there (the wedge between them is thinner
+    /// than the resolution, recorded by [`Pair::strip`]), so it is no start of its own.
     ///
-    /// Read at `p`'s foot only, to first order: sampled, as the strip
-    /// (`Owed::RimStripWidth`). Not the crossing's own width `d / rate`: `p` is on the
-    /// crossing, so that test would be a knife edge at `p`.
-    fn in_strip(&self, p: &RimPoint, stretches: &[Stretch]) -> bool {
+    /// Read at the start's foot only, to first order: sampled, as the strip
+    /// (`Owed::RimStripWidth`). Not the crossing's own width `d / rate`: the start is on the
+    /// crossing, so that test would be a knife edge there.
+    fn in_strip(&self, uv: [Point2; 2], stretches: &[Stretch]) -> bool {
         stretches.iter().any(|s| {
             let (own, side) = s.on;
             s.kind == Kind::Crossing
-                && p.uv.get(own).is_some_and(|&at| {
+                && uv.get(own).is_some_and(|&at| {
                     strip_foot(self.s, self.tol, own, side, &s.over, &s.pcurves, at)
-                        .is_some_and(|(_, off)| stands_for(self.s, self.tol, p.uv, off))
+                        .is_some_and(|(_, off)| stands_for(self.s, self.tol, uv, off))
                 })
         })
     }
@@ -1211,17 +1255,18 @@ pub(super) fn strip_foot(
 /// through a touch on the side, which [`strip_foot`] reads within the coincidence all the
 /// way across) is a crossing of its own, standing off the stretch by more than its band.
 /// Read at the point (the normals not enclosed): sampled, as the strip (`Owed::RimStripWidth`).
-pub(super) fn stands_for(
-    [sa, sb]: [&Surface; 2],
-    tol: f64,
-    [ua, ub]: [Point2; 2],
-    off: f64,
-) -> bool {
-    let (Some(na), Some(nb)) = (normal(sa, ua), normal(sb, ub)) else {
-        return false;
-    };
+pub(super) fn stands_for(s: [&Surface; 2], tol: f64, uv: [Point2; 2], off: f64) -> bool {
+    band(s, tol, uv).is_some_and(|band| off <= band)
+}
+
+/// The crossing's own band at the point at `uv` (caller's order): `tol` over the sine of the
+/// walls' angle there, the distance a point of the crossing can stand from another and not be
+/// told from it ([`stands_for`]); infinite where the walls are parallel, `None` where a
+/// normal cannot be had. Read at the point: sampled.
+fn band([sa, sb]: [&Surface; 2], tol: f64, [ua, ub]: [Point2; 2]) -> Option<f64> {
+    let (na, nb) = (normal(sa, ua)?, normal(sb, ub)?);
     let sine = na.cross(nb).length() / (na.length() * nb.length());
-    off * sine <= tol
+    Some(tol / sine)
 }
 
 /// How fast the walls' slopes part going `into` the own patch across a side, `|h_o - h_x|`
