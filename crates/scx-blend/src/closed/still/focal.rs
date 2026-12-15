@@ -142,6 +142,14 @@ pub(super) enum Match {
 /// How support `k`'s face matches a ball of radius `r` along the asked edge, read at the
 /// pin's 17 stations (`edge_match`; [`Owed::FocalSampled`]).
 ///
+/// Given `contacts` (the ball's section's feet on the two supports at each station,
+/// [`contacts`]), a station is read where the ball touches the face, not at the edge's point
+/// (the pin's `contact_uv`, solidcraft #23594): a face that bends tighter than the ball only on
+/// the strip beside the edge, which the round takes away (a wave's crest), has no offset
+/// collapsing where the ball rolls. A station with no contact, or whose bending reads nothing
+/// there, is read at the edge's point, as without them; the edge's point must still drop onto
+/// the face. The middle's focal reading is taken at its contact the same way.
+///
 /// # Errors
 ///
 /// The budget's and the stop's.
@@ -149,6 +157,7 @@ pub(super) fn along(
     ask: &Ask<'_, '_>,
     k: usize,
     r: f64,
+    contacts: &[Option<[Point2; 2]>],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Match, TraceError> {
@@ -168,12 +177,16 @@ pub(super) fn along(
             return Ok(Match::None);
         };
         near = Some(uv);
-        let rho = match bending(s, uv, toward) {
+        // (solidcraft #23594) where the ball touches the face, else the edge's point
+        let at_contact = contact_uv(contacts, i, k)
+            .and_then(|at| bending(s, at, toward))
+            .or_else(|| bending(s, uv, toward));
+        let rho = match at_contact {
             Some(b) if b.k_max > 0.0 => 1.0 / b.k_max,
             _ => f64::INFINITY,
         };
         if i == STATIONS / 2 {
-            middle = Some((uv, rho));
+            middle = Some((contact_uv(contacts, i, k), uv));
         }
         least = least.min(rho);
         if (rho - r).abs() <= ask.tol {
@@ -188,11 +201,18 @@ pub(super) fn along(
         side = here;
     }
     Ok(if all {
-        let Some((uv, radius)) = middle else {
+        let Some((contact, uv)) = middle else {
             return Ok(Match::None);
         };
-        match focal_at(s, uv, toward, r, ask.tol) {
-            Some((centre, along)) => Match::Full {
+        // (solidcraft #23594) the middle read where the ball touches the face; a contact that
+        // reads no collapse is read at the edge's point, as the pin's `ball_zone_state` reads
+        // it. The radius named is the face's where it was read.
+        let read = |at: Point2| {
+            let (centre, along) = focal_at(s, at, toward, r, ask.tol)?;
+            Some((centre, along, 1.0 / bending(s, at, toward)?.k_max))
+        };
+        match contact.and_then(read).or_else(|| read(uv)) {
+            Some((centre, along, radius)) => Match::Full {
                 centre,
                 along,
                 radius,
@@ -204,6 +224,50 @@ pub(super) fn along(
     } else {
         Match::None
     })
+}
+
+/// The ball's feet on its two supports at each of [`along`]'s stations (`None` at a station
+/// without a section), solved by [`contacts`].
+pub(super) type Contacts = Vec<Option<[Point2; 2]>>;
+
+/// The ball's contact on support `k` at `station` of `contacts` (the pin's `contact_uv`,
+/// solidcraft #23594), `None` where none was solved there.
+fn contact_uv(contacts: &[Option<[Point2; 2]>], station: u32, k: usize) -> Option<Point2> {
+    contacts
+        .get(usize::try_from(station).ok()?)
+        .copied()
+        .flatten()
+        .and_then(|c| c.get(k).copied())
+}
+
+/// The ball's section's feet on the two supports at each of [`along`]'s stations (the pin's
+/// `ball_contacts_along_edge`, solidcraft #23594): each the section of the asked blend in the
+/// plane square to the edge there, Newton's from the edge's point dropped on each support
+/// with the last section found as its start ([`crate::trace::ball_section_at`], the pin's
+/// `ball_section_at`), `None` at a station where none is found. Unproved, as the pin reads
+/// them: what they decide is sampled ([`Owed::FocalSampled`]).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(super) fn contacts(
+    ask: &Ask<'_, '_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Contacts, TraceError> {
+    let (_, [a, b]) = curve_of(ask.body, ask.edge)?;
+    let mut near = ask.seeds;
+    let mut out = Vec::new();
+    for i in 0..=STATIONS {
+        stop.check()?;
+        let t = a + (b - a) * f64::from(i) / f64::from(STATIONS);
+        let section = crate::trace::ball_section_at(ask.blend, t, near, ask.tol, budget, stop)?;
+        if let Some(s) = &section {
+            near = s.uv;
+        }
+        out.push(section.map(|s| s.uv));
+    }
+    Ok(out)
 }
 
 /// One step of [`still`]'s walk along the focal curve: the line the face was read about (a
@@ -438,9 +502,11 @@ pub(super) fn still(
     }))
 }
 
-/// The ball's centre and the focal curve's unit tangent where the edge's end `v` drops onto
-/// support `k`'s face (the pin re-reads `focal_offset` at each end's own foot), `None` where
-/// the offset does not collapse there; the tangent is `None` where it collapses to a point.
+/// The ball's centre and the focal curve's unit tangent where the edge's `end` (0 or 1) `v`
+/// drops onto support `k`'s face (the pin re-reads `focal_offset` at each end's own foot), or
+/// where the ball touches the face there, given its `contacts` (solidcraft #23594); `None`
+/// where the offset does not collapse there; the tangent is `None` where it collapses to a
+/// point.
 ///
 /// # Errors
 ///
@@ -448,8 +514,9 @@ pub(super) fn still(
 pub(super) fn at_end(
     ask: &Ask<'_, '_>,
     k: usize,
-    v: Point3,
+    (end, v): (usize, Point3),
     r: f64,
+    contacts: &[Option<[Point2; 2]>],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Point3, Option<Vec3>)>, TraceError> {
@@ -457,8 +524,14 @@ pub(super) fn at_end(
         return Ok(None);
     };
     let s = support.surface();
-    let Some((uv, _)) = foot_on(s, v, ask.seeds.get(k).copied(), budget, stop)? else {
-        return Ok(None);
+    let station = if end == 0 { 0 } else { STATIONS };
+    let uv = if let Some(uv) = contact_uv(contacts, station, k) {
+        uv
+    } else {
+        let Some((uv, _)) = foot_on(s, v, ask.seeds.get(k).copied(), budget, stop)? else {
+            return Ok(None);
+        };
+        uv
     };
     Ok(focal_at(s, uv, support.side().sign(), r, ask.tol))
 }

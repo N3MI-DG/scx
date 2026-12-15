@@ -50,6 +50,7 @@ mod radial;
 mod rest;
 mod roll_on;
 mod sections;
+pub(crate) use ball_regular::section_at as ball_section_at;
 pub(crate) use joined_run::{JoinedRun, joined_run};
 pub(crate) use past_end::past_end;
 pub(crate) use roll_on::{
