@@ -150,6 +150,13 @@ pub struct BlendFace {
     /// [`Leave`] owing one, row `PF1144`) and its gap from the edge it ends on: the end's
     /// vertex records it.
     pub(crate) ends_owed: [[Option<(Owed, f64)>; 2]; 2],
+    /// Per end, where a turn mitre's side rail ends on the one vertex both rounds' side rails
+    /// share at the side edge (row `PF1955`; the pin's `RailXEdgeuse` corner vertex, made by
+    /// topology and placed at the rails' crossing with the side edge,
+    /// `calc_rail_int_edgeuse`): that rail's index and the crossing. Set only for sampled
+    /// rails ([`crate::turn::net_mitre`]), whose ends stand off the edge within their bounds;
+    /// insert makes the vertex there and records each rail end's distance on it.
+    pub(crate) side_meet: [Option<(usize, Point3)>; 2],
     /// Whether the face's parameter runs against its edge's own (row `PF2489`): a group's
     /// member read backwards on the joined spine its shared net is built on, its ends then in
     /// the spine's order, not its edge's. Insert turns the rails' uses that take its edge's
@@ -4428,6 +4435,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            side_meet: [None; 2],
             against: false,
             plane_group: None,
         })
@@ -4547,6 +4555,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            side_meet: [None; 2],
             against: false,
             plane_group: None,
         })
@@ -7452,6 +7461,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            side_meet: [None; 2],
             against: false,
             plane_group: None,
         })

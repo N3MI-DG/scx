@@ -12636,8 +12636,18 @@ impl Insert<'_> {
                     // a sampled rail meets its support's domain end only as near as its
                     // stations were solved (research 80 `SE1j`): the use owes the overrun
                     let off = off_domain(&home_surface, &curve, piece);
-                    let piece_bound = if f.sampled().is_some() && off > 0.0 {
-                        bound_with(off)?
+                    // a sampled rail's gap was read at stations on its support's surface
+                    // (research 80 `SE1j`, [`crate::geom::sampled_gap`]); the use is checked on
+                    // the face's own surface and the curve the edge is written on, which round
+                    // apart from those: the use owes its gap read so at the piece's ends (row
+                    // PF1955, a run-on rail's gap largest at its end)
+                    let written_off = if f.sampled().is_some() {
+                        written_end_excess(&home_surface, &curve, &written, piece, r.bound())
+                    } else {
+                        0.0
+                    };
+                    let piece_bound = if f.sampled().is_some() && off + written_off > 0.0 {
+                        bound_with(off + written_off)?
                     } else {
                         piece_bound
                     };
@@ -13672,11 +13682,16 @@ impl Insert<'_> {
     }
 
     /// The vertex rail `j` of face `f` ends on at its end `k` (at old vertex `at`, its end
-    /// point `p`): where the end is cut by another link's Join section (row PF4403,
-    /// [`Self::joined_foot`]), the vertex at that section's foot, the rail end's distance from
-    /// it recorded on it (as the face's sampled basis owes it, else certified once the
-    /// edges are in, [`cover_ends`]); else [`Self::vertex_within`] within `reach`. (Row
-    /// `PF1955` reads a turn mitre's shared side vertex here too: one function for both.)
+    /// point `p`), one function for the pin's two shared rail-end vertices:
+    /// - where the end is cut by another link's Join section (row PF4403,
+    ///   [`Self::joined_foot`]), the vertex at that section's foot;
+    /// - where a turn mitre's sampled side rails share one vertex at the side edge
+    ///   ([`BlendFace::side_meet`], row `PF1955`, the pin's `RailXEdgeuse` vertex), that
+    ///   vertex, made at the crossing by the first of them.
+    ///
+    /// The rail end's distance from it is recorded on it (as the face's sampled basis owes
+    /// it, else, at a Join, certified once the edges are in, [`cover_ends`]); elsewhere
+    /// [`Self::vertex_within`] within `reach`.
     fn rail_end_vertex(
         &mut self,
         f: &BlendFace,
@@ -13687,17 +13702,21 @@ impl Insert<'_> {
         reach: Reach,
     ) -> Result<VertexId, InsertError> {
         let face = f.rails().get(j).map(FaceRail::face);
-        let Some(x) = self.joined_foot(f, j, k) else {
+        let basis = f.sampled();
+        let joined = self.joined_foot(f, j, k);
+        let meet = (f.side_meet.get(k).copied().flatten())
+            .filter(|m| m.0 == j && basis.is_some())
+            .map(|(_, x)| x);
+        let Some(x) = joined.or(meet) else {
             return self.vertex_within(at, p, face, reach);
         };
         let id = self.vertex_within(at, x, face, reach)?;
         let gap = (p - x).length();
-        let basis = f.sampled();
         if let Some(owed) = basis.and_then(|b| b.owed()) {
             self.owe(id, gap, owed);
         } else if let Some(b) = basis.filter(|b| b.owes().is_some()) {
             mark_vertex(self.draft, id, gap, b);
-        } else {
+        } else if joined.is_some() {
             self.joined_ends.push(id);
         }
         Ok(id)
@@ -20460,6 +20479,25 @@ fn sampled_bound(sampled: Option<f64>, basis: Basis) -> Result<Option<Arc<Record
     let s = sampled.ok_or(Uncertified)?;
     let acc = Accuracy::new(Length::from_mm(s.max(f64::EPSILON))).ok_or(Uncertified)?;
     Ok(Some(Arc::new(Recorded { acc, basis })))
+}
+
+/// How much the gap between `pc` lifted onto `surface` and `written` at the ends of `piece`
+/// exceeds a rail's recorded `bound` (`0` where it does not, or the rail has none): the gap
+/// as the check reads it, on the curve the edge is written on.
+fn written_end_excess(
+    surface: &Surface,
+    pc: &Curve2,
+    written: &Curve,
+    piece: Extent1d,
+    bound: Option<f64>,
+) -> f64 {
+    let Some(b) = bound else {
+        return 0.0;
+    };
+    [piece.min(), piece.max()]
+        .into_iter()
+        .map(|t| (surface.point(pc.point(t)) - written.point(t)).length() - b)
+        .fold(0.0, f64::max)
 }
 
 /// How far in space the ends of `pc` over `over` may lie off `surface`'s domain: each

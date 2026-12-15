@@ -994,7 +994,7 @@ pub(crate) fn net_mitre(
     else {
         return Err(CornerError::Faces);
     };
-    let [xa, xb] = side_ends(body, v, all, [a, b])?;
+    let ([xa, xb], on_edge) = side_ends_on_edge(body, v, all, [a, b], budget, stop)?;
     let gap = (xa - xb).length();
     if !(gap <= reach) {
         return Err(CornerError::Apart { gap });
@@ -1047,6 +1047,9 @@ pub(crate) fn net_mitre(
     };
     let (fa, fb) = (face(all, a)?, face(all, b)?);
     let (sh_a, sh_b) = (first(fa, fb), first(fb, fa));
+    // the pin's one side vertex at the side edge (`RailXEdgeuse`): sampled side rails end
+    // on it at their crossing `x`, each within its bound; certified ones end there already
+    let side_meet = on_edge && (fa.sampled.is_some() || fb.sampled.is_some());
     for (at, shared_first, ts, on_blend) in [(a, sh_a, ts_a, on_a), (b, sh_b, ts_b, on_b)] {
         let f = all
             .get_mut(at.0)
@@ -1066,6 +1069,9 @@ pub(crate) fn net_mitre(
                 }
                 None => trim(body, rail, at.2, t, res, edge)?,
             }
+        }
+        if side_meet && let Some(m) = f.side_meet.get_mut(at.2) {
+            *m = Some((usize::from(shared_first), x));
         }
         if let Some(e) = f.ends.get_mut(at.2) {
             *e = FaceEnd::Rounded {
@@ -1110,6 +1116,77 @@ pub(crate) fn side_ends(
             .point(if k == 0 { r.over.min() } else { r.over.max() })
     };
     Ok([end(a1, a.2), end(b1, b.2)])
+}
+
+/// [`side_ends`] read where the pin reads them: on the side edge. Where the two side rails
+/// lie on the two faces of one edge at `v` (the pin's `RailXEdgeuse` corner vertex, made by
+/// topology in `FilletCorner::create`'s side loop), each end is its foot on that edge, as the
+/// pin's `adjust_topology_nx2` (`fillet_corner/p3.rs`) reads each rail's crossing: by its
+/// parameter on the side edge, evaluated on the edge's curve, the two compared against the
+/// tolerance to choose the mitre (one crossing) or the split end (two). A rail end that
+/// stands off the edge (a sampled rail, within its bound, row `PF1955`) is read at its
+/// crossing along the edge, not by its stand-off across it; a certified rail ends on the
+/// edge and reads the same either way. Where no one edge at `v` has the two side rails'
+/// faces (they share a face, or no edge joins them), the rails' own ends, as [`side_ends`].
+/// The flag says whether they were read on the side edge.
+///
+/// # Errors
+///
+/// As [`side_ends`]; [`CornerError::Exhausted`] and [`CornerError::Stopped`] from the foot
+/// search on a NURBS side edge; [`CornerError::Shape`] where it has no foot.
+pub(crate) fn side_ends_on_edge(
+    body: &Brep,
+    v: VertexId,
+    all: &[Vec<BlendFace>],
+    [a, b]: [At; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<([Point3; 2], bool), CornerError> {
+    let ends = side_ends(body, v, all, [a, b])?;
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    let (Some((_, a1)), Some((_, b1))) = (pair_at(body, v, fa, fb), pair_at(body, v, fb, fa))
+    else {
+        return Err(CornerError::Faces);
+    };
+    let Some((curve, interval)) = side_edge_at(body, v, [a1.face, b1.face]) else {
+        return Ok((ends, false));
+    };
+    let mut on_edge = |p: Point3| match curve.invert_within(p, Some(&interval), budget, stop) {
+        Ok(i) => Ok(curve.foot_within(&interval, p, i).point),
+        Err(CurveError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(CornerError::Stopped),
+        Err(_) => Err(CornerError::Shape),
+    };
+    let [xa, xb] = ends;
+    Ok(([on_edge(xa)?, on_edge(xb)?], true))
+}
+
+/// The curve and interval of the one edge at vertex `v` between faces `[f, g]` (two different
+/// faces, one fin on each); `None` where there is none or more than one.
+fn side_edge_at(body: &Brep, v: VertexId, [f, g]: [FaceId; 2]) -> Option<(Curve, Extent1d)> {
+    if f == g {
+        return None;
+    }
+    let mut found = None;
+    for e in body.edges() {
+        if e.start().id() != v && e.end().id() != v {
+            continue;
+        }
+        let mut fins = e.fins().map(|fin| fin.face);
+        let (Some(x), Some(y), None) = (fins.next(), fins.next(), fins.next()) else {
+            continue;
+        };
+        if !((x == f && y == g) || (x == g && y == f)) {
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        if found.replace((curve.clone(), *interval)).is_some() {
+            return None;
+        }
+    }
+    found
 }
 
 /// Whether one of the faces at `a` and `b` is a cylinder or torus round and the other a
@@ -1180,7 +1257,7 @@ pub(crate) fn net_side_turn(
         [a, b]
     };
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
-    let [xa, xb] = side_ends(body, v, all, [a, b])?;
+    let ([xa, xb], _) = side_ends_on_edge(body, v, all, [a, b], budget, stop)?;
     let gap = (xa - xb).length();
     // the large round: its side rail's end on the sharp edge the farther from the vertex
     // (the pin's `pnt_l`)
@@ -5455,6 +5532,7 @@ mod tee_tests {
             ends: [end.clone(), end],
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            side_meet: [None; 2],
             against: false,
             plane_group: None,
         }
@@ -5824,6 +5902,7 @@ mod generator_tests {
             ends: [end.clone(), end],
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            side_meet: [None; 2],
             against: false,
             plane_group: None,
         }

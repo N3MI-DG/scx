@@ -2560,6 +2560,7 @@ mod tests {
             ends: [end.clone(), end],
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            side_meet: [None; 2],
             against: false,
             plane_group: None,
         }
