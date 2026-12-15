@@ -31,6 +31,7 @@ mod loose;
 pub mod made;
 mod mesh;
 mod planar;
+mod pole_patch;
 mod shell;
 mod wreck;
 
@@ -48,6 +49,7 @@ use scx_surface::{PcurveError, SurfaceError};
 
 pub use check::Invariant;
 pub use loose::loose;
+pub use pole_patch::{POLE_PATCH_L, pole_patch};
 pub use shell::quarter_shell;
 pub use wreck::broken;
 

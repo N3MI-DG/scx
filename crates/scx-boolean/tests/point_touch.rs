@@ -497,29 +497,17 @@ fn a_cone_rim_resting_exactly_on_the_top_unites_clean() {
 /// disc). The pin gives the block whole and no intersection. At the resolution (`1e-5`
 /// under) the lens is not proved under it and is built (ruling (e)). The union is not asked
 /// at `9.9e-6`, where some fail their trace (PF3536).
+///
+/// PF4056 (the coordinator's 12-14 ruling, lens past the capture distance by operation): at
+/// `9.9e-6` under and leans `3e-4` and `1e-3` the lens runs `1.9e-2` along the wall, past the
+/// capture distance; the subtraction and the intersection remove it all the same (a dent of
+/// `8 / 15 / 10` block first and `4 / 6 / 4` cone first before), as the pin does.
 #[test]
 fn a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens() {
     for case in lens_cases() {
         for cone_first in [false, true] {
             for op in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
-                if !pf3511_lens(case) {
-                    lens_left_out(case, cone_first, op);
-                }
-            }
-        }
-    }
-}
-
-/// The PF3511 target: the cases of the test above that do not build so yet.
-#[test]
-#[ignore = "PF3511: the wall's piece open at both ends is not yet joined to the tangent point"]
-fn pf3511_a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens() {
-    for case in lens_cases() {
-        for cone_first in [false, true] {
-            for op in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
-                if pf3511_lens(case) {
-                    lens_left_out(case, cone_first, op);
-                }
+                lens_left_out(case, cone_first, op);
             }
         }
     }
@@ -558,15 +546,6 @@ fn recorded_within<I>(d: &Done<I>, coarse: f64, tag: &str) {
         bound > 0.0 && bound <= coarse,
         "{tag}: bound {bound} against {coarse}"
     );
-}
-
-/// Whether PF3511 is still owed for the case: deeper than `1e-6` under. At `9.9e-6` the
-/// subtraction still leaves a dent and the intersection a lens. At `1e-7` the lens is removed
-/// in every operation and order, and at `1e-6` too since PF3383 (the lens's pieces on the top,
-/// the wall's section between the dip's crossings, are held by the point, `lone_lens`):
-/// PF3458's union through the crossings (one solid, 9 / 19 / 13) is gone with them.
-fn pf3511_lens((_, _, _, lift): ConeCase) -> bool {
-    lift < -1e-6
 }
 
 /// One case of [`a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens`], one
@@ -956,4 +935,72 @@ fn a_shared_vertexs_record_does_not_hide_a_touch_away_from_it() {
             if witness.distance(at) > 10.0 * held)
     });
     assert!(away, "{r:?}");
+}
+
+/// PF4056 (the coordinator's 12-14 ruling, lens past the capture distance by operation): a
+/// frustum's rim of each half-angle leaning `3e-4` or `1e-3`, `5e-6` or `9.9e-6` under the
+/// top, and the cylinder's leaning `2e-6` to `1e-3`, `1e-6` to `9e-6` under. The lens runs
+/// along the wall past the capture distance (`d / lean`, `1.7e-2` to `4.5` mm), so no one
+/// vertex holds it in the union, which keeps the crossing as main builds it (12-12 PF3411
+/// item 4). The subtraction and the intersection have no such vertex to keep: they remove
+/// the lens under the resolution all the same, each operand whole (a dent of `7 / 15 / 11`
+/// block first and `4 / 7 / 5` the other first before; `Defect(Trace)` at 15 and 45 degrees and
+/// `Defect(Build)` at 60 narrowing, `9.9e-6` under) and the intersection empty (a lens
+/// `2 / 3 / 3` before), with a removal warning and a record, as the pin keeps each whole
+/// (6 / 12 / 8 block first) and gives no intersection.
+#[test]
+fn a_lens_past_the_capture_distance_is_removed_from_a_subtraction_and_an_intersection() {
+    let halves = [
+        (5.0, true),
+        (15.0, false),
+        (45.0, true),
+        (60.0, false),
+        (60.0, true),
+    ];
+    for lean in [3e-4, 1e-3] {
+        for lift in [-5e-6, -9.9e-6] {
+            for (half, widens) in halves {
+                for cone_first in [false, true] {
+                    for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
+                        lens_left_out((lean, half, widens, lift), cone_first, op);
+                    }
+                }
+            }
+        }
+    }
+    for (a, lift) in [
+        (2e-6, -9e-6),
+        (1e-5, -1e-6),
+        (1e-5, -5e-6),
+        (1e-5, -9e-6),
+        (1e-3, -9e-6),
+    ] {
+        let bx = top_block();
+        let c = leaning(a, lift);
+        let vc = PI * R * R * 10.0 * fmath::hypot(a, 1.0);
+        for (x, y, vx, order) in [
+            (&bx, &c, 4000.0, "block first"),
+            (&c, &bx, vc, "cylinder first"),
+        ] {
+            for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
+                let tag = format!("a {a:e} lift {lift:e} {op:?} {order}");
+                let done = boolean(x, y, op, &mut PlainCx::new().cx(&Document::default()))
+                    .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+                lens_named(&done, true, &tag);
+                let b = &done.body;
+                if op == BooleanOp::Intersect {
+                    assert_eq!(b.faces().len(), 0, "{tag}");
+                    continue;
+                }
+                assert_eq!(
+                    [b.faces().len(), b.edges().len(), b.vertices().count()],
+                    [x.faces().len(), x.edges().len(), x.vertices().count()],
+                    "{tag}"
+                );
+                let v = volume(b);
+                assert!((v - vx).abs() <= 1e-12 * vx, "{tag}: {v} against {vx}");
+                full_clean(b, &tag);
+            }
+        }
+    }
 }

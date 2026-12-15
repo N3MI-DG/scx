@@ -121243,3 +121243,148 @@ the pin's; there is no SD row. sampled: none (closed form, exact cylinder or tor
 none (`set_keep_edges` is a `BlendOptions` field; the tangent-surface roll is replaced by a
 closed-form region). solidcore bugs: none new; the pin's law session with a constant law
 rolls past where its constant round keeps (scx treats both as the constant round).
+## ph2-foot-seed-3 slice 1 as built (12-15): the pin's mean normal at a pole the limit cannot read
+
+**What.** `scx_nurbs_surface::NurbsSurface::pole_normal_or_mean` is a named fork (Owed 222 `PoleNormalMean`, class pending). The certified limit, `pole_normal` (PT64), answers first in every mode. Where it refuses `HighOrderPole`, the pin's `Surface::evaluate_normal_at_singularity` (p5) answers. That is the normalised sum of 17 unit normals on the iso line a hundredth of the domain off the pole, at `i/17` of the other range, read on the pieces below (`Side::Left`), and the answer is marked sampled (`PoleNormalRead::Mean`, `MEAN_BASIS`). The pin's `is_singularity` direction is `collapse` at the same reach, plus the pin's first test on the partial across the collapsed line (`|S_across|^2 < EFF_ZERO_SQ`, its constant). Where that partial vanishes too (a cone's apex) the pin reads `Both` and refuses `NormalsCancel`, and so does scx. The pin's nearly-zero branch (a ratio test, then a second-derivative test on its non-zero-derivative evaluator) is not ported (partial). A point collapsed both ways or neither way, a vanishing sampled normal or a zero sum also keeps the `HighOrderPole` refusal (the pin errs there). `scx_bodyq::TrimmedFace::sample` takes the fork and carries `FaceSample::normal_owed`. On main it gave no normal at such a pole. `pole_normal` itself is unchanged, so scx-check (certified) and scx-tess keep the limit. Tess's mean-of-triangles fallback is the pin's tess (`a_pole_of_order_four_is_meshed_with_its_triangles_mean_normal_and_named`).
+
+**Pin check** (a pin probe at 22ba5d37ce): quartic patch, v = 0, 0.4, 1: the pin gives (-0.999999999992, 0, 3.9999999999680015e-6), the same as scx within 1e-15 (closed form (-1, 0, 4u^3) normalised). Order-above-three cubic cone at (7, 0, -3), v = 0 and 0.4: the pin refuses NormalsCancel, and scx refuses HighOrderPole (the test `a_cone_apex_of_order_above_three_has_no_mean_as_in_the_pin`).
+
+The pin's only caller, `query/face/p3::sector_classify_curve_on` (`on_singularity`), is replaced by `scx_brep::boundary::classify`, which reads no normal. The tess pole tests' order-`n` patch solid moved to `scx_testkit::bodies::pole_patch`, shared with the bodyq test.
+
+**base_coincidence_check grid: not needed (re-checked).** The 6x6 grid is `whole_surface_coincidence`, which is reached only with `whole_surface = true`. At pin 22ba5d37ce every production caller passes `false`: boolean `topology_intersector` p1 `surface_coincidence_check` (`allow_extensions` false at p1:3632 and p2:1902) and `topology::face::p3` `coincidence_check`. Only the pin's unit tests pass `true`. The overlap branch is already sampled in scx (Owed `CoincidentPatches`, `SurfaceCover`; sample-scan route surface-cover-coincident: no new port).
+
+Mapping:
+- `solidcore::surface::surface::p5::Surface::evaluate_normal_at_singularity` -> `scx_nurbs_surface::NurbsSurface::pole_normal_or_mean` (whole: the Sample arm past `HighOrderPole`)
+- `solidcore::surface::curve_bounded_surface::CurveBoundedSurface::evaluate_normal_at_singularity` -> unchanged (a forwarder; scx has no curve-bounded wrapper)
+- `solidcore::surface::surface::p8::Surface::whole_surface_coincidence` -> not needed (unit-test only, re-checked at 22ba5d37ce)
+
+Tests: the pin's `normal_off_a_singularity_is_the_surface_normal` (plane, off a pole) is already covered by `off_a_pole_it_is_the_normal` (the fork returns the limit there, `the_fork_keeps_the_certified_limit_where_it_answers`). Added: `a_pole_of_order_four_takes_the_pins_mean_normal` (closed form and the pin's figures), `a_cone_apex_of_order_above_three_has_no_mean_as_in_the_pin`, `the_fork_keeps_the_certified_limit_where_it_answers`, and bodyq `a_pole_normal_is_the_limit_or_the_pins_mean_marked_sampled`. The pin has no test of the mean at a real pole. Gap line added to coord/test-gaps.md.
+## PF4056 as built (12-06, area-rim-dent-2): a lens past the capture distance in S and I
+
+A rim dipping under a block's top by less than the resolution, leaning so little that its lens
+runs along the wall past the capture distance (a 60 degree widening frustum leaning `3e-4` or
+`1e-3`, `9.9e-6` under: `1.9e-2` against a capture of `0.01`), was left as main built it in
+every operation: `lone_lens` held a lens only within the capture distance (12-12 PF3411 item
+4). The subtraction kept a dent (8 / 15 / 10 block first, 4 / 6 / 4 cone first) and the
+intersection a lens. The pin keeps the block whole (6 / 12 / 8, 4000.0), the cone whole
+(1145.7629) and gives no intersection.
+
+**Route.** The pin reads the rim as lying on the top: its zone tolerance there is `1e-5`
+(`sized_tolerances`, SMLib's size band), so the dip is within tolerance and no crossing is
+made. That is the tolerance model scx replaced with the sub-resolution rule (thinner than the
+resolution is removed, named and recorded), and `lone_lens` is scx's own route for this
+contact (PF3411, PF3435, PF3383). No pin function maps to it (ledger: none), so nothing is
+ported; the existing route is extended as the coordinator's 12-14 ruling allows. Stage 4
+already carries the selection (`Interference::pinch`). Where it does not unite (subtraction,
+intersection), no vertex is kept between the operands' solids at the lens, so a lens surely
+under the resolution is held past the capture distance too: each operand whole, or nothing,
+with the removal named and recorded. The union keeps the crossing as ruled. A circle whose own
+face is coincident with the plane (a pin's end cap tilted against a block's face,
+`near_touch_tilt`) is the coincidence's lens, which names and records it, so it is not held
+again (without this check that cap got a second `Collapsed` record over the same geometry).
+Two more guards came from the first CI run (four `WideVertex` failures in `rod_under_top` and
+`thin_at_the_zone`): the lens must be shared, past the plane into its face's material (the
+circle's centre on the face's outer side; a rod's far rim rising out of a block's top bounds a
+bump of the rod alone), and every section and lying piece of the stage must lie inside it (a
+rod whose wall then crosses the top past the resolution keeps the vertex at the dip).
+
+**Moved** (U/S/I, both orders, Full check). The probe covers frustums of half-angle 5 to 60
+degrees, both ends, leaning `3e-4`, `1e-3` and `1e-2`, `1e-7` to `9.9e-6` under, and cylinders
+leaning `2e-6` to `0.5`, `1e-12` to `2e-5` under: 630 rows. Against main, 68 rows changed, all
+subtractions and intersections at `1e-6` to `9.9e-6` under: dent to whole, lens to empty, and
+`Defect(Trace)` (15 degrees narrowing and 45 widening, `9.9e-6` under) or `Defect(Build)` (60
+narrowing, block first) to whole or empty. Every changed row is Full clean and matches the pin
+(run on each). Unions and lean `1e-2` rows are unchanged. The pin also refuses or builds dents
+at `1e-2` and `9.9e-6` (it gives 9 / 18 / 12), where scx already keeps each whole.
+
+**Tests.** The ignored `pf3511_a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens`
+was removed on purpose: its cases (`9.9e-6` under, leans `3e-4` to `1e-2`) now all pass and run
+in `a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens`, with the
+`pf3511_lens` split. New: `a_lens_past_the_capture_distance_is_removed_from_a_subtraction_and_an_intersection`
+(20 frustum cases and 5 cylinder cases, S and I both orders: whole at the closed-form volume
+or empty, named and recorded, Full clean). `near_touch_tilt::a_cap_dent_under_the_resolution_is_named_and_recorded_in_both_subtractions`
+guards the coincident-cap exclusion.
+
+**Cost** (instructions:u, best of 3, core 3 of one host. scx is the test profile with debug
+assertions off, the op run less the operands-only run. The pin is a release probe, one call per
+process, the op run less the load-only run. Thousands of instructions):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 60 widening, lean `1e-3`, `9.9e-6` under, S block first | 9597 (dent) | 5769 | 125119 |
+| same, S cone first | 9824 (dent) | 7252 | 645224 |
+| same, I block first / cone first | 36291 / 39076 (lens) | 5924 / 5979 | 115362 / 71906 |
+| 60 widening, lean `3e-4`, S block / cone first | 9550 / 9783 (dent) | 5735 / 7216 | 131835 / 649897 |
+| 15 narrowing, lean `1e-3`, `9.9e-6`, S block first | 8330 (refused) | 5612 | 142255 |
+| same, I cone first | 6460 (refused) | 5625 | 81003 |
+| 45 widening, lean `1e-3`, `9.9e-6`, S cone first | 6406 (refused) | 7035 | 639213 |
+| 60 narrowing, lean `1e-3`, `9.9e-6`, S block first | 7977 (refused) | 5478 | 142883 |
+| 60 narrowing, lean `1e-3`, `5e-6`, I block first | 9436 (lens) | 5564 | 116669 |
+| 5 widening, lean `3e-4`, `5e-6`, S block first | 9391 (dent) | 5576 | 104354 |
+| cylinder lean `1e-5`, `5e-6`, S block first / I cylinder first | 8752 / 8222 | 5648 / 5625 | 352502 / 66080 |
+| 60 widening, lean `1e-3`, `5e-6`, U block first (unchanged) | 10279 | 10279 | 163934 |
+| 60 widening, lean `1e-3`, `1e-6`, S block first (unchanged) | 5788 | 5784 | 134019 |
+
+Every built case is far under the pin. The one refused case that now builds and costs more than
+main's refusal is 45 widening S cone first (+9.8%, built at 1.1% of the pin's cost).
+
+Check lines: sampled: none. retries: none. slow-downs: none (one scan of the stage's coincident pairs per
+lens `lone_lens` reads). pin-shape: none. solidcore bugs: none.
+## arm-end-1 slice 1 as built (12-06): PF4012, PF4003, PF4004, turned arm-end rounds under a wall
+
+Branch area-arm-end-1, on PF3898 (`wall_carried_down`) and PF3983 (the arc's run-on). All three are 24512-family cases the pin builds and scx refused after PF3898's guard. The pin's construction is `F = B - (R \ P)`: R the rounds of the chain, P the walls' foot (the body's slab just above the face, moved down through the band).
+
+- **PF4012** (the arc alone at r 0.8, 0.9, 1; was `Crowded`). The arc's section at J reaches under the cylinder from d = 0.78 in, and no straight round is asked there; `carry_wall_on` looked for one. Now, where the far end's cut is PF3983's touching plane (the round runs on past J out of the part), the run-on is the same turn continued and is taken less the wall's solid with the rest of the region, once the wall's face covers the run-on's angles too (`covers_turn` over the sweep plus the run). No new Boolean: the region was already taken less the solid.
+- **PF4003** (a D-wall: the 42 cylinder running on as its tangent plane from a0; was `NotPlane` from PF3898's guard). Ported the pin's `P`: where the wall's face does not cover the band, `turned_end_wall` keeps the end but marks it `EndWall::on_foot` (`crease_end::Foot`, `crease::turned_foot`: one of the round's faces is a plane square to the axis, and the end face stands above it at the vertex). `crease::carried_foot` builds P as the pin does: the body less everything outside a slab from the face up by 1.5 r, checked upright (the pin's `stands_upright`: every face a plane along or square to the face normal, or a cylinder along it), moved down by 1.25 r (the pin's `DEPTH`, `MARGIN`). Every round of the chain is taken less P (`less_foot`, skipped where the boxes are apart). The cylinder-solid route stays first where the face covers the band (no change there).
+- **PF4004** (a split straight edge under the wall; was `Crowded`). Two causes: the split, where the side wall stays one face, is a vertex of two edges, which `end_cut` refused (now a plain join, cut on the shared section, `CornerKind::Join(Plain)` only); and the wall was carried onto the first straight only. `carry_straight` now carries it piece by piece until a piece's section at its far end is clear of the solid (`EndWall::clear_of`), each piece with the same `moves_off` and `covers_hull` guards. The tilted placement was the same two-edge vertex (its side wall stayed one face; the world placement of [0.2, 0.4] happened to keep edges there).
+
+Pin functions: `wall_carried_down::plan` (foot slab, `down`, DEPTH/MARGIN), `stands_upright` (upright check), `chain_of` (carried on along the chain), ops `round_ending_under_a_wall` / `build` (R \ P). Ledger: those five rows' targets and notes; they stay `partial` (the straight edge picked alone carried on along the arc, and a wall outline turning at the touch point, are still refused).
+
+Results (removed volume; the pin 22ba5d37ce on the same bodies; all Full clean):
+
+| case | main | branch | pin | truth |
+|---|---|---|---|---|
+| arc alone r 0.8 / 0.9 / 1 | Crowded | 0.501657165 / 0.638239247 / 0.791951425 | same | closed form (`arc_alone` with the wall) same to 1e-9 |
+| D-wall a0 68.5, r 1 (arc + straight) | NotPlane | 9.510652280 | 9.510652280 | numeric 9.510587338 (reads +6.5e-5, as on the whole cylinder) |
+| D-wall a0 67, r 1 | NotPlane | 9.515551573 | 9.515551573 | numeric +6.8e-5 |
+| D-wall arc alone r 1, a0 68.5 / 67 | NotPlane | 0.786665711 / 0.791550683 | same | - |
+| D-wall r 0.5, a0 68.5 / 67 / 66 (4 long) | NotPlane / NotPlane / built | 2.404532221 / 2.404791489 / 2.404791734 | TooLarge refused (68.5, 67) | numeric +1.5e-5 |
+| splits [0.2], [0.1, 0.2, 0.35], [1.0], r 1 and 1.5 | Crowded | 9.515955459, 21.231950789 | same | closed form |
+| splits [0.2, 0.4] tilted 3D, r 1 | Crowded | 9.515955459 | (world) same | closed form |
+| rw 41.9 r 0.5 / 1 | RibNeedsGeneral / NotPlane | unchanged | - | - |
+| cylinder 42 r 0.3-1.9, taller walls, rw 42.05-42.3, no wall | built | identical | | |
+
+D-wall r 0.5 is beyond the pin (it refuses `TooLarge`); scx builds it within the numeric truth's own offset.
+
+Tests (`wall_carried_down.rs`): + `a_round_on_the_arc_alone_still_under_the_wall_at_its_end_runs_on_less_the_wall` (PF4012, r 0.8/0.9/1 at the pin and the closed form to 1e-8); + `a_round_under_the_wall_along_a_split_straight_edge_carries_the_wall_on` (PF4004, four splits world + one tilted, r 1 and 1.5 to the closed form 1e-6); `a_round_whose_wall_runs_on_as_a_plane_over_the_band_is_refused` became `..._carries_the_walls_foot` (PF4003: r 1 both picks and the arc alone at the pin's volumes to 1e-8, r 0.5 built under the cylinder's closed form by < 1e-3). `arc_alone` (closed form) now keeps the part under the cylinder past J (no change below r 0.78). Removed on purpose: the D-wall refusal asserts (they proved PF3898's guard refused the D-wall; it now builds at the pin's volume). No pin test to port (the pin's own tests are PF3898's, all already ported or noted).
+
+Costs (instructions:u, op-only = op run less load run, best of 3, one pinned core, release without debug assertions; main 56dd5961eb, pin 22ba5d37ce on the same bodies):
+
+| case | main (refused) | branch | pin |
+|---|---|---|---|
+| arc alone r 0.8 | 10.6M | 1038M | 10354M |
+| arc alone r 1 | 10.0M | 1112M | 10329M |
+| D-wall a0 68.5 r 1, both | 15.2M | 675M | 8285M |
+| D-wall a0 68.5 r 1, arc alone | 8.4M | 778M | 11647M |
+| split [0.2] r 1 | 26.0M | 2017M | 7043M |
+| split [1.0] r 1 | 24.7M | 1711M | 7041M |
+| whole cylinder r 1 (built on main) | 1652M | 1652M | 6985M |
+| rw 41.9 r 1 (refused both) | 25.6M | 18.4M | - |
+
+No slow-down on cases main built (the foot and carry routes are taken only where main refused). Added work where it now builds: the foot route is one slab Boolean and a move for the foot, and one more Boolean per region of the chain (`// perf:` at `less_foot`); split pieces each carry the wall's solid off their region, as the unsplit straight did.
+
+retries: none (the cover check picks the foot route up front). slow-downs: none on built cases. sampled: none (exact). pin-shape: none (the foot is the pin's body slab, built with scx's slab and Boolean helpers). solidcore bugs: none.
+
+## stitch-gap port slice 4 as built (12-15, area-ph2-stitch-gap-4): the pin's arc and line samplers need no Sample arm
+
+Family ph2-stitch-gap, item (b): the pin's `is_arc_base` / `Curve::is_arc`, `Curve::is_line`, `Curve::is_domain_boundary`. Before a Prove|Sample fork (Owed 223 ArcBase was issued for it), every pin caller was mapped to its scx counterpart, to find where scx refuses, or builds a NURBS wall, and the pin builds an analytic surface. None was found, so no fork was built and Owed 223 is unused.
+
+- Revolve generator (`sweep::analytic_revolution`, sampled `is_arc` at `min(tol, 1e-9 (1 + size))`). Pin probe on the current pin: a quarter circle about (3, 0), radius 1, held as a degree 2 rational NURBS of weight cos 45 and turned half a turn about y, gives Plane, Plane, Torus, Plane, Cylinder. In scx such an arc arrives as a `Segment::Conic`. `Region::new` proves it is its circle's arc (`Segment::exact_form`, PF2146), and revolve builds the same torus. New test: scx-make `revolve::a_circle_arc_held_as_a_conic_revolves_to_the_pins_torus` (both frames, four turns, Pappus mass, closed solid).
+- Linear sweep profile (`profile_arc`): replaced by `scx_profile::Seg` (PF856). On the pin probe, the pin's extrude of the same conic keeps a RationalSpline wall. Polynomial segments are never arcs, on both sides (#11394).
+- Circle edges and swept generators of any degree: `scx_surface::spline_circle` proves them (PF1123, STEP `circle_edge`).
+- `generator_is_circle` (offset surface), `own_torus` / `circle_round_torus` and the rows of `recognise_analytic`: the pin's own readers there take degree 2 rational control polygons only, so scx's `Curve::as_arc` and `recognize::arcs_axis`, which also read degree 2 rational only, match them. `edge_contacts::side_arcs` reads only circles on both sides.
+- The blend and offset callers of `is_arc` (fillet outline, identify_fillet, offset executive) belong to those families. scx-local `blend/nurbs.rs` `arc` is a sampled copy of `is_arc_base` for the fillet cross-section, kept by the blend family.
+- `Curve::is_line`: the pin's callers are the vertex join straightness test (`prepare_vertex_join`; in scx only exactly straight lines join, PF1025 done), B-spline internals and tests. scx proves straightness (`Curve::as_line`, `NurbsCurve::is_line`).
+- `Curve::is_domain_boundary`: the pin's callers move SMLib seam UV trim copies across the domain (face/p1, brep/p9). scx pcurves belong to one use each and seams are typed, so there is no copy to move: not needed.
+
+retries: none. slow-downs: none (test and ledger only). sampled: none. solidcore bugs: none. pin-shape: none.

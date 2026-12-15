@@ -428,24 +428,41 @@ fn cylinder_wall(radius: f64, tall: f64) -> Brep {
         .body
 }
 
-/// Row PF3898's wall guard (12-14): the cylinder face at the touch point is taken as the wall
-/// only where it covers every angle about its axis at which the round's region meets its
-/// solid. A D-wall (the 42 cylinder running on as its tangent plane from `a0`) has a plane
-/// over part of that band: taking the whole cylinder's solid undercut the plane (5e-3 mm3 over
-/// the truth at a0 68.5, r 0.5 and 1), so the end is refused until the wall's real foot is
-/// carried (row PF4003; the pin builds 9.510652280 at a0 68.5, r 1).
+/// Row PF4003 (after PF3898's wall guard): a D-wall, the 42 cylinder running on as its tangent
+/// plane from `a0`, has the plane over part of the band where the round meets the cylinder's
+/// solid near the touch point, so the cylinder's face does not cover it and the infinite
+/// cylinder's solid would undercut the plane (5e-3 over the truth at a0 68.5, r 1). The wall's
+/// real foot is carried down instead, the pin's `P` (`crease::carried_foot`): at radius 1 the
+/// arc and the straight edge take off the pin's own volumes (22ba5d37ce), 9.510652280 at a0
+/// 68.5 and 9.515551573 at 67, and the arc alone 0.786665711 and 0.791550683. At radius 0.5
+/// the pin refuses (`TooLarge`); scx builds, Full clean, short of the cylinder's closed form by
+/// what the plane keeps (2.6e-4 at a0 68.5; a numeric truth over the D's foot agrees to the
+/// 1.5e-5 it reads over the closed form on the whole cylinder).
 #[test]
-fn a_round_whose_wall_runs_on_as_a_plane_over_the_band_is_refused() {
-    for a0 in [68.5, 67.0] {
+fn a_round_whose_wall_runs_on_as_a_plane_over_the_band_carries_the_walls_foot() {
+    for (a0, both, alone) in [
+        (68.5, 9.510_652_280, 0.786_665_711),
+        (67.0, 9.515_551_573, 0.791_550_683),
+    ] {
         let body = arm_with(&d_wall(a0));
+        let before = vol(&body);
         let edges = arc_and_line(&body, &Frame::WORLD);
-        for r in [0.5, 1.0] {
-            let got = with_cx(|cx| blend(&body, &[ask(&edges, r)], cx));
-            let Err(e) = got else {
-                panic!("a0 {a0} r {r}: built");
-            };
-            assert_eq!(e.kind(), ErrorKind::Unsupported, "a0 {a0} r {r}: {e:?}");
-        }
+        let removed = before - vol(&rounded(&body, &edges, 1.0));
+        assert!(
+            (removed - both).abs() < 1e-8,
+            "a0 {a0}: {removed} against the pin's {both}"
+        );
+        let removed = before - vol(&rounded(&body, &edges[..1], 1.0));
+        assert!(
+            (removed - alone).abs() < 1e-8,
+            "a0 {a0} alone: {removed} against the pin's {alone}"
+        );
+        let removed = before - vol(&rounded(&body, &edges, 0.5));
+        let cyl = closed_form(0.5);
+        assert!(
+            removed < cyl && removed > cyl - 1e-3,
+            "a0 {a0} r 0.5: {removed} against {cyl}"
+        );
     }
 }
 
@@ -498,7 +515,8 @@ fn a_round_under_a_whole_cylinder_wall_still_builds_with_the_guard() {
 /// face, tangency-labs/solidcore#2656). Over the arc the band is [`closed_form`]'s; past `J`,
 /// turned on by `phi` beyond `-pi/2` about `A`, a band point at `d` from the edge lies at
 /// `y = 49 - (10 + d) cos(phi + pi/2)`, in the part (`y <= 39`) for `d >= 10 / cos - 10`,
-/// up to `phi + pi/2 = acos(10 / (10 + r))` where the whole section has left it.
+/// up to `phi + pi/2 = acos(10 / (10 + r))` where the whole section has left it. Under the
+/// cylinder (from `d*(phi)` of [`closed_form`] in) the part stays, there as over the arc.
 fn arc_alone(r: f64) -> f64 {
     let (c, t) = centre_touch();
     let i_sqrt = |y: f64| {
@@ -539,12 +557,15 @@ fn arc_alone(r: f64) -> f64 {
     };
     let over_arc = simpson(-PI / 2.0, angle(c, t), &|phi| band(depth(phi)));
     let run = fmath::acos(RC / (RC + r));
+    // past J the band runs on to the part's side wall, less what still lies under the
+    // cylinder (its foot carried down, row PF4012: from `depth` in, at radius 0.78 and more)
     let past = simpson(0.0, run, &|a| {
         let inside = RC / fmath::cos(a) - RC;
-        if inside >= r {
+        let under = depth(a - PI / 2.0);
+        if inside >= under {
             0.0
         } else {
-            band(r) - band(inside)
+            band(under) - band(inside)
         }
     });
     over_arc + past
@@ -574,5 +595,122 @@ fn a_round_on_the_arc_alone_runs_on_past_its_tangent_end_out_of_the_part() {
             "r {r}: {removed} against {want}"
         );
         assert_eq!(out.faces().count(), body.faces().count() + 1, "r {r}");
+    }
+}
+
+/// Row PF4012: the arc alone at radius 0.8 to 1, where its section at J still reaches under
+/// the cylinder (from d = 0.78 in) and no round is asked on the straight edge there: the
+/// round run on past J out of the part (row PF3983) is taken less the cylinder's solid with
+/// the rest of the region (`crease::carry_wall_on`), as the pin's `F = B - (R \ P)` takes
+/// its round run on less the wall's foot. [`arc_alone`] at each radius, and the pin's own
+/// volumes (its `blend` on the arc alone, 22ba5d37ce). Main refused these `Crowded`.
+#[test]
+fn a_round_on_the_arc_alone_still_under_the_wall_at_its_end_runs_on_less_the_wall() {
+    let body = arm_under_a_cylinder_proud_by(0.0, &Frame::WORLD);
+    let before = vol(&body);
+    let [arc, _] = arc_and_line(&body, &Frame::WORLD);
+    for (r, pin) in [
+        (0.8, 0.501_657_165),
+        (0.9, 0.638_239_247),
+        (1.0, 0.791_951_425),
+    ] {
+        let want = arc_alone(r);
+        assert!(
+            (want - pin).abs() < 1e-8,
+            "r {r}: {want} against the pin's {pin}"
+        );
+        let out = rounded(&body, &[arc], r);
+        let removed = before - vol(&out);
+        assert!(
+            (removed - want).abs() < 1e-8,
+            "r {r}: {removed} against {want}"
+        );
+    }
+}
+
+/// The arm under the 42 cylinder with its +y straight top edge split at `splits` past A's x
+/// (each a vertex of two edges where the side wall y = 39 stays one face), placed by `place`.
+fn arm_split(splits: &[f64], place: &Frame) -> Brep {
+    let (c, t) = centre_touch();
+    let mut outline = arm_front();
+    // the straight top edge, from the end back to J, cut at each split
+    let mut xs = vec![LEN];
+    let mut cuts: Vec<f64> = splits.iter().map(|s| c[0] + s).collect();
+    cuts.sort_by(|a, b| b.total_cmp(a));
+    xs.extend(cuts);
+    xs.push(c[0]);
+    let lines: Vec<Segment> = xs
+        .windows(2)
+        .map(|w| Segment::line(p2([w[0], HALF]), p2([w[1], HALF])))
+        .collect();
+    outline.splice(3..4, lines);
+    outline.push(Segment::Arc {
+        centre: p2([0.0, 0.0]),
+        start: p2(t),
+        end: p2([t[0], -t[1]]),
+        sense: Sense::Forward,
+    });
+    let arm = extruded(outline, place, TOP);
+    let doc = Document::default();
+    let cylinder = made::cylinder(place, mm(R_BIG), mm(TALL), &doc)
+        .unwrap()
+        .body;
+    with_cx(|cx| boolean(&arm, &cylinder, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// Row PF4004: the straight top edge split while its round is still under the cylinder, the
+/// arc and every piece picked. Where the side wall stays one face across a split, the split
+/// is a vertex of two edges, refused `Crowded` before; and the wall is carried on from piece
+/// to piece until a piece's section at its far end is clear of it (`crease::carry_straight`),
+/// as the pin's chain takes the whole round less the wall's foot. At radius 1 and 1.5 each
+/// takes off the unsplit closed form, the pin's own 9.515955459 and 21.231950789 (22ba5d37ce,
+/// every split), also under a tilted placement (which the review saw refused).
+#[test]
+fn a_round_under_the_wall_along_a_split_straight_edge_carries_the_wall_on() {
+    let tilt = {
+        let z = Vec3::new(1.0, 2.0, 3.0);
+        Frame::new(
+            Point3::new(3.0, -7.0, 11.0),
+            z * (1.0 / z.length()),
+            Vec3::new(0.3, 1.0, -0.2),
+        )
+        .unwrap()
+    };
+    let cases: [(&[f64], &Frame); 5] = [
+        (&[0.2], &Frame::WORLD),
+        (&[0.2, 0.4], &Frame::WORLD),
+        (&[0.1, 0.2, 0.35], &Frame::WORLD),
+        (&[1.0], &Frame::WORLD),
+        (&[0.2, 0.4], &tilt),
+    ];
+    let (c, _) = centre_touch();
+    for (splits, place) in cases {
+        let body = arm_split(splits, place);
+        let before = vol(&body);
+        let at = |q: [f64; 2]| place.to_world(Point3::new(q[0], q[1], TOP));
+        let (_, t) = centre_touch();
+        let arc = nearest_edge(&body, at(on_circle(c, RC, 0.5 * (-PI / 2.0 + angle(c, t)))));
+        let mut xs = vec![c[0]];
+        xs.extend(splits.iter().map(|s| c[0] + s));
+        xs.push(LEN);
+        let mut edges = vec![arc];
+        edges.extend(xs.windows(2).map(|w| {
+            // the long piece's samples are 1e-2 apart
+            nearest_edge_within(&body, at([0.5 * (w[0] + w[1]), HALF]), 1e-2)
+        }));
+        for (r, pin) in [(1.0, 9.515_955_459), (1.5, 21.231_950_789)] {
+            let want = closed_form(r);
+            assert!(
+                (want - pin).abs() < 1e-6,
+                "r {r}: {want} against the pin's {pin}"
+            );
+            let removed = before - vol(&rounded(&body, &edges, r));
+            assert!(
+                (removed - want).abs() < 1e-6,
+                "splits {splits:?} r {r}: {removed} against {want}"
+            );
+        }
     }
 }
