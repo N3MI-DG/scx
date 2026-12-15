@@ -127677,3 +127677,42 @@ retries: none (the side is read once by the certified volume sign; an undecided 
 refusal). slow-downs: the refusal of a closed sheet now runs the room search (counted above).
 solidcore bugs: none. pin-shape: none (one search function, typed result enum, no out-params).
 forgone: `Unmeasurable`, planar trim sampling, planar seed halving (listed above).
+
+## PF4510 as built (12-15, check-time-3): test 14 reads its tolerance over at most one parameter unit
+
+**Pin route.** The pin's `bounded_radius_tol` divides the size by `max(len, 1)`, not by `len`. So on a curve whose parameter length is below 1, test 14 (radius) keeps the size/1e4 tolerance and does not grow it. Test 12 (speed) still reads size/len/1e4, and the sharp-end threshold still reads `bounded_scale`.
+
+**Port.** The new `scx_curve::shape_check::bounded_radius_tol` follows the pin's rule. It is used in every mode, Prove included, everywhere `ShapeCheck::scan` reads test 14: the run reads, the stretch, the start limit, the screen and the search. `Run::enclosed_clears` now takes the speed and radius goals separately. The new test `test_14_reads_its_tolerance_over_at_most_one_parameter_unit` checks a parabola at parameter lengths 0.01 and 1.
+
+**Census.** The sc-calls bodies (1861, with 591 NURBS edges) were run through `scx_check::shapes`, base vs tip, in both Prove and Sample. Base and tip both have 0 curve-shape failures and 0 undecided, so no failure was added and none was removed.
+
+## PF4439 as built (12-15, check-time-3): tests 12 and 14 by the pin's sampled minimiser under Sample
+
+**Pin route.** `assert_valid_with` (p3.rs) works in two steps:
+- It first tries the certified screens (`span_bounds`, `enclosed_bounds` over the whole domain, the linear-B-spline minimum speed). Each test has its own goal.
+- Where a screen does not clear, it calls `GlobalPropertyAnalysis` (`MinimizeFirstDerivative`, `MinimizeRadiusOfCurvature`). This runs Brent minimisations from five guesses on each piece. The pin reports at most one failure a test.
+
+**Port.** `ShapeCheck::run_passing_in` and `failures_in` fork at `DecisionSite::SampledCurveMinimum` (`Owed::SampledCurveMinimum`, 249).
+- Under Sample, `shape_check::sampled::tests_12_14` reads both tests the pin's way, in this order:
+  1. A whole-curve screen with both goals in one pass, as the certified scan screens a run.
+  2. Where that fails, each test's own screen, as the pin does.
+  3. Where that fails too, the minimiser (`sampled::least`).
+  Each test lists at most one failure.
+- Under Prove and Defer, the run-by-run certified search is unchanged. It still lists every failure.
+- `scx-check` lists each edge read this way in `unchecked`.
+- The Twin is `sampled_tests_12_14_meet_the_certified_ones`.
+
+**Costs.** Fillet3 main body (b817), release build, `run_passing_in` per edge:
+
+| edge | Sample, tip | pin 22ba5d37ce `assert_valid` | Prove, every failure (base) |
+|---|---|---|---|
+| 57 | 6.3 ms, 77 M instructions | 26.6 ms, at most 232 M | 654 s, 174 failures |
+| 58 | 6.5 ms, 78 M instructions | 27.2 ms | not run |
+
+The instruction counts are per edge, net of a 585 M process baseline. The Prove figure lists every failure; the first failure alone takes about 2 ms (PF4158).
+
+**Whole body.** Under Sample, `scx_check::shapes` on the whole b817 body takes 55 ms (1.30 G instructions, including loading). It lists one Speed and one Radius failure on each of edges 57 and 58 (14.2616463 and 14.2616493), at the same parameters as the certified listing.
+
+**Clean bodies.** sc-calls census: Sample now costs 9.037 G instructions against 9.095 G for Prove. There are 0 failures in both modes.
+
+An earlier slice screened each goal on its own, which made Sample 1.2 to 1.8 times Prove on clean edges with a stopped end. Screening both goals in one pass first removed that.
