@@ -122350,6 +122350,66 @@ dropping it removes no geometry. No warning or Removed record is emitted, and th
 - solidcore bugs: `weld-dimple-rim-not-a-hole`. It is fixed in scx, not carried.
 - pin-shape: none.
 
+## ball-imprint port slice 1 as built (12-15, area-ball-imprint-1): PF3103, PF3109
+
+**PF3103.** Two r5 balls 5.623e-6 (and 6e-6) apart along (0.6, 0.8, 0), square to their
+axes, under the resolution. A's seam leaves the pole vertex the two poles share and passes
+B's axis 3.4e-6 along (parameter 6.7e-7), inside its interval: its pcurve on B crosses B's
+pole, and the loop writer's `CrossesPole` was mapped to `imprint_loops` for all three ops.
+`Imprint::end_at_pole` (scx-boolean imprint.rs), called from `write_loops` on that refusal,
+ends the edge at the pole when one end vertex holds the pass (its distance from the vertex
+within the vertex's reach, the zone plus its record) and the other does not; the uses already
+written keep their pcurves over the new interval. Once per edge. The pin's vertex use covers a
+trim that ends on a pole's singular side (`topology::vertexuse::uv_on_singular_side`, #27264),
+and the STEP read ends such an edge at the pole the same way (`scx_step` `split_at_poles`'
+`re_end`, PF2186). Union and intersection: one ball, one face, Full-clean, the ball's
+volume; difference: empty, named and recorded (PF3173). The pin: union and intersection one
+ball (valid), difference empty.
+
+**PF3109.** A ball of radius 5 inscribed in a ring torus's tube (R 20, r 5), its centre 5e-6
+off the tube's centre circle along x or y. The touch circle cuts the ball's face into two
+halves that meet across its two halves, the ball's seam and the opposite meridian; merged
+again (`build::splice`) they cover the whole sphere, and the walk across every edge inside
+left no loop (`Defect(Build)`, face without a loop) for the intersection. `build::closes_whole`
+decides up front, from the group's topology, that every use is of an edge inside it or of a
+pole; the group is then spliced keeping each twin a period apart as a seam
+(`Seams::KeptOnNet`), as the pin completes a merged face's seam
+(`topology::face::p1::complete_merged_face_seam`). Intersection: one face, Full-clean, the
+ball's volume, as the pin (y: valid; x: 523.598775372 with 2 check findings). Union unchanged
+(built before, the torus). Difference stays `ThinnerThanResolution` (a wall thinner than the
+resolution along the circle): the pin builds it invalid (y, 9 findings) or refuses it (x,
+`Status(1001)`): beyond the pin, not taken.
+
+**Mapping.**
+- `topology::vertexuse::uv_on_singular_side` -> `scx_boolean::imprint::Imprint::end_at_pole` (replaced: the Boolean's counterpart beside `scx_step`'s `split_at_poles`)
+- `topology::face::p1::complete_merged_face_seam` -> `scx_boolean::build::closes_whole` (partial, as before: seamless revolution/NURBS groups still take slits)
+- `boolean::topology_intersector::p1::imprint_intersections` (the audit's route): not the cause; the ledger keeps it not-needed. The audit recipe (split at the pole as `scx-step` does) held in substance: the edge is ended at the pole, not split, because the piece past it lies within the vertex.
+
+**Not taken (rows suggested).**
+- PF3104 aslant ((1,1,1), (1,-1,1): `LooseSpan`; (0.6, 0.8, 0): `Defect(Build)`) at 1.2e-5: the pin returns the whole ball for all three ops (`bug:hair-apart-balls-whole-ball`): beyond the pin. Along x scx builds all three Full-clean at the closed-form lens on main already (the pin: +x union valid at the lens, intersection one ball, difference `ResultBoundsNoMaterial`; -x union 1 finding).
+- PF3112: no `imprint_loops` left on main for a ball in a 45-degree frustum (base 12, top 2, height 10) or a cone to its apex (base 10, height 10), radius off by -1e-5..+1e-3 or 1e-6..1e-5 off axis: union and intersection built Full-clean at the pin's volumes. The difference differs: ball standing out by 1e-7..1e-5 builds Full-dirty (`VertexNotManifold`, `EdgesWithinCoincidence`), ball inside or off axis refuses `ThinnerThanResolution`; the pin builds all of them valid. That is the sub-resolution wall family, not the imprint.
+
+**Tests.** scx-boolean `close_balls::balls_a_hair_apart_aslant_build_as_one_ball` gains the
+(0.6, 0.8, 0) direction (fails on main `imprint_loops`); new
+`ball_in_tube::a_ball_in_a_torus_tube_a_hair_off_its_centre_meets_it_as_the_ball` (union and
+intersection, x and y; the intersection fails on main `build`). No pin tests to port (the pin
+PRs behind these routes carry none for Booleans).
+
+**Costs.** Op-only instructions:u, one pinned core, release build, best of 3 (4 for the
+torus-y rows), the pin one call per process (op run less load-only run).
+
+| case, op | pin | main | branch |
+|---|---|---|---|
+| balls (0.6,0.8,0) 5.623e-6, U / I / S | 359.0M / 364.0M / 206.6M | 22.1M refused (all) | 29.7M / 30.0M / 26.1M (S empty) |
+| balls (0.6,0.8,0) 6e-6, U / I / S | 380.3M / 361.8M / 186.9M | 24.8M / 24.7M / 24.8M refused | 29.4M / 29.8M / 25.7M |
+| torus y 5e-6, I | 27,789M | 30.6M refused | 32.4M built |
+| torus x 5e-6, I | 11,989M | 674.2M refused | 652.9M built |
+| torus y 5e-6, U (built both) / S (refused both) | 6,229M / 35,861M | 36.12M / 31.63M | 36.18M / 31.63M |
+| torus x 5e-6, U (built both) / S (refused both) | 15,253M / 11,143M | 661.0M / 655.9M | 655.0M / 650.7M |
+
+- retries: `write_loops` writes the loops again after `end_at_pole` changes the draft (imprint.rs, the `CrossesPole` arm), once per edge, as it already does after recording an `OffSurface` gap (PF606). The writer's refusal reports the crossing; the edge is re-ended from the geometry (vertex reach), not retried with other settings. Declared here for the coordinator's reading; no Owed tag added.
+- slow-downs: `closes_whole` adds one pass over each merged group's uses (`inside` and a scan) before the walk; not measurable on the cases above (torus U/S within 0.2% of main). Corpus case-cost not run (per gate batch).
+- sampled: none. pin-shape: none. solidcore bugs: none new (PF3104 aslant is `bug:hair-apart-balls-whole-ball`).
 ## PF4328 as built (12-15, area-repin-fillet-new-2): a plate with non-square corners rounds whole at half its thickness (pin #28773)
 
 **Case.** `pt-3d7a82ba89b7d0a7#0`, the pin test capture of an upright parallelogram plate (corners (0, 0), (40, 0), (50, 30), (10, 30), 6 thick) with all twelve edges rounded 3. The pin's #28773 (merge 4c020bded5c, solidcore#3577) builds it; scx failed `blend_corner_solve`.
