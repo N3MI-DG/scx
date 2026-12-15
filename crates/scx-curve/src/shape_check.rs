@@ -270,6 +270,8 @@ impl ShapeCheck {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<ShapeVerdict, PropertyError> {
+        // only the first failure is asked for: a run's readings may answer before its searches
+        let first_only = all.is_none();
         // `Some(verdict)` to answer with; `None` when `all` takes the failure, or `pass` passes
         // over it, and reading goes on
         let mut fail = |test: ShapeTest, at: f64| {
@@ -361,7 +363,43 @@ impl ShapeCheck {
             let tol = (size / domain.length()) / BOUNDED_SCALE_PARTS;
             let edge = EFF_ZERO * (1.0 + domain.length());
             let breaks: Vec<f64> = distinct_inner(c.knots()).copied().collect();
-            for w in cuts.windows(2) {
+            // Row PF4158: every run's readings before any search ([`Run::read_slow`],
+            // [`Run::read_tight`]), when only the first failure is asked for: a proved
+            // failure answers at once, and a reading passed over (a true knee) ends its run's
+            // test 14, as a search's failure passed over does. On a defective edge the
+            // search of one run of near cusps could run for minutes before the run whose
+            // reading fails it is reached.
+            let mut radius_read = vec![false; cuts.len()];
+            if first_only {
+                for (i, w) in cuts.windows(2).enumerate() {
+                    let [a, b] = *w else { continue };
+                    if a >= b {
+                        continue;
+                    }
+                    let run = Run {
+                        curve: &curve,
+                        a,
+                        b,
+                        inner: [a > lo_t, b < hi_t],
+                        edge,
+                    };
+                    if let Some(at) = run.read_slow(tol)
+                        && let Some(v) = fail(ShapeTest::Speed, at)
+                    {
+                        return Ok(v);
+                    }
+                    let stopped = (a == lo_t && stops[0]) || (b == hi_t && stops[1]);
+                    if !stopped && let Some(at) = run.read_tight(tol, &breaks) {
+                        if let Some(v) = fail(ShapeTest::Radius, at) {
+                            return Ok(v);
+                        }
+                        if let Some(r) = radius_read.get_mut(i) {
+                            *r = true;
+                        }
+                    }
+                }
+            }
+            for (i, w) in cuts.windows(2).enumerate() {
                 let [a, b] = *w else { continue };
                 if a >= b {
                     continue;
@@ -427,6 +465,10 @@ impl ShapeCheck {
                             }
                         }
                     }
+                }
+                // Row PF4158: read passed over (a true knee) above
+                if radius_read.get(i).copied().unwrap_or(false) {
+                    continue;
                 }
                 match run.radius_test(tol, skip, slow_at, budget, stop)? {
                     None => {}
@@ -1225,6 +1267,49 @@ impl Run<'_> {
         Ivl::from(tol) * (dot(c, c).sqrt() / (s * s * s)) - Ivl::from(1.0)
     }
 
+    /// Row PF4158: a failure of test 12 the run's readings prove, before its search (for
+    /// [`ShapeCheck::run`], which answers with the first failure; the list of every failure
+    /// keeps the search's places). On a run between two inner knots the speed's least over
+    /// the run is a least of the curve, inside (a stationary place) or at an end (a knot the
+    /// speed falls towards), so a speed read below `tol`, enclosed, at the run's ends (from
+    /// inside it) or middle proves one.
+    fn read_slow(&self, tol: f64) -> Option<f64> {
+        if self.inner != [true, true] {
+            return None;
+        }
+        let (a, b) = (self.a, self.b);
+        [a, 0.5 * a + 0.5 * b, b]
+            .into_iter()
+            .find(|&t| self.speed(t).hi < tol)
+    }
+
+    /// Row PF4158: a failure of test 14 the run's readings prove, before its search (as
+    /// [`Run::read_slow`]): a radius read below `tol`, enclosed, at the run's ends (from inside
+    /// it) or middle fails it, as a gap's middle does in [`Run::radius_test`]. The reading at
+    /// the run's end is given at the start of the span ending there (the greatest of `breaks`
+    /// inside the run, or its start), so that a true knee read there
+    /// ([`crate::ShapeTest::Radius`] passed over by the caller) is read on that span.
+    ///
+    /// On the defective Fillet3 body's two hairpin edges (a 5 um turn over about 300 cubic
+    /// spans 4e-8 long, each its own run with a near cusp just past its start) the search
+    /// of the first such run could not separate its near cusp and ran ten minutes an edge;
+    /// that run's readings hold the tolerance, but later runs' readings prove the failure,
+    /// and read before any search ([`ShapeCheck::run`]) the edge answers in 3 ms. The pin's
+    /// sampled search reads each edge in 27 ms.
+    fn read_tight(&self, tol: f64, breaks: &[f64]) -> Option<f64> {
+        let (a, b) = (self.a, self.b);
+        let mid = 0.5 * a + 0.5 * b;
+        let last = breaks
+            .iter()
+            .copied()
+            .filter(|&k| k > a && k < b)
+            .fold(a, f64::max);
+        [(a, a), (mid, mid), (b, last)]
+            .into_iter()
+            .find(|&(t, _)| self.radius_excess(t, tol).lo > 0.0)
+            .map(|(_, at)| at)
+    }
+
     /// Test 12 on the run (as [`check_cubic`](crate::check_cubic)'s, which it generalises):
     /// the speed's stationary places are the zeros of [`Property::SpeedRate`]; a proved
     /// least below `tol` fails, one not separated or a flat stretch below both ends' speed
@@ -1691,6 +1776,91 @@ mod tests {
             assert!(matches!(test, ShapeTest::Speed | ShapeTest::Radius));
             assert!((at - 0.5).abs() < 1e-5, "{test:?} {at}");
         }
+    }
+
+    /// Three cubic spans meeting at knots held three times (`C^0`), on `[0, 3]`, through
+    /// `pts` (ten points).
+    fn three_spans(pts: Vec<[f64; 3]>) -> ShapeCheck {
+        let knots = KnotVector::new(
+            3,
+            vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 3., 3., 3., 3.],
+        )
+        .unwrap();
+        ShapeCheck {
+            curve: Arc::new(NurbsCurve::new(knots, pts, None).unwrap()),
+            ends: [EndSupport::Free; 2],
+            res: Resolution::DEFAULT,
+        }
+    }
+
+    /// Row PF4158: between two inner knots the speed's least over the run is a least of the
+    /// curve, so a speed read below the tolerance there fails test 12 before any search.
+    /// Three spans along the x axis, the middle one 1e-5 long over a unit of parameter: its
+    /// speed is 1e-5 all along, under the tolerance (the box diagonal 20 over the length 3,
+    /// over 10^4: 6.7e-4). The search cannot separate a constant speed (its rate is zero all
+    /// along) and left test 12 undecided; read at the run's start it fails.
+    #[test]
+    fn a_slow_run_between_inner_knots_fails_test_12_where_it_is_read() {
+        let x = |v: f64| [v, 0., 0.];
+        let e = 1e-5;
+        let check = three_spans(vec![
+            x(0.),
+            x(10. / 3.),
+            x(20. / 3.),
+            x(10.),
+            x(10. + e / 3.),
+            x(10. + 2. * e / 3.),
+            x(10. + e),
+            x(10. + e + 10. / 3.),
+            x(10. + e + 20. / 3.),
+            x(20. + e),
+        ]);
+        let mut budget = Budget::new(1_000);
+        let v = check.run(&mut budget, &Stop::new()).unwrap();
+        let fails = ShapeVerdict::Fails {
+            test: ShapeTest::Speed,
+            at: 1.0,
+        };
+        assert_eq!(v, fails);
+        assert!(budget.used() < 100, "{}", budget.used());
+    }
+
+    /// Row PF4158: a radius read below the tolerance at a run's start fails test 14 there,
+    /// before the search. A straight span along x, then one turning a quarter turn within
+    /// 1e-3 of its start (radius `1.5 e^2`, 1.5e-6 there, against a tolerance of about
+    /// 1e-4), then a straight span along y: the failure is at the middle span's start, where
+    /// the search gave the place its radius crosses the tolerance, past it.
+    #[test]
+    fn a_tight_turn_read_at_a_run_start_fails_test_14_there() {
+        let e = 1e-3;
+        let p = |x: f64, y: f64| [x, y, 0.];
+        let check = three_spans(vec![
+            p(-10., 0.),
+            p(-20. / 3., 0.),
+            p(-10. / 3., 0.),
+            p(0., 0.),
+            p(e, 0.),
+            p(e, 1.),
+            p(e, 2.),
+            p(e, 2. + 10. / 3.),
+            p(e, 2. + 20. / 3.),
+            p(e, 12.),
+        ]);
+        let mut budget = Budget::new(1_000);
+        let v = check.run(&mut budget, &Stop::new()).unwrap();
+        let fails = ShapeVerdict::Fails {
+            test: ShapeTest::Radius,
+            at: 1.0,
+        };
+        assert_eq!(v, fails);
+        // every failure keeps the search's place
+        let mut budget = Budget::new(100_000);
+        let all = check.failures(&mut budget, &Stop::new()).unwrap();
+        assert!(
+            all.iter()
+                .all(|&(t, at)| t == ShapeTest::Radius && at > 1.0),
+            "{all:?}"
+        );
     }
 
     /// The parabola `G(s) = (s, a s^2, 0)` reparametrised to stop at its vertex,
