@@ -302,3 +302,105 @@ fn a_notched_floor_inside_chamfer_past_the_notch_is_not_cut_over_its_whole_lengt
         );
     }
 }
+
+/// SolidCraft's `blend_with-5d1a795292b9` part, simplified: a 100 x 100 x 8 plate pocketed
+/// 80 x 80 down to `z = 2`, a boss r 22 standing on the pocket's floor up to `z = 4`, bored
+/// r 10 through the plate, a hole r 3 through its margin at (45, 45), and the boss's top
+/// outer rim (r 22 at `z = 4`).
+fn boss_in_a_pocket() -> (Brep, EdgeId) {
+    let doc = Document::default();
+    let up = |o: Point3| Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let solid = |b: &Brep, tool: &Brep, op: BooleanOp| {
+        boolean(b, tool, op, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let block = |o: Point3, size: [f64; 3]| {
+        scx_make::block(&up(o), size.map(mm), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let cylinder =
+        |o: Point3, r: f64, h: f64| made::cylinder(&up(o), mm(r), mm(h), &doc).unwrap().body;
+    let plate = block(p(-50.0, -50.0, 0.0), [100.0, 100.0, 8.0]);
+    let pocketed = solid(
+        &plate,
+        &block(p(-40.0, -40.0, 2.0), [80.0, 80.0, 7.0]),
+        BooleanOp::Subtract,
+    );
+    let bossed = solid(
+        &pocketed,
+        &cylinder(p(0.0, 0.0, 1.0), 22.0, 3.0),
+        BooleanOp::Union,
+    );
+    let bored = solid(
+        &bossed,
+        &cylinder(p(0.0, 0.0, -1.0), 10.0, 10.0),
+        BooleanOp::Subtract,
+    );
+    // a hole off the boss's axis, as the part's other holes (the analytic roll of a closed rim
+    // takes no circle off its axis, `RollWhy::NotLine`)
+    let body = solid(
+        &bored,
+        &cylinder(p(45.0, 45.0, -1.0), 3.0, 10.0),
+        BooleanOp::Subtract,
+    );
+    let e = body
+        .edges()
+        .find(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let q = curve.point(interval.mid());
+            ((q.x * q.x + q.y * q.y).sqrt() - 22.0).abs() < 1e-6 && (q.z - 4.0).abs() < 1e-6
+        })
+        .expect("the boss's top rim")
+        .id();
+    (body, e)
+}
+
+fn round_with(body: &Brep, e: EdgeId, r: f64, proofs: Proofs) -> Result<(), InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    blend_with(body, &asks, &BlendOptions::default(), &mut cx).map(|_| ())
+}
+
+/// A round of the boss's top rim taller than the boss (r 4.378 over its 2 mm wall) has its rail
+/// on the wall nowhere on the wall, nearest the boss's foot, an edge concave there: it runs
+/// into the material below the pocket's floor. The pin refuses it `TooLarge`
+/// (`RoundIntoMaterial`), naming the wall's height less its fit margin at the foot; so does
+/// Sample (row PF4475, `OffChainOverflowJudged`), its margin the body's zone (1.99; the pin's
+/// 1.999 on the drop is its edge tolerance's). Prove keeps the crease trim's refusal, the region
+/// run past the plate's bottom. Without the hole off the boss's axis the analytic roll builds
+/// the round instead, in every mode, by the cliff-overflow rule of docs/12
+/// `cliff-overflow-round-into-wall-refused`. At 1.5 it builds in every mode.
+#[test]
+fn a_boss_rim_round_taller_than_the_boss_is_too_large_under_sample() {
+    let (body, e) = boss_in_a_pocket();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        assert!(round_with(&body, e, 1.5, proofs).is_ok(), "{proofs:?}");
+    }
+    assert!(matches!(
+        round_with(&body, e, 4.378, Proofs::Prove),
+        Err(InsertError::Unrolled { .. })
+    ));
+    match round_with(&body, e, 4.378, Proofs::Sample) {
+        Err(InsertError::TooLarge { edge, fits, site }) => {
+            assert_eq!(edge, e);
+            assert!((fits - 1.99).abs() < 1e-9, "{fits}");
+            let at = site.and_then(|s| s.at).unwrap();
+            assert!((at - p(22.0, 0.0, 2.0)).length() < 1e-9, "{at:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}

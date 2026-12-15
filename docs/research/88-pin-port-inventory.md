@@ -127298,7 +127298,7 @@ classification certified for an Off chain, as `leave::leaves` certifies a traced
 | notched L floor, inside chamfer 5 / 8 | TooLarge 2.99 RailLeavesFace | built wrong (Prove too; PF4521) | TooLarge 2.99 |
 | square pyramid apex chamfer 15 | built, V 420.867 | Unrolled Off, Crowded | same (judged fits; build is PF4499) |
 | f5d742 (concave, rail off everywhere) | ConcaveOverflow | Unrolled | same (undecided; PF4500) |
-| 5d1a79 (closed edge) | TooLarge 1.999 RunsIntoMaterial | Unrolled | same (closed edges undecided; PF4475) |
+| 5d1a79 (closed edge) | TooLarge 1.999 RunsIntoMaterial | Unrolled | TooLarge 1.99 at the pin's face point (PF4475: into the material) |
 
 **Measured** (instructions:u, best of 3, one pinned core, release): 162f8c whole replay (load,
 Full check, call) 34.52M before, 37.21M after (+2.69M, the judgement); the pin's op (run less
@@ -127839,3 +127839,184 @@ blend face ever carry bound 0, it is an exact definition and the arm must take i
 |---|---|---|---|---|
 | df345a96e22f | refused `Rib` | 16.1G (400 ms) | 4.2G (102 ms) | 1527-1623 ms |
 | f3e81be6ead7 | refused `Rib` | 16.2G (403 ms) | 4.2G (103 ms) | 1642-1738 ms |
+## PF2845 slice 1 as built (12-15, area-nxn-corner-1): a concave N x N corner with no exact G1 fill takes the pin's fill
+
+**What differed (re-run 12-15 on main d3b2c2013, both modes, the pin 22ba5d37ce on each case).** The census covers 57 concave N x N corners on two walls:
+
+- the cubic wall, bulge 0.2..1.2, `K` 0.3..1.5;
+- the drafted spline wall, draft -0.087..0.087, `K` 0.3, 0.6, 1.0.
+
+Every other edge is rounded 0.5. Results:
+
+- **Under Prove**, scx refused n:0.4:1.5, n:0.6:1.5, d:0:0.6 and d:0:1.0 with `TwistsIncompatible`. The pin builds all four valid.
+- **Under Sample** (SolidCraft's default), every one of the 57 corners refused `SideLeavesTangentPlane`. A net round's certificate is deferred there, so row PF2843's `held` gives no bound and row PF2738's turn of the net's field onto the side on `T` is not taken. The exact fill's first-order solve then fails at the mate.
+- **The six drafted cases at draft +0.05 and +0.087** are refused `TaperRefusal::Folds` by the taper before the blend runs, in both modes. The pin builds them. That is slice 2.
+- **The pin refuses every n:*:0.3 case** (NotSolid, Invalid). scx builds them. They are beyond the pin.
+
+**Pin route.** The pin fills every concave N x N corner with `create_corner_patch_default_with`, which is `corner_blend_4` followed by WR-547's `make_coons_patch_tangent_to_sides`. scx already has both: `concave_nxn::pin_fill` and `tangent_sides::tangent_to_sides`, under `Owed::MixedCorner`. scx used them only where a side leaves its face (`overflow::leaves_past`) or the sizes differ. Otherwise it built its own exact G1 Coons fill.
+
+**Port.** `concave_nxn::corner` builds the corner's shape (sides, pcurves, the side on `T`, the face) in one closure, `shape(all, pin)`. Where the exact fill's own solves refuse, it builds the shape with the pin's fill instead (`exact_unmet`). This applies to `TwistsIncompatible` (twists that no G1 patch takes) and `SideLeavesTangentPlane` (the first-order solve off the side's tangent plane), on a corner that is not chamfered. The pin's fill is already the Sample arm of that site, with the same Owed code and census, and there is no new Owed code.
+
+The switch is not a retry of one method. The exact system has no solution there, and the pin's route is the only one left. A chamfered `K` keeps its kinked fill and its refusal.
+
+Results:
+
+- **Prove:** the four cases build Full-clean. Their volumes are within 1.1e-5 rel of the pin's (d:0:0.6 -3.3e-6, d:0:1.0 -3.6e-6, n:0.6:1.5 4.4e-6, n:0.4:1.5 1.09e-5). The corner seams are within 0.006 deg.
+- **Sample:** all 51 cases outside the taper's six build Full-clean. They stand within 2.0e-5 rel of the pin, the same spread as the Prove bodies, which stay on the exact fill where it solves.
+
+Every case built on main still builds, in both modes, with the same volume under Prove.
+
+Tests (scx-difftest `t_blend_replay`):
+
+- `pf2845_concave_nxn_corners_with_no_exact_fill_take_the_pins_fill` (the four, Prove);
+- `pf2845_under_sample_a_net_rounds_concave_nxn_corner_takes_the_pins_fill` (n:0.8:1.0 and d:-0.05:0.6 under Sample).
+
+Mapping: `solidcore::blend::fillet_corner::p3::FilletCorner::create_corner_patch_default_with -> scx_blend::mixed::concave_nxn::corner (shape(all, true) where exact_unmet; pin_fill + tangent_to_sides)`.
+
+**Costs.** instructions:u for the blend op only (the body built, then the load-only run subtracted), release build, one pinned core. The pin figure is its `blend` on the same bodies (22ba5d37ce). Values in G:
+
+| case | Sample | Prove | pin | Sample/pin | Prove/pin |
+|---|---|---|---|---|---|
+| n:0.4:1.5 | 148.7 | 176.8 | 97.1 | 1.53 | 1.82 |
+| n:0.6:1.5 | 149.1 | 176.9 | 93.5 | 1.59 | 1.89 |
+| d:0:0.6 | 11.1 | 41.2 | 11.1 | 1.00 | 3.70 |
+| d:0:1.0 | 130.9 | 149.5 | 47.1 | 2.78 | 3.17 |
+| n:0.8:1.0 | 130.6 | 152.8 | 86.8 | 1.50 | 1.76 |
+| d:-0.05:0.6 | 41.7 | 226.4 | 14.9 | 2.79 | 15.2 |
+
+Main refused the first four in both modes and the last two under Sample, so there is no main figure on them. Under Prove, main on the last two took the same route at the same cost (the exact fill solves there). On the four, Prove first runs the exact fill to its refusal and then the pin's fill. That attempt is in the Prove figure. Above twice the pin under Sample: d:0:1.0 and d:-0.05:0.6. Under Prove, everything but the cubic wall is above twice the pin, and d:-0.05:0.6 is 15x. This blend's cost is not traced here; it is a slow-down row for the coordinator.
+## PF4475 as built (12-15, area-refuse-kind-3)
+
+SolidCraft drop `blend_with-5d1a795292b9`: round r 4.378 of a closed rim (edge 322, r 22 at
+`z = 4`), the top outer rim of a 2 mm boss (wall face 199, `z` 2..4) standing on a pocket's
+floor, its foot a concave rim, in a plate whose bottom is at `z = 0`. The pin
+refuses `TooLarge { size: 1.999, why: RunsIntoMaterial }` at the boss's foot, the point
+`(167.99, 237.66, 2.0)`. Traced on the pin (gdb, the pin's own STEP read): the class is
+`RoundIntoMaterial` (`choose_cliff_overflow`, p3.rs 3619), from `rails_fit_their_faces_with_
+crossings_with_ops`'s `!on_face` arm, where `inside_material` finds the face edge nearest the
+rail's point at the edge's middle concave. `mixed_end_runs_with_ops` runs at the vertex but
+pushes no run: the mixed end run named in the row's brief is not the route. The fit is
+`note_fit_on_its_faces` (the wall's height less the margin). scx reached the judgement
+because its analytic closed-rim roll takes no circle off the rim's axis (the part's other
+holes: `RollWhy::NotLine`), and the crease trim's region then ran past the plate's bottom
+(`Blocked { face: 6 }`).
+
+Built: `off_judge` reads closed edges where each rail is wholly on or wholly off its face
+(partly on: undecided, as before), and for a convex, non-chord round whose rail is nowhere on its
+face, open or closed edge, takes the face edge nearest the foot at the station nearest the
+edge's middle (`nearest_edge`, sampled chords, as the crossing reading): concave there is
+`Judged::IntoMaterial`, answered `InsertError::IntoMaterial` before the overflow's other classes
+(the pin's order), which `blend_turned` names `TooLarge` by `faces_fit`. Same decision site
+`OffChainOverflowJudged`; its Owed doc names the new reading.
+
+| case | pin | before | after (Sample; Prove unchanged) |
+|---|---|---|---|
+| 5d1a79 | TooLarge 1.999 RunsIntoMaterial, (167.99, 237.66, 2.0) | Unrolled Off, Blocked | TooLarge 1.99, face 199 at (167.99, 237.66, 2.0) |
+| boss r 22 x 2 in a pocket, off-axis hole, r 4.378 (test) | (the drop's shape) | Unrolled Blocked | TooLarge 1.99 at the foot |
+| same, no off-axis hole | (not run) | built (analytic roll, docs/12 cliff rule) | same: the judgement is not reached |
+
+The size differs in the margin only: scx's fit margin is the body's zone, 1000 x 1e-5; the
+pin's is its edge tolerance, 1000 x 1e-6 on the STEP read.
+
+- sampled: `off_judge` (the new closed-edge and into-material readings), at
+  `OffChainOverflowJudged` (246); Owed doc updated.
+- retries: none. slow-downs: none (one extra edge reading per rail nowhere on its face, on an
+  Off chain whose roll is not built, under Sample). solidcore bugs: none. pin-shape: none.
+- forgone: a run off between the ends judged into the material at its leave point (the pin's
+  `inside_material` at `d_leave`); a closed edge's partial runs; the pin's `wraps` class.
+- Ledger: `rails_fit_their_faces_with_crossings_with_ops` and `inside_material` notes.
+- Test: `scx-blend` `overflow_no_room::a_boss_rim_round_taller_than_the_boss_is_too_large_under_sample`.
+- Ruled (12-15): Sample refuses `RoundIntoMaterial` only where the analytic roll is not built;
+  the roll's build stays (docs/12 `cliff-overflow-round-into-wall-refused` is an scx fix, not
+  reverted). That the boss's answer turns on a hole off its axis (the roll's `NotLine`) is row
+  PF4541 (tier X: the pin refuses too).
+## PF4519 and PF4514 as built (12-15, wedge-prove-1): a section crossing a crossing stretch at its touch arrives along the touch's null direction
+
+**The case.** PF3594's wedge: the rod moved `3e-6` down along `y` under the thread seamed at
+its start rim's top (`rod_into_thread`, `SEAMS[2]`). There are three operations in each of four
+frames. Under Sample all 12 built, but in plain, far and rotfar the Full check reported
+`TrimShape Sharp` (`2.5e-5`) at the deep branch's start beside the touch, with `CurveShape
+Radius` on edges 14 and 15 (PF4519). Under Prove those 9 were refused `SsiPair Uncertified`
+(PF4514).
+
+**Cause.** Since TR1 (PF3986) the rim stretch is `Crossing`, and the sections are marched by
+`rim_curves::rim_stretch` with the stretch as `Along`. A section that lands on the stretch at
+the point where the surfaces touch ends there with `March::along_end`. PF3008's rule then made
+its tangent the stretch's own, oriented the way the walk arrives, on the reasoning that the
+section arrives along the stretch. On a crossing stretch it does not: the section crosses it.
+In the plain frame the walk arrived along `(0, -0.03, 1.0)` and the stretch's tangent is
+`(0, 1, 0)`. The last Hermite span therefore left the touch along the surfaces' normal: its first
+control leg went `1.7e-5` up in `y` and the curve then came back. That is the `2.5e-5` sharp
+trim, and its pcurve's first leg had zero length. The refit (`refit_keeping`) of the deep
+branch could not solve that end onto the walls. Under Sample, WS1 kept the branch as traced;
+under Prove it was refused.
+
+**Fix.** `AlongNode::along` is now an `Arrival`: `Along(tau)` on a stretch whose walls do not
+cross (PF3008's rule, unchanged), or `Across` on a crossing stretch (`Along::strip` set). There
+the section arrives along the touch's null direction nearest the walk's approach `d`, the same
+reading `touch_vert` makes at a touch end. Where the touch has no null directions it arrives
+along `d`. In the plain frame the null directions are the stretch's `(0, ±1, 0)` and
+`±(0, 0.513, 0.858)`, and the walk takes `(0, 0.513, 0.858)`. With that end, the deep branch
+refits, and its sampled record owes `Owed::TangentContact` (a `pending` class).
+
+**Pin.** The closest pin analogue is `end_on_previous_tangent` (`surface_intersector::p4`): a
+trace that runs onto a singular point ends there on the tangent of its last point before the
+junction. scx takes the touch's null direction instead, which is the branch's own limit
+tangent through the tangency; the approach is only used where the touch has none. The pin's rule
+was tried in its place: arriving along the approach also removes the hook under Sample (all
+12 build, Full clean), but under Prove the 9 cases in plain, far and rotfar are still refused
+`SsiPair { Procedural, Cylinder, Uncertified }` at the touch. The refit cannot solve the deep
+branch's end there, because the approach is about 32 degrees off the branch's limit tangent
+in plain. So the null direction is kept, and it is recorded as pin-shape on the ledger row.
+
+**Results.** All 12 build under Sample and under Prove, at the moved rod's volume and within
+`2e-6` of the pin's. They are Full clean in every frame and mode except the turned frame under
+Prove. Under Prove the records are the pending classes `BoundaryCurve`, `RimStripWidth`,
+`NurbsEdgeFoot`, `TangentContact` and `NetGap`. No decision class is recorded: WS1's kept-as-traced
+arm (`decided`) is not taken. Rod minus thread still has one contract finding (`UvGap`, a
+pcurve joint past `JOINT_UV`) in every frame and mode, as before this change. The tests
+therefore ask the Full check and not the contract.
+
+**Open.** The turned frame under Prove is traced by the general survey (its pair reads no rim
+stretch). Its sections still carry `TrimShape Sharp` (`3.4e-5` / `3.8e-5`) and `CurveShape
+Radius` on edges 14 and 15, with an `Owed::ScxRetry` record from the imprint's late splice. The
+output is the same as at TR1's first parent. PF4543.
+
+**Tests** (`scx-make/tests/rod_into_thread.rs`): all 12 under Prove and under Sample (build,
+volume against the analytic volume and within `2e-6` of the pin's), with a Full-clean check in
+every frame except the turned frame under Prove. `turned_builds_under` takes `Checks`: none,
+Full, or the contract and Full.
+
+**Census** (base `b83205c5a0` against the tip, release builds). The pin's Boolean tests
+(`pin_tests_booleans_progress`, 1327 calls, the count file blessed at each end) are identical
+under `SCX_DIFFTEST_PROOFS=sample` and `=prove`: Sample has 1321 built, 2 input, 1 refused and 3
+unsupported; Prove has 1324 built, 2 input and 1 refused. The sc-calls (`t_sc_calls`, all 16 shards,
+each case at its recorded proofs) pass at both ends. That gives 0 built to not built, and 0
+outcome changes.
+
+**Costs** (instructions:u, best of 3, one pinned core: the operation alone, the operands' build
+subtracted; release; S = Sample, P = Prove). The pin's figures are PF3594's (its operation is
+unchanged):
+
+| frame | op | S | P | pin |
+|---|---|---|---|---|
+| plain | u / rt / tr | 4.25G / 3.21G / 4.25G | 10.13G / 8.94G / 10.14G | 2.33G / 2.32G / 2.36G |
+| rot | u / rt / tr | 3.23G / 2.32G / 3.23G | 7.23G / 6.23G / 6.95G | 2.35G / 2.10G / 1.92G |
+| far | u / rt / tr | 10.09G / 6.94G / 10.10G | 16.21G / 12.85G / 16.22G | 2.20G / 2.22G / 2.61G |
+| rotfar | u / rt / tr | 5.49G / 4.50G / 5.50G | 18.01G / 16.81G / 18.01G | 2.70G / 2.48G / 2.75G |
+
+Before this change, Prove was refused in plain, far and rotfar. The change adds one null-direction
+reading for each section that arrives at a crossing stretch's touch (two per operation here).
+Sample is within 2x of the pin in plain and rot. Far is still SD13's repeated arc proof (PF3594).
+
+- sampled: no new site. The new Prove builds record only pending classes (`BoundaryCurve` 106,
+  `RimStripWidth` 192, `NurbsEdgeFoot` 7, `TangentContact` 45 from the refit's samples, `NetGap`
+  186), which Prove runs softened (ruling 12-12).
+- retries: none. slow-downs: none beyond the reading above.
+- solidcore bugs: none.
+- pin-shape: the arrival tangent at a crossing stretch's touch is the touch's null direction
+  nearest the approach. The pin's `end_on_previous_tangent` keeps the trace's tangent before the
+  junction. With the pin's rule, Sample stays Full clean, but Prove refuses 9 of 12 (plain, far
+  and rotfar, each of u/rt/tr) `Uncertified` at the touch (ledger row).
+- forgone: the turned frame under Prove (general survey, `Sharp` `3.4e-5`; PF4543) and the
+  rod-minus-thread `UvGap` contract finding (every frame and mode, before and after; PF4544).

@@ -4437,19 +4437,29 @@ mod sampled {
         plan: &crate::Plan,
         asks: &[BlendAsk],
         chain: usize,
+        edge: EdgeId,
         tol: f64,
         budget: &mut scx_num::budget::Budget,
         cx: &mut Cx<'_>,
-    ) -> Result<Unproved<Option<crate::NoRoomWhy>>, InsertError> {
+    ) -> Result<Unproved<Option<InsertError>>, InsertError> {
         // decided (Owed::OffChainOverflowJudged): the rails read at the pin's stations and
         // told against their faces. Proof owed: the leave classification certified for an
-        // Off chain. Pin method: rails_fit_their_faces_judged_with_ops, side_edge_ends
+        // Off chain. Pin method: rails_fit_their_faces_judged_with_ops, side_edge_ends,
+        // inside_material
         let judged = crate::off_judge::judged(body, plan, asks, chain, tol, budget, cx.stop)?;
-        let class = match judged {
-            Some(false) => crate::overflow::no_room(body, plan, asks, chain, budget, cx.stop)?,
-            _ => None,
+        let refused = match judged {
+            Some(crate::off_judge::Judged::Off) => {
+                crate::overflow::no_room(body, plan, asks, chain, budget, cx.stop)?
+                    .map(|why| InsertError::NoRoom { edge, why })
+            }
+            // the pin's `RoundIntoMaterial`, classed before the overflow's other classes
+            // (row PF4475)
+            Some(crate::off_judge::Judged::IntoMaterial { edge, across, face }) => {
+                Some(InsertError::IntoMaterial { edge, across, face })
+            }
+            Some(crate::off_judge::Judged::Fits) | None => None,
         };
-        Ok(lic.unproved(class))
+        Ok(lic.unproved(refused))
     }
 
     /// The decision site `StallFit`'s sampled arm (row PF3955): `refused`, a sampled trace's
@@ -9495,8 +9505,9 @@ fn rolls(
 /// (row PF4488): under `Proofs::Sample`, where the pin's judgement of its rails
 /// ([`crate::off_judge`], the decision site `OffChainOverflowJudged`) puts a rail off its
 /// face between the edge's ends and the pin's class of the overflow refuses it
-/// ([`crate::overflow::no_room`]), [`InsertError::NoRoom`]; otherwise `None`, and the crease
-/// trim goes on. Under Prove the judgement has no certified arm yet: `None`.
+/// ([`crate::overflow::no_room`]), [`InsertError::NoRoom`]; where it puts a convex round's
+/// rail into the material, [`InsertError::IntoMaterial`] (row PF4475); otherwise `None`, and
+/// the crease trim goes on. Under Prove the judgement has no certified arm yet: `None`.
 ///
 /// # Errors
 ///
@@ -9517,11 +9528,9 @@ fn off_no_room(
         scx_num::cert::DecisionSite::OffChainOverflowJudged,
         (),
         |_, ()| Ok(None),
-        |cx, lic, ()| sampled::off_no_room(lic, body, plan, asks, chain, tol, budget, cx),
+        |cx, lic, ()| sampled::off_no_room(lic, body, plan, asks, chain, edge, tol, budget, cx),
     )?;
-    Ok(cx
-        .settle(d, None)
-        .map(|why| InsertError::NoRoom { edge, why }))
+    Ok(cx.settle(d, None))
 }
 
 /// [`once`] past its corner refusals.
