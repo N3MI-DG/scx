@@ -558,6 +558,14 @@ fn march_piece(
         settles: false,
         unrolled: [None, None],
         swapped: [None, None],
+        // the kept support is the run's; the round's is not a face's own surface ruled past it
+        ruled: {
+            let mut r = [false; 2];
+            if let (Some(slot), Some(&was)) = (r.get_mut(keep), run.ruled.get(keep)) {
+                *slot = was;
+            }
+            r
+        },
         sampled: run
             .sampled()
             .or_else(|| on_round.then_some(Owed::TraceOnRound)),
@@ -736,6 +744,7 @@ fn march_piece(
             lims: lo_hi(limit),
             tol,
             swapped: [None; 2],
+            ruled: tracer.ruled,
             stalls: [None; 2],
             // a roll-on piece is the roll-on's own (its rails the march past the rollover)
             rolls_on: [true; 2],

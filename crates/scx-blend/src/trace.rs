@@ -219,6 +219,9 @@ pub struct Run {
     /// Per support, the certified distance of a closed chamfer's support net from its face's
     /// exact offset, where the pin's swapped one in ([`Run::swapped`]).
     swapped: [Option<f64>; 2],
+    /// Per support, whether it is its face's own NURBS surface ruled past its domain (row
+    /// `PF1955`, [`Run::ruled`]).
+    ruled: [bool; 2],
     /// Per end, where the march stalled after a rail had left its face toward it, at an end
     /// the plan settles by its roll-on to an End (the parameter and the last step,
     /// [`Run::stall`]).
@@ -298,6 +301,17 @@ impl Run {
     #[must_use]
     pub const fn swapped(&self) -> [Option<f64>; 2] {
         self.swapped
+    }
+
+    /// Per support, whether it is its face's own NURBS surface continued past the face's
+    /// domain by the ruled tangent extension (row `PF1955`, the pin's G1R): the face's
+    /// parameters are the support's, and the face's old boundary is a knot line of the
+    /// support, so a rail crossing an edge whose pcurve is an iso line there is read by its
+    /// foot's parameter, as the pin classifies its rail on the face in `uv`
+    /// (`curve_on_classify`).
+    #[must_use]
+    pub const fn ruled(&self) -> [bool; 2] {
+        self.ruled
     }
 
     /// The edge (the spine is its curve, by its own parameter).
@@ -3645,6 +3659,9 @@ struct Tracer<'a> {
     unrolled: [Option<(ParamAxis, f64)>; 2],
     /// Per support, a closed chamfer's support net's gap to its face ([`Run::swapped`]).
     swapped: [Option<f64>; 2],
+    /// Per support, whether it is its face's own surface ruled past its domain
+    /// ([`Run::ruled`]).
+    ruled: [bool; 2],
     /// At the run's start and end, where its law runs to zero at the edge's own end: the
     /// vertex there. The rails march to it and meet there.
     zeros: [Option<VertexId>; 2],
@@ -4146,6 +4163,7 @@ fn run<R: Reach>(
     // unrolled for its period alone, not a seam the rails must cross (row PF1602)
     let mut by_period = [false; 2];
     let mut swapped = [None; 2];
+    let mut ruled = [false; 2];
     let mut on_round = false;
     for (k, face_id) in reading.faces.iter().enumerate() {
         let face = body
@@ -4247,6 +4265,9 @@ fn run<R: Reach>(
         // each way: past it the ruled span's own polynomial is the same lines carried on.
         if own && let Surface::Nurbs(n) = &surface {
             surface = Surface::Nurbs(Arc::new(ruled_past(n, *face_id)?));
+            if let Some(r) = ruled.get_mut(k) {
+                *r = true;
+            }
         }
         // a NURBS or offset face the plan read as a quadric stands for it (the pin's
         // `BlendQuadric::from_surface`): the exact class reads that quadric
@@ -4327,6 +4348,7 @@ fn run<R: Reach>(
         past: reading.faces.map(|f| past.contains(&f)),
         unrolled,
         swapped,
+        ruled,
         zeros: [None, None],
         runs_out: [false; 2],
         settles: false,
@@ -4579,6 +4601,7 @@ fn run<R: Reach>(
                 lims: m.lims,
                 tol,
                 swapped: [None; 2],
+                ruled: tracer.ruled,
                 stalls: [None; 2],
                 rolls_on: [false; 2],
                 retried: None,
@@ -6390,6 +6413,7 @@ fn march_run<R: Reach>(
         lims,
         tol: tracer.tol,
         swapped: tracer.swapped,
+        ruled: tracer.ruled,
         stalls: [bwd.stall, fwd.stall],
         rolls_on: tracer.runs_out,
         retried: None,
@@ -11190,6 +11214,7 @@ mod tests {
             settles: false,
             past: [false; 2],
             unrolled: [None; 2],
+            ruled: [false; 2],
             swapped: [None; 2],
             zeros: [None; 2],
             sampled: None,
@@ -12022,6 +12047,7 @@ mod tests {
             .unwrap(),
             past: [false; 2],
             unrolled: [None; 2],
+            ruled: [false; 2],
             swapped: [None; 2],
             zeros: [None; 2],
             runs_out: [false; 2],

@@ -599,6 +599,23 @@ fn leave_read(
         };
         {
             stop.check()?;
+            // row PF1955: on the face's own NURBS surface ruled past its domain (the pin's
+            // G1R), the face's old boundary is a knot line of the support, and the rail's
+            // crossing of an edge there is read in the face's parameters, as the pin
+            // classifies its rail on the face in `uv` (`curve_on_classify`): where the edge's
+            // pcurve is an iso line, by the foot's own parameter crossing it ([`iso`]), held
+            // to the edge's span as every crossing is. The support's parameters are the
+            // face's; the square system's stations straddling the knot line are not proved
+            if lv.run.ruled().get(j).copied().unwrap_or(false)
+                && let Some((axis, at)) = iso::pcurve_iso(body, face_id, c, iso::iso_of)
+            {
+                let gauge = [(k, Gauge::Iso { axis, at })];
+                match lv.by_forms(&candidates, &gauge, bracket, end, &mut best, budget, stop) {
+                    Ok(_) | Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => {}
+                    Err(e) => return Err(e),
+                }
+                continue;
+            }
             match patch::root(&lv, c, across, bracket, budget, stop) {
                 Ok(Some(root)) => {
                     lv.offer(&mut best, k, c, root, end, budget, stop)?;
