@@ -3,9 +3,10 @@
 // `solidcore/crates/solidcore-kernel/src/surface/bspline_coincide.rs` and
 // `solidcore/crates/solidcore-kernel/src/surface/bspline_coincide/exact_verify.rs` (pin
 // 22ba5d37ce) that reach the moved part, each named after the pin's. Changes: surfaces are `NurbsSurface<3>`; the pin's partial verdicts (`GraphPeelApart`),
-// boundary segments, Stage 2 and tolerance proximity are not moved, so those tests keep only
+// boundary segments and tolerance proximity are not moved, so those tests keep only
 // the assertions on what is (marked in each); `clip_domain` cases are dropped (never clipped
 // here). Written here: `a_letter_wall_and_its_taller_twin_are_one_where_both_are`,
+// `a_letter_wall_and_its_reversed_taller_twin_are_one_where_both_are`,
 // `apart_surfaces_are_not_certified`.
 //! Tests of the certified coincidence.
 
@@ -208,8 +209,11 @@ fn rational_scaled_weights_degree_elevated_and_swapped_certifies_exact_identity(
 
 #[test]
 fn reparameterized_subpatch_certifies_via_stage2_and_not_whole_surface() {
-    // Moved: a proper sub-patch never certifies as `whole_surface == true`. Not moved: the
-    // pin's Stage 2 certifies it in overlap mode; Stage 1 alone does not.
+    // 1. A dyadic sub-patch [0, 0.5] x [1, 1.5] of a net on [0, 0.5, 1] x [1, 1.5, 2] (only
+    //    0.5 and 1.5 inserted, so no rounding), then swapped, flipped and remapped: Stage 2
+    //    certifies it in overlap mode (Stage 1 alone does not), and a proper sub-patch never
+    //    certifies as `whole_surface == true`. The pin's second half (a non-dyadic sub-patch
+    //    within 1e-12 by the tolerance proximity) is not moved.
     let u_knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
     let v_knots = vec![1.0, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0];
     let mut pts = Vec::new();
@@ -228,7 +232,26 @@ fn reparameterized_subpatch_certifies_via_stage2_and_not_whole_surface() {
     let sub = a.restrict(&box_).expect("sub-patch");
     let sub_reparam =
         transform_nurb_dihedral(&sub, true, true, false, 1.0, 5.0, 2.0, -3.0).expect("b");
+    let c = full(&a, &sub_reparam, false).expect("Stage 2 certifies the sub-patch");
+    assert!(c.map.swap_uv);
+    assert!(c.covers_all_b && !c.covers_all_a);
     assert!(full(&a, &sub_reparam, true).is_none());
+}
+
+#[test]
+fn cached_proposal_boxes_preserve_affine_candidate_order() {
+    // The pin's fixture: a wavy cubic and its restriction to [0.125, 0.75] x [1.125, 1.75]
+    // propose a sub-patch map. Not moved: the pin's comparison of cached and uncached piece
+    // boxes (the boxes are always kept here).
+    let a = wavy_cubic_nurb().expect("a");
+    let box_ = scx_num::extent2d::Extent2d::from_bounds(0.125, 1.125, 0.75, 1.75).expect("box");
+    let b = a.restrict(&box_).expect("b");
+    let pa = propose::Pieces::of(&a, RawNet::of(&a).expect("a net").domain).expect("a pieces");
+    let pb = propose::Pieces::of(&b, RawNet::of(&b).expect("b net").domain).expect("b pieces");
+    let mag = pa.bounds().1.max(pb.bounds().1).max(1.0);
+    let pad = 1024.0 * f64::EPSILON * mag;
+    let maps = propose::propose_subpatch_maps(&pa, &pb, mag, pad);
+    assert!(!maps.is_empty(), "the fixture must propose a subpatch map");
 }
 
 #[test]
@@ -374,6 +397,45 @@ fn a_letter_wall_and_its_taller_twin_are_one_where_both_are() {
     assert!(c.covers_all_a && !c.covers_all_b);
     assert!(full(&b, &a, false).is_some());
     // Not one surface over both whole domains.
+    assert!(full(&a, &b, true).is_none());
+}
+
+/// Ours: the SolidCraft letter walls of PF4493 (calls `0c0972048f41`, `7471a3f615e4`): the
+/// profile's reverse over a taller extent, `u -> 1 - u`, `v` unchanged. No Stage 1 map
+/// carries one domain onto the other; Stage 2 proposes the flip and the exact check proves it.
+/// (Reversing `u` negates the knots, so `B`'s `u` runs over `[-1, 0]`: the map is `s = -u`.)
+#[test]
+fn a_letter_wall_and_its_reversed_taller_twin_are_one_where_both_are() {
+    let xy = [[0.0, 0.0], [1.0, 0.5], [2.0, -0.25], [3.0, 0.0]];
+    let wall = |v0: f64, z0: f64| {
+        let rows: Vec<Vec<[f64; 3]>> = xy
+            .iter()
+            .map(|&[x, y]| vec![[x, y, z0], [x, y, 40.0]])
+            .collect();
+        make_nurb(
+            3,
+            1,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            vec![v0, v0, 0.0, 0.0],
+            &rows,
+        )
+    };
+    let a = wall(-1.0, 39.0).expect("a");
+    let b = wall(-3.5, 36.5).expect("b").reversed(ParamAxis::U);
+    let c = full(&a, &b, false).expect("certified");
+    assert_eq!(
+        c.map,
+        AffineMap {
+            swap_uv: false,
+            au: -1.0,
+            bu: 0.0,
+            av: 1.0,
+            bv: 0.0
+        }
+    );
+    assert_eq!(c.overlap, [0.0, 1.0, -1.0, 0.0]);
+    assert!(c.covers_all_a && !c.covers_all_b);
+    assert!(full(&b, &a, false).is_some());
     assert!(full(&a, &b, true).is_none());
 }
 
