@@ -120776,6 +120776,38 @@ Pin #28584 (#27064, at pin 1dd23931a8) moves a whole cylinder wall between two p
 - Costs (op alone, instructions:u, best of 3 on one pinned core, one host; scx release probe, pin release probe; op run minus the load-only run): parted pins side out 0.02: main refuses at 4.00M, branch builds at 33.60M, pin 669.7M (0.050x the pin). M6 through hole made smaller (2.5 -> 2.458734): main 4.44M, branch 14.65M (3.3x main), pin 512.3M (0.029x the pin).
 - slow-downs: every whole cylinder wall the general move built before now takes the ring (a revolve and a Boolean): 3.3x main on the M6 hole, still 0.029x the pin; `// perf:` at the route in join.rs; an SD row is asked of the coordinator. Case-cost not run (per gate batch, by the coordinator).
 
+## ph2-tess port slice 3 as built (12-14): Defer samples edge chords; RelaxedAngle marked
+
+- Built: `display_plan` under `Proofs::Defer` now samples its NURBS edges the pin's way, as
+  Sample does, and names them in `PlanStats::sampled_edges` (`Owed::SampledEdgeChord`).
+  `sample_edge_curve` does the same. The coordinator ruled this on 12-14: an edge chord only
+  sets how far a display mesh is refined. No refusal and no route reads it. Each edge's samples
+  stay one polyline for both its faces, and Prove's plan of the same body discharges the mark.
+  The crowded-face relax stays Sample-only: under Defer the angle is a bound, as under Prove.
+  `display_mesh` keeps proved edges. New `Owed::RelaxedAngle` (221, pending) marks the faces in
+  `PlanStats::relaxed_faces`, and `PlanStats::relaxed_owe` gives it. The proof owed is the
+  asked angle; the pin method is `solidcore_tess::mesher::relax_crowded_faces`.
+- Mapping: `solidcore_tess::curve::curve_points -> scx_tess::edge::sample_edge_curve`
+  (Defer + Sample arm); `solidcore_tess::mesher::edges::bisect_at -> scx_tess::edge::bisected`
+  (display plan, Defer + Sample).
+- Cost, instructions:u, release, one core, the 28-section fuselage's display plan at the
+  display tolerance, op only (loft 21.55G subtracted):
+
+  | mode | scx before | scx after | pin (`plan`) |
+  |---|---|---|---|
+  | Defer | 5 213.7M, 11 492 tris | 307.7M, 11 510 tris | 690.9M, 13 418 tris |
+  | Sample | 307.7M | 307.7M | |
+  | Prove | 99 236M | 99 238M (unchanged) | |
+
+- Tests: `display_plan.rs`: Defer's plan equals Sample's on the lofted tube, which has no
+  crowded face, and its faces are gridded as `display_mesh`'s; Defer names the same sampled
+  edges as Sample. `nurbs.rs`: `sample_edge_curve` under Defer equals Sample's.
+  `sc_b27_display.rs`: the crowded plate's `relaxed_owe` is `RelaxedAngle`, and the 40-hole
+  plate's is none.
+- retries: none. slow-downs: none (Prove unchanged). sampled: `edge::sample_edge_curve` and
+  `display_plan`'s edges: prove+sample, with Defer now on the sampled arm
+  (`Owed::SampledEdgeChord`); `wire::relax_crowded_faces`: prove+sample, Sample arm only
+  (`Owed::RelaxedAngle`). solidcore bugs: none. pin-shape: none.
 ### PF1081 as built (12-06): a tangent end's rib is stated from its march under Defer and Sample (area ph2-trim-raise slice 2)
 
 **Case.** Since blend-exec slice 11 (PF1001), a rib marched from a tangent end (`rib_march::from_tangent_end`, the pin's `tangent_end_rib_with`) has been recorded `Certified{CurveOnSurfaces}` where `on_surfaces` proves its gap to the round and to the end face within tol, else `Sampled{RibTangentEnd}`. That proof is about 0.33 Ginstr a rib, and it runs in every mode (PF1081, from the 12-05 ruling).

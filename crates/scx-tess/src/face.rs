@@ -265,6 +265,7 @@ pub(crate) fn plan_with(
         Capture::default(),
         Quality::Proved,
         Quality::Proved,
+        false,
         budget,
         stop,
     )?;
@@ -290,7 +291,8 @@ pub(crate) struct Capture {
 }
 
 /// [`plan_with`], its NURBS faces held to the chord as `quality` asks ([`Quality`]), its NURBS
-/// edges as `edges` asks, and with
+/// edges as `edges` asks, a crowded face's turning bound relaxed where `relax` says (the
+/// Sample arm, [`wire_levels_for`]), and with
 /// `uv` what [`Capture`] asks: the triangles the faces' meshing wrote,
 /// each with its corners' `uv` ([`Written`]), for the display isoparm lines
 /// ([`crate::isoparms`]); each mesh triangle's corners, for a display plan ([`crate::plan`]).
@@ -303,6 +305,7 @@ pub(crate) fn plan_run(
     uv: Capture,
     quality: Quality,
     edges: Quality,
+    relax: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Mesh, PlanStats, Captured), TessError> {
@@ -341,6 +344,7 @@ pub(crate) fn plan_run(
         &grids,
         stations,
         Some(&mut stats.unsampled_edges),
+        relax,
         budget,
         stop,
     )?;

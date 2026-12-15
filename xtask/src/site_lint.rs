@@ -78,12 +78,7 @@ pub(crate) const MODE_READERS: &[(&str, &str, &str)] = &[
     (
         "scx-tess/src/plan.rs",
         "display_plan",
-        "the display plan's NURBS edge samples' Sample arm (Owed::SampledEdgeChord, row PF3519), pending",
-    ),
-    (
-        "scx-tess/src/edge.rs",
-        "sample_edge_curve",
-        "an edge's curve samples' Sample arm (Owed::SampledEdgeChord, the pin's curve_points), pending; PF3773 forks it with the display plan's",
+        "the display plan's crowded-face angle relax, its Sample arm (Owed::RelaxedAngle, row PF3222), pending; its NURBS edge samples defer under Defer and Sample (Owed::SampledEdgeChord)",
     ),
 ];
 

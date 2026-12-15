@@ -98,7 +98,8 @@ pub struct PlanStats {
     /// A display plan's faces whose turning bound was relaxed because a face they share an
     /// edge with is bounded by more than [`crate::MAX_ANGLE_BOUNDARY`] segments (the pin's
     /// crowded-face rule, [`crate::TessSpec::relaxed`]), in face order: their curved edges and
-    /// their own triangles hold the chord, not the asked angle. Only under
+    /// their own triangles hold the chord, not the asked angle, each owing
+    /// [`scx_num::cert::Owed::RelaxedAngle`] ([`PlanStats::relaxed_owe`]). Only under
     /// [`scx_num::cert::Proofs::Sample`] (scx-tess's `display_plan`); empty otherwise.
     pub relaxed_faces: Vec<FaceIndex>,
 }
@@ -124,6 +125,13 @@ impl PlanStats {
     #[must_use]
     pub fn edges_owe(&self) -> Option<Owed> {
         (!self.sampled_edges.is_empty()).then_some(Owed::SampledEdgeChord)
+    }
+
+    /// What the plan's relaxed faces owe ([`PlanStats::relaxed_faces`]):
+    /// [`Owed::RelaxedAngle`] where it names any, the typed warning a caller reports.
+    #[must_use]
+    pub fn relaxed_owe(&self) -> Option<Owed> {
+        (!self.relaxed_faces.is_empty()).then_some(Owed::RelaxedAngle)
     }
 }
 

@@ -122,7 +122,8 @@ impl EdgeSamples {
     }
 
     /// The proved bound on the distance between the polyline and the curve, each way. (Under
-    /// [`Proofs::Sample`] a display plan and [`sample_edge_curve`] sample a NURBS edge, where
+    /// [`Proofs::Defer`] and [`Proofs::Sample`] a display plan and [`sample_edge_curve`] sample
+    /// a NURBS edge, where
     /// this is the largest sag measured, not a bound: [`EdgeSamples::owed`] says so, and a plan
     /// names the edge, [`sampled_edges`].)
     #[must_use]
@@ -131,8 +132,8 @@ impl EdgeSamples {
     }
 
     /// The proof [`EdgeSamples::chord`] still owes: [`Owed::SampledEdgeChord`] where the
-    /// samples were taken by the sag measured at points of the curve (the Sample arm, under
-    /// [`Proofs::Sample`]), so the chord is measured, not proved; `None` where it is a proved
+    /// samples were taken by the sag measured at points of the curve (under [`Proofs::Defer`]
+    /// and [`Proofs::Sample`]), so the chord is measured, not proved; `None` where it is a proved
     /// bound.
     #[must_use]
     pub const fn owed(&self) -> Option<Owed> {
@@ -191,9 +192,10 @@ pub fn sample_edge(
 /// a face of the edge changes, and they are not a mesh's boundary (a face's triangles may need
 /// more points on the edge; [`sample_edge`] gives those).
 ///
-/// **Proofs.** Under [`Proofs::Prove`] and [`Proofs::Defer`] the chord is proved, as
-/// [`sample_edge`]'s. Under [`Proofs::Sample`] a NURBS edge is sampled the pin's way, as a
-/// display plan's under Sample: bisected until the sag measured at each segment's quarter
+/// **Proofs.** Under [`Proofs::Prove`] the chord is proved, as [`sample_edge`]'s. Under
+/// [`Proofs::Defer`] and [`Proofs::Sample`] a NURBS edge is sampled the pin's way, as a display
+/// plan's there (a drawn curve's chord sets only how finely it is drawn; [`Proofs::Prove`]'s
+/// samples of the same edge discharge it): bisected until the sag measured at each segment's quarter
 /// points and middle holds the chord (`solidcore_tess::curve::curve_points` through
 /// `mesher::edges::bisect`), with no enclosure of the curve; its [`EdgeSamples::chord`] is the
 /// sag measured and [`EdgeSamples::owed`] names [`Owed::SampledEdgeChord`]. Lines and conics
@@ -216,10 +218,10 @@ pub fn sample_edge_curve(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<EdgeSamples, TessError> {
-    // The Sample arm of the edge chord (PF3519's site, `Owed::SampledEdgeChord`, pending; a
-    // MODE_READERS listing until PF3773 forks it): the pin samples a free curve's points
-    // (`curve_points`), so under Sample a NURBS curve is bisected as the pin does.
-    let edges = if proofs.samples() {
+    // The deferring arm of the edge chord (PF3519's site, `Owed::SampledEdgeChord`, pending):
+    // the pin samples a free curve's points (`curve_points`), so under Defer and Sample a NURBS
+    // curve is bisected as the pin does.
+    let edges = if proofs.defers() {
         Quality::Sampled
     } else {
         Quality::Proved

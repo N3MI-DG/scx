@@ -11,7 +11,6 @@ use crate::error::{TessDefect, TessError, TessRefusal};
 use crate::grid::{Cells, Grids};
 use crate::ids::edge_index;
 use crate::mesh::{EdgePolyline, Mesh};
-use crate::sampled::Quality;
 use crate::spec::TessSpec;
 use crate::stats::RefusedEdge;
 use crate::{MAX_ANGLE_BOUNDARY, MAX_RELAX};
@@ -66,15 +65,18 @@ pub(crate) fn wire_for(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Mesh, Vec<Vec<f64>>), TessError> {
-    wire_levels_for(body, spec, meshed, grids, stations, refused, budget, stop)
-        .map(|(mesh, params, _)| (mesh, params))
+    wire_levels_for(
+        body, spec, meshed, grids, stations, refused, false, budget, stop,
+    )
+    .map(|(mesh, params, _)| (mesh, params))
 }
 
 /// A wireframe, its sample parameters ([`wire`]) and each face slot's relaxed level
 /// ([`wire_levels_for`]).
 pub(crate) type Leveled = (Mesh, Vec<Vec<f64>>, Vec<u8>);
 
-/// [`wire_for`], with each face slot's relaxed level beside it ([`relax_crowded_faces`]):
+/// [`wire_for`], with each face slot's relaxed level beside it ([`relax_crowded_faces`], where
+/// `relax` asks: the display plan's Sample arm; every level 0 otherwise):
 /// its faces' meshes are held to [`TessSpec::relaxed`] at that level, so a face never cuts the
 /// edges a crowded face's relaxing left coarse back to the full turning bound.
 #[allow(clippy::too_many_arguments)]
@@ -85,6 +87,7 @@ pub(crate) fn wire_levels_for(
     grids: &Grids,
     stations: &[Vec<f64>],
     mut refused: Option<&mut Vec<RefusedEdge>>,
+    relax: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Leveled, TessError> {
@@ -107,7 +110,11 @@ pub(crate) fn wire_levels_for(
             s => sampled.push(s),
         }
     }
-    let levels = relax_crowded_faces(body, spec, meshed, grids, &all, &mut sampled, budget, stop)?;
+    let levels = if relax {
+        relax_crowded_faces(body, spec, meshed, grids, &all, &mut sampled, budget, stop)?
+    } else {
+        vec![0; body.face_slots()]
+    };
     let mut edges = Vec::with_capacity(all.len());
     let mut params = Vec::with_capacity(all.len());
     for (e, samples) in all.into_iter().zip(sampled) {
@@ -164,8 +171,10 @@ pub(crate) fn wire_levels_for(
     Ok((mesh, params, levels))
 }
 
-/// Bounded work for the turning bound (the pin's `relax_crowded_faces`), the Sample arm of the
-/// display plan's edges ([`Grids::edges`] sampled; under Prove and Defer nothing is relaxed):
+/// Bounded work for the turning bound (the pin's `relax_crowded_faces`), the display plan's
+/// Sample arm (under Prove and Defer nothing is relaxed),
+/// each face it reaches owing [`Owed::RelaxedAngle`](scx_num::cert::Owed::RelaxedAngle)
+/// (pending; named in `PlanStats::relaxed_faces`):
 /// a meshed face whose
 /// boundary takes more than [`MAX_ANGLE_BOUNDARY`] segments has its curved edges sampled again
 /// under [`TessSpec::relaxed`], one level more each round up to [`MAX_RELAX`], so a plate with
@@ -188,8 +197,7 @@ fn relax_crowded_faces(
     stop: &Stop,
 ) -> Result<Vec<u8>, TessError> {
     let mut faces = vec![0u8; body.face_slots()];
-    // The Sample arm only: under Prove and Defer the asked angle stays a bound on every face.
-    if spec.angle().is_none() || grids.edges() != Quality::Sampled {
+    if spec.angle().is_none() {
         return Ok(faces);
     }
     let slot: Vec<Option<usize>> = {
