@@ -360,3 +360,18 @@ fn lip_after_boss() {
 fn a_boss_against_the_inner_wall_is_clean() {
     sound("boss", &bossed(&enclosure(), [5.5, 25.0], 7.0, 12.0, 2.5));
 }
+
+/// PF3226 under `Proofs::Sample`: the boss against the inner wall, checked as SolidCraft's
+/// per-feature check reads it in sample mode. The two edges whose gap to the wall face is the
+/// allowance are the pin's sampled gap (its check reads no face-pair crossing), so the body
+/// is a clean solid there; the proof of that gap is owed (the ignored Prove test above).
+#[test]
+fn a_boss_against_the_inner_wall_is_clean_under_sample() {
+    let b = bossed(&enclosure(), [5.5, 25.0], 7.0, 12.0, 2.5);
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(scx_num::cert::Proofs::Sample);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let r = scx_check::check(&b, &mut cx, Scope::Full).unwrap();
+    assert!(r.is_clean() && r.class == Class::Solid, "{r:?}");
+}

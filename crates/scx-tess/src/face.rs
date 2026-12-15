@@ -29,8 +29,8 @@ use crate::cdt::{CdtError, Lenient, triangulate_as};
 use crate::chart::Chart;
 pub(crate) use crate::curved::Written;
 use crate::curved::{
-    CornerPole, Corners, Held, Lines, Points, Rules, SLACK, Split, TriCorners, curved_face, folds,
-    gather, refine, side_folds, side_key,
+    Capping, CornerPole, Corners, Held, Lines, Points, Rules, SLACK, Split, TriCorners,
+    curved_face, folds, gather, refine, side_folds, side_key,
 };
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{Grid, Grids};
@@ -40,7 +40,9 @@ use crate::mesh::{EdgePolyline, Mesh};
 use crate::parts::Parts;
 use crate::sampled::Quality;
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
-use crate::stats::{AveragedPole, PinchedSide, PlanStats, RefusedFace, Unshaped};
+use crate::stats::{
+    AveragedPole, OverChord, PinchedSide, PlanStats, RefineCap, RefusedFace, Unshaped,
+};
 use crate::wire::{wire, wire_for, wire_levels_for};
 
 /// The mesh of every face of `body` under `spec`: [`wireframe`](crate::wireframe)'s points
@@ -495,6 +497,8 @@ pub(crate) fn plan_run(
     stats.lenient = round.lenient;
     stats.owed = round.owed;
     stats.unshaped = round.unshaped;
+    stats.over_chord = round.over_chord;
+    stats.over_chord_basis = round.over_chord_basis;
     stats.searched = round.searched;
     stats.averaged_poles = round.averaged_poles;
     stats.pinched = round.pinched;
@@ -603,6 +607,21 @@ fn plan_all(
                         Work::Curved(_) => round.curved += 1,
                         Work::Grid(..) => round.grid += 1,
                     }
+                    if let (Some(o), Work::Grid(grid, _)) = (points.over, work) {
+                        round.over_chord.push(OverChord {
+                            face: face_index(face.id()),
+                            sag: Length::from_mm(o.sag),
+                            within: o.unmeasured == 0 && o.sag <= spec.chord().mm() * (1.0 + SLACK),
+                            caps: grid
+                                .thinned()
+                                .into_iter()
+                                .chain(o.capped.then_some(RefineCap::Refine))
+                                .collect(),
+                        });
+                        if o.basis.is_some() {
+                            round.over_chord_basis = o.basis;
+                        }
+                    }
                     if let Some(angle) = points.unshaped {
                         round.unshaped.push(Unshaped {
                             face: face_index(face.id()),
@@ -675,6 +694,7 @@ fn plan_all(
             }
             ids.retain(|f| *f != face_id(face));
             round.unshaped.retain(|u| u.face != face);
+            round.over_chord.retain(|o| o.face != face);
             round.averaged_poles.retain(|a| a.face != face);
             match jobs
                 .iter()
@@ -2014,6 +2034,14 @@ fn grid_face(
     }
     let from = mesh.triangles.len();
     let side = |c: &Corners, i: usize, j: usize| side_folds(surface, c, i, j);
+    // The thinned grid's bound site (PF4324): a sampled lattice thinned to the lattice cap is
+    // refined by at most the pin's `MAX_REFINE` points where the mode takes the site.
+    let (most, basis) = grid.refine_cap();
+    let measure = |c: &Corners| on.measured(c);
+    let cap = most.map(|most| Capping {
+        most,
+        measure: &measure,
+    });
     refine(
         mesh,
         face,
@@ -2025,9 +2053,13 @@ fn grid_face(
         grid.is_sampled(),
         grid.zone,
         None,
+        cap.as_ref(),
         budget,
         stop,
     )?;
+    if let Some(o) = s.over.as_mut() {
+        o.basis = basis;
+    }
     guides.map_or(Ok(()), |g| g.collect(mesh, from, face.id(), s))
 }
 
@@ -2192,6 +2224,7 @@ fn shaped_plane_face(
         &|_, _, _| false,
         false,
         zone,
+        None,
         None,
         budget,
         stop,

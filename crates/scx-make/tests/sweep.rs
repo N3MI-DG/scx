@@ -8286,3 +8286,57 @@ fn a_space_path_whose_tail_leans_outside_its_bend_sweeps_in_one_piece() {
         "{v} vs sampled {sampled} +- {se}"
     );
 }
+
+/// PF4111: a bar wholly to one side of the D on legs 1 and 6 (the semicircle of radius 2 on
+/// legs, closed by its base, two square corners). Forward the path goes round clockwise seen
+/// from `+y`, so `+x` of the section is the inside; back, the outside. Under the PF3469 rule
+/// (Brett 12-13: a sharp corner is mitre-trimmed) the bar `[a, b]` inside is the ring between
+/// the D inset by `a` and by `b`, `A(-a) - A(-b)`, and outside the ring between the D grown
+/// by `a` and by `b`, `A(a) - A(b)` with `A(d) = (4 + 2 d)(legs + d) + pi (2 + d)^2 / 2`
+/// (the grown D keeps square corners, the inset one too). The same body either way round:
+/// the bar `[a, b]` forward is `[-b, -a]` back. sr3's census called the inside rings short
+/// against its union of placements, which fills the inner corner's two squares,
+/// `2 (2 a (b - a) + a^2)`, and was not moved to the mitre (PF4111). The pin builds the same
+/// rings (22ba5d37ce: legs 1 `[0.15, 0.5]` inside 3.486759, outside 5.111471).
+#[test]
+fn a_bar_to_one_side_of_the_d_on_legs_is_the_mitred_ring_either_way_round() {
+    let ring = |legs: f64, a: f64, b: f64| {
+        let area = |d: f64| (4.0 + 2.0 * d) * (legs + d) + 0.5 * PI * (2.0 + d) * (2.0 + d);
+        (area(b) - area(a)).abs()
+    };
+    // (legs 1 inside from a bar reaching the legs length, the bases mitres meet: PF4361)
+    for (legs, bars) in [
+        (1.0, &[(0.15, 0.5)][..]),
+        (6.0, &[(0.15, 0.5), (0.3, 1.0), (0.45, 1.5)][..]),
+    ] {
+        let d = d_with_legs(legs, &[]);
+        for &(a, b) in bars {
+            let inside = ring(legs, -a, -b);
+            let outside = ring(legs, a, b);
+            for (way, pieces, lo, hi, want) in [
+                ("forward, inside", d.clone(), a, b, inside),
+                ("forward, outside", d.clone(), -b, -a, outside),
+                ("back, inside", reversed(&d), -b, -a, inside),
+                ("back, outside", reversed(&d), a, b, outside),
+            ] {
+                let what = format!("legs {legs}, bar [{lo}, {hi}], {way}");
+                let m = sweep(
+                    &region(&[polygon(&[[lo, 0.0], [hi, 0.0], [hi, 1.0], [lo, 1.0]])]),
+                    &at_start(&pieces),
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_volume(&m.body, want, &what);
+                assert!(
+                    m.faces.warnings.is_empty(),
+                    "{what}: {:?}",
+                    m.faces.warnings
+                );
+                let bad = violations(&m.body.edit(), Tolerance::default());
+                assert!(bad.is_empty(), "{what}: {bad:?}");
+            }
+        }
+    }
+}

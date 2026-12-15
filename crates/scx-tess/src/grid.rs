@@ -69,13 +69,14 @@
 //! is refused under an angle bound, and read as before under the chord alone.
 
 use core::cell::OnceCell;
+use core::convert::Infallible;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_brep::{Brep, Face, UseGeom};
 use scx_num::budget::Budget;
-use scx_num::cert::Proofs;
+use scx_num::cert::{Basis, BoundSite, Proofs};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
@@ -94,8 +95,8 @@ use crate::error::{TessError, TessRefusal};
 use crate::sampled::Quality;
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
 use reach::Memo;
-use scx_nurbs::{Approach, Coarse};
-use scx_tess_model::FaceIndex;
+use scx_nurbs::{Approach, Coarse, Moved};
+use scx_tess_model::{FaceIndex, RefineCap};
 
 /// How many times a span's box is quartered to prove its weights positive.
 const DEPTH: u32 = 4;
@@ -194,6 +195,9 @@ pub(crate) struct Grid {
     read: Option<Box<NurbsSurface<3>>>,
     /// How far the net read's partials lie from the face's net's, in the scaled `uv`.
     apart: Apart,
+    /// Where the net read is a merged one ([`coarse`]): its stretches merged, so a box reads
+    /// only the moves of the stretches it meets ([`Grid::apart_over`]), not the largest.
+    merged: Option<Box<Merged>>,
     /// The cells' cuts in `u` and `v`, ascending, from the box's edge to its edge.
     us: Vec<f64>,
     vs: Vec<f64>,
@@ -214,6 +218,11 @@ pub(crate) struct Grid {
     /// the pin's one size per face); `None` for a proved grid and a flat net. A cap on the
     /// lattice and the edges' steps only: no triangle is held to it.
     cap: Option<f64>,
+    /// Where a sampled grid's lines were thinned to the lattice cap ([`crate::sampled::thin`]),
+    /// that bound: its refinement is the thinned grid's bound site ([`Grid::refine_cap`]).
+    thinned: Option<RefineCap>,
+    /// The mode a sampled grid's sites are under (the plan's); `Prove` for a proved grid.
+    mode: Proofs,
     /// A sampled grid's lattice lines along `u` and along `v`, each direction divided on its
     /// own by the sag in space ([`crate::sampled::Reads::divide`], the pin's `mesher::uv::divide`):
     /// its lattice is their crossings ([`Grid::lattice`]). `None` for a proved grid.
@@ -350,6 +359,7 @@ fn unrolled(net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Option<Near> {
                     slopes: r.slopes,
                     twist: r.twist,
                 }),
+                runs: None,
             });
         }
     }
@@ -1045,6 +1055,16 @@ impl OnFace<'_> {
             )
             .ok()
     }
+
+    /// The sag a sampled grid shows on triangle `t`, measured as its bound measures it
+    /// ([`crate::sampled::sag_read`], over [`crate::sampled::SEEN`]), whether it holds the
+    /// chord or not: a capped face's triangles left failing ([`crate::curved::Capping`]).
+    /// `None` where the surface does not evaluate there.
+    pub(crate) fn measured(&self, t: &Corners) -> Option<f64> {
+        let sag =
+            crate::sampled::sag_read(self.surface, t, None, Some(&self.sides), self.jets.as_ref())?;
+        Some((sag.shown / crate::sampled::SEEN).max(sag.edge))
+    }
 }
 
 /// A box `[lo, hi]` and its bounds.
@@ -1329,6 +1349,50 @@ struct Near {
     net: NurbsSurface<3>,
     gap: f64,
     apart: Apart,
+    /// A merged net's stretches, each with its own move ([`coarse`]).
+    runs: Option<Runs>,
+}
+
+/// The stretches of a merged net ([`coarse`]) along `u` and along `v`, each with its own
+/// bounds; off them the net's partials are its source's.
+#[derive(Clone, Debug, Default)]
+struct Runs {
+    u: Vec<Moved>,
+    v: Vec<Moved>,
+}
+
+impl Runs {
+    /// How far the merged net's partials are from its source's over the box `[lo, hi]`: the
+    /// moves of the stretches inside it, as [`coarse`] adds them; none where it meets none.
+    fn over(&self, lo: Point2, hi: Point2) -> Apart {
+        let most = |runs: &[Moved], a: f64, b: f64| {
+            runs.iter()
+                .filter(|r| r.from < b && r.to > a)
+                .fold(None, |m: Option<(f64, f64)>, r| {
+                    let (s, x) = m.unwrap_or((0.0, 0.0));
+                    Some((s.max(r.slope), x.max(r.across)))
+                })
+        };
+        let (u, v) = (most(&self.u, lo.x, hi.x), most(&self.v, lo.y, hi.y));
+        let ((uu, uv), (vv, vu)) = (u.unwrap_or((0.0, 0.0)), v.unwrap_or((0.0, 0.0)));
+        Apart {
+            slopes: [uu + vu, uv + vv],
+            twist: if u.is_some() || v.is_some() {
+                f64::INFINITY
+            } else {
+                0.0
+            },
+        }
+    }
+}
+
+/// A merged net's stretches ([`Runs`]) and what a box of it reads beside them, in the scaled
+/// `uv`.
+#[derive(Clone, Debug)]
+struct Merged {
+    runs: Runs,
+    /// The moves from the other nets read (the copies past a cut, the knot lines waived).
+    rest: Apart,
 }
 
 /// `net` with its knot spans merged along `u` and then `v`, each within `tolerance`
@@ -1343,12 +1407,19 @@ fn coarse(net: &NurbsSurface<3>, tolerance: f64) -> Option<Near> {
         c.as_ref().map_or([0.0; 3], |c| [c.gap, c.slope, c.across])
     };
     let ([a, uu, uv], [b, vv, vu]) = (moved(&u), moved(&v));
+    let runs =
+        |c: &Option<Coarse<NurbsSurface<3>>>| c.as_ref().map_or(Vec::new(), |c| c.moved.clone());
+    let runs = Runs {
+        u: runs(&u),
+        v: runs(&v),
+    };
     Some(Near {
         gap: a + b,
         apart: Apart {
             slopes: [uu + vu, uv + vv],
             twist: f64::INFINITY,
         },
+        runs: Some(runs),
         net: v.or(u)?.shape,
     })
 }
@@ -1428,7 +1499,7 @@ impl Grids {
             .get_or_init(|| {
                 match self.quality {
                     Quality::Proved => Grid::of(face, spec, self.cells),
-                    Quality::Sampled => Grid::sampled(face, spec, self.most),
+                    Quality::Sampled => Grid::sampled(face, spec, self.most, self.edges),
                 }
                 .map(Box::new)
             })
@@ -1437,6 +1508,14 @@ impl Grids {
 }
 
 impl Grid {
+    /// A sampled grid's one size of its face (the pin's `mesher::size::face_size`, the
+    /// lattice side cap [`crate::sampled::side_cap`]): infinite for a flat net, `None` for a
+    /// proved grid. The longest segment the Sample arm of the face's edges takes
+    /// ([`crate::edge`], the pin's `edge_h`).
+    pub(crate) fn display_size(&self) -> Option<f64> {
+        self.sampled.then(|| self.cap.unwrap_or(f64::INFINITY))
+    }
+
     /// The rules of the NURBS (or procedural) `face` under `spec`, or `None` when it has no
     /// bound: not a NURBS kind, no net over its box, second partials that cannot be
     /// enclosed, or, under an angle bound, first partials that may be parallel (a pole).
@@ -1462,7 +1541,12 @@ impl Grid {
     /// them on the net. Its lattice side is capped by the pin's size for its bends
     /// ([`crate::sampled::side_cap`], `most` the body's longest side), but for a flat net. `None`
     /// for a kind with no net or a box of no area.
-    pub(crate) fn sampled(face: Face<'_>, spec: &TessSpec, most: f64) -> Option<Self> {
+    pub(crate) fn sampled(
+        face: Face<'_>,
+        spec: &TessSpec,
+        most: f64,
+        mode: Proofs,
+    ) -> Option<Self> {
         let surface = face.surface();
         let net = match surface {
             Surface::Nurbs(n) => &**n,
@@ -1514,7 +1598,7 @@ impl Grid {
             rv.divide((lo.y, hi.y), &limits),
         ];
         let [us_, vs_] = &mut lines;
-        crate::sampled::thin(us_, vs_);
+        let thinned = crate::sampled::thin(us_, vs_);
         let mut grid = Self {
             chord,
             zone: spec.resolution().zone().mm(),
@@ -1533,6 +1617,7 @@ impl Grid {
             delta: 0.0,
             read: None,
             apart: Apart::ZERO,
+            merged: None,
             us: vec![lo.x, hi.x],
             vs: vec![lo.y, hi.y],
             m: vec![OnceCell::from(Some(bend))],
@@ -1540,6 +1625,8 @@ impl Grid {
             own: None,
             sampled: true,
             cap,
+            thinned,
+            mode,
             reach: Memo::none(),
             asked: None,
             lines: Laid::of([&mut ru, &mut rv], lines, scale).map(Box::new),
@@ -1589,22 +1676,29 @@ impl Grid {
         // Under an angle bound a merged net can fail where the net does not, beside a pole.
         coarse(net, MERGE * chord)
             .and_then(|c| {
+                let past = past.unwrap_or(Apart::ZERO);
                 Self::on(
                     surface,
                     spec,
                     (lo, hi),
                     &c.net,
                     delta + c.gap,
-                    Some(c.apart.plus(past.unwrap_or(Apart::ZERO))),
+                    Some(c.apart.plus(past)),
+                    c.runs.map(|r| (r, past)),
                     cells,
                 )
             })
-            .or_else(|| Self::on(surface, spec, (lo, hi), net, delta, past, cells))
+            .or_else(|| Self::on(surface, spec, (lo, hi), net, delta, past, None, cells))
     }
 
     /// [`Grid::of`] on `net`, within `delta` of the surface: the face's own, or one with its
-    /// spans merged or its copies past its cut, whose partials are within `apart` of it. Its
-    /// cells are bounded as `cells` says.
+    /// spans merged or its copies past its cut, whose partials are within `apart` of it. A
+    /// merged net comes with its stretches and the other moves read beside them (`merged`), so
+    /// each box is charged only the stretches it meets. Its cells are bounded as `cells` says.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one face's grid: its surface, spec, box, net read, its gap and moves, and how its cells are bounded"
+    )]
     fn on(
         surface: &Surface,
         spec: &TessSpec,
@@ -1612,6 +1706,7 @@ impl Grid {
         net: &NurbsSurface<3>,
         mut delta: f64,
         apart: Option<Apart>,
+        merged: Option<(Runs, Apart)>,
         cells: Cells,
     ) -> Option<Self> {
         let zone = spec.resolution().zone().mm();
@@ -1670,6 +1765,12 @@ impl Grid {
             delta,
             read: None,
             apart: apart.unwrap_or(Apart::ZERO).plus(kinks).scaled(scale),
+            merged: merged.map(|(runs, past)| {
+                Box::new(Merged {
+                    runs,
+                    rest: past.plus(kinks).scaled(scale),
+                })
+            }),
             us: Vec::new(),
             vs: Vec::new(),
             m: Vec::new(),
@@ -1677,6 +1778,8 @@ impl Grid {
             own: None,
             sampled: false,
             cap: None,
+            thinned: None,
+            mode: Proofs::Prove,
             reach: if own { Memo::of(net) } else { Memo::none() },
             asked: None,
             lines: None,
@@ -1988,8 +2091,17 @@ impl Grid {
 
     /// [`bend_over`] the box `[lo, hi]` under these rules.
     fn over(&self, net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Option<Bend> {
-        let turn = self.angle.map(|_| self.apart);
+        let turn = self.angle.map(|_| self.apart_over(lo, hi));
         bend_over(net, lo, hi, self.scale, turn, &self.poles, &self.reach)
+    }
+
+    /// How far the net read's partials lie from the face's net's over the box `[lo, hi]`, in
+    /// the scaled `uv`: on a merged net only the moves of the stretches the box meets
+    /// ([`Runs::over`]), never more than [`Grid::apart`], the largest.
+    fn apart_over(&self, lo: Point2, hi: Point2) -> Apart {
+        self.merged.as_deref().map_or(self.apart, |m| {
+            m.runs.over(lo, hi).scaled(self.scale).plus(m.rest)
+        })
     }
 
     /// The bounds over the box with no rate on the normal's turn, where [`Grid::over`] proves
@@ -2010,7 +2122,7 @@ impl Grid {
 
     /// [`Grid::over`] from the box's [`Seconds`].
     fn of_seconds(&self, net: &NurbsSurface<3>, s: &Seconds) -> Option<Bend> {
-        let turn = self.angle.map(|_| self.apart);
+        let turn = self.angle.map(|_| self.apart_over(s.lo, s.hi));
         bend_of(net, s, self.scale, turn, &self.poles, &self.reach)
     }
 
@@ -2355,6 +2467,34 @@ impl Grid {
     /// triangles' boundary sides are marked for [`crate::sampled::sag`] ([`Corners::rim`]).
     pub(crate) const fn is_sampled(&self) -> bool {
         self.sampled
+    }
+
+    /// Where the grid's lines were thinned to the lattice cap, that bound
+    /// ([`crate::sampled::thin`]).
+    pub(crate) const fn thinned(&self) -> Option<RefineCap> {
+        self.thinned
+    }
+
+    /// The most points the face's refinement may add, by the thinned grid's bound site (row
+    /// PF4324): none (the chord is held, as many points as it asks) where the mode proves or
+    /// the lattice was not thinned; the pin's `MAX_REFINE` where its sampled arm takes a
+    /// thinned lattice ([`crate::sampled::capped`]), with the site's mark.
+    pub(crate) fn refine_cap(&self) -> (Option<usize>, Option<Basis>) {
+        let thinned = self.thinned.is_some();
+        let est = self.mode.fork_bound_when(
+            BoundSite::ThinnedGrid,
+            &mut (),
+            (),
+            |(), ()| Ok::<_, Infallible>(thinned),
+            |(), ()| Ok(None),
+            |(), lic, ()| crate::sampled::capped(lic),
+        );
+        let est = match est {
+            Ok(est) => est,
+            Err(never) => match never {},
+        };
+        let (most, stamp) = est.into_parts();
+        (most, stamp.into_basis())
     }
 
     /// [`Grid::side`] at `bend`, or the box's span where that is not finite.
@@ -3797,6 +3937,88 @@ mod tests {
         .unwrap()
     }
 
+    /// A wall over a fitted arc of many short spans, its derivative turned by `turn` where
+    /// a few spans a ten-thousandth long crowd near its end (as a marched blend's net has
+    /// there): `(9 cos 1.3t, 9 sin 1.3t)` at `t` in `[0, 2]`, `z` from 0 to 5.
+    fn turned_wall(turn: f64) -> Surface {
+        let mut breaks: Vec<f64> = (0..=40).map(|i| f64::from(i) / 20.0).collect();
+        breaks.splice(37..37, [1.8001, 1.8002, 1.8003]);
+        let at = |t: f64| {
+            let (s, c) = scx_num::fmath::sin_cos(1.3 * t);
+            ([9.0 * c, 9.0 * s], [-11.7 * s, 11.7 * c])
+        };
+        let mut xy = vec![at(breaks[0]).0];
+        let mut knots = vec![breaks[0]];
+        for (i, w) in breaks.windows(2).enumerate() {
+            let h = (w[1] - w[0]) / 3.0;
+            let ((p, mut d), (q, e)) = (at(w[0]), at(w[1]));
+            if i == 38 {
+                d = [d[0] - turn * d[1] / 11.7, d[1] + turn * d[0] / 11.7];
+            }
+            xy.push([p[0] + h * d[0], p[1] + h * d[1]]);
+            xy.push([q[0] - h * e[0], q[1] - h * e[1]]);
+            xy.push(q);
+            knots.extend([w[0]; 3]);
+        }
+        knots.extend([2.0; 4]);
+        let n = xy.len();
+        let pts = xy
+            .iter()
+            .flat_map(|p| [[p[0], p[1], 0.0], [p[0], p[1], 5.0]])
+            .collect();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(
+                KnotVector::new(3, knots).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(n, 2, pts).unwrap(),
+                None,
+            )
+            .unwrap(),
+        ))
+    }
+
+    /// PF4336: a merged net's boxes are charged only the moves of the stretches they meet. A
+    /// derivative turned at one place moves the stretch merged across it far more than any
+    /// other; charged to every box (the largest move, as before), it left no box's normal a
+    /// proved turn, and every box was held to the angle by the floor alone: `hell_with_a_chamfer`'s
+    /// display plan after its Fillet5, 393k triangles and 24 s under Prove for the pin's 0.3 s.
+    #[test]
+    fn a_merged_nets_boxes_read_the_moves_of_their_own_stretches() {
+        let spec = crate::MeshTolerance::display(0.0586)
+            .spec(58.6, Resolution::default())
+            .unwrap();
+        let box_ = (Point2::new(0.0, 0.0), Point2::new(2.0, 1.0));
+        let grid = Grid::over_box(&turned_wall(2.0), box_, &spec).expect("a bound");
+        assert!(grid.merged.is_some(), "the net is merged");
+        // The turn's stretch is charged more than the tilt a box may read, so with the largest
+        // move charged everywhere no box would have a proved turn.
+        let whole = grid.apart.slopes[0] * grid.scale.0;
+        let far = grid.apart_over(Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        assert!(
+            far.slopes[0] * grid.scale.0 < 0.1 * whole,
+            "{far:?} {whole}"
+        );
+        // Every box off the turn's stretch has a proved turn; on it, the floor holds them.
+        let runs = &grid.merged.as_ref().unwrap().runs;
+        let turned = runs
+            .u
+            .iter()
+            .find(|r| r.from < 1.8001 && r.to > 1.8003)
+            .unwrap();
+        let nu = grid.us.len() - 1;
+        for (k, b) in grid.m.iter().enumerate() {
+            let (u0, u1) = (grid.us[k % nu], grid.us[k % nu + 1]);
+            let off = u1 <= turned.from || u0 >= turned.to;
+            assert!(
+                !off || b.get().unwrap().unwrap().turn.is_finite(),
+                "{u0} {u1}"
+            );
+        }
+        assert!(turned.to - turned.from <= 0.25, "{turned:?}");
+        let cells = (grid.us.len() - 1) * (grid.vs.len() - 1);
+        assert!(cells <= 400, "{cells} cells");
+    }
+
     #[test]
     fn a_rounds_many_spans_are_cut_by_the_turn_their_section_needs() {
         // PF631: each span's box runs across the whole section, where the enclosure of the
@@ -4443,6 +4665,7 @@ mod tests {
             delta: 0.0,
             read: None,
             apart: Apart::ZERO,
+            merged: None,
             us: vec![0.0, 1.0],
             vs: vec![0.0, 0.5, 1.0],
             m: vec![
@@ -4453,6 +4676,8 @@ mod tests {
             own: None,
             sampled: false,
             cap: None,
+            thinned: None,
+            mode: Proofs::Prove,
             reach: Memo::none(),
             asked: None,
             lines: None,
