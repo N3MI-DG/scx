@@ -122600,6 +122600,12 @@ case drops from 15 to 12). The scx-vs-pin gap on the small round is already on m
   (scx blends hold no mutable offsets).
 - No test is removed.
 
+**Rebased onto PF3894 (12-15, fillet-touch-start-3).** PF3894 made a closing piece's own
+end row one point within the tolerance (`meet_at_closing_end`, the pin's WR-594 test whole)
+in the loop this row moved into `close_knots`. `close_knots` keeps that call, so each span
+count it tries meets its end as PF3894 does; PF3894's pinching rounds and this row's
+touching start both keep their behaviour. `close/tests.rs` holds both rows' tests.
+
 **Left open.** scx builds 12 faces where the pin's test expects 10. scx does not gate on
 this; it is reported to the coordinator.
 
