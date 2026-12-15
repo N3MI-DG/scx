@@ -20,6 +20,11 @@ use scx_surface::{Plane, Surface};
 
 use super::{GenError, Result};
 
+/// A refusal of a part, named.
+const fn bad<E>(what: &'static str) -> impl Fn(E) -> GenError {
+    move |_| GenError::Degenerate(what)
+}
+
 /// The bodies' scale (mm), the pin's `L`.
 pub const POLE_PATCH_L: f64 = 10.0;
 
@@ -37,7 +42,6 @@ pub const POLE_PATCH_L: f64 = 10.0;
 #[allow(clippy::too_many_lines)] // one body, listed part by part
 pub fn pole_patch(n: usize, doc: &Document) -> Result<(Draft, f64)> {
     const L: f64 = POLE_PATCH_L;
-    let bad = |what: &'static str| move |_| GenError::Degenerate(what);
     let mut d = Draft::new();
     let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
     let r = d.add_region(true)?;
@@ -85,7 +89,7 @@ pub fn pole_patch(n: usize, doc: &Document) -> Result<(Draft, f64)> {
     };
     let line = |from: Point3, to: Point3| -> Result<EdgeShape> {
         Ok(curve(Curve::Line(
-            Line::new(from, to - from).ok_or(GenError::Degenerate("line"))?,
+            Line::new(from, to - from)?,
         )))
     };
     let mut edge = |shape: EdgeShape, ends| d.add_edge(EdgeGeom::new(shape, ends));
@@ -105,8 +109,7 @@ pub fn pole_patch(n: usize, doc: &Document) -> Result<(Draft, f64)> {
                 Line2::new(
                     Point2::new(from[0], from[1]),
                     Vec2::new(to[0] - from[0], to[1] - from[1]),
-                )
-                .ok_or(GenError::Degenerate("pcurve"))?,
+                )?,
             ),
             interval: unit,
         })

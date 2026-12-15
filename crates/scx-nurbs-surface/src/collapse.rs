@@ -45,6 +45,7 @@
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, above, gamma};
 use scx_num::interval::Ivl;
+use scx_num::math::EFF_ZERO_SQ;
 use scx_nurbs::{Approach, MAX_DEGREE};
 
 use crate::{About, Boundary, CollapseCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
@@ -628,13 +629,16 @@ impl NurbsSurface<3> {
     /// the normalised sum of the unit normals at 17 parameters `v_i = v0 + i/17 (v1 - v0)` of
     /// the v range on the iso line `u + du`, `du` a hundredth of the u range (`u - du` where
     /// that steps past the domain); along u the same with the roles swapped. Each normal is
-    /// read on the pieces below (the pin's `Side::Left`). It does not depend on `dir`.
+    /// read on the pieces below (the pin's `Side::Left`). It does not depend on `dir`. Where
+    /// the partial across the collapsed line vanishes at `uv` too (a cone's apex: the pin's
+    /// `is_singularity` reads `Both` there and refuses), there is no mean.
     ///
     /// # Errors
     ///
     /// Those of [`Self::pole_normal`] other than `HighOrderPole`; `HighOrderPole` itself
     /// where the mean cannot be read either: a point collapsed along both directions or
-    /// along neither (the pin errs or reads no pole there), a sampled normal that vanishes
+    /// along neither, or whose partial across the collapsed line vanishes (the pin errs or
+    /// reads no pole there), a sampled normal that vanishes
     /// (the pin's `Unitize` failing), or a sum of zero (`NormalsCancel` in the pin); the
     /// errors of [`Self::jet`] at a sample.
     pub fn pole_normal_or_mean(
@@ -665,6 +669,16 @@ impl NurbsSurface<3> {
             Collapse::U => (1, 0),
             Collapse::Both | Collapse::Neither => return Ok(None),
         };
+        // The pin's `is_singularity` reads the pole `Both` (and its mean sums nothing, so it
+        // refuses `NormalsCancel`) where the partial across the collapsed line vanishes too,
+        // `|S_across|² < EFF_ZERO_SQ` (its first test, ported with its constant): a cone's
+        // apex, where no one normal exists. Its nearly-zero branch (a ratio of the two partials
+        // and a second-derivative test on its non-zero-derivative evaluator) is not ported.
+        let at = self.jet::<1>(uv, [Approach::Below; 2])?;
+        let across = if step == 0 { at.get(1, 0) } else { at.get(0, 1) };
+        if across.is_none_or(|d| d.iter().map(|x| x * x).sum::<f64>() < EFF_ZERO_SQ) {
+            return Ok(None);
+        }
         let (lo, hi) = (self.domain().min(), self.domain().max());
         let (lo, hi) = ([lo.x, lo.y], [hi.x, hi.y]);
         let delta = (hi[step] - lo[step]) / MEAN_STEP_OFF;
