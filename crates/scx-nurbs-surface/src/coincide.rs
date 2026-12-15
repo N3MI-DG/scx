@@ -6,11 +6,12 @@
 // `certify_nurbs_full_coincidence` is moved: Stage 0 (`exact_structural_full_coincidence`), the
 // box disproof, Stage 1 (the eight dihedral maps of the domains and the two identities, each
 // through the corner, raw-point and exact checks) and the overhang proofs a whole coincidence
-// reads. Stage 2 (`propose_subpatch_maps`), the graph-peel verdicts of a partial coincidence,
-// the boundary segments and the tolerance proximity are not moved yet. The net is read from a
-// `NurbsSurface<3>` (homogeneous points `w P` and weights), never clipped, so the pin's
-// `RawPoles::Cartesian`, `clip_domain`, `SurfaceNet` and its floating Boehm pieces are not
-// moved: the box disproof bounds the control net, the average normal of
+// reads, and Stage 2 (`propose_subpatch_maps`, in `coincide/propose.rs`). The graph-peel
+// verdicts of a partial coincidence, the boundary segments and the tolerance proximity are not
+// moved yet. The net is read from a `NurbsSurface<3>` (homogeneous points `w P` and weights),
+// never clipped, so the pin's `RawPoles::Cartesian`, `clip_domain` and `SurfaceNet` are not
+// moved (Stage 2 reads `crate::bezier::patches` for the floating Boehm pieces): the box
+// disproof before Stage 1 bounds the control net, the average normal of
 // `union_univalent_default_normal` reads the exact pieces rounded, and the floating grid
 // disproof (`fp_map_definitely_not_identical`), which only skips a map with no identical cell,
 // is not run. The pin's `ExactRat` is `scx_num::rational::Rational`; its `None` past the size
@@ -28,8 +29,10 @@
 //! vanishes on every Bernstein coefficient of each common Bézier span, in exact rational
 //! arithmetic ([`Rational`]). Floating point only disproves a map, never proves one. The maps
 //! tried are the pin's Stage 0 (the nets themselves equal under one of the eight dihedral
-//! orientations, their knots mapped exactly) and Stage 1 (the eight orientations carrying one
-//! domain onto the other, then the two identities, with or without the axes swapped).
+//! orientations, their knots mapped exactly), Stage 1 (the eight orientations carrying one
+//! domain onto the other, then the two identities, with or without the axes swapped) and
+//! Stage 2 (sub-patch maps proposed in floating point from probe points inverted onto the
+//! other surface: one domain onto part of the other, as a wall and its taller twin).
 //!
 //! [`full`] answers `Surface::base_coincidence_check`'s question: whether the two surfaces are
 //! wholly one where both are (`whole_surface == false`: every overlap cell identical and the
@@ -82,6 +85,40 @@ impl AffineMap {
     pub fn invert(&self, s: f64, t: f64) -> (f64, f64) {
         let (x, y) = if self.swap_uv { (t, s) } else { (s, t) };
         ((x - self.bu) / self.au, (y - self.bv) / self.av)
+    }
+
+    /// [`AffineMap::apply`] with each end's drift clamped into `dom_b` (the pin's
+    /// `AffineMap::apply_clamped`).
+    fn apply_clamped(&self, u: f64, v: f64, dom_b: [f64; 4]) -> (f64, f64) {
+        let (s, t) = self.apply(u, v);
+        (s.clamp(dom_b[0], dom_b[1]), t.clamp(dom_b[2], dom_b[3]))
+    }
+
+    /// `B`'s rectangle `[s0, s1, t0, t1]` carried back into `A`'s `(u, v)`, rounded (the pin's
+    /// `AffineMap::pullback_rect`); `None` for a slope of zero or a rectangle with no width.
+    fn pullback_rect(&self, dom_b: [f64; 4]) -> Option<[f64; 4]> {
+        if !(self.au.is_finite()
+            && self.bu.is_finite()
+            && self.av.is_finite()
+            && self.bv.is_finite()
+            && self.au != 0.0
+            && self.av != 0.0)
+        {
+            return None;
+        }
+        let (bu_range, bv_range) = if self.swap_uv {
+            ((dom_b[2], dom_b[3]), (dom_b[0], dom_b[1]))
+        } else {
+            ((dom_b[0], dom_b[1]), (dom_b[2], dom_b[3]))
+        };
+        let inv_u = |x: f64| (x - self.bu) / self.au;
+        let inv_v = |y: f64| (y - self.bv) / self.av;
+        let (ua, ub) = (inv_u(bu_range.0), inv_u(bu_range.1));
+        let (va, vb) = (inv_v(bv_range.0), inv_v(bv_range.1));
+        let (u0, u1) = if ua <= ub { (ua, ub) } else { (ub, ua) };
+        let (v0, v1) = if va <= vb { (va, vb) } else { (vb, va) };
+        (u0.is_finite() && u1.is_finite() && v0.is_finite() && v1.is_finite() && u0 < u1 && v0 < v1)
+            .then_some([u0, u1, v0, v1])
     }
 }
 
@@ -140,17 +177,19 @@ impl Coincidence {
 /// Whether `a` and `b` are certified wholly coincident (the pin's
 /// `certify_nurbs_full_coincidence`, as `Surface::base_coincidence_check` asks it), with the
 /// certificate: `None` where it is not certified (not coincident, coincident only in part,
-/// a map only Stage 2 would propose, a degree past 31, or an exact value past
+/// a map no stage proposes, a degree past 31, or an exact value past
 /// [`scx_num::rational::MAX_BITS`]), never a wrong `Some`.
 ///
 /// perf: the eight-plus-two candidate maps are disproved in floating point and by up to
 /// four exact point evaluations each; the exact Bézier pieces are built only for a map that
-/// survives, and a span's cross product only where its corners agree.
+/// survives, and a span's cross product only where its corners agree. Where none certifies,
+/// the floating pieces are blossomed and Stage 2's proposals (up to 24) go through the same
+/// checks, as in the pin.
 #[must_use]
 pub fn full(a: &NurbsSurface<3>, b: &NurbsSurface<3>, whole_surface: bool) -> Option<Coincidence> {
     let ra = RawNet::of(a)?;
     let rb = RawNet::of(b)?;
-    certify(&ra, &rb, whole_surface).filter(|c| c.qualifies(whole_surface))
+    certify([a, b], &ra, &rb, whole_surface).filter(|c| c.qualifies(whole_surface))
 }
 
 /// A surface's own control net as the certificate reads it (the pin's `RawBSplineNet` of
@@ -2175,10 +2214,15 @@ fn p8_restore_prefix<M, T>(
 }
 
 /// The pin's `certify_bspline_coincidence_inner` as `base_coincidence_check` calls it (the
-/// structural shortcut allowed, `p8_whole_surface` given): Stage 0, the box disproof and
-/// Stage 1. Stage 2's proposed sub-patch maps are not moved yet; where only one of them would
-/// certify, the pair is not certified here.
-fn certify(a: &RawNet, b: &RawNet, whole_surface: bool) -> Option<Coincidence> {
+/// structural shortcut allowed, `p8_whole_surface` given): Stage 0, the box disproof,
+/// Stage 1 and Stage 2 (the sub-patch maps [`propose::propose_subpatch_maps`] proposes, read
+/// off `surfaces`' floating pieces).
+fn certify(
+    surfaces: [&NurbsSurface<3>; 2],
+    a: &RawNet,
+    b: &RawNet,
+    whole_surface: bool,
+) -> Option<Coincidence> {
     // Stage 0: Instant exact structural match directly on raw B-spline control nets (zero Boehm
     // decomposition; handles clones, dihedral orientations, affine knot remaps, and arbitrary
     // positive weight gauges including `2^+-600`).
@@ -2277,10 +2321,43 @@ fn certify(a: &RawNet, b: &RawNet, whole_surface: bool) -> Option<Coincidence> {
             }
         }
     }
+
+    // Stage 2: affine sub-patch candidates proposed by normal-cone-filtered Gauss-Newton and
+    // the Jacobians (propose only: every candidate still passes the exact check). The pin
+    // bounds its floating pieces before Stage 1 and runs Stage 2 only where they all have
+    // finite boxes, with their magnitude and pad; their boxes apart disprove the pair (the
+    // net's boxes above are as wide or wider).
+    let [sa, sb] = surfaces;
+    let pa = propose::Pieces::of(sa, a.domain)?;
+    let pb = propose::Pieces::of(sb, b.domain)?;
+    let ((box_a, mag_a), (box_b, mag_b)) = (pa.bounds(), pb.bounds());
+    let mag = mag_a.max(mag_b);
+    let pad = 1024.0 * f64::EPSILON * mag.max(1.0);
+    if boxes_disjoint(&box_a, &box_b, pad) {
+        return None;
+    }
+    for map_fp in propose::propose_subpatch_maps(&pa, &pb, mag, pad) {
+        for m_ex in [
+            propose::rationalized_map(&map_fp),
+            propose::exact_map(&map_fp),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !seen_exact.contains(&m_ex) {
+                seen_exact.push(m_ex.clone());
+                if let Some(cert) = try_exact(&m_ex, None) {
+                    return Some(cert);
+                }
+            }
+        }
+    }
     None
 }
 
 struct BernRatio {
+    /// The ratio rounded once (read by Stage 2's normal-cone filter).
+    nearest: f64,
     bound: Ivl,
 }
 
@@ -2311,9 +2388,10 @@ fn bern_product_ratios(p1: usize, p2: usize) -> Option<Vec<BernRatio>> {
                 };
                 (f, bound)
             };
-            let (_, num_bound) = to_f64(num);
-            let (_, den_bound) = to_f64(ct);
+            let (numerator, num_bound) = to_f64(num);
+            let (denominator, den_bound) = to_f64(ct);
             out.push(BernRatio {
+                nearest: numerator / denominator,
                 bound: num_bound.div_ulp(den_bound),
             });
         }
@@ -2451,6 +2529,8 @@ fn norm3(a: [f64; 3]) -> f64 {
     let (x, y, z) = (a[0] / m, a[1] / m, a[2] / m);
     m * (x * x + y * y + z * z).sqrt()
 }
+
+mod propose;
 
 #[cfg(test)]
 mod tests;
