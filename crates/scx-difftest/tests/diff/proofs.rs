@@ -35,12 +35,16 @@ pub const OP_ONLY: &str = "SCX_DIFFTEST_OPONLY";
 #[must_use]
 pub fn op_only() -> Option<Proofs> {
     let v = std::env::var_os(OP_ONLY)?;
-    match v.to_str() {
-        Some("prove") => Some(Proofs::Prove),
-        Some("defer") => Some(Proofs::Defer),
-        Some("sample") => Some(Proofs::Sample),
-        v => panic!("{OP_ONLY} must be `prove`, `defer` or `sample`, not {v:?}"),
-    }
+    let v = v.to_str();
+    assert!(
+        matches!(v, Some("prove" | "defer" | "sample")),
+        "{OP_ONLY} must be `prove`, `defer` or `sample`, not {v:?}"
+    );
+    Some(match v {
+        Some("prove") => Proofs::Prove,
+        Some("defer") => Proofs::Defer,
+        _ => Proofs::Sample,
+    })
 }
 
 /// The proofs the drivers' operations run under ([`VAR`]).
