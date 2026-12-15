@@ -1840,7 +1840,7 @@ fn sampled_knot(
         section_controls(blend, layout, &s, memo).ok()
     };
     // `sum_k c_k q_k / h`, the rows `q_k` combined control point by control point
-    let combine = |rows: &[(&[Hom<f64>], f64)], h: f64| -> Vec<Hom<f64>> {
+    let combine = |rows: &[(&Vec<Hom<f64>>, f64)], h: f64| -> Vec<Hom<f64>> {
         (0..q.len())
             .map(|j| {
                 core::array::from_fn(|i| {
@@ -1863,12 +1863,9 @@ fn sampled_knot(
         // order, `(-3 q(t) + 4 q(t + h) - q(t + 2h)) / 2h` and its mirror, as the pin's net
         // takes each span's end on its own piece (`sampled_span_error`'s `solve_before`).
         // perf: two more station solves at each spine knot of a sampled net (PF4398)
-        let one_sided =
-            |near: Option<Vec<Hom<f64>>>, far: Option<Vec<Hom<f64>>>, h: f64| match (near, far) {
-                (Some(n), Some(f)) => Some(combine(&[(&q, -3.0), (&n, 4.0), (&f, -1.0)], 2.0 * h)),
-                (Some(n), None) => Some(combine(&[(&q, -1.0), (&n, 1.0)], h)),
-                _ => None,
-            };
+        let one_sided = |near: Option<Vec<Hom<f64>>>, far: Option<Vec<Hom<f64>>>, h: f64| {
+            near.map(|n| breaks::one_sided(&q, &n, far.as_ref(), h, combine))
+        };
         let (hi, hi2) = (side(step), side(2.0 * step));
         let (lo, lo2) = (side(-step), side(-2.0 * step));
         let after = one_sided(hi, hi2, step);
