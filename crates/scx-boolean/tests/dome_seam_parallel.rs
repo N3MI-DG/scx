@@ -15,6 +15,14 @@
 //! as a sharp trim at the section's ends. A traced pcurve ending beside a net's pole is now
 //! refitted, the fit holding the pole's `u` over the stretch where that keeps its feet on the
 //! curve, and all three results are Full-clean.
+//!
+//! A plane `1e-9` past the seam (2e-9 mm) passes the poles closer still: the trace's chords
+//! there shrink to `1e-9` mm, inside the check's inner pole zone, and Full refused the edge
+//! (`CurveShape` `InnerPoles`). As the pin's `collapse_pole_spans` (#30534), such chords now
+//! merge into their neighbours. The same holds for a sheared dome (the unit ball mapped by
+//! the axes (2, 0, 0.2), (0.5, 1.5, 0), (0, 0.3, 1)) cut by the image of the plane `y = d`,
+//! `d` 1e-9 or -1e-9: its trace ran pole to pole in 8041 points, from 4.5e-10 mm apart at a
+//! pole, and the planar cap's edge was refused `InnerPoles` (row `PF3940`, item 2).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use scx_boolean::{BooleanOp, boolean};
@@ -131,4 +139,79 @@ fn a_plane_a_hair_past_a_domes_seam_cuts_it() {
 #[test]
 fn a_plane_a_hair_short_of_a_domes_seam_cuts_it() {
     splits(-1e-7);
+}
+
+#[test]
+fn a_plane_a_billionth_past_a_domes_seam_passes_its_poles_cleanly() {
+    splits(1e-9);
+}
+
+/// The unit ball mapped by the shear `SHEAR` (its columns the axes' images) about the origin.
+const SHEAR: [[f64; 3]; 3] = [[2.0, 0.0, 0.2], [0.5, 1.5, 0.0], [0.0, 0.3, 1.0]];
+
+/// The sheared dome cut by the image of the unit plane `y = d`, the block on its `+y` side:
+/// all three results Full-clean, the common the cap's `pi (1 - d)^2 (2 + d) / 3` times the
+/// shear's determinant and the cut the rest.
+fn sheared_splits(d: f64) {
+    let doc = Document::default();
+    let unit = made::sphere(
+        &Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        Length::from_mm(1.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let [a, b, c] = SHEAR.map(|[x, y, z]| Vec3::new(x, y, z));
+    let mut e = unit.edit();
+    e.transform(&Affine::from_axes(a, b, c, Point3::ORIGIN), &doc)
+        .unwrap();
+    let dome = e.finish(&doc).unwrap().0;
+    // The unit plane's normal (0, 1, 0) maps to b' = c x a (the inverse's row), through b d.
+    let n = c.cross(a);
+    let n = n * (1.0 / n.length());
+    let x = n.cross(Vec3::new(1.0, 0.0, 0.0));
+    let x = x * (1.0 / x.length());
+    let y = n.cross(x);
+    let s = 400.0;
+    let at = Point3::ORIGIN + b * d - x * (s / 2.0) - y * (s / 2.0);
+    let block = made::block(
+        &Frame::new(at, n, x).unwrap(),
+        [Length::from_mm(s); 3],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let det = a.dot(b.cross(c)).abs();
+    let s = Settings::new();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &s, &mut scratch, &stop, &NoTrace);
+    let [_, cut, common] =
+        [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect].map(|op| {
+            let body = boolean(&dome, &block, op, &mut cx)
+                .unwrap_or_else(|e| panic!("{op:?} at {d}: {e}"))
+                .body;
+            full(&body, &format!("sheared {op:?} at {d}"));
+            volume(&body)
+        });
+    let whole = det * 4.0 * std::f64::consts::PI / 3.0;
+    let cap = det * std::f64::consts::PI * (1.0 - d) * (1.0 - d) * (2.0 + d) / 3.0;
+    assert!(
+        (common - cap).abs() <= 1e-7 * whole,
+        "common {common} against {cap} at {d}"
+    );
+    assert!(
+        (cut + common - whole).abs() <= 1e-7 * whole,
+        "cut {cut} and common {common} against {whole} at {d}"
+    );
+}
+
+#[test]
+fn a_plane_a_billionth_off_a_sheared_domes_seam_passes_its_poles_cleanly() {
+    sheared_splits(1e-9);
+    sheared_splits(-1e-9);
 }

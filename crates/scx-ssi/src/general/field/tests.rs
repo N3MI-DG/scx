@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Placing a chain's vertices with stretches proved past a side skipped (PF2311): the
 //! runs are those of placing every vertex, bit for bit, and a stretch proved past a side
-//! places past it at every point.
+//! places past it at every point. And the pin's `collapse_pole_spans` (#30534) on a run's
+//! vertices: chords within test 15's zone merge into their neighbours.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -15,7 +16,10 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_surface::{Cylinder, Plane, Surface};
 
-use super::{Chain, Open, Out, placed_skipping, runs, runs_from};
+use scx_curve::INNER_POLE_ZONE;
+use scx_num::vector3d::Point3;
+
+use super::{Chain, Open, Out, Placed, collapse_pole_spans, placed_skipping, runs, runs_from};
 
 /// A cylinder of radius 10 about z as a NURBS net, over most of a turn (`u` is its arc
 /// length) and heights -2 to 2; the plane z = 0, its `u` and `v` along x and y, which meets
@@ -172,10 +176,7 @@ fn a_foot_past_the_extent_within_the_pin_s_margin_is_inside_under_the_sampled_ar
     let stop = Stop::new();
     let mut budget = Budget::new(u64::MAX / 4);
     // The circle's point at `u = 0` is (10, 0, 0); the extents end just short of it in x.
-    assert!(
-        (ns.point(Point2::new(0.0, 0.0)) - scx_num::vector3d::Point3::new(10.0, 0.0, 0.0)).length()
-            < 1e-12
-    );
+    assert!((ns.point(Point2::new(0.0, 0.0)) - Point3::new(10.0, 0.0, 0.0)).length() < 1e-12);
     for (short, within) in [(1e-12, true), (1e-9, false)] {
         let fe = Extent2d::from_bounds(5.0, -3.0, 10.0 - short, 3.0).unwrap();
         let certified = out(&ns, &ne, &fs, &fe);
@@ -193,4 +194,72 @@ fn a_foot_past_the_extent_within_the_pin_s_margin_is_inside_under_the_sampled_ar
         assert_eq!(s.inside, within, "{short}: sampled");
         assert_eq!(sampled.margined.get().is_some(), within, "{short}: owed");
     }
+}
+
+/// Vertices along x at `xs`, each with distance bound `err`.
+fn along_x(xs: &[f64], err: f64) -> Vec<Placed> {
+    xs.iter()
+        .map(|&x| Placed {
+            uv: Point2::new(x, 0.0),
+            p: Point3::new(x, 0.0, 0.0),
+            q: Point2::new(x, 0.0),
+            inside: true,
+            past: 0,
+            err,
+            residual: 0.0,
+        })
+        .collect()
+}
+
+/// Each vertex's place and bound.
+fn read(vs: &[Placed]) -> Vec<(f64, f64)> {
+    vs.iter().map(|v| (v.p.x, v.err)).collect()
+}
+
+/// The pin's `a_crossing_sub_pole_span_is_collapsed_to_avoid_repeated_cpts` (#30534): a trace
+/// whose last steps shrink below test 15's zone keeps the knots the pin keeps, its ends in
+/// place, and no chord within the zone. The kept vertex beside each merge carries the gap.
+#[test]
+fn a_run_s_chords_within_the_inner_pole_zone_merge_into_their_neighbours() {
+    let xs = [
+        0.0,
+        0.5,
+        1.0 - 5.0e-6,
+        1.0 - 1.5e-6,
+        1.0 - 3.0e-7,
+        1.0 - 7.0e-8,
+        1.0,
+    ];
+    let mut vs = along_x(&xs, 1e-9);
+    collapse_pole_spans(&mut vs, 1e-5, 0.0);
+    let kept: Vec<f64> = vs.iter().map(|v| v.p.x).collect();
+    assert_eq!(kept, vec![0.0, 0.5, 1.0 - 5.0e-6, 1.0 - 1.5e-6, 1.0]);
+    assert!(
+        vs.windows(2)
+            .all(|w| (w[1].p - w[0].p).length() > INNER_POLE_ZONE)
+    );
+    let last = vs.last().unwrap();
+    assert!(last.err >= 1e-9 + 3.0e-7 - 7.0e-8 && last.err <= 1e-5);
+    assert_eq!(vs.get(2).unwrap().err, 1e-9);
+}
+
+/// A merge that would take a vertex's bound past the bar is not made (the pin's
+/// `run_span_keeps_accuracy` failing), nor any in a run one of whose bounds already passes
+/// the bar less the sag: the run stays as it is. A run with no short chord is returned
+/// unchanged.
+#[test]
+fn a_merge_past_the_bar_leaves_the_run() {
+    let xs = [0.0, 0.5, 0.5 + 4.0e-7, 1.0];
+    let mut vs = along_x(&xs, 1e-9);
+    collapse_pole_spans(&mut vs, 1e-7, 0.0);
+    assert_eq!(read(&vs), read(&along_x(&xs, 1e-9)));
+    let mut loose = along_x(&xs, 1e-9);
+    loose.first_mut().unwrap().err = 9e-6;
+    let before = read(&loose);
+    collapse_pole_spans(&mut loose, 1e-5, 2e-6);
+    assert_eq!(read(&loose), before);
+    let ys = [0.0, 0.5, 1.0];
+    let mut ws = along_x(&ys, 1e-9);
+    collapse_pole_spans(&mut ws, 1e-5, 0.0);
+    assert_eq!(read(&ws), read(&along_x(&ys, 1e-9)));
 }
