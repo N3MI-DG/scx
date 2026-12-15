@@ -123129,6 +123129,10 @@ offset with the body, as in the pin's whole-body offset.
 Test (scx-offset `arc_between`): `flats_moved_past_a_fillet_keep_it_a_round` changes on
 purpose: its truth was the r + d round; it is now every round at rf (the pin's answer), and
 d -0.5 is added (the pin's probe case). One, four and profile rounds, world and turned frames.
+`offset_blends::a_circular_round_with_both_supports_moved_is_its_exact_offset` changes on
+purpose too: the round not asked keeps radius 2 at d 1 (pin 1201.416), and the case that read
+it collapsed to a sharp edge at d -3 is removed: the pin keeps the round there (481.416), which
+the test now asserts. The round asked with its supports is still offset to r + d.
 
 Cost (instructions:u, op only: the run minus a run that stops before the offset, best of 3,
 release; four r 3, d -0.5):
