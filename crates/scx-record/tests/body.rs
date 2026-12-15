@@ -428,6 +428,22 @@ fn removed_features_round_trip_in_order() {
     }
 }
 
+/// A format-18 record (before a net's canal, row PF4452) reads unchanged: every kind, its
+/// NURBS faces among them, reads back to the bit and writes the same bytes again.
+#[test]
+fn a_record_of_version_18_reads_unchanged() {
+    for kind in Kind::ALL {
+        let b = body(kind, 1, 1);
+        let bytes = encode(&b).unwrap();
+        let old = common::as_version(&bytes, 18);
+        let back = dec(&old).unwrap();
+        assert_eq!(encode(&back).unwrap(), bytes, "{}", kind.name());
+        let text = write_text(&b).unwrap();
+        let back = dec_text(&common::as_version_text(&text, 18)).unwrap();
+        assert_eq!(write_text(&back).unwrap(), text, "{} text", kind.name());
+    }
+}
+
 /// A body with nothing removed writes an empty list; a record of version 14 or older has no
 /// list at all, reads with none, and is written back with the empty list.
 #[test]

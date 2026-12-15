@@ -1298,7 +1298,7 @@ fn a_nets_canal_survives_its_record_proved_again_on_read() {
 }
 
 #[test]
-fn a_canal_the_net_is_off_is_not_taken_on_the_records_word() {
+fn a_canal_the_net_is_off_is_dropped_on_read_and_the_net_kept() {
     let net = canal_net();
     let t = txt(&net);
     // the radius is the last word before the form's head: make it 3.5
@@ -1313,5 +1313,7 @@ fn a_canal_the_net_is_off_is_not_taken_on_the_records_word() {
     let last = words.rfind(char::is_whitespace).unwrap() + 1;
     let bad = format!("{}3.5{}", &t[..last], &t[words.len()..]);
     assert_ne!(bad, t);
-    assert!(from_txt::<NurbsSurface<3>>(&bad).is_err());
+    let back = from_txt::<NurbsSurface<3>>(&bad).unwrap();
+    assert!(back.canal().is_none());
+    assert_eq!(back, net);
 }

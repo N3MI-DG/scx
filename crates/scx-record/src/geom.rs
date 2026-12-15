@@ -473,7 +473,8 @@ tags! {
 /// `canal` head, then the spine, the map's `a`, `b` and `along_v`, and the radius: format
 /// 19, row PF4452), the directions it repeats in if any, the form, then the net row by row
 /// (u index major) and its weights. A canal is never taken on the record's word: it is
-/// proved again on read ([`NurbsSurface::with_proved_canal`]), its bound with it.
+/// proved again on read ([`NurbsSurface::with_proved_canal`]), its bound with it, and a
+/// canal the proof refuses is dropped, the net kept.
 impl Record for NurbsSurface<3> {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         put_knots(w, self.knot_vector(ParamAxis::U))?;
@@ -587,13 +588,16 @@ impl Record for NurbsSurface<3> {
             .filter(|&(_, p)| p)
             .try_fold(net, |net, (axis, _)| net.with_stated_period(axis))
             .map_err(fail)?;
-        // Nor a canal: the net is proved on it again.
-        match canal {
-            None => Ok(net),
+        // Nor a canal: the net is proved on it again. A canal the net is not proved on is
+        // dropped and the net kept, as an import keeps a net its proof refuses: the record's
+        // net is read whole, only its claim is not taken (unreadable bytes are refused above).
+        Ok(match canal {
             Some((spine, map, radius)) => net
+                .clone()
                 .with_proved_canal(spine, map, radius)
-                .map_err(|_| ReadError::new(at, ReadCause::NonCanonical { record: "nurbs" })),
-        }
+                .unwrap_or(net),
+            None => net,
+        })
     }
 }
 

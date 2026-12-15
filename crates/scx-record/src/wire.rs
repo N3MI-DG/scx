@@ -72,7 +72,7 @@ use crate::tag::{SlotKind, Tag};
 ///   layout differs: an earlier body has no list and reads with none.
 /// - 19: adds a net's canal (`canal`, row PF4452): after a NURBS surface's knots, the canal
 ///   a pin record's exact round was proved on (its spine, map and radius), proved again on
-///   read. Earlier versions wrote none (no net carried one), so their layout is the same.
+///   read (dropped, the net kept, where the proof refuses). Earlier versions wrote none (no net carried one), so their layout is the same.
 pub const FORMAT_VERSION: u16 = 19;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
