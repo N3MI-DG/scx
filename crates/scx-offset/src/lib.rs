@@ -48,6 +48,7 @@ mod reach;
 mod read_nets;
 mod regions;
 mod revolved;
+mod room;
 mod round;
 mod round_end;
 mod sampled;
