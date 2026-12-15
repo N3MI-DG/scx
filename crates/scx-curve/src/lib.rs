@@ -82,6 +82,7 @@ mod projected;
 mod property;
 pub mod proximity;
 mod runs;
+mod sampled_gap;
 mod shape_check;
 mod sharp_ends;
 mod span;
@@ -107,6 +108,7 @@ pub use line::{Line, Line2};
 pub use meetings::{Meeting, Meetings};
 pub use offset::{OffsetError, OffsetMethod, PlanarOffset, hermite as offset_hermite, plane_axes};
 pub use open_conic::{Hyperbola, Hyperbola2, Parabola, Parabola2};
+pub use sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
 pub use pair::{
     PairAnswer, PairEquations, PairExtreme, PairGoal, PairLeast, PairValue, PairZero, RayNearest,
     Seen,
