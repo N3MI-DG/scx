@@ -126543,3 +126543,26 @@ reverted, so they are not from this branch.
 
   The branch's Prove is 0.17x the pin's. A Join not across an oblique side edge does no new work, apart from one scan of the plan's runs per Join end.
 - retries: none. slow-downs: none measured; the added work is per Join end across a sharp side edge (one curve foot search and the scan above). sampled: no new site. The moved ends' gaps are recorded under the face's existing sampled basis (its Owed code) where it has one, else certified by `cover_ends`. solidcore bugs: none. pin-shape: none. forgone: `trace::section_feet` reads the side-edge foot as row PF1955's `turn::side_ends_on_edge` does; whichever lands second folds the two into one function.
+
+## PF4487 torus-seed-1 slice 1 as built (12-06)
+
+A display mesh (Defer/Sample) of a sphere or torus face whose boundary is not its box's four
+sides now seeds from the pin's division lines (`mesher::uv::split`, `Division::lines`) and
+their crossings clear of the boundary (`mesher::cutgrid::cut_grid`), in
+`scx_tess::curved::division_grid`. It used rows spaced by the tube's own side: SolidCraft's
+`issue_851` round (tube 0.001 on a ring of 21, chord 0.67) laid 85k seeds and refined over
+them for 6.6 s. The proved lattice is unchanged.
+
+| case | before | after | pin |
+|---|---|---|---|
+| 851 Defer | 6.6 s, face 11 unmeshed | 0.19 s, face 11 unmeshed | 82 triangles, 1.1 ms |
+| 851 Prove | 266 660 triangles, ~1.2 s | unchanged | (display only) |
+
+Face 11 still fails refinement after the seeding: its ring chords sag 0.03 across a 0.001 tube
+and face away; the pin's `sag::refine` checks sag against the chord only and keeps them. That
+is PF4501, which changes meshes of faces that mesh today.
+
+Display census over the SolidCraft call bodies (1861 bodies, Prove/Defer/Sample): Prove
+unchanged on every body; Defer and Sample change 28 bodies, 63 faces per mode (54 more
+triangles, 9 fewer, 0 lost, 0 newly unmeshed). Triangles on changed faces 201 886 -> 13 880,
+almost all one sphere face (192 180 -> 2 236, 275 ms -> 12 ms).
