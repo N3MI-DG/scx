@@ -15,10 +15,12 @@ use crate::along_common;
 use along_common::doc;
 use scx_bodyq::{BodyqError, BodyqRefusal, trimmed_face};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_testkit::bodies::made::{Hole, block, cylinder, plate, sphere};
+use scx_testkit::bodies::pole_patch;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -159,4 +161,43 @@ fn a_sphere_has_no_area_at_its_poles_and_its_normal_there_points_out() {
     }
     let s = spans(&f, b.mid().x);
     assert_eq!(s.len(), 1, "{s:?}");
+}
+
+/// The pole patch of degree `n` ([`pole_patch`]) and its NURBS face, read on its trims.
+fn pole_face_sample(n: usize, v: f64) -> scx_bodyq::FaceSample {
+    let doc = scx_brep::Document::default();
+    let (d, _) = pole_patch(n, &doc).unwrap();
+    let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let face = body
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
+        .unwrap()
+        .id();
+    let f = trimmed_face(&body, face).unwrap();
+    f.sample(Point2::new(0.0, v)).unwrap()
+}
+
+/// At a pole of order three the normal is the certified limit, `-e_x` out of the solid,
+/// owing nothing; at one of order four the limit cannot be read and the normal is the pin's
+/// `evaluate_normal_at_singularity` mean (the face's `S_u x S_v` along `u = 1/100`, in closed
+/// form `(-1, 0, 4u^3)` normalised, the same at every sample), owed `PoleNormalMean`.
+#[test]
+fn a_pole_normal_is_the_limit_or_the_pins_mean_marked_sampled() {
+    for v in [0.0, 0.5, 1.0] {
+        let x = pole_face_sample(3, v);
+        assert!(x.jacobian.abs() < 1e-12, "{x:?}");
+        let n = x.normal.unwrap();
+        assert!((n.x + 1.0).abs() < 1e-12, "{x:?}");
+        assert_eq!(x.normal_owed, None);
+        let x = pole_face_sample(4, v);
+        let n = x.normal.unwrap();
+        let u: f64 = 0.01;
+        let c = scx_num::vector3d::Vec3::new(-1.0, 0.0, 4.0 * u * u * u);
+        let want = c / c.length();
+        assert!(
+            (n.x - want.x).abs() + n.y.abs() + (n.z - want.z).abs() < 1e-15,
+            "{x:?}"
+        );
+        assert_eq!(x.normal_owed, Some(Owed::PoleNormalMean));
+    }
 }

@@ -121181,6 +121181,22 @@ one call per process, volume at 1e-10). Main and branch are the same code.
 - retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none.
 - solidcore bugs: `rod-sliver-over-top-dropped` (entry extended with these cases).
 
+## ph2-foot-seed-3 slice 1 as built (12-15): the pin's mean normal at a pole the limit cannot read
+
+**What.** `scx_nurbs_surface::NurbsSurface::pole_normal_or_mean` is a named fork (Owed 222 `PoleNormalMean`, class pending). The certified limit, `pole_normal` (PT64), answers first in every mode. Where it refuses `HighOrderPole`, the pin's `Surface::evaluate_normal_at_singularity` (p5) answers. That is the normalised sum of 17 unit normals on the iso line a hundredth of the domain off the pole, at `i/17` of the other range, read on the pieces below (`Side::Left`), and the answer is marked sampled (`PoleNormalRead::Mean`, `MEAN_BASIS`). The pin's `is_singularity` direction is `collapse` at the same reach, plus the pin's first test on the partial across the collapsed line (`|S_across|^2 < EFF_ZERO_SQ`, its constant). Where that partial vanishes too (a cone's apex) the pin reads `Both` and refuses `NormalsCancel`, and so does scx. The pin's nearly-zero branch (a ratio test, then a second-derivative test on its non-zero-derivative evaluator) is not ported (partial). A point collapsed both ways or neither way, a vanishing sampled normal or a zero sum also keeps the `HighOrderPole` refusal (the pin errs there). `scx_bodyq::TrimmedFace::sample` takes the fork and carries `FaceSample::normal_owed`. On main it gave no normal at such a pole. `pole_normal` itself is unchanged, so scx-check (certified) and scx-tess keep the limit. Tess's mean-of-triangles fallback is the pin's tess (`a_pole_of_order_four_is_meshed_with_its_triangles_mean_normal_and_named`).
+
+**Pin check** (a pin probe at 22ba5d37ce): quartic patch, v = 0, 0.4, 1: the pin gives (-0.999999999992, 0, 3.9999999999680015e-6), the same as scx within 1e-15 (closed form (-1, 0, 4u^3) normalised). Order-above-three cubic cone at (7, 0, -3), v = 0 and 0.4: the pin refuses NormalsCancel, and scx refuses HighOrderPole (the test `a_cone_apex_of_order_above_three_has_no_mean_as_in_the_pin`).
+
+The pin's only caller, `query/face/p3::sector_classify_curve_on` (`on_singularity`), is replaced by `scx_brep::boundary::classify`, which reads no normal. The tess pole tests' order-`n` patch solid moved to `scx_testkit::bodies::pole_patch`, shared with the bodyq test.
+
+**base_coincidence_check grid: not needed (re-checked).** The 6x6 grid is `whole_surface_coincidence`, which is reached only with `whole_surface = true`. At pin 22ba5d37ce every production caller passes `false`: boolean `topology_intersector` p1 `surface_coincidence_check` (`allow_extensions` false at p1:3632 and p2:1902) and `topology::face::p3` `coincidence_check`. Only the pin's unit tests pass `true`. The overlap branch is already sampled in scx (Owed `CoincidentPatches`, `SurfaceCover`; sample-scan route surface-cover-coincident: no new port).
+
+Mapping:
+- `solidcore::surface::surface::p5::Surface::evaluate_normal_at_singularity` -> `scx_nurbs_surface::NurbsSurface::pole_normal_or_mean` (whole: the Sample arm past `HighOrderPole`)
+- `solidcore::surface::curve_bounded_surface::CurveBoundedSurface::evaluate_normal_at_singularity` -> unchanged (a forwarder; scx has no curve-bounded wrapper)
+- `solidcore::surface::surface::p8::Surface::whole_surface_coincidence` -> not needed (unit-test only, re-checked at 22ba5d37ce)
+
+Tests: the pin's `normal_off_a_singularity_is_the_surface_normal` (plane, off a pole) is already covered by `off_a_pole_it_is_the_normal` (the fork returns the limit there, `the_fork_keeps_the_certified_limit_where_it_answers`). Added: `a_pole_of_order_four_takes_the_pins_mean_normal` (closed form and the pin's figures), `a_cone_apex_of_order_above_three_has_no_mean_as_in_the_pin`, `the_fork_keeps_the_certified_limit_where_it_answers`, and bodyq `a_pole_normal_is_the_limit_or_the_pins_mean_marked_sampled`. The pin has no test of the mean at a real pole. Gap line added to coord/test-gaps.md.
 ## PF4056 as built (12-06, area-rim-dent-2): a lens past the capture distance in S and I
 
 A rim dipping under a block's top by less than the resolution, leaning so little that its lens

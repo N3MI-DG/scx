@@ -541,3 +541,91 @@ fn a_pole_within_a_reach_gets_its_directional_limit() {
         assert!(!s.collapsed(ParamAxis::V, [0.0, v], 0.0, None).unwrap());
     }
 }
+
+/// The patch `L (u⁴, u⁴ v, u)`, its row `u = 0` one point: `S_u × S_v = L² (−u⁴, 0, 4u⁷)`,
+/// a pole of order four.
+fn quartic_patch() -> NurbsSurface<3> {
+    let quart = [0.0, 0.0, 0.0, 0.0, 1.0];
+    let line = [0.0, 0.25, 0.5, 0.75, 1.0];
+    let rows: Vec<Vec<([f64; 3], f64)>> = (0..5)
+        .map(|i| {
+            (0..2)
+                .map(|j| ([L * quart[i], L * quart[i] * f(j), L * line[i]], 1.0))
+                .collect()
+        })
+        .collect();
+    net(
+        [4, 1],
+        [
+            vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+        ],
+        &rows,
+    )
+}
+
+/// The pin's `Surface::evaluate_normal_at_singularity` where the certified limit refuses a
+/// pole of order four: the mean of 17 normals on the iso line `u = 1/100`, each
+/// `(−1, 0, 4u³)` normalised in closed form, so the mean is that normal, within rounding of
+/// it, `4e-6` rad off the true limit `−e_x`; marked sampled, owed `PoleNormalMean`. The pin
+/// (probe at 22ba5d37ce) gives `(−0.999999999992, 0, 3.9999999999680015e-6)` at v = 0, 0.4, 1.
+#[test]
+fn a_pole_of_order_four_takes_the_pins_mean_normal() {
+    let s = quartic_patch();
+    let u: f64 = 0.01;
+    let c = [-1.0, 0.0, 4.0 * u * u * u];
+    let want = c.map(|x| x / len(c));
+    for v in [0.0, 0.4, 1.0] {
+        assert!(matches!(
+            s.pole_normal([0.0, v], [1.0, 0.0], 0.0),
+            Err(NurbsSurfaceError::Collapse(
+                CollapseCause::HighOrderPole { .. }
+            ))
+        ));
+        let read = s.pole_normal_or_mean([0.0, v], [1.0, 0.0], 0.0).unwrap();
+        assert!(matches!(read, PoleNormalRead::Mean { .. }), "{read:?}");
+        assert_eq!(read.owed(), Some(Owed::PoleNormalMean));
+        assert!(
+            dist(read.normal(), want) <= 1e-15,
+            "{v}: {read:?} vs {want:?}"
+        );
+    }
+}
+
+/// The order-above-three cone of `a_pole_of_order_above_three_is_refused` keeps its refusal:
+/// at its apex both first partials vanish (its first three control points are one), the pin's
+/// `is_singularity` reads `Both` and `evaluate_normal_at_singularity` refuses `NormalsCancel`
+/// (pin probe at 22ba5d37ce, v = 0 and 0.4). A cone's apex has no one normal.
+#[test]
+fn a_cone_apex_of_order_above_three_has_no_mean_as_in_the_pin() {
+    let s = turned(
+        &[
+            unit([0.0, 0.0]),
+            unit([0.0, 0.0]),
+            unit([0.0, 0.0]),
+            unit([L, L]),
+        ],
+        1.0,
+        [7.0, 0.0, -3.0],
+    );
+    for v in [0.0, 0.4] {
+        assert!(matches!(
+            s.pole_normal_or_mean([0.0, v], [1.0, 0.0], 0.0),
+            Err(NurbsSurfaceError::Collapse(
+                CollapseCause::HighOrderPole { .. }
+            ))
+        ));
+    }
+}
+
+/// Where the certified limit answers, the fork is that limit, unmarked.
+#[test]
+fn the_fork_keeps_the_certified_limit_where_it_answers() {
+    let s = cone(L, [0.0; 3]);
+    for dir in [[1.0, 0.0], [1.0, 0.3]] {
+        let limit = s.pole_normal([0.0, 0.4], dir, 0.0).unwrap();
+        let read = s.pole_normal_or_mean([0.0, 0.4], dir, 0.0).unwrap();
+        assert_eq!(read, PoleNormalRead::Limit(limit));
+        assert_eq!(read.owed(), None);
+    }
+}

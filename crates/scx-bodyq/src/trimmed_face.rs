@@ -19,6 +19,7 @@
 use scx_brep::{Brep, Face, FaceId, FaceSide, UseGeom, UvSide};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -50,6 +51,12 @@ pub struct FaceSample {
     pub normal: Option<UnitVec3>,
     /// The area scale `|S_u x S_v|`, in mm² per unit of parameter area: zero at a pole.
     pub jacobian: f64,
+    /// The proof `normal` owes: `None` for a surface's own normal or a pole's certified
+    /// limit; [`Owed::PoleNormalMean`] where it is the pin's sampled mean beside a pole whose
+    /// limit cannot be read ([`NurbsSurface::pole_normal_or_mean`]).
+    ///
+    /// [`NurbsSurface::pole_normal_or_mean`]: scx_nurbs_surface::NurbsSurface::pole_normal_or_mean
+    pub normal_owed: Option<Owed>,
 }
 
 /// A body face read on its surface and trims ([`trimmed_face`]).
@@ -165,14 +172,17 @@ impl TrimmedFace<'_> {
         }
         // A route by the point, not a fallback: where the surface has no normal of its own
         // (a pole), the one asked for is the limit there.
-        let normal = match surface.normal(uv, ABOVE) {
-            Some(n) => Some(n),
-            None => self.pole_normal(surface, uv),
-        }
-        .map(|n| if self.reversed { -n } else { n });
+        let (normal, normal_owed) = match surface.normal(uv, ABOVE) {
+            Some(n) => (Some(n), None),
+            None => self
+                .pole_normal(surface, uv)
+                .map_or((None, None), |(n, o)| (Some(n), o)),
+        };
+        let normal = normal.map(|n| if self.reversed { -n } else { n });
         Ok(FaceSample {
             point: jet.point().to_point(),
             normal,
+            normal_owed,
             jacobian: if area.normalized().is_some() {
                 jacobian
             } else {
@@ -182,17 +192,23 @@ impl TrimmedFace<'_> {
     }
 
     /// A NURBS surface's limit normal at a pole `uv`, approached from the middle of the box
-    /// (the pin's `evaluate_surface_normal` there). Not a fallback after a failure: a
-    /// surface with no normal at a point has none to give, and the limit is the one asked.
-    fn pole_normal(&self, surface: &Surface, uv: Point2) -> Option<UnitVec3> {
+    /// (the pin's `evaluate_surface_normal` there), and the proof it owes. Not a fallback
+    /// after a failure: a surface with no normal at a point has none to give, and the limit
+    /// is the one asked. Where the limit cannot be read (a pole of order above three), the
+    /// pin's `evaluate_normal_at_singularity` mean, owed [`Owed::PoleNormalMean`]: the named
+    /// fork [`NurbsSurface::pole_normal_or_mean`] (site pending; every mode). `None` where
+    /// neither answers (a refusal the face sample reports as no normal, as before).
+    ///
+    /// [`NurbsSurface::pole_normal_or_mean`]: scx_nurbs_surface::NurbsSurface::pole_normal_or_mean
+    fn pole_normal(&self, surface: &Surface, uv: Point2) -> Option<(UnitVec3, Option<Owed>)> {
         let Surface::Nurbs(n) = surface else {
             return None;
         };
         let mid = self.bounds.mid();
         let dir = [mid.x - uv.x, mid.y - uv.y];
-        let pole = n.pole_normal(uv.to_array(), dir, 0.0).ok()?;
-        let [x, y, z] = pole.normal;
-        UnitVec3::checked(Vec3::new(x, y, z))
+        let pole = n.pole_normal_or_mean(uv.to_array(), dir, 0.0).ok()?;
+        let [x, y, z] = pole.normal();
+        UnitVec3::checked(Vec3::new(x, y, z)).map(|u| (u, pole.owed()))
     }
 
     /// Points of the face's trims in uv: `per_use` points along each pcurve use in its
