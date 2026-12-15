@@ -127677,3 +127677,54 @@ retries: none (the side is read once by the certified volume sign; an undecided 
 refusal). slow-downs: the refusal of a closed sheet now runs the room search (counted above).
 solidcore bugs: none. pin-shape: none (one search function, typed result enum, no out-params).
 forgone: `Unmeasurable`, planar trim sampling, planar seed halving (listed above).
+
+
+## bool-coincide slice 1 as built (12-06, bool-coincide-1): PF4496 replaced; PF4494, PF4497 not on the pin route
+
+**The pin's route.** The only production use of `bspline_coincide` in the pin's kernel is
+`Surface::base_coincidence_check` (p8; called from `topology_intersector` p1 and face p3):
+`is_exact_bspline_definition` on both sides, then `certify_nurbs_full_coincidence`, which
+answers only `qualifies_as_full_coincidence`.
+
+- PF4494 (the graph-peel verdicts and exact boundary segments of a partial coincidence):
+  `qualifies_as_full_coincidence` needs every overlap cell identical, so the peel never changes
+  the kernel's answer. The boundary segments are read only by `solidcore-ssi`
+  `patches::bspline_coincide::check`, and `solidcore-ssi` is linked into goldens and its
+  corpus runner, not into the kernel. Closed by the coordinator; ledger not-needed (22
+  `bspline_coincide` keys and the 12 `solidcore_ssi::patches::bspline_coincide` keys). Exact
+  bounds for a partial NURBS coincidence in place of the sampled rim trace go beyond the
+  pin's boolean: PF4515 (X).
+- PF4497 (`certify_nurbs_within_tolerance` / `certify_nets_within_tolerance`): no non-test
+  caller anywhere in the pin. Closed; ledger not-needed (17 keys, the proximity certifier's own
+  helpers; `eval_cell_at_uv`, `bern_product_ratios` and `derivative_hull_vectors` are shared
+  with PF4495 and Stage 2 and left to those rows).
+- PF4496 (`is_exact_bspline_definition`): replaced by BC1's arm taking `Surface::Nurbs`
+  pairs only. The pin's guard admits a B-spline net whose definition it is exactly: bound 0
+  (`net_is_fitted` is false only where the procedural definition's bound is 0: an exact round,
+  a corner, a drafted face, a section blend). scx holds those as analytic surfaces
+  (`ExactRound::surface`) or `Surface::Nurbs` (corners, drafts, carried nets). Every scx
+  procedural face is a fit: a blend face's bound is its net's certified bound, above 0 even
+  for a plain round between two planes (1.1e-12), so the pin's guard leaves every one out.
+
+**A first build read blend faces anyway** (`Procedural::exact_net`, which is about where a
+face's points lie, not about its definition). CI hung on `scx-blend` `twisted_sweep::
+twisted_rim_rounds`: past 2250 s against 24.4 s on main (release, capped at 120 s locally:
+timed out). Not a loop: six certificate runs on the rim rounds' fitted nets (rational, 461 to
+725 knots by 6), 6.7 to 28.8 s each, none certified. With the pin's guard (bound 0) no blend
+face qualifies, so the arm was dropped rather than kept dead.
+
+**Census (probe build of main 23a57dac31 logging every pair at `intersect_lens` whose
+certificate gives any answer, full or partial, and every non-exact procedural pair).**
+sc-calls corpus (1824 cases): no certificate of any kind, no blend exact-net pair (non-exact:
+4 revolution-NURBS, 2 sweep-sweep). slowest-29 drop: `6641c187894f` 222 full NURBS pairs
+(BC1), `0c0972048f41` / `7471a3f615e4` none at Stage 1 (Stage 2, PF4493), no partial
+anywhere, 9360 sweep-sweep pairs (fitted, excluded by the pin too). Boolean corpus
+(`booleans_corpus_progress`): none at all. Boolean pin-tests corpus: one full NURBS pair, no
+partial, no blend. No case moves.
+
+**Tests.** scx-ssi `analytic::exact_net_tests::
+a_plain_round_s_blend_face_is_a_fit_the_certificate_does_not_read` holds the premise: should a
+blend face ever carry bound 0, it is an exact definition and the arm must take it. None removed.
+
+- retries: none. slow-downs: none (no code path changed). sampled: none.
+- solidcore bugs: none. pin-shape: none. forgone: none.
