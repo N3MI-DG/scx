@@ -112,7 +112,13 @@ impl Blend {
         if !(t_end.is_finite() && b.iter().all(|v| v.is_finite()) && t_end != t0) {
             return Err(RailError::Order { t: span });
         }
-        let along = |p: f64, q: f64, s: Ivl| Ivl::from(p) + s * (Ivl::from(q) - Ivl::from(p));
+        // the run's point at `s` in [0, 1], its enclosure cut to the run's own ends: the exact
+        // point lies between them, so a run ending on a knot line (a vertex on its support's
+        // seam, #31207) reads on its home piece up to the line, not a rounding past it
+        let along = |p: f64, q: f64, s: Ivl| {
+            let x = Ivl::from(p) + s * (Ivl::from(q) - Ivl::from(p));
+            Ivl::new(x.lo.max(p.min(q)), x.hi.min(p.max(q)))
+        };
         let mut worst = 0.0_f64;
         let mut cells = vec![(0.0_f64, 1.0_f64, 0_u32)];
         while let Some((s0, s1, depth)) = cells.pop() {
