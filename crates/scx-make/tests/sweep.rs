@@ -4533,8 +4533,11 @@ fn moments_below(p: &[[f64; 2]], c: f64) -> (f64, f64) {
 /// `L(x) = 120 - 8x - (2 - pi/2)(2 - x)+` round [`one_round_corner`] (`x` toward its bend),
 /// and round the square path `(32 - 2e)^2 - 2(1 - pi/4)(6 - e)^2 - (20 - 2e)^2` over the
 /// height 6. Before, all were refused `TightArc`. A section with a slice wholly on the inner
-/// side (the bar `[0.75, 2.5]`, a trapezoid taller inside) is still refused: there the runs
-/// keep the union of their leads (the pin's mitre is 2.625 under it).
+/// side (the bar `[0.75, 2.5]`, a trapezoid taller inside) was refused until PF4361: there
+/// the runs kept the union of their leads, 2.625 over the pin's mitre; the bend's run by sides
+/// is now cut by the mitre at each of its corners (PF4369), as the pin's box cuts it, and
+/// builds the pin's 186.914685 for the bar. The trapezoid builds the pin's figure, over the
+/// truth where its slices lie wholly past the bend's axis (a pin bug carried, docs/12).
 #[test]
 fn an_unmirrored_section_past_a_bend_round_a_path_turning_one_way_is_mitred() {
     let check = |what: &str, made: Result<scx_make::Made<_>, MakeError>, truth: f64| {
@@ -4602,7 +4605,7 @@ fn an_unmirrored_section_past_a_bend_round_a_path_turning_one_way_is_mitred() {
     }
     // round the rectangle with one corner rounded 2, `x` toward the bend either way
     let k = 2.0 - FRAC_PI_2;
-    let sections: [(&str, &[[f64; 2]]); 5] = [
+    let sections: [(&str, &[[f64; 2]]); 6] = [
         (
             "bar [-1, 2.5]",
             &[[-1.0, 0.0], [2.5, 0.0], [2.5, 1.0], [-1.0, 1.0]],
@@ -4617,6 +4620,11 @@ fn an_unmirrored_section_past_a_bend_round_a_path_turning_one_way_is_mitred() {
         ),
         ("triangle in", &[[-2.0, 0.0], [2.5, 0.5], [-2.0, 1.0]]),
         ("triangle in past", &[[-2.0, 0.0], [4.0, 0.5], [-2.0, 1.0]]),
+        // a slice wholly inside (PF4361)
+        (
+            "bar [0.75, 2.5]",
+            &[[0.75, 0.0], [2.5, 0.0], [2.5, 1.0], [0.75, 1.0]],
+        ),
     ];
     let pieces = one_round_corner();
     let back = reversed(&pieces);
@@ -4644,33 +4652,37 @@ fn an_unmirrored_section_past_a_bend_round_a_path_turning_one_way_is_mitred() {
         );
         check(&format!("{what}, reversed"), made, truth);
     }
-    // a slice wholly inside: refused as before
-    for (what, p) in [
-        (
-            "bar [0.75, 2.5]",
-            vec![[0.75, 0.0], [2.5, 0.0], [2.5, 1.0], [0.75, 1.0]],
-        ),
-        (
-            "trapezoid taller inside",
-            vec![[-3.0, 0.0], [2.5, -1.0], [2.5, 2.0], [-3.0, 1.0]],
-        ),
-    ] {
-        let e = refusal(&[polygon(&p)], &at_start(&pieces), &pieces);
-        assert!(
-            matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
-            "{what}: {e:?}"
-        );
-    }
+    // the trapezoid taller inside: its slices near its bottom and top lie wholly past the
+    // bend's axis, where the bend's run sweeps points the mitre-trimmed body leaves out; the
+    // pin keeps them (docs/12 `sweep-slice-past-bend-axis-kept`), and so does the port, at
+    // the pin's 1293.0676017540552, 0.0175 over the truth
+    let trapezoid = [[-3.0, 0.0], [2.5, -1.0], [2.5, 2.0], [-3.0, 1.0]];
+    let (a, mx) = moments_below(&trapezoid, f64::INFINITY);
+    let (a2, mx2) = moments_below(&trapezoid, 2.0);
+    let truth = 120.0 * a - 8.0 * mx - k * (2.0 * a2 - mx2);
+    let pin = 1_293.067_601_754_055;
+    assert!(pin - truth > 0.017, "{pin} vs {truth}");
+    let made = sweep(
+        &region(&[polygon(&trapezoid)]),
+        &at_start(&pieces),
+        &path(&pieces),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    );
+    check("trapezoid taller inside", made, pin);
 }
 
 /// sweep-review-4 FIX 1 and 2: the routes that sweep a closed path past a bend's centre in
 /// smooth runs (PF3072) or cut a line whose mitres meet (PF3073) take only a section mirrored
 /// about the path with no hole (the notch and cavity semantics are PF3469's). Each of these
 /// came out off the swept set on those routes and is refused as before: the L (concave corner
-/// rounded 1, a convex one 2) and the 40 x 20 rectangle with one corner rounded 2 under a bar
-/// lying to one side of the path; the D on legs 1 and the triangle with one tip rounded 2
-/// under a bar 3 each side holed off its middle, both run the other way (the D's came out
-/// with Full findings in 4 shells).
+/// rounded 1, a convex one 2) under a bar lying to one side of the path; the D on legs 1 and
+/// the triangle with one tip rounded 2 under a bar 3 each side holed off its middle, both run
+/// the other way (the D's came out with Full findings in 4 shells). Where every run of such a
+/// section is cut by the mitre at its cut corners the route is taken (PF4361): the 40 x 20
+/// rectangle with one corner rounded 2 under the bar `[0.75, 2.5]`, once here, is now
+/// [`an_unmirrored_section_past_a_bend_round_a_path_turning_one_way_is_mitred`]'s; these
+/// keep a corner unmitred, refused as before.
 #[test]
 fn an_asymmetric_or_holed_section_past_a_bend_round_a_closed_path_is_refused() {
     let bar = |a0: f64, a1: f64| polygon(&[[a0, 0.0], [a1, 0.0], [a1, 1.0], [a0, 1.0]]);
@@ -4692,11 +4704,6 @@ fn an_asymmetric_or_holed_section_past_a_bend_round_a_closed_path_is_refused() {
     let tri = filleted(&[[0.0, 0.0], [5.0, 8.66], [10.0, 0.0]], &[0.0, 2.0, 0.0]);
     for (what, loops, pieces) in [
         ("L, bar [1.35, 4.5]", vec![bar(1.35, 4.5)], l),
-        (
-            "one round corner, bar [0.75, 2.5]",
-            vec![bar(0.75, 2.5)],
-            one_round_corner(),
-        ),
         (
             "D legs 1 reversed, holed",
             holed.clone(),
@@ -7807,6 +7814,158 @@ fn point_at(path: &Path, f: f64) -> Point3 {
 /// A refusal case: its name, the closed path, the section's loops.
 type RefusalCase = (&'static str, Vec<Piece>, Vec<Vec<Seg>>);
 
+/// PF4361 and PF4369: sections not mirrored about a closed path with corners, past a bend's
+/// axis, which the walls refused (`TightArc`, `MitresMeet`) and the pin's `cornered` builds to
+/// the mitre-trimmed body: each run is swept with its leads and cut at its corners by the
+/// mitre (the pin's `mitre_cutter` box), the bend's run by sides too. Each from every start,
+/// the way given (`f` as built, `r` reversed). The truth is the pin's figure, which the
+/// independent offset-ring integration of the mitre-trimmed body (sweep-short-1's) matches
+/// to its own error; holed bars are a bar `w` each side holed from `-w/2` to `w/5` over
+/// heights 0.3 to 0.7. Before, each was refused but the triangle's tip under `[-1, 2.5]`
+/// (PF4369), built 71.699691, its by-sides run cut by its leads' parts alone, over the mitre's
+/// 71.555323.
+#[test]
+fn an_unmirrored_section_past_a_bend_round_a_cornered_path_is_cut_by_the_mitre() {
+    let bar = |a: f64, b: f64| polygon(&[[a, 0.0], [b, 0.0], [b, 1.0], [a, 1.0]]);
+    let holed = |w: f64| {
+        vec![
+            bar(-w, w),
+            polygon(&[
+                [-0.5 * w, 0.3],
+                [-0.5 * w, 0.7],
+                [0.2 * w, 0.7],
+                [0.2 * w, 0.3],
+            ]),
+        ]
+    };
+    let l = filleted(
+        &[
+            [0.0, 0.0],
+            [0.0, 12.0],
+            [5.0, 12.0],
+            [5.0, 5.0],
+            [12.0, 5.0],
+            [12.0, 0.0],
+        ],
+        &[0.0, 2.0, 0.0, 1.0, 0.0, 0.0],
+    );
+    let tri = filleted(&[[0.0, 0.0], [5.0, 8.66], [10.0, 0.0]], &[0.0, 2.0, 0.0]);
+    let d = d_with_legs(1.0, &[]);
+    for (what, round, loops, want) in [
+        (
+            "tri tip, bar [-1, 2.5]",
+            tri.clone(),
+            vec![bar(-1.0, 2.5)],
+            71.555_323_396_271,
+        ),
+        (
+            "tri tip, bar [0.75, 2.5]",
+            tri.clone(),
+            vec![bar(0.75, 2.5)],
+            21.876_089_404_451,
+        ),
+        ("tri tip, holed 2.5", tri, holed(2.5), 114.679_631_526_133),
+        (
+            "D legs 1, bar [-0.4, 1]",
+            d.clone(),
+            vec![bar(-0.4, 1.0)],
+            14.196_990_515_544,
+        ),
+        ("D legs 1, holed 1", d, holed(1.0), 20.827_131_836_898),
+        (
+            "L reversed, bar [-0.6, 1.5]",
+            reversed(&l),
+            vec![bar(-0.6, 1.5)],
+            105.602_366_399_657,
+        ),
+        ("L, holed 1.5", l, holed(1.5), 119.708_313_110_242),
+    ] {
+        for k in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(k);
+            let what = format!("{what}, from piece {k}");
+            let made = sweep(
+                &region(&loops),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert!(
+                made.faces.warnings.is_empty(),
+                "{what}: {:?}",
+                made.faces.warnings
+            );
+            let b = made.body;
+            assert_full(&b, &what);
+            assert!(b.removed().is_empty(), "{what}: {:?}", b.removed());
+            let m = measure_to(&b, 1e-12).unwrap();
+            assert!(
+                (m.volume - want).abs() <= m.error.volume + 1e-9 * want,
+                "{what}: {} vs {want}",
+                m.volume
+            );
+        }
+    }
+}
+
+/// PF4361: a bar 3 each side holed 1 each side of its middle (from 0.25 to 0.75 of its
+/// height 1) round an L of lines (10 x 10, a 6 x 6 notch), from every start both ways. The
+/// section is not mirrored about the path (its hole is) and its lines' mitres meet, so the
+/// walls refused it `MitresMeet`; the pin's `cornered` cuts every corner and builds it, as
+/// scx now does where every run is cut by the mitre at each of its cut corners. The truth:
+/// each section point runs the mitred offset of the path through it, of length `36 + 8x`
+/// round this L (five convex corners, one concave), and the section is centred, so the
+/// volume is the path's length times the section's area, `36 x 5 = 180` (the pin's 180).
+#[test]
+fn a_holed_bar_round_an_l_of_lines_is_mitred() {
+    let c = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 4.0],
+        [4.0, 4.0],
+        [4.0, 10.0],
+        [0.0, 10.0],
+    ];
+    let ell: Vec<Piece> = (0..6)
+        .map(|k| {
+            line(
+                p3(c[k][0], 0.0, c[k][1]),
+                p3(c[(k + 1) % 6][0], 0.0, c[(k + 1) % 6][1]),
+            )
+        })
+        .collect();
+    let loops = [
+        polygon(&[[-3.0, 0.0], [3.0, 0.0], [3.0, 1.0], [-3.0, 1.0]]),
+        polygon(&[[-1.0, 0.25], [-1.0, 0.75], [1.0, 0.75], [1.0, 0.25]]),
+    ];
+    for (way, round) in [("forward", ell.clone()), ("back", reversed(&ell))] {
+        for k in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(k);
+            let what = format!("{way}, from piece {k}");
+            let b = sweep(
+                &region(&loops),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .body;
+            assert_full(&b, &what);
+            assert!(b.removed().is_empty(), "{what}: {:?}", b.removed());
+            let m = measure_to(&b, 1e-13).unwrap();
+            assert!(
+                (m.volume - 180.0).abs() <= m.error.volume + 1e-11,
+                "{what}: {}",
+                m.volume
+            );
+        }
+    }
+}
+
 /// PF4039 review item 1: a closed path started inside a piece is swept as from its first
 /// corner, the piece whole; where that sweep is refused, the refusal names the pieces,
 /// corners and fractions of the path as given, as the faces of a built sweep do. Each case
@@ -7814,8 +7973,11 @@ type RefusalCase = (&'static str, Vec<Piece>, Vec<Vec<Seg>>);
 /// inside piece `k` of `round`, the refusal is of the same kind and names the same pieces
 /// (either half names the split piece), the same corners (each by the piece it starts) and
 /// the same points of the path: `TightArc` (sectors at 296 and 303 degrees, both ways),
-/// `MeetsItself` (a holed bar round the pentagram) and `MitresMeet` (a holed bar round an
-/// L), from the middle and a third of the way along every piece. Before, the restated path's
+/// `MeetsItself` (a holed bar round the pentagram), from the middle and a third of the way
+/// along every piece. (A holed bar round an L of lines was the `MitresMeet` case here; it is
+/// built since PF4361, [`a_holed_bar_round_an_l_of_lines_is_mitred`]. The cases still refused
+/// `MitresMeet` in the sr3 census, bars to one side round the D on legs 1, have two lines whose
+/// mitres meet, and the refusal names the first met from the start, so no one piece.) Before, the restated path's
 /// numbers came back as they were:
 /// the sector at 296 degrees under the bar `[-4.5, 1.8]`, started in the middle of its arc,
 /// was refused `TightArc` naming piece 2, the line from the origin, where the arc's halves
@@ -7845,24 +8007,6 @@ fn a_refused_sweep_started_inside_a_piece_names_the_given_pieces() {
             line(at(k), at(k + 1))
         })
         .collect();
-    let ell: Vec<Piece> = {
-        let c = [
-            [0.0, 0.0],
-            [10.0, 0.0],
-            [10.0, 4.0],
-            [4.0, 4.0],
-            [4.0, 10.0],
-            [0.0, 10.0],
-        ];
-        (0..6)
-            .map(|k| {
-                line(
-                    p3(c[k][0], 0.0, c[k][1]),
-                    p3(c[(k + 1) % 6][0], 0.0, c[(k + 1) % 6][1]),
-                )
-            })
-            .collect()
-    };
     let sector303 = {
         let phi = f64::to_radians(303.0);
         let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
@@ -7898,11 +8042,6 @@ fn a_refused_sweep_started_inside_a_piece_names_the_given_pieces() {
             "sector 303, bar [-1.8, 4.5]",
             sector303,
             vec![bar(-1.8, 4.5)],
-        ),
-        (
-            "L, holed bar [-3, 3]",
-            ell,
-            vec![bar(-3.0, 3.0), hole(-1.0, 1.0)],
         ),
     ];
     for (name, round, loops) in cases {

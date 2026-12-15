@@ -2304,93 +2304,102 @@ fn a_sphere_tangent_to_a_ring_torus_inner_equator_crosses_there_as_a_sampled_nod
     // (about -d / r^2 in the meridian, +35 in the parallel): two branches cross at that point,
     // and the survey cannot isolate it at the resolution (a valley of order 2). Prove keeps the
     // refusal; the Sample arm takes the valley as a crossing node (`Owed::SampledNode`, where the
-    // pin's traces pass through and are split) and marches its four arms.
-    use scx_num::budget::{Budget, Stop};
-    use scx_ssi::general::{self, End, Ends, NodeKind};
-    let (big, r, at, d) = (0.6, 0.03, 0.7f64, 1e-4);
-    let ring = torus(world(), big, r, Sense::Forward, TURN, TURN);
-    let (cu, su) = (fmath::cos(at), fmath::sin(at));
-    let ball = sphere(
-        frame(
-            pa([(big + d) * cu, (big + d) * su, 0.0]),
-            v(0.0, 0.0, 1.0),
-            v(1.0, 0.0, 0.0),
-        ),
-        r + d,
-        Sense::Forward,
-        TURN,
-        [-FRAC_PI_2, FRAC_PI_2],
-    );
-    let tol = 1e-5;
-    let acc = Accuracy::new(Length::from_mm(tol)).unwrap();
-    let res = Resolution::new(Length::from_mm(tol)).unwrap();
-    let node = p((big - r) * cu, (big - r) * su, 0.0);
-    let ask = |sampled: bool| {
-        let (mut budget, stop) = (Budget::new(50_000_000), Stop::new());
-        let (a, ae, b, be) = (&ring.surface, &ring.extent, &ball.surface, &ball.extent);
-        if sampled {
-            general::intersect_sampled(
-                a,
-                ae,
-                b,
-                be,
-                [acc, acc],
-                res,
-                res.approx(),
-                &mut budget,
-                &stop,
-            )
-        } else {
-            general::intersect(
-                a,
-                ae,
-                b,
-                be,
-                [acc, acc],
-                res,
-                res.approx(),
-                &mut budget,
-                &stop,
-            )
-            .map(|t| (t, None))
-        }
-    };
-    assert!(ask(false).is_err(), "Prove keeps the refusal");
-    let (t, owed) = ask(true).expect("the Sample arm answers");
-    assert!(owed.is_some(), "a sampled answer owes");
-    let crossing: Vec<usize> = (0..t.nodes.len())
-        .filter(|&n| t.nodes[n].kind == NodeKind::Crossing)
-        .collect();
-    assert_eq!(crossing.len(), 1, "{:?}", t.nodes);
-    let n = crossing[0];
-    assert!(
-        (t.nodes[n].point - node).length() < 1e-6,
-        "{:?}",
-        t.nodes[n]
-    );
-    // Four arm ends meet the node.
-    let arms: usize = t
-        .branches
-        .iter()
-        .map(|b| match b.ends {
-            Ends::Open { start, end } => {
-                usize::from(start == End::Node(n)) + usize::from(end == End::Node(n))
+    // pin's traces pass through and are split) and marches its four arms. At d 1e-5 the
+    // branches part by 0.036 rad and pass within a step of each other about the sphere's pole,
+    // where a step solved on the sphere's seam once landed on the other branch, its tangent
+    // turned back (row PF4347): such a step is rejected, as the pin's span test rejects it.
+    fn crosses_as_a_sampled_node(d: f64) {
+        use scx_num::budget::{Budget, Stop};
+        use scx_ssi::general::{self, End, Ends, NodeKind};
+        let (big, r, at) = (0.6, 0.03, 0.7f64);
+        let ring = torus(world(), big, r, Sense::Forward, TURN, TURN);
+        let (cu, su) = (fmath::cos(at), fmath::sin(at));
+        let ball = sphere(
+            frame(
+                pa([(big + d) * cu, (big + d) * su, 0.0]),
+                v(0.0, 0.0, 1.0),
+                v(1.0, 0.0, 0.0),
+            ),
+            r + d,
+            Sense::Forward,
+            TURN,
+            [-FRAC_PI_2, FRAC_PI_2],
+        );
+        let tol = 1e-5;
+        let acc = Accuracy::new(Length::from_mm(tol)).unwrap();
+        let res = Resolution::new(Length::from_mm(tol)).unwrap();
+        let node = p((big - r) * cu, (big - r) * su, 0.0);
+        let ask = |sampled: bool| {
+            let (mut budget, stop) = (Budget::new(50_000_000), Stop::new());
+            let (a, ae, b, be) = (&ring.surface, &ring.extent, &ball.surface, &ball.extent);
+            if sampled {
+                general::intersect_sampled(
+                    a,
+                    ae,
+                    b,
+                    be,
+                    [acc, acc],
+                    res,
+                    res.approx(),
+                    &mut budget,
+                    &stop,
+                )
+            } else {
+                general::intersect(
+                    a,
+                    ae,
+                    b,
+                    be,
+                    [acc, acc],
+                    res,
+                    res.approx(),
+                    &mut budget,
+                    &stop,
+                )
+                .map(|t| (t, None))
             }
-            Ends::Closed => 0,
-        })
-        .sum();
-    assert_eq!(arms, 4, "{} branches", t.branches.len());
-    // Every branch lies on both surfaces (their distances in closed form).
-    let c = pa([(big + d) * cu, (big + d) * su, 0.0]);
-    let off_ring = |q: Point3| (fmath::hypot(fmath::hypot(q.x, q.y) - big, q.z) - r).abs();
-    let off_ball = |q: Point3| ((q - c).length() - (r + d)).abs();
-    for b in &t.branches {
-        let dom = b.curve.domain();
-        for i in 0..=16 {
-            let at = dom.min() + (dom.max() - dom.min()) * f64::from(i) / 16.0;
-            let [x, y, z] = b.curve.point(at, scx_nurbs::Approach::Above).unwrap();
-            let q = p(x, y, z);
-            assert!(off_ring(q) < tol && off_ball(q) < tol, "{q:?}");
+        };
+        assert!(ask(false).is_err(), "Prove keeps the refusal");
+        let (t, owed) = ask(true).expect("the Sample arm answers");
+        assert!(owed.is_some(), "a sampled answer owes");
+        let crossing: Vec<usize> = (0..t.nodes.len())
+            .filter(|&n| t.nodes[n].kind == NodeKind::Crossing)
+            .collect();
+        assert_eq!(crossing.len(), 1, "{:?}", t.nodes);
+        let n = crossing[0];
+        assert!(
+            (t.nodes[n].point - node).length() < 1e-6,
+            "{:?}",
+            t.nodes[n]
+        );
+        // Four arm ends meet the node.
+        let arms: usize = t
+            .branches
+            .iter()
+            .map(|b| match b.ends {
+                Ends::Open { start, end } => {
+                    usize::from(start == End::Node(n)) + usize::from(end == End::Node(n))
+                }
+                Ends::Closed => 0,
+            })
+            .sum();
+        assert_eq!(arms, 4, "{} branches", t.branches.len());
+        // Every branch lies on both surfaces (their distances in closed form).
+        let c = pa([(big + d) * cu, (big + d) * su, 0.0]);
+        let off_ring = |q: Point3| (fmath::hypot(fmath::hypot(q.x, q.y) - big, q.z) - r).abs();
+        let off_ball = |q: Point3| ((q - c).length() - (r + d)).abs();
+        for b in &t.branches {
+            let dom = b.curve.domain();
+            for i in 0..=16 {
+                let at = dom.min() + (dom.max() - dom.min()) * f64::from(i) / 16.0;
+                let [x, y, z] = b.curve.point(at, scx_nurbs::Approach::Above).unwrap();
+                let q = p(x, y, z);
+                assert!(off_ring(q) < tol && off_ball(q) < tol, "{q:?}");
+            }
         }
+    }
+
+    for d in [1e-4, 1e-5] {
+        crosses_as_a_sampled_node(d);
     }
 }

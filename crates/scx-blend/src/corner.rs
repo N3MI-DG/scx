@@ -2634,7 +2634,10 @@ pub(crate) struct Spoke {
 impl Spoke {
     /// Whether the spoke runs along its next edge (split there, or the whole of it).
     pub(crate) fn along(&self) -> bool {
-        matches!(self.kind, SpokeKind::Split | SpokeKind::Whole)
+        matches!(
+            self.kind,
+            SpokeKind::Split | SpokeKind::Whole | SpokeKind::Chain { .. }
+        )
     }
 }
 
@@ -2658,6 +2661,17 @@ pub(crate) enum SpokeKind {
     Short {
         /// The edge's length, in mm.
         room: f64,
+    },
+    /// The edge is a line from the vertex toward the foot that ends short of it, at its far
+    /// vertex `far`, where the line edge `on` runs on along it through the foot (row
+    /// `PF4356`): the short edge and `on`'s piece to the foot are the spoke, the short edge
+    /// going and `on` re-ending at the foot. Read only for an end's free cap on a step
+    /// ([`Next::Chained`]).
+    Chain {
+        /// The short edge's far vertex.
+        far: VertexId,
+        /// The edge on past it through the foot.
+        on: EdgeId,
     },
 }
 
@@ -2816,6 +2830,10 @@ pub(crate) enum Next {
     /// bounds the same sector of the support there, where the support passes through the
     /// vertex more than once (row `BL38b`).
     InLoop,
+    /// [`Next::One`], a short line edge whose far vertex's line edge runs on through the
+    /// foot read as one spoke along both ([`SpokeKind::Chain`], row `PF4356`): an end's free
+    /// cap on a step ([`crate::free_cap::free_cap`]).
+    Chained,
 }
 
 /// The edge beside `e` in `face`'s loop at `v`; `None` where `e` is used other than once in
@@ -3498,7 +3516,7 @@ pub(crate) fn cap_by(
         let w = foot - point;
         let d = w.length();
         let on: Vec<EdgeId> = match next {
-            Next::One => {
+            Next::One | Next::Chained => {
                 let mut on: Vec<EdgeId> = others
                     .iter()
                     .copied()
@@ -3561,6 +3579,8 @@ pub(crate) fn cap_by(
             SpokeKind::Whole
         } else if on_line && next_rule == Next::InLoop {
             SpokeKind::Short { room: len }
+        } else if on_line && next_rule == Next::Chained {
+            chain_on(g, v, tau, foot, tol)?
         } else if !line && lean.abs() <= LEAN {
             // a curved next edge along the cap's plane at the vertex (a round's tangent edge
             // across the End): the spoke is its piece where it lies in the plane up to the foot
@@ -3928,6 +3948,50 @@ fn spokes_hold(body: &Brep, cap: &Cap) -> bool {
             || body.face(s.face).is_some_and(|f| {
                 spoke_holds(&cap.plane, cap.point, s.kind, f.surface(), s.foot, res)
             })
+    })
+}
+
+/// The spoke along the short line edge `g` from `v` (direction `tau`) and on through `foot`
+/// along the one line edge at `g`'s far vertex that continues it ([`SpokeKind::Chain`], row
+/// `PF4356`): that edge runs on from the far vertex along `tau`, past the foot by more than
+/// `tol`. `None` where no one edge so continues it.
+fn chain_on(
+    g: scx_brep::Edge<'_>,
+    v: VertexId,
+    tau: Vec3,
+    foot: Point3,
+    tol: f64,
+) -> Option<SpokeKind> {
+    let far = if g.start().id() == v {
+        g.end()
+    } else {
+        g.start()
+    };
+    let at = far.point();
+    let mut on = far.edges().filter(|h| h.id() != g.id()).filter(|h| {
+        let other = if h.start().id() == far.id() {
+            h.end().point()
+        } else {
+            h.start().point()
+        };
+        let w = other - at;
+        matches!(
+            h.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        ) && w.dot(tau) > (foot - at).dot(tau) + tol
+            && w.cross(tau).length() <= tol
+    });
+    let (Some(h), None) = (on.next(), on.next()) else {
+        return None;
+    };
+    // the foot past the far vertex, on the line
+    let w = foot - at;
+    (w.dot(tau) > tol && w.cross(tau).length() <= tol).then_some(SpokeKind::Chain {
+        far: far.id(),
+        on: h.id(),
     })
 }
 
