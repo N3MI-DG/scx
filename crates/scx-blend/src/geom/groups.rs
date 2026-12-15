@@ -116,7 +116,7 @@ pub(super) fn shared(
         |i: usize| !taken.get(i).copied().unwrap_or(true) && items.get(i).is_some_and(eligible);
     for path in paths(body, items, free)
         .into_iter()
-        .filter_map(|p| led_by_radial(items, p))
+        .filter_map(|p| led_by_radial(body, items, p, tol))
     {
         if let Some(faces) = group(body, items, &path, tol, fit, res, budget, stop)? {
             for (m, f) in path.iter().zip(faces) {
@@ -135,11 +135,20 @@ pub(super) fn shared(
 /// the joined run is marched on from its own run, its spine and ends kept; as a later member
 /// it would be read on its edge through the joined spine's maps, and its face would end on
 /// the joined spine's section, off the radial joint's ball (20176's link 22, row PF2811).
-fn led_by_radial(items: &[Item<'_>], path: Vec<Member>) -> Option<Vec<Member>> {
+/// A run on its centre curve for another cause (the faces' planes may fold, row PF1087) is
+/// read so too: its sections are in its centre curve's planes, which a chamfer's held
+/// setbacks (pin #30528) put off the joined spine's (18823's moved joint ~6e-3 off the next
+/// link's held section, row PF4535).
+fn led_by_radial(
+    body: &Brep,
+    items: &[Item<'_>],
+    path: Vec<Member>,
+    tol: f64,
+) -> Option<Vec<Member>> {
     let radial = |m: &Member| {
         items
             .get(m.item)
-            .is_some_and(|it| it.run.radial(0) || it.run.radial(1))
+            .is_some_and(|it| it.run.radial(0) || it.run.radial(1) || off_edge(body, &it.run, tol))
     };
     let path = if path.iter().skip(1).any(radial) && path.first().is_some_and(|m| !radial(m)) {
         path.into_iter()
@@ -154,6 +163,17 @@ fn led_by_radial(items: &[Item<'_>], path: Vec<Member>) -> Option<Vec<Member>> {
         path
     };
     (!path.iter().skip(1).any(radial)).then_some(path)
+}
+
+/// Whether `run`'s spine leaves its edge's curve at either end of the edge's interval (by
+/// more than `tol`): the run is on its centre curve, not its edge.
+fn off_edge(body: &Brep, run: &Run, tol: f64) -> bool {
+    let Ok((curve, ends)) = crate::chain::curve_of(body, run.edge()) else {
+        return false;
+    };
+    let spine = run.blend().spine();
+    ends.iter()
+        .any(|&t| (spine.point(t) - curve.point(t)).length() > tol)
 }
 
 /// A member of a group: its item, and its end toward the member before (none for the first).

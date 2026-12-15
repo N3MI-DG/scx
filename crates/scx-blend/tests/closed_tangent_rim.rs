@@ -143,11 +143,11 @@ fn holed(r: f64, x0: f64, cx: &mut Cx<'_>) -> (Brep, Vec<EdgeId>) {
     (body, rim)
 }
 
-/// The rim of the hole `(r, x0)` rounded at 0.1 under `proofs` builds a solid, clean by
+/// The rim of the hole `(r, x0)` rounded at `radius` under `proofs` builds a solid, clean by
 /// the contract, that takes the pin's volume `removed`. The two differ by the rounds' nets
-/// (sampled under Sample): within 1e-6 mm^3, under the zone (1e-5 mm) over the round's
-/// area (about 1 mm^2).
-fn judge(r: f64, x0: f64, proofs: Proofs, removed: f64) {
+/// (sampled under Sample): within `within` mm^3, under the zone (1e-5 mm) over the round's
+/// area (about 1 mm^2 at 0.1).
+fn judge(r: f64, x0: f64, radius: f64, proofs: Proofs, removed: f64, within: f64) {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -155,7 +155,7 @@ fn judge(r: f64, x0: f64, proofs: Proofs, removed: f64) {
     let (part, rim) = holed(r, x0, &mut cx);
     let ask = BlendAsk {
         edges: rim,
-        size: Size::Radius(mm(0.1)),
+        size: Size::Radius(mm(radius)),
         section: Section::Circle,
     };
     let body = blend_with(&part, &[ask], &BlendOptions::default(), &mut cx)
@@ -171,7 +171,7 @@ fn judge(r: f64, x0: f64, proofs: Proofs, removed: f64) {
     scx_check::contract(&body, &mut cx, Contacts::Refused).unwrap();
     let got = mass(&part) - mass(&body);
     assert!(
-        (got - removed).abs() < 1e-6,
+        (got - removed).abs() < within,
         "r {r} x0 {x0} {proofs:?}: removed {got}, the pin {removed}"
     );
 }
@@ -187,13 +187,27 @@ const CASES: [(f64, f64, f64, usize); 4] = [
 #[test]
 fn a_round_over_a_rim_rolling_onto_the_slope_before_the_join_builds_as_the_pin() {
     for (r, x0, removed, _faces) in CASES {
-        judge(r, x0, Proofs::Prove, removed);
+        judge(r, x0, 0.1, Proofs::Prove, removed, 1e-6);
     }
 }
 
 #[test]
 fn a_round_over_a_rim_rolling_onto_the_slope_before_the_join_builds_under_sample() {
     for (r, x0, removed, _faces) in CASES {
-        judge(r, x0, Proofs::Sample, removed);
+        judge(r, x0, 0.1, Proofs::Sample, removed, 1e-6);
     }
+}
+
+/// Row `PF4535`: at a 0.4 round on the hole (1.5, 1.66) the link on the groove's wall is
+/// traced on its centre curve (its planes may fold, row `PF1087`), so it ends on its centre
+/// curve's sections. It was read on its edge through the group's joined spine, ending off the
+/// section its neighbour's moved joint holds, and the wall face's rails left two pieces over
+/// one span (`Loop`). It now leads its group, as a radial end's link does (row `PF2811`), and
+/// builds at the pin's volume (pin probe: 0.774 882 321, 20 faces; scx 18, the pin splits
+/// the tangent rim's faces at the groove's seams), within 2e-6 mm^3 (about 10 mm^2 of
+/// round at the zone's 1e-5 mm, sampled nets). Under Prove the slope's link then ends on a
+/// sliver (`EndSliver`): row `PF4568`, the pin's one smooth sequence.
+#[test]
+fn a_round_whose_wall_link_runs_on_its_centre_curve_builds_under_sample() {
+    judge(1.5, 1.66, 0.4, Proofs::Sample, 0.774_882_321, 2e-6);
 }
