@@ -127935,6 +127935,54 @@ Mapping: `solidcore::blend::fillet_corner::p3::FilletCorner::create_corner_patch
 | d:-0.05:0.6 | 41.7 | 226.4 | 14.9 | 2.79 | 15.2 |
 
 Main refused the first four in both modes and the last two under Sample, so there is no main figure on them. Under Prove, main on the last two took the same route at the same cost (the exact fill solves there). On the four, Prove first runs the exact fill to its refusal and then the pin's fill. That attempt is in the Prove figure. Above twice the pin under Sample: d:0:1.0 and d:-0.05:0.6. Under Prove, everything but the cubic wall is above twice the pin, and d:-0.05:0.6 is 15x. This blend's cost is not traced here; it is a slow-down row for the coordinator.
+
+## PF2845 slice 2 as built (12-15, area-nxn-corner-1): a cubic's drafted wall folding at its smooth joints is cut where the moved curves cross
+
+**What differed.** In the drafted spline wall of the blend tests (`step_by_drafted_spline`, bulge 2), the cubic leaves the line below it tangent and reaches the line after it tangent. Its least radius of curvature is about 0.39 at the start and 0.40 at the end. Drafted in by 0.05 or 0.087 rad over 12, the offset passes that radius at both ends. `DraftWall::new`'s fold check refused the wall `TaperRefusal::Folds`, so the six cases d:+0.05/+0.087 with `K` 0.3, 0.6 and 1.0 never reached the blend. The pin builds all six valid.
+
+**Pin route.** `CreateTaperExtrude` (`primitive_creation/p2/taper.rs`, `taper`) offsets the profile with `trim_results`, through `create_trimmed_offsets` and `intersect_and_trim_offsets`. The offsets are intersected and split, and the pieces closer to the profile than the offset are dropped. So each joint's swallowtail is cut away: the line's offset ends where the cubic's offset crosses it, at x = 4.927 on the 0.05 wall. `ruled_wall_from_offset` then rules the cubic's wall from the whole cubic to its offset between the two crossings. The two curves are made compatible over a common parameter, so the cut offset is stretched onto the generator.
+
+**Port.** A cubic whose drafted wall fails the fold check is kept as rows (`Build::folded_rows`), under the tangent and round corner rules:
+- The bottom row is the generator.
+- The top row is the offset by `t h` to the left, interpolated through 513 points of its definition at the generator's parameter. It passes the radius, but as a parametric curve it is smooth.
+
+At a joint where the folded wall's offset folds at that end (`folds`, `1 - d kappa <= 0` there), the joint is a closing corner, not a smooth one. `crossing` takes the proved crossing of the two moved curves nearest the joint where neither of them folds. The swallowtail touches the neighbour's moved curve at the joint, and its interpolated row crosses it there within rounding. Each wall is then ruled to its moved curve cut at the crossing, as at PF1473's closing corners. The line's wall stays its exact plane, with its top edge ending at the crossing.
+
+The folded wall is kept only where the part left between its cuts no longer folds, checked at 513 points of the segment. Anything else keeps the fold check's refusal:
+- a fold inside the cubic, away from a joint (the pin trims that loop too; not ported here, refused as before);
+- a joint whose crossing is not proved;
+- the extension rule, where the pin's `CurveExtension` refuses curves that are not lines or arcs.
+
+The folded wall is ruled, so it is `Owed::RuledCorner`, as every ruled wall in the taper is. Its top row is interpolated, not fitted within a bound.
+
+**Results.**
+- The wall alone (draft 0.05 / 0.087, 6 faces) has volume 3227.4065385535 / 3057.7238785174, against the pin's 3227.406538401 / 3057.723878379, which is 5e-11 rel. It has no `Full` finding.
+- All 57 census cases now build in both modes. The six that were refused are within 2.7e-5 of the pin under Prove and 2.5e-5 under Sample, the same spread as draft 0.02 (the PF1716 band).
+- The other 51 are unchanged to the bit.
+
+Tests:
+- scx-taper `a_cubics_wall_folding_at_its_smooth_joints_is_cut_where_the_moved_curves_cross`: volume against the pin at 1e-10, Full-clean, `Owed::RuledCorner`, and the extension rule still refuses.
+- scx-difftest `pf2845_a_drafted_wall_folding_at_its_joints_builds_and_its_corner_blends`: d 0.05 K 0.3 and d 0.087 K 0.6, scx's own volume per mode, within 1.7e-5 of the pin.
+
+In the same branch, `pf2845_concave_nxn_corners_with_no_exact_fill_take_the_pins_fill` (slice 1) asserts scx's volume within 1e-8 under Defer and Sample, where the net rounds beside the corner are their deferred fits and move the volume by up to 4e-9.
+
+Mapping:
+- `solidcore::curve::composite_curve::p2::CompositeCurve::intersect_and_trim_offsets -> scx_taper::extrude::general::Build::plan_ring (a folding joint as a closing corner) + Build::crossing (the crossing past the fold)`
+- `solidcore::primitive::primitive_creation::p2::taper::taper -> scx_taper::extrude::general::Build::folded_rows (the folded cubic's rows)`
+
+**Costs.** instructions:u for the op only (the run that stops before the op, subtracted), release build, one pinned core, best of 3. Values in G:
+
+| case | scx Sample | scx Prove | pin |
+|---|---|---|---|
+| taper wall only, draft 0.05 | 0.217 | 0.217 | 0.366 |
+| taper wall only, draft 0.087 | 0.211 | 0.211 | 0.311 |
+| taper wall only, draft 0.02 (no fold, reference) | 0.084 | 0.084 | 0.535 |
+| blend step d:0.05 K 0.6 (whole op) | 14.7 | 99.3 | 92.1 |
+| blend step d:0.087 K 0.6 | 17.4 | 101.8 | 53.1 |
+| blend step d:0.02 K 0.6 (reference, unchanged) | 41.7 | 224.9 | 58.1 |
+
+The folded wall costs less than the pin's trimmed offset. The six new blend cases cost what the other drafted cases do. Under Prove, d:0.087 is 1.9x the pin, from the exact corner fill and its proofs, the same as d:0.02 at 3.9x. Prove-path perf is tier L. Nothing that built before got slower: the other 51 census cases do not reach the new code (a fold refusal is the only way in).
+
 ## PF4475 as built (12-15, area-refuse-kind-3)
 
 SolidCraft drop `blend_with-5d1a795292b9`: round r 4.378 of a closed rim (edge 322, r 22 at
