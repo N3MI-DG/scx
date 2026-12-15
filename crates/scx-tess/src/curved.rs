@@ -3791,6 +3791,19 @@ fn lattice(
     let wide = |dphi: f64, dy: f64| dphi.min(WIDE * dy.abs() * scale.1 / (du_per_rad * scale.0));
     // Each row's `v`, its parameter step to the next, and its angle step in `u`.
     let mut rows: Vec<(f64, f64, f64)> = Vec::new();
+    // A display mesh of a face whose boundary runs round its box: the pin's structured grid
+    // (`mesher::grid`), its lines the edges' own where opposite sides agree, so every triangle
+    // has a side along a parameter line (a cylinder's along a ruling), as the pin's has.
+    if rules.most.is_finite()
+        && !rules.shaped
+        && !rules.ask.is_set()
+        && let Some(points) = structured(rules, surface, lo, hi, s)
+    {
+        for uv in points {
+            s.push(uv, surface.point(uv), None, false);
+        }
+        return;
+    }
     match rules.kind {
         Kind::Ruled { r0, slope, slant } => {
             // A display mesh shaped to a smallest angle (an export's, PF4207): rows a chord step
@@ -3963,6 +3976,225 @@ fn ruling_nodes(s: &Points, lo: Point2, hi: Point2) -> Vec<f64> {
     out.sort_unstable_by(f64::total_cmp);
     out.dedup_by(|a, b| (*a - *b).abs() <= eps);
     out
+}
+
+/// The four sides of a `uv` box, counter-clockwise from the low `v` side (the pin's
+/// `mesher::grid::Side`), each as its bit in a point's side mask.
+const SIDES: [u8; 4] = [1, 2, 4, 8];
+
+/// The parameter that runs along the side of bit `side`: `u` (0) along the low and high `v`
+/// sides, `v` (1) along the others.
+const fn along(side: u8) -> usize {
+    if side == 1 || side == 4 { 0 } else { 1 }
+}
+
+/// A face's one loop split into the four sides of its `uv` box (the pin's
+/// `mesher::grid::Quad`): for each side, in [`SIDES`] order, the loop's points along it,
+/// ascending in the parameter that runs along it, corners included.
+struct Quad {
+    sides: [Vec<usize>; 4],
+}
+
+/// The face's boundary as four sides on its box `[lo, hi]`, when it is one (the pin's
+/// `mesher::grid::quad`): one loop, every point on the box (within a ten-millionth of its
+/// size each way), exactly four corners, the run between neighbouring corners on one side,
+/// each side once, and its points rising along it.
+fn quad(s: &Points, lo: Point2, hi: Point2) -> Option<Quad> {
+    let [(from, to)] = s.rings.as_slice() else {
+        return None;
+    };
+    let ring: Vec<usize> = s
+        .order
+        .get(*from..*to)?
+        .iter()
+        .map(|&k| k as usize)
+        .collect();
+    let n = ring.len();
+    if n < 4 {
+        return None;
+    }
+    let ext = [hi.x - lo.x, hi.y - lo.y];
+    if !(ext[0] > 0.0 && ext[1] > 0.0 && ext[0].is_finite() && ext[1].is_finite()) {
+        return None;
+    }
+    let eps = [ext[0] * 1e-7, ext[1] * 1e-7];
+    let at = |k: usize| s.uv.get(k).copied();
+    let mask = |p: Point2| {
+        let mut m = 0u8;
+        if (p.y - lo.y).abs() <= eps[1] {
+            m |= 1;
+        }
+        if (p.x - hi.x).abs() <= eps[0] {
+            m |= 2;
+        }
+        if (p.y - hi.y).abs() <= eps[1] {
+            m |= 4;
+        }
+        if (p.x - lo.x).abs() <= eps[0] {
+            m |= 8;
+        }
+        m
+    };
+    let masks: Vec<u8> = ring.iter().map(|&k| at(k).map_or(0, mask)).collect();
+    if masks.contains(&0) {
+        return None;
+    }
+    let corners: Vec<usize> = (0..n)
+        .filter(|&i| masks.get(i).is_some_and(|m| m.count_ones() == 2))
+        .collect();
+    if corners.len() != 4 {
+        return None;
+    }
+    let mut sides: [Vec<usize>; 4] = Default::default();
+    let mut seen = 0u8;
+    for (k, &c0) in corners.iter().enumerate() {
+        let c1 = *corners.get((k + 1) % 4)?;
+        let len = (c1 + n - c0) % n;
+        let chain: Vec<usize> = (0..=len).map(|i| (c0 + i) % n).collect();
+        let common = chain
+            .iter()
+            .fold(0xF_u8, |m, &i| m & masks.get(i).copied().unwrap_or(0));
+        let side = SIDES.into_iter().find(|b| common & b != 0)?;
+        if seen & side != 0 {
+            return None;
+        }
+        seen |= side;
+        let d = along(side);
+        let coord = |i: &usize| {
+            ring.get(*i)
+                .and_then(|&k| at(k))
+                .map_or(0.0, |p| if d == 0 { p.x } else { p.y })
+        };
+        let mut chain = chain;
+        if chain.first().map(coord) > chain.last().map(coord) {
+            chain.reverse();
+        }
+        // The edge points must advance along the side.
+        if chain.len() > 2
+            && chain
+                .windows(2)
+                .any(|w| matches!(w, [a, b] if coord(a) >= coord(b)))
+        {
+            return None;
+        }
+        let slot = SIDES.iter().position(|b| *b == side)?;
+        *sides.get_mut(slot)? = chain.iter().filter_map(|i| ring.get(*i).copied()).collect();
+    }
+    Some(Quad { sides })
+}
+
+/// The interior lines along direction `d` (0: `u`) taken from the boundary, when the two sides
+/// running along `d` carry the same parameters, each within a billionth of the box (the pin's
+/// `mesher::grid::aligned_lines`): a grid on them meets both sides point for point.
+fn aligned_lines(s: &Points, q: &Quad, d: usize, (lo, hi): (f64, f64)) -> Option<Vec<f64>> {
+    let (a, b) = if d == 0 {
+        (q.sides.first()?, q.sides.get(2)?)
+    } else {
+        (q.sides.get(1)?, q.sides.get(3)?)
+    };
+    if a.len() != b.len() || a.len() < 3 {
+        return None;
+    }
+    let eps = (hi - lo) * 1e-9;
+    let coord = |k: usize| s.uv.get(k).map(|p| if d == 0 { p.x } else { p.y });
+    let mut lines = Vec::with_capacity(a.len());
+    for (&i, &j) in a.iter().zip(b) {
+        let (x, y) = (coord(i)?, coord(j)?);
+        if (x - y).abs() > eps {
+            return None;
+        }
+        if x > lo + eps && x < hi - eps {
+            lines.push(x);
+        }
+    }
+    Some(lines)
+}
+
+/// A display mesh's inner points of a curved face whose boundary runs round its `uv` box
+/// ([`quad`]), as the pin lays them (`mesher::plan_face`'s structured grid, `mesher::grid`):
+/// along each direction the boundary's own lines where its two sides along it agree
+/// ([`aligned_lines`]), each interval halved where the surface between them is past the chord,
+/// the face's size or the turning bound ([`crate::sampled::Reads::refine`], the pin's
+/// `uv::refine`), else the box divided to those limits ([`crate::sampled::Reads::divide`], the
+/// pin's `uv::divide`), thinned to the pin's grid cap ([`crate::sampled::thin`]). Where one
+/// direction has inner lines and the other none, and the two sides across are single segments,
+/// the face is a strip and has no inner point (the pin's `grid::strip`: a cylinder's wall
+/// within one side along its axis); otherwise the crossings of the inner lines, a direction
+/// with none taking its middle (the pin's `grid::interior`, `grid::structured`). Triangulated,
+/// such a grid's triangles are halves of its cells: each has a side along a parameter line, as
+/// the pin's do, so a cylinder's facets hold its rulings and a point's nearest point on the
+/// mesh keeps its height along the axis (PF4372).
+///
+/// Only where the points go is read off the surface: every triangle is still held to its
+/// proved bound ([`refine`]), so nothing here is owed. `None` for a face whose boundary is
+/// not its box's four sides (the pin's Coons, patch and trimmed-grid layouts are not ported:
+/// those keep [`lattice`]'s rows).
+fn structured(
+    rules: &Rules,
+    surface: &Surface,
+    lo: Point2,
+    hi: Point2,
+    s: &Points,
+) -> Option<Vec<Point2>> {
+    let q = quad(s, lo, hi)?;
+    let limits = crate::sampled::Lines {
+        chord: rules.chord,
+        longest: rules.spacing([lo.y, hi.y]).unwrap_or(f64::INFINITY),
+        angle: rules.angle,
+        floor: rules.floor,
+    };
+    let boxes = [(lo.x, hi.x), (lo.y, hi.y)];
+    let mut lines: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+    for (d, line) in lines.iter_mut().enumerate() {
+        let (axis, range, across) = if d == 0 {
+            (ParamAxis::U, boxes[0], boxes[1])
+        } else {
+            (ParamAxis::V, boxes[1], boxes[0])
+        };
+        let mut reads = crate::sampled::Reads::new(surface, axis, across);
+        *line = match aligned_lines(s, &q, d, range) {
+            Some(own) => {
+                let starts: Vec<f64> = core::iter::once(range.0)
+                    .chain(own)
+                    .chain(core::iter::once(range.1))
+                    .collect();
+                reads.refine(&starts, &limits)
+            }
+            None => reads.divide(range, &limits),
+        };
+    }
+    let [us, vs] = &mut lines;
+    // perf: thinned only past the pin's grid cap (150 000 crossings), as the pin's division.
+    let _ = crate::sampled::thin(us, vs);
+    let inner = |xs: &[f64], (a, b): (f64, f64)| -> Vec<f64> {
+        xs.iter().copied().filter(|x| *x > a && *x < b).collect()
+    };
+    let (lu, lv) = (inner(us, boxes[0]), inner(vs, boxes[1]));
+    // A strip: inner lines one way only, the sides across single segments.
+    let across_single = |k: [usize; 2]| {
+        k.iter()
+            .all(|&i| q.sides.get(i).is_some_and(|c| c.len() == 2))
+    };
+    match (lu.is_empty(), lv.is_empty()) {
+        (false, true) if across_single([1, 3]) => return Some(Vec::new()),
+        (true, false) if across_single([0, 2]) => return Some(Vec::new()),
+        _ => {}
+    }
+    let mid = |xs: Vec<f64>, (a, b): (f64, f64)| {
+        if xs.is_empty() {
+            vec![0.5 * (a + b)]
+        } else {
+            xs
+        }
+    };
+    let (lu, lv) = (mid(lu, boxes[0]), mid(lv, boxes[1]));
+    let mut out = Vec::with_capacity(lu.len().saturating_mul(lv.len()));
+    for &v in &lv {
+        for &u in &lu {
+            out.push(Point2::new(u, v));
+        }
+    }
+    Some(out)
 }
 
 /// The angle step in `u` of a sphere's or torus's lattice row at `psi`: `side` over its

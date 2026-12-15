@@ -572,6 +572,38 @@ impl<'a> Reads<'a> {
         out
     }
 
+    /// `starts` (ascending, the box's ends included) with every interval between neighbours
+    /// that fails `lines` halved, depth first, as [`Reads::divide`] halves its one interval
+    /// (the pin's `mesher::uv::refine`, its `split` from the edges' own lines): lines taken
+    /// from a face's edge nodes meet the edges node for node, and this checks how far the
+    /// surface turns between them inside the face. Past [`DIVIDE_DEPTH`] halvings, or once
+    /// the lines with those still to come reach [`MAX_LINES`], an interval is kept as it is
+    /// (the pin's caps, as it counts them).
+    pub(crate) fn refine(&mut self, starts: &[f64], lines: &Lines) -> Vec<f64> {
+        let Some((&first, ends)) = starts.split_first() else {
+            return Vec::new();
+        };
+        let mut out = vec![first];
+        let mut a = first;
+        // `later`: the intervals between `starts` after this one.
+        for (later, &end) in (0..ends.len()).rev().zip(ends) {
+            let mut stack: Vec<(f64, u32)> = vec![(end, 0)];
+            while let Some((b, depth)) = stack.pop() {
+                if depth >= DIVIDE_DEPTH
+                    || out.len() + stack.len() + later >= MAX_LINES
+                    || self.fine(a, b, lines)
+                {
+                    out.push(b);
+                    a = b;
+                } else {
+                    stack.push((b, depth + 1));
+                    stack.push((0.5 * (a + b), depth + 1));
+                }
+            }
+        }
+        out
+    }
+
     /// [`Reads::divide`] for a direction that asks more than [`MAX_LINES`] lines: every
     /// interval failing is halved a level at a time, and at the level that would pass
     /// `MAX_LINES` the room left goes to failing intervals evenly spaced over the range. Depth
@@ -1503,6 +1535,26 @@ mod tests {
         assert_eq!(along.last().copied(), Some(1.0));
         let most = along.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
         assert!(most <= 1.0 / 4096.0 * (1.0 + 1e-9), "{most}");
+    }
+
+    /// PF4372, the pin's `uv::refine`: the lines start at the given ones (a quad's aligned
+    /// lines) and each span is bisected until it is fine, so every start is kept and every
+    /// span of the quarter turn holds the chord.
+    #[test]
+    fn refine_keeps_its_starts_and_splits_each_span_until_fine() {
+        let s = quarter_cylinder(3.0);
+        let starts = [0.0, 0.3, 0.35, 1.0];
+        let got =
+            Reads::new(&s, ParamAxis::U, (0.0, 1.0)).refine(&starts, &lines(0.01, f64::INFINITY));
+        assert!(got.windows(2).all(|w| w[0] < w[1]), "{got:?}");
+        assert!(starts.iter().all(|a| got.contains(a)), "{got:?}");
+        // A span of the quarter turn holds the chord at `θ <= 0.163` (as in
+        // `divide_splits_the_turn_but_not_the_straight_direction`), `0.163 / (π / 2)` in `u`.
+        let widest = got.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+        assert!(widest <= 0.163 / core::f64::consts::FRAC_PI_2, "{got:?}");
+        let along = Reads::new(&s, ParamAxis::V, (0.0, 1.0))
+            .refine(&[0.0, 0.5, 1.0], &lines(0.01, f64::INFINITY));
+        assert_eq!(along, vec![0.0, 0.5, 1.0]);
     }
 
     /// PF3816: a flat band 0.2 mm wide whose `u` lines run round a 10 mm arc in its plane (an

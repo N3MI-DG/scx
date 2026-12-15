@@ -573,3 +573,102 @@ fn export_qualities_lay_more_triangles_each_and_no_more_than_proved() {
         last = n;
     }
 }
+
+/// PF4372: a cylinder's wall in a display plan under every mode is laid as the pin lays it
+/// (`mesher::grid`'s structured grid on the rims' and the seam's own nodes): every triangle has
+/// a side along a ruling, so the facets hold the rulings and a point on the wall has its nearest
+/// point on the mesh at its own height. Under `Proofs::Defer` and `Proofs::Sample` the staggered
+/// rows laid before put the nearest points of a wall r 4 h 20 off its height by 2.5e-5 to
+/// 2.9e-4 (SolidCraft's picks: thread ends, a joint's round origin, iso-curves). SolidCraft's
+/// display tolerance (a chord of a thousandth of the size, its display angle).
+#[test]
+fn a_cylinders_wall_keeps_its_rulings_in_every_mode() {
+    use scx_num::cert::Proofs;
+    let d = Document::default();
+    let axis = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let body = cylinder(&axis, mm(4.0), mm(20.0), &d).unwrap().body;
+    let size = scx_tess::extent(&body);
+    let spec = MeshTolerance {
+        chord: (size * 1e-3).max(1e-3),
+        angle: Some(scx_tess::DISPLAY_ANGLE),
+    }
+    .spec(size, body.resolution())
+    .unwrap();
+    let wall = body
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .map(|f| scx_tess::face_index(f.id()))
+        .unwrap();
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let (p, _) =
+            display_plan(&body, &spec, proofs, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let m = p.mesh();
+        let tris: Vec<[Point3; 3]> = m
+            .triangles
+            .iter()
+            .zip(&m.face_of)
+            .filter(|(_, f)| **f == wall)
+            .map(|(t, _)| t.map(|k| m.positions[k as usize]))
+            .collect();
+        assert!(!tris.is_empty(), "{proofs:?}");
+        // A side along a ruling: its ends at one place round the axis.
+        let ruling = |a: Point3, b: Point3| (a.x - b.x).abs() < 1e-12 && (a.y - b.y).abs() < 1e-12;
+        for t in &tris {
+            assert!(
+                ruling(t[0], t[1]) || ruling(t[1], t[2]) || ruling(t[2], t[0]),
+                "{proofs:?}: {t:?} has no side along a ruling"
+            );
+        }
+        for k in 0..24 {
+            let phi = f64::from(k) * core::f64::consts::TAU / 24.0 + 0.1;
+            let q = Point3::new(
+                4.0 * scx_num::fmath::cos(phi),
+                4.0 * scx_num::fmath::sin(phi),
+                10.0,
+            );
+            let near = tris
+                .iter()
+                .map(|t| closest(q, *t))
+                .min_by(|a, b| (*a - q).length().total_cmp(&(*b - q).length()))
+                .unwrap();
+            assert!(
+                (near.z - 10.0).abs() < 1e-9,
+                "{proofs:?}: at {phi} the nearest is at z {}",
+                near.z
+            );
+        }
+    }
+}
+
+/// The point of the triangle `t` nearest `p` (Ericson, Real-Time Collision Detection, 5.1.5).
+fn closest(p: Point3, [a, b, c]: [Point3; 3]) -> Point3 {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return a + ab * (d1 / (d1 - d3));
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return a + ac * (d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    }
+    let den = va + vb + vc;
+    a + ab * (vb / den) + ac * (vc / den)
+}
