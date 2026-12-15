@@ -403,11 +403,10 @@ fn an_extruded_cubic_draws_its_spline_edges() {
 }
 
 /// The same part with its top cubic edge rounded: the round is a procedural face, read
-/// through its net. Ignored: it passes, but takes about 40 s, nearly all in the views' ray
-/// hits on the round (`Work::classify`, `nurbs_hits`); the tight box that ran for minutes is
-/// fixed (PF1504, the test above).
+/// through its net. Every view's hidden lines are drawn, none left pending on a curve (row
+/// PF1513: the views' ray hits on the round, `Work::classify` and `nurbs_hits`, once took
+/// about 40 s; now well under a second).
 #[test]
-#[ignore = "the hidden-line passes on the round take about 40 s (PF1504 fixed the tight box)"]
 fn a_rounded_extruded_cubic_draws() {
     let body = part(2.0);
     assert!(
