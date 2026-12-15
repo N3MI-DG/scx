@@ -8,8 +8,9 @@
 //! part; below the edge's accuracy (at least the body's zone) the round is the edge itself
 //! to the model's accuracy. Its width across the faces, the chord `2 r sin(turn / 2)`
 //! between its rails, must be at least [`SUPPORTED_ZONES`] zones, raised by one part in a
-//! million. `turn` is the least at the pin's stations along the edge (those of its tangency
-//! test). An edge whose faces turn by no more than [`TANGENT`] there is left to the blend,
+//! million. The normals face out of the material. `turn` is the least at the pin's stations
+//! along the edge (those of its tangency test), where the round is narrowest; how far it
+//! reaches is taken at the greatest turn (the pin's #31046). An edge whose faces turn by no more than [`TANGENT`] there is left to the blend,
 //! as is one the edge reading does not read.
 
 use scx_brep::op::Cx;
@@ -116,20 +117,32 @@ fn smallest_radius(
         Ok((_, ends)) => ends,
         Err(r) => return quiet(r),
     };
-    let mut turn = core::f64::consts::PI;
+    let (mut turn, mut widest) = (core::f64::consts::PI, 0.0_f64);
     for s in STATIONS {
         let reading = match crate::chain::read(body, e, a + s * (b - a), budget, stop) {
             Ok(r) => r,
             Err(r) => return quiet(r),
         };
-        let [n0, n1] = reading.n;
+        // the faces' outward normals, as the pin's `face_normal`: a face whose front side is
+        // the material faces out against its surface's natural normal (a knife edge where a
+        // plane meets a hollow cylinder tangentially turns by pi, not 0)
+        let (Some(n0), Some(n1)) = (
+            crate::chain::outward(body, reading.faces[0], reading.n[0]),
+            crate::chain::outward(body, reading.faces[1], reading.n[1]),
+        ) else {
+            return Ok(None);
+        };
         let here =
             scx_num::fmath::acos((n0.dot(n1) / (n0.length() * n1.length())).clamp(-1.0, 1.0));
         if here < turn {
             turn = here;
         }
+        widest = widest.max(here);
     }
-    let reach = 1.0 / scx_num::fmath::cos(0.5 * turn) - 1.0;
+    // how far the round reaches, at the widest turn (the pin's #31046): a round changes the
+    // part wherever it stands past the tolerance, so on an edge whose crease fades to tangent
+    // it is not refused for lying on the edge where the crease fades
+    let reach = 1.0 / scx_num::fmath::cos(0.5 * widest.max(turn)) - 1.0;
     if turn <= TANGENT || !(reach.is_finite() && reach > 0.0) {
         return Ok(None);
     }

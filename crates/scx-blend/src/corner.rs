@@ -7348,14 +7348,18 @@ fn ridge_ball(
 /// patch is the feet's spherical polygon (a convex vertex's normals), inside the hemisphere
 /// about that middle wherever the feet are. `Wide` where they span a hemisphere.
 pub(crate) fn sphere_on(centre: Point3, r: f64, dirs: &[Vec3]) -> Result<Surface, CornerError> {
-    // (sum w w^T) d = r² sum w, symmetric: its columns are its rows
+    // (sum w w^T) d = r² sum w, symmetric: its columns are its rows. Solved for the feet
+    // over r (u = w / r: (sum u u^T) d = r sum u, the same direction), so the system is of
+    // unit size whatever the radius: a round of 0.001 mm made it of size 1e-6 and its
+    // determinant 1e-18, under `solve3`'s floor, read as feet spanning a hemisphere
     let zero = Vec3::new(0.0, 0.0, 0.0);
     let (mut c0, mut c1, mut c2, mut rhs) = (zero, zero, zero, zero);
     for w in dirs {
-        c0 += *w * w.x;
-        c1 += *w * w.y;
-        c2 += *w * w.z;
-        rhs += *w * (r * r);
+        let u = *w / r;
+        c0 += u * u.x;
+        c1 += u * u.y;
+        c2 += u * u.z;
+        rhs += u;
     }
     let d = solve3([c0, c1, c2], rhs)
         .and_then(Vec3::normalized)

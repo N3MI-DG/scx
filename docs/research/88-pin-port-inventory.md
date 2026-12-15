@@ -124931,6 +124931,27 @@ closed-form bound per circle tangent section or sphere/torus lying circle in the
 per tied four-fin circle edge left undecided by sections and sides. The pin's cut takes 0.5-1.6 s per case; scx's
 six cuts with their Full checks 0.09 s together (test profile). sampled: none. solidcore bugs: none (the pin's
 near-pole findings are its check's). pin-shape: none. Ledger: no keys (no pin function ported; scx-side readings).
+
+## PF4403 slice 1 as built (12-15, area-sc-defects-1): SolidCraft's defects, the small causes
+
+The 27 SolidCraft calls scx answered with a defect, or built failing Full (the 12-15 sc-calls gaps), replayed on main under `Prove` and grouped by cause, each against the pin (22ba5d37ce, release probe on the same operands through STEP):
+
+| cause | cases | pin | scx now |
+|---|---|---|---|
+| chamfer `blend_loop`, 26/63/40 | 11 | builds, 1.5-2 s | built on main already, same volume to 1e-9; 30-85 s (PF4417, SD438) |
+| knife edge read as tangent | e213fa3e2908 | `RoundTooSmall` 4.000004e-5 | this slice: `TooSmall` 4.000004e-5 |
+| corner ball at 0.001 | 3badf089612b | 10/21/13, 9591.394081377 | this slice: the same, Full clean |
+| mitred tube corners | 6ee09f97a7e4 | 30/67/32, its check fails | 26/67/32, the same volume, Full fails (docs/12 `mitred-tube-corners-coincident-edges`, PF4418 X) |
+| operand already fails Full | boolean fe3b88b2e773 | 28/42/22, same volume | the same; the finding is the operand's |
+| boolean after STEP | boolean 4a211c220708 | `NotSolid` (after the STEP trip) | builds, 19 faces, Full clean |
+| rib at a vertex | 6 | builds | `Defect(Rib)` (later slices) |
+| loop round a face | 3 | builds | `Defect(Loop)` (later slices) |
+| loose boolean section | boolean b11b7977175b | builds 7/12/8 | `Defect(LooseSection)` (later slices) |
+| shell loop orientation | shell 4d2be973f976 | builds 5/6/4 | `Defect(LoopOrientation)` (later slices) |
+
+- **Knife edge (row PF4419).** The pin's `round_too_small` reads each station's turn between the two faces' outward normals (`face_normal`, the surface normal flipped where the face is reversed). `too_small::smallest_radius` read the surfaces' natural normals: where a plane meets a hollow cylinder tangentially, the knife edge turned by 0 and was left to the blend, which ended in `Defect(Rib)`. It now reads them outward (`chain::outward`, the helper `rim_cone` had privately), and, as the pin's #31046, takes the reach at the widest turn of the stations. Test: scx-blend `sc_defects::a_round_on_a_knife_edge_under_the_narrowest_is_refused_naming_it` (the block less a quarter cylinder, the pin's numbers).
+- **Corner ball at 0.001 mm.** `corner::sphere_on` solved `(sum w w^T) d = r² sum w` with the feet `w` of length `r`: at r 0.001 the system is of size 1e-6, its determinant 1e-18, under `solve3`'s fixed floor, and refused as `Wide`. It now solves for `w / r` (the same direction, a system of unit size). scx's own solver, not a pin route; the pin builds. Test: `sc_defects::three_rounds_of_a_thousandth_close_their_corner_with_a_ball` at the pin's counts and volume.
+- Cost: two face lookups per station on the size check, three divisions per foot on the ball; no added passes.
 ## PF4426 as built (12-06)
 
 SolidCraft's `knife_edge_sizes_never_panic` at 40 (sc-calls case `blend_with-bded18ac83dc`):
