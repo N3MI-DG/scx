@@ -469,10 +469,16 @@ impl Surface {
     pub fn jets<const D: usize>(&self) -> SurfaceJets<'_, D> {
         SurfaceJets(match self {
             Self::Nurbs(n) => JetsOf::Nurbs(Box::new(n.jets::<D>())),
-            Self::Procedural(p) if p.has_profile_jet() => JetsOf::Profiled(Box::new(Profiled {
-                surface: p,
-                read: HashMap::new(),
-            })),
+            // A blend's jet is its placed net's ([`Procedural::exact_net`]), so read through
+            // the net's own basis cache, bit for bit (PF4310).
+            Self::Procedural(p) => match p.exact_net() {
+                Some(n) => JetsOf::Nurbs(Box::new(n.jets::<D>())),
+                None if p.has_profile_jet() => JetsOf::Profiled(Box::new(Profiled {
+                    surface: p,
+                    read: HashMap::new(),
+                })),
+                None => JetsOf::Other(self),
+            },
             _ => JetsOf::Other(self),
         })
     }

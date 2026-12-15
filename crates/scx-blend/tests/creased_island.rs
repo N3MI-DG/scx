@@ -304,3 +304,22 @@ fn a_chamfer_round_an_island_folded_a_hundredth_holds_its_setbacks_round_the_loo
         "{added} against the pin's {PIN}, within {e}"
     );
 }
+
+/// Row `PF4332`: the tangent island (a fold of 0 or `CREASE`) chamfered 0.3 adds the pin's
+/// 1.0803148567 (the pin's chamfer of this part, 12-15), under Prove and under Sample, within
+/// the build's claims. Main once added 0.9055478138 (-16%): the y = +-2.5 wall chamfer held an
+/// offset of 0.3 and a setback of 0.264 where the pin holds setback 0.3 on the closed
+/// unanchored chain (`PF2754`, `PF4066`).
+#[test]
+fn a_chamfer_round_a_tangent_island_adds_the_pin_s_volume() {
+    const PIN: f64 = 1.080_314_856_7;
+    for crease in [0.0, CREASE] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (added, e) = chamfer_added_under(&part(crease), proofs);
+            assert!(
+                (added - PIN).abs() <= e,
+                "fold {crease} under {proofs:?}: {added} against the pin's {PIN}, within {e}"
+            );
+        }
+    }
+}

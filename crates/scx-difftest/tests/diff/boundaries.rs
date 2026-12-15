@@ -29,7 +29,10 @@ use scx_num::budget::Stop;
 use super::checks;
 
 /// The bodies known to have such a face: `suite:case`, the finding, and the row that mends it.
-const EXPECTED: &[(&str, &str, &str)] = &[];
+const EXPECTED: &[(&str, &str, &str)] = &[
+    // the operand's own face crosses so (checks::KNOWN's line for the case)
+    ("fillets:3662-round-mirror-set-r0-5#2", "crosses", "PF4380"),
+];
 
 /// The suite and the case each thread runs.
 static RUNS: Mutex<Vec<(ThreadId, &'static str, String)>> = Mutex::new(Vec::new());

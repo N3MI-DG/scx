@@ -2989,9 +2989,14 @@ fn turned<const D: usize>(c: &NurbsCurve<D>, t: f64) -> Option<NurbsCurve<D>> {
 
 /// `a` then `b`, which starts where `a` ends: `b`'s parameter moved on to start at `a`'s
 /// end, joined there by a knot of multiplicity `p` (the curve is continuous there, as both
-/// pass through the joint). `b`'s first control point is dropped for `a`'s last; they are
-/// the one point the two meet at. `None` for unlike degrees or rational forms, or knots
-/// that do not form a vector.
+/// pass through the joint). The two end control points become one: they are the one point
+/// the two meet at, or within the gap the caller states ([`joint_gap`]). Where they differ
+/// the joint is the end whose leg (to its neighbour) is the shorter, as [`shut`] closes a
+/// loop: the other leg turns by at most `gap / l`. Kept at `a`'s end always, a branch's
+/// refitted end (solved, 2.4e-7 across the curve where the surfaces meet at a shallow angle)
+/// joined at a seam node to a certified march's first leg 6.5e-6 long turned that leg 2
+/// degrees, a kink (row PF4347). Rational curves keep `a`'s end, the joint's one weight.
+/// `None` for unlike degrees or rational forms, or knots that do not form a vector.
 fn joined<const D: usize>(a: &NurbsCurve<D>, b: &NurbsCurve<D>) -> Option<NurbsCurve<D>> {
     let p = a.degree();
     if b.degree() != p || a.is_rational() != b.is_rational() {
@@ -3008,6 +3013,22 @@ fn joined<const D: usize>(a: &NurbsCurve<D>, b: &NurbsCurve<D>) -> Option<NurbsC
     let kv = KnotVector::new(p, knots).ok()?;
     let mut points: Vec<[f64; D]> = a.points().to_vec();
     points.extend(b.points().get(1..)?.iter().copied());
+    if !a.is_rational() {
+        let leg = |p: &[f64; D], q: &[f64; D]| {
+            p.iter().zip(q).map(|(x, y)| (x - y) * (x - y)).sum::<f64>()
+        };
+        let (n, bp) = (a.points().len(), b.points());
+        if let (Some(before), Some(last), Some(first), Some(second)) = (
+            n.checked_sub(2).and_then(|i| a.points().get(i)),
+            a.points().last(),
+            bp.first(),
+            bp.get(1),
+        ) && leg(before, last) > leg(first, second)
+            && let Some(x) = points.get_mut(n - 1)
+        {
+            *x = *first;
+        }
+    }
     if a.is_rational() {
         // `b`'s weights scaled so its first is `a`'s last, the joint's one weight: a rational
         // curve's weights scaled all alike are the same curve, so `b` is kept as it is where
@@ -11462,6 +11483,38 @@ mod loop_tests {
             let d = Point3::from(p).distance(Point3::from(q));
             assert!(d <= 1e-14, "{t}: {d}");
         }
+    }
+
+    /// [`joined`] across a gap makes the end with the shorter leg the joint (PF4347): a long
+    /// piece ending 2.4e-7 off the start of one whose first leg is 6.5e-6 long turned that
+    /// leg by 2 degrees, a kink; moved instead, the long leg turns by 1e-3 of a degree.
+    #[test]
+    fn a_join_across_a_gap_keeps_the_end_with_the_shorter_leg() {
+        let cubic = |pts: Vec<[f64; 3]>| {
+            let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            NurbsCurve::new(kv, pts, None).unwrap()
+        };
+        let gap = [0.0, 2.4e-7, 0.0];
+        let a = cubic(vec![
+            [-3e-3, 0.0, 0.0],
+            [-2e-3, 0.0, 0.0],
+            [-1e-3, 0.0, 0.0],
+            gap,
+        ]);
+        let b = cubic(vec![
+            [0.0; 3],
+            [6.5e-6, 0.0, 0.0],
+            [1e-5, 0.0, 0.0],
+            [2e-5, 0.0, 0.0],
+        ]);
+        let ab = joined(&a, &b).unwrap();
+        assert_eq!(ab.points()[3], [0.0; 3]);
+        assert_eq!(ab.points().len(), 7);
+        // The short leg first: its end stays the joint.
+        let flip =
+            |c: &NurbsCurve<3>| cubic(c.points().iter().rev().map(|p| p.map(|x| -x)).collect());
+        let back = joined(&flip(&b), &flip(&a)).unwrap();
+        assert_eq!(back.points()[3], [0.0; 3]);
     }
 }
 
