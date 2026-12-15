@@ -13,9 +13,11 @@
 //! 523.598775598299 along y, 523.598775372 along x with two check findings) and the union
 //! as the torus (9869.604401089).
 //!
-//! The difference is not covered here: the torus less the ball leaves a wall thinner than the
-//! resolution along the circle, which scx refuses `ThinnerThanResolution`; the pin builds it
-//! invalid along y and refuses it along x (`Status(1001)`).
+//! The difference of the hair-off ball is not covered here: the torus less the ball leaves a
+//! wall thinner than the resolution along the circle; scx refuses it along x
+//! (`ThinnerThanResolution`), and the pin builds it invalid along y and refuses it along x
+//! (`Status(1001)`). The difference of the ball inscribed exactly (and 3e-9 smaller) is
+//! (PF4414, [`a_ball_inscribed_in_a_torus_tube_cuts_it_at_its_meridian`]).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
@@ -23,7 +25,7 @@
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::{Contacts, Scope};
 use scx_num::budget::{Budget, Stop};
@@ -102,7 +104,8 @@ fn a_ball_in_a_torus_tube_a_hair_off_its_centre_meets_it_as_the_ball() {
 /// about the axis), under the default resolution. The intersection is the ball and the union
 /// the torus, one face each, Full-clean. Refused on main 12-14 ("a new loop needs a fitted
 /// pcurve", "the result's draft did not close"); built since the merged face's seam is kept
-/// (`closes_whole`, PF3109).
+/// (`closes_whole`, PF3109); the smaller ball at 0 and pi since PF4414 (a pole on the meridian
+/// of contact is no longer read apart from the torus).
 #[test]
 fn a_ball_inscribed_in_a_torus_tube_meets_it_as_the_ball() {
     let doc = Document::default();
@@ -116,7 +119,14 @@ fn a_ball_inscribed_in_a_torus_tube_meets_it_as_the_ball() {
     .unwrap()
     .body;
     let ring_volume = 2.0 * PI * PI * big * r * r;
-    for (at, dr) in [(0.7_f64, 0.0), (PI, 0.0), (0.0, 0.0), (0.7, -3e-9)] {
+    for (at, dr) in [
+        (0.7_f64, 0.0),
+        (PI, 0.0),
+        (0.0, 0.0),
+        (0.7, -3e-9),
+        (0.0, -3e-9),
+        (PI, -3e-9),
+    ] {
         let rs = r + dr;
         let ball = sphere(
             &frame(Point3::new(big * at.cos(), big * at.sin(), 0.0)),
@@ -146,5 +156,77 @@ fn a_ball_inscribed_in_a_torus_tube_meets_it_as_the_ball() {
             let v = volume(body);
             assert!((v - want).abs() <= 1e-9 * want, "{tag}: {v} against {want}");
         }
+    }
+}
+
+/// PF4414: the torus of [`a_ball_inscribed_in_a_torus_tube_meets_it_as_the_ball`] less the
+/// ball, at angles 0 (the ball's seam and the torus's on the circle of contact), 0.7 and pi
+/// (the ball's seam on it), the ball of the tube's radius or 3e-9 smaller. The cut leaves the
+/// tube's two ends meeting along the meridian of contact: an edge of four fins (D5), the
+/// torus's face and the ball's leaving it in one direction on each side, ordered by the
+/// torus's side of the ball (the check's `radial::ball`). Under the smaller ball the wall
+/// between the cavity and the outside, 3e-9 thick along the meridian, is pinched into that
+/// edge and named (`FeatureRemoved`, the 12-12 sub-resolution ruling), its volume under
+/// `2 pi r^2 3e-9`. Before (12-15): Full left the circle undecided (`RadialOrder`,
+/// `Tangent`) at the touch; the smaller ball refused `ThinnerThanResolution` at 0.7,
+/// `Defect(Trace)` at 0 and `SectionBesidePole` at pi. The pin (22ba5d37ce) builds all six at
+/// 1663.43145667 (the smaller ball 1663.43145701), check-clean at 0.7 and 0, with near-pole
+/// and cusp findings at pi and at 0.7 under the smaller ball, as two coincident edge rings.
+#[test]
+fn a_ball_inscribed_in_a_torus_tube_cuts_it_at_its_meridian() {
+    let doc = Document::default();
+    let (big, r) = (10.0, 3.0);
+    let ring = torus(
+        &frame(Point3::ORIGIN),
+        Length::from_mm(big),
+        Length::from_mm(r),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let ring_volume = 2.0 * PI * PI * big * r * r;
+    for (at, dr) in [
+        (0.7_f64, 0.0),
+        (PI, 0.0),
+        (0.0, 0.0),
+        (0.7, -3e-9),
+        (0.0, -3e-9),
+        (PI, -3e-9),
+    ] {
+        let rs = r + dr;
+        let ball = sphere(
+            &frame(Point3::new(big * at.cos(), big * at.sin(), 0.0)),
+            Length::from_mm(rs),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let tag = format!("at {at} dr {dr:e}");
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = boolean(&ring, &ball, BooleanOp::Subtract, &mut cx)
+            .unwrap_or_else(|e| panic!("{tag}: {}", e.name()));
+        let body = &done.body;
+        assert_eq!(body.faces().len(), 3, "{tag}");
+        let found = scx_check::check(body, &mut cx, Scope::Full).unwrap();
+        assert!(
+            found.is_clean(),
+            "{tag}: {:?} {:?}",
+            found.list,
+            found.undecided
+        );
+        let removed = done
+            .report
+            .warnings
+            .iter()
+            .any(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }));
+        assert_eq!(removed, dr != 0.0, "{tag}: {:?}", done.report.warnings);
+        let want = ring_volume - 4.0 / 3.0 * PI * rs * rs * rs;
+        let wall = 2.0 * PI * r * r * dr.abs();
+        let v = volume(body);
+        assert!(
+            (v - want).abs() <= 1e-9 * want + wall,
+            "{tag}: {v} against {want}"
+        );
     }
 }
