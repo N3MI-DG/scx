@@ -4498,6 +4498,171 @@ fn a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect() {
     }
 }
 
+/// The area moment `(area, int x dA)` of the convex polygon `p` (counter-clockwise) cut to
+/// `x <= c`.
+fn moments_below(p: &[[f64; 2]], c: f64) -> (f64, f64) {
+    let mut cut: Vec<[f64; 2]> = Vec::new();
+    for (i, &a) in p.iter().enumerate() {
+        let b = p[(i + 1) % p.len()];
+        if a[0] <= c {
+            cut.push(a);
+        }
+        if (a[0] <= c) != (b[0] <= c) {
+            cut.push([c, a[1] + (c - a[0]) / (b[0] - a[0]) * (b[1] - a[1])]);
+        }
+    }
+    let (mut area, mut mx) = (0.0, 0.0);
+    for (i, &a) in cut.iter().enumerate() {
+        let b = cut[(i + 1) % cut.len()];
+        let cross = a[0] * b[1] - b[0] * a[1];
+        area += cross / 2.0;
+        mx += (a[0] + b[0]) * cross / 6.0;
+    }
+    (area, mx)
+}
+
+/// PF4274: a section not mirrored about a closed path turning one way, reaching past its
+/// bend's axis, is swept in smooth runs (the bend's run by sides) as the mitre-trimmed body
+/// (PF3469), as the pin builds it, where on the bend's inner side the section reaches the
+/// path at every height it has there (`bent::reaches_in`): the 6 x 6 square past the axes
+/// of the two radius-2 bends of a 24 x 24 square path with its other two corners sharp
+/// (PF4274's own path, `e` 5e-5 and 1e-4 past: the pin's 3651.2791517 and 3651.2662968),
+/// and round [`one_round_corner`] bars straddling the path, a trapezoid taller outside, and
+/// triangles pointing in, the path run either way. The truth: each point of the section
+/// sweeps the length of the mitred offset of the path through it, `int L(x) dA` with
+/// `L(x) = 120 - 8x - (2 - pi/2)(2 - x)+` round [`one_round_corner`] (`x` toward its bend),
+/// and round the square path `(32 - 2e)^2 - 2(1 - pi/4)(6 - e)^2 - (20 - 2e)^2` over the
+/// height 6. Before, all were refused `TightArc`. A section with a slice wholly on the inner
+/// side (the bar `[0.75, 2.5]`, a trapezoid taller inside) is still refused: there the runs
+/// keep the union of their leads (the pin's mitre is 2.625 under it).
+#[test]
+fn an_unmirrored_section_past_a_bend_round_a_path_turning_one_way_is_mitred() {
+    let check = |what: &str, made: Result<scx_make::Made<_>, MakeError>, truth: f64| {
+        let b = made.unwrap_or_else(|err| panic!("{what}: {err:?}")).body;
+        assert_full(&b, what);
+        let bad = violations(&b.edit(), Tolerance::default());
+        assert!(bad.is_empty(), "{what}: {bad:?}");
+        assert!(b.removed().is_empty(), "{what}: {:?}", b.removed());
+        let m = measure_to(&b, 1e-13).unwrap();
+        assert!(
+            (m.volume - truth).abs() <= m.error.volume + 1e-13 * truth,
+            "{what}: {} vs {truth}",
+            m.volume
+        );
+    };
+    // PF4274: the square path, two corners rounded 2, the square past their axes by `e`
+    let turtle = |steps: &[(bool, f64)]| {
+        let (mut at, mut phi) = (Point3::ORIGIN, 0.0_f64);
+        let mut out = Vec::new();
+        for &(bend, v) in steps {
+            if bend {
+                let centre = at + Vec3::new(fmath::cos(phi), 0.0, -fmath::sin(phi)) * 2.0;
+                out.push(Piece::Arc {
+                    centre,
+                    axis: unit(0.0, 1.0, 0.0),
+                    start: at,
+                    angle: v,
+                });
+                phi += v;
+                at = centre + Vec3::new(-fmath::cos(phi), 0.0, fmath::sin(phi)) * 2.0;
+            } else {
+                let to = at + Vec3::new(fmath::sin(phi), 0.0, fmath::cos(phi)) * v;
+                out.push(line(at, to));
+                at = to;
+            }
+        }
+        (out, at)
+    };
+    let (mut square, end) = turtle(&[
+        (false, 20.0),
+        (true, FRAC_PI_2),
+        (false, 20.0),
+        (true, FRAC_PI_2),
+        (false, 22.0),
+    ]);
+    let corner = p3(0.0, 0.0, end.z);
+    square.push(line(end, corner));
+    square.push(line(corner, Point3::ORIGIN));
+    for e in [5e-5, 1e-4] {
+        let a = 2.0 + e;
+        let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+        let r = 6.0 - e;
+        let truth = 6.0
+            * ((32.0 - 2.0 * e) * (32.0 - 2.0 * e)
+                - 2.0 * (1.0 - FRAC_PI_4) * r * r
+                - (20.0 - 2.0 * e) * (20.0 - 2.0 * e));
+        let made = sweep(
+            &region(&[sq]),
+            &plain(),
+            &path(&square),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        );
+        check(&format!("square path, e = {e:e}"), made, truth);
+    }
+    // round the rectangle with one corner rounded 2, `x` toward the bend either way
+    let k = 2.0 - FRAC_PI_2;
+    let sections: [(&str, &[[f64; 2]]); 5] = [
+        (
+            "bar [-1, 2.5]",
+            &[[-1.0, 0.0], [2.5, 0.0], [2.5, 1.0], [-1.0, 1.0]],
+        ),
+        (
+            "bar [-3, 2.2]",
+            &[[-3.0, 0.0], [2.2, 0.0], [2.2, 1.0], [-3.0, 1.0]],
+        ),
+        (
+            "trapezoid taller outside",
+            &[[-3.0, -1.0], [2.5, 0.0], [2.5, 1.0], [-3.0, 2.0]],
+        ),
+        ("triangle in", &[[-2.0, 0.0], [2.5, 0.5], [-2.0, 1.0]]),
+        ("triangle in past", &[[-2.0, 0.0], [4.0, 0.5], [-2.0, 1.0]]),
+    ];
+    let pieces = one_round_corner();
+    let back = reversed(&pieces);
+    for (what, p) in sections {
+        let (a, mx) = moments_below(p, f64::INFINITY);
+        let (a2, mx2) = moments_below(p, 2.0);
+        let truth = 120.0 * a - 8.0 * mx - k * (2.0 * a2 - mx2);
+        let made = sweep(
+            &region(&[polygon(p)]),
+            &at_start(&pieces),
+            &path(&pieces),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        );
+        check(what, made, truth);
+        // run the other way the bend lies toward `-x`: the section mirrored to match
+        let mut flipped: Vec<[f64; 2]> = p.iter().map(|q| [-q[0], q[1]]).collect();
+        flipped.reverse();
+        let made = sweep(
+            &region(&[polygon(&flipped)]),
+            &at_start(&back),
+            &path(&back),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        );
+        check(&format!("{what}, reversed"), made, truth);
+    }
+    // a slice wholly inside: refused as before
+    for (what, p) in [
+        (
+            "bar [0.75, 2.5]",
+            vec![[0.75, 0.0], [2.5, 0.0], [2.5, 1.0], [0.75, 1.0]],
+        ),
+        (
+            "trapezoid taller inside",
+            vec![[-3.0, 0.0], [2.5, -1.0], [2.5, 2.0], [-3.0, 1.0]],
+        ),
+    ] {
+        let e = refusal(&[polygon(&p)], &at_start(&pieces), &pieces);
+        assert!(
+            matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
+            "{what}: {e:?}"
+        );
+    }
+}
+
 /// sweep-review-4 FIX 1 and 2: the routes that sweep a closed path past a bend's centre in
 /// smooth runs (PF3072) or cut a line whose mitres meet (PF3073) take only a section mirrored
 /// about the path with no hole (the notch and cavity semantics are PF3469's). Each of these
@@ -6128,6 +6293,65 @@ fn a_bend_near_a_half_turn_past_the_spread_test_sweeps_by_sides() {
                 "{what}: volume {} vs {truth} (off {off:e}, bound {bound:e})",
                 mass.volume
             );
+        }
+    }
+}
+
+/// PF4275, PF4273: the square reaching `e` past or short of the axis of a bend near a half
+/// turn (2.9 and 3.1 rad) between two stretches, `|e|` under the zone, radius 2 and 1000.
+/// There the walls' meeting runs further than `turns`' spread test lets a vertex turn in
+/// place (`|e| tan(theta / 2) > 4 |e| sin(theta / 2) + zone` once `|e|` passes
+/// `zone / (tan(theta / 2) - 4 sin(theta / 2))`, 2.3e-6 at 2.9 rad and 2.3e-7 at 3.1), so
+/// the band no longer stops at the zone there: past the axis the bend sweeps by sides, as
+/// SolidCraft's `swept_run` sweeps every bend its profile reaches past (`bends_reached`), and
+/// short of it on its true arc where that arc's chord `2 |e| sin(theta / 2)` is the zone or
+/// more. Full and testkit clean, within the records' bound of the truth (the radius-1000
+/// placement's rounding, 2.2e-10, the pin's alike). The pin builds 3.1 rad `e` 1e-6 and 9e-6
+/// at radius 2 and 1e-6 at radius 1000 at these volumes, 2.9 rad `e` 5e-6 at radius 2, and
+/// fails the others here (SMLib's sweep or its check). Before, `turns` refused them all
+/// (`TightArc`).
+#[test]
+fn a_bend_near_a_half_turn_within_the_zone_sweeps_by_sides_or_on_its_arc() {
+    let cases: &[(f64, &[f64])] = &[
+        (2.9, &[3e-6, 5e-6, 7e-6, 9e-6, -7e-6, -9e-6]),
+        (3.1, &[1e-6, 3e-6, 9e-6, -7e-6, -9e-6]),
+    ];
+    for rho in [2.0, 1000.0] {
+        for &(theta, es) in cases {
+            for &e in es {
+                let what = format!("radius {rho}, theta {theta}, e = {e:e}");
+                let (made, truth) = walled_square(e, rho, theta);
+                let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+                let b = m.body;
+                assert_full(&b, &what);
+                let bad = violations(&b.edit(), Tolerance::default());
+                assert!(bad.is_empty(), "{what}: {bad:?}");
+                // every record warned of its kind
+                let mut said: Vec<_> = m
+                    .faces
+                    .warnings
+                    .iter()
+                    .filter_map(|w| match w.kind {
+                        WarningKind::FeatureRemoved { how } => Some(how),
+                        _ => None,
+                    })
+                    .collect();
+                let mut kept: Vec<_> = b.removed().iter().map(|r| r.how).collect();
+                for v in [&mut said, &mut kept] {
+                    v.sort_unstable();
+                    v.dedup();
+                }
+                assert_eq!(said, kept, "{what}: {:?}", m.faces.warnings);
+                let bound: f64 = b.removed().iter().map(|r| r.bound).sum();
+                let mass = measure_to(&b, 1e-13).unwrap();
+                let off = (mass.volume - truth).abs();
+                // the radius-1000 placement's rounding (2.2e-10 here, the pin's alike)
+                assert!(
+                    off <= bound + mass.error.volume + 1e-12 * truth,
+                    "{what}: volume {} vs {truth} (off {off:e}, bound {bound:e})",
+                    mass.volume
+                );
+            }
         }
     }
 }

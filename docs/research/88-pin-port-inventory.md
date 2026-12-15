@@ -122261,3 +122261,40 @@ Check lines:
 - sampled: none. The hole classification is proved.
 - solidcore bugs: `weld-dimple-rim-not-a-hole`. It is fixed in scx, not carried.
 - pin-shape: none.
+## PF4275, PF4273 (part) and PF4274 as built (12-15, area-sweep-bend-1-pf4276)
+
+**Cases.** Bends whose walls turn tightly near the path's axis, the pin's `swept_run` (`smlib_sweeps.rs:1615`), the 6 x 6 square reaching `e` past a bend's axis (`e < 0`: short of it):
+- PF4275: stretch 10, bend 3.1 rad, stretch 10, `|e|` 1e-6 and 9e-6, radius 2 and 1000. scx refused `TightArc`.
+- PF4273: the same at 2.9 rad, `|e|` 3e-6 to 9e-6. scx refused `TightArc` on all 16.
+- PF4274: a closed 24 x 24 square path, two corners rounded 2 and two sharp, `e` 5e-5 and 1e-4. scx refused `TightArc`; the pin builds 3651.2791517 and 3651.2662968, which is the mitre-trimmed truth `6 ((32 - 2e)^2 - 2 (1 - pi/4) (6 - e)^2 - (20 - 2e)^2)` to the last digit.
+- PF4276 (open bends at 0.3/0.5 rad) is blocked on PF4325 (scx-boolean near-touch imprint), not touched here.
+
+**Cause, open bends.** `walls::band` (`Cap::Walls`) kept the band past the axis at the zone or more. Past about 2.64 rad `turns`' spread test (`e tan(theta / 2) <= 4 e sin(theta / 2) + zone`) stops passing at `zone / (tan(theta / 2) - 4 sin(theta / 2))`: 2.3e-6 at 2.9 rad, 2.3e-7 at 3.1. Between that reach and the zone the bend was neither swept by sides nor turned in place. Short of the axis the same test fails at the same reach.
+
+**Change, open bends.** Past the axis the band is now that reach even under the zone (floored at the rounding of a reach about the axis, `gamma(8) radius`), so from there the bend sweeps by sides, as the pin sweeps every bend its profile reaches past. Short of the axis, past 2.64 rad, the band is at most that reach or the piece's inner edge's reach (`zone / (2 sin(angle / 2))`, `rail_width`), whichever is larger, so from there the bend sweeps on its true arc. `bent::on_axis` (the closed-path routes' up-front refusal, sweep-review-5 FIX 1) keeps the zone as its floor: those cut runs still turn nothing in place within the zone (the D's half-turn bars of PF3460 stay refused).
+
+**Cause and change, PF4274.** `cornered::bent_runs` took only sections mirrored about the path (sweep-review-4 FIX 2), because asymmetric ones came out off the swept set while the corner semantics were open. PF3469 has since ruled the mitre-trimmed body, built in PF3722. A by-sides run is still cut at its corners by its leads' parts alone, keeping the swept points' union there. At a corner turning one way that union equals the mitre's, except where a slice of the section across the path lies wholly on the inner side. So a section not mirrored is now taken round a closed path turning one way (`cornered::turns_one_way`) where it has no hole, is a convex polygon, and on the bends' inner side reaches the path at every height it has there (`bent::reaches_in`). A bar wholly inside (`[0.75, 2.5]` round `one_round_corner`: 2.625 over the pin's mitre 186.915), a trapezoid taller inside and a diamond are still refused `TightArc`. `bent::mirror_symmetric`'s planar frame is now shared with `reaches_in` (`bent::across`).
+
+**Result.**
+- PF4275: all eight cases build Full and testkit clean within the records' bound of the truth (radius 2 to 4.5e-13; radius 1000 about 2.2e-10 off, the placement's rounding, the pin's alike). The pin builds 1054.79989 and 1054.79900 at radius 2, and 1054.79989 at radius 1000 `e` 1e-6; it fails radius 1000 `e` 9e-6 ("not a closed solid").
+- PF4273: `e` 3e-6 to 9e-6 and -7e-6, -9e-6 build (radius 2 and 1000, also at 3.1 rad). The pin builds only `e` 5e-6 (and `e` -3e-6, -5e-6). It fails 3e-6 and 9e-6, and its check refuses -7e-6 and -9e-6 (docs/12 `bend-near-half-turn-within-zone-fails`).
+- PF4273, still open: `e` -3e-6 and -5e-6 at 2.9 rad, and `e` -1e-6 to -5e-6 at 3.1 rad. There the inner edge's chord `2 |e| sin(theta / 2)` is under the zone, so the arc is refused (`ShortPiece`, so the band keeps it `TightArc`), and turning it in place fails `turns`. These need the collapse-below-the-zone design (the 12-12 ruling), not vertex tolerance. The pin builds them with vertex tolerance about 2.5e-5 to 4e-5.
+- PF4274: both `e` build Full clean at the pin's volumes (to 9e-13). Round `one_round_corner` the straddling bars, a trapezoid taller outside and triangles pointing in build the closed form `int L(x) dA` (`L` the mitred offset's length) to 3e-13, either way round. The pin agrees on the trapezoid (1369.4897386) and the triangle past the axis (357.3293994).
+
+**Cost** (instructions:u, one pinned core, least of 3; scx release, op = sweep less the path-only run; the pin: its release probe, one sweep per process, op less load; scx on the build server, the pin on the main box):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| r2 3.1 rad e 9e-6 | 0.12M (refused) | 41.3M | 191M |
+| r1000 3.1 rad e 1e-6 | 0.12M (refused) | 40.5M | 217M |
+| r2 2.9 rad e 5e-6 | 0.12M (refused) | 39.2M | 190M |
+| r2 2.9 rad e -7e-6 | 0.12M (refused) | 2.31M | fails check |
+| r2 2.9 rad e -5e-6 | refused | refused | 202M |
+| PF4274 e 5e-5 | 0.17M (refused) | 197M | 3,948M |
+| PF4274 e 1e-4 | 0.17M (refused) | 194M | 3,259M |
+| r2 quarter e 5e-5 (unchanged) | 68.719M | 68.721M | |
+| r2 2.7 rad e 5e-6 (unchanged) | 1.616M | 1.616M | |
+
+- retries: none. slow-downs: none; work added is a few flops in `band` per arc piece, and `turns_one_way` plus `reaches_in` (one pass over the path's pieces and the section's corners) only for a section not mirrored on a closed path reaching a bend. sampled: none. pin-shape: none. solidcore bugs: `bend-near-half-turn-within-zone-fails` (new).
+- Tests: `sweep::a_bend_near_a_half_turn_within_the_zone_sweeps_by_sides_or_on_its_arc` (PF4275, PF4273: 2.9 and 3.1 rad, radius 2 and 1000, Full and testkit clean, one warning kind per record kind, the volume within the bound) and `sweep::an_unmirrored_section_past_a_bend_round_a_path_turning_one_way_is_mitred` (PF4274, the sections above both ways, and the two still refused). `an_asymmetric_or_holed_section_past_a_bend_round_a_closed_path_is_refused` is unchanged and passes. No test removed.
+- Ledger: no row. The pin's routes here are SolidCraft's (`smlib_sweeps::swept_run`, `sweep_from_start`), which have no ledger row; the scx sites are `walls::band`, `bent::on_axis`, `bent::reaches_in` and `cornered::bent_runs`.
