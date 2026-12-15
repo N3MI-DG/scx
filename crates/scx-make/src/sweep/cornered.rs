@@ -595,8 +595,9 @@ pub(super) fn takes(path: &Path, res: Resolution) -> bool {
 /// alone ([`Section::lead_cutter`]). Round a closed path without a corner the bends are
 /// module `bent`'s alone. A path with one corner only would be one run meeting itself at that
 /// corner: left to the walls, which refuse the bend ([`Refusal::TightArc`]). Only a section
-/// mirrored about the path with no hole ([`bent::mirror_symmetric`], sweep-review-4 FIX 1-2); any
-/// other is refused as before.
+/// mirrored about the path with no hole ([`bent::mirror_symmetric`], sweep-review-4 FIX 1-2),
+/// or, round a path turning one way, one reaching the path at each of its heights on the
+/// bends' inner side ([`bent::reaches_in`], PF4274); any other is refused as before.
 /// `mirror`: whether the section is so, decided once by the caller.
 fn bent_runs(
     profile: &Region,
@@ -605,11 +606,43 @@ fn bent_runs(
     res: Resolution,
     mirror: bool,
 ) -> Result<bool, MakeError> {
-    if !mirror || !path.is_closed(res) {
+    // a section not mirrored about the path: round a closed path turning one way, reaching
+    // the path at each of its heights on the inner side ([`bent::reaches_in`], PF4274)
+    let taken = mirror
+        || turns_one_way(path)
+            .is_some_and(|turn| bent::reaches_in(profile, plane, path, turn, res.zone().mm()));
+    if !taken || !path.is_closed(res) {
         return Ok(false);
     }
     let corners = path.corners().count() + usize::from(!bent::closing_smooth(path));
     Ok(corners > 1 && bent::reaches_a_bend(profile, plane, path, res.zone().mm())?)
+}
+
+/// The way closed `path` turns where it turns one way all round, the first turn's vector:
+/// every corner (the closing one too, unless smooth) and every arc piece turning about the
+/// same side (PF4274). `None` otherwise, or for a path with no turn.
+fn turns_one_way(path: &Path) -> Option<Vec3> {
+    let mut turns: Vec<Vec3> = Vec::new();
+    for (p, _, c) in path.joints() {
+        if let Some(c) = c {
+            turns.push(c.from.as_vec().cross(c.to.as_vec()));
+        }
+        if let Piece::Arc { axis, angle, .. } = *p {
+            turns.push(axis.as_vec() * angle);
+        }
+    }
+    if !bent::closing_smooth(path) {
+        let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
+        match (
+            pieces.last().and_then(Piece::tangents),
+            pieces.first().and_then(Piece::tangents),
+        ) {
+            (Some((_, t1)), Some((t0, _))) => turns.push(t1.as_vec().cross(t0.as_vec())),
+            _ => return None,
+        }
+    }
+    let first = *turns.first()?;
+    turns.iter().all(|t| t.dot(first) > 0.0).then_some(first)
 }
 
 /// Whether the plain sweep of `profile` placed in `plane` along `path` goes this way: a
@@ -2254,7 +2287,8 @@ fn swept(
         });
     }
     // the section mirrored about the path ([`bent::mirror_symmetric`]), decided once: only then a
-    // line whose mitres meet is cut, or the path swept in its smooth runs
+    // line whose mitres meet is cut, or the path swept in its smooth runs (or for a section
+    // [`bent::reaches_in`] takes, PF4274)
     let mirror = match profile {
         Profile::Region(r) => bent::mirror_symmetric(r, plane, path, zone),
         Profile::Chain(_) => false,
