@@ -122611,6 +122611,79 @@ op is the run minus a Fillet1-only run, 5.0G):
   is owed to PF4318 (CI has no Sample lane).
 - pin-shape: none. solidcore bugs: none.
 
+## ph2-ssi-march-4 slice 1 as built (12-15, area-ph2-ssi-march-4-1): a sampled crossing node where a sphere touches a ring torus's inner equator (PF3963)
+
+**Cause.** The ring torus is R 0.6, r 0.03. The sphere has radius 0.03 + dr, and its centre sits at
+angle 0.7, off out from the tube's centre circle. Where off == dr, the sphere touches the torus's
+inner equator at ((R - r) cos 0.7, (R - r) sin 0.7, 0). The two intersection loops cross there.
+The relative form at that point is indefinite but nearly singular: about -dr / r^2 across the
+meridian against +35 along the parallel, so the branches part at about 2 sqrt(dr / (35 r^2))
+(0.11 rad at dr 1e-4, 0.036 at 1e-5). The survey cannot isolate that critical point at the
+resolution. It reads it as a valley of order 2, and `settled` refused the whole pair
+(`SsiPair { Torus, Sphere, Unresolved }`) for all three operations at (1e-5, 1e-5) and
+(1e-4, 1e-4). The pin builds all 60 cases of the grid.
+
+**Pin route.** An instrumented pin run (p5 counts) at (1e-4, 1e-4) shows the boundary traces
+finding 4 curves. Its tangent-curve pass finds no node. `singular_splits::split_curves_at_singular_points`
+then splits the traces at the crossing, giving 6 curves (Crossing). At (1e-5, 1e-5) the pin's 6
+traces run straight through the crossing with no node and no split (6 NearTangent curves).
+
+**Fix.** Sample arm only. A non-flat valley whose relative form at its point (not over its
+box) has a determinant below zero beyond rounding (`Critical::crossing`, set in
+`Survey::valley`) becomes a crossing node (`Critical::sampled_node`). `settled` takes it out of
+the refusing valleys and hands it to the march with the proved nodes. The march then leaves the
+node along its four arms (`null_directions`), as at any crossing node. The answer owes the new
+`Owed::SampledNode` (226, pending). `moved` reports the lesser of that and `InteriorStart`.
+Prove keeps the refusal. Pairs with no such valley are unchanged, and so are valleys that are
+flat or lens-shaped.
+
+**Result.** (1e-4, 1e-4) builds in all three operations, at the pin's volumes to 3e-11 rel
+(truth by quadrature of the lens areas per height: 1.14156938185e-4):
+
+| op | scx | pin |
+|---|---|---|
+| intersect | 1.141569381868e-4 | 1.1415693819001e-4 |
+| union | 1.065924789797e-2 | 1.0659247897971e-2 |
+| torus less sphere | 1.054501581499e-2 | 1.0545015814987e-2 |
+
+The torus less the sphere is two lobes meeting at one point, so the Full check reports that
+vertex as `VertexNotManifold`. That is its only finding. It is a true pinch; the pin's check
+reports nothing there. The intersection and the union are Full clean. The rest of the grid is
+unchanged (same volumes or the same refusals). Still refused: (1e-5, 1e-5) in all three
+operations. There, leaving the node at a step of about 2e-3, the corrector lands on the other
+branch, which lies only 0.036 h away, and the arms' slots then clash (`Stalled`). The pin
+traces through that crossing with no node (see the hand-back row). Also still refused:
+(0, 1e-5) intersect, a pcurve refusal in imprint, not looked at.
+
+**Mapping.** `singular_splits::split_curves_at_singular_points` -> `scx_ssi::general::settled`
+(`Critical::sampled_node`, Sample arm), ledger note updated.
+
+**Tests.** scx-ssi `quadrics::a_sphere_tangent_to_a_ring_torus_inner_equator_crosses_there_as_a_sampled_node`:
+Prove refuses; Sample answers with one crossing node at the equator point, four arm ends, and
+every branch on both surfaces. scx-boolean
+`torus_circle_touch::a_sphere_tangent_to_the_inner_equator_builds_through_the_crossing_node`:
+three volumes against the quadrature truth to 1e-9, plus the Full check findings above. The
+pin's change had no tests to port. Removed: none.
+
+**Costs.** Measured with an op-only probe: user instructions (cpu_core + cpu_atom summed) on one
+pinned core of the main box, a test build without debug assertions, less a load-only run (2.1 M).
+The pin probe runs the op alone with its check off.
+
+| case | op | pin | main | branch |
+|---|---|---|---|---|
+| (1e-4, 1e-4) | intersect | 1.33 G | 35.31 G (refuses) | 38.41 G (builds) |
+| (1e-4, 1e-4) | union | 1.32 G | 35.31 G (refuses) | 38.35 G (builds) |
+| (1e-4, 1e-4) | torus less sphere | 1.34 G | 35.31 G (refuses) | 38.19 G (builds) |
+| (1e-5, 1e-5) | each | 5.78-6.04 G | 143.96-144.00 G (refuses) | 143.97-144.06 G (refuses) |
+
+The build costs 3 G (9%) more than main's refusal. Both cost about 29 times the pin's op, and
+almost all of that was already spent before the refusal on main (the survey and search of the
+near-tangent pair). The refused (1e-5) cases are unchanged.
+
+- retries: none. slow-downs: none against main (the build costs 9% more than main's refusal). The pair was already about 29x the pin before this change, which wants a Q row (hand-back). sampled: `scx_ssi::general::settled` /
+  `Critical::sampled_node`, `Owed::SampledNode`, arms sample + prove pending. pin-shape: none.
+  solidcore bugs: none (the pin's check misses the pinch vertex of the torus less the sphere;
+  the result itself is right).
 
 ## PF3986 as built (12-06, thread-rim-1): a stretch read tangent whose normals part later is crossing
 
