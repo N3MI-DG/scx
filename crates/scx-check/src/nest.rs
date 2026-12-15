@@ -106,7 +106,7 @@ fn side_of(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<ShellSide, ContractError> {
-    for p in samples(body, x) {
+    for p in samples(body, x, y) {
         if let Some(side) = shell_side(body, y, p, budget, stop).map_err(ContractError::Nest)? {
             return Ok(side);
         }
@@ -118,17 +118,36 @@ fn side_of(
 /// middles of its edges by id, then a point of each face by id ([`scx_brep::Face::inner_point`];
 /// any uv of a face with no loop). A shell touching another at a
 /// vertex (a sphere cavity at a box's face, `seam-box-minus-sphere`) has its other points.
-fn samples(body: &Brep, x: ShellId) -> Vec<Point3> {
-    let Some(shell) = body.shell(x) else {
+/// A vertex or edge `y` uses too lies on `y` and is left out: it stands within its own record
+/// of `y`'s faces, which may be past the coincidence `shell_side` reads, and a side read
+/// there would be the record's slack, not the shell's (PF4244: a block's corner recording
+/// `1e-4` and standing `2e-5` inside its faces' planes, a small block's corner merged with it).
+fn samples(body: &Brep, x: ShellId, y: ShellId) -> Vec<Point3> {
+    let (Some(shell), Some(other)) = (body.shell(x), body.shell(y)) else {
         return Vec::new();
     };
+    let mut shared_vertices: BTreeSet<VertexId> = BTreeSet::new();
+    let mut shared_edges: BTreeSet<EdgeId> = BTreeSet::new();
+    for (f, _) in other.faces() {
+        for u in f.uses() {
+            let e = u.edge();
+            shared_edges.insert(e.id());
+            shared_vertices.extend(e.ends());
+        }
+    }
     let mut vertices: BTreeSet<VertexId> = BTreeSet::new();
     let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
     for (f, _) in shell.faces() {
         for u in f.uses() {
             let e = u.edge();
-            edges.insert(e.id());
-            vertices.extend(e.ends());
+            if !shared_edges.contains(&e.id()) {
+                edges.insert(e.id());
+            }
+            vertices.extend(
+                e.ends()
+                    .into_iter()
+                    .filter(|v| !shared_vertices.contains(v)),
+            );
         }
     }
     let mut out: Vec<Point3> = vertices

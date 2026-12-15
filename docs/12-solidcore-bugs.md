@@ -266,6 +266,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`wall-fold-largest-overstated`](#wall-fold-largest-overstated): the pin's `WallFolds.largest`, documented as the largest wall that works, is only the wall at which the face's offset folds; walls under it are refused too.
 - [`repeated-pick-refused`](#repeated-pick-refused): a round listed twice in a fillet removal is refused in solidcore and taken as one pick in scx.
 - [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
+- [`solidcore-curve-type-at-a-touch`](#solidcore-curve-type-at-a-touch): a rim along which two walls cross, touching at its middle, is labelled tangent by the pin; scx reads the other fractions and labels it crossing.
 
 **Suspected**
 
@@ -3514,6 +3515,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: where `intersect_curve_ranged` proves the range (not from stations), the ratio is not read and the range is a stretch (`scx_ssi` `rims::Work::one_stretch`); a range answered from stations keeps the pin's rule.
 - Evidence: research 88, "PF3006 (wedge-open-3) as built".
 - Seen: current pin.
+
+### `solidcore-curve-type-at-a-touch`
+
+**Differs on purpose (row `PF3986`), not a wrong solid from the pin: the pin labels a boundary curve by its first fraction where both surfaces answer, the middle first, so a rim along which two walls cross would be labelled tangent if the walls touch exactly at its middle; scx labels it crossing when, read tangent first, the normals part at a later fraction. On the case below the pin's own walls read crossing, so both take the same route.**
+
+- Input: the rod run into a thread's first part, the thread seamed at its rim's top, both bodies turned (scx's `rod_into_thread::a_turned_rod_moved_across_the_rim_top_s_seam_ends_its_section_at_the_touch`), the rod moved `1e-9` or `1e-8` across. Each half of the rod's rim lies along the thread's start rim within the coincidence, and its middle is the point where the rod's wall and the screw wall touch.
+- Truth: by an independent root scan of the exact walls (the rod's cylinder against the profile circle turned about the axis and risen `t / pi`), the walls cross along the rim at an angle growing from nought at the touch; their normals are parallel at that one point only. The rim is a crossing curve with a touch on it, not a tangent curve.
+- solidcore (`compute_curve_type`, `intersect/surface_intersector/p1.rs`, current pin): labels a curve by its first fraction that answers, the middle first. On this case its own walls (B-splines within `1e-5`) put the touch off the middle, and a gdb trace (turned `+1e-8`, rod less thread) shows both halves labelled `Crossing`: the pin answers by the boundary route (`find_boundary_start_points_under`), the route scx ports as `rim_curves::rim_stretch`. Its rule would label the rim tangent wherever the touch falls on the middle exactly, as it does on scx's exact wall. The pin builds all four answers at `1e-8`, `9e-7` off the moved rod's volume; at `1e-9` it builds rod ∪ thread and rod less thread, and refuses the other two (status 1001).
+- scx: `scx_ssi` `rims::kind` labels a stretch read tangent crossing when its normals part at a later fraction, else as the pin does (a coincident read stands). Labelled tangent, the pair was no rim stretch with a touch (`rim_curves::rim_stretch`), and the general trace ended the rod's wall section on the rim `0.12` rad short of the touch: the rod less the thread read `RadialOrder` there, the other answers at `1e-9` `TrimShape` and `CurveShape`. All eight now build Full clean within `1.4e-10` of the moved rod's volume.
+- Evidence: research 88, "PF3986 (thread-rim-1) as built".
+- Seen: current pin (gdb trace of `compute_curve_type`'s results, research 88 "PF3986 as built").
 
 ### `cone-ruling-turned-rod-loses-rod`
 
