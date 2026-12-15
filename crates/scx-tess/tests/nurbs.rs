@@ -733,7 +733,7 @@ fn curve_samples_read_no_nurbs_face_grid() {
 /// ([`Owed::SampledEdgeChord`]); its points are the curve's at their parameters, inside the
 /// interval in order, a closed edge gets at least four segments, and the curve read densely
 /// between them stays within the chord (a check of the sampling on these smooth curves, not a
-/// proof). Lines and conics keep their closed forms; Defer samples as Sample does, bit for bit
+/// proof). Lines and conics take the site too (PF4335); Defer samples as Sample does, bit for bit
 /// (a drawn curve's chord only sets how finely it is drawn).
 #[test]
 fn curve_samples_under_sample_bisect_a_nurbs_edge_and_say_so() {
@@ -766,8 +766,16 @@ fn curve_samples_under_sample_bisect_a_nurbs_edge_and_say_so() {
                 assert_eq!(sampled, proved);
                 continue;
             };
+            // Every curve kind takes the site since PF4335: a line is one segment as proved (no
+            // face sets it a size here), a conic is bisected.
+            if let scx_curve::Curve::Line(_) = curve {
+                assert_eq!(sampled.points(), proved.points(), "{}", e.id());
+                assert_eq!(sampled.owed(), Some(Owed::SampledEdgeChord), "{}", e.id());
+                continue;
+            }
             if !matches!(curve, scx_curve::Curve::Nurbs(_)) {
-                assert_eq!(sampled, proved, "{}", e.id());
+                assert_eq!(sampled.owed(), Some(Owed::SampledEdgeChord), "{}", e.id());
+                assert!(sampled.chord() <= asked.chord(), "{}", e.id());
                 continue;
             }
             nurbs += 1;
