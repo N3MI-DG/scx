@@ -120272,6 +120272,33 @@ The pin cannot read scx records, so its op cost on these operands is not measure
 - retries: none. slow-downs: boolean +0.016% on the repro (measured); the added pass runs only for points PF4150 records on. sampled: none. pin-shape: none. solidcore bugs: none.
 - Other checks: scx-boolean 1384 tests pass; clippy scx-boolean scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
 
+
+## PF3860, PF3861 as built (12-06, lone-bend-kite-1): a lone bend's kite and one-radian apexes, checked against the pin
+
+Both rows were filed on 12-06 (sweep-defects-1). Probed again on main (183d27d234) and on the pin (release probe,
+`sweep` then the pin's own `check_kept`, the SMLib check its features run by default), lone bend radius 2 about
+`+y`, the profile's apex `k` zones short of the axis.
+
+- **PF3861** (turn 1 rad, `k` 1.0..1.01): already built on main, by PF3464's band (`walls::lone_short`, fdc161a3f9,
+  a84cfb1067). The triangle and the kite turn their apex on the axis (`Removal::Collapsed`, warned, within the
+  record's bound of the truth), the circle keeps its exact ring torus, the square collapses its inner wall (two
+  records); every one Full and testkit clean. The pin builds the triangle, kite and circle (its check refuses the
+  triangle at 1.01 and 1.005 zones and the circle at 1.01 and 1.005) and refuses the square ("not a closed solid").
+  The pin builds the kite exactly (54.00018 at `k` 1.0); scx's collapsed apex fills the sliver each line moves by
+  (0.71 e thick, under the zone), volume +3e-5 within the record's bound (1.8e-4): the 12-12 sub-resolution rule.
+- **PF3860** (kite, turns 2.2 to 3.1 rad, `k` 1.0..1.05, 49 cases): scx builds every one with no Full finding,
+  testkit clean, nothing removed, the Pappus volume; Full leaves the start and end caps' two apex edges undecided
+  (`LoopsCross`, `Why::Precision`) in 29 of them. The pin's own check refuses every one of those 29 (`Bad Gap:
+  Edge/Vertex`, or a revolution's `Sweep midpoint`), and passes 17 of the 20 that scx decides clean (it refuses
+  the other 3). So deciding the 29 is beyond the pin: tier X under the 12-14 rule; nothing ported.
+- **Tests** (`scx-make` `sweep`): `a_triangle_or_kite_apex_the_zone_short_of_a_one_radian_lone_bend_is_collapsed`
+  (PF3861's cases, plain and far frames; the far frame reads a circle at the zone exactly as within the band by
+  rounding, so that case is left out there) and `a_kite_the_zone_short_of_a_lone_bends_axis_past_a_quarter_turn_builds`
+  (PF3860's: built, no finding, at most the two Precision `LoopsCross`, Pappus volume). No pin test: the pin's
+  sweep is SMLib's, with no test of these inputs. No test removed.
+- **Cost:** no code changed (main = branch). PF3373's table gives the kite's op against the pin (3.70M vs 170.7M).
+- retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none. solidcore bugs: none new (the pin's
+  check refusing its own kite past a quarter turn is its failure, recorded here as the X reason).
 ## PF3304 as built (12-14, area-ph2-ssi-solve slice 1): the Boolean's classification read by the pin's ray fire under Sample
 
 Row PF3304 (tier P, research 104 SP-P1), the Boolean half of #25788 ("with Certify Geometry
