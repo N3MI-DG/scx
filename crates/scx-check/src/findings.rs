@@ -1438,7 +1438,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
     charged(cx, |cx, budget| {
         let only = (!edges.is_empty()).then_some(edges);
         let mut knees = Vec::new();
-        let mut list = trims::run_on(body, only, &mut knees, budget, cx.stop)?;
+        let mut list = trims::run_on(body, cx.scratch, only, &mut knees, budget, cx.stop)?;
         let proofs = cx.settings.proofs;
         let shaped = curves::run_on(
             body, cx.scratch, only, true, proofs, &mut knees, budget, cx.stop,
@@ -1976,7 +1976,7 @@ fn checked(
             let looped = loops::run(body, budget, cx.stop)?;
             list.extend(looped.list);
             undecided.extend(looped.undecided);
-            list.extend(trims::run(body, &mut knees, budget, cx.stop)?);
+            list.extend(trims::run(body, cx.scratch, &mut knees, budget, cx.stop)?);
             let shaped = curves::run(
                 body,
                 cx.scratch,
