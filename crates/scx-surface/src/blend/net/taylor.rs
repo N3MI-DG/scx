@@ -18,7 +18,8 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
 use super::ser::{D1, Ser};
 
-/// The point of `n`'s piece holding `home` at the series `(u, v)`, with its first partials,
+/// The point of `n`'s piece holding `home` (its knot spans taken from `sides` where `home`
+/// lies on a knot line, as [`crate::patch::Patch::at_from`] takes them) at the series `(u, v)`, with its first partials,
 /// by the piece's Taylor form about `home` ([`NurbsSurface::expansion`]): `Σ H^(a,b) / (a!
 /// b!) du^a dv^b` in homogeneous coordinates about the piece's point `c` at `home`, `du = u -
 /// home.x`, `dv = v - home.y`, each `H^(a,b)` the piece's exact partial at `home` enclosed.
@@ -35,13 +36,20 @@ use super::ser::{D1, Ser};
 /// SolidCraft's six-section loft's foot round). In the Taylor form the coefficients are the
 /// piece's own partials, tight, and only the powers of `du`, `dv` (the feet's own series,
 /// small about `home`) carry the run.
-pub(super) fn point(n: &NurbsSurface<3>, home: Point2, u: Ser, v: Ser) -> Option<[D1<Ser>; 3]> {
+pub(super) fn point(
+    n: &NurbsSurface<3>,
+    home: Point2,
+    sides: [Approach; 2],
+    u: Ser,
+    v: Ser,
+) -> Option<[D1<Ser>; 3]> {
     // the centre: any point serves (the form is exact about it); the piece's own at `home`
     // keeps the homogeneous coordinates small
-    let c = n.point([home.x, home.y], [Approach::Above; 2]).ok()?;
+    let c = n.point([home.x, home.y], sides).ok()?;
     let (ku, kv) = (n.knot_vector(ParamAxis::U), n.knot_vector(ParamAxis::V));
-    let su = ku.span(home.x, Approach::Above).ok()?;
-    let sv = kv.span(home.y, Approach::Above).ok()?;
+    let [side_u, side_v] = sides;
+    let su = ku.span(home.x, side_u).ok()?;
+    let sv = kv.span(home.y, side_v).ok()?;
     let (p, q) = (ku.degree(), kv.degree());
     let at = [Ivl::from(home.x), Ivl::from(home.y)];
     // a point box holds the orders to `N` only: to the degree, every order there is
