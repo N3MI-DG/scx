@@ -784,7 +784,9 @@ fn a_weld_grazing_a_seam_is_built_or_held_at_the_touch() {
 /// (PF3997 review 2: refused in one operand order). Where the cut at the seam is merged with
 /// the pole's vertex (R 0.5 at overlap 1e-6, azimuth 0 and pi) the circle's piece between
 /// them is gone into the point, named and recorded. At 0.99 the circle passes the pole by
-/// 7e-5, past the zone, and is welded. Radii 0.5, 5 and 20, both orders.
+/// 7e-5, past the zone, and is welded. Since PF4218 a pole outside the circle past its
+/// coincidence (1.001 at R 20, and at R 5 overlap 5e-6) is held at every azimuth, as the pin
+/// holds two balls at the touch. Radii 0.5, 5 and 20, both orders.
 #[test]
 fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
     let doc = doc(1e-5);
@@ -810,6 +812,10 @@ fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
                     // axis (R 5, overlap 1e-6; R 20, azimuth pi/4): held as before PF3997.
                     let past =
                         p == 1.001 && ((rr == R && o == 1e-6) || (rr == 20.0 && psi == 0.25 * PI));
+                    // Beside the pole past its coincidence (R 20, and R 5 at overlap 5e-6),
+                    // outside the circle: held at every azimuth, as the pin holds two balls
+                    // (PF4218).
+                    let outside = p == 1.001 && (rr == 20.0 || (rr == R && o == 5e-6));
                     // Along the seam's meridian, within the reach of its plane: held.
                     let along = (psi == 0.5 * PI || psi == 1.5 * PI)
                         && (p == 1.0 || (p == 1.001 && rr == 0.5));
@@ -820,7 +826,7 @@ fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
                     for (order, (u, v)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
                         let at = format!("R {rr} o {o} p {p} psi {psi:.3} order {order}");
                         let got = weld_or_held(u, v, want, doc, &mut wrong, &at);
-                        let held = p == 0.999 || crossed || past || along;
+                        let held = p == 0.999 || crossed || past || along || outside;
                         // Across the seam, the cut's vertex merged with the pole's: the
                         // circle's piece between them is gone into the point (PF3421).
                         let collapsed = p == 1.001 && (psi == 0.0 || psi == PI) && o == 1e-6;
@@ -909,8 +915,9 @@ fn a_weld_beside_a_pole_in_a_far_tilted_frame_is_welded_or_held() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    // The narrowed hold's gain: most of these build one solid.
-    assert!(welded > 150, "{welded} welded");
+    // The narrowed hold's gain: most of these build one solid (144 since PF4218 holds two
+    // balls whose pole lies outside the circle past its coincidence, as the pin does).
+    assert!(welded >= 144, "{welded} welded");
 }
 
 /// PF3997 (review weld-pole-review-1): a block's vertical edge `e` off a ball's pole axis
@@ -1557,9 +1564,10 @@ fn a_weld_cut_within_the_tolerance_of_a_poles_axis_far_out_is_welded() {
 /// was read and the order stayed undecided (`RadialOrder`, `Enclosure`) after the halvings.
 /// Read from the ball's own normal over the use's band of latitude (the sphere's points less
 /// its centre, the same direction as `S_u x S_v`), the order is decided and the union is one
-/// clean solid. Two balls (the second's axis turned a quarter, its pole beside the circle)
-/// at radii 5 and 20, and a ball on a block (its pole beside the block's weld) at 0.5 and 5;
-/// near and far frames, both orders.
+/// clean solid: a ball on a block (its pole beside the block's weld) at 0.5 and 5; near and
+/// far frames, both orders. Two balls (the second's axis turned a quarter, its pole beside
+/// the circle) at radii 5 and 20 were here too; since PF4218 they are held at the touch, as
+/// the pin holds them, and are kept as a check of that.
 #[test]
 fn a_weld_passing_a_pole_just_past_the_zone_has_its_radial_order_decided() {
     let doc = doc(1e-5);
@@ -1582,6 +1590,9 @@ fn a_weld_passing_a_pole_just_past_the_zone_has_its_radial_order_decided() {
     for (base, za, xa) in frames {
         let ya = za.cross(xa);
         // Two balls: the second's pole (its axis along the first's x) beside the circle.
+        // Since PF4218 two balls with a pole this near the circle are held at the touch, as
+        // the pin holds them; their radial order is no longer asked. Kept as a check that
+        // they hold cleanly; the blocks below still weld through the decided order.
         for (rr, s) in [(5.0, 9e-6), (20.0, 1e-5)] {
             let o = 1e-6;
             let d = 2.0 * rr - o;
@@ -1595,7 +1606,7 @@ fn a_weld_passing_a_pole_just_past_the_zone_has_its_radial_order_decided() {
             for (order, (u, v)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
                 let at = format!("balls base {base:?} R {rr} s {s} order {order}");
                 let got = weld_or_held(u, v, want, doc, &mut wrong, &at);
-                if got != (Union::Welded { collapsed: false }) {
+                if got != Union::Held {
                     wrong.push(format!("{at}: {got:?}"));
                 }
             }
@@ -1638,6 +1649,61 @@ fn a_weld_passing_a_pole_just_past_the_zone_has_its_radial_order_decided() {
                         }
                     }
                     Err(err) => wrong.push(format!("{at}: {err:?}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// PF4218: two balls (the second's axis turned a quarter), the second's pole outside the weld's
+/// circle by a little past the zone (1.0023e-5 to 1.3e-5 off it at R 0.5, s 1e-5 to 1.3e-5).
+/// The circle would be cut at its point nearest the pole, an end past the fit's tolerance from
+/// the ball's axis but within the check's pole reach, and the check read its `u` turning there
+/// as a dog-leg (`Defect(Build)` at R 0.5 in every frame). The pin (22ba5d37ce) holds every
+/// such pair at the touch, two solids meeting at the point, counts [2, 2, 5]; so does scx
+/// (`weld`'s `passes_pole`). Radii 0.5, 5 and 20, overlaps 1e-6 and 5e-6, near and far
+/// frames, both orders.
+#[test]
+fn a_weld_with_a_pole_just_outside_its_circle_is_held_at_the_touch() {
+    let doc = doc(1e-5);
+    let gap = 5e-6;
+    let unit = |v: Vec3| v * (1.0 / v.length());
+    let far = unit(Vec3::new(0.05, 0.03, 1.0));
+    let frames = [
+        (
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        ),
+        (
+            Point3::new(12034.5, -7712.25, 3301.0),
+            far,
+            unit(Vec3::new(0.0, 0.0, 1.0).cross(far)),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (base, za, xa) in frames {
+        let ya = za.cross(xa);
+        for (rr, o, s) in [
+            (0.5, 1e-6, 1e-5),
+            (0.5, 5e-6, 1.3e-5),
+            (5.0, 1e-6, 1.2e-5),
+            (20.0, 1e-6, 1e-5),
+        ] {
+            let d = 2.0 * rr - o;
+            let want = 2.0 * 4.0 / 3.0 * PI * rr * rr * rr - common(d, rr, rr);
+            let rw = ((rr + gap) * (rr + gap) - 0.25 * d * d).sqrt();
+            let th = ((rw + s) / rr).asin();
+            let psi = PI + 0.05;
+            let dir = xa * (th.sin() * psi.cos()) + ya * (th.sin() * psi.sin()) + za * th.cos();
+            let a = framed_ball(base, rr, za, xa, doc);
+            let b = framed_ball(base + dir * d, rr, xa, za, doc);
+            for (order, (u, v)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
+                let at = format!("balls base {base:?} R {rr} o {o} s {s} order {order}");
+                let got = weld_or_held(u, v, want, doc, &mut wrong, &at);
+                if got != Union::Held {
+                    wrong.push(format!("{at}: {got:?}"));
                 }
             }
         }
