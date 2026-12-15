@@ -162,4 +162,5 @@ owed_kinds! {
     SolidFacesOut = 231, "solid_faces_out", "solidcore_step::kernel::solid_faces_out", decision;
     ScrewCylinderSampled = 236, "screw_cylinder_sampled", "solidcore::surface::procedural_sweep::cylinder_section::intersect", decision;
     NodeRunSampled = 233, "node_run_sampled", "solidcore::intersect::surface_intersector::p4::trace_curve_with", bound(in_place);
+    SampledSideMiddle = 224, "sampled_side_middle", "solidcore_tess::mesher::sag::refine", bound(rerun);
 }

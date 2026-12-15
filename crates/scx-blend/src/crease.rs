@@ -2516,16 +2516,33 @@ fn section(
     }
     let (ia, ib) = (back(ia), back(ib));
     let mut feet = [ia * sa, ib * sb];
+    // the ball across the edge's wedge; on a wall [`walled`] places it below instead, so a
+    // knife edge (a cusp: no wedge to read it across) needs none here (row PF4426: a round
+    // on the knife edge, its ball outside the wall's circle as the pin's continued wall
+    // places it, was refused as no section)
+    // perf: PF4426: a cusp round that keeps nothing (1000 on the 851 knife part) now builds
+    // its region and Boolean before the trim refuses it, 2.34x main's refusal (0.16x the pin's)
     let mut circle = if circle {
         let [r, r1] = at.offsets;
-        let Some(bis) = unit(ia + ib) else {
-            return Ok(Err(RollWhy::Section));
-        };
-        let half = fmath::sin(0.5 * wedge);
-        if !(half > 0.0 && (r - r1).abs() <= 1e-12 * r.max(1.0)) {
+        if !matches!(
+            (r - r1).abs().partial_cmp(&(1e-12 * r.max(1.0))),
+            Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
+        ) {
             return Ok(Err(RollWhy::Section));
         }
-        Some((bis * (r / half), r))
+        if cusp {
+            // a cusp always has a wall (`cusp` above), whose [`walled`] sets the centre
+            Some((Vec3::new(0.0, 0.0, 0.0), r))
+        } else {
+            let Some(bis) = unit(ia + ib) else {
+                return Ok(Err(RollWhy::Section));
+            };
+            let half = fmath::sin(0.5 * wedge);
+            if half.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+                return Ok(Err(RollWhy::Section));
+            }
+            Some((bis * (r / half), r))
+        }
     } else {
         None
     };
