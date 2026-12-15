@@ -120708,3 +120708,69 @@ Pin #28584 (#27064, at pin 1dd23931a8) moves a whole cylinder wall between two p
 - Costs (op alone, instructions:u, best of 3 on one pinned core, one host; scx release probe, pin release probe; op run minus the load-only run): parted pins side out 0.02: main refuses at 4.00M, branch builds at 33.60M, pin 669.7M (0.050x the pin). M6 through hole made smaller (2.5 -> 2.458734): main 4.44M, branch 14.65M (3.3x main), pin 512.3M (0.029x the pin).
 - slow-downs: every whole cylinder wall the general move built before now takes the ring (a revolve and a Boolean): 3.3x main on the M6 hole, still 0.029x the pin; `// perf:` at the route in join.rs; an SD row is asked of the coordinator. Case-cost not run (per gate batch, by the coordinator).
 
+## PF4272 as built (12-06, area-peg-perf-1): a tangent end that touches is marched before the trace
+
+Row PF4272 (S, everyday-op perf). The fillet case `report-drafted-peg-front-round-r2#3` was
+reported at 3.919 G instructions against the pin's 0.599 G. That figure was the whole difftest
+run, including the contract checks and the volume. Measured alone, the op was 1.341 G against
+the pin's 0.628 G (2.1x).
+
+**Where the time went.** The round's end face 6 (a cone) meets the round at a tangent end.
+`Ctx::cut_between` ran `cut_through` first, and the general intersector traced the cut
+(about 41% of the op). The trace came back `RibTrace { cause: Uncertified }` because it
+cannot certify a cut through a touch. The fallback `marched_rib` then built the rib from the
+tangent end (`rib_march::from_tangent_end`, about 46% of the op). The trace was wasted work,
+the same pattern as SD293.
+
+**The pin's route.** The pin's `calc_fillet_int_side_face_with_context_and_error_info`
+(`fillet_geom/p5.rs`) never intersects into a tangent end. When a fillet vertex
+`is_tangent_end()`, it goes straight to `tangent_end_rib_at_seam` (WR-600).
+
+**As built.**
+- `rib_march::tangent_end` reads which rail end is the tangent end, from the rail ends' feet,
+  with the same `State::tangent` test `from_tangent_end` uses. It also returns the sine of
+  the angle between the normals there.
+- `Ctx::rib_feet` holds the feet computation, now shared with `marched_rib`.
+- `Ctx::at_tangent_end` takes the route only where the surfaces touch: normals within
+  `TOUCH = 1e-5` rad. Over the fillet corpus, tangent-by-construction ends read at most
+  about 1e-10 (three at 3-5e-7). The deliberate near miss
+  `24512-round-end-misses-tangency-by-1e-4-rad` reads 1e-4. Taken first there, the march
+  builds a rib that fails SolidCraft's curve check (`CurveShape:Radius`, `TrimShape:Sharp`),
+  so the near miss keeps the old order.
+- At a touch, `cut_between` runs only the closed forms first (`cut_through(.., traced:
+  false)`). If they give no cut, it marches the rib. Only if the march does not close does the
+  general intersector run, and then the march is not repeated.
+- This is narrower than the pin. The pin's tangent end is topological (a tangent side edge,
+  degrees-level tolerance) and has no general cut at all.
+
+**Costs.** instructions:u, op alone (`PEG_REPS` repeats inside the difftest), release build,
+one pinned core. The pin column is the recorder's step: `from_record`, the op, and its mass
+and `assert_valid` landing.
+
+| case | main | tip | pin |
+| --- | --- | --- | --- |
+| report-drafted-peg-front-round-r2#3 | 1341.2M | 781.2M (-42%) | 627.8M |
+| report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 | 98519.8M | 10007.4M (-90%) | 10181.7M |
+| 24512-round-disc-rim-ends-where-a-wall-leaves-it-inwards#5 | 365.5M | 829.6M (+127%) | 5737.3M |
+| 10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 | 553.5M | 586.2M (+6%) | 3404.7M |
+| 23831-round-boss-meets-1-deg-drafted-pocket-wall#7 | 484.0M | 484.4M | not run |
+
+Budget work over the fillet corpus: 48 of 364 cases change. 27 go down and 21 go up. The sum
+over the changed cases falls from 3.28M to 0.87M. The largest rise is the disc rim (4393 to
+8356). There the general trace succeeded cheaply, and the march's Prove certification of the
+rib (`pcurve_edge_gap`, interval NURBS evaluation) costs more than that trace.
+
+**Census.** The fillets corpus, `blend_replay` and `rig` progress tests were run blessed on
+main and on the tip. No count file moves. Every fillets outcome row has the same result, kind
+and volume. Only the work counts change.
+
+**Tests.**
+- `scx-blend` `rib_march::tests::tangent_end_reads_which_rail_end_the_round_touches_its_end_at`
+  is new. It checks the touching end in either order (sine within 1e-12), two crossings, and
+  coincident ends.
+- No test is removed.
+
+retries: none new. At a touch, the march now comes before the general intersector, not after
+it (the SD293 fallback stays for other ends). slow-downs: the disc rim (+127%, still under the
+pin) and 10876 (+6%). sampled: none new (marched ribs keep `RibTangentEnd`). pin-shape: none.
+solidcore bugs: none.
