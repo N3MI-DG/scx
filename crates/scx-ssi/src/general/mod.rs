@@ -1224,7 +1224,10 @@ fn surveyed(
 /// with `search` (the Sample arm of `DecisionSite::MarchCert`, row PF4337) no pair's plan is
 /// proved: every pair is searched from its middles, and a start `known` says was found before
 /// the search is passed over, as the pin's `is_point_on_curve` passes a start on a curve
-/// found.
+/// found. With `known` (the rest beside the curves the along reading found, under that arm)
+/// and under [`Proofs::Sample`] no valley is sought either: the pin's search of its leaf pairs away from the curves found
+/// (`find_interior_curves_from_node_pairs`, `AdvSurfaceIntersector::find_interior_curves`)
+/// solves each pair from its middles and has no critical-point survey (row PF4518).
 fn settled(
     [a, b]: [&Surface; 2],
     [ae, be]: [&Extent2d; 2],
@@ -1243,8 +1246,17 @@ fn settled(
     let found = survey.candidates();
     let tol = found.tolerance();
     // A valley refuses the whole intersection: its least point, a contact of order above 2
-    // (singular) before one of order 2 (a curve to trace).
-    let valleys = survey.valleys(budget, stop)?;
+    // (singular) before one of order 2 (a curve to trace). Beside the curves found (`known`)
+    // under `Proofs::Sample` the pin's route seeks none (row PF4518): its leaf pairs are each
+    // solved from their middles, and a valley there is owed as `Owed::BoundaryCurve` owes
+    // what the search of the rest does not see. In the rotated far frame of the rod run into
+    // a thread the valleys' solves over 1303 pairs found none and were 0.59G of the op.
+    // Under Prove and Defer they are sought as before.
+    let valleys = if known.is_some() && rule.proofs() == Proofs::Sample {
+        Vec::new()
+    } else {
+        survey.valleys(budget, stop)?
+    };
     // The Sample arm (row PF3963): a valley of order 2 whose form at its point is indefinite
     // is a crossing node, where the pin's traces pass through and are split
     // (`split_curves_at_singular_points`), and the march traces its four arms
