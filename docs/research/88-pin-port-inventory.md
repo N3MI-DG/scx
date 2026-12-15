@@ -73580,7 +73580,16 @@ Mapping: none moved (design only). Tests added/removed: none. sampled: none. ret
   213.8e9 instructions:u (-18%: spans along the line now certify without the splits that came before). Elsewhere
   each span residual adds one scan of the box's knots, and takes the old route when it crosses no rough line. That
   scan is not measured on smooth suites.
-- retries: none. sampled: no new site (the route is `rim_curves`'s existing `Owed::BoundaryCurve`). solidcore bugs:
+- Results: the slot case (web y 0..100 over a base slotted y 30..50), pin and scx alike: 2 joints,
+  lengths 30 and 50 (pin 29.99999 / 49.99999, its stretch ends pulled in a margin; scx closed form
+  to the zone), cut ends [false, true] / [true, false] with gaps the same: no part end, a gap at
+  the slot each side.
+- Cost, `meet_read` on the slot case, instructions:u on one pinned core, best of 3, op run minus
+  load-only run: pin (release probe) 27.9 M; scx main 1.936 M, branch 1.954 M (+0.9%: the second
+  joint's closed-form length; test profile, debug assertions on). `joints_found_between` does the
+  same meet tests as before (all stretches tested, then flagged).
+- retries: none. slow-downs: `meet_read` +0.9% (every joint's length read, as the pin; `// perf:`
+  at the site). sampled: no new site (the route is `rim_curves`'s existing `Owed::BoundaryCurve`). solidcore bugs:
   none. pin-shape: none.
 ## thread-end-chamfer-1 slice 1 as built (12-06, area-thread-end-chamfer-1-1): PF2604, a thread's chamfered end is the cut by its cone
 
@@ -123488,6 +123497,48 @@ retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape:
 - For SolidCraft (swap-time): show a warning per `PlanStats::over_chord` entry, "face N drawn
   past the chord: sag S (lattice thinned to K, refinement capped)", and `over_chord_owe()` as the
   plan's owed mark, as the pin's `over_tolerance` was shown.
+## PF4100 as built (12-15, area-weld-gap-1): a weld joint tells a gap from a part's end (pin #28970)
+
+- Pin route (#28970, #24180 W19), kernel side only (the rest of the PR is SolidCraft: the
+  `StopsAtGap` notice, the joint run on past a notch, dialogs): `weld_bead::joints_found_between`
+  keeps an edge's stretches by the meet test and flags each end that faces another kept stretch
+  (`kept_with_gaps`, `CutShort::gaps`); `bead::meet_read` reads every joint's ends and length
+  (`MeetRead::each`, `JointRead`); `bead::stretches` / `cad_geom::chain::stretches` count the
+  stretches the joints make (ends within a reach joined, union-find); `cad_geom::chain::gap_probe`
+  places the probe the app reads a notch's wall at; `faces_continue::planes_flush` and
+  `Body::faces_flush_with` find the pieces of a plate face that a notch splits.
+- scx: `scx_weld::joints` gains `CutShort::gaps`, `kept_with_gaps` (private, generic over the
+  keep test's error), `MeetRead::each` + `JointRead`, `stretches` (returns `JointStretches
+  {count, length}`, the two pin layers fused: it takes the `JointRead`s directly) and
+  `gap_probe`; `scx_bodyq::planes_flush` gains `planes_flush` and `faces_flush_with` (over
+  `FaceId`s: both planes, `scx_surface::same_surface` over the body's box at its resolution, the
+  outward sides from the faces' material regions as `outward_normal` reads them; a face with
+  material on both sides or neither is flush with none).
+- Tests (pin -> scx): ops `a_meet_read_gives_every_joint_and_its_gap`, blend
+  `a_joint_cut_at_a_slot_tells_the_gap_from_the_part_s_end` (both orders), ops
+  `faces_split_by_a_notch_are_flush`, ops `joints_meeting_end_to_end_are_one_stretch` + chain
+  `curves_meeting_end_to_end_are_one_stretch` (one test), chain
+  `a_gap_is_probed_a_quarter_of_its_length_off_its_middle`: all in `scx-weld/tests/beads.rs`, the
+  slot cases also turned (37 degrees about z and about (1, 2, 3), read back); weld_bead unit
+  `a_gap_is_only_between_stretches_kept` in `joints.rs`. New scx-only
+  `faces_on_one_wall_are_flush_with_each_other_only` (scx-bodyq one_surface). Existing
+  `a_weld_stops_where_the_part_under_it_ends` and `meet_read_counts_the_stretches_round_an_opening`
+  now also assert the gaps and `each`.
+- pin-shape: `gap_probe` keeps the pin's nearest-ends measure, the largest axis difference (not the
+  distance), so its quarter-of-the-gap depth depends on the frame; the depth is capped by `most`
+  (SolidCraft passes 100 zones), so only gaps under 4 x `most` see it. scx-idiom alternative: the
+  Euclidean distance; gains frame independence for tiny gaps.
+- Results: the slot case (web y 0..100 over a base slotted y 30..50), pin and scx alike: 2 joints,
+  lengths 30 and 50 (pin 29.99999 / 49.99999, its stretch ends pulled in a margin; scx closed form
+  to the zone), cut ends [false, true] / [true, false] with gaps the same: no part end, a gap at
+  the slot each side.
+- Cost, `meet_read` on the slot case, instructions:u on one pinned core, best of 3, op run minus
+  load-only run: pin (release probe) 27.9 M; scx main 1.936 M, branch 1.954 M (+0.9%: the second
+  joint's closed-form length; test profile, debug assertions on). `joints_found_between` does the
+  same meet tests as before (all stretches tested, then flagged).
+- retries: none. slow-downs: `meet_read` +0.9% (every joint's length read, as the pin; `// perf:`
+  at the site). sampled: no new site (the stretches keep their existing
+  `Owed::JointStretchSampled` where found at stations). solidcore bugs: none.
 
 ## PF4146 as built (12-06, edge-dip-1): a ball's touch just past a block's edge is welded across it
 

@@ -56,6 +56,7 @@ use scx_weld::{
     HoleUnder, Joint, JointError, JointFailure, Legs, Weld, bead, beads, between_angle,
     holes_under, is_tee, joints_between, joints_found_between, meet_angle, meet_read,
 };
+use scx_weld::{JointRead, JointStretches, gap_probe, stretches};
 
 const LEG: f64 = 6.0;
 const LENGTH: f64 = 100.0;
@@ -2828,6 +2829,8 @@ fn a_weld_stops_where_the_part_under_it_ends() {
                 assert!((c.length - LENGTH).abs() <= zone(), "{name}: {c:?}");
                 assert!((c.edge_length - (to - from)).abs() <= 1e-9, "{name}: {c:?}");
                 assert_eq!(c.ends, [true, true], "{name}");
+                // both ends where the base ends, neither at a gap (#28970)
+                assert_eq!(c.gaps, [false, false], "{name}");
                 assert_eq!(c.owed, None, "{name}");
             } else {
                 assert_eq!(f.cut_short, None, "{name}");
@@ -2924,7 +2927,10 @@ fn meet_read_counts_the_stretches_round_an_opening() {
             assert!((c.length - 40.0).abs() <= zone(), "{name}: {c:?}");
             assert!((c.edge_length - LENGTH).abs() <= 1e-9, "{name}: {c:?}");
             assert_eq!(c.owed, None, "{name}");
+            // one end at the foot's own end, the other at the opening, a gap (#28970)
+            assert_eq!(c.gaps.iter().filter(|&&g| g).count(), 1, "{name}: {c:?}");
         }
+        assert_eq!(read.each.len(), 2, "{name}: {read:?}");
         assert!(
             (read.length - 40.0).abs() <= zone(),
             "{name}: {}",
@@ -3467,4 +3473,227 @@ fn a_web_inside_its_plate_is_a_tee_and_one_on_its_end_a_corner() {
         is_tee([&web, &plate], [side, top], off, mm(0.0), &mut cx),
         Err(JointError::BadReach)
     );
+}
+
+/// The base 100 by [`LENGTH`] by 10 with a slot through it from x = 40 to 60 and y = 30 to 50
+/// (the pin's #28970 tests), turned by `turn` and read back from its record.
+fn slotted_base(turn: &Affine) -> Brep {
+    let d = doc();
+    let mut cx = PlainCx::new();
+    let slotted = boolean(
+        &slab([0.0; 3], [100.0, LENGTH, 10.0]),
+        &slab([40.0, 30.0, -1.0], [20.0, 20.0, 12.0]),
+        BooleanOp::Subtract,
+        &mut cx.cx(&d),
+    )
+    .unwrap()
+    .body;
+    turned(&slotted, turn)
+}
+
+/// Pin #28970 (`a_meet_read_gives_every_joint_and_its_gap`, #24180 W19): a web from y = 0 to
+/// 100 on a base with a slot through it from y = 30 to 50 under the web. [`meet_read`] gives
+/// both joints, each with its ends and its length (30 and 50, closed form to the zone), and
+/// says each was cut at a gap at the slot, not where the base ends. In place and turned.
+#[test]
+fn a_meet_read_gives_every_joint_and_its_gap() {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    for (name, turn) in split_turns() {
+        let at = |x: f64, y: f64, z: f64| turn.apply(Point3::new(x, y, z));
+        let base = slotted_base(&turn);
+        let web = turned(&slab([45.0, 0.0, 10.0], [10.0, LENGTH, 50.0]), &turn);
+        let side = face_through(&web, at(45.0, 50.0, 35.0), turn.apply_vec(Vec3::X));
+        let top = face_through(&base, at(20.0, 10.0, 10.0), turn.apply_vec(Vec3::Z));
+        let read = meet_read([&web, &base], [side, top], &cx)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+            .unwrap_or_else(|| panic!("{name}: no joint found"));
+        assert_eq!(read.joints, 2, "{name}: {read:?}");
+        assert_eq!(read.each.len(), 2, "{name}: {read:?}");
+        assert_eq!(read.each[0].ends, read.ends, "{name}");
+        assert_eq!(read.each[0].length, read.length, "{name}");
+        let mut lengths: Vec<f64> = read.each.iter().map(|j| j.length).collect();
+        lengths.sort_by(f64::total_cmp);
+        assert!(
+            (lengths[0] - 30.0).abs() <= zone() && (lengths[1] - 50.0).abs() <= zone(),
+            "{name}: {lengths:?}"
+        );
+        for joint in &read.each {
+            let [p, q] = joint.ends;
+            assert!(
+                (p.distance(q) - joint.length).abs() <= 1e-9,
+                "{name}: {joint:?}"
+            );
+        }
+        assert_eq!(read.cut_short.len(), 2, "{name}: {read:?}");
+        for cut in &read.cut_short {
+            assert_eq!(
+                [0, 1].map(|i| cut.ends[i] && !cut.gaps[i]),
+                [false; 2],
+                "{name}: {cut:?}"
+            );
+            assert!(cut.gaps.iter().any(|&g| g), "{name}: {cut:?}");
+        }
+        // two stretches apart at the slot, 80 in all
+        let JointStretches { count, length } = stretches(&read.each, zone());
+        assert_eq!(count, 2, "{name}");
+        assert!((length - 80.0).abs() <= 2.0 * zone(), "{name}: {length}");
+    }
+}
+
+/// Pin #28970 (`a_joint_cut_at_a_slot_tells_the_gap_from_the_part_s_end`, #24180 W19): a gap
+/// in a joint is told from a part's end. A web from y = 0 to 140 on a base from y = 0 to 100
+/// with a slot through it under the web's foot (y from 30 to 50): the web's foot lies on the
+/// base from y = 0 to 30 and from 50 to 100, two joints cut short. The ends at the slot face
+/// another stretch of the same edge: a gap. The end at y = 100 is where the base ends, and
+/// y = 0 is the web's own end, neither a gap. Either face first, in place and turned.
+#[test]
+fn a_joint_cut_at_a_slot_tells_the_gap_from_the_part_s_end() {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    for (turn_name, turn) in split_turns() {
+        let at = |x: f64, y: f64, z: f64| turn.apply(Point3::new(x, y, z));
+        let base = slotted_base(&turn);
+        let web = turned(&slab([45.0, 0.0, 10.0], [10.0, 140.0, 50.0]), &turn);
+        let side = face_through(&web, at(45.0, 70.0, 35.0), turn.apply_vec(Vec3::X));
+        let top = face_through(&base, at(20.0, 10.0, 10.0), turn.apply_vec(Vec3::Z));
+        // y along the web's foot, read back from the turn
+        let back = turn.inverse().unwrap();
+        for (name, found) in [
+            (
+                "web first",
+                joints_found_between([&web, &base], [side, top], &cx).unwrap(),
+            ),
+            (
+                "base first",
+                joints_found_between([&base, &web], [top, side], &cx).unwrap(),
+            ),
+        ] {
+            assert_eq!(found.len(), 2, "{turn_name} {name}: {found:?}");
+            for joint in &found {
+                let Some(cut) = joint.cut_short else {
+                    panic!("{turn_name} {name}: cut short: {joint:?}");
+                };
+                let FaceJoint { curve, interval } = &joint.joint;
+                let ys = [interval.min(), interval.max()].map(|t| back.apply(curve.point(t)).y);
+                let at_slot = ys.map(|y| (y - 30.0).abs() < 1.0 || (y - 50.0).abs() < 1.0);
+                let at_base_end = ys.map(|y| (y - 100.0).abs() < 1.0);
+                assert_eq!(cut.gaps, at_slot, "{turn_name} {name}: {ys:?} {cut:?}");
+                let part_ends = [0, 1].map(|i| cut.ends[i] && !cut.gaps[i]);
+                assert_eq!(part_ends, at_base_end, "{turn_name} {name}: {ys:?} {cut:?}");
+            }
+        }
+    }
+}
+
+/// Pin #28970 (`faces_split_by_a_notch_are_flush`, #24180 W19): a notch splits a face of one
+/// body in two. A web joined onto a base, with a notch cut from the base's edge to under the
+/// web's foot (y from 45 to 55). The base's top beside the web is two faces, each flush with
+/// the other: [`scx_bodyq::faces_flush_with`] gives the other piece, and neither the web's
+/// side, the base's bottom (the plane turned the other way) nor the top past the web (its
+/// own plane, but not among those asked).
+#[test]
+fn faces_split_by_a_notch_are_flush() {
+    let d = doc();
+    let notched = boolean(
+        &tee(),
+        &slab([-1.0, 45.0, -1.0], [48.0, 10.0, 12.0]),
+        BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    let at = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+    let near = face_through(&notched, at(20.0, 20.0, 10.0), Vec3::Z);
+    let far = face_through(&notched, at(20.0, 80.0, 10.0), Vec3::Z);
+    let side = face_through(&notched, at(45.0, 20.0, 30.0), Vec3::X);
+    let bottom = face_through(&notched, at(80.0, 20.0, 0.0), Vec3::Z);
+    assert_ne!(near, far, "the notch splits the top");
+    let flush = scx_bodyq::faces_flush_with(&notched, near, &[near, far, side, bottom]).unwrap();
+    assert_eq!(flush, [far]);
+}
+
+/// Pin #28970 (`joints_meeting_end_to_end_are_one_stretch`, and `cad_geom::chain`'s
+/// `curves_meeting_end_to_end_are_one_stretch`): joints whose ends meet are one stretch, and
+/// the gap between two that do not is told; their length is the sum of theirs. A ring of arcs
+/// meeting at both ends is one stretch.
+#[test]
+fn joints_meeting_end_to_end_are_one_stretch() {
+    let joint = |a: f64, b: f64| JointRead {
+        ends: [Point3::new(0.0, a, 0.0), Point3::new(0.0, b, 0.0)],
+        length: b - a,
+    };
+    // 0 to 30 and 30 to 45 meet; 55 to 100 stands apart
+    let s = stretches(
+        &[joint(0.0, 30.0), joint(55.0, 100.0), joint(30.0, 45.0)],
+        1e-6,
+    );
+    assert_eq!(s.count, 2);
+    assert!((s.length - 90.0).abs() < 1e-12, "{s:?}");
+    assert_eq!(
+        stretches(&[joint(0.0, 100.0)], 1e-6),
+        JointStretches {
+            count: 1,
+            length: 100.0
+        }
+    );
+    assert_eq!(
+        stretches(&[], 1e-6),
+        JointStretches {
+            count: 0,
+            length: 0.0
+        }
+    );
+    let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+    let ring = [
+        JointRead {
+            ends: [p(1.0, 0.0), p(-1.0, 0.0)],
+            length: 3.0,
+        },
+        JointRead {
+            ends: [p(-1.0, 0.0), p(1.0, 0.0)],
+            length: 3.0,
+        },
+    ];
+    assert_eq!(stretches(&ring, 1e-6).count, 1);
+    let three = [
+        JointRead {
+            ends: [p(1.0, 0.0), p(0.0, 1.0)],
+            length: 1.0,
+        },
+        JointRead {
+            ends: [p(0.0, 1.0), p(-1.0, 0.0)],
+            length: 1.0,
+        },
+        JointRead {
+            ends: [p(-1.0, 0.0), p(1.0, 0.0)],
+            length: 2.0,
+        },
+    ];
+    assert_eq!(stretches(&three, 1e-6).count, 1);
+}
+
+/// Pin #28970 (`cad_geom::chain`'s `a_gap_is_probed_a_quarter_of_its_length_off_its_middle`):
+/// the joint ends at x = 10, the run-on starts at x = 18: the gap's middle x = 14, probed 2
+/// below (a quarter of the gap), no more than `most`; nothing where either side has no end.
+#[test]
+fn a_gap_is_probed_a_quarter_of_its_length_off_its_middle() {
+    let x = |v: f64| Point3::new(v, 0.0, 0.0);
+    let ends = [x(0.0), x(10.0)];
+    let past = [x(18.0), x(40.0)];
+    assert_eq!(
+        gap_probe(&ends, &past, Vec3::Z, 5.0),
+        Some(Point3::new(14.0, 0.0, -2.0))
+    );
+    assert_eq!(
+        gap_probe(&ends, &past, Vec3::Z, 0.5),
+        Some(Point3::new(14.0, 0.0, -0.5))
+    );
+    assert_eq!(gap_probe(&[], &past, Vec3::Z, 5.0), None);
 }
