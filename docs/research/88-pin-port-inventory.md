@@ -126775,6 +126775,54 @@ unchanged on every body; Defer and Sample change 28 bodies, 63 faces per mode (5
 triangles, 9 fewer, 0 lost, 0 newly unmeshed). Triangles on changed faces 201 886 -> 13 880,
 almost all one sphere face (192 180 -> 2 236, 275 ms -> 12 ms).
 
+## PF4498 as built (12-06, area-near-bore-1): two seams a resolution apart are crossed as one
+
+**Case.** A 20 mm block bored along `z` (radius 3 at x = y = 10), less (or united with, or in
+common with) a cylinder of radius 3 along `x` whose axis passes `d` from the bore's, its seam
+along `z` (`ops_cases`, `a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused`).
+At `d = 1e-5` scx refused `ssi_pair` (`Unresolved`, a march `Uncertified` at (13, 10, 10)) in all
+three operations and both modes; the pin builds them (Subtract [8, 23, 15] 7013.026644699, Union
+7635.061990110, Intersect 421.486677655, under 0.4 s).
+
+**Cause.** Not a branch jump. scx's march follows the section through both near-crossings at
+y = 7 and y = 13 (its curvature bound takes the step from 0.13 down to 5e-4 there and back,
+apex 0.0077 off the axis plane, `sqrt(6 d)`): the one loop A (13, 10, 7), B (7, 10, 7), C (7, 10,
+13), D (13, 10, 13), as the pin traces it. At D the loop crosses the cutter's seam (`z' = 3`, at
+`y = 10 + d`) and the bore's (`x' = 3`, at `y = 10`) a resolution apart. Seeded at D (on the bore's
+seam, 1.1e-5 in `u` before the cutter's), the walk crossed the bore's seam at once and came back to
+D across the cutter's seam: the step that met the start seed closed the loop with its last vertex
+on the cutter's far side (`u = 18.82`) and its first at `u = 1.1e-5`, so the closing span crossed
+the whole period and did not certify. Walked from A (the room check's march), it cut a run of two
+vertices 1e-5 long between the two seams, one node at both ends (the PF4331 "node passed twice").
+
+**The pin.** Its traces end at each surface's seam (boundary start points; instrumented copy of
+the pin, `trace_curve_with`): D' (cutter's seam) to C, D' to D (a two-point curve 1e-5 long), D to
+A, A to C; the build takes D and D' as one vertex (15 vertices against 16 with the seam turned 45
+degrees). Its marcher keeps the branch through the near-crossings by its span test (tolerance
+5e-6, three rejected spans of 0.336 near the seams), as scx's step bounds do.
+
+**Fix.** Where the walk is moved across a seam it also moves across every other seam it is on
+within the coincidence in uv (`Self::uv_tol`) and leaves by (`March::seams_beside`): before, only
+the same surface's other seam (a torus's corner, PF1165); now the other surface's seams too. One
+seam node at D, no run of no length, the closing span on the near side. Results: all three
+operations at `d = 1e-5`, seam along `z`, build in Sample and Prove at the pin's volumes (Subtract
+[8, 23, 15], the pin's counts). The test's expected refusal list is now empty.
+
+**Sweep** (d 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 0; seam along `z` and turned 45 degrees; Subtract,
+Union, Intersect; Sample and Prove): main refused the 6 cases d = 1e-5 seam `z`, the branch builds
+all 72, every volume the pin's to the printed 1e-9; the pin builds all 36. Counts differ from the
+pin's elsewhere as on main (Union [12, 25, 17] against [13, 27, 18]: scx keeps fewer faces).
+
+**Cost** (instructions:u, op only, d = 1e-5 seam `z`, one core, best of 3): scx Subtract 1.310e9,
+Union 1.355e9, Intersect 1.323e9, Sample and Prove alike; the pin 3.254e9, 3.247e9, 3.252e9.
+
+**Tests.** `ops_cases::two_seams_a_resolution_apart_are_crossed_as_one_in_every_operation` (new:
+the three operations at d = 1e-5, seam `z`, closed forms; refused on main);
+`a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused` expects no refusal. None
+removed. No pin test covers it (the pin's own case is scx's).
+
+retries: none. slow-downs: none added (a check of up to three seams per seam crossing).
+sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
 
 ## PF4158 as built (12-06, check-time-1): a run's certified readings before any search
