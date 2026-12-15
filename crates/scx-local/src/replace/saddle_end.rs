@@ -26,6 +26,7 @@
 //! measured miss. Retire after AR-1, which proves on the exact offsets where they meet.
 
 use scx_brep::FaceId;
+use scx_curve::Curve;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -98,6 +99,49 @@ fn saddle_reach(
     let lambda = lp.min(-lm);
     let r = (sin + (sin * sin + 2.0 * lambda * eps).sqrt()) / lambda;
     r.is_finite().then_some(r)
+}
+
+/// Where an edge ended on a saddle junction `at` by [`reach`] leaves its section's knee about
+/// it, with that point's distance from `at` (row PF4296, the pin's `end_on_previous_tangent`
+/// and `last_before_junction`, #26766).
+///
+/// The section the fitted surfaces give passes the junction on a hyperbola about it: its tip,
+/// the foot of `at` on `curve` at `tip`, is the miss `m` from `at` and turns there at the
+/// hyperbola's tip radius, far below `m` (shell/26766: `1.7e-4` against `1.3e-3`). Near the
+/// tip the surfaces are nearly tangent, and a certified trace there holds its distance to the
+/// crossing but not its turning: its radius readings scatter from `1e-5` to `25` within `1e-4`
+/// of the tip, and the curve's radius test refuses it. The pin's trace takes no such points:
+/// it passes over the points that estimate the junction and ends its last span on it along
+/// the tangent of the last point before them. Here the edge ends instead where the section,
+/// read back from the tip towards its other end at `from`, is first `sqrt 2 m` from the
+/// junction: on a hyperbola of tip distance `m`, the point whose distance is `cosh u = sqrt 2`
+/// times the tip's, past the knee by its own size, where the branch runs on as its asymptote.
+/// The vertex then misses the edge by that distance. Read at distances along the curve from
+/// the tip growing from `m / 64` by `2^(1/4)` up to `4 m`; `None` where no such point lies
+/// before `from` or within that (the tip then stays).
+pub(super) fn past_knee(curve: &Curve, tip: f64, from: f64, at: Point3) -> Option<(Point3, f64)> {
+    let miss = curve.point(tip).distance(at);
+    let speed = curve.jet::<1>(tip, Approach::Above).d[0].length();
+    if !(miss > 0.0 && speed > 0.0 && (from - tip).abs() > 0.0) {
+        return None;
+    }
+    let toward = (from - tip).signum();
+    let past = core::f64::consts::SQRT_2 * miss;
+    let grow = core::f64::consts::SQRT_2.sqrt();
+    let mut step = miss / 64.0;
+    while step <= 4.0 * miss {
+        let t = tip + toward * step / speed;
+        if (t - tip).abs() >= (from - tip).abs() {
+            return None;
+        }
+        let p = curve.point(t);
+        let d = p.distance(at);
+        if d >= past {
+            return Some((p, d));
+        }
+        step *= grow;
+    }
+    None
 }
 
 /// The record of the vertex an edge ended on by [`reach`] misses, with the measured miss.
@@ -185,5 +229,66 @@ mod tests {
                 .at
         };
         assert_eq!(saddle_reach((&a, foot(&a)), (&b, foot(&b)), 1e-5), None);
+    }
+
+    /// Row PF4296: the fits a saddle's reach reads. A proved fit under every proofs; a net's
+    /// deferred estimate (`OffsetFit`) and a meridian's (`FitWithin`) only under Defer and
+    /// Sample, which accept their sites' deferred bounds as stated, never under Prove.
+    #[test]
+    fn a_deferred_fit_is_read_only_where_the_proofs_accept_it() {
+        use crate::replace::Fit;
+        use scx_num::cert::{Basis, Owed, Proofs};
+        use scx_num::units::Accuracy;
+        use std::collections::BTreeMap;
+        let acc = |mm| Accuracy::new(Length::from_mm(mm)).unwrap();
+        let fits = BTreeMap::from([
+            (FaceId::from_raw(1), Fit::Proved(acc(1e-6))),
+            (
+                FaceId::from_raw(2),
+                Fit::Deferred {
+                    acc: acc(2e-6),
+                    basis: Basis::Deferred {
+                        owed: Owed::OffsetFit,
+                    },
+                },
+            ),
+            (
+                FaceId::from_raw(3),
+                Fit::Deferred {
+                    acc: acc(3e-6),
+                    basis: Basis::Deferred {
+                        owed: Owed::FitWithin,
+                    },
+                },
+            ),
+        ]);
+        let read = Fit::read(fits.clone(), Proofs::Prove);
+        assert_eq!(read, BTreeMap::from([(FaceId::from_raw(1), acc(1e-6))]));
+        for proofs in [Proofs::Defer, Proofs::Sample] {
+            let read = Fit::read(fits.clone(), proofs);
+            assert_eq!(read.len(), 3, "{proofs:?}");
+            assert_eq!(read[&FaceId::from_raw(2)], acc(2e-6));
+            assert_eq!(read[&FaceId::from_raw(3)], acc(3e-6));
+        }
+    }
+
+    /// A branch passing its junction at the miss `m` ends where it is first `sqrt 2 m` from
+    /// it, read back from the tip towards its other end: on a straight branch, `m` along it.
+    /// No such end lies before an other end nearer than that, nor on a branch through the
+    /// junction itself.
+    #[test]
+    fn a_saddle_end_is_taken_past_the_knee_towards_the_other_end() {
+        use scx_curve::Line;
+        let m = 1e-3;
+        let at = Point3::new(0.0, 0.0, 0.0);
+        let line = Curve::Line(Line::new(Point3::new(0.0, m, 0.0), Vec3::X).unwrap());
+        let (end, d) = past_knee(&line, 0.0, -5.0, at).unwrap();
+        assert!(end.x < 0.0, "towards the other end: {end:?}");
+        // one step of 2^(1/4) past `m` along: at most `sqrt(1 + sqrt 2) m`
+        assert!(d >= core::f64::consts::SQRT_2 * m && d <= 1.56 * m, "{d}");
+        assert!((end.distance(at) - d).abs() < 1e-15);
+        assert_eq!(past_knee(&line, 0.0, -0.5 * m, at), None);
+        let through = Curve::Line(Line::new(at, Vec3::X).unwrap());
+        assert_eq!(past_knee(&through, 0.0, -5.0, at), None);
     }
 }
