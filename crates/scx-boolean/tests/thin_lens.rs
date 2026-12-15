@@ -772,9 +772,15 @@ fn a_weld_grazing_a_seam_is_built_or_held_at_the_touch() {
 /// 1 the circle runs within the pole zone (the resolution's zone and the reach) of the pole.
 /// The circle is cut at the pole's foot and each arc reaching the pole is written with its `u`
 /// held over the stretch at the pole (PF3997), so at 1 (through the pole) and at 1.001 beside
-/// it the weld builds one clean solid of exact volume, as the pin does. The touch is still held
-/// (two solids meeting at the point, the neck removed, named and recorded) where the band
-/// cannot pass: at 0.999 the pole lies inside the circle, within the zone of its rim; at 1.001
+/// it the weld builds one clean solid of exact volume, as the pin does. Since PF4085 so does
+/// 0.9999 (the pole inside the circle, cut at its vertex or within the fit's tolerance of it),
+/// and 0.999 where the circle reaches the pole along the seam (R 5 a quarter turn from the seam)
+/// or passes it within the fit's tolerance (R 0.5): the pin builds every one as one solid. The
+/// touch is still held (two solids meeting at the point, the neck removed, named and recorded)
+/// where the band cannot pass: at 0.999 elsewhere (R 20; R 5 at azimuth 0, pi/4 and pi) the
+/// pole lies inside the circle within the zone of its rim, as before PF4085 (at R 20 the
+/// band's build fails at the seam's crossing, at R 5 pi/4 the crossing and the pole's mark
+/// stand 7.4e-6 apart unmerged: both owed); at 1.001
 /// where the circle crosses the seam within the zone of the pole and its cut stands past the
 /// pole's coincidence (R 20 at azimuth 0 and pi; R 5 at overlap 5e-6, azimuth 0, pi/4 and
 /// pi); where the cut stands past the fit's tolerance from the pole's axis (R 5 at overlap
@@ -798,7 +804,7 @@ fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
             let r = (rr * (1e-5 + o)).sqrt();
             let d = 2.0 * rr - o;
             let want = 2.0 * 4.0 / 3.0 * PI * rr * rr * rr - common(d, rr, rr);
-            for p in [0.99, 0.999, 1.0, 1.001] {
+            for p in [0.99, 0.999, 0.9999, 1.0, 1.001] {
                 for psi in [0.0, 0.25 * PI, 0.5 * PI, PI, 1.5 * PI] {
                     if p == 0.99 && psi != 0.0 {
                         continue;
@@ -826,7 +832,13 @@ fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
                     for (order, (u, v)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
                         let at = format!("R {rr} o {o} p {p} psi {psi:.3} order {order}");
                         let got = weld_or_held(u, v, want, doc, &mut wrong, &at);
-                        let held = p == 0.999 || crossed || past || along || outside;
+                        // Inside the circle at 0.999, held but where the band passes (PF4085):
+                        // R 0.5 (the cut within the fit's tolerance of the axis), R 5 a quarter
+                        // turn from the seam (reached along it).
+                        let inside = p == 0.999
+                            && rr != 0.5
+                            && !(rr == R && (psi == 0.5 * PI || psi == 1.5 * PI));
+                        let held = inside || crossed || past || along || outside;
                         // Across the seam, the cut's vertex merged with the pole's: the
                         // circle's piece between them is gone into the point (PF3421).
                         let collapsed = p == 1.001 && (psi == 0.0 || psi == PI) && o == 1e-6;
