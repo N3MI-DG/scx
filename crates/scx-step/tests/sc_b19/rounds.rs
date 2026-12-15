@@ -249,11 +249,13 @@ fn a_tube_with_a_fitted_edge_across_its_closed_splines_start_reads_closed() {
 /// [5.0915861334e-5, 5.0915861380e-5], straddling it, so the use's own certificate decides it
 /// (`scx_check` `at_own_record`). Before, Prove and Defer left both undecided (AtAllowance),
 /// and Sample decided them by the pin's sampled edge/face gap (row `PF3509`), owing
-/// `EdgeFaceGap`; now no mode samples them.
+/// `EdgeFaceGap`; now Prove and Defer sample none. Since row `PF4440` Sample reads its fitted
+/// uses and faces as the pin does, first by the pin's samples (its `sampled_trim_gap` and test
+/// 13), so it owes `PcurveTrimSampled` and `EdgeFaceGap` on what they cleared, and nothing else.
 #[test]
 fn a_tube_with_a_fitted_edge_across_its_closed_splines_start_full_check_decides() {
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-    use scx_num::cert::Proofs;
+    use scx_num::cert::{Owed, Proofs};
     for first in [6, 0] {
         let (text, _) = tube_with_fitted_edge_step(first);
         let imp = read_text(&text);
@@ -268,7 +270,13 @@ fn a_tube_with_a_fitted_edge_across_its_closed_splines_start_full_check_decides(
             let r = scx_check::check(&b.body, &mut cx, Scope::Full).unwrap();
             assert!(r.is_clean() && r.class == Class::Solid, "{what}: {r:?}");
             assert!(r.undecided.is_empty(), "{what}: {:?}", r.undecided);
-            assert!(r.unchecked.is_empty(), "{what}: {:?}", r.unchecked);
+            let sampled = |o: Owed| matches!(o, Owed::PcurveTrimSampled | Owed::EdgeFaceGap);
+            let owed_ok = if proofs == Proofs::Sample {
+                r.unchecked.iter().all(|&(_, o)| sampled(o))
+            } else {
+                r.unchecked.is_empty()
+            };
+            assert!(owed_ok, "{what}: {:?}", r.unchecked);
         }
     }
 }

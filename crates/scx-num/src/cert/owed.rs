@@ -164,4 +164,5 @@ owed_kinds! {
     NodeRunSampled = 233, "node_run_sampled", "solidcore::intersect::surface_intersector::p4::trace_curve_with", bound(in_place);
     SampledSideMiddle = 224, "sampled_side_middle", "solidcore_tess::mesher::sag::refine", bound(rerun);
     MitreTwoPointTrace = 238, "mitre_two_point_trace", "solidcore::blend::fillet_geom::p1::two_pnts_intersection", decision;
+    PcurveTrimSampled = 245, "pcurve_trim_sampled", "solidcore::topology::edgeuse::p3::sampled_trim_gap", pending;
 }

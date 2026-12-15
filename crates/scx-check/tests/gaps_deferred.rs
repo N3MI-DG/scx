@@ -246,15 +246,30 @@ fn a_deferred_edge_record_never_settles_a_face() {
 /// SolidCraft's per-feature check (`check_feature`, row PF3765, review F2) of a body the
 /// feature left as it was: no edge changed, so `check_since` asks no gap, but the deferral the
 /// body carries on its untouched edge is still listed, as `Scope::Full` lists it. The owed list
-/// of a per-feature verdict is the body's whole owed list.
+/// of a per-feature verdict is the body's whole owed list. Under Sample the full check also
+/// reads every use of the NURBS cavity by the pin's trim samples first (row PF4440), each
+/// owing `PcurveTrimSampled`, so its owed list is every edge's beside the deferral.
 #[test]
 fn a_feature_check_relists_the_deferrals_on_untouched_edges() {
     let z = zone(&nurbs_cavity());
     let (b, e) = with_deferred_use(z / 4.0, 0.0);
     let want = vec![(Entity::Edge(e), Owed::PcurveEdgeGap)];
+    let mut every: Vec<(Entity, Owed)> = b
+        .edges()
+        .map(|x| (Entity::Edge(x.id()), Owed::PcurveTrimSampled))
+        .chain(want.iter().copied())
+        .collect();
+    every.sort_unstable();
     for proofs in [Proofs::Defer, Proofs::Sample] {
         let full = checked(&b, proofs, Scope::Full);
-        assert_eq!(gaps_owed(&full), want, "{proofs:?}");
+        let full_want = if proofs == Proofs::Sample {
+            &every
+        } else {
+            &want
+        };
+        let mut got = gaps_owed(&full);
+        got.sort_unstable();
+        assert_eq!(&got, full_want, "{proofs:?}");
         let doc = Document::with_resolution(b.resolution());
         let settings = Settings::new().with_proofs(proofs);
         let (mut scratch, stop) = (Scratch::default(), Stop::new());
