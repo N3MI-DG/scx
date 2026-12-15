@@ -767,32 +767,33 @@ fn a_weld_grazing_a_seam_is_built_or_held_at_the_touch() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// PF3970, PF3997: the weld's circle passing a ball's pole by `p` of its radius, the second
-/// ball off the first's pole by the angle that takes, toward azimuth `psi` from the seam. Near
-/// 1 the circle runs within the pole zone (the resolution's zone and the reach) of the pole.
-/// The circle is cut at the pole's foot and each arc reaching the pole is written with its `u`
-/// held over the stretch at the pole (PF3997), so at 1 (through the pole) and at 1.001 beside
-/// it the weld builds one clean solid of exact volume, as the pin does. Since PF4085 so does
-/// 0.9999 (the pole inside the circle, cut at its vertex or within the fit's tolerance of it),
-/// and 0.999 where the circle reaches the pole along the seam (R 5 a quarter turn from the seam)
-/// or passes it within the fit's tolerance (R 0.5): the pin builds every one as one solid. The
-/// touch is still held (two solids meeting at the point, the neck removed, named and recorded)
-/// where the band cannot pass: at 0.999 elsewhere (R 20; R 5 at azimuth 0, pi/4 and pi) the
-/// pole lies inside the circle within the zone of its rim, as before PF4085 (at R 20 the
-/// band's build fails at the seam's crossing, at R 5 pi/4 the crossing and the pole's mark
-/// stand 7.4e-6 apart unmerged: both owed); at 1.001
-/// where the circle crosses the seam within the zone of the pole and its cut stands past the
-/// pole's coincidence (R 20 at azimuth 0 and pi; R 5 at overlap 5e-6, azimuth 0, pi/4 and
-/// pi); where the cut stands past the fit's tolerance from the pole's axis (R 5 at overlap
-/// 1e-6; R 20 at azimuth pi/4), held as before PF3997; and a quarter turn from the seam
-/// (pi/2, 3pi/2) where the circle runs along the seam's meridian within the reach of its
-/// plane (at 1, and at 1.001 for R 0.5), the side it passes the seam on decided by rounding
-/// (PF3997 review 2: refused in one operand order). Where the cut at the seam is merged with
-/// the pole's vertex (R 0.5 at overlap 1e-6, azimuth 0 and pi) the circle's piece between
-/// them is gone into the point, named and recorded. At 0.99 the circle passes the pole by
-/// 7e-5, past the zone, and is welded. Since PF4218 a pole outside the circle past its
-/// coincidence (1.001 at R 20, and at R 5 overlap 5e-6) is held at every azimuth, as the pin
-/// holds two balls at the touch. Radii 0.5, 5 and 20, both orders.
+/// PF3970, PF3997: the weld's circle passing a ball's pole by `p` of its radius, the second ball
+/// off the first's pole by the angle that takes, toward azimuth `psi` from the seam. Near 1 the
+/// circle runs within the pole zone (the resolution's zone and the reach) of the pole. The circle
+/// is cut at the pole's foot and each arc reaching the pole is written with its `u` held over the
+/// stretch at the pole (PF3997), so at 1 (through the pole) and at 1.001 beside it the weld builds
+/// one clean solid of exact volume. Since PF4085 so does 0.9999 (the pole inside the circle, cut at
+/// its vertex or within the fit's tolerance of it), and 0.999 where the circle reaches the pole
+/// along the seam (R 5 a quarter turn from the seam) or passes it within the fit's tolerance (R
+/// 0.5). The touch is still held (two solids meeting at the point, the neck removed, named and
+/// recorded) where the band cannot pass: at 0.999 elsewhere (R 20; R 5 at azimuth 0, pi/4 and pi)
+/// the pole lies inside the circle within the zone of its rim, as before PF4085 (at R 20 the band's
+/// build fails at the seam's crossing, at R 5 pi/4 the crossing and the pole's mark stand 7.4e-6
+/// apart unmerged; PF4469, PF4470, tier X); at 1.001 where the circle crosses the seam within the
+/// zone of the pole and its cut stands past the pole's coincidence (R 20 at azimuth 0 and pi; R 5
+/// at overlap 5e-6, azimuth 0, pi/4 and pi); where the cut stands past the fit's tolerance from the
+/// pole's axis (R 5 at overlap 1e-6; R 20 at azimuth pi/4), held as before PF3997. A quarter turn
+/// from the seam (pi/2, 3pi/2) the circle runs along the seam's meridian within the reach of its
+/// plane (at 1, and at 1.001 for R 0.5), the side it passes the seam on decided by rounding: held
+/// until PF4471 (one operand order was refused, the pole's vertex copied twice in the imprint),
+/// welded since, one solid in both orders (the pin keeps a point touch there). Where the cut at the
+/// seam is merged with the pole's vertex (R 0.5 at overlap 1e-6, azimuth 0 and pi) the circle's
+/// piece between them is gone into the point, named and recorded. At 0.99 the circle passes the
+/// pole by 7e-5, past the zone, and is welded. Since PF4218 a pole outside the circle past its
+/// coincidence (1.001 at R 20, and at R 5 overlap 5e-6) is held at every azimuth, as the pin holds
+/// two balls at the touch. Radii 0.5, 5 and 20, both orders. The pin (22ba5d37ce) builds none of
+/// these as a weld: it keeps the two balls whole, meeting at one touch vertex, as one body (the
+/// topology the hold returns as two solids).
 #[test]
 fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
     let doc = doc(1e-5);
@@ -822,9 +823,6 @@ fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
                     // outside the circle: held at every azimuth, as the pin holds two balls
                     // (PF4218).
                     let outside = p == 1.001 && (rr == 20.0 || (rr == R && o == 5e-6));
-                    // Along the seam's meridian, within the reach of its plane: held.
-                    let along = (psi == 0.5 * PI || psi == 1.5 * PI)
-                        && (p == 1.0 || (p == 1.001 && rr == 0.5));
                     let th = p * r / rr;
                     let dir = Vec3::new(th.sin() * psi.cos(), th.sin() * psi.sin(), th.cos());
                     let a = framed_ball(Point3::new(0.0, 0.0, 0.0), rr, z, x, doc);
@@ -838,7 +836,7 @@ fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
                         let inside = p == 0.999
                             && rr != 0.5
                             && !(rr == R && (psi == 0.5 * PI || psi == 1.5 * PI));
-                        let held = inside || crossed || past || along || outside;
+                        let held = inside || crossed || past || outside;
                         // Across the seam, the cut's vertex merged with the pole's: the
                         // circle's piece between them is gone into the point (PF3421).
                         let collapsed = p == 1.001 && (psi == 0.0 || psi == PI) && o == 1e-6;
@@ -1777,14 +1775,21 @@ fn a_weld_with_a_pole_just_outside_its_circle_is_held_at_the_touch() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// PF3997 review 2: the circle through the first ball's pole (`p` 1) a quarter turn from its
-/// seam and nearly so (azimuth `pi/2` and `3pi/2`, give or take up to 1e-3), so it runs along
-/// the seam's meridian within the reach of its plane. Which side of the seam it lies on is
-/// rounding's: the band was refused in one operand order and built in the other (and a
-/// retry hid it). Held from the geometry (`weld`'s `passes_pole`, its seam touch), the same in both
-/// orders. Radii 0.5, 5 and 20, overlaps 1e-7 and 5e-6.
+/// PF3997 review 2, PF4471: the circle through the first ball's pole (`p` 1) a quarter turn from
+/// its seam and nearly so (azimuth `pi/2` and `3pi/2`, give or take up to 1e-3), so it runs along
+/// the seam's meridian within the reach of its plane, the second ball's poles far off. Which side
+/// of the seam it lies on is rounding's. The band was refused in one operand order and built in the
+/// other: the touch's point and the pole's mark, both at the first ball's pole, each made a copy of
+/// its vertex when that ball was the second operand, and the circle's section ran between the two
+/// copies, closing no loop. Held at the touch in both orders until PF4471; now one vertex, welded
+/// into one clean solid of exact volume in both orders. The pin (22ba5d37ce) keeps a point touch
+/// there (one body, the two balls whole meeting at a vertex), the topology `Held` returns as two
+/// solids: the weld goes past it. At R 20, 1e-3 off the quarter turn, the circle crosses the seam a
+/// second time 2.7e-5 from the pole, past the pole zone, its piece between running within the reach
+/// of the seam: that sliver is held at the touch (`grazes_seam`), in both orders. Radii 0.5, 5 and
+/// 20, overlaps 1e-7 and 5e-6.
 #[test]
-fn a_weld_along_a_seams_meridian_through_a_pole_is_held_in_both_orders() {
+fn a_weld_along_a_seams_meridian_through_a_pole_is_the_same_in_both_orders() {
     let doc = doc(1e-5);
     let z = Vec3::new(0.0, 0.0, 1.0);
     let x = Vec3::new(1.0, 0.0, 0.0);
@@ -1813,7 +1818,12 @@ fn a_weld_along_a_seams_meridian_through_a_pole_is_held_in_both_orders() {
                         weld_or_held(u, v, want, doc, &mut wrong, &at)
                     })
                     .collect();
-                if got != [Union::Held, Union::Held] {
+                let one = if rr == 20.0 && psi == 0.5 * PI - 1e-3 {
+                    Union::Held
+                } else {
+                    Union::Welded { collapsed: false }
+                };
+                if got != [one, one] {
                     wrong.push(format!("R {rr} o {o} psi {psi:.5}: {got:?}"));
                 }
             }

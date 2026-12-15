@@ -843,8 +843,14 @@ pub(crate) fn weld(
     let two_balls = matches!((sa, sb), (Surface::Sphere(_), Surface::Sphere(_)));
     if beside.is_none()
         && [(ops.a, fa), (ops.b, fb)].into_iter().any(|(body, f)| {
-            (grazes_seam(body, f, &circle, (2.0 * gap, None))
-                && !cut_at_pole(body, f, &circle, (res, 2.0 * gap, pole_zone)))
+            (grazes_seam(body, f, &circle, 2.0 * gap)
+                && !cut_at_pole(
+                    body,
+                    f,
+                    &circle,
+                    (res, 2.0 * gap, pole_zone),
+                    radius_rounding,
+                ))
                 || passes_pole(
                     body,
                     f,
@@ -985,14 +991,11 @@ fn edge_beside<'b>(
 /// (or opposite). Only where that farthest point lies on the seam's side of the axis (the
 /// seam is a meridian, a half of the plane's trace).
 ///
-/// With `touch` (`Some(rounding)`), a circle that comes within `reach` of the plane without
-/// crossing it (`|d| - h <= reach`) grazes it too, and a farthest point on the axis to
-/// `rounding` counts as on the seam's side: a circle passing a pole along the seam's meridian
-/// (tangent to its plane there, or nearly) runs within the reach of the seam for a stretch
-/// `sqrt(2 r reach)` long either way, and which side of the plane it lies on, and so which
-/// of the pieces at the pole the band holds, is decided by rounding (PF3997 review 2: the
-/// lens family at azimuth `pi / 2` built in one operand order and was refused in the other).
-/// [`passes_pole`] asks it so of a circle the hold before PF3997 held.
+/// A circle passing a pole along the seam's meridian (tangent to its plane there, or nearly,
+/// without crossing it past the pole zone) is not held by this alone: which side of the
+/// plane it lies on is rounding's, and the weld builds the same one solid on either (PF4471;
+/// PF3997 review 2's refusal in one operand order was the imprint's, two copies of the pole's
+/// vertex, not the side).
 ///
 /// A face of any other kind, or a ball's face with no seam: false. `body` is the face's
 /// operand.
@@ -1000,7 +1003,7 @@ fn grazes_seam(
     body: &scx_brep::Brep,
     face: Face<'_>,
     circle: &scx_curve::Circle,
-    (reach, touch): (f64, Option<f64>),
+    reach: f64,
 ) -> bool {
     use scx_num::fmath;
     let Surface::Sphere(sphere) = face.surface() else {
@@ -1021,15 +1024,12 @@ fn grazes_seam(
         let (a, b, d) = (n.dot(u), n.dot(v), n.dot(c - o));
         let h = fmath::hypot(a, b);
         let crosses = d.abs() < h && h - d.abs() <= reach;
-        let touches = touch.is_some() && (d.abs() - h).abs() <= reach;
-        if !h.is_finite() || !(crosses || touches) {
+        if !h.is_finite() || !crosses {
             return false;
         }
-        // The farthest point past the plane (nearest it, where it does not cross), on the
-        // side away from `c`.
+        // The farthest point past the plane, on the side away from `c`.
         let t = fmath::atan2(b, a) + if d > 0.0 { core::f64::consts::PI } else { 0.0 };
-        let side = (circle.point(t) - o).dot(radial) / radial.length();
-        side > -touch.unwrap_or(0.0) && (side > 0.0 || touch.is_some())
+        (circle.point(t) - o).dot(radial) > 0.0
     })
 }
 
@@ -1065,17 +1065,15 @@ fn grazes_seam(
 ///     vertex, widening the use's bound by its spans' box, past the stretch the check holds
 ///     (PF3997 review 2: a dog-leg read at R 0.5 in the frames moved far from the origin,
 ///     the end 4.8e-6 to 4.97e-6 off the axis read past the tolerance by the frame's
-///     rounding); or
-///   - the circle grazes or touches the face's seam's plane within `reach` with its point
-///     nearest the plane on the seam's side or on the axis ([`grazes_seam`] with `touch`):
-///     passing the pole along the seam's meridian, the side it lies on is rounding's.
+///     rounding).
 ///
-///   Neither holds a pole inside the circle (past `rounding` inside the rim's foot) that the
-///   circle reaches along the seam (PF4085): `faceface` cuts the circle at the pole's vertex
-///   and the seam's lying stretch bounds the band. A pole on the rim's foot or outside it
-///   (the circle through the pole, `p` 1) stays held: a quarter turn from the seam, give or
-///   take 1e-4, the band built in one operand order and was refused in the other (the side
-///   the circle passes the seam on is rounding's), as PF3997 review 2 found.
+///   This does not hold a pole inside the circle (past `rounding` inside the rim's foot) that
+///   the circle reaches along the seam (PF4085): `faceface` cuts the circle at the pole's
+///   vertex and the seam's lying stretch bounds the band. Nor does a circle through the pole
+///   along the seam's meridian hold by itself (PF4471: `p` 1 a quarter turn from the seam,
+///   which side of the seam's plane it passes on being rounding's): the weld builds the same
+///   one solid either way, in both operand orders (the pin keeps a point touch there, the
+///   topology the hold returns).
 ///
 ///   The circle stands the weld's gap off the ball, so a pole held by neither stands within
 ///   `hypot(gap, approx)` of it (`res / sqrt 2` at the gap `res / 2`), the reach the review
@@ -1144,29 +1142,11 @@ fn passes_pole(
     if near.is_empty() {
         return false;
     }
-    let span = scx_num::extent1d::Extent1d::new(0.0, core::f64::consts::TAU);
-    let crossings: Vec<Point3> = span.map_or_else(Vec::new, |span| {
-        seam_mids(body, face)
-            .into_iter()
-            .filter_map(|mid| {
-                let (o, a) = (sphere.frame().origin(), sphere.frame().z().as_vec());
-                let q = mid - o;
-                let radial = q - a * q.dot(a);
-                let ts = seam_crossings(circle, span, sphere, mid)?;
-                Some(
-                    ts.into_iter()
-                        .map(|t| circle.point(t))
-                        .filter(|p| (*p - o).dot(radial) > 0.0)
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .flatten()
-            .collect()
-    });
+    let crossings = seam_side_crossings(body, face, sphere, circle);
     // As before PF3997: the pole within the coincidence of the circle, inside it, or the
     // seam crossed anywhere.
     let before = near.iter().any(|n| n.d <= coincident || n.rho <= r)
-        || grazes_seam(body, face, circle, (f64::INFINITY, None));
+        || grazes_seam(body, face, circle, f64::INFINITY);
     // PF4085: a pole inside the circle that the circle reaches along the face's seam is one
     // `faceface` cuts the circle at (its `pole_mark_within`): the band passes it as it passes
     // a pole within the cut's reach, and stage 4 reads the piece from the seam crossing to the
@@ -1184,9 +1164,7 @@ fn passes_pole(
                 && crossings.iter().any(|x| x.distance(n.pole) <= zone)
                 && !along(n))
     }) || (before
-        && (near.iter().any(|n| n.off + rounding > approx && !along(n))
-            || (grazes_seam(body, face, circle, (reach, Some(rounding)))
-                && !near.iter().any(along))))
+        && near.iter().any(|n| n.off + rounding > approx && !along(n)))
         // PF4218: two balls, a pole outside the circle, past its coincidence, whose foot (the
         // cut) stands past the fit's tolerance from the axis. Held at the touch, as the pin
         // holds every such pair (two solids meeting at the point).
@@ -1196,23 +1174,33 @@ fn passes_pole(
             }))
 }
 
-/// Whether `faceface` cuts the weld's `circle` at a pole of `face` (a ball's): the pole
-/// within the resolution's zone over `sqrt 2` of it (PF3997), or reached along the face's
-/// seam within `pole_zone` ([`reaches_pole_along_seam`], PF4085). Such a circle's crossing
-/// of the seam beside the pole is the pole's mark, not a sliver: [`grazes_seam`]'s touch is
-/// not held for it.
+/// Whether `faceface` cuts the weld's `circle` at a pole of `face` (a ball's) and takes each
+/// crossing of the seam as the pole's mark: the pole within the resolution's zone over
+/// `sqrt 2` of it (PF3997) with every crossing within `pole_zone` of the circle's point
+/// nearest the pole (where `weld_seams` drops a crossing as the pole's), or the pole inside
+/// the circle (past `rounding` inside the rim's foot, as [`passes_pole`] reads it) and
+/// reached along the face's seam within `pole_zone` ([`reaches_pole_along_seam`], PF4085).
+/// Such a circle's crossing of the seam beside the pole is not a sliver, and [`grazes_seam`]
+/// is not held for it. A crossing past `pole_zone` from a pole on the circle (PF4471: the
+/// circle through the pole a quarter turn from the seam, give or take 1e-3, at R 20) is a
+/// cut of its own, and the circle's piece from the pole to it runs within the reach of the
+/// seam: the sliver [`grazes_seam`] holds (the band's loops did not close, `Defect(Loops)`).
 fn cut_at_pole(
     body: &scx_brep::Brep,
     face: Face<'_>,
     circle: &scx_curve::Circle,
     (res, reach, pole_zone): (f64, f64, f64),
+    rounding: f64,
 ) -> bool {
-    if !matches!(face.surface(), Surface::Sphere(_)) {
+    let Surface::Sphere(sphere) = face.surface() else {
         return false;
-    }
+    };
     let f = circle.frame();
     let (c, z) = (f.origin(), f.z().as_vec());
     let r = circle.radius().mm();
+    let o = sphere.frame().origin();
+    let k = (c - o).dot(z);
+    let crossings = seam_side_crossings(body, face, sphere, circle);
     face.loops()
         .flat_map(|l| l.uses().map(|u| u.record().edge))
         .filter_map(|e| body.edge(e))
@@ -1221,12 +1209,52 @@ fn cut_at_pole(
         .any(|v| {
             let q = v.point() - c;
             let h = q.dot(z);
-            let rho = (q - z * h).length();
+            let flat = q - z * h;
+            let rho = flat.length();
             let d = scx_num::fmath::hypot(h, rho - r);
-            d <= core::f64::consts::FRAC_1_SQRT_2 * res
+            // The circle's point nearest the pole, where `weld_seams` marks it; none where
+            // the pole is on the circle's axis.
+            let mark = (rho > 0.0).then(|| c + flat * (r / rho));
+            // PF4471: a crossing is the pole's mark only within `pole_zone` of it.
+            let marked = mark.is_some_and(|m| crossings.iter().all(|x| x.distance(m) <= pole_zone));
+            // How far the pole lies inside the rim's foot on its sphere ([`passes_pole`]'s
+            // `inside`).
+            let inside = r * (v.point() - o).length() / scx_num::fmath::hypot(k, r) - rho;
+            (d <= core::f64::consts::FRAC_1_SQRT_2 * res && marked)
                 || (d <= pole_zone
+                    && inside > rounding
                     && reaches_pole_along_seam(body, face, circle, v.point(), (reach, pole_zone)))
         })
+}
+
+/// The points where the weld's `circle` crosses a seam's half-plane of `face` (a ball's), on
+/// the seam's side of the axis ([`seam_crossings`] over the whole turn), as
+/// [`passes_pole`] reads them.
+fn seam_side_crossings(
+    body: &scx_brep::Brep,
+    face: Face<'_>,
+    sphere: &scx_surface::Sphere,
+    circle: &scx_curve::Circle,
+) -> Vec<Point3> {
+    let Some(span) = scx_num::extent1d::Extent1d::new(0.0, core::f64::consts::TAU) else {
+        return Vec::new();
+    };
+    let (o, a) = (sphere.frame().origin(), sphere.frame().z().as_vec());
+    seam_mids(body, face)
+        .into_iter()
+        .filter_map(|mid| {
+            let q = mid - o;
+            let radial = q - a * q.dot(a);
+            let ts = seam_crossings(circle, span, sphere, mid)?;
+            Some(
+                ts.into_iter()
+                    .map(|t| circle.point(t))
+                    .filter(|p| (*p - o).dot(radial) > 0.0)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .collect()
 }
 
 /// A pole of the face within the zone of the weld's circle ([`passes_pole`]).
