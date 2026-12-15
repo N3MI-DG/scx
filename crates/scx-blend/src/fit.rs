@@ -505,8 +505,10 @@ pub(crate) fn largest_size_on_its_faces(
                 continue;
             }
             seen.push(e.id());
-            // the face's own seam: no boundary (PF2896)
-            if e.fins().all(|fin| fin.face == face) {
+            // the face's own seam: no boundary (PF2896). A sheet's free edge (one fin) is a
+            // boundary: the pin sizes every edge of the face (`largest_size_on_its_faces`),
+            // so a rail off an L sheet's free edge names the fit there (row PF4427)
+            if e.fins().len() == 2 && e.fins().all(|fin| fin.face == face) {
                 continue;
             }
             // a side edge at an end of the rail, or one continuing it across a seam's

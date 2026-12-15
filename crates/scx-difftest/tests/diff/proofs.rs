@@ -19,6 +19,34 @@ use scx_num::budget::Stop;
 /// The variable that picks the proofs.
 pub const VAR: &str = "SCX_DIFFTEST_PROOFS";
 
+/// The variable that turns on the op-only mode of the cost tooling (`coord/pin-cost.sh`), and
+/// picks the proofs it runs under: `sample` (SolidCraft's default), `prove` or `defer`. Set,
+/// a corpus driver's `scx_run` returns right after the operation and the volume (the booleans'
+/// area too), as the pin's recorder does: no `boundaries::look_from`, no contract or forward
+/// check. The run is a cost measurement, not a test: its judging against the count file may
+/// fail and is not read. It wins over [`VAR`] for the operations' proofs.
+pub const OP_ONLY: &str = "SCX_DIFFTEST_OPONLY";
+
+/// The proofs of the op-only mode ([`OP_ONLY`]), or `None` where the mode is off.
+///
+/// # Panics
+///
+/// For a value other than `prove`, `defer` or `sample`.
+#[must_use]
+pub fn op_only() -> Option<Proofs> {
+    let v = std::env::var_os(OP_ONLY)?;
+    let v = v.to_str();
+    assert!(
+        matches!(v, Some("prove" | "defer" | "sample")),
+        "{OP_ONLY} must be `prove`, `defer` or `sample`, not {v:?}"
+    );
+    Some(match v {
+        Some("prove") => Proofs::Prove,
+        Some("defer") => Proofs::Defer,
+        _ => Proofs::Sample,
+    })
+}
+
 /// The proofs the drivers' operations run under ([`VAR`]).
 ///
 /// # Panics
@@ -27,6 +55,9 @@ pub const VAR: &str = "SCX_DIFFTEST_PROOFS";
 /// Prove.
 #[must_use]
 pub fn proofs() -> Proofs {
+    if let Some(p) = op_only() {
+        return p;
+    }
     let v = std::env::var_os(VAR);
     let v = v.as_ref().map(|v| v.to_str());
     assert!(

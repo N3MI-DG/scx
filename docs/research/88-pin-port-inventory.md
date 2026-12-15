@@ -125506,6 +125506,54 @@ at a corner are each `NotCertified` at their first patch. The cylinder short of 
 - solidcore bugs: none. pin-shape: none.
 - Ledger: `certify_regular_on` note.
 
+## PF3529 as built (12-06, trace-defect-1): an opened mouth's lines cut at a hole's rim
+
+**Cause.** Two pins of radius 0.07 touch along a line and a bar crosses both. The pins' crevice is
+opened (PF2995): a mouth of two lines on one wall, standing the zone off the other. Stage 2 cut
+each line only at its ends (the pins' end rims). The bar's section arcs on the wall make a hole
+along the crevice, and they cross both lines at z 0.05 and 0.1. No merged point lay there, so
+the lines ran across the hole uncut and their pieces crossed its rim with no vertex. With both
+seams away from the touch line, the trace still nested the hole and the union built, by luck
+(vol 0.009301591010). With a pin's seam on the touch line, the hole's rim met the seam's
+vertices, joined the wall's outer cycle, and became a clockwise cycle that no piece held:
+`Defect(Trace)` in every order (`p1s, bar, p2s`, `p1, bar, p2s`, `p1s, bar, p2`,
+`(p1s u p2s) u bar`), and in `(p1 u p2) u bar` too.
+
+**Fix.** `faceface::mouth_line_ends`, called from `mouth_ends` for an opened pair's line. It
+gives a line the cut that PF2787 gives a mouth's circle. Each rim edge of either face is crossed
+with the plane through the line and the face's normal there (closed form for analytic edges). A
+crossing is kept where it lies within the reach plus the line's stand-off of the line, inside its
+span, and is not already held by a cut (the line's ends). It becomes a merged point on the edge
+and on the other face, as `mouth_ends` makes one on a circle. The pieces of the line inside the
+hole are then left out by the classification, as any section piece outside a face is.
+
+**Pin.** The pin has no mouth. It builds all ten variants through its own coincidence route,
+valid, vol 0.009301589337 (one solid, 28-30 faces). There is no pin function to port: this is
+scx's own mouth mechanism (PF2995/PF2787) given the cut its circles already have (coordinator,
+12-15). scx builds one solid, Full clean, the crevice recorded closed, vol 0.009301590731 in every
+order and frame, within the pin's volume plus the recorded bound.
+
+**Costs** (instructions:u, op only, release without debug assertions, best of 3 on one core;
+`(p1x u bar) u p2`, the last union alone):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| seam on the touch line (`(p1s u bar) u p2`) | 53.15 M (refused, Trace) | 122.37 M (built) | 277.26 M (built) |
+| seams away (`(p1 u bar) u p2`) | 67.67 M (built, line uncut) | 112.86 M (built) | 344.05 M (built) |
+
+The plain case costs 1.67x main. That is the work of cutting the lines (two more points per line,
+more pieces imprinted and traced, the edges split), still 0.33x the pin. Not reduced.
+
+**Tests.** scx-boolean `crevice_frames::a_bar_across_two_touching_pins_closes_the_crevice_with_a_seam_on_the_touch_line`:
+all ten variants in the axis frame and turned near and far, each one solid, Full clean, every
+removal closed, volume within the pin's plus the bound. It fails on main (`Defect(Trace)`). No pin
+test to port: the pin PR history has no test for this geometry. No test removed.
+
+- retries: none. slow-downs: one curve-plane intersection per rim edge of both faces, per line
+  of an opened mouth (`// perf:` at `mouth_line_ends`); the plain case 1.67x main (above).
+- sampled: none (closed-form crossings; the point's gap is measured).
+- solidcore bugs: none. pin-shape: none. forgone: none.
+- Ledger: no pin key (scx-only mouth mechanism).
 
 ## PF4450 as built (12-15, area-tess-crease-1-1)
 
@@ -125659,3 +125707,19 @@ Tilted neighbours that regressed under a first design (tack- plane43, shear plan
 
 - retries: none. slow-downs: one pass per branch-bound run where no chord is short; O(n) per
   merge otherwise. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4427 slice 1 as built (12-06, area-refuse-kind-1): a sheet's free edge bounds the rail's fit
+
+SolidCraft cases (sc-calls PF4401 group B, 18 cases on two L-sheet bodies: two planar faces 10 wide meeting at one straight edge, every other edge free) chamfered or rounded along the shared edge past the sheets' width. The pin refuses each `TooLarge` 9.99 `RailLeavesFace` (`refuse_rollover_past_its_fit`, confirmed by a break on `record_no_room`; the fit is `fit_size::largest_size_on_its_faces`, the width 10 less the fit margin). scx main refused `Unrolled { Off, Corner }` (unsupported): insert.rs already maps a `Corner` at an open vertex through `faces_fit`, but `fit::largest_size_on_its_faces` skipped every edge whose fins all lie on the face, which PF2896 meant for the face's own seam and which also caught a sheet's free edge (one fin). The pin sizes every edge of the face; the skip now needs two fins, so the free edge bounds the rail and the 18 refuse `TooLarge` naming the pin's size.
+
+- Mapping: `solidcore::blend::fillet_executive::session::fit_size::largest_size_on_its_faces -> scx_blend::fit::largest_size_on_its_faces` (partial, as before; the free-edge boundary now as the pin).
+- Tests: `sheet_l_fit` (chamfers 10.2, 21.9, 500 and a round 500 name 9.99; a chamfer 5 builds). No pin test covers a sheet's free edge in this search (test-gaps line added).
+- Cost (instructions:u, core 2, dev profile with debug assertions, op = (11 reps - 1 rep) / 10 of `sc_calls`): 334eb7 main 1.54M -> 10.48M, 043ac1 0.97M -> 9.66M, d7b285 0.98M -> 10.17M: the refusal now runs the fit search that names the size (each face's free far edge). The pin's op on the same cases (release, one call per process, full minus load only): 46.2M, 144.9M, 145.7M.
+- retries: none. slow-downs: the 18 refused cases cost 6.8-10.4x main (above), still 4.4-15x under the pin; a two-distance conic chamfer on a sheet (`two_distance::room_on_asked_faces`) now also sizes the faces' free edges, one fit search each (about 1.1M an edge, the module's own perf note); not measured on a corpus case.
+- sampled: none new (the fit search is sampled as before, `FIT_BASIS`). solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4352 + PF4395 + PF4424 as built (12-15, area-mitre-exact-1): a nearly tangent mitre traced between two points
+
+- **Pin route.** `srf_srf_intersection` (tol 4e-5) first takes a turn mitre's rib with `two_pnts_intersection` (`fillet_geom/p1.rs`, over `PointBasedSurfaceIntersect` and `trace_curve_with`): a march from the side point toward the shared rails' crossing, accepted where its ends lie within `100 tol` of the given points. Its tangency threshold is its rounding (`EFF_ZERO_RAD`), so chamfer nets meeting 6e-5 to 7e-4 rad apart at the side point (`creased_island` at folds 1e-3 and 8e-5, the loft's bottom loop at chamfer 0.01 to 0.03) are traced, where scx's march declines a tangent end (its thousandth of a radian) and the intersector refuses (sampled split depth, `on_both_lines`).
+- **Port (ME1).** `scx_ssi::two_point`: `trace` over a `Pair` of parameters (the pin's `TraceCurve` steps from `100 tol`, x1.5 / x1/1.5, refinement in the plane across the previous tangent, the span test of a 30 degree turn and five Hermite samples within `tol`, the flush merge), and `between` for two surfaces, ending where the trace reaches a parameter line. `mixed::round::trace_pin` runs on it (`RoundWall`), so scx has one tracer. Decision site `MitreTwoPointTrace` (Owed 238) forks in `turn::traced_or_marched` on the intersector's `Trace` refusal: Sample traces from the side point, headed for the rails' crossing, to A's shared row (where `traced_mitre` cuts the branch), the end within reach of both shared rails; Prove and Defer march as before. The intersector stays first (ruling 12-05, `ScxRetry`, RD48).
+- **End point against the pin.** At fold 1e-3 the trace ends 1e-12 from the pin's end (19.7238748357, ±1.0155104456, ±4.29999925). At fold 8e-5 it ends 4.7e-4 from it (scx (19.723855, ±1.015887, ±4.2999957), pin (19.723879, ±1.015422, ±4.3)), the side points already 2.2e-6 apart: inside the build's claims (volume 3.7e-6 off), not the pin's point.
+- **Volumes (Sample).** `creased_island` fold 1e-3 adds 1.0803135251 (pin 1.0803144523), fold 8e-5 1.0803107279 (pin 1.0803144560), within the claims. Prove refuses both (`Mitre` at vertices 2 and 3).
+- **PF4424.** The loft's bottom-loop chamfers 0.01 to 0.03 build sound under Sample by the same site (removed volume 98% of the closed form); Prove refuses 0.01 (`Mitre Untraced`, waiting on 238's certificate). From 0.05 they build within the band under both modes with no Full findings, but the Full check's faces-crossing search (`scx-check` `cross.rs`, CF3/CF4) stalls on the concave corners' face pairs (`SsiRefused { Stalled, step 2.4e-6 }`): row `PF4467` (X), since the pin's check (`CheckLevel::All`) has no face-pair crossing test. `loft_bottom_loop_bevel`'s chamfer test runs un-ignored under Sample, those sizes allowing undecided pairs.
