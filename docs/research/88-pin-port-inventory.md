@@ -122093,3 +122093,24 @@ Check lines:
 - slow-downs: none. Prove and Defer counts are unchanged; a proved section carries no pcurves through the join.
 - pin-shape: none.
 - solidcore bugs: none.
+
+## PF4301 as built (12-15, area-small-round-perf-1): the exit search read by samples under Sample
+
+Row PF4301 (tier S, an everyday-op slow-down): the 31466 rounds traced from where a torus and a cone touch cost up to 2.3x the pin at small radii. The profile of the r 0.1 round put 87% of the op in the march's certified exit search (`Tracer::exit_tracked` -> `first_exit`). Each rail runs about `r` from its own spine edge, so the span's axis-aligned uv cell meets that edge's pcurve. The cell is never proved inside, and the search halves every span to `CELL_DEPTH`, paying a Krawczyk box (`Blend::rail_cells`) and a boundary walk at each node: 1838 searches on edge 7 at r 0.1 against 38 at r 1. The march itself took no more steps (310 at r 0.1, 348 at r 1).
+
+The pin traces on the extended supports and classifies the rails against the face boundaries after the trace (`SurfaceSurfaceSession::classify_rail`, `curve_on_classify_cached`). That route does not drop into scx's march. Under the 12-15 rule (Sample mode is for speed), the fix is scx's own sampled arm: the decision site `ExitSamples` (Owed 225, class decision). It is forked once per traced run, next to `SampledTrace`, and taken under `Proofs::Sample` only. In that arm `Tracer::sampled_exit` reads the rail's feet at the span's quarters, on the Hermite interpolant, and at its end station, each by the point-in-face test. It solves a station only where a quarter reads off the face, and keeps the certified search's held-foot rule and bracket. The run carries the mark (`Run::exits`), and the faces built from it record `Basis::Decided { ExitSamples }`. Prove and Defer are unchanged. SolidCraft runs Sample by default (Certify geometry off), so this is its path. The certified search's cost is row PF4319 (tier L): mean-value cells from one `rail_sweep` a span, estimated at -40% of the exit cost.
+
+Costs (instructions:u, op-only = op run less load run, best of 3, one pinned core, release; main 7de3d47b02 with PF3893 93aac74bf2, pin 22ba5d37ce on the same bodies; the branch Sample and Prove counts again on main 4426d91334 without PF3893 within 0.1%):
+
+| case | main Sample | branch Sample | main Prove | branch Prove | pin |
+|---|---|---|---|---|---|
+| r 0.1 | 10611M | 2350M | 10629M | 10629M | 4566M |
+| r 0.25 | 7258M | 2270M | 7275M | - | 5073M |
+| r 0.5 | 5373M | 2138M | 5390M | - | 4746M |
+| r 1 | 4124M | 2052M | 4143M | 4143M | 4874M |
+| r 2 | 4225M | 2929M | 4251M | - | 4787M |
+| r 3 | 4101M | 2718M | 4116M | - | 5323M |
+
+All six build 12 faces in both modes. Census: `scx-difftest` `t_fillets::small_rounds_exits_read_by_samples_build_the_proved_body` builds each radius under Prove and Sample. It asserts the Sample body builds, has the Prove body's faces and volume (1e-6), and has its exits marked decided, and that nothing is marked under Prove. Twin: `scx-blend` `trace::tests::sampled_exits_meet_the_certified_ones` (the PF2434 slot: held dips and exits found alike, no more budget than the certified search).
+
+retries: none (a route chosen up front by the fork). slow-downs: none (Prove unchanged; Sample faster on all six). sampled: Owed 225 ExitSamples (Decided), proof owed: the certified per-span exit `first_exit`, pin method `classify_rail`. pin-shape: none. solidcore bugs: none.
