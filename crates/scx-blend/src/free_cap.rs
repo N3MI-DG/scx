@@ -90,11 +90,12 @@ pub(crate) fn free_cap(
     let Some(c) = plan.corner(v) else {
         return Ok(None);
     };
-    if c.kind() != CornerKind::End(EndKind::OnEndFace)
-        || c.others().len() <= 2
-        || c.blended() != [e]
-    {
+    if c.kind() != CornerKind::End(EndKind::OnEndFace) || c.blended() != [e] {
         return Ok(None);
+    }
+    // a plain end whose section crosses a step's wall above a short side edge (row PF4356)
+    if c.others().len() <= 2 {
+        return Ok(on_step(body, plan, v, e, c.others()));
     }
     let supports: Vec<FaceId> = body
         .edge(e)
@@ -132,6 +133,89 @@ pub(crate) fn free_cap(
         return Ok(None);
     }
     Ok(corner::cap(body, plan, v, e).filter(|cap| proved(body, e, cap)))
+}
+
+/// The free cap of a plain end, at a vertex of three edges, whose section crosses a step's
+/// wall (row `PF4356`): the end face `F` between the two side edges is a plane, one side edge
+/// is a short line ending below the rail's foot on its support, at a vertex where a line edge
+/// of the support runs on along it through the foot, between the support and a face `G`
+/// coplanar with `F` (the end face beyond the step), and the round's section on `F`'s plane
+/// crosses `F`'s wall at that vertex ([`step`]). The cap is on that plane, built into `G`, the
+/// step face `F` cut back by the section beneath the wall, as at a crowded end's step ([`step`],
+/// row `PF3985`); `None` for any other end.
+///
+/// That is the pin's step split (`split_smooth_end_at_step_face`, with `find_step_wall_crossing`
+/// finding the wall) carried to a wall at the short side edge's far vertex: the pin finds the
+/// wall at the vertex only, and builds this end by its crease trim instead (`trim_at_creases`,
+/// row `PF4376`), the same body.
+fn on_step(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, others: &[EdgeId]) -> Option<Cap> {
+    let tol = body.resolution().approx().mm();
+    let faces_of = |y: EdgeId| -> Option<[FaceId; 2]> {
+        let f: Vec<FaceId> = body.edge(y)?.fins().map(|f| f.face).collect();
+        f.try_into().ok()
+    };
+    let &[a, b] = others else {
+        return None;
+    };
+    let supports = faces_of(e)?;
+    let [fa, fb] = [faces_of(a)?, faces_of(b)?];
+    let end = fa
+        .into_iter()
+        .find(|f| fb.contains(f) && !supports.contains(f))?;
+    let Surface::Plane(p) = body.face(end)?.surface() else {
+        return None;
+    };
+    let n = Vec3::from(p.frame().z());
+    let origin = p.frame().origin();
+    // topology first: a side edge that is a line whose far vertex has a line edge on along it,
+    // of a face coplanar with the end face
+    let coplanar = |g: FaceId| {
+        g != end
+            && corner::flush_with(body, g, n)
+            && body.face(g).is_some_and(|f| match f.surface() {
+                Surface::Plane(q) => (q.frame().origin() - origin).dot(n).abs() <= tol,
+                _ => false,
+            })
+    };
+    let runs_on = |y: EdgeId| {
+        body.edge(y).is_some_and(|g| {
+            let far = if g.start().id() == v {
+                g.end()
+            } else {
+                g.start()
+            };
+            is_line(g, tol)
+                && far
+                    .edges()
+                    .any(|h| h.id() != y && is_line(h, tol) && h.fins().any(|f| coplanar(f.face)))
+        })
+    };
+    if !others.iter().any(|&y| runs_on(y)) {
+        return None;
+    }
+    let along = -leaving(body, e, v)?;
+    let out = if n.dot(along) < 0.0 { -n } else { n };
+    let mut cap = corner::cap_by(
+        body,
+        plan,
+        v,
+        e,
+        corner::Next::Chained,
+        corner::CapOn::End(EndPlane { face: end, out }),
+    )?;
+    let mut chained = cap.spokes.iter().filter_map(|s| match s.kind {
+        SpokeKind::Chain { on, .. } => Some((s.face, on)),
+        _ => None,
+    });
+    let (Some((face, on)), None) = (chained.next(), chained.next()) else {
+        return None;
+    };
+    let into = body.edge(on)?.fins().map(|f| f.face).find(|&f| f != face)?;
+    if !coplanar(into) || !cap.spokes.iter().any(|s| s.kind == SpokeKind::Split) {
+        return None;
+    }
+    cap.on = Some(into);
+    proved(body, e, &cap).then_some(cap)
 }
 
 /// Whether the round of `e` ends at `v` on one end face's plane ([`end_plane`]): the free cap's
@@ -519,15 +603,23 @@ fn squarer(body: &Brep, edges: &[EdgeId], [a, b]: [f64; 2]) -> Option<bool> {
 /// the wall's other face, a cylinder about the arc's axis, meets the cap's plane in the arc
 /// only.
 fn proved(body: &Brep, e: EdgeId, cap: &Cap) -> bool {
+    let chained = cap
+        .spokes
+        .iter()
+        .any(|s| matches!(s.kind, SpokeKind::Chain { .. }));
     triangle(body, e, cap).is_some_and(|tri| match step(body, cap, &tri) {
-        Some((host, [a, b], arc)) => {
+        Some((host, parts, arc)) => {
+            let Some((cliff, under)) = parts.split_first() else {
+                return false;
+            };
             Extent3d::hull([tri.o, tri.feet[0], tri.feet[1]]).is_some_and(|bx| {
                 body.faces_meeting(bx).all(|f| {
                     let id = f.id();
                     match arc {
                         Some(w) if id == host => {
                             let skip = |g: scx_brep::Edge<'_>| w.holds(g, tri.tol);
-                            tri.edges_off_but(f, bx, &skip) && b.covered_by_but(f, bx, &skip)
+                            tri.edges_off_but(f, bx, &skip)
+                                && under.iter().all(|b| b.covered_by_but(f, bx, &skip))
                         }
                         Some(w) if id == w.face => {
                             tri.edges_off_but(f, bx, &|g: scx_brep::Edge<'_>| w.holds(g, tri.tol))
@@ -536,20 +628,22 @@ fn proved(body: &Brep, e: EdgeId, cap: &Cap) -> bool {
                         // beyond the vertex): that edge is off both parts
                         Some(w) => {
                             let skip = |g: scx_brep::Edge<'_>| w.holds(g, tri.tol);
-                            [&a, &b].into_iter().all(|t| {
+                            parts.iter().all(|t| {
                                 clear_one(f, t, true, bx) || t.clear_of_face_but(f, bx, &skip)
                             })
                         }
                         None => {
-                            clear_one(f, &a, true, bx)
-                                && ((id == host && b.covered_by(f, bx))
-                                    || clear_one(f, &b, true, bx))
+                            clear_one(f, cliff, true, bx)
+                                && under.iter().all(|b| {
+                                    (id == host && b.covered_by(f, bx)) || clear_one(f, b, true, bx)
+                                })
                         }
                     }
                 })
             })
         }
-        None => clear(body, &tri, cap.on.is_some()),
+        // a chained spoke's cap is built only across a step's wall (row PF4356)
+        None => !chained && clear(body, &tri, cap.on.is_some()),
     })
 }
 
@@ -557,9 +651,14 @@ fn proved(body: &Brep, e: EdgeId, cap: &Cap) -> bool {
 /// is a step face, a plane face flush with the cap, whose other edge at the vertex (its wall)
 /// is a line in the cap's plane across the open triangle `tri` and on past the side between
 /// the feet (row `PF3985`), or an arc so placed ([`arc_wall`], row `PF4315`): the step face,
-/// the triangle's two parts either side of the wall (the part on the other spoke's side
-/// first, cut at the wall's crossing of the side between the feet), and the wall where it is
-/// an arc. `None` for any other cap.
+/// the triangle's parts either side of the wall (the part on the other spoke's side first,
+/// cut at the wall's crossing of the side between the feet, then the step's), and the wall
+/// where it is an arc. `None` for any other cap.
+///
+/// Where the other spoke is chained ([`SpokeKind::Chain`], row `PF4356`, [`on_step`]), the
+/// wall is the step face's arc at the short edge's far vertex, which starts on that spoke:
+/// the cliff's part is the triangle from there to the crossing and the other foot, the
+/// step's the two triangles from the vertex below the wall's chord.
 ///
 /// That is the pin's `finish_nx1_end` for a cliff and a side of the round's convexity
 /// ([`cliff_and_same`]): the cap is the cliff's end face extended, and the rail on the other
@@ -574,10 +673,16 @@ fn step(
     body: &Brep,
     cap: &Cap,
     tri: &Triangle,
-) -> Option<(FaceId, [Triangle; 2], Option<ArcWall>)> {
+) -> Option<(FaceId, Vec<Triangle>, Option<ArcWall>)> {
     cap.on?;
     let tol = tri.tol;
     let v = cap.vertex;
+    // the other spoke's short edge and its far vertex, where it is chained (row PF4356): the
+    // step face's wall is at that vertex, its start on the spoke
+    let chain = cap.spokes.iter().find_map(|s| match s.kind {
+        SpokeKind::Chain { far, .. } => Some((s.next, far)),
+        _ => None,
+    });
     let [f0, f1] = [tri.flat(tri.feet[0]), tri.flat(tri.feet[1])];
     let mut found = None;
     for (k, s) in cap.spokes.iter().enumerate() {
@@ -594,28 +699,48 @@ fn step(
             continue;
         }
         let face = body.face(host)?;
+        let at = chain.map_or(v, |(_, far)| far);
         let mut walls = face
             .loops()
             .flat_map(scx_brep::Loop::uses)
             .map(scx_brep::Use::edge)
             .filter(|g| g.id() != s.next && g.id() != cap.edge)
-            .filter(|g| g.start().id() == v || g.end().id() == v);
+            .filter(|g| chain.is_none_or(|(short, _)| g.id() != short))
+            .filter(|g| g.start().id() == at || g.end().id() == at);
         let (Some(wall), None) = (walls.next(), walls.next()) else {
             return None;
+        };
+        let from = body.vertex(at)?.point();
+        let part = |o: Point3, feet| Triangle { o, feet, ..*tri };
+        let [a, b] = tri.feet;
+        let (mine, other) = if k == 0 { (a, b) } else { (b, a) };
+        // the parts either side of the wall from `from` to its crossing `x`: the cliff's,
+        // then the step's (two where the wall starts on the other spoke, row PF4356)
+        let parts = |x: Point3| {
+            if chain.is_some() {
+                vec![
+                    part(from, [other, x]),
+                    part(tri.o, [x, mine]),
+                    part(tri.o, [from, x]),
+                ]
+            } else {
+                vec![part(tri.o, [other, x]), part(tri.o, [x, mine])]
+            }
         };
         // an arc for a wall (row PF4315): the pin's `find_step_wall_crossing` takes the
         // wall's curve whatever its kind
         if !is_line(wall, tol) {
-            let (x, arc) = arc_wall(body, tri, v, wall, host, k)?;
+            let (x, arc) = arc_wall(body, tri, (at, from), wall, host, k)?;
             if found.is_some() {
                 return None;
             }
             let x = tri.o + tri.u * x[0] + tri.w * x[1];
-            let part = |feet| Triangle { feet, ..*tri };
-            let [a, b] = tri.feet;
-            let (mine, other) = if k == 0 { (a, b) } else { (b, a) };
-            found = Some((host, [part([other, x]), part([x, mine])], Some(arc)));
+            found = Some((host, parts(x), Some(arc)));
             continue;
+        }
+        // a line wall from the vertex only
+        if chain.is_some() {
+            return None;
         }
         let far = if wall.start().id() == v {
             wall.end().point()
@@ -648,10 +773,7 @@ fn step(
             return None;
         }
         let x = tri.o + tri.u * x[0] + tri.w * x[1];
-        let part = |feet| Triangle { feet, ..*tri };
-        let [a, b] = tri.feet;
-        let (mine, other) = if k == 0 { (a, b) } else { (b, a) };
-        found = Some((host, [part([other, x]), part([x, mine])], None));
+        found = Some((host, parts(x), None));
     }
     found
 }
@@ -682,18 +804,18 @@ impl ArcWall {
     }
 }
 
-/// Where the wall of step face `host` at `v` is an arc in the triangle's plane whose other
-/// face is a cylinder about the arc's axis, of its radius (so that face meets the plane in
-/// the arc's circle only), and the circle crosses the triangle's side between the feet once,
-/// strictly between them, and its other sides only at the vertex: the crossing in the plane's
-/// axes, and the wall (row `PF4315`). The arc's piece from the vertex to the crossing is
-/// under a quarter turn and bulges toward the other spoke's foot (spoke `k` is the step's),
-/// so it lies in the part on the cliff's side, the lens between it and its chord the step
-/// face's. `None` otherwise.
+/// Where the wall of step face `host` at `end` (the vertex, or a chained spoke's far vertex,
+/// at `from`, row `PF4356`) is an arc in the triangle's plane whose other face is a cylinder about
+/// the arc's axis, of its radius (so that face meets the plane in the arc's circle only), and
+/// the circle crosses the triangle's side between the feet once, strictly between them, and
+/// its other sides only at `from`: the crossing in the plane's axes, and the wall (row
+/// `PF4315`). The arc's piece from `from` to the crossing is under a quarter turn and bulges
+/// toward the other spoke's foot (spoke `k` is the step's), so it lies in the part on the
+/// cliff's side, the lens between it and its chord the step face's. `None` otherwise.
 fn arc_wall(
     body: &Brep,
     tri: &Triangle,
-    v: VertexId,
+    (end, from): (VertexId, Point3),
     wall: scx_brep::Edge<'_>,
     host: FaceId,
     k: usize,
@@ -748,11 +870,12 @@ fn arc_wall(
         )
     };
     let o = [0.0, 0.0];
+    let start = tri.flat(from);
     let [f0, f1] = [tri.flat(tri.feet[0]), tri.flat(tri.feet[1])];
-    // the sides from the vertex: the circle passes through it there only
+    // the sides from the vertex: the circle passes through them at the wall's start only
     for f in [f0, f1] {
-        let len = fmath::hypot(f[0], f[1]);
-        if !roots(o, f)?.iter().all(|s| s * len <= tol) {
+        let near = |s: &f64| fmath::hypot(s * f[0] - start[0], s * f[1] - start[1]) <= tol;
+        if !roots(o, f)?.iter().all(near) {
             return None;
         }
     }
@@ -771,7 +894,7 @@ fn arc_wall(
     if !(foot.distance <= tol) {
         return None;
     }
-    let t_v = if wall.start().id() == v {
+    let t_v = if wall.start().id() == end {
         interval.min()
     } else {
         interval.max()
@@ -781,7 +904,7 @@ fn arc_wall(
     }
     let mid = tri.flat(c.point(0.5 * (foot.at + t_v)));
     let other = if k == 0 { f1 } else { f0 };
-    let (bulge, toward) = (side_of(o, x, mid), side_of(o, x, other));
+    let (bulge, toward) = (side_of(start, x, mid), side_of(start, x, other));
     if !(bulge * toward > 0.0) {
         return None;
     }

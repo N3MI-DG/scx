@@ -123592,6 +123592,52 @@ before do no added work beyond the line test they already ran. The case's corpus
 
 retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
 
+## PF4356 slice 1 as built (12-15, area-setback-ray-4-1): a plain end whose section crosses a raised step's wall
+
+The fillet case 3662-round-mirror-set-r0-5#2 (PF4315's) refused at the round's end v9 (28, -45, 2.03). That end has
+three edges: the round's e11; e12 along the tab's end riser (face 4, the step); and e16, 0.27 mm up the tab's side
+(face 79) to v11, where the riser's wall arc e13 (the plate's 562 mm cylinder) starts. At v11 the tab's side edge e99
+(faces 79 | 31) runs on up through the rail's foot at z 2.53. Face 31 is the plate's front wall, coplanar with the
+riser. Truth: the cap is on y = -45. Above the arc it is built into face 31. Beneath the arc the riser is cut back by
+the section. e16 goes, e99 re-ends at the foot, and v11 joins the arc's piece to e19 (one circle).
+
+The pin finds no step wall at v9 (`find_step_wall_crossing` looks at the corner vertex's edges only). It builds this
+end through its session's crease trim (`trim_at_creases::trim_sheet_into`), which scx ports for mirror turns only
+(NotMirror at the cylinder x torus turns). By ruling (12-15), this slice carries the step port one vertex on, and
+the general trim for non-mirror turns is PF4376 (tier P).
+
+Built:
+- `corner::SpokeKind::Chain { far, on }`, read only under `corner::Next::Chained` (`corner::chain_on`). The next
+  edge is a line from the vertex toward the foot that ends short of it at `far`, where one line edge `on` runs on
+  along it past the foot.
+- `free_cap::on_step`, free_cap's route for a vertex of three edges. The end face between the side edges is a plane
+  (the step). One side edge chains on to an edge whose other face is coplanar with the step (the cap's `on`). The
+  other spoke is split along the step. The cap is proved by `free_cap::step`.
+- `free_cap::step` and `arc_wall` take the wall at the chained spoke's far vertex. The circle meets the sides from
+  the vertex only at the wall's start (on the chained spoke). The arc bulges toward the chained foot. The parts are
+  the cliff's triangle (start, foot, crossing) and the step's two (vertex, own foot, crossing) and (vertex,
+  crossing, start). `proved` reads all parts. A chained cap with no step is never proved.
+- `Insert::add_cap`: the chained spoke takes the short edge out of its support and the step face, re-ends `on` at
+  the rail's end, and builds the cap into `on`'s other face. `Insert::step_wall` looks at the far vertex, the
+  short edge aside. `Insert::cut_step` cuts the wall at its end there (`StepCross::at`), which goes to
+  `continued`. A capped vertex left with no edges is removed.
+- `overflow::past_cap`: a leave on the chained spoke's `on` edge, whose window reaches the run's end, is the cap's
+  (`reaches_end`; the rail ends on that edge by construction).
+- Not carried: the held flush-chain one-plane cut from setback-ray-3 (`geom::round_cuts`). The case builds without
+  it, and it stays held.
+
+Result: the case builds (sampled, the routed rounds' RailBand as before). The volume is 47069.155438, against the pin's 47069.155628
+(1.9e-4, 4e-9 relative). The check finds one LoopsCross, on face 4 between e13 and e15 at (32.643, -45, 2.0515).
+That crossing is in the operand read from the case file: the same face, edges, witness and depth. It sits at the
+riser's far corner, which this round leaves as it is. It is listed in checks::KNOWN and boundaries::EXPECTED under
+PF4380 (find the maker, fix it, drop the entries); the rig reads it `check-fails ... operand-fails`. No other fillets
+line moved.
+
+Test: `crates/scx-blend/tests/cliff_and_same_end.rs`, `a_plain_end_whose_section_crosses_a_raised_step_wall`. The
+PF4315 body with the plate's bottom raised by h (0.25, 0.3, 0.4) above the block's lower edge, falling across the
+block (slope -0.03, -0.05, -0.02; radius 562 or 50). Each case runs with r 0.5 or 1, and mirrored. The volume is the
+body's less `8 r^2 (1 - pi/4)` to 1e-9, and the result is Full-check clean and passes the contract.
+
 ## PF4324 as built (12-15, area-ph2-tess-3-1): a thinned sampled wall is capped and named, never refused
 
 - The case: brep-bench sweep/helical-pipe-forty-turns (a disk of radius 1 swept along a helix of
