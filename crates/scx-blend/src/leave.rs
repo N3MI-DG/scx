@@ -767,8 +767,23 @@ fn leave_read(
             // wedge's r 1.2 round, read back as a rational net, its rail leaving across the
             // smooth seam onto the top plane), as for a NURBS face across above
             let ruling = fence::ruling_normal(support.surface(), c, budget, stop)?;
-            let Some(form) = fence::fence(support.surface(), c, seams, ruling) else {
-                continue;
+            let form = fence::fence(support.surface(), c, seams, ruling);
+            // a NURBS support (an earlier round's exact net) has no fence: where the edge's
+            // pcurve on the face is the support's own iso line, the foot crosses the edge where
+            // its parameter crosses the line's value ([`iso`], as for a NURBS face across above;
+            // row PF4403: SolidCraft's df345a96e22f, the bottom round's rail on the dovetail's
+            // round reaching its G1 seam onto the cone short of the joint, the pin's rail
+            // crossing of the side edge, `SM_FV_RAIL_X_EDGEUSE`); read only where the chain
+            // runs on at this end, as the swept fence above: where it ends the cap cuts the
+            // round as the pin's does (`run_out`'s round beside a cubic wall, its rail on the
+            // round's net reaching the top plane short of the End)
+            let gauge = match (&form, seams && joins) {
+                (Some(form), _) => Gauge::Form(form),
+                (None, true) => match iso::iso(body, face_id, support.surface(), c) {
+                    Some((axis, at)) => Gauge::Iso { axis, at },
+                    None => continue,
+                },
+                (None, false) => continue,
             };
             stop.check()?;
             let scale = lv.station(bracket[0], budget)?.offsets();
@@ -801,7 +816,7 @@ fn leave_read(
             fenced.push(k);
             match lv.by_forms(
                 &candidates,
-                &[(k, Gauge::Form(&form))],
+                &[(k, gauge)],
                 bracket,
                 end,
                 &mut best,

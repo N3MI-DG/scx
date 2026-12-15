@@ -127825,6 +127825,20 @@ blend face ever carry bound 0, it is an exact definition and the arm must take i
 - retries: none. slow-downs: none (no code path changed). sampled: none.
 - solidcore bugs: none. pin-shape: none. forgone: none.
 
+## PF4403 slice 3 as built (12-15, area-sc-defects-4): a rail over a round's G1 seam onto a cone is read on the net's iso line (the pin's `SM_FV_RAIL_X_EDGEUSE`)
+
+- **Case.** SolidCraft's df345a96e22f and f3e81be6ead7: a cylinder on a 45 degree cone frustum with a dovetail bar welded on, the two hyperbolas where the bar's sides meet the cone rounded at 13 (exact nets). The bottom loop (cone circle, the two rounds' bottom edges, the bar's sides) is rounded at radius 2, Mitre. The pin builds [10,22,14] -> [15,33,20], V 54757.619077845 -> 54705.715523786 (f3e81be6ead7: 53629.854556906 -> 53582.681134283), valid. scx refused `Rib`.
+- **Cause.** At each joint of the bottom round's link on a side round with its link on the cone, the rail on the side round leaves it across the round's G1 seam onto the cone 7.7e-3 short of the joint. `leave_read`'s pass for an analytic face across a smooth seam reads the crossing through the support's fence; a NURBS support (the side round's net) has none, so the pass skipped it, `crossing_ball` found no crossing and the insert refused.
+- **Port.** Where the support has no fence and the seam is smooth, the crossing is read on the edge's pcurve when it is an iso line of the net (`iso::iso`, `Gauge::Iso`), as the NURBS-face-across pass already does. This is the pin's rail crossing of the side edge (`SM_FV_RAIL_X_EDGEUSE`).
+- **Result.** Both cases build, the Full check finding nothing, at the pin's volume: 54705.715523785184, 53582.68113428236, solid, 17/39/24. The pin has 15/33/20: it joins the two links on one shared section at those joints (`make_join_topology`), and scx rolls a 7.7e-3 piece on between them (`Seam` ends). Matching it needs the spine run on past a circle's end (`spine_past` is NURBS-only) and a fix to the insert's reuse of a shared Join rib's vertices, which a probe showed refusing `Rib` on a rebuilt body: row PF4540.
+- **Census.** All 99 SolidCraft blend gap cases before and after: only these two change (refused `Rib` -> built).
+- **Test.** `join_round_seam_on_cone`: the body rebuilt from a revolve, a dovetail polyhedron and two exact rounds, at the pin's operand and result volumes to 1e-6, Prove and Sample, 17 faces. On that body the Full check finds nothing but leaves the roll-on pieces' pairs undecided (`SsiRefused` `Unresolved`): a gap, named in the test, not asserted.
+- **Cost** (release, op only, wall; scx on the gate host, the pin on the main box, so the wall times are rough):
+
+| case | before | Prove | Sample | pin |
+|---|---|---|---|---|
+| df345a96e22f | refused `Rib` | 16.1G (400 ms) | 4.2G (102 ms) | 1527-1623 ms |
+| f3e81be6ead7 | refused `Rib` | 16.2G (403 ms) | 4.2G (103 ms) | 1642-1738 ms |
 ## PF2845 slice 1 as built (12-15, area-nxn-corner-1): a concave N x N corner with no exact G1 fill takes the pin's fill
 
 **What differed (re-run 12-15 on main d3b2c2013, both modes, the pin 22ba5d37ce on each case).** The census covers 57 concave N x N corners on two walls:
