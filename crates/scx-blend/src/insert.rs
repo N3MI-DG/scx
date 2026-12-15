@@ -3459,8 +3459,13 @@ fn crossing_meetings(
             body.face(f).map(scx_brep::Face::surface)
         }
     };
+    let join = match touch_join(body, all, reach, budget, cx.stop) {
+        Ok(join) => join,
+        Err(InsertError::Exhausted(x)) => return Some(Err(TouchError::Exhausted(x))),
+        Err(_) => return Some(Err(TouchError::Stopped)),
+    };
     Some(crate::touch::meetings(
-        all, surface, past_ends, reach, budget, cx.stop,
+        all, surface, past_ends, reach, join, budget, cx.stop,
     ))
 }
 
@@ -9735,6 +9740,7 @@ fn once_routed(
         rolls: &rolls,
         cleared: Cleared::default(),
         reach,
+        join: reach,
         tol,
         res,
         caps: &caps,
@@ -10576,6 +10582,12 @@ struct Insert<'a> {
     /// that meet its rails as built, the whole insert's (a rail end's own is
     /// [`Insert::end_reach`]).
     reach: f64,
+    /// The distance within which two rails touch rather than cross ([`touch_join`]), where
+    /// rails run together (`along` in the knots, [`Insert::touch_knots`]); else the reach.
+    /// Two of a support's edges that lie on each other within it there are one edge
+    /// ([`Insert::bridge`], row `PF4355`), as the pin's stitch makes them one within its
+    /// tolerance.
+    join: f64,
     /// The tolerance the reach is made from ([`vertex_reach`]).
     tol: f64,
     res: Resolution,
@@ -10682,6 +10694,49 @@ enum PastEndBand {
     /// Past a free end of the band's edge: refused unless past a free end of the sample's
     /// own edge too (#22798), then noted.
     FreeEnd,
+}
+
+/// The pin's largest solver tolerance over the blended edges `blended` (`band_rails`,
+/// session.rs ~5860; its `approx_tol_3d`): [`TOL_FACTOR`] times the accuracy of each blend's
+/// edge (p2.rs:821-831, [`band_accuracy`]), at least the zone (`TOL_FACTOR` times the
+/// largest accuracy: the same float as the largest product). The band test's tolerance
+/// ([`Insert::bands_clear`]) and the distance within which two rails touch rather than cross
+/// ([`touch_join`], row `PF4327`).
+fn solver_tol(
+    body: &Brep,
+    blended: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, InsertError> {
+    let mut held = body.resolution().zone().mm();
+    let mut seen = BTreeSet::new();
+    for e in blended.iter().filter_map(|&e| body.edge(e)) {
+        if seen.insert(e.id()) {
+            held = held.max(band_accuracy(body, e, held, budget, stop)?);
+        }
+    }
+    Ok(TOL_FACTOR * held)
+}
+
+/// Row `PF4327`: the distance within which two rails touch rather than cross
+/// ([`crate::touch::meetings`]' `join`): the pin's. Its `split_touching_rails` takes the
+/// rails' `curve_contacts` within the largest solver tolerance ([`solver_tol`]), so rails
+/// whose bands overlap by less than that (the band test, [`Insert::bands_clear`], passed
+/// them) are no crossing: they meet between their two crossings, or at both where they lie
+/// further apart than the reach between (row `PF4355`, the pieces between one edge,
+/// [`Insert::unfold`]). A meeting owes [`Owed::RailMeetings`] as any unproved one does, a
+/// pending kind, which runs under every proofs mode. A deeper
+/// overlap crosses (row `PF711`). This is wider than the vertex's `reach`: `TOL_FACTOR` times
+/// the accuracy against four times the plan's tolerance (4e-5 and 2e-5 at the default zone).
+fn touch_join(
+    body: &Brep,
+    all: &[Vec<BlendFace>],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, InsertError> {
+    let blended: Vec<EdgeId> = all.iter().flatten().map(BlendFace::edge).collect();
+    Ok(solver_tol(body, &blended, budget, stop)?.max(reach))
 }
 
 /// How far `edge` stands from its faces, for the band test's tolerance (the pin's accuracy of
@@ -11750,6 +11805,14 @@ impl Insert<'_> {
         }
         let mut beside = Vec::new();
         for face in along(&knots) {
+            // row PF4355: two rails split at both crossings of a lens, their loops pinched
+            // at the first, turn back along each other at it: one edge between the two
+            let mut turns: Vec<VertexId> = knots
+                .iter()
+                .filter(|k| k.along && k.support == face)
+                .map(|k| k.vertex)
+                .collect();
+            self.unfold(face, &mut turns, &mut beside, &mut new_edges, budget)?;
             self.part(face, &mut beside, &mut new_edges, budget)?;
         }
         beside.sort_unstable();
@@ -12451,18 +12514,7 @@ impl Insert<'_> {
             .flat_map(|(c, got)| got.iter().enumerate().map(move |(i, f)| (c, i, f)))
             .collect();
         let blended: Vec<EdgeId> = faces.iter().map(|x| x.2.edge()).collect();
-        // the pin's `band_rails` (session.rs ~5860): the largest solver tolerance, its
-        // `approx_tol_3d`, `TOL_FACTOR` times the accuracy of each blend's edge (p2.rs:821-831,
-        // [`band_accuracy`]), at least the zone
-        // (`TOL_FACTOR` times the largest accuracy: the same float as the largest product)
-        let mut held = body.resolution().zone().mm();
-        let mut seen = BTreeSet::new();
-        for e in blended.iter().filter_map(|&e| body.edge(e)) {
-            if seen.insert(e.id()) {
-                held = held.max(band_accuracy(body, e, held, budget, self.stop)?);
-            }
-        }
-        let tol = TOL_FACTOR * held;
+        let tol = solver_tol(body, &blended, budget, self.stop)?;
         let apart = 10.0 * tol;
         let margin = 100.0 * tol + apart;
         let edge_of = |e: EdgeId| {
@@ -12793,9 +12845,13 @@ impl Insert<'_> {
             }
             _ => false,
         };
-        let found = match self.met.take() {
-            Some(found) => found,
-            None => crate::touch::meetings(all, surface, past_ends, self.reach, budget, self.stop),
+        let mut join = None;
+        let found = if let Some(found) = self.met.take() {
+            found
+        } else {
+            let j = touch_join(body, all, reach, budget, self.stop)?;
+            join = Some(j);
+            crate::touch::meetings(all, surface, past_ends, reach, j, budget, self.stop)
         };
         let meetings = found.map_err(|e| match e {
             TouchError::Exhausted(x) => InsertError::Exhausted(x),
@@ -12890,6 +12946,12 @@ impl Insert<'_> {
                     along: m.along,
                 });
             }
+        }
+        if knots.iter().any(|k| k.along) {
+            self.join = match join {
+                Some(j) => j,
+                None => touch_join(body, all, reach, budget, self.stop)?,
+            };
         }
         Ok(knots)
     }
@@ -18595,7 +18657,7 @@ impl Insert<'_> {
                     && far != v
                     && u.edge != w.edge
                     && turns.contains(v)
-                    && self.coincident([u.edge, w.edge], budget)? == Some(true)
+                    && self.coincident_within([u.edge, w.edge], self.join, budget)? == Some(true)
                 {
                     return Ok(Some(Fold {
                         in_loop: l,
@@ -18701,7 +18763,8 @@ impl Insert<'_> {
                         && t == from
                         && s != t
                         && u.edge != w.edge
-                        && self.coincident([u.edge, w.edge], budget)? == Some(true)
+                        && self.coincident_within([u.edge, w.edge], self.join, budget)?
+                            == Some(true)
                     {
                         return Ok(Some(Bridge {
                             in_loop: l,
@@ -18860,12 +18923,46 @@ impl Insert<'_> {
         self.on_one_curve([p, q], budget)
     }
 
+    /// [`Insert::coincident`] to `within` in place of the reach: two pieces of rails that
+    /// run together across a lens ([`Insert::bridge`], row `PF4355`).
+    fn coincident_within(
+        &self,
+        [p, q]: [EdgeId; 2],
+        within: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<bool>, InsertError> {
+        if within <= self.reach {
+            return self.coincident([p, q], budget);
+        }
+        let (Some(a), Some(b)) = (self.draft.edge(p), self.draft.edge(q)) else {
+            return Ok(Some(false));
+        };
+        let mut ea = a.ends();
+        let mut eb = b.ends();
+        ea.sort_unstable();
+        eb.sort_unstable();
+        if ea != eb {
+            return Ok(Some(false));
+        }
+        self.on_one_curve_within([p, q], within, budget)
+    }
+
     /// Whether edge `q` lies on edge `p`'s curve: every point of `q` within the reach of
     /// `p`, by the certified one-sided distance [`curve_curve_gap`] (`EC2b`; three sampled
     /// feet before). `None` where the distance straddles the reach.
     fn on_one_curve(
         &self,
         [p, q]: [EdgeId; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<bool>, InsertError> {
+        self.on_one_curve_within([p, q], self.reach, budget)
+    }
+
+    /// [`Insert::on_one_curve`] to `within` in place of the reach.
+    fn on_one_curve_within(
+        &self,
+        [p, q]: [EdgeId; 2],
+        within: f64,
         budget: &mut Budget,
     ) -> Result<Option<bool>, InsertError> {
         let (Some(a), Some(b)) = (self.draft.edge(p), self.draft.edge(q)) else {
@@ -18885,8 +18982,8 @@ impl Insert<'_> {
             return Ok(Some(false));
         };
         // a straddle within [`scx_surface::NEAR`] of the reach is `None` (PF1895)
-        match curve_curve_gap(cb, ib, ca, ia, Aim::near(self.reach), budget, self.stop) {
-            Ok(g) => Ok(g.exceeds(self.reach).map(|over| !over)),
+        match curve_curve_gap(cb, ib, ca, ia, Aim::near(within), budget, self.stop) {
+            Ok(g) => Ok(g.exceeds(within).map(|over| !over)),
             Err(GapError::Undecided {
                 why: Short::Exhausted(e),
                 ..

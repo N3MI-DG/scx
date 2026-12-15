@@ -122747,9 +122747,10 @@ op is the run minus a Fillet1-only run, 5.0G):
 - Count file (`fillets_bt_count.txt`, by hand): A `failed blend_corner_solve` -> `built sampled pin=built owed=SideFaceTurn`.
 - No test removed.
 
-COSTS
+**Cost.** A, op instructions:u (release, one core, `coord/pin-cost.sh` route on the `fillets_bt` corpus): scx 15.258 G against the pin's 2.079 G, 7.34x. The case was refused before, so this is no regression of a built case; the run-on itself is one extent change. The gap is the rest of the op on this body, an everyday round: slow-down row `SD433` (`PF4371`, S).
 
-- retries: none new. slow-downs: SLOW. sampled: none new (A owes the existing `SideFaceTurn`). pin-shape: none. solidcore bugs: none.
+- retries: none new. slow-downs: A builds at 7.34x the pin's instructions (`SD433`, row `PF4371`). sampled: none new (A owes the existing `SideFaceTurn`). pin-shape: none. solidcore bugs: none.
+
 ## PF3893 as built (12-06, area-fillet-touch-start-1): a round traced from where its two faces touch
 
 Pin #31486 (#31466) fixes a round whose edge starts where a torus and a cone touch. There,

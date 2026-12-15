@@ -167,7 +167,7 @@
 22694-fillet-rim-where-a-cone-and-a-cylinder-touch-along-a-line-r1#5 unsupported - pin=unsupported trace_round_fades (the round fades to nothing at (0.000000000000000000000000000000022579209350943167, 0.00000000000000202134343487911, 30), where the edge's faces touch: a fading round is not built)
 23551-fillet-plate-twelve-edges-at-half-thickness-r3#3 built sampled pin=built owed=PinRetry
 24200-fillet-boss-round-5e-5-short-of-the-floor-round-r1#7 built sampled pin=refused owed=RailBand
-24200-fillet-boss-round-overlapping-the-floor-round-by-3e-5-r1#7 refused - pin=built blend_too_large
+24200-fillet-boss-round-overlapping-the-floor-round-by-3e-5-r1#7 built sampled pin=built owed=RailMeetings
 24318-fillet-step-and-round-chain-on-a-leaning-side-r2#6 built - pin=built -
 24318-fillet-step-and-round-chain-on-a-leaning-side-r2#9 setback - pin=refused NotPlanar
 24512-fillet-ear-nose-chain-runs-into-a-ring-rim-past-a-sloped-cone-r2#7 setback - pin=refused NotPlanar
