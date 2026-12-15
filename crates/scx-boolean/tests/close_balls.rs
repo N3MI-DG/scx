@@ -46,6 +46,24 @@ fn want(op: BooleanOp, d: f64) -> f64 {
     }
 }
 
+/// The volume `v`, read at 1e-12 of these balls' near-pole faces, holds the closed-form `want`
+/// within its own stated error, and that error is under a hundredth of how far the answer is
+/// from the touching balls' (d 0: `pi R^2 d` to first order, 8.6e-4 at d 1.1e-5), so the read
+/// still tells the hair apart from the touch. The faces' circles pass `d / 2` from the poles
+/// and are integrated in `scx-mass`'s last attempt (`ScxRetry`), whose stated error (1e-7 to
+/// 1.4e-6 here) is the integrator's bound; a fixed bound below it held only by luck (PF4430:
+/// reading the circles' chart rounding there moved values by up to 1.6e-8, within it).
+fn within_its_error(tag: &str, v: &scx_mass::Estimate, op: BooleanOp, d: f64) {
+    let w = want(op, d);
+    let apart = (w - want(op, 0.0)).abs();
+    assert!(
+        (v.value - w).abs() <= v.error && v.error <= apart / 100.0,
+        "{tag}: {} (error {}) against {w}",
+        v.value,
+        v.error
+    );
+}
+
 fn check(dir: Vec3, d: f64) {
     let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
     let c = Point3::new(0.0, 0.0, R);
@@ -304,11 +322,8 @@ fn balls_a_hair_past_the_resolution_join_their_poles_on_the_circle() {
                         &mut Budget::unlimited(),
                         &Stop::new(),
                     )
-                    .unwrap()
-                    .value;
-                    // The lens changes by 1.6e-3 from d 0 to 2e-5: 1e-8 tells them apart.
-                    let w = want(op, d);
-                    assert!((v - w).abs() <= 1e-8, "{tag}: {v} against {w}");
+                    .unwrap();
+                    within_its_error(&tag, &v, op, d);
                 }
             }
         }
@@ -427,10 +442,8 @@ fn balls_a_hair_apart_with_their_seams_together_join_the_seams() {
                     &mut Budget::unlimited(),
                     &Stop::new(),
                 )
-                .unwrap()
-                .value;
-                let w = want(op, d);
-                assert!((v - w).abs() <= 1e-8, "{tag}: {v} against {w}");
+                .unwrap();
+                within_its_error(&tag, &v, op, d);
             }
         }
     }
