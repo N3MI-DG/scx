@@ -122466,6 +122466,16 @@ through the screw wall's net, which ended the deep branch on the rim at arc `1.8
 short of the touch (`1.8850`). The predecessor's recipe (a sign change of the rim against the
 wall) does not hold: the sign changes at the rim's top and bottom, not at the touch.
 
+**The pin's route** (gdb on the release probe, turned `+1e-8`, rod less thread; breakpoints
+counted). `Surface::global_curve_intersect_from` for the topology intersector (`CacheObject`),
+the route named in the row, is called 0 times. The pair is answered in the surface intersector:
+`find_boundary_start_points_under` 3 calls, `p3::surface_global_curve_intersect` 19 (the sides'
+search, ported as `rims`), `compute_curve_type` 2, both returning `Crossing` (the result's bytes
+read `Ok(2)`; the layout is inferred). So the pin labels the two rim halves crossing (its
+B-spline walls put the touch off the middle) and answers by the boundary route, which scx ports
+as `rim_stretch`; scx's exact wall puts the touch on the middle, so the same rule read tangent.
+The change below makes scx take the pin's route here: a port, no new sampled site.
+
 **Change** (`scx_ssi::general::rims::kind`). After a tangent read the normals are still read
 at the remaining fractions; where they part the stretch is `Crossing`. A coincident read stands
 as the pin's. This differs from the pin on purpose: docs/12 `solidcore-curve-type-at-a-touch`.
