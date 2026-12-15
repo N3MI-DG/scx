@@ -202,6 +202,9 @@ fn one_segment(curve: &Curve) -> bool {
 /// (the pin's local curve/curve maximise from the largest sample's pair, its Newton step
 /// limit). `None` where a distance is not finite.
 ///
+/// With `enough` (the pin's `max_needed`) the first distance past it is returned at once: a
+/// caller that only asks whether the gap is within `enough` reads no more.
+///
 /// # Errors
 ///
 /// [`Curve::invert_within`]'s: [`CurveError::Exhausted`] when `budget` runs out,
@@ -212,9 +215,11 @@ pub fn sampled_curve_curve_gap(
     (a, a_over): (&Curve, &Extent1d),
     (b, b_over): (&Curve, &Extent1d),
     samples: CurveGapSamples,
+    enough: Option<f64>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Length>, CurveError> {
+    let past = |d: f64| enough.is_some_and(|e| d > e);
     let gap_at = |t: f64, budget: &mut Budget| -> Result<f64, CurveError> {
         let p = a.point(t);
         let inv = b.invert_within(p, Some(b_over), budget, stop)?;
@@ -239,6 +244,9 @@ pub fn sampled_curve_curve_gap(
         if !d.is_finite() {
             return Ok(None);
         }
+        if past(d) {
+            return Ok(Some(Length::from_mm(d)));
+        }
         if d > most {
             (most, k) = (d, i);
         }
@@ -255,6 +263,9 @@ pub fn sampled_curve_curve_gap(
                 return Ok(None);
             }
             most = most.max(f1).max(f2);
+            if past(most) {
+                return Ok(Some(Length::from_mm(most)));
+            }
             if f1 > f2 {
                 (x3, x2, f2) = (x2, x1, f1);
                 x1 = x3 - r * (x3 - x0);
@@ -327,6 +338,7 @@ mod tests {
                         (a, &ao),
                         (b, &bo),
                         samples,
+                        None,
                         &mut Budget::unlimited(),
                         &Stop::new(),
                     )
@@ -402,6 +414,40 @@ mod tests {
         )
         .unwrap();
         assert!(back > 0.0 && back <= 0.5 + 1e-12, "{back}");
+    }
+
+    #[test]
+    fn a_distance_past_enough_is_returned_at_once() {
+        let (axis, arch) = axis_and_arch();
+        let (ao, bo) = (
+            Extent1d::new(0.0, 1.0).unwrap(),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        );
+        let est = scx_num::cert::Proofs::Sample
+            .fork_bound(
+                scx_num::cert::BoundSite::JoinedGap,
+                &mut (),
+                (),
+                |(), ()| Ok::<_, core::convert::Infallible>(None),
+                |(), lic, ()| {
+                    let g = sampled_curve_curve_gap(
+                        lic,
+                        (&arch, &ao),
+                        (&axis, &bo),
+                        CurveGapSamples::Even(5),
+                        Some(0.1),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap();
+                    Ok(lic.unproved(g.map(Length::mm)))
+                },
+            )
+            .unwrap();
+        // the samples at 0 (0 off) and 0.25 (0.375 off): the second is past 0.1, so the
+        // middle (0.5 off) is never read, as the pin's `max_needed` stops
+        let d = est.into_parts().0.unwrap();
+        assert!((d - 0.375).abs() < 1e-12, "{d}");
     }
 
     #[test]

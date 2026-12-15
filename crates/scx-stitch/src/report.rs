@@ -118,8 +118,9 @@ pub struct Joined {
     /// estimate (never above the bound the join was proved by), and the edge then owes
     /// `Owed::JoinedGap` (row PF3498).
     pub gap: Length,
-    /// The mark of the sampled gap, placed on the edge when the stitch finishes.
-    pub(crate) mark: Option<Mark>,
+    /// The marks of the sampled join test and gap, placed on the edge when the stitch
+    /// finishes.
+    pub(crate) marks: Vec<Mark>,
 }
 
 /// What a stitch left open, typed: never guessed.

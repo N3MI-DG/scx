@@ -17,12 +17,13 @@
 
 use core::f64::consts::PI;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_boolean::{
     BooleanError, BooleanRefusal, Cut, DroppedRefusal, NoItems, Source, TrimRefusal,
     trim_by_dropped_curves,
 };
-use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, deferred};
+use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, WarningKind, deferred};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, RegionId, ShellId, ShellRecord,
     VertexId, VertexRecord,
@@ -485,6 +486,93 @@ fn a_slot_dropped_onto_a_frustum_cuts_out_the_pins_area() {
         "inside {got} against the pin's {PIN_SLOT_ON_FRUSTUM}"
     );
     let rest = dropped(&b, &chains, &[[0.0, -8.0, 20.0]]).unwrap();
+    assert_eq!(
+        rest.body.faces().len(),
+        3,
+        "outside: the wall's piece and both caps"
+    );
+    let left = area(&rest.body);
+    assert!(
+        (left - (all - got)).abs() < bound,
+        "outside {left} against {}",
+        all - got
+    );
+}
+
+/// The frustum with its wall's cone rewritten as its NURBS image over the face's uv box, in
+/// the same uv.
+fn nurbs_frustum(doc: Document) -> Brep {
+    let b = cone(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        [10.0, 6.0].map(Length::from_mm),
+        Length::from_mm(40.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let swaps: Vec<_> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cone(_)))
+        .map(|f| {
+            let over = f.uv_box().unwrap();
+            let image = f.surface().to_nurbs(&over).unwrap();
+            (f.id(), Surface::Nurbs(Arc::new(image)))
+        })
+        .collect();
+    assert_eq!(swaps.len(), 1, "one wall");
+    let mut draft = b.into_draft();
+    for (id, s) in swaps {
+        draft.face_mut(id).unwrap().surface = s;
+    }
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// PF4267 (Owed `DropTrace`): onto a NURBS face, with no closed foot, the drop is the pin's
+/// march, in every mode (a pending kind). The slot on the frustum's NURBS image keeps the
+/// pin's area inside (the same wall), and the result is marked Sampled owing `DropTrace`.
+#[test]
+fn a_slot_dropped_onto_a_nurbs_frustum_is_marched() {
+    let doc = Document::default();
+    let b = nurbs_frustum(doc);
+    let all = area(&b);
+    let chains = [slot(3.0, 20.0)];
+    let bound = slot_bound(3.0);
+    let under = |proofs: Proofs, at: [f64; 3]| {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        trim_by_dropped_curves(&b, &chains, &[pt(at)], &mut cx)
+    };
+    for proofs in [Proofs::Prove, Proofs::Defer] {
+        let done = under(proofs, [0.0, 8.0, 20.0]).unwrap();
+        let got = area(&done.body);
+        assert!(
+            (got - PIN_SLOT_ON_FRUSTUM).abs() < bound,
+            "{proofs:?}: {got}"
+        );
+        let kinds: Vec<WarningKind> = done.report.warnings.iter().map(|w| w.kind).collect();
+        assert!(
+            kinds.contains(&WarningKind::Sampled {
+                owed: Owed::DropTrace
+            }),
+            "{proofs:?}: {kinds:?}"
+        );
+    }
+    let inside = under(Proofs::Sample, [0.0, 8.0, 20.0]).unwrap();
+    assert_eq!(inside.body.faces().len(), 1, "inside: one face");
+    let got = area(&inside.body);
+    assert!(
+        (got - PIN_SLOT_ON_FRUSTUM).abs() < bound,
+        "inside {got} against the pin's {PIN_SLOT_ON_FRUSTUM}"
+    );
+    let kinds: Vec<WarningKind> = inside.report.warnings.iter().map(|w| w.kind).collect();
+    assert!(
+        kinds.contains(&WarningKind::Sampled {
+            owed: Owed::DropTrace
+        }),
+        "{kinds:?}"
+    );
+    let rest = under(Proofs::Sample, [0.0, -8.0, 20.0]).unwrap();
     assert_eq!(
         rest.body.faces().len(),
         3,

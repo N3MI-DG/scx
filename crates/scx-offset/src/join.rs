@@ -69,7 +69,7 @@ use scx_ssi::SsiError;
 use scx_surface::{SideMargins, Surface};
 
 use crate::error::{
-    OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
+    NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
 };
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
@@ -125,6 +125,42 @@ pub fn offset_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let mark = cx.scratch.owed_mark();
+    // A whole cylinder wall between two planes square to its axis moves by one Boolean with
+    // the ring between its radii (the pin's `offset_complete_cylinder`, #27064, row PF3900:
+    // `scx_local::ring`), chosen by geometry before anything is built.
+    // perf: the ring's revolve and Boolean cost more than the general move on walls it moved
+    // before (M6 through hole made smaller: 4.44M -> 14.65M instructions, 3.3x main, 0.029x
+    // the pin's 512M); SD row to be filed (PF3900 hand-back).
+    // (a face the body does not have is left to the general move's own refusal)
+    let ring = match (join, asks) {
+        (Join::Extend, [(f, d)]) if body.face(*f).is_some() => {
+            scx_local::ring::choose(body, *f, *d).map_err(OffsetError::Local)?
+        }
+        _ => None,
+    };
+    let ringed = match &ring {
+        Some(r) => match scx_local::ring::build(body, r, cx) {
+            Ok(done) => Some(done.kind()),
+            Err(
+                LocalError::Stopped | LocalError::Boolean(scx_boolean::BooleanError::Cancelled),
+            ) => {
+                return Err(OffsetError::Stopped);
+            }
+            Err(LocalError::Boolean(scx_boolean::BooleanError::Exhausted { .. })) => {
+                return Err(OffsetError::Exhausted);
+            }
+            // The pin's own retry (`ops::offset_faces_with`'s `ring_failed`, #27064; RD94,
+            // removal PF4287): a ring that fails once built leaves the wall to the general
+            // move, which then owes PinRetry on its result.
+            Err(_) => None,
+        },
+        None => None,
+    };
+    if let Some(mut done) = ringed {
+        done.settle(cx.scratch, mark);
+        return Ok(done);
+    }
+    let retried = ring.is_some();
     // A solid with cavities asked whole at one distance is offset shell by shell (PF1901,
     // `crate::by_shell`); any other body face by face.
     let made = match crate::by_shell::offset_faces_by_shell(body, asks, join, cx) {
@@ -148,6 +184,9 @@ pub fn offset_faces(
         made => made,
     };
     made.map(|mut done| {
+        if retried {
+            cx.scratch.owe(Owed::PinRetry, None);
+        }
         done.settle(cx.scratch, mark);
         done
     })
@@ -640,6 +679,8 @@ fn replaced_on_nets(
         })
         .map(|(&f, _)| f)
         .collect();
+    let caps = crate::round_end::fixed_caps(body, &distances);
+    let mut cap_rails: BTreeMap<EdgeId, Curve> = BTreeMap::new();
     let room = gap_room(
         body,
         &crate::stations::gaps(body, &alongs, &on_nets, budget, stop)?,
@@ -727,6 +768,31 @@ fn replaced_on_nets(
         }
         alongs.insert(face, along.mm());
     }
+    // A thread's end round asked with its land and not its cap stays on the cap (row
+    // `PF4279`, `crate::round_end`): its offset moved along its axis, its edges with the cap
+    // and the land given. Decided from the source body before any face was offset.
+    if !caps.is_empty() {
+        for (face, s) in &mut with {
+            let Some(fixed) = caps.get(face) else {
+                continue;
+            };
+            let along = alongs.get(face).copied().unwrap_or(0.0);
+            let off_cap = || {
+                OffsetError::Unsupported(OffsetUnsupported::Net {
+                    face: *face,
+                    why: NetWhy::OffCap,
+                })
+            };
+            let (shift, edges) =
+                crate::round_end::on_cap(body, *face, fixed, along).ok_or_else(off_cap)?;
+            let moved = s.transformed(&shift).map_err(|_| off_cap())?.0;
+            if let Some(exact) = exacts.get_mut(face) {
+                *exact = exact.transformed(&shift).map_err(|_| off_cap())?.0;
+            }
+            *s = moved;
+            cap_rails.extend(edges);
+        }
+    }
     // An edge between two faces tangent along it and moved alike is moved along their shared
     // normal, not met: their nets touch there and have no transverse section (row `PF81`).
     // So is one whose other face holds it moved (row `PF773`, [`crate::smooth::moved_edges`]).
@@ -737,6 +803,7 @@ fn replaced_on_nets(
     let mut images = crate::smooth::vertex_images(body, &alongs);
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
     let (mut given, mut records) = crate::smooth::moved_edges(body, &alongs, &new, budget, stop);
+    given.extend(cap_rails);
     crate::smooth::carried_end_images(body, (&given, &records), &new, &mut images, budget, stop);
     // A chord a lens collapse left off its curved face moves with its plane (row `PF2667`).
     crate::coincident::off_chords(

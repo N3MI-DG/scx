@@ -74,6 +74,9 @@ pub enum DropFitError {
     },
     /// The fitter refused, ran out of budget or was stopped.
     Fit(FitError),
+    /// The sampled march ([`trace_drop`](crate::trace_drop)) found no next point: a
+    /// singular foot, or no step down to its least that keeps the span within the tolerance.
+    NotTraced,
 }
 
 impl From<FitError> for DropFitError {

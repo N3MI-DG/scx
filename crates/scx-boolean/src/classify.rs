@@ -36,10 +36,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{Along, BodyqError, BodyqUnsupported, PointClass, classify_point, sides_along};
+use scx_bodyq::{
+    Along, BodyqError, BodyqUnsupported, PointClass, classify_point, classify_point_sampled,
+    sides_along,
+};
 use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, UvSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Licence;
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -98,6 +102,39 @@ pub(crate) struct Classes {
 /// How many edges' middles the fallback tries before a point inside the face.
 const MIDDLES: usize = 4;
 
+/// How the classification reads where a point lies against the other operand (row PF3304):
+/// by the certified [`classify_point`], or, under the licence of the sampled arm of the
+/// decision site [`DecisionSite::SampledRoots`](scx_num::cert::DecisionSite::SampledRoots), by
+/// the pin's ray fire ([`classify_point_sampled`]), as the pin's Boolean reads its rays'
+/// crossings with "Certify geometry" off (#25788). The licence is only the sampled arm's, so a
+/// Prove arm cannot reach the sampled reading.
+#[derive(Clone, Copy)]
+pub(crate) struct Reading<'l, 'f>(Option<&'l Licence<'f>>);
+
+impl<'l, 'f> Reading<'l, 'f> {
+    /// The certified reading, the Prove arm's.
+    pub(crate) const CERTIFIED: Self = Self(None);
+
+    /// The sampled arm's reading, under its `licence`.
+    pub(crate) const fn sampled(licence: &'l Licence<'f>) -> Self {
+        Self(Some(licence))
+    }
+
+    /// Where `p` lies against `body`, read this way.
+    fn class(
+        self,
+        body: &Brep,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<PointClass, BodyqError> {
+        match self.0 {
+            Some(licence) => classify_point_sampled(licence, body, p, budget, stop),
+            None => classify_point(body, p, budget, stop),
+        }
+    }
+}
+
 /// Classifies every face of `m`'s draft against the other operand. A defect at a piece
 /// ([`BooleanDefect::Seeds`], [`BooleanDefect::Classify`]) names the operand's face the piece
 /// was cut from, in the caller's numbering (`PF3597`): the draft's own numbering runs past
@@ -106,10 +143,11 @@ pub(crate) fn classify(
     ops: Operands<'_>,
     ff: &FaceFace,
     m: &Imprint,
+    read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Classes, BooleanError> {
-    classify_pieces(ops, ff, m, budget, stop).map_err(|e| in_operand(e, m))
+    classify_pieces(ops, ff, m, read, budget, stop).map_err(|e| in_operand(e, m))
 }
 
 /// `e` with a piece it names ([`BooleanDefect::Seeds`], [`BooleanDefect::Classify`]) named by
@@ -142,6 +180,7 @@ fn classify_pieces(
     ops: Operands<'_>,
     ff: &FaceFace,
     m: &Imprint,
+    read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Classes, BooleanError> {
@@ -183,9 +222,9 @@ fn classify_pieces(
                     Some(true) => theirs,
                     Some(false) => continue,
                     None => {
-                        let PointClass::On(Entity::Face(g)) =
-                            classify_point(other, q, budget, stop)
-                                .map_err(|e| bodyq(e, side, p))?
+                        let PointClass::On(Entity::Face(g)) = read
+                            .class(other, q, budget, stop)
+                            .map_err(|e| bodyq(e, side, p))?
                         else {
                             continue;
                         };
@@ -219,7 +258,7 @@ fn classify_pieces(
         on.entry(pa).or_insert(Class::On { same });
         on.entry(pb).or_insert(Class::On { same });
     }
-    mouth_walls(ops, ff, m, &mut on, budget, stop)?;
+    mouth_walls(ops, ff, m, &mut on, read, budget, stop)?;
     // Where the operands meet: an edge with fins of both, a cut, or an edge
     // of a piece on the other operand (it lies on the other operand too: the max rule's one
     // place, even where stage 4 left it no cut, as for a lying curve dropped as a touch).
@@ -368,7 +407,7 @@ fn classify_pieces(
             continue;
         };
         stop.check()?;
-        check_seed(ops, m, side, faces, &met, seed, budget, stop)?;
+        check_seed(ops, m, side, faces, &met, seed, read, budget, stop)?;
     }
     // The fallback.
     for (&root, faces) in &comps {
@@ -379,7 +418,7 @@ fn classify_pieces(
             continue;
         };
         stop.check()?;
-        let (c, on) = by_point(ops, m, side, faces, &met, budget, stop)?;
+        let (c, on) = by_point(ops, m, side, faces, &met, read, budget, stop)?;
         if let Some(g) = on {
             lying.insert(root, g);
         }
@@ -618,6 +657,7 @@ fn mouth_walls(
     ff: &FaceFace,
     m: &Imprint,
     on: &mut BTreeMap<FaceId, Class>,
+    read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
@@ -654,7 +694,9 @@ fn mouth_walls(
                 stop.check()?;
                 let q = inside(ops, m, side, p)?;
                 let other = ops.of(side.other());
-                let pc = classify_point(other, q, budget, stop).map_err(|e| bodyq(e, side, p))?;
+                let pc = read
+                    .class(other, q, budget, stop)
+                    .map_err(|e| bodyq(e, side, p))?;
                 // On the other face, or on its seam or an edge that only splits its surface
                 // (a cylinder's seam on the touch line, PF3562: a plane split across the line
                 // lets a third face's section seed the wall before the fallback reads it).
@@ -765,13 +807,14 @@ fn by_point(
     side: Side,
     faces: &[FaceId],
     met: &BTreeSet<EdgeId>,
+    read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Class, Option<FaceId>), BooleanError> {
     let first = *faces
         .first()
         .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
-    point_class(ops, m, side, faces, met, budget, stop)?.ok_or_else(|| {
+    point_class(ops, m, side, faces, met, read, budget, stop)?.ok_or_else(|| {
         BooleanError::Defect(BooleanDefect::Classify {
             operand: side.operand(),
             face: first,
@@ -792,13 +835,14 @@ pub(crate) fn check_seed(
     faces: &[FaceId],
     met: &BTreeSet<EdgeId>,
     seed: Class,
+    read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
     let Some(&first) = faces.first() else {
         return Ok(());
     };
-    match by_middles(ops, m, side, faces, met, budget, stop) {
+    match by_middles(ops, m, side, faces, met, read, budget, stop) {
         Ok(Some(c)) if c != seed => Err(BooleanError::Defect(BooleanDefect::Seeds {
             operand: side.operand(),
             face: first,
@@ -820,10 +864,11 @@ fn point_class(
     side: Side,
     faces: &[FaceId],
     met: &BTreeSet<EdgeId>,
+    read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Class, Option<FaceId>)>, BooleanError> {
-    if let Some(c) = by_middles(ops, m, side, faces, met, budget, stop)? {
+    if let Some(c) = by_middles(ops, m, side, faces, met, read, budget, stop)? {
         return Ok(Some((c, None)));
     }
     let first = *faces
@@ -831,7 +876,9 @@ fn point_class(
         .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
     let other = ops.of(side.other());
     let q = inside(ops, m, side, first)?;
-    let pc = classify_point(other, q, budget, stop).map_err(|x| bodyq(x, side, first))?;
+    let pc = read
+        .class(other, q, budget, stop)
+        .map_err(|x| bodyq(x, side, first))?;
     let g = match pc {
         PointClass::In(r) => return Ok(Some((class_of(other, r), None))),
         PointClass::On(Entity::Face(g)) => g,
@@ -872,7 +919,7 @@ fn point_class(
         // inside points place it, as after a face below (PF902: a chamfer plane touched along
         // a pocket's upright edge, whose first inside point fell on that edge).
         PointClass::On(w) => {
-            if let Some(c) = across(ops, m, side, first, budget, stop)? {
+            if let Some(c) = across(ops, m, side, first, read, budget, stop)? {
                 return Ok(Some((c, None)));
             }
             // Every inside point lies on the other's boundary, the first on its edge: a lone
@@ -905,7 +952,7 @@ fn point_class(
     {
         return Ok(Some((c, Some(g))));
     }
-    match across(ops, m, side, first, budget, stop)? {
+    match across(ops, m, side, first, read, budget, stop)? {
         Some(c) => Ok(Some((c, None))),
         None => match exact_side(ops, side, q, mine, g, budget, stop)? {
             Some(c) => Ok(Some((c, None))),
@@ -1114,6 +1161,7 @@ fn across(
     m: &Imprint,
     side: Side,
     f: FaceId,
+    read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Class>, BooleanError> {
@@ -1129,7 +1177,10 @@ fn across(
     for uv in view.record().inner_uvs().into_iter().skip(1) {
         stop.check()?;
         let q = view.surface().point(uv);
-        match classify_point(other, q, budget, stop).map_err(|x| bodyq(x, side, f))? {
+        match read
+            .class(other, q, budget, stop)
+            .map_err(|x| bodyq(x, side, f))?
+        {
             PointClass::In(r) => return Ok(Some(class_of(other, r))),
             // On the other's face, edge or vertex: says nothing of the side.
             PointClass::On(_) => {}
@@ -1257,6 +1308,7 @@ fn by_middles(
     side: Side,
     faces: &[FaceId],
     met: &BTreeSet<EdgeId>,
+    read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Class>, BooleanError> {
@@ -1282,8 +1334,9 @@ fn by_middles(
             };
             tried += 1;
             let p = curve.point(interval.mid());
-            if let PointClass::In(r) =
-                classify_point(other, p, budget, stop).map_err(|x| bodyq(x, side, f))?
+            if let PointClass::In(r) = read
+                .class(other, p, budget, stop)
+                .map_err(|x| bodyq(x, side, f))?
             {
                 return Ok(Some(class_of(other, r)));
             }

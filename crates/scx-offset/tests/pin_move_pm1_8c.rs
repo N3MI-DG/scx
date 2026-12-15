@@ -1094,10 +1094,15 @@ fn a_touching_pins_side_moved_in_parts_the_pins_past_the_zone() {
     assert!(rel(vol(&made), 16.0 + 0.28 * disc(0.06)) < 1e-12);
 }
 
-/// The other way: pins 0.01 apart whose side moves out. Short of the zone it is built; once
-/// the walls touch, stand within the zone or overlap, it is refused and never a solid.
+/// The other way: pins 0.01 apart whose side moves out. Short of the zone both the face move
+/// and the offset build it. Once the walls touch, stand within the zone or overlap, the face
+/// move refuses (never a solid), while the offset moves the whole wall by its ring (row PF3900,
+/// the pin's #27064 at pin 1dd23931a8) and the union joins the pins: the block's 16 and 0.14 of
+/// the two discs' union (radii 0.07 + d and 0.07, centres 0.15 apart). The pin builds the same
+/// volumes, and refuses the exact touch (d = 0.01, `WallsTouch`), which scx builds at its truth.
 #[test]
-fn parted_pins_moved_until_they_touch_or_overlap_are_refused() {
+fn parted_pins_moved_until_they_touch_or_overlap_are_refused_by_the_move_and_joined_by_the_offset()
+{
     let b = block_with_two_pins(0.075).unwrap();
     let bottom = plane_face(&b, [0.0; 3], [0.0, 0.0, 1.0]).unwrap();
     let side = first_side(&b);
@@ -1107,8 +1112,9 @@ fn parted_pins_moved_until_they_touch_or_overlap_are_refused() {
         let want = 16.0 + 0.14 * (disc(0.07) + disc(0.07 + d));
         assert!(rel(vol(&made), want) < 1e-12, "d {d}");
     }
+    let (r, c) = (0.07, 0.15);
     for d in [0.009995, 0.01, 0.010005, 0.012, 0.05] {
-        let made = moved_both_ways(&b, &[side], d);
+        let made = with_cx(|cx| move_faces(&b, &[side], Motion::Offset(mm(d)), cx));
         assert!(
             matches!(
                 made,
@@ -1117,6 +1123,24 @@ fn parted_pins_moved_until_they_touch_or_overlap_are_refused() {
                 ))) if face == bottom
             ),
             "d {d}"
+        );
+        let out = with_cx(|cx| offset_faces(&b, &[(side, mm(d))], Join::Extend, cx))
+            .unwrap()
+            .body;
+        assert_eq!(class(&out), Class::Solid, "d {d}");
+        let r1 = r + d;
+        let lens = if r1 + r > c {
+            let a = (c * c + r * r - r1 * r1) / (2.0 * c);
+            r * r * acos(a / r) - a * (r * r - a * a).sqrt() + r1 * r1 * acos((c - a) / r1)
+                - (c - a) * (r * r - a * a).sqrt()
+        } else {
+            0.0
+        };
+        let want = 16.0 + 0.14 * (disc(r) + disc(r1) - lens);
+        assert!(
+            rel(vol(&out), want) < 1e-9,
+            "d {d}: {} vs {want}",
+            vol(&out)
         );
     }
 }
