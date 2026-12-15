@@ -52,9 +52,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_weld::{
-    Bead, BeadEnd, BeadError, BeadJoint, BeadRefusal, BeadRun, BeadsError, Crown, FaceJoint, Joint,
-    JointError, JointFailure, Legs, Weld, bead, beads, between_angle, is_tee, joints_between,
-    joints_found_between, meet_angle, meet_read,
+    Bead, BeadEnd, BeadError, BeadJoint, BeadRefusal, BeadRun, BeadsError, Crown, FaceJoint,
+    HoleUnder, Joint, JointError, JointFailure, Legs, Weld, bead, beads, between_angle,
+    holes_under, is_tee, joints_between, joints_found_between, meet_angle, meet_read,
 };
 
 const LEG: f64 = 6.0;
@@ -1056,6 +1056,16 @@ fn run_on_along(
     alone(beads(parts, joints, Crown::Flat, run, &mut cx))
 }
 
+/// The holes [`holes_under`] tells for `joints` on `parts` over `run`.
+fn holes_told(parts: &[&Brep], joints: &[BeadJoint], run: &BeadRun) -> Vec<HoleUnder> {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    holes_under(parts, joints, run, &cx).unwrap()
+}
+
 fn difference(a: &Brep, b: &Brep) -> Brep {
     let d = doc();
     let settings = Settings::new();
@@ -1091,64 +1101,316 @@ fn tee_parts(cut: Option<Brep>, legs_: [f64; 2]) -> (Brep, Brep, BeadJoint) {
 
 /// A hole through the base (x from 40 to 44, y from 41 to 49) under the bead's strip on it,
 /// between the check stations: the toes at x = 39 are on the base's top and the root beside
-/// it, but the strip runs over the hole. Refused by the strip's proof with the largest leg
-/// whose strip stays on the top, 1 (to the hole's side at x = 44); that leg builds. The pin's
-/// `a_hole_under_the_strip_between_the_stations_is_refused_with_the_leg_that_fits`.
+/// it, and the strip runs over the hole. The hole doesn't cross the joint, so the bead is
+/// built over it (#29090), the triangle of legs 6 along the 100 (1800), and the base is told.
+/// The pin's `a_hole_under_the_strip_is_built_over` (before #29090 refused with the leg
+/// that fits).
 #[test]
-fn a_hole_under_the_strip_between_the_stations_names_the_leg_that_fits() {
+fn a_hole_under_the_strip_is_built_over() {
     let hole = slab([40.0, 41.0, -1.0], [4.0, 8.0, 12.0]);
     let (web, base, joint) = tee_parts(Some(hole), [LEG, LEG]);
-    let r = leg_room(run_on(&[&web, &base], &[joint]));
-    let BeadRefusal::ToeOffFace { room, at, .. } = r else {
-        panic!("{r:?}")
-    };
-    // the hole's edge in the strip
-    assert!(
-        (40.0..=44.0).contains(&at.x) && (41.0..=49.0).contains(&at.y),
-        "{at:?}"
+    let got = run_on(&[&web, &base], core::slice::from_ref(&joint)).unwrap();
+    close_to(solid(&got)[0], 0.5 * LEG * LEG * 100.0, 1e-9);
+    assert_eq!(
+        holes_told(&[&web, &base], &[joint], &BeadRun::whole()),
+        [HoleUnder { joint: 0, part: 1 }]
     );
-    let fit = room.mm();
-    assert!(
-        fit >= 1.0 - bracket(1.0) - zone() && fit <= 1.0 + zone() + SLACK,
-        "{fit}"
-    );
-    let hole = slab([40.0, 41.0, -1.0], [4.0, 8.0, 12.0]);
-    let (web, base, joint) = tee_parts(Some(hole), [LEG, fit]);
-    run_on(&[&web, &base], &[joint]).unwrap();
 }
 
-/// The hole under the strip of [`a_hole_under_the_strip_between_the_stations_names_the_leg_that_fits`]
-/// (y from 41 to 49) between two spans of the bead, y from 0 to 30 and from 60 to 100: the
-/// strip is proved over the spans only, the bead lies nowhere over the hole, and it builds,
-/// a prism of section 18 (legs 6 by 6) and length 70, 1260. A span over the hole is still
-/// refused at its edge. The pin's `toes_on_bodies` over the weld's spans (its #22284
-/// review).
+/// The hole under the strip of [`a_hole_under_the_strip_is_built_over`] (y from 41 to 49)
+/// between two spans of the bead, y from 0 to 30 and from 60 to 100: the strip is proved over
+/// the spans only, the bead lies nowhere over the hole, and it builds, a prism of section 18
+/// (legs 6 by 6) and length 70, 1260, with no hole told under it. A span over the hole is
+/// built over it too (#29090), 540, and the hole is told. The pin's `toes_on_bodies` over the
+/// weld's spans (its #22284 review) and `a_hole_past_the_weld_s_span_does_not_refuse_it`.
 #[test]
 fn a_hole_between_the_spans_is_not_under_the_bead() {
-    let hole = || slab([40.0, 41.0, -1.0], [4.0, 8.0, 12.0]);
-    let (web, base, joint) = tee_parts(Some(hole()), [LEG, LEG]);
+    let hole = slab([40.0, 41.0, -1.0], [4.0, 8.0, 12.0]);
+    let (web, base, joint) = tee_parts(Some(hole), [LEG, LEG]);
+    let parts = [&web, &base];
     let apart = BeadRun::new(&[(0.0, 0.3), (0.6, 1.0)], [BeadEnd::Square; 2]).unwrap();
-    let got = run_on_along(&[&web, &base], &[joint], &apart).unwrap();
+    let got = run_on_along(&parts, core::slice::from_ref(&joint), &apart).unwrap();
     close_to(solid(&got)[0], 0.5 * LEG * LEG * 70.0, 1e-6);
-    let (web, base, joint) = tee_parts(Some(hole()), [LEG, LEG]);
+    assert_eq!(
+        holes_told(&parts, core::slice::from_ref(&joint), &apart),
+        []
+    );
     let over = BeadRun::new(&[(0.3, 0.6)], [BeadEnd::Square; 2]).unwrap();
-    let r = leg_room(run_on_along(&[&web, &base], &[joint], &over));
-    let BeadRefusal::ToeOffFace { at, .. } = r else {
-        panic!("{r:?}")
-    };
-    assert!(
-        (40.0..=44.0).contains(&at.x) && (41.0..=49.0).contains(&at.y),
-        "{at:?}"
+    let got = run_on_along(&parts, core::slice::from_ref(&joint), &over).unwrap();
+    close_to(solid(&got)[0], 0.5 * LEG * LEG * 30.0, 1e-6);
+    assert_eq!(
+        holes_told(&parts, &[joint], &over),
+        [HoleUnder { joint: 0, part: 1 }]
     );
 }
 
-/// A notch through the base behind the web (x from 20 to 30, y from 40 to 60): a leg of 20
-/// along the base puts the toes in it. Refused with the largest leg whose toes stay on the
-/// top, 15 (to the notch's side at x = 30), which builds. The pin's
+/// Which toe lies over a hole (#29090): the whole tee has none, and the hole under the strip
+/// of [`a_hole_under_the_strip_is_built_over`] is under the base's toe (the second part),
+/// not the web's. Spans that meet are one span to the query as to the build: a narrow hole
+/// across the top under the toe at y = 50 (49.996 to 50.004), the weld in two spans meeting
+/// there, is told as for the whole joint, no end margin between them clearing it. The pin's
+/// `the_hole_under_the_strip_is_found_on_its_side`, `spans_that_meet_tell_a_hole_where_they_meet`
+/// and `holes_under_names_the_part_with_a_hole_under_its_toe`.
+#[test]
+fn the_hole_under_the_strip_is_told_on_its_side() {
+    let (web, base, joint) = tee_parts(None, [LEG, LEG]);
+    assert_eq!(holes_told(&[&web, &base], &[joint], &BeadRun::whole()), []);
+    let hole = slab([40.0, 41.0, -1.0], [4.0, 8.0, 12.0]);
+    let (web, base, joint) = tee_parts(Some(hole), [LEG, LEG]);
+    let before = scx_record::encode(&base).unwrap();
+    assert_eq!(
+        holes_told(&[&web, &base], &[joint], &BeadRun::whole()),
+        [HoleUnder { joint: 0, part: 1 }]
+    );
+    assert_eq!(scx_record::encode(&base).unwrap(), before, "a part changed");
+    let narrow = slab([40.0, 49.996, -1.0], [4.0, 0.008, 12.0]);
+    let (web, base, joint) = tee_parts(Some(narrow), [LEG, LEG]);
+    let told = [HoleUnder { joint: 0, part: 1 }];
+    let whole = BeadRun::new(&[(0.0, 1.0)], [BeadEnd::Square; 2]).unwrap();
+    assert_eq!(
+        holes_told(&[&web, &base], core::slice::from_ref(&joint), &whole),
+        told
+    );
+    let meet = BeadRun::new(&[(0.0, 0.5), (0.5, 1.0)], [BeadEnd::Square; 2]).unwrap();
+    assert_eq!(holes_told(&[&web, &base], &[joint], &meet), told);
+}
+
+/// The hole query answers parts with no face of more than one loop at once, its joints not
+/// read, which every weld may ask (#29090): the web's side and the base's bottom, which don't
+/// meet, tell none where building the weld is refused. Spans that meet, and the whole joint,
+/// are answered on a plain tee; spans that overlap are refused when the run is made, before
+/// any query ([`BeadRun::new`]). A joint naming a part not given is refused. The pin's
+/// `holes_under_answers_none_at_once_for_parts_with_no_hole` and
+/// `the_hole_query_refuses_overlapping_spans_on_a_part_with_no_hole` (its spans checked in
+/// the query; here a run is checked once, when made).
+#[test]
+fn the_hole_query_answers_none_at_once_for_parts_with_no_hole() {
+    let web = slab([45.0, 0.0, 10.0], [10.0, 100.0, 50.0]);
+    let base = slab([0.0; 3], [100.0, 100.0, 10.0]);
+    let side = face_at(&web, [45.0, 0.0, 0.0], Vec3::X);
+    let bottom = face_at(&base, [0.0, 0.0, 0.0], -Vec3::Z);
+    let apart = BeadJoint::Faces {
+        parts: [0, 1],
+        faces: [side, bottom],
+        legs: legs(LEG, LEG),
+        curve: Curve::Line(
+            scx_curve::Line::through(Point3::new(45.0, 0.0, 10.0), Point3::new(45.0, 100.0, 10.0))
+                .unwrap(),
+        ),
+        interval: Extent1d::new(0.0, 1.0).unwrap(),
+    };
+    assert!(run_on(&[&web, &base], core::slice::from_ref(&apart)).is_err());
+    assert_eq!(
+        holes_told(
+            &[&web, &base],
+            core::slice::from_ref(&apart),
+            &BeadRun::whole()
+        ),
+        []
+    );
+    let (web, base, joint) = tee_parts(None, [LEG, LEG]);
+    let meet = BeadRun::new(&[(0.0, 0.5), (0.5, 1.0)], [BeadEnd::Square; 2]).unwrap();
+    assert_eq!(
+        holes_told(&[&web, &base], core::slice::from_ref(&joint), &meet),
+        []
+    );
+    assert!(BeadRun::new(&[(0.0, 0.7), (0.5, 1.0)], [BeadEnd::Square; 2]).is_err());
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    assert_eq!(
+        holes_under(&[&web], &[joint], &BeadRun::whole(), &cx),
+        Err(BeadsError::NoPart { joint: 0, part: 1 })
+    );
+    assert_eq!(
+        holes_under(&[&web, &base], &[], &BeadRun::whole(), &cx),
+        Err(BeadsError::NoJoints)
+    );
+}
+
+/// A round hole through the base on the joint (radius 5 about x = 45, y = 50) cuts it: the
+/// web's foot lies on the base from y = 0 to 45 and from 55 to 100, two stretches. A hole
+/// that cuts the joint is a gap, not a hole under the toe (one hole, one notice): each
+/// stretch's bead is built, and no toe is told to lie over a hole. The pin's
+/// `a_hole_cutting_the_joint_is_a_gap_not_a_hole_under_the_toe` (#29090).
+#[test]
+fn a_hole_cutting_the_joint_is_a_gap_not_a_hole_under_the_toe() {
+    let d = doc();
+    let web = slab([45.0, 0.0, 10.0], [10.0, 100.0, 50.0]);
+    let frame = Frame::new(Point3::new(45.0, 50.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+    let rod = scx_make::cylinder(&frame, mm(5.0), mm(12.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    let base = difference(&slab([0.0; 3], [100.0, 100.0, 10.0]), &rod);
+    let side = face_at(&web, [45.0, 0.0, 0.0], Vec3::X);
+    let top = face_at(&base, [0.0, 0.0, 10.0], Vec3::Z);
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let found = joints_found_between([&web, &base], [side, top], &cx).unwrap();
+    assert_eq!(found.len(), 2, "{found:?}");
+    for j in &found {
+        let joint = BeadJoint::Faces {
+            parts: [0, 1],
+            faces: [side, top],
+            legs: legs(LEG, LEG),
+            curve: j.joint.curve.clone(),
+            interval: j.joint.interval,
+        };
+        run_on(&[&web, &base], core::slice::from_ref(&joint)).unwrap();
+        assert_eq!(holes_told(&[&web, &base], &[joint], &BeadRun::whole()), []);
+    }
+}
+
+/// A hole through the base (x from 38 to 44, y from 44 to 56) that a station's toe, at x =
+/// 39, lands in: the toe is over the hole, on the face once its holes are left out, and the
+/// bead is built over it, the triangle along the 100. The pin's
+/// `a_toe_inside_a_hole_at_a_station_is_built_over` (#29090).
+#[test]
+fn a_toe_inside_a_hole_at_a_station_is_built_over() {
+    let hole = slab([38.0, 44.0, -1.0], [6.0, 12.0, 12.0]);
+    let (web, base, joint) = tee_parts(Some(hole), [LEG, LEG]);
+    let got = run_on(&[&web, &base], core::slice::from_ref(&joint)).unwrap();
+    close_to(solid(&got)[0], 0.5 * LEG * LEG * 100.0, 1e-9);
+    assert_eq!(
+        holes_told(&[&web, &base], &[joint], &BeadRun::whole()),
+        [HoleUnder { joint: 0, part: 1 }]
+    );
+}
+
+/// A boss standing on the base on the strip (x from 40 to 44, y from 41 to 49, 5 high): its
+/// rim on the base's top is concave, so it is no hole, and the bead, which would run into it,
+/// is still refused with the leg that fits, no hole told. The pin's
+/// `a_boss_on_the_strip_is_still_refused` (#29090).
+#[test]
+fn a_boss_on_the_strip_is_still_refused() {
+    let web = slab([45.0, 0.0, 10.0], [10.0, 100.0, 50.0]);
+    let base = union(
+        &slab([0.0; 3], [100.0, 100.0, 10.0]),
+        &slab([40.0, 41.0, 10.0], [4.0, 8.0, 5.0]),
+    );
+    let side = face_at(&web, [45.0, 0.0, 0.0], Vec3::X);
+    let top = face_at(&base, [0.0, 0.0, 10.0], Vec3::Z);
+    let joint = line_joint(
+        [0, 1],
+        [side, top],
+        [45.0, 0.0, 10.0],
+        [45.0, 100.0, 10.0],
+        [LEG, LEG],
+    );
+    let r = leg_room(run_on(&[&web, &base], core::slice::from_ref(&joint)));
+    let Some(fit) = r.largest_leg(mm(zone())) else {
+        panic!("no leg named: {r:?}")
+    };
+    assert!(fit.mm() <= 1.0 + zone() + SLACK, "{fit:?}: {r:?}");
+    assert_eq!(holes_told(&[&web, &base], &[joint], &BeadRun::whole()), []);
+}
+
+/// A rod only 3 high standing on the plate, legs 6: the toe up the rod runs past its top. The
+/// rod's side has its top circle as a loop too, but that loop runs round the cylinder, not a
+/// hole, so the toe past it is still off the face and the bead is refused, with a leg no
+/// longer than the rod. The pin's `a_toe_past_a_short_rod_s_end_is_still_refused` (#29090).
+#[test]
+fn a_toe_past_a_short_rod_s_end_is_still_refused() {
+    let d = doc();
+    let plate = slab([0.0; 3], [100.0, 100.0, 10.0]);
+    let frame = Frame::new(Point3::new(50.0, 50.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+    let rod = scx_make::cylinder(&frame, mm(15.0), mm(3.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    let side = rod
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .unwrap();
+    let top = face_at(&plate, [0.0, 0.0, 10.0], Vec3::Z);
+    let circle = scx_curve::Circle::new(frame, mm(15.0), scx_num::frame::Sense::Forward).unwrap();
+    let joint = BeadJoint::Faces {
+        parts: [0, 1],
+        faces: [side, top],
+        legs: legs(LEG, LEG),
+        curve: Curve::Circle(circle),
+        interval: Extent1d::new(0.0, core::f64::consts::TAU).unwrap(),
+    };
+    let r = leg_room(run_on(&[&rod, &plate], &[joint]));
+    let Some(fit) = r.largest_leg(mm(zone())) else {
+        panic!("no leg named: {r:?}")
+    };
+    assert!(fit.mm() <= 3.0 + zone() + SLACK, "{fit:?}: {r:?}");
+}
+
+/// A hole in the piece a toe runs on onto past a split of its face lies under the toe too
+/// (#29090): one body, the tee's base top split 3 from the joint ([`split_at_42`]), a hole
+/// through the next piece at x from 39.5 to 41.5 under the toe at legs 6 (x = 39), and one
+/// with the toe inside it (x from 38 to 41, y from 45 to 55). The bead is built over each,
+/// the triangle along the 100, and the hole is told as one on the face the joint lies on is.
+/// The pin's `a_hole_past_a_split_of_the_toe_s_face_is_told` and
+/// `a_toe_inside_a_hole_past_a_split_of_its_face_builds_over_it`.
+#[test]
+fn a_hole_past_a_split_of_the_toe_s_face_is_built_over_and_told() {
+    for hole in [
+        slab([39.5, 41.0, -1.0], [2.0, 8.0, 12.0]),
+        slab([38.0, 45.0, -1.0], [3.0, 10.0, 12.0]),
+    ] {
+        let t = split_at_42(&difference(&tee(), &hole));
+        let edge = edge_at(&t, [45.0, 50.0, 10.0]);
+        let got = run(&t, &[joint(edge, LEG, LEG)], Crown::Flat).unwrap();
+        close_to(solid(&got)[0], 0.5 * LEG * LEG * LENGTH, 1e-9);
+        let joints = [BeadJoint::Edge {
+            part: 0,
+            joint: joint(edge, LEG, LEG),
+        }];
+        assert_eq!(
+            holes_told(&[&t], &joints, &BeadRun::whole()),
+            [HoleUnder { joint: 0, part: 0 }]
+        );
+    }
+}
+
+/// One body whose station toe lands inside a hole (x from 38 to 44, y from 44 to 56): the
+/// exact bead's own room ignores the hole too, so the exact bead is built, not refused or
+/// left to the fitted one. A convex crown 1 high tells them apart: over the hole it is the
+/// same bead as on the body with no hole, to rounding, and the body is told. The pin's
+/// `one_body_keeps_its_exact_bead_over_a_hole` and the one-body half of
+/// `holes_under_names_the_part_with_a_hole_under_its_toe` (#29090).
+#[test]
+fn one_body_keeps_its_exact_bead_over_a_hole() {
+    let body = |hole: bool| {
+        let mut base = slab([0.0; 3], [100.0, LENGTH, 10.0]);
+        if hole {
+            base = difference(&base, &slab([38.0, 44.0, -1.0], [6.0, 12.0, 12.0]));
+        }
+        union(&slab([45.0, 0.0, 10.0], [10.0, LENGTH, 50.0]), &base)
+    };
+    let crowned = |one: &Brep| {
+        let edge = edge_at(one, [45.0, 50.0, 10.0]);
+        let got = run(one, &[joint(edge, LEG, LEG)], Crown::Convex(mm(1.0))).unwrap();
+        (solid(&got)[0], edge)
+    };
+    let holed = body(true);
+    let ((with, edge), (without, _)) = (crowned(&holed), crowned(&body(false)));
+    close_to(with, without, 1e-9);
+    let joints = [BeadJoint::Edge {
+        part: 0,
+        joint: joint(edge, LEG, LEG),
+    }];
+    assert_eq!(
+        holes_told(&[&holed], &joints, &BeadRun::whole()),
+        [HoleUnder { joint: 0, part: 0 }]
+    );
+}
+
+/// A notch cut into the base from its edge to behind the web (x from -1 to 30, y from 40 to
+/// 60): a leg of 20 along the base puts the toes in it. The notch is part of the top's outer
+/// boundary, not a hole the bead could be built over (#29090). Refused with the largest leg
+/// whose toes stay on the top, 15 (to the notch's side at x = 30), which builds. The pin's
 /// `a_toe_in_a_notch_of_the_other_body_s_face_is_refused_with_the_leg_that_fits`.
 #[test]
 fn a_toe_in_a_notch_of_the_other_part_s_face_names_the_leg_that_fits() {
-    let notch = || slab([20.0, 40.0, -1.0], [10.0, 20.0, 12.0]);
+    let notch = || slab([-1.0, 40.0, -1.0], [31.0, 20.0, 12.0]);
     let (web, base, joint) = tee_parts(Some(notch()), [LEG, 20.0]);
     let r = leg_room(run_on(&[&web, &base], &[joint]));
     let BeadRefusal::ToeOffFace { room, .. } = r else {
@@ -1219,27 +1481,27 @@ fn an_edge_of_a_curved_face_beyond_the_root_is_not_on_the_strip() {
 }
 
 /// A pocket cut into the rod's face on the strip (x from 48 to 52, y from 62 to 68, z from
-/// `bottom` to 14): its edges on the rod's face lie on the strip between `bottom - 10` and 4
-/// from the root. The strip's enclosure clears only an edge outside it, so these stay on it
-/// and the strip is refused with a leg within the margins of `bottom - 10`, which builds.
-fn pocket_names_the_leg_that_fits(bottom: f64) {
-    let pocket = || slab([48.0, 62.0, bottom], [4.0, 6.0, 14.0 - bottom]);
-    let (rod, plate, joint) = rod_parts(10.0, Some(pocket()), [LEG, LEG]);
-    let r = leg_room(run_on(&[&rod, &plate], &[joint]));
-    let BeadRefusal::ToeOffFace { room, .. } = r else {
-        panic!("{r:?}")
-    };
-    let fit = room.mm();
-    let edge = bottom - 10.0;
-    assert!(
-        fit >= edge - 2.0 * SLACK - zone() && fit <= edge + zone() + SLACK,
-        "{fit}"
+/// `bottom` to 14): its rim on the rod's face is convex all along, a hole in the face that
+/// doesn't cross the joint, so the bead is built over it (#29090): the same bead as on the
+/// rod with no pocket, near the ring's section (legs 6 by 6, its centroid 2 out from the
+/// rod's face at radius 17) turned about the rod's axis, 18 · 2π · 17 by Pappus, and the
+/// rod's part is told.
+fn pocket_built_over(bottom: f64) {
+    let pocket = slab([48.0, 62.0, bottom], [4.0, 6.0, 14.0 - bottom]);
+    let (rod, plate, joint) = rod_parts(10.0, Some(pocket), [LEG, LEG]);
+    let got = run_on(&[&rod, &plate], core::slice::from_ref(&joint)).unwrap();
+    let (plain, plate, whole) = rod_parts(10.0, None, [LEG, LEG]);
+    let want = solid(&run_on(&[&plain, &plate], &[whole]).unwrap())[0];
+    close_to(solid(&got)[0], want, 1e-9);
+    let pappus = 0.5 * LEG * LEG * core::f64::consts::TAU * (15.0 + LEG / 3.0);
+    close_to(want, pappus, 1e-3);
+    assert_eq!(
+        holes_told(&[&rod, &plate], &[joint], &BeadRun::whole()),
+        [HoleUnder { joint: 0, part: 0 }]
     );
-    let (rod, plate, joint) = rod_parts(10.0, Some(pocket()), [fit, LEG]);
-    run_on(&[&rod, &plate], &[joint]).unwrap();
 }
 
-/// The pocket of [`a_pocket_in_a_curved_face_on_the_strip_names_the_leg_that_fits`] (a
+/// The pocket of [`a_pocket_in_a_curved_face_on_the_strip_is_built_over`] (a
 /// quarter turn round the rod, about 0.229 to 0.271 of it) between two spans that meet
 /// across the rod's seam, 0 to 0.2 and 0.3 to 1 of the turn: no margin at the seam, the
 /// strip proved over the spans only, and the bead builds, the ring's section (legs 6 by 6,
@@ -1256,20 +1518,19 @@ fn a_pocket_between_spans_across_the_seam_is_not_under_the_bead() {
 }
 
 /// The pocket's lower edge 1 from the root. The pin's
-/// `a_pocket_in_a_curved_face_on_the_strip_is_refused_with_the_leg_that_fits`.
+/// `a_pocket_in_a_curved_face_on_the_strip_is_built_over` (#29090; before it refused with
+/// the leg that fits).
 #[test]
-fn a_pocket_in_a_curved_face_on_the_strip_names_the_leg_that_fits() {
-    pocket_names_the_leg_that_fits(11.0);
+fn a_pocket_in_a_curved_face_on_the_strip_is_built_over() {
+    pocket_built_over(11.0);
 }
 
-/// The pocket's lower edge 2.99 from the root: the first leg the search tries, half the leg
-/// asked (3), reaches it within the strip's margin, where the proof does not finish. That
-/// leg is taken as not holding and the search goes on below it, so the strip is refused
-/// with the leg that fits (about 2.99), not as not proved. The pin's
-/// `a_pocket_at_the_first_leg_tried_is_refused_with_the_leg_that_fits`.
+/// The pocket's lower edge 2.99 from the root, where the strip's proof at the first leg the
+/// fit's search tried (3) did not finish: built over too, no search run. The pin's
+/// `a_pocket_at_the_first_leg_tried_is_built_over` (#29090).
 #[test]
-fn a_pocket_at_the_first_leg_tried_names_the_leg_that_fits() {
-    pocket_names_the_leg_that_fits(12.99);
+fn a_pocket_at_the_first_leg_tried_is_built_over() {
+    pocket_built_over(12.99);
 }
 
 // ---- one entry picks the build per bead (PF86, #25102) ----------------------------------
@@ -1850,7 +2111,7 @@ fn a_branch_leg_at_its_room_is_built() {
 //
 // The pin's nine two-body tests, as outcomes here. Already covered above: the plate on a plate
 // (`a_bead_between_two_parts_is_its_triangle_as_on_their_union`), a hole under the strip and a
-// toe in a notch (`a_hole_under_the_strip_between_the_stations_names_the_leg_that_fits`,
+// toe in a notch (`a_hole_under_the_strip_is_built_over`,
 // `a_toe_in_a_notch_of_the_other_part_s_face_names_the_leg_that_fits`), small legs, the sunk rod
 // and the pocket in the rod's face. Added here: the lapped plate, the rod's closed joint
 // (Pappus), the two plates butted flush, the pocket's and the cavity's floors, a joint over a
@@ -2200,7 +2461,9 @@ fn a_bead_on_a_turned_tee_is_the_bead_in_place() {
 /// found and proved at is 0.5157 (the ball without the pocket names it, and builds at it),
 /// which puts the ball's strip over the pocket: named alone it is refused again. The leg
 /// named is searched on the faces too, from it down, so it is the one whose strip holds, the
-/// pocket's lower edge to the halving's bracket, and a bead at it builds (the pin's
+/// pocket's lower edge to the halving's bracket, and a bead at it builds. The pocket straddles
+/// the ball's seam, so its rim is part of the face's one loop, not a hole (#29090 leaves it
+/// in the face, as the pin's loops do). (The pin's
 /// `toes_held` on two bodies, #25512; its `a_station_with_no_toe_names_a_leg_the_faces_hold`
 /// on a web, which scx refuses as a toe off its face, below).
 #[test]
@@ -2259,10 +2522,10 @@ fn no_toe_on_a_ball_names_a_leg_its_strip_holds() {
 /// A web only 3 high on the base with a hole through it from 1 to 2 above the base (y from
 /// 41 to 49), legs 6: up the web the toe at 6 lies past its top, so scx refuses it as a toe
 /// off its face (the pin, whose foot solve finds no toe there, as `NoToeAtLeg`), and the leg
-/// named is the strip's, not the feet's: the leg its toes hold at, 3, puts the web's strip
-/// over the hole, so it is 1 (to the hole's lower side), within the halving's bracket, the
-/// zone and the strip's margin; a bead at it builds. The pin's
-/// `a_station_with_no_toe_names_a_leg_the_faces_hold` (#25512).
+/// named is the one the faces hold. The leg its toes hold at, 3, puts the web's strip over
+/// the hole, which doesn't cross the joint, so the strip is built over it (#29090): 3, within
+/// the halving's bracket and the zone, and a bead at it builds, the web's part told. The
+/// pin's `a_station_with_no_toe_names_a_leg_the_faces_hold` (#25512, #29090).
 #[test]
 fn a_toe_past_a_low_web_with_a_hole_names_a_leg_the_faces_hold() {
     let base = slab([0.0; 3], [100.0, 100.0, 10.0]);
@@ -2282,17 +2545,20 @@ fn a_toe_past_a_low_web_with_a_hole_names_a_leg_the_faces_hold() {
         )
     };
     let refusal = leg_room(run_on(&[&web, &base], &[on([LEG, LEG])]));
-    eprintln!("WEB {refusal:?}");
     let Some(fit) = refusal.largest_leg(mm(zone())) else {
         panic!("no leg named: {refusal:?}")
     };
     let fit = fit.mm();
     assert!(
-        fit >= 1.0 - bracket(1.0) - zone() - SLACK && fit <= 1.0,
+        fit >= 3.0 - bracket(3.0) - zone() - SLACK && fit <= 3.0 + zone() + SLACK,
         "{fit}: {refusal:?}"
     );
     let bead = the_bead(&[&web, &base], on([fit, LEG]));
     close_to(volume(&bead.done.body), 0.5 * fit * LEG * 100.0, 1e-9);
+    assert_eq!(
+        holes_told(&[&web, &base], &[on([fit, LEG])], &BeadRun::whole()),
+        [HoleUnder { joint: 0, part: 0 }]
+    );
 }
 
 /// `body` with the edges of a block from x = -5 to 42 (z from 5 to 15, past the body along y)

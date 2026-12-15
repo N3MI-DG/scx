@@ -15,8 +15,9 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 use along_common::doc;
 use scx_bodyq::{
     BodyqError, BodyqRefusal, Near, ParallelTurnError, closest_to_point, edge_at,
-    edge_closest_point, edge_distance, face_contains, face_line_hits, face_line_nearest, face_uv,
-    faces_against, faces_at, outward_normal, rim_edges, turn_to_parallel,
+    edge_closest_point, edge_distance, face_contains, face_contains_except, face_line_hits,
+    face_line_nearest, face_uv, faces_against, faces_at, outward_normal, rim_edges,
+    turn_to_parallel,
 };
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, UvSide};
 use scx_num::budget::{Budget, Stop};
@@ -458,4 +459,39 @@ fn the_square_and_along_axis_tests_scale_with_the_reach() {
         turn_to_parallel(axis, side, line, &long),
         Err(ParallelTurnError::NotASide)
     );
+}
+
+/// A plate 20 by 10, 2 thick, with a hole of radius 2 about (6, 5): with the hole's loop left
+/// out, a point over the hole is on the top face, as is one on the hole's rim; points on the
+/// face away from it, and off the face past its outer loop, read as without leaving anything
+/// out. Leaving out a loop the face does not have changes nothing.
+#[test]
+fn a_face_with_its_hole_left_out_holds_the_points_over_the_hole() {
+    use scx_testkit::bodies::made::{Hole, plate};
+    let hole = Hole {
+        centre: [6.0, 5.0],
+        radius: 2.0,
+    };
+    let m = plate(&Frame::WORLD, [20.0, 10.0], mm(2.0), &[hole], &doc()).unwrap();
+    let (body, top) = (m.body, m.faces.end);
+    let face = body.face(top).unwrap();
+    assert_eq!(face.loops().len(), 2);
+    let inner = face.loops().position(|l| l.index() != 0).unwrap();
+    let stop = Stop::new();
+    let holds = |p: Point3, left_out: &[usize]| {
+        face_contains_except(&body, top, p, left_out, &mut b(), &stop).unwrap()
+    };
+    let over = pt(6.5, 5.0, 2.0);
+    assert!(!face_contains(&body, top, over, &mut b(), &stop).unwrap());
+    assert!(!holds(over, &[]));
+    assert!(holds(over, &[inner]));
+    assert!(holds(pt(8.0, 5.0, 2.0), &[inner]), "on the hole's rim");
+    for p in [pt(15.0, 5.0, 2.0), pt(25.0, 5.0, 2.0), pt(15.0, 5.0, 3.0)] {
+        assert_eq!(
+            holds(p, &[inner]),
+            face_contains(&body, top, p, &mut b(), &stop).unwrap(),
+            "{p:?}"
+        );
+    }
+    assert_eq!(holds(over, &[7]), holds(over, &[]));
 }

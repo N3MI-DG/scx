@@ -18,7 +18,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::proof::{LegLaw, Strip, Toe, point_over, strip_margin};
+use super::proof::{LegLaw, Rims, Strip, Toe, point_over, strip_margin};
 use super::{CLOSED_SEGMENTS, Joint, Miss, Plan, law_at};
 use crate::error::BeadError;
 
@@ -239,11 +239,13 @@ impl<'a> Joint<'a> {
             if self.edge.is_some() {
                 return Ok(Ok(true));
             }
-            Ok(match tried.strip_off_face(i, &plan.within, budget, cx)? {
-                Strip::Held => Ok(true),
-                Strip::Off(_) => Ok(false),
-                Strip::Unproved(at) => Err(at),
-            })
+            Ok(
+                match tried.strip_off_face(i, &plan.within, Rims::NotHoles, budget, cx)? {
+                    Strip::Held => Ok(true),
+                    Strip::Off(_) => Ok(false),
+                    Strip::Unproved(at) => Err(at),
+                },
+            )
         };
         let (mut lo, mut hi) = (0.0_f64, z);
         // where the strip's proof did not finish at a leg tried, that leg is not shown to
