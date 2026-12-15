@@ -114,17 +114,38 @@ fn wall_edge(body: &Brep, wedge: f64) -> (EdgeId, FaceId, FaceId) {
 
 /// SolidCraft `blend.rs::a_two_distance_chamfer_by_a_wall_runs_on_past_the_tops_end` (the
 /// plain chamfer): 5 along the wall's side and 15 along the plate's top runs 5 past the top's
-/// end at x 30, by an upright wall and one leaning back (a wedge of 120 degrees), and is
-/// refused, as the pin refuses it ([`refused`]).
+/// end at x 30, by an upright wall and one leaning back (a wedge of 120 degrees). Row
+/// `PF4458`: the pin builds it (SolidCraft's test at the pin 22ba5d37ce; before, both
+/// refused): the fill runs up to the top's end face continued (x 30), so it is the triangle of
+/// its two sides less its tip past x 30, 5 long and as high as its line stands off the top
+/// there, `5 * 5 sin(wedge) / (15 - 5 cos(wedge))`. Worked out from the two sides alone: 666.67
+/// and 587.66 added, the pin's volumes. One face, one solid.
 #[test]
 fn a_two_distance_chamfer_by_a_wall_runs_on_past_the_tops_end() {
     for wedge in [90.0_f64, 120.0] {
+        let what = format!("{wedge}");
         let body = walled_plate(wedge);
         let (e, wall, _) = wall_edge(&body, wedge);
-        refused(
-            blend(&body, &[sides_ask(vec![e], 5.0, 15.0, wall)]),
-            &format!("{wedge}"),
+        let (sin, cos) = fmath::sin_cos(wedge.to_radians());
+        let tip = 5.0 * 5.0 * sin / (15.0 - 5.0 * cos);
+        let full = 20.0 * 0.5 * (5.0 * 15.0 * sin - 5.0 * tip);
+        let out = blend(&body, &[sides_ask(vec![e], 5.0, 15.0, wall)])
+            .unwrap_or_else(|x| panic!("{what}: {x}"));
+        full_clean(&out, &what);
+        let added = vol(&out) - vol(&body);
+        assert!(
+            (added - full).abs() < 1e-6,
+            "{what}: added {added} of {full}"
         );
+        // the chamfer's face replaces the top, wholly under it; the top's end face runs on up
+        // to it (the pin's counts: 8 faces before and after)
+        assert_eq!(faces(&out), faces(&body), "{what}");
+        for z in [0.0, 20.0] {
+            assert!(
+                has_vertex(&out, p3(30.0, 10.0 + tip, z), 1e-6),
+                "{what}: {z}"
+            );
+        }
     }
 }
 
@@ -132,10 +153,12 @@ fn a_two_distance_chamfer_by_a_wall_runs_on_past_the_tops_end() {
 /// (the plain chamfers): `d` along the wall's side at `angle` from it reaches
 /// `d sin(angle) / sin(wedge + angle)` along the top: 8 at 60 and 5 at 80 degrees by an
 /// upright wall (13.86 and 28.36), and 8 at 45 by a wall leaning back 30 (21.86), each past
-/// the top's end at 10, refused ([`refused`]). Taken along the top instead (SolidCraft's
-/// `flip`), the same distance and angle reach that far up the wall, which is 20 long: where
-/// that fits, the chamfer builds, its vertices `d` along the top and that far up the wall at
-/// both ends.
+/// the top's end at 10. Row `PF4458`: the pin builds each (SolidCraft's test at the pin
+/// 22ba5d37ce), the fill run up to the top's end face continued: the triangle of its two
+/// sides less its tip past x 30, its line meeting the plane x 30 as high as the tip is. Taken
+/// along the top instead (SolidCraft's `flip`), the same distance and angle reach that far up
+/// the wall, which is 20 long: where that fits, the chamfer builds, its vertices `d` along the
+/// top and that far up the wall at both ends.
 #[test]
 fn a_distance_and_angle_chamfer_by_a_wall_runs_on_past_the_tops_end() {
     for (wedge, d, degrees) in [
@@ -150,7 +173,25 @@ fn a_distance_and_angle_chamfer_by_a_wall_runs_on_past_the_tops_end() {
         let angle = degrees.to_radians();
         let reach = d * fmath::sin(angle) / fmath::sin(wedge.to_radians() + angle);
         assert!(reach > 10.0, "{what}: {reach}");
-        refused(blend(&body, &[angle_ask(vec![e], d, angle, wall)]), &what);
+        let tip = (reach - 10.0) * d * sin / (reach - d * cos);
+        let full = 20.0 * 0.5 * (d * reach * sin - (reach - 10.0) * tip);
+        let out = blend(&body, &[angle_ask(vec![e], d, angle, wall)])
+            .unwrap_or_else(|x| panic!("{what}: {x}"));
+        full_clean(&out, &what);
+        let added = vol(&out) - vol(&body);
+        assert!(
+            (added - full).abs() < 1e-6,
+            "{what}: added {added} of {full}"
+        );
+        assert_eq!(faces(&out), faces(&body), "{what}");
+        for z in [0.0, 20.0] {
+            for v in [
+                p3(20.0 + d * cos, 10.0 + d * sin, z),
+                p3(30.0, 10.0 + tip, z),
+            ] {
+                assert!(has_vertex(&out, v, 1e-6), "{what}: no vertex at {v:?}");
+            }
+        }
         if reach < 20.0 {
             let out = blend(&body, &[angle_ask(vec![e], d, angle, top)])
                 .unwrap_or_else(|x| panic!("{what} along the top: {x}"));
@@ -167,20 +208,31 @@ fn a_distance_and_angle_chamfer_by_a_wall_runs_on_past_the_tops_end() {
     }
 }
 
-/// SolidCraft `blend.rs::a_distance_and_angle_chamfer_reaching_past_the_carried_on_slab_keeps_smlibs_refusal`
-/// (the plain chamfer): 5 along an upright wall at 88.7 degrees reaches 220 along the top and
-/// is refused ([`refused`]).
+/// SolidCraft `blend.rs::a_distance_and_angle_chamfer_reaching_past_the_carried_on_slab_is_smlibs`
+/// (the plain chamfer; `..._keeps_smlibs_refusal` before the pin 22ba5d37ce): 5 along an
+/// upright wall at 88.6 and 88.7 degrees reaches 204.59 and 220.33 along the top. Row
+/// `PF4458`: the pin builds both, each filled up to the top's end continued (x 30): the
+/// triangle of its two sides less its tip past x 30, `(reach - 10)^2 * 5 / reach` across. One
+/// solid, the top replaced.
 #[test]
-fn a_distance_and_angle_chamfer_reaching_past_the_carried_on_slab_keeps_smlibs_refusal() {
+fn a_distance_and_angle_chamfer_reaching_past_the_carried_on_slab_is_smlibs() {
     let body = walled_plate(90.0);
     let (e, wall, _) = wall_edge(&body, 90.0);
-    refused(
-        blend(
-            &body,
-            &[angle_ask(vec![e], 5.0, 88.7_f64.to_radians(), wall)],
-        ),
-        "88.7",
-    );
+    for degrees in [88.6_f64, 88.7] {
+        let what = format!("{degrees}");
+        let angle = degrees.to_radians();
+        let reach = 5.0 * fmath::tan(angle);
+        let full = 20.0 * 0.5 * (5.0 * reach - (reach - 10.0) * (reach - 10.0) * 5.0 / reach);
+        let out = blend(&body, &[angle_ask(vec![e], 5.0, angle, wall)])
+            .unwrap_or_else(|x| panic!("{what}: {x}"));
+        full_clean(&out, &what);
+        let added = vol(&out) - vol(&body);
+        assert!(
+            (added - full).abs() < 1e-6,
+            "{what}: added {added} of {full}"
+        );
+        assert_eq!(faces(&out), faces(&body), "{what}");
+    }
 }
 
 /// SolidCraft `blend.rs::a_two_distance_chamfer_of_a_slots_floor_keeps_its_tied_face_past_the_rim_and_flip_swaps_it`

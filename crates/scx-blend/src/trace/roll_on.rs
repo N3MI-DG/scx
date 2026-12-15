@@ -138,12 +138,59 @@ pub(crate) fn piece(
         _ => run.blend().size(),
     };
     let side = round.side();
+    // row PF4438: the kept rail leaves its face before the join across a side edge of the
+    // chain's end corner past `next` (the pin's `make_nx1_corner_topology`: the tangent
+    // chain's rail ends where it meets that side edge, wherever along the chain): the piece
+    // still runs to the join's section, its kept rail ending at that edge as the run's does
+    let kept_end = pick(&run.ends(), keep).get(at.end).copied();
+    let side_end = matches!(kept_end, Some(TraceEnd::Boundary { .. }))
+        && kept_leaves_at_end_side(body, run, next, keep, at, budget, stop)?;
     match march_piece(
-        body, run, size, at, swap, side, tol, scale, false, budget, stop,
+        body, run, size, at, swap, side, tol, scale, side_end, budget, stop,
     )? {
         Some(p) if p.whole => Ok(Some(p.run)),
+        Some(p) if side_end && p.left == Some(keep) => Ok(Some(p.run)),
         _ => Ok(None),
     }
+}
+
+/// Row `PF4438`: whether rail `keep` of `run` leaves its face at `at.end` across an edge `x`
+/// that is a side edge of the corner at `next`'s far vertex `w` (the chain's end there): `x`
+/// bounds the kept face, ends at `w`, and is neither link's edge. The pin's
+/// `make_nx1_corner_topology` ends a tangent chain's rail where it meets the side edge use
+/// beside the filleted one at the end corner, wherever along the chain that is (one solver
+/// per chain); the plan reads the run's leave there as the End's (`plan::at_end_corner_side`).
+fn kept_leaves_at_end_side(
+    body: &Brep,
+    run: &Run,
+    next: &Run,
+    keep: usize,
+    at: Crossing,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let kept = *pick(&run.faces(), keep);
+    let Some(w) = body
+        .edge(next.edge())
+        .and_then(|x| x.ends().into_iter().find(|v| *v != at.vertex))
+    else {
+        return Ok(false);
+    };
+    // the kept rail's crossing alone is read: the other rail's (over the seam) may have none
+    let ls = match crate::leave::leaves_read(body, run, false, [false; 2], budget, stop) {
+        Ok(got) => got.read,
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+        Err(_) => return Ok(false),
+    };
+    Ok(ls.iter().any(|l| {
+        l.rail() == keep
+            && l.end() == at.end
+            && l.edge() != run.edge()
+            && l.edge() != next.edge()
+            && body
+                .edge(l.edge())
+                .is_some_and(|x| x.ends().contains(&w) && x.fins().any(|f| f.face == kept))
+    }))
 }
 
 /// Row `PF2010`: whether the whole `piece` of a roll-on across both seams joins `next` at
