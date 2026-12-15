@@ -156,4 +156,5 @@ owed_kinds! {
     SampledNode = 226, "sampled_node", "solidcore::intersect::surface_intersector::singular_splits::split_curves_at_singular_points", pending;
     ExitSamples = 225, "exit_samples", "solidcore::blend::fillet_executive::session::surface::<SurfaceSurfaceSession as SurfaceSurfaceContext>::classify_rail", decision;
     StepEdgeGap = 228, "step_edge_gap", "solidcore::topology::edgeuse::p3::sampled_trim_raise_distance", bound(in_place);
+    FoundCurveEnd = 232, "found_curve_end", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::reaches_found_curve_end", pending;
 }
