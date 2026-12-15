@@ -31,7 +31,9 @@
 //! guided points land on those points:
 //!
 //! - **One rail.** The row turns about the loft's direction and sizes about its middle (its
-//!   centroid by length), shifted along the loft as far as the rail leads or lags.
+//!   centroid by length), shifted along the loft as far as the rail leads or lags. One rail
+//!   that guides every section at its middle has nothing to turn or size about, so each
+//!   station only moves with it (the pin's #32177).
 //! - **Two rails.** The row moves with the first, turns and sizes with the line between them
 //!   ([`RailFit`]), and leans to follow the second.
 //! - **Three or more** ([`MAX_RAILS`] at most). The sections are first refined
@@ -49,7 +51,8 @@
 //! neither the loft nor its neighbour decides ([`LoftRefusal::Turning`]); a rail crossing a
 //! section's plane farther from the section than the resolution and the tolerance
 //! ([`LoftRefusal::OffSection`]); two rails at one point of a section; a station that
-//! shrinks to nothing (one rail through the middle, or two rails meeting); three or more
+//! shrinks to nothing (one rail through the middle without guiding every section at its
+//! middle, or two rails meeting); three or more
 //! rails along one line, or too close for the field's solve; and [`loft`](super::loft)'s own.
 
 use scx_brep::op::Cx;
@@ -688,6 +691,9 @@ pub(super) struct Railed<'a> {
     res: f64,
     /// The rails held through a section's point past the resolution.
     held: Vec<RailHeld>,
+    /// One rail, guiding each section at its middle: the stations move with it
+    /// ([`guided_at_the_middles`]).
+    centred: bool,
 }
 
 /// What a [`Railed`] is made of, past its anchors.
@@ -862,6 +868,7 @@ impl<'a> Railed<'a> {
         } else {
             Vec::new()
         };
+        let centred = guided_at_the_middles(&plain, &v, &anchors, sections, size)?;
         Ok(Self {
             rails,
             crossed,
@@ -876,6 +883,7 @@ impl<'a> Railed<'a> {
             planes,
             res,
             held,
+            centred,
         })
     }
 
@@ -948,6 +956,33 @@ impl<'a> Railed<'a> {
     ) -> Result<(Point3, Vec3), LoftError> {
         middle(&self.plain, &self.v, row, v, span)
     }
+}
+
+/// Whether there is one rail and, at each of the first `sections` sections, the point it
+/// guides is the section's middle across the loft's direction, within `1e-6` of the loft's
+/// `size` (the pin's `guided_at_the_middles`, #32177): one rail through the middles has
+/// nothing to turn or size the stations about, so each only moves with it.
+fn guided_at_the_middles(
+    plain: &NurbsSurface<3>,
+    vs: &[f64],
+    anchors: &[Vec<Anchor>],
+    sections: usize,
+    size: f64,
+) -> Result<bool, LoftError> {
+    let [anchors] = anchors else {
+        return Ok(false);
+    };
+    let tiny = 1e-6 * size.max(1e-9);
+    let last_span = vs.len().saturating_sub(2);
+    for (k, (anchor, &v)) in anchors.iter().zip(vs).take(sections).enumerate() {
+        let row = plain.iso(ParamAxis::V, v)?;
+        let (mid, dir) = middle(plain, vs, &row, v, k.min(last_span))?;
+        let a = anchor.on - mid;
+        if (a - dir * a.dot(dir)).length() > tiny {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The middle of `row`, the row of `plain` at `v`, and the plain loft's unit direction
@@ -1030,7 +1065,15 @@ impl Guides for Railed<'_> {
                 .map(|(&u, &q)| Ok((point_at(&p.row, u)?, q)))
                 .collect::<Result<_, LoftError>>()?;
         let (middle, dir) = self.middle(&p.row, p.v, span)?;
-        let map = station_map(&pairs, &self.planes, middle, dir, self.fit, self.size, span)?;
+        let map = match *pairs.as_slice() {
+            // nothing to turn or size about: the station moves with the rail
+            [(from, to)] if self.centred => Affine {
+                from,
+                to,
+                m: [Vec3::X, Vec3::Y, Vec3::Z],
+            },
+            _ => station_map(&pairs, &self.planes, middle, dir, self.fit, self.size, span)?,
+        };
         let moved: Vec<Point3> = points_of(&p.row)
             .into_iter()
             .map(|x| map.apply(x))
