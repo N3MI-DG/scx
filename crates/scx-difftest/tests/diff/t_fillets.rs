@@ -15,7 +15,9 @@
 //! name), `refused` (with its name), `failed` (a defect, the budget, or a panic), or `input`
 //! (the record does not open, or the call does not map). The truth is the case's hand-derived
 //! `expected.volume_mm3` (within its `tolerance`, the rig's rule, or inside the interval `[lo, hi]`
-//! a case that brackets its truth gives), judged on the case's last step where that is its one blend
+//! a case that brackets its truth gives, or a volume above the unchanged operand's that
+//! `expected.volume_increase_over` names by at most `volume_increase_upper_mm3`, #31486),
+//! judged on the case's last step where that is its one blend
 //! or makes its one result, or on the call [`TRUTH_CALLS`] names; a case whose expected outcome is a refusal takes a
 //! refusal as correct, and one that takes a body or a refusal (`solid_or_refused`) a refusal
 //! saying its `refusal` words. [`TRUTHS`] has the volumes worked out here where a case names none;
@@ -122,7 +124,8 @@ const HANGS: [(&str, &str); 0] = [];
 /// the edge past a short face, built since PF3892). It also brought #31466's six rounds, listed here while the
 /// rig read the pin's `mitre_first` turn as no turn (the pin refused them, so scx's Sampled
 /// builds had no volume to meet); read as the pin's `Turn::MitreFirst`, the pin builds them
-/// and scx's volumes are the pin's.
+/// and scx's volumes are the pin's. PF3893 also reads their own truth, a bound on the volume
+/// each adds to its operand ([`increase_bound`]): scx builds all six within it.
 const KNOWN: [(&str, &str); 0] = [];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
@@ -493,6 +496,30 @@ struct Call {
     refusal_accepted: Option<String>,
 }
 
+/// The bound a case's `expected.volume_increase_over` and `volume_increase_upper_mm3`
+/// give: the body named and the most the call may add, none where the case names
+/// neither; refused, as the pin's runner refuses it (#31486), where only one is given or
+/// the bound is not finite and positive.
+pub fn increase_bound(e: &Json) -> Result<Option<(&str, f64)>, &'static str> {
+    match (
+        e.get("volume_increase_over"),
+        e.get("volume_increase_upper_mm3"),
+    ) {
+        (None, None) => Ok(None),
+        (Some(Json::String(over)), Some(upper)) => match upper.as_f64() {
+            Some(u) if u.is_finite() && u > 0.0 => Ok(Some((over.as_str(), u))),
+            _ => Err("volume_increase_upper_mm3 must be finite and positive"),
+        },
+        _ => Err("volume_increase_over and volume_increase_upper_mm3 must be provided together"),
+    }
+}
+
+/// Whether `got` is strictly above `base` and at most `upper` above it ([`increase_bound`]).
+pub fn increase_met(base: f64, upper: f64, got: f64) -> bool {
+    let increase = got - base;
+    increase > 0.0 && increase <= upper
+}
+
 /// A call's hand-derived volume: a value within the case's tolerance (the rig's rule), or an
 /// interval `[lo, hi]` the volume lies in (a case that brackets its truth, as blend-track's
 /// stand-ins do where no closed form exists).
@@ -500,6 +527,13 @@ struct Call {
 enum Truth {
     Point(f64, Json),
     Interval(f64, f64),
+    /// A volume strictly above the unchanged operand's `base` by at most `upper` mm³: a case
+    /// whose truth is a bound on what the call adds (`expected.volume_increase_over` names the
+    /// operand, `volume_increase_upper_mm3` the bound; the pin's runner since #31486).
+    Increase {
+        base: f64,
+        upper: f64,
+    },
     /// No truth judges the call: an [`AMBIGUOUS`] case's, with the ruling's reason.
     Ambiguous(&'static str),
 }
@@ -520,10 +554,28 @@ impl Truth {
         }
     }
 
+    /// The truth [`increase_bound`] gives, its base the named body's volume measured
+    /// here from the case's records.
+    #[expect(
+        clippy::panic,
+        reason = "a test helper: a case that does not open or measure fails the test"
+    )]
+    fn increase(e: &Json, recs: &serde_json::Map<String, Json>) -> Option<Truth> {
+        let (over, upper) = increase_bound(e).unwrap_or_else(|why| panic!("{why}"))?;
+        let record = recs
+            .get(over)
+            .unwrap_or_else(|| panic!("no volume baseline body {over}"));
+        let opened = open(record).unwrap_or_else(|w| panic!("baseline {over} opens: {w}"));
+        let base = scx_volume(&opened.body)
+            .unwrap_or_else(|w| panic!("volume not measured for {over}: {w}"));
+        Some(Truth::Increase { base, upper })
+    }
+
     fn met_by(&self, got: f64) -> bool {
         match self {
             Truth::Point(want, tol) => within(got, *want, tol),
             Truth::Interval(lo, hi) => (*lo..=*hi).contains(&got),
+            Truth::Increase { base, upper } => increase_met(*base, *upper, got),
             Truth::Ambiguous(_) => false,
         }
     }
@@ -858,8 +910,11 @@ fn calls_in(dir: &Path, want: impl Fn(&str) -> bool) -> Vec<Call> {
                                 && (blends.as_slice() == [i] || result().unwrap_or(false))
                         }
                     };
-                    own.then(|| Truth::read(&e["volume_mm3"], &e["tolerance"]))
-                        .flatten()
+                    own.then(|| {
+                        Truth::read(&e["volume_mm3"], &e["tolerance"])
+                            .or_else(|| Truth::increase(e, &recs))
+                    })
+                    .flatten()
                 });
             let truth = match ambiguous {
                 Some(&(_, why)) => Some(Truth::Ambiguous(why)),
@@ -2368,6 +2423,52 @@ fn a_truth_is_a_value_within_its_tolerance_or_an_interval() {
     ] {
         assert_eq!(Truth::read(&bad, &rel), None, "{bad}");
     }
+}
+
+/// The pin's `relative_volume_expectation_requires_a_positive_bounded_increase` (#31486): a
+/// truth relative to an unchanged operand takes a volume strictly above the operand's and at
+/// most its bound above it, and a case names both the operand and a finite positive bound or
+/// neither.
+#[test]
+fn an_increase_truth_needs_a_positive_bounded_increase() {
+    let bound = |e: Json| increase_bound(&e).map(|b| b.map(|(o, u)| (o.to_owned(), u)));
+    assert_eq!(bound(serde_json::json!({})), Ok(None));
+    assert_eq!(
+        bound(serde_json::json!({
+            "volume_increase_over": "b7",
+            "volume_increase_upper_mm3": 100.0
+        })),
+        Ok(Some(("b7".to_owned(), 100.0)))
+    );
+    for upper in [
+        serde_json::json!(0.0),
+        serde_json::json!(-1.0),
+        serde_json::json!("1"),
+    ] {
+        let e = serde_json::json!({
+            "volume_increase_over": "b7",
+            "volume_increase_upper_mm3": upper
+        });
+        assert!(
+            bound(e).is_err_and(|w| w.contains("finite and positive")),
+            "{upper}"
+        );
+    }
+    for e in [
+        serde_json::json!({ "volume_increase_over": "b7" }),
+        serde_json::json!({ "volume_increase_upper_mm3": 1.0 }),
+    ] {
+        assert!(bound(e).is_err_and(|w| w.contains("provided together")));
+    }
+    // a 10 mm cube grown to 11 x 10 x 10 adds 100 mm³
+    let up_to = |upper| Truth::Increase {
+        base: 1000.0,
+        upper,
+    };
+    assert!(up_to(100.0).met_by(1100.0));
+    assert!(!up_to(99.0).met_by(1100.0));
+    // the unchanged body adds nothing, and less is not an increase
+    assert!(!up_to(100.0).met_by(1000.0) && !up_to(100.0).met_by(999.0));
 }
 
 /// Every [`TRUTH_CALLS`] entry names a blend call of a blend-track case that holds a truth, and

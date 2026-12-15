@@ -122610,6 +122610,80 @@ op is the run minus a Fillet1-only run, 5.0G):
 - sampled: inside the existing `SampledTrace` arm (Owed 199), no new site. The Sample census
   is owed to PF4318 (CI has no Sample lane).
 - pin-shape: none. solidcore bugs: none.
+
+## PF3893 as built (12-06, area-fillet-touch-start-1): a round traced from where its two faces touch
+
+Pin #31486 (#31466) fixes a round whose edge starts where a torus and a cone touch. There,
+the two faces' normals are parallel, so the pin's `compute_point_values` took the spine
+tangent from their cross product and had to pick a branch. scx needs no branch pick: a blend
+station is solved in the plane square to the spine at `C(t)`, and no tangent comes from the
+normals. The pin's second change (`FilletSolver::step_solve` restoring assisted offsets)
+does not apply, because a scx `Blend` is immutable. Since area-pin-mitre-first reads the
+pin's `mitre_first` turn, the pin builds all six rounds and scx's volumes match it. Two gaps
+were left; this row closes both.
+
+**Closing piece.** On the small round (r 0.1), the piece that closes the vanishing end left
+a stored inner row of one point (`SurfaceFlaw::DegenerateRow`, listed in `checks::KNOWN`).
+Its four Hermite spans put a knot so close to the end that the feet there were within
+`NET_TOL` of each other. `close_knots` (scx-surface `blend/net.rs`) now tries 4, 3, 2 and 1
+spans in turn. It keeps the first set whose inner rows, as `Laid::of` stores them, are all
+wider than `NET_TOL` (with 1 span there are no inner rows). Wide pieces keep 4 spans and are
+unchanged.
+
+**Increase truth.** The pin's cases carry `volume_increase_over` and
+`volume_increase_upper_mm3`: a round adds volume to its operand, more than 0 and at most the
+bound. `t_fillets` reads that as `Truth::Increase` ([`increase_bound`], [`increase_met`]),
+and `t_rig` uses it where a case has no volume truth. All six rounds land within it:
+
+| case | increase (mm³) | bound |
+| --- | --- | --- |
+| r 0.25 | 0.150 | 0.25 |
+| r 1 | 2.382 | 4 |
+| r 2 | 9.428 | 18 |
+| r 3 | 20.996 | 42 |
+| r 0.5 | 0.599 | 1 |
+| r 0.1 | 0.024 | 0.04 |
+
+**Costs.** Op only (op minus load), instructions:u, min of 3, main box core 2, cpu_core plus
+cpu_atom. scx was measured on the optimised test build (debug assertions on), the pin on
+release.
+
+| case | main | fix | pin |
+| --- | --- | --- | --- |
+| r 0.25 | 8.777G | 8.777G (0%) | 4.970G |
+| r 1 | 5.619G | 5.619G (0%) | 4.778G |
+| r 2 | 5.802G | 5.803G (0%) | 4.690G |
+| r 3 | 5.475G | 5.492G (+0.3%) | 5.220G |
+| r 0.5 | 6.916G | 6.916G (0%) | 4.651G |
+| r 0.1 | 12.203G | 12.200G (0%) | 4.469G |
+
+The extra sections in `close_knots` are bounded: at most 30, against 15 before (the common
+case drops from 15 to 12). The scx-vs-pin gap on the small round is already on main.
+
+**Tests:**
+- `scx-surface` `blend/close/tests.rs`:
+  `a_closing_piece_leaves_no_degenerate_inner_row_beside_its_end` is new. It fails on main,
+  which keeps four spans with a point-sized row.
+- `t_fillets`: `an_increase_truth_needs_a_positive_bounded_increase` ports the pin's
+  `relative_volume_expectation_requires_a_positive_bounded_increase`.
+- `checks::KNOWN` drops the small round's `DegenerateRow`.
+- `rig_count.txt`: the six rounds move from `built unchecked` (the small one from
+  `check-fails`) to `built truth`.
+- Not ported: the pin's `step_solve_restores_assisted_offsets`, which has no counterpart
+  (scx blends hold no mutable offsets).
+- No test is removed.
+
+**Rebased onto PF3894 (12-15, fillet-touch-start-3).** PF3894 made a closing piece's own
+end row one point within the tolerance (`meet_at_closing_end`, the pin's WR-594 test whole)
+in the loop this row moved into `close_knots`. `close_knots` keeps that call, so each span
+count it tries meets its end as PF3894 does; PF3894's pinching rounds and this row's
+touching start both keep their behaviour. `close/tests.rs` holds both rows' tests.
+
+**Left open.** scx builds 12 faces where the pin's test expects 10. scx does not gate on
+this; it is reported to the coordinator.
+
+retries: none. slow-downs: none (at most +0.3%). sampled: none new (the rounds stay
+Sampled, `Owed::TraceContraction`, as on main). pin-shape: none. solidcore bugs: none new.
 ## ph2-foot-seed-4 slice 2 as built (12-15): SD147, the STEP import's spline gaps under Defer and Sample (PF3501, PF2830)
 
 **What.** Under `Proofs::Defer` and `Proofs::Sample`, the STEP import (`scx_step::build`) follows the pin's import, which measures no edge-to-surface gap and takes the trim fit's own distance as the edge's raise (`Kernel::with_sampled_trim_raise`, `sampled_trim_raise_distance`). Prove is unchanged.

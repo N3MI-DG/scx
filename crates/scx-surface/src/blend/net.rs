@@ -99,6 +99,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, round_down};
 use scx_num::math::EFF_ZERO;
@@ -2545,36 +2546,81 @@ fn close_at(c: &TangentClose, i: usize, n: usize) -> f64 {
     t0 + s * (t1 - t0)
 }
 
-/// How many spans the closing piece `c` is cut into: [`CLOSE_SPANS`], fewer where a cut's
-/// section would be one point within the surface check's net tolerance
-/// ([`crate::health::NET_TOL`], the pin's `HasInternalPole`). Toward the vanishing end the
-/// sections narrow to the end's point, so a knot there would be an internal pole of the net
-/// (row PF2141: three cuts 2.5e-7 to 9e-7 wide on a piece 1.6e-5 long); one span has no cut.
-fn close_spans(blend: &Blend, layout: Layout, c: &TangentClose) -> Result<usize, NetError> {
-    let wide = |q: &[Hom<f64>]| {
-        let point = |h: &Hom<f64>| {
-            let [x, y, z, w] = *h;
-            Point3::new(x / w, y / w, z / w)
-        };
-        let mut pts = q.iter().map(point);
-        pts.next()
-            .is_some_and(|first| pts.any(|p| !first.closer_than(crate::health::NET_TOL, p)))
-    };
-    // perf: at most 6 more sections per closing piece (3 + 2 + 1), PF2141
-    for n in (2..=CLOSE_SPANS).rev() {
-        let mut all = true;
-        for i in 1..n {
-            let q = closing_controls(blend, layout, c, close_at(c, i, n))?;
-            if !wide(&q) {
-                all = false;
-                break;
+/// The knots the closing piece `c` is cut at, from `from` (its first knot, on the row the net
+/// stores) to its end (`at_end`: the piece runs on past the net's end, else back before its
+/// start), the end's row met to one point ([`meet_at_closing_end`]): [`CLOSE_SPANS`] even spans, fewer
+/// where a row the spans would store between the piece's first row and its end's point is one
+/// point within the surface check's net tolerance ([`crate::health::NET_TOL`]). Toward the
+/// vanishing end the sections narrow to the end's point, so such a row would be flagged: a
+/// cut's section an internal pole of the net (the pin's `HasInternalPole`, row PF2141: three
+/// cuts 2.5e-7 to 9e-7 wide on a piece 1.6e-5 long), a span's inner row a degenerate row
+/// (`HasDegenerateControlPointRow`, row PF3893: the inner row beside the end is about a
+/// twelfth of the piece's first width at four cubic spans, 1e-6 on #31466's R0.1 round). One
+/// span has no cut and is kept whatever its rows.
+// perf: each count tried solves its knots (3 sections each), 4 knots for the four spans
+// taken first; a narrower piece tries 3, 2, then 1 more (at most 30 sections, the old count
+// test's 6 plus the chosen cuts' 3 to 12), PF2141, PF3893
+fn close_knots(
+    blend: &Blend,
+    layout: Layout,
+    c: &TangentClose,
+    from: &Knot,
+    at_end: bool,
+    tolerance: f64,
+) -> Result<Vec<Knot>, NetError> {
+    let [t0, t1] = c.t();
+    for n in (1..=CLOSE_SPANS).rev() {
+        let mut ks = vec![from.clone()];
+        let mut before = t0;
+        for i in 1..=n {
+            // the last is the piece's own end, which the sum can round off
+            let t = if i == n { t1 } else { close_at(c, i, n) };
+            if !(if at_end { t > before } else { t < before }) {
+                return Err(NetError::Refused);
             }
+            before = t;
+            ks.push(closing_knot(blend, layout, c, t)?);
         }
-        if all {
-            return Ok(n);
+        // the piece's own end is the run's new end, where the rails meet (WR-594)
+        if let Some(end) = ks.last_mut() {
+            meet_at_closing_end(&mut end.q, tolerance);
+        }
+        if n == 1 || inner_rows_wide(&ks, at_end) {
+            return Ok(ks);
         }
     }
-    Ok(1)
+    Err(NetError::Refused)
+}
+
+/// Whether every row the closing piece's spans between the knots `ks` store, but its first
+/// (the net's) and its end's point, is wider than the net tolerance in some direction: not
+/// point sized as the surface check reads a row (`degenerate_row`, the pin's
+/// `HasDegenerateControlPointRow`), so not one point either (`HasInternalPole`).
+fn inner_rows_wide(ks: &[Knot], at_end: bool) -> bool {
+    let point = |h: &Hom<f64>| {
+        let [x, y, z, w] = *h;
+        Point3::new(x / w, y / w, z / w)
+    };
+    let wide = |q: &[Hom<f64>]| {
+        Extent3d::hull(q.iter().map(point))
+            .is_some_and(|b| !b.is_point_sized(crate::health::NET_TOL))
+    };
+    // each span's rows as `Laid::of` stores them, from the piece's first knot on
+    let rows: Vec<Vec<Hom<f64>>> = ks
+        .windows(2)
+        .flat_map(|w| match w {
+            [a, b] if at_end => coefs(a, b).into_iter().skip(1).collect::<Vec<_>>(),
+            [a, b] => {
+                let mut r = Vec::from(coefs(b, a));
+                r.pop();
+                r.reverse();
+                r
+            }
+            _ => Vec::new(),
+        })
+        .collect();
+    let inner = rows.len().saturating_sub(1);
+    rows.iter().take(inner).all(|q| wide(q))
 }
 
 /// The section's control points on the closing piece `c` at `t`: from its straight feet,
@@ -4629,8 +4675,8 @@ impl BlendNet {
 
     /// The net run on over the closing pieces `closes` ([`Blend::tangent_close`]), each
     /// beginning where the net ends (or ending where it begins): every piece cut into
-    /// [`CLOSE_SPANS`] spans (fewer where a cut's section is one point, row PF2141), their
-    /// sections built from the piece's straight feet
+    /// [`CLOSE_SPANS`] spans (fewer where a stored row would be one point, rows PF2141 and
+    /// PF3893, [`close_knots`]), their sections built from the piece's straight feet
     /// ([`SpanProof::Closing`], research 80 `BL52d`).
     ///
     /// # Errors
@@ -4681,26 +4727,7 @@ impl BlendNet {
                 done.first().and_then(|s| s.rows.first())
             };
             from.q.clone_from(row.ok_or(NetError::Refused)?);
-            let spans = close_spans(&self.blend, self.layout, c)?;
-            let mut ks = vec![from];
-            let mut before = t0;
-            for i in 1..=spans {
-                // the last is the piece's own end, which the sum can round off
-                let t = if i == spans {
-                    t1
-                } else {
-                    close_at(c, i, spans)
-                };
-                if !(if at_end { t > before } else { t < before }) {
-                    return Err(NetError::Refused);
-                }
-                before = t;
-                ks.push(closing_knot(&self.blend, self.layout, c, t)?);
-            }
-            // the piece's own end is the run's new end, where the rails meet (WR-594)
-            if let Some(end) = ks.last_mut() {
-                meet_at_closing_end(&mut end.q, self.tolerance);
-            }
+            let ks = close_knots(&self.blend, self.layout, c, &from, at_end, self.tolerance)?;
             let degree = self.degree();
             let mut spans: Vec<Laid> = ks
                 .windows(2)
