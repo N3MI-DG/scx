@@ -583,6 +583,7 @@ pub(super) fn rims_on(
         stop,
         out: Rims::default(),
         beside: Vec::new(),
+        met: Vec::new(),
     };
     let patches = [
         Patch {
@@ -731,6 +732,21 @@ struct Work<'w> {
     out: Rims,
     /// The points [`Work::beside`] finds, kept apart from the filter by stretches.
     beside: Vec<RimPoint>,
+    /// What [`Work::side_meetings`] read, by its inputs: each range of a side that
+    /// [`Work::clipped`] places asks the same rim against the same side of the other patch.
+    met: Vec<(MetKey, Vec<Meeting>)>,
+}
+
+/// The inputs of one [`Work::side_meetings`] call, to the bit: the rim (its surface and
+/// side, held value and range) and the other patch's side (held value and range).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MetKey {
+    rim: (usize, Side),
+    at: u64,
+    ivl: [u64; 2],
+    side: Side,
+    c: u64,
+    range: [u64; 2],
 }
 
 /// One side of a patch, as a curve.
@@ -995,18 +1011,10 @@ impl Work<'_> {
                 if (held - c).abs() > EFF_ZERO_SQRT * rim.other.e.max_dimension() {
                     continue;
                 }
-                let line = rim.other.n.iso(axis, c).map_err(|_| Cut::Undecided)?;
-                let met = rim.curve.meetings(
-                    rim.ivl,
-                    &Curve::Nurbs(Arc::new(line)),
-                    ivl,
-                    self.tol,
-                    self.budget,
-                    self.stop,
-                )?;
+                let met = self.side_meetings(rim, side, axis, c, ivl)?;
                 // only point meetings move an end: an overlap, proved or owed
                 // (`met.owed`, row PF1082), is passed over, so nothing sampled is used
-                for m in &met.meets {
+                for m in &met {
                     if let &Meeting::Point { t: [x, _], .. } = m
                         && best.is_none_or(|b| (x - *t).abs() < (b - *t).abs())
                     {
@@ -1019,6 +1027,42 @@ impl Work<'_> {
             }
         }
         Ok(Extent1d::new(to[0], to[1]).unwrap_or(over))
+    }
+
+    /// Where `rim` over its whole range meets the other patch's side `side` (the iso line
+    /// at `c` of `axis`, over `ivl`): [`Curve::meetings`] within the tolerance. Both ends of
+    /// a range, and every range of the rim, ask the same question of a side ([`Self::clipped`]):
+    /// it is answered once per call of [`rims_on`] and read again, the same meetings.
+    fn side_meetings(
+        &mut self,
+        rim: &Rim,
+        side: Side,
+        axis: ParamAxis,
+        c: f64,
+        ivl: Extent1d,
+    ) -> Result<Vec<Meeting>, Cut> {
+        let key = MetKey {
+            rim: rim.on,
+            at: rim.at.to_bits(),
+            ivl: [rim.ivl.min().to_bits(), rim.ivl.max().to_bits()],
+            side,
+            c: c.to_bits(),
+            range: [ivl.min().to_bits(), ivl.max().to_bits()],
+        };
+        if let Some((_, met)) = self.met.iter().find(|(k, _)| *k == key) {
+            return Ok(met.clone());
+        }
+        let line = rim.other.n.iso(axis, c).map_err(|_| Cut::Undecided)?;
+        let met = rim.curve.meetings(
+            rim.ivl,
+            &Curve::Nurbs(Arc::new(line)),
+            ivl,
+            self.tol,
+            self.budget,
+            self.stop,
+        )?;
+        self.met.push((key, met.meets.clone()));
+        Ok(met.meets)
     }
 
     /// A long range as a [`Stretch`], where it is one (module docs), split where the side
