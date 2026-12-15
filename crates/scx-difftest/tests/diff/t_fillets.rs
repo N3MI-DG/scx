@@ -270,9 +270,34 @@ const DIFFERS: [(&str, &str); 7] = [
 /// `a_chamfer_too_large_is_refused_with_the_distance_that_builds`, `TooLarge` naming 1) build
 /// the two chamfers' `A ∩ B`, a ridge along the top's middle: `600 - 30 (1.5² - 1² / 4)` = 540.
 ///
+/// `20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3#6` (row `PF3899`, the pin's
+/// #12127, re-truthed by the owner's ruling 12-15): the 40 x 30 x 10 block with R2 uprights,
+/// its top loop chamfered 3, past the rounds' radius. Two models of that chamfer:
+/// - the case's (11379.6755): the points whose plan distance inside the outline plus depth
+///   below the top is under 3, about each round a cone about its axis, meeting the runs'
+///   planes in a crease from the sharp corner;
+/// - the kernel's (the pin's): the chamfer is the chord of its round's section, so its rails
+///   are the round's (offset 3 on the top and on each wall, the arc at depth 3 on each
+///   round), and past `r` each corner is the cone from that arc straight to the sharp corner
+///   `P` the two runs' planes meet in on the top, G1 to both. For a corner turning `theta`,
+///   `P` is `s = (d - r) tan(theta / 2)` past each run's end section: each run end loses the
+///   wedge `s d^2 / 6`, and the cone (apex `P`) takes `(2 d / 3)` times its plan area
+///   `r s + r^2 theta / 2`. At right angles, over the four corners with `L` the runs' length
+///   between the arcs' tangent lines: `L d^2 / 2 + (2/3) pi r^2 d - (4/3) d (d - r)(d - 2r)`.
+///
+/// The truth is the kernel's: `12000 - 160 (1 - pi/4)` less that at `L = 124`, `d = 3`,
+/// `r = 2`: 11378.530964915, as the pin builds it (the case's model 1.1445 more,
+/// `(4/3)(4 - pi)` to its rounding).
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 23] = [
+const TRUTHS: [(&str, usize, f64, f64); 24] = [
+    (
+        "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
+        6,
+        11378.530964914873,
+        ACCURACY,
+    ),
     (
         "4365-fillet-top-outline-chain-ending-at-boss",
         3,
@@ -2359,8 +2384,8 @@ fn a_truth_is_a_value_within_its_tolerance_or_an_interval() {
 }
 
 /// Every [`TRUTH_CALLS`] entry names a blend call of a blend-track case that holds a truth, and
-/// no other call of that case does but those [`TRUTHS`] works out (the table's own check; a
-/// renamed case or a moved call fails).
+/// no other call of that case does but those [`TRUTHS`] works out, the named call included
+/// (the table's own check; a renamed case or a moved call fails).
 #[test]
 fn each_truth_call_names_the_one_call_holding_its_case_s_truth() {
     let dir = bt_corpus();
@@ -2379,7 +2404,9 @@ fn each_truth_call_names_the_one_call_holding_its_case_s_truth() {
             .filter(|c| c.truth.is_some() && !worked.contains(&c.index))
             .map(|c| c.index)
             .collect();
-        assert_eq!(held, [call], "{name}");
+        // a call [`TRUTHS`] re-truths holds its truth there (`PF3899`'s 20515 block)
+        let want: &[usize] = if worked.contains(&call) { &[] } else { &[call] };
+        assert_eq!(held, want, "{name}");
     }
 }
 

@@ -3107,7 +3107,7 @@ fn rolled_onto_neighbours(body: &Brep, planned: &Planned) -> Vec<crate::tangent_
 }
 
 /// Row `PF102`: the asked arcs [`crate::tight::bridge_at`] bridges, each linked at both ends
-/// to its flank, asked with it as a ball's circular round.
+/// to its flank, asked with it as a ball's circular round or an equal chamfer (#12127).
 fn bridges_in(
     body: &Brep,
     order: &[EdgeId],
@@ -3122,10 +3122,14 @@ fn bridges_in(
         let Some(ask) = ask_of.get(&e).and_then(|&i| asks.get(i)) else {
             continue;
         };
-        let (Size::Radius(big), Section::Circle) = (&ask.size, ask.section) else {
-            continue;
+        // a round's ball, or an equal chamfer, its chord (#12127)
+        let (big, profile) = match (&ask.size, ask.section) {
+            (Size::Radius(big), Section::Circle) => (big.mm(), crate::tight::Profile::Ball),
+            (Size::Chamfer(crate::Chamfer::Equal(d)), Section::Chord) => {
+                (d.mm(), crate::tight::Profile::Chord)
+            }
+            _ => continue,
         };
-        let big = big.mm();
         // the cheap test first: an arc tighter than the ball
         let tight = body.edge(e).is_some_and(|x| {
             matches!(x.shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. } if c.radius().mm() < big)
@@ -3133,7 +3137,7 @@ fn bridges_in(
         if !tight {
             continue;
         }
-        let Some(b) = crate::tight::bridge_at(body, stands, e, big, tolerance.mm()) else {
+        let Some(b) = crate::tight::bridge_at(body, stands, e, big, profile, tolerance.mm()) else {
             continue;
         };
         let linked = b.vertices.iter().zip(b.flanks).all(|(v, f)| {

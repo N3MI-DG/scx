@@ -15,8 +15,11 @@
 //!   chamfer is refused naming the largest size whose arcs the part resolves, `5 - (2e-5 +
 //!   5e-9) / sqrt(2)`, which builds Full clean, and that it closes to a point at 5
 //!   (`TraceError::RailBelowResolution`).
-//! - Past the rounds' radius the R5 rounds curve tighter than the chamfer's offset: refused
-//!   naming 5 (`TraceError::TooTight`).
+//! - Past the rounds' radius (#12127, row `PF3899`) the chain's chamfer builds: its rail on the
+//!   bottom face is the walls' offset by `d`, which comes to a sharp corner `P`, and each corner
+//!   is the cone from the arc on the round at height `d` straight to `P` (the tight corner's
+//!   chord surface). Within the fit margin past 5 it is the arc's own chamfer, whose rail would
+//!   run on the far side of the axis: refused naming 5 (`TraceError::TooTight`).
 
 #![allow(
     clippy::unwrap_used,
@@ -113,8 +116,21 @@ fn chamfered(b: &Brep, d: f64) -> Result<Blended, InsertError> {
 /// The closed form: the rounded cube less the chamfer, by the coarea formula
 /// `int_0^d (d - s) (80 + 2 pi (5 - s)) ds` (the bottom face's inward offset by s has
 /// perimeter 80 + 2 pi (5 - s), the chamfer's height there is d - s).
+///
+/// Past the rounds' radius (#12127) each corner is the cone from the arc on the round, at
+/// height d, straight to the sharp corner P of the bottom face's offset by d: the runs' prisms
+/// (`80 d^2 / 2`) less the wedge the seam `U_i -> P` leaves at each of their 8 ends
+/// (`(d - 5) d^2 / 6` each), plus each cone's `(2 d / 3)` times its plan area
+/// `5 (d - 5) + 25 pi / 4`: `40 d^2 + (2 / 3) 25 pi d - (4 / 3) d (d - 5) (d - 10)`, which at
+/// d = 5 is the coarea formula's (the pin's `issue_420_chamfer_on_arc.rs`
+/// `chamfered_rounded_cube_volume`).
 fn closed_form(d: f64) -> f64 {
-    (900.0 - (4.0 - PI) * 25.0) * 30.0 - (40.0 * d * d + PI * d * d * (5.0 - d / 3.0))
+    let taken = if d <= 5.0 {
+        40.0 * d * d + PI * d * d * (5.0 - d / 3.0)
+    } else {
+        40.0 * d * d + 2.0 / 3.0 * 25.0 * PI * d - 4.0 / 3.0 * d * (d - 5.0) * (d - 10.0)
+    };
+    (900.0 - (4.0 - PI) * 25.0) * 30.0 - taken
 }
 
 /// The chamfer built: a solid that passes the contract, 18 faces (the box's six, four
@@ -233,24 +249,62 @@ fn full_clean(b: &Brep, d: f64) {
     assert!(found.is_clean(), "d {d}: {found:?}");
 }
 
-/// #2546 (WR-739): past the rounds' radius the cones' apexes are above the bottom face and
-/// the corner arcs would run on the far side of the rounds' axes. The chamfer's regularity
-/// finds it first: the R5 rounds curve tighter than its offset of d, which does not fit them,
-/// naming 5.
+/// The chamfer of `b` by `d` is refused naming 5: the R5 rounds curve tighter than its
+/// offset of d, the arc's own chamfer (`TraceError::TooTight`).
+fn refused_naming_5(b: &Brep, d: f64) {
+    let err = chamfered(b, d).unwrap_err();
+    let InsertError::Plan(PlanError::Trace {
+        cause: TraceError::TooTight { fits, .. },
+        ..
+    }) = err
+    else {
+        panic!("d {d}: {err:?}");
+    };
+    assert!((fits - 5.0).abs() < 1e-12, "d {d}: {fits}");
+}
+
+/// The pin's `issue_2546_chamfers_past_the_rounds_radius_build_with_sharp_inner_corners`
+/// (#2546 WR-739, #12127): past the rounds' radius the arc's own chamfer would have its rail
+/// on the bottom face on the far side of the axis: no chamfer of the corner. The chain's
+/// chamfer is not that: its rail on the bottom face is the walls' offset by d, which comes to a
+/// sharp corner, and each corner is the cone from the arc at height d to it. Past the fit
+/// margin, at 5.1 and 7, it builds one solid of the closed-form volume, 18 faces; within it
+/// it is refused as before, naming 5.
 #[test]
-fn issue_2546_chamfers_past_the_rounds_radius_are_refused_naming_it() {
+fn issue_2546_chamfers_past_the_rounds_radius_build_with_sharp_inner_corners() {
     let b = rounded_cube();
-    for d in [5.0001, 5.0002, 5.1] {
-        let err = chamfered(&b, d).unwrap_err();
-        let InsertError::Plan(PlanError::Trace {
-            cause: TraceError::TooTight { fits, .. },
-            ..
-        }) = err
-        else {
-            panic!("d {d}: {err:?}");
-        };
-        assert!((fits - 5.0).abs() < 1e-12, "d {d}: {fits}");
+    for d in [5.1, 7.0] {
+        assert_builds(&b, d);
+        full_clean(&b, d);
     }
+    for d in [5.0001, 5.0002, 5.001] {
+        refused_naming_5(&b, d);
+    }
+}
+
+/// The pin's `issue_12127_the_chamfer_bridge_starts_at_the_fit_margin_past_the_rounds`: the
+/// chamfer bridge's bound `setback > 0` is open (at 0 the corner is the arc's own cone), so it
+/// is honoured less the fit margin, a thousand of the corner arcs' accuracy, as every open
+/// bound of the blend is. At a right turn the setback is `d - 5`: 5 plus 0.95 of the margin is
+/// refused naming 5, 5 plus 1.05 of it builds at the closed form.
+#[test]
+fn issue_12127_the_chamfer_bridge_starts_at_the_fit_margin_past_the_rounds() {
+    let b = rounded_cube();
+    let zone = b.resolution().zone().mm();
+    let arcs = edges_where(&b, |m| {
+        m.z.abs() < 1e-6 && m.x.abs() > 10.0 && m.y.abs() > 10.0
+    });
+    assert_eq!(arcs.len(), 4);
+    let margin = arcs
+        .iter()
+        .map(|&e| {
+            let acc = b.edge(e).unwrap().accuracy();
+            1000.0 * acc.map_or(zone, |r| r.acc.length().mm().max(zone))
+        })
+        .fold(0.0_f64, f64::max);
+    assert!(margin > 0.0 && margin < 0.1, "{margin}");
+    refused_naming_5(&b, 5.0 + 0.95 * margin);
+    assert_builds(&b, 5.0 + 1.05 * margin);
 }
 
 /// #2546 (`assert_builds(limit - 1e-7)`): just below the limit the chamfer builds, at the

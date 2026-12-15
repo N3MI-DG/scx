@@ -37,6 +37,18 @@
 //! face proved a plane or a cylinder ([`crate::stand_in`]) counts as one. The pin's three
 //! `contact_in_face` proofs are kept: each rail end `U_i` on its wall, the pole `P` strictly
 //! inside the base, and the arc's middle at height `R` on the corner cylinder.
+//!
+//! **A chamfer** (row `PF3899`, the pin's #12127): an equal chamfer of distance `R` along the
+//! same chain is the round's chord, its section the straight segment between the ball's feet,
+//! so its rails are the round's ([`Profile::Chord`]). Past `r` its rail on the base is the
+//! walls' offset by `R`, which comes to the sharp corner `P`, and its rail on `Cr` stays the arc
+//! at height `R`. Its corner is the chord surface of the patch: the exact oblique cone ruled from
+//! that arc straight to `P`, rational of degree `(2, 1)`, rows `[U_1, V0 + R n_F, U_2]` and
+//! `[P, P, P]`, both weighted `[1, c, 1]` (the pin's `chord_patch_for_rails`). Its seams
+//! `U_i -> P` are straight and lie on the flanking chamfers' planes, which are its tangent
+//! planes there (G1). The chamfer's bridge needs `P` past the flanks' end sections by more than
+//! the fit margin ([`crate::plan::FIT_MARGIN`] of the arc's tolerances, the pin's open bound
+//! `setback > 0`): within it the chamfer is the arc's own and refused as before.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -71,6 +83,17 @@ const LEAVES_ALONG: f64 = 1.0 - 1.0e-3;
 
 const FRAC_1_SQRT_2: f64 = core::f64::consts::FRAC_1_SQRT_2;
 
+/// The bridged blend's section (the pin's `constant_equal_offset`): the flanks and the arc
+/// are all of one kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Profile {
+    /// A round's ball of radius `R`: the corner is the rational biquadratic patch.
+    Ball,
+    /// An equal chamfer of distance `R`, the ball's chord (#12127): the corner is the cone
+    /// from the arc to `P`.
+    Chord,
+}
+
 /// The closed-form tight corner (the pin's `TightCornerSpec`).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Tight {
@@ -82,21 +105,32 @@ pub(crate) struct Tight {
     pub(crate) walls: [Vec3; 2],
     /// The corner cylinder's radius `r`.
     pub(crate) r: f64,
-    /// The round's radius `R`.
+    /// The round's radius `R` (a chamfer's distance).
     pub(crate) big: f64,
+    /// A round's or a chamfer's corner.
+    pub(crate) profile: Profile,
 }
 
 impl Tight {
     /// The corner of base normal `up`, axis point `axis`, wall normals `walls`, cylinder radius
-    /// `r` and round radius `big`; `None` where the walls are near parallel or antiparallel,
-    /// the round is not larger than the cylinder, or a value is not finite.
-    pub(crate) fn new(up: Vec3, axis: Point3, walls: [Vec3; 2], r: f64, big: f64) -> Option<Self> {
+    /// `r`, round radius (chamfer distance) `big` and section `profile`; `None` where the walls
+    /// are near parallel or antiparallel, the round is not larger than the cylinder, or a value
+    /// is not finite.
+    pub(crate) fn new(
+        up: Vec3,
+        axis: Point3,
+        walls: [Vec3; 2],
+        r: f64,
+        big: f64,
+        profile: Profile,
+    ) -> Option<Self> {
         let t = Self {
             up,
             axis,
             walls,
             r,
             big,
+            profile,
         };
         let [n1, n2] = walls;
         let ok = r > 0.0
@@ -147,11 +181,19 @@ impl Tight {
     }
 
     /// The seam on side `i`: the flank's section by the plane through `V_i` and `P` square to
-    /// the base, from `U_i` (`s = 0`) to `P` (`s = 1`), an exact quarter ellipse.
+    /// the base, from `U_i` (`s = 0`) to `P` (`s = 1`): a round's exact quarter ellipse, a
+    /// chamfer's straight segment (the pin's `chord_seam_curve`), each the patch's side there
+    /// pointwise.
     pub(crate) fn seam(&self, i: usize) -> Option<NurbsCurve<3>> {
         let v = *self.contacts().get(i)?;
         let u = *self.rail_ends().get(i)?;
-        quadratic([u, v, self.apex()?], [1.0, FRAC_1_SQRT_2, 1.0])
+        match self.profile {
+            Profile::Ball => quadratic([u, v, self.apex()?], [1.0, FRAC_1_SQRT_2, 1.0]),
+            Profile::Chord => {
+                let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).ok()?;
+                NurbsCurve::new(knots, vec![u.to_array(), self.apex()?.to_array()], None).ok()
+            }
+        }
     }
 
     /// The arc of the cylinder at height `R` from `U_1` (`s = 0`) to `U_2` (`s = 1`): the
@@ -163,6 +205,8 @@ impl Tight {
     }
 
     /// The patch: `u` from side 1 to side 2, `v` from the arc (`v = 0`) to the pole (`v = 1`).
+    /// A round's is the rational biquadratic; a chamfer's its chord surface, the cone ruled
+    /// from the arc straight to `P`, degree 1 in `v` (the pin's `chord_patch_from_points`).
     pub(crate) fn patch(&self) -> Option<NurbsSurface<3>> {
         let c = self.half_turn_cos();
         let [v1, v2] = self.contacts();
@@ -171,21 +215,28 @@ impl Tight {
         let up = self.up * self.big;
         let base = [v1, v0, v2];
         let wu = [1.0, c, 1.0];
-        let wv = [1.0, FRAC_1_SQRT_2, 1.0];
-        let mut points = Vec::with_capacity(9);
-        let mut weights = Vec::with_capacity(9);
+        // the rows in `v`: each its offset from the base row (`None`: the pole) and weight
+        let zero = Vec3::new(0.0, 0.0, 0.0);
+        let rows: &[(Option<Vec3>, f64)] = match self.profile {
+            Profile::Ball => &[(Some(up), 1.0), (Some(zero), FRAC_1_SQRT_2), (None, 1.0)],
+            Profile::Chord => &[(Some(up), 1.0), (None, 1.0)],
+        };
+        let mut points = Vec::with_capacity(base.len() * rows.len());
+        let mut weights = Vec::with_capacity(base.len() * rows.len());
         for (b, w) in base.into_iter().zip(wu) {
-            for (q, x) in [b + up, b, p].into_iter().zip(wv) {
-                points.push(q.to_array());
+            for &(off, x) in rows {
+                points.push(off.map_or(p, |o| b + o).to_array());
                 weights.push(w * x);
             }
         }
-        let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).ok();
+        let v_degree = rows.len() - 1;
+        let knots =
+            |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).ok();
         NurbsSurface::new(
-            knots()?,
-            knots()?,
-            Net::new(3, 3, points).ok()?,
-            Some(Net::new(3, 3, weights).ok()?),
+            knots(2)?,
+            knots(v_degree)?,
+            Net::new(3, rows.len(), points).ok()?,
+            Some(Net::new(3, rows.len(), weights).ok()?),
         )
         .ok()
     }
@@ -433,14 +484,16 @@ fn line_leaving(body: &Brep, e: EdgeId, v: VertexId) -> Option<(f64, Vec3)> {
     Some((len, d.normalized()?.as_vec()))
 }
 
-/// The bridge across arc edge `edge` for a round of radius `big`, where every check holds
-/// (the module docs), `tol` the edge tolerance; `None` otherwise. It reads only the body:
-/// whether the flanks are asked with the arc is the plan's.
+/// The bridge across arc edge `edge` for a round of radius `big` (a chamfer of distance `big`,
+/// `profile` [`Profile::Chord`]), where every check holds (the module docs), `tol` the edge
+/// tolerance; `None` otherwise. It reads only the body: whether the flanks are asked with the
+/// arc is the plan's.
 pub(crate) fn bridge_at(
     body: &Brep,
     stands: &BTreeMap<FaceId, Arc<Surface>>,
     edge: EdgeId,
     big: f64,
+    profile: Profile,
     tol: f64,
 ) -> Option<Bridge> {
     let e = body.edge(edge)?;
@@ -563,7 +616,7 @@ pub(crate) fn bridge_at(
     } else {
         -normal
     };
-    let tight = Tight::new(up, axis, normals, r, big)?;
+    let tight = Tight::new(up, axis, normals, r, big, profile)?;
     // the arc's ends are the walls' contacts, and it is the minor arc (toward V0)
     let [c0, c1] = tight.contacts();
     let [p0, p1] = vertices.map(|v| body.vertex(v).map(scx_brep::Vertex::point));
@@ -576,6 +629,18 @@ pub(crate) fn bridge_at(
     // room: the base's setback inside both flanks
     let setback = tight.setback();
     if !(setback > 0.0 && lengths.iter().all(|&l| setback < l - tol)) {
+        return None;
+    }
+    // (#12127) a chamfer's flanks end on the seam to `P`, `setback` past their end sections on
+    // the base; `setback > 0` is an open bound (at 0 the corner is the arc's own cone), honoured
+    // less the fit margin of the arc's tolerance as every open bound of the blend: within it
+    // the chamfer is the arc's own, refused as before
+    if profile == Profile::Chord
+        && not_below(
+            crate::plan::FIT_MARGIN * crate::chain::accuracy(body, e),
+            setback,
+        )
+    {
         return None;
     }
     // room (the pin's `contact_in_face`): each rail end `U_i` on its wall, inside or on its
@@ -633,6 +698,7 @@ mod tests {
             [n1, n2],
             r,
             big,
+            Profile::Ball,
         )
         .unwrap()
     }
@@ -652,6 +718,7 @@ mod tests {
             [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)],
             2.0,
             4.0,
+            Profile::Ball,
         )
         .unwrap();
         let near = |a: Point3, b: [f64; 3]| a.distance(Point3::from_array(b)) < 1e-12;
@@ -747,6 +814,69 @@ mod tests {
                 (v.abs() - t.patch_volume()).abs() < 1e-6 * t.patch_volume(),
                 "{v}"
             );
+        }
+    }
+
+    /// The pin's `chord_patch_is_the_cone_from_the_arc_to_the_apex_and_g1_to_its_flanks`
+    /// (#12127): the chamfer's corner on the #17346 corner (axis (28, 8, 10), r 2, R 5, P =
+    /// (25, 5, 10)). Its `v = 0` side is the arc on `Cr` at height `R`, its `v = 1` side the apex
+    /// `P`, every `u` section the straight segment between them (a cone, apex `P`); its sides
+    /// `u = 0, 1` are the seams pointwise; along each seam `dS/du` runs along the wall and the
+    /// tangent plane's normal is the flanking chamfer plane's, `(n_i + n_F) / sqrt 2` (G1).
+    #[test]
+    fn chord_patch_is_the_cone_from_the_arc_to_the_apex_and_g1_to_its_flanks() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let walls = [Vec3::new(0.0, -1.0, 0.0), Vec3::new(-1.0, 0.0, 0.0)];
+        let t = Tight::new(
+            up,
+            Point3::new(28.0, 8.0, 10.0),
+            walls,
+            2.0,
+            5.0,
+            Profile::Chord,
+        )
+        .unwrap();
+        let apex = Point3::new(25.0, 5.0, 10.0);
+        assert!(t.apex().unwrap().distance(apex) < 1e-12);
+        let patch = t.patch().unwrap();
+        let p =
+            |u: f64, v: f64| Point3::from_array(patch.point([u, v], [Approach::Above; 2]).unwrap());
+        for iu in 0..=20 {
+            let u = f64::from(iu) / 20.0;
+            let top = p(u, 0.0);
+            assert!((top.z - 15.0).abs() < 1e-12);
+            let radial = Vec3::new(top.x - 28.0, top.y - 8.0, 0.0);
+            assert!((radial.length() - 2.0).abs() < 1e-12, "u {u}");
+            assert!(p(u, 1.0).distance(apex) < 1e-12, "u {u}");
+            for iv in 1..10 {
+                let v = f64::from(iv) / 10.0;
+                assert!(
+                    p(u, v).distance(top + (apex - top) * v) < 1e-12,
+                    "u {u} v {v}"
+                );
+            }
+        }
+        // the walls' directions away from the corner: along the arc's tangent at each end
+        let rulings = [Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)];
+        for (side, (ruling, n)) in rulings.into_iter().zip(walls).enumerate() {
+            let u = if side == 0 { 0.0 } else { 1.0 };
+            let seam = t.seam(side).unwrap();
+            let flank = (n + up).normalized().unwrap().as_vec();
+            let h = 1e-6;
+            for iv in 0..=20 {
+                let v = f64::from(iv) / 20.0;
+                assert!(p(u, v).distance(at(&seam, v)) < 1e-12, "side {side} v {v}");
+                // at the apex (v = 1) the cone's u-derivative vanishes
+                if iv < 20 {
+                    let (ua, ub) = if side == 0 { (0.0, h) } else { (1.0 - h, 1.0) };
+                    let du = (p(ub, v) - p(ua, v)) * (1.0 / h);
+                    let dv = at(&seam, (v + h).min(1.0)) - at(&seam, v);
+                    let du1 = du.normalized().unwrap().as_vec();
+                    assert!(du1.cross(ruling).length() < 1e-5, "side {side} v {v}");
+                    let normal = du.cross(dv).normalized().unwrap().as_vec();
+                    assert!(normal.cross(flank).length() < 1e-5, "side {side} v {v}");
+                }
+            }
         }
     }
 

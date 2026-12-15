@@ -123,18 +123,39 @@ fn rounded_block() -> (Brep, [Point3; 8]) {
     (rounded, top)
 }
 
-/// SolidCraft `blend_smlib.rs::a_chamfer_too_wide_for_the_rounded_corners_is_refused_in_its_own_words`
-/// (#12128): a 2 mm chamfer of the top loop of a block whose uprights are rounded R2.5 builds;
-/// 3 mm is too large, naming the largest distance that fits, the rounds' radius (scx: the
-/// rounds' faces curve tighter than the offset, [`TraceError::TooTight`](scx_blend::TraceError)).
+/// SolidCraft `blend_smlib.rs::a_chamfer_past_the_rounded_corners_builds_and_one_taller_than_the_block_is_refused_in_its_own_words`
+/// (#12128, #12127, row `PF3899`): a 2 mm chamfer of the top loop of a block whose uprights are
+/// rounded R2.5 builds; 3 mm, past the rounds' radius, builds too (a sharp inner corner, a cone
+/// at each round), 18 faces, at the closed form: the 60 x 30 x 10 block less 10 r^2 (1 - pi/4)
+/// at each round, less `L d^2/2 + (2/3) pi r^2 d - (4/3) d (d - r)(d - 2r)` with L = 160, the
+/// four straight runs: at d = 3, `17026 + 50 pi`. 12 mm, more than the block's 10 mm sides, is
+/// too large (the pin names a distance below it that builds; scx names none yet).
 #[test]
-fn a_chamfer_too_wide_for_the_rounded_corners_is_refused_in_its_own_words() {
+fn a_chamfer_past_the_rounded_corners_builds_and_one_taller_than_the_block_is_refused() {
     let (rounded, top) = rounded_block();
     let ok = chamfer(&rounded, &top, 2.0).unwrap();
     full_clean(&ok, "2 mm chamfer");
-    let e = chamfer(&rounded, &top, 3.0).unwrap_err();
-    let fits = named_fit(&e).unwrap_or_else(|| panic!("{e:?}"));
-    assert!(fits > 2.49 && fits <= 2.5 + 1e-6, "fits {fits}");
+    let past = chamfer(&rounded, &top, 3.0).unwrap();
+    full_clean(&past, "3 mm chamfer");
+    assert_eq!(faces(&past), 18);
+    let want = 17026.0 + 50.0 * core::f64::consts::PI;
+    let got = vol(&past);
+    assert!((got - want).abs() <= 1e-9 * want, "3 mm: {got} vs {want}");
+    // The pin names a distance that builds (2.5 today, its known limit, not pinned). scx
+    // refuses the straight runs rolling off the 10 mm sides as an overflow not built, naming
+    // no size, as on main before `PF3899` (row `PF4290`).
+    let e = chamfer(&rounded, &top, 12.0).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            InsertError::Unrolled {
+                why: scx_blend::RollWhy::Section,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert_eq!(named_fit(&e), None);
 }
 
 /// The 50 mm base with a 35 mm boss `offset` off its centre.

@@ -124,7 +124,7 @@
 20515-chamfer-pocket-floor-edges-beside-a-slot-d1-5#28 built - pin=built -
 20515-chamfer-pocket-floor-edges-beside-a-slot-d1-5#31 built - pin=built -
 20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3#3 built - pin=built -
-20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3#6 refused - pin=built trace_too_tight (the face curves tighter than the offset 2.9999999999999996 off it at the edge: an offset below 2 fits)
+20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3#6 built truth pin=built -
 20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3#9 built - pin=built -
 20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3#12 refused - pin=refused trace_too_tight (the face curves tighter than the offset 2.0009999999999994 off it at the edge: an offset below 2 fits)
 20515-fillet-bore-edge-under-a-square-pocket-r2#7 refused - pin=refused blend_too_large
