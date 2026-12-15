@@ -120913,3 +120913,82 @@ Two differences from the pin, each a row:
 | chamfer 3 | 40802392 (refused) | 201333052 (built) |
 
 - retries: none. slow-downs: +0.002% on equal chamfers along a chain of arcs (`bridge_at` asked per arc, declining). sampled: none (closed form; the cone is exact). pin-shape: none. solidcore bugs: none.
+
+## PF3978 (area-cyl-thin-touch-1) as built (12-06): both seams inside two parallel cylinders' lens are no second line
+
+**Was.** Two parallel cylinders overlapping under the coincidence (A r 12.5, 5 or 50 on the z axis
+over z 0..10; B r 12.5, 5 or 3 over z 2..8, `depth` 1e-7 to 9.9e-6 into A; a
+probe over the row's grid), A's seam inside the lens (`alpha/2` off the ruling, or a chord end `+-alpha`)
+and B's anywhere but on the ruling or at the mirror point: 592 of the 4320 thin checks of those
+placements wrong on main c9b77dc407, all unions: one solid up to the crevice's volume over
+`va + vb` (4.4e-7 at r 12.5/12.5, 1e-7 deep; the crevice closed out to where the walls stand the
+zone apart, `2 x^3 / (6 R)` per unit height), `NonManifold`, `Defect(Build)`, or D5 with two
+four-fin edges. Two causes in `seam_strip`:
+1. `seam_strips` read a held section's seam beside it on the first side only (`break 'side` after
+   `touch_strip` found it): with A's seam on one side of the ruling and B's on the other, B's seam
+   and its rim stretches stayed, split the touch, the line was no sole link and the crevice was
+   closed (`mouth::sole_links`).
+2. With both seams on one side, the stretch from the line's end to the farther seam is two lying
+   pieces of one rim, split at the nearer seam's end; `touch_strip` matched only a single piece by
+   its ends, so reading both sides left the two outer pieces dangling (`NonManifold`, B first).
+
+**Now.** `seam_strips` reads each side's seam beside the held section (`continue 'side`);
+`seam_strip::stretch` takes the pieces between the two points, or else the one run of a single
+edge's pieces on one face from the line's end to the seam's end. The proof is unchanged
+(`classify::strip_gap` over the uv box of the four ends, within the coincidence).
+
+**The pin** (22ba5d37ce, release probe `ctt1-pinprobe`, the same 9600 placements x ops): over the
+1440 in-scope unions it refuses 1009 (`Status(1001)` 937, `LoopLeftOpen` 72), builds 190 two lumps
+and 154 one solid at the truth, 17 one solid 1e-7..3e-7 over, and 70 bodies its own check fails
+(docs/12 `parallel-cylinders-near-touch-union-seam-in-lens`). Of main's 592 wrong cases the pin
+builds 74 correctly (parity: main one solid 2.8e-7..4.0e-7 over at depth 1e-6, 2e-6, pin one
+solid at the truth) and fails the other 518 (beyond the pin, X); all 592 build D5 now. The 16
+r 50/3 1e-7 common parts the row's probe read as short records are the probe's lens formula
+(PF4011), not records.
+
+**Census** (the probe, 9600 checks, main c9b77dc407 -> this tip, lens by the series of PF4011):
+in scope (A's seam inside the lens, depth under 1e-5) bad 592 -> 0 (unions: 172 + 184 one
+solid over the lens, 12 Defect(Build), 96 + 128 NonManifold; A first + B first); also moved, from
+answers the probe passes: 108 + 132 one solid within the lens's slack, 56 D5 with two four-fin
+edges; every one now D5, volume `va + vb`); out of scope 0
+better, 70 moved at depth exactly 1e-5 (the coincidence): one solid Full clean (or refused, 26)
+-> D5 Radial clean, as every other seam placement at 1e-5 already gives on main (160/160); the
+probe reads 1e-5 as not thin, so it counts these 70 as unclean. The pin there refuses 54 and
+builds one solid in 16. The depth ruling's boundary, as in PF3885's fix round: for review.
+
+Tests: `parallel_cylinders_seam` holds A's seam at `alpha/2`, `+-alpha` with B's at 0, 1/4, 1/2,
+-1/2, 1, -1, 1.5, -1.5, 2, 3 beta (was -1/2, -1, 1, 3 with the PF3978 unions unasserted), r 12.5/12.5
+and 12.5/5, depths 2e-6, 6e-6, 9e-6, 2e-5, all six ops; split into four tests (three new:
+`..._with_a_seam_half_way_inside_the_lens_read_alike`, `..._on_a_chord_end_...`,
+`..._on_the_other_chord_end_...`) so they run side by side; the shared body is `read_alike`.
+None removed. No pin test (the pin has no held touch). test-gaps: leaned/skewed and r 50/3.
+
+**Costs** (instructions:u, op only (run minus the operands' load), best of 3, one pinned core,
+same host; scx test program with debug assertions and overflow checks off; pin 22ba5d37ce release
+probe, one call per process less the load-only run; r 12.5/12.5 unless noted; A's seam at k alpha,
+B's at f beta; U = B first):
+
+| case (depth, k, f, op) | main | branch | pin |
+|---|---|---|---|
+| 2e-6, 1/2, 1, A u B | 54.50M one solid, +3.7e-7 | 7.53M D5 | 90.51M one solid (truth) |
+| 2e-6, 1/2, 1, B u A | 101.34M one solid, +3.7e-7 | 7.88M D5 | 185.28M Status(1001) |
+| 1e-6, 1/2, 1/2, B u A | 98.21M one solid, +4.0e-7 | 8.01M D5 | 126.26M one solid (truth) |
+| 5e-6, 1/2, -1, B u A | 138.43M one solid | 6.94M D5 | 300.47M Status(1001) |
+| 2e-6, 1, 1/4, A u B | 51.33M one solid | 7.92M D5 | 162.26M Status(1001) |
+| 2e-6, 0, 1, A u B (unchanged) | 5.602M D5 | 5.602M D5 | 161.07M Status(1001) |
+| 2e-6, 1/2, -1/2, A u B (unchanged) | 6.051M D5 | 6.053M D5 | 93.54M LoopLeftOpen |
+| 2e-6, 0, 1, A n B (unchanged) | 7.639M empty | 7.638M empty | 68.05M empty |
+| 2e-6, 1/2, 1, A - B (unchanged) | 45.087M | 45.086M | 109.44M |
+| 2e-5, 0, 1, A u B (no touch) | 718.93M | 718.93M | 332.19M |
+
+The moved unions drop the second stage-4 pass (the crevice closed) and cost 7-14 % of main's.
+Unchanged cases within 2.5k (0.04 %): the second side's `touch_strip` where a held section has a
+seam on each side, and `stretch`'s run search only where no single piece joins the two points.
+
+Check lines: retries: none (the route is chosen up front; `stretch`'s search over runs is a read,
+not a retry). slow-downs: none measured (table; unchanged cases +0.04 % at most); the
+`parallel_cylinders_seam` tests grow from 1344 to 2208 booleans, split into four tests run side by
+side (the file's nine tests 8.4 s wall on the branch, the longest 8.4 s; its slowest was 12.7 s on main). sampled:
+none. pin-shape: none. solidcore bugs: `parallel-cylinders-near-touch-union-seam-in-lens` (new).
+Ledger: no pin function (the pin has no held touch; its general route builds 154+190 of these and
+refuses or fails the rest).

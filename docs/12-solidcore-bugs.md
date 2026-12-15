@@ -3631,6 +3631,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: research 88, "PF3885 (area-seam-strip-2) as built".
 - Seen: pin ba1011fe0d.
 
+### `parallel-cylinders-near-touch-union-seam-in-lens`
+
+**A pin bug: two parallel cylinders overlapping by less than the resolution, the first's seam inside the lens, mostly refuse to unite, and some unions build a body the pin's own check fails.**
+
+- Input: A, radius 12.5 on the z axis over z 0..10, its seam turned half the lens's half angle `alpha` off the ruling the two touch at, or onto a chord end (`+-alpha`); B, radius 12.5, 5 (or A 5, B 12.5; or A 50, B 3) over z 2..8, its axis `r1 + r2 - depth` off with `depth` 1e-7 to 9.9e-6, its seam at `f beta` (f 0, 1/4, 1/2, -1/2, 1, -1, 1.5, -1.5, 2, 3); A united with B and B with A (scx-boolean `parallel_cylinders_seam`, row `PF3978`; 1440 unions).
+- Truth: the lens is thinner than the resolution: the union is the two cylinders, volume `va + vb` within the lens, wherever either seam stands.
+- solidcore (22ba5d37ce, release probe of `solidcore_ops::boolean`, the bodies turned with `Body::transform`): 1009 of the 1440 refused (`Status(1001)` 937, `LoopLeftOpen` 72); 190 two lumps and 154 one solid, check clean, at the truth; 17 one solid 1e-7 to 3e-7 over `va + vb`; 70 a body its own check fails (A first, B's seam at -1 or -1.5 beta: one face, volume 0 or -1.8e-9; B first: A alone, volume 4908.7).
+- scx: two solids at an edge of four fins (D5) in all 1440, volume `va + vb` within the lens, Radial clean; the differences the operands and the common part empty, named and recorded, as at every other seam placement.
+- Evidence: research 88, "PF3978 (area-cyl-thin-touch-1) as built".
+- Seen: pin 22ba5d37ce.
+
 ### `sector-295-bar-round-mitre-error`
 
 **A pin bug (the sweep mitre): a bar swept round a 295 to 305 degree sector with its long side outside the loop is refused, the mitre Boolean failing non-manifold.**
