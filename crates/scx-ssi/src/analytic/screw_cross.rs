@@ -143,7 +143,13 @@ pub(super) fn wall_cylinder(
     let rev = Revolution::of(c, ce)?;
     if super::screw::on_axis(m, &rev, tol).is_some() {
         let wall_first = matches!(order, Order::PlaneSecond);
-        super::screw::screw_cylinder(wall, we, (c, cylinder), ce, tol, wall_first)
+        super::screw::screw_cylinder(
+            wall,
+            we,
+            (c, cylinder),
+            ce,
+            (tol, wall_first, super::screw::On::Definition),
+        )
     } else {
         section(wall, we, (c, cylinder), ce, tol, order)
     }

@@ -193,7 +193,7 @@ impl Sha256 {
 }
 
 /// The SHA-256 of a file and its size, read in blocks.
-fn hash_file(path: &Path) -> Result<(String, u64), String> {
+pub(crate) fn hash_file(path: &Path) -> Result<(String, u64), String> {
     use std::io::Read;
     let mut f = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut h = Sha256::new();

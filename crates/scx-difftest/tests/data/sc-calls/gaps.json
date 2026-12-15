@@ -1,0 +1,8770 @@
+[
+ {
+  "why": "unstable",
+  "case": "checks/check-39ed2d760c7b",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "8f7cc104d244ecc3b272bfd387f273f9c1b7692db4abb646a660bbd4fa976ddf"
+  ],
+  "options": {
+   "scope": "Feature"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/scx/queries.rs:516"
+  ],
+  "tests": [
+   "bom::tests::a_part_a_configuration_switches_off_counts_nowhere",
+   "bom::tests::a_part_rolled_back_is_listed_as_before",
+   "bom::tests::a_placement_counts_in_the_row_around_it_only_when_it_adds_to_it",
+   "bom::tests::a_rows_finish_and_a_single_part_designs_own_material_and_finish",
+   "bom::tests::a_switched_off_part_leaves_its_subassembly_and_its_kit"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "mass/mass-afa4e843cae2",
+  "op": "mass",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "8f7cc104d244ecc3b272bfd387f273f9c1b7692db4abb646a660bbd4fa976ddf"
+  ],
+  "options": {
+   "about": null,
+   "accuracy": 1e-09,
+   "density": 1.0
+  },
+  "outcome": {
+   "area": 600.0,
+   "ok": true,
+   "volume": 1000.0
+  },
+  "sites": [
+   "crates/kernel/src/measure.rs:120",
+   "crates/kernel/src/measure.rs:155"
+  ],
+  "tests": [
+   "bom::tests::a_part_a_configuration_switches_off_counts_nowhere",
+   "bom::tests::a_volume_a_cancel_stopped_is_measured_again",
+   "bom::tests::parallel_bom_mass_matches_sequential_body_volumes_bit_for_bit",
+   "cmd::board_import::tests::a_kicad_board_is_inserted_and_linked_to_its_file",
+   "cmd::bom::tests::a_compact_assembly_of_more_bodies_than_a_count_holds_is_weighed"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-04c8b1300eba",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "b24e94e00e8815f89381bb846cc2aec4f0f4a3e795bc031314670cd35b371b5f"
+  ],
+  "options": {
+   "scope": "Feature"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/scx/queries.rs:516"
+  ],
+  "tests": [
+   "cmd::component::occurrence_tests::a_body_copied_in_another_design_pastes_as_an_imported_body",
+   "cmd::component::occurrence_tests::a_body_pasted_from_another_design_while_an_exploded_view_is_shown_keeps_its_world_position",
+   "cmd::component::occurrence_tests::a_body_pasted_into_an_instanced_component_goes_into_every_instance",
+   "cmd::component::occurrence_tests::a_body_seen_in_another_placement_copies_from_there",
+   "cmd::component::occurrence_tests::a_body_seen_in_another_placement_pastes_into_another_design_under_its_own_name"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "mesh/display_plan-d5c30b62981a",
+  "op": "display_plan",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "5745fd020116096fd9ea77149998970c94634d40ccb8ecbf49955bbe6aa0cb5a"
+  ],
+  "options": {
+   "spec": {
+    "angle": 0.3490658503988659,
+    "angle_floor": 2.0784644331842855e-05,
+    "chord": 0.020784644331842853,
+    "edge_length": null,
+    "min_angle": null,
+    "resolution": 1e-05
+   }
+  },
+  "outcome": {
+   "ok": true,
+   "triangles": 2936
+  },
+  "sites": [
+   "crates/kernel/src/mesh_cache.rs:158"
+  ],
+  "tests": [
+   "eval::placed_mesh::tests::a_bodys_display_is_its_sampled_display_and_nothing_is_proved_for_it",
+   "eval::placed_mesh::tests::a_refinement_past_its_budget_keeps_the_coarser_display_and_proves_nothing",
+   "eval::placed_mesh::tests::a_sampled_display_past_its_budget_is_left_and_the_left_ones_are_bounded"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "mesh/display_plan-cb7058655b64",
+  "op": "display_plan",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "5745fd020116096fd9ea77149998970c94634d40ccb8ecbf49955bbe6aa0cb5a"
+  ],
+  "options": {
+   "spec": {
+    "angle": 0.17453292519943292,
+    "angle_floor": 5.196161082960714e-06,
+    "chord": 0.005196161082960713,
+    "edge_length": null,
+    "min_angle": null,
+    "resolution": 1e-05
+   }
+  },
+  "outcome": {
+   "ok": true,
+   "triangles": 11506
+  },
+  "sites": [
+   "crates/kernel/src/mesh_cache.rs:158"
+  ],
+  "tests": [
+   "eval::placed_mesh::tests::a_bodys_display_is_its_sampled_display_and_nothing_is_proved_for_it",
+   "eval::placed_mesh::tests::a_refinement_past_its_budget_keeps_the_coarser_display_and_proves_nothing"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "booleans/squeezed_into-24588c2bdd82",
+  "op": "squeezed_into",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "aa49d16ca24d16997f7cb114fe9b6d49318f8e5bb0f17d048fa9396d26725f4f",
+   "8d5268612b0bcfb44af256f1a6494b355ade4106719d1bda6b1cc858453303b4"
+  ],
+  "options": {},
+  "outcome": {
+   "kind": "cancelled",
+   "name": "cancelled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/mod.rs:774",
+   "crates/kernel/src/scx/mod.rs:780"
+  ],
+  "tests": [
+   "cmd::compare::tests::a_cancelled_cut_does_not_fall_back_to_sampled",
+   "cmd::compare::tests::a_cancelled_cut_says_so_and_the_bodies_cut_again",
+   "cmd::compare::tests::a_cut_past_its_time_limit_falls_back_to_sampled_volume",
+   "cmd::compare::tests::a_cut_past_its_work_budget_falls_back_to_sampled_volume",
+   "cmd::compare::tests::a_failed_cut_falls_back_to_sampled_volume"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "booleans/squeezed_into-e22a580bbb3c",
+  "op": "squeezed_into",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "8d5268612b0bcfb44af256f1a6494b355ade4106719d1bda6b1cc858453303b4",
+   "aa49d16ca24d16997f7cb114fe9b6d49318f8e5bb0f17d048fa9396d26725f4f"
+  ],
+  "options": {},
+  "outcome": {
+   "kind": "cancelled",
+   "name": "cancelled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/mod.rs:774",
+   "crates/kernel/src/scx/mod.rs:780"
+  ],
+  "tests": [
+   "cmd::compare::tests::a_cancelled_cut_does_not_fall_back_to_sampled",
+   "cmd::compare::tests::a_cancelled_cut_says_so_and_the_bodies_cut_again",
+   "cmd::compare::tests::a_cut_past_its_time_limit_falls_back_to_sampled_volume",
+   "cmd::compare::tests::a_cut_past_its_work_budget_falls_back_to_sampled_volume",
+   "cmd::compare::tests::a_failed_cut_falls_back_to_sampled_volume"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-e496297a8687",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "a53a3c0eaf2c940e56e5ca43b0a6ef5d8346de43019a3afc3f0902c11242b0a2"
+  ],
+  "options": {
+   "scope": "Feature"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/scx/queries.rs:516"
+  ],
+  "tests": [
+   "cmd::component_link::relink_tests::linked_cosmetic_threads_follow_thread_only_updates_cached_reads_and_relink",
+   "cmd::component_link::relink_tests::linked_cosmetic_threads_keep_their_bodies_placements_and_saved_records",
+   "cmd::component_link::relink_tests::linked_cosmetic_threads_on_split_bodies_warn_instead_of_duplicating_records",
+   "cmd::component_link::relink_tests::linked_cosmetic_threads_preserve_the_source_occurrence_frame",
+   "cmd::component_link::relink_tests::linked_cosmetic_threads_refuse_invalid_saved_records_without_partial_state"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-682f5d078f6b",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "4917cf3d4ec896f2a57f3118023a992b5745883a9596850fa0998be2948cb5a8"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      15,
+      14,
+      13,
+      12
+     ],
+     "section": "circle",
+     "size": {
+      "chord_width": 1.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_via_setback",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::features::corner_tests::rounds_turning_round_a_boss_edge_are_mitred_or_swept"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-1acff8bf1266",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "c5fbe846622cd5c2613e5f1aef15a1a919510671dd88c1f5e1270441dcc6b527"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      15,
+      14,
+      13,
+      12
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 2.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::features::corner_tests::the_default_sweeps_a_turn_the_mitre_cannot_build"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-ad9a6f4864c0",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "82bfc33a1b060ae7bbd1b35a9cd08f8bfe5e60be5533d7c18be89e831afc89f9"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      11,
+      19
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 1.5
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "MitreFirst"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_corner",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::features::fillet_connected_rounds_tests::a_round_on_an_outline_edge_ending_at_a_pocket_floor_builds",
+   "cmd::features::fillet_connected_rounds_tests::two_rounds_side_by_side_at_a_pocket_floor_corner_are_refused_saying_why"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "booleans/boolean-c1833e70d363",
+  "op": "boolean",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "a8533fe56fa55fa4aad50ee45620e00c58890e48094e31f8d87e6da23da03863",
+   "fb37c57b854c7bc26c815d5d534e3c973eee64137b80fd8b926dbcbbdda417cf"
+  ],
+  "options": {
+   "op": "Union"
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "nurbs",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/mod.rs:482"
+  ],
+  "tests": [
+   "cmd::features_more::tests::a_loft_end_above_g0_on_a_face_follows_square_and_drafted_walls"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-6fc3ca4ae6ac",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "ee71de6ffaae41a775de8f68893b04f05916792d3cec11abbd50bb39512e6d0f"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "cmd::file::tests::a_design_holding_a_step_file_opens_from_the_kept_import_with_the_same_bodies"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "booleans/squeezed_into-067efcb2beb5",
+  "op": "squeezed_into",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "8f7cc104d244ecc3b272bfd387f273f9c1b7692db4abb646a660bbd4fa976ddf",
+   "98309ccb3d196990a521183e93658315774922c96ec129ad93495cbafa7fcc2e"
+  ],
+  "options": {},
+  "outcome": {
+   "kind": "cancelled",
+   "name": "cancelled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/mod.rs:780"
+  ],
+  "tests": [
+   "cmd::join_pieces::tests::hairline_gaps_follow_the_join"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "booleans/boolean-f78f607a4c8c",
+  "op": "boolean",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "f79c832971c4e42970f7a9111374e2abdc492002618bb461b1e90e800c406740",
+   "ad593f05bb336206eb56f3e15dadeadc26a4e78eaaee4316a5df2f0cd1fca06c"
+  ],
+  "options": {
+   "op": "Union"
+  },
+  "outcome": {
+   "kind": "cancelled",
+   "name": "cancelled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/mod.rs:482"
+  ],
+  "tests": [
+   "cmd::join_pieces::tests::material_apart_stays_a_new_body"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "booleans/squeezed_into-14a19a583df8",
+  "op": "squeezed_into",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "d43220e8e45ed7db2cc73877cd86431b0c5be58aee71a0df28c56ef16fc56630",
+   "8f7cc104d244ecc3b272bfd387f273f9c1b7692db4abb646a660bbd4fa976ddf"
+  ],
+  "options": {},
+  "outcome": {
+   "kind": "cancelled",
+   "name": "cancelled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/mod.rs:774"
+  ],
+  "tests": [
+   "cmd::join_pieces::tests::material_apart_stays_a_new_body"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "booleans/boolean-e98581a293e6",
+  "op": "boolean",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "79794860454e6de1b123dbff802e4286ad1b49b4ab4a8a780ed51cd15f3bd3d1",
+   "1b3724ca8badbc290288b68c6a23c03839023dd034512bdbba6241868c78a302"
+  ],
+  "options": {
+   "op": "Union"
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "ssi_pair",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/mod.rs:482"
+  ],
+  "tests": [
+   "cmd::sketch_project::tests::a_design_saved_with_two_projected_coil_rims_keeps_its_picked_profiles"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-370bb4c38f8d",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 500.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-65211380da0a",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 250.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-231900b679ad",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 353.5
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-bf9fd8840709",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 249.9
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-b0d9ff6b9ac8",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 176.70000000000002
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-559b5f17cb1c",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 124.9
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-9c06cdcdf95f",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 88.30000000000001
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-374e4923e4ee",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 62.400000000000006
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-b922ddfb6381",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 44.1
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-f2890205a2b3",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 31.1
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-334eb7efb734",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 21.900000000000002
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-a290b457a1a9",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 15.4
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-3b6e89b943dd",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 10.8
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-445ae77a1148",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 10.4
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-430d320d35b4",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 10.200000000000001
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-6577753ded5c",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 10.100000000000001
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_chamfer_bevels_the_seam_of_two_crossing_sheets"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-043ac1de16e3",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "87129bf34383099b4ca2c03b2f9660540071708acfecce5803148f9a09c077ab"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      10
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 500.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_fillet_refuses_what_it_cannot_round"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-d7b285f882fc",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "02535a7a85e6c90bbf2b7395583ce173b480979677069129aa0cdc5cec820ea8"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      6
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 30.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_fillet_to_a_solid_face_refuses_what_it_cannot_round"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/thicken-1a6463557668",
+  "op": "thicken",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "dad662d4141c1a749bfe0611c62663db9595aad7013d624f9768a78ef2e0c867"
+  ],
+  "options": {
+   "how": {
+    "out": 9.0
+   },
+   "join": "Extend"
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:269"
+  ],
+  "tests": [
+   "cmd::surface::tests::surface_thicken_closed_hexagonal_torus_builds_hollow_solid"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "booleans/boolean-42ff237b9e85",
+  "op": "boolean",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "1fa3cd3ea779ad90e5ef673faaf7ea18e743e777847986a91fb89c09d9027c35",
+   "b66b8f394d0a13692957ee9d70cd372428b1fc45155dcb82c3c9e5e8059242ce"
+  ],
+  "options": {
+   "op": "Subtract"
+  },
+  "outcome": {
+   "kind": "cancelled",
+   "name": "cancelled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/mod.rs:482"
+  ],
+  "tests": [
+   "computed_commands_tests::a_cancelled_computation_stops_promptly_and_is_never_cached"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "booleans/squeezed_into-4553b13a3c72",
+  "op": "squeezed_into",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "84a75af96ea39ff1b40fc65ab515f105ec2f93631a011ee53936a146abf13438",
+   "8f7cc104d244ecc3b272bfd387f273f9c1b7692db4abb646a660bbd4fa976ddf"
+  ],
+  "options": {},
+  "outcome": {
+   "area": 600.0,
+   "edges": 12,
+   "faces": 6,
+   "ok": true,
+   "resolution": 1e-05,
+   "vertices": 8,
+   "volume": 1000.0
+  },
+  "sites": [
+   "crates/kernel/src/scx/mod.rs:774"
+  ],
+  "tests": [
+   "profile::tests::kernel_operations_are_profiler_spans",
+   "schema::features::tests::combine_replies_with_combine_result",
+   "stop::tests::a_boolean_past_its_work_limit_is_cancelled",
+   "tests::union_and_intersect",
+   "unit::schema::clearance::tests::a_clearance_check_replies_with_its_schema"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-a030dddf743d",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "715ef369e1a450ebaf265e8a3e994f38ceff7e3cfd0d9c2483d3d4abfcccfceb"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      65,
+      88,
+      69,
+      67
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.3
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::a_chamfer_whose_band_overlaps_a_chain_chamfer_is_refused_naming_a_size_that_builds"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-843946902917",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "715ef369e1a450ebaf265e8a3e994f38ceff7e3cfd0d9c2483d3d4abfcccfceb"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      65,
+      88,
+      69,
+      67
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.25
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::a_chamfer_whose_band_overlaps_a_chain_chamfer_is_refused_naming_a_size_that_builds"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-ace9494ec0d8",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "715ef369e1a450ebaf265e8a3e994f38ceff7e3cfd0d9c2483d3d4abfcccfceb"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      65,
+      88,
+      69,
+      67
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.23750000000000002
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::a_chamfer_whose_band_overlaps_a_chain_chamfer_is_refused_naming_a_size_that_builds"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-7f8d672663d1",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "715ef369e1a450ebaf265e8a3e994f38ceff7e3cfd0d9c2483d3d4abfcccfceb"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      65,
+      88,
+      69,
+      67
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.23120000000000002
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::a_chamfer_whose_band_overlaps_a_chain_chamfer_is_refused_naming_a_size_that_builds"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-d7f482fe75ac",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "715ef369e1a450ebaf265e8a3e994f38ceff7e3cfd0d9c2483d3d4abfcccfceb"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      65,
+      88,
+      69,
+      67
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.2281
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::a_chamfer_whose_band_overlaps_a_chain_chamfer_is_refused_naming_a_size_that_builds"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-bf0ddaf0c944",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "715ef369e1a450ebaf265e8a3e994f38ceff7e3cfd0d9c2483d3d4abfcccfceb"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      65,
+      88,
+      69,
+      67
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.2277
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::a_chamfer_whose_band_overlaps_a_chain_chamfer_is_refused_naming_a_size_that_builds"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-988ab506bc61",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "715ef369e1a450ebaf265e8a3e994f38ceff7e3cfd0d9c2483d3d4abfcccfceb"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      65,
+      88,
+      69,
+      67
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.2275
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::a_chamfer_whose_band_overlaps_a_chain_chamfer_is_refused_naming_a_size_that_builds"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-4cd6c43dae6f",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "715ef369e1a450ebaf265e8a3e994f38ceff7e3cfd0d9c2483d3d4abfcccfceb"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      65,
+      88,
+      69,
+      67
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.22740000000000002
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::a_chamfer_whose_band_overlaps_a_chain_chamfer_is_refused_naming_a_size_that_builds"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-9beeca4ee8f1",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 4.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-b247a1d131dc",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.5
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-c83b1481cbac",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.25
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-a003dbbfb1ab",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.125
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-053c995c0354",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.0620000000000003
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-b1c86179258c",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.031
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-980ddde2b752",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.015
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-c02daf39d5d4",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.007
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-22ea242555fe",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.003
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-95ba60f93780",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.001
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-7b01ad037ddf",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 8.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-48a9fc36ec37",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 5.656
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-2ec537540699",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.999
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-0f3e6f4fa65d",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.4130000000000003
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-9bbb75e260b6",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.12
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-3d295264a347",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.0460000000000003
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-a67f46e4eb10",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.009
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-06c307bab417",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.004
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-e00111e895a8",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "40cf6bf6605132ae0e40807561defd4b91e35401c9f9b4c2a0d2e00b5ce23226"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      33
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 3.0020000000000002
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "tests::blend_fit::an_equal_chamfer_wider_than_its_wall_is_refused_naming_the_largest_that_fits"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-17bb0d364ca5",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "2b38bfab7e04a8965441f092341a9216eb8a557c6c46d98f0d5139bb5d225648"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-149bd44b59ec",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "19bdadb4c5ff84e10ce9819de67c8fa418ee6045dee29cbc5304c0ba2ba7287b"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-cd6fe677a1e0",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "0e8ab061d1f276858e997a17c2199077efb6edfea50e452c888cdb4e5ebf3dca"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-afb30cdf9daf",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "7c015ac5936dc7a5fa6577a679e05dba6dad22bf67956ce425d8eca0d43bccad"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-959e882dce63",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "c72078107221e5f2073a77d7331a5409ce8e92bf477d1caa35a0d0a163158d5d"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-fb8cde865da2",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "99f1d05820f1d8726af236f3764b6eb14a65691db96c4edcc4991fded69b57fe"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-ed9d175a6308",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "e41e8c6bd5a60842c73b614e49071ea9cefbdc11cbe5db80255239934e7a3d8a"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-bec4244184fd",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "d289cab1196ccf2639743087ec50d09ea22b91ff638592732e81e2902ba1bfb0"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-c4abb9306b90",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6ece68deefa8480a549d463c1ef456d181bf6766668f5096adc0f73f5945c7fd"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-f428bb1c2bcf",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "819b303d4fe06cc6d3a8a5958eb0c3bcdcca9123fdfa651f8bc3418dcac41005"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-22c97b86c0af",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "709ad45f776fdab60d02ddc37bbbd28ba3e9daaf6c11699e02b9c5d6f820bebb"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-c1e9a653b154",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "5c35242347df0bdec8bf180818142e2be6a35bc7cde26c33d23da67fc103dea6"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-44e914f1053d",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "fff5fe854b4bbff7522a389870e9d9e13ccdbd74aec07e1dc4dd3fdf8623632a"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-f908da6eb523",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "e8b92d76e1d4ec6f90e46c7dda9f472493bb3be3fef7e904df8ece58f1dd43b4"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-520adfab8f39",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "0a7f45da221d9f97fc4696b925be3a9d7a96f75ab8d215d7235b81be167e28b1"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-877040cd74fc",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "4842185ca704015a4c5a169551228940d7ba4823b0da74b51c8e346220953ff0"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-ad40cdfdf6f5",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "ebdfebcd96e20cc0ebb92e3976f709bee6c3fb1b3e4df6ea7e71120415497a2f"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-a578dbe2f15e",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "8ba6de41c3c1fff60485200cbda548474319c5a430bbe2c5fb7b9082d7ea83f2"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-0025462a87f4",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "25b6fe85494c4c9facdd5f2a7c4e5f04d7950ec9c3596261a8ca50327bc9a86e"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-a70b360dd496",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "c39d7eadc1e0a65470368a7077b9235ccf0a520ed0603d3ee5b6c2f4c7edad2e"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-78771c56a66a",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "ff0f5739c8c8f64e8592998881918b9ab9145ee42007be1bf984d63baeb24f6c"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-c9ba1a5169e4",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6fd237c23057f61ebb14d76eebe53cfbea47fba6adf618075bb85d98ceed9a0a"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-ef0801ed21a2",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "977d4e6e36b3da52e4c168fbec3871b088d8516216aed80e48a8d0ad4f96b99b"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-0eb0c20b217f",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "9875ee2c5b9ec6a9ec1d34123c62f4c9387ad7ba09c80d244ad800615c7b2d97"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-06d4f0085056",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "e6c6fb567e8362a375d9eec59ad0336ea97efd613021fe9baaeb9f2e4c1d5456"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-675fcc8ca6ea",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "8b6a6ed118351054f16bdcabb5f0ffbe78284c768a8ce99e74167a195de63ab4"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-cb5a2cfb83ce",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "e046bf29ac73def374ecbce33dc4e1753b1779f248ee06115b88b711411e7424"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-fc0a8363264b",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "dcc596ec142dede77f0b57c4f963bee12ce2cd489017a0f4086ce543aab2a3fc"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-8ced973e16b2",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "650ec50d525376b9ec8dc2175b6e07ec8d9c35b81b39536fffc8f8953ae0b89c"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-a232bb24f361",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "4f5227a0d48837339250019ee2d11ffececadcafd866a1cf6021ed9e5e0e44df"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-763cff6a22e2",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "ff7d7d8cf69748a315454569d1d9f05625de538df5197d81cc67525671e41165"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-709c7f2b191b",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "7a8e250b6c83abfd15d5c977a82980fa12336a2d26abe40af92cb0eda840cb09"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-282a87fdbd17",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "0a8287bb6a03ad654fdd65a1f3ab1be8da62095298de8902240a71ecfc9ed975"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-94200777c898",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "59ed01f3caccd9ab9d466d41e90d8cf7b988f61a0f5f6faf6e9f34774c737f0a"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-70fa12539710",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "ffcfe0c1c75f76ca2c72d4697d7da1bf99d765c7d219f6f7ac986b6db71e7b27"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-58434625a960",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "7efb87027e30b998c50d31d01b1949f5b85badb809bea0d9172626fc5917cbf3"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-94c2d98bc854",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "0e80bcc207efff98d85c8cc232935470ff68db4bc0cf3154faf914bcae3c8cd7"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-36cb540bb577",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "a374e37fb6dcb27500eb079951d498eb2e02a4049dc2249d787529950a24bf46"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-dcbf37b0b5ca",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "dbb976d036982499c06d51131faa88defbd985dd8cf087e013ae321bdb3445ae"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-2ca608a97aea",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "0be612dfe6d9b645d85856c0fe5973cfa9992a0d8d4cd55f2bf178a89651e7b7"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-09db28423f9c",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "7087ed549e8e5674a3b74a60657dc3ca981cbd03e702b9a6e653f4267fe074c8"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-753a55d8746a",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "5f0660c1bdb9d9cc91dd2528dc1a6e729be11c573a1a257708e7ca28d8398c84"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-93413756d1dd",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "a158b5b649f5ea7a9b2a0f7b8caeb3c6f116868cd4c51a36ed58d57a82970fa8"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-5ea060578136",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "e5829ca317d332c974b1a181695da4ce6e645f2aafb2f3642010388608ec395b"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-fd0e6ed9b367",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "eb20791fdf6f85115ba3f803eeb137027ff9af6f24f83914a87acc901bb40b8d"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-b433e295d124",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6be735532962cb319341dadd4ad1cf1ef7f4bb78e27fa31dcd5b54ae6a9694df"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-7442b8f589df",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "0cc7f58dcde71884bf31ef7253eaff6da7d2fea55bea62effd88c1d0d09f037d"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-3d0795611dae",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "141985750d6eba258116f3b65a859da798a0a47659d206652c955ec8d53c4a0d"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-b8f58853e91e",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "cfdc3b936b2d1e450253bc855f6165d28c189c54e4867ec06f28f2ab69eaba52"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-dfade21ecbb4",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "c68674d5289c815e4be5d19b7748b359adcc3e2bbd73fbba72cfd2af176a2f25"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-c44653c3e131",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "2801eb2b20c0834457f4daeabe13aa37182cefa15d3def865cded2d7ccf74572"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-7c91137b4690",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "654c1d284b18fefa911185e79c78f8f249354c1f8d19b03b6a9025e78ebbfe75"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-dff239559c3b",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "291c1ad927023fc6ac5b9f013264c14051f5f1ac16496e45fe7b978d015a6016"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-41f156498f75",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "03293ee85d931f79a18978e992e975c7bfe59cfa00f6ba9bf74319362f12ced9"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-6f84302749d0",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "73059d0235feb042439641601be1c528e734e5a21361418a3407b2a55a612016"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-e0ed5b098219",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "aff410b7e6ef92ec5d835bfa67eec5313737981360a95388ce761eba01ef2985"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-63365661dd4f",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "4a554db18026fd0478905a08a045406ec1687db83cc1f25c71ec4309d04b5e9b"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-74e7c45d18cd",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "4dcf44c8eef39096b1fbf3284252a102e0e8ca272a59a296c35890265ef05e48"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-8966bfadd280",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "7fc16bd85527a767b3cfb9dbf43c8b2e7aa4795e0f048faadefa75f660754aab"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-a5f641998643",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "ab8e595016af853ea48d3cdf647ce19434b8b5f67df91f72b35f691bbb415cb6"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-11fca0939c5e",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "c481a656b741d402031303653b6c5487acc8e746496f7325f4f7703b368fe540"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-d547807e3961",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "d26dbf15070b7a5e35248ab60903903c17ce69146a70a1dfd438897a7461899d"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-048e5be48c76",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "9743b0afd5ef6687b1653fcda578d990559e763b9c42d36a3136d1b0a0bb48ea"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-0b0a6bf98b0a",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "16554752ca0821884ef707a6bbdaee435b077aeac3a27305d3aa2b2492051da8"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-315724093568",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "4ed81167d929052e631e6be5601780a7caed085c5f53f7649351fc8f343cb00b"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-f72019b7c04a",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "c3846749f15c909ce0af72e471297e49dc20a8e317dbe219a0caef6867591d8a"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-5f78aa6a74de",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "2614ec7f5c923dcd4396baf4c468e3aa5e636be101d82d0000d4f9a7ea107af2"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-131a105ea977",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "405447d5df67ca42be4187e04ab80d720b987289c614dc6bdc1b055d6645e830"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-7f919972ad9a",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "91552c09c23df27c666b30f60d662a48c7d623f299ccaf61fcf9da7dce44f380"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-300f51b03752",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "1cfbe29212bc6ffc3a74199b99b33dc3ebfaed55f7103ea1ef469bb5b426a0c9"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-43bb23a9a78d",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "721b03a9d104367320896ad137478d4ee0caed6f14a594e0e7462244daf388bc"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-d19905d0d6fe",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "21ea68f04154e18e60b1ad52e98bbb6f286e85bf79c5c5796f3f50f6f695929f"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-9a0c2d9d44d8",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "9fcfcbd2a70face17a4ba670945323240bbdc7ba1d0be728930dcf2db2fe703b"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-d448450fe1da",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "86ecdbdbd1a39bf142b1869f0a77c5f13450b4c19adf6d3757f0d286598b51e7"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-db3912889a06",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "57725d058d39a5bd4325b396b4a781646d5d0138146870dd269bcf4c78544c01"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-6825ddd10336",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "0d43078105edf13da446761b5bfbb5a9b462af234633b018d67e49c572adff6b"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-6dd008a13757",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "2d1dbad08b85a8e3e8dcd4125044ee31eaf0ae5a9c3329817a076bbc98242bad"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-c62d71603441",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "78d0f5b3915fa198a8745acad796e5c937907a3deda739ff9bb5ea7a5e117d9e"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-c3d318a383b7",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "3118f5a8c5ed79ad45c160208755b044b054a0371ae9fee7085acf9ccd099e0a"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-00855998aa48",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "690b00b21d56fe0c2e4ee623fd1ff3c10314da71192b1668d4a53aa628a009c7"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-96019fa07161",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "5ccf46bcd288660145b1c2a5d8d9df135998599a45fe48c131707473f7a369df"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-2d77f6a82ae0",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "b43353670a48ed18d9a03d6bc841791721db71d251ac2f6a00779ec0b5811bee"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-8fe0f2ed6d2f",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "fb59859e7417674192cdc213fe4bfae92e64b8b64194721f46e618dc389b5d13"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-57af3bcfd185",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "8362f209018f0ddb6b00a3074ad676371b8372abe3de32448d027b7972f02e74"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check-018159590f5d",
+  "op": "check",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "1a3bbd2a6297fc6c5cbe7c7b69dd01bc07a4029a128dcb196608a3cf9a77e008"
+  ],
+  "options": {
+   "scope": "Import"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/step_in/checks.rs:75"
+  ],
+  "tests": [
+   "step_in::tests::large_imports_are_freed_with_their_last_user",
+   "tests::large_step_import::a_cancelled_preview_import_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::a_preview_cancelled_while_the_read_is_held_leaves_no_failure_in_the_shared_cache",
+   "tests::large_step_import::edits_after_a_large_import_share_one_copy_of_its_text"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "booleans/boolean-4a211c220708",
+  "op": "boolean",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "98875f190c197dec55eba61d9686f66a200803cd48ba12d04441b8154a274320",
+   "9cc87d103a3c1f564ff722e6a7c9173a0814e4f1beb754b67650ff0f8d926928"
+  ],
+  "options": {
+   "op": "Subtract"
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "build",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/mod.rs:482"
+  ],
+  "tests": [
+   "thread_tests::a_hole_open_along_the_thread_is_not_filled_in"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "mesh/display_plan-ee41721b6164",
+  "op": "display_plan",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "dd1499a1a5fbb6cf94209c2a2d9fcd972d53dd2e5912d47ac9111114ed33fa0d"
+  ],
+  "options": {
+   "spec": {
+    "angle": 0.3490658503988659,
+    "angle_floor": 3.464105079239396e-05,
+    "chord": 0.03464105079239396,
+    "edge_length": null,
+    "min_angle": null,
+    "resolution": 1e-05
+   }
+  },
+  "outcome": {
+   "ok": true,
+   "triangles": 2936
+  },
+  "sites": [
+   "crates/kernel/src/mesh_cache.rs:158"
+  ],
+  "tests": [
+   "thumbnail::tests::a_picture_draws_unmeshed_bodies_from_their_sampled_display_within_the_time_left"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "booleans/boolean-b11b7977175b",
+  "op": "boolean",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "84a7d5091d6aa1f3e8c81616920237ca6dee77313d194712d86a281b3d075a30",
+   "091be8d500d5d199d625e263cf1fbfd5e0bb50a5bf8d13df8929e98ee9fd7d16"
+  ],
+  "options": {
+   "op": "Union"
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "loose_section",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/mod.rs:482"
+  ],
+  "tests": [
+   "shell_regressions::a_shell_of_two_sweeps_from_one_circle_meets_past_their_tangent_point"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-fa88986f09f1",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "84a7d5091d6aa1f3e8c81616920237ca6dee77313d194712d86a281b3d075a30"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    2
+   ],
+   "thickness": -1.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Local/Unsupported/Replace",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "shell_regressions::a_shell_of_two_sweeps_from_one_circle_meets_past_their_tangent_point"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "booleans/boolean-855308def8bc",
+  "op": "boolean",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "a0c9919056da2e6f0e8ced93c96a8f09156be689998db62e597714f8f6e80b30",
+   "507c6875355e459ac3844897186718c1fc6222b942d11aa8af0dc7299f4153bc"
+  ],
+  "options": {
+   "op": "Subtract"
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "non_manifold",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/mod.rs:482"
+  ],
+  "tests": [
+   "unit::boolean_regression_tests::cutting_revolved_band_with_debossed_pocket_chamfer_meeting_rim"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-f5d7420182c0",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "0f72e1aab96769e5fe3209184b9bf906a2317a17e653813c2118192799db5d31"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      69,
+      70,
+      68,
+      63,
+      67,
+      64,
+      66,
+      65
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.3
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "unit::cmd::features::thin_extrude_tests::a_thin_groove_with_spline_corner_walls_chamfers_past_its_rim"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "booleans/boolean-69aa7d640547",
+  "op": "boolean",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "18629f77cfee7d51afb66011252296f010ea001199c274c654a066532d388c1f",
+   "bfc877e7e0eff7fec46beee1e26080c6178da7277c740658ef0e7fd5dff5dd77"
+  ],
+  "options": {
+   "op": "Subtract"
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "nurbs",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/mod.rs:482"
+  ],
+  "tests": [
+   "unit::hole_face_tests::a_hole_at_a_cone_apex_beside_another_bodys_face_is_accepted"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-fde1b972cf5e",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "5d1d552da2f75b55cbe01044fdf765c87b0792b832b73a88c7017377cbf84013"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      11
+     ],
+     "section": "chord",
+     "size": {
+      "along": 3,
+      "chamfer_distances": [
+       5.0,
+       15.0
+      ]
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "blend::tests::a_two_distance_chamfer_by_a_wall_runs_on_past_the_tops_end"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-5579409e45b9",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "22f0b05d06082e827dcc2612493032ee14d17614c393f904ce412a9c22ae019d"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      11
+     ],
+     "section": "chord",
+     "size": {
+      "along": 3,
+      "chamfer_distances": [
+       5.0,
+       15.0
+      ]
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "blend::tests::a_two_distance_chamfer_by_a_wall_runs_on_past_the_tops_end"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-89392474f3bb",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "054c84e3eff8539d2ea4ccfb632a883dd62f9a00921d732f43062186f3e5c7b4"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      11
+     ],
+     "section": "chord",
+     "size": {
+      "along": 3,
+      "chamfer_distances": [
+       5.0,
+       15.0
+      ]
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "blend::tests::a_two_distance_chamfer_by_a_wall_runs_on_past_the_tops_end"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-9da78ff69fca",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "0ef8fdb53cd5410945f8d059aa3ec5e06b2fdb978659418c4198e795910a83d7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      11
+     ],
+     "section": "chord",
+     "size": {
+      "along": 3,
+      "chamfer_distances": [
+       5.0,
+       15.0
+      ]
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "blend::tests::a_two_distance_chamfer_by_a_wall_runs_on_past_the_tops_end"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-a1dea09c1b36",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "963fdf54ad90a78952e6455bad58a85e2ea8eb63f03ef109465d7a2a2026f708"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      27
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.5
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_corner",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "blend_wrong_way_tests::a_chamfer_that_would_grow_the_part_on_a_convex_edge_is_refused"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-91731754d20e",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6c0251726d1866a4889fcd6d1b95b0994863e25b9d99531214cbbe135de8f89d"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      16
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 21.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "issue_851_tests::arc_top_edge_sizes_never_panic"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-92545f7a715f",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6c0251726d1866a4889fcd6d1b95b0994863e25b9d99531214cbbe135de8f89d"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      16
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 21.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "issue_851_tests::arc_top_edge_sizes_never_panic"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-7a38b5850f86",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6c0251726d1866a4889fcd6d1b95b0994863e25b9d99531214cbbe135de8f89d"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      16
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 1000.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "issue_851_tests::arc_top_edge_sizes_never_panic"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-e213fa3e2908",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6c0251726d1866a4889fcd6d1b95b0994863e25b9d99531214cbbe135de8f89d"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      14
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 1e-05
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_rib",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "issue_851_tests::knife_edge_sizes_never_panic"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-bded18ac83dc",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6c0251726d1866a4889fcd6d1b95b0994863e25b9d99531214cbbe135de8f89d"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      14
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 40.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "issue_851_tests::knife_edge_sizes_never_panic"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-69ce1aad263b",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6c0251726d1866a4889fcd6d1b95b0994863e25b9d99531214cbbe135de8f89d"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      14
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 1000.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "issue_851_tests::knife_edge_sizes_never_panic"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-a86d81c2e942",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6c0251726d1866a4889fcd6d1b95b0994863e25b9d99531214cbbe135de8f89d"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      14
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 999999.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "issue_851_tests::knife_edge_sizes_never_panic"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-3badf089612b",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6c0251726d1866a4889fcd6d1b95b0994863e25b9d99531214cbbe135de8f89d"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      4,
+      16,
+      8
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 0.001
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_corner_solve",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "issue_851_tests::rounds_ending_in_a_sphere_of_any_size_never_panic"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-3aca6fc45bfa",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "845e7dce75b5f622afb558db069e94be54b59e6a31819646ba2f4eabbdece4c6"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [],
+   "thickness": -2.0
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "modify_history_tests::scx_offset_ops::a_closed_shell_of_crossing_bosses_says_it_does_not_close_into_a_solid"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-3cbfcf974a10",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "845e7dce75b5f622afb558db069e94be54b59e6a31819646ba2f4eabbdece4c6"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [],
+   "thickness": -1.0
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "modify_history_tests::scx_offset_ops::a_closed_shell_of_crossing_bosses_says_it_does_not_close_into_a_solid"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-72ef7edbf6d5",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "b03ccad12029e55340951aaafc75c83d0cda6c8bb0ec4f784b2845197976705c"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      7,
+      17
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 1.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_mixed_of_four_edges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "scx::ops::blend::tests::a_convex_and_a_concave_round_at_a_vertex_of_four_edges_build_alone"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "checks/check_edit-4def11bce3f1",
+  "op": "check_edit",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "80817c7643c4d86f2cf5e827772f0e6c76d6616748973958a6d8386d6a826391",
+   "bbe494dd7f7e2ad7a45fea9cd5eaf42bf36089f4d071bfc2ac20d3c1e962b57d"
+  ],
+  "options": {
+   "scope": "Feature"
+  },
+  "outcome": {
+   "finding_kinds": [],
+   "findings": 0,
+   "ok": true,
+   "unchecked": 0,
+   "undecided": 0
+  },
+  "sites": [
+   "crates/kernel/src/scx/queries.rs:535"
+  ],
+  "tests": [
+   "validation::tests::a_result_checked_against_its_start_passes_and_stops_with_its_work"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-162f8c5dd9a6",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "3ccd7c35e0894dbf77cf926025248f52cb536e34698226777fccfa658b226136"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      18
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 30.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "a_chamfer_that_uses_up_the_holder_top_is_refused"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unstable",
+  "case": "booleans/squeezed_into-66de4e84dfd0",
+  "op": "squeezed_into",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "f8b84f22d58365ed739bd702ac5f63f84882bf50ac3e37a8ef9810b57c0398b4",
+   "7cbcb4db81854694e54411dbae8148785cfa2f2a30f98c2f49c54816680a56b7"
+  ],
+  "options": {},
+  "outcome": {
+   "area": 2161.415745669778,
+   "edges": 3,
+   "faces": 3,
+   "ok": true,
+   "resolution": 1e-05,
+   "vertices": 2,
+   "volume": 7037.167544041136
+  },
+  "sites": [
+   "crates/kernel/src/scx/mod.rs:774"
+  ],
+  "tests": [
+   "a_kept_body_is_checked_by_scx",
+   "a_stopped_token_stops_scx",
+   "bodies_are_checked_stored_restored_and_moved_on_scx",
+   "booleans_run_on_scx_with_history",
+   "mass_and_bounds_come_from_scx"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-7ead25208bf6",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6860dfcbb85561f3e9ea526054cd04721acbbb2753e2211f7f06a33fbc2ff65b"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    2
+   ],
+   "thickness": -11.0
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "barrel_shell_opens_either_or_both_caps_and_refuses_a_vanished_cavity"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "offsets/shell-4d2be973f976",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6860dfcbb85561f3e9ea526054cd04721acbbb2753e2211f7f06a33fbc2ff65b"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    2
+   ],
+   "thickness": -5.5
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "Local/Defect/Finish",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "barrel_shell_opens_either_or_both_caps_and_refuses_a_vanished_cavity"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-3b3033b0ac66",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "9b91508a3b0cc150d5d7ae630aff316fcd8e1af20086adbce5d161bbad0b6bb4"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    119
+   ],
+   "thickness": -0.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-7295a265b816",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "9b91508a3b0cc150d5d7ae630aff316fcd8e1af20086adbce5d161bbad0b6bb4"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    119
+   ],
+   "thickness": -0.25
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-f1bb91ff1a8c",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "9b91508a3b0cc150d5d7ae630aff316fcd8e1af20086adbce5d161bbad0b6bb4"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    85
+   ],
+   "thickness": -0.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-8abeb143c147",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "9b91508a3b0cc150d5d7ae630aff316fcd8e1af20086adbce5d161bbad0b6bb4"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    85
+   ],
+   "thickness": -0.25
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-5d1a795292b9",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "bedf83e62ba0d7037dcf3046b9beeb10afe3a8548d356d1b2bda04928ad43d9d"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      322
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 4.378
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "MitreFirst"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-76855b8e8753",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "bedf83e62ba0d7037dcf3046b9beeb10afe3a8548d356d1b2bda04928ad43d9d"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      358
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 3.891
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "MitreFirst"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "geom_rib_needs_general",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-ae2e9c949162",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "99caba202aa78b35a1fabd4a4b04ca369857b3ea979774344ebdbb8a633824c4"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      281
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 0.8
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "MitreFirst"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "trace_stalled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-11f1de912e69",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "99caba202aa78b35a1fabd4a4b04ca369857b3ea979774344ebdbb8a633824c4"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      321
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 1.281
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "MitreFirst"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unrolled",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-fa121ac42359",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "99caba202aa78b35a1fabd4a4b04ca369857b3ea979774344ebdbb8a633824c4"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      349,
+      350,
+      348,
+      351,
+      352,
+      353
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 0.8
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "MitreFirst"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_via_setback",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-ad694c321b7e",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "c8ce4f7b5f95cb162179500e5235a5376dad820d8081ada9b25e11f69e164e98"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      17,
+      15,
+      14,
+      12
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 0.12
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "MitreFirst"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_rib",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-9c4195d9ea73",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "c8ce4f7b5f95cb162179500e5235a5376dad820d8081ada9b25e11f69e164e98"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      12,
+      14,
+      15,
+      17
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 0.12
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "MitreFirst"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_rib",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-708563958131",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "c8ce4f7b5f95cb162179500e5235a5376dad820d8081ada9b25e11f69e164e98"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      15,
+      17,
+      14,
+      12
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 0.12
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "MitreFirst"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_rib",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-734b79b9421f",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "c8ce4f7b5f95cb162179500e5235a5376dad820d8081ada9b25e11f69e164e98"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      14,
+      15,
+      12,
+      17
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 0.12
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "MitreFirst"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_rib",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-8d0a2fbb72b5",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "de933c66c69fcfde727e17562705cda7795a87408ab415caf1cbc3d0e2186ac7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82,
+      83,
+      81,
+      84,
+      80,
+      85,
+      86
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 2.242
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_loop",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-18b1f5163007",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "de933c66c69fcfde727e17562705cda7795a87408ab415caf1cbc3d0e2186ac7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82,
+      83,
+      81,
+      84,
+      80,
+      85,
+      86
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 1.121
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_loop",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-e730a9680801",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "de933c66c69fcfde727e17562705cda7795a87408ab415caf1cbc3d0e2186ac7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82,
+      83,
+      81,
+      84,
+      80,
+      85,
+      86
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 1.585
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_loop",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-1e82b1f57dfc",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "de933c66c69fcfde727e17562705cda7795a87408ab415caf1cbc3d0e2186ac7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82,
+      83,
+      81,
+      84,
+      80,
+      85,
+      86
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 1.12
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_loop",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-a0669070992d",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "de933c66c69fcfde727e17562705cda7795a87408ab415caf1cbc3d0e2186ac7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82,
+      83,
+      81,
+      84,
+      80,
+      85,
+      86
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.791
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_loop",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-27180b849a36",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "de933c66c69fcfde727e17562705cda7795a87408ab415caf1cbc3d0e2186ac7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82,
+      83,
+      81,
+      84,
+      80,
+      85,
+      86
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.559
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_loop",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-38a872d70d8a",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "de933c66c69fcfde727e17562705cda7795a87408ab415caf1cbc3d0e2186ac7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82,
+      83,
+      81,
+      84,
+      80,
+      85,
+      86
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.395
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_loop",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-a9886c7100cc",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "de933c66c69fcfde727e17562705cda7795a87408ab415caf1cbc3d0e2186ac7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82,
+      83,
+      81,
+      84,
+      80,
+      85,
+      86
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.279
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_loop",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-706c4143d0bc",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "de933c66c69fcfde727e17562705cda7795a87408ab415caf1cbc3d0e2186ac7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82,
+      83,
+      81,
+      84,
+      80,
+      85,
+      86
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.197
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_loop",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-e7ba3af86ef2",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "de933c66c69fcfde727e17562705cda7795a87408ab415caf1cbc3d0e2186ac7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82,
+      83,
+      81,
+      84,
+      80,
+      85,
+      86
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.139
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_loop",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-459451e270d0",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "de933c66c69fcfde727e17562705cda7795a87408ab415caf1cbc3d0e2186ac7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82,
+      83,
+      81,
+      84,
+      80,
+      85,
+      86
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.098
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_loop",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-b92a54aa7640",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "de933c66c69fcfde727e17562705cda7795a87408ab415caf1cbc3d0e2186ac7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82,
+      83,
+      81,
+      84,
+      80,
+      85,
+      86
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.069
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unbounded",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-0ed7e428a17e",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "de933c66c69fcfde727e17562705cda7795a87408ab415caf1cbc3d0e2186ac7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82,
+      83,
+      81,
+      84,
+      80,
+      85,
+      86
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.058
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unbounded",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-2ee68005a06f",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "de933c66c69fcfde727e17562705cda7795a87408ab415caf1cbc3d0e2186ac7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82,
+      83,
+      81,
+      84,
+      80,
+      85,
+      86
+     ],
+     "section": "chord",
+     "size": {
+      "chamfer": 0.053
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Auto"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_unbounded",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-a1987140a097",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "0a21a450c00a4310bf58c53d55a007504c559c4c008a71e7fc6c89f445d07fe3"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    0
+   ],
+   "thickness": -1.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-8035924e1a5d",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "0a21a450c00a4310bf58c53d55a007504c559c4c008a71e7fc6c89f445d07fe3"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    0
+   ],
+   "thickness": -0.75
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-e730140aeb78",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "0a21a450c00a4310bf58c53d55a007504c559c4c008a71e7fc6c89f445d07fe3"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    0
+   ],
+   "thickness": -0.375
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-d47bbc133071",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "bcc38faac606d395c8f86445ab69e2f78df5cfde58f69591374d22eb385efa56"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    1
+   ],
+   "thickness": -0.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-21bdfeb5790a",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "53136936f132cafce39fd190b85f855688f727cfd0c755636702965e36e903b6"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    9
+   ],
+   "thickness": -0.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-c6a4db4562dd",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "53136936f132cafce39fd190b85f855688f727cfd0c755636702965e36e903b6"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    9
+   ],
+   "thickness": -0.25
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-e0da487d3966",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "53136936f132cafce39fd190b85f855688f727cfd0c755636702965e36e903b6"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    9
+   ],
+   "thickness": -0.125
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-836aaa8bd98b",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "a89187922fb84f74e593a5520f53dd8d99d5eee0629b33dafd8928b480394f2f"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    16
+   ],
+   "thickness": -0.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-9cea9b978603",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "ee2b44b3969bad3339b3c9333da39b15077ef4ebbbbba38c2ad516848a6bb4d7"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      17,
+      15
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 0.75
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_end_faces",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-f3e81be6ead7",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "d8c48261c5d782f79a78d3928c7a01a374831be12c187807897ec4dbbfbf4dff"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      19,
+      37,
+      32,
+      25,
+      23
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 2.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_rib",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-2362cb7b62b7",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "2817b363118cec4e3072e871f6881455ee13da37a88b0f187fd803beafacf3f4"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      27
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 13.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_loop",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-d46132e4f50e",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "2817b363118cec4e3072e871f6881455ee13da37a88b0f187fd803beafacf3f4"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      28
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 13.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_loop",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-2fb4973e5f1c",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "70567fc8f7868996b3b5e706e0513c51267fab3beaba4380e6383876ada38048"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      27
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 13.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_loop",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "defect",
+  "case": "blends/blend_with-df345a96e22f",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "e9e6a75373ed6bcd66266b20a7b35a51d119c1d1a78fd440be25f643cb200b5f"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      19,
+      37,
+      32,
+      25,
+      23
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 2.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "kind": "defect",
+   "name": "blend_rib",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-571dde8d898a",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6743bb0ba645e8b9364bb7e2dfb11e68e070a554a9e135fa4e77101d2da46306"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    53
+   ],
+   "thickness": -0.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-f5d24338d5fe",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6743bb0ba645e8b9364bb7e2dfb11e68e070a554a9e135fa4e77101d2da46306"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    27
+   ],
+   "thickness": -0.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-aab5e89c7fbb",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6743bb0ba645e8b9364bb7e2dfb11e68e070a554a9e135fa4e77101d2da46306"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    307
+   ],
+   "thickness": -0.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-9ad6b75d690c",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6743bb0ba645e8b9364bb7e2dfb11e68e070a554a9e135fa4e77101d2da46306"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    350
+   ],
+   "thickness": -0.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-77f5883f49be",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "6743bb0ba645e8b9364bb7e2dfb11e68e070a554a9e135fa4e77101d2da46306"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    236
+   ],
+   "thickness": -0.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-153a151e7ce0",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "29313a17e08576ff42b8283e91e191499ce53ec954d4450445e116f415a223f1"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    8
+   ],
+   "thickness": -0.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-eb607ca6775f",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "29313a17e08576ff42b8283e91e191499ce53ec954d4450445e116f415a223f1"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    8
+   ],
+   "thickness": -0.25
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-6c934d587344",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "29313a17e08576ff42b8283e91e191499ce53ec954d4450445e116f415a223f1"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    8
+   ],
+   "thickness": -0.125
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-68a9b0f05a19",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "29313a17e08576ff42b8283e91e191499ce53ec954d4450445e116f415a223f1"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    18
+   ],
+   "thickness": -0.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-663a9922ee47",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "29313a17e08576ff42b8283e91e191499ce53ec954d4450445e116f415a223f1"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    18
+   ],
+   "thickness": -0.25
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-545038ba1ed1",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "29313a17e08576ff42b8283e91e191499ce53ec954d4450445e116f415a223f1"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    18
+   ],
+   "thickness": -0.125
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-7517e69de973",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "29313a17e08576ff42b8283e91e191499ce53ec954d4450445e116f415a223f1"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      93
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 0.073
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "MitreFirst"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_via_setback",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "blends/blend_with-93b8f6433847",
+  "op": "blend_with",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "29313a17e08576ff42b8283e91e191499ce53ec954d4450445e116f415a223f1"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      82
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 0.073
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "MitreFirst"
+   }
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "blend_via_setback",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-782e01226341",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "1ef9d71229461d0cdfde75a579dbbc3636eb970fc4a1e35623d15336e6bc1876"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    12
+   ],
+   "thickness": -0.5
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-4a04aba26d74",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "1ef9d71229461d0cdfde75a579dbbc3636eb970fc4a1e35623d15336e6bc1876"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    12
+   ],
+   "thickness": -0.25
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "unsupported",
+  "case": "offsets/shell-39b4dec3a4dc",
+  "op": "shell",
+  "ms": 0.0,
+  "bytes": null,
+  "faces": null,
+  "operands": [
+   "1ef9d71229461d0cdfde75a579dbbc3636eb970fc4a1e35623d15336e6bc1876"
+  ],
+  "options": {
+   "join": "Extend",
+   "open": [
+    12
+   ],
+   "thickness": -0.125
+  },
+  "outcome": {
+   "kind": "unsupported",
+   "name": "Unsupported/TopologyChanges",
+   "ok": false
+  },
+  "sites": [
+   "crates/kernel/src/offset_backend.rs:105"
+  ],
+  "tests": [
+   "action_matrix_worker"
+  ],
+  "replay": null
+ },
+ {
+  "why": "fails_at_capture_gate",
+  "case": "blends/blend_with-6ee09f97a7e4",
+  "op": "blend_with",
+  "ms": 46.8,
+  "bytes": 15271,
+  "faces": 23,
+  "operands": [
+   "62a4c8863861e3c59a8c18f5d1375bd1ed8d36ba5acf132541e464ddfe5a328a"
+  ],
+  "options": {
+   "asks": [
+    {
+     "edges": [
+      0,
+      3,
+      6,
+      9,
+      12,
+      15,
+      18,
+      21
+     ],
+     "section": "circle",
+     "size": {
+      "radius": 5.0
+     }
+    }
+   ],
+   "opts": {
+    "chamfer_corner": "Mitre",
+    "edge_turns": [],
+    "fit": "exact",
+    "order2_fill": "Planar",
+    "setbacks": [],
+    "taken_whole": "Carry",
+    "turn": "Mitre"
+   }
+  },
+  "outcome": {
+   "area": 40106.69494857228,
+   "edges": 67,
+   "faces": 26,
+   "fills": 0,
+   "ok": true,
+   "resolution": 1e-05,
+   "vertices": 32,
+   "volume": 172284.6208578142,
+   "warnings": 3
+  },
+  "sites": [
+   "crates/kernel/src/scx/ops/blend/imp.rs:191"
+  ],
+  "tests": [
+   "cmd::features::corner_tests::a_tube_saved_with_the_old_auto_turn_keeps_its_swept_corners"
+  ],
+  "replay": "full check: Fails([\"EdgesWithinCoincidence\"])"
+ }
+]

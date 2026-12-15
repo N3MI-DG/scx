@@ -101,7 +101,7 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, GivenPcurve, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
 use scx_surface::{
-    Aim, Closed, ContinueAs, CurveSurfaceHit, GapError, Short, Surface, SurfaceError,
+    Aim, Closed, ContinueAs, CurveSurfaceHit, GapError, Procedural, Short, Surface, SurfaceError,
     curve_surface_gap, intersect_curve,
 };
 
@@ -356,7 +356,7 @@ pub fn replace_faces(
         body,
         with,
         (BTreeMap::new(), BTreeMap::new()),
-        (BTreeMap::new(), BTreeMap::new()),
+        (BTreeMap::new(), BTreeMap::new(), Vec::new()),
         Finish::Oriented,
         (BTreeSet::new(), Pinches::Part),
         cx,
@@ -442,7 +442,7 @@ pub fn replace_faces_crossing(
         body,
         with,
         (given, images),
-        (BTreeMap::new(), BTreeMap::new()),
+        (BTreeMap::new(), BTreeMap::new(), Vec::new()),
         Finish::Crossing,
         (BTreeSet::new(), Pinches::Part),
         cx,
@@ -529,6 +529,12 @@ impl Fit {
 /// `PF2256`). A [`Fit::Deferred`] estimate is read only where the caller's proofs accept its
 /// bound site's deferred bound as stated ([`Proofs::accepts`], row `PF4296`).
 ///
+/// `definitions` are the definitions some new surfaces of `with` are the nets of
+/// ([`Procedural::shared_net`]: an offset thread flank's screw on its sweep's net). A section
+/// of such a net with a cylinder is asked of the definition's closed form first, as the pin
+/// asks a thread wall's kept sweep (`thread_cylinder_section`, row `PF4280`); where that has
+/// no answer the net is traced as any other.
+///
 /// # Errors
 ///
 /// As [`replace_faces`].
@@ -536,7 +542,7 @@ pub fn replace_faces_opened(
     body: &Brep,
     with: &[(FaceId, Surface)],
     (given, records): (BTreeMap<EdgeId, Curve>, BTreeMap<EdgeId, Arc<Recorded>>),
-    fits: BTreeMap<FaceId, Fit>,
+    (fits, definitions): (BTreeMap<FaceId, Fit>, Vec<Arc<Procedural>>),
     images: BTreeMap<VertexId, Point3>,
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
@@ -550,7 +556,7 @@ pub fn replace_faces_opened(
         body,
         with,
         (given, images),
-        (records, fits),
+        (records, fits, definitions),
         Finish::Crossing,
         opening,
         cx,
@@ -579,7 +585,7 @@ fn replace_judged(
     body: &Brep,
     with: &[(FaceId, Surface)],
     (given, images): (BTreeMap<EdgeId, Curve>, BTreeMap<VertexId, Point3>),
-    (records, fits): (BTreeMap<EdgeId, Arc<Recorded>>, BTreeMap<FaceId, Accuracy>),
+    (records, fits, definitions): Carried,
     finish: Finish,
     (open, pinches): (BTreeSet<FaceId>, Pinches),
     cx: &mut Cx<'_>,
@@ -598,6 +604,7 @@ fn replace_judged(
         finish,
         open,
         pinches,
+        definitions,
     };
     replace_open(body, with, known, cx)
 }
@@ -723,6 +730,7 @@ pub fn replace_faces_given(
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         pinches: Pinches::Part,
+        definitions: Vec::new(),
     };
     replace_open(body, with, known, cx).map(|(done, _)| done)
 }
@@ -748,6 +756,8 @@ pub(crate) struct Known {
     pub(crate) open: BTreeSet<FaceId>,
     /// Whether a replaced face's touches are parted up front ([`Offsetting`]).
     pub(crate) pinches: Pinches,
+    /// The definitions some new surfaces' nets follow ([`replace_faces_opened`]).
+    pub(crate) definitions: Vec<Arc<Procedural>>,
 }
 
 /// Whether a replacement parts a replaced face's touches before it moves anything
@@ -803,6 +813,7 @@ pub(crate) fn replace_carrying(
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         pinches: Pinches::Part,
+        definitions: Vec::new(),
     };
     let (done, touched) = replace_open(body, with, known, cx)?;
     loops_hold(&done.body, &touched)?;
@@ -1191,6 +1202,7 @@ fn replace_core(
         feet: Feet::default(),
         sampled: Some(Sampled::under(cx.settings.proofs)),
         fits: std::mem::take(&mut known.fits),
+        definitions: std::mem::take(&mut known.definitions),
         noded: Vec::new(),
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
@@ -1232,6 +1244,7 @@ fn replace_core(
     known.given = std::mem::take(&mut work.given);
     known.images = std::mem::take(&mut work.images);
     known.fits = std::mem::take(&mut work.fits);
+    known.definitions = std::mem::take(&mut work.definitions);
     let plan = planned?;
     let calls = work.calls;
     let new = std::mem::take(&mut work.new);
@@ -1980,6 +1993,9 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) open: BTreeSet<FaceId>,
     /// The certified fit accuracies of the new surfaces that are fitted nets ([`Known`]).
     pub(crate) fits: BTreeMap<FaceId, Accuracy>,
+    /// The definitions some new surfaces' nets follow ([`Known`]), asked first for a
+    /// section of their net ([`Self::defined_section`]).
+    pub(crate) definitions: Vec<Arc<Procedural>>,
 }
 
 /// The traced branches a replacement took by the pin's sampled span test
@@ -2161,6 +2177,14 @@ enum Loose {
 
 /// A branch [`Loose::Keep`] kept, with the point its trace named.
 type Held = (Arc<NurbsCurve<3>>, Point3);
+
+/// What a caller carries into [`replace_judged`] from how it made the faces: the given edges'
+/// records, the fitted faces' accuracies, and the procedural definitions their nets follow.
+type Carried = (
+    BTreeMap<EdgeId, Arc<Recorded>>,
+    BTreeMap<FaceId, Accuracy>,
+    Vec<Arc<Procedural>>,
+);
 
 /// A certified traced section ([`Work::trace`]).
 pub(crate) enum Trace {
@@ -3181,6 +3205,9 @@ impl Work<'_, '_> {
         let (ea, eb) = (self.extent(&sa, corners)?, self.extent(&sb, corners)?);
         self.calls += 1;
         if !is_analytic(&sa) || !is_analytic(&sb) {
+            if let Some(found) = self.defined_section((&sa, &ea), (&sb, &eb)) {
+                return Ok(found);
+            }
             return self.traced(e, (&sa, &ea), (&sb, &eb), loose);
         }
         // An analytic pair with no closed form here (a spiric section, say) is traced too
@@ -3201,6 +3228,69 @@ impl Work<'_, '_> {
             Closed::Solved(Intersection::Empty) => Ok(NewCurve::Pieces(Vec::new(), false)),
             _ => self.traced(e, (&sa, &ea), (&sb, &eb), loose),
         }
+    }
+
+    /// Where a new net that follows a definition of [`Self::definitions`] meets a cylinder on
+    /// the definition's screw axis, along the net's rows: the pin's `thread_cylinder_section`
+    /// (row `PF4280`), which cuts an offset thread flank's net with a cylinder on its axis by
+    /// the net's own rows (`offset_screw_cylinder_section`); here
+    /// [`analytic::screw_cylinder_under`], whose sampled arm finds the profile's crossings of
+    /// the radius under [`Proofs::Sample`] (`DecisionSite::ScrewCylinderSampled`): its curves
+    /// are recorded as the decided branches of a trace are ([`Sampled::curves`], the bound the
+    /// form checked them to, the trace's bar), and a pair it parts as a decided trace with no
+    /// branch is ([`Sampled::unbuilt`]). The definition's parameters are its net's, so the
+    /// rows' pcurves it gives are on the net, within the definition's bound of it. Chosen up
+    /// front from the pair's kinds and the net's identity: `None` for any other pair, or where
+    /// the form has no answer, and the net is traced as any other ([`Self::traced`]), as the
+    /// pin's general intersection runs where its section gives `None`.
+    fn defined_section(
+        &mut self,
+        (sa, ea): (&Surface, &Extent2d),
+        (sb, eb): (&Surface, &Extent2d),
+    ) -> Option<NewCurve> {
+        let definition = |s: &Surface| match s {
+            Surface::Nurbs(n) => self
+                .definitions
+                .iter()
+                .find(|p| Arc::ptr_eq(p.shared_net(), n))
+                .cloned(),
+            _ => None,
+        };
+        let (wall, we, (c, ce), wall_first) = match (sa, sb) {
+            (Surface::Nurbs(_), Surface::Cylinder(_)) => (definition(sa)?, ea, (sb, eb), true),
+            (Surface::Cylinder(_), Surface::Nurbs(_)) => (definition(sb)?, eb, (sa, ea), false),
+            _ => return None,
+        };
+        let proofs = self.sampled.as_ref().map_or(Proofs::Prove, |s| s.proofs);
+        // The trace's bar ([`Self::trace_with`]).
+        let within = self.res.approx();
+        let mut mark = None;
+        let found =
+            analytic::screw_cylinder_under(proofs, (&wall, we), (c, ce), within, wall_first)
+                .settle_with(|m| mark = Some(m));
+        let curves = match found? {
+            Intersection::Pieces { curves, points } if points.is_empty() => curves,
+            Intersection::Empty => Vec::new(),
+            _ => return None,
+        };
+        if let (Some(m), Some(sampled)) = (mark, self.sampled.as_mut()) {
+            if curves.is_empty() {
+                sampled.unbuilt.push(m);
+            }
+            let acc = Accuracy::new(within)?;
+            for c in &curves {
+                if let Curve::Nurbs(n) = &c.curve {
+                    sampled.curves.push((
+                        Arc::clone(n),
+                        Taken {
+                            acc,
+                            basis: m.site().basis(),
+                        },
+                    ));
+                }
+            }
+        }
+        Some(NewCurve::Pieces(curves, false))
     }
 
     /// Where a pair with a NURBS side, or an analytic pair with no closed form, meets, by the

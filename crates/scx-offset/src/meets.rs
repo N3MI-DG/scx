@@ -81,7 +81,7 @@ use scx_num::vector2d::Point2;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     ApproximateError, ContinueAs, Definition, FaceRegion, OffsetError as SurfaceOffsetError, Place,
-    ProceduralError, SideMargins, Surface, SurfaceError,
+    Procedural, ProceduralError, SideMargins, Surface, SurfaceError,
 };
 
 use crate::error::{NetWhy, OffsetFacesError, OffsetSurfaceError};
@@ -108,6 +108,10 @@ pub(crate) enum Meet {
         /// row PF2826): the caller notes the deferral on the face (`Cx::defer_at`), as the
         /// fit's record ([`Meet::fit`]) is read by the replacement but not written on the body.
         deferred: bool,
+        /// The screw sweep `net` is the net of ([`scx_surface::Procedural::shared_net`]),
+        /// for a thread flank's offset: the replacement cuts the net with a coaxial cylinder
+        /// along the sweep's rows, as the pin's `thread_cylinder_section` (row `PF4280`).
+        definition: Option<Arc<Procedural>>,
     },
     /// The certified net (deferred under `Proofs::Defer`, module docs) that stands in for
     /// the face's offset: the face must end inside it.
@@ -306,17 +310,19 @@ pub(crate) fn meet_revolved(
     // The replacement traces no procedural face: a screw's offset goes on its sweep's net (the
     // screw's quadratic lift on the source's stations), as the pin's face is that net, its
     // gap from the screw added to the fit's.
-    let (net, bound) = match (&net, made.route) {
+    let (net, bound, definition) = match (&net, made.route) {
         (Surface::Procedural(p), Route::Screwed) => (
             Surface::Nurbs(Arc::clone(p.shared_net())),
             bound + p.bound(),
+            Some(Arc::clone(p)),
         ),
-        _ => (net, bound),
+        _ => (net, bound, None),
     };
     Ok(Some(Meet::Revolved {
         net,
         bound,
         deferred: made.deferred.is_some(),
+        definition,
     }))
 }
 
@@ -612,6 +618,7 @@ mod tests {
                 net,
                 bound,
                 deferred,
+                ..
             } = &meet
             else {
                 panic!("not the revolved route under {proofs:?}");

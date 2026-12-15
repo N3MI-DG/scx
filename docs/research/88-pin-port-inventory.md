@@ -124636,6 +124636,18 @@ Cost: no code changed. Op only (instructions:u, union run minus load-only run, b
 box): scx main 11.79G on 237a + 241b and 11.79G on 241a + 241b (test profile, debug assertions on); the pin 389.98G
 on 237a + 241b (release, STEP in). scx is about 0.03x the pin. sampled: none. solidcore bugs: none. pin-shape: none. Ledger: no keys (no
 pin function ported; the fix is PF3595's, already on main).
+## PF4309 as built (12-06, area-sc-calls-1): SolidCraft's scx calls as tests
+
+SolidCraft's own test suite, run with every scx call recorded and reduced to one case per distinct call (1,824 cases over 17 ops, 21.9 MB: 1,861 operand bodies as scx-record records, 68 STEP texts), is a data-driven suite of its own. Not a pin port: no pin functions, no ledger rows.
+
+- `scx_rig::calls` (library): `load` reads a case (its op as `Op`, scx's own call names; settings read exactly, the seed past 2^53 included; the document's resolution; operands by role), `Loaded::call` runs it through the scx call under the case's own proofs, budget and seed, and `Loaded::judge` checks it: Ok and, where it makes a body, the Full check as SolidCraft reads it (`check::verdict`; when the result fails, the operands are checked too and a finding kind an operand already fails with is reported `operand-dirty`, not failed: the pin gives the same on such operands, per sc-defects-1's triage of boolean-fe3b88b2e773); or refused with kind Refused; plus the derived volume relations (`Derived`). Each rebuilt argument must print the `Debug` the capture wrote, except fields scx added since at their default (`ADDED_SINCE_CAPTURE`: `BlendOptions::edge_overflow`, PF3892), so a misread argument is an input error. Recorded counts, volume, area and triangle counts only feed the `changed` report. A refusal that now builds fails and says whether the body passes Full. SolidCraft's sheet rule for a Boolean with a sheet is `SheetRule`.
+- `t_sc_calls` (scx-difftest): 16 shards (`shard_00..15`), the skip list `sc_calls_skip.txt` (`SCX_SC_CALLS_SKIPPED=1` runs it), `SCX_SC_CALLS_ONLY=<text>`. Test profile on a 24-core box: the 18 tests in 18 s wall, longest shard 9 s.
+- `cargo xtask sync-sc-calls <dir> | --check`: checks every file's sha256 against `SHA256SUMS`, plain relative paths of known kinds, every operand file used by a case and present, 25 MB and 3,000 cases, and no home or temporary path or e-mail address.
+- `examples/sc_calls.rs`: the release timer (best of `--reps`, the call alone).
+
+**Replay at main 3fb7789d** (release, best of 3): 1,819 of 1,824 pass; calls 52.9 s in all. Skipped under rows: the four thicken/shell slow-downs since the capture's c9b77dc407 (PF4399, SD436: thicken 61 ms -> 8.7 s and 58 ms -> 8.1 s, shell 530 ms -> 4.5 s and 315 ms -> 1.8 s), and blend_with-edc6f5e1f6cf, refused `trace_too_tight` when captured and now built, its body passing Full, where SolidCraft's test expects the refusal (PF4400). 11 display plans changed their triangle counts (reported, not failed). The drop's gaps (PF4401-PF4404) and perf rows (PF4405) are not cases.
+
+Sampled: none. Solidcore bugs: none. Pin-shape: none.
 
 ## PF4407 as built (12-15, area-tess-parity-3-1): analytic faces take the pin's sag reading under Sample and Defer
 
@@ -124712,3 +124724,62 @@ on rims that lie along the other patch's side lines. There, `Curve::proved_place
 search to `MAX_PAIRS` and gives up, and only then are the overlaps found (slice 2).
 
 - retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs: none.
+## PF4218 as built (12-06, area-pole-defect-2): a weld's circle with a ball's pole just outside it is held at the touch, as the pin holds it
+
+Two balls overlapping under the resolution, the second's axis a quarter turn round so that its
+pole lies just outside the weld's circle (R 0.5, psi pi+0.05, pole 1.03e-5 to 1.3e-5 off the
+circle), ended `Defect(Build)` in every frame (56 lines of the PF4171 review grid). The circle
+was cut at its point nearest the pole (`faceface::pole_points`, within the body check's pole
+reach). That end stands about 1e-5 from the ball's axis, past the pcurve fit's tolerance
+(`approx`, 5e-6), so the PF3997 hold fit cannot take it to the pole, and the check reads the
+arc's `u` turning there as a `DogLeg`.
+
+What the pin does (pin 22ba5d37ce, probe `balls`, both operand orders; R 0.5, 5 and 20;
+overlaps 1e-9, 1e-6 and 5e-6; s 0 to 1e-4; psi 0.7 and pi+0.05; near and far frames): it never
+builds a weld circle for these pairs. Every one is held at the touch: two regions, each ball
+keeps its whole face with a vertex loop at the touch point, counts [2, 2, 5], volume the sum of
+the balls, `check(All)` valid. This is the closed forms' one tangency rule; scx's
+`Welded::Held` gives the same answer.
+
+Port: `weld::passes_pole` holds the touch, for a pair of two balls only, for a pole outside the circle (`rho > r`, not inside
+the rim's foot), past `coincident` from it but within the pole zone (where `pole_points` cuts),
+whose cut stands from the ball's axis past `approx` less the rounding. It is a separate term
+beside the existing ones; the PF3997 `before` clause, which PF4085 narrows for poles inside or
+on the circle, is unchanged. Ruled by the coordinator 12-15: R 5 and 20 lines with the same
+geometry, which built a clean weld only because the check's samples missed the turn, move to
+Held too (the same rule, and the pin's answer). The pole's distance is read to the moved
+circle, about 1.3e-6 past the probe's `s`, so the PF4171 two-ball lines at s 9e-6 are held too;
+with the `before` term already holding a pole within the coincidence, every two-ball pole
+outside the circle within the zone is now held. A ball on a block is not: the pin is mixed
+there (o 1e-9 held at the touch, [7, 13, 11]; o 5e-6 often one solid with the true circle,
+[7, 14, 11], volume less the lens), and scx's weld builds those lines clean (PF4171), so they
+keep the weld (coordinator 12-15).
+
+Tests: new scx-boolean `thin_lens::a_weld_with_a_pole_just_outside_its_circle_is_held_at_the_touch`
+(R 0.5 at o 1e-6 / s 1e-5 and o 5e-6 / s 1.3e-5, R 5 and R 20; near and far frames; both orders:
+held, two solids, full check clean, removal named and recorded). Changed: the PF4171 test
+`a_weld_passing_a_pole_just_past_the_zone_has_its_radial_order_decided`, its R 5 / R 20 two-ball lines expecting Held (was a clean weld); its ball-on-block lines are
+unchanged; `a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch` holds p 1.001 at R 20
+and at R 5 overlap 5e-6 at every azimuth (was welded at pi/2 and 3pi/2); and
+`a_weld_beside_a_pole_in_a_far_tilted_frame_is_welded_or_held` asserts 144 welded or more (was
+over 150). No pin test to port: the pin has no
+weld. No test removed.
+
+Census (main 91a474d3 vs tip, probes zz_r2 and zz_rv): PF4171 review grid balls05 56
+Defect(Build) -> held clean and 34 clean welds -> held; balls5, balls20 90 each clean weld ->
+held; block05/5/20 none moved. Nearpole suite (540 unions per radius): np_05 24 Defect(Build)
+and 4 welds -> held; np_2 16 and 24; np_5 28; np_20 20; far_05/5/20 24/30/24 welds -> held,
+every moved line p > 1 (pole outside the circle). Lens family (R 0.5, 5, 20; 5,904 lines): 232
+clean welds -> held. Nothing worse; wrong or unread volumes 360 -> 43 (the 43: far_20 welds at
+p 1.002 whose volume `scx_mass::volume` refuses, Defect(StepControl); the pin holds those at the
+touch, [2, 2 or 3, 5], volume read).
+
+Cost (instructions:u, best of 3, one core; scx: union, volume and full check, test profile,
+one host; pin: union, volume and check(All) less a load-only run, release, another host):
+
+| case | scx main | scx tip | pin 22ba5d37ce |
+|---|---|---|---|
+| R 0.5, o 1e-6, s 1e-5, up | 101.8M (Defect) | 238.2M (held) | 2.92G |
+| R 0.5, o 5e-6, s 1.3e-5, vfar | 1.70G | 239.2M | 4.23G |
+| R 5, o 1e-6, s 9e-6, up | 1.33G | 238.2M | 2.90G |
+| R 20, o 1e-6, s 1e-5, vfar | 40.29G | 239.6M | 3.08G |
