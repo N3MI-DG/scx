@@ -128674,4 +128674,4 @@ cap in 43 439, over the chord. The pin draws its wall in 6 488.
   follows the pin's route; Prove keeps CDT insertion. retries: none. solidcore bugs: none.
   pin-shape: none. slow-downs: fddda Sample 4.63G -> 5.51G (it now meets the chord).
   forgone: the pin's closing flips (`flip_with_pos`, PF4569); the fddda crease lattice; in-place
-  splits on faces with a pole or shaped (row to come).
+  splits on faces with a pole or shaped (PF4596).
