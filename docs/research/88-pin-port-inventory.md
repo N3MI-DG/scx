@@ -123339,3 +123339,61 @@ retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape:
 - For SolidCraft (swap-time): show a warning per `PlanStats::over_chord` entry, "face N drawn
   past the chord: sag S (lattice thinned to K, refinement capped)", and `over_chord_owe()` as the
   plan's owed mark, as the pin's `over_tolerance` was shown.
+
+## PF4146 as built (12-06, edge-dip-1): a ball's touch just past a block's edge is welded across it
+
+The row: a ball whose lowest point lies just past a block's top edge (centre 1e-4 to 3e-3 beyond it) and dips
+under the top by `o` under the resolution (1e-6, 5e-6). Its lens still reaches back over the edge, so the ball
+overlaps the block there. Main built the union as two overlapping solids, Full `ShellsTouch` at the edge, with no
+warning and no record, in both orders.
+
+The pin (22ba5d37ce, `make_box` + `make_sphere` + `boolean` Union, this grid) builds all 12 as one solid, check
+clean, of the exact union's volume (off -7.3e-12 to -1.1e-13 for o 1e-6, -1.9e-10 to -6.7e-11 for o 5e-6). So
+this is a parity row, not beyond-pin (the pin-audit note that the pin refuses 9/12 does not hold on this grid
+and pin). With the touch on the edge itself (e = 0) the pin refuses `LoopLeftOpen` and main builds; with it a
+little inside the top the pin gives two solids check-bad, `Status(1001)` or loses the ball, and main welds
+(PF4075). Neither is changed here.
+
+What changed (scx-boolean):
+
+- **The touch past the edge is read from the closed forms** (`weld::clipped_ball_touch`). The plane-ball pair
+  answers empty, because the face's extent clips the touch out. Where the ball's deepest point into the plane's
+  material overlaps it past rounding and under the resolution, and its lens (`sqrt(depth (2 R - depth))` about
+  the touch) reaches one straight convex edge to a plane's face (`edge_beside`), that point is the touch.
+  `weld` then makes the PF4075 weld about it, across the edge (`Beside`), exactly as for a touch on the face.
+  Every other empty answer is as before. Decided up front from closed forms, no retry, nothing sampled.
+- **A weld's open end on an edge stands `near` off** (`faceface`, `edge_end`'s `stand`). The weld's curve
+  stands `near` (gap sqrt 2 plus rounding) off each face by construction, as a mouth's line does. With the
+  touch past the edge, the top's arc ends 0.0105 along the edge, where the ball stands 1.0001e-5 off the edge:
+  just past the reach alone, so the end was refused `LooseSection`. Inside the top (PF4075) the same end stood
+  9.997e-6 off, under it by luck of the grid.
+
+Grid (union, block [-10,10]^2 x [-10,0], ball R 5 at (10 + e, 0, 5 - o), both orders):
+
+| o | e past edge | main | branch | pin |
+|---|---|---|---|---|
+| 1e-6 | 1e-4, 1e-3, 3e-3 | 2 solids, Full ShellsTouch, no warning/record | 1 solid, Full clean, 3 Closed warnings, 1 record, volume within bound | 1 solid, check clean |
+| 5e-6 | 1e-4, 1e-3, 3e-3 | same | same | same |
+| 1e-6 / 5e-6 / 1e-6 | 5e-3 / 8e-3 / 2e-2 (lens short of the edge) | 2 solids, Full clean, nothing named | unchanged | 2 solids, check clean |
+
+weld-clip-review-1's probe (360 lines: brief, osweep, esweep, seam, corner, far, dihedral, hole, onedge), main vs
+branch: exactly the 12 PF4146 lines change, all to one Full-clean solid; 348 unchanged.
+
+Cost (instructions:u, op only, best of 3, one pinned core, release build):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| e 1e-3 o 5e-6, ab / ba | 4.24M / 3.23M | 112.5M / 112.7M | 2548M |
+| e 3e-3 o 1e-6, ab / ba | 4.24M / 3.24M | 48.9M / 49.1M | 289M |
+
+Main's figure is the wrong two-solid answer. The branch is 0.04x and 0.17x the pin. For comparison the PF4075 weld
+inside the top (e 3e-3 inside, o 5e-6) costs 21.8M on the branch; the past-edge weld's extra is mostly the
+pcurve/arc interval certification of the longer arcs (perf record), not the new reading. Other plane-ball union
+pairs answered empty pay a few closed-form lengths; an edge walk only where the ball overlaps the plane under
+the resolution.
+
+Tests: `thin_lens::a_weld_whose_touch_lies_just_past_the_edge_closes_across_it` (12 cases + 6 control
+cases). No pin test (no pin PR; the pin builds it in its general route). sampled: none. solidcore bugs: none
+new (the e = 0 `LoopLeftOpen` and the inside-edge failures are the pin's, already scx-better). pin-shape: none.
+Ledger: no keys (scx's own weld route kept; the pin answers through its general intersector, no separate
+function to port).
