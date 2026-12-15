@@ -107,8 +107,8 @@ use scx_nurbs_surface::{
 
 use super::ProceduralError;
 use super::base::{
-    Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_net, negated, placed,
-    through_flip,
+    Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_estimate, mapped_net, negated,
+    placed, through_flip,
 };
 use super::dual::D1;
 use super::series::{self, Ser, SeriesPoint};
@@ -1076,7 +1076,12 @@ impl Offset {
     /// overflows; [`SurfaceError::Procedural`] with [`ProceduralError::NotFinite`] where the
     /// grown bound is not finite.
     pub(crate) fn transformed(&self, a: &Affine) -> Result<Self, SurfaceError> {
-        let (net, bound) = mapped_net(&self.net, self.bound, a)?;
+        // a deferred net's bound is an estimate no reader proves again (row PF4513)
+        let (net, bound) = if matches!(self.proof, OffsetProof::Deferred { .. }) {
+            mapped_estimate(&self.net, self.bound, a)?
+        } else {
+            mapped_net(&self.net, self.bound, a)?
+        };
         Ok(Self {
             place: *a * self.place,
             net: Arc::new(net),
