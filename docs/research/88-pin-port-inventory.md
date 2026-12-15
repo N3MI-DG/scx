@@ -122176,6 +122176,45 @@ Check lines:
 - slow-downs: none. Prove and Defer counts are unchanged; a proved section carries no pcurves through the join.
 - pin-shape: none.
 - solidcore bugs: none.
+## PF3905 slice 1 as built (12-15, area-shell-round-end-2): replace drops a collapsed trim edge that is no pole
+
+**Cause 1 of the cabin shells (26766's cabin block, 3, 5 and 8 mm).** Opening the record adds a
+collapsed edge (E33, on F12) that closes a 1.7e-6 uv gap in that face's loop. The pin's body has 33
+edges and no such edge. When the replace moved its vertex, the edge stayed behind as a pole that
+no face has. Now `Work::plan` drops a collapsed edge with its moved vertex when no face around it
+can have a pole there (`no_pole`):
+- a NURBS face with no collapsed side (an unreadable side counts as collapsed);
+- a procedural face with no listed poles;
+- any other face with no pole line within the tolerance of the vertex.
+
+This drop is the same one `pole_flattens` (PF2813) already makes. The edge has no length, so
+dropping it removes no geometry. No warning or Removed record is emitted, and the pin's topology
+(66 edges, 44 vertices) comes back. Test:
+`a_collapsed_trim_edge_that_is_no_pole_goes_with_its_moved_vertex` (scx-local `replace`).
+
+**Not fixed in this slice.**
+- *Cabin cause 2.* The offsets of the R40 round and the R220 face cross near-tangent along a band
+  at the three-branch junction (uv about (552.66, 39.9997) on the extended net, knot side 3). There
+  `split_into` refuses a level-22 square as `Unresolved`:
+  - the saddle is proved (Hessian a = 8.05e-11, b = -1.8e-13, c = -1.3e-13);
+  - the box is 5.5e-6 long, its diagonal 6.4e-6, over half the tolerance;
+  - the rounding floor is wider than the square.
+
+  Three local changes were tried and none works:
+  - another split blew up into more than 2000 such squares along the band;
+  - taking each at-floor square as a node gave 623k nodes;
+  - Sample mode refuses the same way.
+
+  The pin marches through (`last_before_junction`, #31822). Making scx-ssi decide a weak-saddle
+  band needs a design of its own.
+- *Discs (2, 3 and both-edges 4 mm).* The 2 mm case builds (96901.32832; the pin gives 96901.32833),
+  but the Full check reads `CurveShape:Radius` on E22 at the interval's start (t = -14.57224):
+  - the edge is the field path's C0 chord chain (89135 knots, triple, spans about 1.7e-5);
+  - its sampled radius is 1.0e-4 to 1.7e-4 about the start, falling to 1.3e-5 at the joints
+    after it;
+  - the curve's start is 1.3e-3 from its vertex V10.
+
+  `compact`'s corner windows (PF2836) do not cover a bend whose radius fails between joints.
 ## weld-hole port slice 1 as built (12-15, area-weld-hole-1): PF4094, a bead over a hole under its toe (#29090)
 
 - What: the pin's #29090 lets a fillet weld's toe lie over a hole of its face and tells the
