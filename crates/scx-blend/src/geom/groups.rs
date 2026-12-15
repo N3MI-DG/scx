@@ -12,6 +12,11 @@
 //! `Arc`) over its own part, its spine parameters read through the joined spine's maps.
 //! Insert then merges the faces across their Join ribs, keyed by that shared surface.
 //!
+//! A later member traced on its centre curve (its faces' planes may fold, row `PF1087`) is
+//! read onto the joined spine by its end balls, not its edge's parameter ([`balls`], row
+//! `PF4568`): its end away from the group meets the link beyond on the section holding its
+//! ball, as the pin's one solver of the sequence meets it.
+//!
 //! A face whose run or ends the shared net does not carry (a closed form, a pole, a mitred
 //! net, a lens, a cap, a spoke, a crest, an open end, a law's size) keeps its own net, as
 //! does every face of a group whose joined spine or march does not hold.
@@ -48,6 +53,7 @@ use scx_surface::blend::ExactRound;
 use scx_surface::{Plane, Surface};
 
 use super::{BlendFace, CHECKS, Ctx, EndAt, GeomError, NetBy, Ready, run_on, spans_on};
+use crate::trace::JoinedRun;
 use crate::{Leave, Run};
 
 /// One face of a chain, made ready, before it is built.
@@ -136,9 +142,9 @@ pub(super) fn shared(
 /// it would be read on its edge through the joined spine's maps, and its face would end on
 /// the joined spine's section, off the radial joint's ball (20176's link 22, row PF2811).
 /// A run on its centre curve for another cause (the faces' planes may fold, row PF1087) is
-/// read so too: its sections are in its centre curve's planes, which a chamfer's held
-/// setbacks (pin #30528) put off the joined spine's (18823's moved joint ~6e-3 off the next
-/// link's held section, row PF4535).
+/// no radial end's: it joins the group as a later member, its ends read onto the joined spine
+/// by their balls' centres ([`centred`], row PF4568). It leads only where no member on its
+/// edge can: the joined spine is joined on from the first member's edge's curve.
 fn led_by_radial(
     body: &Brep,
     items: &[Item<'_>],
@@ -148,9 +154,19 @@ fn led_by_radial(
     let radial = |m: &Member| {
         items
             .get(m.item)
-            .is_some_and(|it| it.run.radial(0) || it.run.radial(1) || off_edge(body, &it.run, tol))
+            .is_some_and(|it| it.run.radial(0) || it.run.radial(1))
     };
-    let path = if path.iter().skip(1).any(radial) && path.first().is_some_and(|m| !radial(m)) {
+    let off = |m: &Member| {
+        items
+            .get(m.item)
+            .is_some_and(|it| off_edge(body, &it.run, tol))
+    };
+    let turn = if path.iter().skip(1).any(radial) {
+        path.first().is_some_and(|m| !radial(m))
+    } else {
+        path.first().is_some_and(off) && path.last().is_some_and(|m| !off(m))
+    };
+    let path = if turn {
         path.into_iter()
             .rev()
             .map(|m| Member {
@@ -174,6 +190,102 @@ fn off_edge(body: &Brep, run: &Run, tol: f64) -> bool {
     let spine = run.blend().spine();
     ends.iter()
         .any(|&t| (spine.point(t) - curve.point(t)).length() > tol)
+}
+
+/// How a group member's ends are read onto the joined spine ([`balls`]).
+#[derive(Clone, Copy)]
+enum Ends {
+    /// Through the joint's map ([`JoinedRun::t`]): a member on its edge.
+    Joint,
+    /// By its balls' centres, at the ends away from its neighbours ([`centred`]).
+    Balls([Option<Point3>; 2]),
+}
+
+/// The balls at the ends of the later member `m` (the group's `i`th) that are read onto the
+/// joined spine by their centres, where its run is on its centre curve, not its edge (row
+/// PF4568; [`off_edge`]): its own run's ball at each end away from its group neighbours,
+/// none at an end toward one. [`Ends::Joint`] for a member on its edge, read through the
+/// joint's map ([`JoinedRun::t`]); `None` where a ball is not found (the group is then not
+/// built on one net).
+///
+/// The pin's smooth sequence is one solver on one spine (`create_smooth_edge_sequence`,
+/// solidcore-blend `fillet_executive/p1.rs`), whose section at a station is its ball's centre
+/// and that centre's feet (a chamfer's setbacks held stationwise too,
+/// `ChamferDefinition::at_every_station`, the offsets following the feet's normals): two
+/// solvers meeting at one centre meet on one section, whatever their parameters. So the
+/// member's end away from its neighbours is read at the joined spine's section holding the
+/// ball its own run has there ([`centred`]), the section the link beyond holds (a moved
+/// joint, row PF1006); an end toward a neighbour stays at the joint, where both meet. Its
+/// interior is the joined run's own march.
+///
+/// # Errors
+///
+/// The budget's.
+fn balls(
+    body: &Brep,
+    i: usize,
+    m: &Member,
+    it: &Item<'_>,
+    tol: f64,
+    budget: &mut Budget,
+) -> Result<Option<Ends>, GeomError> {
+    if i == 0 || !off_edge(body, &it.run, tol) {
+        return Ok(Some(Ends::Joint));
+    }
+    let blend = it.run.blend();
+    let along = it.ready.along;
+    let mut out = [None, None];
+    for (e, (slot, u)) in out.iter_mut().zip([along.min(), along.max()]).enumerate() {
+        if m.from == Some(e) || m.to == Some(e) {
+            continue;
+        }
+        budget.charge(1).map_err(GeomError::Exhausted)?;
+        let Ok(st) = blend.station_from(u, blend.supports().each_ref().map(|s| s.rail().point(u)))
+        else {
+            return Ok(None);
+        };
+        *slot = Some(st.centre());
+    }
+    Ok(Some(Ends::Balls(out)))
+}
+
+/// The map of the group's `i`th member (`along` its span) onto the joined spine of `jr` by its
+/// end `balls` ([`balls`]): two `(own, spine)` parameter pairs, an end with a ball at the
+/// joined spine's section holding it ([`closed::still::through`], on the member's side of its
+/// joint), an end with none at the joint's map. `None` where no such section is found.
+fn centred(
+    jr: &JoinedRun,
+    i: usize,
+    along: Extent1d,
+    balls: [Option<Point3>; 2],
+) -> Option<[(f64, f64); 2]> {
+    let us = [along.min(), along.max()];
+    let e = balls.iter().position(Option::is_none)?;
+    let joint = jr.t(i, *us.get(e)?)?;
+    let mut out = [(0.0, 0.0); 2];
+    for ((slot, &u), ball) in out.iter_mut().zip(&us).zip(balls) {
+        let lin = jr.t(i, u)?;
+        let s = match ball {
+            None => lin,
+            Some(c) => crate::closed::still::through(&jr.spine, c, lin, |s| {
+                (s - joint) * (lin - joint) > 0.0
+            })?,
+        };
+        *slot = (u, s);
+    }
+    Some(out)
+}
+
+/// The affine map through the two `(own, spine)` pairs `a`, or `jr`'s joint map of member `i`
+/// where none.
+fn read_on(jr: &JoinedRun, i: usize, a: Option<[(f64, f64); 2]>, u: f64) -> Option<f64> {
+    match a {
+        None => jr.t(i, u),
+        Some([(u0, s0), (u1, s1)]) => {
+            let d = u1 - u0;
+            (d != 0.0).then(|| s0 + (u - u0) * (s1 - s0) / d)
+        }
+    }
 }
 
 /// A member of a group: its item, and its end toward the member before (none for the first).
@@ -634,7 +746,27 @@ fn group(
     // and may run on past it as far as that member's own run may (row PF2544: the round's cut
     // by its end face runs past the end, as a lone face's does)
     let past_u = mk.run.lim(far).unwrap_or(far_u);
-    let to = |jr: &crate::trace::JoinedRun| Some((jr.t(k, far_u)?, jr.t(k, past_u)?));
+    // row PF4568: a member on its centre curve is read onto the joined spine by its end balls
+    let mut ends = Vec::with_capacity(path.len());
+    for (i, m) in path.iter().enumerate() {
+        let Some(it) = items.get(m.item) else {
+            return Ok(None);
+        };
+        let Some(b) = balls(body, i, m, it, tol, budget)? else {
+            return Ok(None);
+        };
+        ends.push(b);
+    }
+    let anchors = |jr: &JoinedRun, i: usize, along: Extent1d| -> Option<Option<_>> {
+        match ends.get(i)? {
+            Ends::Joint => Some(None),
+            Ends::Balls(b) => centred(jr, i, along, *b).map(Some),
+        }
+    };
+    let to = |jr: &JoinedRun| {
+        let a = anchors(jr, k, mk.ready.along)?;
+        Some((read_on(jr, k, a, far_u)?, read_on(jr, k, a, past_u)?))
+    };
     let typed = |cause| match cause {
         crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
         _ => GeomError::Stopped,
@@ -652,7 +784,10 @@ fn group(
             return Ok(None);
         };
         let flip = it.run.faces() != m0.run.faces();
-        let Some(r) = mapped(&it.ready, flip, |u| jr.t(i, u)) else {
+        let Some(a) = anchors(&jr, i, it.ready.along) else {
+            return Ok(None);
+        };
+        let Some(r) = mapped(&it.ready, flip, |u| read_on(&jr, i, a, u)) else {
             return Ok(None);
         };
         // a run on past its end before the net (row PF1008) only at the group's own ends: the
