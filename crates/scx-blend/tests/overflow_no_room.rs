@@ -180,10 +180,11 @@ fn chamfer_with(body: &Brep, e: EdgeId, d: f64, proofs: Proofs) -> Result<(), In
 /// The pin refuses the notched floor's inside chamfer past the notch as too large, naming
 /// 2.99 (`TooLarge { size: 2.99, why: RailLeavesFace }` at 5 and 8), and builds it at 2 and 3.
 /// Under Sample its rail off the floor across the notch, between the edge's ends, is judged an
-/// overflow (`OffChainOverflowJudged`) and refused so; under Prove the crease trim's answer
-/// stands, which builds it (the floor filled across the notch up to its walls), past the pin.
+/// overflow (`OffChainOverflowJudged`) and refused so. Under Prove the crease trim's answer
+/// stands, and it builds a wrong body: the fill cut at the notch's back-wall plane over the
+/// whole edge, not only across the notch (row PF4521), so Prove is not asserted here.
 #[test]
-fn a_notched_floor_refuses_its_inside_chamfer_too_large_under_sample_only() {
+fn a_notched_floor_refuses_its_inside_chamfer_too_large_under_sample() {
     let (body, e) = notched_l();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         for d in [2.0, 3.0] {
@@ -198,9 +199,6 @@ fn a_notched_floor_refuses_its_inside_chamfer_too_large_under_sample_only() {
             }
             other => panic!("{d}: {other:?}"),
         }
-        // Prove builds it past the pin (the floor filled across the notch to its walls)
-        let prove = chamfer_with(&body, e, d, Proofs::Prove);
-        assert!(prove.is_ok(), "{d}: {prove:?}");
     }
 }
 

@@ -126849,6 +126849,7 @@ left alone here. Then `nurbs_hits::searched` in the rims' search (13 to 17%).
   plus 3 feet where it asked `proved_along`). sampled: `DecisionSite::OverlapReadSampled` in
   `Curve::meetings_under`, Owed 248, arms Prove `proved_along` / Sample `sampled::read_overlap`
   (prove+sample). pin-shape: none. solidcore bugs: none. forgone: none.
+
 ## PF4462 fit eval as built (12-06, area-shell-calls-1): the deferred fit reads a net's offset on its patches
 
 **Cause.** SolidCraft's loft shells (sc-calls a08f, 9503, 5f5f; Sample) spend 53-67% of the
@@ -127086,7 +127087,7 @@ classification certified for an Off chain, as `leave::leaves` certifies a traced
 | case | pin | before | after |
 |---|---|---|---|
 | SolidCraft holder top used up (162f8c, chamfer 30) | NoRoom (OverflowWithGlobalMerge) | Unrolled Off, Crowded | NoRoom OverflowWithGlobalMerge |
-| notched L floor, inside chamfer 5 / 8 | TooLarge 2.99 RailLeavesFace | built (Prove too, past the pin) | TooLarge 2.99 |
+| notched L floor, inside chamfer 5 / 8 | TooLarge 2.99 RailLeavesFace | built wrong (Prove too; PF4521) | TooLarge 2.99 |
 | square pyramid apex chamfer 15 | built, V 420.867 | Unrolled Off, Crowded | same (judged fits; build is PF4499) |
 | f5d742 (concave, rail off everywhere) | ConcaveOverflow | Unrolled | same (undecided; PF4500) |
 | 5d1a79 (closed edge) | TooLarge 1.999 RunsIntoMaterial | Unrolled | same (closed edges undecided; PF4475) |
@@ -127108,9 +127109,15 @@ answers `None` with no work).
 - pin-shape: none. forgone: the pin's closed rails, continued cliffs, pinched ends, runs past
   both ends and `concave_blend_rims_of_face` are not read (judgement undecided there, the crease
   trim's answer stands).
-- Tests: `scx-blend` `overflow_no_room::{a_notched_floor_refuses_its_inside_chamfer_too_large_under_sample_only,
+- Tests: `scx-blend` `overflow_no_room::{a_notched_floor_refuses_its_inside_chamfer_too_large_under_sample,
   the_holder_top_used_up_is_refused_with_no_room_under_sample,
   a_pyramid_apex_chamfer_past_its_faces_is_not_refused_no_room}`; pin numbers from the pin
   probe on the same bodies.
 - Ledger: notes on `choose_cliff_overflow`, `record_no_room`,
   `rails_fit_their_faces_judged_with_ops`, `side_edge_ends`, `leaves_past_an_end`.
+- Notched L, checked 12-15 (refuse-kind-3): main's build at 5 and 8 (Prove and, before this
+  row, Sample) is Full-clean but wrong. The fill is cut at the notch's back-wall plane `y = 8`
+  over the whole edge, leaving a step face there along all 40 mm (volume 6820 at 5 and 7180 at
+  8, sections 10.5 and 19.5 for 12.5 and 32). Off the notch the true chamfer reaches
+  `y = 5 + d`. Sample now refuses as the pin does (coordinator ruling (a)); Prove's wrong build
+  is row PF4521.

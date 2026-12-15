@@ -17,4 +17,4 @@ goes on as before.
 Owed: the leave classification certified for an Off chain, as the trace certifies a traced
 rail's leaves (`leave::leaves`): each rail's crossings of its face's boundary bracketed and
 proved, from end to end.
-Twin: scx-blend::overflow_no_room::a_notched_floor_refuses_its_inside_chamfer_too_large_under_sample_only
+Twin: scx-blend::overflow_no_room::a_notched_floor_refuses_its_inside_chamfer_too_large_under_sample
