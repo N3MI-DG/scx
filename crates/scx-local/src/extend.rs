@@ -517,6 +517,7 @@ impl<'a, 'b> Grow<'a, 'b> {
                 sampled: None,
                 fits: BTreeMap::new(),
                 definitions: Vec::new(),
+                reaches: BTreeMap::new(),
                 noded: Vec::new(),
                 node_runs: Vec::new(),
                 held: crate::delete::Held::WORLD,

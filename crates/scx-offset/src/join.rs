@@ -824,12 +824,23 @@ fn replaced_on_nets(
         budget,
         stop,
     );
+    // Each face's section is sought over its box grown by its margin, the pin's sizing of the
+    // surfaces it meets (row `PF4379`); the nets' creases read the same margins.
+    let reaches: BTreeMap<FaceId, f64> = body
+        .faces()
+        .filter_map(|face| {
+            Some((
+                face.id(),
+                crate::margin::extension_margin(face, &distances)?,
+            ))
+        })
+        .collect();
     if !nets {
         return Ok(scx_local::replace_faces_opened(
             body,
             &with,
             (given, records),
-            (fits, definitions),
+            (fits, definitions, reaches),
             images,
             offsetting,
             cx,
@@ -852,10 +863,7 @@ fn replaced_on_nets(
     let margins: BTreeMap<FaceId, f64> = exacts
         .keys()
         .chain(closed.keys())
-        .filter_map(|&f| {
-            let face = body.face(f)?;
-            Some((f, crate::margin::extension_margin(face, &distances)?))
-        })
+        .filter_map(|&f| Some((f, *reaches.get(&f)?)))
         .collect();
     let creases = crate::stations::creases(
         body,
@@ -879,7 +887,7 @@ fn replaced_on_nets(
         body,
         &with,
         (given, records),
-        (fits, definitions),
+        (fits, definitions, reaches),
         images,
         offsetting,
         cx,

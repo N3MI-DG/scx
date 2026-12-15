@@ -510,6 +510,7 @@ fn draft_made(
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
+        reaches: BTreeMap::new(),
         pinches: crate::replace::Pinches::Part,
         definitions: Vec::new(),
     };
@@ -1359,6 +1360,7 @@ fn break_through(
         sampled: None,
         fits: BTreeMap::new(),
         definitions: Vec::new(),
+        reaches: BTreeMap::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
