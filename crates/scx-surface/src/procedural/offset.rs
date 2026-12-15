@@ -2073,6 +2073,8 @@ struct Source<'a> {
     kinks: [Vec<f64>; 2],
     /// Where the fit closes its net across a seam ([`SurfaceFn::seams`]).
     seams: [bool; 2],
+    /// The base's patches, for [`SurfaceFn::eval_f64`], made on its first call.
+    patches: std::sync::OnceLock<Option<fast::Patches>>,
 }
 
 impl<'a> Source<'a> {
@@ -2096,6 +2098,7 @@ impl<'a> Source<'a> {
             joints: [ju, jv],
             kinks: [ku, kv],
             seams: [false; 2],
+            patches: std::sync::OnceLock::new(),
         }
     }
 
@@ -2191,6 +2194,29 @@ impl SurfaceFn<3> for Source<'_> {
         [p.x, p.y, p.z]
     }
 
+    /// On the base's Bézier patches where the base is a net read as it is (no pole, flip or
+    /// placing), as the pin's sampled fit reads it (`fast`); else [`Self::eval`].
+    fn eval_f64(&self, u: f64, v: f64) -> [f64; 3] {
+        let patches = self.patches.get_or_init(|| {
+            let d = &self.def;
+            let plain =
+                d.poles.is_empty() && d.flip == [false, false] && *d.place == Affine::IDENTITY;
+            match d.base {
+                Surface::Nurbs(n) if plain => fast::Patches::of(n),
+                _ => None,
+            }
+        });
+        if let Some(([x, y, z], [a, b, c])) = patches.as_ref().and_then(|f| f.point_normal(u, v)) {
+            let len = (a * a + b * b + c * c).sqrt();
+            if len > 0.0 && len.is_finite() {
+                let d = self.def.distance;
+                let n = |m: f64| (m / len).clamp(-1.0, 1.0);
+                return [x + d * n(a), y + d * n(b), z + d * n(c)];
+            }
+        }
+        self.eval(u, v)
+    }
+
     fn partials_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; 3], 3> {
         BoxJet::partials(&self.def.jet::<4, 5, 4>(u, v))
     }
@@ -2212,6 +2238,7 @@ impl SurfaceFn<3> for Source<'_> {
     }
 }
 
+mod fast;
 mod forms;
 mod pole;
 

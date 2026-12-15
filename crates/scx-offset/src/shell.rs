@@ -203,7 +203,10 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///   body that is not convex, or one read in a plane whose faces are not all planes: a
 ///   prism with an arc in its section, PF1699); [`OffsetError::VoidsTouch`] with no face
 ///   open, where a dome's inset ball would touch the main cavity at one point
-///   ([`crate::thin`]);
+///   ([`crate::thin`]); [`OffsetError::BossInsetsPart`] with no face open, where the shell is
+///   refused otherwise and the wall parts the insets of two crossing bosses;
+///   [`OffsetError::WallsMeetAcross`], where the shell is refused otherwise and two planar
+///   faces face each other across material twice the wall apart;
 /// - [`OffsetError::Unsupported`]: [`ShellWhy`], and every refusal of [`offset_faces`](crate::offset_faces)
 ///   (`TopologyChanges` among them, also for a cavity that reaches the outside);
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Local`],
@@ -252,6 +255,45 @@ pub fn shell(
             ShellWhy::OverhangsRound { vertex },
         )));
     }
+    let made = hollowed_once_or_twice(body, open, thickness, join, cx);
+    // An inward shell refused otherwise is named by its cause where the pin finds one: a
+    // closed shell whose crossing bosses' insets part (the pin's `shell_brep`,
+    // solidcraft#18284; `crate::thin::crossing_bosses`), in place of what the unmated edge
+    // left, else two planar walls whose insets meet on one plane (the pin's
+    // `meeting_planar_insets`, #18239; `crate::meeting`).
+    match made {
+        // A wall already refused for its room keeps that name: the pin reads meeting walls
+        // only with its cavity witness, which `crate::meeting` does not port.
+        Err(e)
+            if t < 0.0
+                && !matches!(e, OffsetError::WallTooThin { .. })
+                && !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) =>
+        {
+            let bosses = open
+                .is_empty()
+                .then(|| crate::thin::crossing_bosses(body, -t))
+                .flatten();
+            if let Some((face, below)) = bosses {
+                return Err(OffsetError::BossInsetsPart { face, below });
+            }
+            match crate::meeting::meeting_insets(body, open, -t) {
+                Some((face, largest)) => Err(OffsetError::WallsMeetAcross { face, largest }),
+                None => Err(e),
+            }
+        }
+        made => made,
+    }
+}
+
+/// [`shell`] past its up-front refusals: the dome joined, the seams cleared, and the pin's
+/// retry with the seams clear of their rims' features.
+fn hollowed_once_or_twice(
+    body: &Brep,
+    open: &[FaceId],
+    thickness: Length,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     // A dome in several faces opens as one (`one_dome`).
     if let Some((whole, joined)) = one_dome(body, open, cx) {

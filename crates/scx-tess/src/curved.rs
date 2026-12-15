@@ -3989,6 +3989,17 @@ fn lattice(
                 }
             }
         }
+        // A display mesh of a sphere or torus whose boundary is not its box's four sides: the
+        // pin's division lines (`mesher::division::Division::lines`, `mesher::uv::split`) and
+        // their crossings inside the face (its trimmed grid, `mesher::cutgrid::cut_grid`, here
+        // seeds of the triangulation), not rows spaced by the tube's own side. A tube far
+        // narrower than the chord asks no line across it, and along it lines the face's size
+        // apart; its triangles are then refined where the surface leaves them, as the pin's
+        // (PF4487: a 0.001 tube at chord 0.67 seeded 85 735 rows' points, the pin none).
+        Kind::Round { .. } if rules.most.is_finite() && !rules.shaped && !rules.ask.is_set() => {
+            division_grid(rules, surface, lo, hi, s);
+            return;
+        }
         Kind::Round {
             rho,
             centre,
@@ -4264,6 +4275,55 @@ fn structured(
         }
     }
     Some(out)
+}
+
+/// A display mesh's inner points of a face over the box `[lo, hi]`: the crossings of the
+/// pin's division lines in `u` and `v` ([`crate::sampled::Reads::divide`], thinned past the
+/// pin's grid cap as [`structured`]'s), each kept where it is clear of the boundary by
+/// [`CLEAR`] of its neighbouring lines' gaps (the pin's `mesher::cutgrid::cut_grid` keeps the
+/// cells clear of the boundary; here the crossings seed the triangulation). Only where the
+/// points go is read off the surface: every triangle is still held to the face's bound.
+fn division_grid(rules: &Rules, surface: &Surface, lo: Point2, hi: Point2, s: &mut Points) {
+    let limits = crate::sampled::Lines {
+        chord: rules.chord,
+        longest: rules.spacing([lo.y, hi.y]).unwrap_or(f64::INFINITY),
+        angle: rules.angle,
+        floor: rules.floor,
+    };
+    let mut us = crate::sampled::Reads::new(surface, ParamAxis::U, (lo.y, hi.y))
+        .divide((lo.x, hi.x), &limits);
+    let mut vs = crate::sampled::Reads::new(surface, ParamAxis::V, (lo.x, hi.x))
+        .divide((lo.y, hi.y), &limits);
+    // perf: thinned only past the pin's grid cap (150 000 crossings), as the pin's division.
+    let _ = crate::sampled::thin(&mut us, &mut vs);
+    // Each inner line with the narrower of its gaps to its neighbours.
+    let inner = |xs: &[f64]| -> Vec<(f64, f64)> {
+        xs.windows(3)
+            .filter_map(|w| match *w {
+                [a, x, b] => Some((x, (x - a).min(b - x))),
+                _ => None,
+            })
+            .collect()
+    };
+    let (lu, lv) = (inner(&us), inner(&vs));
+    if lu.is_empty() || lv.is_empty() {
+        return;
+    }
+    for &(y, gv) in &lv {
+        let cv = CLEAR * gv;
+        for (c, yy) in [y - cv, y, y + cv].into_iter().enumerate() {
+            if let Some(buf) = s.cross.get_mut(c) {
+                buf.clear();
+            }
+            crossings(s, yy, c);
+        }
+        for &(x, gu) in &lu {
+            if s.cross.iter().all(|xs| inside(xs, x, CLEAR * gu)) {
+                let uv = Point2::new(x, y);
+                s.push(uv, surface.point(uv), None, false);
+            }
+        }
+    }
 }
 
 /// The angle step in `u` of a sphere's or torus's lattice row at `psi`: `side` over its
@@ -5217,6 +5277,61 @@ mod tests {
                 angle *= core::f64::consts::FRAC_1_SQRT_2;
             }
         }
+    }
+
+    /// PF4487: a display lattice on a torus face whose tube is far narrower than the chord, its
+    /// boundary not its box's four sides (SolidCraft's `issue_851` round: a tube 0.001 on a ring
+    /// 21.001 at a chord of 0.67, a quarter of the ring, its ends cut slantwise), is the pin's
+    /// division: no line across the tube (it sags far under the chord), so no inner point,
+    /// where rows spaced by the tube's own radius laid 85 735. The proved lattice keeps its
+    /// rows (it is held to its proved bound).
+    #[test]
+    fn a_thin_tubes_display_lattice_is_the_pins_division() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let surface: Surface = scx_surface::Torus::new(
+            frame,
+            Length::from_mm(21.001),
+            Length::from_mm(0.001),
+            Sense::Reversed,
+        )
+        .unwrap()
+        .into();
+        let chord = 0.672_889_402_866_443_6;
+        let spec =
+            TessSpec::new(Length::from_mm(chord), scx_num::units::Resolution::DEFAULT).unwrap();
+        let proved = Rules::of(&surface, &spec).unwrap();
+        let (u, Kind::Round { v, .. }) = (proved.u, proved.kind) else {
+            panic!("a torus is round");
+        };
+        // A quarter of the ring and a quarter of the tube, its ends slanted: a pentagon.
+        let at = |phi: f64, psi: f64| Point2::new(u.parameter(phi), v.parameter(psi));
+        let uv = [
+            at(0.0, PI),
+            at(FRAC_PI_2, PI),
+            at(FRAC_PI_2 - 0.01, 1.25 * PI),
+            at(FRAC_PI_2, 1.5 * PI),
+            at(0.02, 1.5 * PI),
+        ];
+        let rim = || {
+            let mut s = Points::default();
+            for (i, &p) in (0u32..).zip(&uv) {
+                s.push(p, surface.point(p), Some(i), false);
+            }
+            let n = s.uv.len() as u32;
+            s.segments = (0..n).map(|i| [i, (i + 1) % n]).collect();
+            s
+        };
+        let least = |f: fn(&Point2) -> f64| uv.iter().map(f).fold(f64::INFINITY, f64::min);
+        let most = |f: fn(&Point2) -> f64| uv.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
+        let lo = Point2::new(least(|p| p.x), least(|p| p.y));
+        let hi = Point2::new(most(|p| p.x), most(|p| p.y));
+        let display = proved
+            .clone()
+            .with_most(crate::sampled::longest(68.0, chord));
+        let mut s = rim();
+        let scale = scale(&display, lo, hi).unwrap();
+        lattice(&display, &surface, lo, hi, scale, &mut s);
+        assert_eq!(s.uv.len(), uv.len(), "the display lattice laid points");
     }
 
     /// PF1697: [`Rules::torus_turn`] bounds the angle between a ring torus's normals at any two

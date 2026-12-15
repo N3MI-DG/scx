@@ -595,3 +595,117 @@ pub(crate) fn outward_plane(face: Face<'_>) -> Option<(Point3, Vec3)> {
     };
     Some((pl.frame().origin(), n))
 }
+
+/// How far apart two stored unit axes may turn and still count as parallel for
+/// [`crossing_bosses`]: the rounding of a unit vector's components (the pin's
+/// `AXIS_PARALLEL`).
+const AXIS_PARALLEL: f64 = 1e-12;
+
+/// The pin's tangent sector for [`crossing_bosses`]'s edge, half a degree (`TANGENT_DEG`).
+const BOSS_TANGENT: f64 = 0.5 * core::f64::consts::PI / 180.0;
+
+/// The narrowest pair of crossing bosses of `body` whose insets by the wall `wall > 0` miss
+/// each other: the first boss's face and the wall every thinner one of which keeps them
+/// crossing, `(r_a + r_b - d) / 2` (the pin's `crossing_bosses`, `thin_features.rs`,
+/// solidcraft#18284; at that wall itself they only touch, so it is refused too:
+/// [`OffsetError::BossInsetsPart`]). `None` where there is none.
+///
+/// Two bosses qualify where their side faces, each on a cylinder with its material inside
+/// ([`boss_cylinder`]), share an edge that is reflex (proved concave, `scx_bodyq`'s
+/// [`convex_mid`](scx_bodyq::convex_mid) at the pin's half-degree tangent sector), their axes
+/// are parallel ([`AXIS_PARALLEL`]) and `d` apart, and the cylinders cross
+/// (`|r_a - r_b| < d < r_a + r_b`). The edge is a line where the two sides cross, and its
+/// offset is where the inset cylinders, of radii `r_a - wall` and `r_b - wall` on the same
+/// axes, meet. With `(r_a - wall) + (r_b - wall) <= d` (within the body's crossing resolution,
+/// as [`voids_touch`] reads a touch) they miss each other or touch along one line only: the
+/// edge has no offset to mate and the hollow it should give changes topology there (the void
+/// splits under the bosses' shared top). Insets that cross by more are left to the offset; so
+/// is a pair with an inset of no radius, which is the inset's collapse.
+///
+/// Read only after a closed inward shell has been refused ([`crate::shell`]): it names the
+/// cause of a refusal and never refuses a shell that builds. An edge whose convexity is not
+/// proved counts as no such pair, as the pin's failed query does.
+pub(crate) fn crossing_bosses(body: &Brep, wall: f64) -> Option<(FaceId, Length)> {
+    if !(wall.is_finite() && wall > 0.0) {
+        return None;
+    }
+    let bosses: Vec<(FaceId, (Point3, Vec3, f64))> = body
+        .faces()
+        .filter_map(|f| Some((f.id(), boss_cylinder(f)?)))
+        .collect();
+    if bosses.len() < 2 {
+        return None;
+    }
+    let tol = body.resolution().xsect().mm();
+    let mut found: Option<(FaceId, f64)> = None;
+    for &(fa, (oa, za, ra)) in &bosses {
+        let face = body.face(fa)?;
+        let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
+        for u in face.uses() {
+            let e = u.edge();
+            if !seen.insert(e.id()) {
+                continue;
+            }
+            let fins: Vec<FaceId> = e.fins().map(|x| x.face).collect();
+            let [x, y] = fins.as_slice() else {
+                continue;
+            };
+            let fb = if *x == fa { *y } else { *x };
+            // Each pair once, from its first face.
+            if fb <= fa {
+                continue;
+            }
+            let Some(&(_, (ob, zb, rb))) = bosses.iter().find(|(g, _)| *g == fb) else {
+                continue;
+            };
+            if za.cross(zb).length() > AXIS_PARALLEL {
+                continue;
+            }
+            let apart = ob - oa;
+            let d = (apart - za * za.dot(apart)).length();
+            let (ia, ib) = (ra - wall, rb - wall);
+            let cross = d > (ra - rb).abs() && d < ra + rb;
+            // Insets that cross by no more than the resolution only touch.
+            if !(cross && ia > 0.0 && ib > 0.0) || ia + ib > d + tol {
+                continue;
+            }
+            if !matches!(
+                scx_bodyq::convex_mid(body, e.id(), BOSS_TANGENT),
+                Ok(scx_bodyq::Convexity::Concave)
+            ) {
+                continue;
+            }
+            let largest = (ra + rb - d) / 2.0;
+            match found {
+                Some((_, l)) if l <= largest => {}
+                _ => found = Some((fa, largest)),
+            }
+        }
+    }
+    found.map(|(f, l)| (f, Length::from_mm(l)))
+}
+
+/// The cylinder of a boss's side face: its axis's origin and unit direction and its radius,
+/// where `face` is on a cylinder and holds its material inside it (its normal away from the
+/// material points away from the axis; the pin's `boss_cylinder`). `None` otherwise.
+fn boss_cylinder(face: Face<'_>) -> Option<(Point3, Vec3, f64)> {
+    let Surface::Cylinder(c) = face.surface() else {
+        return None;
+    };
+    let (origin, axis, radius) = (c.frame().origin(), c.frame().z().as_vec(), c.radius().mm());
+    if !(radius.is_finite() && radius > 0.0) {
+        return None;
+    }
+    let uv = scx_num::vector2d::Point2::new(0.0, 0.0);
+    let at = c.point(uv);
+    let from_axis = at - origin;
+    let radial = from_axis - axis * axis.dot(from_axis);
+    let out = c.normal(uv).as_vec().dot(radial) > 0.0;
+    let solid = |side| face.shell(side).region().is_solid();
+    let holds = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+        (false, true) => out,
+        (true, false) => !out,
+        _ => false,
+    };
+    holds.then_some((origin, axis, radius))
+}
