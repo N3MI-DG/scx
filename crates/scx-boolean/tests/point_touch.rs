@@ -495,8 +495,8 @@ fn a_cone_rim_resting_exactly_on_the_top_unites_clean() {
 /// about `4e-15` before), each with a removal warning and a record whose bound covers the
 /// lens (within the dip of the top, over the smaller of the top and the frustum's widest
 /// disc). The pin gives the block whole and no intersection. At the resolution (`1e-5`
-/// under) the lens is not proved under it and is built (ruling (e)). The union is not asked
-/// at `9.9e-6`, where some fail their trace (PF3536).
+/// under) the lens is not proved under it and is built (ruling (e)). The union at `9.9e-6`
+/// is asked in [`a_rim_dipping_a_hair_inside_the_resolution_unites_through_its_crossings`].
 ///
 /// PF4056 (the coordinator's 12-14 ruling, lens past the capture distance by operation): at
 /// `9.9e-6` under and leans `3e-4` and `1e-3` the lens runs `1.9e-2` along the wall, past the
@@ -534,6 +534,55 @@ fn lens_cases() -> Vec<ConeCase> {
     cases
 }
 
+/// PF3536 (the coordinator's 12-15 ruling, for review): a frustum's rim `9.9e-6` under the
+/// top at leans `3e-4` and `1e-3` (the lens past the capture distance, PF4056) unites as one
+/// solid through the dip's two crossings, as the pin does, at the pin's volume. The narrow
+/// half 15 and the widening half 45 refused `Defect(Trace)` both orders: the cap's section
+/// chord, cut at the rim's tangent point, leaves that vertex `1e-5` inside the rim, along
+/// the rim's direction, and the curvatures put it outside; the walk now reads the lens by
+/// its middles where a line and a circle are proved to meet only at its ends
+/// (`line_circle_apart`). The pin's counts vary by order (9 / 19 / 13 or 11 / 20 / 13) with
+/// the tangent vertex kept or not; scx builds 9 / 18 / 12 both orders, as it does the half
+/// 60 frustums. The halves 5 and 60 at those leans, and lean `1e-2` (the lens gone, two
+/// solids), are unchanged.
+#[test]
+fn a_rim_dipping_a_hair_inside_the_resolution_unites_through_its_crossings() {
+    // Lean, half, widens, the pin's volume (block first).
+    let cases = [
+        (3e-4, 15.0, false, 4_031.015_431_286_041),
+        (1e-3, 15.0, false, 4_031.015_431_286_820),
+        (3e-4, 45.0, true, 4_527.787_565_801_778),
+        (1e-3, 45.0, true, 4_527.787_565_802_693),
+    ];
+    let bx = top_block();
+    for (lean, half, widens, want) in cases {
+        let (c, _, _) = frustum(half, widens, lean, -9.9e-6);
+        for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cone first")] {
+            let tag = format!("lean {lean} half {half} widens {widens} {order}");
+            let done = boolean(
+                x,
+                y,
+                BooleanOp::Union,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            let b = &done.body;
+            assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 1, "{tag}");
+            assert_eq!(
+                [b.faces().len(), b.edges().len(), b.vertices().count()],
+                [9, 18, 12],
+                "{tag}"
+            );
+            let v = volume(b);
+            assert!(
+                (v - want).abs() <= 1e-12 * want,
+                "{tag}: {v} against {want}"
+            );
+            full_clean(b, &tag);
+        }
+    }
+}
+
 /// `d` names a removal and records a bound no more than `coarse`, the dip over the smaller of
 /// the top and the frustum's widest disc. That box holds the lens, so the bound is no looser
 /// than it. It is not a lower bound on the lens, which is far thinner: at a `1e-3` lean and
@@ -549,7 +598,7 @@ fn recorded_within<I>(d: &Done<I>, coarse: f64, tag: &str) {
 }
 
 /// One case of [`a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens`], one
-/// order, one operation. The union is not asked at `9.9e-6` under.
+/// order, one operation. The union at `9.9e-6` under is asked elsewhere (PF3536).
 fn lens_left_out((lean, half, widens, lift): ConeCase, cone_first: bool, op: BooleanOp) {
     let bx = top_block();
     let (c, h, far) = frustum(half, widens, lean, lift);
