@@ -357,8 +357,8 @@ fn a_cone_apex_is_split_per_triangle() {
 }
 
 /// PF2835: under `Proofs::Defer` the plan's faces are held as the sampled display mesh's (the
-/// same faces gridded, the same left out), its NURBS faces are named as held by measured sag
-/// (and no other face is), every node is still on its form with the mesh's normal, and the
+/// same faces gridded, the same left out), its curved faces are named as held by measured sag
+/// (NURBS and, PF4407, analytic; no plane), every node is still on its form with the mesh's normal, and the
 /// same body twice is the same plan. Its NURBS edges are sampled as under `Proofs::Sample`
 /// (ph2-tess), so on a body with no crowded face the two plans are one. Under `Proofs::Prove`
 /// none is named. The body is SolidCraft's lofted tube (`tests/nurbs.rs`).
@@ -384,19 +384,18 @@ fn a_deferred_plan_is_the_sampled_display_mesh_and_names_its_sampled_faces() {
     assert_eq!(run(Proofs::Sample).unwrap().0, p);
     assert_eq!(stats.grid, mstats.grid);
     assert_eq!(stats.unmeshed, mstats.unmeshed);
-    let mut nurbs: Vec<_> = body
+    // Every curved face with triangles, analytic ones too (PF4407): a plane's are exact.
+    let mut curved: Vec<_> = body
         .faces()
         .filter(|f| {
-            matches!(
-                f.surface(),
-                scx_surface::Surface::Nurbs(_) | scx_surface::Surface::Procedural(_)
-            ) && mesh.face_of.contains(&scx_tess::face_index(f.id()))
+            !matches!(f.surface(), scx_surface::Surface::Plane(_))
+                && mesh.face_of.contains(&scx_tess::face_index(f.id()))
         })
         .map(|f| scx_tess::face_index(f.id()))
         .collect();
-    nurbs.sort_unstable();
-    assert!(!nurbs.is_empty());
-    assert_eq!(stats.deferred_sag, nurbs);
+    curved.sort_unstable();
+    assert!(!curved.is_empty());
+    assert_eq!(stats.deferred_sag, curved);
     on_forms("lofted tube, deferred", &p);
     assert_eq!(run(Proofs::Defer).unwrap().0, p);
     let (proved, pstats) = run(Proofs::Prove).unwrap();
