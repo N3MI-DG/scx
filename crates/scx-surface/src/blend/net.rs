@@ -145,6 +145,20 @@ pub(crate) use ser::Ser;
 
 /// The bisections below a first span, at most.
 const MAX_DEPTH: usize = 12;
+/// The factor a span's largest sampled distance is taken at as its estimate under
+/// [`How::Deferred`] (the pin's `SAMPLED_SAFETY`, `blend::fillet_section::section`, its
+/// `sampled_span_error` with "Certify geometry" off; row PF3494): a cubic Hermite span's error
+/// is at most `h^4 / 384` times its largest fourth derivative, reached at its middle where that
+/// derivative is constant, and the samples include the middle; the factor covers a fourth
+/// derivative that varies along the span. The pin's constant, ported as it is.
+const SAMPLED_SAFETY: f64 = 2.0;
+/// Halvings in a row, under [`How::Deferred`], whose estimate stays above half its parent's
+/// before a span still over its allowance is refused ([`NetError::Stalled`]): the pin's
+/// `MAX_STALLED_HALVINGS` (`blend::fillet_section::section`, row PF3494). A smooth span's error
+/// falls about 16-fold a halving; four that each fall short of 2-fold have together gained less
+/// than one halving should, so the section is degenerate there and halving further only
+/// multiplies the work.
+const MAX_STALLED_HALVINGS: u32 = 4;
 /// The sampled parameters per span along `u` (fractions of the span) and along `v`.
 const SAMPLE_U: [f64; 3] = [0.25, 0.5, 0.75];
 const SAMPLE_V: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
@@ -389,6 +403,16 @@ pub enum NetError {
     Offset(scx_curve::CurveError),
     /// The caller's stop flag was set.
     Stopped,
+    /// A span of the pin's sampled fit under [`scx_num::Proofs::Defer`] whose estimate,
+    /// still over its allowance, fell by less than half in each of the pin's
+    /// `MAX_STALLED_HALVINGS` halvings in a row (`sampled_span_error`'s refinement,
+    /// `NotConverged`; row PF3494): the section is degenerate there.
+    Stalled {
+        /// The span's spine parameters.
+        t: [f64; 2],
+        /// Its estimate: the pin's `SAMPLED_SAFETY` times its largest sampled distance.
+        estimate: f64,
+    },
 }
 
 impl NetError {
@@ -402,7 +426,8 @@ impl NetError {
             | Self::EndSliver { .. }
             | Self::NotProved { .. }
             | Self::Parts(_)
-            | Self::Ends { .. } => ErrorKind::Refused,
+            | Self::Ends { .. }
+            | Self::Stalled { .. } => ErrorKind::Refused,
             Self::Station(e) => e.kind(),
             Self::Section(e) => e.kind(),
             Self::Net(e) => e.kind(),
@@ -427,6 +452,7 @@ impl NetError {
             Self::Ends { .. } => "blend_net_ends",
             Self::Offset(_) => "blend_net_offset",
             Self::Stopped => "stopped",
+            Self::Stalled { .. } => "blend_net_stalled",
         }
     }
 }
@@ -460,6 +486,14 @@ impl fmt::Display for NetError {
             }
             Self::Offset(e) => write!(f, "the walled net's plane foot has no proved fit: {e}"),
             Self::Stopped => write!(f, "stopped"),
+            Self::Stalled {
+                t: [a, b],
+                estimate,
+            } => write!(
+                f,
+                "the sampled net's span t = [{a}, {b}] stalled at {estimate:e}: its halvings \
+                 stopped converging"
+            ),
         }
     }
 }
@@ -2772,6 +2806,28 @@ struct Open {
     lo: Knot,
     hi: Knot,
     depth: usize,
+    stall: Stall,
+}
+
+/// Under [`How::Deferred`], a span's parent's estimate (none for a span not halved from
+/// another) and how many halvings in a row, its own included once estimated, left an estimate
+/// above half the parent's (the pin's `stalled` count, `sampled_span_error`'s refinement; row
+/// PF3494).
+#[derive(Debug, Clone, Copy, Default)]
+struct Stall {
+    parent: Option<f64>,
+    run: u32,
+}
+
+impl Stall {
+    /// The count after this span's estimate `e`: one more where both estimates are finite and
+    /// `e` is above half the parent's, else none.
+    fn after(self, e: f64) -> u32 {
+        match self.parent {
+            Some(p) if p.is_finite() && e.is_finite() && e > 0.5 * p => self.run + 1,
+            _ => 0,
+        }
+    }
 }
 
 impl Open {
@@ -2782,6 +2838,7 @@ impl Open {
                 lo: lo.clone(),
                 hi: hi.clone(),
                 depth: 0,
+                stall: Stall::default(),
             }))),
             _ => None,
         })
@@ -2852,17 +2909,18 @@ impl Blend {
     /// [`Blend::to_nurbs`] (a round of the revolution class, a walled round) as under
     /// [`Proofs::Prove`], else the pin's sampled fit of [`Blend::to_nurbs_sampled`] (the pin's
     /// `sampled_span_error` with "Certify geometry" off), each span [`SpanProof::Unproven`]
-    /// with [`Undecided::Deferred`] and its sampled distance. The net's knots differ from the
-    /// certified net's (another refinement rule), within the allowance at the sampled points;
-    /// the caller records the face's bounds as deferred (`Owed::BlendNet`,
-    /// [`BlendNet::deferred`]).
+    /// with [`Undecided::Deferred`] and its estimate: the pin's `SAMPLED_SAFETY` (2) times
+    /// its largest sampled distance (row PF3494). The net's knots differ from the certified
+    /// net's (another refinement rule), each span's estimate within the allowance; the caller
+    /// records the face's bounds as deferred (`Owed::BlendNet`, [`BlendNet::deferred`]).
     ///
     /// [`Proofs::Defer`]: scx_num::Proofs::Defer
     /// [`Proofs::Prove`]: scx_num::Proofs::Prove
     ///
     /// # Errors
     ///
-    /// Those of [`Blend::to_nurbs_across`].
+    /// Those of [`Blend::to_nurbs_across`], and [`NetError::Stalled`] where a span's halvings
+    /// stop converging, as the pin's refinement refuses (`MAX_STALLED_HALVINGS`).
     pub fn to_nurbs_deferred(
         &self,
         along: Extent1d,
@@ -3492,16 +3550,35 @@ fn decide(
         }
         if how.samples() {
             // the pin's sampled fit: a span is kept where its sample points are within
-            // the allowance, else halved
-            let s = sampled(blend, layout, &p.lo, &p.hi, memo, how);
+            // the allowance, else halved. Under Proofs::Defer ("Certify geometry" off, the
+            // pin's `sampled_span_error`; row PF3494) the estimate is SAMPLED_SAFETY times the
+            // largest sampled distance, and a span still over after MAX_STALLED_HALVINGS
+            // halvings in a row that each fell by less than half is refused, as the pin's
+            // refinement refuses (`NotConverged`). Not a retry: the pin's adaptive
+            // subdivision by a stated estimate.
+            let mut s = sampled(blend, layout, &p.lo, &p.hi, memo, how);
+            let mut stall = Stall::default();
+            if how == How::Deferred {
+                s *= SAMPLED_SAFETY;
+                let run = p.stall.after(s);
+                if !(s <= allow) && run >= MAX_STALLED_HALVINGS {
+                    return Err(NetError::Stalled {
+                        t: [p.lo.t, p.hi.t],
+                        estimate: s,
+                    });
+                }
+                stall = Stall {
+                    parent: Some(s),
+                    run,
+                };
+            }
             let over = !(s <= allow) && p.depth < MAX_DEPTH;
             if over
                 && bisect(
                     blend,
                     layout,
-                    p.lo.clone(),
-                    p.hi.clone(),
-                    p.depth,
+                    (p.lo.clone(), p.hi.clone()),
+                    (p.depth, stall),
                     &mut stack,
                     memo,
                     how,
@@ -3553,9 +3630,8 @@ fn decide(
                         bisect(
                             blend,
                             layout,
-                            p.lo.clone(),
-                            p.hi.clone(),
-                            p.depth,
+                            (p.lo.clone(), p.hi.clone()),
+                            (p.depth, Stall::default()),
                             &mut stack,
                             memo,
                             how,
@@ -3574,9 +3650,8 @@ fn decide(
                     match bisect(
                         blend,
                         layout,
-                        p.lo.clone(),
-                        p.hi.clone(),
-                        p.depth,
+                        (p.lo.clone(), p.hi.clone()),
+                        (p.depth, Stall::default()),
                         &mut stack,
                         memo,
                         how,
@@ -3667,6 +3742,7 @@ fn divide(
                 lo: a.clone(),
                 hi: b.clone(),
                 depth: deeper,
+                stall: Stall::default(),
             })));
         }
     }
@@ -3678,9 +3754,8 @@ fn divide(
 fn bisect(
     blend: &Blend,
     layout: Layout,
-    lo: Knot,
-    hi: Knot,
-    depth: usize,
+    (lo, hi): (Knot, Knot),
+    (depth, stall): (usize, Stall),
     stack: &mut Vec<Piece>,
     memo: &mut SectionMemo,
     how: How,
@@ -3704,11 +3779,13 @@ fn bisect(
         lo: m.clone(),
         hi,
         depth: depth + 1,
+        stall,
     })));
     stack.push(Piece::Open(Box::new(Open {
         lo,
         hi: m,
         depth: depth + 1,
+        stall,
     })));
     Ok(())
 }
@@ -4581,8 +4658,9 @@ impl BlendNet {
     }
 
     /// Where the net was built under [`scx_num::Proofs::Defer`] ([`Blend::to_nurbs_deferred`])
-    /// by the sampled fit: the largest of its spans' sampled distances, an estimate, not a
-    /// bound, and the basis a record of it carries ([`Basis::Deferred`], the span
+    /// by the sampled fit: the largest of its spans' estimates (each the pin's
+    /// `SAMPLED_SAFETY` times its largest sampled distance, the pin's `sampled_span_error`;
+    /// row PF3494), not a bound, and the basis a record of it carries ([`Basis::Deferred`], the span
     /// certificates skipped). `None` for a net built otherwise, an exact net built under
     /// Defer included.
     #[must_use]
@@ -4868,7 +4946,12 @@ impl BlendNet {
                 if let (true, Some(last)) = (b <= t1, span.rows.last()) {
                     hi.q.clone_from(last);
                 }
-                pieces.push(Piece::Open(Box::new(Open { lo, hi, depth: 0 })));
+                pieces.push(Piece::Open(Box::new(Open {
+                    lo,
+                    hi,
+                    depth: 0,
+                    stall: Stall::default(),
+                })));
             }
         }
         if t1 > last {
