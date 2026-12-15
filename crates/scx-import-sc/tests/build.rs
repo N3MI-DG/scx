@@ -1157,6 +1157,135 @@ fn a_loop_across_a_collapsed_side_of_a_spline_patch_gets_a_collapsed_edge() {
     near(a, 1.5 + 3f64.sqrt() / 2.0, 1e-9, "area");
 }
 
+/// Half of a square pyramid's sides as one spline face (the pin's SolidCraft test
+/// `pyramid_past_a_near_pole`, `display_plan_tests.rs`, row PF3180): degree 1, closed round
+/// the square (u in [0, 4], a corner at each whole u) and from the base (v = 0) up to a top
+/// side collapsed to a square `top` across, not to a point. Its loop runs down the side at
+/// u = 0, along the base to u = 2 and up again, then across the top back to the corner it
+/// started at, half a period along; the top vertex's tolerance is `pole_tolerance`.
+fn pyramid_past_a_near_pole(top: f64, pole_tolerance: f64) -> record::Brep {
+    use record::{Curve as C, Curve2, Edge, OrientedEdge, Region, Vertex};
+    let corner = |u: usize, r: f64, z: f64| {
+        let [x, y] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]][u % 4];
+        [r * x, r * y, z]
+    };
+    let points = (0..5)
+        .map(|u| vec![corner(u, 1.0, 0.0), corner(u, top, 1.0)])
+        .collect();
+    let edge = |curve: C, interval: [f64; 2], vertices: [u32; 2]| Edge {
+        nurbs: None,
+        curve,
+        interval,
+        vertices,
+        tolerance: 1e-6,
+        uses: Vec::new(),
+    };
+    let edges = vec![
+        edge(
+            C::Line {
+                start: corner(0, 1.0, 0.0),
+                end: corner(0, top, 1.0),
+            },
+            [0.0, 1.0],
+            [1, 0],
+        ),
+        edge(
+            C::Polyline {
+                points: vec![
+                    corner(0, 1.0, 0.0),
+                    corner(1, 1.0, 0.0),
+                    corner(2, 1.0, 0.0),
+                ],
+            },
+            [0.0, 2.0],
+            [1, 2],
+        ),
+        edge(
+            C::Line {
+                start: corner(2, 1.0, 0.0),
+                end: corner(2, top, 1.0),
+            },
+            [0.0, 1.0],
+            [2, 0],
+        ),
+    ];
+    let line = |t: [f64; 2], a: [f64; 2], z: [f64; 2]| Curve2::Spline {
+        knots: vec![t[0], t[0], t[1], t[1]],
+        points: vec![a, z],
+    };
+    let uses = vec![
+        OrientedEdge {
+            edge: 0,
+            forward: false,
+            pcurve: line([0.0, 1.0], [0.0, 0.0], [0.0, 1.0]),
+        },
+        OrientedEdge {
+            edge: 1,
+            forward: true,
+            pcurve: line([0.0, 2.0], [0.0, 0.0], [2.0, 0.0]),
+        },
+        OrientedEdge {
+            edge: 2,
+            forward: true,
+            pcurve: line([0.0, 1.0], [2.0, 0.0], [2.0, 1.0]),
+        },
+    ];
+    let face = Face {
+        nurbs: None,
+        surface: Surface::Spline {
+            u_knots: vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0],
+            v_knots: vec![0.0, 0.0, 1.0, 1.0],
+            points,
+        },
+        domain: [[0.0, 2.0], [0.0, 1.0]],
+        loops: vec![Loop::Edges { edges: uses }],
+    };
+    let vertex = |point: [f64; 3], tolerance: f64| Vertex { point, tolerance };
+    let mut b = record::Brep {
+        tolerance: 1e-7,
+        regions: vec![Region {
+            shells: vec![0],
+            void: false,
+        }],
+        shells: vec![Shell::Faces {
+            faces: vec![OrientedFace {
+                face: 0,
+                forward: true,
+            }],
+            wires: Vec::new(),
+        }],
+        faces: vec![face],
+        edges,
+        vertices: vec![
+            vertex([0.0, 0.0, 1.0], pole_tolerance),
+            vertex(corner(0, 1.0, 0.0), 1e-7),
+            vertex(corner(2, 1.0, 0.0), 1e-7),
+        ],
+    };
+    in_walk_order(&mut b);
+    b
+}
+
+/// Row PF3180, the pin's SolidCraft test `a_loop_corner_within_its_tolerance_of_a_pole_is_a_pole`:
+/// the corner of [`pyramid_past_a_near_pole`] within its vertex's reach of the collapsed top
+/// side is a pole: the build puts a collapsed edge across the top, and the face is two of the
+/// pyramid's sides, each a triangle of area `sqrt 3 / 2` (to the top's sliver). The pin reads
+/// a top `1e-7` across, its vertex's tolerance `1e-6`, as a pole and refuses it at `1e-8` ("winds
+/// around the surface"); here the reach is never under the resolution's zone, so a top under
+/// it is one point at either tolerance (the 12-12 sub-resolution rule: thinner than the
+/// resolution is gone), and only a top past the reach is no pole: the loop's jump along it
+/// does not collapse and the writer refuses it, as the pin does.
+#[test]
+fn a_loop_corner_within_its_reach_of_a_near_pole_is_a_pole() {
+    for tolerance in [1e-6, 1e-8] {
+        let b = finished(&pyramid_past_a_near_pole(1e-7, tolerance));
+        let (_, area) = measures(&b);
+        near(area, 3f64.sqrt(), 1e-6, "two sides");
+    }
+    let e = build_it(&pyramid_past_a_near_pole(1e-3, 1e-6)).unwrap_err();
+    assert!(matches!(e.cause, BuildCause::Pcurve(_)), "{e:?}");
+}
+
 #[test]
 fn a_jump_along_a_side_that_does_not_collapse_is_still_refused() {
     // The patch is a true quad: the jump does not lie on one point.

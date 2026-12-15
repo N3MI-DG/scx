@@ -46,14 +46,15 @@ use scx_algo::box_tree::BoxTree;
 use scx_bodyq::{BodyqError, BodyqUnsupported, PointClass, classify_point};
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
-    Brep, Changes, Document, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, RegionId,
-    ReverseError, ShellId, ShellRecord, TransformError, VertexId,
+    Brep, Changes, Document, Draft, Drafting, EdgeId, EdgeShape, Entity, FaceId, Operand, RegionId,
+    ReverseError, ShellId, ShellRecord, TransformError, Use, UseGeom, VertexId,
 };
 use scx_mass::{MassError, MassUnsupported, Sign, solid_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Owed};
 use scx_num::extent3d::Extent3d;
-use scx_num::vector3d::Axis;
+use scx_num::vector3d::{Axis, Vec3};
+use scx_nurbs::Approach;
 
 use crate::error::{
     NestingPending, SignPending, SolidFault, StitchDefect, StitchError, StitchRefusal,
@@ -401,11 +402,12 @@ impl Build<'_> {
     /// turned over ([`Draft::turn_over`], the pin's `SmFace::SwapUV`); on a tie, the faces
     /// facing apart from the least face.
     ///
-    /// A set the labelling cannot make face one way is left as it is: one with a
-    /// contradiction (a one-sided sheet, or a seam used twice in one sense) or an edge of more
-    /// than two fins. The pin there gathers both sides of a face, collects again within
-    /// 165 degrees across each edge, and refuses (`GatheredBothSides`) where that still
-    /// gathers both; scx keeps the stitched sheet, whose faces keep their own sides.
+    /// A set whose labelling takes both sides of a face (a one-sided sheet, or a seam used
+    /// twice in one sense) is labelled again as the pin gathers it again (row PF3634): across
+    /// only the edges whose uses' normals lie within 165 degrees of each other, each part
+    /// then made one way on its own; [`StitchRefusal::GatheredBothSides`] where a part still
+    /// takes both sides. A set with an edge of more than two fins is left as it is (the pin
+    /// follows the radial order there; scx reads none).
     pub(crate) fn face_one_way(&mut self, doc: Document) -> Result<(), StitchError> {
         let turn = self.facing_apart()?;
         if turn.is_empty() {
@@ -447,72 +449,53 @@ impl Build<'_> {
             if apart.contains_key(&seed) {
                 continue;
             }
-            apart.insert(seed, false);
-            let mut unit = vec![seed];
-            let mut queue = VecDeque::from([seed]);
-            let mut one_way = true;
-            while let Some(f) = queue.pop_front() {
-                let mine = apart.get(&f).copied().ok_or_else(lost)?;
-                let rec = d.face(f).ok_or_else(lost)?.record();
-                let mut edges: Vec<EdgeId> = rec
-                    .loops
-                    .iter()
-                    .flat_map(|l| &l.uses)
-                    .map(|u| u.edge)
-                    .collect();
-                edges.sort_unstable();
-                edges.dedup();
-                for e in edges {
-                    let edge = d.edge(e).ok_or_else(lost)?;
-                    if matches!(edge.shape(), Some(EdgeShape::Collapsed)) {
-                        continue;
+            let (unit, met) = gather(d, &faces, seed, None, &mut apart)?;
+            let units = match met {
+                Met::OneWay => vec![unit],
+                Met::ManyFins => continue,
+                // The pin's `orient_body`: a gather of more face uses than faces are left
+                // took both sides of a face; it gathers again from the same use, crossing
+                // only edges whose face uses' normals at the edge's ends and middle lie
+                // within 165 degrees, and refuses where that still takes both sides.
+                Met::BothSides(_) => {
+                    let within: BTreeSet<FaceId> = unit.iter().copied().collect();
+                    for f in &unit {
+                        apart.remove(f);
                     }
-                    let fins: Vec<_> = edge.fins().collect();
-                    let (a, b) = match fins.as_slice() {
-                        [a, b] => (a, b),
-                        [_] => continue,
-                        _ => {
-                            one_way = false;
+                    let mut parts = Vec::new();
+                    for &f in &unit {
+                        if apart.contains_key(&f) {
                             continue;
                         }
-                    };
-                    // One sense: the two uses face apart.
-                    let flip = a.sense == b.sense;
-                    if a.face == b.face {
-                        one_way &= !flip;
-                        continue;
+                        let (part, met) = gather(d, &within, f, Some(REGATHER), &mut apart)?;
+                        if let Met::BothSides(e) = met {
+                            let (operand, edge) = self.name_edge(e);
+                            return Err(StitchError::Refused(StitchRefusal::GatheredBothSides {
+                                operand,
+                                edge,
+                            }));
+                        }
+                        parts.push(part);
                     }
-                    let other = if a.face == f { b.face } else { a.face };
-                    if !faces.contains(&other) {
-                        continue;
-                    }
-                    let want = mine ^ flip;
-                    if let Some(&has) = apart.get(&other) {
-                        one_way &= has == want;
+                    parts
+                }
+            };
+            for unit in units {
+                let mut against = Vec::new();
+                let mut with = Vec::new();
+                for f in unit {
+                    if apart.get(&f).copied().ok_or_else(lost)? {
+                        against.push(f);
                     } else {
-                        apart.insert(other, want);
-                        unit.push(other);
-                        queue.push_back(other);
+                        with.push(f);
                     }
                 }
-            }
-            if !one_way {
-                continue;
-            }
-            let mut against = Vec::new();
-            let mut with = Vec::new();
-            for f in unit {
-                if apart.get(&f).copied().ok_or_else(lost)? {
-                    against.push(f);
+                turn.extend(if against.len() > with.len() {
+                    with
                 } else {
-                    with.push(f);
-                }
+                    against
+                });
             }
-            turn.extend(if against.len() > with.len() {
-                with
-            } else {
-                against
-            });
         }
         turn.sort_unstable();
         Ok(turn)
@@ -715,6 +698,136 @@ fn inside(a: &Extent3d, b: &Extent3d) -> bool {
 
 fn not_solid(operand: Operand, at: Entity, why: SolidFault) -> StitchError {
     StitchError::Refused(StitchRefusal::NotSolid { operand, at, why })
+}
+
+/// The angle the pin gathers a sheet's face uses within when a first gather took both sides
+/// of a face (`orient_body`'s `PI * 11 / 12`, 165 degrees).
+const REGATHER: f64 = core::f64::consts::PI * (11.0 / 12.0);
+
+/// What a gather met.
+enum Met {
+    /// Every edge crossed agreed.
+    OneWay,
+    /// An edge of more than two fins (no labelling is read there).
+    ManyFins,
+    /// The edge where the labelling took both sides of a face: a one-sided sheet, or a
+    /// seam used twice in one sense.
+    BothSides(EdgeId),
+}
+
+/// Labels the faces of `faces` connected to `seed` across edges of two fins by parity, as
+/// [`Build::face_one_way`] says, into `apart`; with `cut`, crossing only an edge whose two
+/// uses' normals, each turned as its face's label has it, lie within `cut` of each other at
+/// the edge's start, middle and end (the pin's `faceuse_collect_adjacent` with its angle; a
+/// normal that cannot be read counts as agreeing, as the pin's zero normal does). Gives the
+/// faces reached, in order, and what the gather met.
+fn gather(
+    d: &Draft,
+    faces: &BTreeSet<FaceId>,
+    seed: FaceId,
+    cut: Option<f64>,
+    apart: &mut BTreeMap<FaceId, bool>,
+) -> Result<(Vec<FaceId>, Met), StitchError> {
+    apart.insert(seed, false);
+    let mut unit = vec![seed];
+    let mut queue = VecDeque::from([seed]);
+    let mut met = Met::OneWay;
+    while let Some(f) = queue.pop_front() {
+        let mine = apart.get(&f).copied().ok_or_else(lost)?;
+        let rec = d.face(f).ok_or_else(lost)?.record();
+        let mut edges: Vec<EdgeId> = rec
+            .loops
+            .iter()
+            .flat_map(|l| &l.uses)
+            .map(|u| u.edge)
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        for e in edges {
+            let edge = d.edge(e).ok_or_else(lost)?;
+            if matches!(edge.shape(), Some(EdgeShape::Collapsed)) {
+                continue;
+            }
+            let fins: Vec<_> = edge.fins().collect();
+            let (a, b) = match fins.as_slice() {
+                [a, b] => (a, b),
+                [_] => continue,
+                _ => {
+                    if matches!(met, Met::OneWay) {
+                        met = Met::ManyFins;
+                    }
+                    continue;
+                }
+            };
+            // One sense: the two uses face apart.
+            let flip = a.sense == b.sense;
+            // `f`'s fin first (either, on a seam).
+            let (k, other) = if a.face == f {
+                (0, b.face)
+            } else {
+                (1, a.face)
+            };
+            if a.face != b.face && !faces.contains(&other) {
+                continue;
+            }
+            let want = mine ^ flip;
+            if let Some(limit) = cut
+                && folds(d, e, k, [mine, want], limit)
+            {
+                continue;
+            }
+            let agrees = if a.face == b.face {
+                !flip
+            } else if let Some(&has) = apart.get(&other) {
+                has == want
+            } else {
+                apart.insert(other, want);
+                unit.push(other);
+                queue.push_back(other);
+                true
+            };
+            if !agrees && !matches!(met, Met::BothSides(_)) {
+                met = Met::BothSides(e);
+            }
+        }
+    }
+    Ok((unit, met))
+}
+
+/// Whether edge `e`'s two uses (the `k`th first), their normals turned by `turned` (the use's
+/// face facing apart from its set's least face), lie more than `limit` apart at the edge's
+/// start, middle or end.
+fn folds(d: &Draft, e: EdgeId, k: usize, turned: [bool; 2], limit: f64) -> bool {
+    let Some(edge) = d.edge(e) else {
+        return false;
+    };
+    let uses: Vec<_> = edge.uses().collect();
+    let (Some(Some(here)), Some(Some(there))) = (uses.get(k), uses.get(1 - k)) else {
+        return false;
+    };
+    let normal = |u: &Use<'_, Drafting<'_>>, s: f64, turn: bool| {
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            return None;
+        };
+        let t = interval.min() + s * (interval.max() - interval.min());
+        let side = if s >= 1.0 {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let n: Vec3 = u
+            .face()
+            .surface()
+            .normal(curve.point(t), [side, side])?
+            .into();
+        Some(if turn { -n } else { n })
+    };
+    [0.0, 0.5, 1.0].into_iter().any(|s| {
+        match (normal(here, s, turned[0]), normal(there, s, turned[1])) {
+            (Some(p), Some(q)) => p.angle_between(q).is_ok_and(|a| a > limit),
+            _ => false,
+        }
+    })
 }
 
 /// Labels `d`'s units by `plan`: for each unit in order, a new region (solid at even depth,

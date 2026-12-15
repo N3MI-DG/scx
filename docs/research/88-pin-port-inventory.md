@@ -123645,6 +123645,68 @@ retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape:
   past the chord: sag S (lattice thinned to K, refinement capped)", and `over_chord_owe()` as the
   plan's owed mark, as the pin's `over_tolerance` was shown.
 
+## quick-port-3 slice 1 as built (12-15, area-qp3-1): PF2958, PF3494, PF3678
+
+Small pin-route rows (notes/pin-route out-sp2, out-sp3), each against the pin's source.
+
+- **PF2958** (scx-boolean `weld.rs`): a union's lens exactly the resolution deep is welded,
+  as the pin welds it. Pin run (ball r5 sunk `o` into the block `[-10, 10]^2 x [-10, 0]`):
+  `o` = 9.99e-6, 9.999e-6, 1e-5, 1.0000001e-5 and 1.0001e-5 each give one solid, 7 faces /
+  14 edges / 10 vertices, valid, volume 4523.598775596728. `depth >= res` became
+  `depth > res` in `weld` and `depth <= res` in `clipped_dip` (the plane/torus case, the
+  same bound). Parallel cylinders at the resolution keep their touch (12-15 ruling; the pin
+  over 400 PF3978 runs at 1e-5: 136 two solids, 56 one, 208 refused): `outside` reads no
+  cylinder, so they do not reach the weld (PF3978 tests unchanged). Test: thin_lens
+  `a_union_overlapping_under_the_resolution_at_a_point_is_welded_into_one_solid` now
+  expects one solid at `o = 1e-5`.
+- **PF3494** (scx-surface `blend/net.rs`): the deferred net is the pin's
+  `sampled_span_error` refinement (`fillet_section/section.rs`): each span's estimate is
+  `SAMPLED_SAFETY` (2) times its sampled distance, and a span whose halvings fail to halve
+  the estimate (`e > 0.5 parent`) `MAX_STALLED_HALVINGS` (4) times running while still over
+  the tolerance is refused, `NetError::Stalled` (the pin's `NotConverged`). Not a retry: the
+  pin's own adaptive split by a stated estimate. Tests: `a_deferred_net_is_the_sampled_fit_marked_deferred`
+  (the deferred net at `t` equals the sampled fit at `t / 2`, span for span, each estimate
+  `2 x sampled`), `a_deferred_span_s_halvings_stall_as_the_pin_counts_them`.
+- **PF3678** (scx-step `assemble/seam.rs`): `through_pole` reads a cone's apex as a pole,
+  as the pin's `Assembler::through_at` does with `axis()`'s apex: an edge passing the apex
+  within the allowance is split there (foot of a cone point on the apex meridian:
+  `closest`'s `AlongU`), the new vertex on the apex as the pin's `split_at_poles` puts it.
+  Test tp_step
+  `a_half_cone_whose_edge_passes_its_apex_within_the_allowance_is_split_there` (a hyperbola,
+  the cone cut by a plane 3e-5 off the axis, passes the apex 4.2e-5 off it; tolerance 1e-4:
+  the two pieces meet at a vertex on the apex).
+
+- retries: none. slow-downs: PF3494 under Defer/Sample builds the net at half the
+  tolerance (the pin's factor; more spans, not counted). Others: none.
+- sampled: PF3494 inside the existing `BlendNet` deferred arm (`Basis::Deferred{BlendNet}`),
+  no new site. solidcore bugs: none. pin-shape: none.
+
+## quick-port-3 slice 2 as built (12-15, area-qp3-2): PF3180, PF3264, PF3634
+
+- **PF3180** (scx-import-sc tests): the pin's SolidCraft test
+  `a_loop_corner_within_its_tolerance_of_a_pole_is_a_pole` ported as
+  `a_loop_corner_within_its_reach_of_a_near_pole_is_a_pole`: a spline pyramid's sides with
+  the top collapsed to a 1e-7 square build with a collapsed edge across the top. The pin
+  refuses the 1e-8 vertex tolerance case; scx builds it (the reach is never under the zone:
+  sub-resolution is gone, 12-12): a divergence past the pin. A 1e-3 top is refused as by
+  the pin.
+- **PF3264** (scx-blend tests): the as-is R3 on the R2-mitred cube corner equals the pin's
+  (9 faces, valid, volume 7929.9109913536295 to 1e-9 relative); added to
+  `three_rounds_at_a_corner_torus`. No code change.
+- **PF3634** (scx-stitch `orient.rs`): a sheet set whose parity labelling takes both sides
+  of a face is labelled again across only the edges whose uses' normals (turned as labelled)
+  lie within 165 degrees at the edge's start, middle and end (the pin's `orient_body` and
+  `faceuse_collect_adjacent` with its angle; an unreadable normal agrees, as the pin's zero
+  normal), each part made one way on its own; a part that still takes both sides is
+  `StitchRefusal::GatheredBothSides { operand, edge }`. Sets with an edge of three or more
+  fins are left as before (no radial order read). Test orient
+  `a_moebius_band_is_gathered_both_sides_and_refused`.
+- PF3306 (pin `sampled_other_trims_gap`) closed not-needed: scx records a bound per use
+  (PF3744, PF3758, PF3509), so there is no shared raise to lower; ledger note updated.
+
+- retries: none. slow-downs: none (PF3634's second gather runs only on a set that took both
+  sides, which was left as it was before).
+- sampled: none. solidcore bugs: none. pin-shape: none.
 ## thread-perf port slice 1 as built (12-06, area-thread-perf-2-1): PF4337, the rim stretch's rest by the pin's route under Sample
 
 The seam-2 rod-into-thread rows answer the rod's wall against the screw wall through

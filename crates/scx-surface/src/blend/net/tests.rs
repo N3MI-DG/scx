@@ -2081,10 +2081,13 @@ fn a_station_beside_a_cut_is_that_cut() {
 }
 
 /// Row PF2482 (research 99 §9.1a option (b), §9.2): under `Proofs::Defer` a net is the pin's
-/// sampled fit, the same net as [`Blend::to_nurbs_sampled`] builds, but every span says it is
+/// sampled fit, as [`Blend::to_nurbs_sampled`] builds it, but every span says it is
 /// [`Undecided::Deferred`], not parity debt: [`BlendNet::sampled`] gives nothing and
-/// [`BlendNet::deferred`] gives its largest sampled distance with the basis a record of it
-/// carries. It proves nothing (no bound), and reads back from its parts as built.
+/// [`BlendNet::deferred`] gives its largest estimate with the basis a record of it carries.
+/// Row PF3494: each span's estimate is the pin's `SAMPLED_SAFETY` (2) times its largest
+/// sampled distance (`sampled_span_error` with "Certify geometry" off), so the deferred net at
+/// a tolerance is the sampled fit at half of it, span for span, each estimate exactly twice
+/// the sampled distance. It proves nothing (no bound), and reads back from its parts as built.
 #[test]
 fn a_deferred_net_is_the_sampled_fit_marked_deferred() {
     use scx_num::cert::{Basis, Owed};
@@ -2095,29 +2098,34 @@ fn a_deferred_net_is_the_sampled_fit_marked_deferred() {
         .to_nurbs_deferred(along, &[], &[], 1e-7, NetFit::Exact, &mut all(), &stop)
         .unwrap();
     let sampled = b
+        .to_nurbs_sampled(along, &[], &[], 0.5e-7, NetFit::Exact, &mut all(), &stop)
+        .unwrap();
+    let coarse = b
         .to_nurbs_sampled(along, &[], &[], 1e-7, NetFit::Exact, &mut all(), &stop)
         .unwrap();
     assert_eq!(deferred.net(), sampled.net());
     assert_eq!(deferred.spans().len(), sampled.spans().len());
+    assert!(deferred.spans().len() >= coarse.spans().len());
     for (d, s) in deferred.spans().iter().zip(sampled.spans()) {
         assert_eq!(d.along(), s.along());
         let SpanProof::Unproven { sampled: ds, why } = d.proof() else {
             panic!("a deferred span is unproven: {d:?}");
         };
         assert_eq!(why, Undecided::Deferred);
+        assert!(ds <= 1e-7, "{ds}");
         assert!(
-            matches!(s.proof(), SpanProof::Unproven { sampled, why: Undecided::Sampled } if sampled == ds)
+            matches!(s.proof(), SpanProof::Unproven { sampled, why: Undecided::Sampled } if 2.0 * sampled == ds)
         );
     }
     assert_eq!(deferred.sampled(), None);
     assert_eq!(deferred.undecided(), Some(Undecided::Deferred));
     assert!(deferred.bound().is_none());
     let most = sampled.sampled().unwrap();
-    assert!(most <= 1e-7, "{most}");
+    assert!(2.0 * most <= 1e-7, "{most}");
     assert_eq!(
         deferred.deferred(),
         Some((
-            most,
+            2.0 * most,
             Basis::Deferred {
                 owed: Owed::BlendNet
             }
@@ -2128,6 +2136,27 @@ fn a_deferred_net_is_the_sampled_fit_marked_deferred() {
     let back = stored(&deferred).unwrap();
     assert_eq!(back, deferred);
     assert_eq!(back.deferred(), deferred.deferred());
+}
+
+/// Row PF3494: the pin's stalled-halving count (`sampled_span_error`'s refinement,
+/// `MAX_STALLED_HALVINGS`): a halving counts as stalled where both estimates are finite and
+/// the half's is above half its parent's; a fall to half or below, or an infinite estimate
+/// (a sample not solved), starts the count again; a span not halved from another has none.
+#[test]
+fn a_deferred_span_s_halvings_stall_as_the_pin_counts_them() {
+    use super::Stall;
+    let first = Stall::default();
+    assert_eq!(first.after(1.0), 0);
+    let halved = |parent: f64, run: u32| Stall {
+        parent: Some(parent),
+        run,
+    };
+    assert_eq!(halved(1.0, 0).after(0.6), 1);
+    assert_eq!(halved(1.0, 3).after(0.6), 4);
+    assert_eq!(halved(1.0, 3).after(0.5), 0);
+    assert_eq!(halved(1.0, 3).after(0.1), 0);
+    assert_eq!(halved(f64::INFINITY, 3).after(0.6), 0);
+    assert_eq!(halved(1.0, 3).after(f64::INFINITY), 0);
 }
 
 /// Row PF2482: a round of the revolution class keeps its exact revolution net under
