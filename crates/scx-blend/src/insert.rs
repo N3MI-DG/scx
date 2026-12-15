@@ -16227,6 +16227,32 @@ impl Insert<'_> {
             // an analytic surface is its own continuation
             return Ok(());
         }
+        // a side another corner grew already (the two concave corners of a loft's bottom
+        // loop each grow the wall between them by about as much, row `PF4342`) is not grown
+        // again by a sliver: a span a billionth of the domain long is a crease and an internal
+        // pole at its knot, and no length in the model
+        let d = rec.surface.domain();
+        let snap = |dom: ParamDomain, e: Extent1d| -> Extent1d {
+            let ParamDomain::Bounded(have) = dom else {
+                return e;
+            };
+            let tol = 1e-9 * have.length();
+            let lo = if e.min() < have.min() && have.min() - e.min() <= tol {
+                have.min()
+            } else {
+                e.min()
+            };
+            let hi = if e.max() > have.max() && e.max() - have.max() <= tol {
+                have.max()
+            } else {
+                e.max()
+            };
+            Extent1d::new(lo, hi).unwrap_or(e)
+        };
+        let b = scx_num::extent2d::Extent2d::from_intervals(
+            snap(d.u, b.x_interval()),
+            snap(d.v, b.y_interval()),
+        );
         let wide = scx_surface::extend(&rec.surface, b)
             .map_err(|_| bad.clone())?
             .surface;

@@ -86,7 +86,6 @@ fn perimeter() -> f64 {
 /// The pin's chamfers: the removed volume within 15% of the leading-order equal chamfer's
 /// `d²/2` along the loop (the wall meets the base at about 102 degrees, sin 0.98).
 #[test]
-#[ignore = "PF4342: a concave corner on a loft's bottom loop refuses (Turn)"]
 fn the_bottom_loop_of_a_two_circle_loft_chamfers_at_every_size() {
     let body = band();
     sound("band", &body);
@@ -117,7 +116,6 @@ fn the_bottom_loop_of_a_two_circle_loft_chamfers_at_every_size() {
 /// `r² (cot(α/2) - (π - α)/2)` along the loop, `α` the wall's angle to the base,
 /// `π/2 + atan 0.192` (the wall's flare at z = 0).
 #[test]
-#[ignore = "PF4342: a concave corner on a loft's bottom loop refuses (Turn)"]
 fn the_bottom_loop_of_a_two_circle_loft_rounds_at_every_size() {
     let body = band();
     let base = volume(&body);

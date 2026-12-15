@@ -102,6 +102,23 @@ pub(crate) fn closes(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     sides(body, plan, corner).is_some_and(|s| s.exact.iter().all(Option::is_none) && s.close)
 }
 
+/// Whether the turn at `corner` is two nets' on one plane support whose side rails reach the
+/// sharp edge apart (row `PF4342`, pin #31415): the pin's concave corner
+/// (`adjust_concave_corner_topology`, its bevel-gap patch), which [`net_side_turn`] solves
+/// as it solves a round and a net's. The bottom loop of a smooth loft: the two walls' rails
+/// reach the seam between them 1.7e-4 apart at 0.01.
+pub(crate) fn nets_side_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    sides(body, plan, corner).is_some_and(|s| {
+        !s.close
+            && s.exact.iter().all(Option::is_none)
+            && s.shared[0] == s.shared[1]
+            && body
+                .face(s.shared[0])
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+            && s.side.iter().all(|f| body.face(*f).is_some())
+    })
+}
+
 /// Whether the turn at `corner` of two chamfers or chords with a curved support is solved
 /// here: the two rails beside the sharp edge leave their supports at one point, and the two
 /// faces are both nets ([`net_mitre`], as [`closes`] reads it), both analytic, one of them
@@ -775,8 +792,19 @@ pub(crate) fn trim(
     .ok_or(bad)?;
     if rail.closed_form {
         let support = body.face(rail.face).ok_or(bad)?.surface();
-        rail.on_support =
-            pcurve_of(&rail.curve, support, over, res).map_err(CornerError::Pcurve)?;
+        rail.on_support = match pcurve_of(&rail.curve, support, over, res) {
+            Ok(on) => on,
+            // a spline rail on a spline support (a loft's wall, row `PF4342`) has no closed
+            // form to rebuild, but its pcurve over the longer run holds over the shorter one:
+            // the pin trims the edge's interval alone
+            Err(PcurveError::NoClosedForm { .. })
+                if rail.over.contains_value(over.min(), 0.0)
+                    && rail.over.contains_value(over.max(), 0.0) =>
+            {
+                rail.on_support.clone()
+            }
+            Err(e) => return Err(CornerError::Pcurve(e)),
+        };
     }
     rail.over = over;
     Ok(())
@@ -1108,7 +1136,8 @@ pub(crate) fn round_and_net(all: &[Vec<BlendFace>], [a, b]: [At; 2]) -> Result<b
 /// one plane support whose side rails reach the sharp edge apart (row `PF1144`; the pin's
 /// `FilletXSideFace`, `blend/fillet_corner/p2.rs`, its cut
 /// `fillet_geom::calc_fillet_int_side_face`), as [`crate::corner`]'s `side_turn` solves
-/// two cylinders'. The pin's order: of the two side rails' ends on the sharp edge, the
+/// two cylinders'; and two nets' on one plane support ([`nets_side_turn`], row `PF4342`, the
+/// pin's bevel-gap patch at a concave corner, #31415). The pin's order: of the two side rails' ends on the sharp edge, the
 /// farther from the vertex is the large round's, the nearer the small one's.
 ///
 /// - The small round's side rail ends where it meets the large round (the pin's
@@ -1164,10 +1193,21 @@ pub(crate) fn net_side_turn(
     let (sa, da) = net_of(fa)?;
     let da = toward_end(&da, a.2, 0.25).ok_or(CornerError::NotNet { edge: fa.edge })?;
     let sa = widen(&sa, da).ok_or(CornerError::NotNet { edge: fa.edge })?;
-    let db = face_box(fb)
-        .and_then(|d| beyond(&d, 0.375))
-        .ok_or(CornerError::Shape)?;
-    let sb = fb.surface.clone();
+    // a second net (row `PF4342`) widened toward its end as the first is; an analytic face
+    // read past its box
+    let (sb, db) = if fb.exact.is_none() {
+        let (sb, db) = net_of(fb)?;
+        let db = toward_end(&db, b.2, 0.25).ok_or(CornerError::NotNet { edge: fb.edge })?;
+        (
+            widen(&sb, db).ok_or(CornerError::NotNet { edge: fb.edge })?,
+            db,
+        )
+    } else {
+        let db = face_box(fb)
+            .and_then(|d| beyond(&d, 0.375))
+            .ok_or(CornerError::Shape)?;
+        (fb.surface.clone(), db)
+    };
     // the small round's side rail, from its end at the turn, meets the large round
     let (small_side, large_on) = if a_large {
         (b1, (&sa, da))
