@@ -1801,17 +1801,133 @@ pub(super) fn closed_from(
     pieces: &[IntersectionCurve],
     at: Point3,
 ) -> Result<Option<Curve>, LocalError> {
-    let gap = work.res.zone().mm();
-    let mut left: Vec<Arc<NurbsCurve<3>>> = Vec::with_capacity(pieces.len());
-    for p in pieces {
+    Ok(closed_from_traced(work, pieces, at, false)?.map(|s| s.curve))
+}
+
+/// A closed curve [`closed_from`] joins, with the pieces' pcurves on the two surfaces their
+/// section was traced on cut, turned and joined with it: a side's is `None` where a piece
+/// had none, or two of them do not meet where their curves do (a seam's jump in uv).
+pub(super) struct Closed {
+    /// The closed curve.
+    pub(super) curve: Curve,
+    /// Its pcurve on each surface, over its own parameter.
+    pub(super) pcurves: [Option<NurbsCurve<2>>; 2],
+}
+
+/// A traced piece and its pcurves, cut, turned and joined together.
+struct Strand {
+    curve: NurbsCurve<3>,
+    pcurves: [Option<NurbsCurve<2>>; 2],
+}
+
+impl Strand {
+    fn of(p: &IntersectionCurve, with: bool) -> Option<Self> {
         let Curve::Nurbs(n) = &p.curve else {
+            return None;
+        };
+        let curve = NurbsCurve::clone(n);
+        let domain = curve.domain();
+        // A pcurve on the curve's own parameter only.
+        let pcurves = p.pcurves.each_ref().map(|g| {
+            g.as_ref()
+                .filter(|g| with && g.curve.domain() == domain)
+                .map(|g| g.curve.clone())
+        });
+        Some(Self { curve, pcurves })
+    }
+
+    fn ends(&self) -> Option<[Point3; 2]> {
+        Some([
+            Point3::from(*self.curve.points().first()?),
+            Point3::from(*self.curve.points().last()?),
+        ])
+    }
+
+    fn reversed(&self) -> Self {
+        Self {
+            curve: self.curve.reversed(),
+            pcurves: self
+                .pcurves
+                .each_ref()
+                .map(|p| p.as_ref().map(NurbsCurve::reversed)),
+        }
+    }
+
+    fn split(&self, t: f64) -> Option<(Self, Self)> {
+        let (h, t3) = self.curve.split(t).ok()?;
+        let mut heads = [None, None];
+        let mut tails = [None, None];
+        for ((p, head), tail) in self.pcurves.iter().zip(&mut heads).zip(&mut tails) {
+            if let Some((a, b)) = p.as_ref().and_then(|p| p.split(t).ok()) {
+                *head = Some(a);
+                *tail = Some(b);
+            }
+        }
+        Some((
+            Self {
+                curve: h,
+                pcurves: heads,
+            },
+            Self {
+                curve: t3,
+                pcurves: tails,
+            },
+        ))
+    }
+
+    /// This strand followed by `next`, their curves' ends within `gap`. A side's pcurves
+    /// join where their own ends meet as closely, as a share of the pcurve's run against the
+    /// curve's: else that side's is dropped.
+    fn joined(&self, next: &Self, gap: f64) -> Option<Self> {
+        let curve = self.curve.joined(&next.curve, gap).ok()?;
+        // The control polygon's length: how far the curve runs, to the scale of its ends.
+        let run = |c: &NurbsCurve<3>| -> f64 {
+            c.points()
+                .windows(2)
+                .map(|w| match w {
+                    [a, b] => Point3::from(*a).distance(Point3::from(*b)),
+                    _ => 0.0,
+                })
+                .sum()
+        };
+        let run2 = |c: &NurbsCurve<2>| -> f64 {
+            c.points()
+                .windows(2)
+                .map(|w| match w {
+                    [[ax, ay], [bx, by]] => fmath::hypot(bx - ax, by - ay),
+                    _ => 0.0,
+                })
+                .sum()
+        };
+        let mut pcurves = [None, None];
+        for ((a, b), out) in self.pcurves.iter().zip(&next.pcurves).zip(&mut pcurves) {
+            let (Some(a), Some(b)) = (a, b) else { continue };
+            let scale = (run2(a) + run2(b)) / (run(&self.curve) + run(&next.curve));
+            *out = a.joined(b, gap * scale).ok();
+        }
+        Some(Self { curve, pcurves })
+    }
+}
+
+/// [`closed_from`], with the pcurves the pieces carry ([`Closed`]) where `with` is set (else
+/// none).
+pub(super) fn closed_from_traced(
+    work: &mut Work<'_, '_>,
+    pieces: &[IntersectionCurve],
+    at: Point3,
+    with: bool,
+) -> Result<Option<Closed>, LocalError> {
+    let gap = work.res.zone().mm();
+    let mut left: Vec<Strand> = Vec::with_capacity(pieces.len());
+    for p in pieces {
+        let Some(s) = Strand::of(p, with) else {
             return Ok(None);
         };
-        left.push(Arc::clone(n));
+        left.push(s);
     }
     let mut nearest: Option<(f64, usize, f64)> = None;
-    for (i, n) in left.iter().enumerate() {
-        let f = foot(work, &Curve::Nurbs(Arc::clone(n)), at)?;
+    for (i, p) in pieces.iter().enumerate() {
+        let f = foot(work, &p.curve, at)?;
         if nearest.is_none_or(|(d, ..)| f.distance < d) {
             nearest = Some((f.distance, i, f.at));
         }
@@ -1819,10 +1935,11 @@ pub(super) fn closed_from(
     let Some((_, i, t)) = nearest.filter(|(d, ..)| *d <= work.tol) else {
         return Ok(None);
     };
-    let first = NurbsCurve::clone(&*left.swap_remove(i));
-    let span = first.domain();
+    let first = left.swap_remove(i);
+    let span = first.curve.domain();
     let near = NEAR * span.length();
     let t = first
+        .curve
         .knots()
         .iter()
         .copied()
@@ -1835,24 +1952,22 @@ pub(super) fn closed_from(
         (first.reversed(), None)
     } else {
         match first.split(t) {
-            Ok((head, tail)) => (tail, Some(head)),
-            Err(_) => return Ok(None),
+            Some((head, tail)) => (tail, Some(head)),
+            None => return Ok(None),
         }
     };
-    let ends = |n: &NurbsCurve<3>| -> Option<[Point3; 2]> {
-        Some([
-            Point3::from(*n.points().first()?),
-            Point3::from(*n.points().last()?),
-        ])
-    };
-    let goal = ends(tail.as_ref().unwrap_or(&run)).ok_or(LocalDefect::Boundary)?[0];
+    let goal = tail
+        .as_ref()
+        .unwrap_or(&run)
+        .ends()
+        .ok_or(LocalDefect::Boundary)?[0];
     loop {
-        let end = ends(&run).ok_or(LocalDefect::Boundary)?[1];
+        let end = run.ends().ok_or(LocalDefect::Boundary)?[1];
         if end.distance(goal) <= gap {
             break;
         }
         let next = left.iter().enumerate().find_map(|(i, n)| {
-            let [a, b] = ends(n)?;
+            let [a, b] = n.ends()?;
             if a.distance(end) <= gap {
                 Some((i, false))
             } else {
@@ -1863,23 +1978,22 @@ pub(super) fn closed_from(
             return Ok(None);
         };
         let n = left.swap_remove(i);
-        let n = if back {
-            n.reversed()
-        } else {
-            NurbsCurve::clone(&n)
-        };
+        let n = if back { n.reversed() } else { n };
         match run.joined(&n, gap) {
-            Ok(j) => run = j,
-            Err(_) => return Ok(None),
+            Some(j) => run = j,
+            None => return Ok(None),
         }
     }
     if let Some(t) = tail {
         match run.joined(&t, gap) {
-            Ok(j) => run = j,
-            Err(_) => return Ok(None),
+            Some(j) => run = j,
+            None => return Ok(None),
         }
     }
-    Ok(Some(Curve::Nurbs(Arc::new(run))))
+    Ok(Some(Closed {
+        curve: Curve::Nurbs(Arc::new(run.curve)),
+        pcurves: run.pcurves,
+    }))
 }
 
 /// Where the side's seam, carried on to `top`, crosses the mouths on the side, from below,

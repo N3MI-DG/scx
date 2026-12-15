@@ -121923,3 +121923,38 @@ share, so it is an estimate. Main refused after a longer search than the branch'
 
 - retries: none. slow-downs: none in the op (both cases were refused on main; the build costs about 1.9x the pin's op, and the Full check on the new bodies takes 10-17 s single-threaded, the bulk of the case's cost); the closing-end join is one distance test per closing piece, as before. sampled: no new site (the cases ride the
   existing `TraceContraction` net). pin-shape: none. solidcore bugs: none.
+
+## ph2-foot-seed-4 slice 1 as built (12-15): PF1146, the ring removal's Sample arm
+
+**What.** Under `Proofs::Sample`, the face deletion's ring (`scx_local::delete::ring`, the pin's `RingFilletRemoval::intersect_tangent_surfaces` / `do_removal`) now follows the pin in two places. Prove and Defer are unchanged.
+
+- **The section.** It is traced through the decision site `MarchCert` (rows PF3302, PF3762), as the face replacement traces its own sections. The march takes its spans by the pin's span test (`SurfaceIntersector::trace_curve`). The new edge records what was taken (`Basis::Decided`, `Owed::MarchCert`). A decided section with no branch leaves its mark on the body. The `Sampled` record (`Sampled::marching`: the march's fork alone, no refit of a loose branch) is scoped to the ring's one section, so no other section in delete is decided.
+- **The new edge's pcurves.** The traced branch's pcurves are carried through `mouths::closed_from_traced`. The split, the reversal and the join are applied to the 2D curves as to the 3D one. A side is dropped where its pieces' uv ends do not meet. Only a decided section's pcurves are carried. They are given to the fitting writer (`Draft::write_pcurves_fitting_given`) on a face still on the traced surface. Their gap is seen at the pin's samples and deferred (`pcurve_gap_under`, `Owed::PcurveEdgeGap`); it is not fitted again. The pin builds this trim from the section too (`get_or_create_uv_trim_curve` on the sharp edge only), and keeps the other trims.
+- **Prove and Defer still fit.** Proving the traced pcurve's gap over its thousand-odd spans costs as much as the fit, and `pcurve_seen_gap` declines past 512 spans.
+
+**Cost.** wr605 `nurb_fillet`, delete face 18. Counts are instructions:u on one core of one host. scx is the test profile, op run less load-only. The pin is a release probe, op run less load-only.
+
+| mode | before | after | pin |
+|---|---|---|---|
+| Sample | 0.782G | 0.189G | 0.068G |
+| Defer | 0.782G | 0.782G (unchanged) | 0.068G |
+| Prove | 1.043G | 1.040G (unchanged) | 0.068G |
+
+Sample wall time is 37 ms before and 11 ms after. Before, the section was about 20 ms, the new edge's fit about 14 ms and the rest about 3 ms. After, the section is about 5 ms and the given pcurves about 2 ms.
+
+The other neighbours' trims are not refitted: only face 17, the NURBS wall, needs the fitting writer, and its old edges are cheap.
+
+**Prove's cost is not tackled here.** It is the proved march, about 22 ms, and the new edge's fit, about 26 ms. That is tier L under the 12-13 ruling: Prove-path perf comes after the swap when a sampled path exists.
+
+Mapping:
+- `solidcore::blend::fillet_removal::ring::RingFilletRemoval::intersect_tangent_surfaces` -> `scx_local::delete::ring`: the Sample arm takes the march's spans by the pin's test (MarchCert).
+- `solidcore::blend::fillet_removal::ring::RingFilletRemoval::do_removal` -> `scx_local::delete::apply`: the Sample arm takes the section's pcurves for the new edge (PcurveEdgeGap deferred).
+
+Tests: `t_defeature_replay::nurb_fillet_ring_removal_sampled_matches_prove` (new). Under Sample the body has one face fewer, a volume below the input's and equal to Prove's to `REL`, and at least one edge `Decided` owing `MarchCert` (none under Prove). The contract holds.
+
+Check lines:
+- sampled: two sites, both existing Owed codes. `MarchCert` (the ring's section) and `PcurveEdgeGap` (the traced pcurves' gap), each under `Proofs::Sample` only.
+- retries: none.
+- slow-downs: none. Prove and Defer counts are unchanged; a proved section carries no pcurves through the join.
+- pin-shape: none.
+- solidcore bugs: none.

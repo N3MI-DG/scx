@@ -4327,6 +4327,24 @@ impl Draft {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<FittedUse>, PcurveWriteError> {
+        self.write_pcurves_fitting_given(face, &[], doc, proofs, budget, stop)
+    }
+
+    /// [`Draft::write_pcurves_fitting`], with the pcurves of some uses `given` (each held
+    /// to its record, or bounded as [`Draft::fitted_loops`] bounds a given one).
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::write_pcurves_fitting`].
+    pub fn write_pcurves_fitting_given(
+        &mut self,
+        face: FaceId,
+        given: &[Given],
+        doc: &Document,
+        proofs: Proofs,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<FittedUse>, PcurveWriteError> {
         let view = self.face(face).ok_or_else(|| Absent {
             entity: face.into(),
         })?;
@@ -4338,7 +4356,7 @@ impl Draft {
             .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
             .collect();
         let (written, fitted) =
-            self.fitted_loops(&surface, &loops, &[], doc, proofs, budget, stop)?;
+            self.fitted_loops(&surface, &loops, given, doc, proofs, budget, stop)?;
         self.edit_face(face, |rec| {
             for (l, w) in rec.loops.iter_mut().zip(written) {
                 for (u, w) in l.uses.iter_mut().zip(w.uses) {
