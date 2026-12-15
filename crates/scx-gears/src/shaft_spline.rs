@@ -112,8 +112,8 @@ pub enum SplineCause {
         /// The face's length.
         room: f64,
     },
-    /// The shaft's round face was not moved out to the spline's major diameter, with the
-    /// offset's own cause.
+    /// The shaft's round face was not moved out to the spline's major diameter, or a bore's
+    /// in to the tips of the hub's teeth, with the offset's own cause.
     Resize(OffsetError),
     /// No face of the part lies on the picked round face's cylinder over its stretch, or
     /// the part's size about it could not be read. [`ErrorKind::Refused`].
@@ -121,13 +121,6 @@ pub enum SplineCause {
     /// One of the spline's own chamfers has no tool's section (it would reach the axis, or
     /// leaves no corner). [`ErrorKind::Refused`].
     Chamfer(ChamferRefusal),
-    /// The bore is wider than the tips of the hub's teeth. [`ErrorKind::Refused`].
-    BoreTooWide {
-        /// The bore's radius.
-        bore: f64,
-        /// The radius of the tips of the hub's teeth.
-        tips: f64,
-    },
     /// The numbers make a part the place does not cut (a hub's numbers for a shaft's seat is
     /// fine; a `make` that names no shaft or no hub for a body is not).
     /// [`ErrorKind::Refused`].
@@ -151,7 +144,6 @@ impl Caused for SplineCause {
             Self::TooLong { .. }
             | Self::NoBand
             | Self::Chamfer(_)
-            | Self::BoreTooWide { .. }
             | Self::NoPart
             | Self::Frame
             | Self::Misses => ErrorKind::Refused,
@@ -172,7 +164,6 @@ impl Caused for SplineCause {
             Self::Resize(e) => e.name(),
             Self::NoBand => "no_band",
             Self::Chamfer(_) => "chamfer",
-            Self::BoreTooWide { .. } => "bore_too_wide",
             Self::NoPart => "no_part",
             Self::Frame => "frame",
             Self::Make(e) => e.name(),
@@ -437,13 +428,15 @@ fn read_ends(
 /// its size. Then the spline's own end chamfer, then the spaces: one ring tool from just
 /// past the free end (from the face itself where something stands past it) for the length,
 /// out through an open far end where the teeth run the whole face. In a bore the hub's
-/// opening is cut as a plug the same way, with its entry chamfer.
+/// opening is cut as a plug the same way, with its entry chamfer; a bore wider than the tips
+/// of the hub's teeth is filled in to them first (a sleeve, or the bore's face moved in where
+/// something opens in it).
 ///
 /// # Errors
 ///
 /// [`FeatureError::Op`] with a [`SplineCause`]: the plan's refusal, a feature not built
-/// ([`Unbuilt`]), a length past the face, a bore wider than the hub's tips at
-/// [`Stage::Params`]; a tool's at [`Stage::Make`] (the shaft's face not moved:
+/// ([`Unbuilt`]), a length past the face at [`Stage::Params`]; a tool's at [`Stage::Make`]
+/// (the shaft's or the bore's face not moved:
 /// [`SplineCause::Resize`]); a subtraction's at [`Stage::Boolean`], where a cut that removes
 /// nothing is [`SplineCause::Misses`]. [`FeatureError::Contract`] when the result fails the
 /// contract.
@@ -695,8 +688,9 @@ fn grow_stretch(
     Ok(())
 }
 
-/// The hub's opening cut into a bore (the pin's `cut_bore`, for a bore no wider than the
-/// tips of the hub's teeth).
+/// The hub's opening cut into a bore (the pin's `cut_bore`): a bore wider than the tips of
+/// the hub's teeth filled in to them first, then one plug whose outline is the opening, cut
+/// from the bore's free end for the length.
 fn cut_bore(
     body: &Brep,
     n: &SplineNumbers,
@@ -713,22 +707,48 @@ fn cut_bore(
     check_room(seat, length)?;
     let radius = seat.face.radius();
     let tol = same_size(radius);
-    if radius > minor + same_size(minor) {
-        return Err(fail(
-            Stage::Params,
-            SplineCause::BoreTooWide {
-                bore: radius,
-                tips: minor,
-            },
-        ));
-    }
     let margin = tool_margin(major - minor);
+    let resized = (radius - minor).abs() > tol;
     let teeth_end = length >= seat.frame.room - tol;
     let ends = read_ends(body, &seat.frame, radius, true, major, teeth_end, cx);
     let (near, far) = (ends.near, ends.far);
     let fs = ends.far_seat;
     let mut steps = Steps::new(body, mark);
     let seam = p.hub_seam;
+    // The spline's numbers win (row PF3251): a bore wider than the tips of the hub's teeth is
+    // first filled in to them.
+    if radius > minor + tol {
+        fill_bore(
+            &mut steps,
+            body,
+            seat,
+            [radius, minor, major],
+            [length, margin],
+            &ends,
+            cx,
+        )?;
+    }
+    if resized {
+        // A plain chamfer the bore had at an entry keeps its size on the tops of the hub's
+        // teeth: cut again there.
+        for (e, at) in [(&near, &seat.frame), (&far, &fs)] {
+            if !(e.end > 0.0 && e.cone) {
+                continue;
+            }
+            let c = EndChamfer {
+                radius: minor,
+                radial: e.rim - radius,
+                axial: e.end,
+                past: e.end,
+                flush: None,
+            };
+            let Ok(section) = chamfer_section(&c, margin, false) else {
+                continue;
+            };
+            let t = chamfer_tool(at, &section, seam, cx)?;
+            steps.boolean(&t, BooleanOp::Subtract, false, cx)?;
+        }
+    }
     if let Some(size) = p.entry_chamfer {
         for (e, at, at_far) in [(&near, &seat.frame, false), (&far, &fs, true)] {
             if at_far && !teeth_end {
@@ -739,7 +759,7 @@ fn cut_bore(
             };
             // At a step into a counterbore, a chamfer wider than the ledge would cut in
             // under the wall.
-            if c.flush.is_some() && !beside_clear(body, at, minor, minor + size.radial, cx) {
+            if c.flush.is_some() && !beside_clear(&steps.body, at, minor, minor + size.radial, cx) {
                 continue;
             }
             let section = chamfer_section(&c, margin, false)
@@ -770,6 +790,68 @@ fn cut_bore(
     )?;
     steps.boolean(&t, BooleanOp::Subtract, true, cx)?;
     steps.exit(body, cx)
+}
+
+/// Fills a bore of radius `old` in to `minor`, the tips of the hub's teeth, over the teeth's
+/// `length` (the pin's `cut_bore`, its first step). A bore that is a whole band gets a plain
+/// sleeve over the teeth; a bore with anything opening in it (a set screw's hole, a keyway) is
+/// moved in instead, every face next to it carried on on its own surface, so what opens in it
+/// stays open, and where the teeth stop short of its far end it is cut back to its own size
+/// from there on. A plain chamfer at an entry is filled square to the body's end (a moved
+/// face took it along its own cone, further in), to be cut again at the new size.
+fn fill_bore(
+    steps: &mut Steps,
+    body: &Brep,
+    seat: &Seat,
+    [old, minor, major]: [f64; 3],
+    [length, margin]: [f64; 2],
+    ends: &Ends,
+    cx: &mut Cx<'_>,
+) -> Result<(), Error> {
+    let frame = &seat.frame;
+    let tol = same_size(old);
+    let teeth_end = length >= frame.room - tol;
+    let moved = !Reading::new(body, frame, cx).is_some_and(|r| r.whole_band(old));
+    // What lies past the bore's far end says how far the cut back may run.
+    let rest = (moved && !teeth_end).then(|| {
+        Reading::new(body, &ends.far_seat, cx)
+            .map_or_else(|| End::shut(old), |r| r.past_end(old, true, major, cx))
+    });
+    if moved {
+        let base = steps.body.clone();
+        move_face(steps, &base, frame, old, old - minor, cx)?;
+    } else {
+        let sleeve = ring_region(old + margin, Some(minor), cx)?;
+        let t = tool(&sleeve, &frame.plane, span_of(frame, 0.0, length), cx)?;
+        steps.boolean(&t, BooleanOp::Union, false, cx)?;
+    }
+    for (e, at) in [(&ends.near, frame), (&ends.far, &ends.far_seat)] {
+        if !(e.end > 0.0 && e.cone) {
+            continue;
+        }
+        let carried = if moved && e.rim > old {
+            e.carried(old, minor)
+        } else {
+            0.0
+        };
+        let ring = ring_region(e.rim + margin, Some(minor), cx)?;
+        let t = tool(&ring, &at.plane, span_of(at, -e.end, carried), cx)?;
+        steps.boolean(&t, BooleanOp::Union, false, cx)?;
+    }
+    if let Some(e) = rest {
+        // Past the teeth the bore keeps its own size: a round plug of its own radius cut out
+        // again from the end of the teeth to its far end, a little past it where it opens.
+        let past = if e.open { margin } else { 0.0 };
+        let plug = ring_region(old, None, cx)?;
+        let t = tool(
+            &plug,
+            &frame.plane,
+            span_of(frame, length, frame.room + past),
+            cx,
+        )?;
+        steps.boolean(&t, BooleanOp::Subtract, false, cx)?;
+    }
+    Ok(())
 }
 
 /// Whether the part leaves the stretch just past the seat's end empty within `within` of

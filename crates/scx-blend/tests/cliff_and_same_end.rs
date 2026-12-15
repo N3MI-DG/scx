@@ -100,8 +100,14 @@ fn arc_centre(lean: f64, big: f64) -> [f64; 2] {
 /// `(0, 0, 1)` with slope `lean` there, its axis along `y` below; mirrored in `x = 0` where
 /// `mirror`.
 fn arc_body(lean: f64, big: f64, mirror: bool) -> Brep {
+    raised_arc_body(0.0, lean, big, mirror)
+}
+
+/// [`arc_body`], the plate's bottom raised by `h` (its arc through `(0, 0, 1 + h)`).
+fn raised_arc_body(h: f64, lean: f64, big: f64, mirror: bool) -> Brep {
     let s = if mirror { -1.0 } else { 1.0 };
     let [zc, xc] = arc_centre(lean, big);
+    let zc = zc + h;
     let low = |x: f64| zc + (big * big - (x - xc) * (x - xc)).sqrt();
     let p = |z: f64, x: f64| Point2::new(z, s * x);
     let (a, b) = (p(low(-10.0), -10.0), p(low(10.0), 10.0));
@@ -223,6 +229,57 @@ fn the_round_ends_on_the_cliffs_end_face() {
                 out.edges().count(),
                 out.vertices().count(),
             ];
+            assert_eq!(counts, [15, 35, 22], "{what}");
+        });
+    }
+}
+
+/// The plate's bottom an arc raised above the block's bottom by less than the radius, so
+/// that the round's end has three edges (row `PF4356`, the pin case's end `(28, -45, 2.03)`):
+/// the round's, the block's bottom edge along its end face (that face now a step, the riser
+/// up to the plate's bottom arc), and the short riser edge up the block's side to the arc,
+/// where the block's side edge against the plate's end face runs on up through the rail's
+/// foot. The cap is on the end face's plane, built into the plate's end face above the arc,
+/// the step cut back by the section beneath it: the round takes off its section over the
+/// block's length, and the result passes the whole check.
+#[test]
+fn a_plain_end_whose_section_crosses_a_raised_step_wall() {
+    // the pin's case's roof (its slope falling across the block) and a tighter arc
+    let cases = [
+        (0.25, -0.03, 562.0, 0.5),
+        (0.3, -0.05, 50.0, 0.5),
+        (0.4, -0.02, 50.0, 1.0),
+    ];
+    for ((h, lean, big, r), mirror) in cases.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+        let b = raised_arc_body(h, lean, big, mirror);
+        let what = format!("h {h}, lean {lean}, radius {big}, r {r}, mirror {mirror}");
+        let v = Point3::new(0.0, 0.0, 1.0);
+        let at_v = b
+            .edges()
+            .filter(|e| {
+                (e.start().point() - v).length() < 1e-9 || (e.end().point() - v).length() < 1e-9
+            })
+            .count();
+        assert_eq!(at_v, 3, "{what}");
+        with(|cx| {
+            let out = blend(&b, &round(&b, r), cx)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .done
+                .body;
+            let want = vol(&b) - 8.0 * r * r * (1.0 - core::f64::consts::FRAC_PI_4);
+            let got = vol(&out);
+            assert!((got - want).abs() < 1e-9 * want, "{what}: {got} for {want}");
+            let report = scx_check::check(&out, cx, Scope::Full).unwrap();
+            assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
+            assert!(report.list.is_empty(), "{what}: {report:?}");
+            scx_check::contract(&out, cx, Contacts::Refused).unwrap();
+            let counts = [
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count(),
+            ];
+            // the raised arc's riser edge and the block's side edge above it make one; the
+            // plane bottom's topology
             assert_eq!(counts, [15, 35, 22], "{what}");
         });
     }
