@@ -54,7 +54,12 @@ use crate::{Mesh, PlanStats, TessSpec};
 /// [`crate::MAX_ANGLE_BOUNDARY`] segments, and each face on its curved edges, is named in
 /// [`PlanStats::relaxed_faces`] (the crowded-face decision site,
 /// [`Owed::RelaxedAngle`](scx_num::cert::Owed::RelaxedAngle), its mark in
-/// [`PlanStats::relaxed_basis`]). Under both, a sampled face (a sampled grid, its lattice lines
+/// [`PlanStats::relaxed_basis`]), and keeps an analytic curved face's triangle that faces away
+/// from the surface, held by its sag alone as the pin's `mesher::sag::refine` holds every
+/// triangle, where Prove and Defer refine it (a thin round's tube): the face is named in
+/// [`PlanStats::folds_held`] (the display fold's decision site,
+/// [`Owed::SampledDisplayFold`](scx_num::cert::Owed::SampledDisplayFold), its mark in
+/// [`PlanStats::folds_basis`], row PF4501). Under both, a sampled face (a sampled grid, its lattice lines
 /// thinned to the lattice cap or not, or an analytic face read by its sampled bound) is refined
 /// by at most the pin's `MAX_REFINE` points and then drawn as it is, past the chord or folded
 /// where it must, never refused, so no face leaves the display: where its refinement stopped
