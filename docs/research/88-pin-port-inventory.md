@@ -121985,6 +121985,13 @@ Check lines:
 - Beyond the pin: a rim proved convex between two curved faces counts as a hole. An example
   is a dimple cut by a ball into a rod's side. The pin's `rim_falls_away` needs one planar face
   and keeps such a rim in the face.
+  - The departure is kept because the pin's rule gives a wrong refusal there. On a rod
+    welded to a plate with legs 6, the pin builds the plain ring (1922.6414) over a box pocket
+    under the strip and tells the hole. On a ball dimple of the same depth in the same place,
+    it refuses with leg 1.268, marked "does not build", and tells no hole.
+  - scx builds the plain ring over both and tells both. This is checked by
+    `a_dimple_in_a_curved_face_on_the_strip_is_built_over_as_a_pocket_is`, and the pin's
+    answer is catalogued as docs/12 `weld-dimple-rim-not-a-hole`.
 - Not a hole, as in the pin:
   - a pocket that straddles a sphere's seam, whose rim is part of the face's one loop (scx's
     `no_toe_on_a_ball_names_a_leg_its_strip_holds` is unchanged);
@@ -122034,5 +122041,5 @@ Check lines:
 - retries: none.
 - slow-downs: none. The refused cases now build, at the plain bead's cost.
 - sampled: none. The hole classification is proved.
-- solidcore bugs: none.
+- solidcore bugs: `weld-dimple-rim-not-a-hole`. It is fixed in scx, not carried.
 - pin-shape: none.

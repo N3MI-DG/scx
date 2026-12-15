@@ -1501,6 +1501,35 @@ fn pocket_built_over(bottom: f64) {
     );
 }
 
+/// A dimple and a pocket of the same depth in the rod's side on the strip: a ball of radius 2
+/// about (50, 66, 13) cut into it (its rim between the rod's side and the ball, both curved)
+/// and a box at the same place (x from 48 to 52, y from 63 to 67, z from 11.27 to 14.73, its
+/// rim beside planes). Each is a hole whose rim is proved convex all along, so the bead is
+/// built over it, the same ring as on the plain rod, and the rod's part is told. The pin
+/// (22ba5d37ce, `weld_among`) builds the pocket's ring (1922.6414, the hole told) but refuses
+/// the dimple with a leg of 1.268 that it says does not build, telling no hole: its
+/// `rim_falls_away` needs a planar face beside the rim (`weld-dimple-rim-not-a-hole`, docs/12).
+#[test]
+fn a_dimple_in_a_curved_face_on_the_strip_is_built_over_as_a_pocket_is() {
+    let d = doc();
+    let centre = Frame::new(Point3::new(50.0, 66.0, 13.0), Vec3::Z, Vec3::X).unwrap();
+    let ball = scx_make::sphere(&centre, mm(2.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    let pocket = slab([48.0, 63.0, 11.27], [4.0, 4.0, 3.46]);
+    let (plain, plate, whole) = rod_parts(10.0, None, [LEG, LEG]);
+    let want = solid(&run_on(&[&plain, &plate], &[whole]).unwrap())[0];
+    for cut in [ball, pocket] {
+        let (rod, plate, joint) = rod_parts(10.0, Some(cut), [LEG, LEG]);
+        let got = run_on(&[&rod, &plate], core::slice::from_ref(&joint)).unwrap();
+        close_to(solid(&got)[0], want, 1e-9);
+        assert_eq!(
+            holes_told(&[&rod, &plate], &[joint], &BeadRun::whole()),
+            [HoleUnder { joint: 0, part: 0 }]
+        );
+    }
+}
+
 /// The pocket of [`a_pocket_in_a_curved_face_on_the_strip_is_built_over`] (a
 /// quarter turn round the rod, about 0.229 to 0.271 of it) between two spans that meet
 /// across the rod's seam, 0 to 0.2 and 0.3 to 1 of the turn: no margin at the seam, the
