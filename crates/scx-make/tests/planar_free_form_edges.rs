@@ -76,7 +76,7 @@ fn a_cubic_capped_prism_s_caps_are_its_region() {
     near(r.area(), 100.0 + BULGE, 1e-12);
     let b = prism(&r, [0.0, 5.0]);
     for (z, up) in [(5.0, 1.0), (0.0, -1.0)] {
-        let on = planar_faces_on(&b, &Plane::new(frame_at(z))).unwrap();
+        let on = planar_faces_on(&b, &Plane::new(frame_at(z)), b.resolution()).unwrap();
         assert_eq!(on.len(), 1, "cap at z = {z}");
         near(on[0].outward.unwrap().z, up, 1e-15);
         near(on[0].region.area(), 100.0 + BULGE, 1e-12);
@@ -133,7 +133,12 @@ fn a_planar_boolean_carries_the_cubic_edge() {
     ] {
         let done = planar(&bulged, &square, op, &mut PlainCx::new().cx(&doc))
             .unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
-        let on = planar_faces_on(&done.body, &Plane::new(frame_at(2.5))).unwrap();
+        let on = planar_faces_on(
+            &done.body,
+            &Plane::new(frame_at(2.5)),
+            done.body.resolution(),
+        )
+        .unwrap();
         let area: f64 = on.iter().map(|f| f.region.area()).sum();
         near(area, want, 1e-9);
         // the cubic's stretch is an edge on the operand's NURBS curve, owing the chords
@@ -165,10 +170,15 @@ fn a_planar_boolean_carries_the_cubic_edge() {
 fn top_cut(cuts: &[scx_boolean::Cut]) -> Vec<f64> {
     let doc = Document::default();
     let b = prism(&bulged(), [0.0, 5.0]);
-    let top = planar_faces_on(&b, &Plane::new(frame_at(5.0))).unwrap()[0].face;
+    let top = planar_faces_on(&b, &Plane::new(frame_at(5.0)), b.resolution()).unwrap()[0].face;
     let got = scx_boolean::imprint_curves(&b, top, cuts, &mut PlainCx::new().cx(&doc))
         .unwrap_or_else(|e| panic!("{e:?}"));
-    let on = planar_faces_on(&got.done.body, &Plane::new(frame_at(5.0))).unwrap();
+    let on = planar_faces_on(
+        &got.done.body,
+        &Plane::new(frame_at(5.0)),
+        got.done.body.resolution(),
+    )
+    .unwrap();
     assert_eq!(on.len(), got.regions.len());
     let mut areas: Vec<f64> = on.iter().map(|f| f.region.area()).collect();
     areas.sort_by(f64::total_cmp);
@@ -437,7 +447,7 @@ fn a_cap_bounded_by_a_two_span_edge_is_read_span_by_span() {
         .attach_curve(edge, Curve::Nurbs(std::sync::Arc::new(two)), interval)
         .unwrap();
     let (b, _) = draft.finish(&doc).unwrap();
-    let on = planar_faces_on(&b, &Plane::new(frame_at(5.0))).unwrap();
+    let on = planar_faces_on(&b, &Plane::new(frame_at(5.0)), b.resolution()).unwrap();
     assert_eq!(on.len(), 1);
     near(on[0].region.area(), 100.0 + BULGE, 1e-12);
     let cubics = on[0]
@@ -449,7 +459,7 @@ fn a_cap_bounded_by_a_two_span_edge_is_read_span_by_span() {
         .count();
     assert_eq!(cubics, 2);
     // the other cap still reads its one-span edge whole, as one cubic
-    let bottom = planar_faces_on(&b, &Plane::new(frame_at(0.0))).unwrap();
+    let bottom = planar_faces_on(&b, &Plane::new(frame_at(0.0)), b.resolution()).unwrap();
     let cubics = bottom[0]
         .region
         .outer()

@@ -128975,3 +128975,16 @@ profile with debug assertions on, which over-counts scx; the pin is release):
 The refused R2 0.05 costs less than on main. It now refuses at edge 30's flipped ends instead of edge 26's section.
 Sampled: none. Retries: none. Slow-downs: none measured (`moved_arc` runs only where both
 faces' quadric images fail on an arc edge: one arc proof and nine samples).
+
+## sc911-fit slice 1 as built (12-15, area-sc911-fit-1): planar_faces_on takes its caller's tolerance (PF4606)
+
+**What failed.** SolidCraft gate 911, group G10: `plate_contact::tests::the_footprint_on_p_is_the_faces_lying_in_it_facing_down` (a foot 0.0005 above the plane at tol 0.001: no footprint, the pin finds one) and `plate_contact::tests::touch_within_tol_on_records_with_tolerances` (the same foot read as `EndNotFlat`, the pin a `Touch` of +-0.0005). Both reach `scx_boolean::planar_faces_on`, which took faces within the body's resolution zone of the plane only; the adapter dropped SolidCraft's tolerance.
+
+**Pin route.** `solidcore_ops::prism::planar_faces_on(body, order, plane, tolerance)`: a planar face lies in the plane when every vertex of every edge is within `tolerance` of it; its regions are read by `sheet::planar_face_regions` at that tolerance.
+
+**Port.** `planar_faces_on(body, plane, tolerance: Resolution)`: a face lies in the plane when every use's start is within the larger of `tolerance` and the body's zone (the pin's test; the zone kept as a floor, since scx cannot tell places within it apart). A face past the zone is read in the plane's frame moved along its normal to the face's first vertex (`Frame::offset`), so its edges are still read within the zone and its region keeps the plane's `x, y`; only the level is taken at the tolerance. Existing callers pass the body's resolution and read as before.
+
+**Differs from the pin.** A face within `tolerance` of the plane but tilted past the zone across its extent is not read (its edges are not in the moved plane): the pin projects it. No SolidCraft or pin case was seen with such a face.
+
+**Tests.** `section_regions::a_face_within_the_callers_tolerance_of_a_plane_lies_on_it` (the SolidCraft footprint fixture: a 120 by 6 foot 0.0005 above and below z = 6 is one face of 720 at tol 0.001, none at the body's resolution, none at z = 6.5). The two SolidCraft tests pass on the SolidCraft-on-scx tree with the adapter passing its tolerance (coord swap-time doc, "sc-911 G10"). Callers in `scx-boolean/tests/{nurbs,section_regions}.rs` and `scx-make/tests/planar_free_form_edges.rs` pass `body.resolution()`.
+- retries: none. slow-downs: none on the zone path (the same per-use height test); a face between the zone and the tolerance is now read where it was skipped. sampled: none. pin-shape: none. solidcore bugs: none.

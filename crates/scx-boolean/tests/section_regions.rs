@@ -23,7 +23,7 @@ use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Place, Region, Segment, regions_overlap};
@@ -228,26 +228,59 @@ fn a_sheet_is_refused() {
 fn a_holed_box_s_caps_are_its_faces_on_their_planes() {
     let doc = Document::default();
     let b = holed(doc);
-    let top = planar_faces_on(&b, &plane([0.0, 0.0, 10.0], [0.0, 0.0, 1.0])).unwrap();
+    let top = planar_faces_on(
+        &b,
+        &plane([0.0, 0.0, 10.0], [0.0, 0.0, 1.0]),
+        b.resolution(),
+    )
+    .unwrap();
     assert_eq!(top.len(), 1);
     let out = top[0].outward.unwrap();
     near(out.z, 1.0, 1e-15);
     near(top[0].region.area(), 100.0 - 4.0 * PI, 1e-12);
     assert_eq!(top[0].region.holes().len(), 1);
-    let bottom = planar_faces_on(&b, &plane([3.0, 3.0, 0.0], [0.0, 0.0, 1.0])).unwrap();
+    let bottom =
+        planar_faces_on(&b, &plane([3.0, 3.0, 0.0], [0.0, 0.0, 1.0]), b.resolution()).unwrap();
     assert_eq!(bottom.len(), 1);
     near(bottom[0].outward.unwrap().z, -1.0, 1e-15);
     near(bottom[0].region.area(), 100.0 - 4.0 * PI, 1e-12);
     assert!(
-        planar_faces_on(&b, &plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0]))
+        planar_faces_on(&b, &plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0]), b.resolution())
             .unwrap()
             .is_empty()
     );
     // a side face, x = 0, outward -x, 10 by 10 in the plane's frame
-    let side = planar_faces_on(&b, &plane([0.0; 3], [1.0, 0.0, 0.0])).unwrap();
+    let side = planar_faces_on(&b, &plane([0.0; 3], [1.0, 0.0, 0.0]), b.resolution()).unwrap();
     assert_eq!(side.len(), 1);
     near(side[0].outward.unwrap().x, -1.0, 1e-15);
     near(side[0].region.area(), 100.0, 1e-12);
+}
+
+/// PF4606 (SolidCraft's plate-contact footprint, `touch within tol`): a 120 by 6 foot lying
+/// 0.0005 above or below z = 6 is on that plane at a tolerance of 0.001, as the pin's
+/// `planar_faces_on` reads every vertex within the caller's tolerance; its region is its own
+/// 720 square millimetres. At the body's resolution it is not on the plane, nor is it 0.5
+/// above, nor is the far end (z = 66) of the plate.
+#[test]
+fn a_face_within_the_callers_tolerance_of_a_plane_lies_on_it() {
+    let doc = Document::default();
+    let tol = Resolution::new(Length::from_mm(1e-3)).unwrap();
+    let at = plane([0.0, 0.0, 6.0], [0.0, 0.0, 1.0]);
+    for foot in [6.0005, 5.9995] {
+        let wall = cuboid([20.0, 30.0, foot], [140.0, 36.0, 66.0], doc);
+        let on = planar_faces_on(&wall, &at, tol).unwrap();
+        assert_eq!(on.len(), 1, "{foot}");
+        near(on[0].outward.unwrap().z, -1.0, 1e-15);
+        near(on[0].region.area(), 720.0, 1e-9);
+        assert!(
+            planar_faces_on(&wall, &at, wall.resolution())
+                .unwrap()
+                .is_empty(),
+            "{foot}"
+        );
+        let above = plane([0.0, 0.0, 6.5], [0.0, 0.0, 1.0]);
+        assert!(planar_faces_on(&wall, &above, tol).unwrap().is_empty());
+    }
 }
 
 /// A sheet's face lies in its plane with material on neither side: no outward normal.
@@ -259,7 +292,7 @@ fn a_sheet_s_face_has_no_outward_side() {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let by = plane([5.0; 3], [1.0, 0.0, 0.0]);
     let square = section(&b, &Surface::Plane(by), &mut cx).unwrap().body;
-    let on = planar_faces_on(&square, &by).unwrap();
+    let on = planar_faces_on(&square, &by, square.resolution()).unwrap();
     assert_eq!(on.len(), 1);
     assert_eq!(on[0].outward, None);
     near(on[0].region.area(), 100.0, 1e-12);
@@ -272,12 +305,17 @@ fn a_sheet_s_face_has_no_outward_side() {
 fn a_box_is_read_by_the_plane_through_its_top_and_a_plane_through_it() {
     let doc = Document::default();
     let b = cuboid([0.0; 3], [20.0, 10.0, 5.0], doc);
-    let top = planar_faces_on(&b, &plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0])).unwrap();
+    let top =
+        planar_faces_on(&b, &plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0]), b.resolution()).unwrap();
     assert_eq!(top.len(), 1);
     near(top[0].outward.unwrap().z, 1.0, 1e-15);
     near(top[0].region.area(), 200.0, 1e-12);
     let mid = plane([0.0, 0.0, 2.0], [0.0, 0.0, 1.0]);
-    assert!(planar_faces_on(&b, &mid).unwrap().is_empty());
+    assert!(
+        planar_faces_on(&b, &mid, b.resolution())
+            .unwrap()
+            .is_empty()
+    );
     let got = regions(&b, &mid, doc).unwrap();
     assert_eq!(got.len(), 1);
     near(got[0].area(), 200.0, 1e-12);
@@ -301,7 +339,8 @@ fn a_cap_s_circle_starts_at_its_edge_s_vertex() {
         .unwrap()
         .body;
     for z in [0.0, 4.0] {
-        let on = planar_faces_on(&b, &plane([0.0, 0.0, z], [0.0, 0.0, 1.0])).unwrap();
+        let on =
+            planar_faces_on(&b, &plane([0.0, 0.0, z], [0.0, 0.0, 1.0]), b.resolution()).unwrap();
         assert_eq!(on.len(), 1, "z = {z}");
         let [circle] = on[0].region.outer().segments() else {
             panic!("{:?}", on[0].region.outer())
@@ -325,7 +364,11 @@ fn a_plane_through_a_vertex_or_along_an_edge_is_read_exactly() {
     let s3 = 1.0 / f64::sqrt(3.0);
     let corner = plane([1.0, 1.0, 1.0], [s3, s3, s3]);
     assert!(regions(&b, &corner, doc).unwrap().is_empty());
-    assert!(planar_faces_on(&b, &corner).unwrap().is_empty());
+    assert!(
+        planar_faces_on(&b, &corner, b.resolution())
+            .unwrap()
+            .is_empty()
+    );
     // y = z holds the edge y = z = 0 and the far edge y = z = 1.
     let s2 = 1.0 / f64::sqrt(2.0);
     let diagonal = plane([0.0; 3], [0.0, s2, -s2]);
@@ -334,5 +377,9 @@ fn a_plane_through_a_vertex_or_along_an_edge_is_read_exactly() {
     near(got[0].area(), f64::sqrt(2.0), 1e-12);
     assert!(got[0].holes().is_empty());
     assert_eq!(got[0].outer().segments().len(), 4);
-    assert!(planar_faces_on(&b, &diagonal).unwrap().is_empty());
+    assert!(
+        planar_faces_on(&b, &diagonal, b.resolution())
+            .unwrap()
+            .is_empty()
+    );
 }
