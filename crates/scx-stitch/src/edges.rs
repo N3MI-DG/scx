@@ -24,7 +24,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{BoundSite, Mark, Proofs};
+use scx_num::cert::{BoundSite, DecisionSite, Mark, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
@@ -203,8 +203,9 @@ const GAP_WIDTH: f64 = 1.0e-9;
 /// The gap a joined curved pair reports, from the `bound` its join was decided by: the site
 /// of [`Owed::JoinedGap`](scx_num::cert::Owed::JoinedGap) (row PF3498). Under
 /// [`Proofs::Prove`] [`tightened`], a certified upper bound; under `Defer` and `Sample` the
-/// pin's sampled gap ([`sampled::joined_gap`]), with the fork's mark for the joined edge.
-/// Never above `bound`.
+/// pin's sampled gap ([`sampled::joined_gap`]), with the fork's mark for the joined edge;
+/// `known` where the join was itself sampled ([`join_test`]), whose `bound` is that gap
+/// already. Never above `bound`.
 ///
 /// # Errors
 ///
@@ -213,6 +214,7 @@ const GAP_WIDTH: f64 = 1.0e-9;
 fn joined_gap(
     proofs: Proofs,
     bound: f64,
+    known: bool,
     (ei, pi): (&SheetEdge<'_>, &Piece),
     (ej, pj): (&SheetEdge<'_>, &Piece),
     budget: &mut Budget,
@@ -225,14 +227,79 @@ fn joined_gap(
             &mut (),
             (pair, budget),
             |(), ((i, j), budget)| Ok(tightened(bound, i, j, budget, stop)),
-            |(), lic, ((i, j), budget)| sampled::joined_gap(lic, bound, i, j, budget, stop),
+            |(), lic, ((i, j), budget)| sampled::joined_gap(lic, bound, known, i, j, budget, stop),
         )
         .unwrap_or_else(|never: core::convert::Infallible| match never {});
     let mark = estimate.mark();
     let (gap, stamp) = estimate.into_parts();
-    // the mark goes on the joined edge (`Joined::mark`): the gap is in no record
+    // the mark goes on the joined edge (`Joined::marks`): the gap is in no record
     debug_assert_eq!(stamp.is_deferred(), mark.is_some());
     Ok((gap?, mark))
+}
+
+/// Whether a curved pair is joined, against `allowance`: the site of
+/// [`Owed::JoinMatch`](scx_num::cert::Owed::JoinMatch) (row PF3766). Under
+/// [`Proofs::Sample`] the pin's sampled test ([`sampled::join_test`]), with the fork's mark;
+/// otherwise [`proved_test`]. Two pieces of one curve are always tested by [`proved_test`]
+/// (its same-curve bound is closed form).
+///
+/// # Errors
+///
+/// [`StitchError::Exhausted`] when `budget` runs out, [`StitchError::Cancelled`] when `stop`
+/// is set and [`StitchError::Defect`] for a gap search that refuses its curves.
+fn join_test(
+    proofs: Proofs,
+    (ei, pi): (&SheetEdge<'_>, &Piece),
+    (ej, pj): (&SheetEdge<'_>, &Piece),
+    allowance: f64,
+    mine: &mut Budget,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Test, Option<Mark>), StitchError> {
+    let input = ((ei, pi), (ej, pj), mine, budget);
+    let decided = proofs
+        .fork_decision_when(
+            DecisionSite::JoinMatch,
+            &mut (),
+            input,
+            |(), _| Ok(ei.curve != ej.curve),
+            |(), (i, j, m, b)| Ok(proved_test(i, j, allowance, m, b, stop)),
+            |(), lic, (i, j, m, b)| sampled::join_test(lic, i, j, allowance, m, b, stop),
+        )
+        .unwrap_or_else(|never: core::convert::Infallible| match never {});
+    let mark = decided.mark();
+    // the mark goes on the joined edge, or on the body for a pair not joined
+    let test = decided.settle_with(|_| ())?;
+    Ok((test, mark))
+}
+
+/// The certified test of a curved pair against `allowance`: each directed gap in turn
+/// (`curve_curve_gap` at [`Aim::Against`]), the symmetric one the larger; past the first
+/// proved beyond, the rest cannot change it. The Prove arm of [`join_test`].
+///
+/// # Errors
+///
+/// As [`join_test`].
+fn proved_test(
+    (ei, pi): (&SheetEdge<'_>, &Piece),
+    (ej, pj): (&SheetEdge<'_>, &Piece),
+    allowance: f64,
+    mine: &mut Budget,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Test, StitchError> {
+    let aim = Aim::Against(allowance);
+    let mut both = Test::Within(0.0);
+    for (a, ia, b, ib) in [(ei, pi, ej, pj), (ej, pj, ei, pi)] {
+        if matches!(both, Test::Beyond) {
+            break;
+        }
+        let r = on_share(mine, budget, |m| {
+            curve_curve_gap(a.curve, &ia.interval, b.curve, &ib.interval, aim, m, stop)
+        })?;
+        both = larger(both, test(r, allowance, a.operand(), Entity::Edge(a.id))?);
+    }
+    Ok(both)
 }
 
 /// A joined curved pair's gap tightened from the `bound` its join was decided by: both
@@ -274,15 +341,98 @@ fn tightened(
     Ok(upper.min(bound))
 }
 
-/// The Sample arm of [`Owed::JoinedGap`](scx_num::cert::Owed::JoinedGap) (research 105).
+/// The Sample arms of [`Owed::JoinedGap`](scx_num::cert::Owed::JoinedGap) and
+/// [`Owed::JoinMatch`](scx_num::cert::Owed::JoinMatch) (research 105).
 mod sampled {
     use scx_curve::CurveError;
     use scx_num::budget::{Budget, Stop};
     use scx_num::cert::{Licence, Unproved};
     use scx_surface::{CurveGapSamples, sampled_curve_curve_gap};
 
-    use super::{Piece, SheetEdge, on_share, share};
+    use super::{Piece, SheetEdge, Test, on_share, proved_test, share};
     use crate::error::StitchError;
+
+    /// The pin's quick check's samples (`do_stitching_body`'s five-point
+    /// `CurveMaxDistanceBetween` before its precise one).
+    const QUICK: usize = 5;
+
+    /// The pin's test of whether two edges glue (`Stitch::do_stitching_body`): the test
+    /// edge's curve (`ej`) sampled onto the lead's (`ei`), five points and then the precise
+    /// check, each stopping at its first distance past `allowance` (the pin's `max_needed`);
+    /// then, beyond the pin, the precise check the other way, so the test is of the symmetric
+    /// gap the Prove arm tests. Within: the larger precise gap. Where a gap cannot be sampled
+    /// (the share runs out, a distance is not finite, a curve the foot search refuses) the
+    /// pair is tested by [`proved_test`] on what is left of the share.
+    ///
+    /// # Errors
+    ///
+    /// None of the fork's own: the value's are [`proved_test`]'s.
+    // the fork's sampled arm is one call of this function (site lint L7), in the fork's `Result`
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn join_test(
+        lic: &Licence<'_>,
+        (ei, pi): (&SheetEdge<'_>, &Piece),
+        (ej, pj): (&SheetEdge<'_>, &Piece),
+        allowance: f64,
+        mine: &mut Budget,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Unproved<Result<Test, StitchError>>, core::convert::Infallible> {
+        Ok(lic.unproved(matched(
+            lic,
+            (ei, pi),
+            (ej, pj),
+            allowance,
+            mine,
+            budget,
+            stop,
+        )))
+    }
+
+    /// [`join_test`]'s value.
+    fn matched(
+        lic: &Licence<'_>,
+        (ei, pi): (&SheetEdge<'_>, &Piece),
+        (ej, pj): (&SheetEdge<'_>, &Piece),
+        allowance: f64,
+        mine: &mut Budget,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Test, StitchError> {
+        let checks = [
+            (ej, pj, ei, pi, CurveGapSamples::Even(QUICK)),
+            (ej, pj, ei, pi, CurveGapSamples::Precise),
+            (ei, pi, ej, pj, CurveGapSamples::Precise),
+        ];
+        let mut most = 0.0_f64;
+        for (a, ia, b, ib, samples) in checks {
+            let r = on_share(mine, budget, |m| {
+                sampled_curve_curve_gap(
+                    lic,
+                    (a.curve, &ia.interval),
+                    (b.curve, &ib.interval),
+                    samples,
+                    Some(allowance),
+                    m,
+                    stop,
+                )
+            })?;
+            match r {
+                Ok(Some(g)) if g.mm() > allowance => return Ok(Test::Beyond),
+                Ok(Some(g)) => {
+                    if samples == CurveGapSamples::Precise {
+                        most = most.max(g.mm());
+                    }
+                }
+                Err(CurveError::Stopped) => return Err(StitchError::Cancelled),
+                // fallback, declared (no pin retry): the certified test
+                Ok(None) | Err(_) => {
+                    return proved_test((ei, pi), (ej, pj), allowance, mine, budget, stop);
+                }
+            }
+        }
+        Ok(Test::Within(most))
+    }
 
     /// The pin's reported gap of two edges it glues (`Stitch::do_stitching_body`, its
     /// `max_edge_gap` from `CurveMaxDistanceBetween`'s precise check): the larger of the two
@@ -290,7 +440,8 @@ mod sampled {
     /// on half of what is left of `budget` as the Prove arm takes it, never above `bound`.
     /// Where a gap cannot be sampled (the share runs out, a distance is not finite, a curve
     /// the foot search refuses) the join's proved `bound` stands, as the Prove arm keeps the
-    /// bound its search reached: nothing runs again.
+    /// bound its search reached: nothing runs again. Where the join was sampled (`known`)
+    /// `bound` is that gap already, both ways, and is reported as it is.
     ///
     /// # Errors
     ///
@@ -301,11 +452,15 @@ mod sampled {
     pub(super) fn joined_gap(
         lic: &Licence<'_>,
         bound: f64,
+        known: bool,
         (ei, pi): (&SheetEdge<'_>, &Piece),
         (ej, pj): (&SheetEdge<'_>, &Piece),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Unproved<Result<f64, StitchError>>, core::convert::Infallible> {
+        if known {
+            return Ok(lic.unproved(Ok(bound)));
+        }
         Ok(lic.unproved(larger(lic, bound, (ei, pi), (ej, pj), budget, stop)))
     }
 
@@ -327,6 +482,7 @@ mod sampled {
                     (a.curve, &ia.interval),
                     (b.curve, &ib.interval),
                     CurveGapSamples::Precise,
+                    None,
                     m,
                     stop,
                 )
@@ -861,6 +1017,8 @@ impl Build<'_> {
         // One more than the leads: a lone lead keeps a part of the budget for the joins after it.
         let each = share(budget, lead.len() + 1);
         let mut tests: Vec<(usize, usize, Test, f64)> = Vec::new();
+        // The marks of the sampled join tests (`Owed::JoinMatch`), by pair.
+        let mut matches: BTreeMap<(usize, usize), Mark> = BTreeMap::new();
         for (&i, js) in &lead {
             stop.check()?;
             let mut mine = Budget::new(each);
@@ -874,6 +1032,7 @@ impl Build<'_> {
                 // Each directed gap in turn, the symmetric one the larger: past the first
                 // proved beyond, the rest cannot change it.
                 let mut both = Test::Within(0.0);
+                let mut mark = None;
                 if let (Curve::Line(_), Curve::Line(_)) = (ei.curve, ej.curve) {
                     // A point's distance from a segment is convex along another segment,
                     // so each directed gap of two segments is at one of the ends: four
@@ -895,23 +1054,18 @@ impl Build<'_> {
                         both = larger(both, test(r, allowance, e.operand(), Entity::Edge(e.id))?);
                     }
                 } else {
-                    for (a, ia, b, ib) in [(ei, pi, ej, pj), (ej, pj, ei, pi)] {
-                        if matches!(both, Test::Beyond) {
-                            break;
-                        }
-                        let r = on_share(&mut mine, budget, |m| {
-                            curve_curve_gap(
-                                a.curve,
-                                &ia.interval,
-                                b.curve,
-                                &ib.interval,
-                                aim,
-                                m,
-                                stop,
-                            )
-                        })?;
-                        both = larger(both, test(r, allowance, a.operand(), Entity::Edge(a.id))?);
-                    }
+                    (both, mark) = join_test(
+                        self.proofs,
+                        (ei, pi),
+                        (ej, pj),
+                        allowance,
+                        &mut mine,
+                        budget,
+                        stop,
+                    )?;
+                }
+                if let Some(m) = mark {
+                    matches.insert((i, j), m);
                 }
                 tests.push((i, j, both, allowance));
             }
@@ -972,7 +1126,7 @@ impl Build<'_> {
                 ((ei, pi), (ej, pj))
             };
             let mut bound = f64::from_bits(key);
-            let mut mark = None;
+            let mut marks: Vec<Mark> = matches.remove(&(i, j)).into_iter().collect();
             // one curve on both sides (two pieces of one cut curve): the join's gap is the
             // closed bound of the overhangs' enclosures (`curve_curve_gap`'s same-curve bound,
             // SD300) wherever that is within the allowance, already about the overhang's own
@@ -981,7 +1135,11 @@ impl Build<'_> {
                 && !matches!((ei.curve, ej.curve), (Curve::Line(_), Curve::Line(_)))
                 && ei.curve != ej.curve
             {
-                (bound, mark) = joined_gap(self.proofs, bound, (ei, pi), (ej, pj), budget, stop)?;
+                let known = !marks.is_empty();
+                let (gap, mark) =
+                    joined_gap(self.proofs, bound, known, (ei, pi), (ej, pj), budget, stop)?;
+                bound = gap;
+                marks.extend(mark);
             }
             let near = f64::from_bits(allowance) + gone.0.reach;
             let (s, sides) = self.glue(keep, gone, near, doc, budget, stop, warnings, raised)?;
@@ -995,10 +1153,12 @@ impl Build<'_> {
             joined.push(Joined {
                 edge: s,
                 gap: mm(bound),
-                mark,
+                marks,
             });
         }
         self.merge_shells(&shells)?;
+        // a pair the sampled test kept apart, or joined but left: the body owes the decision
+        self.marks.extend(matches.into_values());
         joined.sort_by_key(|j| j.edge);
         Ok((joined, left))
     }

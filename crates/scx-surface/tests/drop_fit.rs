@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -30,8 +30,8 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{
-    Cone, CurveKind, Cylinder, DropFitError, Projected, Sphere, Surface, SurfaceKind, Torus,
-    fit_drop,
+    Cone, CurveKind, Cylinder, DropFitError, Projected, Sphere, SpindlePart, Surface, SurfaceKind,
+    Torus, TorusPart, fit_drop, trace_drop,
 };
 
 fn mm(x: f64) -> Length {
@@ -272,4 +272,80 @@ fn a_line_drops_onto_a_horn_torus() {
     let e = ext(0.0, 1.0);
     let dropped = fit(&c, e, &s).unwrap();
     assert!(worst(&c, e, &dropped, inverted(&s)) <= res().approx().mm());
+}
+
+/// PF4267 (Owed `DropTrace`): onto a NURBS surface, with no closed foot, `trace_drop`
+/// marches the drop as the pin does. The half circle onto the NURBS image of a cone (over a
+/// part of its turn) lies within the approximation tolerance of the analytic cone's foot at
+/// every sampled parameter, one piece over the whole half circle, and its basis owes
+/// `DropTrace`; a curve off the image's box drops to no piece.
+#[test]
+fn a_curve_is_marched_onto_a_nurbs_surface() {
+    let aim = res().approx().mm();
+    let cone = Cone::new(world(), mm(4.0), 0.3, Sense::Forward).unwrap();
+    let analytic = Surface::Cone(cone);
+    let over = Extent2d::from_bounds(0.15, 0.0, 0.35, 20.0).unwrap();
+    let nurbs = Surface::Nurbs(Arc::new(cone.to_nurbs(&over).unwrap()));
+    let c = circle(p(0.0, 20.0, 5.0), Vec3::new(0.0, -1.0, 0.0), 3.0);
+    let (pieces, basis) = trace_drop(
+        &c,
+        ext(0.0, PI),
+        &nurbs,
+        res(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        basis,
+        Basis::Sampled {
+            owed: Owed::DropTrace
+        }
+    );
+    assert_eq!(pieces.len(), 1, "one piece");
+    let got = worst(&c, ext(0.0, PI), &pieces[0], inverted(&analytic));
+    assert!(got <= aim, "{got} past {aim}");
+    // On the other side of the axis: every foot is off the image's box.
+    let away = circle(p(0.0, -20.0, 5.0), Vec3::new(0.0, 1.0, 0.0), 3.0);
+    let (none, _) = trace_drop(
+        &away,
+        ext(0.0, PI),
+        &nurbs,
+        res(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(none.is_empty(), "{} pieces", none.len());
+}
+
+/// PF4267: a spindle torus's apple is a revolution (procedural), with no closed foot here:
+/// the march drops a skew line onto it within the approximation tolerance of the apple's
+/// foot (the tube circle's nearest point in the line point's meridian half-plane).
+#[test]
+fn a_line_is_marched_onto_a_spindle_torus_apple() {
+    let aim = res().approx().mm();
+    let (major, minor) = (3.0, 5.0);
+    let apple = SpindlePart::new(&world(), mm(major), mm(minor), TorusPart::Apple).unwrap();
+    let s = Surface::Procedural(Arc::new(apple.surface().clone()));
+    let c = Curve::Line(Line::new(p(12.0, -4.0, 2.0), Vec3::new(0.0, 8.0, 6.0)).unwrap());
+    let (pieces, _) = trace_drop(
+        &c,
+        ext(0.0, 1.0),
+        &s,
+        res(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(pieces.len(), 1, "one piece");
+    let foot = |q: Point3| {
+        let rho = q.x.hypot(q.y);
+        let (dr, dz) = (rho - major, q.z);
+        let k = minor / dr.hypot(dz);
+        let r = major + dr * k;
+        p(r * q.x / rho, r * q.y / rho, dz * k)
+    };
+    let got = worst(&c, ext(0.0, 1.0), &pieces[0], foot);
+    assert!(got <= aim, "{got} past {aim}");
 }

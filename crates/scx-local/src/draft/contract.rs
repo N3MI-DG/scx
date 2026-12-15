@@ -49,17 +49,17 @@ use crate::wedge::operand_as;
 
 /// A round surface's axis: origin and unit direction, and the radius as an affine function
 /// of the height along it.
-#[derive(Clone, Copy)]
-struct Round {
-    o: Point3,
-    z: Vec3,
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Round {
+    pub(crate) o: Point3,
+    pub(crate) z: Vec3,
     /// The radius at height 0 and its growth per unit of height.
     r0: f64,
     k: f64,
 }
 
 impl Round {
-    fn of(s: &Surface) -> Option<Self> {
+    pub(crate) fn of(s: &Surface) -> Option<Self> {
         let (frame, cone) = match s {
             Surface::Cylinder(c) => (*c.frame(), false),
             Surface::Cone(c) => (*c.frame(), true),
@@ -546,7 +546,7 @@ fn ivl_vec(v: Vec3) -> Vec3<Ivl> {
 }
 
 /// The sign of the old surface's natural normal along the radius away from the axis.
-fn outward(s: &Surface, axis: Round) -> f64 {
+pub(crate) fn outward(s: &Surface, axis: Round) -> f64 {
     let uv = Point2::new(0.0, 0.0);
     let p = s.point(uv);
     let h = (p - axis.o).dot(axis.z);

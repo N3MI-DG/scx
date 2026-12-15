@@ -21,7 +21,7 @@ use scx_brep::op::{Raise, Warning};
 use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, Operand, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Mark, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
@@ -59,6 +59,8 @@ pub(crate) struct Own {
     left: Vec<Left>,
     warnings: Vec<Warning>,
     raised: Vec<Raise>,
+    /// The marks of sampled join tests that joined no pair, placed on the body.
+    pub(crate) marks: Vec<Mark>,
 }
 
 /// Sheet `s` (operand `operand`) after its own pass, or `None` when no two of its vertices
@@ -108,6 +110,7 @@ pub(crate) fn own(
         gap,
         own: true,
         proofs,
+        marks: Vec::new(),
     };
     let run = |b: &mut Build<'_>, budget: &mut Budget| {
         b.vertices()?;
@@ -130,6 +133,7 @@ pub(crate) fn own(
         left: edges.left,
         warnings,
         raised,
+        marks: b.marks,
     }))
 }
 
@@ -360,7 +364,7 @@ impl Own {
             edge(j.edge).map(|e| Joined {
                 edge: e,
                 gap: j.gap,
-                mark: j.mark,
+                marks: j.marks.clone(),
             })
         }));
         let open = |e: EdgeId| b.draft.edge(e).is_some_and(|x| x.fins().count() == 1);

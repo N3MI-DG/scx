@@ -24,6 +24,8 @@
 //!   cylinders, the neighbours carried along.
 //! - [`draft_faces`] (LO11): planar, cylindrical and conical faces drafted about their trace
 //!   on a neutral plane in closed form, with break-through into other faces refused.
+//! - [`ring`] (PF3900, the pin's #27064): a whole cylinder wall between planes square to its
+//!   axis moved by one Boolean with the ring between its radii.
 //! - [`untrim`] (LO7): a face's holes taken away and its outer loop put back on the natural
 //!   boundary of its surface.
 //! - [`move_face_cvs`] and [`move_face_net`] (PT22): an untrimmed NURBS face's control
@@ -58,6 +60,7 @@ mod project_trim;
 mod reach;
 mod remove;
 mod replace;
+pub mod ring;
 mod roof;
 mod seams;
 mod subdivide;

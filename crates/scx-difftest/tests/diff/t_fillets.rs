@@ -119,9 +119,11 @@ const HANGS: [(&str, &str); 0] = [];
 /// pin does since #25592.
 ///
 /// The re-pin to 1dd23931a8 (research 80, "repin4 as built") moved three truths (#30567 keeps
-/// the edge past a short face) and brought #31466's six rounds, which scx builds outside
-/// their bound.
-const KNOWN: [(&str, &str); 9] = [
+/// the edge past a short face). It also brought #31466's six rounds, listed here while the
+/// rig read the pin's `mitre_first` turn as no turn (the pin refused them, so scx's Sampled
+/// builds had no volume to meet); read as the pin's `Turn::MitreFirst`, the pin builds them
+/// and scx's volumes are the pin's.
+const KNOWN: [(&str, &str); 3] = [
     (
         "12342-round-wall-edge-r5-past-the-wall-refused#0",
         "PF3892: the pin keeps the edge past a short face since #30567; scx still runs the round on past the wall (the old truth)",
@@ -133,30 +135,6 @@ const KNOWN: [(&str, &str); 9] = [
     (
         "every-hole-top-rim-r12-past-plate-bottom#3",
         "PF3892: the pin keeps the edge past a short face since #30567; scx still runs the round on past the wall (the old truth)",
-    ),
-    (
-        "31466-fillet-round-r0-25-traced-from-where-a-torus-and-a-cone-touch#2",
-        "PF3893: #31486 builds the round traced from where the torus and cone touch inside its bound; scx's traced round misses the bound",
-    ),
-    (
-        "31466-fillet-round-r1-traced-from-where-a-torus-and-a-cone-touch#2",
-        "PF3893: #31486 builds the round traced from where the torus and cone touch inside its bound; scx's traced round misses the bound",
-    ),
-    (
-        "31466-fillet-round-r2-traced-from-where-a-torus-and-a-cone-touch#2",
-        "PF3893: #31486 builds the round traced from where the torus and cone touch inside its bound; scx's traced round misses the bound",
-    ),
-    (
-        "31466-fillet-round-r3-traced-from-where-a-torus-and-a-cone-touch#2",
-        "PF3893: #31486 builds the round traced from where the torus and cone touch inside its bound; scx's traced round misses the bound",
-    ),
-    (
-        "31466-fillet-round-traced-from-where-a-torus-and-a-cone-touch#2",
-        "PF3893: #31486 builds the round traced from where the torus and cone touch inside its bound; scx's traced round misses the bound",
-    ),
-    (
-        "31466-fillet-small-round-traced-from-where-a-torus-and-a-cone-touch#2",
-        "PF3893: #31486 builds the round traced from where the torus and cone touch inside its bound; scx's traced round misses the bound",
     ),
 ];
 
@@ -1223,6 +1201,8 @@ fn pin_run(c: &Call) -> Land {
                 None | Some(Some("mitre")) => Turn::Mitre,
                 Some(Some("swept")) => Turn::Swept,
                 Some(Some("auto")) => Turn::Auto,
+                // the pin's `Turn::MitreFirst` (#27140), as the rig reads it
+                Some(Some("mitre_first" | "mitre-first")) => Turn::MitreFirst,
                 Some(_) => return bad("turn"),
             };
             let kind = match kind() {

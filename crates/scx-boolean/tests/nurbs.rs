@@ -409,6 +409,74 @@ fn stage_two_feet_are_sampled_decisions_under_sample_only() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Row PF3304: stage 6's classification on operands with a NURBS face is the decision site
+/// [`Owed::SampledRoots`]: under `Proofs::Sample` its points are read by the pin's ray fire (the
+/// pin's Boolean with "Certify geometry" off, #25788), under Prove and Defer by the certified
+/// search. Every case closes on the same volume under each mode; under Sample some case owes
+/// the classification (`Decided`, recorded on the body or noted, and warned), under Prove and
+/// Defer none does.
+#[test]
+fn stage_six_points_are_sampled_decisions_under_sample_only() {
+    use scx_num::cert::Proofs;
+    let doc = Document::default();
+    let stop = Stop::new();
+    let mut wrong = Vec::new();
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let mut owing = 0;
+        for c in cases(doc) {
+            if c.now.is_some() {
+                continue;
+            }
+            let settings = Settings::new().with_proofs(proofs);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = match boolean(&c.a, &c.b, c.which, &mut cx) {
+                Ok(done) => done,
+                Err(e) => {
+                    wrong.push(format!("{proofs:?} {}: {e:?}", c.name));
+                    continue;
+                }
+            };
+            match volume(&done.body) {
+                Ok(v) if (v - c.want).abs() <= 1e-6 * c.want => {}
+                v => wrong.push(format!(
+                    "{proofs:?} {}: volume {v:?} want {}",
+                    c.name, c.want
+                )),
+            }
+            let marked = scx_brep::op::decided(&done.body)
+                .iter()
+                .any(|&(_, o)| o == Owed::SampledRoots)
+                || done
+                    .body
+                    .noted()
+                    .iter()
+                    .any(|n| n.decided() == Some(Owed::SampledRoots));
+            let warned = done.report.warnings.iter().any(|w| {
+                matches!(
+                    w.kind,
+                    WarningKind::Decided {
+                        owed: Owed::SampledRoots
+                    }
+                )
+            });
+            if marked != warned {
+                wrong.push(format!(
+                    "{proofs:?} {}: recorded {marked} warned {warned}",
+                    c.name
+                ));
+            }
+            owing += usize::from(warned);
+        }
+        if proofs == Proofs::Sample {
+            assert!(owing > 0, "no case owes the classification under Sample");
+        } else {
+            assert_eq!(owing, 0, "{proofs:?}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Row PF3627 (foot-review-1 A): under `Proofs::Sample` a face whose pieces are cut where a
 /// stage-2 sampled decision says (a vertex's foot, an edge's coincidence check on a NURBS
 /// face) is no certified answer, so the crossing proof names no pair of the result on a face

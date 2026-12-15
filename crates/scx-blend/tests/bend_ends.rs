@@ -1441,3 +1441,112 @@ bends! {
     a_round_runs_out_through_the_wall_where_the_rim_turns_towards_it: runs_out_through_the_wall(-6.0, false);
     a_round_runs_out_through_the_wall_where_the_rim_turns_towards_it_mirrored: runs_out_through_the_wall(-6.0, true);
 }
+
+/// Row PF1081, the bound site `RibOnSurfaces`: the bar's rim rounded at 0.1, whose end ribs are
+/// marched from a tangent end. Under `Proofs::Prove` each is certified on both surfaces
+/// (`on_surfaces`). Under `Proofs::Defer` and `Proofs::Sample` the proof is skipped and the
+/// march's gap recorded `Deferred { RibOnSurfaces }`, as the pin checks the marched points
+/// only. Under Defer the body is Prove's, edge for edge and bit for bit, and no record that
+/// differs from Prove's reads as certified. Under Sample the decision sites take the pin's
+/// samples too, which moves the volume by a rounding here (as on main): the counts and the
+/// ribs' records are checked there. What F4 runs on the body as built (`pcurve_edge_gap` of each such rib against
+/// each use's pcurve, to the tolerance) proves every rib Prove proved.
+#[test]
+fn a_tangent_end_rib_is_stated_under_defer_and_sample() {
+    use scx_brep::op::Proofs;
+    use scx_brep::record::UseGeom;
+    use scx_surface::{Aim, pcurve_edge_gap};
+    let body = bar(50.0);
+    let built = |proofs: Proofs| {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let size = Size::Radius(mm(0.1));
+        let ask = BlendAsk {
+            edges: vec![edge_at(&body, RIMS[0])],
+            size,
+            section: Section::Circle,
+        };
+        blend_with(&body, &[ask], &BlendOptions::default(), &mut cx)
+            .unwrap()
+            .done
+            .body
+    };
+    let proved = built(Proofs::Prove);
+    let certified = on_surfaces(&proved);
+    assert_eq!(certified, 1);
+    let approx = Document::default().resolution().approx().mm();
+    for proofs in [Proofs::Defer, Proofs::Sample] {
+        let fast = built(proofs);
+        assert_eq!(counts(&fast), counts(&proved), "{proofs:?}");
+        let (v, w) = (mass(&proved), mass(&fast));
+        if proofs == Proofs::Defer {
+            assert_eq!(v.to_bits(), w.to_bits(), "{proofs:?}");
+        } else {
+            assert!((v - w).abs() <= 1e-12 * v, "{proofs:?}: {v} {w}");
+        }
+        assert_eq!(on_surfaces(&fast), 0, "{proofs:?}");
+        let mut stated = 0;
+        for (a, b) in proved.edges().zip(fast.edges()) {
+            assert_eq!(a.id(), b.id(), "{proofs:?}");
+            if proofs == Proofs::Defer {
+                assert_eq!(a.shape(), b.shape(), "{proofs:?}");
+                let uses =
+                    |e: scx_brep::Edge<'_>| e.uses().map(|u| u.geom().clone()).collect::<Vec<_>>();
+                assert_eq!(uses(a), uses(b), "{proofs:?}");
+            }
+            let (ra, rb) = (a.accuracy(), b.accuracy());
+            if ra == rb {
+                continue;
+            }
+            // a record that differs is never certified
+            let Some(rb) = rb else {
+                continue;
+            };
+            assert!(
+                !matches!(rb.basis, Basis::Certified(_)),
+                "{proofs:?}: {rb:?}"
+            );
+            if rb.basis.deferred() != Some(Owed::RibOnSurfaces) {
+                continue;
+            }
+            stated += 1;
+            assert!(
+                matches!(
+                    ra,
+                    Some(Recorded {
+                        basis: Basis::Certified(Cert {
+                            claim: Claim::CurveOnSurfaces,
+                            ..
+                        }),
+                        ..
+                    })
+                ),
+                "{proofs:?}: {ra:?}"
+            );
+            // F4: the proof skipped, run on the body as built
+            let EdgeShape::Curve { curve, interval } = b.shape() else {
+                panic!("a rib is a curve");
+            };
+            for u in b.uses() {
+                let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                    panic!("a rib's use has a pcurve");
+                };
+                let s = u.face().surface();
+                let gap = pcurve_edge_gap(
+                    s,
+                    pc,
+                    curve,
+                    interval,
+                    Aim::near(approx),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert_eq!(gap.exceeds(approx), Some(false), "{proofs:?}: {gap:?}");
+            }
+        }
+        assert_eq!(stated, certified, "{proofs:?}");
+    }
+}
