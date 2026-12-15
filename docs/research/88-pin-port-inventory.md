@@ -127298,7 +127298,7 @@ classification certified for an Off chain, as `leave::leaves` certifies a traced
 | notched L floor, inside chamfer 5 / 8 | TooLarge 2.99 RailLeavesFace | built wrong (Prove too; PF4521) | TooLarge 2.99 |
 | square pyramid apex chamfer 15 | built, V 420.867 | Unrolled Off, Crowded | same (judged fits; build is PF4499) |
 | f5d742 (concave, rail off everywhere) | ConcaveOverflow | Unrolled | same (undecided; PF4500) |
-| 5d1a79 (closed edge) | TooLarge 1.999 RunsIntoMaterial | Unrolled | same (closed edges undecided; PF4475) |
+| 5d1a79 (closed edge) | TooLarge 1.999 RunsIntoMaterial | Unrolled | TooLarge 1.99 at the pin's face point (PF4475: into the material) |
 
 **Measured** (instructions:u, best of 3, one pinned core, release): 162f8c whole replay (load,
 Full check, call) 34.52M before, 37.21M after (+2.69M, the judgement); the pin's op (run less
@@ -127824,3 +127824,49 @@ blend face ever carry bound 0, it is an exact definition and the arm must take i
 
 - retries: none. slow-downs: none (no code path changed). sampled: none.
 - solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4475 as built (12-15, area-refuse-kind-3)
+
+SolidCraft drop `blend_with-5d1a795292b9`: round r 4.378 of a closed rim (edge 322, r 22 at
+`z = 4`), the top outer rim of a 2 mm boss (wall face 199, `z` 2..4) standing on a pocket's
+floor, its foot a concave rim, in a plate whose bottom is at `z = 0`. The pin
+refuses `TooLarge { size: 1.999, why: RunsIntoMaterial }` at the boss's foot, the point
+`(167.99, 237.66, 2.0)`. Traced on the pin (gdb, the pin's own STEP read): the class is
+`RoundIntoMaterial` (`choose_cliff_overflow`, p3.rs 3619), from `rails_fit_their_faces_with_
+crossings_with_ops`'s `!on_face` arm, where `inside_material` finds the face edge nearest the
+rail's point at the edge's middle concave. `mixed_end_runs_with_ops` runs at the vertex but
+pushes no run: the mixed end run named in the row's brief is not the route. The fit is
+`note_fit_on_its_faces` (the wall's height less the margin). scx reached the judgement
+because its analytic closed-rim roll takes no circle off the rim's axis (the part's other
+holes: `RollWhy::NotLine`), and the crease trim's region then ran past the plate's bottom
+(`Blocked { face: 6 }`).
+
+Built: `off_judge` reads closed edges where each rail is wholly on or wholly off its face
+(partly on: undecided, as before), and for a convex, non-chord round whose rail is nowhere on its
+face, open or closed edge, takes the face edge nearest the foot at the station nearest the
+edge's middle (`nearest_edge`, sampled chords, as the crossing reading): concave there is
+`Judged::IntoMaterial`, answered `InsertError::IntoMaterial` before the overflow's other classes
+(the pin's order), which `blend_turned` names `TooLarge` by `faces_fit`. Same decision site
+`OffChainOverflowJudged`; its Owed doc names the new reading.
+
+| case | pin | before | after (Sample; Prove unchanged) |
+|---|---|---|---|
+| 5d1a79 | TooLarge 1.999 RunsIntoMaterial, (167.99, 237.66, 2.0) | Unrolled Off, Blocked | TooLarge 1.99, face 199 at (167.99, 237.66, 2.0) |
+| boss r 22 x 2 in a pocket, off-axis hole, r 4.378 (test) | (the drop's shape) | Unrolled Blocked | TooLarge 1.99 at the foot |
+| same, no off-axis hole | (not run) | built (analytic roll, docs/12 cliff rule) | same: the judgement is not reached |
+
+The size differs in the margin only: scx's fit margin is the body's zone, 1000 x 1e-5; the
+pin's is its edge tolerance, 1000 x 1e-6 on the STEP read.
+
+- sampled: `off_judge` (the new closed-edge and into-material readings), at
+  `OffChainOverflowJudged` (246); Owed doc updated.
+- retries: none. slow-downs: none (one extra edge reading per rail nowhere on its face, on an
+  Off chain whose roll is not built, under Sample). solidcore bugs: none. pin-shape: none.
+- forgone: a run off between the ends judged into the material at its leave point (the pin's
+  `inside_material` at `d_leave`); a closed edge's partial runs; the pin's `wraps` class.
+- Ledger: `rails_fit_their_faces_with_crossings_with_ops` and `inside_material` notes.
+- Test: `scx-blend` `overflow_no_room::a_boss_rim_round_taller_than_the_boss_is_too_large_under_sample`.
+- Ruled (12-15): Sample refuses `RoundIntoMaterial` only where the analytic roll is not built;
+  the roll's build stays (docs/12 `cliff-overflow-round-into-wall-refused` is an scx fix, not
+  reverted). That the boss's answer turns on a hole off its axis (the roll's `NotLine`) is row
+  PF4541 (tier X: the pin refuses too).
