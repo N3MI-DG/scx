@@ -580,3 +580,85 @@ pub fn nurbs_meets_plane() -> (Brep, EdgeId, FaceId) {
     let e = between(&body, plane, face)[0];
     (body, e, face)
 }
+
+/// The plane `z = 0` over `[0, 4] x [0, 4]` and a NURBS patch leaving its edge along x
+/// towards -y: `S(u, v) = (4 u, -b_x(v), b_z(v))`, `b` the Bezier curve of the control
+/// points `profile` (in the patch's `(-y, z)` plane, the first at the origin), straight
+/// along x. The pin's `line_into`, a line into a transition curve, extruded. Returns the
+/// sheet, the shared edge and the NURBS face.
+pub fn plane_into_bezier(profile: &[[f64; 2]]) -> (Brep, EdgeId, FaceId) {
+    let floor = Surface::Plane(Plane::new(Frame::WORLD));
+    let n = profile.len() - 1;
+    let bezier = || KnotVector::new(n, [vec![0.0; n + 1], vec![1.0; n + 1]].concat()).unwrap();
+    let at = |x: f64, q: [f64; 2]| [x, -q[0], q[1]];
+    let column = |x: f64| profile.iter().map(|&q| at(x, q)).collect::<Vec<_>>();
+    let patch = Surface::Nurbs(Arc::new(
+        NurbsSurface::<3>::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            bezier(),
+            Net::new(2, n + 1, [column(0.0), column(4.0)].concat()).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    let rim = |x: f64, back: bool| {
+        let mut pts = column(x);
+        if back {
+            pts.reverse();
+        }
+        Curve::Nurbs(Arc::new(NurbsCurve::new(bezier(), pts, None).unwrap()))
+    };
+    let end = at(0.0, profile[n]);
+    let line2 = |o: [f64; 2], d: [f64; 2]| {
+        Curve2::Line(Line2::new(Point2::new(o[0], o[1]), Vec2::new(d[0], d[1])).unwrap())
+    };
+    let body = first_finished(|ta, tb| {
+        let mut s = Sheet::new();
+        let a = s.vertex(pt([0.0, 0.0, 0.0]));
+        let b = s.vertex(pt([4.0, 0.0, 0.0]));
+        let fa = s.vertex(pt([4.0, 4.0, 0.0]));
+        let fb = s.vertex(pt([0.0, 4.0, 0.0]));
+        let pa = s.vertex(pt([4.0, end[1], end[2]]));
+        let pb = s.vertex(pt(end));
+        let e = s.line(a, b);
+        let f1 = s.line(b, fa);
+        let f2 = s.line(fa, fb);
+        let f3 = s.line(fb, a);
+        let p1 = s.edge(rim(4.0, false), 0.0, 1.0, [b, pa]);
+        let p2 = s.line(pa, pb);
+        let p3 = s.edge(rim(0.0, true), 0.0, 1.0, [pb, a]);
+        s.face(
+            floor.clone(),
+            &[
+                (e, Sense::Forward),
+                (f1, Sense::Forward),
+                (f2, Sense::Forward),
+                (f3, Sense::Forward),
+            ],
+            ta,
+        );
+        s.face_with(
+            patch.clone(),
+            vec![
+                (e, Sense::Reversed, line2([0.0, 0.0], [1.0, 0.0])),
+                (p3, Sense::Reversed, line2([0.0, 1.0], [0.0, -1.0])),
+                (p2, Sense::Reversed, line2([1.0, 1.0], [-1.0, 0.0])),
+                (p1, Sense::Reversed, line2([1.0, 0.0], [0.0, 1.0])),
+            ],
+            tb,
+        );
+        s
+    });
+    let face = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .unwrap()
+        .id();
+    let plane = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(_)))
+        .unwrap()
+        .id();
+    let e = between(&body, plane, face)[0];
+    (body, e, face)
+}

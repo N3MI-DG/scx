@@ -51,6 +51,7 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use crate::along::{Ask, N, Num, Span, Tm};
+use crate::section_rates;
 
 /// The total order of the partials a piece's model reads for the point alone: its Taylor
 /// polynomial to order `N - 1` at the middle and its order-`N` remainder over the box.
@@ -441,6 +442,23 @@ impl<'a> NetUse<'a> {
         Some(n * (inv * T::num(self.sign)))
     }
 
+    /// The normal section across the edge at `t` (the plane of the oriented normal and
+    /// `w = n x tangent`, the edge's unit `tangent` there): its curvature and that
+    /// curvature's two arc-length rates, from the net's partials to order four at the
+    /// pcurve's point, on the face's side of any knot line ([`section_rates::section`]). A
+    /// sample at one point (`Owed::SeamRatesSampled`); `None` at a pole, or where the
+    /// partials cannot be had.
+    pub(crate) fn rates_at(&self, t: f64, tangent: Vec3) -> Option<[f64; 3]> {
+        let p = self.pcurve.point(t);
+        let [iu, iv] = self.iso;
+        let uv = [iu.unwrap_or(p.x), iv.unwrap_or(p.y)];
+        let jet = self.net.jet::<4>(uv, self.side).ok()?;
+        let [su, sv] = [jet.get(1, 0)?, jet.get(0, 1)?].map(Vec3::from_array);
+        let n = unit_f64(su.cross(sv))? * self.sign;
+        let w = unit_f64(n.cross(tangent))?;
+        section_rates::section(&jet, n, w)
+    }
+
     /// The spans `[u, v]` of the one cell of the net the box lies in: no interior knot line
     /// strictly inside either range (the end spans continue past the domain); a range on a
     /// knot line takes the face's side of it. `None` where the box meets one.
@@ -666,6 +684,12 @@ fn iso(pcurve: &Curve2) -> [Option<f64>; 2] {
 }
 
 /// `k!` as an exact interval (`k <= N`).
+/// `v` made a unit vector, where its length is positive and finite.
+pub(crate) fn unit_f64(v: Vec3) -> Option<Vec3> {
+    let len = v.dot(v).sqrt();
+    (len > 0.0 && len.is_finite()).then(|| v * (1.0 / len))
+}
+
 fn factorial(k: usize) -> Ivl {
     Ivl::from((1..=k).fold(1.0, |f, i| f * i as f64))
 }

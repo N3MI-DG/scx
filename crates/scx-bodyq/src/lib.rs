@@ -157,6 +157,7 @@ mod rise;
 mod round_face;
 mod round_joint;
 mod section_nearest;
+mod section_rates;
 mod sheet_seam;
 mod shell_side;
 mod side;
