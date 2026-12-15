@@ -128020,3 +128020,36 @@ Sample is within 2x of the pin in plain and rot. Far is still SD13's repeated ar
   and rotfar, each of u/rt/tr) `Uncertified` at the touch (ledger row).
 - forgone: the turned frame under Prove (general survey, `Sharp` `3.4e-5`; PF4543) and the
   rod-minus-thread `UvGap` contract finding (every frame and mode, before and after; PF4544).
+## PF4532 as built (12-15, area-sc-shell-3 slice 1): a meeting pair is named only where the room shows a cavity
+
+The pin's `meeting_planar_insets` finds the planar pairs whose insets meet on one plane and then asks
+`shell_wall_room` on the same faces and wall; `MeetingInsets::refuse` names `WallsMeetAcross` only when that
+witness shows a cavity (#18239). scx's `meeting.rs` (PF4420) named the pair without the witness.
+
+**Port.** `scx_offset::meeting::meeting_insets` now runs the pair search (`narrowest_pair`, unchanged) and, once
+a pair is found, `room::wall_room(body, open, wall)`; it names the pair only on `WallRoom::Room`. `NotShown`,
+`NoWalls` or a body the room test does not read keep the shell's own refusal, as the pin leaves such an inset
+to the offset. Stops and running out pass through. `shell` reads it as before: only after an inward shell is
+refused otherwise, and never after `WallTooThin`.
+
+**Partial.** The pin's #22783 exemption (both faces in branches its empty-cell certificate removed) is not
+ported: scx has no such set where it reads the search (after a refusal; it keeps a met protrusion solid, PF855).
+
+**Census** (sc-calls offsets corpus, 338 cases, and the 32 offset gap cases replayable from their bodies,
+outcome and refusal name, main b83205c5a0 vs branch): no case changed. The six SolidCraft shells named
+`WallsMeetAcross` at the pin's kind (21bd, 571d, 77f5, 9ad6, aab5, f5d2) keep it (the room search finds their
+cavity, as the pin's); corpus `shell-62b926a6a982` keeps `WallsMeetAcross` (recorded `WallsTouch/Touch` at
+capture; no pin answer). No difftest offset case names the pair.
+
+**Tests** (`scx-offset meeting::tests`): `a_ribs_meeting_sides_are_named_where_the_block_keeps_a_cavity`
+(the ribbed block at 0.5, open or closed: named, 0.5) and `a_slab_twice_the_wall_thick_has_a_pair_and_no_cavity`
+(a slab 1 thick: the pair search finds the 0.5 pair, no cavity, not named). The pin has no unit test of
+`meeting_planar_insets` to port.
+
+**Cost** (instructions:u, whole `sc_calls --only <case>` run, dev profile, one core, main box; refusals only):
+21bd 41.5M -> 45.7M; 571d 478.0M -> 492.2M; 77f5 372.1M -> 386.2M; 9ad6 368.7M -> 382.9M; aab5 368.8M -> 382.9M;
+f5d2 478.0M -> 492.2M; 62b9 52.5M -> 67.0M. The added 4-15M is the room search, run once a pair is found on an
+already refused shell. The pin's figures are not available: the pin cannot read these scx-record bodies.
+sampled: none (the room search is the pin's sampled search; a refusal name claims no proof). retries: none.
+slow-downs: the room search on refusals with a meeting pair (above). solidcore bugs: none. pin-shape: none.
+forgone: none.
