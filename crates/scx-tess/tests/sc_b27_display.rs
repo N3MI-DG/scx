@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -415,11 +415,13 @@ fn a_face_crowded_with_holes_gets_a_coarser_angle_and_bounded_work() {
         "{}",
         stats.relaxed_faces.len()
     );
+    assert_eq!(stats.relaxed_owe(), Some(Owed::RelaxedAngle));
     // A plate with few holes keeps the full angle, and names nothing.
     let few = plate_with_holes(&centres[..40], 2.0);
     let (m, stats) = sampled(&few);
     assert!(rim(&m, centres[0], 2.0, 2.0).0 >= 18);
     assert!(stats.relaxed_faces.is_empty());
+    assert_eq!(stats.relaxed_owe(), None);
     // Under Prove the crowded plate keeps the angle too.
     assert!(rim(&self::round(&b), centres[0], 2.0, 2.0).0 >= 18);
 }

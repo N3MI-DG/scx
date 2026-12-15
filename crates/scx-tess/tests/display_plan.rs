@@ -356,10 +356,12 @@ fn a_cone_apex_is_split_per_triangle() {
     assert!(copies > 0);
 }
 
-/// PF2835: under `Proofs::Defer` the plan's mesh is the sampled display mesh's bit for bit,
-/// its NURBS faces are named as held by measured sag (and no other face is), every node is
-/// still on its form with the mesh's normal, and the same body twice is the same plan. Under
-/// `Proofs::Prove` none is named. The body is SolidCraft's lofted tube (`tests/nurbs.rs`).
+/// PF2835: under `Proofs::Defer` the plan's faces are held as the sampled display mesh's (the
+/// same faces gridded, the same left out), its NURBS faces are named as held by measured sag
+/// (and no other face is), every node is still on its form with the mesh's normal, and the
+/// same body twice is the same plan. Its NURBS edges are sampled as under `Proofs::Sample`
+/// (ph2-tess), so on a body with no crowded face the two plans are one. Under `Proofs::Prove`
+/// none is named. The body is SolidCraft's lofted tube (`tests/nurbs.rs`).
 #[test]
 fn a_deferred_plan_is_the_sampled_display_mesh_and_names_its_sampled_faces() {
     use scx_num::cert::Proofs;
@@ -376,15 +378,10 @@ fn a_deferred_plan_is_the_sampled_display_mesh_and_names_its_sampled_faces() {
         .unwrap();
     let run = |proofs| display_plan(&body, &s, proofs, &mut Budget::unlimited(), &Stop::new());
     let (p, stats) = run(Proofs::Defer).unwrap();
-    let (m, mstats) =
+    let (_, mstats) =
         scx_tess::display_mesh(&body, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
     let mesh = p.mesh();
-    assert_eq!(mesh.positions, m.positions());
-    assert_eq!(mesh.triangles, m.triangles());
-    assert_eq!(mesh.normals, m.normals());
-    assert_eq!(mesh.face_of, m.face_of());
-    assert_eq!(mesh.edges, m.edges());
-    assert_eq!(mesh.chord_bound, m.sag());
+    assert_eq!(run(Proofs::Sample).unwrap().0, p);
     assert_eq!(stats.grid, mstats.grid);
     assert_eq!(stats.unmeshed, mstats.unmeshed);
     let mut nurbs: Vec<_> = body
@@ -411,7 +408,8 @@ fn a_deferred_plan_is_the_sampled_display_mesh_and_names_its_sampled_faces() {
 /// at sample points, `Owed::SampledEdgeChord`) and the plan names each of them and no other
 /// edge; each one's polyline reports the sag measured, within the chord asked; the faces are
 /// the deferred plan's faces (each node still on its form) and the same body twice is the
-/// same plan. Under `Proofs::Prove` and `Proofs::Defer` no edge is named.
+/// same plan. Under `Proofs::Defer` the same edges are named (a display mesh's edge chord only
+/// sets how far it is refined); under `Proofs::Prove` none is.
 #[test]
 fn a_sampled_plan_names_its_sampled_edges() {
     use scx_num::cert::Proofs;
@@ -462,8 +460,11 @@ fn a_sampled_plan_names_its_sampled_edges() {
     on_forms("lofted tube, sampled", &p);
     assert_eq!(run(Proofs::Sample).unwrap().0, p);
     let (_, dstats) = run(Proofs::Defer).unwrap();
-    assert!(dstats.sampled_edges.is_empty());
-    assert_eq!(dstats.edges_owe(), None);
+    assert_eq!(dstats.sampled_edges, stats.sampled_edges);
+    assert_eq!(
+        dstats.edges_owe(),
+        Some(scx_num::cert::Owed::SampledEdgeChord)
+    );
     assert_eq!(dstats.deferred_sag, stats.deferred_sag);
     assert!(run(Proofs::Prove).unwrap().1.sampled_edges.is_empty());
 }
