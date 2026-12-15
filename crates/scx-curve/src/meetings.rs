@@ -27,7 +27,7 @@
 //! fits of one curve) is given as one point.
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{DecisionSite, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::Approach;
 
@@ -98,9 +98,15 @@ pub struct Meetings {
     /// the reach of each other along a path pairing their points ([`Curve::proved_along`]).
     /// An overlap is found from samples (module docs); one the path does not prove is sampled
     /// and owes
-    /// [`Owed::MeetingOverlapSampled`].
+    /// [`Owed::MeetingOverlapSampled`]. Under [`Proofs::Sample`], where a long overlap read
+    /// at the pin's samples ended the search ([`Curve::meetings_under`]), its overlaps are
+    /// not proved and owe [`Owed::LongOverlapSampled`].
     pub owed: Option<Owed>,
 }
+
+/// What [`Search::gives_up`] answers: whether the search is sure to give up, and what
+/// [`Curve::proved_along`] said of each overlap it was asked of, by index.
+type GivesUp = (bool, Vec<Option<bool>>);
 
 /// A curve over its range.
 struct Ranged<'a> {
@@ -335,31 +341,17 @@ impl Search<'_, '_> {
     ///
     /// The pin's `global_coincidence_checker`, which its curve intersector runs where its
     /// search has not settled, samples the gap; this proves it.
-    fn gives_up(
-        &mut self,
-        found: &[[Pair; 2]],
-        pad: f64,
-    ) -> Result<(bool, Vec<Option<bool>>), CurveError> {
+    fn gives_up(&mut self, found: &[[Pair; 2]], pad: f64) -> Result<GivesUp, CurveError> {
         let reach = self.reach;
         let mut said = vec![None; found.len()];
         if pad.is_nan() || pad > reach {
             return Ok((false, said));
         }
-        let [a, b] = &self.c;
-        let pairs = f64::from(u32::try_from(MAX_PAIRS).unwrap_or(u32::MAX));
-        let span = 4.0 * LEAF * reach * pairs;
+        let a = self.c[0].curve;
+        let b = self.c[1].curve;
         for (i, [x, y]) in found.iter().enumerate() {
-            let points = [x.t[0], 0.5 * (x.t[0] + y.t[0]), y.t[0]].map(|t| a.curve.point(t));
-            let long = points
-                .iter()
-                .any(|p| points.iter().any(|q| p.distance(*q) > span));
-            let inside = [x, y]
-                .iter()
-                .all(|e| a.over.contains_value(e.t[0], 0.0) && b.over.contains_value(e.t[1], 0.0));
-            if long && inside {
-                let along =
-                    a.curve
-                        .proved_along(b.curve, x.t, y.t, reach, self.budget, self.stop)?;
+            if self.dooms(*x, *y) {
+                let along = a.proved_along(b, x.t, y.t, reach, self.budget, self.stop)?;
                 if let Some(s) = said.get_mut(i) {
                     *s = Some(along);
                 }
@@ -369,6 +361,23 @@ impl Search<'_, '_> {
             }
         }
         Ok((false, said))
+    }
+
+    /// Whether the overlap from `x` to `y` is one that [`Search::gives_up`] asks of: this
+    /// curve's points at its ends and middle span more than `4 LEAF MAX_PAIRS` reaches, and
+    /// both ends lie in both ranges.
+    fn dooms(&self, x: Pair, y: Pair) -> bool {
+        let [a, b] = &self.c;
+        let pairs = f64::from(u32::try_from(MAX_PAIRS).unwrap_or(u32::MAX));
+        let span = 4.0 * LEAF * self.reach * pairs;
+        let points = [x.t[0], 0.5 * (x.t[0] + y.t[0]), y.t[0]].map(|t| a.curve.point(t));
+        let long = points
+            .iter()
+            .any(|p| points.iter().any(|q| p.distance(*q) > span));
+        let inside = [x, y]
+            .iter()
+            .all(|e| a.over.contains_value(e.t[0], 0.0) && b.over.contains_value(e.t[1], 0.0));
+        long && inside
     }
 
     /// Whether two pairs are one point of each curve, the stretch between them within the
@@ -521,6 +530,33 @@ impl Curve {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Meetings, CurveError> {
+        self.meetings_under(Proofs::Prove, over, other, other_over, reach, budget, stop)
+    }
+
+    /// [`Curve::meetings`] under `proofs`. Under [`Proofs::Sample`], where the search runs
+    /// long, whether a long overlap ends it is decided as the pin's coincidence check
+    /// decides it, at its samples (the sampled arm of [`DecisionSite::LongOverlapSampled`],
+    /// row PF4388), and an answer it ends owes [`Owed::LongOverlapSampled`]
+    /// ([`Meetings::owed`]); under [`Proofs::Prove`] and [`Proofs::Defer`] it is proved, as
+    /// [`Curve::meetings`] proves it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Curve::meetings`].
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Curve::meetings' inputs and the mode they are asked under"
+    )]
+    pub fn meetings_under(
+        &self,
+        proofs: Proofs,
+        over: Extent1d,
+        other: &Self,
+        other_over: Extent1d,
+        reach: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Meetings, CurveError> {
         if !reach.is_finite() {
             return Err(CurveError::NotFinite(Part::Radius));
         }
@@ -540,10 +576,25 @@ impl Curve {
         // `Curve::proved_along` said of those it was asked of
         let mut early: Option<Vec<[Pair; 2]>> = None;
         let mut said = Vec::new();
+        // the mark of the sampled arm, where it ended the search
+        let mut owed = None;
         let proved = self.places_unless(over, other, other_over, reach, stop, |pad| {
             let found = search.overlaps()?;
+            let decided = proofs.fork_decision(
+                DecisionSite::LongOverlapSampled,
+                &mut search,
+                (&found, pad),
+                |s, (found, pad)| s.gives_up(found, pad),
+                |s, licence, (found, pad)| sampled::gives_up(s, licence, found, pad),
+            )?;
+            let mut mark = None;
             let doomed;
-            (doomed, said) = search.gives_up(&found, pad)?;
+            (doomed, said) = decided.settle_with(|m| mark = Some(m.site().owed()));
+            // a sampled "no" leaves the search to run on, as under Prove: only a sampled
+            // "yes" decides the answer
+            if doomed {
+                owed = mark;
+            }
             early = Some(found);
             Ok::<_, CurveError>(doomed)
         })?;
@@ -605,7 +656,6 @@ impl Curve {
             .into_iter()
             .map(|x| Meeting::Point { t: x.t, gap: x.gap })
             .collect();
-        let mut owed = None;
         for (i, [x, y]) in overlaps.into_iter().enumerate() {
             let (low, high) = (x.t[1].min(y.t[1]), x.t[1].max(y.t[1]));
             if let (Some(a), Some(b)) = (Extent1d::new(x.t[0], y.t[0]), Extent1d::new(low, high)) {
@@ -633,6 +683,65 @@ impl Curve {
     }
 }
 
+/// The sampled arm of `DecisionSite::LongOverlapSampled` (row PF4388).
+mod sampled {
+    use scx_num::cert::{Licence, Unproved};
+    use scx_num::extent1d::Extent1d;
+
+    use super::{GivesUp, Pair, Search};
+    use crate::CurveError;
+    use crate::sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
+
+    /// The sampled arm of `DecisionSite::LongOverlapSampled` beside [`Search::gives_up`]:
+    /// whether one of the overlaps `found` is long and inside both ranges as there, and the
+    /// other curve's points over it, at the pin's samples, lie within the reach of this
+    /// curve's stretch. The pin's `global_coincidence_checker` (its curve intersector runs it
+    /// where its search has not settled) drops the four ends, then reads the gap between the
+    /// first and last drop by `curve_max_distance_between` at the larger degree plus 3
+    /// samples, `max_needed` the tolerance ([`sampled_curve_curve_gap`]); the overlap's ends
+    /// here are its drops. Nothing is proved: no answer of [`Curve::proved_along`] is given.
+    pub(super) fn gives_up(
+        search: &mut Search<'_, '_>,
+        licence: &Licence<'_>,
+        found: &[[Pair; 2]],
+        pad: f64,
+    ) -> Result<Unproved<GivesUp>, CurveError> {
+        let reach = search.reach;
+        let no = |licence: &Licence<'_>| licence.unproved((false, Vec::new()));
+        if pad.is_nan() || pad > reach {
+            return Ok(no(licence));
+        }
+        let a = search.c[0].curve;
+        let b = search.c[1].curve;
+        let samples = CurveGapSamples::coincidence(a, b);
+        for [x, y] in found {
+            if !search.dooms(*x, *y) {
+                continue;
+            }
+            let (Some(this), Some(that)) = (
+                Extent1d::new(x.t[0].min(y.t[0]), x.t[0].max(y.t[0])),
+                Extent1d::new(x.t[1].min(y.t[1]), x.t[1].max(y.t[1])),
+            ) else {
+                continue;
+            };
+            // the pin's `this` is this curve; it samples `other` over the drops' range
+            let gap = sampled_curve_curve_gap(
+                licence,
+                (b, &that),
+                (a, &this),
+                samples,
+                Some(reach),
+                search.budget,
+                search.stop,
+            )?;
+            if gap.is_some_and(|g| g.mm() <= reach) {
+                return Ok(licence.unproved((true, Vec::new())));
+            }
+        }
+        Ok(no(licence))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -641,7 +750,9 @@ mod tests {
     use scx_num::extent1d::Extent1d;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
-    use super::{Ranged, Search};
+    use scx_num::cert::{Owed, Proofs};
+
+    use super::{Meeting, Ranged, Search};
     use crate::{Curve, CurveError};
 
     const REACH: f64 = 1e-5;
@@ -718,5 +829,41 @@ mod tests {
                 assert_eq!(places, None, "case {k}");
             }
         }
+    }
+
+    /// Row PF4388 (`Owed::LongOverlapSampled`): under `Proofs::Sample` a long overlap whose
+    /// other curve reads within the reach at the pin's samples ends the search, and the
+    /// overlap is given owing the site's kind, `Curve::proved_along` never asked. Under Prove
+    /// the same curves, apart by 0.95 of the reach where the path's bound is too tight to be
+    /// proved, are searched to the end and the overlap owes `MeetingOverlapSampled`. Curves
+    /// apart by more than the reach are not ended early under Sample either.
+    #[test]
+    fn a_long_overlap_read_at_the_pins_samples_ends_the_search_under_sample_only() {
+        let whole = Extent1d::new(0.0, 4.0).unwrap();
+        let a = ellipse(false, 0.0, 0);
+        let near = ellipse(true, 0.95 * REACH, 2);
+        let met = |b: &Curve, proofs: Proofs| {
+            a.meetings_under(
+                proofs,
+                whole,
+                b,
+                whole,
+                REACH,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        let overlap =
+            |m: &super::Meetings| m.meets.iter().any(|x| matches!(x, Meeting::Overlap { .. }));
+        let sampled = met(&near, Proofs::Sample);
+        assert_eq!(sampled.owed, Some(Owed::LongOverlapSampled));
+        assert!(overlap(&sampled), "{sampled:?}");
+        let proved = met(&near, Proofs::Prove);
+        assert_eq!(proved.owed, Some(Owed::MeetingOverlapSampled));
+        assert!(overlap(&proved), "{proved:?}");
+        assert_eq!(met(&near, Proofs::Defer).owed, proved.owed);
+        let far = met(&ellipse(true, 1.5 * REACH, 1), Proofs::Sample);
+        assert_ne!(far.owed, Some(Owed::LongOverlapSampled));
     }
 }

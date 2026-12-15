@@ -406,7 +406,6 @@ impl Search<'_> {
         let Ok(iso) = self.n.iso(dir, at) else {
             return Ok(None);
         };
-        let iso_degree = iso.degree();
         let iso = Curve::Nurbs(Arc::new(iso));
         let ce = Ivl::new(self.ce.min(), self.ce.max());
         let s = Ivl::new(other.lo, other.hi);
@@ -441,12 +440,11 @@ impl Search<'_> {
         if drops.len() < 2 || t.length() < EFF_ZERO || u.length() < EFF_ZERO {
             return Ok(None);
         }
-        let degree = iso_degree.max(curve_degree(self.c));
         let gap = sampled_curve_curve_gap(
             licence,
             (&iso, &u),
             (self.c, &t),
-            CurveGapSamples::Even(degree + 3),
+            CurveGapSamples::coincidence(&iso, self.c),
             Some(self.tol),
             budget,
             self.stop,
@@ -801,16 +799,6 @@ fn newton_foot(
         }
     }
     Ok(t)
-}
-
-/// The pin's degree of a curve, as its sampled gap counts samples: a NURBS curve's own, a line
-/// 1, a conic 2.
-fn curve_degree(c: &Curve) -> usize {
-    match c {
-        Curve::Nurbs(n) => n.degree(),
-        Curve::Line(_) => 1,
-        _ => 2,
-    }
 }
 
 /// The solve of `h x = g` where the symmetric `h` is positive definite (its leading minors

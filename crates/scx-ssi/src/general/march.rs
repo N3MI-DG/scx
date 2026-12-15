@@ -160,7 +160,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -198,6 +198,9 @@ pub(crate) struct Rule {
     sampled: bool,
     /// Whether the answer is only read, never written into a body ([`Rule::queried`]).
     queried: bool,
+    /// The mode the pair is asked under ([`Rule::under`]), for the sites the march's caller
+    /// asks on the way (the sides' meetings, `rims`, row PF4388).
+    proofs: Proofs,
 }
 
 impl Rule {
@@ -206,12 +209,14 @@ impl Rule {
     pub(crate) const SAMPLED: Self = Self {
         sampled: true,
         queried: false,
+        proofs: Proofs::Prove,
     };
 
     /// Every span proved: the Prove arm.
     pub(crate) const CERTIFIED: Self = Self {
         sampled: false,
         queried: false,
+        proofs: Proofs::Prove,
     };
 
     /// The sampled arm, made only with the fork's licence (research 105 §3.1).
@@ -219,6 +224,7 @@ impl Rule {
         Self {
             sampled: true,
             queried: false,
+            proofs: Proofs::Prove,
         }
     }
 
@@ -237,6 +243,17 @@ impl Rule {
     /// Whether spans are taken by the pin's samples.
     pub(crate) const fn samples(self) -> bool {
         self.sampled
+    }
+
+    /// This rule, the pair asked under `proofs` (the mode of the fork that made it): what the
+    /// sites on the way are asked under ([`Rule::proofs`]).
+    pub(crate) const fn under(self, proofs: Proofs) -> Self {
+        Self { proofs, ..self }
+    }
+
+    /// The mode the pair is asked under: [`Proofs::Prove`] unless set by [`Rule::under`].
+    pub(crate) const fn proofs(self) -> Proofs {
+        self.proofs
     }
 
     /// Whether the march is seeded at the pin's start points, with no critical solve, and the

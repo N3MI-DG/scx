@@ -82,6 +82,7 @@ mod projected;
 mod property;
 pub mod proximity;
 mod runs;
+mod sampled_gap;
 mod shape_check;
 mod sharp_ends;
 mod span;
@@ -116,6 +117,7 @@ pub use point_solve::{DropTo, Dropped, Pick, PointAnswer, PointQuery};
 pub use pole_spans::collapse_pole_spans;
 pub use projected::{ProjectedCurve, Projection, ProjectionError};
 pub use property::{Extreme, Measure, Property, PropertyError, Zero};
+pub use sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
 pub use shape_check::{
     BOUNDED_SCALE_PARTS, COSINE_TOL, EndSupport, INNER_POLE_ZONE, ShapeCheck, ShapeTest,
     ShapeVerdict, unsmooth_corners, zero_speed_stretch,

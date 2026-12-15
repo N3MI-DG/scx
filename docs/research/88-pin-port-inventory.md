@@ -126086,6 +126086,72 @@ A radius that collapses falls through to the net route.
 - Ledger: `wall_chart_error`, `exact_section_rail_error` not-needed (reason above); the eight `meridian_separator` keys not-ported (caller unported).
 - retries: none. slow-downs: none (test only). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
+## PF4388 slice 3 as built (12-15, area-stadium-rim-3): under Sample a long overlap is read at the pin's samples
+
+**What.** Slice 2 ends the place search of `Curve::meetings` where a long overlap is proved by
+`Curve::proved_along` to doom it. On the stadium sweep r 3 that proof costs 12 to 25 ms for each
+of the 17 overlaps it is asked of. The decision is now the decision site
+`DecisionSite::LongOverlapSampled` (Owed 243, class `decision`) in `Curve::meetings_under`:
+under `Proofs::Prove` and `Proofs::Defer` it is `Search::gives_up` as in slice 2; under
+`Proofs::Sample` it is `sampled::gives_up` (meetings.rs), the pin's `global_coincidence_checker` read:
+the same long overlap, inside both ranges, ends the search where the other curve's points over
+it, at the larger degree plus 3 even samples, are within the reach of this curve's stretch
+(`curve_max_distance_between` with `max_needed` the reach). The overlaps are then given owing
+`Owed::LongOverlapSampled` on `Meetings::owed`, and `proved_along` is not asked of them. A
+sampled "no" leaves the search to run on as under Prove and owes nothing. `Curve::meetings` is
+`meetings_under(Proofs::Prove, ..)`, so every other caller is unchanged.
+
+`rims` and `rims_on` (scx-ssi `general/rims.rs`) take the mode and ask both of their meetings
+(`Work::side_meetings`, `Work::crossings`) under it. The mode reaches them on the march's `Rule`:
+`intersect_crossing_under` and `intersect_within_under` give both arms of
+`DecisionSite::MarchCert` their caller's `proofs` (`Rule::under`), and `Pair::proofs`
+(`general/rim_curves.rs`) reads it back (`Rule::proofs`); a pair asked outside that fork is asked
+under `Proofs::Prove`, as before. The rims' curve-surface search (`Work::search`) passes the mode on too:
+`scx_surface::intersect_curve_ranged_under` (`intersect_curve_ranged` is it under
+`Proofs::Prove`) gives it to `nurbs_hits::intersect_ranged`, whose walk of a curve lying on the
+surface asks the meetings that break it into stretches (`Search::stretches`, `meets_line`) under
+it. 8 of the 17 doomed overlaps of r 3 were asked there. The rims do not read `Meetings::owed`
+(as before, for `MeetingOverlapSampled`); a rim stretch found under that arm is recorded
+`Owed::MarchCert` already.
+
+**One implementation.** The pin's sampled curve gap (`sampled_curve_curve_gap`,
+`CurveGapSamples`, ported for PF3498 in scx-surface `gap/sampled.rs`) moves to scx-curve
+(`sampled_gap.rs`) so meetings can read it; scx-surface gives it on from there, its tests stay
+where they were. `CurveGapSamples::coincidence` is the pin's coincidence count (larger degree plus
+3), used by both coincidence checks (scx-surface `nurbs_hits::seeded` dropped its own
+`curve_degree`).
+
+**Pin.** `solidcore::curve::curve::p6::Curve::global_coincidence_checker` (p6.rs:1732) and
+`curve_max_distance_between` (p6.rs:1172). The overlap's ends stand for the pin's four end drops.
+
+**Tests.** `meetings::tests::a_long_overlap_read_at_the_pins_samples_ends_the_search_under_sample_only`
+(the Owed doc's twin): ellipses 0.95 of the reach apart, which `proved_along` cannot prove, end
+the search under Sample owing `LongOverlapSampled`; under Prove and Defer they are searched to
+the end and owe `MeetingOverlapSampled`; 1.5 reaches apart nothing ends early under Sample.
+
+**Costs** (instructions:u, the op alone, best of 3, stadium sweep; slice 2 before, this slice,
+the pin):
+
+| case | slice 2 S | slice 3 S | x pin | slice 2 P | slice 3 P | pin |
+|---|---|---|---|---|---|---|
+| r 3, f0 | 12.36G | 9.08G | 2.3 | 33.54G | 33.56G | 3.95G |
+| r 3, mid | 15.01G | 12.13G | 2.7 | 34.41G | 34.43G | 4.55G |
+| r 2.5, f0 | 16.07G | 16.08G | 4.0 | 54.12G | 54.17G | 4.03G |
+| r 2.5, mid | 17.97G | 17.97G | 3.9 | 56.43G | 56.47G | 4.56G |
+
+r 2.5 asks no long overlap of a search that runs long: this site saves nothing there.
+
+**What remains** (Sample, frame-pointer profile of the probe, share of the op): the 17 long
+overlaps of r 3 now cost 18 ms in all at this site. Sample is still 2.3 to 4.0 times the pin, and
+`Curve::proved_along` is still 26% (r 3) and 31% (r 2.5) of the op. Most of it is the overlap
+proofs that follow a search that settles (`meetings_under`'s overlap loop, which owes
+`MeetingOverlapSampled` only where the proof fails): 22% and 31% under `meetings_under`. That is
+the same pin read (`global_coincidence_checker`), so it is the next site for the same Sample arm.
+Then comes scx-boolean `faceface::runs_along` (`proved_along`, the pin's `curves_stay_within`)
+at 17% and 8%, and `nurbs_hits::searched` in the rims' search (`Work::search`) at 13% and 17%.
+
+- retries: none. slow-downs: none (Prove unchanged; Sample reads at most the pin's samples where Prove asked `proved_along`). sampled: `DecisionSite::LongOverlapSampled` in `Curve::meetings_under`, Owed 243 `LongOverlapSampled`, arms Prove `Search::gives_up` / Sample `sampled::gives_up`. pin-shape: none.
+  solidcore bugs: none. forgone: none.
 ## PF4331 as built (12-15, area-aircraft-94-1): the sampled seeding in the pin's order; a loop closed on a seam is cut there
 
 **Cause.** Aircraft feature 94 (FinRootFairingJoin: the NURBS fairing unioned into the

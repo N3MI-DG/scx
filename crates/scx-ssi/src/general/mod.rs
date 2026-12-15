@@ -646,8 +646,8 @@ fn march_cert<T>(
         DecisionSite::MarchCert,
         budget,
         (),
-        |budget, ()| ask(Rule::CERTIFIED, budget),
-        |budget, lic, ()| sampled::march_spans(lic, |rule| ask(rule, budget)),
+        |budget, ()| ask(Rule::CERTIFIED.under(proofs), budget),
+        |budget, lic, ()| sampled::march_spans(lic, |rule| ask(rule.under(proofs), budget)),
     )
 }
 
