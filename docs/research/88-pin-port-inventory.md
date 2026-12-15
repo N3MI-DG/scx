@@ -128590,3 +128590,88 @@ sampled: none (a refusal name claims no proof). retries: none. slow-downs: the r
 moves (+4.3M on the block record). solidcore bugs: `hollow-cube-half-wall-offset-builds`. pin-shape: none. forgone: the exact
 `Collapses { short }` overshoot on the renamed refusals (`needs - deepest` still gives it, to the search's
 resolution).
+
+## PF4538 as built (12-15, area-tess-side-1): a capped face's failing triangles split in place, as the pin's `mesher::sag::refine`
+
+Under the cap (PF4476: every sampled face, under Sample and Defer) a failing triangle put a
+point into the Delaunay triangulation: first its centroid, then (PF4476) the middle of its
+longest inner side. On a lattice whose cells are long along the way the face hardly bends,
+Delaunay turns the cells toward square, so points are asked for both ways. de933's lofted wall
+(face 15, capture chord 0.0284) needed 79 117 triangles to meet the chord and was kept at the
+cap in 43 439, over the chord. The pin draws its wall in 6 488.
+
+- `curved::split_sides` ports the pin's refinement for a capped face. It works on the
+  triangulation as it stands and adds no point to the Delaunay one. Each triangle the face's
+  reader fails has the side the pin's test picks split at its `uv` middle, both triangles on the
+  side together, so the face stays conforming. The test is `sampled::pin_split`, the pin's
+  `sag_of` and centroid check: the inner side whose middle lies farthest off the surface, split
+  when past the chord, or when past a quarter of it and the centroid is past the chord.
+- A triangle the pin's test keeps stays as it is, even where scx's sampled bound reads it over,
+  so nothing is split that the pin would not split.
+- Rivara as the pin: the longest side wins when the widest corner is past 150 degrees, and a
+  split first walks across triangles whose corner opposite their longest side is past 90
+  degrees (`curved::flat_long_side`).
+- Boundary sides and pole-cap fan sides are never split. A crease or guide segment inside the
+  face is split (`curved::cut_at`, taken out of `split`), as the pin splits every inner side.
+- Shortest side: the pin's `tol * 1e-3`.
+- Not split: a segment other than a crease's or guide's (a slit's edge has a triangle on either
+  side), a side whose middle off a pole is one of its ends (8de27 face 4, whose pole runs in
+  `v`: the middle repeated a point 20 000 times), and a side whose split would leave a triangle
+  with no area in space (`FLAT_AREA`).
+- Where in place: faces with no pole and no shaping pass. A face with a pole keeps PF4476's
+  insertion of the longest inner side's middle (`curved::longest_inner`). There the first
+  triangulation's slivers between a pole and an edge running through it (the blend corner
+  patches, scx-blend `tess_corner_patches`) are left as they are, and the ball-less box
+  (scx-boolean `sphere_box_meshes`) cracks. A face shaped after (an export's minimum angle)
+  keeps the insertion too: the shaping reads a Delaunay triangulation, and the finest export
+  refused face 0. Both are a follow-up row.
+- Not ported: the pin's closing Lawson flips (`flip_with_pos`). The mesh is left as split.
+- No new Owed site. This is the cap's own refinement (`Owed::ThinnedGrid`, Sample/Defer only).
+  Prove is untouched.
+- Display census, SolidCraft call bodies (1864 bodies, Prove/Defer/Sample, display spec,
+  against 67f63da83b):
+  - Prove is unchanged everywhere, and no face is lost.
+  - 235 Defer/Sample plans change: 181 have fewer triangles, 22 have more, and 613 704
+    triangles become 551 392 over the changed plans.
+  - d70d16ad270b face 29 now meets the chord: 3 433 triangles, 1.078 over -> 491.
+  - Six bodies are newly named in `over_chord`, under both Defer and Sample. Each keeps
+    triangles that pass the pin's test but that the sampled bound reads past the chord:
+    8edf381cfbbd face 0 at 1.049, ba45a8e46610 face 0 at 1.062, e4b8522cefeb face 0 at 1.017,
+    e5fe90d5c7a9 face 0 at 1.048, f077f2866745 face 6 at 1.051, and 8de272896b7a face 1 at
+    1.035. The bound divides by `SEEN` (16/15). Each is the pin's test, carried with a sampled
+    warning.
+- At the capture chords:
+
+  | body, face | main | branch | Prove | pin |
+  |---|---|---|---|---|
+  | de933 face 15 | 43 439 (capped, over) | 9 847 (1.064 of the chord, named) | 10 653 | 6 488 |
+  | de933, all faces | 190 514 | 61 624 | 95 020 | 157 340 |
+  | fddda face 29 | 15 426 | 18 442 (meets the chord) | 498 | |
+  | fddda, all faces | 25 868 | 30 812 | 1 544 | 422 (another 8-face body) |
+
+  fddda's sampled lattice already has 6 194 triangles on face 29 before any refinement: a
+  crease at every `u` knot (4 609 crease segments). The lattice is the over-refinement there,
+  not the side test. The pin's lattice has no creases at all: its grid lines are spaced by the
+  surface's own curvature (`mesher::size`, curvature samples per direction, cells at most twice
+  as long along a straight direction as across, a longest side from the body's extent), and
+  no knot line is a grid line. scx's `grid::folds` keeps every C0 knot line as a crease when
+  the spec has no turning angle (the capture chord). Under the display spec only the lines the
+  surface folds across stay, and fddda then draws in 2 934 (main 3 168).
+- Costs: instructions:u of `display_plan` alone (body load subtracted), dev build, one core.
+  The pin's figure is its `plan` (release) on its own body, from the PF4501 and earlier tables.
+
+  | body | Prove | Defer main -> branch | Sample main -> branch | pin `plan` |
+  |---|---|---|---|---|
+  | de933, capture chord 0.0284 | 2.22G | 6.38G -> 1.99G | 6.38G -> 1.99G | 3.65G (157 340 tris) |
+  | fddda, capture chord 0.319 | 0.19G | 4.63G -> 5.51G | 4.63G -> 5.51G | 0.057G (another 8-face body) |
+  | 022ae 851, capture chord 0.673 | 19.9G | 1.27G -> 0.018G | 0.013G -> 0.013G | 0.007G |
+  | 022ae, display chord | 44.1G | 1.74G -> 0.012G | 0.011G -> 0.011G | |
+  | cd9a, display chord | 0.009G | 0.034G -> 0.034G | 0.034G -> 0.034G | 0.084G |
+
+  fddda costs more because face 29 now meets the chord where main stopped at the cap.
+- Test: scx-tess `defer_faces.rs` `joined_loft_wall_is_split_as_the_pin_splits_it`.
+- sampled: no new site. The cap's refinement (`Owed::ThinnedGrid`, curved::Capping) now
+  follows the pin's route; Prove keeps CDT insertion. retries: none. solidcore bugs: none.
+  pin-shape: none. slow-downs: fddda Sample 4.63G -> 5.51G (it now meets the chord).
+  forgone: the pin's closing flips (`flip_with_pos`, PF4569); the fddda crease lattice; in-place
+  splits on faces with a pole or shaped (row to come).
