@@ -123339,3 +123339,51 @@ retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape:
 - For SolidCraft (swap-time): show a warning per `PlanStats::over_chord` entry, "face N drawn
   past the chord: sag S (lattice thinned to K, refinement capped)", and `over_chord_owe()` as the
   plan's owed mark, as the pin's `over_tolerance` was shown.
+
+## PF4336 as built (12-15, area-prove-mesh-1): a merged net's boxes read their own stretches' moves
+
+SolidCraft's hell_with_a_chamfer display plan after Fillet5 took about 25 s under Prove
+(393,040 triangles); Chamfer5 paid it twice. Two blend faces (the Fillet5 round, 320k
+triangles, and a Chamfer4 face, 61k) held almost all of it.
+
+Cause: the proved grid reads a face's net with its near-equal cubic spans merged (`coarse`,
+PF3866), and charges every box the merged net's partials' distance from the face's net.
+That distance was one number for the whole net: the largest over all merged stretches. These
+nets have a few spans a ten-thousandth long at each end, where the marched section turns. The
+stretch merged across them moves the partials far more than any other (slope 0.377 against
+1e-3 or less elsewhere), and charged to every box it left the normal's tilt (1.09) past
+`MAX_TILT`. No box had a proved turn, every box was quartered to the depth limit and then held
+to the angle by the floor alone (chord·1e-3), which spaces the lattice very finely. Before
+PF3866 the merged grid failed there and the own net was read instead (about 1.5 s, 522k
+triangles), so the slow-down arrived with that row on 12-13.
+
+Fix: `scx_nurbs::Coarse` lists each merged stretch with its own bounds (`Coarse::moved`, a
+`Moved` per run, and per span where the knots were raised), and the largest of them is still
+`slope`/`across`. The grid keeps the merged net's stretches (`Merged`), and a box is charged
+only the moves of the stretches it meets (`Grid::apart_over`), plus the copies' and waived
+knot lines' moves as before; a box meeting no stretch has no twist charge. The sum along `u`
+then `v` bounds the box by the triangle inequality, as the whole-net sum did. Only the boxes
+on the turned end stretches still read the large move and the floor; the rest are proved.
+No pin route: the pin samples this mesh and has no proved grid (own design, Prove only).
+
+Tests: scx-nurbs `each_stretch_holds_its_own_move` (the stretches tile the domain, each holds
+its own sampled move, their largest is the whole's, a stretch far from the turn is charged
+under a tenth of it); scx-tess `a_merged_nets_boxes_read_the_moves_of_their_own_stretches`
+(a wall over a fitted arc with a turn among short end spans: every box off the turned stretch
+has a proved turn, at most 400 cells).
+
+Cost (display plan of the body, SolidCraft's spec: chord 0.1285, 20°, Prove; instructions:u,
+cpu_atom + cpu_core summed, release, decode included, about 0.17G; wall time on a loaded
+machine: 54 s before, 1.8 s after. The pin column is SolidCraft's timing: the pin's STEP
+reader refuses the exported body (pcurves on 17 of 48 faces), so no instruction count):
+
+| body | main Prove | branch Prove | Sample | pin |
+|---|---|---|---|---|
+| after Fillet5 | 1130G, 393,040 tris | 13.2G, 57,782 tris | 0.23G, 3,582 tris | 0.32 s (SolidCraft's whole mesh) |
+| before Fillet5 | 235G, 108,794 tris | 3.86G, 23,090 tris | 0.17G, 3,264 tris | not measured |
+
+- retries: none. slow-downs: none (a box reads up to two short lists of stretches).
+- sampled: none. pin-shape: none. solidcore bugs: none.
+- Left: the turned end stretches still mesh on the floor (the face after Fillet5 is 41k of the
+  58k triangles); merging away from the short end spans, or bounding them apart, would take
+  Prove toward 31k triangles and about 0.2 s.
