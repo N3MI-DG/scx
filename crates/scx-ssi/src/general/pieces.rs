@@ -141,6 +141,17 @@ pub(crate) struct CellStore {
     /// ([`plane::Cut`](super::plane)), by the same key, `None` where the cut is refused (row
     /// PF4238: a face's cut was made again for every pair it is in).
     pub(super) cuts: BTreeMap<(SideId, [u64; 4]), Option<Arc<super::plane::Cut>>>,
+    /// Each NURBS surface's extent moved onto its knot lines ([`onto_knots`]), by the
+    /// surface's place (`SideId::at`), the extent's bits and the accuracy's (row PF3625: a
+    /// face's asks repeat the same extent against each box of the other face, and the strip
+    /// bound over a dense net was worked out again for each). It depends on the surface, the
+    /// extent and the accuracy alone, so the bits are those made afresh.
+    pub(super) knotted: BTreeMap<(usize, [u64; 4], u64), Extent2d>,
+    /// Each surface moved into a pair's local frame ([`Local::surface`](super::local)), by
+    /// its [`SideId`] (its place and the frame's bits), `None` where the move is refused (row
+    /// PF3625: a dense net was copied and moved again for every ask of a pair). The move is
+    /// exact, so the bits are those made afresh.
+    pub(super) moved: BTreeMap<SideId, Option<Arc<Surface>>>,
 }
 
 impl CellStore {
@@ -1191,6 +1202,29 @@ fn parts(
         )
     };
     Some([(e0, s.box_over(e0)?), (e1, s.box_over(e1)?)])
+}
+
+/// [`onto_knots`], from `store` where an earlier ask made it for the same surface (by its
+/// place), extent and accuracy, and kept there otherwise (row PF3625); made afresh without a
+/// store.
+pub(super) fn kept_onto_knots(
+    store: Option<&mut CellStore>,
+    s: &Surface,
+    extent: &Extent2d,
+    acc: Accuracy,
+) -> Extent2d {
+    let (Some(store), Surface::Nurbs(_)) = (store, s) else {
+        return onto_knots(s, extent, acc);
+    };
+    let key = (
+        std::ptr::from_ref(s).addr(),
+        extent_bits(extent),
+        acc.length().mm().to_bits(),
+    );
+    *store
+        .knotted
+        .entry(key)
+        .or_insert_with(|| onto_knots(s, extent, acc))
 }
 
 /// `extent` with each end of a NURBS side moved in onto a knot line that lies inside it
