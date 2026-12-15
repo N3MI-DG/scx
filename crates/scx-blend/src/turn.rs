@@ -3179,8 +3179,7 @@ fn traced_rounds(
         if !(dx <= reach && dc <= reach) {
             continue;
         }
-        let Some(mut over) = Extent1d::new(tc.min(tx), tc.max(tx)).filter(|o| o.length() > 0.0)
-        else {
+        let Some(over) = Extent1d::new(tc.min(tx), tc.max(tx)).filter(|o| o.length() > 0.0) else {
             continue;
         };
         let mid = curve.point(over.mid());
