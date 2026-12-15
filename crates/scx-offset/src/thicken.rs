@@ -56,13 +56,14 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report, record_owed};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Fin, Given,
-    LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide, Fin,
+    Given, LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, BoundSite, Owed, Recorded};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
@@ -209,8 +210,181 @@ enum Moved {
 ///   [`OffsetUnsupported::TopologyChanges`] where the thickened faces cross, an edge of the
 ///   offset turns back, or a spline sheet is not proved clear of itself (it folds, it meets
 ///   itself, or it comes within a few hundredths of doing so);
+/// - [`OffsetError::NoRoom`] for a closed sheet thickened toward the space it encloses where
+///   the thicken is refused otherwise and the room test finds no room for the wall
+///   ([`crate::room`], the pin's `thicken_closed`, row `PF4474`);
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Defect`].
 pub fn thicken(
+    sheet_body: &Brep,
+    how: Thicken,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Thickened>, OffsetError> {
+    let made = thickened(sheet_body, how, join, cx);
+    // The pin tests a closed sheet's room before an inward thicken (`thicken_closed`'s
+    // `bare_room`, `NoRoom`); here the room is read only on the refusal path, so no thicken
+    // that builds pays for it. Argument refusals, a round join, a defect, and running out
+    // keep their own names.
+    match made {
+        Err(e)
+            if !matches!(
+                e,
+                OffsetError::Thickness { .. }
+                    | OffsetError::OtherDocument
+                    | OffsetError::NotSheet
+                    | OffsetError::SideOnPlane { .. }
+                    | OffsetError::Unsupported(OffsetUnsupported::Join { .. })
+            ) && !matches!(
+                e.kind(),
+                ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect
+            ) =>
+        {
+            match no_room(sheet_body, how, cx)? {
+                Some(no_room) => Err(no_room),
+                None => Err(e),
+            }
+        }
+        made => made,
+    }
+}
+
+/// [`OffsetError::NoRoom`] where `sheet_body` is a closed sheet that `how` grows toward the
+/// space it encloses and the room test ([`crate::room::wall_room`], on the solid the sheet
+/// encloses, every face a wall) shows no room for that part of the thickness; `None` where
+/// it shows room, or the sheet encloses no one region on one side of every face.
+fn no_room(
+    sheet_body: &Brep,
+    how: Thicken,
+    cx: &mut Cx<'_>,
+) -> Result<Option<OffsetError>, OffsetError> {
+    let mut budget = cx.budget();
+    let faces: Vec<FaceId> = sheet_body.faces().map(scx_brep::Face::id).collect();
+    // (a side the point does not name keeps the thicken's own refusal)
+    let how = match side_of(sheet_body, &faces, how, &mut budget, cx.stop) {
+        Ok(how) => how,
+        Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let [lo, hi] = how.span();
+    // A closed sheet: every edge between two face uses (a seam's both on its face).
+    if sheet_body.edges().any(|e| e.fins().count() != 2) {
+        return Ok(None);
+    }
+    // The solid the sheet encloses (the pin's `orient_closed_sheet_outward`): a solid region on
+    // every face's front where the volume its shell bounds is positive, else on every back.
+    let (on_fronts, solid) = match enclosed(sheet_body, FaceSide::Front, cx, &mut budget)? {
+        Some(Enclosed::Solid(solid)) => (true, solid),
+        Some(Enclosed::OtherSide) => match enclosed(sheet_body, FaceSide::Back, cx, &mut budget)? {
+            Some(Enclosed::Solid(solid)) => (false, solid),
+            _ => return Ok(None),
+        },
+        None => return Ok(None),
+    };
+    // The part grown into the enclosed side: along the natural normal where the fronts face it.
+    let wall = if on_fronts { hi } else { -lo };
+    if wall <= 0.0 {
+        return Ok(None);
+    }
+    // perf: the room search (closest-point solves from up to 2048 samples) runs only here,
+    // on a thicken already refused; measured in the PF4474 slice report.
+    Ok(
+        match crate::room::wall_room(&solid, &[], wall, &mut budget, cx.stop)? {
+            Some(crate::room::WallRoom::NotShown { needs, deepest, .. }) => {
+                Some(OffsetError::NoRoom {
+                    wall: Length::from_mm(wall),
+                    needs: Length::from_mm(needs),
+                    deepest: deepest.map(Length::from_mm),
+                })
+            }
+            _ => None,
+        },
+    )
+}
+
+/// A closed sheet read as the solid on one side of its faces ([`enclosed`]).
+enum Enclosed {
+    /// The solid, facing out.
+    Solid(Brep),
+    /// The material is on the faces' other side.
+    OtherSide,
+}
+
+/// `sheet` (closed) with a solid region on every face's `side`: the solid where the volume
+/// its shell bounds is positive, [`Enclosed::OtherSide`] where it is negative; `None` where
+/// the body cannot be written or the sign is not decided.
+fn enclosed(
+    sheet: &Brep,
+    side: FaceSide,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Enclosed>, OffsetError> {
+    let mut draft = sheet.edit();
+    let Ok(region) = draft.add_region(true) else {
+        return Ok(None);
+    };
+    let Ok(shell) = draft.add_shell(ShellRecord::new(region)) else {
+        return Ok(None);
+    };
+    let ids: Vec<FaceId> = sheet.faces().map(scx_brep::Face::id).collect();
+    for f in ids {
+        let Some(rec) = draft.face_mut(f) else {
+            return Ok(None);
+        };
+        match side {
+            FaceSide::Front => rec.sides[0] = shell,
+            FaceSide::Back => rec.sides[1] = shell,
+        }
+    }
+    let Ok((body, _)) = draft.finish_unoriented(cx.doc) else {
+        return Ok(None);
+    };
+    let mut scratch = scx_brep::op::Scratch::new();
+    match scx_mass::volume_sign(&body, shell, &mut scratch, budget, cx.stop) {
+        Ok(scx_mass::Sign::Positive) => Ok(Some(Enclosed::Solid(body))),
+        Ok(scx_mass::Sign::Negative) => Ok(Some(Enclosed::OtherSide)),
+        Ok(scx_mass::Sign::Zero) => Ok(None),
+        Err(e) => match e.kind() {
+            ErrorKind::Cancelled => Err(OffsetError::Stopped),
+            ErrorKind::Exhausted => Err(OffsetError::Exhausted),
+            _ => Ok(None),
+        },
+    }
+}
+
+/// `how` with a [`Thicken::Toward`] read as [`Thicken::Out`] or [`Thicken::In`]: the side of
+/// the nearest of `faces` that the point is on, along that face's natural normal.
+fn side_of(
+    body: &Brep,
+    faces: &[FaceId],
+    how: Thicken,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Thicken, OffsetError> {
+    let Thicken::Toward { point, thickness } = how else {
+        return Ok(how);
+    };
+    if !point.is_finite() {
+        return Err(OffsetError::SideOnPlane { distance: f64::NAN });
+    }
+    let near = scx_bodyq::closest_to_point(body, faces, &[], point, budget, stop)
+        .map_err(|_| OffsetError::Exhausted)?
+        .ok_or_else(defect)?;
+    let Entity::Face(f) = near.member else {
+        return Err(defect());
+    };
+    let surface = body.face(f).ok_or_else(defect)?.surface();
+    let up = normal_at(surface, near.point, budget, stop)?;
+    let distance = (point - near.point).dot(up);
+    if !distance.is_finite() || distance.abs() <= body.resolution().zone().mm() {
+        Err(OffsetError::SideOnPlane { distance })
+    } else if distance > 0.0 {
+        Ok(Thicken::Out(thickness))
+    } else {
+        Ok(Thicken::In(thickness))
+    }
+}
+
+fn thickened(
     sheet_body: &Brep,
     how: Thicken,
     join: Join,
@@ -1358,28 +1532,7 @@ impl Read {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Thicken, OffsetError> {
-        let Thicken::Toward { point, thickness } = how else {
-            return Ok(how);
-        };
-        if !point.is_finite() {
-            return Err(OffsetError::SideOnPlane { distance: f64::NAN });
-        }
-        let near = scx_bodyq::closest_to_point(body, &self.faces, &[], point, budget, stop)
-            .map_err(|_| OffsetError::Exhausted)?
-            .ok_or_else(defect)?;
-        let Entity::Face(f) = near.member else {
-            return Err(defect());
-        };
-        let surface = body.face(f).ok_or_else(defect)?.surface();
-        let up = normal_at(surface, near.point, budget, stop)?;
-        let distance = (point - near.point).dot(up);
-        if !distance.is_finite() || distance.abs() <= body.resolution().zone().mm() {
-            Err(OffsetError::SideOnPlane { distance })
-        } else if distance > 0.0 {
-            Ok(Thicken::Out(thickness))
-        } else {
-            Ok(Thicken::In(thickness))
-        }
+        side_of(body, &self.faces, how, budget, stop)
     }
 
     /// The sheet moved `h` along its up side: each face on its offset, each smooth or rim

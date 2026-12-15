@@ -478,6 +478,16 @@ pub enum InsertError {
         /// Why the roll is refused.
         why: RollWhy,
     },
+    /// An overflow the pin refuses by its class before building it, typed as the pin types it
+    /// ([`NoRoomWhy`](crate::NoRoomWhy), the pin's `choose_cliff_overflow`, row `PF4427`).
+    /// Where the rails' fit on their faces names a size the answer is
+    /// [`InsertError::TooLarge`] instead ([`blend`], the pin's `note_fit_on_its_faces` there).
+    NoRoom {
+        /// The overflowing chain's edge.
+        edge: EdgeId,
+        /// The pin's class.
+        why: crate::NoRoomWhy,
+    },
     /// A crease trim ([`crate::crease`], row `BL36c`) the checks took did not finish: a
     /// round's region was not made or a Boolean did not.
     Crease {
@@ -990,6 +1000,7 @@ impl InsertError {
             | Self::TooSmall { .. }
             | Self::IntoMaterial { .. }
             | Self::LeavesFace { .. }
+            | Self::NoRoom { .. }
             // a setback with no corner to set back is the caller's to fix
             | Self::ViaSetback {
                 why: SetbackWhy::AtEnd,
@@ -1090,6 +1101,7 @@ impl InsertError {
             Self::Plan(cause) => cause.name(),
             Self::Overflow(_) => "blend_overflow",
             Self::Unrolled { .. } => "blend_unrolled",
+            Self::NoRoom { .. } => "blend_no_room",
             Self::Crease { .. } => "blend_crease",
             Self::Kept { .. } => "blend_kept_feature",
             Self::KeptEdge { .. } => "blend_kept_edge",
@@ -1231,6 +1243,7 @@ impl fmt::Display for InsertError {
             Self::Unrolled { why, .. } => {
                 write!(f, "the overflow is not built: {why} (row BL16)")
             }
+            Self::NoRoom { why, .. } => write!(f, "{why}"),
             Self::Corner { kind, .. } => write!(
                 f,
                 "the corner at the vertex is {kind} (row {})",
@@ -4141,6 +4154,25 @@ fn blend_turned(
                 Err(stopped) => stopped,
             })
         }
+        // an overflow the pin refuses by its class (`choose_cliff_overflow`, rows PF4427,
+        // PF4488): refused naming the largest size whose rails stay on their faces where one
+        // reads, as the pin's `note_fit_on_its_faces` names it there, else by its class (only
+        // the overflowing edge's rails, as the pin sizes only its overflowing solvers)
+        Err(e @ InsertError::NoRoom { edge, .. }) => {
+            let only: Vec<BlendAsk> = asks
+                .iter()
+                .filter(|a| a.edges.contains(&edge))
+                .map(|a| BlendAsk {
+                    edges: vec![edge],
+                    ..a.clone()
+                })
+                .collect();
+            Err(match faces_fit(body, &only, cx, FitScope::All) {
+                Ok(Some(refused)) => refused,
+                Ok(None) => e,
+                Err(stopped) => stopped,
+            })
+        }
         // a round's rail into the material beyond a wall (the pin's `RoundIntoMaterial`,
         // PF1375): refused naming the largest size whose rails stay on their faces, as the
         // pin's `note_fit_on_its_faces` names it, else as it is
@@ -4393,6 +4425,32 @@ mod sampled {
     use scx_num::cert::{Licence, Unproved};
 
     use crate::{BlendAsk, InsertError};
+
+    /// The sampled arm of [`super::off_no_room`] (row PF4488): the pin's class of the Off
+    /// chain `chain`'s overflow where the pin's judgement of its rails, sampled
+    /// ([`crate::off_judge::judged`]), puts one off its face between the edge's ends; `None`
+    /// where it does not, or cannot tell. The fork marks the result decided.
+    #[allow(clippy::too_many_arguments)] // the plan's reads and the fork's arm
+    pub(super) fn off_no_room(
+        lic: &Licence<'_>,
+        body: &Brep,
+        plan: &crate::Plan,
+        asks: &[BlendAsk],
+        chain: usize,
+        tol: f64,
+        budget: &mut scx_num::budget::Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Unproved<Option<crate::NoRoomWhy>>, InsertError> {
+        // decided (Owed::OffChainOverflowJudged): the rails read at the pin's stations and
+        // told against their faces. Proof owed: the leave classification certified for an
+        // Off chain. Pin method: rails_fit_their_faces_judged_with_ops, side_edge_ends
+        let judged = crate::off_judge::judged(body, plan, asks, chain, tol, budget, cx.stop)?;
+        let class = match judged {
+            Some(false) => crate::overflow::no_room(body, plan, asks, chain, budget, cx.stop)?,
+            _ => None,
+        };
+        Ok(lic.unproved(class))
+    }
 
     /// The decision site `StallFit`'s sampled arm (row PF3955): `refused`, a sampled trace's
     /// stall or lost rail on ask `ask`'s `edge`, named too large by the pin's fit before the
@@ -9162,6 +9220,12 @@ fn once(
         }
         let rolls = rolls(body, plan, asks, budget, cx)?;
         if rolls.is_none() {
+            // a round off its face the roll does not take, refused by the pin's class before
+            // the crease trim where the pin judges a rail off its face between the edge's ends
+            // (the pin's `choose_cliff_overflow`, row PF4488)
+            if let Some(refused) = off_no_room(body, plan, asks, &overflow, budget, cx)? {
+                return Err(refused);
+            }
             // a closed concave round at a cylinder boss's foot whose rail leaves the other
             // face across sharp edges (pin #17016): the run's net whole round the edge,
             // written into the faces it crosses ([`crate::crease_ring`]); decided from the
@@ -9425,6 +9489,39 @@ fn rolls(
         Err(InsertError::Unrolled { why, .. }) if !why.refuses() => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// The pin's refusal by class of `overflow`, an [`Overflow::Off`] chain whose roll is not built
+/// (row PF4488): under `Proofs::Sample`, where the pin's judgement of its rails
+/// ([`crate::off_judge`], the decision site `OffChainOverflowJudged`) puts a rail off its
+/// face between the edge's ends and the pin's class of the overflow refuses it
+/// ([`crate::overflow::no_room`]), [`InsertError::NoRoom`]; otherwise `None`, and the crease
+/// trim goes on. Under Prove the judgement has no certified arm yet: `None`.
+///
+/// # Errors
+///
+/// A stop or a spent budget.
+fn off_no_room(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    overflow: &Overflow,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let Overflow::Off { chain, edge, .. } = *overflow else {
+        return Ok(None);
+    };
+    let tol = cx.doc.resolution().approx().mm();
+    let d = cx.fork_decision(
+        scx_num::cert::DecisionSite::OffChainOverflowJudged,
+        (),
+        |_, ()| Ok(None),
+        |cx, lic, ()| sampled::off_no_room(lic, body, plan, asks, chain, tol, budget, cx),
+    )?;
+    Ok(cx
+        .settle(d, None)
+        .map(|why| InsertError::NoRoom { edge, why }))
 }
 
 /// [`once`] past its corner refusals.

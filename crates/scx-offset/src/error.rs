@@ -746,6 +746,21 @@ pub enum OffsetError {
         /// Half that pair's gap: the largest wall that fits.
         largest: Length,
     },
+    /// The room test ([`crate::room`], the pin's `shell_wall_room`) shows no point inside the
+    /// solid farther than `needs` from every offset face: a closed sheet thickened toward the
+    /// space it encloses (the pin's `thicken_closed`, `NoRoom`, its `WallLeavesNoRoom`). Named
+    /// only where the thicken is refused otherwise (row `PF4474`). The search is sampled, so
+    /// this is no proof that the wall does not fit, and `deepest` is no bound.
+    NoRoom {
+        /// The wall asked.
+        wall: Length,
+        /// How far in a witness had to be shown to be: the wall and five zones.
+        needs: Length,
+        /// The farthest from the offset faces any point the search reached inside was, by
+        /// the closest-point solves (not certified, not a bound on the room); `None` where
+        /// it reached no point.
+        deepest: Option<Length>,
+    },
     /// A closed inward shell of two bosses whose cylinder sides cross along a reflex edge, where
     /// the wall parts their insets (radii less the wall, on the same axes) so that they miss
     /// each other or only touch: the edge has no offset, and the hollow would split under the
@@ -807,6 +822,7 @@ impl OffsetError {
             | Self::VoidsTouch { .. }
             | Self::BossInsetsPart { .. }
             | Self::WallsMeetAcross { .. }
+            | Self::NoRoom { .. }
             | Self::TubeFolds { .. }
             | Self::NoSolid => ErrorKind::Refused,
             Self::Defect(_) => ErrorKind::Defect,
@@ -869,6 +885,7 @@ impl OffsetError {
             Self::VoidsTouch { .. } => "offset_voids_touch",
             Self::BossInsetsPart { .. } => "offset_boss_insets_part",
             Self::WallsMeetAcross { .. } => "offset_walls_meet_across",
+            Self::NoRoom { .. } => "offset_no_room",
             Self::TangentEndOutside { .. } => "offset_tangent_end_outside",
         }
     }
@@ -987,6 +1004,15 @@ impl fmt::Display for OffsetError {
                 "the wall reaches half the width between two opposite faces of a boss; the largest wall that fits is {}",
                 largest.mm()
             ),
+            Self::NoRoom { wall, deepest, .. } => match deepest {
+                Some(d) => write!(
+                    f,
+                    "no room inside for a wall of {}: the deepest point found is {} from the faces",
+                    wall.mm(),
+                    d.mm()
+                ),
+                None => write!(f, "no room inside for a wall of {}", wall.mm()),
+            },
             Self::BossInsetsPart { below, .. } => write!(
                 f,
                 "the wall parts the insets of two bosses whose sides cross, so there is no offset where the sides meet; a wall must be thinner than {}",

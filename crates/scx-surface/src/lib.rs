@@ -216,9 +216,9 @@ pub use hull::{BezierPatch, Hull, Hulls};
 pub use intersect::{
     ClosedCrossing, Contact, CurveSurfaceHit, OnSurface, closed_crossing, curve_on_surface,
     curve_within_nurbs, intersect_curve, intersect_curve_apart, intersect_curve_ranged,
-    intersect_curve_ranged_sampled, intersect_curve_ranged_seeded, intersect_curve_ranged_under,
-    intersect_curve_seeded, intersect_line_sampled, reads_exactly, reads_exactly_along,
-    screw_outruns_lean,
+    intersect_curve_ranged_sampled, intersect_curve_ranged_seeded,
+    intersect_curve_ranged_seeded_under, intersect_curve_ranged_under, intersect_curve_seeded,
+    intersect_line_sampled, reads_exactly, reads_exactly_along, screw_outruns_lean,
 };
 pub use invert::{Closest, Foot, Inversion};
 pub use iso::IsoCurve;
@@ -237,12 +237,13 @@ pub use pcurve::{
 pub use plane::Plane;
 pub use procedural::{
     BlendSurface, Carry, Definition, DraftWall, Extrusion, FaceRegion, Fold, Generator, InVolume,
-    MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS, Motion, NetProof,
-    NetRevolution, NetScrew, Offset, OffsetProof, OffsetWritten, PathMotion, Place, Procedural,
-    ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, RailPiece, Revolution,
-    RevolvedError, RevolvedOffset, SCREW_RECOGNISED, Screw, ScrewedError, ScrewedOffset,
-    SectionFault, Sweep, WholeBox, as_screw, collapses_everywhere, net_revolution, net_screw,
-    offset_revolved, offset_screwed, revolution_axis, same_revolution,
+    MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS, MeridianError,
+    Motion, NetProof, NetRevolution, NetScrew, Offset, OffsetProof, OffsetWritten, PathMotion,
+    Place, Procedural, ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, Rail,
+    RailPiece, Revolution, RevolvedError, RevolvedOffset, SCREW_RECOGNISED, Screw, ScrewLine,
+    ScrewedError, ScrewedOffset, SectionFault, Separator, Sweep, WholeBox, as_screw,
+    collapses_everywhere, controls_in_meridian, meridian_rail, net_revolution, net_screw,
+    offset_revolved, offset_screwed, revolution_axis, same_revolution, screw_line,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as};

@@ -917,3 +917,55 @@ fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_own_cross
     let (at, uc, up) = feet(&p, x, 0.1);
     assert!(strip_sample(at, [uc, up], along, [&c, &p], tol, far).is_none());
 }
+
+/// Row PF4388 (`Owed::RimSidesSeeded`): an upright patch whose foot is the parabola
+/// `z = x^2 - 1/4` crosses the floor at `x = ±1/2`. Under Sample its curved side is met as the
+/// pin's `find_boundary_start_points_under` meets an iso boundary curve, by seeds and Newton,
+/// not by the certified search; the points, their sides and contacts are Prove's, each at the
+/// same place to the tolerance.
+#[test]
+fn a_curved_side_met_by_the_pins_seeds_crosses_where_the_certified_search_finds_it() {
+    let make = |f: &Frame| {
+        [
+            patch(f, [-1.0, 1.0], [0.0, 1.0], |i, j| {
+                let x2 = [0.75, -1.25, 0.75][i];
+                [line([-1.0, 1.0], i), 0.0, x2 + line([0.0, 2.0], j)]
+            }),
+            floor(f, [-4.0, 4.0], [-5.0, 5.0], 0.0),
+        ]
+    };
+    let under = |a: &Patch, b: &Patch, proofs| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        rims(
+            [&a.0, &b.0],
+            [&a.1, &b.1],
+            res(),
+            res().zone(),
+            proofs,
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    for f in frames() {
+        let [a, b] = make(&f);
+        for (pair, first) in [([&a, &b], 0), ([&b, &a], 1)] {
+            let proved = under(pair[0], pair[1], scx_num::cert::Proofs::Prove);
+            let seeded = under(pair[0], pair[1], scx_num::cert::Proofs::Sample);
+            for r in [&proved, &seeded] {
+                assert!(r.stretches.is_empty() && r.undecided.is_empty(), "{r:?}");
+                let mut x: Vec<f64> = r.points.iter().map(|p| p.point.x).collect();
+                x.sort_by(f64::total_cmp);
+                assert_eq!(r.points.len(), 2, "{r:?}");
+                for p in &r.points {
+                    assert_eq!((p.on, p.contact), ((first, Side::VLow), Contact::Crossing));
+                    let near_one = [-0.5, 0.5]
+                        .iter()
+                        .any(|&x| near(p.point, place(&f, [x, 0.0, 0.0]), TOL));
+                    assert!(near_one, "{p:?}");
+                }
+            }
+        }
+    }
+}

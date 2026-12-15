@@ -80,7 +80,11 @@ use super::dual::D1;
 use super::{Definition, Generator, Motion, Procedural, ProceduralError, Profile, Screw, Sweep};
 use crate::Surface;
 
+mod meridian;
+mod order;
 mod section;
+
+pub use meridian::{MeridianError, Rail, Separator, controls_in_meridian, meridian_rail};
 
 use section::LineSection;
 
@@ -437,7 +441,7 @@ pub fn offset_screwed(
     // The pin's route for a line (`offset_screw_support`: `approximate_profile`, row PF4397):
     // chords, certified in every mode. Any other generator (the pin has no affine source for
     // it) is fitted by scx's certified cubic fit.
-    let (curve, bound, deferred) = if let Some(line) = line_section(sweep, &source) {
+    let (curve, bound, deferred) = if let Some(line) = line_section(sweep, screw, d) {
         let (curve, bound) = line.fit(sweep.range(), within, budget, stop)?;
         (curve, bound, None)
     } else {
@@ -488,9 +492,22 @@ pub fn offset_screwed(
 /// The offset generator of a sweep whose generator is a line (the pin's affine screw source:
 /// a [`Generator::Line`], or a two-point degree-1 NURBS curve with no weights other than one)
 /// as the pin's section ([`LineSection`]); `None` for any other generator.
-fn line_section(sweep: &Sweep, g: &OffsetGenerator<'_>) -> Option<LineSection> {
-    let ((a, b), map) = match sweep.generator() {
-        Generator::Line { origin, direction } => ((origin, origin + direction), (0.0, 1.0)),
+fn line_section(sweep: &Sweep, screw: &Screw, d: f64) -> Option<LineSection> {
+    let (ends, map) = line_of(sweep)?;
+    LineSection::new(
+        ends,
+        map,
+        (screw.origin(), screw.axis().as_vec(), screw.pitch()),
+        d,
+    )
+}
+
+/// A sweep's generator as a line: its two points and the parameters they stand at (a
+/// [`Generator::Line`] on `[0, 1]`, or a two-point degree-1 NURBS curve with unit weights on
+/// its knot span); `None` for any other generator.
+fn line_of(sweep: &Sweep) -> Option<((Point3, Point3), (f64, f64))> {
+    match sweep.generator() {
+        Generator::Line { origin, direction } => Some(((origin, origin + direction), (0.0, 1.0))),
         Generator::Nurbs(n) => {
             let unit = n.weights().is_none_or(|w| w.iter().all(|&w| w == 1.0));
             let (&[p, q], &[k0, k1, k2, k3]) = (n.points(), n.knots()) else {
@@ -499,11 +516,44 @@ fn line_section(sweep: &Sweep, g: &OffsetGenerator<'_>) -> Option<LineSection> {
             if n.degree() != 1 || !unit || k0 != k1 || k2 != k3 {
                 return None;
             }
-            ((Point3::from_array(p), Point3::from_array(q)), (k1, k2))
+            Some(((Point3::from_array(p), Point3::from_array(q)), (k1, k2)))
         }
-        _ => return None,
+        _ => None,
+    }
+}
+
+/// A screw sweep of a line (the pin's affine screw source, `affine_screw_source`): the line's
+/// two points, the parameters they stand at, and the screw.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScrewLine {
+    /// The line's points at its two parameters.
+    pub points: [Point3; 2],
+    /// The generator's parameters at those points.
+    pub parameters: (f64, f64),
+    /// The screw.
+    pub screw: Screw,
+}
+
+/// `surface` as a screw sweep of a line ([`as_screw`], then its generator read as a line);
+/// `None` otherwise.
+#[must_use]
+pub fn screw_line(surface: &Surface) -> Option<ScrewLine> {
+    let (base, _) = as_screw(surface)?;
+    let Surface::Procedural(p) = &base else {
+        return None;
     };
-    LineSection::new((a, b), map, (g.origin, g.axis, g.lambda), g.d)
+    let Definition::Sweep(sweep) = p.definition() else {
+        return None;
+    };
+    let Motion::Screw(screw) = sweep.motion() else {
+        return None;
+    };
+    let ((a, b), parameters) = line_of(sweep)?;
+    Some(ScrewLine {
+        points: [a, b],
+        parameters,
+        screw: screw.clone(),
+    })
 }
 
 /// The offset generator `C = G + d V / |V|` of a screw sweep (module docs), as the fit's source.

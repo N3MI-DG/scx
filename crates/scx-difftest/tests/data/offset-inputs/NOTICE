@@ -50,3 +50,15 @@ record's `nurbs` in place of its `blend` surface), as a STEP or other NURBS-form
 it. The pin opens these records as they are (`Body::from_record`) and shells them closed by 2
 inward: `spline_prism_r4` to 1653.0034458989760, `spline_prism_r4_top` refused
 (`Collapses`, the r1 rounds as NURBS radius 1 under 2).
+
+PF4481 body (thread-sep-1), made by the pinned solidcore at 22ba5d37ce:
+- `thread_split_flank.json.gz`: the round shaft of radius 10 and height 5 standing on the
+  origin (`Brep::extrude` of a whole circle, `from_round_shaft_record`), less SolidCraft's
+  external thread cutter (`screw_sweep_with_options`, flanks cut in half-turn pieces): the
+  section through (0, 8.6468353065868144, -2.5 -/+ 0.3125) and (0, 10.125, -2.5 -/+ (0.3125 +
+  (10.125 - 8.6468353065868144) tan 30 degrees)) screwed about z through (0, 0, -2.5), pitch 2.5,
+  4 turns. Its 21 faces: the bottom plane (face 0), the top, the shaft's lands and ten flank
+  pieces, each a screw sweep of one line over half a turn. The pin offsets every face but the
+  bottom by -0.05 to 1308.052598721947 and by 0.05 to 1382.307679860966 (its separators,
+  `extend_thread_separator`, on every edge between two flank pieces); the same body with
+  whole flanks gives the same volumes.

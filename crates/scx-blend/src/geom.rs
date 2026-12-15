@@ -5065,10 +5065,15 @@ impl Ctx<'_> {
         // where the search finds none, an end edge whose curve passes through its rail's end
         // (row `PF2040`, `Crossed::through`) meets the round there: the rail's face is left
         // whole (row `BL14j` below). Only the first edge can meet rail 0's end and the last
-        // rail 1's; an edge through both is no chain, and is left as it was
+        // rail 1's; an edge through both is no chain, and is left as it was. So too where the
+        // search finds one farther along (row `PF4403`, the pin's rail end on its side edge,
+        // `calc_rail_int_edgeuse`): an edge almost tangent to the round crosses it a way off
+        // the rail's end (SolidCraft's 2362cb7b62b7: 4.2e-5 along the cone's circle from a
+        // rail end 9e-7 off it), and the end face's piece between is a sliver
         let n = along.len();
+        let at_tip = |p: Point3| q.iter().any(|t| (p - *t).length() <= reach);
         for (j, (b, a)) in best.iter_mut().zip(&along).enumerate() {
-            if b.is_some() {
+            if b.is_some_and(|(_, p)| at_tip(p)) {
                 continue;
             }
             let mut on = Vec::with_capacity(2);

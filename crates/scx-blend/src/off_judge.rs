@@ -1,0 +1,373 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's judgement of whether a round whose rail is off its face at the edge's middle
+//! ([`Overflow::Off`](crate::Overflow::Off)) overflows that face between the edge's ends
+//! (row `PF4488`; the pin's `rails_fit_their_faces_judged_with_ops`, `fillet_solver::p5::
+//! rails_fit`, for an open rail): its rails, classified against the faces they lie on, are
+//! off a face between the ends only where a run of the rail off the face neither starts nor
+//! ends at an end of the rail, or runs off at an end across an edge of the face other than
+//! the face's side edge there (`leaves_past_an_end`, `side_edge_ends`). A run off the face
+//! at an end, crossing the side edge at that end, lies past the end: the corner there trims
+//! it, and the round is not refused (the pin builds a square pyramid's apex chamfer so,
+//! whose rails run off their triangles past the apex).
+//!
+//! **Sampled.** The rails are read at [`STATIONS`] even stations of the edge, each the
+//! ball's section as Newton leaves it ([`crate::trace::sections_along`], the pin's own
+//! sections of the rail before its classification), and each foot told against its face
+//! ([`crate::tight::on_face`]); where a rail goes off its face, the crossing is found by
+//! halving between the stations, and the edge of the face it crosses is the one nearest the
+//! crossing. A rail off its face at every station overflows it (the pin's `!on_face`), but on a
+//! concave chain, whose face the pin may fill up to the walls past its rims
+//! (`concave_blend_rims_of_face`, row PF4500). A closed edge, fewer than half the stations
+//! solved, a rail on two faces, or a crossing near no edge leaves the judgement undecided
+//! (`None`): the caller keeps its own answer. The pin's closed rails, continued cliffs, pinched
+//! ends and runs past both ends are not read here (ledger: partial).
+
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_num::budget::{Budget, Stop};
+use scx_num::units::Length;
+use scx_num::vector3d::Point3;
+
+use crate::TraceError;
+use crate::trace::{At, SectionNear};
+use crate::{BlendAsk, InsertError, Plan};
+
+/// The stations each rail is read at, the edge's ends among them.
+pub(crate) const STATIONS: usize = 33;
+
+/// How many tolerances from an edge (or a vertex) a crossing is read as on it.
+const NEAR: f64 = 1.0e3;
+
+/// The points of an edge read for its distance from a crossing.
+const EDGE_SAMPLES: usize = 64;
+
+/// The halvings that find where a rail leaves its face between two stations.
+const HALVINGS: usize = 12;
+
+/// Whether the rails of every edge of chain `chain` stay on their faces between the edge's
+/// ends as the pin judges it (module docs): `Some(true)` where they do, `Some(false)` where
+/// one runs off its face between the ends, `None` undecided.
+///
+/// # Errors
+///
+/// A stop or a spent budget.
+pub(crate) fn judged(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    chain: usize,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, InsertError> {
+    let Some(planned) = plan.chains().get(chain) else {
+        return Ok(None);
+    };
+    let Some(ask) = asks.get(planned.ask()) else {
+        return Ok(None);
+    };
+    let edges: Vec<EdgeId> = planned
+        .chain()
+        .links()
+        .iter()
+        .map(crate::chain::Link::edge)
+        .collect();
+    let concave = planned.bend() == crate::Bend::Concave;
+    let mut fit = true;
+    for &e in &edges {
+        match edge_judged(body, &edges, e, ask, concave, tol, budget, stop)? {
+            Some(true) => {}
+            Some(false) => fit = false,
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(fit))
+}
+
+/// [`judged`] for the one edge `e` of the chain of `edges`.
+#[allow(clippy::too_many_arguments)]
+fn edge_judged(
+    body: &Brep,
+    edges: &[EdgeId],
+    e: EdgeId,
+    ask: &BlendAsk,
+    concave: bool,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, InsertError> {
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return Ok(None);
+    };
+    let ends = edge.ends();
+    // a closed edge (one vertex) has no end to trim a run past
+    if ends[0] == ends[1] {
+        return Ok(None);
+    }
+    let (ta, tb) = (interval.min(), interval.max());
+    #[allow(clippy::cast_precision_loss)] // a few dozen stations
+    let stations: Vec<f64> = (0..STATIONS)
+        .map(|i| ta + (tb - ta) * i as f64 / (STATIONS - 1) as f64)
+        .collect();
+    let read = Reader {
+        body,
+        edges,
+        e,
+        ask,
+        tol,
+    };
+    // the stations a section is solved at (the pin's rail is the untrimmed blend's, whole
+    // along the edge; a station Newton does not solve is read past), at least half of them
+    let solved = read.sections(&stations, budget, stop)?;
+    let (at, sections): (Vec<f64>, Vec<SectionNear>) = stations
+        .iter()
+        .zip(solved)
+        .filter_map(|(&t, s)| s.map(|s| (t, s)))
+        .unzip();
+    if 2 * sections.len() < STATIONS {
+        return Ok(None);
+    }
+    let mut fit = true;
+    for rail in 0..2 {
+        let mut on = Vec::with_capacity(at.len());
+        let mut face = None;
+        for s in &sections {
+            let (Some(&f), Some(&foot)) = (s.faces.get(rail), s.near.feet.get(rail)) else {
+                return Ok(None);
+            };
+            if face.is_some_and(|g| g != f) {
+                return Ok(None);
+            }
+            face = Some(f);
+            match crate::tight::on_face(body, f, foot, tol, false) {
+                Some(x) => on.push(x),
+                None => return Ok(None),
+            }
+        }
+        let Some(face) = face else {
+            return Ok(None);
+        };
+        // a rail nowhere on its face overflows it (the pin's `!on_face`), but on a concave
+        // chain, whose face the pin may fill up to the walls past its rims
+        // (`concave_blend_rims_of_face`), not read here
+        if on.iter().all(|x| !x) {
+            if concave {
+                return Ok(None);
+            }
+            fit = false;
+            continue;
+        }
+        // each run off the face, by its first and last station
+        for (first, last) in off_runs(&on) {
+            let (from_start, to_end) = (first == 0, last + 1 == on.len());
+            if !from_start && !to_end {
+                // off the face between the ends
+                fit = false;
+                continue;
+            }
+            // off at an end: where the rail leaves, between the run's station nearest the
+            // middle and the station on the face beside it
+            let station = |i: Option<usize>| i.and_then(|i| at.get(i).copied());
+            let (off_t, on_t, end) = if from_start {
+                (station(Some(last)), station(last.checked_add(1)), ends[0])
+            } else {
+                (station(Some(first)), station(first.checked_sub(1)), ends[1])
+            };
+            let (Some(off_t), Some(on_t)) = (off_t, on_t) else {
+                return Ok(None);
+            };
+            let Some(crossing) = read.crossing(face, rail, [on_t, off_t], budget, stop)? else {
+                return Ok(None);
+            };
+            match crossed_side(body, e, face, end, crossing, tol) {
+                Some(true) => {}
+                Some(false) => fit = false,
+                None => return Ok(None),
+            }
+        }
+    }
+    Ok(Some(fit))
+}
+
+/// The runs of `false` in `on`, each by its first and last index.
+fn off_runs(on: &[bool]) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    for (i, &x) in on.iter().enumerate() {
+        match (x, start) {
+            (false, None) => start = Some(i),
+            (true, Some(s)) => {
+                runs.push((s, i.saturating_sub(1)));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        runs.push((s, on.len().saturating_sub(1)));
+    }
+    runs
+}
+
+/// The ball's sections of one edge, read through the trace.
+struct Reader<'a> {
+    body: &'a Brep,
+    edges: &'a [EdgeId],
+    e: EdgeId,
+    ask: &'a BlendAsk,
+    tol: f64,
+}
+
+impl Reader<'_> {
+    /// The section at each of `at`, `None` at a station not solved (every one where the
+    /// trace refuses the edge).
+    fn sections(
+        &self,
+        at: &[f64],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Option<SectionNear>>, InsertError> {
+        let asked: Vec<Option<f64>> = at.iter().copied().map(Some).collect();
+        let mut got = Vec::with_capacity(at.len());
+        let read = crate::trace::sections_along(
+            self.body,
+            self.edges,
+            self.e,
+            &self.ask.size,
+            self.ask.section,
+            Length::from_mm(self.tol),
+            &asked,
+            budget,
+            stop,
+            &crate::closed::Rims::new(self.body),
+            |c| {
+                got.push(match c {
+                    At::Contact(c) => Some(c),
+                    At::None | At::Unsolved => None,
+                });
+                true
+            },
+        );
+        match read {
+            Ok(None) => {}
+            Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(TraceError::Stopped) => return Err(InsertError::Stopped),
+            Ok(Some(_)) | Err(_) => return Ok(vec![None; at.len()]),
+        }
+        got.resize(at.len(), None);
+        Ok(got)
+    }
+
+    /// Where rail `rail` leaves `face` between the edge parameters `[on, off]` (its foot on
+    /// the face at `on`, off it at `off`), by halving; `None` where a section is not solved.
+    fn crossing(
+        &self,
+        face: FaceId,
+        rail: usize,
+        [mut on, mut off]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Point3>, InsertError> {
+        let mut last = None;
+        for _ in 0..HALVINGS {
+            let mid = 0.5 * (on + off);
+            let Some(foot) = self
+                .sections(&[mid], budget, stop)?
+                .pop()
+                .flatten()
+                .and_then(|s| s.near.feet.get(rail).copied())
+            else {
+                return Ok(None);
+            };
+            let Some(inside) = crate::tight::on_face(self.body, face, foot, self.tol, false) else {
+                return Ok(None);
+            };
+            if inside {
+                on = mid;
+            } else {
+                off = mid;
+            }
+            last = Some(foot);
+        }
+        Ok(last)
+    }
+}
+
+/// Whether the edge of `face` nearest `crossing` is a side edge of `e` at its end vertex
+/// `end` (an edge of the face other than `e` through `end`), or the crossing is at a vertex
+/// of one (the pin's `side_edge_ends`); `None` where no edge of the face is near.
+fn crossed_side(
+    body: &Brep,
+    e: EdgeId,
+    face: FaceId,
+    end: VertexId,
+    crossing: Point3,
+    tol: f64,
+) -> Option<bool> {
+    let f = body.face(face)?;
+    let mut nearest: Option<(f64, EdgeId)> = None;
+    let mut sides = Vec::new();
+    for u in f.uses() {
+        let g = u.edge();
+        if g.id() == e {
+            continue;
+        }
+        if g.ends().contains(&end) {
+            sides.push(g.id());
+        }
+        let EdgeShape::Curve { curve, interval } = g.shape() else {
+            continue;
+        };
+        // sampled: the nearest of the chords between the edge's points at even parameters
+        #[allow(clippy::cast_precision_loss)] // a few dozen samples
+        let pts: Vec<Point3> = (0..=EDGE_SAMPLES)
+            .map(|i| {
+                curve.point(
+                    interval.min()
+                        + (interval.max() - interval.min()) * i as f64 / EDGE_SAMPLES as f64,
+                )
+            })
+            .collect();
+        let d = pts
+            .iter()
+            .zip(pts.iter().skip(1))
+            .map(|(&a, &b)| chord_distance(a, b, crossing))
+            .fold(f64::INFINITY, f64::min);
+        if nearest.is_none_or(|(n, _)| d < n) {
+            nearest = Some((d, g.id()));
+        }
+    }
+    let (d, g) = nearest?;
+    // the halving and the edge's samples leave the crossing near the edge it crosses
+    if d > NEAR * tol {
+        return None;
+    }
+    if sides.contains(&g) {
+        return Some(true);
+    }
+    // through a vertex of a side edge
+    let near_vertex = |v: VertexId| {
+        body.vertex(v)
+            .is_some_and(|x| x.point().distance(crossing) <= NEAR * tol)
+    };
+    Some(
+        sides.iter().any(|&s| {
+            body.edge(s)
+                .is_some_and(|x| x.ends().iter().any(|&v| v != end && near_vertex(v)))
+        }) || near_vertex(end),
+    )
+}
+
+/// The distance of `p` from the segment `a b`.
+fn chord_distance(a: Point3, b: Point3, p: Point3) -> f64 {
+    let ab = b - a;
+    let len2 = ab.dot(ab);
+    let s = if len2 > 0.0 {
+        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a + ab * s).distance(p)
+}
