@@ -121560,3 +121560,73 @@ main's line for line.
 - retries: none. slow-downs: none. sampled: no new site (`sample_curve` is the
   SampledEdgeChord bound site's, as `sample_edge_curve`). solidcore bugs: none. pin-shape:
   none.
+## PF3625 as built (12-06, fuselage-check-1): the general intersector keeps each side's window and moved copy
+
+**Case.** SolidCraft's aircraft fuselage before `BayUpper` (#210), checked alone at `Scope::Full`
+with the save's settings (`check_record::full_check_of_record`; the record is the app's and is
+not kept here). It has 32 faces: four dense NURBS skins (nets of 3309 x 28, 3889 x 27,
+1847 x 27 and 1198 x 19 points) and planes. It has 109 face pairs. On 12-13 the check did not
+finish in 30 minutes. On main 1507db5998 it finishes: 190 s in release on one core, 250-950 s
+in the test profile depending on load. The difference comes from the rows merged since then
+(PF4238 keeps the boundary plane test's cut per face, which was the 12-13 profile's
+`plane::cut`). Findings: none. Undecided: two `FacesCross` (21/25, 25/74) and three
+`SsiRefused` (25/84 Stalled, 27/62 Unresolved, 62/94 Stalled). The charged work is 101,543,573.
+
+**Where the time goes.** It is the face pairs (`cross::run_pairs`), about 90%. Almost all of
+that is in pairs with the 3309-point skin (f25). One pair, f25/f74 (two skins), asks the
+general intersector about 12,106 box pairs. f51/f62 asks 15,879, and f25/f77 and f25/f86
+about 7,900 each. A face's boxes are cut by the bands' boxes (`corner::less_along`), and the
+two faces' boxes are asked as a product. So one face's box comes back against every box of
+the other face: 101,506 side asks over the whole check, of only 4,551 distinct side boxes.
+Every ask paid two things again:
+
+- `pieces::onto_knots` moves each side's window onto its knot lines. Where a window end lies
+  within the accuracy of a knot, it bounds `|S_u|` (or `|S_v|`) over the strip with
+  `jet1_over`, and on the dense skin that strip runs across thousands of spans. Total: 53 s of
+  a 470 s instrumented run.
+- `Local::surface` copies and moves each surface into the pair's local frame. That is about
+  93,000 control points for f25. Total: 35 s. There were only 64 distinct pairs of surface and
+  frame over 33,484 calls.
+
+**Fix** (`scx-ssi` `general`). Both results depend only on their inputs, so they are now kept
+in the intersector's `CellStore`, next to the cells and cuts (PF3428, PF4238):
+
+- `CellStore::knotted` keys the window on its knots by the surface's place, the extent's bits
+  and the accuracy's bits (`pieces::kept_onto_knots`). Only NURBS sides are kept; others return
+  the extent as before.
+- `CellStore::moved` keys the moved copy by `SideId`, the surface's place and the frame's bits.
+  A refused move is kept as `None`.
+
+Without a store (`intersect`, `intersect_marched`) nothing changes. The bits are the same: the
+move is exact, and the window is a pure function of the surface, the extent and the
+accuracy. Nothing is sampled, retried or loosened.
+
+**Cost** (instructions:u, release, one pinned P-core of the main box, cpu_core + cpu_atom
+summed, whole test less a load-only run of 13.0G):
+
+| record | main 1507db5998 | branch | change |
+|---|---|---|---|
+| fuselage before #210 (Full) | 2146.4G | 1800.7G | -16.1% |
+
+Findings, undecided list and charged work are identical, main vs branch (and the same as a
+test-profile run on main). The pin has no face-pair cross check (ruling 12-09, PF2570), and it
+cannot read SCXB records, so there is no pin number for this record (as for PF3162).
+
+**Left.** The per-ask work that is still repeated is the ask itself: the survey, the field
+path and the march over each box pair. The band proof's lifts are another part
+(`band::laid_along`, `gaps::lift`, `pcurve_edge_gap`, about a fifth). See the hand-back for
+rows.
+
+**Tests** (`scx-ssi`):
+- `general::tests::kept_moves_and_windows_give_the_same_answer`: each marched pair, moved far
+  off so that a frame is used, is asked three times in each order on one store. Every answer is
+  the bits of `intersect`. The store keeps one moved copy per surface and one window per NURBS
+  side.
+- `general::tests::field::a_kept_window_on_its_knots_is_the_one_made_afresh`: the PF2311
+  windows on the PF1241 wall, each asked three times on one store, equal `onto_knots`. Some of
+  them move. There is one entry per window and accuracy.
+
+Removed: none.
+
+retries: none. slow-downs: none (memory: one moved copy per face and frame, and one extent per
+face window, while a body is checked). sampled: none. pin-shape: none. solidcore bugs: none.
