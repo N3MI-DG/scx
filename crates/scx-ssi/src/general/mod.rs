@@ -779,7 +779,11 @@ fn moved(
                 if matches!(e, SsiError::Unresolved { .. })
                     && let Some(t) = searched([a, b], [ae, be], acc, res, within, budget, stop)?
                 {
-                    return Ok((t, Some(Owed::InteriorStart)));
+                    // The lesser kind where the march also owes (a sampled node, PF3963).
+                    let owed = t
+                        .owed
+                        .map_or(Owed::InteriorStart, |o| o.min(Owed::InteriorStart));
+                    return Ok((t, Some(owed)));
                 }
                 Err(e)
             }
@@ -1231,6 +1235,24 @@ fn settled(
     // A valley refuses the whole intersection: its least point, a contact of order above 2
     // (singular) before one of order 2 (a curve to trace).
     let valleys = survey.valleys(budget, stop)?;
+    // The Sample arm (row PF3963): a valley of order 2 whose form at its point is indefinite
+    // is a crossing node, where the pin's traces pass through and are split
+    // (`split_curves_at_singular_points`), and the march traces its four arms
+    // (`Owed::SampledNode`). Prove keeps the refusal.
+    let mut sampled_nodes: Vec<Critical> = Vec::new();
+    let add_node = |c: &Critical, into: &mut Vec<Critical>| -> bool {
+        let Some(n) = c.sampled_node().filter(|_| search) else {
+            return false;
+        };
+        if !into.iter().any(|o| (o.point - n.point).length() <= tol) {
+            into.push(n);
+        }
+        true
+    };
+    let valleys: Vec<&Critical> = valleys
+        .iter()
+        .filter(|c| !add_node(c, &mut sampled_nodes))
+        .collect();
     let flat = valleys
         .iter()
         .filter(|c| c.kind == CriticalKind::Valley { flat: true })
@@ -1351,7 +1373,9 @@ fn settled(
                             singular = Some((c.point, kind));
                         }
                     }
-                    CriticalKind::Valley { flat: false } => least(&mut untraced, c.point),
+                    CriticalKind::Valley { flat: false } if !add_node(c, &mut sampled_nodes) => {
+                        least(&mut untraced, c.point);
+                    }
                     _ => {}
                 }
                 c.ray.iter().for_each(&mut add);
@@ -1359,7 +1383,8 @@ fn settled(
         }
         plan.seeds.iter().for_each(&mut add);
     }
-    let searched = !aside.is_empty();
+    nodes.extend(sampled_nodes.iter());
+    let searched = !aside.is_empty() || !sampled_nodes.is_empty();
     if let Some((at, kind)) = singular {
         return Err(SsiError::Singular { at, kind });
     }
@@ -1498,7 +1523,10 @@ fn settled(
             nodes: m.nodes,
             touches,
             coincident: Vec::new(),
-            owed: sampled_seeds(m.owed, rule, search, found),
+            owed: sampled_seeds(m.owed, rule, search, found)
+                .into_iter()
+                .chain((!sampled_nodes.is_empty()).then_some(Owed::SampledNode))
+                .min(),
             strips: Vec::new(),
         },
         searched,
