@@ -120,7 +120,7 @@ pub use property::{Extreme, Measure, Property, PropertyError, Zero};
 pub use sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
 pub use shape_check::{
     BOUNDED_SCALE_PARTS, COSINE_TOL, EndSupport, INNER_POLE_ZONE, ShapeCheck, ShapeTest,
-    ShapeVerdict, unsmooth_corners, zero_speed_stretch,
+    ShapeVerdict, bounded_radius_tol, unsmooth_corners, zero_speed_stretch,
 };
 pub use sharp_ends::{
     BendPiece, SHARP_END_CUTS, bend_pieces, sharp_end_cut, split_sharp_ends, turn_near_end_cut,

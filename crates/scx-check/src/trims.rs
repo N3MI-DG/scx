@@ -10,8 +10,9 @@
 //! - test 13: the radius of curvature of the trim mapped by the Cholesky factor of the
 //!   surface's first fundamental form at the trim's middle (or at the centre of the
 //!   surface's domain where the middle is a singular point; the fork's WR-560
-//!   `sm_TrimMetric`), against the mapped box's tolerance; on the trim itself against
-//!   `tol` where the surface has no metric at either point.
+//!   `sm_TrimMetric`), against the mapped box's diagonal over at most one parameter unit,
+//!   over 10^4 (the pin's `bounded_radius_tol`, row PF4510: a radius is a length); on the trim
+//!   itself against its own box so read where the surface has no metric at either point.
 //!
 //! A reading below its tolerance is passed over only where [`certify_image`] proves the
 //! trim's image on the surface clears it over the whole trim: its speed against the mapped
@@ -41,7 +42,7 @@
 //! below its tolerance, at most once per test.
 
 use scx_brep::{Brep, Edge, EdgeId, Use, UseGeom};
-use scx_curve::{Curve2, zero_speed_stretch};
+use scx_curve::{Curve2, bounded_radius_tol, zero_speed_stretch};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
@@ -354,12 +355,18 @@ fn faults(
     }
     let tol = scale_tol(size, len);
     let l = metric(trim, surface, 0.5 * (lo + hi));
-    // The mapped box's tolerance; `None` for a mapped trim that cannot be sized.
-    let mapped_tol = l
+    // The mapped box's diagonal; `None` for a mapped trim that cannot be sized.
+    let mapped_size = l
         .and_then(|l| box_diagonal(trim.points().iter().map(|&p| map(l, p))))
-        .filter(|&d| d > 0.0)
-        .map(|d| scale_tol(d, len));
-    let radius_tol = if l.is_some() { mapped_tol } else { Some(tol) };
+        .filter(|&d| d > 0.0);
+    let mapped_tol = mapped_size.map(|d| scale_tol(d, len));
+    // Row PF4510: a radius is a length, so test 14's tolerance is the box over at most one
+    // parameter unit (the pin's `bounded_radius_tol`; on the surface, the mapped box's), not
+    // the speed's box over the parameter length.
+    let radius_tol = match l {
+        Some(_) => mapped_size.map(|d| bounded_radius_tol(d, len)),
+        None => Some(bounded_radius_tol(size, len)),
+    };
     let ts = readings(trim);
     budget
         .charge(ts.len() as u64)

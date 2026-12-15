@@ -125,6 +125,23 @@ struct Io<'a> {
     budget: &'a mut Budget,
     /// The stop.
     stop: &'a Stop,
+    /// What test 14 reads its radius against.
+    radius: RadiusRule,
+}
+
+/// What test 14 reads a radius of curvature against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RadiusRule {
+    /// The check's tolerance, [`bounded_radius_tol`] (the pin's `assert_valid`, row PF4510).
+    Check,
+    /// The speed's tolerance, the control box over the parameter length (the pin's
+    /// `bounded_scale`): the threshold of the pin's `split_sharp_ends` (`small_radius` and
+    /// `cut_sharp_end`), row PF4556, with no degenerate gate (the pin's `small_radius` has
+    /// none; `cut_sharp_end` stops at the zone). A piece cut off at a sharp end keeps its radius while
+    /// this tends to a ten-thousandth of the speed there, so only a turn sharp against the
+    /// whole curve's speed is cut off; against [`bounded_radius_tol`] a short enough piece
+    /// round any tip would pass.
+    Splitter,
 }
 
 /// The parts of a curve's average speed below which tests 12 and 14 read it slow or tight: the
@@ -137,7 +154,7 @@ pub const BOUNDED_SCALE_PARTS: f64 = 10_000.0;
 /// [`BOUNDED_SCALE_PARTS`] (the pin's `bounded_radius_tol`, row PF4510). A radius is a length,
 /// so a parameter length below 1 does not raise it as it raises test 12's speed tolerance.
 #[must_use]
-pub(crate) fn bounded_radius_tol(size: f64, len: f64) -> f64 {
+pub fn bounded_radius_tol(size: f64, len: f64) -> f64 {
     (size / len.max(1.0)) / BOUNDED_SCALE_PARTS
 }
 
@@ -316,6 +333,7 @@ impl ShapeCheck {
                 pass,
                 budget,
                 stop,
+                radius: RadiusRule::Check,
             },
         )
     }
@@ -337,6 +355,7 @@ impl ShapeCheck {
                 pass: &mut |_, _| false,
                 budget,
                 stop,
+                radius: RadiusRule::Check,
             },
         );
         scanned.map(|r| r.map(|_| all))
@@ -364,15 +383,52 @@ impl ShapeCheck {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Scanned {
+        self.scan_rule(all, pass, budget, stop, RadiusRule::Check)
+    }
+
+    /// [`scan`](Self::scan) with test 14 read against `radius`.
+    fn scan_rule(
+        &self,
+        all: Option<&mut Vec<(ShapeTest, f64)>>,
+        pass: &mut dyn FnMut(ShapeTest, f64) -> bool,
+        budget: &mut Budget,
+        stop: &Stop,
+        radius: RadiusRule,
+    ) -> Scanned {
         self.scan_with(
             &mut Io {
                 all,
                 pass,
                 budget,
                 stop,
+                radius,
             },
             None,
         )
+    }
+
+    /// [`run`](Self::run) with test 14 read against `radius` (certified).
+    pub(crate) fn run_rule(
+        &self,
+        radius: RadiusRule,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<ShapeVerdict, PropertyError> {
+        Ok(self
+            .scan_rule(None, &mut |_, _| false, budget, stop, radius)?
+            .0)
+    }
+
+    /// [`failures`](Self::failures) with test 14 read against `radius` (certified).
+    pub(crate) fn failures_rule(
+        &self,
+        radius: RadiusRule,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<(ShapeTest, f64)>, PropertyError> {
+        let mut all = Vec::new();
+        let _ = self.scan_rule(Some(&mut all), &mut |_, _| false, budget, stop, radius)?;
+        Ok(all)
     }
 
     /// [`scan`](Self::scan) on `io`; with a licence, tests 12 and 14 by the pin's sampled
@@ -386,12 +442,14 @@ impl ShapeCheck {
             &mut *io.budget,
             io.stop,
             sample,
+            io.radius,
         )?;
         Ok((verdict, passed))
     }
 
     /// [`scan`](Self::scan), the failures passed over pushed to `passed`; tests 12 and 14 by
-    /// the sampled minimiser with `sample`'s licence.
+    /// the sampled minimiser with `sample`'s licence; test 14 against `radius`.
+    #[allow(clippy::too_many_arguments)]
     fn scan_passing(
         &self,
         mut all: Option<&mut Vec<(ShapeTest, f64)>>,
@@ -400,6 +458,7 @@ impl ShapeCheck {
         budget: &mut Budget,
         stop: &Stop,
         sample: Option<&Licence<'_>>,
+        radius: RadiusRule,
     ) -> Result<ShapeVerdict, PropertyError> {
         // only the first failure is asked for: a run's readings may answer before its searches
         let first_only = all.is_none();
@@ -443,7 +502,9 @@ impl ShapeCheck {
             first_undecided.get_or_insert((test, why));
         };
         let (lo, hi) = polygon_box(&points);
-        let degenerate = point_sized(lo, hi, self.res.xsect().mm());
+        // The splitter has no degenerate gate (row PF4556): the pin's `small_radius` reads the
+        // radius of a piece however small, and its `cut_sharp_end` stops below the zone.
+        let degenerate = radius == RadiusRule::Check && point_sized(lo, hi, self.res.xsect().mm());
         if !degenerate {
             let curve = Curve::Nurbs(Arc::clone(&self.curve));
             let stops = [
@@ -499,7 +560,12 @@ impl ShapeCheck {
             // Row PF4510: a radius is a length, so test 14's tolerance is the box over at most
             // one parameter unit (the pin's `bounded_radius_tol`): a short parameter span raises
             // the speed's tolerance, not the radius's.
-            let radius_tol = bounded_radius_tol(size, domain.length());
+            // The splitter (row PF4556) reads the speed's tolerance, as the pin's
+            // `split_sharp_ends`.
+            let radius_tol = match radius {
+                RadiusRule::Check => bounded_radius_tol(size, domain.length()),
+                RadiusRule::Splitter => tol,
+            };
             if let Some(licence) = sample {
                 let tests = sampled::Tests {
                     tol,
