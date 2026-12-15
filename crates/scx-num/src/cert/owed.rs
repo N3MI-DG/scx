@@ -155,4 +155,5 @@ owed_kinds! {
     PoleNormalMean = 222, "pole_normal_mean", "solidcore::surface::surface::p5::Surface::evaluate_normal_at_singularity", pending;
     SampledNode = 226, "sampled_node", "solidcore::intersect::surface_intersector::singular_splits::split_curves_at_singular_points", pending;
     ExitSamples = 225, "exit_samples", "solidcore::blend::fillet_executive::session::surface::<SurfaceSurfaceSession as SurfaceSurfaceContext>::classify_rail", decision;
+    StepEdgeGap = 228, "step_edge_gap", "solidcore::topology::edgeuse::p3::sampled_trim_raise_distance", bound(in_place);
 }

@@ -58,7 +58,9 @@ use scx_brep::{
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_mass::{Sign, volume_sign};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Reads, Recorded};
+use scx_num::cert::{
+    Basis, BoundSite, Cert, Claim, EdgeEnd, Method, Owed, Proofs, Reads, Recorded,
+};
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -82,6 +84,20 @@ mod onto_seam;
 mod passes;
 mod pieces;
 mod reach;
+mod sampled {
+    use scx_num::cert::{Licence, Unproved};
+
+    /// The Sample arm of the bound site `StepEdgeGap` ([`super::Assembler::gaps`], row SD147):
+    /// the edge's gap from a spline face is not searched (`false`: no proof runs), left to the
+    /// face's fitted pcurve, as the pin takes the trim fit's distance for the edge's raise on
+    /// import (`sampled_trim_raise_distance`, `Kernel::with_sampled_trim_raise`).
+    #[allow(clippy::unnecessary_wraps)] // the shape a fork's sampled arm returns (L7)
+    pub(super) const fn left_to_fit(
+        lic: &Licence<'_>,
+    ) -> Result<Unproved<bool>, core::convert::Infallible> {
+        Ok(lic.unproved(false))
+    }
+}
 pub(crate) use reach::{Reach, feature_reach};
 mod seam;
 #[cfg(test)]
@@ -252,6 +268,10 @@ pub struct Assembled {
     /// pieces' copies of the line and refuses the shell (`ShellNotConnected`) unless that
     /// links them.
     pub pieces: Vec<(u64, Vec<FaceId>)>,
+    /// Whether an edge's gap from a spline face was left to its fitted pcurve
+    /// ([`Owed::StepEdgeGap`], [`Assembler::under`]): a build so made that is refused, or
+    /// whose check finds a fault, is made again with every gap proved.
+    pub left_to_fit: bool,
 }
 
 /// An edge as the build holds it.
@@ -301,6 +321,11 @@ pub struct Assembler<'a> {
     uncertainty: Uncertainty,
     /// How tight the gaps are proved ([`Reach`]).
     proved_to: ProvedTo,
+    /// The mode of the sites the assembly forks ([`Assembler::under`]): Prove unless asked.
+    mode: Proofs,
+    /// Whether an edge's gap from a spline face was left to its fitted pcurve
+    /// ([`Assembled::left_to_fit`]).
+    left_to_fit: bool,
     shells: Vec<ShellSpec>,
     draft: Draft,
     vertices: Vec<(u64, VertexId, Point3)>,
@@ -370,6 +395,9 @@ struct Fit<'a> {
     entities: BTreeMap<EdgeId, u64>,
     /// The pole pieces' meridians ([`Assembler::pole_meridians`]).
     meridians: Vec<Meridian>,
+    /// The fitting writer's mode ([`Assembler::under`], row PF2830): under Defer and Sample a
+    /// fitted use's bound is the pin's sampled trim gap, deferred (`Owed::PcurveEdgeGap`).
+    proofs: Proofs,
 }
 
 /// The shells of each plan shell: the shell on the side its faces point out to, and the one
@@ -406,6 +434,8 @@ impl<'a> Assembler<'a> {
             kind,
             uncertainty,
             proved_to,
+            mode: Proofs::Prove,
+            left_to_fit: false,
             shells,
             draft: Draft::new(),
             vertices: Vec::new(),
@@ -432,6 +462,15 @@ impl<'a> Assembler<'a> {
         }
     }
 
+    /// This assembly with its forked sites under `proofs` (row SD147): under Defer and
+    /// Sample an edge's gap from a spline face is left to its fitted pcurve
+    /// ([`Owed::StepEdgeGap`], [`Self::gaps`]), whose bound is deferred too (row PF2830).
+    #[must_use]
+    pub(crate) const fn under(mut self, proofs: Proofs) -> Self {
+        self.mode = proofs;
+        self
+    }
+
     /// This assembly as one of faces built apart from the rest of their body (a refused
     /// body's faces built alone, [`build_as_surfaces`](crate::build_as_surfaces)), whose
     /// vertices span `outer`: the body's size ([`BuildError::GapPastBody`]'s rule, and the
@@ -443,6 +482,14 @@ impl<'a> Assembler<'a> {
     pub(crate) fn within_body(mut self, outer: Extent3d) -> Self {
         self.body = Some(outer);
         self
+    }
+
+    /// Whether a face of the body is a spline's (where [`Self::gaps`] leaves an edge's gap to
+    /// the fit under Defer and Sample).
+    pub(crate) fn has_spline_face(&self) -> bool {
+        self.faces
+            .iter()
+            .any(|f| matches!(f.surface, Surface::Nurbs(_)))
     }
 
     /// The body's size: the diagonal of the box of its edges (and of the whole body's
@@ -1074,6 +1121,7 @@ impl<'a> Assembler<'a> {
                 held: self.held.clone(),
                 entities: self.edges.iter().map(|e| (e.id, e.entity)).collect(),
                 meridians,
+                proofs: self.mode,
             },
         )?;
         self.orient(&shells)?;
@@ -1114,6 +1162,7 @@ impl<'a> Assembler<'a> {
                     (*shell, ids)
                 })
                 .collect(),
+            left_to_fit: self.left_to_fit,
         };
         Ok((body, parts))
     }
@@ -1266,16 +1315,44 @@ impl<'a> Assembler<'a> {
             .iter()
             .map(|e| (e.entity, e.id, e.curve.clone(), e.interval, e.owed))
             .collect();
-        // Each edge's gap past the zone against each face that uses it.
+        // Each edge's gap past the zone against each face that uses it. The bound site
+        // StepEdgeGap's fork (row SD147): under Defer and Sample an edge's gap from a spline
+        // face is left to the face's fitted pcurve, as the pin takes the trim fit's distance
+        // for the edge's raise on import (`Kernel::with_sampled_trim_raise`); the edge records
+        // the deferral. An edge the fit cannot then place refuses the build, which
+        // `scx_step::build` runs again with the gap proved.
+        let proofs = self.mode;
         let mut found: Vec<Vec<(usize, Option<f64>)>> = Vec::with_capacity(edges.len());
+        let mut owes: Vec<Option<Basis>> = Vec::with_capacity(edges.len());
         for (entity, id, curve, interval, _) in &edges {
             let mut per = Vec::new();
+            let mut owe = None;
             let surfaces = on
                 .get(id)
                 .into_iter()
                 .flatten()
                 .filter_map(|&fi| self.faces.get(fi).map(|f| (fi, &f.surface)));
             for (fi, s) in surfaces {
+                let route = proofs.fork_bound_when(
+                    BoundSite::StepEdgeGap,
+                    &mut (),
+                    (),
+                    |(), ()| Ok::<_, core::convert::Infallible>(matches!(s, Surface::Nurbs(_))),
+                    |(), ()| Ok(true),
+                    |(), lic, ()| sampled::left_to_fit(lic),
+                );
+                let (prove, stamp) = match route {
+                    Ok(e) => e.into_parts(),
+                    Err(never) => match never {},
+                };
+                if let Some(b) = stamp.into_basis() {
+                    owe = Some(b);
+                }
+                if !prove {
+                    self.left_to_fit = true;
+                    per.push((fi, None));
+                    continue;
+                }
                 let (g, proved) =
                     Self::edge_gap(reach, *entity, (*id, curve, *interval), s, budget, stop)?;
                 let g = g.map(|upper| upper.max(writer_reading(curve, *interval, s, res)));
@@ -1285,6 +1362,7 @@ impl<'a> Assembler<'a> {
                 per.push((fi, g));
             }
             found.push(per);
+            owes.push(owe);
         }
         // A spline face whose edges run off past its knot range: its patch continued to them
         // where that puts them on it ([`extend`]).
@@ -1340,7 +1418,7 @@ impl<'a> Assembler<'a> {
         let size = self.size();
         // Each edge whose gap past the zone is now its accuracy, with that accuracy.
         let mut recorded: Vec<(EdgeId, f64)> = Vec::new();
-        for ((entity, id, _, _, owed), per) in edges.into_iter().zip(found) {
+        for (((entity, id, _, _, owed), per), owe) in edges.into_iter().zip(found).zip(owes) {
             let worst = per
                 .iter()
                 .filter_map(|x| x.1)
@@ -1375,6 +1453,20 @@ impl<'a> Assembler<'a> {
                 rec = Some(Arc::new(Recorded {
                     acc,
                     basis: Basis::Sampled { owed },
+                }));
+            }
+            if let Some(owe) = owe {
+                // Left to the fit: the edge owes the search (at accuracy zero where nothing
+                // is recorded, its reach the zone, as `Brep::owe` places a deferral).
+                rec = Some(Arc::new(match rec.as_deref() {
+                    Some(r) => Recorded {
+                        acc: r.acc,
+                        basis: r.basis.join(owe),
+                    },
+                    None => Recorded {
+                        acc: Accuracy::ZERO,
+                        basis: owe,
+                    },
                 }));
             }
             if let Some(acc) = rec.as_ref().map(|r| r.acc.length().mm()) {
@@ -1812,7 +1904,7 @@ impl<'a> Assembler<'a> {
                     &given,
                     near,
                     &doc,
-                    scx_brep::op::Proofs::Prove,
+                    fit.proofs,
                     fit.budget,
                     fit.stop,
                 )
