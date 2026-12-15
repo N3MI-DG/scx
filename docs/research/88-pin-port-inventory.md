@@ -125636,3 +125636,13 @@ retry). slow-downs: Sample +9.5% against 881 on op881 (a larger, correct body); 
 turning spine knot costs one more feet solve than before (none elsewhere). sampled: no new
 site; the one-sided difference is inside the SampledTrace arm (Owed 199) and `feet_jet`'s
 existing fallback. solidcore bugs: none new. pin-shape: none. forgone: none.
+
+## PF4427 slice 1 as built (12-06, area-refuse-kind-1): a sheet's free edge bounds the rail's fit
+
+SolidCraft cases (sc-calls PF4401 group B, 18 cases on two L-sheet bodies: two planar faces 10 wide meeting at one straight edge, every other edge free) chamfered or rounded along the shared edge past the sheets' width. The pin refuses each `TooLarge` 9.99 `RailLeavesFace` (`refuse_rollover_past_its_fit`, confirmed by a break on `record_no_room`; the fit is `fit_size::largest_size_on_its_faces`, the width 10 less the fit margin). scx main refused `Unrolled { Off, Corner }` (unsupported): insert.rs already maps a `Corner` at an open vertex through `faces_fit`, but `fit::largest_size_on_its_faces` skipped every edge whose fins all lie on the face, which PF2896 meant for the face's own seam and which also caught a sheet's free edge (one fin). The pin sizes every edge of the face; the skip now needs two fins, so the free edge bounds the rail and the 18 refuse `TooLarge` naming the pin's size.
+
+- Mapping: `solidcore::blend::fillet_executive::session::fit_size::largest_size_on_its_faces -> scx_blend::fit::largest_size_on_its_faces` (partial, as before; the free-edge boundary now as the pin).
+- Tests: `sheet_l_fit` (chamfers 10.2, 21.9, 500 and a round 500 name 9.99; a chamfer 5 builds). No pin test covers a sheet's free edge in this search (test-gaps line added).
+- Cost (instructions:u, core 2, dev profile with debug assertions, op = (11 reps - 1 rep) / 10 of `sc_calls`): 334eb7 main 1.54M -> 10.48M, 043ac1 0.97M -> 9.66M, d7b285 0.98M -> 10.17M: the refusal now runs the fit search that names the size (each face's free far edge). The pin's op on the same cases (release, one call per process, full minus load only): 46.2M, 144.9M, 145.7M.
+- retries: none. slow-downs: the 18 refused cases cost 6.8-10.4x main (above), still 4.4-15x under the pin; a two-distance conic chamfer on a sheet (`two_distance::room_on_asked_faces`) now also sizes the faces' free edges, one fit search each (about 1.1M an edge, the module's own perf note); not measured on a corpus case.
+- sampled: none new (the fit search is sampled as before, `FIT_BASIS`). solidcore bugs: none. pin-shape: none. forgone: none.
