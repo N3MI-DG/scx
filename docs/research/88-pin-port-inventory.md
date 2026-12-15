@@ -125559,3 +125559,80 @@ probe gives no per-face split to compare face by face; the body total is under t
   (G1 arcs of another speed: no crease; a cornered arc: only its fold; a bound past the corner's
   turn: no crease; no bound: every line). The pin has no crease tests to port.
 - Ledger: `mesher::sag::refine` note.
+## blend-trace-perf port slice 1 as built (12-15, area-blend-trace-perf-1): PF4446, the ball judgement's seeds kept (the pin's `Seeds`)
+
+**Case.** `every-fillet-after-fillet-curvature-front-then-side-r3`, op-only under Sample: 16.5G against the pin's 8.0G. The cost is in the ball judgement before the trace ([`ball_regular`]): each station's limit tries some 40 radii (halvings and bisections) and each try drops the edge's point on both supports afresh, a global invert on the free-form side face (`invert_gapped`, `Piece::split_below`).
+
+**The pin's route.** `ball_regular.rs` keeps one judgement's drops in `Seeds`, keyed by the bits of the edge point and the two domains; its doc names this case (95% of the seeds asked again). The drop does not depend on the trial radius: each trial ball keeps the blend's supports and spine.
+
+**Port.** `scx_blend::trace::ball_regular::Drops`: one per judgement ([`irregular`]), passed down `scan`, `limit_at`, `regular_at`, `refine`, `dip_pass`, `dip_limit`, `dip_trial` to `seed_at`. scx's drop takes `near` as its start and keeps it where no foot is found, so the key is the bits of `t` and `near` (the pin's key has no start): every answer is the one asked afresh, bit for bit, in every mode. No Owed: nothing is sampled that was not. A kept drop charges one budget unit.
+
+**Mapping.** `ball_regular::Seeds::key` -> `Drops::key`; `Seeds::get`, `Seeds::keep` -> `seed_at` (ported).
+
+**Tests.** scx-blend `trace::ball_regular::tests::a_drop_asked_again_is_kept_and_answered_as_found`. No test removed or changed.
+### PF4411 as built (12-06): a sampled rail knot reads its own side of a spine knot the feet turn at (area hell-chamfer-1)
+
+**Cause.** SolidCraft (Certify off, so `Proofs::Sample`) built hell.sc Chamfer4 (F20) at gate 881
+and refused it from gate 893 on (`trace_stalled` at t 29.6411343). Bisected on scx's own
+`hell_before_f20` record to the FT3 merge (PF4066 + PF4306, "Merge area-f20-truth-3cm2"); the
+boolean before it (F19) is not involved: both of SolidCraft's operands (881's and 893's) stall
+alike on main. PF4306 runs the wall link's roll-on piece on past its edge's end along the spine
+continued over the smooth joint at V78, so that spine has a knot at the edge's end (t
+29.64113033) where the feet's derivative turns. Under Prove the march ends a step at the knot and
+crosses it (`rail_knot_across`). The sampled march did neither, and `knot_sampled` read the
+derivative by a central difference 2.8e-5 either side: across the turn its value is off, no
+sampled span across the knot met the tolerance (worst 1e-4), and the march crept to the stall.
+With the SampledTrace arm forced off the net refused next (PF3494's `NetError::Stalled`), a
+symptom of the same reads; with this fix it builds.
+
+**Fix** (`scx-surface` `blend::rail`/`breaks`, `scx-blend` `trace`):
+- `Breaks::turning_knot_between`: the first spine knot strictly inside an interval where the
+  feet do not turn smoothly.
+- `Blend::sampled_dx` (shared by `knot_sampled` and `feet_jet`): central differences as before,
+  but one-sided on the piece t lies on where such a knot lies within two steps of t, and at the
+  knot itself on the asked `side` (as the certified knot reads it). The one-sided rule is the
+  net's knots' (PF4398, defer-stall-1), now one helper, `breaks::one_sided`, used by both: second
+  order, first order where the farther feet are not found, the other side's where the piece's
+  own are not.
+  `rail_knot_sampled` / `rail_knot_sampled_from` take the side; `RailKnot::sampled` marks a
+  sampled knot so `rail_knot_across` re-reads it from the other side.
+- The trace the caller samples (`Owed::SampledTrace`, knots by Newton) ends a step at a turning
+  spine knot (`towards_spine_knot(.., turning)`) and crosses it, as the certified march does at
+  every spine knot. The pin's other sampled traces, which Prove takes too (`TraceContraction`,
+  `BallNotEnclosed`, across a seam), step as before: given the crossing as well, the first branch
+  run lost 14283-chamfer-tangent-bore-edges#3 (`geom_run_out`, owed TraceContraction) and the
+  31466 r1 round under Prove (`trace_station`).
+
+**Result.** hell_before_f20 under Sample: +6/+13/+7 (46/107/59), 106418.00180708664 (Prove
+106418.0018140121, pin 106418.001814141), Full clean. SolidCraft's operands (op881/op893 from
+the PF4411 calls) under Sample: 48/115/65, 106421.11181341534, Full clean; under Defer
+106421.11180640508, clean (Prove 106421.11182556198), the pin-sized answer, not 881's undersized 45/108/61 106772.33 (docs/12
+`closed-chamfer-varying-wedge-undersized`).
+
+**Tests.** (Sample and Defer both build the same body, on scx's record and SolidCraft's
+operands.) scx-surface `blend::rail::tests::a_sampled_knot_by_a_turning_spine_knot_reads_its_own_side`
+(a corner blend on a knotted spine: the sampled derivative at, just below and just above the knot
+matches the certified knot's from its own piece to 1e-6, and `rail_knot_across` turns it);
+scx-blend `hell_rim_chamfer::f20_under_sample_chamfers_the_rim_as_prove` (Sample and Defer: counts, Full clean,
+the pin's volume to 1e-9, truth to 2.5% of the removed volume). Fails on main (the stall). None
+removed.
+
+**Cost** (measured before the shared helper and the march's narrowing to the caller's sampled
+trace, which change neither the work at this case's knots nor the route; instructions:u, SolidCraft's op881 operand, the op alone = blend less the decode-only
+run (31.2M), one pinned core, scx test profile (optimized), best of 2, one host):
+
+| code | Sample | Prove | result |
+|---|---|---|---|
+| gate 881 (c9b77dc407) | 12.05G | 22.91G | 45/108/61, undersized |
+| main 11602af439 | refused (stall) | as branch (Prove path unchanged) | Prove 48/115/65 |
+| branch | 13.19G | 39.83G | 48/115/65 both |
+| pin (F20 alone on its own hell body, release, PF3165's figure) | | 19.8G | 46/105/59 |
+
+Sample is +9.5% on 881's (which built the undersized body with fewer faces), and 0.67x the pin.
+Prove's rise from 881 is FT3's (the stationwise route), unchanged here.
+
+retries: none (a step ending at a spine knot is the route the certified march takes, not a
+retry). slow-downs: Sample +9.5% against 881 on op881 (a larger, correct body); a knot near a
+turning spine knot costs one more feet solve than before (none elsewhere). sampled: no new
+site; the one-sided difference is inside the SampledTrace arm (Owed 199) and `feet_jet`'s
+existing fallback. solidcore bugs: none new. pin-shape: none. forgone: none.

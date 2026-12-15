@@ -287,3 +287,46 @@ fn f21_under_sample_meets_the_rail_as_the_pin_seeds_it() {
     }
     assert_eq!(creases, 2);
 }
+
+/// Row PF4411: F20 under `Proofs::Sample`, as SolidCraft runs it by default (Certify geometry
+/// off), and under `Proofs::Defer`. The wall link's rail rolls off F6 onto F2 and back (row PF4306); the piece back on
+/// F6 runs on past the edge's end along the spine continued over the smooth joint at V78,
+/// whose knot there the feet turn at. The sampled trace read each knot's derivative by a
+/// central difference across that knot, no span across it met the tolerance, and the
+/// march crept to a stall (`trace_stalled` at t 29.6411343) where Prove builds. The sampled
+/// knot now reads its own piece and the sampled march ends a span at such a knot, so Sample
+/// builds Prove's body: the pin's counts and volume, Full clean.
+#[test]
+fn f20_under_sample_chamfers_the_rim_as_prove() {
+    let b = before_f20();
+    let (f0, e0, v0) = counts(&b);
+    for proofs in [Proofs::Sample, Proofs::Defer] {
+        let ask = BlendAsk {
+            edges: F20_PICKS.iter().map(|p| edge_near(&b, *p)).collect(),
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(5.0))),
+            section: Section::Chord,
+        };
+        let doc = Document::default();
+        let mut settings = Settings::new();
+        settings.proofs = proofs;
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = blend_with(&b, &[ask], &BlendOptions::default(), &mut cx)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e} {e:?}"))
+            .done
+            .body;
+        let v = vol(&body);
+        let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+        assert_eq!(counts(&body), (f0 + 6, e0 + 13, v0 + 7), "{proofs:?}");
+        assert!(found.is_clean(), "{proofs:?}: {found:?}");
+        assert!(
+            (v - PIN_F20_VOLUME).abs() <= 1e-9 * PIN_F20_VOLUME,
+            "{proofs:?}: {v}"
+        );
+        let removed = vol(&b) - v;
+        assert!(
+            (v - TRUTH_F20_VOLUME).abs() <= 0.025 * removed,
+            "{proofs:?}: {v}"
+        );
+    }
+}

@@ -7320,7 +7320,7 @@ impl<'a> Tracer<'a> {
     /// a sampled trace.
     fn rail_knot(&self, s: &Station, side: Approach) -> Result<RailKnot, RailError> {
         if self.sampled() {
-            self.blend.rail_knot_sampled(s)
+            self.blend.rail_knot_sampled(s, side)
         } else {
             let k = self.blend.rail_knot(s, side)?;
             self.joined(&k)?;
@@ -8140,8 +8140,13 @@ impl<'a> Tracer<'a> {
         let mut held: [Option<Held>; 2] = [None, None];
         while open.iter().any(|&o| o) && (limit - cur.t()) * dir > 0.0 {
             stop.check()?;
-            // past a knot of the spine the next piece's derivatives
-            if !here.sampled() && cur.side() == arriving(dir) && here.blend.at_spine_knot(cur.t()) {
+            // past a knot of the spine the next piece's derivatives (the trace the caller
+            // samples too, its difference read on that side: row PF4411; the pin's other
+            // sampled traces step across as they did)
+            if (!here.sampled() || here.knots_by_newton())
+                && cur.side() == arriving(dir)
+                && here.blend.at_spine_knot(cur.t())
+            {
                 budget.charge(1)?;
                 cur = match here.rail_knot_across(&cur) {
                     Ok(k) => k,
@@ -8234,9 +8239,15 @@ impl<'a> Tracer<'a> {
                     ..here
                 };
             }
-            // a span ends at a break of what its proof reads
+            // a span ends at a break of what its proof reads; a span of the trace the caller
+            // samples at a knot of the spine where the feet's derivative takes two values,
+            // which one Hermite span across it cannot follow (row PF4411: hell.sc F20's
+            // roll-on piece past its edge's end crept to a stall about the knot), the
+            // formula lines it reads across as anywhere (research 80 `SE1j`)
             let asked = (t1 - cur.t()).abs();
-            let t1 = if here.sampled() {
+            let t1 = if here.knots_by_newton() {
+                here.towards_spine_knot(cur.t(), t1, limit, true)
+            } else if here.sampled() {
                 t1
             } else {
                 here.up_to_a_break(&cur, t1, limit, budget)?
@@ -8817,8 +8828,11 @@ impl<'a> Tracer<'a> {
 
     /// The end of a step from `t0` towards `t1` where a knot of the spine is near: the way to
     /// the knot in equal steps, as few as [`STRETCH`] allows, so that the last is not the
-    /// sliver left over. Knots past `limit` are not met.
-    fn towards_spine_knot(&self, t0: f64, t1: f64, limit: f64) -> f64 {
+    /// sliver left over. Knots past `limit` are not met. With `turning`, only knots where the
+    /// feet's derivative takes two values are met ([`Blend::turning_knot_between`]: a sampled
+    /// span, row PF4411); else every knot (a certified span, which [`Blend::rail_span`] refuses
+    /// across one).
+    fn towards_spine_knot(&self, t0: f64, t1: f64, limit: f64, turning: bool) -> f64 {
         let most = STRETCH * (t1 - t0);
         let ahead = t0 + EVEN_STEPS * most;
         let ahead = if (limit - ahead) * most > 0.0 {
@@ -8826,7 +8840,12 @@ impl<'a> Tracer<'a> {
         } else {
             limit
         };
-        match self.blend.spine_knot_between(t0, ahead) {
+        let knot = if turning {
+            self.blend.turning_knot_between(t0, ahead)
+        } else {
+            self.blend.spine_knot_between(t0, ahead)
+        };
+        match knot {
             Some(k) => {
                 let n = ((k - t0) / most).ceil();
                 if n <= 1.0 { k } else { t0 + (k - t0) / n }
@@ -8854,7 +8873,7 @@ impl<'a> Tracer<'a> {
         limit: f64,
         budget: &mut Budget,
     ) -> Result<f64, TraceError> {
-        let t1 = self.towards_spine_knot(cur.t(), t1, limit);
+        let t1 = self.towards_spine_knot(cur.t(), t1, limit, false);
         let uvs = |[p, q]: [Point2; 2]| [p.x, p.y, q.x, q.y];
         let (x0, t0) = (cur.x(), cur.t());
         let Some((i, line, arc)) =
@@ -9099,7 +9118,7 @@ impl<'a> Tracer<'a> {
             // (row PF3872); a station is proved from the same seed only where an exit reads one
             let knot = self
                 .blend
-                .rail_knot_sampled_from(t1, seed)
+                .rail_knot_sampled_from(t1, seed, side)
                 .map_err(station)?;
             budget.charge(1)?;
             match knot {
@@ -11099,7 +11118,7 @@ mod tests {
             tracer(floor.clone(), Side::Front, Curve::Nurbs(Arc::new(spine)))
         };
         let t = kinked(1e-4);
-        let to = |h: f64, limit: f64| t.towards_spine_knot(0.0, h, limit);
+        let to = |h: f64, limit: f64| t.towards_spine_knot(0.0, h, limit, false);
         for (h, step) in [(1.5, 1.0), (0.95, 1.0), (0.8, 0.5), (0.3, 0.25), (0.1, 0.1)] {
             assert!((to(h, 2.0) - step).abs() < 1e-15, "{h}: {}", to(h, 2.0));
         }
