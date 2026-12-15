@@ -43,7 +43,10 @@
 //! **A deferred record** (row `PF3242`, notes fast-check-1 D1): a check of an operation's own
 //! result ([`Scope::Feature`], [`Scope::Full`]) run in a [`Cx`](scx_brep::op::Cx) under
 //! [`Proofs::Defer`](scx_num::cert::Proofs::Defer) ([`DeferredRecords::TakeStated`]) takes a
-//! use whose record is [`Basis::Deferred`] with its accuracy within `min(rb, re)` as stated,
+//! use whose record is [`Basis::Deferred`] with its accuracy within `min(rb, re)` as stated
+//! (as does an import's check, [`Scope::Import`], row `PF2830`: such a record is the
+//! importer's fitting writer's own, stated from its samples as the pin samples a trim on
+//! import),
 //! `[0, acc]`, and lists it with the proof it owes in [`Found::unchecked`] (the pin's
 //! `unchecked_faces`): the operation skipped that same refinement-only proof, and proving it
 //! here would pay it back. The use is screened first ([`scx_surface::pcurve_seen_gap`]): an
@@ -269,8 +272,10 @@ pub(crate) fn run(
         Some(ids) => ids.iter().filter_map(|&e| body.edge(e)).collect(),
         None => body.edges().collect(),
     };
-    // Only an operation's own result takes a deferred record as stated.
-    let deferred = if scope.own_result() {
+    // An operation's own result takes a deferred record as stated, and an import's (row
+    // PF2830): a use's record is Deferred only where the importer's fitting writer stated it
+    // from its samples, never from the file.
+    let deferred = if scope.own_result() || scope == Scope::Import {
         deferred
     } else {
         DeferredRecords::Prove

@@ -122537,3 +122537,38 @@ op is the run minus a Fillet1-only run, 5.0G):
 - sampled: inside the existing `SampledTrace` arm (Owed 199), no new site. The Sample census
   is owed to PF4318 (CI has no Sample lane).
 - pin-shape: none. solidcore bugs: none.
+## ph2-foot-seed-4 slice 2 as built (12-15): SD147, the STEP import's spline gaps under Defer and Sample (PF3501, PF2830)
+
+**What.** Under `Proofs::Defer` and `Proofs::Sample`, the STEP import (`scx_step::build`) follows the pin's import, which measures no edge-to-surface gap and takes the trim fit's own distance as the edge's raise (`Kernel::with_sampled_trim_raise`, `sampled_trim_raise_distance`). Prove is unchanged.
+
+- **The gaps step (PF3501).** It is a new bound site, `Owed::StepEdgeGap` (228, `bound(in_place)`). For an edge on a spline face, the certified search of the curve against the whole surface (`OnSurface::prove_then`) is not run. The gap is left to the face's fitted pcurve, and the edge records the deferral at accuracy zero, so its reach is the zone, as with no record. Analytic faces keep the proof, which the exact writer uses (`near`).
+- **What was tried first.** The pin's sampled edge/face gap (`sampled_curve_surface_gap`, as PF3509) was tried and rejected. On the spindle pin end its foot search on the spline found edge 67 0.268 mm off, where the proof gives within the zone, so the import refused. It also cost 18 of the step's 26 ms.
+- **The fit (PF2830).** The import's fitting writer (`fitted_loops_proved`) runs under the caller's `Proofs`. A fitted use's bound is then the pin's sampled trim gap, deferred (`Owed::PcurveEdgeGap`).
+- **The import check (PF2830).** The check (`Scope::Import`) takes such a use record as stated, screened as for an operation's own result. A use record is Deferred only where the importer's writer stated it, never from the file. Each edge's own record is still proved.
+- **Standing off.** An edge that stands off a spline face past the zone cannot be placed by the fit, so the build is refused or its check finds the edge. The body is then built again with every gap proved (`build::built`), so a sampled build never keeps an edge off its face. A stop is never built again.
+
+**Cost.** Each import is in Source mode (SolidCraft's), release build, instructions:u on one core of one host, less a parse-only run. The pin's figures are q-adv-2's release probe on the same files.
+
+| file | Prove (before = after) | Defer / Sample after | pin full | pin unchecked |
+|---|---|---|---|---|
+| SD147 spindle pin end | 0.907G | 0.470G | 0.484G | 0.26G |
+| SD144 spline tube seam | 0.575G | 0.271G | 0.542G | 0.391G |
+
+On the spindle pin end the gaps step was 26 ms of 61 ms, all of it the search on 8 circle-to-spline pairs, each within the zone. Under Sample the step takes 0.1 ms.
+
+Mapping:
+- `solidcore::topology::edgeuse::p3::sampled_trim_raise_distance` -> `scx_step::assemble::Assembler::gaps` (StepEdgeGap Sample arm) and `fitted_loops_proved` under the caller's Proofs.
+- `solidcore::kernel::Kernel::with_sampled_trim_raise` -> the import Cx's Defer/Sample mode.
+
+Tests: `analytic::a_sampled_import_proves_an_edge_standing_off_its_spline_face` (new; it is StepEdgeGap's twin).
+- An elliptic spline patch with its arcs on the tube: under Sample the body matches Prove's and its edges owe StepEdgeGap.
+- The same patch with its arcs 2e-3 mm off, in a file stating 0.01 mm and in one stating 1e-7 mm: under Sample the body is built again with the gaps proved. The edge accuracies (about 2e-3) and raises are Prove's, the check is clean and no edge owes the deferral.
+
+Changed on purpose: `scx-check` `gaps_deferred::a_deferred_use_within_reach_is_taken_as_stated_and_unchecked`. Its last step asserted that an import's check (`Scope::Import`) proves a deferred use record. PF2830 changes that rule. The step now asserts that the import's check takes the record as stated, owing `PcurveEdgeGap`, with Prove's verdicts. The same step on a stitched body (`Scope::Stitched`) still asserts every record is proved.
+
+Check lines:
+- sampled: one new site, `StepEdgeGap` (228), under Defer and Sample. `PcurveEdgeGap` (existing) now also covers the import's fitted uses, which the import check takes as stated.
+- retries: one. A spline body whose Defer or Sample build is refused, or whose check finds a fault, is built again under Prove. It is our own fallback, not a pin retry, and runs only on those bodies.
+- slow-downs: a refused or faulted spline body under Defer or Sample costs a second build. Prove is unchanged.
+- pin-shape: none.
+- solidcore bugs: none.
