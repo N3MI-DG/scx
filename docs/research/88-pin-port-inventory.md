@@ -120273,6 +120273,40 @@ The pin cannot read scx records, so its op cost on these operands is not measure
 - Other checks: scx-boolean 1384 tests pass; clippy scx-boolean scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
 
 
+## ph2-tess port slice 2 as built (12-14): crowded-face angle relax (PF3222)
+
+- Built: the pin's crowded-face rule (`MAX_ANGLE_BOUNDARY` 4096, `MAX_RELAX` 4,
+  `Turn::relaxed`, `relax_crowded_faces`) as the Sample arm of the display plan's edges. A
+  meshed face bounded by more than 4096 segments has its curved edges sampled again under
+  `TessSpec::relaxed(level)`, one level a round, shared edges at the coarser level. The faces on
+  a relaxed edge then mesh under the relaxed rules (`face::relax_jobs`), so a wall does not cut
+  its rims back to the full angle. They are named in `PlanStats::relaxed_faces`. It applies
+  only when the grids' edges are sampled (`display_plan` under `Proofs::Sample`). Under Prove
+  and Defer the angle stays a bound on every face, as 88 PT-tess ruled.
+- Mapping: `solidcore_tess::mesher::size::Turn::relaxed -> scx_tess_model::TessSpec::relaxed`
+  (ported); `solidcore_tess::mesher::relax_crowded_faces -> scx_tess::wire::relax_crowded_faces`
+  (ported, Sample arm), plus `scx_tess::face::relax_jobs` (the faces' rules; the pin's faces
+  keep their edges' nodes); `MAX_ANGLE_BOUNDARY`, `MAX_RELAX` -> `scx_tess_model::spec`.
+- Cost, instructions:u, release, one core, the 1000-hole 3 m plate at its display tolerance,
+  op only (build subtracted):
+
+  | run | scx before | scx after | pin |
+  |---|---|---|---|
+  | display, Sample | 1 325M, 76 012 tris | 480.9M, 20 012 tris | 4 380M (`plan`, angle), 36 028 tris |
+  | display, Defer | 1 324M | 1 324M (unchanged) | |
+  | tessellate (Prove), angle | 1 257M, 76 012 tris | 1 264M (unchanged) | |
+  | chord alone | 311M | 311M | 2 170M |
+
+- Tests: `sc_b27_display::a_face_crowded_with_holes_gets_a_coarser_angle_and_bounded_work` is
+  un-ignored and runs the display plan's Sample arm. It checks that every rim is at most 4096
+  segments a face and gets the same share, that the mesh is closed, and that the 1002 faces
+  are named. A 40-hole plate keeps the full angle and names nothing, and Prove keeps the angle
+  on the crowded plate.
+- retries: none. slow-downs: none (Prove and Defer unchanged). Work added: one pass over the
+  meshed faces' edge uses per wireframe under Sample. sampled: `wire::relax_crowded_faces`:
+  prove+sample (Prove keeps the bound; Sample relaxes and names the faces). solidcore bugs:
+  none. pin-shape: none (the pin's per-edge level array and per-face boundary lists are kept as
+  plain locals).
 ## PF3850 as built (12-06, area-bent-zone-1): bends past the axis beyond the pin's band, by sides as the pin
 
 **Case.** stretch-band-review-1's grid (the 6-wide square reaching `e` past or short of the
