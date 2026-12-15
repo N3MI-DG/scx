@@ -126543,3 +126543,45 @@ reverted, so they are not from this branch.
 
   The branch's Prove is 0.17x the pin's. A Join not across an oblique side edge does no new work, apart from one scan of the plan's runs per Join end.
 - retries: none. slow-downs: none measured; the added work is per Join end across a sharp side edge (one curve foot search and the scan above). sampled: no new site. The moved ends' gaps are recorded under the face's existing sampled basis (its Owed code) where it has one, else certified by `cover_ends`. solidcore bugs: none. pin-shape: none. forgone: `trace::section_feet` reads the side-edge foot as row PF1955's `turn::side_ends_on_edge` does; whichever lands second folds the two into one function.
+## PF4462 fit eval as built (12-06, area-shell-calls-1): the deferred fit reads a net's offset on its patches
+
+**Cause.** SolidCraft's loft shells (sc-calls a08f, 9503, 5f5f; Sample) spend 53-67% of the
+call in `approximate_deferred`, the fit of each face's offset net with its sampled measure
+(`Stated`, 7 by 7 samples a cell). Each sample read the offset through the definition's
+generic evaluation: a span search, the basis and first partials over dual numbers, for every
+point. The pin's sampled fit (`sampled_offset`, `offset_net` with `Judge::Sampled`) reads the
+same points on a prebuilt evaluator per Bézier patch of the base (`PatchEval::of`,
+`point_and_normal_in`).
+
+**scx.** `scx_surface::procedural::offset::fast::Patches` (the pin's `PatchEval`): the base
+net's Bézier patches, made once per fit on the first sample, read by Bernstein values and
+first derivatives, the rational quotient and the cross product. `SurfaceFn::eval_f64` is a
+new default method (the f64 point, `eval` by default) that the `Stated` measure reads; the
+offset's `Source` gives it on the patches where the base is a net read as it is (no pole,
+flip or placing), else falls back to `eval`. The proved fit and every other reader still use
+`eval`, so Prove is unchanged; the deferred fit's samples agree with `eval` to 1e-12.
+
+**Costs** (instructions:u, sc_calls `--time-only` Sample, one core, release; main is this
+branch's base).
+
+| case | Sample: main | Sample: branch | pin op, certify on / off |
+|---|---|---|---|
+| shell-a08fd57b2796 (loft slot to circle, -2) | 50.01-50.06 G | 37.47-37.49 G | 74.79 / 22.20 G |
+| shell-95032809899d (box with lofted tunnel, -2) | 49.96-49.97 G | 38.02-38.26 G | 95.06 / 27.90 G |
+| shell-5f5f4fbdd8d6 (loft slot to circle, -2) | 42.01-42.85 G | 31.38-31.57 G | 65.91 / 20.50 G |
+| shell-17cf74e6af36 (railed loft, -2) | 188.8-191.3 G | 173.6 G | 242.47 / 71.47 G |
+
+A quarter off each loft shell; they stay 1.4-1.7 times the pin's certify-off run. What is left
+of the fit is the fitted net's own point per sample (`fit.point`, de Boor over the whole net),
+which could be read on the net's patches the same way, and the rounds of the extended box
+(14-19 fits a face). The railed lofts stay dominated by the crossing check (PF4323, unchanged).
+
+**Tests.** New `scx-surface` `procedural::offset::tests::a_nets_offset_reads_its_points_on_the_patches`:
+on a rational net of two spans each way and the biquadratic raised to degree 2 by 7, the
+patches' reading meets `eval` to 1e-12 at 100 points, and the closed form on the
+biquadratic; a flipped base reads `eval`. No test removed.
+
+- retries: none. slow-downs: none (Prove reads no new code).
+- sampled: none new (the deferred fit's existing `Owed::OffsetFit`; only how its samples are
+  read changes).
+- solidcore bugs: none. pin-shape: none. forgone: none.
