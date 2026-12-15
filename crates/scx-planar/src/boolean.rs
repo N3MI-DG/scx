@@ -2315,16 +2315,24 @@ fn one_circle(a: Geo, b: Geo, zone: f64) -> bool {
     }
 }
 
+/// Whether the line piece `pb`, from the end of the line piece `pa`, continues it as one line
+/// at `zone`: it runs the same way and its far end lies within `zone` of `pa`'s line. The
+/// region boolean then traces the two kept pieces, where nothing else meets their shared
+/// vertex, as one segment from `pa`'s start to `pb`'s end, moving that vertex by up to its
+/// distance from that segment (PF4409: a caller that records what it removes asks this
+/// before the cut).
+pub fn line_continues(pa: (Point2, Point2), pb: (Point2, Point2), zone: f64) -> bool {
+    // pb continues pa: all three points on one line, the same way.
+    let (dx, dy) = (pa.1.x - pa.0.x, pa.1.y - pa.0.y);
+    let (ex, ey) = (pb.1.x - pb.0.x, pb.1.y - pb.0.y);
+    let n = (dx * dx + dy * dy).sqrt();
+    let off = |p: Point2| ((p.x - pa.0.x) * dy - (p.y - pa.0.y) * dx).abs() / n;
+    dx * ex + dy * ey > 0.0 && off(pb.1) <= zone
+}
+
 fn same_curve(a: Geo, b: Geo, pa: (Point2, Point2), pb: (Point2, Point2), zone: f64) -> bool {
     match (a, b) {
-        (Geo::Line, Geo::Line) => {
-            // pb continues pa: all three points on one line, the same way.
-            let (dx, dy) = (pa.1.x - pa.0.x, pa.1.y - pa.0.y);
-            let (ex, ey) = (pb.1.x - pb.0.x, pb.1.y - pb.0.y);
-            let n = (dx * dx + dy * dy).sqrt();
-            let off = |p: Point2| ((p.x - pa.0.x) * dy - (p.y - pa.0.y) * dx).abs() / n;
-            dx * ex + dy * ey > 0.0 && off(pb.1) <= zone
-        }
+        (Geo::Line, Geo::Line) => line_continues(pa, pb, zone),
         (
             Geo::Arc {
                 c: c1,
