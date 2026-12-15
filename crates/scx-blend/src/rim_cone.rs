@@ -580,17 +580,6 @@ struct Arc3 {
     radial: Vec3,
 }
 
-/// The outward unit normal of a face on `surface` at `p`, `natural` its natural unit normal
-/// there: reversed where the face's front side is the material.
-fn outward(body: &Brep, f: FaceId, natural: Vec3) -> Option<Vec3> {
-    let face = body.face(f)?;
-    Some(if face.shell(FaceSide::Front).region().is_solid() {
-        -natural
-    } else {
-        natural
-    })
-}
-
 /// Edge `e` as an [`Arc3`]: `None` where it is not an arc of a circle between a planar face
 /// square to the circle's axis through its centre and a cylinder about that axis of its
 /// radius, or is not convex (the pin's `arc_of`).
@@ -655,7 +644,7 @@ fn arc_of(
         return Ok(None);
     }
     let middle = circle.point(interval.min() + 0.5 * interval.length());
-    let Some(up) = outward(body, plane, n) else {
+    let Some(up) = crate::chain::outward(body, plane, n) else {
         return Ok(None);
     };
     let to_middle = middle - centre;
@@ -665,7 +654,7 @@ fn arc_of(
     let radial = radial.as_vec();
     // the cylinder's natural normal is away from its axis for a forward sense
     let natural = radial * cyl.sense().sign();
-    let Some(out) = outward(body, wall, natural) else {
+    let Some(out) = crate::chain::outward(body, wall, natural) else {
         return Ok(None);
     };
     // a bore's cylinder faces its axis, a boss's away from it

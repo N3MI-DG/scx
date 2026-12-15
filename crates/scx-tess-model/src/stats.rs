@@ -126,6 +126,13 @@ pub struct PlanStats {
     /// refinement ([`PlanStats::over_chord`]): [`Basis::Deferred`] of the site's kind
     /// ([`PlanStats::over_chord_owe`]); `None` where none was.
     pub over_chord_basis: Option<Basis>,
+    /// The mark of the side middle's bound site where its sampled arm read a display plan's
+    /// sampled faces (its [`PlanStats::deferred_sag`]) at each inner side's middle alone, the
+    /// pin's way, not at its quarters too (under [`scx_num::cert::Proofs::Defer`] and
+    /// [`scx_num::cert::Proofs::Sample`], scx-tess's `display_plan`, row PF4310 (b)):
+    /// [`Basis::Deferred`] of the site's kind ([`PlanStats::side_middle_owe`]); `None` where
+    /// none was.
+    pub side_middle_basis: Option<Basis>,
 }
 
 /// A face of a display plan meshed past its chord at a memory bound ([`PlanStats::over_chord`],
@@ -199,6 +206,14 @@ impl PlanStats {
     #[must_use]
     pub fn over_chord_owe(&self) -> Option<Owed> {
         self.over_chord_basis.and_then(|b| b.owes())
+    }
+
+    /// What the plan's sampled faces' side readings owe: the kind of the side middle's bound
+    /// site ([`Owed::SampledSideMiddle`]) where its mark is ([`PlanStats::side_middle_basis`]),
+    /// the typed warning a caller reports.
+    #[must_use]
+    pub fn side_middle_owe(&self) -> Option<Owed> {
+        self.side_middle_basis.and_then(|b| b.owes())
     }
 }
 
