@@ -314,7 +314,7 @@ fn a_chamfer_round_an_island_folded_a_hundredth_holds_its_setbacks_round_the_loo
 fn a_chamfer_round_a_tangent_island_adds_the_pin_s_volume() {
     const PIN: f64 = 1.080_314_856_7;
     for crease in [0.0, CREASE] {
-        for proofs in [Proofs::Prove, Proofs::Sample] {
+        for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
             let (added, e) = chamfer_added_under(&part(crease), proofs);
             assert!(
                 (added - PIN).abs() <= e,
