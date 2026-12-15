@@ -39,10 +39,11 @@ pub(super) fn iso(
     iso_read(body, face, support, c, iso_of)
 }
 
-/// [`iso`], where the pcurve may also be a still angle line ([`iso_or_still_of`]): asked only
-/// by the analytic seam pass of [`super::leaves_read`] (row PF4523, the T-4956 round's rail on
-/// the ball's net). The NURBS-across pass and the seam reader keep the exact lines alone
-/// (pt-302f65e06b019e6a builds only so).
+/// [`iso`], where the pcurve may also be a still angle line ([`iso_or_still_of`]): asked by
+/// the NURBS-across undecided pass and the analytic seam pass of [`super::leaves_read`] (row
+/// PF4523, the T-4956 round's rail on the ball's net; pt-341ca86fce90dddb needs both). The
+/// seam reader keeps the exact lines alone. At the analytic seam pass a still line's crossing
+/// at the run's own end is the rail's end, not a leave (pt-302f65e06b019e6a's joint).
 pub(super) fn iso_or_still(
     body: &Brep,
     face: FaceId,

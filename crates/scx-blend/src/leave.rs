@@ -612,7 +612,7 @@ fn leave_read(
                     let form = fence::fence(support.surface(), c, seams, ruling);
                     let iso = match form {
                         Some(_) => None,
-                        None => iso::iso(body, face_id, support.surface(), c),
+                        None => iso::iso_or_still(body, face_id, support.surface(), c),
                     };
                     // a plane support's spline edge: its fence swept along the plane's normal,
                     // crossed by the NURBS system (row PF2631)
@@ -777,10 +777,15 @@ fn leave_read(
             // runs on at this end, as the swept fence above: where it ends the cap cuts the
             // round as the pin's does (`run_out`'s round beside a cubic wall, its rail on the
             // round's net reaching the top plane short of the End)
+            // the gauge is a still angle line, not an exact iso line ([`iso::iso_or_still`])
+            let mut still = false;
             let gauge = match (&form, seams && joins) {
                 (Some(form), _) => Gauge::Form(form),
                 (None, true) => match iso::iso_or_still(body, face_id, support.surface(), c) {
-                    Some((axis, at)) => Gauge::Iso { axis, at },
+                    Some((axis, at)) => {
+                        still = iso::iso(body, face_id, support.surface(), c).is_none();
+                        Gauge::Iso { axis, at }
+                    }
                     None => continue,
                 },
                 (None, false) => continue,
@@ -825,6 +830,22 @@ fn leave_read(
             ) {
                 Ok(_) | Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => {}
                 Err(e) => return Err(e),
+            }
+            // a still line's crossing at the run's own end is the rail's end on that edge, not
+            // a crossing that cuts the rail short: the pin trims a rail to the intervals its
+            // curve classification against the face finds inside (`split_fillet_geom_in`),
+            // and a boundary point at the rail's own end only classifies that end on the
+            // edge (`SetUpRailPoint`, `SM_FV_RAIL_X_EDGEUSE`), the chain's Join meeting the
+            // next link there (pt-302f65e06b019e6a: the R1 round's rail on the R5.9 corner's
+            // net ends on the net's seam with the straight round's cylinder, the joint plane
+            // x = 12)
+            if still
+                && let Some(found) = best.filter(|b| b.k == k)
+                && lv.at_run_end(end, &found, budget)?
+            {
+                best = prior;
+                fenced.retain(|&f| f != k);
+                continue;
             }
             if unseen && let Some(found) = best.filter(|b| b.k == k) {
                 // the reach where the rail crosses, which a law's growing size can take past
@@ -1303,10 +1324,29 @@ impl<'l> Leaver<'_, 'l> {
             .body
             .edge(side)
             .is_some_and(|x| x.start().id() == v || x.end().id() == v);
+        if !touches {
+            return Ok(false);
+        }
+        self.at_run_end(end, found, budget)
+    }
+
+    /// Whether the crossing `found` is at the run's own end `end`: the rail's point at the
+    /// crossing stands within the zone of the rail's foot at the run edge's end, one place,
+    /// the bounds of both counted. `false` where that station is not read.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget.
+    fn at_run_end(
+        &self,
+        end: usize,
+        found: &Best,
+        budget: &mut Budget,
+    ) -> Result<bool, TraceError> {
         let Ok((_, ends)) = curve_of(self.body, self.run.edge()) else {
             return Ok(false);
         };
-        let Some(&te) = ends.get(end).filter(|_| touches) else {
+        let Some(&te) = ends.get(end) else {
             return Ok(false);
         };
         let at = match self.station(te, budget) {
