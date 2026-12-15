@@ -352,6 +352,18 @@ impl fmt::Display for SeamError {
 
 impl core::error::Error for SeamError {}
 
+/// The closed B-spline a seam move reads on `surface` ([`seam_room`], [`turn_seam`]): its
+/// net (the surface's own, or a linear extrusion's exact net over its closed generator) and
+/// the `u` range of one period from where its domain starts; `None` for any other surface.
+/// A move to `u` in that range is the [`SeamRoom::Turn`] by `(u - start) / period`.
+#[must_use]
+pub fn closed_spline(
+    surface: &Surface,
+) -> Option<(std::sync::Arc<scx_nurbs_surface::NurbsSurface<3>>, Extent1d)> {
+    let c = spline::closed(surface)?;
+    Some((c.net(), c.period_range()?))
+}
+
 /// The frame of a closed face's surface: the origin on its axis, `z` along the axis, `x`
 /// toward the seam (where `u = 0`), `y = z x x` the way `u` runs.
 ///

@@ -62,6 +62,16 @@ pub const MESH_MIN_ANGLE: f64 = 25.0 * core::f64::consts::PI / 180.0;
 /// can make new triangles sharper than the angle.
 pub const MAX_MESH_MIN_ANGLE: f64 = 30.0 * core::f64::consts::PI / 180.0;
 
+/// The most segments a face's boundary takes from the turning bound (the pin's
+/// `MAX_ANGLE_BOUNDARY`): past it the face's curved edges are sampled again under
+/// [`TessSpec::relaxed`] (a plate with a thousand small holes is not worth a hundred times the
+/// work to draw each hole round).
+pub const MAX_ANGLE_BOUNDARY: usize = 4096;
+
+/// How often a crowded face's turning bound is doubled before only the chord is left (the
+/// pin's `MAX_RELAX`).
+pub const MAX_RELAX: u8 = 4;
+
 impl TessSpec {
     /// A spec holding `chord`, for bodies of resolution `resolution`.
     ///
@@ -192,6 +202,22 @@ impl TessSpec {
     #[must_use]
     pub const fn angle(&self) -> Option<f64> {
         self.angle
+    }
+
+    /// The same with the turning bound doubled `level` times, for a crowded face's edges (the
+    /// pin's `Turn::relaxed`, see [`MAX_ANGLE_BOUNDARY`]): from level [`MAX_RELAX`], or once
+    /// the bound passes half a turn, no turning bound at all (the chord alone). The chord, the
+    /// edge length and the size field are unchanged.
+    #[must_use]
+    pub fn relaxed(&self, level: u8) -> Self {
+        let angle = self.angle.and_then(|a| {
+            let a = a * f64::from(1u32 << u32::from(level.min(MAX_RELAX)));
+            (level == 0 || (level < MAX_RELAX && a < core::f64::consts::PI)).then_some(a)
+        });
+        Self {
+            angle,
+            ..self.clone()
+        }
     }
 
     /// The sag below which the turning bound does not bind.

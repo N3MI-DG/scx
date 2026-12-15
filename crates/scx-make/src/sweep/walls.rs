@@ -2588,7 +2588,11 @@ pub(super) fn capped(path: &Path, closed: bool, zone: f64, reach: f64) -> Vec<Ca
 /// lines meet, `e tan(theta / 2)` from each of its places (`e` its reach past or short of
 /// the axis, `theta` the run's turn). Past the axis the stretches' walls meet on it at the
 /// section's true corner, so turning it in place there builds the truth (volume-exact, about
-/// 1e-12): that side keeps the pin's band. Short of it the meeting fills the crease between
+/// 1e-12): that side keeps the pin's band as far as `turns` lets the vertex turn there, its
+/// spread test `e tan(theta / 2) <= 4 e sin(theta / 2) + zone`: past about 2.64 rad
+/// (`cos(theta / 2) < 1 / 4`) the band past the axis is the reach where that test stops
+/// passing, `zone / (tan(theta / 2) - 4 sin(theta / 2))`, never under the zone, and beyond it
+/// the bend sweeps by sides (PF3850). Short of it the meeting fills the crease between
 /// the inner wall's arc of radius `e` and the meeting, `e (sec(theta / 2) - 1)` thick at
 /// most, and a profile segment oblique to the move moves by a sliver no thicker than the
 /// move: everything it collapses is thinner than the move, so the band short of the axis is
@@ -2617,10 +2621,18 @@ pub(super) fn band(radius: f64, zone: f64, cap: Cap, angle: f64) -> Band {
             let moved = fmath::tan(0.5 * turn.min(PI));
             // the piece's own inner edge on its true arc: its chord over `e`
             let edge = 2.0 * fmath::sin(0.5 * angle.abs().min(PI));
+            // PF3850: past the axis, the reach where `turns`' spread test stops passing (doc
+            // above); beyond it by sides, as the pin sweeps every bend reached past its axis
+            let over = moved - 4.0 * fmath::sin(0.5 * turn.min(PI));
+            let past = if over > 0.0 {
+                zone.max(pin.min(zone / over))
+            } else {
+                pin
+            };
             // no turn moves nothing (and no angle sweeps no edge): the pin's band
             Band {
                 short: zone.max(pin.min(zone / moved)).max(pin.min(zone / edge)),
-                past: pin,
+                past,
             }
         }
         Cap::Lone { .. } => both(zone),
