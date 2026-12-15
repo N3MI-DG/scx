@@ -920,6 +920,60 @@ fn a_weld_beside_a_pole_in_a_far_tilted_frame_is_welded_or_held() {
     assert!(welded >= 144, "{welded} welded");
 }
 
+/// PF4430: the same far tilted frame at R 20, the second ball's touch 1.002 weld radii from
+/// the first's pole, so the weld's circle passes about 2.8e-5 from it: past the pole zone,
+/// welded into one clean solid (the pin holds every such pair at the touch; a known
+/// difference). Its volume was unread at 1e-10 (`StepControl` on the first ball's face):
+/// near the pole the sphere's chart magnifies the circle's rounding in its pcurve's `u'`
+/// past what halving resolves, and the integrator now reads that rounding in the face's
+/// last attempt (`scx-mass` `ChartNoise`). Both orders, overlaps 1e-9 and 1e-6, three
+/// azimuths (each unread before): welded, and the volume read at 1e-10 holds the exact
+/// union's within its error and within 1e-9.
+#[test]
+fn a_weld_passing_a_pole_past_the_zone_far_out_reads_its_volume() {
+    let doc = doc(1e-5);
+    let z = Vec3::new(0.3, -0.5, 0.81);
+    let za = z * (1.0 / z.length());
+    let x = Vec3::new(0.0, 0.0, 1.0).cross(za);
+    let xa = x * (1.0 / x.length());
+    let ya = za.cross(xa);
+    let base = Point3::new(731.3, -412.7, 255.9);
+    let rr: f64 = 20.0;
+    let mut wrong = Vec::new();
+    for o in [1e-9, 1e-6] {
+        let r = (rr * (1e-5 + o)).sqrt();
+        let d = 2.0 * rr - o;
+        let want = 2.0 * 4.0 / 3.0 * PI * rr * rr * rr - common(d, rr, rr);
+        for psi in [0.0, 0.25 * PI, PI + 0.05] {
+            let th = 1.002 * r / rr;
+            let dir = xa * (th.sin() * psi.cos()) + ya * (th.sin() * psi.sin()) + za * th.cos();
+            let a = framed_ball(base, rr, za, xa, doc);
+            let b = framed_ball(base + dir * d, rr, xa, za, doc);
+            for (order, (u, v)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
+                let at = format!("o {o} psi {psi:.3} order {order}");
+                let got = weld_or_held(u, v, want, doc, &mut wrong, &at);
+                if !matches!(got, Union::Welded { .. }) {
+                    wrong.push(format!("{at}: {got:?}"));
+                    continue;
+                }
+                let body = run(u, v, BooleanOp::Union, doc).unwrap();
+                let read = scx_mass::volume(
+                    &body,
+                    scx_mass::RelAccuracy::new(1e-10).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                match read {
+                    Ok(v) if (v.value - want).abs() <= v.error.min(1e-9 * want) => {}
+                    other => wrong.push(format!("{at}: volume {other:?} (want {want})")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// PF3997 (review weld-pole-review-1): a block's vertical edge `e` off a ball's pole axis
 /// (R 20): the block's face `x = e` cuts the ball in a circle passing the pole `e` off, the
 /// arcs ending at the block's `y = 0` face at their nearest point. An arc ending 1.3 times the
@@ -931,7 +985,7 @@ fn a_weld_beside_a_pole_in_a_far_tilted_frame_is_welded_or_held() {
 #[test]
 fn a_block_edge_beside_a_balls_pole_builds_clean() {
     let doc = doc(1e-5);
-    let rr = 20.0;
+    let rr: f64 = 20.0;
     let ball = framed_ball(
         Point3::new(0.0, 0.0, 0.0),
         rr,
