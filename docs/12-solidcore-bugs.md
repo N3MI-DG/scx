@@ -3782,3 +3782,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: carries the pin's answer (PF4290): it names 2.5, which builds. Naming the largest size that builds (9.99 here) is row PF4341 (X).
 - Evidence: research 88, "PF4290 as built (wave-ball-1)".
 - Seen: pin 22ba5d37ce.
+
+### `closed-chamfer-varying-wedge-undersized`
+
+**An older pin bug (fixed by the pin's #30839): a closed equal chamfer chain with no planar link, whose links' wedges differ, set every link back at one wedge and removed about a third too little.**
+
+- Input: SolidCraft's hell.sc F20: the equal 5 mm chamfer of the three edges round the elliptic hole through the wall (a cylinder, a concave cylinder and a plane, smooth to one another), from `hell_before_f20.step` (40 faces, 92 edges, 52 vertices, volume 107394.667560208).
+- Truth: setbacks of 5 along each face, the sections in the rim's normal planes, integrated independently (research 88, "PF4306 + PF4066 as built"): 955.97 removed (the integrator is good to about 1%: on the new pin's own rails it reads 968.87 for 976.67).
+- solidcore (ba1011fe0d): 106769.219587612, 43/98/55, 625.448 removed (35% short), valid. solidcore 1dd23931a8 (#30839, `offsets_vary`): 106418.001814141, 46/105/59, 976.666 removed, the wall link split where its rail rolls off the concave cylinder onto the plane and back.
+- scx: as the new pin (rows PF4066, PF4306), 106418.0018140, Full clean.
+- Evidence: research 88, "PF4306 + PF4066 as built".
+- Seen: pin ba1011fe0d; fixed at 1dd23931a8.

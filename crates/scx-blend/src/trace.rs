@@ -55,8 +55,8 @@ pub(crate) use joined_run::{JoinedRun, joined_run};
 pub(crate) use past_end::past_end;
 pub(crate) use roll_on::{
     Crossing, Toward, chained as roll_on_chained, joins_at_crossing as roll_on_joins_at_crossing,
-    next_of as roll_on_next, next_on as roll_on_next_on, piece as roll_on_piece,
-    to_end as roll_on_to_end,
+    joins_at_crossing_on as roll_on_joins_at_crossing_on, next_of as roll_on_next,
+    next_on as roll_on_next_on, piece as roll_on_piece, to_end as roll_on_to_end,
 };
 pub(crate) use sections::SETTLED;
 pub(crate) use sections::{
@@ -1567,7 +1567,8 @@ fn trace_links(
         }
         let mut moved = Vec::new();
         for (from, fe, jf, to, te, jt) in [(a, ea, k, b, eb, next), (b, eb, next, a, ea, k)] {
-            let Some((t, c)) = centre::crossing_ball(body, from, fe, to, te, budget, stop)? else {
+            let cb = centre::crossing_ball(body, from, fe, to, te, budget, stop)?;
+            let Some((t, c)) = cb else {
                 continue;
             };
             // a NURBS spine holds no section past its own end: at a turned joint the section
@@ -1576,7 +1577,20 @@ fn trace_links(
             // edge's parameter); a joint smooth to rounding reads the link's own spine
             let (cv, over) = curve_of(body, to.edge())?;
             let own = own_piece(cv, over).unwrap_or_else(|| cv.clone());
-            let on = if turned && to.blend().spine().single() == Some(&own) {
+            // row PF4306: at a smooth joint the section holding the crossing's ball may lie just
+            // past the link's end (hell.sc's rim on the body before the hole's other features:
+            // 0.15 past the wall link's start at a 5 mm chamfer); it is read on the spine run on
+            // along the crossing link, the pin's one spine of the smooth sequence
+            // (`create_smooth_edge_sequence`) that holds its one Join section
+            // (`join::rolled_sides`)
+            let own_held = if turned {
+                None
+            } else {
+                Some(closed::still::held(body, to, te, c)?)
+            };
+            let on = if own_held.is_none_or(|h| h.is_none())
+                && to.blend().spine().single() == Some(&own)
+            {
                 spine_past(
                     body,
                     to.edge(),
@@ -1637,7 +1651,10 @@ fn trace_links(
                 // then its front round 2.02 mm at a 2 mm round (`t_fillets.rs`), where the run on
                 // rides the front plane and the first round's net inside their faces (row PF3332)
                 (None, Some(r)) => closed::still::held(body, r, te, c)?,
-                (None, None) => closed::still::held(body, to, te, c)?,
+                (None, None) => match own_held {
+                    Some(h) => h,
+                    None => closed::still::held(body, to, te, c)?,
+                },
             };
             match held {
                 Some(closed::still::Held::At(s)) => {
@@ -3972,13 +3989,18 @@ fn run<R: Reach>(
         });
     }
     // a chamfer keeps its chain wedge's offsets (80 "BL54 as built"); its setbacks are held at
-    // every station only in the pin's stationwise case: the chain's planar wedges conflict and
-    // the asked setbacks are equal (80 "BL54c as built")
+    // every station only in the pin's stationwise cases: the chain's planar wedges conflict, or
+    // a closed chain with no planar link has links whose own wedges take different offsets
+    // (pin #30528), and the asked setbacks are equal (80 "BL54c as built", 88 "PF4066 as built").
+    // In the varying case the pin holds every link not between planes, a link with a closed form
+    // too (`stationwise = varying_chain && equal_chamfer && !planes(&index)`): its neighbours'
+    // held rails meet it at the joints only where it is held as well (a creased island's line
+    // wall beside its arcs: one closed form's offsets set it back 0.2978 against 0.3)
     if cusp.is_none()
         && curved.is_none()
         && let Some(held @ [first, second]) = asked.held(e, reading.faces).map_err(size_err)?
-        && seed_blend.exact().is_none()
-        && m.conflicting
+        && (seed_blend.exact().is_none() || m.varies)
+        && (m.conflicting || m.varies)
         && first == second
     {
         size = DefSize::Setbacks(held);
