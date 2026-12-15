@@ -61,6 +61,7 @@ use scx_local::{
     touching_loops_hold,
 };
 use scx_num::cert::{Basis, Owed, Proofs};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
@@ -113,6 +114,9 @@ impl scx_brep::op::NoSkips for Offset {
 ///   sides, or whose surface collapses;
 /// - [`OffsetError::Collapses`] when the offset leaves no solid, [`OffsetError::NoSolid`]
 ///   when it leaves none of a body that is not convex;
+/// - [`OffsetError::NoRoom`] in place of another refusal of faces all moved in by one
+///   distance where the room test shows no room behind them (the pin's `offset_faces_with`,
+///   row `PF4533`);
 /// - [`OffsetError::Unsupported`]: a tangent or non-closed-form meet, a face of another
 ///   kind, a change of topology; for [`Join::Round`], unequal distances or an undecided
 ///   convexity across an edge to round;
@@ -184,6 +188,33 @@ pub fn offset_faces(
         }
         made => made,
     };
+    // The pin tests the room behind faces moved in before it moves them (`offset_faces_with`,
+    // `face_offset_room_of_proved`, `NoRoom`); here only a move already refused reads it, so no
+    // move that builds pays for it or is refused for it. Argument refusals, a stop, running
+    // out and a defect keep their own names.
+    let made = match made {
+        Err(e)
+            if !matches!(
+                e,
+                OffsetError::NoFaces
+                    | OffsetError::OtherDocument
+                    | OffsetError::Faces(
+                        OffsetFacesError::NoFace { .. }
+                            | OffsetFacesError::Repeated { .. }
+                            | OffsetFacesError::Interior { .. }
+                    )
+            ) && !matches!(
+                e.kind(),
+                ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect
+            ) =>
+        {
+            match no_room(body, asks, cx)? {
+                Some(no_room) => Err(no_room),
+                None => Err(e),
+            }
+        }
+        made => made,
+    };
     made.map(|mut done| {
         if retried {
             cx.scratch.owe(Owed::PinRetry, None);
@@ -191,6 +222,45 @@ pub fn offset_faces(
         done.settle(cx.scratch, mark);
         done
     })
+}
+
+/// [`OffsetError::NoRoom`] where every face of `asks` moves in by one distance and the room
+/// test of that move ([`crate::room::face_offset_room`], the pin's
+/// `face_offset_room_of_proved` as `offset_faces_with` asks it) shows no room behind them;
+/// `None` where it shows room or claims nothing, or the faces move by several distances or out.
+/// An unproved `NotShown` (a point deep enough was found and its certificate failed) is also
+/// `None`: there the pin's own certificate passes and it does not refuse `NoRoom` (a hollow
+/// cube moved in by half its wall builds at the pin), so scx keeps its own refusal.
+fn no_room(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &Cx<'_>,
+) -> Result<Option<OffsetError>, OffsetError> {
+    let Some(&(_, d)) = asks.first() else {
+        return Ok(None);
+    };
+    let d = d.mm();
+    if !(d.is_finite() && d < 0.0) || asks.iter().any(|&(_, e)| e.mm().to_bits() != d.to_bits()) {
+        return Ok(None);
+    }
+    let picked: Vec<FaceId> = asks.iter().map(|&(f, _)| f).collect();
+    let mut budget = cx.budget();
+    // perf: the room search runs only here, on a move already refused; measured in the PF4533
+    // slice report.
+    Ok(
+        match crate::room::face_offset_room(body, &picked, -d, &mut budget, cx.stop)? {
+            Some(crate::room::WallRoom::NotShown {
+                needs,
+                deepest,
+                unproved: false,
+            }) => Some(OffsetError::NoRoom {
+                wall: Length::from_mm(-d),
+                needs: Length::from_mm(needs),
+                deepest: deepest.map(Length::from_mm),
+            }),
+            _ => None,
+        },
+    )
 }
 
 /// [`offset_faces`] with the join's own refusals as they stand, for a caller that offsets

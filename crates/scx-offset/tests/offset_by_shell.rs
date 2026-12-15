@@ -119,6 +119,10 @@ fn a_cube_with_a_cubic_cavity_offsets_shell_by_shell() {
                 }
             }
             (Err(OffsetError::NoSolid), None) => {}
+            // the pin's answer at -3 (probe 12-15; `NoSolid` until PF4533). At -2.5 the pin builds
+            // a body of 6750 where nothing is left and scx keeps `NoSolid` (docs/12
+            // `hollow-cube-half-wall-offset-builds`).
+            (Err(OffsetError::NoRoom { .. }), None) if d < -2.5 => {}
             (Ok(done), None) => fails.push(format!(
                 "d {d} {join:?}: built {} where nothing is left",
                 vol(&done.body)
