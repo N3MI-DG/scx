@@ -123108,3 +123108,40 @@ Check lines: retries: none. slow-downs: none (one leaves read with seams per uns
 closed multi-link chain; under `varies` a closed-form link is traced as the pin does; at a smooth
 joint one section read on the run-on spine where the own spine holds none). sampled: none. pin-shape: none. solidcore bugs:
 `closed-chamfer-varying-wedge-undersized` (old pin).
+## PF4111 as built (12-06, area-sweep-short-1): the sr3 "short" sweeps are the mitre body
+
+**Finding.** No code change. sr3's census reported 1499 bodies "short" (1798 on main 2c8e074d6). Its truth was the union of the section's placements, and that truth predates the PF3469 ruling (Brett 12-13: a sharp sweep corner is mitre-trimmed). The pairs short "in one sweep direction only" are the section on the loop's inside: `R[a, b]` forward is `R[-b, -a]` back, the same body. Inside a convex corner the union fills two squares the mitre leaves out. On the D on legs 1 the bar `[0.15, 0.5]` gives `2 (2 a (b - a) + a^2)` = 0.21. scx builds 3.486759, which is the closed-form inset ring `A(-0.15) - A(-0.5)`, and the pin builds the same.
+
+**Pin and truth.**
+- Truth: an independent mitre truth. Shapely mitre offsets of the path's polygon (arcs at 3000 and 6000 steps, Richardson) give the slice area, integrated over the section's height.
+- Pin: 22ba5d37ce, SolidCraft's `kernel-solidcore` `sweep`, release. It ran on 1840 corner starts, f0 and r0, of every sr3 path, section and bar.
+- scx: main 2c8e074d6 on the full sr3 set, 10039 rows. A row's pin figure is its path's corner start, same section and direction; scx has been start-invariant since PF4039.
+
+| scx on main | rows |
+|---|---|
+| built, equal to the pin | 3586 |
+| built, above the pin (the pin short: docs/12 `sweep-bend-at-corner-cut-short`; arc corners: `arc-corner-box-cut-short`, joint-half) | 2156 |
+| built, the pin errors | 87 |
+| built, the pin not run (the three other rectangles) | 1338 |
+| refused, the pin builds | 1807 |
+| refused, the pin errors | 532 |
+| refused, the pin not run | 533 |
+
+- No built row is below the pin.
+- On every path whose corners are all line-line (D on legs 1 and 6, D slant, V base, slab, triangle tip, L, the four rectangles), every built row matches the mitre truth, except for rows where the truth itself fails:
+  - The slab `[0.45, 1.5]` inset reaches its fillets' radius. scx gives 20.736803, which is the closed form `(10 - 2d)(4 - 2d) - 2 (1 - pi/4)(1.5 - d)^2` at 0.45, minus 7.
+  - Rectangles with an inset past their fillets: scx gives the closed forms. For example, `rect two opp r1` `[-2.5, 2.5]` gives 594.742255.
+  - Triangles whose inset passes the D's arc axis.
+- Above the mitre truth, never below it: 100 D slant and 29 triangle-tip rows, plus 11 Tri3.5 rows on D legs 6 and the V base. Each is a by-sides run past a bend's axis. scx builds the swept union at the corners next to that run, as `cornered` documents, where the pin cuts the mitre. For example, the triangle tip `[-1, 2.5]` gives scx 71.699691 against 71.555323 from the pin.
+- sweep-review-1's short sector 60 under Tri3 and Tri4 is fixed on main: 53.761442 against the pin's 53.761442.
+- The 1807 refusals where the pin builds are PF4361 (sweep-review-4's FIX 2 refusals, kept until PF3469).
+
+**Test:** `scx-make` `tests/sweep.rs` `a_bar_to_one_side_of_the_d_on_legs_is_the_mitred_ring_either_way_round`. It covers the D on legs 1 at `[0.15, 0.5]` and on legs 6 at `[0.15, 0.5]`, `[0.3, 1]` and `[0.45, 1.5]`, inside and outside, both ways. It checks the closed-form rings, no warning and Full clean. No test removed.
+
+- retries: none.
+- slow-downs: none (no code change).
+- sampled: none.
+- solidcore bugs: none new. The pin's short bodies are `sweep-bend-at-corner-cut-short`.
+- pin-shape: none.
+- forgone: none.
+- The census harness (sr3, an uncommitted probe) still carries its union truth. The mitre census tool used here is outside the repository: gen.py, mitre.py and census.py in the builder's notes.
