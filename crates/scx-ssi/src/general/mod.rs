@@ -726,7 +726,7 @@ fn moved(
         // sampled pair pays the closed forms' images and that test (PF3007's declared cost).
         let mut kept = None;
         if sampled {
-            match rim_curves::rim_stretch([a, b], [ae, be], acc, res, budget, stop)? {
+            match rim_curves::rim_stretch([a, b], [ae, be], acc, res, rule, budget, stop)? {
                 Ok(Ok((t, owed))) => return Ok((t, Some(owed))),
                 Ok(Err(at)) => {
                     return Err(SsiError::Unresolved {
@@ -1205,6 +1205,7 @@ fn surveyed(
         gaps,
         rule,
         &[],
+        None,
         budget,
         stop,
     )
@@ -1215,7 +1216,11 @@ fn surveyed(
 /// middles instead of refusing it ([`interior`], row PF1053 step 2), each point that
 /// converges a seed of the march. The flag says whether any pair was so searched: the answer
 /// then rests on the search. The pairs searched skip those near `rims` too: curves found
-/// before the search, as the pin's boundary curves (row PF3638).
+/// before the search, as the pin's boundary curves (row PF3638). Under a sampled `rule`
+/// with `search` (the Sample arm of `DecisionSite::MarchCert`, row PF4337) no pair's plan is
+/// proved: every pair is searched from its middles, and a start `known` says was found before
+/// the search is passed over, as the pin's `is_point_on_curve` passes a start on a curve
+/// found.
 fn settled(
     [a, b]: [&Surface; 2],
     [ae, be]: [&Extent2d; 2],
@@ -1227,6 +1232,7 @@ fn settled(
     gaps: Option<[f64; 2]>,
     rule: Rule,
     rims: &[(Curve, Extent1d)],
+    mut known: Option<&mut Known<'_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, bool), SsiError> {
@@ -1286,7 +1292,12 @@ fn settled(
     // NURBS pair outright, where the pin reports the crossing and traces the branches
     // through it).
     let mut ends: Vec<TouchEnd> = touch.to_vec();
-    let (plans, aside) = if search {
+    let (plans, aside) = if search && rule.samples() {
+        // The Sample arm (row PF4337): every pair is set aside and searched from its middles,
+        // as the pin searches its leaf pairs (`find_interior_curves_from_node_pairs`) once its
+        // boundary curves are traced; no plan is proved.
+        (Vec::new(), found.pairs().to_vec())
+    } else if search {
         survey.plans_beside(budget, stop)?
     } else {
         let res = found.floor();
@@ -1450,6 +1461,16 @@ fn settled(
             Ok(true) | Err(rims::Cut::Undecided) => continue,
             Err(rims::Cut::End(e)) => return Err(e),
         }
+        // A start the caller knows for found before the search (the Sample arm in
+        // `rim_curves`, row PF4337): the pin's point on a curve already found, its
+        // `out.curves_3d` holding its boundary curves too.
+        if let Some(known) = known.as_deref_mut() {
+            match known(point, uv, budget, stop) {
+                Ok(false) => {}
+                Ok(true) | Err(rims::Cut::Undecided) => continue,
+                Err(rims::Cut::End(e)) => return Err(e),
+            }
+        }
         seeds.push(Seed::found(point, uv, Site::Interior));
         m = marched(&seeds, budget)?;
     }
@@ -1532,6 +1553,10 @@ fn settled(
         searched,
     ))
 }
+
+/// Whether a start the search of [`settled`] lands on (its point, and its parameters in the
+/// order the pair is worked in) was found before the search, told the budget and the stop.
+type Known<'k> = dyn FnMut(Point3, [Point2; 2], &mut Budget, &Stop) -> Result<bool, rims::Cut> + 'k;
 
 /// What an answer [`settled`] marches owes: the march's own debt, and `Owed::InteriorStart`
 /// where its pairs were seeded by the sampled arm ([`loops::Seeding::Sampled`], row PF3757),
@@ -1618,6 +1643,7 @@ fn searched(
             None,
             Rule::CERTIFIED,
             &rims,
+            None,
             budget,
             stop,
         )
