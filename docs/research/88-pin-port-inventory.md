@@ -123085,3 +123085,56 @@ Check lines: retries: none. slow-downs: none (one leaves read with seams per uns
 closed multi-link chain; under `varies` a closed-form link is traced as the pin does; at a smooth
 joint one section read on the run-on spine where the own spine holds none). sampled: none. pin-shape: none. solidcore bugs:
 `closed-chamfer-varying-wedge-undersized` (old pin).
+
+## PF4324 as built (12-15, area-ph2-tess-3-1): a thinned sampled wall is capped and named, never refused
+
+- The case: brep-bench sweep/helical-pipe-forty-turns (a disk of radius 1 swept along a helix of
+  radius 10 rising 5 a turn) in `display_plan` under `Proofs::Defer` and `Proofs::Sample` at a
+  chord of 2.5e-4. On main, 2 turns: 14.3 s, 1.7 GB, the wall refused (`Refinement`) after 33
+  rounds and 1.0M points, end caps only; 40 turns: past 12 GB.
+- Ported, the pin's display route: `mesher::division::Division::thin` (`scx_tess::sampled::thin`
+  now returns `RefineCap::GridThinned{asked,kept}`, the pin's `Cap::GridThinned`) and
+  `mesher::sag::refine` with `MAX_REFINE` (20 000): a thinned face's refinement
+  (`scx_tess::curved::refine` under a `Capping`) adds at most that many points in at most
+  `ROUNDS`, then keeps its triangulation, its chords along an edge still split apart for the
+  crack check. Its failing triangles are read once more for the sag shown (the pin's
+  `sag::worst`), which is its `chord_bound`. The face is named in `PlanStats::over_chord`
+  (`OverChord{face, sag, within, caps}`, the pin's `over_tolerance`) and the plan carries
+  `over_chord_basis` / `over_chord_owe()`.
+- Bound site: `Owed::ThinnedGrid` (227, "thinned_grid", bound(rerun), pin method
+  `solidcore_tess::mesher::sag::refine`), forked in `Grid::refine_cap`, its Sample arm
+  `scx_tess::sampled::capped`. The Prove arm sets no cap (`display_mesh` and every proved plan:
+  unchanged). Twin: scx-make `helix_tess::a_thinned_sampled_grid_is_capped_and_named`.
+- Deviation from the pin, ruled 12-15 by the coordinator: the pin's depth-first
+  `mesher::uv::split` (at `MAX_LINES`) and `mesher::edges::bisect_at` (at `MAX_EDGE_NODES`) give
+  all the cap's lines (segments) to the start of the range and keep the rest whole. On the pipe
+  from about 20 turns, half the wall has no line along it and the seam's end is a few long
+  segments: the pin draws triangles across half the pipe (sag 1.12 at 20 turns, 14.1 at 40), and
+  scx with the same division refused with `Crack` (a seam segment only under triangles folded
+  across the wall). Past a cap scx now divides level by level, the room left spread evenly over
+  the failing intervals (`Reads::levels`, the edge arm's `levels`); below the caps nothing
+  changes. docs/12 `divide-cap-starves-the-range-end`.
+- Measured (main box, P-core, release, instructions:u summed over both core types; the scx probe's
+  body build alone is 0.10G at 2 turns, 0.29G at 40; the pin's figures are the whole process with
+  its sweep, its plan time apart):
+
+  | case | scx Sample | scx Defer | pin `plan` |
+  |---|---|---|---|
+  | 2 turns | 11.2G, 2.1 s, 327 MB, 337 474 tris, wall sag 7.0e-3 | 10.9G, 1.4 s, 326 MB | 27.6G (plan 1.4 s), 127 MB, 350 362 tris, sag 2.25e-3 |
+  | 40 turns | 18.1G, 2.0 s, 343 MB, 369 456 tris, wall sag 0.164 | 17.3G, 2.7 s, 343 MB | 123.4G (plan 5.9 s), 310 MB, 346 488 tris, sag 14.1 |
+
+  Lines as the pin's: 2 turns asks 249 by 1025 lines and keeps 190 by 785 (the pin 1025 by 249
+  and 785 by 190, its directions swapped); 40 turns asks 249 by 8192 and keeps 67 by 2221 (the
+  pin 8193 by 249, 2221 by 67). 5 and 10 turns: 1.6 s and 1.8 s, sag 6.0e-3 and 1.1e-2 (the pin
+  4.3e-3, 7.3e-3); 20 turns: 0.044 (the pin 1.12).
+- Tests: scx-make `helix_tess::a_thinned_sampled_grid_is_capped_and_named` (40 turns, Defer and
+  Sample: whole, under 400 000 points, the wall named with both caps and its sag, the owed
+  site, every edge chord under 0.5, the volume within the sag over the area; 7 s in the test
+  profile); scx-tess `sampled::tests::divide_past_its_cap_spreads_its_lines_over_the_range`,
+  `wire::a_sampled_curve_past_its_segment_cap_is_spread_along_it`, and
+  `sampled::tests::thin_keeps_the_ends_and_the_cap` (now the cap returned).
+- Ledger: `mesher::division::Division::{new, lines, coarser}` replaced, `Division::thin`
+  ported (`scx_tess::sampled::thin`); `mesher::sag::refine` note extended.
+- For SolidCraft (swap-time): show a warning per `PlanStats::over_chord` entry, "face N drawn
+  past the chord: sag S (lattice thinned to K, refinement capped)", and `over_chord_owe()` as the
+  plan's owed mark, as the pin's `over_tolerance` was shown.
