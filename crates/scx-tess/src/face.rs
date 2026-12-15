@@ -608,13 +608,22 @@ fn plan_all(
                         Work::Curved(_) => round.curved += 1,
                         Work::Grid(..) => round.grid += 1,
                     }
-                    if let (Some(o), Work::Grid(grid, _)) = (points.over, work) {
+                    // A capped face's sag: a sampled grid's, or (PF4476) an analytic face's
+                    // sampled bound's.
+                    let thinned = match work {
+                        Work::Grid(grid, _) => grid.thinned(),
+                        _ => None,
+                    };
+                    // Named where the face's lattice was thinned or its refinement stopped
+                    // short; a sampled face that met the chord within the cap is as any other.
+                    if let (Some(o), Work::Grid(..) | Work::Curved(_)) = (points.over, work)
+                        && (o.capped || thinned.is_some())
+                    {
                         round.over_chord.push(OverChord {
                             face: face_index(face.id()),
                             sag: Length::from_mm(o.sag),
                             within: o.unmeasured == 0 && o.sag <= spec.chord().mm() * (1.0 + SLACK),
-                            caps: grid
-                                .thinned()
+                            caps: thinned
                                 .into_iter()
                                 .chain(o.capped.then_some(RefineCap::Refine))
                                 .collect(),
@@ -751,7 +760,9 @@ fn work_of<'b>(face: Face<'b>, spec: &TessSpec, grids: &'b Grids) -> Option<Work
         // perf: a display mesh spaces the lattice at the pin's size (PF2607): fewer triangles
         // and less work on most bodies, but the notched block's rounds
         // (`rails_run_along_each_other`) take +40% instructions for 774 triangles, not 1454.
-        Some(Work::Curved(rules.with_most(grids.most())))
+        Some(Work::Curved(
+            rules.with_most(grids.most()).with_cap(grids.refine_cap()),
+        ))
     } else {
         grids.of(face, spec).map(|g| Work::Grid(g, None))
     }
@@ -778,7 +789,7 @@ fn relax_jobs<'b>(
         if matches!(work, Work::Curved(_))
             && let Some(rules) = Rules::of(face.surface(), &spec.relaxed(level))
         {
-            *work = Work::Curved(rules.with_most(grids.most()));
+            *work = Work::Curved(rules.with_most(grids.most()).with_cap(grids.refine_cap()));
         }
     }
     relaxed.sort_unstable();
@@ -2043,7 +2054,7 @@ fn grid_face(
     }
     let from = mesh.triangles.len();
     let side = |c: &Corners, i: usize, j: usize| side_folds(surface, c, i, j);
-    // The thinned grid's bound site (PF4324): a sampled lattice thinned to the lattice cap is
+    // The refinement cap's bound site (PF4324, PF4476): a sampled lattice, thinned or not, is
     // refined by at most the pin's `MAX_REFINE` points where the mode takes the site.
     let (most, basis) = grid.refine_cap();
     let measure = |c: &Corners| on.measured(c);

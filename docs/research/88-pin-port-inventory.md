@@ -123708,6 +123708,102 @@ body's less `8 r^2 (1 - pi/4)` to 1e-9, and the result is Full-check clean and p
   past the chord: sag S (lattice thinned to K, refinement capped)", and `over_chord_owe()` as the
   plan's owed mark, as the pin's `over_tolerance` was shown.
 
+## PF4476 as built (12-15, area-defer-face-1): no face leaves the display under Defer and Sample
+
+- The cases: SolidCraft's sc-calls drop `2026-12-16-defer-holes`, six `display_plan` calls under
+  `Proofs::Defer` that left faces unmeshed where `Proofs::Prove` meshes them (the sliver rim
+  certified and with certify off, the M30x1 fine thread, the taper, issue_851's r = 0.001 round
+  and the joined loft frame), each with its Prove control. On main they left 9 faces out:
+  `Refinement` (a triangle still past its bound after `ROUNDS`) and, on the certify-off rim,
+  two `Folded`.
+- The pin's route: `mesher::sag::refine` refuses no face. It stops at `MAX_REFINE` added points
+  with the mesh as it is (`Cap::Refine`, the face in `over_tolerance`), splits no side inside the
+  face shorter than `tol * 1e-3`, and reads no fold. The display plan (`refine`, `plan_or_fill`)
+  has no fold check at all: a folded triangle is kept as it is and nothing is flipped.
+- Ported: the refinement cap of PF4324 (`Owed::ThinnedGrid`, 227, trigger widened, same proof
+  owed and pin method) now covers every sampled face: every sampled grid, thinned or not
+  (`Grid::refine_cap`), and every analytic face read by its sampled bound (`Rules::with_cap`, from
+  `Grids::refine_cap`, PF4407's `curved::sampled_bound`). Both go through
+  `scx_tess::grid::refine_cap`, one fork of the site. Under the cap, `curved::refine` (a) keeps
+  a failing triangle unsplit when its sides inside the face are all at most `chord * 1e-3`
+  (`curved::inner_sides_short`, `sampled::SHORTEST`, the pin's `shortest`); (b) at a Folded exit
+  (a repeated centroid, an unfold that repeats, sticks or runs out of `UNFOLDS`) keeps the face
+  as it is instead of refusing it; (c) gives a failing triangle the middle of its longest side
+  inside the face, not its centroid (`curved::longest_inner`; boundary and crease segments are
+  never split), as the pin splits a side inside the face (Rivara's longest side). (b) is parity,
+  not a new rule: the pin's display plan has no fold check. (c) is what made the certify-off
+  rim fast: its thinned lattice crosses the rim's rounds in about 1 200 congruent triangles
+  whose long sides (7.6 chords) bend 1.4 chords; a centroid keeps every side, so each failed
+  again every round to the cap (48 016 tris, 1.2 s), where one split of the long side mends
+  it (3 764 tris, 33 ms). A face whose refinement stopped short is named in
+  `PlanStats::over_chord` with its measured sag (caps `[Refine]`). A sampled face that meets the chord inside the cap is not
+  named, as before. Prove sets no cap: every proved plan, and `display_mesh`, is unchanged.
+- The sc-calls runner reads the drop's new `expect.every_face_meshed` (a display plan's
+  `unmeshed` empty, `scx_rig::calls::Answer::unmeshed`). All 12 cases pass. scx-tess
+  `tests/defer_faces.rs` plans five of the bodies under Prove, Defer and Sample, every face drawn.
+  The 851 body is covered by its sc-calls case alone (a minute under Defer before TS1, SD440; 257 ms on it).
+- Census, base vs branch, mesh hash per plan (dev build):
+  - **All 1867 sc-calls bodies of at most 400 faces, at SolidCraft's display tolerance** (chord
+    max(size 1e-3, 1e-3), 20 degrees), each under Prove, Defer and Sample: 5337 of 5601 plans
+    have the same hash, every Prove plan among them. The other 264 (Defer and Sample) gain 3
+    faces each (851's torus f11, 542 216 tris; cdf5537e4074 f0, 1 354; d70d16ad270b f29, 3 433)
+    and move 348 faces already drawn on main: 296 with fewer triangles, 52 with more (at most
+    +224, a9a2bc919fd9 f0; the most saved -1 744, 8edf381cfbbd f0), each still within the chord,
+    the side split (c) refining where the centroid did. The census's plans took 89.6 s on main,
+    76.9 s now.
+  - **The six bodies at their capture chords** (no angle): every face refused on main is drawn.
+    Defer, tris per face then over the chord (`over_chord`, measured sag), and the pin's own
+    body at the same chord:
+
+    | case | faces drawn now | over the chord | pin |
+    |---|---|---|---|
+    | fddda rim, certified | f27 5 774, f29 15 426 (25 868 in all) | none | 422 tris, 8 faces |
+    | c04646 rim, certify off | f27 878, f29 2 028, f31 100 (3 764) | none | 422 tris, 8 faces |
+    | ec224 M30x1 thread | f35 2 172 (2 770) | none | 904 tris, 22 faces (its flanks 140, 129) |
+    | 08993 taper | f6 2 240 (9 956) | none | 90 tris, 11 faces |
+    | de933 joined loft | f3 49 656 (190 514) | f3 0.088 mm, f15 0.564 mm (chord 0.028) | 157 340 tris, 19 faces, none capped |
+    | 022ae issue_851 | f11 211 480 (211 582) | none (capped, measured within) | 82 tris |
+
+    Moved on purpose: de933 f15 (a lofted NURBS wall, the pin's face 6 by area: 6 488 tris,
+    within the chord) met the chord on main uncapped at 81 931 tris (Prove 10 653). It now stops
+    at the pin's `MAX_REFINE`, 43 439 tris, named in `over_chord` at 0.564 mm. Uncapped, the side
+    split meets the chord at 79 117: the sampled reading (its `SEEN` margin, PF4407) asks about
+    twelve times the pin's points on this wall, which the cap cuts short. The cap is the pin's.
+    How sparingly the sampled reading refines is a display-mesh perf gap of its own. 022ae
+    plane f1: 17 to 66 tris, the edge it shares with the torus split apart for the torus's mesh.
+    The side split also moves faces drawn on main in these bodies: 08993 f7 30 690 to 6 064,
+    de933's walls (f16 12 988 to 10 980, f30 27 134 to 22 652, and their mirrors), ec224 f35's
+    606 (centroids, a refusal on main) to 2 172.
+- Costs: instructions:u of `display_plan` alone (the body load subtracted), one P-core,
+  cpu_core and cpu_atom summed. scx in the dev build (opt-level 2); the pin's plan in release,
+  on its own body built by the same SolidCraft test (the thread as M30x1, both ends tipped).
+
+  | case | scx Prove | Defer main | Defer / Sample now | pin `plan` |
+  |---|---|---|---|---|
+  | fddda sliver rim, certified | 0.18G | 47.4G (2 faces out) | 4.65G / 4.65G | 0.057G |
+  | c04646 sliver rim, certify off | 0.17G | 2.60G (3 faces out) | 0.22G / 0.22G | 0.057G |
+  | ec224 M30x1 thread | 0.39G | 0.07G (1 out) | 0.14G / 0.14G | 0.073G |
+  | 08993 taper | 0.17G | 13.3G (1 out) | 0.91G / 0.91G | 0.006G |
+  | de933 joined loft | 2.23G | 9.40G (1 out) | 6.55G / 6.55G | 3.65G |
+  | 022ae issue_851 r = 0.001 | 19.9G | 47.3G (1 out) | 632G / 632G | 0.007G |
+
+  Against the pin: scx's proved plan alone is 3 to 28 times the pin's on these bodies (the
+  rim 0.17G against 0.057G), so the Defer plans' distance from the pin is mostly the plan's
+  own; on top of it the sampled reading refines more densely than the pin's side test (fddda
+  f29 15 426 tris, de933 f15 above). Both are perf rows of their own, not this one's.
+
+  **On TS1 (PF4487 slice 1, rebased on it):** 022ae at its capture chord plans under Defer in
+  257 ms (dev), 26 866 tris, its torus f11 26 813 and drawn, none over the chord: the
+  minute below was the old lattice's, gone with TS1's division-line seeds.
+
+  The slow-downs (before TS1). 022ae is SD440 / PF4487: its torus (tube 1e-3) is seeded with a lattice
+  of 85 735 points, Prove too (219 013 tris, against the pin's 82 for the whole body). Under the
+  sampled read 35k of its 171k triangles face away from the surface normal, so it reaches the
+  cap in round 1. After that, the chords split apart along its edges rebuild the CDT about 16
+  times, and the face is planned about 3.5 times (`Cdt::fan` 59%). The real fix is the torus's
+  lattice seeding. At SolidCraft's display tolerance it plans in 2.7 s (8.1 s to refuse on
+  main). ec224 (0.07G to 0.14G) draws its thread flank, which it refused before.
+
 ## quick-port-3 slice 1 as built (12-15, area-qp3-1): PF2958, PF3494, PF3678
 
 Small pin-route rows (notes/pin-route out-sp2, out-sp3), each against the pin's source.

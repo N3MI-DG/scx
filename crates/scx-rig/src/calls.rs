@@ -19,6 +19,7 @@
 //!   [`crate::check::verdict`]: clean or warned; a finding kind an operand already fails with
 //!   is reported `operand-dirty`, not failed); `verdict_passes` (a check's own findings read
 //!   the same way as when captured); `derived` (volume relations to the operands, [`Derived`]);
+//!   `every_face_meshed` (a display plan leaves no face unmeshed, row PF4476);
 //! - `recorded`: counts, volume, area, triangle or finding counts and the refusal's name. Only
 //!   for the changed-report ([`Judged::changed`]): what differs never fails a case.
 //!
@@ -229,6 +230,9 @@ pub struct Answer {
     pub findings: Option<Vec<String>>,
     /// Other observed values by their `recorded` key (for the changed-report).
     pub seen: Vec<(&'static str, f64)>,
+    /// A display plan's faces left with no triangles ([`scx_tess::TessPlan::unmeshed`]), by
+    /// slot index, if the call is a display plan.
+    pub unmeshed: Option<Vec<usize>>,
 }
 
 /// A case read, with its operands, document and settings.
@@ -902,15 +906,19 @@ impl Loaded {
                         &mut budget(),
                         &stop,
                     )
-                    .map(|(p, _)| p.mesh.triangles.len()),
+                    .map(|(p, _)| {
+                        let unmeshed = p.unmeshed.iter().map(|u| u.face.index()).collect();
+                        (p.mesh.triangles.len(), Some(unmeshed))
+                    }),
                     Op::Plan => scx_tess::plan(body, &spec, &mut budget(), &stop)
-                        .map(|(m, _)| m.triangles.len()),
+                        .map(|(m, _)| (m.triangles.len(), None)),
                     _ => scx_tess::tessellate(body, &spec, &mut budget(), &stop)
-                        .map(|m| m.triangles.len()),
+                        .map(|m| (m.triangles.len(), None)),
                 };
                 triangles
-                    .map(|n| Answer {
+                    .map(|(n, unmeshed)| Answer {
                         seen: vec![("triangles", count(n))],
+                        unmeshed,
                         ..Answer::default()
                     })
                     .map_err(|e| named!(e))
@@ -1032,6 +1040,11 @@ impl Loaded {
                 "check verdict passes {}, captured {want}: {kinds:?}",
                 kinds.is_empty()
             ));
+        }
+        if get(expect, "every_face_meshed").as_bool() == Some(true)
+            && let Some(faces) = ans.unmeshed.as_ref().filter(|f| !f.is_empty())
+        {
+            fails.push(format!("faces left unmeshed: {faces:?}"));
         }
         for &(k, v) in &ans.seen {
             changed_from(recorded, k, v, &mut changed);
