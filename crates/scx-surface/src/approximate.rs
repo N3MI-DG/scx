@@ -38,6 +38,11 @@
 //! fraction moves halfway to one (3/4, 7/8, and so on) until they fit, so a fit near the cap
 //! halves its worst spans rather than stopping (77 "`FT7c` as built").
 //!
+//! [`approximate_deferred`]'s sampled measure splits as the pin's sampled fit does
+//! (`sampled_offset`, row PF4513): every cell past the aim ranks by its bound in the
+//! direction its source bends more, and every such span is halved that round; where that would
+//! pass the cap the cut rises from there as above, the worst first.
+//!
 //! A source that is only once differentiable across a break (an offset, across a knot of a
 //! cubic base) says so ([`SurfaceFn::joints`]). A span with such a joint inside is cut at the
 //! joint nearest its middle rather than at the middle, and the joint is a knot of multiplicity
@@ -840,6 +845,14 @@ trait Measure<const D: usize> {
     /// A new fit is to be measured.
     fn refitted(&mut self) {}
 
+    /// Each cell past the aim halves its span across the direction its source bends more
+    /// (the larger of its `eu` and `ev`), every such cell each round, as the pin's sampled
+    /// fit splits its patches (`offset_net` with `Judge::Sampled`, row PF4513); `false`:
+    /// spans are halved by rank (module docs).
+    fn splits_each_past(&self) -> bool {
+        false
+    }
+
     /// [`net_bound`] moves to the next column of cells.
     fn next_column(&mut self) {}
 
@@ -1064,6 +1077,7 @@ fn search<const D: usize>(
         pu.saturating_mul(pv) <= limits.most || (jointed && su <= MAX_SPANS && sv <= MAX_SPANS)
     };
     let mut fits = 0_usize;
+    let each_past = source.splits_each_past();
     loop {
         stop.check()?;
         let ku = KnotVector::new(p, knots_of(&bu, p, &ju, &xu))?;
@@ -1154,8 +1168,23 @@ fn search<const D: usize>(
         let mut ru = vec![0.0_f64; nu];
         let mut rv = vec![0.0_f64; nv];
         for (k, (_, m)) in measured.iter().enumerate() {
-            let lead = if m.lead > 0.0 { m.lead } else { m.rank };
-            let (su, sv) = shares(lead, m.eu, m.ev);
+            let (su, sv) = if each_past {
+                // the pin's sampled rule: every cell past the aim ranks, in the direction it
+                // bends more, by its bound, so the cap's cut takes the worst first
+                let past = if m.bound.value() > within {
+                    m.bound.value()
+                } else {
+                    0.0
+                };
+                if m.eu >= m.ev {
+                    (past, 0.0)
+                } else {
+                    (0.0, past)
+                }
+            } else {
+                let lead = if m.lead > 0.0 { m.lead } else { m.rank };
+                shares(lead, m.eu, m.ev)
+            };
             if let Some(r) = ru.get_mut(k / nv) {
                 *r = r.max(su);
             }
@@ -1177,8 +1206,13 @@ fn search<const D: usize>(
                 next.push(*breaks.last()?);
                 Some(next)
             };
-        // The cut moves halfway to the top while the knots would pass the cap.
-        let mut cut = limits.split * top;
+        // The cut moves halfway to the top while the knots would pass the cap; the pin's
+        // sampled rule starts it at every positive rank.
+        let mut cut = if each_past {
+            f64::MIN_POSITIVE
+        } else {
+            limits.split * top
+        };
         let (nbu, nbv) = loop {
             let (Some(nbu), Some(nbv)) = (halved(&ju, &bu, &ru, cut), halved(&jv, &bv, &rv, cut))
             else {
@@ -2291,6 +2325,10 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Stated<'_, S> {
 
     fn floor(&self, _: &Extent2d) -> Option<f64> {
         None
+    }
+
+    fn splits_each_past(&self) -> bool {
+        true
     }
 
     /// [`STATED_FACTOR`] times the largest `|F - S|` at the cell's middles, the rank and the
