@@ -194,9 +194,9 @@ fn axis_of(s: &Surface) -> Option<(Point3, Vec3)> {
 /// `n . (r, z) = c` of its meridian, `n` a unit, `r` the distance from the axis (signed: a
 /// cone's line runs on through its apex onto the other nappe) and `z` the height along it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Meridian {
-    n: (f64, f64),
-    c: f64,
+pub(crate) struct Meridian {
+    pub(crate) n: (f64, f64),
+    pub(crate) c: f64,
 }
 
 impl Meridian {
@@ -204,7 +204,7 @@ impl Meridian {
     /// to it is `z = h`; a cylinder or cone about it is `r - σ k z = r0 - σ k z0`, from the
     /// cone's radius `r0 + k v` at height `v = σ (z - z0)` along its own axis. `None` for any
     /// other surface, or one off the axis by more than `tol` or by an angle past `EFF_ZERO`.
-    fn of(s: &Surface, origin: Point3, axis: Vec3, tol: f64) -> Option<Self> {
+    pub(crate) fn of(s: &Surface, origin: Point3, axis: Vec3, tol: f64) -> Option<Self> {
         let height = |p: Point3| (p - origin).dot(axis);
         let along = |z: Vec3| (z.cross(axis).length() <= EFF_ZERO).then(|| z.dot(axis).signum());
         let on_axis = |p: Point3| {
