@@ -138,6 +138,7 @@ mod leave;
 mod ledge;
 mod line_chamfer;
 mod lobe_edge_roll;
+mod loft_bottom_loop_bevel;
 mod loft_cut_rim;
 mod loft_foot_round;
 mod loft_square_rim;

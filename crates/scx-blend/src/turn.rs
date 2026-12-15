@@ -565,10 +565,12 @@ fn toward_end(d: &Extent2d, k: usize, share: f64) -> Option<Extent2d> {
     Some(Extent2d::from_intervals(u, d.y_interval()))
 }
 
-/// Side rail `rail` run on past its end `k` where it is a NURBS curve: past its knots at that
-/// end by about the arc length `by`, as its end piece's polynomial (the pin meets the rounds'
-/// whole surfaces, and its side surface is continued, row `PF1631`), with its run; otherwise
-/// as it is.
+/// Side rail `rail` run on past its end `k` by about the arc length `by` (the pin meets the
+/// rounds' whole surfaces, and its side surface is continued, row `PF1631`), with its run: a
+/// NURBS curve past its knots at that end, as its end piece's polynomial; a line along itself
+/// by `by` exactly (the pin's plane widened as a plane, `extend_concave_side_surface`, #31415:
+/// a side rail on a plane is a line, and the side plane continued holds it continued; row
+/// `PF4327`); otherwise as it is.
 ///
 /// # Errors
 ///
@@ -576,6 +578,16 @@ fn toward_end(d: &Extent2d, k: usize, share: f64) -> Option<Extent2d> {
 fn run_on_side(rail: &FaceRail, k: usize, by: f64) -> Result<(Curve, Extent1d), CornerError> {
     use scx_nurbs::extend_by::{Continuation, Reach};
     use scx_nurbs::proportion::CurveEnd;
+    if let Curve::Line(l) = &rail.curve {
+        let d = by / l.direction().length();
+        let over = if k == 0 {
+            Extent1d::new(rail.over.min() - d, rail.over.max())
+        } else {
+            Extent1d::new(rail.over.min(), rail.over.max() + d)
+        }
+        .ok_or(CornerError::Shape)?;
+        return Ok((rail.curve.clone(), over));
+    }
     let Curve::Nurbs(n) = &rail.curve else {
         return Ok((rail.curve.clone(), rail.over));
     };
@@ -5489,6 +5501,31 @@ mod side_turn_tests {
         );
         let (_, over) = run_on_side(&rail, 1, 0.5).unwrap();
         assert!(over.min() == 0.0 && over.max() > 1.0, "{over:?}");
+    }
+
+    #[test]
+    fn a_straight_side_rail_runs_on_along_its_line() {
+        // row PF4327: the pin widens a plane side face as a plane (#31415), so a line rail
+        // on it runs on by the distance asked, at either end
+        let line = scx_curve::Line::new(
+            Point3::new(1.0, 2.0, 3.0),
+            scx_num::vector3d::Vec3::new(0.0, 0.0, 2.0),
+        )
+        .unwrap();
+        let mut rail = quarter(0.0);
+        rail.curve = Curve::Line(line);
+        rail.over = Extent1d::new(0.25, 1.0).unwrap();
+        let (curve, over) = run_on_side(&rail, 1, 0.5).unwrap();
+        assert!(
+            over.min() == 0.25 && (over.max() - 1.25).abs() < 1e-15,
+            "{over:?}"
+        );
+        assert!((curve.point(over.max()) - Point3::new(1.0, 2.0, 5.5)).length() < 1e-12);
+        let (_, over) = run_on_side(&rail, 0, 0.5).unwrap();
+        assert!(
+            (over.min() - 0.0).abs() < 1e-15 && over.max() == 1.0,
+            "{over:?}"
+        );
     }
 
     #[test]
