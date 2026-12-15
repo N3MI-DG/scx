@@ -693,3 +693,40 @@ fn a_cut_a_hair_from_a_knot_lands_on_it() {
         Err(NurbsError::ParameterNotFinite { .. })
     ));
 }
+
+/// `joint_free_cut` (PF2772): a cut an ulp or a few `1e-13` past or short of a joint (an
+/// interior knot of multiplicity the degree, where two pieces meet, as a traced branch's
+/// arcs joined at a seam node) lands on it; one beside a simple knot, a tenth of the curve
+/// from the joint, or a hair from the domain's end stays where it is.
+#[test]
+fn a_cut_a_hair_from_a_joint_lands_on_it() {
+    let kv = KnotVector::new(
+        3,
+        vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0],
+    )
+    .unwrap();
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 2.0, 0.0],
+        [3.0, 3.0, 1.0],
+        [4.0, 2.0, 0.0],
+        [5.0, 1.0, 0.0],
+        [6.0, -1.0, 2.0],
+        [7.0, -1.0, 1.0],
+        [8.0, 0.0, 0.0],
+    ];
+    let c = NurbsCurve::new(kv, pts, None).unwrap();
+    let ulp = f64::from_bits(0.5_f64.to_bits() + 1);
+    assert_eq!(c.joint_free_cut(ulp, ZONE).unwrap(), 0.5);
+    assert_eq!(c.joint_free_cut(0.5 - 7.6e-13, ZONE).unwrap(), 0.5);
+    assert_eq!(c.joint_free_cut(0.5 + 2.3e-9, ZONE).unwrap(), 0.5);
+    assert_eq!(c.joint_free_cut(0.3 + 2.3e-9, ZONE).unwrap(), 0.3 + 2.3e-9);
+    assert_eq!(c.joint_free_cut(0.4, ZONE).unwrap(), 0.4);
+    let t = 1.0 - 2.3e-9;
+    assert_eq!(c.joint_free_cut(t, ZONE).unwrap(), t);
+    assert_eq!(c.joint_free_cut(2.3e-9, ZONE).unwrap(), 2.3e-9);
+    assert!(matches!(
+        c.joint_free_cut(f64::NAN, ZONE),
+        Err(NurbsError::ParameterNotFinite { .. })
+    ));
+}

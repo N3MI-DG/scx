@@ -6278,7 +6278,8 @@ fn step_rounded(b: &Brep, k: f64, r: f64) -> Result<Brep, String> {
 /// them `TwistsIncompatible` (the twists at the corner disagree past `1e-8` of its size). The
 /// corner is now the pin's own fill (`corner_blend_4` with WR-547, as past the corner): a
 /// clean solid with no `Full` finding, tangent to its neighbours within WR-547's half degree,
-/// its ribs Sampled (`Owed::MixedCorner`). scx's own volumes are asserted; each is within
+/// its ribs Sampled (`Owed::MixedCorner`). scx's own volumes are asserted (under Prove; within
+/// 1e-8 under Defer and Sample); each is within
 /// 1.1e-5 of the pin's (the corner's interior is not unique, row `PF1716`).
 #[test]
 fn pf2845_concave_nxn_corners_with_no_exact_fill_take_the_pins_fill() {
@@ -6323,7 +6324,14 @@ fn pf2845_concave_nxn_corners_with_no_exact_fill_take_the_pins_fill() {
         };
         let done = step_rounded(&b, k, 0.5).unwrap_or_else(|e| panic!("{at}: {e}"));
         let v = scx_volume(&done).unwrap();
-        clean_solid_near(&done, &at, scx, 1e-9);
+        // under Defer and Sample the net rounds beside the corner are their deferred fits: the
+        // volume moves by up to 4e-9 (nurbs 0.4 K 1.5)
+        let rel = if crate::proofs::proofs().defers() {
+            1e-8
+        } else {
+            1e-9
+        };
+        clean_solid_near(&done, &at, scx, rel);
         assert!(
             (v - pin).abs() <= 1.1e-5 * pin,
             "{at}: {v} against the pin's {pin}"
@@ -6405,5 +6413,55 @@ fn pf2845_under_sample_a_net_rounds_concave_nxn_corner_takes_the_pins_fill() {
             scx_check::check(&done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
         assert!(f.list.is_empty(), "{at}: {:?}", f.list);
         assert_eq!(sampled::owed(&done), Some(Owed::MixedCorner), "{at}");
+    }
+}
+
+/// Row `PF2845`: the drafted spline wall drafted in by 0.05 and 0.087 rad was refused
+/// `TaperRefusal::Folds` before the blend ran (the cubic's offset passes its radius of
+/// curvature at both its smooth joints). The pin trims the offsets where they cross and
+/// builds the wall; scx now does too (scx-taper
+/// `a_cubics_wall_folding_at_its_smooth_joints_is_cut_where_the_moved_curves_cross`), and
+/// the step's concave N x N corner blends as on the other drafts: a clean solid with no
+/// `Full` finding, scx's own volume asserted (Prove and Defer the exact corner fill, Sample
+/// the pin's), within 1.7e-5 of the pin's (22ba5d37ce). The rest of the gap to the pin is
+/// the fill-shape band of row `PF1716` (2.3e-5 at draft 0.02).
+#[test]
+fn pf2845_a_drafted_wall_folding_at_its_joints_builds_and_its_corner_blends() {
+    // (draft, K, scx's volume under Prove and Defer, under Sample, the pin's)
+    let cases = [
+        (
+            0.05,
+            0.3,
+            983.067_350_561_7,
+            983.064_991_905_7,
+            983.060_287_000_7,
+        ),
+        (
+            0.087,
+            0.6,
+            967.341_963_352_4,
+            967.338_261_872_4,
+            967.326_470_485_1,
+        ),
+    ];
+    for (draft, k, prove, sample, pin) in cases {
+        let at = format!("draft {draft} K {k}");
+        let b = step_by_drafted_spline(draft, 2.0);
+        let done = step_rounded(&b, k, 0.5).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        let v = scx_volume(&done).unwrap();
+        let scx = if matches!(crate::proofs::proofs(), scx_brep::op::Proofs::Sample) {
+            sample
+        } else {
+            prove
+        };
+        clean_solid_near(&done, &at, scx, 1e-9);
+        assert!(
+            (v - pin).abs() <= 1.7e-5 * pin,
+            "{at}: {v} against the pin's {pin}"
+        );
+        let doc = Document::default();
+        let f =
+            scx_check::check(&done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+        assert!(f.list.is_empty(), "{at}: {:?}", f.list);
     }
 }

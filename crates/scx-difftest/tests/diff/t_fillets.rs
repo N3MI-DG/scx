@@ -3284,6 +3284,90 @@ fn a_net_mitre_s_uncertified_branch_is_a_sampled_decision_under_sample_only() {
     assert!(run(Proofs::Sample) > 0, "Sample marks the rib decided");
 }
 
+/// Row PF4442: blend-track's 18653 tilted crease (`r0-47`, call 6) under Sample, the
+/// `MitreTrace` site's rib re-traced by the pin's sampled spans. The two rounds' nets meet
+/// nearly tangent near their rails' crossing (normals some `1e-8` apart at the rib's end), the
+/// certified march's chords there shrank to `1e-6` and wandered across the ill-conditioned
+/// crossing, and its last span turned `0.44` rad: the body failed the check
+/// (`CurveShape:Radius` `6.5e-7`, `TrimShape:Sharp` on both rounds). Re-traced by Hermite
+/// spans whose ends are solved onto both nets, as the pin's intersector traces with "Certify
+/// geometry" off, the rib is smooth: the body checks clean, the rib is still marked decided,
+/// and the volume is the pin's within the corpus's bar ([`differs`]).
+#[test]
+fn a_net_mitre_s_sampled_rib_is_retraced_by_the_pins_spans_and_checks_clean() {
+    // the pin's volume (`fillets_bt_pin.txt`, f64 bits 40a3f3281fbca24e)
+    retraced_rib_checks_clean(
+        "18653-fillet-two-top-edges-meeting-at-a-concave-crease-sketched-tilt-62-r0-47",
+        6,
+        2_553.578_367_132_962,
+    );
+}
+
+/// Row PF4442: blend-track's 20980 dimple (`r2`, call 8) under Sample, three mitre ribs
+/// re-traced where the nets nearly touch and do not cross (a gap of `3e-7` to `8e-7`, normals
+/// `4e-15` to `5e-4` from parallel): the spans' ends are the guide's points and the spans are
+/// judged by the pin's measure, as the pin's local solve and span test take them. The body
+/// checks clean at the pin's volume.
+#[test]
+fn a_net_mitre_s_near_touching_ribs_are_retraced_on_the_guides_points_and_check_clean() {
+    // the pin's volume (`fillets_bt_pin.txt`, f64 bits 412a72c712b71307)
+    retraced_rib_checks_clean(
+        "20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2",
+        8,
+        866_659.536_552_996_3,
+    );
+}
+
+/// A blend-track call under Sample whose `MitreTrace` rib is re-traced (row PF4442): the body
+/// checks clean (the result's sampled marks aside, no failure of a Sample build), the rib is
+/// marked decided, and the volume is `pin`'s within the corpus's bar.
+fn retraced_rib_checks_clean(name: &str, index: usize, pin: f64) {
+    use scx_brep::op::{Proofs, decided};
+    let dir = bt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let cs = calls_in(&dir, |n| n == name);
+    let c = cs.iter().find(|c| c.index == index);
+    assert!(c.is_some(), "{name}#{index} is in blend-track's corpus");
+    let Some(c) = c else { return };
+    let built = scx_built_under(c, Proofs::Sample, |body, changes, _, _, _, operand| {
+        let doc = Document::with_resolution(body.resolution());
+        let (v, _, _) = super::checks::checked_from(&body, operand, changes, &doc);
+        let marked = decided(&body)
+            .iter()
+            .filter(|(_, o)| *o == Owed::MitreTrace)
+            .count();
+        (v, marked, scx_volume(&body))
+    });
+    let why = built
+        .as_ref()
+        .err()
+        .map(|l| format!("{} {}", l.category(), l.why()));
+    assert!(why.is_none(), "{why:?}");
+    let Ok((verdict, marked, volume)) = built else {
+        return;
+    };
+    // the test's own mode is the harness's, Prove by default: the result's sampled marks are
+    // no failure of the body here, only of a Prove build
+    let failing: Vec<String> = match &verdict {
+        scx_rig::check::Verdict::Fails(kinds) => kinds
+            .iter()
+            .filter(|k| !k.starts_with("prove_made_"))
+            .cloned()
+            .collect(),
+        scx_rig::check::Verdict::Clean | scx_rig::check::Verdict::Warned { .. } => Vec::new(),
+    };
+    assert!(failing.is_empty(), "{verdict:?}");
+    assert!(marked > 0, "the rib is decided by the MitreTrace site");
+    assert!(volume.is_ok(), "the body has a volume: {volume:?}");
+    let v = volume.unwrap_or(f64::NAN);
+    assert!(
+        (v - pin).abs() <= (1e-7 * pin).max(1e-3),
+        "{v} vs the pin's {pin}"
+    );
+}
+
 /// Row PF2226: the pin's `a_pocket_floor_equal_chamfer_past_a_boss_s_seam_builds_like_the_seam_in_the_wall`
 /// (#23833) on its own input bodies. #23833's plate, a pocket with a round boss on its end wall,
 /// its floor loop chamfered 1 on both sides. With the boss's seam at 35.13 degrees

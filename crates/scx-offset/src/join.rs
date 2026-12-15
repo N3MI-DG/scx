@@ -61,6 +61,7 @@ use scx_local::{
     touching_loops_hold,
 };
 use scx_num::cert::{Basis, Owed, Proofs};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
@@ -113,6 +114,9 @@ impl scx_brep::op::NoSkips for Offset {
 ///   sides, or whose surface collapses;
 /// - [`OffsetError::Collapses`] when the offset leaves no solid, [`OffsetError::NoSolid`]
 ///   when it leaves none of a body that is not convex;
+/// - [`OffsetError::NoRoom`] in place of another refusal of faces all moved in by one
+///   distance where the room test shows no room behind them (the pin's `offset_faces_with`,
+///   row `PF4533`);
 /// - [`OffsetError::Unsupported`]: a tangent or non-closed-form meet, a face of another
 ///   kind, a change of topology; for [`Join::Round`], unequal distances or an undecided
 ///   convexity across an edge to round;
@@ -184,6 +188,33 @@ pub fn offset_faces(
         }
         made => made,
     };
+    // The pin tests the room behind faces moved in before it moves them (`offset_faces_with`,
+    // `face_offset_room_of_proved`, `NoRoom`); here only a move already refused reads it, so no
+    // move that builds pays for it or is refused for it. Argument refusals, a stop, running
+    // out and a defect keep their own names.
+    let made = match made {
+        Err(e)
+            if !matches!(
+                e,
+                OffsetError::NoFaces
+                    | OffsetError::OtherDocument
+                    | OffsetError::Faces(
+                        OffsetFacesError::NoFace { .. }
+                            | OffsetFacesError::Repeated { .. }
+                            | OffsetFacesError::Interior { .. }
+                    )
+            ) && !matches!(
+                e.kind(),
+                ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect
+            ) =>
+        {
+            match no_room(body, asks, cx)? {
+                Some(no_room) => Err(no_room),
+                None => Err(e),
+            }
+        }
+        made => made,
+    };
     made.map(|mut done| {
         if retried {
             cx.scratch.owe(Owed::PinRetry, None);
@@ -191,6 +222,45 @@ pub fn offset_faces(
         done.settle(cx.scratch, mark);
         done
     })
+}
+
+/// [`OffsetError::NoRoom`] where every face of `asks` moves in by one distance and the room
+/// test of that move ([`crate::room::face_offset_room`], the pin's
+/// `face_offset_room_of_proved` as `offset_faces_with` asks it) shows no room behind them;
+/// `None` where it shows room or claims nothing, or the faces move by several distances or out.
+/// An unproved `NotShown` (a point deep enough was found and its certificate failed) is also
+/// `None`: there the pin's own certificate passes and it does not refuse `NoRoom` (a hollow
+/// cube moved in by half its wall builds at the pin), so scx keeps its own refusal.
+fn no_room(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &Cx<'_>,
+) -> Result<Option<OffsetError>, OffsetError> {
+    let Some(&(_, d)) = asks.first() else {
+        return Ok(None);
+    };
+    let d = d.mm();
+    if !(d.is_finite() && d < 0.0) || asks.iter().any(|&(_, e)| e.mm().to_bits() != d.to_bits()) {
+        return Ok(None);
+    }
+    let picked: Vec<FaceId> = asks.iter().map(|&(f, _)| f).collect();
+    let mut budget = cx.budget();
+    // perf: the room search runs only here, on a move already refused; measured in the PF4533
+    // slice report.
+    Ok(
+        match crate::room::face_offset_room(body, &picked, -d, &mut budget, cx.stop)? {
+            Some(crate::room::WallRoom::NotShown {
+                needs,
+                deepest,
+                unproved: false,
+            }) => Some(OffsetError::NoRoom {
+                wall: Length::from_mm(-d),
+                needs: Length::from_mm(needs),
+                deepest: deepest.map(Length::from_mm),
+            }),
+            _ => None,
+        },
+    )
 }
 
 /// [`offset_faces`] with the join's own refusals as they stand, for a caller that offsets
@@ -227,7 +297,9 @@ pub(crate) fn offset_faces_opened(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
-    offset_faces_as(body, asks, Offsetting::Body { open }, join, cx)
+    // An inward offset (every distance below zero) is the pin's inset.
+    let inset = asks.iter().all(|&(_, d)| d.mm() < 0.0);
+    offset_faces_as(body, asks, Offsetting::Body { open, inset }, join, cx)
 }
 
 /// An offset, with the body its route's gate passed whole where the route ends on one (row
@@ -621,9 +693,12 @@ fn extended(
 /// and back) is first rebuilt from the loops it closes into, the region it winds round the
 /// other way kept as the cavity's floor turned over: the pin's one-loop arm of
 /// `resolve_crossing_loops_of_face` on a whole body's offset by one distance (row PF4473,
-/// [`scx_local::resolve_plane_loops_crossing_themselves`]), and gated again. Asked only of a
-/// face the gate refuses, so a join the gate passes pays nothing for it. The gate's refusal
-/// stands where the face is not rebuilt.
+/// [`scx_local::resolve_plane_loops_crossing_themselves`]), and gated again. The refusal may
+/// name several faces (a pair whose loops cross, or a pair it cannot decide because one of
+/// them is turned over whole, its loop winding round the other way): each plane face of one
+/// loop among them, not open, is asked, once. Asked only of a face the gate refuses, so a
+/// join the gate passes pays nothing for it. The gate's refusal stands where no face is
+/// rebuilt.
 fn gate_one_loops(
     mut done: Done<Offset>,
     body: &Brep,
@@ -638,24 +713,29 @@ fn gate_one_loops(
             Ok(()) => return Ok(done),
             Err(e) => e,
         };
-        let face = match &refused {
-            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces }) => {
-                match faces.as_slice() {
-                    &[f] => f,
-                    _ => return Err(refused),
-                }
-            }
+        // The faces the gate names: a face whose loop crosses itself, or a pair it cannot
+        // decide, of which one may be a face turned over whole (its loop winds round the
+        // other way, so the pair's enclosure is not read).
+        let faces = match &refused {
+            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces }) => faces.clone(),
+            OffsetError::FacesUndecided { a, b, .. } => vec![*a, *b],
             _ => return Err(refused),
         };
         let Some((open, wall)) = one_distance_opened(asks, offsetting) else {
             return Err(refused);
         };
-        let one_loop_plane = done.body.face(face).is_some_and(|f| {
-            matches!(f.surface(), Surface::Plane(_))
-                && f.loops().len() == 1
-                && !open.contains(&f.id())
-        });
-        if !one_loop_plane || !tried.insert(face) {
+        let ask: BTreeSet<FaceId> = faces
+            .iter()
+            .copied()
+            .filter(|&g| {
+                done.body.face(g).is_some_and(|f| {
+                    matches!(f.surface(), Surface::Plane(_))
+                        && f.loops().len() == 1
+                        && !open.contains(&g)
+                })
+            })
+            .collect();
+        if ask.is_empty() || !ask.iter().all(|&g| tried.insert(g)) {
             return Err(refused);
         }
         let cavity = scx_local::Cavity {
@@ -663,13 +743,8 @@ fn gate_one_loops(
             open,
             wall,
         };
-        match scx_local::resolve_plane_loops_crossing_themselves(
-            &done.body,
-            &BTreeSet::from([face]),
-            cavity,
-            cx,
-        )
-        .map_err(|e| replaced(body, asks, e, budget))?
+        match scx_local::resolve_plane_loops_crossing_themselves(&done.body, &ask, cavity, cx)
+            .map_err(|e| replaced(body, asks, e, budget))?
         {
             Some(r) => done = done.then(r.kind()),
             None => return Err(refused),
@@ -685,7 +760,7 @@ fn one_distance_opened<'a>(
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'a>,
 ) -> Option<(&'a BTreeSet<FaceId>, f64)> {
-    let Offsetting::Body { open } = offsetting else {
+    let Offsetting::Body { open, .. } = offsetting else {
         return None;
     };
     let wall = asks.first()?.1.mm().abs();

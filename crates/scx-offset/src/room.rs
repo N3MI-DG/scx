@@ -15,8 +15,13 @@
 //! Ported as the pin writes it (its grid, step and halving counts and its margin of ten
 //! resolutions are the pin's constants, named below); the pin's tolerance (`tol`) is the
 //! body's zone. Not ported: the pin's `Unmeasurable` (every scx surface kind has a distance
-//! floor; a floor that proves nothing only fails the certificate) and the planar face offset's
-//! trim sampling (`face_offset_room_of_proved`, no caller here yet).
+//! floor; a floor that proves nothing only fails the certificate).
+//!
+//! **One planar face moved in** ([`face_offset_room`], the pin's `face_offset_room_of_proved`,
+//! row `PF4533`): a plane face whose uv grid lands nothing inside its trim is sampled by the
+//! middles of the face's interior line runs (the pin's `sample_planar_trim`), and a climb whose
+//! first ball does not fit halves it down to the margin beyond the wall (the pin's planar seed
+//! halving), so a face moved along a wall thinner than the first ball still finds its room.
 
 use scx_bodyq::{BodyqError, closest_to_point};
 use scx_brep::{Brep, FaceId, FaceSide, UvSide};
@@ -26,6 +31,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_surface::Surface;
 
 use crate::error::OffsetError;
 
@@ -247,11 +253,63 @@ fn inward_sign(body: &Brep, f: FaceId) -> Option<f64> {
 ///
 /// # Errors
 /// [`OffsetError::Exhausted`], [`OffsetError::Stopped`].
-#[allow(clippy::too_many_lines)]
 pub(crate) fn wall_room(
     body: &Brep,
     open: &[FaceId],
     wall: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<WallRoom>, OffsetError> {
+    search(body, open, wall, Walls::Shell, budget, stop)
+}
+
+/// [`wall_room`] for an inward move of the faces `picked` of `body` by `wall`, every other
+/// face open (the pin's `face_offset_room_of_proved`): where `picked` is one planar face, its
+/// trim is also sampled by its interior lines and the climb's first ball is halved to fit
+/// (module docs).
+///
+/// # Errors
+/// As [`wall_room`].
+pub(crate) fn face_offset_room(
+    body: &Brep,
+    picked: &[FaceId],
+    wall: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<WallRoom>, OffsetError> {
+    let open: Vec<FaceId> = body
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !picked.contains(f))
+        .collect();
+    let walls = match picked {
+        [f] if body
+            .face(*f)
+            .is_some_and(|face| matches!(face.surface(), Surface::Plane(_))) =>
+        {
+            Walls::PlanarFace
+        }
+        _ => Walls::Shell,
+    };
+    search(body, &open, wall, walls, budget, stop)
+}
+
+/// What the offset faces of a room search are (the pin's `planar_face_offset` flag).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Walls {
+    /// Any set of faces, as a shell's.
+    Shell,
+    /// One planar face moved in.
+    PlanarFace,
+}
+
+/// The search of [`wall_room`] and [`face_offset_room`].
+#[allow(clippy::too_many_lines)]
+fn search(
+    body: &Brep,
+    open: &[FaceId],
+    wall: f64,
+    kind: Walls,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<WallRoom>, OffsetError> {
@@ -294,7 +352,11 @@ pub(crate) fn wall_room(
     for &(f, sign) in inward.iter().filter(|(f, _)| !open.contains(f)) {
         let own = all.faces.iter().position(|&g| g == f).unwrap_or(usize::MAX);
         stop.check().map_err(|_| OffsetError::Stopped)?;
+        let first = samples.len();
         sample_wall(body, f, sign, own, &mut samples);
+        if kind == Walls::PlanarFace && samples.len() == first {
+            sample_planar_trim(body, f, sign, own, &mut samples);
+        }
     }
     // A step of `h` inward from a sample ends at a ball's centre when no face is nearer to it
     // than `h`.
@@ -339,7 +401,15 @@ pub(crate) fn wall_room(
     // the zone.
     let creep = |d: f64| (1e-9 * d).min(0.01 * zone);
     for &(s, n, _) in &samples {
-        let (inside, mut c, mut r) = ball(s, n, initial_seed, budget)?;
+        let mut seed = initial_seed;
+        let (mut inside, mut c, mut r) = ball(s, n, seed, budget)?;
+        // A planar face moved in along a part narrower than the first ball: the ball is
+        // halved down to the margin beyond the wall until it fits (the pin's planar seed).
+        while kind == Walls::PlanarFace && !inside && seed > min_seed && min_seed > 0.0 {
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            seed = (0.5 * seed).max(min_seed);
+            (inside, c, r) = ball(s, n, seed, budget)?;
+        }
         if !inside {
             continue;
         }
@@ -441,6 +511,37 @@ fn sample_wall(
         }
         side *= 2;
     }
+}
+
+/// Samples the plane face `f` by the middles of its interior line runs (the pin's
+/// `sample_planar_trim`, on [`scx_brep::record::FaceRecord::line_uvs`]): for a plane face the
+/// grid of [`sample_wall`] landed nothing inside, as a cap trimmed to arms narrower than the
+/// grid's spacing. Each point with the plane's unit normal into the material; no more than
+/// [`MAX_SAMPLES`] in all.
+fn sample_planar_trim(
+    body: &Brep,
+    f: FaceId,
+    sign: f64,
+    own: usize,
+    samples: &mut Vec<(Point3, Vec3, usize)>,
+) {
+    let Some(face) = body.face(f) else {
+        return;
+    };
+    let Surface::Plane(pl) = face.surface() else {
+        return;
+    };
+    let inward = pl.frame().z().as_vec() * sign;
+    let room = MAX_SAMPLES.saturating_sub(samples.len());
+    samples.extend(
+        face.record()
+            .line_uvs()
+            .into_iter()
+            .map(|uv| face.surface().point(uv))
+            .filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite())
+            .take(room)
+            .map(|p| (p, inward, own)),
+    );
 }
 
 /// The part of a step of computed length `step` from the sample not proved free of the
@@ -700,5 +801,66 @@ mod tests {
         let g = gap_of(1.0, 1.0);
         assert!(g > 0.0, "{g}");
         assert_eq!(gap_of(1.0, 2.0), 0.0);
+    }
+
+    /// The room behind one face of `b` moved in by `wall` ([`face_offset_room`]).
+    fn moved_room(b: &Brep, face: FaceId, wall: f64) -> Option<WallRoom> {
+        face_offset_room(b, &[face], wall, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    }
+
+    /// The pin's planar seed halving (`face_offset_room_of_proved`): the top of
+    /// a fin 0.015 thick, 10 deep, moved in by 0.02. Its first climbing ball (radius 0.01, a
+    /// thousand zones) does not fit across the fin, so it is halved to fit and the climb runs
+    /// down the fin, a witness 0.02 under the top; the same faces asked as a shell's walls
+    /// (no halving) show nothing.
+    #[test]
+    fn a_planar_face_moved_along_a_fin_thinner_than_the_first_ball_finds_its_room() {
+        let b = block([0.015, 10.0, 10.0]);
+        let top = face_at(&b, 10.0);
+        let wall = 0.02;
+        shown(moved_room(&b, top, wall), wall, |c| 10.0 - c.z);
+        let open: Vec<FaceId> = b
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|&f| f != top)
+            .collect();
+        assert!(matches!(
+            room_of(&b, &open, wall),
+            Some(WallRoom::NotShown { .. })
+        ));
+    }
+
+    /// The pin's `sample_planar_trim` (bcef1715ac9): the top of a 10 mm block hollowed from
+    /// above to walls 0.1 thick is a frame narrower than the uv grid's finest spacing, so the
+    /// grid lands nothing on it; its interior lines do, and the room under the frame, moved in
+    /// by 0.5 down its walls, is shown. Asked as a shell's wall (grid only) it is not.
+    #[test]
+    fn a_frame_narrower_than_the_grid_is_sampled_by_its_lines() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let outer = block([10.0, 10.0, 10.0]);
+        let pocket = scx_make::block(
+            &Frame::new(Point3::new(0.1, 0.1, 1.0), Vec3::Z, Vec3::X).unwrap(),
+            [9.8, 9.8, 10.0].map(Length::from_mm),
+            cx,
+        )
+        .unwrap()
+        .body;
+        let b = scx_boolean::boolean(&outer, &pocket, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let top = face_at(&b, 10.0);
+        let wall = 0.5;
+        shown(moved_room(&b, top, wall), wall, |c| 10.0 - c.z);
+        let open: Vec<FaceId> = b
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|&f| f != top)
+            .collect();
+        assert!(matches!(
+            room_of(&b, &open, wall),
+            Some(WallRoom::NotShown { deepest: None, .. })
+        ));
     }
 }

@@ -776,8 +776,9 @@ fn a_side_moved_past_a_triangular_holes_corner_crosses_it_there() {
 /// A face coming apart: a slot (4 x 18 x 5) in a 20 x 20 x 10 block with its ends moved 2 out
 /// runs through the block's side, splitting the top in two. The pin refuses it (`NoRoom`, its
 /// local op); on an all-plane body the winding offset builds the slot run through one side
-/// (4000 - 4 x 19 x 5) or both (4000 - 4 x 20 x 5). A round hole elsewhere keeps the body off
-/// that route, and the face's split is refused as a change of topology.
+/// (4000 - 4 x 19 x 5) or both (4000 - 4 x 20 x 5), beyond the pin. A round hole elsewhere
+/// keeps the body off that route; the move is then refused `NoRoom` as the pin refuses it
+/// (probe 12-15, with and without the hole; a change of topology until PF4533).
 #[test]
 fn a_slot_moved_through_the_blocks_side_splits_the_top() {
     let mut fails = Vec::new();
@@ -812,10 +813,7 @@ fn a_slot_moved_through_the_blocks_side_splits_the_top() {
                         fails.push(e);
                     }
                 }
-                (
-                    true,
-                    Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })),
-                ) => {}
+                (true, Err(OffsetError::NoRoom { .. })) => {}
                 (_, got) => fails.push(format!("{case}: {got:?}")),
             }
         }
@@ -984,5 +982,53 @@ fn a_tab_set_in_from_its_walls_side_opens_with_the_floor_turned_over() {
         let s = with_cx(|cx| shell(&b, &[open], mm(-t), Join::Extend, cx)).unwrap();
         assert_eq!(class(&s.body), Class::Solid, "wall {t}");
         near(&format!("wall {t}"), vol(&s.body), body - cavity, 1e-9).unwrap();
+    }
+}
+
+/// Row PF4473 slice 2 (the pin's inverted edge, solidcraft#16983: `trim_points_inverted`,
+/// `replace_edge_curves_oriented` with `inverted`, and the inverted faces of
+/// `resolve_crossing_loops_of_face`): a block 2.75 x 28 x 5 (x 0.25..3, y -4..24) with a lip
+/// 0.25 x 20 x 2.4 on its -x side (x 0..0.25, y 0..20) between two fins 3 x 4 x 8 (y -4..0 and
+/// 20..24), shelled in open at the riser above the lip (x 0.25, z 2.4..5). Inset, the lip's
+/// outer side moves past the riser, so the edges of the lip's top with the fins' sides run
+/// the other way: the lip's top is turned over whole (its one loop winds round the other
+/// way, crossing nowhere) and each fin's side crosses itself once; the region turned over
+/// is the cavity's floor under the opening. The cavity: the block inset,
+/// `(3 - 2t)(28 - 2t)(5 - 2t)`, the fins' rises `2 (3 - 2t)(4 - 2t) 3`, and the slab behind
+/// the riser from the floor at `2.4 - t` to the block's moved top at `5 - t`, across the fins'
+/// moved sides, `(t - 0.25)(20 + 2t) 2.6`. The body is `385 + 12 + 192 - 110 = 479`; the pin
+/// gives 213.35, 177.32 and 138.018 with 26/68/44 at t 0.5, 0.4 and 0.3.
+#[test]
+fn a_lip_thinner_than_the_wall_turns_its_edges_and_its_top_over() {
+    let main = block([0.25, -4.0, 0.0], [2.75, 28.0, 5.0]);
+    let lip = block([0.0, 0.0, 0.0], [0.25, 20.0, 2.4]);
+    let fin1 = block([0.0, -4.0, 0.0], [3.0, 4.0, 8.0]);
+    let fin2 = block([0.0, 20.0, 0.0], [3.0, 4.0, 8.0]);
+    let b = op(
+        &op(&op(&main, &lip, BooleanOp::Union), &fin1, BooleanOp::Union),
+        &fin2,
+        BooleanOp::Union,
+    );
+    let open = plane_face(&b, [0.25, 10.0, 4.0], [-1.0, 0.0, 0.0]);
+    for (t, pin) in [(0.5, 213.35), (0.4, 177.32), (0.3, 138.018)] {
+        let cavity = (3.0 - 2.0 * t) * (28.0 - 2.0 * t) * (5.0 - 2.0 * t)
+            + 2.0 * (3.0 - 2.0 * t) * (4.0 - 2.0 * t) * 3.0
+            + (t - 0.25) * (20.0 + 2.0 * t) * 2.6;
+        let want = 479.0 - cavity;
+        near(&format!("pin {t}"), pin, want, 1e-9).unwrap();
+        let s = with_cx(|cx| shell(&b, &[open], mm(-t), Join::Extend, cx)).unwrap();
+        let r = with_cx(|cx| scx_check::check(&s.body, cx, Scope::Full).unwrap());
+        assert!(r.is_clean(), "lip {t}: {r:?}");
+        assert_eq!(r.class, Class::Solid, "lip {t}");
+        assert_eq!(
+            (
+                s.body.faces().count(),
+                s.body.edges().count(),
+                s.body.vertices().count()
+            ),
+            (26, 68, 44),
+            "lip {t}"
+        );
+        near(&format!("lip {t}"), vol(&s.body), want, 1e-9).unwrap();
     }
 }

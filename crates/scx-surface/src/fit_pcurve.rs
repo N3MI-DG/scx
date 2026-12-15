@@ -1689,6 +1689,22 @@ impl<'a> InverseSource<'a> {
     /// `uv` with each coordinate moved to its copy nearest `near`'s: by whole periods in a
     /// direction with a period, and on a closed direction's seam to the seam's copy.
     fn seam_nearest(&self, uv: Point2, near: Point2) -> Point2 {
+        self.seam_copy(uv, near, None)
+    }
+
+    /// [`Self::seam_nearest`] at an end of the curve: an end whose point lies within `tol`
+    /// of a closed direction's seam line is on the seam, and takes the seam's copy nearest
+    /// the rest of the curve. A section cut where it crosses another face's seam ends at
+    /// the joint its trace placed there, whose point is the trace's chord point at the seam,
+    /// within the trace's sag of it but past rounding (PF2772: two NURBS spheres, the end
+    /// `5.7e-13` short of the seam line); on the far copy, the walk's first step jumped the
+    /// whole period.
+    fn end_seam_nearest(&self, uv: Point2, near: Point2) -> Point2 {
+        self.seam_copy(uv, near, Some(self.tol))
+    }
+
+    /// [`Self::seam_nearest`], a point on the seam line to rounding, or within `within` of it.
+    fn seam_copy(&self, uv: Point2, near: Point2, within: Option<f64>) -> Point2 {
         let mut c = [uv.x, uv.y];
         let n = [near.x, near.y];
         for (k, x) in c.iter_mut().enumerate() {
@@ -1707,7 +1723,8 @@ impl<'a> InverseSource<'a> {
                 if (m - a).abs() <= (b - m).abs() { a } else { b },
             );
             if closed
-                && (*x == on || (on != to && self.on_line(uv, k, on) && !self.collapsed(uv, k)))
+                && (*x == on
+                    || (on != to && self.on_line(uv, k, on, within) && !self.collapsed(uv, k)))
             {
                 *x = to;
             }
@@ -1717,14 +1734,14 @@ impl<'a> InverseSource<'a> {
 
     /// Whether `uv` is on the line at `x` of direction `k` to rounding: a search's foot of a
     /// point on the seam stands a rounding of the point off it, rarely on it exactly.
-    fn on_line(&self, uv: Point2, k: usize, x: f64) -> bool {
+    fn on_line(&self, uv: Point2, k: usize, x: f64, within: Option<f64>) -> bool {
         let line = if k == 0 {
             Point2::new(x, uv.y)
         } else {
             Point2::new(uv.x, x)
         };
         let (p, q) = (self.surface.point(uv), self.surface.point(line));
-        p.distance(q) <= point_rounding(p, q)
+        p.distance(q) <= within.unwrap_or(0.0).max(point_rounding(p, q))
     }
 
     /// The foot at an end `t`, and the coordinate `k` [`Held`] there, if any. Where the
@@ -2031,7 +2048,7 @@ impl<'a> InverseSource<'a> {
             None => first,
         };
         // The start's seam copy is the one nearest the next sample's.
-        let first = self.seam_nearest(first, next);
+        let first = self.end_seam_nearest(first, next);
         let mut walk = vec![(lo, first)];
         for (i, &t) in ts.iter().enumerate().skip(1) {
             let (t0, a) = walk.last().copied().unwrap_or((lo, first));
@@ -2059,7 +2076,7 @@ impl<'a> InverseSource<'a> {
                             None => self.holding(hi, b, Some(a)),
                         }
                     }
-                    None => b,
+                    None => self.end_seam_nearest(b, a),
                 }
             } else {
                 self.foot(t, Some(a))?
