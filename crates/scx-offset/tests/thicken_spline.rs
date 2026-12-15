@@ -1047,7 +1047,8 @@ fn thick_under(sheet: &Brep, how: Thicken, proofs: Proofs) -> Result<Brep, Offse
 /// PF4462: under `Proofs::Sample` the trough is thickened without the sweep's proof (bound
 /// site ThickenSweep): the same solid as under Prove, the sweep owed on it
 /// (`Owed::ThickenSweep`, listed by `op::deferred`), and past its radius refused by the same
-/// fold, the pin's test of each face. Under Prove nothing is owed.
+/// fold, the pin's test of each face. Under Prove nothing is owed. PF4504: the layers' nets
+/// are the pin's sampled fit under Sample (`Owed::OffsetFit`).
 #[test]
 fn a_trough_thickens_unswept_under_sample_with_the_sweep_owed() {
     let sheet = trough();
@@ -1065,9 +1066,15 @@ fn a_trough_thickens_unswept_under_sample_with_the_sweep_owed() {
         "{:?}",
         owed(&sampled)
     );
+    // PF4504: the layer nets are the pin's sampled fit under Sample, owed; none under Prove
+    assert!(owed(&sampled).contains(&Owed::OffsetFit));
+    assert!(!owed(&proved).contains(&Owed::OffsetFit));
     sound(&sampled);
     assert_eq!(faces(&sampled), [4, 2]);
-    close("sampled", vol(&sampled), vol(&proved), 1e-9);
+    // Each layer's net is within the aim (half the zone, 5e-7) of its offset, the sampled
+    // net by its stated bound and the proved one by its certificate, over at most 110 of
+    // area each: the two solids within twice that of each other.
+    close("sampled", vol(&sampled), vol(&proved), 2.0 * 1e-6 * 110.0);
     close(
         "truth",
         vol(&sampled),

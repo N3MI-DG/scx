@@ -32,7 +32,7 @@ mod area;
 mod cells;
 mod feet;
 pub(super) mod form;
-pub(super) mod tay;
+pub(crate) mod tay;
 #[cfg(test)]
 mod tests;
 mod unimodal;

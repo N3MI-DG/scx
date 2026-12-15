@@ -56,12 +56,14 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report, record_owed};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Fin, Given,
-    LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide, Fin,
+    Given, LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, BoundSite, Owed, Recorded};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
@@ -78,7 +80,7 @@ use crate::join::{Join, gate, gate_except};
 use crate::sheets::certified_image;
 use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
 use crate::stations::{Far, near_tangent_meet, parting, sampled_record, station_meet};
-use crate::surface::{clamped, fold_on, offset_over};
+use crate::surface::{Apex, clamped, fold_on, offset_with};
 use crate::sweep;
 
 /// Which way, and how far, a sheet is thickened: along its up side (`Out`: the faces'
@@ -208,8 +210,181 @@ enum Moved {
 ///   [`OffsetUnsupported::TopologyChanges`] where the thickened faces cross, an edge of the
 ///   offset turns back, or a spline sheet is not proved clear of itself (it folds, it meets
 ///   itself, or it comes within a few hundredths of doing so);
+/// - [`OffsetError::NoRoom`] for a closed sheet thickened toward the space it encloses where
+///   the thicken is refused otherwise and the room test finds no room for the wall
+///   ([`crate::room`], the pin's `thicken_closed`, row `PF4474`);
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Defect`].
 pub fn thicken(
+    sheet_body: &Brep,
+    how: Thicken,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Thickened>, OffsetError> {
+    let made = thickened(sheet_body, how, join, cx);
+    // The pin tests a closed sheet's room before an inward thicken (`thicken_closed`'s
+    // `bare_room`, `NoRoom`); here the room is read only on the refusal path, so no thicken
+    // that builds pays for it. Argument refusals, a round join, a defect, and running out
+    // keep their own names.
+    match made {
+        Err(e)
+            if !matches!(
+                e,
+                OffsetError::Thickness { .. }
+                    | OffsetError::OtherDocument
+                    | OffsetError::NotSheet
+                    | OffsetError::SideOnPlane { .. }
+                    | OffsetError::Unsupported(OffsetUnsupported::Join { .. })
+            ) && !matches!(
+                e.kind(),
+                ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect
+            ) =>
+        {
+            match no_room(sheet_body, how, cx)? {
+                Some(no_room) => Err(no_room),
+                None => Err(e),
+            }
+        }
+        made => made,
+    }
+}
+
+/// [`OffsetError::NoRoom`] where `sheet_body` is a closed sheet that `how` grows toward the
+/// space it encloses and the room test ([`crate::room::wall_room`], on the solid the sheet
+/// encloses, every face a wall) shows no room for that part of the thickness; `None` where
+/// it shows room, or the sheet encloses no one region on one side of every face.
+fn no_room(
+    sheet_body: &Brep,
+    how: Thicken,
+    cx: &mut Cx<'_>,
+) -> Result<Option<OffsetError>, OffsetError> {
+    let mut budget = cx.budget();
+    let faces: Vec<FaceId> = sheet_body.faces().map(scx_brep::Face::id).collect();
+    // (a side the point does not name keeps the thicken's own refusal)
+    let how = match side_of(sheet_body, &faces, how, &mut budget, cx.stop) {
+        Ok(how) => how,
+        Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let [lo, hi] = how.span();
+    // A closed sheet: every edge between two face uses (a seam's both on its face).
+    if sheet_body.edges().any(|e| e.fins().count() != 2) {
+        return Ok(None);
+    }
+    // The solid the sheet encloses (the pin's `orient_closed_sheet_outward`): a solid region on
+    // every face's front where the volume its shell bounds is positive, else on every back.
+    let (on_fronts, solid) = match enclosed(sheet_body, FaceSide::Front, cx, &mut budget)? {
+        Some(Enclosed::Solid(solid)) => (true, solid),
+        Some(Enclosed::OtherSide) => match enclosed(sheet_body, FaceSide::Back, cx, &mut budget)? {
+            Some(Enclosed::Solid(solid)) => (false, solid),
+            _ => return Ok(None),
+        },
+        None => return Ok(None),
+    };
+    // The part grown into the enclosed side: along the natural normal where the fronts face it.
+    let wall = if on_fronts { hi } else { -lo };
+    if wall <= 0.0 {
+        return Ok(None);
+    }
+    // perf: the room search (closest-point solves from up to 2048 samples) runs only here,
+    // on a thicken already refused; measured in the PF4474 slice report.
+    Ok(
+        match crate::room::wall_room(&solid, &[], wall, &mut budget, cx.stop)? {
+            Some(crate::room::WallRoom::NotShown { needs, deepest, .. }) => {
+                Some(OffsetError::NoRoom {
+                    wall: Length::from_mm(wall),
+                    needs: Length::from_mm(needs),
+                    deepest: deepest.map(Length::from_mm),
+                })
+            }
+            _ => None,
+        },
+    )
+}
+
+/// A closed sheet read as the solid on one side of its faces ([`enclosed`]).
+enum Enclosed {
+    /// The solid, facing out.
+    Solid(Brep),
+    /// The material is on the faces' other side.
+    OtherSide,
+}
+
+/// `sheet` (closed) with a solid region on every face's `side`: the solid where the volume
+/// its shell bounds is positive, [`Enclosed::OtherSide`] where it is negative; `None` where
+/// the body cannot be written or the sign is not decided.
+fn enclosed(
+    sheet: &Brep,
+    side: FaceSide,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Enclosed>, OffsetError> {
+    let mut draft = sheet.edit();
+    let Ok(region) = draft.add_region(true) else {
+        return Ok(None);
+    };
+    let Ok(shell) = draft.add_shell(ShellRecord::new(region)) else {
+        return Ok(None);
+    };
+    let ids: Vec<FaceId> = sheet.faces().map(scx_brep::Face::id).collect();
+    for f in ids {
+        let Some(rec) = draft.face_mut(f) else {
+            return Ok(None);
+        };
+        match side {
+            FaceSide::Front => rec.sides[0] = shell,
+            FaceSide::Back => rec.sides[1] = shell,
+        }
+    }
+    let Ok((body, _)) = draft.finish_unoriented(cx.doc) else {
+        return Ok(None);
+    };
+    let mut scratch = scx_brep::op::Scratch::new();
+    match scx_mass::volume_sign(&body, shell, &mut scratch, budget, cx.stop) {
+        Ok(scx_mass::Sign::Positive) => Ok(Some(Enclosed::Solid(body))),
+        Ok(scx_mass::Sign::Negative) => Ok(Some(Enclosed::OtherSide)),
+        Ok(scx_mass::Sign::Zero) => Ok(None),
+        Err(e) => match e.kind() {
+            ErrorKind::Cancelled => Err(OffsetError::Stopped),
+            ErrorKind::Exhausted => Err(OffsetError::Exhausted),
+            _ => Ok(None),
+        },
+    }
+}
+
+/// `how` with a [`Thicken::Toward`] read as [`Thicken::Out`] or [`Thicken::In`]: the side of
+/// the nearest of `faces` that the point is on, along that face's natural normal.
+fn side_of(
+    body: &Brep,
+    faces: &[FaceId],
+    how: Thicken,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Thicken, OffsetError> {
+    let Thicken::Toward { point, thickness } = how else {
+        return Ok(how);
+    };
+    if !point.is_finite() {
+        return Err(OffsetError::SideOnPlane { distance: f64::NAN });
+    }
+    let near = scx_bodyq::closest_to_point(body, faces, &[], point, budget, stop)
+        .map_err(|_| OffsetError::Exhausted)?
+        .ok_or_else(defect)?;
+    let Entity::Face(f) = near.member else {
+        return Err(defect());
+    };
+    let surface = body.face(f).ok_or_else(defect)?.surface();
+    let up = normal_at(surface, near.point, budget, stop)?;
+    let distance = (point - near.point).dot(up);
+    if !distance.is_finite() || distance.abs() <= body.resolution().zone().mm() {
+        Err(OffsetError::SideOnPlane { distance })
+    } else if distance > 0.0 {
+        Ok(Thicken::Out(thickness))
+    } else {
+        Ok(Thicken::In(thickness))
+    }
+}
+
+fn thickened(
     sheet_body: &Brep,
     how: Thicken,
     join: Join,
@@ -310,7 +485,12 @@ pub fn thicken(
     // A face whose offset collapses (a bend thickened toward its centre past its radius):
     // a sheet of revolution is read in its meridian instead (`crate::thick_section`), else
     // the collapse is the refusal.
-    let mut layer = |d: f64, budget: &mut Budget| match read.layer(sheet_body, d, budget, stop) {
+    // Under Defer and Sample each layer's face fits are the pin's sampled fit, owed (row
+    // PF4504); under Prove they are certified.
+    let proofs = cx.settings.proofs;
+    let mut layer = |d: f64, budget: &mut Budget| match read
+        .layer(sheet_body, d, proofs, budget, stop)
+    {
         Ok(l) => Ok(Moved::Layer(l)),
         Err(e @ OffsetError::Faces(_)) => crate::thick_section::revolved(sheet_body, [lo, hi], cx)
             .map(|done| Moved::Whole(Box::new(done)))
@@ -348,6 +528,23 @@ pub fn thicken(
         cx,
         &mut budget,
     )?;
+    // A face fitted under Defer or Sample (row PF4504): its bound is an estimate no record of
+    // the body carries, so the face carries the note, as the shell's join's does (row
+    // PF2852): the kept layer's faces keep their ids, the new layer's are the built ones.
+    let deferred = kept_layer.deferred.iter().map(|&(f, o)| Ok((f, o))).chain(
+        new_layer
+            .deferred
+            .iter()
+            .map(|&(f, o)| built.faces.get(&f).map(|&n| (n, o)).ok_or_else(defect)),
+    );
+    for at in deferred {
+        let (face, fit) = at?;
+        let at = Some(Entity::Face(face));
+        let _ = match fit {
+            LayerFit::Net => cx.defer_at(Owed::OffsetFit, at),
+            LayerFit::Meridian => cx.defer_at(Owed::FitWithin, at),
+        };
+    }
     let work = built.work;
     let (mut made, changes) = draft
         .finish(cx.doc)
@@ -514,6 +711,55 @@ struct Layer {
     /// The record of each crease image traced and taken by the pin's sampled span test
     /// ([`traced_meet`]), for its edge.
     records: BTreeMap<EdgeId, Arc<Recorded>>,
+    /// Each face whose offset was fitted under Defer or Sample, unproved (row PF4504).
+    deferred: Vec<(FaceId, LayerFit)>,
+}
+
+/// Which of a layer face's fits was deferred (row PF4504).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayerFit {
+    /// The offset's net (`Owed::OffsetFit`).
+    Net,
+    /// A revolution's meridian (`Owed::FitWithin`).
+    Meridian,
+}
+
+/// The net of a face's offset `made` and the fit it defers, if one: a net fitted under Defer
+/// or Sample is the face as fitted (the pin's sampled fit), never fitted again to be
+/// certified; else the certified net ([`spline_rim::net_of`]). `None` where none is had.
+fn layer_net(
+    made: &crate::surface::SurfaceOffset,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<(Surface, Option<LayerFit>)> {
+    if let Surface::Procedural(p) = &made.surface
+        && let scx_surface::Definition::Offset(o) = p.definition()
+        && o.proof().deferred().is_some()
+    {
+        return Some((
+            Surface::Nurbs(Arc::clone(o.shared_net())),
+            Some(LayerFit::Net),
+        ));
+    }
+    spline_rim::net_of(&made.surface, aim, budget, stop).map(|n| (n, None))
+}
+
+/// The fit `made` defers where it is taken as it is (its surface the face): a deferred net
+/// or meridian, if one.
+fn deferred_fit(made: &crate::surface::SurfaceOffset) -> Option<LayerFit> {
+    if made.deferred.is_some() {
+        return Some(LayerFit::Meridian);
+    }
+    match &made.surface {
+        Surface::Procedural(p) => match p.definition() {
+            scx_surface::Definition::Offset(o) if o.proof().deferred().is_some() => {
+                Some(LayerFit::Net)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The natural normal of `s` at its point nearest `p`.
@@ -1286,28 +1532,7 @@ impl Read {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Thicken, OffsetError> {
-        let Thicken::Toward { point, thickness } = how else {
-            return Ok(how);
-        };
-        if !point.is_finite() {
-            return Err(OffsetError::SideOnPlane { distance: f64::NAN });
-        }
-        let near = scx_bodyq::closest_to_point(body, &self.faces, &[], point, budget, stop)
-            .map_err(|_| OffsetError::Exhausted)?
-            .ok_or_else(defect)?;
-        let Entity::Face(f) = near.member else {
-            return Err(defect());
-        };
-        let surface = body.face(f).ok_or_else(defect)?.surface();
-        let up = normal_at(surface, near.point, budget, stop)?;
-        let distance = (point - near.point).dot(up);
-        if !distance.is_finite() || distance.abs() <= body.resolution().zone().mm() {
-            Err(OffsetError::SideOnPlane { distance })
-        } else if distance > 0.0 {
-            Ok(Thicken::Out(thickness))
-        } else {
-            Ok(Thicken::In(thickness))
-        }
+        side_of(body, &self.faces, how, budget, stop)
     }
 
     /// The sheet moved `h` along its up side: each face on its offset, each smooth or rim
@@ -1317,6 +1542,7 @@ impl Read {
         &self,
         body: &Brep,
         h: f64,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Layer, OffsetError> {
@@ -1325,6 +1551,7 @@ impl Read {
         let mut faces = BTreeMap::new();
         // the exact offsets of the faces met on their extended offsets, for the stations
         let mut exact = BTreeMap::new();
+        let mut deferred = Vec::new();
         let ended = self.tangent_ended(body)?;
         for &f in &self.faces {
             let face = body.face(f).ok_or_else(defect)?;
@@ -1337,9 +1564,10 @@ impl Read {
             // net, as any face's, extended past its sides by their partings below
             let near_only = creases().all(|(e, _)| self.near.contains_key(e));
             if let Some(grown) = grown.filter(|_| !near_only) {
-                let (surface, offset) =
-                    extended_offset(face.surface(), (along, grown), aim, budget, stop)
+                let (surface, offset, fit) =
+                    extended_offset(face.surface(), (along, grown), (aim, proofs), budget, stop)
                         .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?;
+                deferred.extend(fit.map(|k| (f, k)));
                 faces.insert(f, surface);
                 exact.insert(f, offset);
                 continue;
@@ -1348,25 +1576,27 @@ impl Read {
                 Surface::Cone(_) => face.uv_extent(),
                 _ => face.uv_box(),
             };
-            let made = offset_over(
+            let made = offset_with(
                 face.surface(),
                 Length::from_mm(along),
-                reach,
-                aim,
+                (reach, None),
+                Apex::Carried,
+                (aim, proofs),
                 budget,
                 stop,
             )
             .map_err(|cause| OffsetError::Faces(OffsetFacesError::Face { face: f, cause }))?;
             // A revolution's offset is already its fitted net (`Route::Revolved`).
-            let surface = if h != 0.0
+            let (surface, fit) = if h != 0.0
                 && is_spline(face.surface())
                 && made.route != crate::surface::Route::Revolved
             {
-                spline_rim::net_of(&made.surface, aim, budget, stop)
+                layer_net(&made, aim, budget, stop)
                     .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?
             } else {
-                made.surface.clone()
+                (made.surface.clone(), deferred_fit(&made))
             };
+            deferred.extend(fit.map(|k| (f, k)));
             // A near-G1 join's meet lies past one face's offset or both, by up to half the
             // offsets' parting there (row `PF4144`): the net is continued ruled past its sides
             // by the parting ([`Read::extension`]). The meet is solved on the exact offset of
@@ -1606,6 +1836,7 @@ impl Read {
             points,
             bounds,
             records,
+            deferred,
         })
     }
 
@@ -1954,26 +2185,27 @@ fn crease_meet(
 fn extended_offset(
     surface: &Surface,
     (along, grown): (f64, f64),
-    aim: f64,
+    (aim, proofs): (f64, Proofs),
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<(Surface, Surface)> {
+) -> Option<(Surface, Surface, Option<LayerFit>)> {
     let (wide, _) = extended_base(surface, grown)?;
     let Surface::Nurbs(n) = &wide else {
         return None;
     };
     let ext = n.domain();
-    let made = offset_over(
+    let made = offset_with(
         &wide,
         Length::from_mm(along),
-        || Some(ext),
-        aim,
+        (|| Some(ext), None),
+        Apex::Carried,
+        (aim, proofs),
         budget,
         stop,
     )
     .ok()?;
-    let net = spline_rim::net_of(&made.surface, aim, budget, stop)?;
-    Some((net, made.surface))
+    let (net, fit) = layer_net(&made, aim, budget, stop)?;
+    Some((net, made.surface, fit))
 }
 
 /// The net [`Read::sweep`] proves the swept sheet one to one on, the height the surface
@@ -2473,6 +2705,7 @@ impl Layer {
             points,
             bounds: BTreeMap::new(),
             records: BTreeMap::new(),
+            deferred: Vec::new(),
         }
     }
 

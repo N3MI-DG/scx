@@ -127118,6 +127118,55 @@ The two edges 57 and 58 in the tip cost 57 M instructions each (pin 22ba5d37ce `
 
 **Knee fix (check-time-3).** On CI the first tip failed two `round_end_near_tangent` tests (`a_round_missing_tangency_by_1e_4_rad_passes_its_knee_proved`, `a_sampled_crossing_s_knee_is_passed_over_on_its_recorded_bound`). The reads asked the body check's knee `pass` at the reading's place. On the crossing edge, that place is the start of the run's last span (3.7837345). The knee recorded there read that span's least sampled radius, 5.876e-5, against a true radius of 6.0e-5: 2% off, past the test's 1% check. Main asks at the search's place (3.7837077), where the reading is 7.876e-5 against 7.896e-5. Now a read that `pass` passes over is not recorded and does not end the run's test. The run is searched in order as on main, and a failure the search does not take is read at the reading's place after it (`fail(.., kept)`). `ShapeCheck::run_passing` returns the failures passed over, each at the search's place, and `scx_check::curves` keeps only those failures' knees. The knees now match main exactly, and a unit test (`a_reading_passed_over_is_passed_where_the_search_puts_it`) holds it. A curve that passes never calls `pass` or `fail`, so the clean-body counts above are unchanged. On edges 57 and 58 the fixed tip answers in 2.0 and 1.8 ms (release, Sample, another host), with the same verdicts.
 
+## PF4504 thicken layers as built (12-06, area-shell-calls-2 slice 1): the layers' fits sampled under Defer and Sample
+
+**Cause.** After TK1, SolidCraft's `thicken-3b1f3295fa38` (open box of spline faces, in 0.8,
+Sample) was still 310 G against the pin's 60.6 G (certify off). Most of it was the layers' offset
+fits: `scx_offset::surface::offset_over` passes `Proofs::Prove`, so `thicken::Read::layer` and
+`extended_offset` fitted every layer face certified in every mode, and `spline_rim::net_of`
+(through `net::certified_offset_net`) refits any offset whose proof is not certified. The pin's
+`offset_sheet_surface` takes `sheets::sampled_offset` for a shell or a thicken with certify off.
+
+**scx.** `Read::layer` and `extended_offset` call `offset_with` with the op's proofs
+(`cx.settings.proofs`): under Defer and Sample a `Route::Defined` net is the deferred fit
+(`OffsetProof::Deferred`, the pin's `sampled_offset` rule, row PF2827). New `layer_net` takes a
+deferred offset's own net as it is (never refitted certified) and otherwise `spline_rim::net_of`
+as before; `deferred_fit` names the fit a face taken as made defers. Each such face is kept in
+`Layer.deferred` and, once the solid is built, noted `cx.defer_at(Owed::OffsetFit)` (a revolved
+meridian `Owed::FitWithin`): the kept layer's faces by their own ids, the new layer's through
+`built.faces`, as the shell join notes its deferred fits (PF2852). Prove passes `Proofs::Prove`
+and takes the old path. Defer defers too, as the shell join already does under Defer.
+
+**Costs** (instructions:u, sc_calls `--time-only`, release, one core, best of 3; main is
+25babacf2d; the pin from shell-calls-1's probe on the same pin 22ba5d37ce, `thicken`, op run less
+load run).
+
+| case | Sample: main | Sample: branch | Prove: main | Prove: branch | pin certify off / on |
+|---|---|---|---|---|---|
+| thicken-3b1f3295fa38 (open box, in 0.8) | 309.96 G | 80.54 G | 492.28 G | 472.43 G | 60.60 / 146.60 G |
+| thicken-ee24f10f36a6 | 5.524 G | 5.524 G | | | not run |
+| thicken-968696b4a50d | 2.655 G | 2.748 G (+3.5%) | | | not run |
+| thicken-381e1bd629aa | 5.037 G | 5.037 G | | | not run |
+
+3b1f under Sample is 3.8 times cheaper, 1.33 times the pin. Prove runs no new code (the spread of
+runs is 472-492 G). The shells (a08f, 9503, 5f5f, 17cf) do not reach thicken and are unchanged.
+Census, every sc-calls `offsets/` case (141 offset_faces, 149 shell, 48 thicken) under Prove,
+Sample and Defer: 338 of 338 pass in each mode on main and on the branch, none lost.
+
+**Tests.** `thicken_spline::a_trough_thickens_unswept_under_sample_with_the_sweep_owed` now also
+asserts that Sample owes `OffsetFit` and Prove does not. Its "Sample volume equals Prove's within
+1e-9" no longer holds (Sample's layer nets are now sampled fits, not Prove's nets): the two are
+held within 2 x 1.1e-4, twice the truth bound the other trough tests use (each layer's net within
+the aim, half the zone 5e-7, of its offset over at most 110 of area), and Sample against the
+closed form within 1.1e-4 as before. No test removed.
+
+- retries: none (no fallback added; a deferred search that misses refuses as under Prove, the pin's
+  certified retry in `sampled_offset` is not ported).
+- slow-downs: thicken-968696b4a50d Sample 2.655 -> 2.748 G (+3.5%); none else measured.
+- sampled: no new kind. New `defer_at` sites in `thicken` for `Owed::OffsetFit` and
+  `Owed::FitWithin` (prove+sample: Prove keeps the certified fit), on the 3b1f layers and every
+  spline-sheet thicken under Defer/Sample.
+- solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF4488 as built (12-15, area-refuse-kind-2): an Off chain's overflow judged as the pin, refused by its class under Sample
 
 **Cause.** A round off its face at the edge's middle (`Overflow::Off`) whose analytic roll is
@@ -127184,6 +127233,46 @@ answers `None` with no work).
   8, sections 10.5 and 19.5 for 12.5 and 32). Off the notch the true chamfer reaches
   `y = 5 + d`. Sample now refuses as the pin does (coordinator ruling (a)); Prove's wrong build
   is row PF4521.
+
+## PF4521 as built (12-15, area-refuse-kind-3): a concave chamfer's fill wall only past a rim along the whole edge
+
+**Cause.** `crease::line_fill_walls` (row PF4458) took as a fill wall every face across an edge
+of a round's plane face whose surface holds the edge's direction and which the rail passes.
+On an L block whose floor is notched for `x` in 15..25 back to `y = 8`, the inside chamfer at
+5 and 8 has its floor rail at `y = 10` and `y = 13`. The notch's back wall `y = 8` was taken,
+and the fill was kept behind it over the whole edge. The result was Full-clean but wrong: a
+step face at `y = 8` along all 40 mm, volume 6820 at 5 and 7180 at 8 (sections 10.5 and 19.5
+for 12.5 and 32). The pin refuses both (`TooLarge` 2.99).
+
+**The pin.** Its fill walls come from two routes. `concave_blend_rims_of_face` covers a chamfer
+whose rail is nowhere on its face, and every rim of that face is a wall. `concave_blend_walls_past`
+covers a rail that runs off the face and back, and its walls are the rims it crosses: here the
+notch's side walls `x = 15` and `x = 25`, never the back wall. Its build then fails, and it
+refuses.
+
+**Built.** `line_fill_walls` takes a rim's face as a wall only where the rim runs the edge's
+whole length (`runs_along`: its ends reach both of the edge's ends along it, to the
+tolerance), which is the rail being nowhere on the face. A shorter rim gives `None`, the
+region as before PF4458, and the crease trim's lip check refuses it `Unrolled Concave`. Under
+Sample the judgement `OffChainOverflowJudged` refuses it first, `TooLarge` 2.99, as the pin.
+The walls of `concave_blend_walls_past` (the rims crossed, square to the edge) are not ported;
+the ledger notes say so.
+
+**Answers.**
+
+| case | pin | main | branch |
+|---|---|---|---|
+| notched L, chamfer 5 / 8, Prove | TooLarge 2.99 | built wrong (6820 / 7180) | Unrolled Concave |
+| notched L, chamfer 5 / 8, Sample | TooLarge 2.99 | TooLarge 2.99 (PF4488) | same |
+| notched L, chamfer 2 / 3 | built | 6480 / 6580 | same (exact, `6400 + 20 d^2`) |
+| PF4458 walled plates (`sc_sides`), slot wall (`chain_beside_a_window`) | built | built | same |
+
+- Tests: `scx-blend` `overflow_no_room::a_notched_floor_inside_chamfer_past_the_notch_is_not_cut_over_its_whole_length`
+  (Full-clean exact volumes at 2 and 3; Prove refuses at 5 and 8).
+- retries: none. slow-downs: not measured. The added work is one dot product per candidate
+  wall's rim, and the refusal comes at the same lip check as before PF4458.
+- sampled: none. solidcore bugs: none. pin-shape: none. forgone: none (the build past the pin,
+  a fill bounded by the notch's walls across it only, is beyond the pin, tier X if wanted).
 ## PF4403 slice 2 as built (12-15, area-sc-defects-3): a rail ending a hair off its end face's edge ends on it (the pin's `calc_rail_int_edgeuse`)
 
 - **Case.** SolidCraft's 2362cb7b62b7, d46132e4f50e (its mirror) and 2fb4973e5f1c: a cylinder on a 45 degree cone frustum with a dovetail bar welded on. The concave hyperbola where the cone meets a bar side is rounded at radius 13 (Mitre). The pin builds [8,16,10] -> [9,20,13], V 62925.580347669 -> 62977.571629666 (2fb4973e5f1c: 53541.426964027 -> 53581.667762804), valid. scx refused `Loop` at the cylinder face.
@@ -127428,3 +127517,163 @@ probe, `shell_with(.., Contract::Closed)`, op run less load run; best of 3):
 | rotfar | 6.93 / 5.72 / 6.93 | 6.92 / 5.72 / 6.92 | 13.30 / 13.36 / 13.30 | 13.30 / 13.36 / 13.30 | 3.48 / 2.24 / 3.49 |
 
 Still above twice the pin: rotfar rt (2.55x) and plain rt (2.005x). There the arc proof is no longer the cost (runs_along is 4.5% in rotfar). The cost is general surface intersection: `rim_stretch`, `meet_sampling`, `nurbs_hits`, `pcurve_edge_gap`. That is the second slice of PF4518.
+## PF4481 slice 1 as built (12-15, area-thread-sep-1): an edge between two thread flank pieces carried to the flank's meridian
+
+**What.** A thread flank swept as several screw sweeps of one line (SolidCraft's thread cutter
+makes half-turn pieces) has an edge at each station two pieces share. Offset alike, the two
+pieces' offsets touch along it, and the replacement's section found nothing to trace there
+(refused `Section { cause: Untraced }`). The pin carries such an edge to the offset flank's
+fixed meridian between the two moved cylinders its ends lie on (`extend_thread_separator`,
+`build_meridian_separator`, #27927). Ported on the pin route:
+
+- `scx_surface::meridian_rail` (`procedural/screwed/meridian.rs`): the pin's meridian
+  separator. The span chart, the roots on both radii (`order::Flank::inverse`, the pin's
+  section-order inverse), the certified cell loop to a quarter of the usable error, and the
+  corner, quotient and rounding checks. It runs over `LineSection`'s new meridian bounds,
+  family bounds, half-angle jet and speed bounds. `scx_surface::screw_line` reads a surface as
+  a screw sweep of a line (the pin's affine screw source).
+- `scx_offset::thread_separator`: the pin's edge finder (`span_station`,
+  `source_uses_station`, `edge_is_in_meridian`, `cylindrical_end`). Each rail goes to the
+  replacement as a given edge with a `CurveOnSurfaces` record (`join.rs`).
+
+**Volumes and costs (pin 22ba5d37ce; op-only wall time, the least of three runs, pin probe and scx probe on one host).** Every face but the bottom moved:
+
+| case | d | pin volume | scx volume (Sample = Prove) | pin | scx Sample | scx Prove |
+|---|---|---|---|---|---|---|
+| split flank, h5 (21 faces) | -0.05 | 1308.052598721947 | 1308.0526003410 | 2.04 s | 0.85 s | 1.61 s |
+| split flank, h5 | 0.05 | 1382.307679860966 | 1382.3076779664 | 1.92 s | 0.78 s | 1.55 s |
+| split flank, h15 (49 faces) | -0.05 | 3950.583101190091 | 3950.5831071619 | 6.36 s | 1.54 s | 3.16 s |
+| split flank, h15 | 0.05 | 4119.550610229681 | 4119.5506035744 | 6.42 s | 1.50 s | 3.50 s |
+
+All four refused before (about 35 ms). Prove builds with no warnings. The volumes differ from
+the pin's by 1.6e-6 to 6.7e-6. The cause: scx's flanks go on the screw's lift on the source's
+stations, where the pin's go on its refined nets (below).
+
+**Where scx differs from the pin (pin-shape, accepted 12-15 as scx adaptations).**
+
+1. *The chart continues the screw.* The pin's targets are continued sweeps
+   (`continue_screw_support`), so the meridian's angle `station - phase` lies in a span of their
+   stations. scx's targets are the screws on the pieces' own stations. Where the angle passes
+   them, `chart` continues the screw with `Screw::turned_to` and reads the span there. The span
+   is the same, since the stations are uniform.
+2. *The two pieces made one (`common`).* The pin reads each piece's exact source: the same
+   line on the same motion, the axis and half-plane cardinal. scx opens a recorded sweep as
+   its net and reads the definition back (`net_screw`), so the two reads agree only to
+   rounding. `common` snaps the axis and the half-plane to the nearest cardinal, projects the
+   line's points onto the half-plane, and bounds each piece's distance from the common sweep:
+   - `place`, a point's move: shift across the axis + 2 · axis turn · reach + rise · θ + the
+     line ends' move;
+   - `normal`, the normal's turn: 2 · axis turn + (shift + rise · θ + ends) / least radius;
+   - `moved = place + |d| · normal`.
+
+   A piece is accepted only when `moved` is at most tol/8 (the pin's endpoint budget), and
+   `moved` is added to its target's stored bound. Measured on the four cases (8 rails on h5, 24 on h15),
+   tol/8 = 1.25e-6:
+   - the h5 rails: moved ≤ 2.9e-13 for the first piece and ≤ 1.4e-12 for the second;
+   - the h15 rails: moved ≤ 5.7e-13 for the first piece and ≤ 5.0e-12 for the second.
+
+   So `moved` stays at least five orders of magnitude under tol/8.
+3. *The rail's budget leaves out the nets' lift gap.* The pin's faces go on their refined nets
+   (`refined_normal_support`, within half the tolerance), so its budget subtracts the net's
+   bound (`a.bound() + floor`). scx's faces go on the screw's quadratic lift on the source's
+   stations (`crate::meets`, ledger `refined_net::*` replaced). That lift stands 1.9e-4 from its
+   screw on these flanks, more than the whole budget (5e-6). So scx builds the rail against
+   the screw sweeps, whose budget holds only their fit to the exact offset (9.1e-7 here), and
+   adds the nets' lift gap to the rail's record (`Stored::lift`). The edge's record is then
+   about 1.95e-4, the same as the faces' own fit records.
+4. *Coaxial cylinders read with a centre budget.* The pin's `coaxial_cylinder_radius` takes no
+   centre budget, since its origin is exact. scx's origin is read back from a net, so
+   `coaxial_radius` takes the pin's `parallel_cylinder_band` budget of tol/8 across the axis
+   and widens the radius by it.
+
+**Deviations.** The pin's two uv trims are not built: the replacement fits each face's curve of
+the given rail. A rail the pin refuses fails the pin's operation; scx leaves the edge to the
+replacement's section, which refuses where the faces touch. Under Defer and Sample, a face
+whose fit is deferred gives its deferred basis to the rail's record (`Fit::Deferred`'s basis).
+
+**Forgone (B).** Carry the separator as the shared uv iso-row `u = station` of the two pieces'
+nets. It is cheaper and needs no section inverse. It is not the pin's route: the offset's
+meridian at the station is not the station's row (the phase), so it would leave the pin's
+certified rail for a row that is only near it.
+
+**Unported (PF4517).** The seven end finders of the rounded thread corner are left unmapped:
+`mapped_cap_rim`, `moved_cap_meridian`, `land_generator_plane`,
+`thread_land_end_on_original_turn`, `terminal_meridian_end`, `thread_round_seam_end` and
+`thread_edge_at_meridian`. Only `thread_corner` calls them, and they go with its port.
+
+- tests: `scx-surface` `meridian_rail` (the pin's neighbouring-flanks test, d ±0.1, against a
+  continued whole wall); `scx-difftest` `t_offset_inputs::a_thread_s_split_flanks_offset_as_the_pin`
+  (h5 split flank ±0.05 to the pin's volumes within 5e-6; new input
+  `tests/data/offset-inputs/thread_split_flank.json.gz`).
+- sampled: none new (a deferred face fit's basis passes to the rail's record). retries: none.
+  slow-downs: none (each asked pair of screw-line faces costs one `common` and, on a match,
+  one rail). solidcore bugs: none. pin-shape: items 1 to 4 above. forgone: (B).
+## PF4499 as built (apex-trim-1 slice 1, 12-06)
+
+**Case.** The pin's `create_pyramid(origin, 20, 10)`, its apex edge chamfered 15. The pin builds a valid body, volume 1333.333 to 420.867197261. scx refused it `Unrolled { Off, Crowded }` at the apex, a vertex of four edges.
+
+**Pin route.** The general session (`create_fillet_brep`, `insert_fillet_intersection_topology`, `original_delete_faces`) continues the chamfer's sheet past the apex and trims it where it meets the side faces there. On this convex body that is the pyramid cut by the chamfer's plane.
+
+**Port.** At a vertex of four edges, `crease::short_face` caps the round on the end face whose plane both rails reach first (PF1436). At the apex each rail reaches the other end face's plane first, so no one face ends the round. `short_face` now answers `Short::Crossed` there (both faces planar, the order more than `tol` apart), and `end_cut` runs the region on past the vertex (`run_on`), as `line_cap` already does past one end face. The run-on keeps its checks: every edge at the vertex is convex (`convex_edges_at`), and the faces it changes are checked after the Boolean (`ran_past`). Exact planes and the Boolean throughout: no sampled site, every mode.
+
+**Answers.** 8, 12 and 15 build at the volume of the planes' polytope (to 1e-6 relative; at 15, the pin's 420.867197261), Full check Solid, 6 faces, under Prove and Sample (`apex_trim`). 8 and 12 built on main already.
+
+**Census** (same binary with the new arm on and off; Sample and Prove): t_fillets fillets 364, pin tests 1716, bt 202 rows: 0 changes. sc-calls 1819 cases: 0 fail, the same `changed` lines.
+
+**Costs.** instructions:u, best of 3 on one pinned core of one host, release build. Op only: the run minus the load-only run.
+
+| case | pin 22ba5d37ce | scx Sample | scx Prove |
+|---|---|---|---|
+| pyramid apex chamfer 15 | 70.04 M | 20.20 M (0.29x) | 20.91 M (0.30x) |
+
+On main the case refused after about 3.6 M (Sample) and 4.3 M (Prove).
+
+- retries: none.
+- slow-downs: none measured. The run-on adds the Boolean of the region on the cases it now builds. No refused case runs further: the 0-change census.
+- sampled: none.
+- solidcore bugs: none.
+- pin-shape: none.
+- forgone: none.
+
+## PF4474 as built (12-15, area-sc-shell-2 slice 2): a closed sheet thickened past its room is refused `NoRoom`
+
+The pin's `thicken_closed` tests the room inside a closed sheet before it builds (`bare_room`, through
+`shell_wall_room`) and refuses `NoRoom` where no witness shows a cavity for the inward wall. scx built the
+inward part and was refused later with another cause (SolidCraft case thicken-1a64: `TopologyChanges`).
+
+1. `scx_offset::room` (new) ports the pin's `wall_room` and its parts (`FaceSet`, `box_distance`,
+   `Margin::resolution`, `sample_wall`, `gap_of`, `least`, `certified`): face samples on a uv grid, a step
+   inward, a climb away from the nearest face with halvings, and a certificate on distance floors
+   (`Surface::distance_floor`) for a witness. The pin's constants are kept; the pin's `tol` is the body's
+   zone. `WallRoom::Room` names a certified point; `NotShown` claims nothing.
+2. `OffsetError::NoRoom { wall, needs, deepest }` (Refused, `offset_no_room`) mirrors the pin's
+   `WallLeavesNoRoom`. `deepest` is the deepest point the search found, not a bound.
+3. `scx_offset::thicken` runs the test only after a thicken of a closed sheet is refused with a cause other
+   than the input checks, a stop or a defect (`no_room`, the pin's `bare_room`). The enclosed side is read
+   from the certified sign of the volume a solid region on the faces' fronts bounds (the pin's
+   `orient_closed_sheet_outward`), else the backs. The wall is the part grown into it. A refusal the room
+   test does not explain keeps its own cause.
+
+**Partial.** Not ported: the pin's `Unmeasurable` (every scx surface has a distance floor; a floor that
+proves nothing only fails the certificate), the plane faces' trim sampling (`sample_planar_trim`; scx
+samples every face on the uv grid kept to `Face::contains_uv`), the room of an offset face set
+(`face_offset_room_of_proved`, no caller yet) and the planar seed halving. The pin runs the test before it
+builds; scx runs it on the refusal path only, so a thicken that scx builds is never refused for room.
+`meeting.rs` does not yet use the witness for its cavity check (PF4420's partial).
+
+**Results.** thicken-1a64 is refused `NoRoom`, as the pin (probe on its STEP: the inward side refused
+`NoRoom`, the outward side built). Tests:
+- `scx-offset thicken_closed_crease::a_hexagonal_ring_sheet_thickened_in_past_its_apothem_has_no_room`:
+  inward 9 past the apothem 5√3 is `NoRoom` with needs just above 9 and the deepest point within 1e-3 of
+  the apothem; outward builds; inward 8 builds at the Pappus volume.
+- `scx-offset room::tests` (unit, the pin's `wall_room` tests): an open block's room to its half width, a
+  closed block's room to within the resolution of its middle, a ball's room inside its radius, every face
+  open has no walls, a wall out of domain has no answer, a witness that does not certify is passed over,
+  the gap rounded up.
+
+Cost: the refusal path only (no thicken that builds pays). thicken-1a64 (instructions:u, best of 3, main box): main 5.03M the whole run (refused `TopologyChanges`, the call 0.26M), branch 802M (refused `NoRoom`, the call about 800M, nearly all of it the room search); the pin 10.21G for its `thicken_closed` alone (run 10.43G less a load-only run 0.21G), about 13 times the branch.
+sampled: the room search is sampled, as the pin's (a refusal claims no proof; no result is built from it).
+retries: none (the side is read once by the certified volume sign; an undecided sign keeps the original
+refusal). slow-downs: the refusal of a closed sheet now runs the room search (counted above).
+solidcore bugs: none. pin-shape: none (one search function, typed result enum, no out-params).
+forgone: `Unmeasurable`, planar trim sampling, planar seed halving (listed above).

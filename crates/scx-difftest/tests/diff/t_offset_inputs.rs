@@ -9,6 +9,11 @@
 //! empty and the shell is the body less the moved cylinder (`scx_offset::lens`'s NURBS lens,
 //! decided up front and proved on the offset by a certified lower bound on the distance).
 //!
+//! `thread_split_flank`: a shaft of radius 10 and height 5 less SolidCraft's thread cutter,
+//! its flanks cut in half-turn pieces (PF4481): each edge between two pieces goes to the
+//! offset flank's meridian there (`scx_offset::thread_separator`, the pin's
+//! `extend_thread_separator`).
+//!
 //! `spline_prism_r4`: a spline prism whose cubic top edge the pin rounded 4, the round written
 //! as its NURBS form alone (PF2455, the tangent edge carried within the pin's tangent sector).
 
@@ -24,6 +29,11 @@ use scx_offset::Join;
 
 /// The body of `tests/data/offset-inputs/<name>.json.gz` (the pin's record), opened by scx.
 fn opened(name: &str) -> Brep {
+    opened_indexed(name).body
+}
+
+/// [`opened`] with the id each record entity was built with.
+fn opened_indexed(name: &str) -> scx_import_sc::Opened {
     let path = format!(
         "{}/tests/data/offset-inputs/{name}.json.gz",
         env!("CARGO_MANIFEST_DIR")
@@ -37,9 +47,7 @@ fn opened(name: &str) -> Brep {
     let tree = super::pin_record::tree(&j["b0"]).unwrap();
     let r = scx_import_sc::record::Brep::from_value(&tree).unwrap();
     let doc = Document::default();
-    scx_import_sc::open(&r, scx_import_sc::Trust::Heal, &mut PlainCx::new().cx(&doc))
-        .unwrap()
-        .body
+    scx_import_sc::open(&r, scx_import_sc::Trust::Heal, &mut PlainCx::new().cx(&doc)).unwrap()
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -468,4 +476,30 @@ fn a_spline_prism_s_nurbs_round_with_rounded_rims_refuses_as_the_pin() {
         &mut PlainCx::new().cx(&doc),
     );
     assert!(made.is_err(), "PF2456 builds now: check it against truth");
+}
+
+/// PF4481: every face of the split-flank thread but the bottom moved by -0.05 and 0.05 builds
+/// to the pin's volumes (1308.052598721947 and 1382.307679860966; the same body with whole
+/// flanks gives 1308.052598722356 and 1382.307680020831 on the pin), each edge between two
+/// flank pieces on the offset flank's meridian. Before the port each such edge refused as
+/// an untraced section, the two pieces' offsets touching along it. scx gives 1308.0526003410
+/// and 1382.3076779664 (Sample and Prove alike): about 2e-6 off, the flanks on the screw's
+/// lift on the source's stations where the pin's are its refined nets.
+#[test]
+fn a_thread_s_split_flanks_offset_as_the_pin() {
+    let o = opened_indexed("thread_split_flank");
+    assert_eq!(o.index.faces.len(), 21);
+    for (d, pin) in [(-0.05, 1308.052598721947), (0.05, 1382.307679860966)] {
+        let asks: Vec<_> = o.index.faces[1..]
+            .iter()
+            .map(|&f| (f, Length::from_mm(d)))
+            .collect();
+        let doc = Document::default();
+        let made =
+            scx_offset::offset_faces(&o.body, &asks, Join::Extend, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body;
+        let v = vol(&made);
+        assert!((v - pin).abs() <= 5e-6, "{d}: {v} against the pin's {pin}");
+    }
 }

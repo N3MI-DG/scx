@@ -48,6 +48,7 @@ mod reach;
 mod read_nets;
 mod regions;
 mod revolved;
+mod room;
 mod round;
 mod round_end;
 mod sampled;
@@ -66,6 +67,7 @@ mod terms;
 mod thick_section;
 mod thicken;
 mod thin;
+mod thread_separator;
 mod unsplit;
 
 pub use draft::draft_faces;
