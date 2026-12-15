@@ -597,6 +597,35 @@ pub(super) fn on_axis(axis: &Axes, c: Point3) -> (f64, f64) {
     (h, (d - axis.z * h).length())
 }
 
+/// A ball's meridian on `rev`'s axis, its centre at height `h` there and `off` from it.
+/// Against a cylinder or a cone, with `off` within the approximation tolerance (half of `tol`,
+/// the zone: the pin's `approx_tol_3d`, 5e-6 by default), the circle is the ball's great
+/// circle in the plane of the axis and the wall's first line (its extent's least `u`, the seam
+/// of a closed wall), centred where the ball's centre lies in that plane: the pin's reading of
+/// a ball that close to the axis (`Sphere::intersect_with_cone`, which meets that line with
+/// the circle about the ball's own centre, PF4383). A ball a hair off the axis towards the
+/// seam stands out of a wall it is inscribed in by that much there, and crosses it in two
+/// circles, as the pin builds it; one off along the seam's square meets it as one on the
+/// axis. Farther off (the pin's general intersector), and against a torus (the pin reads a
+/// ball and a torus by their revolutions), the centre is moved onto the axis.
+fn ball_meridian(ball: &Revolution, rev: &Revolution, h: f64, off: f64, tol: f64) -> Meridian {
+    let m = ball.meridian(h, 1.0);
+    match (m, rev.form) {
+        (Meridian::Circle { c, r, contact }, Form::Cylinder { .. } | Form::Cone { .. })
+            if off <= 0.5 * tol =>
+        {
+            let u0 = rev.around[0];
+            let seam = rev.axes.x * fmath::cos(u0) + rev.axes.y * fmath::sin(u0);
+            Meridian::Circle {
+                c: Point2::new((ball.axes.o - rev.axes.o).dot(seam), c.y),
+                r,
+                contact,
+            }
+        }
+        _ => m,
+    }
+}
+
 /// Puts `a` and `b` on one axis (module docs).
 fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
     let sphere = |s: &Revolution| matches!(s.form, Form::Sphere { .. });
@@ -609,11 +638,21 @@ fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
         }
         (true, false) => {
             let (h, off) = on_axis(&b.axes, a.axes.o);
-            (b.axes, a.meridian(h, 1.0), b.meridian(0.0, 1.0), off)
+            (
+                b.axes,
+                ball_meridian(a, b, h, off, tol),
+                b.meridian(0.0, 1.0),
+                off,
+            )
         }
         (false, true) => {
             let (h, off) = on_axis(&a.axes, b.axes.o);
-            (a.axes, a.meridian(0.0, 1.0), b.meridian(h, 1.0), off)
+            (
+                a.axes,
+                a.meridian(0.0, 1.0),
+                ball_meridian(b, a, h, off, tol),
+                off,
+            )
         }
         (false, false) => {
             let along = b.axes.z.dot(a.axes.z);
