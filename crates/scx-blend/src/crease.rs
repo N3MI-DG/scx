@@ -6448,11 +6448,29 @@ fn line_fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
                 if !wall.behind(r.start, 0.0, r.dir, tol) || !wall.behind(other, 0.0, r.dir, tol) {
                     return None;
                 }
+                // the pin's `concave_blend_rims_of_face`: the rail nowhere on the face, past a
+                // rim along the edge's whole length. Past a shorter rim the rail runs off the
+                // face and back onto it, which the pin trims by the walls of the rims it
+                // crosses (`concave_blend_walls_past`), not by this one: the region as before
+                // (row PF4521: a notched floor's back wall cut the fill over the whole edge)
+                if !runs_along(body, e, r, tol)? {
+                    return None;
+                }
                 walls.push(FillWall { wall, face: g });
             }
         }
     }
     (!walls.is_empty()).then_some(walls)
+}
+
+/// Whether edge `rim` runs the whole length of round `r`'s straight edge: its ends, read
+/// along the edge's direction, reach both of the edge's ends to within `tol`.
+fn runs_along(body: &Brep, rim: EdgeId, r: &Round, tol: f64) -> Option<bool> {
+    let rim = body.edge(rim)?;
+    let len = (body.vertex(r.ends[1])?.point() - r.start).dot(r.dir);
+    let a = (rim.start().point() - r.start).dot(r.dir);
+    let b = (rim.end().point() - r.start).dot(r.dir);
+    Some(a.min(b) <= tol && a.max(b) >= len - tol)
 }
 
 /// The turned round `r`'s region (module docs): its section, in the plane through the axis
