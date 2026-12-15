@@ -211,3 +211,43 @@ fn coaxial_cones_are_one_by_their_distance_square_to_the_walls() {
         );
     }
 }
+
+/// PF3112: a line a hair into a circle, under a 1e-5 tolerance. A ball's circle (`contact`
+/// false, the pin's `Sphere::intersect_with_cone`) is crossed twice where the crossings lie
+/// more than the tolerance apart (3e-6 deep into radius 5: 1.1e-2 apart), and touched once
+/// where they lie within it (1e-12 deep: 6.3e-6 apart); a torus's tube (`contact` true, the
+/// pin's `revolved_contact_tol`) is touched once at any depth within the tolerance.
+#[test]
+fn a_line_a_hair_into_a_ball_s_circle_crosses_it_twice_and_a_tube_s_once() {
+    use scx_num::vector2d::{Point2, Vec2};
+
+    use super::super::Contact::{Tangent, Transversal};
+    use super::{Meet, line_circle};
+
+    let tol = 1e-5;
+    let ask = |depth: f64, contact: bool| -> Vec<(Point2, super::super::Contact)> {
+        let r = 5.0;
+        let line = Point2::new(r - depth, 0.0);
+        match line_circle(
+            line,
+            Vec2::new(0.0, 1.0),
+            None,
+            Point2::new(0.0, 0.0),
+            r,
+            contact,
+            tol,
+            tol,
+        ) {
+            Some(Meet::Points(p)) => p,
+            _ => panic!("{depth} {contact}: no points"),
+        }
+    };
+    let two = ask(3e-6, false);
+    assert_eq!(two.len(), 2, "{two:?}");
+    assert!(two.iter().all(|(_, c)| *c == Transversal));
+    assert!((two[1].0.y - two[0].0.y - 2.0 * (2.0 * 5.0 * 3e-6f64).sqrt()).abs() < 1e-8);
+    let one = ask(1e-12, false);
+    assert!(matches!(one.as_slice(), [(_, Tangent)]), "{one:?}");
+    let tube = ask(3e-6, true);
+    assert!(matches!(tube.as_slice(), [(_, Tangent)]), "{tube:?}");
+}

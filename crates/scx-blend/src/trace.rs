@@ -1216,8 +1216,7 @@ fn trace_links(
     let n = links.len();
     let mut restarted = Vec::new();
     let mut lone_off = None;
-    let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
-    let unfolded = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
+    let unfolded = crate::wedge::measured(body, chain, size, section, budget, stop)?;
     let (mut measured, retried) = (unfolded.value, unfolded.retried);
     // each link's first face on the chain's side (#24995)
     let sizes = chain.link_sizes(body, size);
@@ -2619,8 +2618,7 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
         let Some(link) = chain.links().get(at) else {
             return Ok(None);
         };
-        let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
-        let unfolded = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
+        let unfolded = crate::wedge::measured(body, chain, size, section, budget, stop)?;
         let mut measured = unfolded.value;
         let sizes = chain.link_sizes(body, size);
         let edges: Vec<EdgeId> = chain.links().iter().map(super::chain::Link::edge).collect();
@@ -9331,15 +9329,17 @@ impl<'a> Tracer<'a> {
     /// the rails' Hermite interpolant, [`RailKnot::between`]) and at `end`, the station at
     /// `to`, each by the point-in-face test. A quarter read off the face is solved as a
     /// station and read again; a foot off the face is held where it is within the tolerance
-    /// of the face's boundary ([`Self::held_on_face`]), else it is the exit, bracketed from
-    /// the last foot on the face ([`Self::bracket`]), as the certified search's are. A foot
+    /// of the face's boundary ([`Self::held_on_face`]), else the rail leaves in that quarter:
+    /// the certified search reads that quarter alone ([`Self::first_exit`], its cells as fine
+    /// as over the whole span; row PF4353), so the exit is the one Prove finds there. A foot
     /// near the boundary is on the face. A rail that leaves and returns between two samples
     /// is read as staying on it.
     ///
     /// perf: on the r 0.1 torus-cone touch-start round (row PF4301) four point tests and
     /// a station only at a foot read off the face, in place of up to fifteen Krawczyk cells
     /// and their boundary walks a span: the op 10.6G to 2.35G instructions under Sample (the
-    /// pin 4.57G).
+    /// pin 4.57G). perf: the certified search over the exit's quarter (row PF4353) is paid
+    /// only on the span a rail leaves its face in, about one a rail.
     #[allow(clippy::too_many_arguments)]
     fn sampled_exit(
         &self,
@@ -9357,6 +9357,7 @@ impl<'a> Tracer<'a> {
             let [p, q] = RailKnot::between(a, b, t);
             if j == 0 { p } else { q }
         };
+        let mut prev = from;
         for k in 1..=EXIT_SAMPLES {
             let t = if k == EXIT_SAMPLES {
                 to
@@ -9369,6 +9370,7 @@ impl<'a> Tracer<'a> {
                 self.station_at(a, b, t, budget)?
             } else {
                 track.on_face(t);
+                prev = t;
                 continue;
             };
             if self.point_side(j, uv(&at))? != UvSide::Outside {
@@ -9376,11 +9378,19 @@ impl<'a> Tracer<'a> {
             } else if self.held_on_face(j, &at, budget, stop)? {
                 track.hold(t, at);
             } else {
-                let (out, at) = track.out_to(t, at);
-                return self
-                    .bracket(j, a, b, track.inside, out, at, budget, stop)
-                    .map(Some);
+                // the exit itself is found by the certified search over the quarter the samples
+                // saw it in (row PF4353), down to the cells the search of the whole span reads
+                // at its depth: a bracket halved from a foot read on the interpolant ended on
+                // a graze where the rail runs along a boundary edge (a round's rail on an
+                // earlier round's rim), 0.07 mm before the end face's corner it leaves by
+                let depth = CELL_DEPTH.saturating_sub(EXIT_SAMPLES.ilog2());
+                if let Some(x) =
+                    self.first_exit(j, [a, b], [prev, t], at, depth, track, budget, stop)?
+                {
+                    return Ok(Some(x));
+                }
             }
+            prev = t;
         }
         Ok(None)
     }
@@ -10865,7 +10875,8 @@ mod tests {
     /// read at the span's quarters and end ([`Tracer::sampled_exit`]), finds the exits the
     /// certified search's proved cells find, on the slot of
     /// [`a_cell_off_the_face_within_the_tolerance_is_held`]: a dip within the tolerance is held
-    /// (no exit), a deeper one the exit at the slot's near side, bracketed alike.
+    /// (no exit) at less cost, a deeper one the exit at the slot's near side, the certified
+    /// search's own bracket (row PF4353).
     #[test]
     fn sampled_exits_meet_the_certified_ones() {
         let (blend, seed) = cornered(false);
@@ -10913,10 +10924,17 @@ mod tests {
                 );
                 assert!(p[0] <= 0.45 && 0.45 <= p[1], "{d}: {p:?}");
             }
-            assert!(
-                sampled_cost <= proved_cost,
-                "{d}: {sampled_cost} > {proved_cost}"
-            );
+            // the exit itself is the certified search's over the quarter it is in (row
+            // PF4353), at the whole span's cell depth: the same bracket; the samples save
+            // the cells on the spans a rail stays on its face over, nearly all of them
+            if proved.is_some() {
+                assert_eq!(sampled, proved, "{d}");
+            } else {
+                assert!(
+                    sampled_cost <= proved_cost,
+                    "{d}: {sampled_cost} > {proved_cost}"
+                );
+            }
         }
     }
 

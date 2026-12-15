@@ -13,6 +13,7 @@ use scx_brep::{Brep, Document};
 use scx_make::{Screw, ScrewAxis, cylinder, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -1126,6 +1127,16 @@ fn a_far_rod_moved_a_tenth_of_a_micron_across_ends_its_section_at_the_stretch_s_
 /// operations built (contract-clean where `contract`), at the moved rod's volume (within
 /// `1e-9` and the removed bounds), with its Full findings.
 fn rim_top_row(g: &Frame, dx: f64, contract: bool) -> Vec<(String, scx_check::Findings)> {
+    rim_top_row_under(g, dx, contract, Proofs::Prove)
+}
+
+/// [`rim_top_row`] under `proofs`.
+fn rim_top_row_under(
+    g: &Frame,
+    dx: f64,
+    contract: bool,
+    proofs: Proofs,
+) -> Vec<(String, scx_check::Findings)> {
     let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
     let common = overlap_at([dx, 0.0]);
     let mut out = Vec::new();
@@ -1151,7 +1162,7 @@ fn rim_top_row(g: &Frame, dx: f64, contract: bool) -> Vec<(String, scx_check::Fi
         };
         let mut scratch = Scratch::new();
         let stop = Stop::new();
-        let settings = Settings::new();
+        let settings = Settings::new().with_proofs(proofs);
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{key}: {e:?}"));
         if contract {
@@ -1279,6 +1290,26 @@ fn a_turned_rod_moved_across_the_rim_top_s_seam_ends_its_section_at_the_touch() 
     let turned = frame([0.0; 3], [0.3, -0.5, 0.8], [0.7, 0.6, 0.1]);
     for dx in [1e-9, 1e-8] {
         for (key, full) in rim_top_row(&turned, dx, true) {
+            assert!(full.list.is_empty(), "{dx} {key}: {:?}", full.list);
+        }
+    }
+}
+
+/// PF4337: the turned rows above (`1e-8` across, and `1e-11` back under the rim, where the
+/// walls near the rim's touch stand within the coincidence over a band) under
+/// `Proofs::Sample`, where the rim stretch's rest is searched by the pin's route
+/// (`find_interior_curves_from_node_pairs`: every pair left searched from its middles, a start
+/// on a curve found passed over) and no pair's plan is proved. A start the search lands
+/// `1.4e-4` off the branch marched from the touch, within the walls' band there, is that
+/// branch, not a curve of its own: traced, it ran down the branch to the touch and stalled
+/// (`Unresolved` at `1e-11`). All four build at the moved rod's volume with no Full finding,
+/// as under `Proofs::Prove` (contract-clean at `1e-8`; at `1e-11` the testkit's joint
+/// contract, `JOINT_UV`, reads a `UvGap`, and is not asked, as for the rows moved back above).
+#[test]
+fn a_turned_rod_at_the_rim_top_s_seam_builds_under_sampled_proofs() {
+    let turned = frame([0.0; 3], [0.3, -0.5, 0.8], [0.7, 0.6, 0.1]);
+    for dx in [1e-8, -1e-11] {
+        for (key, full) in rim_top_row_under(&turned, dx, dx > 0.0, Proofs::Sample) {
             assert!(full.list.is_empty(), "{dx} {key}: {:?}", full.list);
         }
     }

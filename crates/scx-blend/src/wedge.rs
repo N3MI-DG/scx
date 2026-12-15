@@ -21,7 +21,7 @@ use std::collections::BinaryHeap;
 use scx_brep::record::UseGeom;
 use scx_brep::{Brep, EdgeId};
 use scx_curve::Curve2;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -44,6 +44,51 @@ const MAX_PIECES: usize = 1 << 12;
 
 /// How many of a chain's edge tolerances the smallest setback keeps at the widest wedge.
 const FOLD_MARGIN: f64 = 1000.0;
+
+/// Each of `chain`'s links measured ([`crate::chain::measure_chain`]) and unfolded
+/// ([`unfold`]) along its chamfer's wedge chain ([`Chain::wedge`]), as the pin's
+/// `two_offsets` measures one chamfer along a `chains_among` chain (row `PF2754`): a link
+/// mitred at a sharp side edge to one that runs on into it within the tangency tolerance
+/// takes its wedge, closed or not, planar anchor and held setbacks from both.
+///
+/// # Errors
+///
+/// Those of [`unfold`].
+pub(crate) fn measured(
+    body: &Brep,
+    chain: &Chain,
+    asked: &Size,
+    section: Section,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Retried<Vec<Measured>>, TraceError> {
+    let along = chain.wedge().unwrap_or(chain);
+    let m = crate::chain::measure_chain(body, along, asked.scale().mm(), budget, stop);
+    let unfolded = unfold(body, along, asked, section, m, budget)?;
+    if chain.wedge().is_none() {
+        return Ok(unfolded);
+    }
+    let Retried { value, retried } = unfolded;
+    // the chain's own links, in its order (its wedge chain runs its direction)
+    let mut own = Vec::with_capacity(chain.links().len());
+    for link in chain.links() {
+        let k = along
+            .links()
+            .iter()
+            .position(|l| l.edge() == link.edge())
+            .ok_or_else(|| TraceError::NoEdge { edge: link.edge() })?;
+        own.push(
+            value
+                .get(k)
+                .copied()
+                .ok_or_else(|| TraceError::NoEdge { edge: link.edge() })?,
+        );
+    }
+    Ok(Retried {
+        value: own,
+        retried,
+    })
+}
 
 /// `measured` with each link's chamfer wedge moved past where unequal sizes fold: every link
 /// of unequal setbacks on a chain with no link between planes is measured at
