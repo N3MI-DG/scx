@@ -329,7 +329,7 @@ impl<'a> Rims<'a> {
 
     /// Whether an asked edge other than `own` ends at `v`: the chain runs on there into
     /// another blended edge's round (the pin's `end_runs_on`).
-    fn runs_on(&self, v: VertexId, own: EdgeId) -> bool {
+    pub(crate) fn runs_on(&self, v: VertexId, own: EdgeId) -> bool {
         self.body.vertex(v).is_some_and(|vx| {
             vx.edges()
                 .any(|e| e.id() != own && self.asked.contains(&e.id()))

@@ -4167,6 +4167,11 @@ fn run<R: Reach>(
         .filter(|(_, j)| j.is_none())
         .map(|((t, side), _)| spine.jet::<1>(t, side))
         .filter(|jet| !square_end(body, e, jet.point, jet.d[0], reach + d_hi, tol))
+        // nor one where another asked edge meets it (a corner between two blended edges,
+        // which a mitre, turn or bevel settles): the support there is carried on as before the
+        // ruling. The pin rules there too, but ruled at such corners the loft rims' turn mitres
+        // and the two-circle loft's concave-corner round lost sound builds (row PF4648)
+        .filter(|jet| !end_vertex(body, e, jet.point).is_some_and(|v| rims.runs_on(v, e)))
         .map(|jet| jet.point)
         .collect();
     let mut unrolled = [None; 2];
@@ -5375,6 +5380,19 @@ fn ruled_past(
     Ok(Some(x))
 }
 
+/// The end vertex of edge `e` nearest `p` (one of its ends' points); `None` where `e` is not
+/// in `body`.
+fn end_vertex(body: &Brep, e: EdgeId, p: Point3) -> Option<VertexId> {
+    let gap = |v: VertexId| {
+        body.vertex(v)
+            .map_or(f64::INFINITY, |x| (x.point() - p).length())
+    };
+    body.edge(e)?
+        .ends()
+        .into_iter()
+        .min_by(|a, b| gap(*a).total_cmp(&gap(*b)))
+}
+
 /// The side of `face`'s parameters that edge `e` runs along: the iso line `(axis, value)`
 /// its pcurve on the face is exactly (0 for `u`, 1 for `v`); `None` where it is none or has
 /// two uses there (a seam).
@@ -5417,18 +5435,7 @@ fn reaches_side(n: &NurbsSurface<3>, axis: ParamAxis, at: f64, ends: &[Point3], 
 /// one. The round then ends on the end's own section, and nothing past it is kept: the faces
 /// beside the edge are not run past (row PF1955; a wave's crest between square end walls).
 fn square_end(body: &Brep, e: EdgeId, p: Point3, d: Vec3, far: f64, tol: f64) -> bool {
-    let (Some(z), Some(edge)) = (d.normalized(), body.edge(e)) else {
-        return false;
-    };
-    let gap = |v: VertexId| {
-        body.vertex(v)
-            .map_or(f64::INFINITY, |x| (x.point() - p).length())
-    };
-    let Some(v) = edge
-        .ends()
-        .into_iter()
-        .min_by(|a, b| gap(*a).total_cmp(&gap(*b)))
-    else {
+    let (Some(z), Some(v)) = (d.normalized(), end_vertex(body, e, p)) else {
         return false;
     };
     let mut any = false;
