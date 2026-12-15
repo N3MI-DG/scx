@@ -121923,3 +121923,46 @@ share, so it is an estimate. Main refused after a longer search than the branch'
 
 - retries: none. slow-downs: none in the op (both cases were refused on main; the build costs about 1.9x the pin's op, and the Full check on the new bodies takes 10-17 s single-threaded, the bulk of the case's cost); the closing-end join is one distance test per closing piece, as before. sampled: no new site (the cases ride the
   existing `TraceContraction` net). pin-shape: none. solidcore bugs: none.
+
+## PF4299 slice 1 as built (12-15, area-case-2005-perf-1): a patch clear of a whole circle is dropped once
+
+Booleans case 2005-closed-sweep-twisted-cut-inside-a-torus (a torus less a twisted closed
+square sweep inside it) took 13.15G instructions in its boolean under Prove, against the pin's
+2.04G. 59% of the run was the edge-face pass on one edge: the torus's tube circle (radius 8)
+against each of the sweep's four NURBS faces, 0.15 s a face, no hits. The circle rings the
+sweep's section with at least 2.34 mm to spare. Its box over any arc longer than that gap holds
+the section, so `F = S - C` cleared a box only once its arc was short. The circle's tangent lies
+in the section's plane with the faces' normals, so `g` held 0 everywhere and every surviving
+box paid the feet's Krawczyk test (`foot_tight`) first: about 1,900 such tests a face, none
+proved, each about 1.5M instructions on the sweep's long net.
+
+The search now drops a box whose patch lies farther than `tol` from the whole circle
+(`Search::off_circle`, nurbs_hits): a point is `sqrt((rho - r)^2 + h^2)` from the circle, read
+over the enclosure of `S` the box already has, the box's `t` not read at all. All of each
+face's boxes fall to it before any foot test (272 boxes a face, 2 ms). It is certified: the
+same enclosure the `F` drop reads, the frame's rounding added to `tol`. Other curves are
+unchanged. The pin samples this intersection (seeds and Newton, certify flag on or off), so
+there is no pin route to port; the search stays scx's certified one.
+
+**Costs** (instructions:u, release, one pinned core; the op alone, the case's run less a
+load-only run, best of two):
+
+| | main | branch | pin (certify on / off) |
+|---|---|---|---|
+| Prove op | 13.15G | 1.87G | 2.04G / 1.64G |
+| Sample op | 1.83G | 1.83G | 2.04G / 1.64G |
+
+Result unchanged: 5 faces, owed none, volume 25835.5651, area 15511.2079.
+
+**Census** (side channel, not in the repo): scx-surface's 97 intersection tests (nurbs_hits,
+intersect_nurbs, nurbs_curve_hits, any_curve, intersect, hyperboloid_hits, extrusion_hits)
+with the drop off and on: 408.14G and 407.99G, all passing. The added test per circle box is
+a few dozen interval operations against the surface enclosure each box already pays.
+
+Test: `a_patch_inside_a_circle_and_clear_of_it_is_dropped_whole` (nurbs_hits). A 4 mm patch
+of a cylinder wall inside a ring of radius 5 is dropped whole and the search spends under 100
+units (157 without the drop). A ring of 1.5 is not dropped and meets the patch at z = 98.5
+and 101.5.
+
+retries: none. slow-downs: none. sampled: none (certified in every mode). pin-shape: none.
+solidcore bugs: none.
