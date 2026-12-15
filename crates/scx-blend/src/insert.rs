@@ -115,7 +115,7 @@ use crate::turned_back::TurnedBack;
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
     EdgeTurn, EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib,
-    SetbackWhy, TurnChoice, TurnKind, classify,
+    SetbackWhy, SideGap, TurnChoice, TurnKind, classify,
 };
 
 /// The most work [`Insert::piece_of_next`] may take to find a spoke's ends on a curved edge.
@@ -1960,6 +1960,9 @@ fn blend_picked_once(
 ) -> Result<Blended, InsertError> {
     // setbacks no geometry honours, read from the asks up front: the rest is blended as if
     // they were not asked, and each is named by a warning (row `PF3114`, 07 §12)
+    // the warnings steps deep in the passes note (a bevel gap gone, row `PF4342`), taken into
+    // the report below
+    let warned = cx.scratch.owed_mark();
     let (honoured, unhonoured) = unhonoured_setbacks(body, asks, opts, cx)?;
     let opts = honoured.as_ref().unwrap_or(opts);
     // rounds whose chain passes a vertex where two plane faces only touch: the round between
@@ -1969,10 +1972,13 @@ fn blend_picked_once(
         None => blend_past_touching(body, asks, opts, cx)?,
     };
     let mut made = fins_noted(body, asks, made, cx)?;
-    if !unhonoured.is_empty() {
+    let noted = cx.scratch.take_warnings(warned);
+    if !unhonoured.is_empty() || !noted.is_empty() {
         let warnings = &mut made.done.report.warnings;
         warnings.extend(unhonoured);
+        warnings.extend(noted);
         warnings.sort();
+        warnings.dedup();
     }
     Ok(made)
 }
@@ -9791,6 +9797,8 @@ fn once_routed(
         handed: Vec::new(),
         free_pieces: Vec::new(),
         past: Vec::new(),
+        grown: Vec::new(),
+        gaps_gone: Vec::new(),
         capped: Vec::new(),
         crowded,
         open,
@@ -9831,6 +9839,7 @@ fn once_routed(
     let rail_ends = core::mem::take(&mut ins.rail_ends);
     let joined = ins.joined.clone();
     let planar = core::mem::take(&mut ins.planar);
+    let gaps_gone = core::mem::take(&mut ins.gaps_gone);
     retried.append(&mut ins.retried);
     join_walled_pairs(&mut draft, &caps, *cx.doc)?;
     // the faces built on one group's shared net (row PF2489) become one face across their
@@ -9844,6 +9853,16 @@ fn once_routed(
         let _kept = draft.join_curves_at(v, cx.doc);
     }
     remeasured(&mut draft, &rail_ends);
+    // each bevel gap gone (row `PF4342` option A, the 12-12 sub-resolution ruling): its area
+    // times the resolution bounds the volume it moved
+    let zone = res.zone().mm();
+    for &(_, area) in &gaps_gone {
+        draft.note_removed(Removed {
+            how: Removal::Collapsed,
+            area,
+            bound: area * zone,
+        });
+    }
     cx.stop.check()?;
     let (out, changes) = draft
         .finish(cx.doc)
@@ -9855,6 +9874,15 @@ fn once_routed(
     // the operation only for the pass that is made: the blend records them on its result
     for owed in retried {
         cx.scratch.owe(owed, None);
+    }
+    // the gaps gone, named on their side faces for the blend's report (`blend_picked_once`)
+    for (face, _) in gaps_gone {
+        cx.scratch.note_warning(Warning {
+            entity: Entity::Face(face),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Collapsed,
+            },
+        });
     }
     Ok(Pass::Made(Box::new((out, changes, made, filled))))
 }
@@ -10490,6 +10518,20 @@ type FacePiece = (Vec<EdgeUse>, [VertexId; 2]);
 
 type SpokeEnd = (VertexId, FaceId, crate::Spoke, EdgeId, Curve2);
 
+/// A bevel gap to split off its side face (row `PF4342`, [`FaceEnd::SideCut`]'s `gap`).
+struct GapPatch {
+    /// The corner's vertex.
+    vertex: VertexId,
+    /// The side face, which took the cut in its loop.
+    face: FaceId,
+    /// The cut.
+    cut: EdgeId,
+    /// The small side rail's end on the sharp edge.
+    at: Point3,
+    /// The side surface's box grown, which the gap face lies on.
+    grown: scx_num::extent2d::Extent2d,
+}
+
 /// A crest end as made (row `NG4`, [`FaceEnd::Crest`]): its vertex, end face, the cut's
 /// edge (with its pcurve on the face and its span), the section's edge and span, the new
 /// vertex `Q` and the cap.
@@ -10664,6 +10706,14 @@ struct Insert<'a> {
     /// Each end face whose rib was cut past the face, on its continued surface (row
     /// `PT10c`).
     past: Vec<FaceId>,
+    /// Each end face grown past its box, with its own surface and the box it was grown to
+    /// (the pin's extended-surface map, `add_extended_original_surface_with_map`, row
+    /// `PF4391`): every growth is of the face's own surface.
+    grown: Vec<(FaceId, Surface, scx_num::extent2d::Extent2d)>,
+    /// Each side face whose bevel gap was thinner than the resolution and went
+    /// ([`SideGap::Gone`], row `PF4342`), with a bound on the gap's area: recorded on the
+    /// result and named by a warning.
+    gaps_gone: Vec<(FaceId, f64)>,
     /// Each seam a roll's strip took the foot of, with its vertex there (#15767, a boss's
     /// seam inside the strip the roll takes; [`Self::reend_across_seams`]): the rail does
     /// not cross it, so it re-ends where the turned-back cap crosses it
@@ -11099,6 +11149,10 @@ impl Insert<'_> {
         let mut spokes = Vec::new();
         // each side face's cut, its blend face's chain and run, and how far off its pcurves are
         let mut side_cuts = Vec::new();
+        // the bevel gaps split off their side faces (row `PF4342`)
+        let mut gap_patches: Vec<GapPatch> = Vec::new();
+        // each side face whose bevel gap went (option A) and its cut
+        let mut gaps_gone: Vec<(FaceId, EdgeId)> = Vec::new();
         let mut crests = Vec::new();
         // the lenses past chains' ends (row PF997)
         let mut lenses: Vec<LensEnd> = Vec::new();
@@ -11239,6 +11293,7 @@ impl Insert<'_> {
                             ribs: two,
                             cut_first,
                             off,
+                            gap,
                         } => {
                             let [mitre, cut] = &**two;
                             // where the mitre ends inside `face`, off every rail (row
@@ -11251,7 +11306,31 @@ impl Insert<'_> {
                             let id = self.rib(*vertex, cut.curve(), cut.over())?;
                             self.sampled(id, cut);
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
-                            self.grow(*face, cut)?;
+                            // the pin's bevel-gap patch (row `PF4342`): `face` keeps its own
+                            // surface; the gap is its own face on the grown one, split off
+                            // `face` once the round's faces are in ([`Self::gap_patch`])
+                            match (gap, cut.grown) {
+                                (Some(SideGap::Patch { at }), Some(grown)) => {
+                                    if !self.past.contains(face) {
+                                        self.past.push(*face);
+                                    }
+                                    gap_patches.push(GapPatch {
+                                        vertex: *vertex,
+                                        face: *face,
+                                        cut: id,
+                                        at: *at,
+                                        grown,
+                                    });
+                                }
+                                // a gap thinner than the resolution goes (option A): `face`
+                                // takes the cut on its own surface, the gap recorded
+                                (Some(SideGap::Gone { area }), _) => {
+                                    self.gaps_gone.push((*face, *area));
+                                    gaps_gone.push((*face, id));
+                                    self.grow(*face, cut)?;
+                                }
+                                _ => self.grow(*face, cut)?,
+                            }
                             cuts.push((*face, id, on_face.clone(), cut.over()));
                             side_cuts.push((id, *face, (c, r), *off));
                             let chain = if *cut_first {
@@ -11588,6 +11667,10 @@ impl Insert<'_> {
         for (face, pieces) in core::mem::take(&mut self.splits) {
             self.connect(face, &pieces)?;
         }
+        // a bevel gap gone (row `PF4342` option A): the sharp edge ends where the cut does
+        for (face, cut) in gaps_gone {
+            self.gap_gone(face, cut, budget)?;
+        }
         // each end face takes its rib in the gap its trimmed edges leave
         // two cuts of one closed round by one cliff (row SE1g) meet at the running rail's
         // vertex and fill one gap together
@@ -11799,6 +11882,13 @@ impl Insert<'_> {
         for sc in setbacks {
             filled.push(self.add_fill(sc, &ids, budget, &mut touched, &mut fill_edges)?);
         }
+        // each bevel gap its own face (row `PF4342`), once the rounds' faces hold the rails
+        let mut gap_edges = Vec::new();
+        for g in &gap_patches {
+            spend(budget, self.stop)?;
+            touched.push(self.gap_patch(g, &mut gap_edges, budget)?);
+            touched.push(g.face);
+        }
         touched.extend(cap_faces);
         touched.extend(spoke_faces);
         touched.extend(extended.iter().flat_map(|x| [x.support.0, x.across.0]));
@@ -11819,6 +11909,7 @@ impl Insert<'_> {
         new_edges.extend(fill_edges);
         new_edges.extend(extended.iter().map(|x| x.edge));
         new_edges.extend(lens_edges);
+        new_edges.extend(gap_edges);
         self.consume(&corners, &mut touched, &mut new_edges, budget)?;
         self.rings(&corners, &mut touched, &mut new_edges, budget)?;
         touched.retain(|f| !self.gone.contains(f));
@@ -16227,10 +16318,343 @@ impl Insert<'_> {
             // an analytic surface is its own continuation
             return Ok(());
         }
-        let wide = scx_surface::extend(&rec.surface, b)
+        // the pin keeps one extended surface per face, each made from the face's own surface
+        // (`add_extended_original_surface_with_map`, `fillet_corner/p1.rs`; row `PF4391`): a
+        // later extension whose domain the earlier one holds, within the pin's `EFF_ZERO`, is
+        // dropped; any other replaces it. The two concave corners of a loft's bottom loop
+        // each grow the wall between them (row `PF4342`): the face is grown once, never a
+        // grown surface again by a sliver, a span the length of a rounding at its knot.
+        let own = match self.grown.iter().find(|g| g.0 == face) {
+            Some((_, own, had)) => {
+                let tol = scx_num::math::EFF_ZERO;
+                let (hu, hv, bu, bv) = (
+                    had.x_interval(),
+                    had.y_interval(),
+                    b.x_interval(),
+                    b.y_interval(),
+                );
+                if !(bu.min() < hu.min() - tol
+                    || bv.min() < hv.min() - tol
+                    || bu.max() > hu.max() + tol
+                    || bv.max() > hv.max() + tol)
+                {
+                    return Ok(());
+                }
+                own.clone()
+            }
+            None => rec.surface.clone(),
+        };
+        let wide = scx_surface::extend(&own, b)
             .map_err(|_| bad.clone())?
             .surface;
+        match self.grown.iter_mut().find(|g| g.0 == face) {
+            Some(g) => g.2 = b,
+            None => self.grown.push((face, own, b)),
+        }
         self.draft.edit_face(face, |r| r.surface = wide).ok_or(bad)
+    }
+
+    /// A bevel gap thinner than the resolution gone ([`SideGap::Gone`], row `PF4342` option
+    /// A): the side face `face`'s sharp edge, trimmed at the shallower round's rail end `S`
+    /// (the cut's end on `face`'s loop), ends instead at the cut's other end `L`, where the
+    /// steeper round's rail meets it; its piece from `S` to `L` goes with the gap, and the cut
+    /// closes `face`'s loop from `S` to `L` in its place. The cut runs within the resolution
+    /// of that piece: the gap between them is the one gone.
+    // perf: one inversion and one split per gap gone, only at such a turn
+    fn gap_gone(
+        &mut self,
+        face: FaceId,
+        cut: EdgeId,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let bad = InsertError::Loop { face };
+        let [a, b] = self.draft.edge(cut).ok_or_else(|| bad.clone())?.ends();
+        let rec = self
+            .draft
+            .face(face)
+            .ok_or_else(|| bad.clone())?
+            .record()
+            .clone();
+        let loop_ends = self.use_ends(&rec);
+        let on_loop = |v: VertexId| loop_ends.iter().flatten().flatten().any(|e| e.contains(&v));
+        let (s, l) = match (on_loop(a), on_loop(b)) {
+            (true, false) => (a, b),
+            (false, true) => (b, a),
+            // the cut already closes on the loop: nothing to move
+            _ => return Ok(()),
+        };
+        let l_point = self
+            .draft
+            .vertex(l)
+            .map(scx_brep::Vertex::point)
+            .ok_or_else(|| bad.clone())?;
+        // the sharp edge: the edge of `face`'s loop from `S` that passes through `L`
+        let mut found = None;
+        for u in rec.loops.iter().flat_map(|lp| &lp.uses) {
+            let Some(e) = self.draft.edge(u.edge) else {
+                continue;
+            };
+            if u.edge == cut || !e.ends().contains(&s) {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
+                continue;
+            };
+            match curve.invert_within(l_point, None, budget, self.stop) {
+                Ok(Inversion::Inside(f))
+                    if interval.min() < f.at
+                        && f.at < interval.max()
+                        && f.distance <= self.reach =>
+                {
+                    found = Some((u.edge, f.at));
+                    break;
+                }
+                Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                _ => {}
+            }
+        }
+        let (seam, t) = found.ok_or_else(|| bad.clone())?;
+        let (at, piece) = self.draft.split_edge(seam, t).map_err(|_| bad.clone())?;
+        self.merge_vertex(at, l)?;
+        // the piece from `S` to `L` goes, from every loop that runs it
+        let gone = if self.draft.edge(seam).is_some_and(|e| e.ends().contains(&s)) {
+            seam
+        } else {
+            piece
+        };
+        let fins: Vec<FaceId> = self
+            .draft
+            .edge(gone)
+            .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect());
+        for f in fins {
+            self.draft
+                .edit_face(f, |r| {
+                    for lp in &mut r.loops {
+                        lp.uses.retain(|u| u.edge != gone);
+                    }
+                })
+                .ok_or_else(|| bad.clone())?;
+        }
+        self.draft.remove_edge(gone);
+        Ok(())
+    }
+
+    /// Splits a bevel gap off its side face (row `PF4342`; the pin's `bevel_gap_patch`,
+    /// `adjust_concave_corner_topology` and `create_corner_patch_nx2`, #31415): the side
+    /// face took the cut in its loop, between the shallower round's side rail run on past the
+    /// sharp edge and the sharp edge's remainder. The rail is cut at its end on the sharp
+    /// edge, `S` (the pin's `new_vert_s`); the sharp edge's curve from `S` to the cut's end on
+    /// it, `L` (`new_vert_l`), is a new edge (the pin's `OnEdge` fillet edge); the side face
+    /// keeps its own surface and runs along that edge, and the gap is a new face on the side
+    /// surface grown, bounded by the rail's run-on (`RailExtension`), the cut
+    /// (`FilletXSideFace`) and the new edge. Returns the gap face; the new edges go in
+    /// `made`.
+    fn gap_patch(
+        &mut self,
+        g: &GapPatch,
+        made: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<FaceId, InsertError> {
+        let face = g.face;
+        let bad = InsertError::Loop { face };
+        let rib = InsertError::Rib { vertex: g.vertex };
+        // the cut's two neighbours in the side face's loop: the rail's run-on and the sharp
+        // edge's remainder
+        let neighbours = |me: &Self| -> Option<[EdgeId; 2]> {
+            let rec = me.draft.face(face)?.record();
+            rec.loops.iter().find_map(|l| {
+                let n = l.uses.len();
+                let k = l.uses.iter().position(|u| u.edge == g.cut)?;
+                let prev = l.uses.get((k + n - 1) % n)?.edge;
+                let next = l.uses.get((k + 1) % n)?.edge;
+                (n >= 3).then_some([prev, next])
+            })
+        };
+        let curve_of = |me: &Self, id: EdgeId| -> Option<(Curve, Extent1d, [VertexId; 2])> {
+            let e = me.draft.edge(id)?;
+            match &e.geometry().shape {
+                EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval, e.ends())),
+                EdgeShape::Collapsed => None,
+            }
+        };
+        let [p, q] = neighbours(self).ok_or_else(|| bad.clone())?;
+        // `S` lies inside the rail's run, past the sharp edge's remainder
+        let mut inside = None;
+        for id in [p, q] {
+            let (curve, over, _) = curve_of(self, id).ok_or_else(|| bad.clone())?;
+            if let Ok(Inversion::Inside(f)) = curve.invert_within(g.at, None, budget, self.stop)
+                && over.min() < f.at
+                && f.at < over.max()
+                && f.distance <= self.reach
+            {
+                inside = Some((id, f.at));
+            }
+        }
+        let (rail, t_rail) = inside.ok_or_else(|| rib.clone())?;
+        let seam = if rail == p { q } else { p };
+        let cut_ends = self.draft.edge(g.cut).ok_or_else(|| rib.clone())?.ends();
+        let (s, piece) = self
+            .draft
+            .split_edge(rail, t_rail)
+            .map_err(|_| rib.clone())?;
+        // the run-on: the rail's piece that meets the cut
+        let piece_ends = self.draft.edge(piece).ok_or_else(|| rib.clone())?.ends();
+        let run = if piece_ends.iter().any(|v| cut_ends.contains(v)) {
+            piece
+        } else {
+            rail
+        };
+        // `L`: the cut's end on the sharp edge's remainder
+        let (seam_curve, seam_over, seam_ends) = curve_of(self, seam).ok_or_else(|| rib.clone())?;
+        let l = *cut_ends
+            .iter()
+            .find(|v| seam_ends.contains(v))
+            .ok_or_else(|| rib.clone())?;
+        let t_l = if seam_ends[0] == l {
+            seam_over.min()
+        } else {
+            seam_over.max()
+        };
+        let s_point = self
+            .draft
+            .vertex(s)
+            .map(scx_brep::Vertex::point)
+            .ok_or_else(|| rib.clone())?;
+        let t_s = match seam_curve.invert_within(s_point, None, budget, self.stop) {
+            Ok(Inversion::Inside(f) | Inversion::Outside(f)) if f.distance <= self.reach => f.at,
+            Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+            _ => return Err(rib),
+        };
+        let (over, ends) = if t_s < t_l {
+            (Extent1d::new(t_s, t_l), [s, l])
+        } else {
+            (Extent1d::new(t_l, t_s), [l, s])
+        };
+        let over = over
+            .filter(|o| o.length() > 0.0)
+            .ok_or_else(|| rib.clone())?;
+        let on_edge = self.draft.add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: seam_curve,
+                interval: over,
+            },
+            ends,
+        ))?;
+        self.draft.derive(on_edge, Origin::Vertex(g.vertex))?;
+        made.extend([on_edge, piece]);
+        let rec = self
+            .draft
+            .face(face)
+            .ok_or_else(|| bad.clone())?
+            .record()
+            .clone();
+        // the sharp edge's pcurve on the side face, over the new edge's run
+        let seam_use = rec
+            .loops
+            .iter()
+            .flat_map(|l| &l.uses)
+            .find(|u| u.edge == seam)
+            .ok_or_else(|| bad.clone())?;
+        let UseGeom::Pcurve { curve: on_side, .. } = &seam_use.geom else {
+            return Err(bad);
+        };
+        let on_side = on_side.clone();
+        // the gap face's loop: the run-on and the cut as the side face ran them, then the new
+        // edge back; the side face runs the new edge in their place
+        let (li, k) = rec
+            .loops
+            .iter()
+            .enumerate()
+            .find_map(|(li, l)| l.uses.iter().position(|u| u.edge == g.cut).map(|k| (li, k)))
+            .ok_or_else(|| bad.clone())?;
+        let lp = rec.loops.get(li).ok_or_else(|| bad.clone())?;
+        let n = lp.uses.len();
+        let at = |i: usize| lp.uses.get(i % n).cloned().ok_or_else(|| bad.clone());
+        let (first, pair) = if at(k + n - 1)?.edge == run {
+            ((k + n - 1) % n, [at(k + n - 1)?, at(k)?])
+        } else if at(k + 1)?.edge == run {
+            (k, [at(k)?, at(k + 1)?])
+        } else {
+            return Err(bad);
+        };
+        // where the pair starts and ends, walking the loop
+        let start_of = |u: &EdgeUse| -> Option<VertexId> {
+            let [a, b] = self.draft.edge(u.edge)?.ends();
+            Some(if u.sense == Sense::Forward { a } else { b })
+        };
+        let [u0, _] = &pair;
+        let from = start_of(u0).ok_or_else(|| bad.clone())?;
+        let side_sense = if ends[0] == from {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        let side_use = EdgeUse::new(
+            on_edge,
+            side_sense,
+            UseGeom::Pcurve {
+                curve: on_side.clone(),
+                interval: over,
+            },
+        );
+        let grown = scx_surface::extend(&rec.surface, g.grown)
+            .map_err(|_| bad.clone())?
+            .surface;
+        let mut uses = Vec::with_capacity(3);
+        for u in pair {
+            let mut u = u.clone();
+            if u.edge == run {
+                // the run-on lies past the side face: its pcurve fitted on the grown surface
+                let (curve, over, _) = curve_of(self, run).ok_or_else(|| rib.clone())?;
+                let tol = self.res.approx().mm();
+                let (geom, bound) = on_net(&grown, &curve, over, self.res, tol, budget, self.stop)
+                    .ok_or_else(|| bad.clone())??;
+                u.geom = geom;
+                u.bound = bound;
+            }
+            uses.push(u);
+        }
+        let back = if side_sense == Sense::Forward {
+            Sense::Reversed
+        } else {
+            Sense::Forward
+        };
+        uses.push(EdgeUse::new(
+            on_edge,
+            back,
+            UseGeom::Pcurve {
+                curve: on_side,
+                interval: over,
+            },
+        ));
+        self.draft
+            .edit_face(face, |r| {
+                if let Some(l) = r.loops.get_mut(li) {
+                    let n = l.uses.len();
+                    if first + 1 < n {
+                        l.uses.splice(first..first + 2, [side_use]);
+                    } else {
+                        // the pair wraps round the loop's end
+                        l.uses.remove(0);
+                        l.uses.pop();
+                        l.uses.push(side_use);
+                    }
+                }
+            })
+            .ok_or_else(|| bad.clone())?;
+        // the run-on and the cut keep the senses the side face's loop gave them and the new
+        // edge runs back against the side face's use, so the gap's loop is the side face's
+        // complement on the same surface: no uv area test (one across a revolution's seam
+        // can read the loop turned; row `PF1726`'s revolved cone)
+        let id = self.draft.add_face(FaceRecord::new(
+            grown,
+            rec.sides,
+            vec![LoopRecord::new(uses)],
+        ))?;
+        self.draft.derive(id, Origin::Vertex(g.vertex))?;
+        Ok(id)
     }
 
     /// One of the end faces' ribs at `at` (row `BL14h`): its end at a rail's end is that

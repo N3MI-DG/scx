@@ -690,6 +690,9 @@ pub fn classify(
                 && (crate::turn::plane_turn(body, plan, corner)
                     || (!lines() && crate::turn::closes(body, plan, corner))
                     || crate::turn::side_face_turn(body, plan, corner)
+                    // two nets on one plane support, their side rails leaving apart (row
+                    // `PF4342`, the pin's bevel-gap patch)
+                    || crate::turn::nets_side_turn(body, plan, corner)
                     || crate::turn::exact_turn(body, plan, corner)
                     || crate::turn::mixed_round_turn(body, plan, corner)
                     // two rounds that share no support, stepped (row `PF2459`, the pin's
@@ -1479,7 +1482,8 @@ fn chord_corner(
         || (if curved() {
             sharp != 1
                 || !(crate::turn::chord_turn(body, plan, corner)
-                    || crate::turn::chamfer_side_turn(body, plan, corner))
+                    || crate::turn::chamfer_side_turn(body, plan, corner)
+                    || crate::turn::nets_side_turn(body, plan, corner))
         } else {
             sharp == 1 && !chord_turn_reaches(body, plan, asks, corner)
         })
@@ -5614,11 +5618,27 @@ pub(crate) fn mitre(
     // two nets (chamfers or chords on curved supports, row `BL9n`); two that share no
     // support, stepped (row `PF1192` a, the pin's `calc_rail_limited_fillet_pair`)
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
-        let apart = || -> Result<bool, CornerError> {
+        let apart = |all: &[Vec<BlendFace>]| -> Result<bool, CornerError> {
             let [xa, xb] = crate::turn::side_ends(body, v, all, [a, b])?;
             Ok(!((xa - xb).length() <= reach))
         };
-        if crate::turn::share_no_support(all, [a, b])? || apart()? {
+        // on one plane support, their side rails leaving apart: the pin's concave corner
+        // with its bevel-gap patch (row `PF4342`, #31415), as a round and a net's (row
+        // `PF1144`)
+        if apart(all)? && plane_shared(body, all, [a, b])? {
+            return crate::turn::net_side_turn(
+                body,
+                all,
+                v,
+                [a, b],
+                reach,
+                res,
+                budget,
+                stop,
+                proofs,
+            );
+        }
+        if crate::turn::share_no_support(all, [a, b])? || apart(all)? {
             return crate::turn::stepped_mitre(
                 body,
                 plan,
@@ -5944,6 +5964,7 @@ fn crossed_apart(
                 // the chain runs from rail 0's end: the cut first where rail 0 is the side rail
                 cut_first: *i == 0,
                 off: [None; 2],
+                gap: None,
             },
             [(_, f0, r0), (_, f1, r1)] => FaceEnd::SideCuts {
                 vertex: v,
@@ -6147,6 +6168,7 @@ fn side_turn(
             ribs: Box::new([shared, cut]),
             cut_first,
             off: [None; 2],
+            gap: None,
         };
     }
     Ok(())
@@ -6560,6 +6582,7 @@ fn chord_side_turn(
             ribs: Box::new([shared, cut]),
             cut_first,
             off: [None; 2],
+            gap: None,
         };
     }
     Ok(())

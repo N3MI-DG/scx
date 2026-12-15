@@ -125135,6 +125135,33 @@ pin. Declared slow-down; an exact up-front test for a cusp round that keeps noth
 `keeps_nothing` reads a knife chamfer's limit) would restore main's cost.
 
 sampled: none. solidcore bugs: none (the pin is right). retries: none.
+
+## PF4342 + PF4391 as built (12-15, area-repin-fillet-new-3)
+
+**Case.** The loft bottom loop (`scx-blend` `tests/loft_bottom_loop_bevel.rs`): two concave corners meet at a seam with a crease of about 9 degrees. The small round's side rail reaches the sharp edge at S and the large round's at L. The pin's `bevel_gap_patch` runs the small rail on from S to x, cuts from x to L, and builds the face bounded by S-x, x-L and the sharp-edge piece L-S. Its tolerance is capped at 0.4 OnEdge (`faces_bevel_gap_tolerance_cap`). The run-on |x - S| is 9.99e-7, 1.95e-6, 3.73e-6 and 6.07e-6 at r 0.05, 0.1, 0.2 and 0.35, all under the zone (1e-5). The gap there is 1.26e-4 to 8.3e-4 long.
+
+**Change (option A, the standing sub-resolution rule; main 12-15).**
+- `turn::net_side_turn`: where the small rail would run on past its side by no more than the zone, x is S. The rail is not run on and the side face is not grown. The cut S-L closes the side face's loop in place of the sharp-edge piece. If the large rail does not meet the ungrown side surface, the cut ends at the large rail's end on the sharp edge. `FaceEnd::SideCut` carries `gap: Option<SideGap>`: `Patch { at }` for a run-on longer than the zone (the ported gap patch), and `Gone { area }` for a shorter one.
+- `Insert::gap_gone`: splits the sharp edge at L, merges the cut's L into it, and removes the S-L piece. The gap is recorded as `Removed { Collapsed, area = gap * runon / 2, bound = area * zone }`. A `FeatureRemoved { Collapsed }` warning goes on the side face through the new `Scratch::note_warning` / `take_warnings` (`scx-brep` `op.rs`, taken with the owed mark, dropped by a refused route; coord notes API changes).
+- The ported gap patch (`Insert::gap_patch`) stays for run-ons longer than the zone. The loft family never reaches it (its longest run-on is 6.1e-6), but the cone-rib case does with its cone as a NURBS surface or a procedural revolution (`scx-difftest` `t_fillets`, rows PF1726/PF1766). Both now build the pin's 12 faces (scx snapped them to 10 before) at the pin's volume, Full clean. The gap face's loop keeps the senses the side face's loop gave its edges. An outer-loop uv test there read the loop turned across the revolution's seam (`SidesDisagree`), so it is not used.
+- PF4391 #3: `Insert::grow`'s own sliver snap is replaced by the pin's per-face extended-surface map (`add_extended_original_surface_with_map`): one extended surface per face, always made from the face's own surface. A later extension whose domain the earlier one holds (within `EFF_ZERO`) is dropped; any other replaces it. A grown surface is never grown again.
+- PF4391 #2: `turn::trim`'s `NoClosedForm` arm, which keeps a spline rail's support pcurve, is the pin's "trim the edge interval": the interval is clamped and the pcurve is unchanged, which is what the pin does. There is no other pin route to adopt.
+
+**Result.** Rounds 0.05, 0.1, 0.2 and 0.35 build, Full clean, with one warning and one record per gap. Volumes (scx / pin): 9349.879197967026 / .879197967039, .750484039081 / .750484039396, .230834782526 / .230834784490, 9347.779840908213 / .779840942721. The base is identical (9349.921877979943). Every difference is under the zone's volume effect (perimeter * pi/2 * r * 1e-5). Chamfer 0.01 (pin 9349.915576680) refuses `Mitre Untraced` on main since MS1's mitre measure (bisected: reverting 2b8ecb01a5 builds, then fails Full). That is PF4424 (P, mitre area); the chamfer test is ignored under it.
+
+
+**Cost** (instructions:u, least of 3, one pinned core; op = one blend less the run with none. scx: release test binary on the build server; the pin: its release probe on the main box. Main refuses all four, so it has no figure):
+
+| round | scx | pin |
+|---|---|---|
+| 0.05 | 84.72G | 20.63G |
+| 0.1 | 61.31G | 20.33G |
+| 0.2 | 40.90G | 19.36G |
+| 0.35 | 26.14G | 19.49G |
+
+The scx cost is the blend net's certified evaluation (`blend::net::ser` / `taylor::point`, interval products: about 60% of samples). It grows as 1/r with the net over the loft wall's spline support. The gap code (one split and merge) does not show in the profile. This is an everyday-op slow-down (fillet) against the pin, suggested as a tier S row.
+
+- retries: none. slow-downs: 1.3-4.1x the pin, in the existing blend net, not in this change (above). sampled: no new site (`SideFaceTurn` as before). solidcore bugs: none. pin-shape: none. forgone: the pin's sliver face under the zone (option A: scx removes it with a warning).
 ## PF4409 as built (12-06, area-bend-bound-1): a lone bend's tip cut at crossings the zone apart records the corner the cut passes over
 
 - **Gap.** A lone bend's tip `(2 + e - 6, -w), (2 + e, 0), (2 + e - 6, w)` closed 4 behind, `w` 1

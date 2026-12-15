@@ -4,9 +4,10 @@
 //! concave corners where the arcs meet: direct mitres, narrow bevel-gap patches and wide
 //! ones. The pin's `issue_31041_chamfer_loft_bottom_loop_concave_corners`, its bounds kept:
 //! each result is one sound solid, its removed volume within the leading-order closed form's
-//! band, and the volume falls as the size grows. Ignored until row `PF4342` builds these
-//! corners: scx refuses them (a chamfer's `Corner { kind: Turn }`, a round's setback
-//! `Turn(Mitre)` not planar).
+//! band, and the volume falls as the size grows. Row `PF4342` builds the rounds: at every
+//! size here the pin's bevel gap is thinner than the resolution and goes (option A), so the
+//! rounds also check its warning and record, and their volumes against the pin's. The
+//! chamfers wait on row `PF4424` (the smallest refuses its mitre since MS1's measure).
 
 #![allow(
     clippy::unwrap_used,
@@ -17,12 +18,16 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_brep::Brep;
+use scx_blend::{BlendAsk, Size, blend};
+use scx_brep::op::{Removal, WarningKind};
+use scx_brep::{Brep, Entity};
 use scx_make::loft::{Loft, Section, loft};
 use scx_num::fmath;
+use scx_num::units::Length;
 use scx_planar::Segment;
+use scx_surface::blend::Section as Cross;
 
-use crate::sc::{arc, chamfer, edges_at, frame, round, sound, with_cx};
+use crate::sc::{arc, chamfer, edges_at, frame, sound, with_cx};
 
 /// Where the two circles of the outline cross, at scale 1: x and the angles from each
 /// circle's centre (the big one's about the origin, the small one's about (4, 0)).
@@ -86,7 +91,7 @@ fn perimeter() -> f64 {
 /// The pin's chamfers: the removed volume within 15% of the leading-order equal chamfer's
 /// `d²/2` along the loop (the wall meets the base at about 102 degrees, sin 0.98).
 #[test]
-#[ignore = "PF4342: a concave corner on a loft's bottom loop refuses (Turn)"]
+#[ignore = "PF4424: chamfer 0.01 refuses Mitre Untraced since MS1's mitre measure"]
 fn the_bottom_loop_of_a_two_circle_loft_chamfers_at_every_size() {
     let body = band();
     sound("band", &body);
@@ -113,11 +118,20 @@ fn the_bottom_loop_of_a_two_circle_loft_chamfers_at_every_size() {
     }
 }
 
+/// The pin's volumes of the rounds (its `issue_31041_chamfer_loft_bottom_loop_concave_corners`
+/// rounds, all fixes on, `volume(1e-9)`), read off a probe of pin 22ba5d37ce; its band's
+/// volume is 9349.92187797994, as scx's.
+const PIN_ROUNDS: [(f64, f64); 4] = [
+    (0.05, 9_349.879_197_967_039),
+    (0.1, 9_349.750_484_039_396),
+    (0.2, 9_349.230_834_784_49),
+    (0.35, 9_347.779_840_942_721),
+];
+
 /// The pin's rounds: the removed volume within 20% of the leading-order round's
 /// `r² (cot(α/2) - (π - α)/2)` along the loop, `α` the wall's angle to the base,
 /// `π/2 + atan 0.192` (the wall's flare at z = 0).
 #[test]
-#[ignore = "PF4342: a concave corner on a loft's bottom loop refuses (Turn)"]
 fn the_bottom_loop_of_a_two_circle_loft_rounds_at_every_size() {
     let body = band();
     let base = volume(&body);
@@ -126,10 +140,62 @@ fn the_bottom_loop_of_a_two_circle_loft_rounds_at_every_size() {
     let per = 1.0 / fmath::tan(0.5 * alpha) - 0.5 * (PI - alpha);
     let mut last: Option<f64> = None;
     for r in [0.05, 0.1, 0.2, 0.35] {
-        let c = round(&body, &edges, r).unwrap_or_else(|e| panic!("round {r}: {e:?}"));
+        let done = with_cx(|cx| {
+            let ask = BlendAsk {
+                edges: edges.clone(),
+                size: Size::Radius(Length::from_mm(r)),
+                section: Cross::Circle,
+            };
+            blend(&body, &[ask], cx)
+        })
+        .unwrap_or_else(|e| panic!("round {r}: {e:?}"));
+        let c = done.done.body;
         sound(&format!("round {r}"), &c);
+        // row `PF4342` option A: at these sizes the pin's bevel gap is thinner than the
+        // resolution (its run-on past the sharp edge 1e-6 to 4e-6 mm); it goes, named on the
+        // wall it would have split, and its record bounds the volume it moved by its area
+        // times the resolution, far under the volume's accuracy here
+        let gone: Vec<_> = done
+            .done
+            .report
+            .warnings
+            .iter()
+            .filter(|w| {
+                w.kind
+                    == WarningKind::FeatureRemoved {
+                        how: Removal::Collapsed,
+                    }
+            })
+            .collect();
+        let records: Vec<_> = c
+            .removed()
+            .iter()
+            .filter(|x| x.how == Removal::Collapsed)
+            .collect();
+        assert!(!gone.is_empty(), "round {r}: the gap gone is named");
+        assert!(gone.iter().all(|w| matches!(w.entity, Entity::Face(_))));
+        assert_eq!(
+            gone.is_empty(),
+            records.is_empty(),
+            "round {r}: one record per gap gone"
+        );
+        let bound: f64 = records.iter().map(|x| x.bound).sum();
+        assert!(bound < 1e-12, "round {r}: the gaps' volume bound {bound}");
         let v = volume(&c);
         let removed = base - v;
+        // the pin's volume, which builds the gap (a sliver): within the zone's volume effect
+        // over the round's faces (their area, under the loop's length times the quarter
+        // circle's, times the zone)
+        let pin = PIN_ROUNDS
+            .iter()
+            .find(|(size, _)| *size == r)
+            .map(|(_, v)| *v)
+            .unwrap();
+        let effect = perimeter() * FRAC_PI_2 * r * 1e-5;
+        assert!(
+            (v - pin).abs() < effect,
+            "round {r}: volume {v} against the pin's {pin} (within {effect})"
+        );
         let approx = r * r * per * perimeter();
         assert!(
             removed > 0.8 * approx && removed < 1.2 * approx,

@@ -458,6 +458,9 @@ pub struct Scratch {
     /// an operation's settle adds those its nested operations settled since its mark to its
     /// own result ([`Brep::noted`]), whatever became of their results (row PF3476).
     settled: Vec<Basis>,
+    /// The warnings a step deep inside an operation noted for its result
+    /// ([`Scratch::note_warning`]), not yet taken into a report.
+    warned: Vec<Warning>,
 }
 
 impl Default for Scratch {
@@ -478,6 +481,7 @@ impl core::fmt::Debug for Scratch {
             .field("deferrals", &self.deferrals)
             .field("decided", &self.decided.len())
             .field("settled", &self.settled.len())
+            .field("warned", &self.warned.len())
             .finish()
     }
 }
@@ -724,6 +728,7 @@ impl Scratch {
             deferrals: 0,
             decided: Vec::new(),
             settled: Vec::new(),
+            warned: Vec::new(),
         }
     }
 
@@ -752,14 +757,32 @@ impl Scratch {
         OwedMark {
             owed: self.owed.len(),
             settled: self.settled.len(),
+            warned: self.warned.len(),
         }
     }
 
+    /// Notes `w` for the result of the operation running, from a step that has no report of
+    /// its own to put it in (a sub-resolution feature a blend's corner leaves out, row
+    /// `PF4342`). The operation takes the notes since its mark into its report
+    /// ([`Scratch::take_warnings`]); a refused route's go with its other notes
+    /// ([`Scratch::take_owed`]).
+    pub fn note_warning(&mut self, w: Warning) {
+        self.warned.push(w);
+    }
+
+    /// The warnings noted since `mark` ([`Scratch::note_warning`]), in the order they were
+    /// noted, taken out.
+    pub fn take_warnings(&mut self, mark: OwedMark) -> Vec<Warning> {
+        self.warned.split_off(mark.warned.min(self.warned.len()))
+    }
+
     /// The notes since `mark`, in the order they were made, taken out of the scratch, and the
-    /// notes nested operations settled since it forgotten: for a caller that drops a refused
-    /// route's notes with the route (whose result it does not keep).
+    /// notes nested operations settled since it forgotten, with the warnings noted since it
+    /// ([`Scratch::note_warning`]): for a caller that drops a refused route's notes with the
+    /// route (whose result it does not keep).
     pub fn take_owed(&mut self, mark: OwedMark) -> Vec<Owing> {
         self.settled.truncate(mark.settled);
+        self.warned.truncate(mark.warned);
         self.take_pending(mark)
     }
 
@@ -1506,6 +1529,7 @@ pub struct Owing {
 pub struct OwedMark {
     owed: usize,
     settled: usize,
+    warned: usize,
 }
 
 /// Settles the notes made since `mark` ([`Scratch::owe`]) on `body`, the operation's result,
