@@ -169,4 +169,5 @@ owed_kinds! {
     PcurveTrimSampled = 245, "pcurve_trim_sampled", "solidcore::topology::edgeuse::p3::sampled_trim_gap", pending;
     OverlapReadSampled = 248, "overlap_read_sampled", "solidcore::curve::curve::p6::Curve::global_coincidence_checker", decision;
     EdgeCoincidenceSampled = 247, "edge_coincidence_sampled", "solidcore::curve::curve::p6::Curve::global_coincidence_checker", decision;
+    RimSidesSeeded = 251, "rim_sides_seeded", "solidcore::surface::surface::p8::Surface::global_curve_intersect", decision;
 }

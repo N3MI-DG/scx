@@ -778,6 +778,16 @@ impl Build<'_> {
                     }
                     va
                 }
+                // Two merged points at one of `b`'s vertices share its draft vertex, as two at
+                // one of `a`'s share that vertex above (PF4471: a weld's circle cut at a
+                // ball's pole, the touch's point and the pole's mark both at the pole's
+                // vertex; with `b`'s vertex copied once per point, the circle's section ran
+                // between two copies and closed no loop in one operand order).
+                Some((Side::B, vb)) if self.bv.contains_key(&vb) => self
+                    .bv
+                    .get(&vb)
+                    .copied()
+                    .ok_or(BooleanError::Defect(BooleanDefect::Draft))?,
                 Some((Side::B, vb)) => {
                     let rec = self
                         .ops

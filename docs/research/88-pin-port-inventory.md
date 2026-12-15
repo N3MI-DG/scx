@@ -125841,6 +125841,78 @@ forms per pole per weld (reaches_pole_along_seam, cut_at_pole), only where a wel
 held case R 20 costs as on main (table). sampled: none. solidcore bugs: none. pin-shape: none.
 forgone: none.
 
+## PF4471 as built (12-06, area-weld-pole-6 slice 1): a weld's circle through a ball's pole along its seam's meridian builds one solid in both operand orders
+
+The circle through the first ball's pole (`p` 1 and 1.0001) a quarter turn from its seam
+(azimuth `pi/2`, `3pi/2`, and the seam-meridian family's `pi/2 - 1e-4`, `3pi/2 + 1e-4`): with
+the hold lifted the band built in one operand order and was refused (`ThinnerThanResolution`,
+the band's flood in `classify::welded`) in the other. PF3997 review 2 read that as the side of
+the seam's plane the circle passes on being rounding's, and held it at the touch
+(`passes_pole`'s seam-touch clause, `grazes_seam` with `touch`). The pin (22ba5d37ce) builds
+every one of them as one body, check valid. Dumped, that body is a point touch, not a weld:
+2 faces (the two balls kept whole), 2 edges (the seams; 3 where the touch cuts a seam, psi 0),
+5 vertices (the four poles and one touch vertex at the midpoint of the balls' nearest
+points), every tolerance 1e-5, volume the two balls' sum. scx's `Held` is the same topology
+returned as two solids meeting at the point (2 regions to the pin's one body). Welding here
+goes past the pin: one solid of exact volume, the band recorded (`Closed`), at least as correct.
+The same holds at p 0.999 (PF4469, PF4470, PF4506: held, the pin's topology, tier X).
+
+Cause: `imprint::Build::vertices`. The touch's stage-3 point and the pole's mark
+(`weld_seams`) are two merged points, both anchored at the pole's vertex. Anchored on `a`'s
+side, the two share `a`'s draft vertex; on `b`'s side each made a copy of `b`'s vertex, so the
+circle's section ran between the two copies, with no fins, and closed no loop. The side the
+circle passes the seam on was never the cause.
+
+What changed (scx's weld band is scx's own route; the pin has no weld, so no pin function is
+ported and no ledger key moves):
+1. `imprint::Build::vertices`: two merged points at one of `b`'s vertices share its draft
+   vertex, as at `a`'s.
+2. `weld::passes_pole`: the seam-touch clause is gone, and `grazes_seam` loses its `touch`
+   argument.
+3. `weld::cut_at_pole` (which exempts a circle cut at a pole from `weld()`'s seam-graze hold)
+   is narrowed so the graze hold still catches what it must, now that the touch clause no longer
+   holds it first:
+   - the `res / sqrt 2` cut counts only where every seam crossing lies within `pole_zone` of the
+     circle's point nearest the pole (`weld_seams` drops such a crossing as the pole's);
+   - the along-seam cut (PF4085) needs the pole inside the circle past `rounding`, as
+     `passes_pole`'s `along` does.
+   Without this, at R 20 `pi/2 - 1e-3` the circle crosses the seam a second time 2.7e-5 from
+   the pole, past the zone. The piece between them runs within the reach of the seam, and the
+   result was `Defect(Loops)` in both orders. It stays held, as on main (PF4506).
+
+Census (upright frame, nearpole, 540 unions; main 11d3b6a65a vs tip): 56 held -> one solid,
+0 worse. The 56 are p 1 and 1.0001 at `pi/2`, `3pi/2` (R 0.5, 5, 20, overlaps 1e-6, 5e-6, both
+orders: 48) and p 1.001 R 0.5 at the same azimuths (8). All are Full-clean with exact volume,
+recorded as the weld's `Closed` removal (`Collapsed` where the seam's cut merges at the pole).
+Seam-meridian family (b's axis along x, R 0.5/5/20, o 1e-7/5e-6, five azimuths, both orders):
+56 of 60 one solid. The 4 still held are R 20 `pi/2 - 1e-3`, held in both orders (PF4506). Pin:
+60 of 60 one body (the point touch above).
+
+Far-frame grid (balls and ball-on-block; frames up, tilt, far, far2, vfar; 38820 unions; main
+vs tip): 2430 held -> one (486 per frame), 0 worse.
+
+Tests: thin_lens `a_weld_along_a_seams_meridian_through_a_pole_is_the_same_in_both_orders`
+(was `..._is_held_in_both_orders`; it now expects one solid in both orders, and held in both
+at R 20 `pi/2 - 1e-3`). `a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch` no
+longer holds the quarter-turn azimuths at p 1 (and 1.001 for R 0.5). No test removed. No pin
+tests (the pin has no weld).
+
+retries: none. slow-downs: `cut_at_pole` reads the seam's crossings (closed form, one per
+seam) only where a weld is made and its circle grazes a seam; the 56 cases now built pay
+for the band where main stopped at the touch (costs below). sampled: none. solidcore bugs:
+none. pin-shape: none. forgone: none.
+
+Costs (instructions:u, op alone, best of 3, one P-core; scx from the test profile, debug
+assertions on; pin release; main's held figures from PF4085's table, the same touch path):
+
+| case (o 1e-6) | main (held) | tip (one solid) | pin (touch) |
+|---|---|---|---|
+| R 5 p 1 psi pi/2 | 0.007-0.018G | 0.055G | 2.98G |
+| R 20 p 1.0001 psi 3pi/2 | 0.007-0.018G | 0.129G | 3.11G |
+| R 0.5 p 1.001 psi pi/2 | 0.007-0.018G | 0.066G | 2.99G |
+
+Sample and Prove take the same route here (no sampled site on the weld's path).
+
 ## PF4438 as built (12-15, area-unrolled-2): a chain's rail ending at the end corner's side edge before the join
 
 sc-calls body `715ef369` (solidcore #18823's slot wall, the 1.85 part at the top 5.1): the
@@ -126843,6 +126915,105 @@ unchanged on every body; Defer and Sample change 28 bodies, 63 faces per mode (5
 triangles, 9 fewer, 0 lost, 0 newly unmeshed). Triangles on changed faces 201 886 -> 13 880,
 almost all one sphere face (192 180 -> 2 236, 275 ms -> 12 ms).
 
+## The seam's two pieces joined again on a held face as built (12-15, dome-seam-6, PF4492)
+
+A block grazing a tilted NURBS dome at its seam's equator point (dome sweep plane32, the
+unit plane `x = 1 - 1e-9`, row PF3943) touches it at one point on the seam. The cut keeps
+the dome whole, and the pin's has one face, one edge and two vertices (1/1/2 on all five
+maps). scx kept the seam split at the touch (1/4/3): the Boolean's `join_edges` found the
+two pieces one curve running on, but `apply_join` resolves the joined edge's uses with the
+exact writer, and the seam is an ellipse (the image of the sphere's meridian under the
+affine map) on a NURBS net, which has no exact pcurve there (`NeedsFit`). The face's
+pcurves are the map's own angle lines (`AngleLine2`), written by the transform and held by
+`Draft::kept_uses` as the face holds them.
+
+The pin's route (`boolean_post_process` -> `is_topological_vertex` ->
+`delete_topological_vertex_joining`): the vertex is between two edges of one curve, both
+running along the seam, so it is not a seam touch (`is_on_seam_of_face`) and goes; the
+survivor's interval runs on over the deleted edge (`prepare_vertex_join`'s
+`same_geometry`), its trims are cleared and dropped again (`apply_vertex_join`,
+`get_or_create_uv_trim_curve`).
+
+scx: `Draft::kept_run_on` (scx-brep pcurve.rs). Where the face's uses are held (the exact
+writer lacks one, `KeptUses` now records it), the two pieces are a seam of the face (each
+used both ways on it), and in each sense their held pcurves are one iso line whose
+intervals run on over the joined interval (heal's `joined_geom`, as `Draft::join_edges_at`
+joins a face's uses), the joined use keeps that pcurve run on, its bound the larger (heal's
+`larger`). Only a seam: a first cut that ran on any held face's pieces also joined vertices
+the pin keeps (CI: `pf48_49` lowered block 29 -> 28 edges, `pin_move_2b` flat-root coil
+39 -> 38, the two-turn thread union's check past its work bound), so other held faces stay
+with the writer as before. It is the pcurve of the joined curve
+itself, so nothing is fitted where the pin drops the curve again. Decided from the face's
+uses before the face is written; a face whose uses are exact is resolved as before.
+
+- Results (dome sweep plane32, 5 maps: tack+, tack-, diag, mirror, shear): U 7/17/11 (pin
+  7/14/11, PF4491 L), S 1/4/3 -> 1/3/2 (pin 1/1/2; scx's two pole edges), I empty (pin
+  empty); all Full-clean; cut volume the ball's (within 1e-7; pin 413.70767454680 tack,
+  37.69911184308 diag/mirror, 12.69203432050 shear), union the block plus the ball.
+- Test: `dome_seam_parallel::a_plane_grazing_a_domes_seam_touches_it` (was
+  `a_plane_grazing_a_tilted_domes_seam_touches_it`, the shear map only): now all five maps,
+  the cut's counts asserted 1/3/2.
+- Cost (shear plane32 S, the op alone: run minus operands-only run, instructions:u, test
+  profile (debug assertions on), one pinned core, best of 3): main 33.50M, branch 32.24M
+  (-3.8%: the failed exact resolution and its undo are gone). Pin probe (release, the call
+  including making both operands, no check): 0.70G.
+- retries: none (the route is decided from the face's held uses before writing). slow-downs:
+  none (faster). sampled: none. solidcore bugs: none. pin-shape: none (the pin's re-drop of
+  the trim is a fit; the run-on pcurve is the exact one, existing heal code). forgone: none.
+
+## PF4493 as built (12-06, bool-calls-2): Stage 2 sub-patch maps of the coincidence certificate
+
+**Why.** The SolidCraft text-engrave calls `0c0972048f41` and `7471a3f615e4` pair each letter
+wall with its own profile reversed over a taller extent (`u -> -u` on a reversed knot vector,
+`v` unchanged, B's `v` range 3.5 against A's 1). No Stage 0 or Stage 1 map carries one domain
+onto the other, so slice 1 (PF4463) left them to the general method's sampled rim trace. The
+pin certifies them in Stage 2 of `certify_bspline_coincidence_inner`.
+
+**What moved.** `scx_nurbs_surface::coincide::propose` (new): the pin's
+`propose_subpatch_maps` (nine probe points of each surface, inverted by Gauss-Newton,
+`newton_on_piece(_from)`, onto the other's pieces that `point_in_piece_box_and_normal` admits:
+padded box, then the control-net normal cone of `derivative_hull_vectors`),
+`map_from_jacobians` (diagonal or anti-diagonal parameter Jacobian, tangent planes within
+`1e-5`), `refine_and_snap_map` (slopes re-read from two inversions per axis across the
+overlap, ends snapped onto knots within `1e-10`), `push_unique_map`, at most 24 candidates;
+`ExactAffineMap::rationalize_f64_map`/`from_f64_map` (`rationalized_map`, `exact_map`) and
+`rationalize_f64`; `AffineMap::apply_clamped` and `pullback_rect`. `coincide::certify` runs
+Stage 2 after Stage 1 as the pin does (after the piece-box disproof), each candidate through
+the same raw-point prefilter and exact check (`try_exact`). Nothing here is sampled: a
+proposal proves nothing and only the exact check certifies.
+
+**Departures (results identical in kind).** The floating pieces are `crate::bezier::patches`
+(blossomed, with error bounds not read) in the pin's order (`v` spans outer), not the pin's
+floating Boehm pieces; each piece keeps its box (the pin passes its cached boxes once P8 asks;
+`cached_proposal_boxes_preserve_affine_candidate_order` checks the two agree). `eval_bez_cell`
+and `bernstein_and_deriv` are slice 1's; `BernRatio` gets back the pin's `nearest` for the
+normal cone.
+
+**Tests.** `coincide::tests`: `reparameterized_subpatch_certifies_via_stage2_and_not_whole_surface`
+now asserts the Stage 2 certificate (swapped map, all of B, part of A) and no whole-surface
+certificate; `cached_proposal_boxes_preserve_affine_candidate_order` (the pin's test of the same
+name: proposals on a restricted wavy cubic are not empty);
+`a_letter_wall_and_its_reversed_taller_twin_are_one_where_both_are` (the two calls' shape: map
+`u -> -u`, overlap is all of A and part of B, both argument orders, no whole-surface certificate).
+
+**Costs** (instructions, the boolean call only, release, best of 3; scx = probe call minus
+load; pin = its boolean on the same case in SolidCraft's test, perf gated to that call):
+
+| call | scx Sample main | scx Sample PF4493 | scx Prove main | scx Prove PF4493 | pin |
+|---|---|---|---|---|---|
+| `0c0972048f41` | 83.25 G | 36.84 G | 133.84 G | 84.42 G | 22.24 G |
+| `7471a3f615e4` | 83.36 G | 37.04 G | 134.03 G | 84.52 G | 24.21 G |
+| `6641c187894f` | 22.77 G | 22.90 G | 84.40 G | 87.50 G | 26.86 G |
+
+retries: none new. Stage 2 after Stage 1 is the pin's own staged candidate search; every
+candidate goes through the exact check, and `refine_and_snap_map` keeps the unrefined map when
+an inversion fails, as the pin does.
+slow-downs: Stage 2 runs on every NURBS pair whose Stage 1 fails (the pin's work; `// perf:`
+on `propose_subpatch_maps` and `full`). `6641c187894f`, where Stage 2 finds no map, pays +0.6% (Sample) and +3.7% (Prove).
+sampled: none (proposals prove nothing; only the exact check certifies).
+solidcore bugs: none.
+pin-shape: none.
+forgone: none.
 ## PF4498 as built (12-06, area-near-bore-1): two seams a resolution apart are crossed as one
 
 **Case.** A 20 mm block bored along `z` (radius 3 at x = y = 10), less (or united with, or in
@@ -126981,3 +127152,21 @@ The two edges 57 and 58 in the tip cost 57 M instructions each (pin 22ba5d37ce `
   measured; the added work is one sampled gap check per piece along an edge under Sample.
   sampled: `crates/scx-boolean/src/faceface.rs` `runs_along`, `EdgeCoincidenceSampled`, arms
   prove + sample. pin-shape: none. solidcore bugs: none. forgone: none.
+## PF4388 slices 5 and 6 as built (12-15, area-stadium-rim-5): under Sample the rims' sides are met by the pin's seeds, and the fallback search takes the march's rule
+
+**Pin route.** Where scx meets each side of one NURBS patch with the other patch (`rims::Work::search`, under `rim_curves::rim_stretch` and `rim_stretches`), the pin's `find_boundary_start_points_under` (intersect/surface_intersector/p3.rs:634) meets each iso boundary curve with the other surface by `surface_global_curve_intersect` (`Surface::global_curve_intersect`): the coincidence check's middle foot, then seeds from patch and curve-piece boxes that meet, then Newton from each.
+
+**Slice 5.** New decision site `RimSidesSeeded` (Owed 251, class `decision`) at `Work::search`. Prove and Defer keep the certified search (`intersect_curve_ranged_under`). Sample runs `scx_surface::intersect_curve_ranged_seeded_under`: `MidFoot::Sampled` plus `Hunt::Seeded` under one licence (the route `intersect_curve_seeded` already gives `StepRailMeet`), with overlap meetings asked under the caller's proofs. The rims are asked under Sample only inside `MarchCert`'s sampled arm, which already marks the answer, so this site's mark is not kept separately. Twin: `scx-ssi::general::tests::rims::a_curved_side_met_by_the_pins_seeds_crosses_where_the_certified_search_finds_it`.
+
+**Slice 6.** `general::searched` is the Sample-only fallback that runs after the general method refuses Unresolved, and it owes `InteriorStart`. It asked its rim stretches and its `settled` survey under `Rule::CERTIFIED`, so even under Sample it ran the certified side searches and `Survey::plans_beside`, which proves every pair's critical points. It now takes the march's rule, which is `MarchCert`'s sampled arm under Sample. `settled` then sets every pair aside and searches each one from its middles: the pin's `find_interior_curves_from_node_pairs`, the PF4337 branch that already existed. The sides go through slice 5's seeded route. Under Prove the rule is `Rule::CERTIFIED`, as before. No new Owed kind: the march's mark and `InteriorStart` cover it. `plans_beside` itself is not a pin function. It is scx's proved plan step, and the pin's counterpart at this point is the leaf-pair search that slice 6 now takes.
+
+**Census.** Stadium sweep, 4 cases, with slices 5 and 6. Under Sample every seeded side search was also run certified and the two were compared: 40 distinct searches were the same (kinds, contacts, and parameters to 1e-6), and none was a line. The one other search was refused by the certified search as Undecided at t 2.1978 (r 3, mid start), where the seeded route gave an answer. Sample against Prove: all 4 cases built, with the same volumes (866.7507849000611 and 620.2973730119825), Full 0, undecided 0, 2 shells. 0 cases went from built to not built.
+
+**Costs.** op-only instructions:u, best of 3, one pinned core, base d3cb09ac48:
+
+| case | base S | slice 5 S | slices 5+6 S | x pin | pin | Prove base -> tip |
+|---|---|---|---|---|---|---|
+| r 3, start 0 | 7.589G | 7.588G | 7.595G | 1.92 | 3.95G | 33.54G -> 33.52G |
+| r 3, mid start | 10.522G | 8.001G | 8.005G | 1.76 | 4.55G | 34.41G -> 34.40G |
+| r 2.5, start 0 | 12.084G | 12.083G | 8.319G | 2.06 | 4.03G | 54.15G -> 54.10G |
+| r 2.5, mid start | 14.056G | 14.068G | 10.313G | 2.26 | 4.56G | 56.45G -> 56.40G |
