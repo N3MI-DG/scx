@@ -121282,3 +121282,47 @@ Family ph2-stitch-gap, item (b): the pin's `is_arc_base` / `Curve::is_arc`, `Cur
 - `Curve::is_domain_boundary`: the pin's callers move SMLib seam UV trim copies across the domain (face/p1, brep/p9). scx pcurves belong to one use each and seams are typed, so there is no copy to move: not needed.
 
 retries: none. slow-downs: none (test and ledger only). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF2834 as built (12-15, area-ph2-ssi-solve slice 2): the seeded arm's boundary-iso step
+
+The Sample arm of `CurveSurfaceSeeds` (`nurbs_hits::seeded::Search::seeded`, row PF3756) gave
+any call with a root on a side line of the extent (away from the curve's ends) to the
+certified search, because the pin's boundary-iso step was not ported. It now is, for the
+extent's sides (`Search::along_side`), as `CsiGlobalSolver::local_solve_branch` takes a patch
+side of continuity C0 or less (pin `surface/surface/p9.rs`): the side's iso curve, then the
+pin's `Curve::simple_coincidence_checker` of the curve against it (each end of either curve
+dropped to the other by Newton from its middle, the drops within the tolerance kept in the
+curve's order, and where the first and last span both curves the sampled gap between them at
+the larger degree plus 3 points, `sampled_curve_curve_gap`). A stretch along the side is an
+overlap and the roots it holds are dropped; any other root on the side is read with the
+rest (`read_roots`). A run of roots on a side line that no stretch explains still goes to the
+certified search (the PF1793 and PF2048 readings), so that case keeps main's answer.
+
+Not ported: interior C0 knot sides (the seeded arm never handed those over), the pin's
+iso/curve local solve from the middles (the seeded roots on the side give that point), and the
+pin's pseudo-box tests before each drop (a cost cut only).
+
+Callers: every call of the seeded arm, under `Proofs::Sample` only: `contact::ef` and the
+Boolean's stage 2 (`scx_boolean::sampled`, `intersect_curve_ranged_seeded`), the stepped mitre
+(`intersect_curve_seeded`). Prove and Defer never reach it.
+
+Cost under Sample, instructions:u, one core, one process (main e1d0d47ade vs tip):
+
+| run | main | tip |
+|---|---|---|
+| booleans 3604 G2 swept tool (#6, less the empty run) | 4.886G | 4.584G |
+| F24 (1207 bar top edge, both rows, less the empty run) | 22.039G | 22.029G |
+| booleans corpus | 6667.1G | 6656.6G |
+| booleans pin tests | 12825.2G | 12795.9G |
+| fillets pin tests | 10249.1G | 10245.9G |
+
+On 3604 the 3 calls with a root on a side now stay in the seeded arm (none hands over; a
+side-channel count). Census: the three corpora's count files under Sample are the same as
+main's line for line.
+
+- retries: none. slow-downs: none. sampled: `CurveSurfaceSeeds` (existing site), prove+sample.
+- pin-shape: none (one function on the search; the drops reuse the arm's Newton foot).
+- solidcore bugs: none.
+- Tests: `seeded::tests::a_root_on_a_side_is_read_by_the_sides_iso` (a crossing at the wavy
+  sheet's side and a short stretch along the flat sheet's side, each as the certified search
+  answers it).
