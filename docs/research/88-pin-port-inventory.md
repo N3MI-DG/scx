@@ -120708,3 +120708,74 @@ Pin #28584 (#27064, at pin 1dd23931a8) moves a whole cylinder wall between two p
 - Costs (op alone, instructions:u, best of 3 on one pinned core, one host; scx release probe, pin release probe; op run minus the load-only run): parted pins side out 0.02: main refuses at 4.00M, branch builds at 33.60M, pin 669.7M (0.050x the pin). M6 through hole made smaller (2.5 -> 2.458734): main 4.44M, branch 14.65M (3.3x main), pin 512.3M (0.029x the pin).
 - slow-downs: every whole cylinder wall the general move built before now takes the ring (a revolve and a Boolean): 3.3x main on the M6 hole, still 0.029x the pin; `// perf:` at the route in join.rs; an SD row is asked of the coordinator. Case-cost not run (per gate batch, by the coordinator).
 
+### PF1081 as built (12-06): a tangent end's rib is stated from its march under Defer and Sample (area ph2-trim-raise slice 2)
+
+**Case.** Since blend-exec slice 11 (PF1001), a rib marched from a tangent end (`rib_march::from_tangent_end`, the pin's `tangent_end_rib_with`) has been recorded `Certified{CurveOnSurfaces}` where `on_surfaces` proves its gap to the round and to the end face within tol, else `Sampled{RibTangentEnd}`. That proof is about 0.33 Ginstr a rib, and it runs in every mode (PF1081, from the 12-05 ruling).
+
+**Pin.** `tangent_end_rib_with` checks that each marched point drops onto both surfaces within the approximation tolerance, at the points only. No bound between them is proved.
+
+**Fix** (`scx-blend` `geom.rs`, `geom/sampled.rs`; `scx-num` Owed table). `Ctx::marched_rib` forks at the new bound site `RibOnSurfaces` (Owed 219, `bound(in_place)`, issued by the coordinator):
+- **Prove arm:** `on_surfaces` over both surfaces, unchanged.
+- **Defer and Sample arm:** `sampled::rib_on_surfaces` states the march's own gap (`m.gap`, the pin's point checks) as the record's accuracy, with the site's basis. A gap past tol is `GeomError::Tolerance`, as the Prove arm refuses.
+- Under Defer and Sample every tangent-end rib is therefore recorded `Deferred{RibOnSurfaces}`, never Certified. `RibTangentEnd` stays a pending kind for the Prove arm's unproved ribs.
+- Owed: the `pcurve_edge_gap` proof as `on_surfaces` runs it, discharged by the F4 settle pass (`scx_ops::prove`, PF2486, post-swap). No constant, tolerance or retry was added.
+
+**Tests.** `scx-blend` `bend_ends::a_tangent_end_rib_is_stated_under_defer_and_sample` (new, the Owed Twin) uses a bar(50) rim with r0.1:
+- Prove runs `on_surfaces` once.
+- Defer's body is bit-equal to Prove's: masses, edge shapes and uses.
+- Sample's mass is within 1e-12 relative. Sample's decision sites move it by 1 ulp: forcing Prove at this site leaves the same difference.
+- No record that differs from Prove is Certified.
+- Every Deferred `RibOnSurfaces` edge is Certified `CurveOnSurfaces` under Prove. The F4 discharge is simulated (`pcurve_edge_gap` per use, aimed at the stated accuracy), and it proves the stated bound (`exceeds == Some(false)`).
+- No pin test applies: the pin has none on this rib's bound. Removed: none.
+
+**PF3495 (part a), not applicable.** The raise to 2s under Defer was probed under Sample:
+- Rig, booleans, fillets (364 calls) and the scx-brep, scx-boolean and scx-blend unit suites had 0 unproven fits.
+- scx records the stated 2s or a proved B < 2s, so there is no upstream raise to lower.
+- Accepted by the coordinator.
+
+**PF4031.** Moved to tier L as a redesign under PF3977 (coordinator), not built. Its condition, that a Deferred site is later discharged with the same verdict, cannot hold today:
+- the sample gates build uses that Prove refuses;
+- a 2s record can sit below the true gap;
+- F4 does not exist yet.
+
+**Census** (test profile, whole corpus, server-side, unpinned, so totals carry about ±2% noise). The count files of main (65f26a858f) and the tip are identical under both Defer and Sample. Instructions:u, atom plus core:
+
+| corpus | tip Prove | main Defer | tip Defer | main Sample | tip Sample |
+|---|---|---|---|---|---|
+| rig | 36,230G | 28,910G | 28,942G | 25,790G | 25,639G |
+| booleans | 15,262G | 13,744G | 14,050G (noise) | 13,159G | 12,602G |
+| fillets | 6,782G | 5,382G | 5,008G (-7.0%) | 4,528G | 4,043G (-10.7%) |
+
+**Sample worse than Prove** (tip; every one is also on main, none from this slice):
+- **rig, 3 cases:** `shell/26766-shell-disc-with-slanted-flat-2-mm-wall#2`, `-3-mm-wall#2` and `-both-edges-rounded-4-mm-wall#2`.
+  - Prove builds them, with the rig check failing `CurveShape:Radius`.
+  - Sample and Defer refuse `offset_unsupported_topology_change`.
+  - The pin builds all three.
+- **fillets, 6 cases, built truth under Prove, built sampled under Sample:**
+  - `18823-chamfer-slot-wall-edge-running-on-into-a-round#3`, `851-chamfer-knife-edge-tip-2-box-less-cylinder#3`, `851-chamfer-knife-edge-tip-2-sketched#3`, `851-chamfer-knife-edge-tip-5#3` and `851-fillet-knife-edge-tip-r2#3`, all owed `BandCutSections`.
+  - `report-round-branch-tube-under-flange-ledge#20`, owed `RailMeetings`, under Defer too.
+- **booleans:** none worse. Two Sample rows change their owed: `011-crossing-pleated-loft-skins-joined#6` (NurbsEdgeFoot to InteriorStart) and `793-coil-split-by-a-plane-across-its-axis#13` (sampled ScxRetry to pin).
+- **Sample better than Prove** (sampled under Prove to truth or `-` under Sample): `14755-round-between-cone-and-plane-chamfers#0`, `23831-chamfer-chain-folds-onto-a-step-over-a-cove#9`, `4143-fillet-notch-rim-on-bspline-ramp#3`, `12034-round-loft-square-to-circle-circular-rim#0` and `3779-fillet-all-spline-spans#3`. The nine `18823-chain-and-wall-window` rows move NurbsEdgeFoot to BandCutSections.
+
+**Costs** (instructions:u, cpu_core, one pinned core, best of 3, test profile, one case per process, less the empty run of 0.023G):
+
+| case | Prove (tip = main) | main Defer | tip Defer | main Sample | tip Sample | pin |
+|---|---|---|---|---|---|---|
+| report-peg-step-front-round-r2 | 2.487G | 2.487G | 1.829G (-26.5%) | 1.153G | 1.153G (0%) | 0.314G op / 0.466G full (pin-cost survey 12-13, release; scx full 2.193G there) |
+| report-peg-front-curvature-round-r2 | 28.610G | 28.368G | 19.151G (-32.5%) | 28.139G | 18.908G (-32.8%) | not surveyed |
+
+- Prove is unchanged: 2.5098G vs 2.5097G whole run, +0.005%.
+- On the step-front case, Sample on main already reached no tangent-end rib proof, so that case is unchanged under Sample.
+
+**Rows re-checked.** PF2405, PF2508, SD1, SD346 and PF700 are untouched:
+- PF700 is staffed elsewhere.
+- SD1 was built earlier.
+- PF2508 has no measured case.
+
+**Report lines.**
+- retries: none.
+- slow-downs: none. Prove is unchanged, and Defer and Sample are 26-33% cheaper on the rib cases.
+- sampled: `RibOnSurfaces`. The Prove arm is `on_surfaces`. The Defer and Sample arm states the march gap, Deferred, Owed 219.
+- pin-shape: none.
+- solidcore bugs: none.
+- Mapping: `tangent_end_rib_with` -> `scx_blend::rib_march::from_tangent_end` + `geom::sampled::rib_on_surfaces` (the pin's point checks as the Sample arm's stated bound).
