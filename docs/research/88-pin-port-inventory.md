@@ -121654,3 +121654,69 @@ Removed: none.
 
 retries: none. slow-downs: none (memory: one moved copy per face and frame, and one extent per
 face window, while a body is checked). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3894 as built (12-06, fillet-pinch-1): closed tangent-chain rounds that pinch to a point (pin #31213, #31422)
+
+**Cases.** fillets 31207-fillet-closed-tangent-chain-pinching-at-a-revolve-boss#2 (a revolved
+boss's top: the round's closed chain pinches where its faces are tangent, at a vertex on the
+revolved NURBS face's seam) and 31367-fillet-closed-tangent-chain-pinching-at-a-three-edge-vertex#2.
+Main refused both (`trace_rail` knot line crossed; `BL16: blend_overflow`). The pin answers
+were `input` until the rig read the pin's `mitre_first` turn (area-pin-mitre-first, merged
+ahead of this). The pin builds 16866.973404 and 6025.603629.
+
+**Pin.** #31213 adds `pinched_across_smooth_edges` (not upstream): two blended edges at a vertex
+that both shrink to it, every other ring edge smooth, make a pinch corner, and
+`c3_trace_start` starts the trace reversed from the merged point. #31422 adds
+`vertexuse_of_edge_on_face`: the vertex use on the edge's own side of the seam, so the corner
+reads the vertex where the edge does. scx already had the plan side: `plan::vanishes_at` gives
+`CornerKind::End(EndKind::Vanishes)` when every run's rails vanish at the vertex, and
+`Tracer::close` builds the certified closing piece to the vertex's feet (`Blend::tangent_close`).
+What failed was reading the vertex's feet on a support unrolled across its face's seam, and
+closing exactly on a knot line.
+
+**Fixes.**
+- `trace::same_turn` (scx-blend) moves a foot by whole periods to the knot's turn, also along an
+  axis the support is unrolled across (`Tracer::unrolled`): the boss's vertex inverted onto the
+  copy a length below the rail's (v = -1 for 1), so the closing piece ran a whole turn. This is
+  the scx form of `vertexuse_of_edge_on_face`.
+- `Blend::tangent_close` (scx-surface `blend/close.rs`) reads the piece's point at `s` cut to the
+  piece's own ends: its exact points lie between them, so a piece ending on a NURBS support's
+  knot line (the vertex on the seam) stays on its home piece up to the line and is not rounded
+  past it (`Miss::KnotLine`).
+- `net::meet_at_closing_end` (scx-surface `blend/net.rs`): a closing piece's own end row is made
+  one point where its feet lie within the tolerance (the pin's WR-594 test whole). PF2122 kept
+  this to the point's rounding at run ends, because scx makes vertices apart from the net. At
+  a closing end the rails end at the one point by construction. The two feet here are
+  inversions of the vertex on the NURBS supports, 1.17e-11 apart: past the check's singular
+  bar (1.3e-12) and the rounding, so the Full check read `NearlySingular`. Run ends keep
+  PF2122's rule.
+
+**Result.** Both build Sampled (`TraceContraction`): 16866.973415 and 6025.603639, the pin's
+to 1e-5. They are Full clean, and the count lines read `built sampled pin=built`.
+
+**Mapping.** `fillet_corner::p1::vertexuse_of_edge_on_face` -> `scx_blend::trace::same_turn`
+(replaced); `fillet_corner::p3::pinched_across_smooth_edges` -> `scx_blend::plan::vanishes_at`
+(replaced); `CircularCrossSectionFsg::create_surface_from_curves_of_balls` stays partial (run ends),
+note updated. `c3_trace_start`'s reversal at the merged point is `Tracer::close` (row unchanged).
+
+**Tests.** The pin's PRs add kernel cases only (the two corpus calls), no unit tests. New:
+scx-blend `trace::tests::a_foot_on_an_unrolled_support_goes_to_its_knots_turn`; scx-surface
+`blend::close::tests::a_closing_piece_ending_on_a_knot_line_closes` (the tee on NURBS cylinders,
+the end on an interior knot line; fails without the clamp) and
+`a_closing_piece_s_end_within_the_tolerance_is_one_point` (feet 2e-11 apart make one point;
+fails with the rounding-only join). Test gap: a scx-blend unit pinch on a seam.
+
+**Costs.** Measured as op-only probes: user instructions on one pinned core, release
+build without debug assertions, the pin run once per process. The scx figure is the difftest's
+`scx_run` for the call: the op, its contract check, its volume and the SolidCraft Full check.
+
+| case | pin op | main (refuses) | branch (builds) | branch less the Full check (est.) |
+|---|---|---|---|---|
+| 31207 | 10.27 G | 47.16 G | 144.13 G | about 20 G (1.9x the pin) |
+| 31367 | 8.35 G | 26.47 G | 76.48 G | about 16 G (1.9x the pin) |
+
+On the built bodies the Full check dominates: one thread, release, it takes 16.7 s of 19.4 s
+(31207) and 10.1 s of 12.7 s (31367). The last column scales the total by that wall-time
+share, so it is an estimate. Main refused after a longer search than the branch's build.
+
+- retries: none. slow-downs: none in the op (both cases were refused on main; the build costs about 1.9x the pin's op, and the Full check on the new bodies takes 10-17 s single-threaded, the bulk of the case's cost); the closing-end join is one distance test per closing piece, as before. sampled: no new site (the cases ride the
+  existing `TraceContraction` net). pin-shape: none. solidcore bugs: none.
