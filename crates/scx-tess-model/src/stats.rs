@@ -95,6 +95,12 @@ pub struct PlanStats {
     /// [`crate::EdgePolyline::chord`] is the largest sag measured. Empty under
     /// [`scx_num::cert::Proofs::Prove`] and [`scx_num::cert::Proofs::Defer`].
     pub sampled_edges: Vec<EdgeIndex>,
+    /// A display plan's faces whose turning bound was relaxed because a face they share an
+    /// edge with is bounded by more than [`crate::MAX_ANGLE_BOUNDARY`] segments (the pin's
+    /// crowded-face rule, [`crate::TessSpec::relaxed`]), in face order: their curved edges and
+    /// their own triangles hold the chord, not the asked angle. Only under
+    /// [`scx_num::cert::Proofs::Sample`] (scx-tess's `display_plan`); empty otherwise.
+    pub relaxed_faces: Vec<FaceIndex>,
 }
 
 /// An edge segment where a mesh's lobes touch ([`PlanStats::pinched`]).

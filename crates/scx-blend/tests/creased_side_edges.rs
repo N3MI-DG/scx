@@ -702,7 +702,9 @@ fn a_chain_of_short_walls_shares_the_bound_along_it() {
         (0.3, 3, 1e-4, 0.3, true, 5.0, false, true),
         (0.3, 5, 1e-3, 0.3, false, 5.0, false, true),
         (0.3, 2, 3e-2, 0.34, false, 5.0, true, true),
-        // built with Full undecided where main refuses
+        // built with Full undecided where main refuses (refused `SsiPair` before the general
+        // intersector searched undecided pairs; now built at the closed form with the check's
+        // crossing of one wall pair `Unresolved`)
         (0.3, 2, 9e-2, 0.49, false, 50.0, false, false),
         // refused (SsiPair) or Full undecided where main is clean, under a split by the count
         (1.0, 2, 3e-5, 0.3, false, 5.0, false, true),
@@ -735,7 +737,23 @@ fn a_chain_of_short_walls_shares_the_bound_along_it() {
         match with_cx(|cx| blend_with(&part, &asks, &BlendOptions::default(), cx)) {
             Ok(d) => {
                 let out = d.done.body;
-                assert_clean(&out, &what);
+                if built {
+                    assert_clean(&out, &what);
+                } else {
+                    let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
+                    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+                    assert!(
+                        found.undecided.iter().all(|u| matches!(
+                            u,
+                            scx_check::Undecided::SsiRefused {
+                                cause: scx_ssi::SsiError::Unresolved { .. },
+                                ..
+                            }
+                        )),
+                        "{what}: {:?}",
+                        found.undecided
+                    );
+                }
                 let want = plate_want(&segs, r, true);
                 let off = vol(&part).0 - vol(&out).0;
                 assert!((off - want).abs() < 1e-5, "{what}: off {off} want {want}");

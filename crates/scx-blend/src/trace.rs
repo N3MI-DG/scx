@@ -5415,11 +5415,44 @@ fn feet_off(
         let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
         if tracer.point_side(k, uv)? == UvSide::Outside
             && !(at_end && on_boundary(tracer, face, *foot, budget, stop)?)
+            && !on_smooth_seam(tracer, reading, k, *foot, budget, stop)?
         {
             return Ok(Some(face));
         }
     }
     Ok(None)
+}
+
+/// Row `PF3798`: whether `foot`, the foot on `reading.faces[k]` that the face's region tells
+/// outside, lies within the tracer's tolerance of an edge of that face that runs on smoothly
+/// into the face beyond ([`neighbour::smooth_neighbours`]), so on the face. There the ball
+/// touches the face beyond at the same point with the same normal, and the side is on its
+/// face, not rolled over: the pin's `tangent_rollover_supports` rolls a side over a smooth
+/// far edge only where its contact lies past that edge by more than the body's tolerance.
+/// The crease round of the #3553 plate at 0.4 (the ball touching the strip of the r 1 round
+/// exactly at the strip's smooth edge with the side wall) has every middle foot on that
+/// edge, a few rounding errors outside on the corner tori: read off, its whole chain went
+/// to the overflow and was refused (`Crowded`), where the pin traces it on the strip and
+/// takes the strip whole. A foot so near a sharp edge stays off, the overflow's, as before
+/// (pt-4c10d463, [`on_boundary`]).
+/// perf: one nearest-edge read per foot read outside, and the face's smooth neighbours only
+/// where that edge lies within the tolerance (row PF3798)
+fn on_smooth_seam(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    k: usize,
+    foot: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let (Some(&face), Some(&other)) = (reading.faces.get(k), reading.faces.get(1 - k)) else {
+        return Ok(false);
+    };
+    let Some(seam) = edge_within(tracer.body, face, foot, tracer.tol, budget, stop)? else {
+        return Ok(false);
+    };
+    let smooth = neighbour::smooth_neighbours(tracer, face, other, budget, stop)?;
+    Ok(smooth.iter().any(|(e, _)| *e == seam))
 }
 
 /// Row `PF1171`: whether the centre curve of a ball rolled on `supports` along `curve` is a
@@ -5521,8 +5554,22 @@ fn foot_on_boundary(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
+    edge_within(body, face, foot, tol, budget, stop).map(|x| x.is_some())
+}
+
+/// The edge of `face` nearest `foot`, where it lies within `tol` of `foot`, each edge by its
+/// distance to the edge itself ([`crate::geom::nearest_run`]); an edge whose inversion is
+/// refused is passed over.
+fn edge_within(
+    body: &Brep,
+    face: FaceId,
+    foot: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, TraceError> {
     let Some(f) = body.face(face) else {
-        return Ok(false);
+        return Ok(None);
     };
     let runs = f.loops().flat_map(scx_brep::Loop::uses).filter_map(|u| {
         let x = u.record().edge;
@@ -5538,7 +5585,7 @@ fn foot_on_boundary(
         Err(crate::flat::Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
         Err(crate::flat::Halt::Stopped) => return Err(TraceError::Stopped),
     };
-    Ok(nearest.nearest.is_some_and(|(d, _)| d <= tol))
+    Ok(nearest.nearest.filter(|(d, _)| *d <= tol).map(|(_, x)| x))
 }
 
 /// Row `PF1087`: the first open end of `[ta, tb]`, or of a link joined at both ends either end

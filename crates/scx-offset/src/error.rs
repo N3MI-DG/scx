@@ -327,6 +327,10 @@ pub enum NetWhy {
     /// A moved round's fitted net is farther from the round moved along its normals than a
     /// tenth of the zone, at a point that judges it (row `PF742`).
     Apart,
+    /// A thread's end round kept on its cap that stays (`crate::round_end`, row `PF4279`):
+    /// its offset reads as no torus about the round's axis, or moved along the axis onto the
+    /// cap it does not fit the cap.
+    OffCap,
 }
 
 /// Why a blend is not carried through an offset ([`OffsetUnsupported::Blend`]).
