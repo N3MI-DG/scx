@@ -44,6 +44,7 @@ use scx_brep::{EdgeShape, Face, FaceId, UseGeom};
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::fmath::{acos, cos, ln, powf, sin, tan};
 use scx_num::frame::Sense;
@@ -134,6 +135,11 @@ pub(crate) struct Rules {
     /// chart stays isometric ([`scale`]) and its rows are a chord step apart ([`lattice`],
     /// PF4207).
     shaped: bool,
+    /// The most points a display mesh's refinement adds to the face, by the refinement cap's
+    /// bound site ([`crate::grid::refine_cap`], PF4476): `None` for the proved mesh.
+    cap: Option<usize>,
+    /// That site's mark, where it set a cap (boxed: [`Rules`] rides in every job).
+    cap_basis: Option<Box<Basis>>,
 }
 
 impl Rules {
@@ -205,6 +211,8 @@ impl Rules {
             ask: spec.ask(),
             most: f64::INFINITY,
             shaped: spec.min_angle().is_some(),
+            cap: None,
+            cap_basis: None,
         })
     }
 
@@ -212,6 +220,13 @@ impl Rules {
     /// ([`crate::sampled::longest`]).
     pub(crate) const fn with_most(mut self, most: f64) -> Self {
         self.most = most;
+        self
+    }
+
+    /// These rules with the refinement cap `cap` ([`crate::grid::refine_cap`]).
+    pub(crate) fn with_cap(mut self, (cap, basis): (Option<usize>, Option<Basis>)) -> Self {
+        self.cap = cap;
+        self.cap_basis = basis.map(Box::new);
         self
     }
 
@@ -1265,6 +1280,40 @@ pub(crate) struct Corners {
     pub(crate) on: Option<[Point3; 3]>,
 }
 
+/// Whether every side of `c` inside the face (not on its boundary, [`Corners::rim`]) is no
+/// longer than the pin's shortest split, a thousandth of `chord` (`mesher::sag::refine`'s
+/// `shortest = tol * 1e-3`: "a surface whose parameters bend sharply is not chased to the
+/// last bit").
+fn inner_sides_short(c: &Corners, chord: f64) -> bool {
+    let shortest = chord * crate::sampled::SHORTEST;
+    let [a, b, d] = c.at;
+    [(a, b), (b, d), (d, a)]
+        .into_iter()
+        .zip(c.rim)
+        .all(|((p, q), rim)| rim || (q - p).length() <= shortest)
+}
+
+/// The longest side of `c` inside the face (not on its boundary, [`Corners::rim`]), by its
+/// corner `i` (the side from `i` to `i + 1`); `None` where every side is on the boundary or a
+/// corner is a pole. Under the cap a failing triangle has that side's middle, not its centroid,
+/// as the pin's `mesher::sag::refine` splits a side inside the face (Rivara's longest side): a
+/// centroid keeps every side, and a lattice too coarse across its bend (a round's, its long
+/// sides across it) keeps its long sides failing, a centroid each round to the cap (PF4476).
+fn longest_inner(c: &Corners) -> Option<usize> {
+    if c.pole.iter().any(|&p| p) {
+        return None;
+    }
+    let [a, b, d] = c.at;
+    [(a, b), (b, d), (d, a)]
+        .into_iter()
+        .zip(c.rim)
+        .enumerate()
+        .filter(|(_, (_, rim))| !rim)
+        .map(|(i, ((p, q), _))| (i, (q - p).length()))
+        .max_by(|x, y| x.1.total_cmp(&y.1))
+        .map(|(i, _)| i)
+}
+
 /// A side, its lower mesh index first, of a triangle that [`leans`] at its middle or at a corner,
 /// with the triangle's normal (of any length) in the mesh.
 #[derive(Clone, Copy, Debug)]
@@ -1955,6 +2004,23 @@ pub(crate) fn curved_face(
         }
     };
     let bound: &dyn Fn(&Corners) -> Option<Held> = if rules.ask.is_set() { &sized } else { &plain };
+    // The refinement cap's bound site (PF4476): a sampled face is refined by at most the pin's
+    // `MAX_REFINE` points and then kept as it is, as a sampled grid's is.
+    let measure = |c: &Corners| {
+        crate::sampled::sag_read(
+            surface,
+            c,
+            None,
+            Some(&sides),
+            None,
+            &crate::sampled::SIDE_AT,
+        )
+        .map(|g| (g.shown / crate::sampled::SEEN).max(g.edge))
+    };
+    let cap = rules.cap.map(|most| Capping {
+        most,
+        measure: &measure,
+    });
     let side = |c: &Corners, i: usize, j: usize| {
         !sampled && (rules.side_fails(surface, c, i, j) || side_folds(surface, c, i, j))
     };
@@ -1969,10 +2035,14 @@ pub(crate) fn curved_face(
         sampled,
         rules.zone,
         fallback,
-        None,
+        cap.as_ref(),
         budget,
         stop,
-    )
+    )?;
+    if let Some(o) = s.over.as_mut() {
+        o.basis = rules.cap_basis.as_deref().copied();
+    }
+    Ok(())
 }
 
 /// The Sample arm of an analytic curved face's chord in a display mesh (PF4407,
@@ -2296,7 +2366,7 @@ pub(crate) struct Over {
     /// The triangles left failing whose sag could not be read.
     pub(crate) unmeasured: usize,
     /// The mark of the bound site that capped it.
-    pub(crate) basis: Option<scx_num::cert::Basis>,
+    pub(crate) basis: Option<Basis>,
 }
 
 /// A face's triangulation kept from round to round of [`refine`] while a round only adds its
@@ -2518,7 +2588,21 @@ pub(crate) fn refine(
                         if cap.is_some() {
                             failing.push(*t);
                         }
-                        let c = corners(s, *t).ok_or_else(lost)?;
+                        let mut c = corners(s, *t).ok_or_else(lost)?;
+                        if cap.is_some() {
+                            // Its boundary sides (an edge's or a crease's segments), which no
+                            // point inside splits.
+                            let on = l.boundary.get_or_insert_with(|| boundary_sides(s));
+                            c.rim = [(t0, t1), (t1, t2), (t2, t0)]
+                                .map(|(p, q)| on.binary_search(&[p.min(q), p.max(q)]).is_ok());
+                        }
+                        // Under the cap (PF4476), as the pin's `mesher::sag::refine`: a
+                        // triangle whose sides inside the face are all too short to split is
+                        // kept as it is, what it misses by coming from its boundary sides (an
+                        // edge's sampling holds them) or from a bend no point mends.
+                        if cap.is_some() && inner_sides_short(&c, chord.mm()) {
+                            continue;
+                        }
                         // A triangle folded over a crease's side that stands on a chord
                         // sagging more than its third corner is from the chord: its centroid
                         // would only close in on the chord, so the side is halved (PF2880).
@@ -2538,10 +2622,23 @@ pub(crate) fn refine(
                             }
                         }
                         if !held {
-                            added.push(centroid(c.uv));
+                            let side = cap.and_then(|_| longest_inner(&c)).map(|i| match i {
+                                0 => [t0, t1],
+                                1 => [t1, t2],
+                                _ => [t2, t0],
+                            });
+                            added.push(match side {
+                                Some(e) => side_middle(s, e).ok_or_else(lost)?,
+                                None => centroid(c.uv),
+                            });
                         }
                     }
                 }
+            }
+            // Two failing triangles on one side both put its middle: once.
+            if cap.is_some() {
+                added.sort_unstable_by_key(|g| (g.x.to_bits(), g.y.to_bits()));
+                added.dedup();
             }
             // While the edges may be cut, the run is made again on those sides halved, this
             // face meshed as it is till then, as for a fold against the boundary.
@@ -2654,6 +2751,12 @@ pub(crate) fn refine(
             l.passed.extend(l.fresh.drain(..));
             let placed = l.placed.get_or_insert_with(|| Placed::of(s, chart));
             if !added.iter().all(|g| placed.add(*g, chart)) {
+                // Under the cap (PF4476) the face is kept as it is, as the pin's
+                // `mesher::sag::refine` keeps every face it refines.
+                if cap.is_some() {
+                    capped = true;
+                    break;
+                }
                 return Err(defect(TessDefect::Folded {
                     face: face_index(id),
                 }));
@@ -2717,6 +2820,16 @@ pub(crate) fn refine(
         });
         match unfold(s, &leaning, unfolds == 0, zone, chart, surface).ok_or_else(lost)? {
             Unfold::None => break,
+            // Under the cap (PF4476) a face whose folds no mend clears is kept, folds and all:
+            // the pin's display plan reads no fold (`mesher::sag::refine` keeps every face).
+            Unfold::Repeats | Unfold::Stuck if cap.is_some() => {
+                capped = true;
+                break;
+            }
+            Unfold::Moved if cap.is_some() && unfolds >= UNFOLDS => {
+                capped = true;
+                break;
+            }
             Unfold::Repeats => {
                 return Err(defect(TessDefect::Folded {
                     face: face_index(id),

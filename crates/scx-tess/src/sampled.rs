@@ -708,16 +708,19 @@ pub(crate) fn thin(us: &mut Vec<f64>, vs: &mut Vec<f64>) -> Option<RefineCap> {
     (kept != asked).then_some(RefineCap::GridThinned { asked, kept })
 }
 
-/// Most points the refinement of a face whose lattice was thinned ([`thin`]) adds to it beyond
-/// its lattice and boundary under the thinned grid's bound site (the pin's
-/// `mesher::MAX_REFINE`).
+/// The shortest side inside a face a sampled refinement splits, as a fraction of the chord: the
+/// pin's `mesher::sag::refine` (`shortest = tol * 1e-3`), under the refinement cap (PF4476).
+pub(crate) const SHORTEST: f64 = 1e-3;
+
+/// Most points the refinement of a sampled face adds to it beyond its lattice and boundary
+/// under the refinement cap's bound site (the pin's `mesher::MAX_REFINE`).
 pub(crate) const MAX_REFINE: usize = 20_000;
 
-/// The Sample arm of the thinned grid's bound site (row PF4324,
-/// [`Owed::ThinnedGrid`](scx_num::cert::Owed::ThinnedGrid)): a face whose sampled lattice was
-/// thinned is refined by at most [`MAX_REFINE`] points, then kept as it is, a triangle past
-/// the chord included, and named (the pin's `mesher::sag::refine`, `Cap::Refine`). Its
-/// `Result` is the fork's arm shape.
+/// The Sample arm of the refinement cap's bound site (rows PF4324, PF4476,
+/// [`Owed::ThinnedGrid`](scx_num::cert::Owed::ThinnedGrid)): a sampled face is refined by at
+/// most [`MAX_REFINE`] points in at most `curved::ROUNDS` rounds, then kept as it is, a
+/// triangle past the chord or folded included, and named (the pin's `mesher::sag::refine`,
+/// `Cap::Refine`, which refuses no face). Its `Result` is the fork's arm shape.
 #[allow(clippy::unnecessary_wraps)]
 pub(crate) fn capped(lic: &Licence<'_>) -> Result<Unproved<Option<usize>>, Infallible> {
     Ok(lic.unproved(Some(MAX_REFINE)))
