@@ -140,6 +140,11 @@ pub(crate) struct Rules {
     cap: Option<usize>,
     /// That site's mark, where it set a cap (boxed: [`Rules`] rides in every job).
     cap_basis: Option<Box<Basis>>,
+    /// Whether the display fold's decision site took its Sample arm (PF4501,
+    /// [`crate::grid::Grids::folds`], which keeps the mark): a sampled triangle facing away
+    /// from the surface is then held by its sag alone ([`sampled_bound`]). `false`: it fails,
+    /// as every proved one.
+    pub(crate) folds: bool,
 }
 
 impl Rules {
@@ -213,7 +218,15 @@ impl Rules {
             shaped: spec.min_angle().is_some(),
             cap: None,
             cap_basis: None,
+            folds: false,
         })
+    }
+
+    /// These rules with the display fold's decision site's mark `folds`
+    /// ([`crate::grid::Grids::folds`]).
+    pub(crate) const fn with_folds(mut self, folds: bool) -> Self {
+        self.folds = folds;
+        self
     }
 
     /// These rules for a display mesh of a body whose longest lattice side is `most`
@@ -1430,6 +1443,9 @@ pub(crate) struct Points {
     pub(crate) limits: Vec<crate::ShapeLimit>,
     /// Where the face [`refine`] last meshed was under a cap ([`Capping`]): how it ended.
     pub(crate) over: Option<Over>,
+    /// Whether the face last meshed held a triangle facing away by its sag ([`sampled_bound`]
+    /// under the display fold's Sample arm, PF4501).
+    pub(crate) folded: bool,
     /// The pole points of the face [`refine`] last meshed whose net refused its limit normal,
     /// each with the `uv` of its corners there and the net's reason (the pin's
     /// `averaged_poles`).
@@ -1688,6 +1704,7 @@ impl Points {
         self.sided = false;
         self.unshaped = None;
         self.over = None;
+        self.folded = false;
         self.limits.clear();
         self.averaged.clear();
         self.strips.clear();
@@ -1987,10 +2004,13 @@ pub(crate) fn curved_face(
     // (the bound is over the true sag, so the reading could only pass it too, but for the
     // reading's SEEN margin): the reading costs four evaluations where the bound costs one
     // normal, and most triangles pass it.
+    // Whether a triangle facing away was held by its sag ([`sampled_bound`], the Sample arm of
+    // the display fold's decision site), in any reading of the face.
+    let folded = OnceLock::new();
     let held = |c: &Corners| {
         let proved = rules.bound(surface, c);
         if sampled && proved.is_none() {
-            sampled_bound(rules, surface, c, &sides)
+            sampled_bound(rules, surface, c, &sides, &folded)
         } else {
             proved
         }
@@ -2042,6 +2062,7 @@ pub(crate) fn curved_face(
     if let Some(o) = s.over.as_mut() {
         o.basis = rules.cap_basis.as_deref().copied();
     }
+    s.folded = folded.get().is_some();
     Ok(())
 }
 
@@ -2052,8 +2073,8 @@ pub(crate) fn curved_face(
 /// its inner sides' middles ([`crate::sampled::sag_read`], over [`crate::sampled::SEEN`], as a
 /// sampled NURBS grid reads it). A boundary side is never read nor cut: it is an edge's
 /// segment, held by the edge's own sampling and shared with the face beside (the pin splits
-/// only sides inside the face). A triangle longer than the spec's edge length or folded over
-/// the surface (its normal against the surface's at its middle) fails, as a sampled grid's.
+/// only sides inside the face). A triangle longer than the spec's edge length fails, as a
+/// sampled grid's; one folded over the surface is held by its sag (PF4501, below).
 /// The proved arm is [`Rules::bound`]: on a torus it reads the tube's radius every way, so a
 /// rim's chord on a wide parallel failed alone and was halved twice over the pin's
 /// (`hole_round_revolved`'s round, 2048 triangles against the pin's 512).
@@ -2062,6 +2083,7 @@ fn sampled_bound(
     surface: &Surface,
     t: &Corners,
     sides: &crate::sampled::Sides,
+    folded: &OnceLock<()>,
 ) -> Option<Held> {
     let [a, b, c] = t.at;
     if let Some(e) = rules.edge {
@@ -2078,7 +2100,17 @@ fn sampled_bound(
         .normal(middle(t.uv, t.pole), [Approach::Above; 2])?
         .as_vec();
     let up = n.dot(ns);
-    if up <= 0.0 {
+    // A triangle facing away from the surface (its normal against the surface's at its middle)
+    // fails, unless the display fold's decision site takes its Sample arm (PF4501,
+    // [`Owed::SampledDisplayFold`](scx_num::cert::Owed::SampledDisplayFold), [`Rules::folds`]):
+    // then it is held by its sag alone, as the pin's `mesher::sag::refine` holds every
+    // triangle (the pin's display plan reads no fold). Such a triangle stands as it is, not
+    // leaning: the pin mends none, so [`refine`]'s unfold is not asked of it (as a sampled
+    // grid's fold under its floor, [`crate::grid`]). Over a ring chord on a thin tube
+    // (SolidCraft's `issue_851`, tube 0.001 on a ring of 21) the triangles across the tube face
+    // away however finely they are cut, so each one failing took a centroid every round.
+    let facing_away = up <= 0.0;
+    if facing_away && !rules.folds {
         return None;
     }
     let sag = crate::sampled::sag_read(
@@ -2090,9 +2122,13 @@ fn sampled_bound(
         &crate::sampled::SIDE_AT,
     )?;
     let seen = |x: f64| x / crate::sampled::SEEN;
-    (seen(sag.bend) <= rules.chord * (1.0 + SLACK)).then(|| Held {
+    let holds = seen(sag.bend) <= rules.chord * (1.0 + SLACK);
+    if holds && facing_away {
+        folded.get_or_init(|| ());
+    }
+    holds.then(|| Held {
         sag: seen(sag.shown).max(sag.edge),
-        leans: leans(up, n),
+        leans: !facing_away && leans(up, n),
     })
 }
 

@@ -21,7 +21,7 @@ use scx_curve::arcs::Arcs;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
-use scx_num::math::Affine;
+use scx_num::math::{Affine, Vec3};
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::vector2d::Point2;
@@ -287,17 +287,60 @@ pub(crate) fn mapped_net(
     bound: f64,
     a: &Affine,
 ) -> Result<(NurbsSurface<3>, f64), SurfaceError> {
+    mapped_net_by(net, bound, a, false)
+}
+
+/// [`mapped_net`] for a stated estimate that no reader proves again (a deferred net's, row
+/// PF4513): `|A|` the smaller of the Frobenius norm and a bound on the spectral norm, the
+/// root of `A^T A`'s largest absolute row sum (Gershgorin, outward intervals), one to the
+/// rounding for a rigid motion where the Frobenius norm is the root of three.
+///
+/// # Errors
+///
+/// As [`mapped_net`].
+pub(crate) fn mapped_estimate(
+    net: &NurbsSurface<3>,
+    estimate: f64,
+    a: &Affine,
+) -> Result<(NurbsSurface<3>, f64), SurfaceError> {
+    mapped_net_by(net, estimate, a, true)
+}
+
+/// [`mapped_net`], with the spectral bound taken where `spectral` ([`mapped_estimate`]).
+fn mapped_net_by(
+    net: &NurbsSurface<3>,
+    bound: f64,
+    a: &Affine,
+    spectral: bool,
+) -> Result<(NurbsSurface<3>, f64), SurfaceError> {
     if !a.is_finite() {
         return Err(SurfaceError::MapNotFinite);
     }
     let out = net.transformed(a).map_err(SurfaceError::Nurbs)?;
     let lin = [a.x_axis(), a.y_axis(), a.z_axis()];
     let t = a.translation_part();
-    let norm = lin
+    let mut norm = lin
         .iter()
         .flat_map(|c| [c.x, c.y, c.z])
         .fold(Ivl::from(0.0), |s, x| s + Ivl::from(x).sqr())
         .sqrt();
+    if spectral {
+        let column = |c: Vec3| [Ivl::from(c.x), Ivl::from(c.y), Ivl::from(c.z)];
+        let dot = |a: [Ivl; 3], b: [Ivl; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let cols = lin.map(column);
+        let rows = cols
+            .iter()
+            .map(|&a| {
+                cols.iter()
+                    .fold(Ivl::from(0.0), |s, &b| s + Ivl::new(0.0, dot(a, b).mag()))
+                    .hi
+            })
+            .fold(0.0_f64, f64::max);
+        let bound = Ivl::new(0.0, rows).sqrt().hi;
+        if bound < norm.hi {
+            norm = Ivl::from(bound);
+        }
+    }
     let mut delta2 = Ivl::from(0.0);
     let homogeneous = out.weights().zip(out.weighted_points());
     let old = net.points().points();

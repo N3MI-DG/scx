@@ -24,19 +24,26 @@
 //! pin's sweep over every later face (its normal-cell index is a speed-up of the same tests;
 //! here the search runs once, after a refusal).
 //!
-//! **Partial.** The pin refuses only where the body keeps a cavity elsewhere (its wall
-//! room's witness, `shell_wall_room`) and not for a pair whose faces both lie in branches
-//! its empty-cell certificate removed (#22783). scx reads neither here: a shell refused
-//! with no cavity left reaches this only where scx's own cavity reading did not settle it,
-//! and the name then reports the meeting pair the pin's search finds.
-
+//! **The cavity.** As the pin, a pair is named only where the body keeps a cavity elsewhere:
+//! the room test's certified witness ([`crate::room::wall_room`], the pin's `shell_wall_room`
+//! on the same faces and wall), asked only once a pair is found (row `PF4532`). Where the
+//! search shows no room the shell's own refusal stands, as the pin leaves such an inset to
+//! the offset.
+//!
+//! **Partial.** The pin also passes over a pair whose faces both lie in branches its
+//! empty-cell certificate removed (#22783); scx has no such set here (it reads the search
+//! only after a refusal, and keeps a met protrusion solid, row `PF855`).
 use std::collections::BTreeSet;
 
 use scx_brep::{Brep, EdgeId, Face, FaceId, FaceSide, UvSide};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
+
+use crate::error::OffsetError;
+use crate::room::{WallRoom, wall_room};
 
 /// A planar face of the body as the pair search reads it (the pin's `PlanarWall`).
 struct Wall {
@@ -54,9 +61,31 @@ struct Wall {
 }
 
 /// The first face of the narrowest pair of `body`'s planar faces whose insets by `wall > 0`
-/// meet on one plane, and half that pair's gap, the largest wall that fits (module docs);
-/// `None` where there is none.
-pub(crate) fn meeting_insets(body: &Brep, open: &[FaceId], wall: f64) -> Option<(FaceId, Length)> {
+/// meet on one plane, and half that pair's gap, the largest wall that fits, where the body
+/// keeps a cavity elsewhere (module docs); `None` where there is no pair or no cavity shown.
+///
+/// # Errors
+/// [`OffsetError::Exhausted`], [`OffsetError::Stopped`] from the room test.
+pub(crate) fn meeting_insets(
+    body: &Brep,
+    open: &[FaceId],
+    wall: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(FaceId, Length)>, OffsetError> {
+    let Some(pair) = narrowest_pair(body, open, wall) else {
+        return Ok(None);
+    };
+    // perf: the room search runs only here, once a pair is found on a shell already refused
+    // (counted in the PF4532 slice report).
+    Ok(match wall_room(body, open, wall, budget, stop)? {
+        Some(WallRoom::Room { .. }) => Some(pair),
+        _ => None,
+    })
+}
+
+/// The pair search of [`meeting_insets`], before its cavity test.
+fn narrowest_pair(body: &Brep, open: &[FaceId], wall: f64) -> Option<(FaceId, Length)> {
     if !(wall.is_finite() && wall > 0.0) {
         return None;
     }
@@ -190,6 +219,42 @@ mod tests {
         (b, bottom)
     }
 
+    /// The pair search's answer, read with its cavity as the shell reads it.
+    fn named(b: &Brep, open: &[FaceId], wall: f64) -> Option<(FaceId, Length)> {
+        meeting_insets(b, open, wall, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    }
+
+    /// The ribbed block keeps a cavity under the rib's met sides at the wall 0.5, so the pair
+    /// is named, as the pin's `meeting_planar_insets` with its `shell_wall_room` witness.
+    #[test]
+    fn a_ribs_meeting_sides_are_named_where_the_block_keeps_a_cavity() {
+        let (b, bottom) = ribbed();
+        for open in [vec![], vec![bottom]] {
+            let (_, largest) = named(&b, &open, 0.5).unwrap();
+            assert!((largest.mm() - 0.5).abs() < 1e-12, "{largest:?}");
+        }
+    }
+
+    /// A slab 1 thick, 10 x 10, inset by 0.5: its two big faces meet on its middle plane,
+    /// capped by its sides, but no cavity is left anywhere, so the pair is not named (the pin
+    /// leaves such an inset to the offset: `MeetingInsets::refuse` reads the cavity first).
+    #[test]
+    fn a_slab_twice_the_wall_thick_has_a_pair_and_no_cavity() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let slab = scx_make::block(
+            &Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+            [1.0, 10.0, 10.0].map(Length::from_mm),
+            cx,
+        )
+        .unwrap()
+        .body;
+        let (_, largest) = narrowest_pair(&slab, &[], 0.5).unwrap();
+        assert!((largest.mm() - 0.5).abs() < 1e-12, "{largest:?}");
+        assert!(named(&slab, &[], 0.5).is_none());
+    }
+
     /// The pin's pair search on the same body (its `meeting_planar_insets`): the rib's sides,
     /// 1 apart under its top, meet at the wall 0.5 only, open or closed. (The pin builds
     /// this shell: the rib's branch is empty once inset, its #22783 exemption; scx builds it
@@ -198,7 +263,7 @@ mod tests {
     fn a_ribs_sides_meet_at_half_its_width_only() {
         let (b, bottom) = ribbed();
         for open in [vec![], vec![bottom]] {
-            let (face, largest) = meeting_insets(&b, &open, 0.5).unwrap();
+            let (face, largest) = narrowest_pair(&b, &open, 0.5).unwrap();
             assert!((largest.mm() - 0.5).abs() < 1e-12, "{largest:?}");
             let side = b.face(face).unwrap();
             let Surface::Plane(pl) = side.surface() else {
@@ -207,7 +272,7 @@ mod tests {
             assert!(pl.frame().z().as_vec().y.abs() > 1.0 - 1e-12);
             assert!((pl.frame().origin().y.abs() - 0.5).abs() < 1e-9);
             for wall in [0.4, 0.6] {
-                assert!(meeting_insets(&b, &open, wall).is_none(), "{wall}");
+                assert!(narrowest_pair(&b, &open, wall).is_none(), "{wall}");
             }
         }
     }

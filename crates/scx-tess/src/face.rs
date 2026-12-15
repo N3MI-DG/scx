@@ -500,6 +500,10 @@ pub(crate) fn plan_run(
     stats.over_chord = round.over_chord;
     stats.over_chord_basis = round.over_chord_basis;
     stats.side_middle_basis = round.side_middle_basis;
+    stats.folds_held = round.folds_held;
+    stats.folds_held.sort_unstable();
+    stats.folds_held.dedup();
+    stats.folds_basis = stats.folds_held.first().and_then(|_| grids.folds());
     stats.searched = round.searched;
     stats.averaged_poles = round.averaged_poles;
     stats.pinched = round.pinched;
@@ -632,6 +636,14 @@ fn plan_all(
                             round.over_chord_basis = o.basis;
                         }
                     }
+                    // The display fold's decision site (PF4501): a face that kept a triangle
+                    // facing away, held by its sag under the site's Sample arm.
+                    if let Work::Curved(rules) = work
+                        && points.folded
+                        && rules.folds
+                    {
+                        round.folds_held.push(face_index(face.id()));
+                    }
                     // The side middle's bound site (PF4310 (b)): a sampled grid's sides read at
                     // their middles alone where the mode takes the site.
                     if let Work::Grid(grid, _) = work
@@ -713,6 +725,7 @@ fn plan_all(
             ids.retain(|f| *f != face_id(face));
             round.unshaped.retain(|u| u.face != face);
             round.over_chord.retain(|o| o.face != face);
+            round.folds_held.retain(|f| *f != face);
             round.averaged_poles.retain(|a| a.face != face);
             match jobs
                 .iter()
@@ -761,7 +774,10 @@ fn work_of<'b>(face: Face<'b>, spec: &TessSpec, grids: &'b Grids) -> Option<Work
         // and less work on most bodies, but the notched block's rounds
         // (`rails_run_along_each_other`) take +40% instructions for 774 triangles, not 1454.
         Some(Work::Curved(
-            rules.with_most(grids.most()).with_cap(grids.refine_cap()),
+            rules
+                .with_most(grids.most())
+                .with_cap(grids.refine_cap())
+                .with_folds(grids.folds().is_some()),
         ))
     } else {
         grids.of(face, spec).map(|g| Work::Grid(g, None))
@@ -789,7 +805,12 @@ fn relax_jobs<'b>(
         if matches!(work, Work::Curved(_))
             && let Some(rules) = Rules::of(face.surface(), &spec.relaxed(level))
         {
-            *work = Work::Curved(rules.with_most(grids.most()).with_cap(grids.refine_cap()));
+            *work = Work::Curved(
+                rules
+                    .with_most(grids.most())
+                    .with_cap(grids.refine_cap())
+                    .with_folds(grids.folds().is_some()),
+            );
         }
     }
     relaxed.sort_unstable();
