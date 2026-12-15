@@ -77,6 +77,7 @@ use scx_surface::{
 
 use crate::boolean::Interference;
 use crate::contact::{ByPlace, On, Span, Touched, near_face};
+use crate::coplanar_circles;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{
     EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
@@ -2000,6 +2001,23 @@ pub(crate) fn runs_along(
     let reach = ops.coincidence(recorded(ed.accuracy()), acc).max(held);
     if let Some(gap) = from.and_then(|f| phased_rows(ops, ed, curve, f, t, reach)) {
         return Ok(along(gap <= reach));
+    }
+    // Two circles in one plane: the pin's closed form first (`CoplanarCircles::arcs_within`
+    // in its `curve_runs_along`, [`coplanar_circles`]), the arc halved until each piece is
+    // decided; where it proves nothing, the kinds' proofs below as before.
+    if let (Curve::Circle(a), Curve::Circle(b)) = (curve, edge)
+        && p.distance(q) > reach
+    {
+        let mut feet = [0.0; 2];
+        for (x, s) in [p, q].into_iter().zip(&mut feet) {
+            *s = foot_within(edge, interval, x, budget, stop)
+                .map_err(|err| curve_failed(err, e, side))?;
+        }
+        if coplanar_circles::arcs_run_along(a, [t0, t1], b, edge, feet, reach, budget, stop)
+            .map_err(|err| curve_failed(err, e, side))?
+        {
+            return Ok(RunProof::Proved);
+        }
     }
     let (e0, e1) = (interval.min(), interval.max());
     let [v, w] = ed.ends();
