@@ -692,6 +692,7 @@ fn roll_on(
         rail: l.rail(),
         to,
         swing,
+        beyond: None,
     };
     // a piece to the run's own end, traced with the plan ([`onto_ends`]): its cap is cut on it
     if let Some(traced) = to_end {
@@ -1107,6 +1108,7 @@ fn onto_ends(
             rail: l.rail(),
             to: Toward::End,
             swing: 0.0,
+            beyond: end_reach(body, run, vertex, &l, scale),
         };
         // the gate above holds: the ball rolls on over the seam, and a piece the march does
         // not build is refused by name, as a join's is
@@ -1172,6 +1174,7 @@ fn read_onto_ends(
             rail: l.rail(),
             to: Toward::End,
             swing: 0.0,
+            beyond: end_reach(body, run, vertex, l, scale),
         };
         if let Some(piece) =
             crate::trace::roll_on_to_end(body, run, at, l.edge(), tol, scale, budget, stop)
@@ -1267,7 +1270,136 @@ fn mid_link(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
     }) {
         return false;
     }
-    ahead_of_cap(body, run, v, l).is_some_and(|ahead| ahead > body.resolution().approx().mm())
+    let tol = body.resolution().approx().mm();
+    ahead_of_cap(body, run, v, l).is_some_and(|ahead| ahead > tol)
+        || inside_end_faces(body, run, v, l, tol)
+}
+
+/// Row `PF4360` (the pin's #31876, `support_plan`): whether the smooth crossing `l` of a
+/// rail of `run` lies short of the end faces at `v` where the end faces cut the round there:
+/// the faces at `v` other than the run's own, each a plane with the crossing on its material
+/// side by more than `tol`. An end face slanted to the edge leaves a rail's crossing behind
+/// the End's plane square to the edge ([`ahead_of_cap`]) while the ball still rolls on over
+/// the seam before the end face cuts it.
+fn inside_end_faces(body: &Brep, run: &Run, v: VertexId, l: &Leave, tol: f64) -> bool {
+    end_planes(body, run, v, l).is_some_and(|planes| {
+        planes.iter().all(|&(origin, out)| {
+            (l.point() - origin).dot(out) < -tol && section_clear(run, l, (origin, out), tol)
+        })
+    })
+}
+
+/// The end faces at `v` of `run`, as [`inside_end_faces`] reads them: the faces there other
+/// than the run's own and the one `l` rolls onto, each a plane (a point on it and its outward
+/// normal); `None` where there are none or one is not a plane.
+fn end_planes(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Vec<(Point3, Vec3)>> {
+    let vertex = body.vertex(v)?;
+    let mut cut = Vec::new();
+    for e in vertex.edges() {
+        for f in crate::on_edge::faces_of(body, e.id()) {
+            if !run.faces().contains(&f) && f != l.onto() && !cut.contains(&f) {
+                cut.push(f);
+            }
+        }
+    }
+    if cut.is_empty() {
+        return None;
+    }
+    let mut planes = Vec::with_capacity(cut.len());
+    for f in cut {
+        let face = body.face(f)?;
+        let Surface::Plane(plane) = face.surface() else {
+            return None;
+        };
+        let n = *plane.normal(Point2::new(0.0, 0.0));
+        let out = if face.shell(FaceSide::Front).region().is_solid() {
+            -n
+        } else {
+            n
+        };
+        planes.push((plane.frame().origin(), out));
+    }
+    Some(planes)
+}
+
+/// Row `PF4360` (the pin's #31876, `support_plan`'s walk past a transfer): where the piece
+/// past the smooth crossing `l` of `run` toward its end `v` stands on two planes (the face
+/// the run keeps and the face `l` rolls onto) and every end face there is a plane
+/// ([`end_planes`]), the piece's centre line (the planes' offsets' intersection, forward
+/// toward `v`) and how far along it from the run's ball at the crossing the ball stands past
+/// every end plane by its size and the tolerance: the pin's last piece runs on to the section
+/// a radius past the bound. `None` elsewhere, or where the line never passes an end plane.
+fn end_reach(body: &Brep, run: &Run, v: VertexId, l: &Leave, scale: f64) -> Option<(f64, Vec3)> {
+    let tol = body.resolution().approx().mm();
+    let planes = end_planes(body, run, v, l)?;
+    let kept = *run.faces().get(1 - l.rail().min(1))?;
+    let normal = |f: FaceId| match body.face(f)?.surface() {
+        Surface::Plane(p) => Some(*p.normal(Point2::new(0.0, 0.0))),
+        _ => None,
+    };
+    let line = normal(kept)?.cross(normal(l.onto())?);
+    let blend = run.blend();
+    let [a, b] = l.t();
+    let t0 = 0.5 * (a + b);
+    let [r0, r1] = blend.supports();
+    let station = blend
+        .station_from(t0, [r0.rail().point(t0), r1.rail().point(t0)])
+        .ok()?;
+    let ahead =
+        blend.spine().jet::<1>(t0, Approach::Above).d[0] * if l.end() == 1 { 1.0 } else { -1.0 };
+    let d = *line.normalized()?;
+    let d = if d.dot(ahead) < 0.0 { -d } else { d };
+    let c0 = station.centre();
+    let mut length: f64 = 0.0;
+    for (o, out) in planes {
+        let rate = d.dot(out);
+        if rate <= 0.0 {
+            return None;
+        }
+        length = length.max((scale + tol - (c0 - o).dot(out)) / rate);
+    }
+    (length > 0.0).then_some((length, d))
+}
+
+/// Row `PF4360` (the pin's `seam_cut`, its G6 and run-out gates): whether the ball section of
+/// `run` at the crossing `l` lies wholly behind the end plane through `origin` with outward
+/// normal `out`, by more than `tol`: the largest reach of the section's arc between its feet
+/// past the plane, the circle's extremum along the plane's normal where it lies on the arc,
+/// else a foot's. An end face that cuts that section, or passes within the tolerance of it,
+/// ends the round before its ball rolls on over the seam, and nothing is rolled on.
+fn section_clear(run: &Run, l: &Leave, (origin, out): (Point3, Vec3), tol: f64) -> bool {
+    let blend = run.blend();
+    let [a, b] = l.t();
+    let t = 0.5 * (a + b);
+    let [r0, r1] = blend.supports();
+    let Ok(station) = blend.station_from(t, [r0.rail().point(t), r1.rail().point(t)]) else {
+        return false;
+    };
+    let tangent = blend.spine().jet::<1>(t, Approach::Above).d[0];
+    let Some(n) = tangent.normalized() else {
+        return false;
+    };
+    let c = station.centre();
+    let [f0, f1] = station.feet();
+    let Some(u0) = (f0 - c).normalized() else {
+        return false;
+    };
+    let Some(u1) = (f1 - c).normalized() else {
+        return false;
+    };
+    let radius = 0.5 * ((f0 - c).length() + (f1 - c).length());
+    let across = out - *n * out.dot(*n);
+    let mut reach = (f0 - origin).dot(out).max((f1 - origin).dot(out));
+    if let Some(d) = across.normalized() {
+        // the extremum is on the minor arc between the feet where it turns the same way from
+        // each foot as the feet turn from each other
+        let turn = |p: Vec3, q: Vec3| p.cross(q).dot(*n);
+        let whole = turn(*u0, *u1);
+        if turn(*u0, *d) * whole >= 0.0 && turn(*d, *u1) * whole >= 0.0 {
+            reach = reach.max((c - origin).dot(out) + radius * across.length());
+        }
+    }
+    reach < -tol
 }
 
 /// Whether the face the crossing `l` rolls onto holds a ball of radius `scale` there: it
@@ -1671,6 +1803,7 @@ fn back_on(
             rail: l.rail(),
             to: Toward::Join,
             swing: 0.0,
+            beyond: None,
         };
         if roll_on_next(body, t.runs(), k, at).is_some() {
             return Ok(Backed::Not);
@@ -1766,6 +1899,7 @@ fn onto_links(
                 rail: l.rail(),
                 to: Toward::Join,
                 swing: 0.0,
+                beyond: None,
             };
             roll_on_next(body, t.runs(), k, at).is_some()
         })
@@ -1836,6 +1970,7 @@ fn joins_read(
                     rail: l.rail(),
                     to: Toward::Join,
                     swing: 0.0,
+                    beyond: None,
                 };
                 roll_on_next(body, t.runs(), k, at).is_some()
             })

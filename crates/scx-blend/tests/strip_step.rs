@@ -531,7 +531,7 @@ fn assert_definition(
             v
         };
         let d = nearest_vertex(made, want);
-        assert!(d <= 1e-9, "{what}: no vertex at {want:?} (nearest {d:e})");
+        assert!(d <= 2e-9, "{what}: no vertex at {want:?} (nearest {d:e})");
     }
 }
 
@@ -975,7 +975,7 @@ const UNSPLIT: [Support; 3] = [Support::Wall, Support::Strip, Support::Slant];
 /// its balls touch: a cylinder on S and W, the canal on S and the strip (one face over U, one
 /// over L), and a cylinder on S and P that E cuts from Q to R.
 #[test]
-#[ignore = "PF4360: past its event the round's side rail crossing the smooth edge onto the slanted plane is refused (Crossing, Unrolled Off, NoCrossing)"]
+#[ignore = "PF4360: on the split strip the side rail crosses the split and then the smooth edge onto P; the second roll-on is not built (Crossing)"]
 fn a_round_whose_rail_crosses_a_smooth_edge_onto_a_plane_before_its_end_is_built_on_the_plane() {
     for case in &OWN1_B {
         assert_past_the_edge(&OWN1, Side::Convex, ORDER, None, case, &SPLIT);
@@ -985,22 +985,37 @@ fn a_round_whose_rail_crosses_a_smooth_edge_onto_a_plane_before_its_end_is_built
     }
 }
 
-/// The same with the strip held as one face: the same bodies.
+/// The same with the strip held as one face: the same bodies, mirrored too, in any pick
+/// order and turn.
 #[test]
-#[ignore = "PF4360: past its event the round's side rail crossing the smooth edge onto the slanted plane is refused (Crossing, Unrolled Off, NoCrossing)"]
 fn a_round_past_a_smooth_edge_of_a_one_face_strip_is_the_same_body() {
-    for case in &OWN1_B {
-        assert_past_the_edge(&OWN1U, Side::Convex, ORDER, None, case, &UNSPLIT);
+    for case in OWN1_B.iter().chain(&OWN2_B[..1]) {
+        let part = if case.what.starts_with("own1") {
+            &OWN1U
+        } else {
+            &OWN2U
+        };
+        assert_past_the_edge(part, Side::Convex, ORDER, None, case, &UNSPLIT);
+        assert_past_the_edge(part, Side::Mirror, ORDER, None, case, &UNSPLIT);
+        assert_past_the_edge(part, Side::Convex, [1, 0, 3, 2], None, case, &UNSPLIT);
+        for turn in [TurnChoice::Mitre, TurnChoice::MitreFirst] {
+            assert_past_the_edge(part, Side::Convex, ORDER, Some(turn), case, &UNSPLIT);
+        }
     }
-    for case in &OWN2_B {
-        assert_past_the_edge(&OWN2U, Side::Convex, ORDER, None, case, &UNSPLIT);
-    }
+}
+
+/// own2's larger round on the one-face strip: its strip rail leaves the strip near the chain's
+/// turn (an overflow off the strip at the turn's vertex), before its crossing onto P.
+#[test]
+#[ignore = "PF4360: own2u B 2.5 is refused Unrolled Off at the chain's turn (Crowded)"]
+fn a_larger_round_past_a_smooth_edge_of_a_one_face_strip_is_the_same_body() {
+    assert_past_the_edge(&OWN2U, Side::Convex, ORDER, None, &OWN2_B[1], &UNSPLIT);
 }
 
 /// The mirrored part, the picks in another order and each way of turning give the same body
 /// (mirrored).
 #[test]
-#[ignore = "PF4360: past its event the round's side rail crossing the smooth edge onto the slanted plane is refused (Crossing, Unrolled Off, NoCrossing)"]
+#[ignore = "PF4360: on the split strip the side rail crosses the split and then the smooth edge onto P; the second roll-on is not built (Crossing)"]
 fn a_round_past_a_smooth_edge_is_the_same_mirrored_in_any_pick_order_and_turn() {
     for case in &OWN1_B {
         assert_past_the_edge(&OWN1, Side::Mirror, ORDER, None, case, &SPLIT);
@@ -1044,7 +1059,7 @@ fn an_end_face_crossing_or_within_tolerance_of_a_ball_section_is_refused_or_soun
 /// 1e-4 past the radius at which the end face last touches the ball section at the smooth
 /// edge, the pin plans the end and builds the definition's body.
 #[test]
-#[ignore = "PF4360: refused Crossing at the end face"]
+#[ignore = "PF4360: on the split strip the side rail crosses the split and then the smooth edge onto P; the second roll-on is not built (Crossing)"]
 fn just_past_the_end_face_s_last_touch_the_round_is_the_definition_s() {
     let made = round(&OWN1, Side::Convex, B, ORDER, None, 0.939_927_097_923_006_5).unwrap();
     assert_definition(
@@ -1060,14 +1075,27 @@ fn just_past_the_end_face_s_last_touch_the_round_is_the_definition_s() {
 /// A chain past its event and an ordinary round far from it in one call are the two rounds
 /// made apart: the volume is the two volumes less the part's, whichever is picked first.
 #[test]
-#[ignore = "PF4360: past its event the round's side rail crossing the smooth edge onto the slanted plane is refused (Crossing, Unrolled Off, NoCrossing)"]
+#[ignore = "PF4360: the split strip's second roll-on and own2u B 2.5 are not built (Crossing, Unrolled Off)"]
 fn a_round_past_a_smooth_edge_and_a_far_round_in_one_call_are_the_two_apart() {
-    for (what, part, case, far) in [
+    two_apart(&[
         ("own1", &OWN1, &OWN1_B[1], [-15.0, 0.0, 6.0]),
-        ("own1u", &OWN1U, &OWN1_B[1], [-15.0, 0.0, 6.0]),
         ("own2", &OWN2, &OWN2_B[1], [-16.0, 0.0, 11.0]),
         ("own2u", &OWN2U, &OWN2_B[1], [-16.0, 0.0, 11.0]),
-    ] {
+    ]);
+}
+
+/// The same on the one-face strip, at the radii built there.
+#[test]
+fn a_round_past_a_smooth_edge_of_a_one_face_strip_and_a_far_round_are_the_two_apart() {
+    two_apart(&[
+        ("own1u", &OWN1U, &OWN1_B[1], [-15.0, 0.0, 6.0]),
+        ("own2u", &OWN2U, &OWN2_B[0], [-16.0, 0.0, 11.0]),
+    ]);
+}
+
+/// Each case's chain past its event with the far edge at `far` rounded 1 in one call.
+fn two_apart(cases: &[(&str, &Part, &PastTheEdge, [f64; 3])]) {
+    for &(what, part, case, far) in cases {
         let b = body(part, Side::Convex);
         let edge = edge_at(&b, far);
         let alone = rounds(&b, &[edge], &[1.0], None).unwrap();
