@@ -264,10 +264,32 @@ fn everywhere(
     }
 }
 
+/// The faces an inward [`Join::Extend`] offset drops ([`dropped`]), and those of them deleted
+/// in a step of their own before the rest.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Dropped {
+    /// Every face dropped.
+    pub(crate) faces: BTreeSet<FaceId>,
+    /// The faces deleted first: the eliminated strips and sectors where a sector goes with its
+    /// cylinder (`crate::strip`, "Sectors of a band"), empty otherwise. Without its chamfer
+    /// the cylinder is an ordinary corner round meeting the bottom in a sharp edge, which the
+    /// second step deletes as any round; all at once, the gap spans the corner's sides, top and
+    /// bottom together and is not closed (row `PF4092`). Decided from the faces up front, not
+    /// after a refusal.
+    pub(crate) first: BTreeSet<FaceId>,
+}
+
+impl Dropped {
+    /// Whether nothing is dropped.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.faces.is_empty()
+    }
+}
+
 /// The faces an inward [`Join::Extend`] offset of every face of `asks` drops: those whose
-/// offsets collapse whole ([`collapsing`]) and the plane strips whose inset closes between
-/// their rails (the pin's `eliminated_strip`, PF1869: `crate::strip`). The one decision for
-/// the shell's cavity and the solid offset alike.
+/// offsets collapse whole ([`collapsing`]) and the plane strips and band sectors whose inset
+/// closes between their rails (the pin's `eliminated_strip`, PF1869, PF4092: `crate::strip`).
+/// The one decision for the shell's cavity and the solid offset alike.
 ///
 /// # Errors
 ///
@@ -276,10 +298,17 @@ pub(crate) fn dropped(
     body: &Brep,
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
-) -> Result<BTreeSet<FaceId>, OffsetError> {
-    let mut dropped = collapsing(body, asks, cx)?;
-    dropped.extend(crate::strip::eliminated(body, asks));
-    Ok(dropped)
+) -> Result<Dropped, OffsetError> {
+    let mut faces = collapsing(body, asks, cx)?;
+    let (strips, with_cylinder) = crate::strip::eliminated(body, asks);
+    // A sector goes with its cylinder only where that cylinder is dropped too.
+    let first = if with_cylinder.iter().any(|f| faces.contains(f)) {
+        strips.clone()
+    } else {
+        BTreeSet::new()
+    };
+    faces.extend(strips);
+    Ok(Dropped { faces, first })
 }
 
 /// The inward [`Join::Extend`] offset of `body` by `distance`, every face asked but `opened`,
@@ -293,7 +322,7 @@ pub(crate) fn dropped(
 /// [`OffsetError::Local`] where the gap does not close; the offset's.
 pub(crate) fn offset_dropped(
     body: &Brep,
-    dropped: &BTreeSet<FaceId>,
+    dropped: &Dropped,
     distance: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
@@ -308,7 +337,7 @@ pub(crate) fn offset_dropped(
 fn source_offset(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
-    dropped: &BTreeSet<FaceId>,
+    dropped: &Dropped,
     distance: Length,
     cx: &mut Cx<'_>,
 ) -> Result<(scx_brep::Changes, Done<Offset>), OffsetError> {
@@ -316,14 +345,22 @@ fn source_offset(
     offset_source(source, opened, distance, cx)
 }
 
-/// `delete(body, dropped)`, the cavity's source.
+/// `delete(body, dropped)`, the cavity's source: [`Dropped::first`] deleted first where it is
+/// not empty, then the rest from that body.
 fn delete(
     body: &Brep,
-    dropped: &BTreeSet<FaceId>,
+    dropped: &Dropped,
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
-    let faces: Vec<FaceId> = dropped.iter().copied().collect();
-    scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local)
+    if dropped.first.is_empty() {
+        let faces: Vec<FaceId> = dropped.faces.iter().copied().collect();
+        return scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local);
+    }
+    let first: Vec<FaceId> = dropped.first.iter().copied().collect();
+    let step = scx_local::delete_faces(body, &first, cx).map_err(OffsetError::Local)?;
+    let rest: Vec<FaceId> = dropped.faces.difference(&dropped.first).copied().collect();
+    let next = scx_local::delete_faces(&step.body, &rest, cx).map_err(OffsetError::Local)?;
+    Ok(step.then(next))
 }
 
 /// [`source_offset`] past the deletion.
@@ -360,7 +397,7 @@ pub(crate) fn hollow_dropped(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     region: RegionId,
-    dropped: &BTreeSet<FaceId>,
+    dropped: &Dropped,
     thickness: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {

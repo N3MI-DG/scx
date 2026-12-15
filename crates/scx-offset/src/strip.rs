@@ -58,15 +58,29 @@ fn gamma_64() -> f64 {
 }
 
 /// The faces of `asks` that are plane strips or sectors of a band eliminated by their inward
-/// offset (module docs).
-pub(crate) fn eliminated(body: &Brep, asks: &[(FaceId, Length)]) -> BTreeSet<FaceId> {
+/// offset (module docs), and the cylinders beside the sectors that go with them
+/// ([`Eliminated::WithItsCylinder`]).
+pub(crate) fn eliminated(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+) -> (BTreeSet<FaceId>, BTreeSet<FaceId>) {
     let tol = body.resolution().xsect().mm();
     let asked: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
-    asks.iter()
-        .filter(|&&(_, along)| along.mm() < 0.0)
-        .filter(|&&(f, along)| rails(body, f, -along.mm(), tol, &asked).is_some())
-        .map(|&(f, _)| f)
-        .collect()
+    let mut faces = BTreeSet::new();
+    let mut cylinders = BTreeSet::new();
+    for &(f, along) in asks.iter().filter(|&&(_, along)| along.mm() < 0.0) {
+        match rails(body, f, -along.mm(), tol, &asked) {
+            Some(Eliminated::Mated) => {
+                faces.insert(f);
+            }
+            Some(Eliminated::WithItsCylinder(c)) => {
+                faces.insert(f);
+                cylinders.insert(c);
+            }
+            None => {}
+        }
+    }
+    (faces, cylinders)
 }
 
 /// The face beyond edge `e` of face `p`: its one other fin's face.
@@ -85,9 +99,9 @@ fn neighbour(body: &Brep, p: FaceId, e: EdgeId) -> Option<FaceId> {
 enum Eliminated {
     /// The neighbours' offsets meet across it.
     Mated,
-    /// A sector beside a cylinder as thin as the wall, which has no inset either: the corner
-    /// is the cylinder's other neighbours' (module docs, "Sectors of a band").
-    WithItsCylinder,
+    /// A sector beside a cylinder (this face) as thin as the wall, which has no inset either:
+    /// the corner is the cylinder's other neighbours' (module docs, "Sectors of a band").
+    WithItsCylinder(FaceId),
 }
 
 /// Whether face `p`, a plane strip or a sector of a band of revolution, is empty between two
@@ -134,8 +148,8 @@ fn rails(
                 return Some(Eliminated::Mated);
             }
             // past the axis only a cylinder is gone; a cone goes on above its new apex
-            if [f1, f2].iter().any(|&f| is_cylinder(body, f)) {
-                return Some(Eliminated::WithItsCylinder);
+            if let Some(&c) = [f1, f2].iter().find(|&&f| is_cylinder(body, f)) {
+                return Some(Eliminated::WithItsCylinder(c));
             }
             continue;
         };
