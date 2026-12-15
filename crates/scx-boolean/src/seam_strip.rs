@@ -177,8 +177,10 @@ pub(crate) fn seam_strips(
                     let line = Line::Section([r0, r1]);
                     if let Some(found) = touch_strip(ops, points, &ff.lying, line, li, [own, other])
                     {
+                        // the other side's seam may lie beside the line too (two parallel
+                        // cylinders, a seam inside the lens either side of the ruling: PF3978)
                         inside.extend(found);
-                        break 'side;
+                        continue 'side;
                     }
                     continue;
                 }
@@ -327,7 +329,8 @@ enum Line {
 /// touch's `line`, where the strip of `own` between the two lies within coincidence of
 /// `other` (with any lying piece between the seam piece's two points: the other side's seam
 /// standing with it, the two seams' ends merged), and the lying stretches (a rim of either side on the other's face) from each of
-/// the line's ends to the seam end it pairs with. `None` where it is not proved.
+/// the line's ends to the seam end it pairs with (one rim's run through the other seam's end
+/// where that seam stands between, [`stretch`]). `None` where it is not proved.
 ///
 /// A touch's line stands for the whole place the two surfaces lie within coincidence of each
 /// other about it (the depth ruling of 12-12: an overlap under the coincidence is a line
@@ -414,17 +417,9 @@ fn touch_strip(
     if gap > ops.coincidence(fo.accuracy(), fx.accuracy()) {
         return None;
     }
-    // Each pair's stretch: a lying piece between the two (a rim of either side, on the other's
-    // face).
+    // Each pair's stretch: a rim of either side lying on the other's face between the two.
     let same = |x: [usize; 2], y: [usize; 2]| x == y || x == [y[1], y[0]];
-    let stretches = pairs.map(|(a, _, b, _)| {
-        lying
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| same(s.ends, [a, b]))
-            .map(|(i, _)| i)
-            .collect::<Vec<_>>()
-    });
+    let stretches = pairs.map(|(a, _, b, _)| stretch(lying, a, b));
     let [one, two] = &stretches;
     if one.is_empty() != two.is_empty() {
         return None;
@@ -439,6 +434,62 @@ fn touch_strip(
         .collect();
     out.extend(stretches.into_iter().flatten());
     Some(out)
+}
+
+/// The lying pieces of a rim stretch from the point `a` to the point `b` ([`touch_strip`]):
+/// every piece between the two, or else the one run of a single edge's pieces from `a` to
+/// `b`, split where the other side's seam stands between them (both seams inside the lens on
+/// one side of the ruling, PF3978): the stretch from the line's end to the farther seam runs
+/// through the nearer seam's end. Empty where there is neither.
+///
+/// perf: a pass over `lying` for the pieces between the two; only where there are none, a
+/// pass for each piece ending at `a` and one for each step of its run.
+fn stretch(lying: &[Lying], a: usize, b: usize) -> Vec<usize> {
+    let same = |x: [usize; 2], y: [usize; 2]| x == y || x == [y[1], y[0]];
+    let direct: Vec<usize> = lying
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| same(s.ends, [a, b]))
+        .map(|(i, _)| i)
+        .collect();
+    if !direct.is_empty() {
+        return direct;
+    }
+    let far = |s: &Lying, from: usize| {
+        if s.ends[0] == from {
+            s.ends[1]
+        } else {
+            s.ends[0]
+        }
+    };
+    for (first, s) in lying.iter().enumerate() {
+        if !s.ends.contains(&a) || s.ends[0] == s.ends[1] {
+            continue;
+        }
+        let mut run = vec![first];
+        let mut at = far(s, a);
+        // each step moves to the one other piece of the same edge on the same face ending
+        // where the run stands; at most every piece once
+        while at != b && run.len() < lying.len() {
+            let mut next = lying.iter().enumerate().filter(|&(i, l)| {
+                !run.contains(&i)
+                    && l.side == s.side
+                    && l.edge == s.edge
+                    && l.face == s.face
+                    && l.ends.contains(&at)
+                    && l.ends[0] != l.ends[1]
+            });
+            let (Some((i, l)), None) = (next.next(), next.next()) else {
+                break;
+            };
+            run.push(i);
+            at = far(l, at);
+        }
+        if at == b {
+            return run;
+        }
+    }
+    Vec::new()
 }
 
 /// The held touches whose line is one cylinder's seam lying on the other's wall (two

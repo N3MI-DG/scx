@@ -52,17 +52,17 @@ fn rod(s: f64, h: f64, doc: Document) -> Brep {
         .body
 }
 
-/// The rod's volume over z = 0. Along the axis `a` the disc's segment over the top is
+/// The volume over z = 0 of the rod `l` long. Along the axis `a` the disc's segment over the top is
 /// `H(a) = R + z0 k + a s` high (`k` the axis's length per unit of x, `z0` the start's height),
-/// so the volume is `(F(R) - F(R - H(L))) / s` with `F` the antiderivative of the segment's
+/// so the volume is `(F(R) - F(R - H(l))) / s` with `F` the antiderivative of the segment's
 /// area in its chord's distance `c` from the centre: `F(c) = R^2 (c acos(c/R) - sqrt(R^2 -
 /// c^2)) + (R^2 - c^2)^1.5 / 3`, `F(R) = 0`. Written in the half angle `theta` of the top
 /// segment's arc so that nothing cancels: `F(R - H) = R^2 (R (theta - sin theta) - H theta) +
 /// R^3 sin^3 theta / 3`.
-fn over_top(s: f64, h: f64) -> f64 {
-    let z0 = -R + h - s * L;
+fn over_top(l: f64, s: f64, h: f64) -> f64 {
+    let z0 = -R + h - s * l;
     let k = s.hypot(1.0);
-    let top = R + z0 * k + L * s;
+    let top = R + z0 * k + l * s;
     assert!(
         top > 0.0 && R + z0 * k < 0.0,
         "the rod rises through the top"
@@ -111,7 +111,7 @@ fn a_rods_sliver_over_a_top_measures_its_closed_form() {
         let h = 2e-5;
         let doc = Document::default();
         let r = rod(s, h, doc);
-        let over = over_top(s, h);
+        let over = over_top(L, s, h);
         // The block under the top, 2,000, and the rod's sliver over it.
         let union = measured(&slab(-10.0, 10.0, doc), &r, BooleanOp::Union, doc);
         let want = 2000.0 + over;
@@ -147,10 +147,57 @@ fn the_rod_familys_union_with_a_sliver_far_cap_measures_its_closed_form() {
     let f = frame([5.0, 10.0, 10.0 - R + d0], [1.0, 0.0, t], [-t, 0.0, 1.0]);
     let r = cylinder(&f, mm(R), mm(L), &doc).unwrap().body;
     let union = measured(&blk, &r, BooleanOp::Union, doc);
-    let want = 4000.0 + over_top(t, d0 + t * L);
+    let want = 4000.0 + over_top(L, t, d0 + t * L);
     assert!(
         (union.value - want).abs() <= union.error.min(1e-11 * want),
         "block ∪ rod {union:?}, want {want}"
     );
     assert_eq!(union.owed, None, "no retry");
+}
+
+/// PF3999: the rod family's sliver far caps in every order the review read as NaN (a
+/// `Defect(StepControl)` read as no volume, fixed by PF3959's conic rounding): block ∪ rod,
+/// rod ∪ block and rod − block, 10 and 100 long, the far cap 4e-6 to 2.01e-5 over the top. Each
+/// volume is finite, its error finite, and the closed form within it; no retry owed.
+#[test]
+fn the_rod_familys_sliver_far_caps_measure_finite_in_every_order() {
+    let mm = Length::from_mm;
+    for (l, d0, rise) in [
+        (10.0, -1.1e-5, 3e-5),
+        (10.0, -5e-6, 3e-5),
+        (100.0, -9.9e-6, 3e-5),
+        (100.0, -1e-6, 1.5e-5),
+        (100.0, 0.0, 1.5e-5),
+    ] {
+        let t = rise / l;
+        let doc = Document::default();
+        let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let blk = block(&f, [mm(l + 10.0), mm(20.0), mm(10.0)], &doc)
+            .unwrap()
+            .body;
+        let f = frame([5.0, 10.0, 10.0 - R + d0], [1.0, 0.0, t], [-t, 0.0, 1.0]);
+        let r = cylinder(&f, mm(R), mm(l), &doc).unwrap().body;
+        let over = over_top(l, t, d0 + rise);
+        let whole = (l + 10.0) * 200.0;
+        for (a, b, op, want, way) in [
+            (&blk, &r, BooleanOp::Union, whole + over, "block ∪ rod"),
+            (&r, &blk, BooleanOp::Union, whole + over, "rod ∪ block"),
+            (&r, &blk, BooleanOp::Subtract, over, "rod − block"),
+        ] {
+            let got = measured(a, b, op, doc);
+            let tag = format!("l {l} d0 {d0} rise {rise} {way}");
+            assert!(
+                got.value.is_finite() && got.error.is_finite(),
+                "{tag}: {got:?}"
+            );
+            // The stated error is honest but loose at the far cap's slope (the trim's
+            // rounding, PF3959: up to 1e-4 at L100); the value itself is within the asked
+            // accuracy of the block.
+            assert!(
+                (got.value - want).abs() <= got.error.min(1e-11 * whole),
+                "{tag}: {got:?}, want {want}"
+            );
+            assert_eq!(got.owed, None, "{tag}: no retry");
+        }
+    }
 }

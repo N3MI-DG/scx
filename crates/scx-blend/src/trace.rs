@@ -5560,7 +5560,7 @@ fn foot_on_boundary(
 /// The edge of `face` nearest `foot`, where it lies within `tol` of `foot`, each edge by its
 /// distance to the edge itself ([`crate::geom::nearest_run`]); an edge whose inversion is
 /// refused is passed over.
-fn edge_within(
+pub(crate) fn edge_within(
     body: &Brep,
     face: FaceId,
     foot: Point3,
