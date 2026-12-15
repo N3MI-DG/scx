@@ -785,8 +785,13 @@ fn a_rail_a_hair_off_a_planar_section_is_held_through_it_and_reported() {
 /// open sections on its planar `loft_rails` with no cap, scx through `loft_rails_space`): one
 /// rail through the middle of two lines 20 long on the planes `z = 0` and `10`, bowing to
 /// `y = -5` between them. Each station moves with the rail, so the sheet is the line times the
-/// parabola, whose length is `10 (sqrt 5 / 2 + asinh 2 / 4)`: area 295.7885715089195. A rail
-/// crossing the middle between the sections still has nothing to turn about there.
+/// parabola, whose length is `10 (sqrt 5 / 2 + asinh 2 / 4)`: area 295.7885715089195.
+///
+/// The pin's test also has a rail crossing the middle between the sections refused (its first
+/// station, at each span's middle, has nothing to turn about there). scx places stations only
+/// where its certificate asks, and the sections' plain loft already holds that rail (it lies in
+/// the sheet's plane), so it builds the 20 x 10 rectangle, clean under the Full check: scx
+/// keeps that build rather than turn it into a refusal.
 #[test]
 fn a_rail_through_the_sections_middles_moves_them_along_it() {
     let sections = [0.0, 10.0].map(|z| CurveSection {
@@ -800,9 +805,18 @@ fn a_rail_through_the_sections_middles_moves_them_along_it() {
     let want = 295.788_571_508_919_5;
     assert!((area - want).abs() <= 1e-5 * want, "{area} against {want}");
     let crossing = bezier(vec![[-5.0, 0.0, 0.0], [5.0, 0.0, 10.0]]);
-    let refused = lofted(&sections, &[crossing], RailFit::Scale, 1e-6).unwrap_err();
+    let made = lofted(&sections, &[crossing], RailFit::Scale, 1e-6).unwrap();
+    let area = area_of(&made);
+    assert!((area - 200.0).abs() <= 1e-9 * 200.0, "{area}");
+    let found = scx_check::check(
+        &made.body,
+        &mut PlainCx::new().cx(&fine()),
+        scx_check::Scope::Full,
+    )
+    .unwrap();
     assert!(
-        matches!(refused, LoftError::Refused(LoftRefusal::Shrinks { .. })),
-        "{refused:?}"
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:?}"
     );
+    assert_eq!(found.class, scx_check::Class::Sheet);
 }

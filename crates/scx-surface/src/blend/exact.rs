@@ -550,16 +550,31 @@ impl Analysis {
         meet(a, b, self.tol).first().copied()
     }
 
+    /// The corner the edge makes in the class's coordinates: the wedge's apex where both
+    /// sections are lines, else the sections' meeting nearest `near` (the chord's middle,
+    /// beside the edge whose feet it joins; a sphere's meridian meets a bore's line twice, at
+    /// the bore's two rims).
+    fn corner(&self, near: Point2) -> Option<Point2> {
+        if let Some(apex) = self.wedge() {
+            return Some(apex);
+        }
+        let [a, b] = self.traces;
+        meet(a, b, self.tol)
+            .into_iter()
+            .min_by(|p, q| p.distance(near).total_cmp(&q.distance(near)))
+    }
+
     /// The chord's line: a point on it and its normal, oriented as the round's (module docs),
     /// `None` where the feet coincide or the centre lies on the chord.
     pub(super) fn chord(&self) -> Option<(Point2, Vec2)> {
         let [f0, f1] = self.feet()?;
         let along = (f1 - f0).normalized()?;
         let mut n = perp(*along);
-        // the corner of a wedge of lines lies on the chord's other side from a centre that
-        // stands off both supports; past a support the centre is no witness, the corner is
+        // the corner (a wedge's apex, or the edge where a circle meets the other section) lies
+        // on the chord's other side from a centre that stands off both supports; past a
+        // support the centre is no witness, the corner is (the pin's #33253 bored ball)
         let off = if self.signed {
-            -n.dot(f0 - self.wedge()?)
+            -n.dot(f0 - self.corner(f0.midpoint(f1))?)
         } else {
             n.dot(f0 - self.centre)
         };
