@@ -122328,6 +122328,39 @@ dropping it removes no geometry. No warning or Removed record is emitted, and th
 - sampled: none. The hole classification is proved.
 - solidcore bugs: `weld-dimple-rim-not-a-hole`. It is fixed in scx, not carried.
 - pin-shape: none.
+
+
+## PF4052 as built (12-15, area-tight-bend-1): a rib's tight end bend is its own edge
+
+A round of radius `r` run on past `J1` against a wall kinked into the part by `eps < 0` (`kinked_wall_past_arc`) leaves a marched rib, the crossing of the round's run-on with the kinked wall, that turns beside `J1` with radius about `r |eps|`. The curve check's test 14 reads its radius against a tolerance scaled by the whole rib's box (a ten-thousandth of its diagonal over its parameter length, about `4.7e-4` at `r = 1`), so the faithful rib was refused (`CurveShape Radius`, with `TrimShape Sharp` on both its faces) at `r = 1` for `eps` from `-1e-5` to `-1e-4` in the world frame, and at more kinks in the far frame. The pin builds all of them valid, at the same volumes, because its intersector's fit does not follow the bend that closely.
+
+- Ruling (12-14, coordinator): split the curve at the bend, so that each piece's tolerance scales with its own box. Neither a refusal nor an acceptance with a warning.
+- Route: `Insert` marks every sampled NURBS rib (and both pieces of a cornered one) as bendable. A rib whose record is a crossing whose knee the check passes over as the definition's own (`scx_check::reads_knees`, row PF2147: a certified `CurveToIntersection`, a decided crossing or a traced span) is left whole for the check, as on main (`round_end_near_tangent`). Once the faces are written, `scx_curve::bend_pieces` reads the radius at each end against the test's tolerance. A rib with no tight end is left as it is (two readings). For a tight end, `sharp_end_cut` (the pin's `split_sharp_ends`, #22184) finds the cut short of the turn. The rest keeps the rib's parameter. The turn becomes its own piece on the pin's heal parametrisation (`length_shift`: `[0, max(length, 1)]`), and the check's `ShapeCheck` must pass it. `Draft::split_edge_into` then writes the pieces, each with its curve and its pcurves restricted and moved alike, and each keeps the rib's record. A piece whose chord is not past the check's least edge length (the edge's accuracy, at least the zone) is not cut off, and the rib stays whole as on main.
+- Not done: the ruling's run-on cap at the zone for every slope. `plan::Reach::tol` still uses half the accuracy where the corner `r sin(eps)` is tighter than `1e-4`. Taking the zone there (tried) leaves `TrimShape Sharp` on the rib's pcurves at `r = 0.05` (`eps = 7.15e-4`, `1.02e-3`), which `bend_pieces` does not read, because it splits by the 3D curve only. Row `PF4326` (P).
+- Cases (Full check, both frames, `r` in {1, 0.3}, `eps` in {-1e-6, -1e-5, -3e-5, -1e-4, -4e-4, -1e-3, -3e-3, -1e-2}):
+  - `r = 1` is clean in both frames, at the pin's volumes, for example `4.2793329191` at `-1e-5` and `4.2791355505` at `-1e-4`.
+  - At `r = 0.3`, the far frame is clean from `-1e-5` to `-1e-3`, and the world frame at `-1e-4` and `-3e-3`.
+  - The other world `r = 0.3` kinks keep the intersector's fallback cubic's knots (`PF4051`).
+- Tests:
+  - `kinked_wall_past_arc::a_wall_kinked_in_runs_on` gains world `(-1e-5, -3e-5, 1)`, `(-1e-4, both)` and far `(-1e-5 .. -4e-4, both)`.
+  - New unit tests: scx-curve `sharp_ends::tests::{a_tight_end_is_its_own_piece, no_tight_end_no_pieces}` and scx-brep `heal::an_edge_split_into_pieces_on_their_own_parameters`.
+  - No test removed.
+- Costs: instructions:u for the op alone, one pinned core, the op run minus the set-up-only run. scx figures are from the scx-blend test binary (opt-level 2, debug assertions on). Pin figures are from the pin's release probe.
+
+| case (`r = 1`) | main | fix | pin |
+|---|---|---|---|
+| `eps = -1e-5` | 3772.0M (not clean) | 3856.0M (+2.2%) | 4357.0M |
+| `eps = -1e-4` | 2586.3M (not clean) | 2667.5M (+3.1%) | 4351.4M |
+| `eps = -1e-2` (no tight end) | 2492.9M | 2493.1M (+0.005%) | |
+| `eps = +1e-4` (no tight end) | 2589.7M | 2589.3M | |
+
+- Summary lines:
+  - retries: none.
+  - sampled: none new. The rib's own record carries over to each piece; the end piece is certified by the check's `ShapeCheck`.
+  - slow-downs: two radius readings per marched rib (`// perf:` in insert.rs), plus the cut's search on a rib with a tight end.
+  - pin-shape: none.
+  - solidcore bugs: none.
+  - Possible dedupe: scx-repair `cusps::{split, reparametrize}` could call `Draft::split_edge_into`.
 ## PF4275, PF4273 (part) and PF4274 as built (12-15, area-sweep-bend-1-pf4276)
 
 **Cases.** Bends whose walls turn tightly near the path's axis, the pin's `swept_run` (`smlib_sweeps.rs:1615`), the 6 x 6 square reaching `e` past a bend's axis (`e < 0`: short of it):
