@@ -124783,3 +124783,36 @@ one host; pin: union, volume and check(All) less a load-only run, release, anoth
 | R 0.5, o 5e-6, s 1.3e-5, vfar | 1.70G | 239.2M | 4.23G |
 | R 5, o 1e-6, s 9e-6, up | 1.33G | 238.2M | 2.90G |
 | R 20, o 1e-6, s 1e-5, vfar | 40.29G | 239.6M | 3.08G |
+
+## PF4414 as built (12-15, area-torus-ball-1): a ring torus less a ball inscribed in its tube
+
+**Case.** The torus `R = 10, r = 3` about z less a ball of radius 3 (or 3e-9 smaller) centred on the tube's
+centre circle at angles 0, 0.7 and pi. The pin (22ba5d37ce) builds all six at 1663.43145667 (the smaller ball
+1663.43145701): check-clean at 0.7 and 0, four near-pole trim findings at pi, two `CurveCusp` warnings at 0.7 and
+pi under the smaller ball. Its topology is two coincident edge rings along the meridian of contact, one per side.
+scx main (832de6c5cd) built the touching ball with the circle `RadialOrder` undecided (`Tangent`) and refused the
+smaller ball: `ThinnerThanResolution` at 0.7, `Defect(Trace)` at 0, `SectionBesidePole` at pi. Intersection and
+union of the smaller ball at 0 and pi failed too.
+
+**scx idiom over pin shape.** One edge of four fins (D5) along the meridian, not the pin's two rings:
+1. The tie on that edge is read in closed form by the torus's side of the ball (`scx-check` `radial::ball`, beside
+   PF3355's `sides`): only where the contact circle is the torus's meridian to within the contact tolerance (the
+   ball's dip into the torus, `|q - c| >= r - d`, and the circle's move off the meridian both bounded); unit tests
+   both ways, just inside and just outside the band (radius, centre, a parallel, a tilt).
+2. The smaller ball's 3e-9 wall is pinched into that edge (PF3319's `thin_at_contacts`) with `FeatureRemoved`
+   warnings: the torus's spread about the circle's axis is now bounded by its move off the sphere on the meridian
+   (`guard::meridian_move`, derivation in its doc), and a sphere/torus piece lying along a circle reads that
+   spread too. A pole is no longer read apart from the other face when the first-order step to the crossing is
+   beyond half the radius (`contact::pole_apart`: surfaces tangent at the pole to within rounding find no
+   crossing there; the ball's pole on the meridian of contact at 0 and pi).
+
+**Results.** All six cuts Full clean at the pin's volumes (the touching ball 1663.4314566668525; the smaller
+1663.4314570061445, pin 1663.4314570061597, inside the wall's own volume `2 pi r^2 3e-9`); intersection and union
+of all six Full clean. Tests: `scx-boolean ball_in_tube::a_ball_inscribed_in_a_torus_tube_cuts_it_at_its_meridian`
+(new), `...meets_it_as_the_ball` (now all six), `scx-check radial::ball` unit tests.
+
+Cost: not measured in instructions. Added work: one comparison per sphere pole within reach of a face; one
+closed-form bound per circle tangent section or sphere/torus lying circle in the guard; one closed-form reading
+per tied four-fin circle edge left undecided by sections and sides. The pin's cut takes 0.5-1.6 s per case; scx's
+six cuts with their Full checks 0.09 s together (test profile). sampled: none. solidcore bugs: none (the pin's
+near-pole findings are its check's). pin-shape: none. Ledger: no keys (no pin function ported; scx-side readings).
