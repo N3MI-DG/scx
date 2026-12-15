@@ -123597,3 +123597,44 @@ cases). No pin test (no pin PR; the pin builds it in its general route). sampled
 new (the e = 0 `LoopLeftOpen` and the inside-edge failures are the pin's, already scx-better). pin-shape: none.
 Ledger: no keys (scx's own weld route kept; the pin answers through its general intersector, no separate
 function to port).
+
+## PF4321 as built (12-06, shell-slant-perf-1): the offset's fold check asks the pin's polynomial first
+
+**Pin.** `refuse_singular_or_folding_offset` proves each NURBS face's offset regular with
+`certify_regular_on` alone: `Q`, of the sign of `(1 - k1 d)(1 - k2 d)`, as a Bernstein polynomial
+per Bezier patch, quartered where not proved. It is certified in both "Certify geometry" modes.
+
+**scx.** `Offset::regular_on`'s `fold` enclosed `Phi` and `Psi` over pieces of the box (the base
+read in a dual of a dual) and asked `NurbsSurface::certify_offset_regular` (the pin's test, PF1103)
+only at its piece cap. Shell 26766's slanted-flat blend net took 6050 to 14702 pieces
+(0.2 to 0.46 s), where the polynomial proves the box in a few dozen patches (1 to 2 ms). `fold`
+now asks the polynomial first (`clear_by_polynomial`) for a NURBS base whose box lies in its
+domain. `Phi > 0` on every patch, with `Phi` and `Psi` above zero at the box's middle, clears the
+box: it is connected, so neither factor changes sign. `Psi` keeps an offset past both radii
+refused; there `Phi`, the product of two negative factors, is positive. Elsewhere the enclosures
+decide as before (a fold, a pole's band the polynomial does not read, a box past the domain).
+
+**Costs.** User instructions, op only (case less load), best of 3 on one core; the pin one call
+per process.
+
+| case | Sample main | Sample branch | Prove main | Prove branch | pin certify off / on |
+|---|---|---|---|---|---|
+| 26766 slanted flat 2 mm | 23.4 G | 18.8 G | 62.6 G | 58.2 G | 4.44 / 19.8 G |
+| 3 mm | 31.2 G | 21.4 G | 73.8 G | 64.4 G | 3.27 / 21.2 G |
+| both edges rounded 4 mm | 65.9 G | 45.1 G | 126.6 G | 106.4 G | 11.17 / 75.7 G |
+
+All three still build the truth. The 2 mm Sample op that is left: the faces-cross gate about
+11 G (no pin counterpart, PF4323), the replace trace about 4 G (traced over the work box, the
+body's box grown twice by its diagonal: PF4379), the offset net fit about 2 G.
+
+**Tests.** New `scx-surface` `procedural::offset::tests::a_net_base_is_cleared_by_the_pins_polynomial_first`.
+The dipped patch 1 down is cleared with no budget charged, and 3 down is still refused. The
+paraboloid at +-100: one side is cleared by the polynomial, the side past both radii is refused.
+No test removed.
+
+- retries: none.
+- slow-downs: a box the polynomial does not prove (a real fold) pays its patches, up to the pin's
+  20 000, before the enclosures: the pin's own cost.
+- sampled: none (certified in every mode).
+- solidcore bugs: none. pin-shape: none.
+- Ledger: `certify_regular_on` note.
