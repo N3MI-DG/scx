@@ -19,9 +19,20 @@
 //! Volumes: the pin's answers where the ball stands out (1e-9 relative, the pin's to 13
 //! digits); the closed form `V_cone - V_ball` where it is inside.
 //!
-//! Not covered: a ball a hair off the axis (the pin builds 1e-6..1e-5 off valid; scx builds it
-//! Full-dirty or refuses it) and a wall exactly the resolution thick (`dr = -1e-5`, refused as
-//! at the resolution; the pin pinches it).
+//! A ball of the inscribed radius a hair off the axis (PF4383): within the approximation
+//! tolerance (half the resolution) the pin reads it in the plane of the axis and the cone's
+//! seam line (`Sphere::intersect_with_cone`). Off towards the seam it stands out of the wall
+//! there and crosses it in two circles, a band of each surface between them within the
+//! tolerance of the other; scx moved the ball onto the axis, read one touch, and built the
+//! difference Full-dirty or refused it. Each band takes the class of the material just past it
+//! (the pin's `band_witness`). Off along the seam's square, or past the approximation
+//! tolerance, it meets the wall as one on the axis: the pin refuses that difference
+//! (`Status(1001)`); scx builds it within the half tolerance and refuses it past.
+//!
+//! Not covered: a wall exactly the resolution thick (`dr = -1e-5`, refused as at the
+//! resolution; the pin pinches it), and a ball off towards the seam past the approximation
+//! tolerance (the pin's general intersector builds 5e-5 valid, 1e-5 not; scx refuses the
+//! difference as thinner than the resolution).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
@@ -59,6 +70,13 @@ fn volume(b: &Brep) -> f64 {
 /// at `want` (`None`: the closed form, the ball wholly inside, its wall pinched to a circle
 /// of four fins).
 fn less_ball(apex: bool, dr: f64, want: Option<f64>) {
+    with_ball(apex, [0.0, 0.0], dr, BooleanOp::Subtract, want);
+}
+
+/// The frustum (`apex` false) or the apex cone `op` the ball `dr` past inscribed, its centre
+/// `off` from the axis along x and y: Full-clean at `want` (`None`: the closed form, the ball
+/// wholly inside, the difference's wall pinched to a circle of four fins).
+fn with_ball(apex: bool, off: [f64; 2], dr: f64, op: BooleanOp, want: Option<f64>) {
     let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
     let (radii, inscribed) = if apex {
         ([10.0, 0.0], 5.0)
@@ -74,18 +92,30 @@ fn less_ball(apex: bool, dr: f64, want: Option<f64>) {
     .unwrap()
     .body;
     let r = inscribed / 2f64.sqrt() + dr;
-    let ball = sphere(&frame(Point3::new(0.0, 0.0, 5.0)), Length::from_mm(r), &doc)
-        .unwrap()
-        .body;
+    let ball = sphere(
+        &frame(Point3::new(off[0], off[1], 5.0)),
+        Length::from_mm(r),
+        &doc,
+    )
+    .unwrap()
+    .body;
     let [b, t] = radii;
-    let closed = PI * 10.0 / 3.0 * (b * b + b * t + t * t) - 4.0 / 3.0 * PI * r * r * r;
-    let pinched = want.is_none();
+    let (shell_volume, ball_volume) = (
+        PI * 10.0 / 3.0 * (b * b + b * t + t * t),
+        4.0 / 3.0 * PI * r * r * r,
+    );
+    let closed = match op {
+        BooleanOp::Union => shell_volume,
+        BooleanOp::Intersect => ball_volume,
+        BooleanOp::Subtract => shell_volume - ball_volume,
+    };
+    let pinched = want.is_none() && op == BooleanOp::Subtract;
     let want = want.unwrap_or(closed);
-    let tag = format!("apex {apex} dr {dr:e}");
+    let tag = format!("apex {apex} off {off:?} dr {dr:e} {op:?}");
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let done = boolean(&shell, &ball, BooleanOp::Subtract, &mut cx)
-        .unwrap_or_else(|e| panic!("{tag}: {}", e.name()));
+    let done =
+        boolean(&shell, &ball, op, &mut cx).unwrap_or_else(|e| panic!("{tag}: {}", e.name()));
     let body = &done.body;
     let contacts = if pinched {
         Contacts::Radial
@@ -123,5 +153,49 @@ fn a_cone_less_a_ball_a_hair_inside_keeps_its_wall_pinched_to_a_circle() {
     // The pin: 1293.2104800047255, 1293.2110957563884, 1293.2101721287083, 862.0779000118307.
     for (apex, dr) in [(false, -1e-6), (false, -3e-6), (false, 0.0), (true, -3e-6)] {
         less_ball(apex, dr, None);
+    }
+}
+
+/// PF4383: the ball of the inscribed radius off towards the cone's seam (along x) by 1e-6,
+/// 4e-6 and 5e-6 crosses the wall in two circles: each operation at the pin's volume. (The
+/// pin's union keeps the cone's band and scx the ball's: the volumes agree to 2e-10.)
+#[test]
+fn a_ball_a_hair_off_a_cones_axis_towards_its_seam_crosses_it_in_a_band() {
+    use BooleanOp::{Intersect, Subtract, Union};
+    for (apex, off, op, pin) in [
+        (false, 1e-6, Union, 1801.1797880581476),
+        (false, 1e-6, Intersect, 507.9696159568679),
+        (false, 1e-6, Subtract, 1293.2101721012798),
+        (false, 4e-6, Union, 1801.1797880581471),
+        (false, 4e-6, Intersect, 507.9696161488623),
+        (false, 4e-6, Subtract, 1293.2101719092861),
+        (false, 5e-6, Subtract, 1293.2101718220561),
+        (true, 1e-6, Union, 1047.1975511965975),
+        (true, 1e-6, Intersect, 185.1201224398229),
+        (true, 1e-6, Subtract, 862.0774287567746),
+        (true, 4e-6, Union, 1047.1975511965973),
+        (true, 4e-6, Intersect, 185.1201225557264),
+        (true, 4e-6, Subtract, 862.0774286408708),
+    ] {
+        with_ball(apex, [off, 0.0], 0.0, op, Some(pin));
+    }
+}
+
+/// PF4383: the ball off along the seam's square (y), or away from the seam (-x), within the
+/// approximation tolerance meets the wall as one on the axis: inside it, touching it along a
+/// circle. The pin builds the union and the intersection and refuses the difference
+/// (`Status(1001)`); scx builds all three, the closed forms.
+#[test]
+fn a_ball_a_hair_off_a_cones_axis_away_from_its_seam_touches_it_in_a_circle() {
+    for (apex, off) in [
+        (false, [0.0, 1e-6]),
+        (false, [0.0, 4e-6]),
+        (false, [-1e-6, 0.0]),
+        (true, [0.0, 1e-6]),
+        (true, [-5e-6, 0.0]),
+    ] {
+        for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+            with_ball(apex, off, 0.0, op, None);
+        }
     }
 }

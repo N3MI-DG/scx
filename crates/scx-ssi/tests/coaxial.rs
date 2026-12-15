@@ -1382,3 +1382,72 @@ fn the_pins_whole_circle_across_a_spheres_seam_is_one_circle_in_either_order() {
         }
     }
 }
+
+/// PF4383, the pin's `Sphere::intersect_with_cone`: a ball a hair off a cone's axis, within
+/// the approximation tolerance (half the 1e-5 resolution), is read in the plane of the axis
+/// and the cone's first line (its seam, `u = 0`, along x), centred where its centre lies in
+/// that plane. A 45-degree frustum (radius 12 at z = 0, 2 at z = 10) and a ball of the
+/// inscribed radius `7 / sqrt 2` at height 5: off by `e` along x it stands out of the wall by
+/// `e / sqrt 2` there and crosses it in two circles `sqrt(2 R e / sqrt 2)` either side of
+/// the touch along the line; off along y, or farther than the tolerance along x (the pin's
+/// general intersector, here moved onto the axis), it touches the wall in one circle at
+/// height 8.5.
+#[test]
+fn a_ball_a_hair_off_a_cones_axis_is_read_on_its_seam() {
+    let r = 7.0 / 2f64.sqrt();
+    let k = cone(
+        world(),
+        12.0,
+        -FRAC_PI_2 / 2.0,
+        Sense::Forward,
+        TURN,
+        [0.0, 10.0],
+    );
+    let acc = Accuracy::new(Length::from_mm(1e-5)).unwrap();
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    for (centre, crosses) in [
+        (p(1e-6, 0.0, 5.0), true),
+        (p(4e-6, 0.0, 5.0), true),
+        (p(0.0, 1e-6, 5.0), false),
+        (p(6e-6, 0.0, 5.0), false),
+    ] {
+        let ball = sphere(
+            frame(centre, v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)),
+            r,
+            Sense::Forward,
+            TURN,
+            ALL,
+        );
+        // the touch along the line, and the half chord there, as heights
+        let e = centre.x;
+        let d = (7.0 - e) / 2f64.sqrt();
+        let foot = 5.0 + d / 2f64.sqrt();
+        let half = (r * r - d * d).max(0.0).sqrt() / 2f64.sqrt();
+        for (a, b) in [(&ball, &k), (&k, &ball)] {
+            let got =
+                analytic::intersect(&a.surface, &a.extent, &b.surface, &b.extent, [acc; 2], res);
+            let Some(Intersection::Pieces { curves, .. }) = got.as_solved() else {
+                panic!("{centre:?}: {got:?}");
+            };
+            let mut heights: Vec<(f64, Contact)> = curves
+                .iter()
+                .map(|cv| (cv.curve.point(cv.span.min()).z, cv.contact))
+                .collect();
+            heights.sort_by(|x, y| x.0.total_cmp(&y.0));
+            if crosses {
+                assert_eq!(heights.len(), 2, "{centre:?}: {heights:?}");
+                for ((z, contact), want) in heights.iter().zip([foot - half, foot + half]) {
+                    assert!((z - want).abs() <= 1e-9, "{centre:?}: {z} against {want}");
+                    assert_eq!(*contact, Contact::Transversal, "{centre:?}");
+                }
+            } else {
+                assert_eq!(heights.len(), 1, "{centre:?}: {heights:?}");
+                assert!(
+                    (heights[0].0 - 8.5).abs() <= 1e-5,
+                    "{centre:?}: {heights:?}"
+                );
+                assert_eq!(heights[0].1, Contact::Tangent, "{centre:?}");
+            }
+        }
+    }
+}

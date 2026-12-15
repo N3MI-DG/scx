@@ -57,6 +57,7 @@ use scx_nurbs::Approach;
 use scx_ssi::general::SharedRegion;
 use scx_surface::{Cylinder, Plane, Surface};
 
+use crate::band::band_class;
 use crate::contact::{Parts, pair_accuracy};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{Coincidence, FaceFace};
@@ -121,7 +122,7 @@ impl<'l, 'f> Reading<'l, 'f> {
     }
 
     /// Where `p` lies against `body`, read this way.
-    fn class(
+    pub(crate) fn class(
         self,
         body: &Brep,
         p: Point3,
@@ -418,6 +419,20 @@ fn classify_pieces(
             continue;
         };
         stop.check()?;
+        // PF4383: a band between the circles a cone and a ball centred on its axis cross in
+        // takes the class of the material just past it (`crate::band`, the pin's
+        // `band_witness`, which `classify_remaining` reads before any point).
+        let mut banded = None;
+        for &f in faces {
+            banded = band_class(ops, m, side, f, read, budget, stop)?;
+            if banded.is_some() {
+                break;
+            }
+        }
+        if let Some(c) = banded {
+            put(&mut answer, &owner, &mut set, root, c)?;
+            continue;
+        }
         let (c, on) = by_point(ops, m, side, faces, &met, read, budget, stop)?;
         if let Some(g) = on {
             lying.insert(root, g);
@@ -1960,7 +1975,7 @@ fn seeds(owner: &BTreeMap<FaceId, (Side, FaceId)>, f: FaceId) -> BooleanError {
 }
 
 /// A query's error at `side`'s draft face `f`.
-fn bodyq(e: BodyqError, side: Side, f: FaceId) -> BooleanError {
+pub(crate) fn bodyq(e: BodyqError, side: Side, f: FaceId) -> BooleanError {
     let operand = side.operand();
     match e {
         BodyqError::Exhausted { limit } => BooleanError::Exhausted { limit },

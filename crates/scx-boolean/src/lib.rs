@@ -45,6 +45,7 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod band;
 mod boolean;
 mod build;
 mod cells;
