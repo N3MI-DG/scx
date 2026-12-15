@@ -4649,6 +4649,11 @@ fn lone_lens(
         // bound below the zone): only such a lens is the point's to remove (12-10 (e): a lens
         // at the resolution stays, as main builds it).
         let mut under = true;
+        // PF4056: whether every lens read here is shared, past the plane into its face's
+        // material (the circle's centre on the face's outer side): only such a lens is held
+        // past the capture distance. A rod's far rim rising out of a block's top bounds a
+        // bump of the rod alone, which the build keeps as it stands.
+        let mut shared = true;
         // The lens's own pieces' carriers: the circles' faces (the wall and the cap the rim
         // bounds) and the edges read at the point (the circles, and the seam through a vertex).
         let mut own_faces: Vec<FaceId> = Vec::new();
@@ -4702,6 +4707,8 @@ fn lone_lens(
                     lens = Some(lens.map_or(by, |l| l.max(by)));
                     plane = Some((side, *face));
                     under &= upper < zone;
+                    shared &= outward(fc, p)
+                        .is_some_and(|o| o.dot(c.frame().origin() - p.frame().origin()) > 0.0);
                     own_faces.extend(ed.fins().map(|f| f.face));
                     own_edges.extend(edges.iter().copied());
                     let own =
@@ -4740,9 +4747,9 @@ fn lone_lens(
             c.faces.get(ours) == Some(&face)
                 && c.faces.get(1 - ours).is_some_and(|f| own_faces.contains(f))
         });
-        let Some(by) =
-            lens.filter(|&by| by > q.gap && (by <= ops.capture() || apart && under && !on_plane))
-        else {
+        let Some(by) = lens.filter(|&by| {
+            by > q.gap && (by <= ops.capture() || apart && under && shared && !on_plane)
+        }) else {
             continue;
         };
         let gone = gone.filter(|_| under);
@@ -4833,8 +4840,18 @@ fn lone_lens(
             .filter(|&j| j != i && Some(j) != home)
             .filter_map(|j| points.get(j))
             .all(|x| x.at.distance(at) > by && x.at.distance(hold) > reach);
+        // PF4056: a lens held past the capture distance only where it is all the operands
+        // meet in this stage, every section and lying piece inside it: then no vertex of the
+        // result holds it. A rod whose rim dips under a block's top and whose wall then rises
+        // through the top past the resolution keeps a crossing, and with it the vertex at
+        // the dip, which could not hold a lens millimetres long (`WideVertex`).
+        let alone =
+            by <= ops.capture() || sections_in.iter().all(|&x| x) && lying_in.iter().all(|&x| x);
         let held = home.unwrap_or(i);
-        if clear && let Some(q) = points.get_mut(held) {
+        if clear
+            && alone
+            && let Some(q) = points.get_mut(held)
+        {
             q.gap = q.gap.max(reach);
             // An operand vertex at the point records the lens it stands for (PF3383).
             q.banded |= under;
