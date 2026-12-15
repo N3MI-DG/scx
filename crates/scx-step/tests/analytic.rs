@@ -1089,6 +1089,72 @@ fn a_void_written_inside_out_is_turned_by_its_volume_sign() {
     near(vol(&s), 1000.0 - 8.0);
 }
 
+/// The pin's `a_solid_with_five_voids_is_oriented_without_an_enclosure` (#31145): a six-shell
+/// solid, as a user's part with five voids is, the outer shell out and every void into its
+/// cavity. It reads as one solid with every shell as written, nothing turned, and the
+/// solid's volume (which `volume` refuses for a shell set inside out) is the block's less the
+/// five unit cubes. The pin's count of certified enclosures (none here) is its own
+/// instrumentation: scx decides a shell's side by its certified volume sign, without that
+/// counter.
+#[test]
+fn a_solid_with_five_voids_reads_as_written() {
+    let mut w = W::default();
+    let none = &mut |_: &mut W, _: f64| Vec::new();
+    let outer = box_faces(&mut w, [0.0; 3], [10.0; 3], BoxStyle::default(), none);
+    let outer = closed_shell(&mut w, &outer);
+    let mut voids = Vec::new();
+    for x in [1.5, 3.25, 5.0, 6.75, 8.5] {
+        let style = BoxStyle {
+            flip_faces: true,
+            ..Default::default()
+        };
+        let inner = box_faces(
+            &mut w,
+            [x - 0.5, 4.5, 4.5],
+            [x + 0.5, 5.5, 5.5],
+            style,
+            none,
+        );
+        let inner = closed_shell(&mut w, &inner);
+        voids.push(w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{inner},.F.)")));
+    }
+    let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},({}))", list(&voids)));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [7, 12, 36, 72, 48]);
+    assert!(s.notes.is_empty(), "{:?}", s.notes);
+    near(vol(&s), 1000.0 - 5.0);
+}
+
+/// The pin's `a_void_written_facing_out_is_turned_by_the_certified_check` (#31145): a void
+/// written facing out, as the outer shell faces, and no `ORIENTED_CLOSED_SHELL`, is turned into
+/// the cavity, and the read says so (scx's `a_void_written_inside_out_is_turned_by_its_volume_sign`
+/// is the same file).
+///
+/// The pin's `a_parity_repaired_solid_with_a_void_certifies_every_shell`: the outer shell lists
+/// one face against its neighbours (an `ORIENTED_FACE` .F.); the face is turned to agree with
+/// them and the void stays the cavity, so the volume is the block's less the void's.
+#[test]
+fn a_solid_with_a_void_and_an_outer_face_listed_against_its_neighbours_reads_whole() {
+    let mut w = W::default();
+    let none = &mut |_: &mut W, _: f64| Vec::new();
+    let outer = box_faces(&mut w, [0.0; 3], [10.0; 3], BoxStyle::default(), none);
+    let against = w.add(format!("ORIENTED_FACE('',*,#{},.F.)", outer[0]));
+    let mut listed = vec![against];
+    listed.extend(outer.iter().copied().skip(1));
+    let outer = closed_shell(&mut w, &listed);
+    let style = BoxStyle {
+        flip_faces: true,
+        ..Default::default()
+    };
+    let inner = box_faces(&mut w, [4.0; 3], [6.0; 3], style, none);
+    let inner = closed_shell(&mut w, &inner);
+    let void = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{inner},.F.)"));
+    let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},(#{void}))"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [3, 4, 12, 24, 16]);
+    near(vol(&s), 1000.0 - 8.0);
+}
+
 #[test]
 fn a_surface_model_of_open_shells_is_a_sheet() {
     let mut w = W::default();

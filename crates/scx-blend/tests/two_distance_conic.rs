@@ -34,6 +34,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -87,34 +88,41 @@ fn edge_near(body: &Brep, q: Point3) -> EdgeId {
     best.1.unwrap()
 }
 
-/// Whether some edge of `body` passes through `q` (to 1e-7): each edge sampled, its nearest
-/// sample refined by ternary search on the distance.
+/// Whether some edge of `body` passes through `q` (to 1e-7).
 fn has_edge_through(body: &Brep, q: Point3) -> bool {
-    body.edges().any(|e| {
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
-            return false;
-        };
-        let n = 256;
-        let h = interval.length() / f64::from(n);
-        let d = |t: f64| (curve.point(t) - q).length();
-        let best = (0..=n)
-            .map(|i| interval.min() + h * f64::from(i))
-            .min_by(|a, b| d(*a).total_cmp(&d(*b)))
-            .unwrap();
-        let (mut lo, mut hi) = (
-            (best - h).max(interval.min()),
-            (best + h).min(interval.max()),
-        );
-        for _ in 0..100 {
-            let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
-            if d(m1) < d(m2) {
-                hi = m2;
-            } else {
-                lo = m1;
+    edge_through(body, q).is_some()
+}
+
+/// The edge of `body` that passes through `q` (to 1e-7): each edge sampled, its nearest
+/// sample refined by ternary search on the distance.
+fn edge_through(body: &Brep, q: Point3) -> Option<EdgeId> {
+    body.edges()
+        .find(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let n = 256;
+            let h = interval.length() / f64::from(n);
+            let d = |t: f64| (curve.point(t) - q).length();
+            let best = (0..=n)
+                .map(|i| interval.min() + h * f64::from(i))
+                .min_by(|a, b| d(*a).total_cmp(&d(*b)))
+                .unwrap();
+            let (mut lo, mut hi) = (
+                (best - h).max(interval.min()),
+                (best + h).min(interval.max()),
+            );
+            for _ in 0..100 {
+                let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                if d(m1) < d(m2) {
+                    hi = m2;
+                } else {
+                    lo = m1;
+                }
             }
-        }
-        d(0.5 * (lo + hi)) < 1e-7
-    })
+            d(0.5 * (lo + hi)) < 1e-7
+        })
+        .map(scx_brep::Edge::id)
 }
 
 /// The two-distance fillet of `edges` on `body`, run with the mitre turn as the pin's is.
@@ -561,5 +569,199 @@ fn two_distance_fillet_past_a_face_has_no_room() {
     }
     for d in [[14.0, 2.0], [8.9, 8.9]] {
         assert!(asks(&body, edge, d, false).is_ok(), "{d:?}");
+    }
+}
+
+/// The prism of the counter-clockwise polygon `outline` in the xy plane, `length` along z.
+fn polygon_prism(outline: &[[f64; 2]], length: f64) -> Brep {
+    let doc = Document::default();
+    let n = outline.len();
+    let segs = (0..n)
+        .map(|i| {
+            let (a, b) = (outline[i], outline[(i + 1) % n]);
+            made::Segment::line(
+                scx_num::vector2d::Point2::new(a[0], a[1]),
+                scx_num::vector2d::Point2::new(b[0], b[1]),
+            )
+        })
+        .collect();
+    let region = made::Region::new(segs, vec![], doc.resolution()).unwrap();
+    made::extrude(
+        &region,
+        &Frame::WORLD,
+        made::Span::new(mm(0.0), mm(length)),
+        &doc,
+    )
+    .unwrap()
+    .body
+}
+
+/// The area the two-distance conic removes at a wedge between the unit directions `u1` and
+/// `u2` from the edge: the unit-setback circular arc of the wedge (radius `tan(w / 2)`,
+/// tangent to both sides at distance 1), stretched by `a` along `u1` and `b` along `u2`,
+/// as the pin derives it (#31223): the boundary polygon of the removed section from the edge,
+/// for Green's theorem (area or first moment).
+fn conic_polygon(u1: [f64; 2], u2: [f64; 2], a: f64, b: f64) -> Vec<(f64, f64)> {
+    let wedge = fmath::acos(u1[0] * u2[0] + u1[1] * u2[1]);
+    let r = fmath::tan(wedge / 2.0);
+    // the unit arc's centre: 1 along u1, then r square to it toward u2
+    let turn = (u1[0] * u2[1] - u1[1] * u2[0]).signum();
+    let n1 = [-u1[1] * turn, u1[0] * turn];
+    let centre = (u1[0] + r * n1[0], u1[1] + r * n1[1]);
+    let start = (u1[0] - centre.0, u1[1] - centre.1);
+    let end = (u2[0] - centre.0, u2[1] - centre.1);
+    let (t0, mut t1) = (fmath::atan2(start.1, start.0), fmath::atan2(end.1, end.0));
+    while t1 < t0 {
+        t1 += 2.0 * PI;
+    }
+    if t1 - t0 > PI {
+        t1 -= 2.0 * PI;
+    }
+    let det_basis = u1[0] * u2[1] - u1[1] * u2[0];
+    let mut boundary = vec![(0.0, 0.0), (a * u1[0], a * u1[1])];
+    let samples = 20_000;
+    for i in 0..=samples {
+        let t = t0 + (t1 - t0) * f64::from(i) / f64::from(samples);
+        let (x, y) = (centre.0 + r * fmath::cos(t), centre.1 + r * fmath::sin(t));
+        let s1 = (x * u2[1] - y * u2[0]) / det_basis;
+        let s2 = (u1[0] * y - u1[1] * x) / det_basis;
+        boundary.push((
+            a * s1 * u1[0] + b * s2 * u2[0],
+            a * s1 * u1[1] + b * s2 * u2[1],
+        ));
+    }
+    boundary
+}
+
+/// The pin's `two_distance_fillet_of_a_pointed_cone_rim_takes_unequal_setbacks` (#31227,
+/// #31223): the base rim of a pointed cone (an acute wedge of 56.3°) takes a two-distance
+/// fillet with unequal setbacks. There the offsets' meeting point lies past one face (for
+/// 2 / 1 the offset from the cone's side is (1 - 2 cos w) / sin w = -0.131), which the pin
+/// refused before; lifting only that refusal built the wrong conic (1552.43 against 1543.88
+/// for 2 / 1) from a normal pointing out of the wedge. Truth: the unit-setback arc of the
+/// wedge stretched by the setbacks ([`conic_polygon`]), turned about the axis by Pappus.
+/// Equal setbacks (built before the change too) are checked the same way. Which face the
+/// first distance runs along is read from the new edges, as the pin's straight-edge test
+/// does.
+#[test]
+#[ignore = "PF4359: a plane and cone rim is refused ConicNotStraight"]
+fn two_distance_fillet_of_a_pointed_cone_rim_takes_unequal_setbacks() {
+    let (radius, height): (f64, f64) = (10.0, 15.0);
+    let doc = Document::default();
+    let length = fmath::hypot(radius, height);
+    // from the rim (radius, 0) in the meridian (rho, z): inward along the base, up the side
+    let (u1, u2) = ([-1.0, 0.0], [-radius / length, height / length]);
+    let wedge = fmath::acos(u1[0] * u2[0] + u1[1] * u2[1]);
+    assert!(wedge < 0.99 * PI / 3.0, "an acute wedge: {wedge}");
+    let cone_volume = PI * height / 3.0 * radius * radius;
+    for d in [[2.0, 1.0], [1.0, 2.0], [2.0, 2.0]] {
+        let body = scx_make::cone(
+            &Frame::WORLD,
+            [mm(radius), mm(0.0)],
+            mm(height),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let edge = edge_through(&body, p(0.0, radius, 0.0)).unwrap();
+        let made =
+            fillet(&body, &[edge], d, false).unwrap_or_else(|e| panic!("setbacks {d:?}: {e:?}"));
+        // which face the first distance ran along: the new edge on the base is at d0 or d1
+        let (on_base, on_side) = if has_edge_through(&made, p(0.0, radius - d[0], 0.0)) {
+            (d[0], d[1])
+        } else {
+            (d[1], d[0])
+        };
+        assert!(
+            has_edge_through(&made, p(0.0, radius - on_base, 0.0)),
+            "{d:?}"
+        );
+        assert!(
+            has_edge_through(&made, p(0.0, radius + on_side * u2[0], on_side * u2[1])),
+            "{d:?}"
+        );
+        // the first moment about the axis of the removed meridian region, rho^2 / 2 dz
+        let boundary = conic_polygon(u1, u2, on_base, on_side);
+        let mut moment = 0.0;
+        for (i, q0) in boundary.iter().enumerate() {
+            let q1 = boundary[(i + 1) % boundary.len()];
+            let (r0, r1) = (radius + q0.0, radius + q1.0);
+            moment += (r0 * r0 + r0 * r1 + r1 * r1) / 6.0 * (q1.1 - q0.1);
+        }
+        let want = cone_volume - 2.0 * PI * moment.abs();
+        let got = vol(&made);
+        assert!((got - want).abs() < 1e-4, "{d:?}: {got} vs {want}");
+        assert!(solid(&made), "{d:?}");
+    }
+}
+
+/// The pin's `two_distance_fillet_of_an_acute_straight_edge_takes_unequal_setbacks` (#31227):
+/// a straight edge of 50° between two planes takes a two-distance fillet with unequal setbacks
+/// (the straight-spine path of the same conic). The prism is the triangle (0, 0), (30, 0),
+/// 30 (cos 50°, sin 50°), 10 along z, filleted on its edge at the origin; for 2 / 1 the offset
+/// from one face is (1 - 2 cos 50°) / sin 50° = -0.373, refused by the pin before. Truth: the
+/// prism less [`conic_polygon`]'s area times the length, for the order the new edges show.
+#[test]
+#[ignore = "PF4358: a negative offset is refused Folds"]
+fn two_distance_fillet_of_an_acute_straight_edge_takes_unequal_setbacks() {
+    let (side, length) = (30.0, 10.0);
+    let wedge = 50.0_f64.to_radians();
+    let (u1, u2) = ([1.0, 0.0], [fmath::cos(wedge), fmath::sin(wedge)]);
+    let original = polygon_prism(
+        &[[0.0, 0.0], [side, 0.0], [side * u2[0], side * u2[1]]],
+        length,
+    );
+    let prism = 0.5 * side * side * fmath::sin(wedge) * length;
+    assert!((vol(&original) - prism).abs() < 1e-9);
+    let edge = edge_through(&original, p(0.0, 0.0, 0.5 * length)).unwrap();
+    for d in [[2.0, 1.0], [1.0, 2.0], [2.0, 2.0]] {
+        let made = fillet(&original, &[edge], d, false)
+            .unwrap_or_else(|e| panic!("setbacks {d:?}: {e:?}"));
+        let (a, b) = if has_edge_through(&made, p(d[0], 0.0, 0.5 * length)) {
+            (d[0], d[1])
+        } else {
+            (d[1], d[0])
+        };
+        assert!(has_edge_through(&made, p(a, 0.0, 0.5 * length)), "{d:?}");
+        assert!(
+            has_edge_through(&made, p(b * u2[0], b * u2[1], 0.5 * length)),
+            "{d:?}"
+        );
+        let boundary = conic_polygon(u1, u2, a, b);
+        let mut area = 0.0;
+        for (i, q0) in boundary.iter().enumerate() {
+            let q1 = boundary[(i + 1) % boundary.len()];
+            area += q0.0 * q1.1 - q1.0 * q0.1;
+        }
+        let want = prism - 0.5 * area.abs() * length;
+        let got = vol(&made);
+        assert!((got - want).abs() < 1e-4, "{d:?}: {got} vs {want}");
+        assert!(solid(&made), "{d:?}");
+    }
+}
+
+/// The pin's `two_distance_fillet_of_an_acute_edge_with_a_short_face_is_refused_either_way`
+/// (#31227 review): the triangle (0, 0), (30, 0), 0.5 (0.6, 0.8) (a wedge of 53.1° with a
+/// 0.5 face), 10 along z, filleted on its edge at the origin with setbacks 2 / 1: the 1 or 2
+/// setback on the 0.5 face puts that rail past the face's far edge, whichever face the first
+/// distance runs along, so both orders are refused by the room check itself (the pin's
+/// `RailLeavesFace`; scx's [`SizeError::ConicNoRoom`]) with one negative offset in the wedge.
+#[test]
+#[ignore = "PF4358: refused Folds before the room check"]
+fn two_distance_fillet_of_an_acute_edge_with_a_short_face_is_refused_either_way() {
+    let body = polygon_prism(&[[0.0, 0.0], [30.0, 0.0], [0.3, 0.4]], 10.0);
+    let edge = edge_through(&body, p(0.0, 0.0, 5.0)).unwrap();
+    for d in [[2.0, 1.0], [1.0, 2.0]] {
+        let got = asks(&body, edge, d, false);
+        assert!(
+            matches!(
+                got,
+                Err(TraceError::Size {
+                    cause: SizeError::ConicNoRoom { .. },
+                    ..
+                })
+            ),
+            "{d:?}: not the room check's refusal: {got:?}"
+        );
     }
 }
