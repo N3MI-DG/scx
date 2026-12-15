@@ -64,6 +64,8 @@
 //! face as wide as the ball along part of the edge only (the pin's `refuse_irregular_balls`,
 //! #2652; `closed::still::open_zone`), its least radius there less the fit margin.
 
+use std::collections::BTreeMap;
+
 use scx_brep::EdgeShape;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -232,11 +234,59 @@ pub(crate) fn section_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<FeetNear>, TraceError> {
-    let seed = seed_at(blend, t, near, budget, stop)?;
+    section_seeded(blend, t, near, tol, &Drops::default(), budget, stop)
+}
+
+/// [`section_at`] with its seeds kept in `drops` (one judgement of one edge's balls,
+/// [`Drops`]).
+fn section_seeded(
+    blend: &Blend,
+    t: f64,
+    near: [Point2; 2],
+    tol: f64,
+    drops: &Drops,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FeetNear>, TraceError> {
+    let seed = seed_at(blend, t, near, drops, budget, stop)?;
     Ok(blend
         .feet_from(t, seed)
         .ok()
         .filter(|n| n.residual <= SETTLED * tol))
+}
+
+/// The seeds of one judgement of an edge's balls ([`irregular`]): [`seed_at`]'s answer for
+/// each parameter of the edge and `near` it was asked for (the pin's `Seeds`,
+/// `ball_regular.rs`). A ball's limit at one station asks again for each radius it tries
+/// there (some 40: its halvings and bisections, [`limit_at`]), and the answer does not depend
+/// on the radius: every trial ball keeps the blend's supports and spine, so the edge's point
+/// dropped on each support from the same `near` is the same. A drop on a free-form support is
+/// a global solve, most of such a judgement's cost
+/// (`every-fillet-after-fillet-curvature-front-then-side-r3`, as the pin found). The pin keys
+/// its drops by the point alone (its drop takes no start); scx's takes `near` as its start and
+/// keeps it where none is found, so `near` is in the key and every answer is the one asked
+/// afresh, bit for bit.
+#[derive(Default)]
+struct Drops(std::sync::Mutex<BTreeMap<[u64; 5], [Point2; 2]>>);
+
+impl Drops {
+    /// The key of the drop at `t` from `near`: their bits.
+    fn key(t: f64, near: [Point2; 2]) -> [u64; 5] {
+        let [a, b] = near;
+        [
+            t.to_bits(),
+            a.x.to_bits(),
+            a.y.to_bits(),
+            b.x.to_bits(),
+            b.y.to_bits(),
+        ]
+    }
+
+    fn read(&self) -> std::sync::MutexGuard<'_, BTreeMap<[u64; 5], [Point2; 2]>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// [`section_at`]'s section where Krawczyk's test proves it (its values as Newton left
@@ -252,10 +302,11 @@ fn proved_section_at(
     blend: &Blend,
     t: f64,
     near: [Point2; 2],
+    drops: &Drops,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<FeetNear>, TraceError> {
-    let seed = seed_at(blend, t, near, budget, stop)?;
+    let seed = seed_at(blend, t, near, drops, budget, stop)?;
     Ok(blend.station_from(t, seed).ok().map(|s| s.near()))
 }
 
@@ -269,9 +320,15 @@ fn seed_at(
     blend: &Blend,
     t: f64,
     near: [Point2; 2],
+    drops: &Drops,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[Point2; 2], TraceError> {
+    let key = Drops::key(t, near);
+    if let Some(&seed) = drops.read().get(&key) {
+        budget.charge(1)?;
+        return Ok(seed);
+    }
     let p = blend.spine().point(t);
     let mut seed = near;
     for (s, slot) in blend.supports().iter().zip(&mut seed) {
@@ -285,6 +342,7 @@ fn seed_at(
         }
     }
     budget.charge(1)?;
+    drops.read().insert(key, seed);
     Ok(seed)
 }
 
@@ -354,11 +412,12 @@ pub(super) fn irregular(
     };
     // a section moved rigidly along the edge keeps its faces' wedge: no dip (below)
     let rigid = moves_rigidly(tracer);
-    let first = scan(tracer, rolls, rigid, tm, seeds, budget, stop)?;
+    let drops = Drops::default();
+    let first = scan(tracer, rolls, rigid, tm, seeds, &drops, budget, stop)?;
     if !rolls || rigid {
         return Ok(first);
     }
-    dip_pass(tracer, first, budget, stop)
+    dip_pass(tracer, first, &drops, budget, stop)
 }
 
 /// How `tracer`'s blend is judged: `Some(true)` for one ball, `Some(false)` for offsets
@@ -405,6 +464,7 @@ fn scan(
     rigid: bool,
     tm: f64,
     seeds: [Point2; 2],
+    drops: &Drops,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Irregular>, TraceError> {
@@ -425,7 +485,7 @@ fn scan(
         let works = if at.regular() {
             return Ok(None);
         } else if rolls {
-            limit_at(tracer, tm, &at, first.uv, budget, stop)?
+            limit_at(tracer, tm, &at, first.uv, drops, budget, stop)?
         } else if at.check == Check::NotEnclosed {
             at.fits
         } else {
@@ -456,7 +516,7 @@ fn scan(
         for j in range {
             stop.check()?;
             let Some(&t) = ts.get(j) else { break };
-            let Some(s) = section_at(blend, t, seed, tracer.tol, budget, stop)? else {
+            let Some(s) = section_seeded(blend, t, seed, tracer.tol, drops, budget, stop)? else {
                 continue;
             };
             seed = s.uv;
@@ -477,7 +537,7 @@ fn scan(
                    budget: &mut Budget|
      -> Result<(), TraceError> {
         let works = if rolls {
-            limit_at(tracer, t, at, seed, budget, stop)?
+            limit_at(tracer, t, at, seed, drops, budget, stop)?
         } else if at.check == Check::NotEnclosed {
             at.fits
         } else {
@@ -523,8 +583,10 @@ fn scan(
                 t_at(j + 1, hi_t),
             );
             let margin = |t: f64, budget: &mut Budget| -> Result<Option<Judged>, TraceError> {
-                Ok(section_at(blend, t, seed, tracer.tol, budget, stop)?
-                    .map(|s| judge(blend, &s, rolls, tracer.tol)))
+                Ok(
+                    section_seeded(blend, t, seed, tracer.tol, drops, budget, stop)?
+                        .map(|s| judge(blend, &s, rolls, tracer.tol)),
+                )
             };
             let value_of = |j: Option<Judged>| j.map_or(f64::INFINITY, |j| j.margin(m));
             let golden = 0.5 * (5.0_f64.sqrt() - 1.0);
@@ -565,7 +627,7 @@ fn scan(
         return Ok(None);
     };
     if rolls && works > 0.0 {
-        works = works.min(refine(tracer, at.radius, t, seed, budget, stop)?);
+        works = works.min(refine(tracer, at.radius, t, seed, drops, budget, stop)?);
     }
     Ok(Some(named(&at, works)))
 }
@@ -592,6 +654,7 @@ fn regular_at(
     t: f64,
     radius: f64,
     seed: [Point2; 2],
+    drops: &Drops,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(bool, Option<Judged>), TraceError> {
@@ -605,7 +668,7 @@ fn regular_at(
     ) else {
         return Ok((false, None));
     };
-    let Some(s) = section_at(&trial, t, seed, tracer.tol, budget, stop)? else {
+    let Some(s) = section_seeded(&trial, t, seed, tracer.tol, drops, budget, stop)? else {
         return Ok((false, None));
     };
     let j = judge(&trial, &s, true, tracer.tol);
@@ -621,6 +684,7 @@ fn limit_at(
     t: f64,
     at: &Judged,
     seed: [Point2; 2],
+    drops: &Drops,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, TraceError> {
@@ -633,7 +697,7 @@ fn limit_at(
     let mut tr = 0.5 * radius;
     while tr > HALVING_FLOOR * radius {
         stop.check()?;
-        let (ok, st) = regular_at(tracer, t, tr, seed, budget, stop)?;
+        let (ok, st) = regular_at(tracer, t, tr, seed, drops, budget, stop)?;
         if ok {
             lo = tr;
             s_lo = st;
@@ -646,7 +710,7 @@ fn limit_at(
     while i < BISECTIONS && lo > 0.0 {
         stop.check()?;
         let mid = 0.5 * (lo + hi);
-        let (ok, st) = regular_at(tracer, t, mid, seed, budget, stop)?;
+        let (ok, st) = regular_at(tracer, t, mid, seed, drops, budget, stop)?;
         if ok {
             lo = mid;
             s_lo = st;
@@ -674,6 +738,7 @@ fn refine(
     own: f64,
     worst: f64,
     seed: [Point2; 2],
+    drops: &Drops,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, TraceError> {
@@ -692,11 +757,12 @@ fn refine(
     };
     let limit = |t: f64, budget: &mut Budget| -> Result<f64, TraceError> {
         let t = wrap(t);
-        let Some(s) = section_at(&tracer.blend, t, seed, tracer.tol, budget, stop)? else {
+        let Some(s) = section_seeded(&tracer.blend, t, seed, tracer.tol, drops, budget, stop)?
+        else {
             return Ok(f64::INFINITY);
         };
         let at = judge(&tracer.blend, &s, true, tracer.tol);
-        limit_at(tracer, t, &at, s.uv, budget, stop)
+        limit_at(tracer, t, &at, s.uv, drops, budget, stop)
     };
     let (mut da, mut db) = (worst, worst);
     for side in [-1.0, 1.0] {
@@ -866,6 +932,7 @@ fn dip_trial(
     t: f64,
     radius: f64,
     near: &mut [Point2; 2],
+    drops: &Drops,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<DipTrial, TraceError> {
@@ -884,7 +951,7 @@ fn dip_trial(
     ) else {
         return Ok(trial);
     };
-    let Some(s) = proved_section_at(&ball, t, *near, budget, stop)? else {
+    let Some(s) = proved_section_at(&ball, t, *near, drops, budget, stop)? else {
         return Ok(trial);
     };
     let at = judge(&ball, &s, true, tracer.tol);
@@ -936,6 +1003,7 @@ fn dip_limit(
     t: f64,
     wedge: f64,
     r: f64,
+    drops: &Drops,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, Judged)>, TraceError> {
@@ -953,7 +1021,7 @@ fn dip_limit(
     for factor in QUICK {
         stop.check()?;
         let radius = r * factor;
-        let trial = dip_trial(tracer, t, radius, &mut near, budget, stop)?;
+        let trial = dip_trial(tracer, t, radius, &mut near, drops, budget, stop)?;
         let steady = last
             .is_none_or(|(centre, from)| moved(centre, trial.centre) <= step_limit(from, radius));
         let (true, true, Some(centre)) = (trial.good, steady, trial.centre) else {
@@ -971,7 +1039,7 @@ fn dip_limit(
     let mut radius = 0.5 * r;
     for _ in 0..HALVINGS {
         stop.check()?;
-        let trial = dip_trial(tracer, t, radius, &mut near, budget, stop)?;
+        let trial = dip_trial(tracer, t, radius, &mut near, drops, budget, stop)?;
         if trial.good {
             lo = radius;
             centre = trial.centre;
@@ -986,7 +1054,7 @@ fn dip_limit(
     for _ in 0..CLIMB_STEPS {
         stop.check()?;
         let radius = r.min(lo * CLIMB);
-        let trial = dip_trial(tracer, t, radius, &mut near, budget, stop)?;
+        let trial = dip_trial(tracer, t, radius, &mut near, drops, budget, stop)?;
         match trial.centre {
             Some(c) if trial.good && centre.distance(c) <= step_limit(lo, radius) => {
                 if radius >= r {
@@ -1007,7 +1075,7 @@ fn dip_limit(
     for _ in 0..DIP_BISECTIONS {
         stop.check()?;
         let mid = 0.5 * (lo + hi);
-        let trial = dip_trial(tracer, t, mid, &mut near, budget, stop)?;
+        let trial = dip_trial(tracer, t, mid, &mut near, drops, budget, stop)?;
         match trial.centre {
             Some(c) if trial.good => {
                 if centre.distance(c) > step_limit(lo, lo * CLIMB) {
@@ -1043,6 +1111,7 @@ fn dip_limit(
 fn dip_pass(
     tracer: &Tracer<'_>,
     first: Option<Irregular>,
+    drops: &Drops,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Irregular>, TraceError> {
@@ -1088,7 +1157,7 @@ fn dip_pass(
             stop,
         )?;
         let t_w = wrap(t_w);
-        let Some((works, above)) = dip_limit(tracer, t_w, least, r, budget, stop)? else {
+        let Some((works, above)) = dip_limit(tracer, t_w, least, r, drops, budget, stop)? else {
             continue;
         };
         let (lo, hi) = if closed {
@@ -1104,7 +1173,7 @@ fn dip_pass(
                 let Some(w) = wedge_at(tracer, t, budget, stop)? else {
                     return Ok(r);
                 };
-                Ok(dip_limit(tracer, t, w, r, budget, stop)?.map_or(r, |(lo, _)| lo))
+                Ok(dip_limit(tracer, t, w, r, drops, budget, stop)?.map_or(r, |(lo, _)| lo))
             },
             budget,
             stop,
@@ -1202,4 +1271,68 @@ fn dips(wedges: &[f64], closed: bool) -> Vec<usize> {
             here <= before && here < after && peak(j, false).min(peak(j, true)) - here >= DIP_DEPTH
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_curve::{Curve2, Line, Line2};
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Vec2;
+    use scx_surface::Plane;
+    use scx_surface::blend::{Side, Support};
+
+    use super::*;
+
+    /// The square wedge between `z = 0` and `y = 0` along the x axis, a ball of 1.
+    fn wedge() -> Blend {
+        let plane = |z: Vec3| {
+            Arc::new(Surface::Plane(Plane::new(
+                Frame::new(Point3::ORIGIN, z, Vec3::X).unwrap(),
+            )))
+        };
+        let rail = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        Blend::new(
+            [
+                Support::new(plane(Vec3::Z), Side::Front, rail.clone()),
+                Support::new(plane(Vec3::new(0.0, -1.0, 0.0)), Side::Back, rail),
+            ],
+            Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap()),
+            Size::Constant(Length::from_mm(1.0)),
+            Section::Circle,
+        )
+        .unwrap()
+    }
+
+    /// Row `PF4446`: a drop asked again of one judgement's [`Drops`] (the same parameter,
+    /// the same `near`) is the one it found the first time, bit for bit, and costs one unit
+    /// in place of its drops on both supports; a drop from another `near`, or of a fresh
+    /// judgement, is found afresh with the same answer.
+    #[test]
+    fn a_drop_asked_again_is_kept_and_answered_as_found() {
+        let blend = wedge();
+        let stop = Stop::new();
+        let mut budget = Budget::unlimited();
+        let near = [Point2::new(0.3, 0.2), Point2::new(0.4, -0.1)];
+        let drops = Drops::default();
+        let mut ask = |near: [Point2; 2], drops: &Drops| {
+            let before = budget.used();
+            let seed = seed_at(&blend, 0.5, near, drops, &mut budget, &stop).unwrap();
+            (seed, budget.used() - before)
+        };
+        let (first, cost) = ask(near, &drops);
+        assert!(cost >= 3, "{cost}");
+        let (again, cached) = ask(near, &drops);
+        assert_eq!(cached, 1);
+        let bits = |s: [Point2; 2]| s.map(|p| [p.x.to_bits(), p.y.to_bits()]);
+        assert_eq!(bits(again), bits(first));
+        let (fresh, cost_fresh) = ask(near, &Drops::default());
+        assert_eq!((bits(fresh), cost_fresh), (bits(first), cost));
+        let other = [Point2::new(0.6, 0.2), Point2::new(0.4, -0.1)];
+        let (_, cost_other) = ask(other, &drops);
+        assert!(cost_other >= 3, "{cost_other}");
+    }
 }

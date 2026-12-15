@@ -1261,6 +1261,110 @@ fn creases_of(
     (Vec::new(), gap.hi, apart)
 }
 
+/// Of `creases`, the C0 knot lines of `net` in the box `(lo, hi)` ([`creases_of`]), those a
+/// sampled grid keeps (row PF4450, the pin's route): the lines where the surface folds, its
+/// normal turning by more than `angle` (the display's turning bound) across the line at a
+/// sample point, and the lines where it is not even continuous (multiplicity above the
+/// degree). A line the surface is smooth across, a C0 knot line only by its knots, is no
+/// crease: its hinge is in the sag measured, as every other triangle's. The pin's display
+/// mesher (`solidcore-tess` `mesher/`) has no crease pass at all. With no turning bound (the
+/// chord alone) there is no display angle to tell a fold by, and every line stays as before:
+/// a fold the sag measured at triangle middles misses (a bumped top's valley 0.0005447 off at
+/// chord 0.0005 with its line dropped) keeps its crease.
+///
+/// The sample points along a line are the other direction's knots in the box and the middles
+/// of its spans there; at each the normals from either side of the line are the one-sided
+/// partials' (`Approach::Below`, `Approach::Above` across it). A sample point where either
+/// normal is degenerate (a pole) is passed over; a line with no readable sample point stays.
+///
+/// perf: one pair of first-order jets per sample point and line, stopping at the first fold
+/// (flange face 11: 1,391 lines of which none folds).
+fn folds(
+    net: &NurbsSurface<3>,
+    creases: Vec<Crease>,
+    lo: Point2,
+    hi: Point2,
+    angle: Option<f64>,
+) -> Vec<Crease> {
+    let Some(angle) = angle else {
+        return creases;
+    };
+    creases
+        .into_iter()
+        .filter(|c| {
+            let (across, (a, b)) = match c.axis {
+                ParamAxis::U => (ParamAxis::U, (lo.y, hi.y)),
+                ParamAxis::V => (ParamAxis::V, (lo.x, hi.x)),
+            };
+            let along = match across {
+                ParamAxis::U => ParamAxis::V,
+                ParamAxis::V => ParamAxis::U,
+            };
+            let mult = net
+                .knot_vector(across)
+                .breakpoints_from(c.at)
+                .next()
+                .filter(|&(k, _)| k == c.at)
+                .map_or(0, |(_, m)| m);
+            if mult > net.degree(across) {
+                return true;
+            }
+            let mut knots: Vec<f64> = core::iter::once(a)
+                .chain(
+                    net.knot_vector(along)
+                        .breakpoints_from(a)
+                        .map(|(k, _)| k)
+                        .take_while(|&k| k < b)
+                        .filter(|&k| k > a),
+                )
+                .chain(core::iter::once(b))
+                .collect();
+            knots.dedup();
+            let middles = knots.windows(2).filter_map(|w| match *w {
+                [x, y] => Some(0.5 * (x + y)),
+                _ => None,
+            });
+            let points: Vec<f64> = knots.iter().copied().chain(middles).collect();
+            let mut read = false;
+            for t in points {
+                let side_along = if t >= b {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                };
+                let normal = |side: Approach| -> Option<[f64; 3]> {
+                    let (uv, sides) = match across {
+                        ParamAxis::U => ([c.at, t], [side, side_along]),
+                        ParamAxis::V => ([t, c.at], [side_along, side]),
+                    };
+                    let jet = net.jet::<1>(uv, sides).ok()?;
+                    let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
+                    let n = [
+                        su[1] * sv[2] - su[2] * sv[1],
+                        su[2] * sv[0] - su[0] * sv[2],
+                        su[0] * sv[1] - su[1] * sv[0],
+                    ];
+                    (hypot(hypot(n[0], n[1]), n[2]) > 0.0).then_some(n)
+                };
+                let (Some(l), Some(r)) = (normal(Approach::Below), normal(Approach::Above)) else {
+                    continue;
+                };
+                read = true;
+                let cross = [
+                    l[1] * r[2] - l[2] * r[1],
+                    l[2] * r[0] - l[0] * r[2],
+                    l[0] * r[1] - l[1] * r[0],
+                ];
+                let dot = l[0] * r[0] + l[1] * r[1] + l[2] * r[2];
+                if scx_num::fmath::atan2(hypot(hypot(cross[0], cross[1]), cross[2]), dot) > angle {
+                    return true;
+                }
+            }
+            !read
+        })
+        .collect()
+}
+
 /// An upper bound on the jump of `net`'s partial along `axis` across its knot line `axis = at`
 /// (multiplicity the degree `p`, so its middle row `i` of control points is on the surface),
 /// or `None` where it cannot be bounded (a weight not positive).
@@ -1598,8 +1702,8 @@ impl Grid {
     /// only (row PF2598, [`Owed::SampledDisplayMesh`](scx_num::cert::Owed)): no enclosure is
     /// read. One cell over the face's box, its bends the largest read at the pin's sample
     /// points ([`crate::sampled::bends`]), so the lattice is even at one side per face, as the
-    /// pin's (`solidcore-tess` `mesher::size::face_size`); the creases as [`Grid::of`] finds
-    /// them on the net. Its lattice side is capped by the pin's size for its bends
+    /// pin's (`solidcore-tess` `mesher::size::face_size`); of the creases [`Grid::of`] finds on
+    /// the net, only those the surface folds across ([`folds`], row PF4450). Its lattice side is capped by the pin's size for its bends
     /// ([`crate::sampled::side_cap`], `most` the body's longest side), but for a flat net. `None`
     /// for a kind with no net or a box of no area.
     pub(crate) fn sampled(
@@ -1621,8 +1725,9 @@ impl Grid {
         let vs = cuts(net, ParamAxis::V, lo.y, hi.y);
         let scale = scale(surface, lo, hi, (us.len() - 1, vs.len() - 1))?;
         // A C0 knot line whose hinge is small is no crease, as for a proved grid; its hinge
-        // is in the sag measured.
+        // is in the sag measured. Of the rest, only the folds stay (PF4450, the pin's route).
         let (creases, _, _) = creases_of(net, lo, hi, Some(MERGE * chord));
+        let creases = folds(net, creases, lo, hi, spec.angle());
         let flat = crate::sampled::flat(surface);
         let b = if flat {
             crate::sampled::Bends::ZERO
@@ -5085,6 +5190,31 @@ mod tests {
             let worst = [1.0, 2.0, 3.0].map(|at| sampled_jump(&net, at));
             assert!(worst.iter().any(|&w| w > 1.0), "{name}: {worst:?}");
         }
+    }
+
+    /// PF4450: a sampled grid keeps only the C0 knot lines the surface folds across by more
+    /// than the turning bound, as the pin's display mesher, which has no crease pass. The
+    /// slower arcs are G1 at every line (only their speed jumps): none stays. The cornered
+    /// arc turns its start tangent by atan(1/2), about 26.6 degrees, past the display's 20
+    /// at `u = 2`; at `u = 3` its end tangent is still along the next arc's, so only `u = 2`
+    /// stays. With no turning bound every line stays, as before.
+    #[test]
+    fn a_sampled_grid_keeps_only_the_knot_lines_the_surface_folds_across() {
+        let (lo, hi) = (Point2::new(0.0, 0.0), Point2::new(4.0, 1.0));
+        let angle = Some(crate::DISPLAY_ANGLE);
+        let slower = quarter_arcs(|k, xy, w| (xy, if k == 1 { 0.5 } else { w }));
+        let cornered = quarter_arcs(|k, xy, w| (if k == 2 { [xy[0] * 1.5, xy[1]] } else { xy }, w));
+        let lines = |net: &NurbsSurface<3>| creases_of(net, lo, hi, Some(MERGE * 0.01)).0;
+        assert!(folds(&slower, lines(&slower), lo, hi, angle).is_empty());
+        let kept = folds(&cornered, lines(&cornered), lo, hi, angle);
+        assert_eq!(
+            kept.iter().map(|c| c.at).collect::<Vec<_>>(),
+            [2.0],
+            "{kept:?}"
+        );
+        // Under a bound past the corner's turn, it is no fold either.
+        assert!(folds(&cornered, lines(&cornered), lo, hi, Some(0.5)).is_empty());
+        assert_eq!(folds(&cornered, lines(&cornered), lo, hi, None).len(), 3);
     }
 
     /// PF2627: a row's band index holds, at every height, every segment that crosses it, so a
