@@ -1311,7 +1311,28 @@ pub(crate) fn net_side_turn(
     } else {
         net_of(large_face)?.0
     };
-    let m = crate::corner::side_march(&large_surface, &side, [x, low], reach, res, budget, stop)?
+    // the cut between its given ends: the march, each end solved onto both surfaces within
+    // `reach`; under Sample, where the march declines, the pin's two-point trace from point to
+    // point (row PF4526), each end kept as given
+    let marched = |s: [&Surface; 2], budget: &mut Budget| {
+        crate::corner::side_march(s[0], s[1], [x, low], reach, res, budget, stop).map(|m| {
+            m.map(|m| {
+                let owed = m.owed.unwrap_or(Owed::SideFaceTurn);
+                (m, Basis::Sampled { owed })
+            })
+        })
+    };
+    let (m, basis) = proofs
+        .fork_decision(
+            DecisionSite::SideCutTwoPoint,
+            &mut *budget,
+            [&large_surface, &side],
+            |budget, s| Ok(marched(s, budget)),
+            |budget, lic, s| sampled::side_cut(lic, s, [x, low], reach, res, budget, stop),
+        )
+        .unwrap_or_else(|never: core::convert::Infallible| match never {})
+        // the arm's basis rides on the rib
+        .settle_with(|_| ())?
         .ok_or(apart)?;
     let acc = Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?;
     let [cut_blend, cut_face] = m.on;
@@ -1321,12 +1342,7 @@ pub(crate) fn net_side_turn(
         over: m.over,
         on_blend: cut_blend,
         on_face: Some(cut_face),
-        sampled: Some(Arc::new(Recorded {
-            acc,
-            basis: Basis::Sampled {
-                owed: m.owed.unwrap_or(Owed::SideFaceTurn),
-            },
-        })),
+        sampled: Some(Arc::new(Recorded { acc, basis })),
         stands: None,
         standoff: None,
         corner: None,

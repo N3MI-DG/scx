@@ -1109,3 +1109,29 @@ fn a_shared_corner_reads_the_same_fit_point_whichever_cell_asks() {
         "{read:?} {other:?}"
     );
 }
+
+/// PF4513: the sampled search ([`approximate_deferred`]) splits as the pin's sampled fit
+/// (`offset_net`, `Judge::Sampled`): each cell past the aim halves its span across the
+/// direction it bends more. The torus bends 1/1.5 across its tube (`v`) and at most 1/3.5
+/// around its axis (`u`) over this box, so the tube is cut finer; every cell states twice
+/// its sampled gap, unproved, within the aim, and the truth (same-parameter and off the
+/// torus) holds within it on a 9 x 9 grid of every cell.
+#[test]
+fn the_sampled_search_splits_each_cell_past_the_aim_across_its_bend() {
+    let f = Analytic::new([0.0, 1.2, -1.0, 2.0], Donut);
+    for within in [1e-3, 1e-5, 1e-7] {
+        let a = approximate_deferred(&f, &aim(within), &mut Budget::unlimited(), &Stop::new())
+            .expect("approximates");
+        assert_eq!(a.ended, Ended::Within, "aim {within}");
+        assert!(a.cells.iter().all(|c| !c.bound.is_certified()));
+        assert!(
+            a.bound.value() <= within,
+            "aim {within}: {}",
+            a.bound.value()
+        );
+        let [u, v] = interior(&a).map(|k| k.len() + 1);
+        assert_eq!(a.cells.len(), u * v);
+        assert!(v > u, "aim {within}: {u} spans along u, {v} along v");
+        check_against_truth(&f, &a);
+    }
+}

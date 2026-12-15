@@ -134,8 +134,9 @@ fn small_radius(
     })
 }
 
-/// Test 14's radius tolerance for `c`: a ten-thousandth of its control box over its parameter
-/// length (the pin's `bounded_scale`).
+/// The sharp-end threshold for `c`: a ten-thousandth of its control box over its parameter
+/// length (the pin's `split_sharp_ends` reads `bounded_scale`, not test 14's
+/// `bounded_radius_tol`, row PF4510).
 fn radius_tol(c: &NurbsCurve<3>) -> f64 {
     let points: Vec<Point3> = c
         .points()

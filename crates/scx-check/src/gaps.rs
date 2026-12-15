@@ -99,7 +99,8 @@ pub(crate) struct Found {
     pub(crate) touches: Vec<VanishingTouch>,
     /// The edges whose gap was taken from a [`Basis::Deferred`] record unproved
     /// ([`DeferredRecords::TakeStated`]), with the proof each owes: one entry per use
-    /// record so taken.
+    /// record so taken; and (`crate::curves`, row PF4439) the edges whose tests 12 and 14 the
+    /// pin's sampled minimiser read under `Proofs::Sample`.
     pub(crate) unchecked: Vec<(EdgeId, Owed)>,
 }
 
