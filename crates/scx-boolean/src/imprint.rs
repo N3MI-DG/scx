@@ -3167,7 +3167,7 @@ impl Build<'_> {
                 Some((h.lo > rounding && h.hi >= zone) || (h.hi < -rounding && h.lo <= -zone))
             }) == Some(true)
         };
-        if !past(gx, gr) && !past(gr, gx) {
+        if !past(gx, gr) && !past(gr, gx) && !self.line_circle_apart(x, gx, gr, zone) {
             return None;
         }
         let middle = |g: &EdgeGeom| match &g.shape {
@@ -3178,6 +3178,91 @@ impl Build<'_> {
         };
         let end = self.draft.vertex(x.from)?.point();
         Some((middle(gx)? - end, middle(gr)? - end))
+    }
+
+    /// Whether a line and a circle joining the same two vertices (`x`'s, the edges `gx` and
+    /// `gr` in either role) are proved to share no point between them, other than within
+    /// the zone of either vertex (PF3536: a rim dipping a hair under a top, the cap's section
+    /// chord cut at the rim's tangent point, the merge leaving the chord's end there `1e-5`
+    /// inside the rim: the arc and the chord meet exactly at the crossing and stand apart at
+    /// the tangent vertex, their directions there along one line and their curvatures putting
+    /// the chord outside the rim). A line meets a circle's plane projection in at most two
+    /// points, the roots of one quadratic (closed form): every common point of the two curves
+    /// projects to one of them. Each root must lie past the line edge's own span (past its
+    /// rounding) or within the zone of a vertex of the lens. A root a hair either side of a
+    /// tangency (the discriminant within its rounding) proves nothing. `false` otherwise:
+    /// neither is a line and the other a circle, or a root falls inside the lens.
+    // perf: added work (PF3536): one quadratic per lens tie at a traced vertex whose two
+    // edges are a line and a circle, only where the plane-band reading has not decided.
+    fn line_circle_apart(&self, x: &Half, gx: &EdgeGeom, gr: &EdgeGeom, zone: f64) -> bool {
+        let line_and_circle = |a: &EdgeGeom, b: &EdgeGeom| match (&a.shape, &b.shape) {
+            (
+                EdgeShape::Curve {
+                    curve: Curve::Line(l),
+                    interval,
+                },
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                },
+            ) => Some((*l, *interval, *c)),
+            _ => None,
+        };
+        let Some((line, span, circle)) =
+            line_and_circle(gx, gr).or_else(|| line_and_circle(gr, gx))
+        else {
+            return false;
+        };
+        let (Some(here), Some(far)) = (self.draft.vertex(x.from), self.draft.vertex(x.to)) else {
+            return false;
+        };
+        let (here, far) = (here.point(), far.point());
+        let frame = circle.frame();
+        let r = circle.radius().mm();
+        let o = frame.to_local(line.origin());
+        let d = frame.dir_to_local(line.direction());
+        // |o + t d|^2 = r^2 in the circle's plane: a t^2 + b t + c = 0.
+        let a = d.x * d.x + d.y * d.y;
+        let b = 2.0 * (o.x * d.x + o.y * d.y);
+        let c = o.x * o.x + o.y * o.y - r * r;
+        // The rounding of the terms (a few dozen units in the last place of the squares).
+        let size = o.x.abs().max(o.y.abs()).max(r);
+        let dlen = d.x.abs().max(d.y.abs());
+        if !(a > 0.0 && size.is_finite() && dlen > 0.0) {
+            return false;
+        }
+        let disc = b * b - 4.0 * a * c;
+        let disc_rounding = gamma(64) * 16.0 * (size * dlen) * (size * dlen);
+        if disc < -disc_rounding {
+            // No point of the line's projection on the circle: no common point.
+            return true;
+        }
+        if disc <= disc_rounding {
+            return false;
+        }
+        let q = -0.5 * (b + b.signum() * disc.sqrt());
+        let roots = [q / a, c / q];
+        // The line edge's span, past its rounding in `t` (a point's rounding over the speed).
+        let speed = line.direction().length();
+        let slack = gamma(64)
+            * (size
+                + frame
+                    .origin()
+                    .x
+                    .abs()
+                    .max(frame.origin().y.abs())
+                    .max(frame.origin().z.abs()))
+            / speed;
+        roots.iter().all(|&t| {
+            if !t.is_finite() {
+                return false;
+            }
+            if t < span.min() - slack || t > span.max() + slack {
+                return true;
+            }
+            let p = line.point(t);
+            (p - here).length() <= zone || (p - far).length() <= zone
+        })
     }
 
     /// Whether the line `x`, leaving its vertex, stands counter-clockwise of the line `r`

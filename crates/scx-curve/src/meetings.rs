@@ -31,7 +31,7 @@ use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::Approach;
 
-use crate::places::{LEAF, Pieces, joined, near};
+use crate::places::{LEAF, MAX_PAIRS, Pieces, joined, near};
 use crate::proximity::foot_on;
 use crate::{Curve, CurveError, Degenerate, Part};
 
@@ -319,6 +319,58 @@ impl Search<'_, '_> {
         Ok(out)
     }
 
+    /// Whether one of the overlaps `found` is proved to make the search of
+    /// [`Curve::proved_places`] give up, its pieces' hulls rounded by at most `pad`, and what
+    /// [`Curve::proved_along`] said of each overlap it was asked of, by index.
+    ///
+    /// The condition is that of [`Curve::runs_along`] (row SD36): this curve's points at the
+    /// overlap's ends and middle span more than `4 LEAF MAX_PAIRS` reaches, and the path
+    /// pairing it with the other is proved within the reach by [`Curve::proved_along`]. The
+    /// ends are asked to lie in both ranges, so the path, monotone, does too. A pair of pieces
+    /// that holds a point of the path and its pair is never set aside: their hulls, as padded,
+    /// hold two points within the reach, and setting a pair aside proves every point of one
+    /// further than the reach from every point of the other. That proof is the one
+    /// [`Curve::proved_places`] answers by, so no more is asked of the path than the reach.
+    /// The answer for the overlap is the one [`Curve::meetings`] asks later, and is kept.
+    ///
+    /// The pin's `global_coincidence_checker`, which its curve intersector runs where its
+    /// search has not settled, samples the gap; this proves it.
+    fn gives_up(
+        &mut self,
+        found: &[[Pair; 2]],
+        pad: f64,
+    ) -> Result<(bool, Vec<Option<bool>>), CurveError> {
+        let reach = self.reach;
+        let mut said = vec![None; found.len()];
+        if pad.is_nan() || pad > reach {
+            return Ok((false, said));
+        }
+        let [a, b] = &self.c;
+        let pairs = f64::from(u32::try_from(MAX_PAIRS).unwrap_or(u32::MAX));
+        let span = 4.0 * LEAF * reach * pairs;
+        for (i, [x, y]) in found.iter().enumerate() {
+            let points = [x.t[0], 0.5 * (x.t[0] + y.t[0]), y.t[0]].map(|t| a.curve.point(t));
+            let long = points
+                .iter()
+                .any(|p| points.iter().any(|q| p.distance(*q) > span));
+            let inside = [x, y]
+                .iter()
+                .all(|e| a.over.contains_value(e.t[0], 0.0) && b.over.contains_value(e.t[1], 0.0));
+            if long && inside {
+                let along =
+                    a.curve
+                        .proved_along(b.curve, x.t, y.t, reach, self.budget, self.stop)?;
+                if let Some(s) = said.get_mut(i) {
+                    *s = Some(along);
+                }
+                if along {
+                    return Ok((true, said));
+                }
+            }
+        }
+        Ok((false, said))
+    }
+
     /// Whether two pairs are one point of each curve, the stretch between them within the
     /// reach: looked at half way, at [`AWAY`] of the way and at the end.
     fn one_contact(&self, x: Pair, y: Pair) -> bool {
@@ -475,7 +527,6 @@ impl Curve {
         if reach <= 0.0 {
             return Err(CurveError::Degenerate(Degenerate::Radius { radius: reach }));
         }
-        let proved = self.proved_places(over, other, other_over, reach, stop)?;
         let mut search = Search {
             c: [
                 Ranged::new(self, over, reach),
@@ -485,10 +536,24 @@ impl Curve {
             budget,
             stop,
         };
+        // the overlaps, found where the search of the proved places runs long, and what
+        // `Curve::proved_along` said of those it was asked of
+        let mut early: Option<Vec<[Pair; 2]>> = None;
+        let mut said = Vec::new();
+        let proved = self.places_unless(over, other, other_over, reach, stop, |pad| {
+            let found = search.overlaps()?;
+            let doomed;
+            (doomed, said) = search.gives_up(&found, pad)?;
+            early = Some(found);
+            Ok::<_, CurveError>(doomed)
+        })?;
         let (places, overlaps, mut sure) = if let Some(places) = proved {
             (places.into_iter().map(|p| p.at).collect(), vec![], true)
         } else {
-            let overlaps = search.overlaps()?;
+            let overlaps = match early.take() {
+                Some(found) => found,
+                None => search.overlaps()?,
+            };
             let mut places = Vec::new();
             for part in search.outside(&overlaps) {
                 places.extend(search.places(part)?);
@@ -541,11 +606,14 @@ impl Curve {
             .map(|x| Meeting::Point { t: x.t, gap: x.gap })
             .collect();
         let mut owed = None;
-        for [x, y] in overlaps {
+        for (i, [x, y]) in overlaps.into_iter().enumerate() {
             let (low, high) = (x.t[1].min(y.t[1]), x.t[1].max(y.t[1]));
             if let (Some(a), Some(b)) = (Extent1d::new(x.t[0], y.t[0]), Extent1d::new(low, high)) {
                 if owed.is_none()
-                    && !self.proved_along(other, x.t, y.t, reach, search.budget, stop)?
+                    && !match said.get(i).copied().flatten() {
+                        Some(along) => along,
+                        None => self.proved_along(other, x.t, y.t, reach, search.budget, stop)?,
+                    }
                 {
                     owed = Some(Owed::MeetingOverlapSampled);
                 }
@@ -562,5 +630,93 @@ impl Curve {
             proved: sure,
             owed,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::{Ranged, Search};
+    use crate::{Curve, CurveError};
+
+    const REACH: f64 = 1e-5;
+
+    /// A 56.8 by 30.4 ellipse as a NURBS curve over `[0, 4]`, traced back where `back`,
+    /// moved by `up` across its plane, and its degree raised by `raise`.
+    fn ellipse(back: bool, up: f64, raise: usize) -> Curve {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut points = vec![
+            [28.4, 0.0, up],
+            [28.4, 15.2, up],
+            [0.0, 15.2, up],
+            [-28.4, 15.2, up],
+            [-28.4, 0.0, up],
+            [-28.4, -15.2, up],
+            [0.0, -15.2, up],
+            [28.4, -15.2, up],
+            [28.4, 0.0, up],
+        ];
+        if back {
+            points.reverse();
+        }
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        let weights = vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0];
+        let mut n =
+            NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, Some(weights)).unwrap();
+        if raise > 0 {
+            n = n.elevate(raise).unwrap();
+        }
+        Curve::Nurbs(Arc::new(n))
+    }
+
+    /// Row PF4388: an overlap that `Search::gives_up` takes as proof is one where the search
+    /// of `Curve::proved_places`, run to its end, gives up too. The pairs are on two degrees,
+    /// which `Curve::runs_along` leaves to the search, apart by up to 0.9 of the reach (at 0.95
+    /// the bound is too tight to be proved, and the search is left to run, which is never
+    /// wrong); one apart by more, and a stretch too short, are not taken.
+    #[test]
+    fn an_overlap_that_dooms_the_search_is_one_the_search_gives_up_on() {
+        let e = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        let whole = e(0.0, 4.0);
+        let a = ellipse(false, 0.0, 0);
+        // (other curve, this curve's range, doomed)
+        for (k, (b, over, doomed)) in [
+            (ellipse(true, 0.0, 1), whole, true),
+            (ellipse(false, 0.0, 1), whole, true),
+            (ellipse(true, 0.6 * REACH, 1), whole, true),
+            (ellipse(true, 0.9 * REACH, 2), e(0.5, 3.0), true),
+            (ellipse(true, 1.5 * REACH, 1), whole, false),
+            (ellipse(true, 0.0, 1), e(1.0, 1.001), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut search = Search {
+                c: [Ranged::new(&a, over, REACH), Ranged::new(&b, whole, REACH)],
+                reach: REACH,
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let mut said = None;
+            // the hook answers `false`, so the search runs to its own end
+            let places = a
+                .places_unless(over, &b, whole, REACH, &stop, |pad| {
+                    let found = search.overlaps()?;
+                    said = Some(search.gives_up(&found, pad)?.0);
+                    Ok::<_, CurveError>(false)
+                })
+                .unwrap();
+            let said = said.unwrap_or(false);
+            assert_eq!(said, doomed, "case {k}");
+            if said {
+                assert_eq!(places, None, "case {k}");
+            }
+        }
     }
 }

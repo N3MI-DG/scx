@@ -125555,6 +125555,65 @@ test to port: the pin PR history has no test for this geometry. No test removed.
 - solidcore bugs: none. pin-shape: none. forgone: none.
 - Ledger: no pin key (scx-only mouth mechanism).
 
+## PF3536 as built (12-06, trace-defect-1): a line and a circle meeting only at a lens's ends
+
+**Cause.** A frustum's rim leaning 3e-4 or 1e-3 and dipping 9.9e-6 under a block's top (half
+15 narrowing, half 45 widening) refused the union `Defect(Trace)` in both orders. Stage 2 makes
+the rim's tangent point at its lowest point and the dip's two crossings beside it. The cap's
+section (a line) is cut at crossing, tangent point, crossing. The merge leaves the chord's end
+at the tangent vertex 1e-5 inside the rim, its direction along the rim's there. So at that
+vertex the arc and the chord leave along one line, and their curvatures (the arc's 0.5, the
+chord's 0) read the chord outside the rim, though it lies inside. Two arrivals took the same
+way on and the walk revisited a half-edge. The lens rule read a lens by its middles only where
+one curve lies past the other's plane band (PF3331). Here the two meet exactly at the crossing,
+so that rule did not apply. The half 5 and half 60 frustums built only because their chord
+happened to fall on the side the curvatures read.
+
+**Fix (coordinator ruling 12-15, for review).** `Build::line_circle_apart`, a third proof in
+`lens_apart`. Take a line and a circle that join the same two vertices. The line meets the
+circle's plane projection at the roots of one quadratic (closed form), and every common point
+of the curves projects to one of those roots. The proof holds when each root lies past the line
+edge's span (past its rounding) or within the zone of a lens vertex. A root at a tangency, with
+the discriminant within its rounding, proves nothing. An unproved tie keeps main's reading. The
+lens is then read by its middles, as for PF3331. Two lines are already covered by `lines_lens`
+(PF4064). There is no tolerance widening and no constant.
+
+**Pin.** The pin has no such walk and builds these through its coincidence route: one solid,
+counts 9 / 19 / 13 (or 11 / 20 / 13 cone first at half 45), vol 4031.015431286041 and
+4031.015431286820 (half 15), 4527.787565801778 and 4527.787565802693 (half 45). scx builds one
+solid, Full clean, 9 / 18 / 12 in both orders (as it does the half 60 frustums; the pin keeps
+the tangent vertex on the cap's chord in some orders). Its volumes are the pin's within 1e-12
+relative. Lean 1e-2 (the lens gone, two solids) and the subtractions and intersections are
+unchanged.
+
+**Costs** (instructions:u, op only, release without debug assertions, best of 3 on one core; M):
+
+| half, lean, order | main | branch | pin |
+|---|---|---|---|
+| 15, 3e-4, block first | 8.63 (refused) | 10.65 | 174.41 |
+| 15, 3e-4, cone first | 6.79 (refused) | 10.87 | 107.09 |
+| 15, 1e-3, block first | 8.72 (refused) | 10.70 | 160.67 |
+| 15, 1e-3, cone first | 6.76 (refused) | 10.76 | 109.72 |
+| 45, 3e-4, block first | 8.52 (refused) | 10.65 | 112.90 |
+| 45, 3e-4, cone first | 6.74 (refused) | 10.65 | 93.22 |
+| 45, 1e-3, block first | 8.72 (refused) | 10.65 | 108.69 |
+| 45, 1e-3, cone first | 6.72 (refused) | 10.51 | 88.87 |
+| 60, 1e-3, block first (built before) | 9.705 | 9.707 | - |
+| 60, 1e-3, cone first (built before) | 9.693 | 9.695 | - |
+
+A case built before costs the same (+0.02%).
+
+**Tests.** scx-boolean `point_touch::a_rim_dipping_a_hair_inside_the_resolution_unites_through_its_crossings`
+covers the four cases in both orders: one solid, 9 / 18 / 12, the pin's volume, Full clean. It
+fails on main (`Defect(Trace)`). The lens test's docs now point at it. No pin test to port. No
+test removed.
+
+- retries: none. slow-downs: one quadratic per lens tie at a traced vertex whose two edges are a
+  line and a circle, only where the plane-band reading has not decided (`// perf:` at
+  `line_circle_apart`); built cases unchanged in cost.
+- sampled: none (closed form). solidcore bugs: none. pin-shape: none. forgone: none.
+- Ledger: no pin key (scx-only walk rule).
+
 ## PF4450 as built (12-15, area-tess-crease-1-1)
 
 **Cause.** The flange (`fillets/report-round-branch-tube-under-flange-ledge`, step 20) display
@@ -125902,3 +125961,52 @@ scx-surface's fold tests). No test removed.
 - solidcore bugs: none. pin-shape: none. forgone: none.
 - Ledger: `refuse_singular_or_folding_offset` (target and note),
   `prove_offset_neither_collapses_nor_folds` (unmapped -> ported).
+## PF4388 slice 2 as built (12-15, area-stadium-rim-2): meetings ends a place search that a long overlap dooms
+
+**What.** `Curve::meetings` (scx-curve) first runs the search of the proved places
+(`Curve::proved_places`). On two curves that run together over a long stretch that search looks
+at `MAX_PAIRS` (2048) pairs of pieces and gives up, and only then are the overlaps found. The
+search is now `Curve::places_unless`: once it has looked at `DOOMED_AT` (256) pairs without
+finishing, it asks its caller once whether it is sure to give up. `meetings` answers by finding
+the overlaps there (`Search::overlaps`) and asking `Search::gives_up` whether one meets the
+condition of `Curve::runs_along` (row SD36): this curve's points at the overlap's ends and middle
+span more than `4 LEAF MAX_PAIRS` reaches, both ends lie in both ranges, and the path pairing
+the overlap is proved within the reach by `Curve::proved_along`. If so, the search ends there
+with `None`, the answer it would give. The overlaps found and what `proved_along` said of each
+are kept and read again by the overlap proofs that follow, so nothing is asked twice.
+
+**Why the full reach.** The search sets a pair of pieces aside only on a proof that every point
+of one is more than the reach from every point of the other. A pair of pieces that holds a
+point of the proved path and its partner holds two points within the reach, so it is never set
+aside, and along a stretch longer than `4 LEAF MAX_PAIRS` reaches there are more such pairs
+than the search may look at. A first try at half the reach cost about 4G more on stadium r3.
+
+**Pin.** The pin's curve intersector runs `global_coincidence_checker` where its tree search has
+not settled. That check samples the gap; this one proves it (Prove and Sample alike; slice 3
+adds the pin's sampled check under Sample).
+
+**Census** (instrumented, the doomed verdict logged and the search run on to its end anyway; a
+mismatch is a doomed verdict where the search then finished): scx-curve and scx-blend 44 doomed,
+476 settled after 256 pairs (85.8 ms added in all), 466 gave up anyway; scx-make sweep,
+rod_into_thread and weld 334 doomed, 35 settled after 256 (1.4 ms added), 2627 gave up anyway;
+scx-boolean 59 doomed, 5 settled after 256, 12 gave up anyway (the hook 295 ms in all); scx-ssi 83 doomed, 52 settled after 256, 4 gave up anyway (6.5 ms); scx-weld none doomed, 5 settled after 256, 32 gave up anyway (1.85 ms). Mismatches: 0.
+
+**Tests.** `meetings::tests::an_overlap_that_dooms_the_search_is_one_the_search_gives_up_on`:
+four overlapping ellipse pairs on two degrees (exact, reversed, 0.6 and 0.9 of the reach apart,
+one over part of the range) are doomed and the search run to its end gives up on each; one 1.5
+reaches apart and one too short are not doomed. At 0.95 of the reach `proved_along`'s bound is
+too tight to be proved, and the search is left to run, which is never wrong.
+
+**Costs** (instructions:u, the op alone, best of 3, stadium sweep r 3 and r 2.5, end face 0 and
+the middle face; main before, this slice, the pin):
+
+| case | main S | slice S | main P | slice P | pin |
+|---|---|---|---|---|---|
+| r 3, f0 | 12.60G | 12.36G | 33.80G | 33.56G | 3.95G |
+| r 3, mid | 15.28G | 15.02G | 34.69G | 34.44G | 4.55G |
+| r 2.5, f0 | 16.08G | 16.08G | 54.17G | 54.17G | 4.03G |
+| r 2.5, mid | 17.97G | 17.96G | 56.48G | 56.47G | 4.56G |
+
+The 17 doomed overlaps of r 3 still cost `proved_along` 12 to 25 ms each (slice 3).
+
+- retries: none. slow-downs: the hook finds the overlaps and asks `proved_along` on a search that settles after 256 pairs (the census's 85.8 ms over scx-curve and scx-blend is the largest). sampled: none. pin-shape: none. solidcore bugs: none.
