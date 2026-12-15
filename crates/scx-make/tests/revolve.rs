@@ -794,3 +794,50 @@ fn a_profile_with_vertices_along_the_axis_sweeps_no_zero_area_wall() {
         }
     }
 }
+
+// The pin revolves a profile curve that is a circle's arc to the torus or sphere it sweeps
+// whatever curve holds it (`analytic_revolution`, through the sampled `Curve::is_arc`); a
+// sketch's rational quadratic arc arrives here as a `Segment::Conic`. Region::new reads it as
+// the arc it is, proved (`Segment::exact_form`, PF2146), so the wall is the pin's torus with
+// no sampled arc test. Pin probe (12-15): a pie of the quarter circle about (3, 0), radius 1,
+// as a degree 2 rational NURBS of weight cos 45, turned half a turn about y: Plane, Plane,
+// Torus, Plane, Cylinder.
+#[test]
+fn a_circle_arc_held_as_a_conic_revolves_to_the_pins_torus() {
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let outer = vec![
+        Segment::line(p(3.0, 0.0), p(4.0, 0.0)),
+        Segment::Conic {
+            start: p(4.0, 0.0),
+            apex: p(4.0, 1.0),
+            end: p(3.0, 1.0),
+            weight: w,
+        },
+        Segment::line(p(3.0, 1.0), p(3.0, 0.0)),
+    ];
+    let region = Region::new(outer, vec![], Document::default().resolution()).unwrap();
+    for frame in [plain(), tilted()] {
+        for t in turns() {
+            let m = revolve(
+                &region,
+                &frame,
+                t,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap();
+            assert_eq!(
+                wall_kinds(&m.body, &m.faces.walls[0]),
+                ["plane", "torus", "cylinder"],
+                "{t:?}"
+            );
+            // the quarter disc's area and its centroid's distance from the axis (Pappus)
+            let area = PI / 4.0;
+            let rc = 3.0 + 4.0 / (3.0 * PI);
+            let perim_moment = 1.0 * 3.5 + (PI / 2.0) * (3.0 + 2.0 / PI) + 1.0 * 3.0;
+            let want = pappus(area, rc, 1.0, perim_moment, t);
+            assert_mass(&m.body, &frame, want, &format!("conic torus {t:?}"));
+            assert_closed_solid(&m.body, i64::from(t == Turn::Full));
+        }
+    }
+}

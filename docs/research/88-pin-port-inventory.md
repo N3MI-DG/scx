@@ -121268,3 +121268,17 @@ main's refusal is 45 widening S cone first (+9.8%, built at 1.1% of the pin's co
 
 Check lines: sampled: none. retries: none. slow-downs: none (one scan of the stage's coincident pairs per
 lens `lone_lens` reads). pin-shape: none. solidcore bugs: none.
+
+## stitch-gap port slice 4 as built (12-15, area-ph2-stitch-gap-4): the pin's arc and line samplers need no Sample arm
+
+Family ph2-stitch-gap, item (b): the pin's `is_arc_base` / `Curve::is_arc`, `Curve::is_line`, `Curve::is_domain_boundary`. Before a Prove|Sample fork (Owed 223 ArcBase was issued for it), every pin caller was mapped to its scx counterpart, to find where scx refuses, or builds a NURBS wall, and the pin builds an analytic surface. None was found, so no fork was built and Owed 223 is unused.
+
+- Revolve generator (`sweep::analytic_revolution`, sampled `is_arc` at `min(tol, 1e-9 (1 + size))`). Pin probe on the current pin: a quarter circle about (3, 0), radius 1, held as a degree 2 rational NURBS of weight cos 45 and turned half a turn about y, gives Plane, Plane, Torus, Plane, Cylinder. In scx such an arc arrives as a `Segment::Conic`. `Region::new` proves it is its circle's arc (`Segment::exact_form`, PF2146), and revolve builds the same torus. New test: scx-make `revolve::a_circle_arc_held_as_a_conic_revolves_to_the_pins_torus` (both frames, four turns, Pappus mass, closed solid).
+- Linear sweep profile (`profile_arc`): replaced by `scx_profile::Seg` (PF856). On the pin probe, the pin's extrude of the same conic keeps a RationalSpline wall. Polynomial segments are never arcs, on both sides (#11394).
+- Circle edges and swept generators of any degree: `scx_surface::spline_circle` proves them (PF1123, STEP `circle_edge`).
+- `generator_is_circle` (offset surface), `own_torus` / `circle_round_torus` and the rows of `recognise_analytic`: the pin's own readers there take degree 2 rational control polygons only, so scx's `Curve::as_arc` and `recognize::arcs_axis`, which also read degree 2 rational only, match them. `edge_contacts::side_arcs` reads only circles on both sides.
+- The blend and offset callers of `is_arc` (fillet outline, identify_fillet, offset executive) belong to those families. scx-local `blend/nurbs.rs` `arc` is a sampled copy of `is_arc_base` for the fillet cross-section, kept by the blend family.
+- `Curve::is_line`: the pin's callers are the vertex join straightness test (`prepare_vertex_join`; in scx only exactly straight lines join, PF1025 done), B-spline internals and tests. scx proves straightness (`Curve::as_line`, `NurbsCurve::is_line`).
+- `Curve::is_domain_boundary`: the pin's callers move SMLib seam UV trim copies across the domain (face/p1, brep/p9). scx pcurves belong to one use each and seams are typed, so there is no copy to move: not needed.
+
+retries: none. slow-downs: none (test and ledger only). sampled: none. solidcore bugs: none. pin-shape: none.
