@@ -14,16 +14,18 @@
 )]
 
 use core::f64::consts::PI;
+use std::collections::BTreeSet;
 
 use scx_bodyq::Chart;
 use scx_boolean::{
     BooleanError, BooleanOp, BooleanRefusal, Contact, Interference, InterferenceRefusal, boolean,
     interference,
 };
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, Entity, Operand};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, Entity, FaceId, Operand};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -690,6 +692,65 @@ fn crevice_ends_undecided(undecided: &[scx_check::Undecided], what: &str) {
         )),
         "{what}: {undecided:?}"
     );
+}
+
+/// Row PF4322 (Brett 12-15) on PF2921's crevice: the seated screw's union at 1.9e-5, whose
+/// full check cannot settle the hole's and the shank's near-tangent walls at the crevice's
+/// ends ([`crevice_ends_undecided`]). Under Prove and Defer those pairs stay undecided. Under
+/// Sample each face of them is owed (`Owed::CrossPairs` in `Findings::unchecked`) and nothing
+/// is undecided: the body reads clean but not proved, never checked. The per-feature check
+/// (`check_feature`, the plate as the base) owes them under Sample too.
+#[test]
+fn a_crevice_pair_the_check_cannot_settle_is_owed_under_sample_only() {
+    let (plate, [_, screw]) = seated(1.9e-5);
+    let body = built(&plate, &screw, BooleanOp::Union);
+    let doc = Document::default();
+    let checked = |proofs: Proofs, base: Option<&Brep>| {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match base {
+            None => scx_check::check(&body, &mut cx, scx_check::Scope::Full),
+            Some(base) => scx_check::check_feature(&body, base, &[], &mut cx),
+        }
+        .unwrap()
+    };
+    let owed = |f: &scx_check::Findings| -> BTreeSet<FaceId> {
+        f.unchecked
+            .iter()
+            .filter_map(|&(e, o)| match e {
+                Entity::Face(x) if o == Owed::CrossPairs => Some(x),
+                _ => None,
+            })
+            .collect()
+    };
+    let prove = checked(Proofs::Prove, None);
+    assert!(prove.list.is_empty(), "{:?}", prove.list);
+    crevice_ends_undecided(&prove.undecided, "prove");
+    let open: BTreeSet<FaceId> = prove
+        .undecided
+        .iter()
+        .flat_map(|u| match *u {
+            scx_check::Undecided::FacesCross { a, b, .. } => [a, b],
+            _ => unreachable!("{u:?}"),
+        })
+        .collect();
+    assert!(owed(&prove).is_empty(), "{:?}", prove.unchecked);
+
+    let defer = checked(Proofs::Defer, None);
+    assert_eq!(defer.undecided, prove.undecided);
+    assert!(owed(&defer).is_empty(), "{:?}", defer.unchecked);
+
+    let sample = checked(Proofs::Sample, None);
+    assert!(sample.list.is_empty(), "{:?}", sample.list);
+    assert!(sample.undecided.is_empty(), "{:?}", sample.undecided);
+    assert_eq!(owed(&sample), open);
+    assert!(sample.is_clean() && !sample.is_proved());
+
+    let feature = checked(Proofs::Sample, Some(&plate));
+    assert!(feature.list.is_empty(), "{:?}", feature.list);
+    assert!(feature.undecided.is_empty(), "{:?}", feature.undecided);
+    assert!(owed(&feature).is_superset(&open), "{:?}", feature.unchecked);
 }
 
 /// The plate with a screw whose shank is drilled under its crevice (ls-review-1): a blind
