@@ -85,6 +85,7 @@ use serde_json::Value as Json;
 
 use super::pin_record::tree;
 use super::t_booleans::{bucket, records, rel, same, scx_volume, within};
+use super::t_fillets::{increase_bound, increase_met};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_import_sc::Opened;
@@ -537,8 +538,21 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
     } else {
         let vols: Result<Vec<f64>, String> =
             results.iter().flatten().map(|b| scx_volume(b)).collect();
+        // a truth relative to an unchanged operand (#31486): the operand's volume and the
+        // most the case may add to it
+        let grown = increase_bound(e)
+            .unwrap_or_else(|w| panic!("{key}: {w}"))
+            .map(|(over, upper)| {
+                let base = match opened.get(over) {
+                    Some(Ok(o)) => scx_volume(&o.body),
+                    Some(Err(w)) => Err(w.clone()),
+                    None => Err(format!("no volume baseline body {over}")),
+                };
+                base.map(|b| (b, upper))
+            });
         match vols {
             Err(w) => format!("built unchecked volume {w}"),
+            Ok(_) if let Some(Err(w)) = &grown => format!("built unchecked volume {w}"),
             Ok(vs) => {
                 let v: f64 = vs.iter().sum();
                 match (
@@ -547,6 +561,13 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
                 ) {
                     (Some(want), _) if within(v, want, &e["tolerance"]) => "built truth".to_owned(),
                     (Some(want), _) => format!("differs truth {}", bucket(rel(v, want))),
+                    (None, _) if let Some(Ok((base, upper))) = grown => {
+                        if increase_met(base, upper, v) {
+                            "built truth".to_owned()
+                        } else {
+                            format!("differs truth {}", bucket(rel(v - base, upper)))
+                        }
+                    }
                     (None, Some(pin)) if same(v, pin) => "built rig".to_owned(),
                     (None, Some(_)) if let Some(row) = allowed(key, v) => {
                         format!("built allowed {row}")
