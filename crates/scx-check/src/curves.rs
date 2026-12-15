@@ -309,8 +309,10 @@ fn kept_bits(
         EndSupport::FacesTangent => 1,
         EndSupport::BoundsPlane => 2,
     }));
-    // the mode by what it allows: proves (0), defers (1), defers and samples (2)
-    bits.push(u8::from(proofs.defers()) + u8::from(proofs.samples()));
+    // the mode as its place in `Proofs::ALL`: the key only tells the modes apart, so the scan
+    // keeps asking its own forks which arm runs (site-lint L3)
+    let mode = Proofs::ALL.iter().position(|&p| p == proofs);
+    bits.push(mode.and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX));
     Some(bits)
 }
 
