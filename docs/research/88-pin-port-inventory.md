@@ -122261,3 +122261,45 @@ Check lines:
 - sampled: none. The hole classification is proved.
 - solidcore bugs: `weld-dimple-rim-not-a-hole`. It is fixed in scx, not carried.
 - pin-shape: none.
+
+## PF4088 as built (12-15, area-sample-trace-end-1): a sampled exit bracket past a graze
+
+SolidCraft's T-4812 Fillet2 (the r10 round on the bottom spline edges after the r10 round on
+the top ones) was refused under `Proofs::Sample` (`PassesOverEndFace`, fits 9.99) and built
+under Prove and Defer (8 faces). The pin builds it: 8 faces, volume 127044.1503798816.
+
+Cause: the second round's wall rail runs along the first round's rim (the wall's top edge, a
+fitted pcurve within ~1e-7). At the run's start the rail leaves across the end plane at the
+corner vertex. The sampled trace's longer last span (`SampledTrace`, Owed 199) let
+`skip_halves` end its bracket on a foot that read off the wall by rounding along the rim,
+0.07 mm before the corner. `leave` found no crossing there, so `ready` took `EndAt::Cuts`,
+`round_cuts` found no crossing, and `passes_over` renamed that to `PassesOverEndFace`. Prove's
+shorter span put no half on a graze.
+
+Fix (scx-blend `trace.rs`, `Tracer::past_graze`, called by `bracket` on each half read off
+the face and on the span `skip_halves` returns): under a sampled trace only, a half read off
+the face but held by the grazing rule (`held_on_face`, PF2434) probes three stations toward
+the outside end, and the first one read on the face becomes the bracket's inside end. Nothing
+is taken on the hold alone. Prove and Defer are unchanged: an earlier draft that applied the
+hold to every half moved the exits of genuine crossings by up to the tolerance, and they
+failed at vertices (`Undecided`). The face's boundary edges are read once per bracket
+(`held_by`).
+
+Tests (scx-blend `wall_rail_on_rim`):
+- `a_round_whose_wall_rail_runs_along_the_rim_of_the_round_above_builds_in_every_mode`:
+  8 faces at the pin's volume in Prove, Defer and Sample.
+- `rounds_beside_the_rim_build_under_sample_wherever_they_build_under_prove`: r 9.9, 9.999,
+  10.001 and 10.1.
+
+Cost (instructions:u, cpu_atom + cpu_core summed, best of 3, release, one pinned core; the
+op is the run minus a Fillet1-only run, 5.0G):
+
+| Fillet2 | main | branch | pin |
+|---|---|---|---|
+| Sample | 6.9G (refused) | 13.4G (builds) | 42.3G |
+| Prove | 13.9G | 13.9G (same code) | 42.3G |
+
+- retries: none. slow-downs: none (Sample's added work is the build it used to refuse).
+- sampled: inside the existing `SampledTrace` arm (Owed 199), no new site. The Sample census
+  is owed to PF4318 (CI has no Sample lane).
+- pin-shape: none. solidcore bugs: none.

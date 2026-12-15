@@ -8415,7 +8415,11 @@ impl<'a> Tracer<'a> {
                                         *r = Some((h.start, h.spans));
                                     }
                                     let (to, at) = h.out;
-                                    Some(here.bracket(j, &h.a, &h.b, h.inside, to, at, budget)?)
+                                    Some(
+                                        here.bracket(
+                                            j, &h.a, &h.b, h.inside, to, at, budget, stop,
+                                        )?,
+                                    )
                                 }
                                 (Some(x), _) => Some(x),
                                 // held at the leg's limit, never read back on the face: no
@@ -8435,7 +8439,11 @@ impl<'a> Tracer<'a> {
                                         *r = Some((h.start, h.spans));
                                     }
                                     let (to, at) = h.out;
-                                    Some(here.bracket(j, &h.a, &h.b, h.inside, to, at, budget)?)
+                                    Some(
+                                        here.bracket(
+                                            j, &h.a, &h.b, h.inside, to, at, budget, stop,
+                                        )?,
+                                    )
                                 }
                                 (None, first) => {
                                     if let Some(h) = held.get_mut(j) {
@@ -9269,7 +9277,7 @@ impl<'a> Tracer<'a> {
             // it is held, and the cell is read as a near one is, down to the cell depth
             UvSide::Outside if end.t() != to || !self.held_on_face(j, &end, budget, stop)? => {
                 let (out, at) = track.out_to(to, end);
-                self.bracket(j, a, b, track.inside, out, at, budget)
+                self.bracket(j, a, b, track.inside, out, at, budget, stop)
                     .map(Some)
             }
             UvSide::Outside if depth == 0 => {
@@ -9283,7 +9291,7 @@ impl<'a> Tracer<'a> {
                         return Ok(None);
                     }
                     let (out, at) = track.out_to(to, end);
-                    self.bracket(j, a, b, track.inside, out, at, budget)
+                    self.bracket(j, a, b, track.inside, out, at, budget, stop)
                         .map(Some)
                 } else {
                     track.on_face(to);
@@ -9332,16 +9340,29 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, TraceError> {
+        self.held_by(j, end, &mut None, budget, stop)
+    }
+
+    /// [`Tracer::held_on_face`] with the face's boundary edges read once into `cands` (left
+    /// `None` until the first foot is asked about) for a search that asks of many feet.
+    fn held_by(
+        &self,
+        j: usize,
+        end: &Station,
+        cands: &mut Option<Vec<crate::leave::Candidate<'a>>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
         let Some(&face) = self.faces.get(j) else {
             return Ok(false);
         };
         let Some(&foot) = end.feet().get(j) else {
             return Ok(false);
         };
-        let Ok(cands) = crate::leave::candidates(self.body, self.edge, face) else {
-            return Ok(false);
-        };
-        for c in &cands {
+        if cands.is_none() {
+            *cands = Some(crate::leave::candidates(self.body, self.edge, face).unwrap_or_default());
+        }
+        for c in cands.iter().flatten() {
             if self.near_edge(c, foot, budget, stop)? {
                 return Ok(true);
             }
@@ -9386,6 +9407,7 @@ impl<'a> Tracer<'a> {
         to: f64,
         end: Station,
         budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<([f64; 2], Station), TraceError> {
         let foot = |s: &Station| s.feet().get(j).copied();
         let uv = |s: &Station| s.uv().get(j).copied().unwrap_or(Point2::ORIGIN);
@@ -9398,6 +9420,8 @@ impl<'a> Tracer<'a> {
         // the outside end must be proved off the face; where `to` is not, the first point
         // proved off lies between (the cell said so): halve towards it
         let mut skipped = false;
+        // the face's boundary edges, for the grazing rule at the halves (row PF4088)
+        let mut cands = None;
         for _ in 0..64 {
             let gap = match (foot(&lo), foot(&hi)) {
                 (Some(p), Some(q)) => (q - p).length(),
@@ -9409,8 +9433,15 @@ impl<'a> Tracer<'a> {
             }
             if hi_out && !skipped {
                 skipped = true;
-                if let Some(ends) = self.skip_halves(j, [a, b], [&lo, &hi], gap, budget)? {
-                    [lo, hi] = ends;
+                if let Some([first, second]) =
+                    self.skip_halves(j, [a, b], [&lo, &hi], gap, budget)?
+                {
+                    // the span skipped to may end on a graze as a half may (row PF4088)
+                    [lo, hi] =
+                        match self.past_graze(j, a, b, &second, &hi, &mut cands, budget, stop)? {
+                            Some(on) => [on, hi],
+                            None => [first, second],
+                        };
                     continue;
                 }
             }
@@ -9420,7 +9451,14 @@ impl<'a> Tracer<'a> {
             }
             let sm = self.station_at(a, b, m, budget)?;
             if self.point_side(j, uv(&sm))? == UvSide::Outside {
-                hi = sm;
+                // a graze (row PF4088): a rail that runs along a boundary edge (a round's rail
+                // on an earlier round's rim) reads off the face by rounding along the edge. Where
+                // the half is held on the face by the grazing rule, a station proved on the face
+                // between it and the outside end is the bracket's inside end instead
+                match self.past_graze(j, a, b, &sm, &hi, &mut cands, budget, stop)? {
+                    Some(on) => lo = on,
+                    None => hi = sm,
+                }
             } else if hi_out {
                 lo = sm;
             } else {
@@ -9429,6 +9467,43 @@ impl<'a> Tracer<'a> {
             }
         }
         Ok(([lo.t(), hi.t()], hi))
+    }
+
+    /// Under a sampled trace, where the half `sm` of an exit's bracket is read off rail `j`'s
+    /// face but held on it by the grazing rule ([`Tracer::held_on_face`], row `PF2434`), the
+    /// first of three stations between it and the outside end `hi` (from the outside end back)
+    /// read on the face: the rail came back on, so `sm` was a graze and not the exit (row
+    /// PF4088). `None` where none is on, or `sm` is not held, or the trace is certified: the
+    /// half is off the face as read. Nothing is taken on the hold alone: the inside end found
+    /// is read on the face, as halving's are.
+    ///
+    /// The sampled trace's longer spans put a half on such a graze where the certified
+    /// trace's shorter ones happened not to, and its bracket ended 0.07 mm short of the end
+    /// face the rail leaves by.
+    #[allow(clippy::too_many_arguments)]
+    fn past_graze(
+        &self,
+        j: usize,
+        a: &RailKnot,
+        b: &RailKnot,
+        sm: &Station,
+        hi: &Station,
+        cands: &mut Option<Vec<crate::leave::Candidate<'a>>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Station>, TraceError> {
+        if !self.sampled() || !self.held_by(j, sm, cands, budget, stop)? {
+            return Ok(None);
+        }
+        let uv = |s: &Station| s.uv().get(j).copied().unwrap_or(Point2::ORIGIN);
+        for f in [0.75, 0.5, 0.25] {
+            let t = sm.t() + f * (hi.t() - sm.t());
+            let s = self.station_at(a, b, t, budget)?;
+            if self.point_side(j, uv(&s))? != UvSide::Outside {
+                return Ok(Some(s));
+            }
+        }
+        Ok(None)
     }
 
     /// The span halving `ends` (rail `j` proved off its face at the second, `gap` from the
@@ -9473,17 +9548,17 @@ impl<'a> Tracer<'a> {
                     lo = m;
                 }
             }
-            let mut solve = |t: f64| match ends.iter().find(|e| e.t() == t) {
+            let solve = |t: f64, budget: &mut Budget| match ends.iter().find(|e| e.t() == t) {
                 Some(&&end) => Ok(end),
                 None => self.station_at(a, b, t, budget),
             };
-            let first = solve(lo)?;
+            let first = solve(lo, budget)?;
             if self.point_side(j, uv(&first))? == UvSide::Outside {
                 known.push((lo, true));
                 aside = uv(&first) - between(lo);
                 continue;
             }
-            let second = solve(hi)?;
+            let second = solve(hi, budget)?;
             if self.point_side(j, uv(&second))? == UvSide::Outside {
                 // a rail much slower here than over the span was within the tolerance sooner
                 let slow = match (first.feet().get(j), second.feet().get(j)) {
@@ -10397,7 +10472,7 @@ mod tests {
             .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
         let mut budget = Budget::unlimited();
         let (got, end) = t
-            .bracket(0, &a, &b, from, to, station(to), &mut budget)
+            .bracket(0, &a, &b, from, to, station(to), &mut budget, &Stop::new())
             .unwrap();
         assert_eq!(end.t(), got[1]);
         assert!(
@@ -10527,7 +10602,7 @@ mod tests {
                 let [a, b] = [(1.0, Approach::Above), (9.0, Approach::Below)]
                     .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
                 let mut budget = Budget::unlimited();
-                let got = t.bracket(0, &a, &b, 1.0, 9.0, station(9.0), &mut budget);
+                let got = t.bracket(0, &a, &b, 1.0, 9.0, station(9.0), &mut budget, &Stop::new());
                 // never proved off its face: halved to the last digit of the span's end
                 let (got, _) = got.unwrap();
                 assert!(got[1] == 9.0 && got[0] > 9.0 - 1e-14, "{got:?}");
