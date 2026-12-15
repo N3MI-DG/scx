@@ -125843,3 +125843,52 @@ SolidCraft cases (sc-calls PF4401 group B, 18 cases on two L-sheet bodies: two p
 - **End point against the pin.** At fold 1e-3 the trace ends 1e-12 from the pin's end (19.7238748357, ±1.0155104456, ±4.29999925). At fold 8e-5 it ends 4.7e-4 from it (scx (19.723855, ±1.015887, ±4.2999957), pin (19.723879, ±1.015422, ±4.3)), the side points already 2.2e-6 apart: inside the build's claims (volume 3.7e-6 off), not the pin's point.
 - **Volumes (Sample).** `creased_island` fold 1e-3 adds 1.0803135251 (pin 1.0803144523), fold 8e-5 1.0803107279 (pin 1.0803144560), within the claims. Prove refuses both (`Mitre` at vertices 2 and 3).
 - **PF4424.** The loft's bottom-loop chamfers 0.01 to 0.03 build sound under Sample by the same site (removed volume 98% of the closed form); Prove refuses 0.01 (`Mitre Untraced`, waiting on 238's certificate). From 0.05 they build within the band under both modes with no Full findings, but the Full check's faces-crossing search (`scx-check` `cross.rs`, CF3/CF4) stalls on the concave corners' face pairs (`SsiRefused { Stalled, step 2.4e-6 }`): row `PF4467` (X), since the pin's check (`CheckLevel::All`) has no face-pair crossing test. `loft_bottom_loop_bevel`'s chamfer test runs un-ignored under Sample, those sizes allowing undecided pairs.
+## PF4388 slice 2 as built (12-15, area-stadium-rim-2): meetings ends a place search that a long overlap dooms
+
+**What.** `Curve::meetings` (scx-curve) first runs the search of the proved places
+(`Curve::proved_places`). On two curves that run together over a long stretch that search looks
+at `MAX_PAIRS` (2048) pairs of pieces and gives up, and only then are the overlaps found. The
+search is now `Curve::places_unless`: once it has looked at `DOOMED_AT` (256) pairs without
+finishing, it asks its caller once whether it is sure to give up. `meetings` answers by finding
+the overlaps there (`Search::overlaps`) and asking `Search::gives_up` whether one meets the
+condition of `Curve::runs_along` (row SD36): this curve's points at the overlap's ends and middle
+span more than `4 LEAF MAX_PAIRS` reaches, both ends lie in both ranges, and the path pairing
+the overlap is proved within the reach by `Curve::proved_along`. If so, the search ends there
+with `None`, the answer it would give. The overlaps found and what `proved_along` said of each
+are kept and read again by the overlap proofs that follow, so nothing is asked twice.
+
+**Why the full reach.** The search sets a pair of pieces aside only on a proof that every point
+of one is more than the reach from every point of the other. A pair of pieces that holds a
+point of the proved path and its partner holds two points within the reach, so it is never set
+aside, and along a stretch longer than `4 LEAF MAX_PAIRS` reaches there are more such pairs
+than the search may look at. A first try at half the reach cost about 4G more on stadium r3.
+
+**Pin.** The pin's curve intersector runs `global_coincidence_checker` where its tree search has
+not settled. That check samples the gap; this one proves it (Prove and Sample alike; slice 3
+adds the pin's sampled check under Sample).
+
+**Census** (instrumented, the doomed verdict logged and the search run on to its end anyway; a
+mismatch is a doomed verdict where the search then finished): scx-curve and scx-blend 44 doomed,
+476 settled after 256 pairs (85.8 ms added in all), 466 gave up anyway; scx-make sweep,
+rod_into_thread and weld 334 doomed, 35 settled after 256 (1.4 ms added), 2627 gave up anyway;
+scx-boolean 59 doomed, 5 settled after 256, 12 gave up anyway (the hook 295 ms in all); scx-ssi 83 doomed, 52 settled after 256, 4 gave up anyway (6.5 ms); scx-weld none doomed, 5 settled after 256, 32 gave up anyway (1.85 ms). Mismatches: 0.
+
+**Tests.** `meetings::tests::an_overlap_that_dooms_the_search_is_one_the_search_gives_up_on`:
+four overlapping ellipse pairs on two degrees (exact, reversed, 0.6 and 0.9 of the reach apart,
+one over part of the range) are doomed and the search run to its end gives up on each; one 1.5
+reaches apart and one too short are not doomed. At 0.95 of the reach `proved_along`'s bound is
+too tight to be proved, and the search is left to run, which is never wrong.
+
+**Costs** (instructions:u, the op alone, best of 3, stadium sweep r 3 and r 2.5, end face 0 and
+the middle face; main before, this slice, the pin):
+
+| case | main S | slice S | main P | slice P | pin |
+|---|---|---|---|---|---|
+| r 3, f0 | 12.60G | 12.36G | 33.80G | 33.56G | 3.95G |
+| r 3, mid | 15.28G | 15.02G | 34.69G | 34.44G | 4.55G |
+| r 2.5, f0 | 16.08G | 16.08G | 54.17G | 54.17G | 4.03G |
+| r 2.5, mid | 17.97G | 17.96G | 56.48G | 56.47G | 4.56G |
+
+The 17 doomed overlaps of r 3 still cost `proved_along` 12 to 25 ms each (slice 3).
+
+- retries: none. slow-downs: the hook finds the overlaps and asks `proved_along` on a search that settles after 256 pairs (the census's 85.8 ms over scx-curve and scx-blend is the largest). sampled: none. pin-shape: none. solidcore bugs: none.

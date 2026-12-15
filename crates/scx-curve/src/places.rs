@@ -27,7 +27,11 @@ pub(crate) const LEAF: f64 = 64.0;
 
 /// The most pairs of pieces looked at: a crossing takes about a hundred, and curves that run
 /// along each other would take one for every piece of the stretch.
-const MAX_PAIRS: usize = 2048;
+pub(crate) const MAX_PAIRS: usize = 2048;
+
+/// The pairs looked at before a search that has not finished asks whether it is sure to give
+/// up ([`Curve::places_unless`]): past what a crossing or two take.
+pub(crate) const DOOMED_AT: usize = 256;
 
 /// The angle, in radians, by which two cones must part. Two curves that cross at it and are
 /// both moved by the reach still meet within 40 reaches.
@@ -246,6 +250,26 @@ impl Curve {
         reach: f64,
         stop: &Stop,
     ) -> Result<Option<Vec<Place>>, Stopped> {
+        self.places_unless(over, other, other_over, reach, stop, |_| Ok(false))
+    }
+
+    /// [`Curve::proved_places`], and once its search has looked at [`DOOMED_AT`] pairs
+    /// without finishing, `doomed` is asked, with the pieces' `pad`, whether the search is
+    /// proved to give up. `true` ends it there with `None`, the answer it would give. `doomed`
+    /// must say `true` only when that is proved, as [`Curve::runs_along`] is.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] when `stop` is set, and those of `doomed`.
+    pub(crate) fn places_unless<E: From<Stopped>>(
+        &self,
+        over: Extent1d,
+        other: &Self,
+        other_over: Extent1d,
+        reach: f64,
+        stop: &Stop,
+        doomed: impl FnOnce(f64) -> Result<bool, E>,
+    ) -> Result<Option<Vec<Place>>, E> {
         let (Some(x), Some(y)) = (Pieces::of(self, over), Pieces::of(other, other_over)) else {
             return Ok(None);
         };
@@ -262,7 +286,7 @@ impl Curve {
             stop.check()?;
             return Ok(None);
         }
-        self.searched(x, y, other, over, other_over, reach, stop)
+        self.searched(x, y, other, over, other_over, reach, stop, pad, doomed)
     }
 
     /// [`Curve::proved_places`] by the search alone, the pieces made.
@@ -270,7 +294,7 @@ impl Curve {
         clippy::too_many_arguments,
         reason = "the search's own inputs, read at once"
     )]
-    fn searched(
+    fn searched<E: From<Stopped>>(
         &self,
         mut x: Pieces<'_>,
         mut y: Pieces<'_>,
@@ -279,12 +303,21 @@ impl Curve {
         other_over: Extent1d,
         reach: f64,
         stop: &Stop,
-    ) -> Result<Option<Vec<Place>>, Stopped> {
+        pad: f64,
+        doomed: impl FnOnce(f64) -> Result<bool, E>,
+    ) -> Result<Option<Vec<Place>>, E> {
         let mut seen = 0;
+        let mut doomed = Some(doomed);
         let left = near(&mut x, &mut y, reach, || {
             stop.check()?;
             seen += 1;
-            Ok::<_, Stopped>(seen <= MAX_PAIRS)
+            if seen == DOOMED_AT
+                && let Some(ask) = doomed.take()
+                && ask(pad)?
+            {
+                return Ok(false);
+            }
+            Ok::<_, E>(seen <= MAX_PAIRS)
         })?;
         let Some(left) = left else {
             return Ok(None);
@@ -599,7 +632,8 @@ mod tests {
 
     fn searched_over(a: &Curve, over: Extent1d, b: &Curve, other: Extent1d) -> Option<usize> {
         let (x, y) = (Pieces::of(a, over).unwrap(), Pieces::of(b, other).unwrap());
-        a.searched(x, y, b, over, other, REACH, &Stop::new())
+        let never = |_| Ok::<_, scx_num::budget::Stopped>(false);
+        a.searched(x, y, b, over, other, REACH, &Stop::new(), 0.0, never)
             .unwrap()
             .map(|p| p.len())
     }
