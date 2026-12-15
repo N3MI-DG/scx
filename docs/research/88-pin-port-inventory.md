@@ -129019,3 +129019,55 @@ takes closed loops, so the test runs through `loft_rails_space` with each sectio
 sampled: none. retries: none. slow-downs: `guided_at_the_middles` reads one row and the loft's direction
 per section once per one-rail loft (two `iso` reads and a central difference each). solidcore bugs:
 none. pin-shape: none. forgone: #32911 goes to PF4315.
+## sc911-fit slice 1 as built (12-15, area-sc911-fit-1): planar_faces_on takes its caller's tolerance (PF4606)
+
+**What failed.** SolidCraft gate 911, group G10: `plate_contact::tests::the_footprint_on_p_is_the_faces_lying_in_it_facing_down` (a foot 0.0005 above the plane at tol 0.001: no footprint, the pin finds one) and `plate_contact::tests::touch_within_tol_on_records_with_tolerances` (the same foot read as `EndNotFlat`, the pin a `Touch` of +-0.0005). Both reach `scx_boolean::planar_faces_on`, which took faces within the body's resolution zone of the plane only; the adapter dropped SolidCraft's tolerance.
+
+**Pin route.** `solidcore_ops::prism::planar_faces_on(body, order, plane, tolerance)`: a planar face lies in the plane when every vertex of every edge is within `tolerance` of it; its regions are read by `sheet::planar_face_regions` at that tolerance.
+
+**Port.** `planar_faces_on(body, plane, tolerance: Resolution)`: a face lies in the plane when every use's start is within the larger of `tolerance` and the body's zone (the pin's test; the zone kept as a floor, since scx cannot tell places within it apart). A face past the zone is read in the plane's frame moved along its normal to the face's first vertex (`Frame::offset`), so its edges are still read within the zone and its region keeps the plane's `x, y`; only the level is taken at the tolerance. Existing callers pass the body's resolution and read as before.
+
+**Differs from the pin.** A face within `tolerance` of the plane but tilted past the zone across its extent is not read (its edges are not in the moved plane): the pin projects it. No SolidCraft or pin case was seen with such a face.
+
+**Tests.** `section_regions::a_face_within_the_callers_tolerance_of_a_plane_lies_on_it` (the SolidCraft footprint fixture: a 120 by 6 foot 0.0005 above and below z = 6 is one face of 720 at tol 0.001, none at the body's resolution, none at z = 6.5). The two SolidCraft tests pass on the SolidCraft-on-scx tree with the adapter passing its tolerance (coord swap-time doc, "sc-911 G10"). Callers in `scx-boolean/tests/{nurbs,section_regions}.rs` and `scx-make/tests/planar_free_form_edges.rs` pass `body.resolution()`.
+- retries: none. slow-downs: none on the zone path (the same per-use height test); a face between the zone and the tolerance is now read where it was skipped. sampled: none. pin-shape: none. solidcore bugs: none.
+## PF4524 as built (12-15, area-plate-noends-2): the two-point trace lands on its end point by the pin's step order
+
+- **Port.** `scx_ssi::two_point::trace` ends on a given end point as the pin's `trace_curve_with` (`surface_intersector/p4.rs`) does. A step is taken normally and must hold its span first. Then the pin's `TestPoint` (`test_point_with`, `p3.rs`) runs on it. This happens on the first step, on each grown step, and on the step back. The test asks whether the end point lies on the `(prev, next)` Hermite span: `is_point_on_tsect_curve` (`p1.rs`), ported as `on_span`. That test uses:
+  - the tolerance widened by `tan(ang/2)`, with a floor of `1e-3`, where `ang` is the larger normals angle at the span's ends;
+  - the 3D box, grown by `2 tol + length/4`;
+  - each uv box, grown by its own size and at least `diag/100`;
+  - the Hermite foot, found from `0.5`;
+  - acceptance where `dist <= tol`, or else where the foot is inside the span (`EFF_ZERO`) within `length/2`.
+  
+  On a hit the step snaps to the end point and the span is not tested again (`update_tsect_point_with`). The rest of the trace is as before:
+  - `Pair::lands` is a new trait method, `None` by default, so row-ended traces (`between`, mixed rounds) are unchanged.
+  - A first span ending within `tol` of the start is a seam and does not land.
+  - The pin's direction check on the foot is left out.
+  - The pre-solve clip toward the point (`Surfaces::through`, PF4526's interior arm only) is dropped.
+- **Used by.** PF4526's side cut (`turn::sampled::side_cut`, `between_points`).
+- **Not landed: the corner mitre ending on the rails' crossing.** plate-noends-1's WIP ended the Sample mitre (`two_point_mitre`) on scx's rails crossing `c` instead of A's shared row. That built all 18 Sample `SectionMitre NoEnds` plate cases the pin builds, within 4.3e-8 of the pin's volumes. But most of them came out with `EdgeOffFace` / `PcurveOffEdge` findings, gaps 6e-4 to 4.7e-3. It also broke `creased_island::a_creased_chamfer_mitre_is_traced_between_two_points_under_sample_only` at Finish: `PcurveOffEdge` 1.14e-4 against an allowed 1e-5. The cause is `c`:
+  - Next to near-tangent rails, `c` is ill-conditioned; on the plate it lies 0.0107 from the pin's X, the RailXRail vertex from `calc_rail_int_rail_with_solvers`, `fillet_geom/p2.rs`.
+  - Under the widened tolerance the trace lands on that poor `c`.
+  
+  The row end stays until the pin's X is ported (PF4598).
+- **Not landed: the upright gate and its fall-through.** The pin takes the section mitre only where each round's other face is upright on the plane (`upright_round`). Gating scx's section mitre the same way lost Prove builds (45 pin-built cases: built 23 -> 11) because scx's Prove arm marches where the pin traces. Falling through to `traced_or_marched` when the section mitre misses built nothing with the row end, and made one Prove refusal 30x slower: `(0.02,0.001,0.2)`, from 1.07 G to 31.3 G. Both are left for PF4598 (RD96 reserved). The Prove cases that need the section mitre first, as `(k, s, r)`:
+  - k 0.02: `(0.02,0.0003,0.2)`, `(0.02,0.0003,1)`, `(0.02,0.003,0.2)`, `(0.02,0.01,0.2)`, `(0.02,0.01,1)`, `(0.02,0.03,0.2)`
+  - k 0.1: `(0.1,0.0003,1)`, `(0.1,0.01,0.2)`, `(0.1,0.01,1)`
+  - k 0.5: `(0.5,0.0003,1)`, `(0.5,0.001,1)`, `(0.5,0.003,0.2)`, `(0.5,0.01,0.2)`
+  - k 3: `(3,0.0003,0.2)`, `(3,0.001,0.2)`
+- **Census.** The leaning plate sweep, 72 cases per mode, against main 23018ce899. Prove is unchanged. Sample is unchanged, every status, clean flag and volume, except `(0.5, 0.03, 0.2)`:
+  - main built it with findings at V 3706.031887032;
+  - it now refuses `CornerSolve Apart` (gap 5.2e-5), because the side cut's trace under the pin's step order stops 9e-5 short of its end point;
+  - the pin refuses this case (`NotSolid`), so this is parity, tier X.
+  
+  The touched tests pass: `two_point`, `creased_island`, `join_across_leaning_side_edge`.
+- **Costs.** Measured as instructions:u on one pinned core, best of 3: the example's blend-only run minus its plate-only run. The pin's figure is the same split in its probe.
+
+  | case | main | head | pin |
+  |---|---|---|---|
+  | Sample `(1,0.01,0.2)` | 3.276 G | 3.278 G | 0.761 G |
+  | Sample `(3,0.1,0.2)` | 1.546 G | 1.549 G | 1.005 G |
+  | Prove `(3,0.1,0.2)` | 5.782 G | 5.777 G | |
+
+  So there is no slow-down. The side cuts' existing gap to the pin (4.3x on `(1,0.01,0.2)`) is not this change's.
