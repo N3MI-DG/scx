@@ -79,7 +79,7 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind};
 use scx_brep::seam::seam_frame;
 use scx_brep::{Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, VertexId};
-use scx_curve::{Circle, Curve, CurveError, Line, Part};
+use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, BoundSite, Cert, Claim, Mark, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::consts::MAX_ACCURACY_RATIO;
@@ -98,7 +98,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_planar::{LoopId, PlanarError, Region};
 use scx_ssi::SsiError;
-use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
+use scx_ssi::analytic::{self, GivenPcurve, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
 use scx_surface::{
     Aim, Closed, ContinueAs, CurveSurfaceHit, GapError, Short, Surface, SurfaceError,
@@ -1991,6 +1991,9 @@ pub(crate) struct Sampled {
     /// The caller's proofs: under [`Proofs::Sample`] the sections are traced through the
     /// march's decision fork ([`general::intersect_crossing_under`]).
     proofs: Proofs,
+    /// Whether a loose branch is refit by the pin's sampled span test (the face
+    /// replacement's own sections); else only the march's fork decides ([`Sampled::marching`]).
+    refit: bool,
     /// Each refit or decided branch and its record: an accuracy by construction (a branch
     /// whose deviation is NaN or infinite is refused, never recorded exact, PF1570).
     curves: Vec<(Arc<NurbsCurve<3>>, Taken)>,
@@ -2046,8 +2049,27 @@ impl Sampled {
     pub(crate) fn under(proofs: Proofs) -> Self {
         Self {
             proofs,
+            refit: true,
             ..Self::default()
         }
+    }
+
+    /// No branch taken yet, the sections traced under `proofs` through the march's fork
+    /// alone: a loose branch is refused as before, never refit (the face deletion's ring,
+    /// row PF1146, whose Prove and Defer results stay as they were).
+    pub(crate) fn marching(proofs: Proofs) -> Self {
+        Self {
+            proofs,
+            refit: false,
+            ..Self::default()
+        }
+    }
+
+    /// The branches taken, each with its record, and the marks of the decided sections with
+    /// no branch: what a caller that traced its own sections so (the face deletion's ring,
+    /// row PF1146) records on the edges it builds from them, and on the body.
+    pub(crate) fn into_taken(self) -> (Vec<(Arc<NurbsCurve<3>>, Taken)>, Vec<Mark>) {
+        (self.curves, self.unbuilt)
     }
 }
 
@@ -2074,7 +2096,7 @@ impl Taken {
 
     /// The record of a curve joined from branches taken as `self` and `other`: the larger
     /// accuracy, the bases joined ([`Basis::join`]).
-    fn join(self, other: Self) -> Self {
+    pub(crate) fn join(self, other: Self) -> Self {
         Self {
             acc: if self.acc >= other.acc {
                 self.acc
@@ -2086,7 +2108,7 @@ impl Taken {
     }
 
     /// The record of an edge on such a branch.
-    fn record(self) -> Arc<Recorded> {
+    pub(crate) fn record(self) -> Arc<Recorded> {
         Arc::new(Recorded {
             acc: self.acc,
             basis: self.basis,
@@ -3276,7 +3298,10 @@ impl Work<'_, '_> {
                 // the branch by its sampled span test, as the Boolean does (`BO40`). A branch
                 // where the surfaces touch (`Owed::TangentContact`, PT13f) stays refused here:
                 // no replacement case meets one.
-                if let Some(sampled) = self.sampled.as_mut().filter(|_| self.wide.is_empty())
+                if let Some(sampled) = self
+                    .sampled
+                    .as_mut()
+                    .filter(|s| s.refit && self.wide.is_empty())
                     && let Some((fit, _, general::Taken { dev, .. })) = general::refit(
                         &b.curve,
                         &b.pcurves,
@@ -3343,7 +3368,17 @@ impl Work<'_, '_> {
                         .push((Arc::clone(&b.curve), Taken { acc, basis }));
                 }
             }
-            let piece = IntersectionCurve::new(Curve::Nurbs(b.curve), span, contact);
+            let mut piece = IntersectionCurve::new(Curve::Nurbs(b.curve), span, contact);
+            // The traced pcurves on the surfaces traced, each with its residual: a caller
+            // writing an edge on this curve on those surfaces may take them as they are.
+            for ((g, pc), on) in piece.pcurves.iter_mut().zip(b.pcurves).zip(&c.on_surface) {
+                if let (Curve2::Nurbs(n), OnSurface::Within(w)) = (pc, on) {
+                    *g = Some(GivenPcurve {
+                        curve: Arc::unwrap_or_clone(n),
+                        gap: *w,
+                    });
+                }
+            }
             pieces.push((piece, b.ends));
         }
         let (pieces, joined) = nodes::through(pieces, &t.nodes, &mut kept);

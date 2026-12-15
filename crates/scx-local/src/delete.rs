@@ -88,15 +88,17 @@
 //! (research 78 R11). The input is read only.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Raise, Report};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, LoopRecord,
-    ShellId, UseGeom, VertexId, VertexRecord,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, Given,
+    LoopRecord, ShellId, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::plane_of::PlaneError;
-use scx_curve::{Curve, CurveError, Unsupported as CurveUnsupported};
+use scx_curve::{Curve, Curve2, CurveError, Unsupported as CurveUnsupported};
 use scx_num::budget::Budget;
+use scx_num::cert::{Mark, Proofs, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::expansion::Expansion;
@@ -108,7 +110,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::patch_tree::patch_box;
 use scx_ssi::analytic::Contact;
@@ -117,8 +119,8 @@ use scx_surface::{Cylinder, Plane, Surface, SurfaceError};
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::reach::SupportReach;
 use crate::replace::{
-    NewCurve, ReplaceRefusal, ReplaceUnsupported, Work, absent, closure, is_analytic, run_holding,
-    uses_within,
+    NewCurve, ReplaceRefusal, ReplaceUnsupported, Sampled, Taken, Work, absent, closure,
+    is_analytic, run_holding, uses_within,
 };
 pub(crate) use held::Held;
 
@@ -933,6 +935,25 @@ struct Plan {
     /// two faces: a stack's split carried across the gap ([`fuse_stack`], PF3200). The heal
     /// does not merge across them.
     splits: BTreeSet<usize>,
+    /// The pcurves a ring's traced section gives its new edge ([`ring`]).
+    traced: Vec<Traced>,
+    /// The records of new edges (by index into `edges`) built on a section traced by the
+    /// pin's span test ([`ring`] under `Proofs::Sample`); every other new edge is exact.
+    records: BTreeMap<usize, Arc<Recorded>>,
+    /// The marks of such sections that built no edge: the body records them.
+    unbuilt: Vec<Mark>,
+}
+
+/// A new edge's pcurve on one of its faces as the section was traced: the face's uses of the
+/// edge take it where the face's surface is still the one traced on.
+#[derive(Clone, Debug)]
+struct Traced {
+    face: FaceId,
+    /// Index into [`Plan::edges`].
+    edge: usize,
+    /// The surface the section was traced on.
+    on: Surface,
+    pcurve: Arc<NurbsCurve<2>>,
 }
 
 /// The rebuild of each of `cycles`: the one of a loop in `loops` whose edge it holds, else
@@ -2954,7 +2975,13 @@ fn close(
         && b0.face != b1.face
     {
         let measure = ring_reach(work, faces, [*b0, *b1], reach)?;
-        return ring(work, faces, [*b0, *b1], [&[], &[]], measure, plan);
+        return ring(
+            work,
+            faces,
+            ([*b0, *b1], [&[], &[]]),
+            measure,
+            (plan, cx.settings.proofs),
+        );
     }
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let mut rails = [None, None];
@@ -2975,7 +3002,13 @@ fn close(
             && b0.face != b1.face
         {
             let measure = ring_reach(work, faces, [*b0, *b1], reach)?;
-            return ring(work, faces, [*b0, *b1], [r0, r1], measure, plan);
+            return ring(
+                work,
+                faces,
+                ([*b0, *b1], [r0, r1]),
+                measure,
+                (plan, cx.settings.proofs),
+            );
         }
     }
     if let Some(r) = mouths::ring(work, faces, cycles, &rails, reach, plan)? {
@@ -3336,10 +3369,9 @@ fn banded(
 fn ring(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
-    b: [Bound; 2],
-    rest: [&[Bound]; 2],
+    (b, rest): ([Bound; 2], [&[Bound]; 2]),
     reach: Option<&BTreeMap<FaceId, Length>>,
-    plan: &mut Plan,
+    (plan, proofs): (&mut Plan, Proofs),
 ) -> Result<Reach, LocalError> {
     let body = work.body;
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
@@ -3392,7 +3424,23 @@ fn ring(
     }
     let corners = work.work_box(&BTreeSet::new())?;
     let gap = nth(&rails, 0)?.edge;
-    let pieces = match work.section(gap, b[0].face, b[1].face, &corners)? {
+    // The decision site MarchCert's fork (rows PF3302, PF3762, PF1146): the section is traced
+    // through the march's fork, as the face replacement traces its own. Under
+    // `Proofs::Sample` its spans are taken by the pin's span test and the new edge records
+    // what was taken (`Basis::Decided` owing `Owed::MarchCert`); under Prove and Defer the
+    // fork proves them, as before, and nothing is taken.
+    let outer = work.sampled.replace(Sampled::marching(proofs));
+    let section = work.section(gap, b[0].face, b[1].face, &corners);
+    let (taken, unbuilt) =
+        std::mem::replace(&mut work.sampled, outer).map_or_default(Sampled::into_taken);
+    plan.unbuilt.extend(unbuilt);
+    // The new edge's record: what every branch taken so read, joined (over-marking is safe).
+    let record = taken
+        .iter()
+        .map(|(_, t)| *t)
+        .reduce(Taken::join)
+        .map(Taken::record);
+    let pieces = match section? {
         NewCurve::Pieces(pieces, _) => pieces,
         NewCurve::Coincident if rest.iter().all(|r| r.is_empty()) => {
             return ring_fuse(work, faces, b, &rails, &spokes, plan)?.ok_or_else(refuse);
@@ -3475,12 +3523,25 @@ fn ring(
     };
     // The new closed edge from `p`, run the way the first cycle's rail ran: a periodic curve
     // over the turn from `p`, a traced one rejoined to start at `p`.
+    let mut traced_pcurves = [None, None];
     let (curve, ivl) = if traced {
-        let curve = mouths::closed_from(work, &pieces, p)?.ok_or_else(refuse)?;
+        let closed =
+            mouths::closed_from_traced(work, &pieces, p, record.is_some())?.ok_or_else(refuse)?;
+        let curve = closed.curve;
         let Curve::Nurbs(n) = &curve else {
             return Err(refuse());
         };
         let ivl = n.domain();
+        // Each side's pcurve on the surface the section was traced on, for that face's
+        // new uses where it stays on that surface ([`Plan::traced`]).
+        for (k, pc) in closed.pcurves.into_iter().enumerate() {
+            if let (Some(pc), Some(x)) = (pc, b.get(k)) {
+                let on = work.surface_of(x.face)?.clone();
+                if let Some(slot) = traced_pcurves.get_mut(k) {
+                    *slot = Some((x.face, on, pc));
+                }
+            }
+        }
         (curve, ivl)
     } else {
         let t0 = first.invert(p, None)?.foot().at;
@@ -3532,7 +3593,13 @@ fn ring(
     if let Some(q) = second {
         let tq = curve.invert(q, None)?.foot().at;
         let cut = [(b[0], rest[0], s0, p), (b[1], rest[1], s1, q)];
+        let first = plan.edges.len();
         ring_split(plan, (&curve, ivl), tq, cut).ok_or_else(refuse)?;
+        if let Some(r) = &record {
+            for idx in first..plan.edges.len() {
+                plan.records.insert(idx, Arc::clone(r));
+            }
+        }
         for x in b {
             plan.touched.insert(x.face);
             if let Some(w) = work.wide.get(&x.face) {
@@ -3549,6 +3616,17 @@ fn ring(
     plan.points.insert(keep, p);
     let idx = plan.edges.len();
     plan.edges.push((curve, ivl, [keep, keep]));
+    if let Some(r) = &record {
+        plan.records.insert(idx, Arc::clone(r));
+    }
+    for (face, on, pc) in traced_pcurves.into_iter().flatten() {
+        plan.traced.push(Traced {
+            face,
+            edge: idx,
+            on,
+            pcurve: Arc::new(pc),
+        });
+    }
     for ((x, r), sense) in b.iter().zip(rest).zip([s0, s1]) {
         plan.touched.insert(x.face);
         if let Some(w) = work.wide.get(&x.face) {
@@ -7368,7 +7446,7 @@ fn spoke_curve(
 fn seam_iso(
     work: &mut Work<'_, '_>,
     face: FaceId,
-    n: &scx_nurbs::NurbsCurve<3>,
+    n: &NurbsCurve<3>,
     curve: &Curve,
     interval: Extent1d,
 ) -> Result<Option<Curve>, LocalError> {
@@ -8098,16 +8176,19 @@ fn apply(
                 *end = *v;
             }
         }
-        let id = draft
-            .add_edge(EdgeGeom::new(
-                EdgeShape::Curve {
-                    curve: curve.clone(),
-                    interval: *interval,
-                },
-                ends,
-            ))
-            .map_err(LocalDefect::Full)?;
+        let mut geom = EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: curve.clone(),
+                interval: *interval,
+            },
+            ends,
+        );
+        geom.accuracy = plan.records.get(&idx).cloned();
+        let id = draft.add_edge(geom).map_err(LocalDefect::Full)?;
         new_ids.push(id);
+    }
+    for &m in &plan.unbuilt {
+        cx.settle_mark(m, None);
     }
     let mut pole_ids = Vec::with_capacity(plan.poles.len());
     for &(idx, slot) in &plan.poles {
@@ -8340,13 +8421,27 @@ fn apply(
     let mut raised = Vec::new();
     let mut budget = cx.budget();
     for &f in &touched {
-        pcurves(&mut draft, f, plan, cx, &mut budget, &mut raised)?;
+        pcurves(
+            &mut draft,
+            f,
+            (plan, &new_ids),
+            cx,
+            &mut budget,
+            &mut raised,
+        )?;
     }
     // A cap's loop runs counter-clockwise about the way out (its uses are the deleted face's
     // read the way out), so its region is bounded about that normal: a loop that bounds a
     // hole about the plane's normal turns the plane over.
     for (f, cap, frame) in caps {
-        pcurves(&mut draft, f, plan, cx, &mut budget, &mut raised)?;
+        pcurves(
+            &mut draft,
+            f,
+            (plan, &new_ids),
+            cx,
+            &mut budget,
+            &mut raised,
+        )?;
         let rec = draft.face(f).ok_or_else(|| absent(f.into()))?.record();
         match rec.is_bounded_region() {
             Some(true) => {}
@@ -8355,7 +8450,14 @@ fn apply(
                 draft
                     .edit_face(f, |r| r.surface = turned)
                     .ok_or_else(|| absent(f.into()))?;
-                pcurves(&mut draft, f, plan, cx, &mut budget, &mut raised)?;
+                pcurves(
+                    &mut draft,
+                    f,
+                    (plan, &new_ids),
+                    cx,
+                    &mut budget,
+                    &mut raised,
+                )?;
             }
             None => return Err(DeleteUnsupported::LoopSense { face: cap.of }.into()),
         }
@@ -8363,7 +8465,14 @@ fn apply(
     // A patch piece's loops are the piece's as it lay on its ring, so its region is bounded
     // about its surface's normal as there.
     for (f, cap) in pieces {
-        pcurves(&mut draft, f, plan, cx, &mut budget, &mut raised)?;
+        pcurves(
+            &mut draft,
+            f,
+            (plan, &new_ids),
+            cx,
+            &mut budget,
+            &mut raised,
+        )?;
         let rec = draft.face(f).ok_or_else(|| absent(f.into()))?.record();
         if rec.is_bounded_region() != Some(true) {
             return Err(DeleteUnsupported::LoopSense { face: cap.of }.into());
@@ -8425,14 +8534,39 @@ fn apply(
 fn pcurves(
     draft: &mut Draft,
     f: FaceId,
-    plan: &Plan,
+    (plan, new_ids): (&Plan, &[EdgeId]),
     cx: &mut Cx<'_>,
     budget: &mut Budget,
     raised: &mut Vec<Raise>,
 ) -> Result<(), LocalError> {
     if fitted(draft, f, plan) {
+        // A ring's new edge built on a decided section (row PF1146, [`ring`] under
+        // `Proofs::Sample`), on a face still on the surface the section was traced on, takes
+        // the traced pcurve, as the pin builds that trim from the section: its gap goes
+        // through the decision site PcurveEdgeGap's fork (`pcurve_gap_under`, seen at the
+        // pin's samples and deferred) rather than a fit of its own. A proved section's edge
+        // is fitted as before: proving the traced pcurve's gap (over its thousand-odd spans)
+        // costs as much as the fit.
+        let surface = draft.face(f).map(|v| v.surface().clone());
+        let given: Vec<Given> = plan
+            .traced
+            .iter()
+            .filter(|t| t.face == f && surface.as_ref() == Some(&t.on))
+            .filter_map(|t| {
+                let edge = *new_ids.get(t.edge)?;
+                let interval = plan.edges.get(t.edge)?.1;
+                Some([Sense::Forward, Sense::Reversed].map(|sense| Given {
+                    edge,
+                    sense,
+                    pcurve: Curve2::Nurbs(Arc::clone(&t.pcurve)),
+                    interval,
+                    bound: None,
+                }))
+            })
+            .flatten()
+            .collect();
         let fit = draft
-            .write_pcurves_fitting(f, cx.doc, cx.settings.proofs, budget, cx.stop)
+            .write_pcurves_fitting_given(f, &given, cx.doc, cx.settings.proofs, budget, cx.stop)
             .map_err(|e| match cx.stop.check() {
                 Err(_) => LocalError::Stopped,
                 Ok(()) => LocalDefect::Pcurves(e).into(),
