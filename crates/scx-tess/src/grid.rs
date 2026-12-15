@@ -1039,6 +1039,9 @@ pub(crate) struct OnFace<'g> {
     sides: crate::sampled::Sides,
     /// A sampled grid's jets, each direction's basis read once per parameter.
     jets: Option<crate::sampled::Jets<'g>>,
+    /// Where along each inner side a sampled grid's triangles are read, by the side middle's
+    /// bound site ([`Grid::side_reads`]).
+    side_at: &'static [f64],
 }
 
 impl OnFace<'_> {
@@ -1052,6 +1055,7 @@ impl OnFace<'_> {
                 &self.boxes,
                 &self.sides,
                 self.jets.as_ref(),
+                self.side_at,
             )
             .ok()
     }
@@ -1061,8 +1065,14 @@ impl OnFace<'_> {
     /// chord or not: a capped face's triangles left failing ([`crate::curved::Capping`]).
     /// `None` where the surface does not evaluate there.
     pub(crate) fn measured(&self, t: &Corners) -> Option<f64> {
-        let sag =
-            crate::sampled::sag_read(self.surface, t, None, Some(&self.sides), self.jets.as_ref())?;
+        let sag = crate::sampled::sag_read(
+            self.surface,
+            t,
+            None,
+            Some(&self.sides),
+            self.jets.as_ref(),
+            self.side_at,
+        )?;
         Some((sag.shown / crate::sampled::SEEN).max(sag.edge))
     }
 }
@@ -2532,7 +2542,28 @@ impl Grid {
             boxes: Mutex::default(),
             sides: Mutex::default(),
             jets: (self.sampled && is_own_net(surface)).then(|| Mutex::new(surface.jets::<1>())),
+            side_at: self.side_reads().0,
         }
+    }
+
+    /// Where along each inner side a sampled grid's triangles are read, by the side middle's
+    /// bound site (row PF4310 (b)): at the quarters and the middle
+    /// ([`crate::sampled::SIDE_AT`]) where the mode proves; at the middle alone, the pin's way,
+    /// where its sampled arm runs ([`crate::sampled::side_middle`]), with the site's mark.
+    pub(crate) fn side_reads(&self) -> (&'static [f64], Option<Basis>) {
+        let est = self.mode.fork_bound(
+            BoundSite::SampledSideMiddle,
+            &mut (),
+            (),
+            |(), ()| Ok::<&'static [f64], Infallible>(&crate::sampled::SIDE_AT),
+            |(), lic, ()| crate::sampled::side_middle(lic),
+        );
+        let est = match est {
+            Ok(est) => est,
+            Err(never) => match never {},
+        };
+        let (at, stamp) = est.into_parts();
+        (at, stamp.into_basis())
     }
 
     fn bound_in(
@@ -2542,6 +2573,7 @@ impl Grid {
         boxes: &Mutex<HashMap<[u64; 4], Option<Bend>, crate::memo::WordState>>,
         sides: &crate::sampled::Sides,
         jets: Option<&crate::sampled::Jets<'_>>,
+        side_at: &[f64],
     ) -> Result<Held, &'static str> {
         let [a, b, c] = t.at;
         let n = (b - a).cross(c - a);
@@ -2597,8 +2629,9 @@ impl Grid {
             // bend decides; the sag shown carries a boundary corner's edge gap, which no point
             // inside mends (PF3956, the pin's #18432), and the corners' own gaps, read whole
             // (PF4015).
-            let sag = crate::sampled::sag_read(surface, t, jet.as_ref(), Some(sides), jets)
-                .ok_or("sag")?;
+            let sag =
+                crate::sampled::sag_read(surface, t, jet.as_ref(), Some(sides), jets, side_at)
+                    .ok_or("sag")?;
             let seen = |x: f64| x / crate::sampled::SEEN;
             // A fold held under the floor stands as it is, not leaning: it has nothing to
             // mend, and mended ([`crate::curved::refine`]'s unfold) the strips at a corner
