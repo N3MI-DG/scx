@@ -5086,6 +5086,12 @@ impl Ctx<'_> {
                 *b = Some(hit);
             }
         }
+        // one wall held as two faces (the pin's `wall_in_two_faces`, #25596): the edge between
+        // the two end faces meets the round at the far rail's end, so the face that rail
+        // ends on is left whole and the one cut runs on the wall face's surface
+        if let (&[f0, f1], &[x], [b @ None]) = (faces, chain.edges(), best.as_mut_slice()) {
+            *b = self.wall_in_two_faces([f0, f1], x, q, budget)?;
+        }
         if best.iter().any(Option::is_none) {
             let mut grown =
                 re.expanded_vec(Vec2::new(0.0, re.size().y))
@@ -5229,6 +5235,171 @@ impl Ctx<'_> {
             });
         }
         Ok((out, chain.clone()))
+    }
+
+    /// Where two end faces `faces` (in the supports' order) meeting along `x` are one wall
+    /// held as two faces (the pin's `wall_in_two_faces`, #25596 for SolidCraft #24512; the
+    /// T-4956 housing's round ending where a ball runs on smoothly past its side edge): `x`'s
+    /// parameter at the corner's vertex and the end `q` of the rail that ends on the second
+    /// face, where that edge then meets the round; `None` where they are not.
+    ///
+    /// They are such a wall where, as the pin reads its corner: four edges meet at the vertex;
+    /// one rail leaves its support onto the wall face across a tangent seam (the pin's seam
+    /// side); the two faces meet tangentially at the vertex along `x`
+    /// ([`crate::corner::tangent_at`], the pin's `check_tangential_edgeuse_at_vertex`); and
+    /// the wall face's surface, continued, holds the whole of the other rail's side edge
+    /// ([`Ctx::continued_holds`], the pin's `continued_face_holds_edge`). The pin then
+    /// closes the corner by the seam as on one face, the end cut on that surface from the seam
+    /// to the other side edge; here `x`'s crossing at that rail's end leaves the second face
+    /// whole ([`Ctx::round_cuts`], row `BL14j`), the same one cut. A tangency read refused
+    /// (the pin's retry, `NoFoot` read as not tangent) answers no wall, the end refused as
+    /// before.
+    fn wall_in_two_faces(
+        &self,
+        faces: [FaceId; 2],
+        x: EdgeId,
+        q: [Point3; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<(f64, Point3)>, GeomError> {
+        let body = self.body;
+        let (Some(xe), Some(re)) = (body.edge(x), body.edge(self.edge())) else {
+            return Ok(None);
+        };
+        let ends = re.ends();
+        let Some(v) = xe.ends().into_iter().find(|w| ends.contains(w)) else {
+            return Ok(None);
+        };
+        if body.vertex(v).map_or(0, |w| w.edges().count()) != 4 {
+            return Ok(None);
+        }
+        let scx_brep::EdgeShape::Curve { interval, .. } = xe.shape() else {
+            return Ok(None);
+        };
+        let t = if xe.start().id() == v {
+            interval.min()
+        } else {
+            interval.max()
+        };
+        let tangent = |y: EdgeId, budget: &mut Budget| match crate::corner::tangent_at(
+            body, y, v, budget, self.stop,
+        ) {
+            Ok(r) => Ok(r.retried.is_none() && r.value),
+            Err(crate::TraceError::Exhausted(x)) => Err(GeomError::Exhausted(x)),
+            Err(crate::TraceError::Stopped) => Err(GeomError::Stopped),
+            Err(_) => Ok(false),
+        };
+        if !tangent(x, budget)? {
+            return Ok(None);
+        }
+        let ([f0, f1], [s0, s1], [q0, q1]) = (faces, self.run.faces(), q);
+        // the wall face, its rail's support, the other face, its rail's support and end
+        for (wall, own, beyond, other, at) in [(f0, s0, f1, s1, q1), (f1, s1, f0, s0, q0)] {
+            let (Some(seam), Some(side)) = (
+                crate::corner::shared_edge(body, own, wall),
+                crate::corner::shared_edge(body, other, beyond),
+            ) else {
+                continue;
+            };
+            if tangent(seam, budget)? && self.continued_holds(wall, side, budget)? {
+                return Ok(Some((t, at)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether the surface of face `f`, continued, holds the whole of edge `y` (the pin's
+    /// `continued_face_holds_edge`: the face's surface continued as itself, a cylinder, cone,
+    /// sphere or torus as that kind and any other over its own domain, its coincidence check of
+    /// the edge there).
+    ///
+    /// A NURBS face proved within the approximation tolerance of an analytic surface over its
+    /// uv box ([`scx_surface::recognize`]'s certificate, as the run-out reads a net that is a
+    /// plane continued) is read as that surface, continued as itself; any other surface is read
+    /// over its uv box grown to the edge's feet. The edge lies on it where [`curve_on_surface`]
+    /// finds it on the surface over the whole of its interval (proved, or every event isolated
+    /// near): an exact answer, not the pin's sampled one. The T-4956 ball is a rational net
+    /// that is a sphere; the side edge it holds is a circle on the net's own rim, where the
+    /// net's isolation does not decide, and on the sphere it is a closed form.
+    ///
+    /// [`curve_on_surface`]: scx_surface::curve_on_surface
+    fn continued_holds(
+        &self,
+        f: FaceId,
+        y: EdgeId,
+        budget: &mut Budget,
+    ) -> Result<bool, GeomError> {
+        let body = self.body;
+        let (Some(face), Some(side)) = (body.face(f), body.edge(y)) else {
+            return Ok(false);
+        };
+        let scx_brep::EdgeShape::Curve { curve, interval } = side.shape() else {
+            return Ok(false);
+        };
+        let Some(uv_box) = face.uv_box() else {
+            return Ok(false);
+        };
+        let lift = |e: SurfaceError| match e {
+            SurfaceError::Exhausted(x) => Err(GeomError::Exhausted(x)),
+            SurfaceError::Stopped => Err(GeomError::Stopped),
+            _ => Ok(false),
+        };
+        let own = face.surface();
+        let recognized = match (own, Accuracy::new(body.resolution().approx())) {
+            (Surface::Nurbs(_), Some(acc)) => {
+                match scx_surface::recognize(own, &uv_box, acc, budget, self.stop) {
+                    Ok(Some(r)) if r.deviation <= acc.length() => Some(r.surface),
+                    Ok(_) => None,
+                    Err(e) => return lift(e),
+                }
+            }
+            _ => None,
+        };
+        let mut hull = scx_num::extent2d::Hull2d::EMPTY;
+        let s = if let Some(r) = &recognized {
+            r
+        } else {
+            hull.add_extent(uv_box);
+            own
+        };
+        // the edge's feet at its ends and between: the box the check reads over, grown by
+        // an eighth of itself so no foot lies on its side
+        let (lo, hi) = (interval.min(), interval.max());
+        for i in 0..=8_u32 {
+            let t = lo + (hi - lo) * f64::from(i) / 8.0;
+            match s.invert(curve.point(t), None, None, budget, self.stop) {
+                Ok(foot) => hull.add(foot.into_foot().at),
+                Err(e) => return lift(e),
+            }
+        }
+        let Some(over) = hull
+            .finish()
+            .and_then(|b| b.expanded_vec(Vec2::new(0.125 * b.size().x, 0.125 * b.size().y)))
+        else {
+            return Ok(false);
+        };
+        let mut pieces = match scx_surface::curve_on_surface(
+            curve,
+            interval,
+            s,
+            &over,
+            body.resolution(),
+            budget,
+            self.stop,
+        ) {
+            Ok(scx_surface::OnSurface::Proved(p) | scx_surface::OnSurface::Isolated(p)) => p,
+            Ok(scx_surface::OnSurface::Leaves(_)) => return Ok(false),
+            Err(e) => return lift(e),
+        };
+        // the whole interval, in one piece or touching pieces
+        pieces.sort_by(|a, b| a.min().total_cmp(&b.min()));
+        let mut reached = lo;
+        for p in &pieces {
+            if p.min() > reached {
+                return Ok(false);
+            }
+            reached = reached.max(p.max());
+        }
+        Ok(reached >= hi)
     }
 
     /// The `u` to which [`Ctx::round_cuts`]'s grown search runs on along the spine past the

@@ -779,7 +779,7 @@ fn leave_read(
             // round's net reaching the top plane short of the End)
             let gauge = match (&form, seams && joins) {
                 (Some(form), _) => Gauge::Form(form),
-                (None, true) => match iso::iso(body, face_id, support.surface(), c) {
+                (None, true) => match iso::iso_or_still(body, face_id, support.surface(), c) {
                     Some((axis, at)) => Gauge::Iso { axis, at },
                     None => continue,
                 },

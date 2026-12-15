@@ -17800,7 +17800,7 @@ impl Insert<'_> {
                 interval,
                 end,
                 pr,
-                [&sx, &sp],
+                [(tb.support, &sx), (tb.end_face, &sp)],
                 &mut budget,
             )?
             .ok_or_else(|| bad.clone())?
@@ -18176,9 +18176,17 @@ impl Insert<'_> {
             ) else {
                 continue;
             };
-            if let Some((edge, [on_support, on_across], over)) =
-                self.continued(x, v, id, curve, interval, end, to, [&ss, &fs], budget)?
-            {
+            if let Some((edge, [on_support, on_across], over)) = self.continued(
+                x,
+                v,
+                id,
+                curve,
+                interval,
+                end,
+                to,
+                [(support, &ss), (across, &fs)],
+                budget,
+            )? {
                 return Ok(Some(Extension {
                     edge,
                     vertex: v,
@@ -18450,8 +18458,12 @@ impl Insert<'_> {
     /// `calc_edge_on_tangent_seam`, the seam's curve continued `SM_CT_CINFINITY` by twice
     /// the vertex's distance from its end). A NURBS curve continues as its end piece; both
     /// pcurves are closed forms ([`scx_surface::pcurve_of`]), which also check that the
-    /// continuation lies on each surface. The new edge, its pcurves and its interval;
-    /// `None` where `to` is off the continuation or a pcurve has no closed form.
+    /// continuation lies on each surface. Where a pair has no closed form (a rational seam
+    /// on a NURBS net, the T-4956 ball's rim: the pin's pcurve there is its own projection),
+    /// `x`'s own pcurve on that face continued as itself ([`Self::own_continued`]), its gap
+    /// from the continuation proved within the approximation tolerance. The new edge, its
+    /// pcurves and its interval; `None` where `to` is off the continuation or a pcurve is
+    /// neither.
     #[allow(clippy::too_many_arguments)]
     fn continued(
         &mut self,
@@ -18462,7 +18474,7 @@ impl Insert<'_> {
         interval: &Extent1d,
         end: f64,
         to: Point3,
-        surfaces: [&Surface; 2],
+        surfaces: [(FaceId, &Surface); 2],
         budget: &mut Budget,
     ) -> Result<Option<(EdgeId, [Curve2; 2], Extent1d)>, InsertError> {
         let Curve::Nurbs(n) = curve else {
@@ -18502,9 +18514,15 @@ impl Insert<'_> {
             return Ok(None);
         };
         let mut on = Vec::with_capacity(2);
-        for s in surfaces {
+        for (f, s) in surfaces {
             match pcurve_of(&longer, s, over, self.res) {
                 Ok(pc) => on.push(pc),
+                Err(PcurveError::NoClosedForm { .. }) => {
+                    match self.own_continued(x, f, s, &longer, over, budget)? {
+                        Some(pc) => on.push(pc),
+                        None => return Ok(None),
+                    }
+                }
                 Err(_) => return Ok(None),
             }
         }
@@ -18520,6 +18538,60 @@ impl Insert<'_> {
         ))?;
         self.draft.derive(ext, Origin::Edge(x))?;
         Ok(Some((ext, on, over)))
+    }
+
+    /// Edge `x`'s pcurve on face `f` continued as itself over `over` (a line as itself, a
+    /// NURBS pcurve as its end pieces), where its image on `surface` is proved within the
+    /// approximation tolerance of `curve`, `x`'s curve continued, over all of `over`
+    /// ([`scx_surface::pcurve_edge_gap`]); `None` otherwise ([`Self::continued`]).
+    fn own_continued(
+        &self,
+        x: EdgeId,
+        f: FaceId,
+        surface: &Surface,
+        curve: &Curve,
+        over: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<Option<Curve2>, InsertError> {
+        let Some(own) = self.pcurve_on(x, f) else {
+            return Ok(None);
+        };
+        let pc = match &own {
+            Curve2::Line(_) => own,
+            Curve2::Nurbs(n) => {
+                let d = n.domain();
+                let Some(wide) = Extent1d::new(d.min().min(over.min()), d.max().max(over.max()))
+                else {
+                    return Ok(None);
+                };
+                match n.extended(wide) {
+                    Ok(longer) => Curve2::Nurbs(Arc::new(longer)),
+                    Err(_) => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        let tol = self.res.approx().mm();
+        match scx_surface::pcurve_edge_gap(
+            surface,
+            &pc,
+            curve,
+            &over,
+            Aim::near(tol),
+            budget,
+            self.stop,
+        ) {
+            Ok(b) if b.exceeds(tol) == Some(false) => Ok(Some(pc)),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => Err(InsertError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => Err(InsertError::Stopped),
+            _ => Ok(None),
+        }
     }
 
     /// Orders `face`'s loops once the seams are re-ended, where `pieces` (the rails split
