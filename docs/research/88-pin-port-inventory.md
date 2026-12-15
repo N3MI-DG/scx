@@ -126086,6 +126086,41 @@ A radius that collapses falls through to the net route.
 - Ledger: `wall_chart_error`, `exact_section_rail_error` not-needed (reason above); the eight `meridian_separator` keys not-ported (caller unported).
 - retries: none. slow-downs: none (test only). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
+
+## The cap touch across a closed NURBS seam as built (12-15, dome-seam-5, PF3943)
+
+The pin reads a crossing curve that bounds a cap within the tolerance as one touch at the
+cap's centre (`topology::face::p3::cap_centre_within_tolerance`, `cap_centre_samples`,
+WR-79, #2412): each piece of a cap is read on its own at eight samples, and the pieces of one
+cap make one point. scx reads the same lens on the field path by proof (`general::lens`, 04
+11-30 SS4): a closed loop, or a loop of chains the net side's periodic seams cut, proved no
+deeper than the coincidence, is a touch at its deepest point.
+
+A NURBS dome (a sphere's net mapped by an affine map) closes in `u` with no period: its end
+rows are one row to the rounding (`1e-15`, weights apart by rounding). A plane `1e-9` past the
+seam's equator point (tack sweep plane32) cuts a cap `2e-9` mm deep, `1e-4` across, which the
+seam splits into two chains, rim to rim. `lens::seams` took only periodic directions, so the
+two chains stayed traced: a tiny section the build could not place (tack±), placed with
+vertices `6.7e-5` apart (diag, mirror: `VerticesWithinCoincidence`), or fitted with a knee Full
+read as a sharp trim (shear), and every common refused as thinner than the resolution.
+
+`lens::seams` now also reads a NURBS net with no period whose end rows along a direction are
+one row within the coincidence (`closure::ends_within`, a certificate, PF1840 weights) as
+having the domain's length as that direction's period. The proof's inequality is read on the
+pieces themselves (copies a length away stand beside the other rim), so a seam gap within the
+tolerance leaves it sound: every point of `G` is on the outside's sign or within the
+coincidence. No new fork: the proof is the certified arm and serves Sample too.
+
+- Results (tack±, diag, mirror, shear plane32, U/S/I): all built and Full-clean, the pin's
+  answers: the union the block and the dome touching at a point (pin 7/14/11; scx 7/17/11,
+  the three collapsed edges scx writes at the poles and the touch), the cut the dome, the
+  common empty. No other row of the 5-map sweep (270 cases) moves.
+- The cut keeps a vertex on the seam at the touch (scx 1/4/3 against the pin's 1/1/2): the
+  build's `join_edges` cannot join the seam's two pieces, which have no exact pcurve on the
+  net once joined (`NeedsFit`). Left as built (valid, Full-clean).
+- Cost (shear plane32, sweep op-only, instructions:u): U 237M -> 45M, S 232M -> 44M, I 225M
+  -> 42M (the section is no longer traced and placed).
+- retries: none. slow-downs: none (faster: the section is no longer traced). sampled: none (the lens proof is certified). solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF4463 slice 1 as built (12-06, bool-calls-1): two NURBS nets certified one surface before the general method
 
 **Why.** Three SolidCraft text-engrave booleans (calls `6641c187894f`, `0c0972048f41`,
