@@ -2616,6 +2616,29 @@ fn splice(
         )?
         .map_err(refused);
     }
+    // A group in which every edge is inside covers its whole surface: walked across them all it
+    // would have no loop left. Its seam is kept as a period-apart twin wherever one lies
+    // (`Seams::KeptOnNet`), decided from its topology up front (PF3109: a ball inscribed in a
+    // torus's tube, its face cut along the contact circle into two halves meeting a period apart
+    // off the ball's own seam), as the pin completes a merged face's seam
+    // (`complete_merged_face_seam`).
+    if closes_whole(m, faces) {
+        budget.charge(1)?;
+        return spliced(
+            ops,
+            m,
+            faces,
+            survivor,
+            kept,
+            doc,
+            Seams::KeptOnNet,
+            &[],
+            None,
+            budget,
+            stop,
+        )?
+        .map_err(refused);
+    }
     if on_one_net(m, faces, survivor, kept) {
         budget.charge(1)?;
         return spliced(
@@ -2776,7 +2799,9 @@ enum Seams {
     Joined,
     /// Kept as the face's seam where the group is one operand face's pieces.
     Kept,
-    /// Kept also where the group is two operands' pieces on one surface ([`on_one_net`]).
+    /// Kept also where the group is two operands' pieces on one surface ([`on_one_net`]),
+    /// and wherever the group covers its whole surface ([`closes_whole`]): any twin a period
+    /// apart is then a seam.
     KeptOnNet,
 }
 
@@ -2826,6 +2851,21 @@ const SLIT_PAIRS: usize = 16;
 
 /// The edges each used once by two faces of the group `faces`, in edge order: the edges
 /// inside the group a slit may keep ([`splice`]).
+/// Whether every use in the loops of the group `faces` is of an edge [`inside`] it or of a
+/// collapsed edge (a pole): the group then covers its whole surface.
+fn closes_whole(m: &Imprint, faces: &[FaceId]) -> bool {
+    let inner = inside(m, faces);
+    faces.iter().all(|&f| {
+        m.draft.face(f).is_some_and(|v| {
+            v.record()
+                .loops
+                .iter()
+                .flat_map(|l| &l.uses)
+                .all(|u| inner.contains(&u.edge) || is_collapsed(m, u.edge))
+        })
+    })
+}
+
 fn inside(m: &Imprint, faces: &[FaceId]) -> Vec<EdgeId> {
     let mut by_edge: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
     for &f in faces {

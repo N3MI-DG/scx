@@ -1478,6 +1478,71 @@ impl Build<'_> {
         Ok(out)
     }
 
+    /// Ends `edge` at its curve's parameter `at`, where the writer found it passing a pole of the
+    /// face's surface (`PcurveWriteError::CrossesPole`), when that pass is within one end
+    /// vertex's reach of the vertex and not within the other's: the curve runs a hair past the
+    /// pole the vertex stands at (PF3103: a ball's seam from its pole, 5.623e-6 from the other
+    /// ball's pole, passes that ball's axis 3.4e-6 along, and its pcurve on that ball would turn
+    /// half a period about the pole there). The piece between the end and the pole lies within
+    /// the vertex's reach, so the vertex covers the edge's new end, as the pin's vertex use
+    /// covers a trim that ends on a pole's singular side (`uv_on_singular_side`, #27264) and
+    /// the STEP read ends such an edge at the pole (`scx_step` `split_at_poles`). Every use of
+    /// the edge already written keeps its pcurve over the new interval (a pcurve runs over its
+    /// edge's own interval). `false`, the draft unchanged, where neither or both ends hold the
+    /// pass.
+    fn end_at_pole(&mut self, edge: EdgeId, at: f64) -> bool {
+        let Some(view) = self.draft.edge(edge) else {
+            return false;
+        };
+        let g = view.geometry();
+        let EdgeShape::Curve { curve, interval } = &g.shape else {
+            return false;
+        };
+        let (lo, hi) = (interval.min(), interval.max());
+        if !(at > lo && at < hi) {
+            return false;
+        }
+        let zone = self.doc.resolution().zone().mm();
+        let pole = curve.point(at);
+        let holds = |v: VertexId| {
+            self.draft.vertex(v).is_some_and(|x| {
+                let reach =
+                    zone + crate::geom::recorded(x.accuracy()).map_or(0.0, |a| a.length().mm());
+                (pole - x.point()).length() <= reach
+            })
+        };
+        let new = match (holds(g.ends[0]), holds(g.ends[1])) {
+            (true, false) => Extent1d::new(at, hi),
+            (false, true) => Extent1d::new(lo, at),
+            _ => None,
+        };
+        let Some(new) = new else {
+            return false;
+        };
+        let curve = curve.clone();
+        let Some(m) = self.draft.edge_mut(edge) else {
+            return false;
+        };
+        m.shape = EdgeShape::Curve {
+            curve,
+            interval: new,
+        };
+        let faces: Vec<FaceId> = self.draft.faces().map(scx_brep::Face::id).collect();
+        for fid in faces {
+            let Some(r) = self.draft.face_mut(fid) else {
+                continue;
+            };
+            for u in r.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                if u.edge == edge
+                    && let UseGeom::Pcurve { interval, .. } = &mut u.geom
+                {
+                    *interval = new;
+                }
+            }
+        }
+        true
+    }
+
     /// The unit tangent of `side`'s `edge` at `t`.
     fn tangent(&self, side: Side, edge: EdgeId, t: f64) -> Option<Vec3> {
         match self.ops.of(side).edge(edge)?.shape() {
@@ -1494,6 +1559,10 @@ impl Build<'_> {
     /// recorded as its accuracy (PF606) and the loops are written again. The distance is
     /// certified, and no entity is matched by it. An edge is refused as off the face only
     /// when that certified distance is past the coincidence (PF1022).
+    ///
+    /// An edge the writer finds passing the surface's pole inside its interval, within its end
+    /// vertex's reach of that end, ends at the pole ([`Imprint::end_at_pole`]) and the loops are
+    /// written again (PF3103), once per edge.
     fn write_loops<T>(
         &mut self,
         surface: &Surface,
@@ -1504,11 +1573,19 @@ impl Build<'_> {
         write: impl Fn(&Draft, &Document, &mut Budget) -> Result<T, PcurveWriteError>,
     ) -> Result<T, BooleanError> {
         let mut recorded: Vec<EdgeId> = Vec::new();
+        let mut ended: Vec<EdgeId> = Vec::new();
         loop {
             let e = match write(&self.draft, &self.doc, budget) {
                 Ok(written) => return Ok(written),
                 Err(e) => e,
             };
+            if let PcurveWriteError::CrossesPole { edge, at } = e
+                && !ended.contains(&edge)
+                && self.end_at_pole(edge, at)
+            {
+                ended.push(edge);
+                continue;
+            }
             let PcurveWriteError::OffSurface { edge, miss, .. } = e else {
                 return Err(loops_error(&e, operand, f));
             };

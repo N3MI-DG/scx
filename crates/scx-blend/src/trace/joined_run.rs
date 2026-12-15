@@ -211,6 +211,7 @@ fn march_joined(
         sampled: first
             .sampled
             .or_else(|| at_seam.then_some(Owed::TraceAtSeam)),
+        exits: first.exits,
         proofs: first.proofs,
     };
     // each rail's control at the span's end the march leaves from

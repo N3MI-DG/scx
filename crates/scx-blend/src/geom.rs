@@ -6807,6 +6807,12 @@ impl Ctx<'_> {
         let (net, owed) = self
             .closing_net(wide, budget, stop)
             .map_err(|cause| GeomError::Net { edge: e, cause })?;
+        // where the march read the rails' exits by samples (the decision site ExitSamples,
+        // row PF4301), the faces built from the run are Decided as its mark records
+        let owed = match self.run.exits().and_then(Owed::site).map(Site::basis) {
+            Some(exits) => Some(owed.map_or(exits, |b| exits.join(b))),
+            None => owed,
+        };
         // over closing pieces (research 80 `BL52d`) the net and rails are certified forward
         // only before them; insert records the pieces' backward bound. Where the trace ran
         // on past an end (row PF1008), the rails are bounded over the run's own span, the
@@ -6819,14 +6825,14 @@ impl Ctx<'_> {
         let stated = net.sampled().or_else(|| net.deferred().map(|(s, _)| s));
         let (net_bound, sampled) = match (stated.zip(owed), net_bound) {
             (Some((s, basis)), _) => (Some(s), Some(basis)),
-            (None, Some(b)) => (Some(b), None),
+            // a certified net's bound on a run whose exits were sampled (ExitSamples) keeps
+            // the run's mark; otherwise there is none
+            (None, Some(b)) => (Some(b), owed),
             (None, None) => net.far_sampled().map_or((None, None), |s| {
-                (
-                    Some(s),
-                    Some(Basis::Sampled {
-                        owed: Owed::FarNetSpan,
-                    }),
-                )
+                let far = Basis::Sampled {
+                    owed: Owed::FarNetSpan,
+                };
+                (Some(s), Some(owed.map_or(far, |b| b.join(far))))
             }),
         };
         // in place, a net whose certificate stops at the bisection floor with sampled

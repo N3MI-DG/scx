@@ -186,13 +186,24 @@ fn a_ball_resting_a_hair_into_a_pole_loses_its_lens_and_touching_it_is_empty() {
 /// past `NEAR` of the radius: no exact form, and its fit ran into B's pole
 /// (`no_exact_pcurve`). Its pcurve is now that meridian, its certified gap within the
 /// edge's reach and the zone, as for the seam 7e-6 off.
+///
+/// PF3103: the same centres apart along (0.6, 0.8, 0), square to the axes. A's seam leaves
+/// A's pole 5.623e-6 from B's (one vertex) and passes B's axis 3.4e-6 along, inside its
+/// interval: its pcurve on B would turn half a period about B's pole there (`imprint_loops`,
+/// `CrossesPole`). The vertex holds that pass, so the seam ends at B's pole
+/// (`end_at_pole`), as the pin's vertex use covers a trim ending on a pole. The pin builds
+/// the union and the intersection as one ball, and returns the difference empty.
 #[test]
 fn balls_a_hair_apart_aslant_build_as_one_ball() {
     let s = 1.0 / 3f64.sqrt();
     let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
     let c = Point3::new(0.0, 0.0, R);
     let ball_volume = 4.0 / 3.0 * PI * R * R * R;
-    for dir in [Vec3::new(s, s, s), Vec3::new(s, -s, s)] {
+    for dir in [
+        Vec3::new(s, s, s),
+        Vec3::new(s, -s, s),
+        Vec3::new(0.6, 0.8, 0.0),
+    ] {
         let d = 5.623e-6;
         for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
             let (a, b) = (ball(c, doc), ball(c + dir * d, doc));
