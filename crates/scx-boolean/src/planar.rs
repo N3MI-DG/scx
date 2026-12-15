@@ -208,11 +208,17 @@ pub struct PlanarFaceOn {
     pub region: Region,
 }
 
-/// Every planar face of `body` lying in `plane` (every vertex and every circle's or
-/// ellipse's frame within the body's resolution zone of it), with its outward normal and its
+/// Every planar face of `body` lying in `plane` (every vertex within `tolerance` of it, or
+/// within the body's resolution zone where that is larger), with its outward normal and its
 /// region in the plane's `x, y` coordinates, in the body's face order. Nothing is changed.
-/// The pin's ops `planar_faces_on` (LP3-C), at the body's resolution in place of a
-/// tolerance.
+/// The pin's ops `planar_faces_on` (LP3-C), with its caller's tolerance (PF4606: a face
+/// lying `tolerance` off the plane, as a STEP import's plate foot does, is on it).
+///
+/// A face off the plane by less than `tolerance` is read in the plane moved to its first
+/// vertex's level, so its edges are still read within the body's zone and only the face's
+/// level is taken at `tolerance`: its region is its own in the plane's `x, y` coordinates. A
+/// face within `tolerance` of the plane but tilted past the zone across its extent is not
+/// read as one (the pin reads it, projected; scx keeps its edges exact).
 ///
 /// # Errors
 ///
@@ -220,22 +226,39 @@ pub struct PlanarFaceOn {
 /// an arc, an ellipse arc or a cubic, or span by span as those (an edge of several free-form
 /// spans, PF1479), and [`BooleanRefusal::BadProfile`] for one whose loops are no region at the
 /// resolution.
-pub fn planar_faces_on(body: &Brep, plane: &Plane) -> Result<Vec<PlanarFaceOn>, BooleanError> {
+pub fn planar_faces_on(
+    body: &Brep,
+    plane: &Plane,
+    tolerance: Resolution,
+) -> Result<Vec<PlanarFaceOn>, BooleanError> {
     let res = body.resolution();
-    let zone = res.zone().mm();
+    let band = tolerance.zone().max(res.zone()).mm();
     let frame = plane.frame();
     let mut out = Vec::new();
     for face in body.faces() {
         let Surface::Plane(own) = face.surface() else {
             continue;
         };
-        if face
-            .uses()
-            .any(|u| local(frame, u.start().point()).1.abs() > zone)
-        {
+        let mut levels = face.uses().map(|u| local(frame, u.start().point()).1);
+        let Some(level) = levels.next() else {
+            continue;
+        };
+        if level.abs() > band || levels.any(|h| h.abs() > band) {
             continue;
         }
-        let region = match face_region_reading(face, Side::A, frame, res, Reads::WithEllipses) {
+        // Within the zone the plane's own frame reads it; past it, the frame at the face's
+        // level (the same `x, y`).
+        let moved;
+        let at = if level.abs() > res.zone().mm() {
+            let Some(f) = frame.offset(level) else {
+                continue;
+            };
+            moved = f;
+            &moved
+        } else {
+            frame
+        };
+        let region = match face_region_reading(face, Side::A, at, res, Reads::WithEllipses) {
             Ok(r) => r,
             Err(BooleanError::Refused(BooleanRefusal::NotCoplanarSheet { .. })) => continue,
             Err(e) => return Err(e),
