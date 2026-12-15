@@ -370,11 +370,12 @@ fn the_truths_hold_the_pin_s_answers() {
 }
 
 /// A wall turned into the part leaves nothing across the run-on, which takes away the section
-/// wherever it is in the plate. The run-on's cut of the other kinks is not yet Full-clean:
-/// at `r = 0.3` from `eps = -1e-5` to `-1e-2` the intersector's fallback cubic turns more
-/// than a degree at its knots where the cut bends beside `J1` (row PF4051), and at `r = 1`,
-/// `eps = -1e-5` and `-1e-4`, that bend's radius `r |eps|` is below the curve check's
-/// tolerance (row PF4052).
+/// wherever it is in the plate. The run-on's cut bends beside `J1` with radius about
+/// `r |eps|`, tighter than the curve check's tolerance over the whole cut: that bend is its
+/// own edge on its own parameter (row PF4052), so `r = 1` is Full-clean from `eps = -1e-5`
+/// to `-1e-4` in both frames. At `r = 0.3` from `eps = -1e-5` to `-1e-2` (but `-1e-4` and
+/// `-3e-3`) the intersector's fallback cubic turns more than a degree at its knots where the
+/// cut bends (row PF4051), in the world frame; each takes away its truth.
 #[test]
 fn a_wall_kinked_in_runs_on() {
     let world = [Frame::WORLD];
@@ -382,6 +383,9 @@ fn a_wall_kinked_in_runs_on() {
         RC,
         &[
             (-1e-6, BOTH, true),
+            (-1e-5, &[1.0], true),
+            (-3e-5, &[1.0], true),
+            (-1e-4, BOTH, true),
             (-4e-4, &[1.0], true),
             (-1e-3, &[1.0], true),
             (-3e-3, BOTH, true),
@@ -390,14 +394,17 @@ fn a_wall_kinked_in_runs_on() {
         ],
         &world,
     );
-    // in the far frame the same cuts are not Full-clean, and at `r = 0.3` from `eps = -1e-5`
-    // to `-4e-4` and at `r = 1` at `-4e-4` too (a trim's corner past the curve check's
-    // tolerance, as at `r = 1`'s in the world frame, row PF4052); each takes away its truth
+    // in the far frame the same cuts are Full-clean from `eps = -1e-5` to `-1e-3` at both
+    // radii (row PF4052); at `r = 0.3` past that, the fallback cubic's knots (row PF4051)
     let far = [frames()[1]];
     holds(
         RC,
         &[
             (-1e-6, BOTH, true),
+            (-1e-5, BOTH, true),
+            (-3e-5, BOTH, true),
+            (-1e-4, BOTH, true),
+            (-4e-4, BOTH, true),
             (-1e-3, BOTH, true),
             (-3e-3, &[1.0], true),
             (-1e-2, &[1.0], true),
