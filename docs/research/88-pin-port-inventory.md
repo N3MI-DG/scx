@@ -129201,3 +129201,25 @@ The controls give the same answers as scx: the hairpin at h = 200 is reparametri
 - The findings are the same: shapes 4; Full 3, plus 6 undecided.
 - The pin cannot take b817 whole. Its `assert_valid` on edges 57 and 58 is 26.6 ms, at most 232 M each (check-time-3).
 - The splitter changes run only inside the heal's split edit. `least_inside` costs 16 radius readings per knot span, once per `small_radius` that fails test 14.
+
+## PF4645 as built (12-15, lens-regress-1): the pin's grid disproof of coincidence maps, its witnesses enclosed
+
+**What was slow.** A SolidCraft bench of `hell_with_a_chamfer` under Sample saw its Sweep1 boolean go from 675 ms (gate 911) to 5265 ms (gate 928); the pin takes 0.60 s. At gate 911 scx had no NURBS coincidence certificate. BC1 (PF4463 slice 1) put `coincide::full` on every NURBS-NURBS pair `intersect_lens` reads, in every mode, as the pin does (`base_coincidence_check` runs the same certificate under every proofs mode, so the pin has no sampled arm here). BC2 (PF4493, Stage 2) added the proposed sub-patch maps. Neither ported the pin's `fp_map_definitely_not_identical`, the common-grid check that throws a candidate map away before its exact Bézier pieces are built. Without it every map that passes the corner and dihedral checks built `ExactNet`, and `raw_map_has_point_mismatch` gives up past degree 8 or 256 knots, which a sweep's nets reach.
+
+**Pin route.** `certify_bspline_coincidence_inner`, `try_exact`: corner/dihedral mismatch defers the map (to be grid-checked if read again), then `fp_map_definitely_not_identical` (map b's knots onto a's axes, `build_common_grid_checked`, evaluate both nets at each cell's middle, the map is not the identity if every cell's points are further apart than `1e-6·mag + 1024·eps·mag`), then the exact point mismatch, then the exact certificate. The pin also has a float disproof on the Bézier piece boxes.
+
+**Port.** `coincide::raw_map_grid_disproved` is the pin's grid check with certified witnesses: each cell's middle is mapped through the exact map's coefficients enclosed in intervals (`enclose_rational`), both points come from the interval de Boor (`eval_raw_interval_point`), and a cell disproves only if the enclosures are further apart than the pin's tolerance. An interval witness of non-identity is a proof, so the check never disproves more than the pin's and Prove gets the speed too: no fork, no Owed tag. A merged break within `knot_merge_eps` of the grid makes it inconclusive (as the pin). `coincide::common_grid` is `build_common_grid_checked`. The grid runs after the exact point mismatch rather than before it (that check is cheaper and skips the same maps); a deferred map read again by `p8_restore_prefix` is grid-checked first, as in the pin. The pin's float piece-box disproof is not ported: floats would disprove where the exact pieces do not (forgone, below).
+
+**Rows.** This is the pin-current half of PF4495 (the fp grid disproof); its post-pin changes (pin PRs #31553, #32774) stay with PF4495.
+
+**Costs.** The nine slowest SolidCraft booleans of the 12-15 sc-calls capture (Sample), base da4e21d288 against the tip, same host: wall times base 3.7-9.2 s, tip 4.1-8.8 s per case, within the host's noise; instructions:u level (one case base 145.4 G / 150.3 G, tip 146.7 G / 148.4 G over two runs). The certificate is 0.1% of their profile on both, so they do not reach the route. A synthetic pair (3x1 walls 1e-3 apart, 200 and 300 spans) costs 0.57 / 1.02 ms on base and 0.72 / 1.15 ms on the tip. The Sweep1 boolean of `hell_with_a_chamfer` (the regression) is measured in SolidCraft and reported with slice 2, which ports the new pin's boolean-question route (#31553, #32774).
+
+**Census.** sc-calls (1833 cases, the difftest set) under Sample and under Prove, base da4e21d288 against the tip: the same verdicts in both modes (1832 pass; `blend_with-edc6f5e1f6cf` fails on both, unchanged). No builds lost.
+
+Tests: `the_grid_disproof_skips_a_map_only_where_no_cell_can_be_identical` (walls 1e-3 apart disproved under identity and swapped identity; a wall against itself and walls 1e-7 apart not; `full` still certifies twins), `narrow_2_pow_neg_48_knot_not_erased_by_fp_prefilter` (the pin test's prefilter half: a 2^-48 knot span keeps the map).
+- retries: none.
+- slow-downs: none measured (above); the Sweep1 figures follow with slice 2.
+- sampled: no new site.
+- pin-shape: none.
+- forgone: the float port of the grid check and the piece-box disproof (side branch kept on the main box), forgone for the certified witnesses.
+- solidcore bugs: none.
