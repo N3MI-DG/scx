@@ -698,6 +698,7 @@ fn resolve_face(
                     open: BTreeSet::new(),
                     inverts: false,
                     cut: BTreeSet::new(),
+                    turned: false,
                 };
                 let Some(&named) = stretches.first().and_then(|s| s.first()) else {
                     return Ok(None);

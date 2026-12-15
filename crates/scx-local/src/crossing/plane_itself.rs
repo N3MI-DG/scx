@@ -75,6 +75,26 @@ pub struct Cavity<'a> {
     pub wall: f64,
 }
 
+/// Whether edge `e` of `body` runs the other way from its own in `original`: its ends, two
+/// vertices, come in the other order (the pin's inverted edge, `trim_points_inverted`, as
+/// `crate::replace` turns it).
+fn turned_edge(body: &Brep, original: &Brep, e: scx_brep::EdgeId) -> bool {
+    let ends = |b: &Brep| {
+        b.edge(e).and_then(|x| {
+            (x.start().id() != x.end().id()).then(|| {
+                (
+                    [x.start().id(), x.end().id()],
+                    x.end().point() - x.start().point(),
+                )
+            })
+        })
+    };
+    match (ends(body), ends(original)) {
+        (Some((now, run)), Some((was, old))) => now == was && run.dot(old) < 0.0,
+        _ => false,
+    }
+}
+
 /// Whether plane face `f` of one loop has a loop proved to cross itself (the region of its
 /// one loop refused as crossing), or one that winds round the other way, clockwise seen from
 /// the face's front (the face turned over whole: the pin's inverted face whose loop is
@@ -234,8 +254,13 @@ fn resolve_face(
             }
         }
     }
-    // A loop crossing nowhere is the face turned over whole where it winds round the other
-    // way (the pin's inverted face with no crossing, its one loop `Opposite`), else left.
+    // A loop crossing itself fewer than twice is read only on the pin's inverted face (one
+    // of its edges turned, [`turned_edge`]): crossing once, or nowhere where it winds round
+    // the other way (the face turned over whole, its one loop `Opposite`); elsewhere it is
+    // left, as the pin's `loop_crosses_itself` leaves it.
+    if found.len() < 2 && !uses.iter().any(|&e| turned_edge(body, cavity.original, e)) {
+        return Ok(None);
+    }
     let mut draft = body.edit();
     let xs = if found.is_empty() {
         Vec::new()

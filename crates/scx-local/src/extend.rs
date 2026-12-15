@@ -524,6 +524,7 @@ impl<'a, 'b> Grow<'a, 'b> {
                 open: BTreeSet::new(),
                 inverts: false,
                 cut: BTreeSet::new(),
+                turned: false,
             },
             d,
             corners: [Point3::ORIGIN; 8],

@@ -347,6 +347,7 @@ fn resolve_face(
         open: BTreeSet::new(),
         inverts: false,
         cut: BTreeSet::new(),
+        turned: false,
     };
     let corners = work.work_box(&BTreeSet::new())?;
     let tol = work.tol;

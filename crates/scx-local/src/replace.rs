@@ -615,7 +615,21 @@ fn replace_judged(
     } else {
         None
     };
-    let known = Known {
+    // What a run that turns an edge and then fails is run again from.
+    // perf: the given curves, images and records are copied for an inward shell that opens
+    // faces.
+    let again = inverts.then(|| {
+        (
+            given.clone(),
+            images.clone(),
+            records.clone(),
+            fits.clone(),
+            definitions.clone(),
+            open.clone(),
+            reaches.clone(),
+        )
+    });
+    let mut known = Known {
         carry,
         given,
         records,
@@ -624,11 +638,45 @@ fn replace_judged(
         finish,
         open,
         inverts,
+        turned: false,
         reaches,
         pinches,
         definitions,
     };
-    replace_open(body, with, known, cx)
+    let first = replace_known(body, with, &mut known, cx);
+    match (first, again) {
+        // A replacement that turned an edge and then does not build is run again with the
+        // edge's gap refused, as before the turn ([`Work::inverts`]): the faces turned inside
+        // out are rebuilt on one route only (a plane face of one loop under an opening,
+        // `crate::resolve_plane_loops_crossing_themselves`), and the routes after the gap
+        // refusal take the rest (a plate thinner than two walls under a post).
+        // perf: the replacement once more, only where a turned edge's replacement fails.
+        (Err(_), Some((given, images, records, fits, definitions, open, reaches)))
+            if known.turned =>
+        {
+            let carry = if given.is_empty() {
+                lone_sheet_carry(body, with)
+            } else {
+                None
+            };
+            let known = Known {
+                carry,
+                given,
+                records,
+                fits,
+                images,
+                finish,
+                open,
+                inverts: false,
+                turned: false,
+                reaches,
+                pinches,
+                definitions,
+            };
+            replace_open(body, with, known, cx)
+        }
+        (first, _) => first,
+    }
 }
 
 /// The carry of a lone sheet face given a plane parallel to its own, the same way round:
@@ -752,6 +800,7 @@ pub fn replace_faces_given(
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         inverts: false,
+        turned: false,
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
@@ -781,6 +830,8 @@ pub(crate) struct Known {
     /// Whether an edge whose new ends come in the other order runs the other way
     /// ([`Work::inverts`]).
     pub(crate) inverts: bool,
+    /// Whether a run turned an edge ([`Work::turned`]).
+    pub(crate) turned: bool,
     /// The margins the caller sizes its faces' sections by ([`replace_faces_opened`]).
     pub(crate) reaches: BTreeMap<FaceId, f64>,
     /// Whether a replaced face's touches are parted up front ([`Offsetting`]).
@@ -842,6 +893,7 @@ pub(crate) fn replace_carrying(
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         inverts: false,
+        turned: false,
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
@@ -861,13 +913,24 @@ pub(crate) fn replace_open(
     mut known: Known,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
+    replace_known(body, with, &mut known, cx)
+}
+
+/// [`replace_open`], with what it was given kept, so the caller reads what the run found
+/// ([`Known::turned`]).
+fn replace_known(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    known: &mut Known,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     let replaced: BTreeSet<FaceId> = with
         .iter()
         .filter(|(f, s)| body.face(*f).is_some_and(|g| g.surface() != s))
         .map(|(f, _)| *f)
         .collect();
     if replaced.is_empty() || body.resolution() != cx.doc.resolution() {
-        return replace_core(body, with, &mut known, cx);
+        return replace_core(body, with, known, cx);
     }
     // A union's closed crevice that the replacement parts is opened into its touch first
     // (PF3101, [`crate::crevice`]), decided from the geometry; the opening is kept.
@@ -875,7 +938,7 @@ pub(crate) fn replace_open(
     // draft more.
     let opened = crate::crevice::reopen(body, with, &replaced, cx);
     let body = opened.as_ref().map_or(body, |(b, _)| b);
-    let (done, touched) = replace_placed(body, with, &replaced, &mut known, cx)?;
+    let (done, touched) = replace_placed(body, with, &replaced, known, cx)?;
     let Some((_, first)) = opened else {
         return Ok((done, touched));
     };
@@ -1229,6 +1292,7 @@ fn replace_core(
         open: std::mem::take(&mut known.open),
         inverts: known.inverts,
         cut: BTreeSet::new(),
+        turned: false,
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
@@ -1279,6 +1343,7 @@ fn replace_core(
     known.images = std::mem::take(&mut work.images);
     known.fits = std::mem::take(&mut work.fits);
     known.definitions = std::mem::take(&mut work.definitions);
+    known.turned |= work.turned;
     let plan = planned?;
     let calls = work.calls;
     let new = std::mem::take(&mut work.new);
@@ -2045,17 +2110,20 @@ pub(crate) struct Work<'a, 'b> {
     /// A shell's open faces, which stay ([`replace_faces_opened`]).
     pub(crate) open: BTreeSet<FaceId>,
     /// An inward shell that opens faces ([`Offsetting::Body`] with `inset`): an edge, not
-    /// closed on itself, between two faces whose ends both stand where neighbours' new surfaces cut its section
-    /// ([`Work::edge`]), the cut at its end vertex coming first along the old run, runs the
-    /// other way, from its start vertex's place to its end vertex's (the pin's inverted edge,
-    /// `TrimmedEdge::inverted`, solidcraft#16983): the faces' new surfaces beside it have
-    /// crossed over it (a rib thinner than two walls), and the faces that turn inside out
-    /// with it are rebuilt after (`crate::resolve_plane_loops_crossing_themselves`). Elsewhere
-    /// such an edge does not close the gap, as before.
+    /// closed on itself, between two plane faces, whose ends both stand where neighbours' new
+    /// surfaces cut its section ([`Work::edge`]), the cut at its end vertex coming first along
+    /// the old run, runs the other way, from its start vertex's place to its end vertex's
+    /// (the pin's inverted edge, `TrimmedEdge::inverted`, solidcraft#16983): the faces' new
+    /// surfaces beside it have crossed over it (a lip thinner than the wall), and the faces
+    /// that turn inside out with it are rebuilt after
+    /// (`crate::resolve_plane_loops_crossing_themselves`). Elsewhere such an edge does not
+    /// close the gap, as before.
     pub(crate) inverts: bool,
     /// The vertices placed where neighbours' new surfaces cut an edge's section (the pin's
     /// trim points that are cuts), not carried, capped, split or kept ([`Work::inverts`]).
     pub(crate) cut: BTreeSet<VertexId>,
+    /// Whether an edge was turned ([`Work::inverts`]).
+    pub(crate) turned: bool,
     /// The certified fit accuracies of the new surfaces that are fitted nets ([`Known`]).
     pub(crate) fits: BTreeMap<FaceId, Accuracy>,
     /// The definitions some new surfaces' nets follow ([`Known`]), asked first for a
@@ -4808,13 +4876,19 @@ impl Work<'_, '_> {
 
     /// Whether an edge of faces `faces` and ends `ends` may run the other way when its new
     /// ends come in the other order ([`Work::inverts`]): in an inward shell that opens faces,
-    /// an edge between two faces, not closed on itself, both of whose ends are cuts.
+    /// an edge between two plane faces, not closed on itself, both of whose ends are cuts.
+    /// Plane faces only: the faces turned inside out with it are rebuilt on planes alone
+    /// (`crate::resolve_plane_loops_crossing_themselves`); on a curved face the gap is
+    /// refused as before, for the routes after it.
     fn inverted(&self, faces: &[FaceId], [v0, v1]: [VertexId; 2]) -> bool {
         self.inverts
             && v0 != v1
             && matches!(faces, &[a, b] if a != b)
             && self.cut.contains(&v0)
             && self.cut.contains(&v1)
+            && faces
+                .iter()
+                .all(|&f| matches!(self.surface(f), Some(Surface::Plane(_))))
     }
 
     /// The new curve and interval of edge `e`.
@@ -5066,34 +5140,40 @@ impl Work<'_, '_> {
                 t1
             }
             None => {
-                let mut t1 = self
+                let t1 = self
                     .feet
                     .invert(&curve, p1, None, self.budget, self.stop)?
                     .foot()
                     .at;
+                // A curve closed on a point with no period (a spoke run on round a continued
+                // neighbour, `delete::run_on`, which set its direction; a traced section, its
+                // direction decided above): an end at the closure is read at either end of the
+                // domain (PF1236; scx-offset `a_half_torus_keeps_a_periodic_seam...`).
+                let (start, mut end) = across_closure(&curve, t0, t1, self.tol);
+                t0 = start;
                 // An edge whose faces' new surfaces crossed over it, its end vertex's cut
                 // before its start vertex's along the run kept: it runs the other way
                 // ([`Work::inverts`], the pin's `trim_points_inverted` and
-                // `replace_edge_curves_oriented` with `inverted`).
-                if t1 < t0 && may_turn && self.inverted(&faces, [v0, v1]) {
+                // `replace_edge_curves_oriented` with `inverted`). Read only where the gap
+                // would not close otherwise.
+                if end < t0
+                    && may_turn
+                    && closure(&curve, self.tol).is_none()
+                    && self.inverted(&faces, [v0, v1])
+                {
+                    self.turned = true;
                     curve = curve.reversed();
                     t0 = self
                         .feet
                         .invert(&curve, p0, None, self.budget, self.stop)?
                         .foot()
                         .at;
-                    t1 = self
+                    end = self
                         .feet
                         .invert(&curve, p1, None, self.budget, self.stop)?
                         .foot()
                         .at;
                 }
-                // A curve closed on a point with no period (a spoke run on round a continued
-                // neighbour, `delete::run_on`, which set its direction; a traced section, its
-                // direction decided above): an end at the closure is read at either end of the
-                // domain (PF1236; scx-offset `a_half_torus_keeps_a_periodic_seam...`).
-                let (start, end) = across_closure(&curve, t0, t1, self.tol);
-                t0 = start;
                 end
             }
         };
@@ -5504,6 +5584,7 @@ mod reach_extent_tests {
             open: BTreeSet::new(),
             inverts: false,
             cut: BTreeSet::new(),
+            turned: false,
         };
         let corners = work.work_box(&BTreeSet::new()).unwrap();
         let grown = work.face_extent(f, &s, &corners).unwrap();

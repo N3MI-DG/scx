@@ -128384,10 +128384,21 @@ turned into the cavity's floor (`under_an_opening`, `floor_is_cavity`). The merg
 - `scx_local::replace`: `Offsetting::Body` carries `inset` (every distance below zero, set by
   `scx_offset::join::offset_faces_opened`); with faces open it sets `Work::inverts`. `Work::cut`
   holds the vertices placed where neighbours' new surfaces cut an edge's section (the pin's
-  cut trim points). In `Work::edge`, an edge of two faces, not closed, both ends cuts, whose
-  end comes before its start along the run kept, has its curve reversed and is read again
-  (`Work::inverted`); elsewhere the gap is refused as before.
-- `scx_local::crossing::plane_itself`: a loop of one crossing is cut and chained as before; a
+  cut trim points). In `Work::edge`, an edge of two plane faces, not closed, both ends cuts,
+  whose end still comes before its start along the run kept once read across a closure, has
+  its curve reversed and is read again (`Work::inverted`); elsewhere the gap is refused as
+  before. Plane faces only, as scx rebuilds the faces turned inside out on planes alone: the
+  pin also inverts edges of curved faces (cut spheres, frustums notched at their seams), which
+  an unrestricted first build turned into `Pcurves(Winds)` defects on nine shell tests. A
+  replacement that turned an edge and then fails (a plate thinner than two walls under a post,
+  `cavity_past_zone::a_post_s_cavity_just_past_the_resolution_builds_full_clean`: every
+  side's vertical edges turn, and the plate's faces are no floor) runs once more with the gap
+  refused (`replace_judged`, from copies of what it was given), so the routes after that
+  refusal build it as before; the pin's inverted faces there need its merge (PF1491).
+- `scx_local::crossing::plane_itself` reads a loop crossing itself fewer than twice only on
+  the pin's inverted face: one of its edges turned (its two ends in the other order from the
+  original body's, `turned_edge`), as the pin skips `loop_crosses_itself` only there. A
+  loop of one crossing is cut and chained as before; a
   loop of none whose region is wound the other way (`Region::outer_reversed`) is one clockwise
   chain. Where no chain is counter-clockwise and the one clockwise chain is a floor under an
   opening with cavity beyond it, the face itself becomes the floor: its plane turned over, its
@@ -128398,14 +128409,14 @@ turned into the cavity's floor (`under_an_opening`, `floor_is_cavity`). The merg
   not open, is asked once.
 
 **Results.** 3b30 builds at the pin's 110/320/212, V 3789.0294656 (Prove and Sample), Full
-clean. sc-calls offsets (2026-12-15 drop, 338 cases) all pass as before. Of the 32 gap cases,
-3b30 and `shell-d47bbc133071` now build; eight others change refusal (`TopologyChanges` to
+clean. sc-calls offsets (2026-12-15 drop, 338 cases) all pass as before but shell-3da9, which
+now builds where the record refuses `WallTooThin`: main builds it since slice 1 (PF4466). Of
+the 32 gap cases, 3b30 builds; eight others are refused further on (`TopologyChanges` to
 `WallsMeetAcross` for 21bd 571d 77f5 9ad6 aab5 f5d2, to `BossInsetsPart` for 3aca 3cbf: the
-inverted edge carries them past the edge's gap to the next refusal on their way; they stay
-with PF4473's later slices). d47b (fuzz_seed_185_pattern,
--0.5 with face 1 open) builds 20/56/38, V 2188.8698, Full clean, where the pin refuses
-`EdgeVanishes` (PF4422 pin answers; the pin builds 0.125 at 562.855, scx builds 0.25 at
-1115.06): beyond the pin, tier X with PF4437. Test
+turned edge carries them past the gap to the next refusal on their way; they stay with
+PF4473's later slices); 7ead builds and thicken-1a64 is refused `NoRoom` (main moved by
+91 commits since slice 1; not read against it apart). A first build that turned edges of curved faces too built the gap case d47b
+where the pin refuses `EdgeVanishes`; plane faces only, it is refused as before. Test
 `crossing_loops::a_lip_thinner_than_the_wall_turns_its_edges_and_its_top_over` (a lip 0.25
 in front of a riser between two fins, the riser open; t 0.5, 0.4, 0.3 to closed-form volumes;
 the pin gives 213.35, 177.32 and 138.018 with 26/68/44, and so does scx).
@@ -128415,10 +128426,11 @@ probe on the case's STEP, op run less load run; best of 3):
 
 | case | scx slice 1 | scx Prove | scx Sample | pin certify on / off |
 |---|---|---|---|---|
-| shell-3b3033b0ac66 (-0.5) | refused, 47.5 M | 191.7 M (17 ms) | 192.3 M | 18.25 / 3.63 G |
+| shell-3b3033b0ac66 (-0.5) | refused, 47.5 M | 193.9 M (19 ms) | 179.3 M | 18.25 / 3.63 G |
 
-The 338 cases together: 246.77 G on slice 1, 247.72 G here (+0.4%, one run each); the
+The 338 cases together (first build, before the plane-only and retry fixes and on slice 1's
+main): 246.77 G on slice 1, 247.72 G here (+0.4%, one run each); the
 largest per-case differences rerun three times are run-to-run spread (offset_faces-df0b
 11.01 G both; shell-d4f5 6.76/7.10 G; e04c 10.22/9.79 G), in both directions.
 
-- retries: none. slow-downs: none (the reversal is read only on an edge `Work::edge` would refuse; the pair is asked only on the gate's refusal). sampled: none. pin-shape: none. solidcore bugs: none.
+- retries: one, ours: a replacement that turned an edge and fails runs again without the turn (`replace_judged`), only on that failure. slow-downs: none (the reversal is read only on an edge `Work::edge` would refuse; the pair is asked only on the gate's refusal). sampled: none. pin-shape: none. solidcore bugs: none.
