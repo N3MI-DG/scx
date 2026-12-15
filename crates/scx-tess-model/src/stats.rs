@@ -133,6 +133,18 @@ pub struct PlanStats {
     /// [`Basis::Deferred`] of the site's kind ([`PlanStats::side_middle_owe`]); `None` where
     /// none was.
     pub side_middle_basis: Option<Basis>,
+    /// A display plan's faces that keep a triangle facing away from their surface (its normal
+    /// against the surface's at its middle), held by its sag alone as the pin's
+    /// `mesher::sag::refine` holds every triangle: only under
+    /// [`scx_num::cert::Proofs::Sample`] (scx-tess's `display_plan`, the display fold's
+    /// decision site [`scx_num::cert::Owed::SampledDisplayFold`], row PF4501, its mark in
+    /// [`PlanStats::folds_basis`]). Under [`scx_num::cert::Proofs::Prove`] and
+    /// [`scx_num::cert::Proofs::Defer`] such a triangle fails and is refined. In face order.
+    pub folds_held: Vec<FaceIndex>,
+    /// The mark of the display fold's decision site where its sampled arm held a fold
+    /// ([`PlanStats::folds_held`]): [`Basis::Decided`] of the site's kind
+    /// ([`PlanStats::folds_owe`]); `None` where none was.
+    pub folds_basis: Option<Basis>,
 }
 
 /// A face of a display plan meshed past its chord at a memory bound ([`PlanStats::over_chord`],
@@ -206,6 +218,14 @@ impl PlanStats {
     #[must_use]
     pub fn over_chord_owe(&self) -> Option<Owed> {
         self.over_chord_basis.and_then(|b| b.owes())
+    }
+
+    /// What the plan's held folds owe: the kind of the display fold's decision site
+    /// ([`Owed::SampledDisplayFold`]) where its mark is ([`PlanStats::folds_basis`]), the
+    /// typed warning a caller reports.
+    #[must_use]
+    pub fn folds_owe(&self) -> Option<Owed> {
+        self.folds_basis.and_then(|b| b.owes())
     }
 
     /// What the plan's sampled faces' side readings owe: the kind of the side middle's bound

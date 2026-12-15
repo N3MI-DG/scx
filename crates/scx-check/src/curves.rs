@@ -40,6 +40,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape};
 use scx_curve::{Curve, EndSupport, PropertyError, ShapeCheck, ShapeTest, ShapeVerdict};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::NurbsCurve;
 
@@ -52,22 +53,28 @@ use crate::trims::{bounds_plane, faces_tangent};
 /// The shape answers of the body's NURBS edge curves, by edge order, the edges sharing what
 /// is left of `budget`.
 /// Each test 14 failure passed over as a true knee is pushed to `knees` ([`crate::knee`]).
+/// Under [`Proofs::Sample`] tests 12 and 14 are the pin's sampled reading
+/// ([`ShapeCheck::run_passing_in`], row PF4439): each edge so read is listed in
+/// [`Found::unchecked`] owing `Owed::SampledCurveMinimum`.
 pub(crate) fn run(
     body: &Brep,
+    proofs: Proofs,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
-    run_on(body, None, false, knees, budget, stop)
+    run_on(body, None, false, proofs, knees, budget, stop)
 }
 
 /// [`run`] on the edges `only` (all where `None`); with `every`, each proved failure is a
-/// finding ([`ShapeCheck::failures`]: one per run for tests 12 and 14), not only the first
+/// finding ([`ShapeCheck::failures_in`]: one per run for tests 12 and 14, one a test under
+/// [`Proofs::Sample`]), not only the first
 /// (`crate::shapes`, the cusp heal's reading).
 pub(crate) fn run_on(
     body: &Brep,
     only: Option<&[EdgeId]>,
     every: bool,
+    proofs: Proofs,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
@@ -123,7 +130,10 @@ pub(crate) fn run_on(
             res,
         };
         if every {
-            match check.failures(&mut sub, stop) {
+            let all = check
+                .failures_in(proofs, &mut sub, stop)
+                .settle_with(|m| out.unchecked.push((id, m.site().owed())));
+            match all {
                 Ok(all) => {
                     for (test, at) in all {
                         match knee_at(edge, test, at) {
@@ -158,7 +168,8 @@ pub(crate) fn run_on(
             None => false,
         };
         let verdict = check
-            .run_passing(&mut pass, &mut sub, stop)
+            .run_passing_in(proofs, &mut pass, &mut sub, stop)
+            .settle_with(|m| out.unchecked.push((id, m.site().owed())))
             .map(|(verdict, passed)| {
                 if verdict == ShapeVerdict::Passes {
                     knees.extend(passed.iter().filter_map(|&(test, at)| {

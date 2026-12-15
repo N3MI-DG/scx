@@ -6250,3 +6250,160 @@ fn pf2527_the_pt67h_fill_on_a_twisted_sweep_face_builds() {
         );
     }
 }
+
+/// The L-step `b` (`K` along `x` at `y = 1, z = 0`) with `K` rounded `k` and every other edge
+/// `r` but its seams (an edge with both sides on one face), in one call.
+fn step_rounded(b: &Brep, k: f64, r: f64) -> Result<Brep, String> {
+    let kk = edge_at(b, [2.5, 1.0, 0.0]).ok().unwrap();
+    let rest: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| {
+            let fs: Vec<_> = e.uses().map(|u| u.face().id()).collect();
+            e.id() != kk && !(fs.len() == 2 && fs[0] == fs[1])
+        })
+        .map(|e| e.id())
+        .collect();
+    blend_body(
+        b,
+        &[round(&rest, r), round(&[kk], k)],
+        &BlendOptions::default(),
+    )
+    .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
+}
+
+/// Row `PF2845`: concave N x N corners whose exact G1 fill has no solution take the pin's
+/// fill. The L-step on the cubic wall (`curved_side`, bulge 0.4 and 0.6) with `K` 1.5, and on
+/// the drafted spline wall at draft 0 (`step_by_drafted_spline`, bulge 2) with `K` 0.6 and 1.0,
+/// every other edge 0.5: the pin builds all four valid (its probe at 22ba5d37ce). scx refused
+/// them `TwistsIncompatible` (the twists at the corner disagree past `1e-8` of its size). The
+/// corner is now the pin's own fill (`corner_blend_4` with WR-547, as past the corner): a
+/// clean solid with no `Full` finding, tangent to its neighbours within WR-547's half degree,
+/// its ribs Sampled (`Owed::MixedCorner`). scx's own volumes are asserted; each is within
+/// 1.1e-5 of the pin's (the corner's interior is not unique, row `PF1716`).
+#[test]
+fn pf2845_concave_nxn_corners_with_no_exact_fill_take_the_pins_fill() {
+    let blk = bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]);
+    // (the case, the body, K, scx's volume, the pin's)
+    let cases: [(&str, Brep, f64, f64, f64); 4] = [
+        (
+            "nurbs 0.4",
+            op(&blk, &cubic_wall(0.4), BooleanOp::Intersect),
+            1.5,
+            914.143_269_813_2,
+            914.133_304_581_9,
+        ),
+        (
+            "nurbs 0.6",
+            op(&blk, &cubic_wall(0.6), BooleanOp::Intersect),
+            1.5,
+            923.227_916_978_9,
+            923.223_888_783_4,
+        ),
+        (
+            "draft 0",
+            step_by_drafted_spline(0.0, 2.0),
+            0.6,
+            1_004.987_552_094_1,
+            1_004.990_824_743_8,
+        ),
+        (
+            "draft 0",
+            step_by_drafted_spline(0.0, 2.0),
+            1.0,
+            1_005.919_026_134_7,
+            1_005.922_644_388_4,
+        ),
+    ];
+    for (name, b, k, scx, pin) in cases {
+        let at = format!("{name} K {k}");
+        let b = if name.starts_with("nurbs") {
+            minus(&b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]))
+        } else {
+            b
+        };
+        let done = step_rounded(&b, k, 0.5).unwrap_or_else(|e| panic!("{at}: {e}"));
+        let v = scx_volume(&done).unwrap();
+        clean_solid_near(&done, &at, scx, 1e-9);
+        assert!(
+            (v - pin).abs() <= 1.1e-5 * pin,
+            "{at}: {v} against the pin's {pin}"
+        );
+        let doc = Document::default();
+        let f =
+            scx_check::check(&done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+        assert!(f.list.is_empty(), "{at}: {:?}", f.list);
+        assert_eq!(sampled::owed(&done), Some(Owed::MixedCorner), "{at}");
+        let near = |p: Point3| p.x > 2.0 && (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
+        let worst =
+            corner_seam_angle(&done, &near).expect("the corner face, its sides and normals");
+        assert!(worst < 0.5_f64.to_radians(), "{at}: seam angle {worst:.3e}");
+    }
+}
+
+/// Row `PF2845` under `Proofs::Sample` (SolidCraft's default): a net round's certificate is
+/// deferred there, so the exact fill's field is not turned onto the side on `T` (row
+/// `PF2843`'s cap needs it) and its first-order solve fails at the mate. Every concave N x N
+/// corner on the cubic and drafted walls was refused `SideLeavesTangentPlane` under Sample
+/// while Prove built it. It is now the pin's fill, as the pin builds it: the cubic wall's
+/// bulge 0.8 with `K` 1.0 and the drafted wall's draft -0.05 with `K` 0.6 are clean solids
+/// with no `Full` finding, their corners Sampled (`Owed::MixedCorner`), scx's own volumes
+/// asserted, each within 3.1e-6 of the pin's (its probe at 22ba5d37ce).
+#[test]
+fn pf2845_under_sample_a_net_rounds_concave_nxn_corner_takes_the_pins_fill() {
+    let blk = bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]);
+    let step = |b: &Brep| minus(b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]));
+    // (the case, the body, K, scx's volume, the pin's)
+    let cases: [(&str, Brep, f64, f64, f64); 2] = [
+        (
+            "nurbs 0.8",
+            step(&op(&blk, &cubic_wall(0.8), BooleanOp::Intersect)),
+            1.0,
+            930.776_708_670_2,
+            930.777_336_454_6,
+        ),
+        (
+            "draft -0.05",
+            step_by_drafted_spline(-0.05, 2.0),
+            0.6,
+            1_026.486_091_998_3,
+            1_026.489_259_702_4,
+        ),
+    ];
+    let settings = Settings::new()
+        .with_budget(BUDGET)
+        .with_proofs(scx_brep::op::Proofs::Sample);
+    for (name, b, k, scx, pin) in cases {
+        let at = format!("{name} K {k}");
+        let kk = edge_at(&b, [2.5, 1.0, 0.0]).ok().unwrap();
+        let rest: Vec<EdgeId> = b
+            .edges()
+            .filter(|e| {
+                let fs: Vec<_> = e.uses().map(|u| u.face().id()).collect();
+                e.id() != kk && !(fs.len() == 2 && fs[0] == fs[1])
+            })
+            .map(|e| e.id())
+            .collect();
+        let doc = Document::default();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = scx_blend::blend_with(
+            &b,
+            &[round(&rest, 0.5), round(&[kk], k)],
+            &BlendOptions::default(),
+            &mut cx,
+        )
+        .unwrap_or_else(|e| panic!("{at}: {e:?}"))
+        .done
+        .body;
+        let v = scx_volume(&done).unwrap();
+        clean_solid_near(&done, &at, scx, 1e-9);
+        assert!(
+            (v - pin).abs() <= 3.1e-6 * pin,
+            "{at}: {v} against the pin's {pin}"
+        );
+        let f =
+            scx_check::check(&done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+        assert!(f.list.is_empty(), "{at}: {:?}", f.list);
+        assert_eq!(sampled::owed(&done), Some(Owed::MixedCorner), "{at}");
+    }
+}

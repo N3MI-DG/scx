@@ -262,8 +262,8 @@ pub fn shell(
     // left, else two planar walls whose insets meet on one plane (the pin's
     // `meeting_planar_insets`, #18239; `crate::meeting`).
     match made {
-        // A wall already refused for its room keeps that name: the pin reads meeting walls
-        // only with its cavity witness, which `crate::meeting` does not port.
+        // A wall already refused for its room keeps that name: the meeting walls are named
+        // only with the room test's cavity witness (`crate::meeting`), which such a wall lacks.
         Err(e)
             if t < 0.0
                 && !matches!(e, OffsetError::WallTooThin { .. })
@@ -276,7 +276,8 @@ pub fn shell(
             if let Some((face, below)) = bosses {
                 return Err(OffsetError::BossInsetsPart { face, below });
             }
-            match crate::meeting::meeting_insets(body, open, -t) {
+            let mut budget = cx.budget();
+            match crate::meeting::meeting_insets(body, open, -t, &mut budget, cx.stop)? {
                 Some((face, largest)) => Err(OffsetError::WallsMeetAcross { face, largest }),
                 None => Err(e),
             }

@@ -4,11 +4,12 @@
 //!
 //! - **A compressed domain.** The pin's
 //!   `heal_curve_cusps_reparameterizes_compressed_domain_curve_and_trim`: a quarter circle of
-//!   radius `0.05` as a cubic over `[0, 8e-5]`. Its tolerance (a ten-thousandth of its
-//!   control box over its parameter length) is above its radius, so test 14 fails though the
-//!   curve is smooth. Spread over `[0, 1]` (its length is below 1) the tolerance is far
-//!   below the radius: the heal reparametrizes the edge and its trim, the check passes on
-//!   both, and no accuracy grew.
+//!   radius `0.05` as a cubic over `[0, 8e-5]`. The edge passes test 14 (row PF4510: its
+//!   tolerance is the box over at most one parameter unit); its trim's sharp test, read
+//!   against the speed's tolerance (a ten-thousandth of its control box over its parameter
+//!   length), fails though the trim is smooth. Spread over `[0, 1]` (its length is below 1)
+//!   the tolerance is far below the radius: the heal reparametrizes the edge and its trim,
+//!   the check passes on both, and no accuracy grew.
 //! - **A hairpin.** A cubic Bezier `(0,0) (0.7,h) (0.3,h) (1,0)` on `[0, 1]`, its tip's
 //!   radius below the tolerance. At `h = 200` spreading it over its length clears it; at
 //!   `h = 2000` no edit does: the heal refuses it, `Skip` lists it and leaves the body as
@@ -245,14 +246,26 @@ fn no_accuracy_grew(before: &Brep, after: &Brep) {
     }
 }
 
-/// The pin's compressed-domain case: test 14 fails on the arc over `[0, 8e-5]`; healed, the
-/// arc runs over `[0, 1]` (its length is below 1), the same points, and the check's shape
-/// tests and trim tests pass on every edge.
+/// The pin's compressed-domain case, the arc over `[0, 8e-5]`; healed, the arc runs over
+/// `[0, 1]` (its length is below 1), the same points, and the check's shape tests and trim
+/// tests pass on every edge.
+///
+/// Changed on purpose with row PF4510: the edge passes test 14, as in the pin
+/// (`heal_curve_cusps_keeps_smooth_compressed_domain_curve_and_trim`: 0 failures). On `[0, 1]`
+/// the arc's radius is at least `1.5 R K^2` (above 0.022), and compressing the parameter does
+/// not change it; test 14's tolerance is the box over at most one parameter unit (the pin's
+/// `bounded_radius_tol`), `sqrt(2) R / 10^4`, below 8e-6. Before PF4510 scx read it against
+/// the speed's tolerance, 0.088. The trim still fails its sharp test: `scx_check::trims`
+/// reads the trim's radius against the speed's tolerance (0.088 against its least radius
+/// 0.0496), where the pin reads `bounded_radius_tol` on the mapped box too (WR-560) and
+/// passes it, so the pin's heal changes nothing. That trim gap is its own row; until it
+/// lands, the heal reparametrizes for the trim.
 #[test]
 fn a_compressed_domain_is_reparametrized() {
     let b = arc_sheet(8e-5);
     let before = shapes(&b);
-    assert!(radius_fails(&before) >= 1, "{before:?}");
+    assert_eq!(radius_fails(&before), 0, "{before:?}");
+    assert_eq!(sharp_trims(&before), 1, "{before:?}");
     let done = run(&b, &Stop::new(), |b, cx| {
         heal_cusps(b, OnItemFailure::Stop, cx)
     })
