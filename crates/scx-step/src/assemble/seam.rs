@@ -53,15 +53,17 @@ mod about;
 mod bands;
 mod slit;
 
-/// Where `edge` passes within `reach` of one of `poles` of `sphere` inside its interval,
-/// more than `eps` in from each end, with both its ends farther than `reach` from that pole:
-/// the edge's own nearest point to the pole, by the curve's closed-form inversion, and the
-/// pole (the pin's `Assembler::through_at`, `assembly/seams.rs`, which finds it by
-/// golden-section search within the file's tolerance, here the allowance). An end within
-/// `reach` of the pole is the edge ending there, never a pass through it.
+/// Where `edge` passes within `reach` of one of `poles` of `surface` (a sphere's poles or a
+/// cone's apex) inside its interval, more than `eps` in from each end, with both its ends
+/// farther than `reach` from that pole: the edge's own nearest point to the pole, by the
+/// curve's closed-form inversion, and the pole (the pin's `Assembler::through_at`,
+/// `assembly/seams.rs`, which finds it by golden-section search within the file's
+/// tolerance, here the allowance; its `axis()` gives a cone's apex as a pole as it does a
+/// sphere's two, row PF3678). An end within `reach` of the pole is the edge ending there,
+/// never a pass through it.
 ///
-/// The distance is read on the face ([`on_sphere`]): from the pole to the foot on the
-/// sphere of the edge's point. The edge's stand-off from the surface is its own gap,
+/// The distance is read on the face ([`on_face`]): from the pole to the foot on the
+/// surface of the edge's point. The edge's stand-off from the surface is its own gap,
 /// measured and recorded by the gaps step; counted here as well, a rim a hair off its
 /// sphere and a hair off its plane through the poles (PF3603: `3.3e-5` and `3.4e-5` at an
 /// allowance of `4.7e-5`) would be read as missing a pole that its projection onto the face
@@ -69,7 +71,7 @@ mod slit;
 /// vertices.
 fn through_pole(
     edge: &EdgeIn,
-    sphere: &Sphere,
+    surface: &Surface,
     poles: &[Point3],
     reach: f64,
     eps: f64,
@@ -79,18 +81,28 @@ fn through_pole(
         let Ok(Inversion::Inside(foot)) = edge.curve.invert(q, Some(&edge.interval)) else {
             return None;
         };
-        let from = |t: f64| on_sphere(sphere, edge.curve.point(t), q);
+        let from = |t: f64| on_face(surface, edge.curve.point(t), q);
         let inside = foot.at > lo + eps && foot.at < hi - eps;
         (inside && from(foot.at) <= reach && from(lo) > reach && from(hi) > reach)
             .then_some((foot.at, q))
     })
 }
 
-/// The distance from `q`, a point of `sphere`, to the sphere's nearest point to `p` (its
-/// one foot, in closed form); from `p` itself at the centre, where every point is a foot.
-fn on_sphere(sphere: &Sphere, p: Point3, q: Point3) -> f64 {
-    match sphere.closest(p) {
-        Closest::One(f) => (f.point - q).length(),
+/// The distance from `q`, a point of `surface`, to the surface's nearest point to `p` (its
+/// one foot, in closed form): on a sphere, from `p` itself at the centre, where every point
+/// is a foot; on a cone, from the circle of feet at their `v` for `p` on the axis inside the
+/// opening (the apex itself past it, PF3678). Any other surface: from `p`.
+fn on_face(surface: &Surface, p: Point3, q: Point3) -> f64 {
+    match surface {
+        Surface::Sphere(sphere) => match sphere.closest(p) {
+            Closest::One(f) => (f.point - q).length(),
+            _ => (p - q).length(),
+        },
+        Surface::Cone(cone) => match cone.closest(p) {
+            Closest::One(f) => (f.point - q).length(),
+            Closest::AlongU { v, .. } => (cone.point(Point2::new(0.0, v)) - q).length(),
+            _ => (p - q).length(),
+        },
         _ => (p - q).length(),
     }
 }
@@ -568,10 +580,6 @@ impl Assembler<'_> {
             }
             let surface = f.surface.clone();
             let torus = matches!(surface, Surface::Torus(_));
-            let sphere = match &surface {
-                Surface::Sphere(s) => Some(*s),
-                _ => None,
-            };
             let pole_points: Vec<Point3> = poles(&surface).iter().map(|q| q.point).collect();
             let reach = self.allowance();
             let mut work: Vec<EdgeId> = Vec::new();
@@ -676,16 +684,14 @@ impl Assembler<'_> {
                 // gap from the pieces' ends measured and recorded by the gaps step (a raise
                 // where past the allowance): the pieces then meet at the pole, where the
                 // loop gets its collapsed edge, so neither piece's pcurve turns about the
-                // pole inside it. Sphere faces only here: the pin's `axis()` gives a cone's
-                // apex as a pole too, so its `through_at` splits a pass within its tolerance
-                // of an apex; that parity is row PF3678.
-                let (at, onto) = match (crosses, &sphere) {
-                    (Some(at), _) => (at, None),
-                    (None, Some(sp)) => match through_pole(edge, sp, &pole_points, reach, eps) {
+                // pole inside it. A cone's apex too (row PF3678): the pin's `axis()` gives it
+                // as a pole, so its `through_at` splits a pass within its tolerance of it.
+                let (at, onto) = match crosses {
+                    Some(at) => (at, None),
+                    None => match through_pole(edge, &surface, &pole_points, reach, eps) {
                         Some((at, pole)) => (at, Some(pole)),
                         None => continue,
                     },
-                    (None, None) => continue,
                 };
                 if splits >= MAX_SPLITS {
                     continue;
