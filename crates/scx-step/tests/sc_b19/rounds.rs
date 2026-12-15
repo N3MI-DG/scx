@@ -251,7 +251,10 @@ fn a_tube_with_a_fitted_edge_across_its_closed_splines_start_reads_closed() {
 /// and Sample decided them by the pin's sampled edge/face gap (row `PF3509`), owing
 /// `EdgeFaceGap`; now Prove and Defer sample none. Since row `PF4440` Sample reads its fitted
 /// uses and faces as the pin does, first by the pin's samples (its `sampled_trim_gap` and test
-/// 13), so it owes `PcurveTrimSampled` and `EdgeFaceGap` on what they cleared, and nothing else.
+/// 13), so it owes `PcurveTrimSampled` and `EdgeFaceGap` on what they cleared. Since row
+/// `PF4439` Sample reads curve tests 12 and 14 on an edge the whole-curve enclosure does not
+/// clear by the pin's sampled minimiser (its `global_property_analysis`), owing
+/// `SampledCurveMinimum` there, and nothing else.
 #[test]
 fn a_tube_with_a_fitted_edge_across_its_closed_splines_start_full_check_decides() {
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -270,7 +273,12 @@ fn a_tube_with_a_fitted_edge_across_its_closed_splines_start_full_check_decides(
             let r = scx_check::check(&b.body, &mut cx, Scope::Full).unwrap();
             assert!(r.is_clean() && r.class == Class::Solid, "{what}: {r:?}");
             assert!(r.undecided.is_empty(), "{what}: {:?}", r.undecided);
-            let sampled = |o: Owed| matches!(o, Owed::PcurveTrimSampled | Owed::EdgeFaceGap);
+            let sampled = |o: Owed| {
+                matches!(
+                    o,
+                    Owed::PcurveTrimSampled | Owed::EdgeFaceGap | Owed::SampledCurveMinimum
+                )
+            };
             let owed_ok = if proofs == Proofs::Sample {
                 r.unchecked.iter().all(|&(_, o)| sampled(o))
             } else {
