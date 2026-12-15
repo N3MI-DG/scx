@@ -121053,6 +121053,11 @@ with the removal named and recorded. The union keeps the crossing as ruled. A ci
 face is coincident with the plane (a pin's end cap tilted against a block's face,
 `near_touch_tilt`) is the coincidence's lens, which names and records it, so it is not held
 again (without this check that cap got a second `Collapsed` record over the same geometry).
+Two more guards came from the first CI run (four `WideVertex` failures in `rod_under_top` and
+`thin_at_the_zone`): the lens must be shared, past the plane into its face's material (the
+circle's centre on the face's outer side; a rod's far rim rising out of a block's top bounds a
+bump of the rod alone), and every section and lying piece of the stage must lie inside it (a
+rod whose wall then crosses the top past the resolution keeps the vertex at the dip).
 
 **Moved** (U/S/I, both orders, Full check). The probe covers frustums of half-angle 5 to 60
 degrees, both ends, leaning `3e-4`, `1e-3` and `1e-2`, `1e-7` to `9.9e-6` under, and cylinders
