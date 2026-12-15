@@ -121961,7 +121961,7 @@ Defer). No pin tests (no pin function).
 
 **Census.** The difftest suites and the rig check results under Prove (`checks::checked`,
 `Settings::new()`), so their count files and census lines do not move with this row; the L*
-rows of `coord` out-chk are Sample readings of the same bodies.
+face-pair rows filed against these checks (PF4322 lists them) are Sample readings of the same bodies.
 
 - retries: none. slow-downs: none (the same pairs are asked; only open answers are filed
   differently). sampled: site `scx-check findings.rs checked` (face-pair open answers), tag
