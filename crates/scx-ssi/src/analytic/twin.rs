@@ -61,21 +61,30 @@ use std::sync::Arc;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Definition, Generator, Motion, Procedural, Revolution};
+use scx_surface::{Definition, Generator, Motion, Procedural, Revolution, Surface};
 
 use super::overlap::one_net;
 use super::{Intersection, Overlap};
 
-/// Two patches of one procedural record over `ae` and `be`: the rectangles both extents
-/// share with width (module docs). `None` where the records differ or the patches share no
+/// Two patches of one procedural surface on one uv over `ae` and `be`: the rectangles both
+/// extents share with width (module docs). One surface on one uv is one record, or two whose
+/// gap at one `(u, v)` is within `tol` ([`scx_surface::uv_twin_gap`]: one path sweep under two
+/// placements within `tol` of each other over `a`'s patch, as a body mirrored and mirrored back
+/// gives, row PF4180). `None` where the records differ otherwise or the patches share no
 /// rectangle with width (a touch is left to [`one_line`], then the general method).
+// perf: a record comparison per procedural pair; a definition comparison where both are path
+// sweeps, and a box of `a`'s patch only where their placements differ.
 pub(super) fn equal(
-    x: &Arc<Procedural>,
+    (a, x): (&Surface, &Arc<Procedural>),
     ae: &Extent2d,
-    y: &Arc<Procedural>,
+    (b, y): (&Surface, &Arc<Procedural>),
     be: &Extent2d,
+    tol: f64,
 ) -> Option<Intersection> {
-    if !(Arc::ptr_eq(x, y) || x == y) {
+    let within = |gap: f64| gap <= tol;
+    if !(Arc::ptr_eq(x, y)
+        || scx_surface::uv_twin_gap(a, b, || a.box_over(*ae)).is_some_and(within))
+    {
         return None;
     }
     let domain = x.domain();

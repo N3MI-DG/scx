@@ -122176,6 +122176,34 @@ Check lines:
 - slow-downs: none. Prove and Defer counts are unchanged; a proved section carries no pcurves through the join.
 - pin-shape: none.
 - solidcore bugs: none.
+## PF4180 as built (12-15, area-gear-coincide-1): a copy of a body moved over itself is the body
+
+**Case.** SolidCraft's gear.edit test (`turning_a_double_helical_gear_into_a_ring...`) unions the double helical gear `a` (z 0 to 20: 2 cap planes, 720 path-sweep walls) with `b`, `a` mirrored across z = 10. Each wall of `b` lies on a wall of `a`: the same path sweep, its placement the mirror composed with the mirror back, the identity to a rounding, and its net rebuilt with ulp differences. The answer is `a`. On main the Prove union did not finish in 900 s (test profile). Stage 2 took 21 to 24 s. Stage 4 read 2106 of its 20130 face pairs in 281 s: every pair of twin walls missed the twin route (`Procedural` records unequal by the net's rounding) and went to the general intersector (about 55 ms each), and every wall against the twin of a wall next to it traced a tangent valley along their shared edge (16 ms on average, up to 75 s).
+
+**Pin.** `Surface::coincidence_check` / `base_coincidence_check` (surface p8) on each pair: the exact B-spline identity first, then a sampled grid with normal and curvature checks. It runs every stage: 434G instructions, about 19 s.
+
+**Built.** Three parts, all certified (no sampled arm):
+- `scx_surface::uv_twin_gap(a, b, over)`: how far apart two records lie at one `(u, v)` where they are one surface on one uv. 0 for equal records. For two path sweeps with equal unplaced sweeps (`Sweep::unplaced`), 0 for equal placements, otherwise an interval bound on the gap between the placements over `over`: `|B - A|_F |g| + |t - s|`, with `|g|` bounded through the computed inverse of `A` by a Neumann series where `|I - Q A|_F <= 1/2`. `None` for any other pair.
+- `scx_ssi::analytic::twin::equal` takes a pair whose `uv_twin_gap` is within the tolerance, as well as one record, so twin walls are `Coincident` in closed form.
+- `scx_boolean::twin_faces`: faces of the two operands that are one face (their surfaces one surface on one uv within the pair's coincidence, equal uv boxes, the same multiset of loop uses). (1) `congruent`: where every face of each operand is one face with a face of the other, with material on the same sides and no wires or lone vertices, `b` is `a`. `boolean_with` and `proved_with` then take the same closed form as for the same `&Brep` (BO20: union and intersection are `a`, difference empty), with no stage run. (2) Where only some faces are twins, stage 4 does not read a pair `(f, h)` where `h` is one face with a face `g != f` of `a` (or the same with the roles swapped). That pair stands for two faces of one valid operand, which meet only along the edges and vertices they share, and stage 2 already holds those. This relies on the operand's validity, as `Inherited` does (research 101).
+
+**Why not the pin's route.** The pin's sampled check is a yes/no per pair, and every stage still runs. Porting it would leave the tangent-valley traces and the 20130-pair stage 2. The twin route is scx's existing replacement of `base_coincidence_check` (ledger), extended to placements.
+
+**Tests** (scx-make `gear_union`, a 6-tooth module 2 gear 10 mm long):
+- `a_double_helical_gear_unions_its_own_mirror_to_itself`: the gear united with its mirror across its middle is the gear: same face ids, Full check clean, same volume, nothing charged.
+- `a_double_helical_gear_unions_a_mirrored_copy_with_a_boss`: the gear with a boss on its top, mirrored, is not congruent. The union goes through the stages with the stage-4 skip and gives the bossed body's volume, Full check clean.
+- `a_twisted_wall_mirrored_back_is_one_surface_on_one_uv`: `uv_twin_gap` of each wall and its double mirror is at most 1e-9; moved 1 mm up as well, the bound is at least 1 mm.
+- The SolidCraft record is not checked in.
+
+**Costs** (instructions:u, the least of 3, one pinned core, the op less the load. scx: release and the test profile (opt 2, debug assertions on); main given by time, as it does not finish. Pin: release.)
+
+| | main | fix | pin |
+|---|---|---|---|
+| PF4180 gear ∪ its mirror (captured `a`, `b` = `a` mirrored at z 10) | did not finish in 900 s (test profile) | 1.04G release, 1.09G test profile (about 55 ms) | 434.3G (about 19 s) |
+
+With only the stage-4 skip (congruence off), the same case took 28.6 s in release: stage 2 17 to 20 s, imprint 10.9 s, stage 4 2.4 ms.
+
+- retries: none. slow-downs: none (a uv box key per face where the entity counts agree, before the stages; stage 4 adds a box and loop comparison per pair, and uses and surfaces only where those agree). sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF3905 slice 1 as built (12-15, area-shell-round-end-2): replace drops a collapsed trim edge that is no pole
 
 **Cause 1 of the cabin shells (26766's cabin block, 3, 5 and 8 mm).** Opening the record adds a
@@ -122333,3 +122361,82 @@ A round of radius `r` run on past `J1` against a wall kinked into the part by `e
   - pin-shape: none.
   - solidcore bugs: none.
   - Possible dedupe: scx-repair `cusps::{split, reparametrize}` could call `Draft::split_edge_into`.
+## PF4275, PF4273 (part) and PF4274 as built (12-15, area-sweep-bend-1-pf4276)
+
+**Cases.** Bends whose walls turn tightly near the path's axis, the pin's `swept_run` (`smlib_sweeps.rs:1615`), the 6 x 6 square reaching `e` past a bend's axis (`e < 0`: short of it):
+- PF4275: stretch 10, bend 3.1 rad, stretch 10, `|e|` 1e-6 and 9e-6, radius 2 and 1000. scx refused `TightArc`.
+- PF4273: the same at 2.9 rad, `|e|` 3e-6 to 9e-6. scx refused `TightArc` on all 16.
+- PF4274: a closed 24 x 24 square path, two corners rounded 2 and two sharp, `e` 5e-5 and 1e-4. scx refused `TightArc`; the pin builds 3651.2791517 and 3651.2662968, which is the mitre-trimmed truth `6 ((32 - 2e)^2 - 2 (1 - pi/4) (6 - e)^2 - (20 - 2e)^2)` to the last digit.
+- PF4276 (open bends at 0.3/0.5 rad) is blocked on PF4325 (scx-boolean near-touch imprint), not touched here.
+
+**Cause, open bends.** `walls::band` (`Cap::Walls`) kept the band past the axis at the zone or more. Past about 2.64 rad `turns`' spread test (`e tan(theta / 2) <= 4 e sin(theta / 2) + zone`) stops passing at `zone / (tan(theta / 2) - 4 sin(theta / 2))`: 2.3e-6 at 2.9 rad, 2.3e-7 at 3.1. Between that reach and the zone the bend was neither swept by sides nor turned in place. Short of the axis the same test fails at the same reach.
+
+**Change, open bends.** Past the axis the band is now that reach even under the zone (floored at the rounding of a reach about the axis, `gamma(8) radius`), so from there the bend sweeps by sides, as the pin sweeps every bend its profile reaches past. Short of the axis, past 2.64 rad, the band is at most that reach or the piece's inner edge's reach (`zone / (2 sin(angle / 2))`, `rail_width`), whichever is larger, so from there the bend sweeps on its true arc. `bent::on_axis` (the closed-path routes' up-front refusal, sweep-review-5 FIX 1) keeps the zone as its floor: those cut runs still turn nothing in place within the zone (the D's half-turn bars of PF3460 stay refused).
+
+**Cause and change, PF4274.** `cornered::bent_runs` took only sections mirrored about the path (sweep-review-4 FIX 2), because asymmetric ones came out off the swept set while the corner semantics were open. PF3469 has since ruled the mitre-trimmed body, built in PF3722. A by-sides run is still cut at its corners by its leads' parts alone, keeping the swept points' union there. At a corner turning one way that union equals the mitre's, except where a slice of the section across the path lies wholly on the inner side. So a section not mirrored is now taken round a closed path turning one way (`cornered::turns_one_way`) where it has no hole, is a convex polygon, and on the bends' inner side reaches the path at every height it has there (`bent::reaches_in`). A bar wholly inside (`[0.75, 2.5]` round `one_round_corner`: 2.625 over the pin's mitre 186.915), a trapezoid taller inside and a diamond are still refused `TightArc`. `bent::mirror_symmetric`'s planar frame is now shared with `reaches_in` (`bent::across`).
+
+**Result.**
+- PF4275: all eight cases build Full and testkit clean within the records' bound of the truth (radius 2 to 4.5e-13; radius 1000 about 2.2e-10 off, the placement's rounding, the pin's alike). The pin builds 1054.79989 and 1054.79900 at radius 2, and 1054.79989 at radius 1000 `e` 1e-6; it fails radius 1000 `e` 9e-6 ("not a closed solid").
+- PF4273: `e` 3e-6 to 9e-6 and -7e-6, -9e-6 build (radius 2 and 1000, also at 3.1 rad). The pin builds only `e` 5e-6 (and `e` -3e-6, -5e-6). It fails 3e-6 and 9e-6, and its check refuses -7e-6 and -9e-6 (docs/12 `bend-near-half-turn-within-zone-fails`).
+- PF4273, still open: `e` -3e-6 and -5e-6 at 2.9 rad, and `e` -1e-6 to -5e-6 at 3.1 rad. There the inner edge's chord `2 |e| sin(theta / 2)` is under the zone, so the arc is refused (`ShortPiece`, so the band keeps it `TightArc`), and turning it in place fails `turns`. These need the collapse-below-the-zone design (the 12-12 ruling), not vertex tolerance. The pin builds them with vertex tolerance about 2.5e-5 to 4e-5.
+- PF4274: both `e` build Full clean at the pin's volumes (to 9e-13). Round `one_round_corner` the straddling bars, a trapezoid taller outside and triangles pointing in build the closed form `int L(x) dA` (`L` the mitred offset's length) to 3e-13, either way round. The pin agrees on the trapezoid (1369.4897386) and the triangle past the axis (357.3293994).
+
+**Cost** (instructions:u, one pinned core, least of 3; scx release, op = sweep less the path-only run; the pin: its release probe, one sweep per process, op less load; scx on the build server, the pin on the main box):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| r2 3.1 rad e 9e-6 | 0.12M (refused) | 41.3M | 191M |
+| r1000 3.1 rad e 1e-6 | 0.12M (refused) | 40.5M | 217M |
+| r2 2.9 rad e 5e-6 | 0.12M (refused) | 39.2M | 190M |
+| r2 2.9 rad e -7e-6 | 0.12M (refused) | 2.31M | fails check |
+| r2 2.9 rad e -5e-6 | refused | refused | 202M |
+| PF4274 e 5e-5 | 0.17M (refused) | 197M | 3,948M |
+| PF4274 e 1e-4 | 0.17M (refused) | 194M | 3,259M |
+| r2 quarter e 5e-5 (unchanged) | 68.719M | 68.721M | |
+| r2 2.7 rad e 5e-6 (unchanged) | 1.616M | 1.616M | |
+
+- retries: none. slow-downs: none; work added is a few flops in `band` per arc piece, and `turns_one_way` plus `reaches_in` (one pass over the path's pieces and the section's corners) only for a section not mirrored on a closed path reaching a bend. sampled: none. pin-shape: none. solidcore bugs: `bend-near-half-turn-within-zone-fails` (new).
+- Tests: `sweep::a_bend_near_a_half_turn_within_the_zone_sweeps_by_sides_or_on_its_arc` (PF4275, PF4273: 2.9 and 3.1 rad, radius 2 and 1000, Full and testkit clean, one warning kind per record kind, the volume within the bound) and `sweep::an_unmirrored_section_past_a_bend_round_a_path_turning_one_way_is_mitred` (PF4274, the sections above both ways, and the two still refused). `an_asymmetric_or_holed_section_past_a_bend_round_a_closed_path_is_refused` is unchanged and passes. No test removed.
+- Ledger: no row. The pin's routes here are SolidCraft's (`smlib_sweeps::swept_run`, `sweep_from_start`), which have no ledger row; the scx sites are `walls::band`, `bent::on_axis`, `bent::reaches_in` and `cornered::bent_runs`.
+
+## PF4088 as built (12-15, area-sample-trace-end-1): a sampled exit bracket past a graze
+
+SolidCraft's T-4812 Fillet2 (the r10 round on the bottom spline edges after the r10 round on
+the top ones) was refused under `Proofs::Sample` (`PassesOverEndFace`, fits 9.99) and built
+under Prove and Defer (8 faces). The pin builds it: 8 faces, volume 127044.1503798816.
+
+Cause: the second round's wall rail runs along the first round's rim (the wall's top edge, a
+fitted pcurve within ~1e-7). At the run's start the rail leaves across the end plane at the
+corner vertex. The sampled trace's longer last span (`SampledTrace`, Owed 199) let
+`skip_halves` end its bracket on a foot that read off the wall by rounding along the rim,
+0.07 mm before the corner. `leave` found no crossing there, so `ready` took `EndAt::Cuts`,
+`round_cuts` found no crossing, and `passes_over` renamed that to `PassesOverEndFace`. Prove's
+shorter span put no half on a graze.
+
+Fix (scx-blend `trace.rs`, `Tracer::past_graze`, called by `bracket` on each half read off
+the face and on the span `skip_halves` returns): under a sampled trace only, a half read off
+the face but held by the grazing rule (`held_on_face`, PF2434) probes three stations toward
+the outside end, and the first one read on the face becomes the bracket's inside end. Nothing
+is taken on the hold alone. Prove and Defer are unchanged: an earlier draft that applied the
+hold to every half moved the exits of genuine crossings by up to the tolerance, and they
+failed at vertices (`Undecided`). The face's boundary edges are read once per bracket
+(`held_by`).
+
+Tests (scx-blend `wall_rail_on_rim`):
+- `a_round_whose_wall_rail_runs_along_the_rim_of_the_round_above_builds_in_every_mode`:
+  8 faces at the pin's volume in Prove, Defer and Sample.
+- `rounds_beside_the_rim_build_under_sample_wherever_they_build_under_prove`: r 9.9, 9.999,
+  10.001 and 10.1.
+
+Cost (instructions:u, cpu_atom + cpu_core summed, best of 3, release, one pinned core; the
+op is the run minus a Fillet1-only run, 5.0G):
+
+| Fillet2 | main | branch | pin |
+|---|---|---|---|
+| Sample | 6.9G (refused) | 13.4G (builds) | 42.3G |
+| Prove | 13.9G | 13.9G (same code) | 42.3G |
+
+- retries: none. slow-downs: none (Sample's added work is the build it used to refuse).
+- sampled: inside the existing `SampledTrace` arm (Owed 199), no new site. The Sample census
+  is owed to PF4318 (CI has no Sample lane).
+- pin-shape: none. solidcore bugs: none.
