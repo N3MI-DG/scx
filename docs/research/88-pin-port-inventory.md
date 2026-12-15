@@ -123404,3 +123404,39 @@ retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape:
 - For SolidCraft (swap-time): show a warning per `PlanStats::over_chord` entry, "face N drawn
   past the chord: sag S (lattice thinned to K, refinement capped)", and `over_chord_owe()` as the
   plan's owed mark, as the pin's `over_tolerance` was shown.
+
+## quick-port-3 slice 1 as built (12-15, area-qp3-1): PF2958, PF3494, PF3678
+
+Small pin-route rows (notes/pin-route out-sp2, out-sp3), each against the pin's source.
+
+- **PF2958** (scx-boolean `weld.rs`): a union's lens exactly the resolution deep is welded,
+  as the pin welds it. Pin run (ball r5 sunk `o` into the block `[-10, 10]^2 x [-10, 0]`):
+  `o` = 9.99e-6, 9.999e-6, 1e-5, 1.0000001e-5 and 1.0001e-5 each give one solid, 7 faces /
+  14 edges / 10 vertices, valid, volume 4523.598775596728. `depth >= res` became
+  `depth > res` in `weld` and `depth <= res` in `clipped_dip` (the plane/torus case, the
+  same bound). Parallel cylinders at the resolution keep their touch (12-15 ruling; the pin
+  over 400 PF3978 runs at 1e-5: 136 two solids, 56 one, 208 refused): `outside` reads no
+  cylinder, so they do not reach the weld (PF3978 tests unchanged). Test: thin_lens
+  `a_union_overlapping_under_the_resolution_at_a_point_is_welded_into_one_solid` now
+  expects one solid at `o = 1e-5`.
+- **PF3494** (scx-surface `blend/net.rs`): the deferred net is the pin's
+  `sampled_span_error` refinement (`fillet_section/section.rs`): each span's estimate is
+  `SAMPLED_SAFETY` (2) times its sampled distance, and a span whose halvings fail to halve
+  the estimate (`e > 0.5 parent`) `MAX_STALLED_HALVINGS` (4) times running while still over
+  the tolerance is refused, `NetError::Stalled` (the pin's `NotConverged`). Not a retry: the
+  pin's own adaptive split by a stated estimate. Tests: `a_deferred_net_is_the_sampled_fit_marked_deferred`
+  (the deferred net at `t` equals the sampled fit at `t / 2`, span for span, each estimate
+  `2 x sampled`), `a_deferred_span_s_halvings_stall_as_the_pin_counts_them`.
+- **PF3678** (scx-step `assemble/seam.rs`): `through_pole` reads a cone's apex as a pole,
+  as the pin's `Assembler::through_at` does with `axis()`'s apex: an edge passing the apex
+  within the allowance is split there (foot of a cone point on the apex meridian:
+  `closest`'s `AlongU`), the new vertex on the apex as the pin's `split_at_poles` puts it.
+  Test tp_step
+  `a_half_cone_whose_edge_passes_its_apex_within_the_allowance_is_split_there` (a hyperbola,
+  the cone cut by a plane 3e-5 off the axis, passes the apex 4.2e-5 off it; tolerance 1e-4:
+  the two pieces meet at a vertex on the apex).
+
+- retries: none. slow-downs: PF3494 under Defer/Sample builds the net at half the
+  tolerance (the pin's factor; more spans, not counted). Others: none.
+- sampled: PF3494 inside the existing `BlendNet` deferred arm (`Basis::Deferred{BlendNet}`),
+  no new site. solidcore bugs: none. pin-shape: none.
