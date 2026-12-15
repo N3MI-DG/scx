@@ -13,7 +13,10 @@
 
 use core::f64::consts::{FRAC_PI_4, PI};
 
-use scx_blend::{BlendAsk, Blended, Chamfer, CornerKind, EndKind, InsertError, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerKind, EdgeOverflow, EndKind, InsertError, Size,
+    blend, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -147,6 +150,29 @@ fn round(body: &Brep, e: EdgeId, r: f64) -> Result<Blended, InsertError> {
         section: Section::Circle,
     };
     with_cx(|cx| blend(body, &[ask], cx))
+}
+
+/// [`round`] rolling past a face's far edge (row `PF3892`, [`EdgeOverflow::RollPast`]): the
+/// cliff overflow's round on the face continued, as before the pin's #30567.
+fn round_rolling_past(body: &Brep, e: EdgeId, r: f64) -> Result<Blended, InsertError> {
+    let ask = BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let opts = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    with_cx(|cx| blend_with(body, &[ask], &opts, cx))
+}
+
+/// The area a section `t` thick loses to a round of `r` keeping the face's far edge (row
+/// `PF3892`): the ball tangent to the other face at `xc = sqrt(r² - (r - t)²)` and through
+/// the far edge loses `xc r - ∫₀^xc sqrt(r² - u²) du`.
+fn lost_keeping_the_edge(t: f64, r: f64) -> f64 {
+    let xc = (r * r - (r - t) * (r - t)).sqrt();
+    xc * r - (xc * (r * r - xc * xc).sqrt() + r * r * fmath::asin(xc / r)) / 2.0
 }
 
 fn chamfer(body: &Brep, e: EdgeId, d: f64) -> Result<Blended, InsertError> {
@@ -359,6 +385,8 @@ fn removed_area(r: f64, w: f64, h: f64) -> f64 {
 /// The pin's #1467 (WR-630): a 40 x 20 x 10 box's top edge along x rounded just over 10, past
 /// the 10 high face: each rail on that face lies `r - 10` below its bottom edge, and the cliff
 /// overflow builds the round end to end, removing its section times 40.
+/// Rolling past ([`EdgeOverflow::RollPast`], row `PF3892`); by default the round keeps the
+/// face's bottom edge (each just past it by more than the tolerance), its own section times 40.
 #[test]
 fn a_round_just_past_the_face_keeps_its_rail_ends_on_the_rails() {
     let _ = PI;
@@ -366,14 +394,25 @@ fn a_round_just_past_the_face_keeps_its_rail_ends_on_the_rails() {
     for y in [0.0, 20.0] {
         let e = edge_between(&body, Point3::new(0.0, y, 10.0), Point3::new(40.0, y, 10.0));
         for r in [10.05, 10.06, 10.07, 12.0] {
+            // rolling past: the cliff overflow on the face continued
             let expected = 8000.0 - 40.0 * removed_area(r, 20.0, 10.0);
-            let got = round(&body, e, r).unwrap_or_else(|err| panic!("y {y} r {r}: {err:?}"));
+            let got = round_rolling_past(&body, e, r)
+                .unwrap_or_else(|err| panic!("y {y} r {r}: {err:?}"));
             let b = &got.done.body;
             assert!(solid(b), "y {y} r {r}: not a solid");
             let v = vol(b);
             assert!(
                 (v - expected).abs() <= 1e-8 * expected,
                 "y {y} r {r}: volume {v} against {expected}"
+            );
+            // by default the round keeps the 10 high face's bottom edge (row PF3892)
+            let expected = 8000.0 - 40.0 * lost_keeping_the_edge(10.0, r);
+            let got = round(&body, e, r).unwrap_or_else(|err| panic!("y {y} r {r}: {err:?}"));
+            let v = vol(&got.done.body);
+            assert!(solid(&got.done.body), "y {y} r {r} kept: not a solid");
+            assert!(
+                (v - expected).abs() <= 1e-8 * expected,
+                "y {y} r {r} kept: volume {v} against {expected}"
             );
         }
     }
@@ -412,6 +451,9 @@ fn swept(body: &Brep, x: f64, y: f64) -> EdgeId {
 /// less the corner region clipped to the step, `{0 <= u <= 3, 0 <= v <= 4}` outside the
 /// circle, the pin's own construction rule for a cliff overflow
 /// (`bug:cliff-overflow-round-into-wall-refused`).
+///
+/// The rounds roll past a face's far edge ([`EdgeOverflow::RollPast`], row `PF3892`), as the
+/// pin's did before its #30567; by default the round of 6 keeps the side's top edge.
 #[test]
 fn the_stepped_bar_overflows_as_the_pin_builds() {
     let body = stepped_bar();
@@ -443,7 +485,7 @@ fn the_stepped_bar_overflows_as_the_pin_builds() {
         let got = if chamfered {
             chamfer(&body, e, r)
         } else {
-            round(&body, e, r)
+            round_rolling_past(&body, e, r)
         };
         let b = got.unwrap_or_else(|err| panic!("({x}, {y}) r {r}: {err:?}"));
         assert!(solid(&b.done.body), "({x}, {y}) r {r}: not a solid");
@@ -453,6 +495,18 @@ fn the_stepped_bar_overflows_as_the_pin_builds() {
             "({x}, {y}) r {r}: volume {v} against {expected}"
         );
     }
+    // by default the round of 6 at (10, 0) keeps the 5 high side's top edge (10, 5) (row
+    // PF3892): tangent to the bottom and through that edge
+    let got = round(&body, swept(&body, 10.0, 0.0), 6.0).unwrap();
+    assert!(solid(&got.done.body), "kept: not a solid");
+    let (v, expected) = (
+        vol(&got.done.body),
+        1700.0 - 20.0 * lost_keeping_the_edge(5.0, 6.0),
+    );
+    assert!(
+        (v - expected).abs() <= 1e-8 * expected,
+        "kept: volume {v} against {expected}"
+    );
 }
 
 /// The pin's WR-631: the concave round of 8 at the step's foot (7, 5) runs past the step's

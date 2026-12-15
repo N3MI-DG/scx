@@ -129,6 +129,7 @@ mod narrowing;
 mod on_edge;
 mod open_corners;
 mod open_end;
+mod outline;
 mod overflow;
 mod own_splits;
 mod past_ends;
@@ -175,9 +176,10 @@ pub use carried::{
 pub use chain::{Chain, Link, sides};
 pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
-    BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeSetback, EdgeTurn,
-    Fallback, LeastSetbackError, Order2Fill, SetBack, SetbackError, SetbackWhy, SweptRefusal,
-    TakenWhole, TurnChoice, TurnKind, classify, least_setback, setbacks, vertex_least_setback,
+    BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeOverflow, EdgeSetback,
+    EdgeTurn, Fallback, LeastSetbackError, Order2Fill, SetBack, SetbackError, SetbackWhy,
+    SweptRefusal, TakenWhole, TurnChoice, TurnKind, classify, least_setback, setbacks,
+    vertex_least_setback,
 };
 pub use crease::CreaseError;
 pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};

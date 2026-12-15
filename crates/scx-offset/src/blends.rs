@@ -1232,7 +1232,14 @@ fn follow<K>(
         gate(&moved, cx)?;
         Done::new(moved, changes, report)
     } else {
-        let made = scx_blend::blend(&moved, &blend_asks, cx).map_err(OffsetError::Reblend)?;
+        // the reblend rolls past a face's far edge, as the pin's session nobody asks to keep
+        // it does (row PF3892, `EdgeOverflow::RollPast`)
+        let opts = scx_blend::BlendOptions {
+            edge_overflow: scx_blend::EdgeOverflow::RollPast,
+            ..scx_blend::BlendOptions::default()
+        };
+        let made =
+            scx_blend::blend_with(&moved, &blend_asks, &opts, cx).map_err(OffsetError::Reblend)?;
         for m in &made.made {
             if asks_sampled.get(m.ask()) == Some(&true) {
                 cx.scratch

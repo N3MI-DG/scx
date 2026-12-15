@@ -19,7 +19,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, RollWhy, Size, blend, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -120,6 +122,22 @@ fn blended(size: f64, section: Section) -> Result<Brep, InsertError> {
     with_cx(|cx| blend(&b, &asks, cx)).map(|d| d.done.body)
 }
 
+/// [`blended`] rolling past the top's back edge (row `PF3892`, [`EdgeOverflow::RollPast`]):
+/// the round on the top continued, as before the pin's #30567.
+fn blended_rolling_past(size: f64) -> Result<Brep, InsertError> {
+    let b = bridge();
+    let asks = [BlendAsk {
+        edges: vec![front_top(&b)],
+        size: Size::Radius(mm(size)),
+        section: Section::Circle,
+    }];
+    let opts = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    with_cx(|cx| blend_with(&b, &asks, &opts, cx)).map(|d| d.done.body)
+}
+
 /// One solid, its check clean.
 fn assert_solid(b: &Brep, what: &str) {
     let report = with_cx(|cx| scx_check::check(b, cx, Scope::Import)).unwrap();
@@ -173,28 +191,54 @@ fn a_chamfer_leaving_a_strip_below_resolution_is_refused_with_the_size_that_keep
     }
 }
 
-/// The pin's `a_round_keeps_the_strip_it_resolves_and_refuses_the_one_it_does_not`: under its
+/// The pin's `rolling_past_a_round_keeps_the_strip_it_resolves_and_refuses_the_one_it_does_not`
+/// (rolling past, row `PF3892`): under its
 /// bound `5 + 2 sqrt 2` by 1.5e-4 the round builds one solid (the pin too); by 1.2e-4, 1e-4
 /// and 7e-5 (strips 4.3e-5 to 2.5e-5 high) the pin refuses and scx builds; by 1e-5 and 1e-6
 /// (strips within the resolution) both refuse by name.
 #[test]
-fn a_round_keeps_the_strip_it_resolves_and_refuses_the_one_it_does_not() {
+fn rolling_past_a_round_keeps_the_strip_it_resolves_and_refuses_the_one_it_does_not() {
     let bound = 5.0 + 2.0 * 2.0_f64.sqrt();
     for under in [1.5e-4, 1.2e-4, 1e-4, 7e-5] {
-        let out = blended(bound - under, Section::Circle)
-            .unwrap_or_else(|e| panic!("under {under}: {e:?}"));
+        let out =
+            blended_rolling_past(bound - under).unwrap_or_else(|e| panic!("under {under}: {e:?}"));
         assert_solid(&out, &format!("under {under}"));
     }
     for under in [1e-5, 1e-6] {
         let r = bound - under;
-        let fit = strip_fit(blended(r, Section::Circle), &format!("under {under}"));
+        let fit = strip_fit(blended_rolling_past(r), &format!("under {under}"));
         assert!(
             fit.is_some_and(|f| (f - (r - 0.01)).abs() <= 1e-12),
             "under {under}: fit {fit:?}"
         );
         // the named size builds (row PF3394: a fit is named only where it builds)
         let at = fit.unwrap_or_default();
-        let out = blended(at, Section::Circle).unwrap_or_else(|e| panic!("fit {at}: {e:?}"));
+        let out = blended_rolling_past(at).unwrap_or_else(|e| panic!("fit {at}: {e:?}"));
         assert_solid(&out, &format!("fit {at}"));
+    }
+}
+
+/// The pin's `a_round_near_the_old_strip_bound_keeps_the_top_s_back_edge` (row `PF3892`): by
+/// default the round keeps the top's back edge, the ball tangent to the front and through
+/// `(4, 10)`, so the bridge keeps its back and there is no strip near the resolution. Each
+/// builds one solid at the closed form: the section above the arc,
+/// `r xc - ∫₀^xc sqrt(r² - u²) du` with `xc = sqrt(r² - (r - 4)²)`, over the 16 of full
+/// section, and its part between z = 9 and 10 over the 4 of bridge.
+#[test]
+fn a_round_near_the_old_strip_bound_keeps_the_top_s_back_edge() {
+    let bound = 5.0 + 2.0 * 2.0_f64.sqrt();
+    for under in [1.5e-4, 1.2e-4, 1e-4, 7e-5, 1e-5, 1e-6] {
+        let r = bound - under;
+        let out = blended(r, Section::Circle).unwrap_or_else(|e| panic!("under {under}: {e:?}"));
+        assert_solid(&out, &format!("under {under}"));
+        let q = |u: f64| (u * (r * r - u * u).sqrt() + r * r * scx_num::fmath::asin(u / r)) / 2.0;
+        let xc = (r * r - (r - 4.0) * (r - 4.0)).sqrt();
+        let u0 = xc - 1.0;
+        let want = 656.0 - 16.0 * (r * xc - q(xc)) - 4.0 * (r * (xc - u0) - (q(xc) - q(u0)));
+        let v = vol(&out);
+        assert!(
+            (v - want).abs() <= 1e-9 * want,
+            "under {under}: {v} vs {want}"
+        );
     }
 }

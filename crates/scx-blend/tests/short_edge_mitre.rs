@@ -12,7 +12,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, EdgeLaw, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, EdgeOverflow, Size, blend, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, volume};
@@ -37,6 +37,14 @@ const L50: f64 = 50.0;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
+}
+
+/// Options rolling past a face's far edge (row `PF3892`, [`EdgeOverflow::RollPast`]).
+fn rolling_past() -> BlendOptions {
+    BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    }
 }
 
 fn block(l: f64, h: f64) -> Brep {
@@ -1160,13 +1168,15 @@ fn front_then_top_front_left(r: f64) -> f64 {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let first = blend(
+    // (rolling past, as the rounds of the one call of several edges do: row PF3892)
+    let first = blend_with(
         &body,
         &[BlendAsk {
             edges: vec![edge_at(&body, Point3::new(0.5 * L50, 0.0, 0.0))],
             size: Size::Radius(mm(r)),
             section: Section::Circle,
         }],
+        &rolling_past(),
         &mut cx,
     )
     .unwrap()
@@ -1435,7 +1445,9 @@ fn the_larger_of_two_crossing_front_bands_goes_first() {
     }
 }
 
-/// The 50 x 50 x 20 block with the edge through `at` rounded alone at `r`.
+/// The 50 x 50 x 20 block with the edge through `at` rounded alone at `r`, rolling past a
+/// face's far edge as every round of a request of several edges does (row `PF3892`, the pin's
+/// `blend_session`: only a request of one edge keeps it).
 fn block_round_alone(at: Point3, r: f64, cx: &mut Cx<'_>) -> Brep {
     let body = block(L50, H20);
     let asks = [BlendAsk {
@@ -1443,7 +1455,7 @@ fn block_round_alone(at: Point3, r: f64, cx: &mut Cx<'_>) -> Brep {
         size: Size::Radius(mm(r)),
         section: Section::Circle,
     }];
-    blend(&body, &asks, cx)
+    blend_with(&body, &asks, &rolling_past(), cx)
         .unwrap_or_else(|e| panic!("{r} at {at:?} alone: {e:?}"))
         .done
         .body
