@@ -942,6 +942,15 @@ fn straight_ends(pcurve: &Curve2, (lo, hi): (f64, f64)) -> Option<[[Ivl; 2]; 2]>
             }
             let span = Ivl::from(k1) - Ivl::from(k0);
             let at = |t: f64| {
+                // at an end of its knots the line is its end point (PF4299): the
+                // enclosure below widens it by an ulp, past a side of the net it runs along
+                let exact = |[x, y]: [f64; 2]| [Ivl::from(x), Ivl::from(y)];
+                if t == k0 {
+                    return exact(p0);
+                }
+                if t == k1 {
+                    return exact(p1);
+                }
                 let (f, g) = (Ivl::from(k1) - Ivl::from(t), Ivl::from(t) - Ivl::from(k0));
                 let mix = |a: f64, b: f64| {
                     if a == b {
