@@ -91,6 +91,7 @@ fn march_past(
     }
     let (_, edge_t) = curve_of(body, e)?;
     let tracer = Tracer {
+        sides: super::Sides::default(),
         body,
         edge: e,
         faces: run.faces,

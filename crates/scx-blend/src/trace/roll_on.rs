@@ -544,6 +544,7 @@ fn march_piece(
     let blend = Blend::new(pair, spine, size, own.section())
         .map_err(|cause| TraceError::Blend { cause })?;
     let tracer = Tracer {
+        sides: super::Sides::default(),
         body,
         edge: e,
         faces,

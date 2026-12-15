@@ -168,8 +168,8 @@ impl<'a, S: Stage> Face<'a, S> {
         Boundary::of(self.rec).side_cell(self.rec, cell)
     }
 
-    /// [`Face::side_of_cell`] for many cells, the pcurves' enclosures each query works out
-    /// kept for the next ([`CellSides`]).
+    /// [`Face::side_of_cell`] (and [`Face::contains_uv`]) for many cells and points, the
+    /// pcurves' enclosures each query works out kept for the next ([`CellSides`]).
     #[must_use]
     pub fn cell_sides(self) -> CellSides<'a> {
         CellSides {
@@ -194,6 +194,18 @@ impl CellSides<'_> {
     /// [`Face::side_of_cell`] of `cell`.
     pub fn side_of(&mut self, cell: Extent2d) -> Option<UvSide> {
         Boundary::of(self.rec).side_cell_kept(self.rec, cell, Some(&mut self.kept))
+    }
+
+    /// [`Face::contains_uv`] of `p`, the enclosures kept as for cells: points and cells
+    /// asked near one stretch of the boundary halve the same pieces down the same ranges.
+    pub fn side_of_point(&mut self, p: Point2) -> Option<UvSide> {
+        Boundary::of(self.rec).side_kept(self.rec, p, Some(&mut self.kept))
+    }
+
+    /// Whether these are the queries of `face` (the same face record).
+    #[must_use]
+    pub fn is_of<S: Stage>(&self, face: Face<'_, S>) -> bool {
+        core::ptr::eq(self.rec, face.rec)
     }
 }
 
