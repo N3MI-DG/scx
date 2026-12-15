@@ -2121,6 +2121,42 @@ fn the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc() {
     }
 }
 
+/// Row PF4468: under Sample a link with one vanishing end (its faces meet tangentially there)
+/// is traced sampled from that end, as the pin's trace starts at its tangent point
+/// (`fillet_solver::p4::c3_trace_start`) and runs away from it, where main traced the whole
+/// chain certified toward the end. The peg's front round after its concave round (edge 1,
+/// vanishing at t 1) and the tube joint's two rounds whose ends meet tangentially (edges 16
+/// and 19) build under Sample with the sampled trace's mark, Prove's volume and counts, the
+/// peg's joint as the pin's (10 faces, row PF3332). Measured op-only (not asserted: the
+/// budget's units do not follow the cost): peg 9.7G to 3.0G, tube 5.2G to 0.65G under Sample.
+#[test]
+fn a_round_with_one_tangent_end_is_sampled_from_that_end() {
+    use scx_brep::op::{Proofs, decided};
+    let cs = calls();
+    for (case, index) in [
+        ("report-peg-concave-round-then-front-round-r2", 3),
+        (
+            "16654-fillet-tube-joint-through-its-cylinders-own-splits-r4",
+            20,
+        ),
+    ] {
+        let c = cs
+            .iter()
+            .find(|c| c.case == case && c.index == index)
+            .unwrap();
+        let read = |b: Brep, _: &Changes, work: u64, _: &[BlendAsk], _: &mut Cx, _: &Brep| {
+            let counts = (b.faces().len(), b.edges().len(), b.vertices().count());
+            let traced = decided(&b).iter().any(|(_, o)| *o == Owed::SampledTrace);
+            (scx_volume(&b).unwrap(), counts, traced, work)
+        };
+        let (pv, pc, pt, _) = scx_built_under(c, Proofs::Prove, read).unwrap();
+        let (sv, sc, st, _) = scx_built_under(c, Proofs::Sample, read).unwrap();
+        assert!(!pt && st, "{case}: marks {pt} {st}");
+        assert!((sv - pv).abs() <= 1.0e-6 * pv, "{case}: {sv} != {pv}");
+        assert_eq!(sc, pc, "{case}");
+    }
+}
+
 /// Row PF2333: in `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split` the slope's
 /// edge (a fitted spline, the step's plane on the cove) runs on into the line above it,
 /// turned 5.7e-8 rad at their vertex, and its round's rail leaves the cove for the wall just
@@ -3650,7 +3686,10 @@ fn a_mitre_net_s_smooth_joint_with_a_round_is_decided_through_the_images() {
 /// rail leaves its face by samples of its feet (`Owed::ExitSamples`), where the certified
 /// search halved every span of the small rounds to the floor. Each builds under Sample as
 /// under Prove, with the Prove body's faces and volume, its exits marked decided; under Prove
-/// none is.
+/// none is. Row PF4468: each round's sampled trace now starts at its vanishing end (where the
+/// torus and the cone touch) and runs away from it, so no exit is searched near that end and
+/// none is read by samples; each carries the sampled trace's mark instead (the site's own twin
+/// is scx-blend `trace::tests::sampled_exits_meet_the_certified_ones`).
 #[test]
 fn small_rounds_exits_read_by_samples_build_the_proved_body() {
     use scx_brep::op::{Proofs, decided};
@@ -3661,19 +3700,26 @@ fn small_rounds_exits_read_by_samples_build_the_proved_body() {
     for c in &cs {
         let run = |proofs| {
             scx_built_under(c, proofs, |body, _, _, _, _, _| {
-                let exits = decided(&body)
+                let marks = decided(&body);
+                let exits = marks
                     .iter()
                     .filter(|(_, o)| *o == Owed::ExitSamples)
                     .count();
-                (body.faces().count(), scx_volume(&body), exits)
+                let traced = marks.iter().any(|(_, o)| *o == Owed::SampledTrace);
+                (body.faces().count(), scx_volume(&body), exits, traced)
             })
             .unwrap_or_else(|l| panic!("{} {proofs:?}: {} {}", c.case, l.category(), l.why()))
         };
-        let (faces, proved, none) = run(Proofs::Prove);
+        let (faces, proved, none, untraced) = run(Proofs::Prove);
         assert_eq!(none, 0, "{}: Prove marks no decision", c.case);
-        let (sfaces, sampled, exits) = run(Proofs::Sample);
+        assert!(!untraced, "{}: Prove traces certified", c.case);
+        let (sfaces, sampled, exits, traced) = run(Proofs::Sample);
         assert_eq!(sfaces, faces, "{}: faces", c.case);
-        assert!(exits > 0, "{}: Sample marks the exits decided", c.case);
+        assert!(
+            exits > 0 || traced,
+            "{}: Sample marks its decisions",
+            c.case
+        );
         let (p, s) = (proved.expect("a volume"), sampled.expect("a volume"));
         assert!(
             (p - s).abs() <= 1e-6 * p.abs(),

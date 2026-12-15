@@ -1266,6 +1266,8 @@ fn trace_links(
     let whole = ChainSamples {
         body,
         chain,
+        asked: rims.asked_edges(),
+        section,
         tol: tolerance.mm(),
         scales: links
             .iter()
@@ -2296,8 +2298,10 @@ struct LinkAsk<'a, 'b> {
 /// `SampledTrace`'s `when`), asked of the whole chain at its first link's fork and kept for
 /// the rest, so that no chain joins a sampled run to a certified one. A chain whose links
 /// scx finishes by a certified step the sampled march does not feed is traced certified
-/// throughout: a link toward an end where its faces meet tangentially (its closing piece,
-/// research 80 `BL52d`), or a chain run on past a net's open end (the lens of row PF997).
+/// throughout: a link whose faces meet tangentially at both its ends (its closing pieces,
+/// research 80 `BL52d`), or a chain run on past a net's open end (the lens of row PF997). A
+/// link with one such end is traced sampled from that end (row PF4468,
+/// [`Tracer::start_at_tangent_end`]), as the pin's trace starts there.
 /// A link into a corner (another asked edge's blend at an end that is no join of its chain)
 /// is traced sampled as the pin traces it (row PF3825): the corner is solved on the runs as
 /// traced, as the pin solves it on its sampled ones, and a plane chamfer's rails are its
@@ -2306,6 +2310,10 @@ struct LinkAsk<'a, 'b> {
 struct ChainSamples<'a> {
     body: &'a Brep,
     chain: &'a Chain,
+    /// The plan's asked edges and the chain's section, for a link's start at its vanishing end
+    /// ([`samples_from_end`]).
+    asked: &'a [EdgeId],
+    section: Section,
     /// The chain's tolerance, and per link its size's scale, in mm.
     tol: f64,
     scales: Vec<f64>,
@@ -2333,8 +2341,20 @@ impl ChainSamples<'_> {
             };
             let scale = self.scales.get(k).copied().unwrap_or(1.0);
             curve_of(self.body, e).is_ok_and(|(_, ts)| {
-                vanishing(self.body, e, ts, joins, self.tol / scale, budget, self.stop)
-                    .is_ok_and(|v| v == [None, None])
+                let within = self.tol / scale;
+                vanishing(self.body, e, ts, joins, within, budget, self.stop).is_ok_and(|v| {
+                    samples_from_end(
+                        self.body,
+                        self.asked,
+                        self.section,
+                        e,
+                        v,
+                        within,
+                        budget,
+                        self.stop,
+                    )
+                    .unwrap_or(false)
+                })
             })
         })
     }
@@ -4382,23 +4402,35 @@ fn run<R: Reach>(
     // tracer (`Tracer::sampled`) to the run and the faces built from it (`Basis::Decided`).
     // A run already sampled for its own reason keeps that kind (asked before either arm runs),
     // and so does every link of a chain scx finishes by a certified step the sampled march
-    // does not feed ([`ChainSamples`], asked once per chain): toward an end where its faces
-    // meet tangentially, closed on the vertex by its certified closing piece (research 80
+    // does not feed ([`ChainSamples`], asked once per chain): between two ends where its faces
+    // meet tangentially, each closed on its vertex by its certified closing piece (research 80
     // `BL52d`, [`Tracer::close`]), or on past a net's open end ([`Tracer::past`]), whose net past
     // the chain's end is cut to decide that end (the lens of row PF997, proved, research 99
     // §3). A chain is decided whole: a sampled link's net joined to a certified one's fails
     // to close the chain's loop. The run's own ends are asked again (its piece of the edge,
     // row PF1703, may end short of the edge's). A link into a corner is traced sampled as
-    // the pin's is (row PF3825): its corner is solved on the runs as traced.
+    // the pin's is (row PF3825): its corner is solved on the runs as traced. A link with one
+    // such end is sampled from it (row PF4468, [`Tracer::start_at_tangent_end`]): the pin starts
+    // its trace at the tangent point and runs away from it.
     let tracer = match rims.proofs().fork_decision_when(
         DecisionSite::SampledTrace,
         &mut (),
         tracer,
         |(), t| {
             Ok(t.sampled.is_none()
-                && t.vanish == [None, None]
                 && t.past == [false; 2]
-                && whole.is_some_and(|w| w.allows(budget)))
+                && whole.is_some_and(|w| w.allows(budget))
+                && samples_from_end(
+                    body,
+                    rims.asked_edges(),
+                    section,
+                    e,
+                    t.vanish,
+                    tol / t.scale,
+                    budget,
+                    stop,
+                )
+                .unwrap_or(false))
         },
         |(), t| Ok::<_, Infallible>(t),
         |(), lic, t| sampled::tracer(lic, t),
@@ -4746,7 +4778,16 @@ fn run<R: Reach>(
                             ([ta, tb], at_first.t()),
                             |t, budget| centre_at(&tracer, &reading, [ta, tb], t, budget, stop),
                             centre_over_piece(&tracer.blend, &at_first),
-                            !tracer.knots_by_newton(),
+                            // row PF4468: a sampled link with a vanishing end keeps the proved
+                            // pieces, as before it was sampled (main traced it certified): the
+                            // probes alone take the edge's own route on the peg's concave round
+                            // (report-peg-concave-round-then-front-round-r2, edge 1), where the
+                            // pieces find its branch ends and take the centre curve's, and the
+                            // round's joint then differs from the pin's (11/26/16 for 10/23/14)
+                            // perf: the pieces' tests, about 2.0G of the peg r2 case's 2.87G
+                            // op-only instructions under Sample (0.86G with the probes alone);
+                            // main's certified trace 9.71G, the pin 2.17G
+                            !tracer.knots_by_newton() || tracer.vanish != [None, None],
                             crossings.map(|c| (c, e)),
                             tol,
                             budget,
@@ -5928,10 +5969,54 @@ fn march_run<R: Reach>(
             if tracer.folds(&k0) {
                 return Err(TraceError::Folds { edge: e, t: tm });
             }
-            (
-                tracer.march(&k0, 1.0, lims[1], end_join, plain[1], budget, stop)?,
-                tracer.march(&k0, -1.0, lims[0], start_join, plain[0], budget, stop)?,
-            )
+            // row PF4468: the trace the caller samples starts at its one vanishing end and
+            // runs away from it to the other, as the pin's ([`Tracer::start_at_tangent_end`])
+            let toward = match tracer.vanish {
+                [Some(_), None] if tracer.knots_by_newton() => Some(-1.0),
+                [None, Some(_)] if tracer.knots_by_newton() => Some(1.0),
+                _ => None,
+            };
+            let start = match toward {
+                Some(d) => {
+                    // no first step from the end holds: the trace does not start there, and
+                    // none runs toward it (the end's system is singular)
+                    let Some(s) = tracer.start_at_tangent_end(&k0, d, budget, stop)? else {
+                        let t = tracer.vanishes(d).unwrap_or(tm);
+                        return Err(TraceError::TangentEnd { edge: e, t });
+                    };
+                    Some((d, s))
+                }
+                None => None,
+            };
+            match start {
+                Some((d, (k, close))) => {
+                    let ended = Leg {
+                        spans: Vec::new(),
+                        exits: [None, None],
+                        reached: close.t()[1],
+                        out: false,
+                        joints: Vec::new(),
+                        close: Some(close),
+                        stall: None,
+                    };
+                    let i = usize::from(d < 0.0);
+                    let (limit, join, plain) = (
+                        lims.get(i).copied().unwrap_or(tm),
+                        joins.get(i).copied().flatten(),
+                        plain.get(i).copied().unwrap_or(false),
+                    );
+                    let away = tracer.march(&k, -d, limit, join, plain, budget, stop)?;
+                    if d > 0.0 {
+                        (ended, away)
+                    } else {
+                        (away, ended)
+                    }
+                }
+                None => (
+                    tracer.march(&k0, 1.0, lims[1], end_join, plain[1], budget, stop)?,
+                    tracer.march(&k0, -1.0, lims[0], start_join, plain[0], budget, stop)?,
+                ),
+            }
         }
         (None, None) => return Err(TraceError::Stopped),
     };
@@ -6069,6 +6154,47 @@ fn vanishing(
         }
     }
     Ok(out)
+}
+
+/// Row PF4468: whether a link with the vanishing ends `vanish` may be traced sampled from
+/// its one vanishing end ([`Tracer::start_at_tangent_end`]), the pin's `c3_trace_start`: a link
+/// with none may, one with two may not (scx closes each by its certified closing piece). A
+/// chord section's link whose tip shares a far end with another asked edge's tangent end
+/// (the pin's #20026, the tangent bore seam's two chamfered edges: there the offsets admit
+/// more than one branch and the regular end's tangent selects it) starts at its regular end
+/// in the pin and is traced certified here, toward its tip, as before this row.
+#[allow(clippy::too_many_arguments)]
+fn samples_from_end(
+    body: &Brep,
+    asked: &[EdgeId],
+    section: Section,
+    e: EdgeId,
+    vanish: [Option<(f64, VertexId)>; 2],
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let tip = match vanish {
+        [None, None] => return Ok(true),
+        [Some((_, v)), None] | [None, Some((_, v))] => v,
+        [Some(_), Some(_)] => return Ok(false),
+    };
+    if section != Section::Chord {
+        return Ok(true);
+    }
+    for (other, w) in closed::tips_sharing_rail_ends(body, asked, tip, e) {
+        let Some(edge) = body.edge(other) else {
+            continue;
+        };
+        let Ok((_, ts)) = curve_of(body, other) else {
+            continue;
+        };
+        let t = if edge.start().id() == w { ts[0] } else { ts[1] };
+        if tangent_end(body, other, t, within, budget, stop)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The most Newton steps [`rails_cross`] takes.
@@ -8070,6 +8196,21 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<TangentClose>, TraceError> {
+        let Some(end) = self.end_feet(cur, p, budget, stop)? else {
+            return Ok(None);
+        };
+        Ok(self.blend.tangent_close(cur, t_end, end, self.tol).ok())
+    }
+
+    /// The feet of the end point `p` on each support, each found from `cur`'s and taken on
+    /// its own turn ([`same_turn`]); `None` where a foot is not found.
+    fn end_feet(
+        &self,
+        cur: &RailKnot,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[Point2; 2]>, TraceError> {
         let x = cur.x();
         let mut end = [Point2::ORIGIN; 2];
         for (k, (s, slot)) in self.blend.supports().iter().zip(&mut end).enumerate() {
@@ -8090,7 +8231,7 @@ impl<'a> Tracer<'a> {
                 Err(_) => return Ok(None),
             }
         }
-        Ok(self.blend.tangent_close(cur, t_end, end, self.tol).ok())
+        Ok(Some(end))
     }
 
     /// Whether each open rail of the closing piece `c`, from its knot's feet to the end's,
@@ -8154,6 +8295,85 @@ impl<'a> Tracer<'a> {
             }
         }
         Ok(true)
+    }
+
+    /// Row PF4468: where the trace the caller samples ([`Tracer::knots_by_newton`]) runs
+    /// toward a vanishing end along `dir`, its start at that end, as the pin's
+    /// (`fillet_solver::p4::c3_trace_start`): the pin never traces toward a tangent point, it
+    /// reverses its through points so that the trace starts there, and its first step runs
+    /// along the chord to the next through point (WR-603). Here the next through point is
+    /// `k0`, and the first step is the closing piece from the end's feet ([`Tracer::closing`]'s,
+    /// research 80 `BL52d`): the knot a step from the end along the chord of each rail's
+    /// parameters toward `k0`'s feet, Newton from there, and the straight piece back to the
+    /// end, certified within the tolerance ([`Blend::tangent_close`]) and on both faces
+    /// ([`Tracer::closing_on_faces`]). The step is the rails' own at `k0` ([`Tracer::step`]),
+    /// at most the way to `k0`, halved while its piece does not hold: the pin's step control
+    /// refining by a stated bound (the piece's gap), not a retry; at most
+    /// [`SAMPLED_HALVINGS`] times, as a sampled step is. The knot reads the spine from the
+    /// end's side, for the march away from it. `None` where that end does not vanish, its
+    /// feet are not found, or no piece holds as long as the resolution.
+    fn start_at_tangent_end(
+        &self,
+        k0: &RailKnot,
+        dir: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(RailKnot, TangentClose)>, TraceError> {
+        let Some((t_end, v)) = self.vanish_at(dir) else {
+            return Ok(None);
+        };
+        let spine_end = self.blend.spine().point(t_end);
+        let p = match self.body.vertex(v).map(scx_brep::Vertex::point) {
+            Some(q) if !((q - spine_end).length() <= self.tol) => q,
+            _ => spine_end,
+        };
+        // the end's feet, as the closing piece from `k0` takes them
+        let Some(end) = self.end_feet(k0, p, budget, stop)? else {
+            return Ok(None);
+        };
+        let from = k0.near().uv;
+        let own = Own::new(self.body, self.edge, stop)?;
+        let open = [true, true];
+        let whole = (t_end - k0.t()).abs();
+        let mut s = self.step(k0).min(whole);
+        for _ in 0..SAMPLED_HALVINGS {
+            stop.check()?;
+            let piece = if s >= whole {
+                self.blend
+                    .tangent_close(k0, t_end, end, self.tol)
+                    .ok()
+                    .map(|c| (*k0, c))
+            } else {
+                // the chord from the end's feet toward `k0`'s, a share `s / whole` along
+                let w = s / whole;
+                let seed = [0, 1].map(|j| {
+                    let (a, b) = (end.get(j).copied(), from.get(j).copied());
+                    a.zip(b).map_or(Point2::ORIGIN, |(a, b)| a + (b - a) * w)
+                });
+                budget.charge(2)?;
+                match self
+                    .blend
+                    .rail_knot_sampled_from(t_end - dir * s, seed, arriving(-dir))
+                {
+                    Ok(Ok(k)) if !self.folds(&k) => self
+                        .blend
+                        .tangent_close(&k, t_end, end, self.tol)
+                        .ok()
+                        .map(|c| (k, c)),
+                    _ => None,
+                }
+            };
+            if let Some((k, c)) = piece {
+                if self.short(c.from(), c.to()) {
+                    return Ok(None);
+                }
+                if self.closing_on_faces(&c, open, CELL_DEPTH, Some(&own), budget)? {
+                    return Ok(Some((k, c)));
+                }
+            }
+            s *= 0.5;
+        }
+        Ok(None)
     }
 
     /// The march from `k0` along `dir` to `limit`, or until both rails have left their

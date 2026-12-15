@@ -125677,6 +125677,28 @@ probe gives no per-face split to compare face by face; the body total is under t
 **Mapping.** `ball_regular::Seeds::key` -> `Drops::key`; `Seeds::get`, `Seeds::keep` -> `seed_at` (ported).
 
 **Tests.** scx-blend `trace::ball_regular::tests::a_drop_asked_again_is_kept_and_answered_as_found`. No test removed or changed.
+## fillet-vanish port slice 1 as built (12-15, area-fillet-vanish-1): PF4468, a sampled run starts at its one vanishing end (the pin's `c3_trace_start`)
+
+**Cases.** After BT1, under Sample, `report-peg-concave-round-then-front-round-r2#3` (SD140/SD399) and `16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20` (SD49/SD67) were 4.3x and 2.6x the pin. The SampledTrace gate (`trace::run`'s `when`, `ChainSamples`) kept every chain with a vanishing (tangent) end certified, so each march ran toward the end through hundreds of contracting spans (peg edge 1: 94 + 482 spans, closed at 0.99813).
+
+**The pin's route.** `fillet_solver::p4::c3_trace_start` never traces toward a tangent point. Where the last through point is TANGENT (or Singularity, #31207) it reverses the through points, so the trace starts at the tangent point. Its first step runs along the chord to the next through point on the first offset surface (WR-603). #20026: two linear chamfers whose on-vertex tips share a rail end start at the regular end.
+
+**Port.** `Tracer::start_at_tangent_end` (scx-blend `trace`): for a run traced sampled (`knots_by_newton`) with one vanishing end. The first knot is a step from the end along the chord of the rails' feet toward the middle knot's (the next through point), solved by Newton (`rail_knot_sampled_from`). The step is the rails' own at the middle knot, at most the way there, halved (at most `SAMPLED_HALVINGS`) while the closing piece back to the end is not certified (`Blend::tangent_close` and `closing_on_faces`). That end's leg is the closing piece alone, and the march runs from the knot away to the other end. Where no piece holds, the run refuses `TangentEnd`: no fallback march toward the end. The gate now admits a link with one vanishing end (`samples_from_end`); a link with two stays certified. #20026 is ported as `closed::tips_sharing_rail_ends` with `samples_from_end`: a chord link whose tip shares a far end with another asked edge's tangent end stays certified, toward its tip (14283-chamfer-tangent-bore-edges#3, whose sampled march from the tip met an unproved station). A sampled link with a vanishing end keeps the proved fold pieces in `planes_may_fold` (as main traced it). With the probes alone, the peg's edge 1 took the edge's own route and its joint landed 11/26/16 instead of the pin's 10/23/14 (PF3332). `// perf:` the pieces are about 2.1G of the peg's 2.87G.
+
+**Costs** (op-only instructions, one thread, main at 11f509ede6 -> branch; pin from the SD rows):
+
+| case | Sample base | Sample branch | Prove base | Prove branch | pin |
+|---|---|---|---|---|---|
+| peg r2 #3 | 9.71G | 2.87G | 10.40G | 10.40G | 2.17G |
+| 16654 #20 | 5.16G | 0.43G | 14.19G | 14.19G | 1.94G |
+| pt-e80367ff40f5f541 #0 (SD243) | 8.68G | 1.20G | 17.61G | 17.62G | 3.82G |
+
+**Census.** t_fillets corpus, pin tests and BT: no change under default proofs. Under Sample (blessed, base vs branch) there is no change either. One case moved on the way: pt-5c7dea35bcda192d#0 (the pin refuses it too large in every mode). Its chain is now sampled, and insertion's face loop did not close (`InsertError::Loop`, blend_loop) where main refused blend_too_large. A loop that does not close is a failed build, like `Trim`, `Rib` and `Finish`, and now takes the same fits (`bands_fit`, then `faces_fit`, the pin's fit search on a failed build), so it is refused too large again, as the pin refuses it.
+
+**Mapping.** `c3_trace_start` -> `Tracer::start_at_tangent_end` (sampled runs; partial: the certified march still runs toward the end and closes from its last knot); `rail_far_ends`, `another_on_vertex_tip_shares_a_rail_end` -> `closed::tips_sharing_rail_ends` with `trace::samples_from_end` (ported).
+
+**Tests.** scx-difftest `t_fillets::a_round_with_one_tangent_end_is_sampled_from_that_end` (peg r2 and 16654 under Sample: built, SampledTrace marked, Prove's volume and counts). The pin's `tests_c3` test the through-point list's reversal and direction (`st.tsect_pnts`, `st.trace.dir`). scx has no through-point list, so they are not portable; the difftest stands for them. No test removed or changed.
+
 ### PF4411 as built (12-06): a sampled rail knot reads its own side of a spine knot the feet turn at (area hell-chamfer-1)
 
 **Cause.** SolidCraft (Certify off, so `Proofs::Sample`) built hell.sc Chamfer4 (F20) at gate 881

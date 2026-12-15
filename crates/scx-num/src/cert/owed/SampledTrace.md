@@ -14,12 +14,16 @@ Twin: scx-blend::slant_rim::a_round_is_traced_by_samples_under_sample_only
 The fork is the trace's run (`trace::run`, the one place a plan's tracer is made); traces
 asked outside a plan (`trace`, the band cut's sections, contacts) run the Prove arm in every
 mode. Its `when` also keeps the certified march, decided from the link before it is traced,
-for a run scx finishes by a certified step the sampled march does not feed: toward an end
-where its faces meet tangentially (`Tracer::vanishes`, closed by the certified closing piece
-of research 80 `BL52d`), into a corner (another asked edge's blend at an end that is no join),
+for a run scx finishes by a certified step the sampled march does not feed: between two ends
+where its faces meet tangentially (`Tracer::vanishes`, each closed by the certified closing
+piece of research 80 `BL52d`), into a corner (another asked edge's blend at an end that is no join),
 on past a net's open end (the PF997 lens cuts that net, proved). It is asked once per chain:
 where any link of a chain is kept certified so is every link, so that no sampled net is
-joined to a certified one.
+joined to a certified one. A run with one such end is sampled from it (row PF4468,
+`Tracer::start_at_tangent_end`, the pin's `fillet_solver::p4::c3_trace_start`): its first knot a
+step from the end along the chord of the rails' feet toward the middle knot, Newton from
+there, the step halved while its closing piece back to the end is not certified; the march
+then runs away from the end. Where no such piece holds the run refuses `TangentEnd`.
 Owed: none beyond the Prove arm, which scx has (the certified march); a re-run under
 `Proofs::Prove` replaces the sampled rails.
 The same arm (row PF4258, as PF3872's Newton knots): the fold test before a link is traced (`trace::planes_may_fold`)

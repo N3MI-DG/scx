@@ -4082,7 +4082,15 @@ fn blend_turned(
         built => built,
     };
     match built {
-        Err(e @ (InsertError::Trim { .. } | InsertError::Rib { .. } | InsertError::Finish(_))) => {
+        // row PF4468: a face's loop that does not close (pt-5c7dea35bcda192d under Sample,
+        // its chain traced sampled from a vanishing end; the pin refuses it at its fit in
+        // every mode) is a failed build as these are, and takes the same fits
+        Err(
+            e @ (InsertError::Trim { .. }
+            | InsertError::Rib { .. }
+            | InsertError::Finish(_)
+            | InsertError::Loop { .. }),
+        ) => {
             // a blend whose rails run on across a support's own seam (research 80, `SE1h`)
             // and fail to stitch fails at that crossing, not at its size: the crossing is
             // refused by name, and no smaller size is tried for it
