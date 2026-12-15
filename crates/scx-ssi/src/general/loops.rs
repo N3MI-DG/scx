@@ -336,6 +336,10 @@ pub struct Critical {
     /// above 0, a minimum proved below): its lens's depth is bounded by the gap only while
     /// the loop stays in the pair ([`Critical::lens`]).
     lens: bool,
+    /// A valley of order 2 whose relative form at its point (not over its box) is
+    /// indefinite beyond rounding: two branches cross there as far as the point shows
+    /// ([`Critical::sampled_node`], row PF3963). False for every other kind.
+    crossing: bool,
 }
 
 /// The kind of a collinear-normal point (73 §4.6): by whether the gap is within the
@@ -1567,6 +1571,14 @@ impl<'s> Survey<'s> {
             return Ok(None);
         }
         let flat = ![q11, q12, q22].into_iter().any(excludes_zero);
+        // The form at the point alone (the box's bound holds 0): indefinite there when its
+        // determinant's enclosure is below 0, the crossing directions the pin's singular point
+        // split reads (`split_curves_at_singular_points`, the null lines of the forms'
+        // difference) existing at the point.
+        let crossing = !flat && {
+            let [p11, p12, p22] = relative_form(&a, &b, lift(e1), lift(e2));
+            (p11 * p22 - p12 * p12).hi < 0.0
+        };
         // A flat valley whose critical points lie in a box within a touch's reach is a touch
         // (module docs, "Flat contacts", row PF1072).
         let confined = if flat {
@@ -1602,6 +1614,7 @@ impl<'s> Survey<'s> {
             ray: Vec::new(),
             enclosure,
             lens,
+            crossing: crossing && !lens,
         }))
     }
 
@@ -1798,6 +1811,20 @@ impl Critical {
     #[must_use]
     pub const fn lens(&self) -> bool {
         self.lens
+    }
+
+    /// The Sample arm's reading of a valley of order 2 whose relative form at its point is
+    /// indefinite (row PF3963): a crossing node, as the pin's traces pass through it and are
+    /// split there (`split_curves_at_singular_points`), whose arms the march traces from it. `None` for every other point. The box's form is singular
+    /// within its bound, so the crossing is sampled at the point: the answer owes
+    /// `Owed::SampledNode`.
+    #[must_use]
+    pub(super) fn sampled_node(&self) -> Option<Self> {
+        (self.kind == CriticalKind::Valley { flat: false } && self.crossing).then(|| Self {
+            kind: CriticalKind::Node,
+            crossing: false,
+            ..self.clone()
+        })
     }
 
     /// Whether a loop can surround it (it is given a ray).
@@ -2502,6 +2529,7 @@ fn classify(sys: &Crit<'_>, r: &ProvedRoot<4>, tol: f64) -> Option<Critical> {
         ray: Vec::new(),
         enclosure: r.root,
         lens,
+        crossing: false,
     })
 }
 

@@ -599,3 +599,79 @@ fn a_closing_piece_s_end_within_the_tolerance_is_one_point() {
         assert!(d <= 1e-14 * (1.0 + mid.distance(Point3::ORIGIN)), "{row:?}");
     }
 }
+
+/// A closing piece whose even cuts' sections are each wider than the surface check's net
+/// tolerance, but whose four cubic spans would store an inner row beside the end's point
+/// (about a twelfth of the piece's first width) within it (row PF3893, #31466's R0.1 round,
+/// where the torus and the cone touch: `DegenerateRow`, the pin's
+/// `HasDegenerateControlPointRow`). The piece is cut into fewer spans, so no row the net
+/// stores but its end's point is that narrow, and the net still reaches the end's point.
+#[test]
+fn a_closing_piece_leaves_no_degenerate_inner_row_beside_its_end() {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+
+    use super::super::{NetFit, SpanProof};
+    use crate::{Flaw, nurbs_health};
+
+    let tee = &TEES[0];
+    let b = tee.blend();
+    let cyls = tee.cylinders();
+    let end = tee.uv(&cyls, tee.centre(0.0));
+    let width = |t: f64| {
+        let [f0, f1] = tee.feet(tee.centre(t));
+        f0.distance(f1)
+    };
+    // the knot where the rails are 8 net tolerances apart: each even quarter cut's section is
+    // wider than the tolerance (so the cuts alone would keep four spans), the four spans'
+    // inner row beside the end is not
+    let tol = crate::health::NET_TOL;
+    let (mut lo, mut hi) = (0.0, 1e-3);
+    assert!(width(hi) > 8.0 * tol);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if width(mid) > 8.0 * tol {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let t0 = hi;
+    assert!(width(0.25 * t0) > tol, "{}", width(0.25 * t0));
+    let along = Extent1d::new(t0, 0.2).unwrap();
+    let open = b
+        .to_nurbs(
+            along,
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let s = b.station_from(t0, tee.uv(&cyls, tee.centre(t0))).unwrap();
+    let close = b
+        .tangent_close(&b.rail_knot(&s, Approach::Above).unwrap(), 0.0, end, 1e-6)
+        .unwrap();
+    let net = open.closed(&[close]).unwrap();
+    let closing = net
+        .spans()
+        .iter()
+        .filter(|x| matches!(x.proof(), SpanProof::Closing { .. }))
+        .count();
+    assert!(
+        (1..super::super::net::CLOSE_SPANS).contains(&closing),
+        "{closing}"
+    );
+    let health = nurbs_health(net.net());
+    assert!(
+        !health
+            .flaws
+            .iter()
+            .any(|f| matches!(f, Flaw::DegenerateRow { .. } | Flaw::InternalPole { .. })),
+        "{:?}",
+        health.flaws
+    );
+    let d = net.net().domain();
+    let [x, y, z] = net.net().point_over([0.0, d.y_interval().min()], ABOVE);
+    assert!(Point3::new(x, y, z).distance(Point3::new(0.0, 0.0, tee.big)) <= 1e-9);
+}

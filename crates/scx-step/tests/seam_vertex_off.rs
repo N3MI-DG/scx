@@ -8,9 +8,10 @@
 //! rim's ends, their gap (the vertex's standoff) recorded. The files are written here, entity
 //! by entity, in the shapes SolidCraft's Stealthchanger parts and spring have (cylinders 21 nm
 //! and 3.2 um off, a cone 0.75 um off, a spline tube 0.13 to 0.4 um off). A sphere's band
-//! and a torus (whose size across the seam is not affine along it) keep a tilt only where its
-//! certified gap is within the accuracy; a rim that only ends past the seam (the check reads
-//! each use from its start) imports as written, as on main.
+//! and a torus (whose size across the seam is not affine along it) certify the tilt's gap
+//! inside; past the accuracy the tilt is kept with the raise reported, as the pin raises its
+//! edge (PF4265); a rim that only ends past the seam (the check reads each use
+//! from its start) imports as written, as on main.
 
 #![allow(
     clippy::pedantic,
@@ -465,19 +466,92 @@ fn a_spline_tube_whose_joint_vertex_stands_0_13_to_0_4_um_off_its_seams_imports(
     }
 }
 
-/// Within the zone the face already covers its hair once (no move, as on main); past the
-/// file's stated accuracy the tilt is not taken, and the face stays refused.
+/// Within the zone the face already covers its hair once (no move, as on main); a rim that
+/// only ends past the seam imports as written.
 #[test]
-fn a_seam_vertex_within_the_zone_stays_and_past_the_accuracy_stays_refused() {
+fn a_seam_vertex_within_the_zone_or_only_ending_past_it_stays() {
     let b = try_built(&file(Side::Rod, 3.2e-6, 0.01)).unwrap();
     assert!(!b.notes.iter().any(|n| matches!(n, Note::OntoSeam { .. })));
     // Round the other way, the top rim only ends past the seam: as written, as on main.
     let b = try_built(&file(Side::Rod, -3.2e-3, 0.01)).unwrap();
     assert!(!b.notes.iter().any(|n| matches!(n, Note::OntoSeam { .. })));
     assert!(b.findings.list.is_empty() && b.raised.is_empty());
-    // 0.02 mm off in a file of 0.01 mm.
-    assert!(try_built(&file(Side::Rod, 2e-2, 0.01)).is_err());
-    assert!(try_built(&tube_file(2e-2, 0.01)).is_err());
+}
+
+/// Past the file's stated accuracy the tilt is kept as the pin keeps its clamped rim (PF4265):
+/// the pin raises the edge's tolerance to cover the gap, with a warning. Built whole and
+/// Full-clean, the volume the closed form's, each tilted use's certified gap the standoff's
+/// chord (within the zone's slack) and reported as a raise from the file's 0.01 mm. A rod
+/// 0.02, 0.5 and 0.7 mm off, a tube 0.02 mm off (the pin builds each; past 2/3 mm its 1 mm
+/// cap, SMLib's, sends the 0.7 mm rod by another route, not ported: ruling 12-05).
+#[test]
+fn a_seam_vertex_past_the_accuracy_imports_with_the_raise_reported() {
+    for (text, faces, truth, seam, off) in [
+        (
+            file(Side::Rod, 2e-2, 0.01),
+            3,
+            true_volume(Side::Rod),
+            20,
+            2e-2,
+        ),
+        (
+            file(Side::Rod, 0.5, 0.01),
+            3,
+            true_volume(Side::Rod),
+            20,
+            0.5,
+        ),
+        (
+            file(Side::Rod, 0.7, 0.01),
+            3,
+            true_volume(Side::Rod),
+            20,
+            0.7,
+        ),
+        (
+            tube_file(2e-2, 0.01),
+            4,
+            tube_area() * 2.0 * TUBE_H,
+            269,
+            2e-2,
+        ),
+    ] {
+        let b = try_built(&text).unwrap_or_else(|e| panic!("{off}: {e} ({})", e.name()));
+        assert_eq!(b.kind, SolidOrSheet::Solid);
+        assert_eq!(b.body.faces().len(), faces);
+        assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+        assert!(
+            b.findings.undecided.is_empty(),
+            "{:?}",
+            b.findings.undecided
+        );
+        let v = vol(&b);
+        assert!((v - truth).abs() <= 1e-6 * truth, "{v} vs {truth}");
+        let moved: Vec<(u64, f64)> = b
+            .notes
+            .iter()
+            .filter_map(|n| match n {
+                Note::OntoSeam { edge, bound, .. } => Some((*edge, bound.expect("recorded"))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moved.len(), 2, "{off}: {moved:?}");
+        for &(edge, bound) in &moved {
+            assert_eq!(edge, seam);
+            // The chord of the standoff's arc, certified with no more than the zone's slack.
+            assert!(
+                bound >= 0.99 * off && bound <= off + ZONE,
+                "{bound} for {off}"
+            );
+            assert!(
+                b.raised
+                    .iter()
+                    .any(|r| r.entity == edge && r.before == 0.01 && r.after == bound),
+                "{off}: {:?}",
+                b.raised
+            );
+        }
+    }
 }
 
 /// A closed band on a doubly curved surface whose size across the closed direction is not
@@ -633,6 +707,14 @@ fn band_volume(band: Band) -> f64 {
 /// tilt's ends), within the file's accuracy (inside, on these surfaces, it is more).
 #[track_caller]
 fn band_imports(band: Band, off: f64, tilted: &[u64]) {
+    band_imports_upto(band, off, tilted, 0.01);
+}
+
+/// As [`band_imports`], but each tilted use's certified gap within [|off|, `upto`]; a gap past
+/// the file's 0.01 mm is reported as a raise from 0.01 to that gap (PF4265: the pin raises the
+/// edge's tolerance and warns), and only those.
+#[track_caller]
+fn band_imports_upto(band: Band, off: f64, tilted: &[u64], upto: f64) {
     let b = try_built(&band_file(band, off, 0.01))
         .unwrap_or_else(|e| panic!("{band:?} {off}: {e} ({})", e.name()));
     assert_eq!(b.kind, SolidOrSheet::Solid);
@@ -642,31 +724,44 @@ fn band_imports(band: Band, off: f64, tilted: &[u64]) {
         "{:?}",
         b.findings.undecided
     );
-    assert!(b.raised.is_empty(), "{:?}", b.raised);
     let (v, truth) = (vol(&b), band_volume(band));
     assert!((v - truth).abs() <= 1e-6 * truth, "{v} vs {truth}");
     let mut moved: Vec<u64> = Vec::new();
+    let mut past: Vec<(u64, f64)> = Vec::new();
     for n in &b.notes {
         if let Note::OntoSeam { edge, bound, .. } = n {
             moved.push(*edge);
             let bound = bound.expect("a gap past the zone is recorded");
-            assert!(bound >= off.abs() && bound <= 0.01, "{bound} for {off}");
+            assert!(bound >= off.abs() && bound <= upto, "{bound} for {off}");
+            if bound > 0.01 {
+                past.push((*edge, bound));
+            }
         }
     }
     let want: Vec<u64> = tilted.iter().flat_map(|&e| [e, e]).collect();
     assert_eq!(moved, want, "{band:?} {off}");
+    let raised: Vec<(u64, f64)> = b
+        .raised
+        .iter()
+        .map(|r| {
+            assert_eq!(r.before, 0.01, "{r:?}");
+            (r.entity, r.after)
+        })
+        .collect();
+    assert_eq!(raised, past, "{band:?} {off}");
 }
 
 /// A sphere's band (PF4226 review): the seam a meridian, the top rim's vertex a hair round
 /// from it. Along the meridian the band is widest at the equator, so a tilt whose chord at the
 /// rim is the standoff stands further off inside: 3.2 um off, the certified gap is 6.4 um,
 /// within the file's 0.01 mm, and the tilt is kept; 9 um off it is 17.9 um, past it, and the
-/// tilt is dropped (refused, as on main). The other way round the rim only ends past the seam
+/// tilt is kept with the raise reported (PF4265: the pin raises the edge to 2.835e-2 mm with a
+/// warning; main refuses). The other way round the rim only ends past the seam
 /// and the band imports as written, unmoved, as on main.
 #[test]
-fn a_sphere_band_tilts_only_where_its_certified_gap_is_within_the_accuracy() {
+fn a_sphere_band_tilts_with_its_certified_gap_recorded_or_raised() {
     band_imports(Band::Sphere, 3.2e-3, &[124]);
-    assert!(try_built(&band_file(Band::Sphere, 9e-3, 0.01)).is_err());
+    band_imports_upto(Band::Sphere, 9e-3, &[124], 0.02);
     band_imports(Band::Sphere, -3.2e-3, &[]);
     band_imports(Band::Sphere, -9e-3, &[]);
 }
@@ -675,12 +770,13 @@ fn a_sphere_band_tilts_only_where_its_certified_gap_is_within_the_accuracy() {
 /// to the top's, a hair round. The top rim starts past the outer half's seam one way and the
 /// bottom rim past the inner half's the other way; each such half is tilted, the other left as
 /// written. The outer half is widest at its middle: 9 um off its certified gap is 10.4 um,
-/// past 0.01 mm, and it is refused (as on main); the inner half narrows inwards and keeps its
+/// past 0.01 mm, and it is kept with the raise reported (PF4265: the pin raises the edge to
+/// 2.839e-2 mm with a warning; main refuses); the inner half narrows inwards and keeps its
 /// 9 um tilt (main refuses it).
 #[test]
 fn a_torus_tilts_the_half_whose_rim_starts_past_its_seam() {
     band_imports(Band::Torus, 3.2e-3, &[124]);
     band_imports(Band::Torus, -3.2e-3, &[125]);
-    assert!(try_built(&band_file(Band::Torus, 9e-3, 0.01)).is_err());
+    band_imports_upto(Band::Torus, 9e-3, &[124], 0.02);
     band_imports(Band::Torus, -9e-3, &[125]);
 }

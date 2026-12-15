@@ -42,7 +42,7 @@ fn flat(s: Seated) -> Vec<usize> {
 /// The pin's cases: no edge twice in the loop, so the base period is the seam.
 fn seat(uses: &mut [(Sense, UseGeom)]) -> Vec<usize> {
     let twin = vec![None; uses.len()];
-    flat(seated(uses, &twin, &CLOSED, &cylinder_chord, 0.0, 0.0))
+    flat(seated(uses, &twin, &CLOSED, &cylinder_chord, 0.0))
 }
 
 fn side(a: [f64; 2], b: [f64; 2]) -> (Sense, UseGeom) {
@@ -203,21 +203,14 @@ fn rod(top: Vec<(Sense, UseGeom)>) -> (Vec<(Sense, UseGeom)>, Vec<Option<usize>>
 
 /// A whole top rim whose vertex stands `d` round from the seam runs `d` past it. The rim stays
 /// exact; the seam edge's two uses are tilted at the top onto its ends, so the loop covers one
-/// period at every height. Past the allowance nothing moves.
+/// period at every height.
 #[test]
 fn the_seam_edge_is_tilted_onto_a_whole_rim_a_hair_round_from_it() {
     let d = 1e-3;
     let (written, twin) = rod(vec![rim(0.8, Sense::Reversed, d, TAU + d)]);
     let mut uses = written.clone();
     assert_eq!(
-        flat(seated(
-            &mut uses,
-            &twin,
-            &CLOSED,
-            &cylinder_chord,
-            0.0,
-            0.01
-        )),
+        flat(seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 0.0)),
         vec![1, 3]
     );
     assert_eq!(uses[2], written[2]);
@@ -227,21 +220,14 @@ fn the_seam_edge_is_tilted_onto_a_whole_rim_a_hair_round_from_it() {
     assert_eq!((up.0.x, down.1.x), (HI, 0.0));
     assert!((up.1 - top.0).length() < 1e-12 && (down.0 - top.1).length() < 1e-12);
     assert!(top.0.x > HI && top.1.x > 0.0);
-    // Its chord, 2 sin(d / 2), past the allowance: nothing moves.
-    let chord = 2.0 * (0.5 * d).sin();
-    let mut uses = written.clone();
-    assert!(
-        flat(seated(
-            &mut uses,
-            &twin,
-            &CLOSED,
-            &cylinder_chord,
-            0.0,
-            0.5 * chord
-        ))
-        .is_empty()
+    // A standoff far past any file's accuracy (0.3 of the unit radius) is tilted too; the
+    // caller records its gap and reports the raise (PF4265, the pin raises its edge).
+    let (mut far, far_twin) = rod(vec![rim(0.8, Sense::Reversed, 0.3, TAU + 0.3)]);
+    assert_eq!(
+        flat(seated(&mut far, &far_twin, &CLOSED, &cylinder_chord, 0.0)),
+        vec![1, 3]
     );
-    assert_eq!(uses, written);
+    let chord = 2.0 * (0.5 * d).sin();
     // Within the zone, nothing needs moving.
     let mut uses = written.clone();
     assert!(
@@ -250,8 +236,7 @@ fn the_seam_edge_is_tilted_onto_a_whole_rim_a_hair_round_from_it() {
             &twin,
             &CLOSED,
             &cylinder_chord,
-            2.0 * chord,
-            0.01
+            2.0 * chord
         ))
         .is_empty()
     );
@@ -269,14 +254,7 @@ fn the_seam_edge_is_tilted_onto_a_rim_in_pieces() {
     ]);
     let mut uses = written.clone();
     assert_eq!(
-        flat(seated(
-            &mut uses,
-            &twin,
-            &CLOSED,
-            &cylinder_chord,
-            0.0,
-            0.01
-        )),
+        flat(seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 0.0)),
         vec![1, 4]
     );
     assert!((ends(&uses[1]).1 - ends(&uses[2]).0).length() < 1e-12);
@@ -288,7 +266,7 @@ fn the_seam_edge_is_tilted_onto_a_rim_in_pieces() {
         rim(0.8, Sense::Reversed, 2.0 * d, 3.0),
     ]);
     let before = odd.clone();
-    assert!(flat(seated(&mut odd, &twin, &CLOSED, &cylinder_chord, 0.0, 0.01)).is_empty());
+    assert!(flat(seated(&mut odd, &twin, &CLOSED, &cylinder_chord, 0.0)).is_empty());
     assert_eq!(odd, before);
 }
 
@@ -305,14 +283,7 @@ fn a_loop_a_turn_below_the_base_period_is_seated_in_its_own() {
     ];
     let twin = vec![None, Some(3), None, Some(1)];
     assert_eq!(
-        flat(seated(
-            &mut uses,
-            &twin,
-            &CLOSED,
-            &cylinder_chord,
-            0.0,
-            0.01
-        )),
+        flat(seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 0.0)),
         vec![2]
     );
     let (s, e) = ends(&uses[2]);
@@ -336,7 +307,7 @@ fn a_rim_that_only_ends_past_the_seam_is_left_as_written() {
     let (written, twin) = rod(vec![rim(0.8, Sense::Reversed, -d, TAU - d)]);
     let mut uses = written.clone();
     assert_eq!(
-        seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 0.0, 0.01),
+        seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 0.0),
         Seated::default()
     );
     assert_eq!(uses, written);
@@ -349,7 +320,7 @@ fn a_tilt_comes_back_as_one_group() {
     let d = 1e-3;
     let (mut uses, twin) = rod(vec![rim(0.8, Sense::Reversed, d, TAU + d)]);
     assert_eq!(
-        seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 0.0, 0.01),
+        seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 0.0),
         Seated {
             moved: Vec::new(),
             tilts: vec![vec![1, 3]],
@@ -365,16 +336,6 @@ fn a_rim_written_a_turn_off_does_not_tilt_the_seam_a_turn() {
     let d = 1e-3;
     let (written, twin) = rod(vec![rim(0.8, Sense::Reversed, TAU + d, 2.0 * TAU + d)]);
     let mut uses = written.clone();
-    assert!(
-        flat(seated(
-            &mut uses,
-            &twin,
-            &CLOSED,
-            &cylinder_chord,
-            0.0,
-            0.01
-        ))
-        .is_empty()
-    );
+    assert!(flat(seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 0.0)).is_empty());
     assert_eq!(uses, written);
 }
