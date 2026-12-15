@@ -758,6 +758,14 @@ fn moved(
                 {
                     return Ok((t, Some(owed)));
                 }
+                // Last, where pairs of pieces were left undecided: the pin's interior start
+                // points (`find_interior_curves_from_node_pairs`), each such pair searched from
+                // its middles and the march seeded where the search lands (rows PF3638, PF4230).
+                if matches!(e, SsiError::Unresolved { .. })
+                    && let Some(t) = searched([a, b], [ae, be], acc, res, within, budget, stop)?
+                {
+                    return Ok((t, Some(Owed::InteriorStart)));
+                }
                 Err(e)
             }
             Err(e) => Err(e),
@@ -1508,6 +1516,63 @@ fn surrounds(b: &Branch, uv: Point2) -> bool {
         }
     }
     inside
+}
+
+/// The Sample arm where the general method refuses [`SsiError::Unresolved`] (PF3638, PF4230): the
+/// survey's plans traced as [`marched`] traces them, but each pair of pieces the survey leaves
+/// undecided is set aside and searched from its middles instead of refusing
+/// ([`settled`] with its search, the pin's `find_interior_curves_from_node_pairs` with
+/// `Surface::local_surface_intersect`, as [`rim_curves`] searches the rest of two patches met
+/// along their sides). The march's spans are proved; what is sampled is that a pair the search
+/// passes over holds no curve, and that a curve it seeds is all the pair holds: the answer owes
+/// `Owed::InteriorStart`. `None` where no pair was undecided (the refusal came from elsewhere)
+/// or the survey or the march refuses: the caller keeps its refusal. Operands in the march's one
+/// order ([`key`]), turned back.
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] and [`SsiError::Stopped`].
+fn searched(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    acc: [Accuracy; 2],
+    res: Resolution,
+    within: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Traced>, SsiError> {
+    let swap = key(b, be) < key(a, ae);
+    let (a, ae, b, be, acc) = if swap {
+        (b, be, a, ae, [acc[1], acc[0]])
+    } else {
+        (a, ae, b, be, acc)
+    };
+    let answer = Survey::new_kept(a, ae, b, be, acc, res, None, budget, stop).and_then(|survey| {
+        let tol = survey.candidates().tolerance();
+        if shared::shared_rims([a, b], [ae, be], tol, swap, budget, stop)?.is_some() {
+            // Shared rims are [`marched`]'s answer, which refused: nothing to search.
+            return Ok(None);
+        }
+        settled(
+            [a, b],
+            [ae, be],
+            &survey,
+            swap,
+            true,
+            &[],
+            Some(within),
+            None,
+            Rule::CERTIFIED,
+            budget,
+            stop,
+        )
+        .map(|(t, searched)| searched.then_some(t))
+    });
+    match answer {
+        Err(cut @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(cut),
+        Err(_) => Ok(None),
+        Ok(t) => Ok(t),
+    }
 }
 
 /// The order key of an operand: its extent's bits, then its points' at a 3 x 3 grid.

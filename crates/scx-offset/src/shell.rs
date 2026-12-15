@@ -459,6 +459,31 @@ pub(crate) fn hollow(
         None
     };
     let source = lensed.as_ref().unwrap_or(body);
+    // Faces split on one surface are one face of the cavity's source: a sliver the wall
+    // consumes goes with its split (the pin's merged offset, row PF3906, `crate::unsplit`).
+    let unsplit = if t < 0.0 && join == Join::Extend {
+        crate::unsplit::unsplit(source, &opened, cx)
+    } else {
+        None
+    };
+    let source = unsplit.as_ref().unwrap_or(source);
+    // A merged pair keeps the lower id: the absorbed face is asked no more.
+    let asks: Vec<(FaceId, Length)> = if unsplit.is_some() {
+        asks.into_iter()
+            .filter(|&(f, _)| source.face(f).is_some())
+            .collect()
+    } else {
+        asks
+    };
+    // A closed spline wall whose seam an inward wall carries into a grown bore has the
+    // cavity's chart moved clear of the bores (the pin's `spline_seams`, row PF3906); the
+    // outer skin keeps the body's own chart.
+    let recharted = if t < 0.0 && join == Join::Extend {
+        crate::spline_seams::clear_crossed_seams(source, open, -t, cx)
+    } else {
+        None
+    };
+    let source = recharted.as_ref().unwrap_or(source);
     let other = match crate::join::offset_faces_opened(source, &asks, &opened, join, cx) {
         Ok(gated) => gated,
         // The walls just meet: the cavity is flat, a set of no volume, thinner than the

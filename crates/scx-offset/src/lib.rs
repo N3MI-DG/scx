@@ -53,6 +53,7 @@ mod sheets;
 mod shell;
 mod smooth;
 mod spline_rim;
+mod spline_seams;
 mod standing;
 mod stations;
 mod strip;
@@ -62,6 +63,7 @@ mod terms;
 mod thick_section;
 mod thicken;
 mod thin;
+mod unsplit;
 
 pub use draft::draft_faces;
 pub use error::{
