@@ -120847,3 +120847,37 @@ Pin #28584 (#27064, at pin 1dd23931a8) moves a whole cylinder wall between two p
 - pin-shape: none.
 - solidcore bugs: none.
 - Mapping: `tangent_end_rib_with` -> `scx_blend::rib_march::from_tangent_end` + `geom::sampled::rib_on_surfaces` (the pin's point checks as the Sample arm's stated bound).
+
+## PF3899 as built (12-15, area-repin-fillet-new-1): an equal chamfer past its corner rounds (pin #12127)
+
+**Case.** Four fillet cases the pin newly builds between ba1011fe0d and 1dd23931a8 that scx did not. This slice takes `20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3#6` (a 40 x 30 x 10 block with R2 uprights, its top loop chamfered 3), which flips at the pin's #28698 (merge 321a42273bc, issue #12127). The other three are listed in the report as rows.
+
+**Port.** The pin's tight corner (#17346, row `PF102`) bridges a round of radius `R` past a corner cylinder of radius `r < R` between plane walls standing square on a base plane: a rational biquadratic patch from the arc at height `R` to the pole `P` where the two flanks meet the base. #28698 adds the chamfer's version: the round's chord surface, the exact oblique cone from the arc at depth `d` to `P`, rational of degree (2, 1), rows `[U1, V0 + d n_F, U2]` and `[P, P, P]` weighted `[1, c, 1]`. Its seams are the straight segments `U_i -> P`, G1 to both flanking chamfer planes. scx: `tight::Profile { Ball, Chord }` picks the patch's second row set and the seams (`Tight::patch`, `Tight::seam`). `plan::bridges_in` reads `Size::Chamfer(Chamfer::Equal(d))` with `Section::Chord` as `Profile::Chord` (only equal offsets bridge, as the pin's `constant_equal_offset` admits only its Linear generator with equal offsets). `bridge_at` declines a chord bridge whose setback is within the fit margin of the arc's accuracy (`FIT_MARGIN * chain::accuracy`, the pin's `1000 * edge tolerance`): within it the chamfer is the arc's own, refused as before. The pin's `line_seam_uv_curve` (a drop of the seam's ends onto the flanking chamfer) is not needed: the seam's pcurve on the plane comes from the closed form, as the round's does. Everything else (solve, insert, trims) is the round's path, unchanged.
+
+**Results.** 20515 d3#6: refused `trace_too_tight` on main, now built at 11378.530965, the pin's volume and its closed form `V - (L d^2/2 + (2/3) pi r^2 d - (4/3) d (d - r)(d - 2r))`. The case's own truth (11379.6755) is a different model, a plan-distance-plus-depth chamfer whose corners are cones about the rounds' axes. Re-truthed in `t_fillets` TRUTHS to the kernel's closed form by the owner's ruling 12-15. d3#12 (2.001, within the margin) stays refused, as the pin refuses it. Rig: the 316 chamfer lines and 11 lines of 17346 are unchanged.
+
+**Tests.** The pin's tests ported:
+- scx-blend `tight::tests::chord_patch_is_the_cone_from_the_arc_to_the_apex_and_g1_to_its_flanks`: the pin's test, at 1e-5 for the finite-difference normal.
+- `chamfer_on_arc::issue_2546_chamfers_past_the_rounds_radius_build_with_sharp_inner_corners`: 5.1 and 7 build Full clean at the closed form; 5.0001, 5.0002 and 5.001 are refused, scx's margin being 1000 x the arcs' accuracy, where the pin's 5.01 bound is its own tolerance's.
+- `chamfer_on_arc::issue_12127_the_chamfer_bridge_starts_at_the_fit_margin_past_the_rounds`: refused at 0.95 of the margin, built at 1.05.
+- New `chamfer_past_rounds`, the pin's three `#12127` tests: the slab at d in [2.49, 2.499, 2.5, 2.75, 3, 4, 10] (18 faces, closed form at 1e-9), the rounds at 2.49 and 2.499, a single edge (11 faces) and the refusal at the slab's depth; the 90/90/120/60-degree trapezoid at d 4.5; the pocket floor at d 8 (+8 faces, the material added at the closed form).
+- `sc_smlib_blend::a_chamfer_past_the_rounded_corners_builds_and_one_taller_than_the_block_is_refused`: 3 mm builds at `17026 + 50 pi` with 18 faces; 12 mm is refused.
+
+Changed on purpose:
+- `sc_smlib_blend::a_chamfer_too_wide_for_the_rounded_corners_is_refused_in_its_own_words` asserted that 3 mm is refused naming 2.5. It is renamed after the pin's new test, and 3 mm now builds.
+- `chamfer_on_arc`'s past-radius refusal test became the build test above.
+- `t_fillets::each_truth_call_names_the_one_call_holding_its_case_s_truth` accepts a named call that TRUTHS re-truths.
+
+Two differences from the pin, each a row:
+- `PF4290`: a chamfer past the faces' height (12 mm on the 10 mm block, the slab's 13.2) is refused by the plan's Off overflow (`Unrolled`, `Section`) naming no fit, on main too. The pin names a distance that builds.
+- `PF4291`: the Full check leaves `FacesCross` `Precision` undecided between a long tight-corner patch and its tangent flank (the slab at d >= 9, the trapezoid). This is the ball's too: the slab's rim rounded 4 or 10 is held the same way. Those tests assert no finding and only that undecided.
+
+**Costs** (instructions:u, least of 3 processes, one pinned core, debug assertions off, the op less the body's setup, on the 20515 body rebuilt in a test: 40 x 30 x 10, R2 uprights):
+
+| | main | fix |
+|---|---|---|
+| chamfer 2 (no bridge; `bridge_at` now asked and declines) | 32432318 | 32433098 (+0.002%) |
+| round 1 (unchanged path) | 78973664 | 78974252 (+0.001%) |
+| chamfer 3 | 40802392 (refused) | 201333052 (built) |
+
+- retries: none. slow-downs: +0.002% on equal chamfers along a chain of arcs (`bridge_at` asked per arc, declining). sampled: none (closed form; the cone is exact). pin-shape: none. solidcore bugs: none.
