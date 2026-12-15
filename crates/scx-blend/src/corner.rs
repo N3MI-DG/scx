@@ -451,6 +451,25 @@ pub struct BlendOptions {
     /// What becomes of an asked edge that a wider round of the same request, going first,
     /// takes away whole (row `PF3045`): carried (the default) or left out.
     pub taken_whole: TakenWhole,
+    /// What a lone round bigger than a face beside its edge does at that face's far edge
+    /// (row `PF3892`, the pin's `EdgeOverflow`): keeps it (the default) or rolls past it.
+    pub edge_overflow: EdgeOverflow,
+}
+
+/// What a lone convex round does where the ball runs past the far edge of a face beside its
+/// edge (row `PF3892`, the pin's `EdgeOverflow`, #30567; [`crate::blend_with`]'s module
+/// `outline`). Only a request of one edge keeps the edge; a request of several rolls past
+/// whatever this asks, as the pin's does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EdgeOverflow {
+    /// The ball touches the far edge and stays tangent to the other face: the edge is kept
+    /// and the round ends on the body's outline (an exact cylinder or torus).
+    #[default]
+    KeepEdges,
+    /// The round is built on the face continued past its far edge and trimmed at its crease
+    /// with the face beyond (the older result, the crease trim of row `BL36c`).
+    RollPast,
 }
 
 /// What a blend does with an asked edge that a round of the same request wider than its

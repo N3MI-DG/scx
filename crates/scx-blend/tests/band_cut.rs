@@ -16,7 +16,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, Size, blend, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -85,13 +87,20 @@ fn edge_at(b: &Brep, p: Point3) -> EdgeId {
 }
 
 /// The bridged block's top front edge blended: a round of radius `r`, or a chamfer set back
-/// `r` (`chord`).
+/// `r` (`chord`), rolling past the top's back edge (row `PF3892`, [`EdgeOverflow::RollPast`],
+/// as before the pin's #30567: the band check's cases).
 fn blended(r: f64, chord: bool) -> Result<(Brep, Brep), InsertError> {
-    blended_under(r, chord, Proofs::Prove)
+    blended_under(r, chord, Proofs::Prove, EdgeOverflow::RollPast)
 }
 
-/// [`blended`] under `proofs`.
-fn blended_under(r: f64, chord: bool, proofs: Proofs) -> Result<(Brep, Brep), InsertError> {
+/// [`blended`] under `proofs`, the round keeping or rolling past the top's back edge as
+/// `overflow` says.
+fn blended_under(
+    r: f64,
+    chord: bool,
+    proofs: Proofs,
+    overflow: EdgeOverflow,
+) -> Result<(Brep, Brep), InsertError> {
     let b = bridged_block();
     let e = edge_at(&b, Point3::new(2.0, 0.0, 10.0));
     let (size, section) = if chord {
@@ -108,7 +117,11 @@ fn blended_under(r: f64, chord: bool, proofs: Proofs) -> Result<(Brep, Brep), In
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let out = blend(&b, &[ask], &mut cx)?.done.body;
+    let opts = BlendOptions {
+        edge_overflow: overflow,
+        ..BlendOptions::default()
+    };
+    let out = blend_with(&b, &[ask], &opts, &mut cx)?.done.body;
     Ok((b, out))
 }
 
@@ -132,18 +145,45 @@ fn fit(r: f64, chord: bool) -> f64 {
     }
 }
 
-/// Rounded r9 the round takes all of the bridge: refused naming where
+/// Rolling past, rounded r9 the round takes all of the bridge: refused naming where
 /// `d(r) = r - sqrt(2 r - 1) = 4`, `r = 5 + 2 sqrt 2`, less the fit margin (a thousand edge
 /// tolerances). The pin's fit is 7.8184271464117412, within 1e-8 of the closed form's (32
 /// sections, 40 bisections).
 #[test]
-fn a_round_through_a_bridge_is_refused_naming_the_radius_that_keeps_it_whole() {
+fn rolling_past_a_round_through_a_bridge_is_refused_naming_the_radius_that_keeps_it_whole() {
     let got = fit(9.0, false);
     let closed = 5.0 + 2.0 * 2.0_f64.sqrt();
     assert!(
         got < closed && got > closed - 0.011,
         "{got} vs closed form {closed}"
     );
+}
+
+/// The pin's `a_round_past_the_top_keeps_the_bridge_s_back_edge` and its r6 (row `PF3892`):
+/// by default the round keeps the top's back edge, the ball tangent to the front and through
+/// `(4, 10)`, its centre `(r, 10 - xc)`, `xc = sqrt(r² - (r - 4)²)`; it takes the section above
+/// that arc, `r xc - ∫₀^xc sqrt(r² - u²) du`, over the 16 of full section and its part
+/// between z = 9 and 10 over the 4 of bridge, so the bridge keeps its back. One solid, the
+/// closed form to 1e-9.
+#[test]
+fn a_round_past_the_top_keeps_the_bridge_s_back_edge() {
+    for r in [9.0_f64, 6.0] {
+        let (_, out) = blended_under(r, false, Proofs::Prove, EdgeOverflow::KeepEdges)
+            .unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        let q = |u: f64| (u * (r * r - u * u).sqrt() + r * r * scx_num::fmath::asin(u / r)) / 2.0;
+        let xc = (r * r - (r - 4.0) * (r - 4.0)).sqrt();
+        let u0 = xc - 1.0;
+        let want = 656.0 - 16.0 * (r * xc - q(xc)) - 4.0 * (r * (xc - u0) - (q(xc) - q(u0)));
+        let v = vol(&out);
+        assert!((v - want).abs() <= 1e-9 * want, "r {r}: {v} vs {want}");
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let class = scx_check::check(&out, &mut cx, scx_check::Scope::Import)
+            .unwrap()
+            .class;
+        assert_eq!(class, scx_check::Class::Solid, "r {r}");
+    }
 }
 
 /// Chamfered 6 the plane takes all of the bridge: refused naming the setback 5 at which it
@@ -191,14 +231,14 @@ fn a_small_chamfer_over_the_bridge_builds() {
 fn the_band_sections_are_sampled_decisions_under_sample_only() {
     let closed = 5.0 + 2.0 * 2.0_f64.sqrt();
     for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
-        match blended_under(9.0, false, proofs) {
+        match blended_under(9.0, false, proofs, EdgeOverflow::RollPast) {
             Err(InsertError::TooLarge { fits, .. }) => assert!(
                 fits < closed && fits > closed - 0.011,
                 "{proofs:?}: {fits} vs closed form {closed}"
             ),
             other => panic!("{proofs:?}: {:?}", other.map(|(_, b)| vol(&b))),
         }
-        let (b, out) = blended_under(0.5, false, proofs).unwrap();
+        let (b, out) = blended_under(0.5, false, proofs, EdgeOverflow::RollPast).unwrap();
         let removed = vol(&b) - vol(&out);
         let want = (1.0 - 0.25 * core::f64::consts::PI) * 0.25 * 20.0;
         assert!(

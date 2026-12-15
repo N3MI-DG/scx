@@ -433,3 +433,63 @@ fn a_blend_asked_apart_from_its_supports_is_typed() {
         blend_refused(&[(top(&b), d), (front(&b), d)], BlendWhy::NotExact);
     }
 }
+
+/// Row `PF3892` (the pin's `a_round_a_moved_face_makes_too_big_rolls_past_when_it_is_rolled_again`,
+/// #30466): the reblend rolls a round it moves again past a face's far edge, as the pin's
+/// session nobody asks to keep it does. #30466's 40 x 30 x 10 box with its top front edge
+/// rounded r 8, which fits the 10 mm front, then the top offset by -4: the round follows the
+/// top and is now bigger than the 6 mm front, so it rolls past on the front continued,
+/// swallowing the bottom edge: the 40 x 30 x 6 box less the continued wall's section at t = 6
+/// over the 40.
+#[test]
+fn a_round_a_moved_face_makes_too_big_rolls_past_when_it_is_rolled_again() {
+    let r = 8.0_f64;
+    let body = scx_make::block(
+        &Frame::WORLD,
+        [mm(40.0), mm(30.0), mm(10.0)],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let q = Point3::new(20.0, 0.0, 10.0);
+    let e = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                (curve.point(interval.mid()) - q).length() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![e],
+        size: AskSize::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let rounded = with_cx(|cx| blend(&body, &[ask], cx)).unwrap().done.body;
+    let top = face(
+        &rounded,
+        Point3::new(20.0, 15.0, 10.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let moved = offset(&rounded, &[(top, -4.0)]).unwrap().body;
+    let quarter = |u: f64| (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r)) / 2.0;
+    let t = 6.0;
+    let xm = r - (r * r - (r - t) * (r - t)).sqrt();
+    let lost = t * xm + r * (r - xm) - quarter(r - xm);
+    let want = 7200.0 - 40.0 * lost;
+    let v = volume(
+        &moved,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((v - want).abs() <= 1e-9 * want, "{v} vs {want}");
+    assert_eq!(moved.faces().count(), 6);
+    let class = with_cx(|cx| scx_check::check(&moved, cx, Scope::Import).unwrap().class);
+    assert_eq!(class, Class::Solid);
+}

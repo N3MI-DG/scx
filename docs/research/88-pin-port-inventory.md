@@ -121180,3 +121180,66 @@ one call per process, volume at 1e-10). Main and branch are the same code.
 
 - retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none.
 - solidcore bugs: `rod-sliver-over-top-dropped` (entry extended with these cases).
+
+## PF3892 as built (12-15, area-fillet-overflow-keep-1): a round bigger than the face beside it keeps that face's far edge
+
+Row `PF3892`, pin #30567 (tangency-labs/solidcraft#30466): `blend::fillet_outline` and
+`FilletSession::end_round_on_outline` / `set_keep_edges`. When a convex round's rail runs past the
+far edge of a face beside it (the rim), the pin now keeps the rim. The ball stays tangent to the
+other face and passes through the rim, so only the material above that arc goes. Before, the round
+was built on the face continued and trimmed at its crease, which swallowed the rim. scx rolled
+past, so three t_fillets cases missed the new truth (KNOWN under PF3892, now off the list).
+
+- New `scx_blend::outline`. The decision is the pin's, read in the round's exact section:
+  `rims_of_face`, `cuts_face`, `tangent_through_rim`, `decide`, `contact_on_face` and
+  `Line2::{signed, foot}` are ported whole. It covers a straight edge between planes, and a
+  closed circular edge between a plane square to its axis and a coaxial cylinder. A rim counts
+  where the ball on the continued face passes inside it by more than the tolerance. There must be
+  exactly one ball tangent to the kept face through the rim, else the round rolls past.
+- Taken only as the pin takes it: one asked edge, a convex constant circular round (a constant
+  law is a radius in scx, so it is taken too), ends cut by planes. Several edges, the Offset
+  reblend (`scx-offset` blends.rs and round.rs) and anything else roll past as on main.
+- Built in closed form, not by the pin's rolling ball on the surface tangent along the rim
+  (`outline_supports`, `tangent_along_rim`). The section region `P F (arc) Q` is extruded along
+  the edge (or `cut_strip` where the end cuts lean) or turned a full turn. It is taken off by one
+  Boolean difference and recorded as `MadeBlend::OnEdge` (the edge roll's record). The round is
+  an exact cylinder or torus. A decided round whose region or Boolean fails is refused as
+  `InsertError::KeptEdge` (`blend_kept_edge`), not rolled past.
+- `BlendOptions::edge_overflow: EdgeOverflow::{KeepEdges (default), RollPast}` is the pin's
+  `set_keep_edges`. The band-cut refusal is skipped where the keep is decided, because the pin's
+  band check reads the kept rails.
+- Tests, every value in closed form:
+  - `keeps_far_edge` (new): the plate r 20..500 up to the bound (L²+t²)/2t; the box's long and
+    short edges; the disc r 2.02 and 2.5 (torus, Pappus, 965.536758055394); a hair past the wall
+    (crease trim); rolling past for the plate, box and disc (957.6922389452784); two edges roll
+    past.
+  - `overflow`: four new keep tests: front face, L wall, hole rim (13811.173028388774,
+    torus major 5+√140) and blocked rim (builds the pin's 13704.987689432292).
+  - `rails_off_faces`, `strip_below_resolution` and `band_cut`: each has a keep check beside the
+    rolled-past one.
+  - `scx-offset offset_blends`: a reblend rolls past.
+  - `full_roll_over`: the plate row is 35.150415908381 (was 43.4548) and the box row is
+    5.036811089601 (was 7.7163), both pin-probed.
+  - `law`: [4, 4] is 809.684605844898, the pin's constant round. The pin's law session still
+    rolls past, at 798.253107003565, because the pin keeps only a ConstantRadius solver.
+  - Renamed to `rolling_past_*`, with each now asking RollPast: five in `overflow`, one in
+    `strip_below_resolution` and one in `band_cut`.
+  - `t_blend_replay` follows the pin's renamed tests. The plate (r 20, 50, 90), the disc and
+    `issue_2845_stepped_wall`'s wall alone (r 4.5, 5, 6) now replay as `rolling_past_*` with
+    RollPast, and their keep versions are new cases with the pin's closed forms.
+- Not ported (in coord/test-gaps): the pin's 17616 split-flange tab (no scx body); its
+  hemisphere, hollow-refusal and curved-end tests (the crease trim's, ported elsewhere); a
+  lump check where the region would split the part.
+- Cost (instructions:u per op, taskset, best of 3; scx N=10 less the body-only run, release; pin
+  one op less its body-only run). Plate 100x100x10 r50: main 5.33M (rolled past), tip 27.4M,
+  pin 38.5M. Disc R13x2 rim r2.5: main 7.91M, tip 22.4M, pin 176.8M. Hole rim r12 in 40x40x10:
+  main 6.43M, tip 21.5M, pin 89.4M. The keep builds a different, correct result, and costs 3-5x
+  main's roll-past (one region build and one Boolean difference), still under the pin's. A round
+  not decided pays one section read where it overflows, and nothing otherwise.
+
+retries: none (the pin's roll-past-after-failure retry lives in SolidCraft, not ported).
+slow-downs: the keep cases are 3-5x main's rolled-past cost (a different result), still under
+the pin's; there is no SD row. sampled: none (closed form, exact cylinder or torus). pin-shape:
+none (`set_keep_edges` is a `BlendOptions` field; the tangent-surface roll is replaced by a
+closed-form region). solidcore bugs: none new; the pin's law session with a constant law
+rolls past where its constant round keeps (scx treats both as the constant round).

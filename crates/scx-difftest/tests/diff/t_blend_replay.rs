@@ -42,7 +42,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, edge_faces_along,
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, InsertError, SetBack, Size,
+    edge_faces_along,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -2012,21 +2013,28 @@ fn ladders(cs: &mut Vec<Case>) {
         );
     }
 
-    // round_past_its_wall_on_the_continued_wall.rs
+    // round_past_its_wall_on_the_continued_wall.rs: since #30567 (row PF3892) a round past
+    // its wall keeps the wall's far edge; rolling past (`EdgeOverflow::RollPast`) builds the
+    // older result on the wall continued
     let f = "round_past_its_wall_on_the_continued_wall.rs";
     let quarter = |u: f64, r: f64| (u * (r * r - u * u).sqrt() + r * r * (u / r).asin()) / 2.0;
+    let rolling = || BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
     for r in [20.0, 50.0, 90.0] {
         case(
             cs,
-            format!("{f}::the_plate_round_is_on_the_continued_wall#r{r}"),
+            format!(
+                "{f}::a_round_up_to_the_bound_is_tangent_to_the_top_and_keeps_the_bottom_edge#r{r}"
+            ),
             move || {
                 go(|| {
                     let t = 10.0;
                     let b = bx([0.0; 3], [100.0, 100.0, t]);
                     let e = edge_at(&b, [0.0, 50.0, t])?;
-                    let xm = r - (r * r - (r - t) * (r - t)).sqrt();
-                    let lost = t * xm + r * (r - xm) - quarter(r - xm, r);
-                    let want = 100.0 * t * 100.0 - 100.0 * lost;
+                    let xc = (r * r - (r - t) * (r - t)).sqrt();
+                    let want = 100.0 * t * 100.0 - 100.0 * (xc * r - quarter(xc, r));
                     Ok(blend(
                         &b,
                         &[round(&[e], r)],
@@ -2039,8 +2047,52 @@ fn ladders(cs: &mut Vec<Case>) {
     }
     case(
         cs,
-        format!("{f}::the_disc_round_is_on_the_continued_wall"),
-        || {
+        format!("{f}::the_disc_round_keeps_its_bottom_rim"),
+        move || {
+            go(|| {
+                let (big, t, r) = (13.0_f64, 2.0_f64, 2.5_f64);
+                let xc = (r * r - (r - t) * (r - t)).sqrt();
+                let lost = (big - xc) * (r * xc - quarter(xc, r))
+                    + r * xc * xc / 2.0
+                    + ((r - t) * (r - t) * (r - t) - r * r * r) / 3.0;
+                let want = PI * big * big * t - 2.0 * PI * lost;
+                let b = cyl([0.0; 3], big, t);
+                let e = edge_at(&b, [0.0, big, t])?;
+                Ok(blend(
+                    &b,
+                    &[round(&[e], r)],
+                    &BlendOptions::default(),
+                    &Want::Volume(want, 1e-9),
+                ))
+            })
+        },
+    );
+    for r in [20.0, 50.0, 90.0] {
+        case(
+            cs,
+            format!("{f}::rolling_past_the_plate_round_is_on_the_continued_wall#r{r}"),
+            move || {
+                go(|| {
+                    let t = 10.0;
+                    let b = bx([0.0; 3], [100.0, 100.0, t]);
+                    let e = edge_at(&b, [0.0, 50.0, t])?;
+                    let xm = r - (r * r - (r - t) * (r - t)).sqrt();
+                    let lost = t * xm + r * (r - xm) - quarter(r - xm, r);
+                    let want = 100.0 * t * 100.0 - 100.0 * lost;
+                    Ok(blend(
+                        &b,
+                        &[round(&[e], r)],
+                        &rolling(),
+                        &Want::Volume(want, 1e-9),
+                    ))
+                })
+            },
+        );
+    }
+    case(
+        cs,
+        format!("{f}::rolling_past_the_disc_round_is_on_the_continued_wall"),
+        move || {
             go(|| {
                 let (big, t, r) = (13.0_f64, 2.0_f64, 2.5_f64);
                 let s = 3.125 * PI / 2.0 - (0.5 * 6.0_f64.sqrt() / 2.0 + 3.125 * 0.2_f64.asin());
@@ -2051,7 +2103,7 @@ fn ladders(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&[e], r)],
-                    &BlendOptions::default(),
+                    &rolling(),
                     &Want::Volume(want, 1e-9),
                 ))
             })
@@ -2233,10 +2285,41 @@ fn walls(cs: &mut Vec<Case>) {
             },
         );
     }
+    // since #30567 (row PF3892) the wall's round past its 4 mm keeps the back face's inner
+    // edge; rolling past, it is trimmed at its crease with the wall's inner face
     for r in [4.5, 5.0, 6.0] {
         case(
             cs,
-            format!("{f}::the_wall_alone_past_its_width_is_trimmed_at_its_crease#r{r}"),
+            format!("{f}::the_wall_alone_past_its_width_keeps_the_inner_edge#r{r}"),
+            move || {
+                go(|| {
+                    let b = stepped();
+                    let e = edge_at(&b, wall)?;
+                    let under = |u: f64| {
+                        u / 2.0 * (r * r - u * u).max(0.0).sqrt() + r * r / 2.0 * (u / r).asin()
+                    };
+                    let xc = (r * r - (r - 4.0) * (r - 4.0)).sqrt();
+                    let want = 9520.0 - 42.0 * (r * xc - under(xc));
+                    Ok(blend(
+                        &b,
+                        &[round(&[e], r)],
+                        &BlendOptions::default(),
+                        &Want::Volume(want, 1e-9),
+                    ))
+                })
+            },
+        );
+    }
+    let rolling = || BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    for r in [4.5, 5.0, 6.0] {
+        case(
+            cs,
+            format!(
+                "{f}::rolling_past_the_wall_alone_past_its_width_is_trimmed_at_its_crease#r{r}"
+            ),
             move || {
                 go(|| {
                     let b = stepped();
@@ -2248,7 +2331,7 @@ fn walls(cs: &mut Vec<Case>) {
                     Ok(blend(
                         &b,
                         &[round(&[e], r)],
-                        &BlendOptions::default(),
+                        &rolling(),
                         &Want::Volume(want, 1e-9),
                     ))
                 })

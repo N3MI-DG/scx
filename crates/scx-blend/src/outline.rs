@@ -1,0 +1,1027 @@
+// Written for solidcorex. Apache-2.0.
+//! A lone convex round bigger than a face beside its edge keeps that face's far edge (row
+//! `PF3892`, pin #30567: `blend::fillet_outline` and
+//! `FilletSession::end_round_on_outline`, tangency-labs/solidcraft#30466, solidcore #2541).
+//!
+//! A convex round rolls a ball between two faces. Where one face is narrower than the ball
+//! reaches, its rail runs past that face's far edge (the rim), a convex edge where the body's
+//! outline turns away. Rolled past ([`EdgeOverflow::RollPast`], the crease trim and the analytic
+//! roll of [`crate::overflow`]) the round is built on that face continued and trimmed at its
+//! crease with the face beyond, which swallows the rim and cuts into the face beyond. Kept
+//! ([`EdgeOverflow::KeepEdges`], the default) the ball touches the rim instead: it stays
+//! tangent to the face it keeps and passes through the rim, so the round ends on the body's
+//! outline and only the material above that arc goes.
+//!
+//! **Decided** as the pin decides it, in the round's section, where it is exact ([`decide`]):
+//! along a straight edge between two planes, or along a closed circular edge between a plane
+//! square to its axis and a coaxial cylinder. A rim of a face counts where the ball's rail on
+//! that face runs past it and the ball on the face's continuation passes inside it by more than
+//! the body's tolerance ([`rims_of_face`]: a convex sharp edge of the face along the whole
+//! round). The ball then touches the rim and is tangent to the other face, if its foot there
+//! lies on that face (short of its own rim) and it cuts neither face; exactly one such ball, or
+//! the round rolls past. Along a straight edge the ball's contact line must stay on the kept
+//! face over the edge's length ([`contact_on_face`]); about an axis the ball must stay clear of
+//! the axis (a ring torus); and the surface tangent to the ball along the rim (the face turned
+//! about it, or the wall's cylinder leaned into a cone) must turn the face's normal by less
+//! than a right angle. Only a round asked alone (one edge, one constant circular round) whose
+//! ends are cut by planes (every other face at its edge's ends planar) is taken, as the pin
+//! takes only a lone round.
+//!
+//! **Built** as the edge roll's ball ([`crate::on_edge`], the concave twin: the ball resting on
+//! the kept face and touching a sharp edge, recorded as [`MadeBlend::OnEdge`]): the section
+//! region `P F (arc) Q`, `P` on the edge, `F` the ball's foot on the kept face and `Q` the rim,
+//! extruded along a straight edge (cut by its end planes) or turned whole about the axis, is
+//! taken from the body by one Boolean difference. The round is the exact cylinder or torus the
+//! arc sweeps. The pin builds the same round by rolling its ball on the surface tangent to it
+//! along the rim (that surface in place of the face, the round's rail the rim); here the
+//! decision is the pin's and the round is written in closed form.
+//!
+//! **Not taken here** (rolled past, as on main): a round of several edges, a chamfer or a law,
+//! a NURBS face or rim, an open circular edge, an end vertex of more than three edges. A
+//! decided round whose region or Boolean does not finish is refused by name
+//! ([`InsertError::KeptEdge`]); it is not rolled past instead (the pin's own choice of rolling
+//! past after a failure lives in the application, which asks again with
+//! [`EdgeOverflow::RollPast`]).
+
+// `!(a <= b)` also passes a NaN, on purpose
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::Cx;
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::{Curve, Line};
+use scx_make::{Span, Turn, extrude, revolve};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::Frame;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+use scx_surface::blend::{Section, Size};
+
+use crate::chain::{decide_sides, read};
+use crate::crease::CreaseError;
+use crate::on_edge::{EndCut, Reach, Sect, Touch, face_edges, faces_of};
+use crate::{
+    Bend, BlendAsk, BlendOptions, EdgeOverflow, EdgeRoll, InsertError, MadeBlend, MadeFace,
+    MadeFill, Overflow, Plan,
+};
+
+/// What [`keep`] answers: the body, its changes, the made faces and fills (none).
+type Kept = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeFill>);
+
+/// The sine of the angle two directions may make and still count as the same direction (the
+/// pin's `fillet_outline::DIR_TOL`, ported as it is).
+const DIR_TOL: f64 = 1.0e-9;
+
+/// The tolerance a NURBS edge's curve is proved straight within (the pin's
+/// `fillet_outline::CURVE_TOL`, its `is_line` tolerance).
+const CURVE_TOL: f64 = 1.0e-8;
+
+/// A leaned wall's radius at or below this reaches the axis (the pin's `EFF_ZERO`).
+const EFF_ZERO: f64 = 1.0e-12;
+
+/// A face's line in the section: the points `p` with `n . p = c` (`n` a unit vector).
+#[derive(Debug, Clone, Copy)]
+struct Line2 {
+    n: Vec2,
+    c: f64,
+}
+
+impl Line2 {
+    fn signed(&self, p: Point2) -> f64 {
+        self.n.dot(p.to_vec()) - self.c
+    }
+
+    fn foot(&self, p: Point2) -> Point2 {
+        p - self.n * self.signed(p)
+    }
+
+    /// Where it meets `o`; `None` where they are parallel (the sine of their angle at most
+    /// [`DIR_TOL`]).
+    fn meet(&self, o: &Self) -> Option<Point2> {
+        let det = self.n.cross(o.n);
+        if det.is_nan() || det.abs() <= DIR_TOL {
+            return None;
+        }
+        Some(Point2::new(
+            (self.c * o.n.y - self.n.y * o.c) / det,
+            (self.n.x * o.c - self.c * o.n.x) / det,
+        ))
+    }
+}
+
+/// A face of the round in the section: its line, the unit direction along it away from the
+/// edge (toward the round's rail), and the nearest rim past the edge on it, with its distance
+/// from the edge.
+#[derive(Debug, Clone, Copy)]
+struct SideAt {
+    line: Line2,
+    along: Vec2,
+    rim: Option<(Point2, f64)>,
+}
+
+/// Whether the ball of `radius` about `centre` meets side `side`'s line inside the face,
+/// between the edge `e` and the rim, other than at `touch` (the pin's `cuts_face`).
+fn cuts_face(
+    side: &SideAt,
+    e: Point2,
+    centre: Point2,
+    radius: f64,
+    touch: Point2,
+    tol: f64,
+) -> bool {
+    let h = side.line.signed(centre);
+    let w2 = radius * radius - h * h;
+    if w2.is_nan() || w2 <= 0.0 {
+        return false;
+    }
+    let w = w2.sqrt();
+    let foot = side.line.foot(centre);
+    let t = side.line.n.perp();
+    let limit = side.rim.map_or(f64::INFINITY, |(_, s)| s);
+    [foot + t * w, foot - t * w].into_iter().any(|p| {
+        let s = (p - e).dot(side.along);
+        p.distance(touch) > tol && s > tol && s < limit - tol
+    })
+}
+
+/// The centre of the ball of `radius` tangent to `keep`'s line (on the side of `toward`) and
+/// passing through `rim`, whose foot on `keep`'s line lies on the face (past the edge `e`, not
+/// past its own rim) and which cuts neither face: of two, the one nearer `toward` (the pin's
+/// `tangent_through_rim`).
+fn tangent_through_rim(
+    keep: &SideAt,
+    leave: &SideAt,
+    rim: Point2,
+    e: Point2,
+    toward: Point2,
+    radius: f64,
+    tol: f64,
+) -> Option<Point2> {
+    let side = if keep.line.signed(toward) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let offset = Line2 {
+        n: keep.line.n,
+        c: keep.line.c + side * radius,
+    };
+    let foot = offset.foot(rim);
+    let h = foot.distance(rim);
+    let w2 = radius * radius - h * h;
+    if w2.is_nan() || w2 < 0.0 {
+        return None;
+    }
+    let w = w2.sqrt();
+    let t = offset.n.perp();
+    let mut best: Option<Point2> = None;
+    for centre in [foot + t * w, foot - t * w] {
+        let touch = keep.line.foot(centre);
+        let s = (touch - e).dot(keep.along);
+        let on_face = s > tol && keep.rim.is_none_or(|(_, limit)| s <= limit + tol);
+        // (tangent to the kept face's line, it meets that line only at its foot)
+        if !on_face || cuts_face(leave, e, centre, radius, rim, tol) {
+            continue;
+        }
+        if best.is_none_or(|b| centre.distance(toward) < b.distance(toward)) {
+            best = Some(centre);
+        }
+    }
+    best
+}
+
+/// The ball the round ends on the outline with ([`decide`]): its centre in the section, and
+/// for each side the rim it touches there (`None`: it stays tangent to that face).
+#[derive(Debug, Clone, Copy)]
+struct Outline {
+    centre: Point2,
+    touches: [Option<Point2>; 2],
+}
+
+/// The ball of `radius` the round ends on the outline with, if it does (the pin's `decide`):
+/// `lines` the faces' lines in the section, `c2` the centre of the ball on the faces'
+/// continuations, `rims[i]` the rims of face `i` in the section.
+///
+/// A rim counts when the ball's rail on that face runs past it and the ball on the face's
+/// continuation passes inside it by more than `tol`. The ball then touches that rim and stays
+/// tangent to the other face, if its foot there lies on that face (up to that face's own
+/// nearest rim) and it cuts neither face. Otherwise (no rim passed, or no such ball, or two)
+/// `None`.
+fn decide(
+    lines: [Line2; 2],
+    c2: Point2,
+    radius: f64,
+    rims: [&[Point2]; 2],
+    tol: f64,
+) -> Option<Outline> {
+    let [l0, l1] = lines;
+    // the filleted edge: where the faces' lines meet
+    let e = l0.meet(&l1)?;
+    let mut sides = [None, None];
+    let mut passed = [false, false];
+    for (k, (line, face_rims)) in lines.into_iter().zip(rims).enumerate() {
+        let rail = line.foot(c2);
+        let reach = rail.distance(e);
+        if reach.is_nan() || reach <= tol {
+            return None;
+        }
+        let along = (rail - e) * (1.0 / reach);
+        let mut rim: Option<(Point2, f64)> = None;
+        for &p in face_rims {
+            let s = (p - e).dot(along);
+            if !(line.signed(p).abs() <= tol) || s.is_nan() || s <= tol {
+                continue;
+            }
+            if rim.is_none_or(|(_, best)| s < best) {
+                rim = Some((p, s));
+            }
+        }
+        // the rail runs past the rim, and the ball on the continued face passes inside it
+        if let Some(x) = passed.get_mut(k) {
+            *x = rim.is_some_and(|(p, s)| s < reach - tol && p.distance(c2) - radius > tol);
+        }
+        if let Some(x) = sides.get_mut(k) {
+            *x = Some(SideAt { line, along, rim });
+        }
+    }
+    let [Some(s0), Some(s1)] = sides else {
+        return None;
+    };
+    let [p0, p1] = passed;
+    if !p0 && !p1 {
+        return None;
+    }
+    let mut found = Vec::with_capacity(2);
+    for (keep, leave, leaving, first) in [(&s1, &s0, p0, true), (&s0, &s1, p1, false)] {
+        let Some((rim, _)) = leave.rim.filter(|_| leaving) else {
+            continue;
+        };
+        if let Some(centre) = tangent_through_rim(keep, leave, rim, e, c2, radius, tol) {
+            found.push(Outline {
+                centre,
+                touches: if first {
+                    [Some(rim), None]
+                } else {
+                    [None, Some(rim)]
+                },
+            });
+        }
+    }
+    // (no such ball, where the kept face is too narrow as well, or two: the round rolls past)
+    match found.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    }
+}
+
+/// The faces at vertex `v`, each once.
+fn faces_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
+    let mut out: Vec<FaceId> = body.vertex(v).map_or_else(Vec::new, |x| {
+        x.edges().flat_map(|e| e.fins().map(|f| f.face)).collect()
+    });
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Edge `e`'s line and the span of its ends along it: an exact line, or a curve proved one
+/// within [`CURVE_TOL`] ([`crate::flat::line_of`]).
+fn line_edge(body: &Brep, e: EdgeId) -> Option<(Line, [Point3; 2])> {
+    let ed = body.edge(e)?;
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return None;
+    };
+    let ends = [ed.start().point(), ed.end().point()];
+    if let Curve::Line(l) = curve {
+        return Some((*l, ends));
+    }
+    let (o, du) = crate::flat::line_of(curve, *interval, CURVE_TOL)?;
+    Some((Line::new(o, du).ok()?, ends))
+}
+
+/// The unit direction of `l`.
+fn unit(l: &Line) -> Option<Vec3> {
+    l.direction().normalized().map(|d| *d)
+}
+
+/// The round's section: straight (every plane square to the edge) or turned about the circle
+/// edge's axis `(o, a)`.
+#[derive(Debug, Clone, Copy)]
+enum Spine {
+    Straight { du: Vec3 },
+    Turned { o: Point3, a: Vec3 },
+}
+
+/// The rims of `face` for a round of `e` read in the section `sect` (the pin's
+/// `rims_of_face`): each other edge of the face where the body's outline turns away from the
+/// material at an angle (a convex sharp edge, [`crate::plan::convex`]) and that runs the edge's
+/// whole length: along a straight edge, a straight edge parallel to it whose span along it
+/// covers the edge's; about a circle, a whole circle about the same axis. Each is its point in
+/// the section.
+///
+/// # Errors
+///
+/// A spent budget or a stop of the convexity reading.
+#[allow(clippy::too_many_arguments)]
+fn rims_of_face(
+    body: &Brep,
+    e: EdgeId,
+    ends: [Point3; 2],
+    face: FaceId,
+    spine: Spine,
+    sect: &Sect,
+    r: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point2>, InsertError> {
+    let mut rims = Vec::new();
+    for x in face_edges(body, face) {
+        if x == e {
+            continue;
+        }
+        let point = match spine {
+            Spine::Straight { du } => {
+                let Some((l, rim_ends)) = line_edge(body, x) else {
+                    continue;
+                };
+                let Some(rd) = unit(&l) else {
+                    continue;
+                };
+                if !(du.cross(rd).length() <= DIR_TOL) {
+                    continue;
+                }
+                // its span along the edge covers the edge's
+                let along = |p: Point3| (p - l.origin()).dot(du);
+                let [a0, a1] = ends.map(along);
+                let [r0, r1] = rim_ends.map(along);
+                let covers = r0.min(r1) <= a0.min(a1) + tol && r0.max(r1) >= a0.max(a1) - tol;
+                if !covers {
+                    continue;
+                }
+                sect.flat(l.origin())
+            }
+            Spine::Turned { o, a } => {
+                let Some(xe) = body.edge(x) else {
+                    continue;
+                };
+                let EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } = xe.shape()
+                else {
+                    continue;
+                };
+                // a whole circle about the same axis
+                let za: Vec3 = c.frame().z().into();
+                let d = c.frame().origin() - o;
+                let coaxial = za.cross(a).length() <= DIR_TOL && (d - a * d.dot(a)).length() <= tol;
+                if !coaxial || xe.start().id() != xe.end().id() {
+                    continue;
+                }
+                Point2::new(c.radius().mm(), d.dot(a))
+            }
+        };
+        // where the outline turns away at an angle: convex and not smooth
+        let convex = crate::plan::convex(body, x, r, budget, stop).map_err(InsertError::Plan)?;
+        if convex {
+            rims.push(point);
+        }
+    }
+    Ok(rims)
+}
+
+/// Whether the line through `contact` along the unit `dir` stays on the planar `face` over the
+/// span `[lo, hi]` of the straight edge along it (the pin's `contact_on_face`): no other edge of
+/// the face crosses that stretch at a slant inside its ends (an edge that meets it only at an
+/// end, or that crosses it square, a notch's or an opening's side, does not count). Every
+/// other edge of the face must be a line; any other edge, or a slanted edge crossing the
+/// stretch (the face narrowing across the round, as a wedge's top does), gives `false`.
+fn contact_on_face(
+    body: &Brep,
+    face: FaceId,
+    e: EdgeId,
+    contact: Point3,
+    dir: Vec3,
+    [lo, hi]: [f64; 2],
+    tol: f64,
+) -> bool {
+    let along = |p: Point3| (p - contact).dot(dir);
+    let across = |v: Vec3| v - dir * v.dot(dir);
+    for x in face_edges(body, face) {
+        if x == e {
+            continue;
+        }
+        let Some((l, [p, q])) = line_edge(body, x) else {
+            return false;
+        };
+        // an edge square to the line only cuts the round where the face does: the round is
+        // trimmed there by the faces beyond it, as at its ends
+        if unit(&l).is_some_and(|u| u.dot(dir).abs() <= DIR_TOL) {
+            continue;
+        }
+        let (wp, wq) = (across(p - contact), across(q - contact));
+        let (sp, sq) = (wp.length(), wq.length());
+        let meets = if sp <= tol && sq <= tol {
+            // along the line: it overlaps the stretch where its span does
+            let (u, v) = (along(p), along(q));
+            u.max(v) > lo + tol && u.min(v) < hi - tol
+        } else if wp.dot(wq) <= 0.0 || sp <= tol || sq <= tol {
+            // the crossing's parameter along the edge, then along the line
+            let denom = sp + sq;
+            let f = if denom > 0.0 { sp / denom } else { 0.0 };
+            let t = along(p) + (along(q) - along(p)) * f;
+            t > lo + tol && t < hi - tol
+        } else {
+            false
+        };
+        if meets {
+            return false;
+        }
+    }
+    true
+}
+
+/// The ball of `plan`'s lone round touching a face's far edge, where the round keeps it
+/// (module docs: **Decided**); `None` where it rolls past. The band check
+/// ([`crate::band_cut`]) is not read for such a round: as the pin's, it reads the kept
+/// round's rails, which do not run past the face.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn decided(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Touch>, InsertError> {
+    if opts.edge_overflow != EdgeOverflow::KeepEdges {
+        return Ok(None);
+    }
+    // a round asked alone (the pin's `edges.len() == 1`, its session's one solver), off a face
+    let ([ask], [planned], [Overflow::Off { chain: 0, edge, .. }]) =
+        (asks, plan.chains(), plan.overflows())
+    else {
+        return Ok(None);
+    };
+    if ask.edges.len() != 1
+        || planned.bend() != Bend::Convex
+        || planned.chain().links().len() != 1
+        || planned.ask() != 0
+    {
+        return Ok(None);
+    }
+    // a constant circular round (the pin's `ConstantRadius` solver of a `Circular` section)
+    let (crate::Size::Radius(r), Section::Circle) = (&ask.size, ask.section) else {
+        return Ok(None);
+    };
+    budget.charge(1)?;
+    touch(body, *edge, r.mm(), budget, stop)
+}
+
+/// The keep-edge round of `plan`, where it is one (module docs); `None` leaves the plan to the
+/// routed path (rolled past).
+///
+/// # Errors
+///
+/// [`InsertError::KeptEdge`] where the decided round's region or its Boolean does not finish;
+/// a spent budget or a stop.
+pub(crate) fn keep(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Kept>, InsertError> {
+    let Some(t) = decided(body, plan, asks, opts, budget, cx.stop)? else {
+        cx.stop.check()?;
+        return Ok(None);
+    };
+    let (e, r) = (t.edge, t.r);
+    let res = cx.doc.resolution();
+    let built = region(body, &t, res, budget, cx)?;
+    let Some(def_res) = Resolution::new(res.approx() * 2.0) else {
+        return Ok(None);
+    };
+    let (done, changes, rounds, round) = built;
+    let (support, _) =
+        crate::on_edge::kept_support(body, &t, def_res).ok_or(InsertError::KeptEdge {
+            chain: 0,
+            cause: CreaseError::NoRound,
+        })?;
+    let rim_curve = match body.edge(t.far).map(scx_brep::Edge::shape) {
+        Some(EdgeShape::Curve { curve, .. }) => curve.clone(),
+        _ => {
+            return Err(InsertError::KeptEdge {
+                chain: 0,
+                cause: CreaseError::NoRound,
+            });
+        }
+    };
+    let blend = MadeBlend::OnEdge(EdgeRoll {
+        support,
+        rim: t.far,
+        rim_curve,
+        spine: t.spine.clone(),
+        size: Size::Constant(Length::from_mm(r)),
+        section: Section::Circle,
+        round,
+    });
+    let made: Vec<MadeFace> = changes
+        .faces
+        .created
+        .iter()
+        .filter(|(face, _)| rounds.contains(face))
+        .map(|(face, _)| MadeFace {
+            face: *face,
+            edge: e,
+            chain: 0,
+            ask: 0,
+            blend: blend.clone(),
+        })
+        .collect();
+    if made.is_empty() {
+        return Err(InsertError::KeptEdge {
+            chain: 0,
+            cause: CreaseError::NoRound,
+        });
+    }
+    Ok(Some((done, changes, made, Vec::new())))
+}
+
+/// The ball of the round of radius `r` on convex edge `e` touching a rim, where the pin's
+/// outline takes it (module docs: **Decided**), as the edge roll's touch; `None` where it does
+/// not.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+#[allow(clippy::too_many_lines)]
+fn touch(
+    body: &Brep,
+    e: EdgeId,
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Touch>, InsertError> {
+    // the body's tolerance, as the pin's `target.tolerance()`
+    let tol = body.resolution().zone().mm();
+    let Some(ed) = body.edge(e) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return Ok(None);
+    };
+    let (vs, ve) = (ed.start().id(), ed.end().id());
+    let closed = vs == ve;
+    let faces = faces_of(body, e);
+    let [fa, fb] = faces.as_slice() else {
+        return Ok(None);
+    };
+    // the round's ends are cut by planes, as the cliff overflow's are: every other face at the
+    // edge's ends is planar; here one such face at each end of an open edge (a vertex of
+    // three edges), the end the region is cut by
+    let mut ends: Vec<FaceId> = Vec::new();
+    if !closed {
+        for v in [vs, ve] {
+            let others: Vec<FaceId> = faces_at(body, v)
+                .into_iter()
+                .filter(|f| f != fa && f != fb)
+                .collect();
+            let [g] = others.as_slice() else {
+                return Ok(None);
+            };
+            if !matches!(
+                body.face(*g).map(scx_brep::Face::surface),
+                Some(Surface::Plane(_))
+            ) {
+                return Ok(None);
+            }
+            ends.push(*g);
+        }
+    }
+    // the section at the edge's start: straight (a line edge) or turned (a closed circle)
+    let p3 = ed.start().point();
+    let (spine, spine_curve, over) = match curve {
+        Curve::Circle(c) if closed => {
+            let (o, a): (Point3, Vec3) = (c.frame().origin(), c.frame().z().into());
+            (Spine::Turned { o, a }, curve.clone(), *interval)
+        }
+        Curve::Circle(_) => return Ok(None),
+        _ => {
+            let Some((l, [_, p_end])) = line_edge(body, e) else {
+                return Ok(None);
+            };
+            let Some(du) = unit(&l) else {
+                return Ok(None);
+            };
+            let length = (p_end - p3).dot(du);
+            let over = match curve {
+                Curve::Line(_) => Some(*interval),
+                _ => Extent1d::new(0.0, length).filter(|x| x.length() > 0.0),
+            };
+            let (Some(over), Ok(line)) = (over, Line::new(p3, du)) else {
+                return Ok(None);
+            };
+            let spine_curve = match curve {
+                Curve::Line(_) => curve.clone(),
+                _ => Curve::Line(line),
+            };
+            (Spine::Straight { du }, spine_curve, over)
+        }
+    };
+    let Ok(rd) = read(body, e, interval.min(), budget, stop) else {
+        return Ok(None);
+    };
+    let Ok((sides, _)) = decide_sides(body, e, &rd, r) else {
+        return Ok(None);
+    };
+    let sect = match spine {
+        Spine::Straight { du } => {
+            let x = rd.n[0] - du * rd.n[0].dot(du);
+            let Some(frame) = Frame::new(p3, du, x) else {
+                return Ok(None);
+            };
+            Sect {
+                frame,
+                circle: false,
+            }
+        }
+        Spine::Turned { o, a } => {
+            let d = p3 - o;
+            let Some(radial) = (d - a * d.dot(a)).normalized() else {
+                return Ok(None);
+            };
+            let Some(frame) = Frame::new(o, radial.cross(a), *radial) else {
+                return Ok(None);
+            };
+            Sect {
+                frame,
+                circle: true,
+            }
+        }
+    };
+    // each face's line in the section: a plane along the edge (straight), a plane square to
+    // the axis or a coaxial cylinder (turned)
+    let p = sect.flat(rd.p);
+    let mut lines = [Line2 {
+        n: Vec2::new(0.0, 0.0),
+        c: 0.0,
+    }; 2];
+    let mut offsets = [0.0; 2];
+    let mut cylinder = [None, None];
+    for (k, ((face, n), side)) in rd.faces.iter().zip(rd.n).zip(sides).enumerate() {
+        let Some(s) = body.face(*face).map(scx_brep::Face::surface) else {
+            return Ok(None);
+        };
+        let Some(n) = n.normalized().map(|x| *x) else {
+            return Ok(None);
+        };
+        let takes = match (spine, s) {
+            (Spine::Straight { du }, Surface::Plane(_)) => n.dot(du).abs() <= DIR_TOL,
+            (Spine::Turned { a, .. }, Surface::Plane(_)) => n.cross(a).length() <= DIR_TOL,
+            (Spine::Turned { o, a }, Surface::Cylinder(cy)) => {
+                let za: Vec3 = cy.frame().z().into();
+                let d = cy.frame().origin() - o;
+                let coaxial = za.cross(a).length() <= DIR_TOL && (d - a * d.dot(a)).length() <= tol;
+                if coaxial && let Some(c) = cylinder.get_mut(k) {
+                    *c = Some(cy.radius().mm());
+                }
+                coaxial
+            }
+            _ => false,
+        };
+        if !takes {
+            return Ok(None);
+        }
+        let n2 = sect.vec(n);
+        let Some(n2) = Vec2::new(n2.x, n2.y).normalized().map(|x| *x) else {
+            return Ok(None);
+        };
+        let d = side.sign() * r;
+        if let (Some(l), Some(o)) = (lines.get_mut(k), offsets.get_mut(k)) {
+            *l = Line2 {
+                n: n2,
+                c: n2.dot(p.to_vec()),
+            };
+            *o = d;
+        }
+    }
+    // the ball's centre on the faces' continuations: where their offsets' lines meet
+    let shifted = |l: Line2, n: Vec3, d: f64| Line2 {
+        n: l.n,
+        c: l.n.dot(sect.flat(rd.p + n * d).to_vec()),
+    };
+    let [l0, l1] = lines;
+    let [d0, d1] = offsets;
+    let Some(c2) = shifted(l0, rd.n[0], d0).meet(&shifted(l1, rd.n[1], d1)) else {
+        return Ok(None);
+    };
+    let ends3 = [ed.start().point(), ed.end().point()];
+    let mut rims = [Vec::new(), Vec::new()];
+    for (slot, face) in rims.iter_mut().zip(rd.faces) {
+        *slot = rims_of_face(body, e, ends3, face, spine, &sect, r, tol, budget, stop)?;
+    }
+    let [r0, r1] = &rims;
+    let Some(outline) = decide([l0, l1], c2, r, [r0, r1], tol) else {
+        return Ok(None);
+    };
+    let (kk, q) = match outline.touches {
+        [Some(q), None] => (1, q),
+        [None, Some(q)] => (0, q),
+        _ => return Ok(None),
+    };
+    let ko = 1 - kk;
+    let (Some(&kept), Some(&off), Some(&kept_line), Some(&side_k), Some(&d_off), Some(&n_off)) = (
+        rd.faces.get(kk),
+        rd.faces.get(ko),
+        lines.get(kk),
+        sides.get(kk),
+        offsets.get(ko),
+        rd.n.get(ko),
+    ) else {
+        return Ok(None);
+    };
+    let c = outline.centre;
+    let f = kept_line.foot(c);
+    match spine {
+        // along a straight edge, the ball's contact line on the kept face stays on that face
+        // over the whole edge
+        Spine::Straight { du } => {
+            let along = |x: Point3| x.to_vec().dot(du);
+            let [a0, a1] = ends3.map(along);
+            let contact = sect.lift(f);
+            let c0 = along(contact);
+            let span = [a0.min(a1) - c0, a0.max(a1) - c0];
+            if !contact_on_face(body, kept, e, contact, du, span, tol) {
+                return Ok(None);
+            }
+        }
+        // a turned ball clear of the axis (its round a ring torus)
+        Spine::Turned { .. } => {
+            let clear = c.x - r;
+            if clear.is_nan() || clear <= tol {
+                return Ok(None);
+            }
+        }
+    }
+    // the surface tangent to the ball along the rim turns the face's normal by less than a
+    // right angle (the support's normal at the rim takes the same offset to the centre)
+    let to = (c - q) * (1.0 / d_off);
+    let want = {
+        let (x, y): (Vec3, Vec3) = (sect.frame.x().into(), sect.frame.y().into());
+        x * to.x + y * to.y
+    };
+    let turn = n_off.dot(want);
+    if turn.is_nan() || turn <= 0.0 {
+        return Ok(None);
+    }
+    if let Spine::Turned { .. } = spine {
+        // the wall's cylinder leaned into the cone through the rim along the line square to
+        // `to` (the pin's `tangent_along_rim`): only a cylinder wall, the line not square to
+        // the axis, and the cone's radius kept over the wall's height
+        let Some(Some(big)) = cylinder.get(ko) else {
+            return Ok(None);
+        };
+        let along = to.perp();
+        if along.y.is_nan() || along.y.abs() <= EFF_ZERO {
+            return Ok(None);
+        }
+        let slope = along.x / along.y;
+        for h in [p.y, q.y] {
+            let leaned = big + slope * (h - q.y);
+            if leaned.is_nan() || leaned <= EFF_ZERO {
+                return Ok(None);
+            }
+        }
+    }
+    let Some(far) = far_of(body, off, q, &sect, spine, tol) else {
+        return Ok(None);
+    };
+    let Some(onto) = faces_of(body, far).into_iter().find(|g| *g != off) else {
+        return Ok(None);
+    };
+    let (length, cuts, past) = match spine {
+        Spine::Straight { du } => {
+            let length = (ed.end().point() - p3).dot(du);
+            if length.is_nan() || length <= tol {
+                return Ok(None);
+            }
+            let Ok(line) = Line::new(p3, du) else {
+                return Ok(None);
+            };
+            let mut cuts: Vec<(EndCut, f64)> = Vec::new();
+            for (g, at) in ends.iter().zip(ends3) {
+                let Some(cut) = crate::on_edge::end_cut(body, *g, at, &line, tol) else {
+                    return Ok(None);
+                };
+                cuts.push((cut, (at - p3).dot(du)));
+            }
+            // both ends planes square to the edge: the region ends on them as swept
+            if cuts
+                .iter()
+                .all(|(c, _)| matches!(c.reach, Reach::Plane(n) if n.cross(du).length() <= 1e-9))
+            {
+                cuts.clear();
+            }
+            let v = [sect.lift(f), sect.lift(q)].map(|x| x - sect.frame.origin());
+            let mut past = 0.0_f64;
+            for (cut, _) in &cuts {
+                let Some(x) = cut.reach(du, v) else {
+                    return Ok(None);
+                };
+                past = past.max(x);
+            }
+            (length, cuts, past)
+        }
+        Spine::Turned { .. } => (0.0, Vec::new(), 0.0),
+    };
+    Ok(Some(Touch {
+        edge: e,
+        kept,
+        off,
+        onto,
+        far,
+        turn: Turn::Full,
+        sect,
+        spine: spine_curve,
+        over,
+        ends,
+        length,
+        cuts,
+        past,
+        arc_cuts: [None, None],
+        arc_foot: Some(over),
+        p,
+        f,
+        c,
+        q,
+        r,
+        kept_centre: None,
+        kept_side: side_k,
+    }))
+}
+
+/// The rim edge of face `off` whose point in the section is `q` (the first such edge).
+fn far_of(
+    body: &Brep,
+    off: FaceId,
+    q: Point2,
+    sect: &Sect,
+    spine: Spine,
+    tol: f64,
+) -> Option<EdgeId> {
+    face_edges(body, off).into_iter().find(|x| {
+        match (spine, body.edge(*x).map(scx_brep::Edge::shape)) {
+            (Spine::Straight { .. }, _) => {
+                line_edge(body, *x).is_some_and(|(l, _)| sect.flat(l.origin()).distance(q) <= tol)
+            }
+            (
+                Spine::Turned { o, a },
+                Some(EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                }),
+            ) => {
+                let d = c.frame().origin() - o;
+                Point2::new(c.radius().mm(), d.dot(a)).distance(q) <= tol
+            }
+            _ => false,
+        }
+    })
+}
+
+/// The round's region taken from the body (module docs: **Built**): the body, its changes (the
+/// round's faces owned by the edge), the round's faces and the round.
+///
+/// # Errors
+///
+/// [`InsertError::KeptEdge`] where the region is not made, the Boolean does not finish or the
+/// region has no face on the round; a spent budget or a stop.
+fn region(
+    body: &Brep,
+    t: &Touch,
+    res: Resolution,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<
+    (
+        Brep,
+        scx_brep::Changes,
+        std::collections::BTreeSet<FaceId>,
+        scx_surface::blend::ExactRound,
+    ),
+    InsertError,
+> {
+    let refused = |cause: CreaseError| InsertError::KeptEdge { chain: 0, cause };
+    let section =
+        crate::on_edge::section_of(t, res).ok_or_else(|| refused(CreaseError::NoRound))?;
+    budget.charge(1)?;
+    let w = if t.sect.circle {
+        revolve(&section, &t.sect.frame, t.turn, cx)
+            .map(|m| m.body)
+            .map_err(|e| refused(CreaseError::Make(e)))?
+    } else if t.cuts.is_empty() {
+        let span = Span {
+            start: Length::from_mm(0.0),
+            end: Length::from_mm(t.length),
+        };
+        extrude(&section, &t.sect.frame, span, cx)
+            .map(|m| m.body)
+            .map_err(|e| refused(CreaseError::Make(e)))?
+    } else {
+        crate::on_edge::cut_strip(&section, t, budget, cx)?
+            .ok_or_else(|| refused(CreaseError::NoRound))?
+    };
+    let tol = res.approx().mm();
+    let (round, exact) = w
+        .faces()
+        .find_map(|f| crate::on_edge::is_round(t, f.surface(), tol).map(|x| (f.id(), x)))
+        .ok_or_else(|| refused(CreaseError::NoRound))?;
+    budget.charge(1)?;
+    cx.stop.check()?;
+    let done = match boolean(body, &w, BooleanOp::Subtract, cx) {
+        Ok(done) => done,
+        Err(e) => {
+            cx.stop.check()?;
+            return Err(refused(CreaseError::Boolean(e)));
+        }
+    };
+    let (changes, rounds) = crate::crease::own(done.changes, &[(round, t.edge)]);
+    Ok((done.body, changes, rounds, exact))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(n: [f64; 2], c: f64) -> Line2 {
+        Line2 {
+            n: Vec2::new(n[0], n[1]),
+            c,
+        }
+    }
+
+    /// The plate's section (#30466): the top `y = t` kept, the wall `x = 0` left, its rim the
+    /// bottom edge `(0, 0)`. A round of `r` past `t` touches the top at `xc = sqrt(r² - (r -
+    /// t)²)`, its centre `(xc, t - r)`, and passes through the rim.
+    #[test]
+    fn the_plate_s_ball_is_tangent_to_the_top_and_through_the_bottom_edge() {
+        let t = 10.0;
+        for r in [20.0, 50.0, 90.0, 500.0] {
+            // the wall x = 0 (normal -x), the top y = t (normal +y)
+            let lines = [line([-1.0, 0.0], 0.0), line([0.0, 1.0], t)];
+            let c2 = Point2::new(r, t - r);
+            let rims: [&[Point2]; 2] = [&[Point2::new(0.0, 0.0)], &[Point2::new(100.0, t)]];
+            let o = decide(lines, c2, r, rims, 1e-5).expect("kept");
+            let xc = (r * r - (r - t) * (r - t)).sqrt();
+            assert!((o.centre.x - xc).abs() <= 1e-9 * r, "{r}: {:?}", o.centre);
+            assert!(
+                (o.centre.y - (t - r)).abs() <= 1e-9 * r,
+                "{r}: {:?}",
+                o.centre
+            );
+            assert!(o.touches[1].is_none() && o.touches[0].is_some());
+        }
+    }
+
+    /// Past the bound `(L² + t²) / 2t` the ball touching the bottom edge would land on the top
+    /// past its own far edge: not kept.
+    #[test]
+    fn past_the_bound_the_ball_is_not_kept() {
+        let (t, l) = (10.0, 100.0);
+        let bound = (l * l + t * t) / (2.0 * t);
+        let lines = [line([-1.0, 0.0], 0.0), line([0.0, 1.0], t)];
+        let rims: [&[Point2]; 2] = [&[Point2::new(0.0, 0.0)], &[Point2::new(l, t)]];
+        let r = bound + 10.0;
+        assert!(decide(lines, Point2::new(r, t - r), r, rims, 1e-5).is_none());
+        let r = bound - 10.0;
+        assert!(decide(lines, Point2::new(r, t - r), r, rims, 1e-5).is_some());
+    }
+
+    /// A round passing the rim within the tolerance (rig `fillets/5158`'s r 10.01 on a 10 wall,
+    /// 5e-6 inside) is not kept: it rolls past.
+    #[test]
+    fn a_round_a_hair_past_its_wall_is_not_kept() {
+        let (t, r) = (10.0, 10.01);
+        let lines = [line([-1.0, 0.0], 0.0), line([0.0, 1.0], t)];
+        let rims: [&[Point2]; 2] = [&[Point2::new(0.0, 0.0)], &[Point2::new(20.0, t)]];
+        assert!(decide(lines, Point2::new(r, t - r), r, rims, 1e-5).is_none());
+    }
+
+    /// A round whose rail stays on the wall passes no rim.
+    #[test]
+    fn a_round_that_fits_passes_no_rim() {
+        let (t, r) = (10.0, 6.0);
+        let lines = [line([-1.0, 0.0], 0.0), line([0.0, 1.0], t)];
+        let rims: [&[Point2]; 2] = [&[Point2::new(0.0, 0.0)], &[Point2::new(20.0, t)]];
+        assert!(decide(lines, Point2::new(r, t - r), r, rims, 1e-5).is_none());
+    }
+}
