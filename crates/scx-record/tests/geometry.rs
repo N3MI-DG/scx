@@ -1301,21 +1301,17 @@ fn a_nets_canal_survives_its_record_proved_again_on_read() {
 fn a_canal_the_net_is_off_is_not_taken_on_the_records_word() {
     let net = canal_net();
     let t = txt(&net);
-    // the radius is the last number before the form's head; make it 3.5
+    // the radius is the last word before the form's head: make it 3.5
     let at = t.find("canal").unwrap();
-    let head = t[at..].find('\n').map(|n| at + n).unwrap();
-    let rest = &t[head..];
-    let radius_line = rest
-        .lines()
-        .skip(1)
-        .find(|l| l.trim() == "3")
-        .unwrap()
-        .to_owned();
-    let bad = t.replacen(
-        &format!("\n{radius_line}\n"),
-        &format!("\n{}\n", radius_line.replace('3', "3.5")),
-        1,
-    );
+    let head = at
+        + ["polynomial", "points", "homogeneous"]
+            .iter()
+            .filter_map(|h| t[at..].find(h))
+            .min()
+            .unwrap();
+    let words = t[..head].trim_end();
+    let last = words.rfind(char::is_whitespace).unwrap() + 1;
+    let bad = format!("{}3.5{}", &t[..last], &t[words.len()..]);
     assert_ne!(bad, t);
     assert!(from_txt::<NurbsSurface<3>>(&bad).is_err());
 }

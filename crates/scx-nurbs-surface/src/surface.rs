@@ -281,8 +281,8 @@ impl<const D: usize> NurbsSurface<D> {
     }
 
     /// The proved canal ([`NurbsSurface::canal`]).
-    pub(crate) const fn canal_cell(&self) -> &Option<Arc<crate::canal::Canal>> {
-        &self.canal
+    pub(crate) fn canal_cell(&self) -> Option<&crate::canal::Canal> {
+        self.canal.as_deref()
     }
 
     /// Keeps `canal`, proved on this net ([`NurbsSurface::with_proved_canal`]).

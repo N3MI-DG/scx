@@ -392,12 +392,12 @@ fn lies_on_canal(
         let size = xa * vm + wm * ya + radius * wm * vm;
         let tol = gamma(8 * (p + sd + 1) * (q + sd + 1) + 16) * size * size;
         let worst = f.max_abs();
-        if !(worst <= tol) {
+        if worst.is_nan() || worst > tol {
             return Err(CanalError::Off);
         }
         // W V's least Bernstein coefficient bounds it below (its hull); weights are positive
         let least = wv.c.iter().fold(f64::INFINITY, |m, x| m.min(*x));
-        if !(least > 0.0) {
+        if least.is_nan() || least <= 0.0 {
             return Err(CanalError::Off);
         }
         bound = bound.max(worst / (least * least * radius));
@@ -438,7 +438,7 @@ impl NurbsSurface<3> {
     /// The canal this net was proved on, if any ([`NurbsSurface::with_proved_canal`]).
     #[must_use]
     pub fn canal(&self) -> Option<&Canal> {
-        self.canal_cell().as_deref()
+        self.canal_cell()
     }
 
     /// This net moved to the canal of radius `moved` about its proved canal's spine
@@ -504,15 +504,12 @@ impl NurbsSurface<3> {
         }
         let lambda = moved / radius;
         let homogeneous = |i: usize, j: usize| -> Option<[f64; 4]> {
-            match (self.weighted_points(), self.weights()) {
-                (Some(x), Some(w)) => {
-                    let (p, w) = (x.get(i, j)?, *w.get(i, j)?);
-                    Some([p[0], p[1], p[2], w])
-                }
-                _ => {
-                    let p = self.points().get(i, j)?;
-                    Some([p[0], p[1], p[2], 1.0])
-                }
+            if let (Some(x), Some(w)) = (self.weighted_points(), self.weights()) {
+                let (p, w) = (x.get(i, j)?, *w.get(i, j)?);
+                Some([p[0], p[1], p[2], w])
+            } else {
+                let p = self.points().get(i, j)?;
+                Some([p[0], p[1], p[2], 1.0])
             }
         };
         let (rows, cols) = (self.points().nrows(), self.points().ncols());

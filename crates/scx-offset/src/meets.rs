@@ -397,9 +397,17 @@ pub(crate) fn meet_surface(
     }
     if let Surface::Nurbs(n) = s
         && along.mm() != 0.0
-        && let Some(made) = canal_offset(face, n, along, distances, (zone, ruled, room))
+        && let Some((net, bound)) = canal_offset(face, n, along, distances, (zone, ruled, room))
     {
-        return Ok(Meet::Exact(made));
+        // The moved canal is the exact offset to the net's own distance from its canal: it
+        // stands in for the face's offset as a certified net does, and is its own exact.
+        return Ok(Meet::Net {
+            exact: net.clone(),
+            net,
+            bound,
+            deferred: false,
+            owed: Vec::new(),
+        });
     }
     let (base, over, regular, owed) = match s {
         Surface::Nurbs(_) if along.mm() != 0.0 => {
@@ -530,6 +538,8 @@ pub(crate) fn meet_surface(
 /// the pin's `create_offset_surface` takes a round with a leader (`exact_offset`, then
 /// `canal_of_radius`); continued past the face's sides Natural by the margins the analytic
 /// route takes (a polynomial piece continued is the canal of the continued net and spine).
+/// With it, its distance from the face's exact offset: the net's from its canal (the proof's
+/// bound, [`scx_nurbs_surface::Canal::bound`]) scaled by the radii's ratio where it grows.
 /// `None` without a canal, where the normal is not along the radius at the face's middle,
 /// where the radius collapses, or where the moved net is refused: there the face takes its
 /// offset as any net does.
@@ -539,7 +549,7 @@ fn canal_offset(
     along: Length,
     distances: &BTreeMap<FaceId, f64>,
     (zone, ruled, room): (f64, bool, SideMargins),
-) -> Option<Surface> {
+) -> Option<(Surface, f64)> {
     let canal = n.canal()?;
     let fb = face.uv_box()?;
     let s = face.surface();
@@ -551,11 +561,11 @@ fn canal_offset(
     let out = scx_num::vector3d::Vec3::new(p.x - c[0], p.y - c[1], p.z - c[2]);
     let cos = scx_num::vector3d::Vec3::from(normal).dot(out) / canal.radius();
     // the normal is along the radius on a canal: away from the spine or toward it
-    if !(cos.abs() > 0.5) {
+    if cos.is_nan() || cos.abs() <= 0.5 {
         return None;
     }
     let moved = canal.radius() + cos.signum() * along.mm();
-    if !(moved > 0.0) {
+    if moved.is_nan() || moved <= 0.0 {
         return None;
     }
     let net = n.moved_on_canal(moved)?.ok()?;
@@ -580,7 +590,11 @@ fn canal_offset(
             v_max: own.v_max.max(room.v_max),
         }
     };
-    Some(scx_surface::extend_by_side_margins(&made, fb, margins).0)
+    let bound = canal.bound() * (moved / canal.radius()).max(1.0);
+    Some((
+        scx_surface::extend_by_side_margins(&made, fb, margins).0,
+        bound,
+    ))
 }
 
 /// A face's own part of its surface's parameter box, for the fold check (the pin's

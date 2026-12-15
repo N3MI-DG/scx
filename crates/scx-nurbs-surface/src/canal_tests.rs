@@ -117,7 +117,7 @@ fn a_torus_is_proved_on_its_canal_and_its_offset_is_the_moved_canal() {
     assert!(canal.bound() < 1e-12, "{}", canal.bound());
     assert!((canal.radius() - r).abs() < f64::EPSILON);
     // the tag is a proof about the same net: equal to it untagged
-    assert!(proved == net);
+    assert_eq!(proved, net);
     let out = proved.moved_on_canal(moved).unwrap().unwrap();
     let (want, _) = torus(moved);
     for uv in grid() {
