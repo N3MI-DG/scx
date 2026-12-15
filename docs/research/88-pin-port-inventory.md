@@ -127870,3 +127870,93 @@ pin's is its edge tolerance, 1000 x 1e-6 on the STEP read.
   the roll's build stays (docs/12 `cliff-overflow-round-into-wall-refused` is an scx fix, not
   reverted). That the boss's answer turns on a hole off its axis (the roll's `NotLine`) is row
   PF4541 (tier X: the pin refuses too).
+## PF4519 and PF4514 as built (12-15, wedge-prove-1): a section crossing a crossing stretch at its touch arrives along the touch's null direction
+
+**The case.** PF3594's wedge: the rod moved `3e-6` down along `y` under the thread seamed at
+its start rim's top (`rod_into_thread`, `SEAMS[2]`). There are three operations in each of four
+frames. Under Sample all 12 built, but in plain, far and rotfar the Full check reported
+`TrimShape Sharp` (`2.5e-5`) at the deep branch's start beside the touch, with `CurveShape
+Radius` on edges 14 and 15 (PF4519). Under Prove those 9 were refused `SsiPair Uncertified`
+(PF4514).
+
+**Cause.** Since TR1 (PF3986) the rim stretch is `Crossing`, and the sections are marched by
+`rim_curves::rim_stretch` with the stretch as `Along`. A section that lands on the stretch at
+the point where the surfaces touch ends there with `March::along_end`. PF3008's rule then made
+its tangent the stretch's own, oriented the way the walk arrives, on the reasoning that the
+section arrives along the stretch. On a crossing stretch it does not: the section crosses it.
+In the plain frame the walk arrived along `(0, -0.03, 1.0)` and the stretch's tangent is
+`(0, 1, 0)`. The last Hermite span therefore left the touch along the surfaces' normal: its first
+control leg went `1.7e-5` up in `y` and the curve then came back. That is the `2.5e-5` sharp
+trim, and its pcurve's first leg had zero length. The refit (`refit_keeping`) of the deep
+branch could not solve that end onto the walls. Under Sample, WS1 kept the branch as traced;
+under Prove it was refused.
+
+**Fix.** `AlongNode::along` is now an `Arrival`: `Along(tau)` on a stretch whose walls do not
+cross (PF3008's rule, unchanged), or `Across` on a crossing stretch (`Along::strip` set). There
+the section arrives along the touch's null direction nearest the walk's approach `d`, the same
+reading `touch_vert` makes at a touch end. Where the touch has no null directions it arrives
+along `d`. In the plain frame the null directions are the stretch's `(0, ±1, 0)` and
+`±(0, 0.513, 0.858)`, and the walk takes `(0, 0.513, 0.858)`. With that end, the deep branch
+refits, and its sampled record owes `Owed::TangentContact` (a `pending` class).
+
+**Pin.** The closest pin analogue is `end_on_previous_tangent` (`surface_intersector::p4`): a
+trace that runs onto a singular point ends there on the tangent of its last point before the
+junction. scx takes the touch's null direction instead, which is the branch's own limit
+tangent through the tangency; the approach is only used where the touch has none. The pin's rule
+was tried in its place: arriving along the approach also removes the hook under Sample (all
+12 build, Full clean), but under Prove the 9 cases in plain, far and rotfar are still refused
+`SsiPair { Procedural, Cylinder, Uncertified }` at the touch. The refit cannot solve the deep
+branch's end there, because the approach is about 32 degrees off the branch's limit tangent
+in plain. So the null direction is kept, and it is recorded as pin-shape on the ledger row.
+
+**Results.** All 12 build under Sample and under Prove, at the moved rod's volume and within
+`2e-6` of the pin's. They are Full clean in every frame and mode except the turned frame under
+Prove. Under Prove the records are the pending classes `BoundaryCurve`, `RimStripWidth`,
+`NurbsEdgeFoot`, `TangentContact` and `NetGap`. No decision class is recorded: WS1's kept-as-traced
+arm (`decided`) is not taken. Rod minus thread still has one contract finding (`UvGap`, a
+pcurve joint past `JOINT_UV`) in every frame and mode, as before this change. The tests
+therefore ask the Full check and not the contract.
+
+**Open.** The turned frame under Prove is traced by the general survey (its pair reads no rim
+stretch). Its sections still carry `TrimShape Sharp` (`3.4e-5` / `3.8e-5`) and `CurveShape
+Radius` on edges 14 and 15, with an `Owed::ScxRetry` record from the imprint's late splice. The
+output is the same as at TR1's first parent. PF4543.
+
+**Tests** (`scx-make/tests/rod_into_thread.rs`): all 12 under Prove and under Sample (build,
+volume against the analytic volume and within `2e-6` of the pin's), with a Full-clean check in
+every frame except the turned frame under Prove. `turned_builds_under` takes `Checks`: none,
+Full, or the contract and Full.
+
+**Census** (base `b83205c5a0` against the tip, release builds). The pin's Boolean tests
+(`pin_tests_booleans_progress`, 1327 calls, the count file blessed at each end) are identical
+under `SCX_DIFFTEST_PROOFS=sample` and `=prove`: Sample has 1321 built, 2 input, 1 refused and 3
+unsupported; Prove has 1324 built, 2 input and 1 refused. The sc-calls (`t_sc_calls`, all 16 shards,
+each case at its recorded proofs) pass at both ends. That gives 0 built to not built, and 0
+outcome changes.
+
+**Costs** (instructions:u, best of 3, one pinned core: the operation alone, the operands' build
+subtracted; release; S = Sample, P = Prove). The pin's figures are PF3594's (its operation is
+unchanged):
+
+| frame | op | S | P | pin |
+|---|---|---|---|---|
+| plain | u / rt / tr | 4.25G / 3.21G / 4.25G | 10.13G / 8.94G / 10.14G | 2.33G / 2.32G / 2.36G |
+| rot | u / rt / tr | 3.23G / 2.32G / 3.23G | 7.23G / 6.23G / 6.95G | 2.35G / 2.10G / 1.92G |
+| far | u / rt / tr | 10.09G / 6.94G / 10.10G | 16.21G / 12.85G / 16.22G | 2.20G / 2.22G / 2.61G |
+| rotfar | u / rt / tr | 5.49G / 4.50G / 5.50G | 18.01G / 16.81G / 18.01G | 2.70G / 2.48G / 2.75G |
+
+Before this change, Prove was refused in plain, far and rotfar. The change adds one null-direction
+reading for each section that arrives at a crossing stretch's touch (two per operation here).
+Sample is within 2x of the pin in plain and rot. Far is still SD13's repeated arc proof (PF3594).
+
+- sampled: no new site. The new Prove builds record only pending classes (`BoundaryCurve` 106,
+  `RimStripWidth` 192, `NurbsEdgeFoot` 7, `TangentContact` 45 from the refit's samples, `NetGap`
+  186), which Prove runs softened (ruling 12-12).
+- retries: none. slow-downs: none beyond the reading above.
+- solidcore bugs: none.
+- pin-shape: the arrival tangent at a crossing stretch's touch is the touch's null direction
+  nearest the approach. The pin's `end_on_previous_tangent` keeps the trace's tangent before the
+  junction. With the pin's rule, Sample stays Full clean, but Prove refuses 9 of 12 (plain, far
+  and rotfar, each of u/rt/tr) `Uncertified` at the touch (ledger row).
+- forgone: the turned frame under Prove (general survey, `Sharp` `3.4e-5`; PF4543) and the
+  rod-minus-thread `UvGap` contract finding (every frame and mode, before and after; PF4544).

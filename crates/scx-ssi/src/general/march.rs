@@ -2196,7 +2196,8 @@ impl March<'_, '_> {
     /// own parameters on both surfaces. The node is made if new; the vertex is a node's, whose
     /// distance to the intersection is its distance to the curve, or the coincidence. At the
     /// point where the surfaces touch the vertex's tangent is the curve's, oriented by `d`
-    /// (the section's limit tangent there); elsewhere it is `d`.
+    /// (the section's limit tangent there), or on a crossing stretch the touch's null
+    /// direction nearest `d` (PF4519); elsewhere it is `d`.
     fn along_end(&mut self, e: &State, d: Vec3, h: f64) -> Result<Option<(Vert, usize)>, SsiError> {
         let Some(AlongNode {
             node: n,
@@ -2209,8 +2210,28 @@ impl March<'_, '_> {
         };
         // At the touch the section arrives along the stretch: its limit tangent there is the
         // stretch's, oriented the way the walk arrives (PF3008), not the tangent the last step
-        // started with, which a long last span into the touch leaves far off it.
-        let d = along.map_or(d, |tau| if tau.dot(d) < 0.0 { -tau } else { tau });
+        // started with, which a long last span into the touch leaves far off it. Where the
+        // walls cross along the stretch (a crossing stretch, its touch a point where the
+        // normals agree and then part) the section crosses it there (PF4519): it arrives
+        // along the null direction nearest `d`, as at a touch end ([`Self::touch_vert`]), or
+        // along `d` where the touch has none.
+        let d = match along {
+            Some(Arrival::Along(tau)) => {
+                if tau.dot(d) < 0.0 {
+                    -tau
+                } else {
+                    tau
+                }
+            }
+            Some(Arrival::Across) => null_directions(&at)
+                .and_then(|(dirs, _)| {
+                    dirs.into_iter()
+                        .filter(|w| w.dot(d) > 0.0)
+                        .max_by(|x, y| x.dot(d).total_cmp(&y.dot(d)))
+                })
+                .unwrap_or(d),
+            None => d,
+        };
         let e = &at;
         let [ja, jb] = &e.j;
         let (Some(va), Some(vb)) = (ja.velocity(d), jb.velocity(d)) else {
@@ -2347,9 +2368,14 @@ impl March<'_, '_> {
                 });
             if sheet {
                 let (at, off, along) = match self.stretch_touch(a, f.at, h)? {
+                    Some((t, _)) if a.strip.is_some() => (t, t.gap, Some(Arrival::Across)),
                     Some((t, s)) => {
                         let tau = a.curve.jet::<1>(s, Approach::Above).d[0];
-                        (t, t.gap, tau.normalized().map(Vec3::from))
+                        (
+                            t,
+                            t.gap,
+                            tau.normalized().map(Vec3::from).map(Arrival::Along),
+                        )
                     }
                     None => (*e, f.distance, None),
                 };
@@ -3895,8 +3921,18 @@ struct AlongNode {
     off: f64,
     /// The node's state.
     at: State,
-    /// At the point of the curve where the surfaces touch: the curve's unit tangent there.
-    along: Option<Vec3>,
+    /// At the point of the curve where the surfaces touch: how the section arrives there.
+    along: Option<Arrival>,
+}
+
+/// How a section arrives at the point of a curve of [`March::along`] where the surfaces
+/// touch ([`AlongNode`]).
+#[derive(Clone, Copy)]
+enum Arrival {
+    /// Along the curve: its unit tangent there.
+    Along(Vec3),
+    /// Across the curve, a crossing stretch (PF4519).
+    Across,
 }
 
 /// A vertex of a branch through traced points: the point, its uv on each surface, its unit
