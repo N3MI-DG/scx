@@ -1511,6 +1511,8 @@ struct MitreAsk<'a> {
     walls: &'a [([Point3; 2], f64)],
     over: Extent1d,
     tol: f64,
+    /// The zone tolerance the piece's cut snaps by ([`sampled::mitre_trace`]), in mm.
+    zone: f64,
 }
 
 /// A branch's piece re-traced by the pin's sampled spans ([`sampled::mitre_trace`]): its curve,
@@ -1580,7 +1582,8 @@ fn traced_mitre(
         if !(da <= reach && db <= reach) {
             continue;
         }
-        let Some(over) = Extent1d::new(tc.min(tx), tc.max(tx)).filter(|o| o.length() > 0.0) else {
+        let Some(mut over) = Extent1d::new(tc.min(tx), tc.max(tx)).filter(|o| o.length() > 0.0)
+        else {
             continue;
         };
         let cert = &branch.certificate;
@@ -1605,6 +1608,7 @@ fn traced_mitre(
                 walls: cert.walls.as_deref().unwrap_or(&[]),
                 over,
                 tol: within.mm(),
+                zone: res.zone().mm(),
             };
             let mut decided = None;
             let got = n
@@ -1633,7 +1637,11 @@ fn traced_mitre(
             }));
             // the rails' crossing and the side point on the re-traced rib: its ends are the
             // branch's points there solved onto both nets
+            // (the re-traced rib runs over `over` snapped to the branch's knots, the rib's
+            // interval from here)
+            over = rib.domain();
             let rib = Curve::Nurbs(Arc::new(rib));
+            let (tc, tx) = (over.clamp_value(tc), over.clamp_value(tx));
             ta = rail_foot(n.rails[0][0], rib.point(tc), budget, stop)?.0;
             tb = rail_foot(n.rails[1][0], rib.point(tc), budget, stop)?.0;
             side = rib.point(tx);
@@ -3171,7 +3179,8 @@ fn traced_rounds(
         if !(dx <= reach && dc <= reach) {
             continue;
         }
-        let Some(over) = Extent1d::new(tc.min(tx), tc.max(tx)).filter(|o| o.length() > 0.0) else {
+        let Some(mut over) = Extent1d::new(tc.min(tx), tc.max(tx)).filter(|o| o.length() > 0.0)
+        else {
             continue;
         };
         let mid = curve.point(over.mid());

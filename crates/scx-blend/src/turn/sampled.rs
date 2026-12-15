@@ -40,7 +40,9 @@ use crate::rib_march::Marched;
 /// Hermite cubic spans whose ends are solved onto both nets and each kept where the pin's
 /// span test passes on it, else halved ([`scx_ssi::general::refit_keeping`] with the
 /// certificate's wall spans kept as traced, the Boolean's route for a loose branch). The
-/// re-traced curve and pcurves, with the samples' largest deviation; `None` where the spans
+/// re-traced curve and pcurves (over `over` with its ends snapped to the branch's knots as
+/// the pin trims, so on a range that may differ from `over` by roundings), with the samples'
+/// largest deviation; `None` where the spans
 /// do not pass or the piece cannot be cut out (row PF4442). The refit's owed proof
 /// (`Owed::TracedSpan`, or `Owed::TangentContact`) is not recorded beside the rib's: the rib
 /// is the decision site's (`Decided { MitreTrace }`), which owes the span test's proof.
@@ -65,13 +67,19 @@ pub(super) fn mitre_trace(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Unproved<Result<Option<Retraced>, SsiError>>, Infallible> {
+    // The piece over the rib as the pin cuts an edge's curve (`BSplineCurve::trim`): an end
+    // within `100` scaled zeros of a knot moves to it ([`NurbsCurve::zone_range`]). The exact
+    // cut there left a speck span of one rounding past a knot of the branch, its end
+    // derivative zero, which no end solve can orient (the creased island folded a hundredth,
+    // row PF4442).
     let piece = || -> Option<(NurbsCurve<3>, [Curve2; 2])> {
+        let range = ask.curve.zone_range(ask.over, ask.zone).ok()?;
         let cut = |p: &Curve2| match p {
-            Curve2::Nurbs(c) => c.trimmed(ask.over).ok().map(|c| Curve2::Nurbs(Arc::new(c))),
+            Curve2::Nurbs(c) => c.trimmed(range).ok().map(|c| Curve2::Nurbs(Arc::new(c))),
             _ => None,
         };
         let [a, b] = ask.on;
-        Some((ask.curve.trimmed(ask.over).ok()?, [cut(a)?, cut(b)?]))
+        Some((ask.curve.trimmed(range).ok()?, [cut(a)?, cut(b)?]))
     };
     let Some((curve, on)) = piece() else {
         return Ok(lic.unproved(Ok(None)));
