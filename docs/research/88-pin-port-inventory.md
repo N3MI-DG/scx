@@ -121511,6 +121511,55 @@ main's line for line.
   bound(rerun); `wire::wire_levels_for` (RelaxedAngle): prove+sample, decision. solidcore
   bugs: none. pin-shape: none.
 
+## ph2-tess port slice 5 as built (12-15, PF3497): a free curve's samples, and the tee tip (PF2916)
+
+- Built (PF3497): `scx_tess::sample_curve(curve, interval, spec, proofs, budget, stop)`, the
+  pin's `curve_points` for a curve that is no edge (a wire, a sketch line, a curve being
+  modelled). It is `edge::samples` with no face and no vertex: no face need, no breaks or
+  steps, no size field. A curve whose ends lie within the chord is closed (the pin's rule) and
+  takes the closed floor of three segments; an open one may be one segment (the pin's; an
+  edge keeps its floor of two). The Sample arm starts from four segments on a closed curve,
+  one on an open free curve, two on an open edge. An interval of no width has no samples;
+  `Extent1d` cannot hold the pin's other refused intervals.
+- Errors (ruled 12-15 by the coordinator): `CurveSampleError` in scx-tess-model, with no edge
+  index (`TooFine { needed }`, `NoBound`, `CurveKind { kind }`, `Exhausted`, `Cancelled`,
+  `Sagitta`). The curve sampling below `edge::samples` returns it; the one edge call site maps
+  it with `CurveSampleError::on_edge(edge)` to the same `TessError` as before, so no edge
+  error changes. The `id: EdgeId` parameter that the sampling functions carried only for their
+  errors is gone.
+- Mapping: `solidcore_tess::curve::curve_points -> scx_tess::edge::sample_curve` (ported; it
+  was partial through `sample_edge_curve`).
+- Known difference, kept: under Prove a closed NURBS curve at a chord past its size is three
+  segments, not the pin's four. A NURBS segment's turn is bounded only where an angle is asked
+  (this module's rule, research 72 §14.15). Defer and Sample give the pin's four.
+- Tests (crates/scx-tess/tests/wire.rs), the pin's four `curve.rs` tests stated on scx:
+  `a_free_curves_samples_hold_the_chord_and_end_on_its_ends` (quarter circle, three chords,
+  every mode), `a_free_straight_spline_is_one_chord_and_a_point_interval_has_no_samples`,
+  `a_closed_free_curve_is_four_segments_at_a_coarse_chord` (Prove three, as above), and
+  `a_closed_free_spline_closes_on_itself_and_holds_the_chord_across_its_seam` (unclamped
+  periodic B-splines of degrees 2, 3 and 5, as the pin's `closed_cv_curve` makes them), plus
+  `a_free_curves_errors_name_no_edge`. scx-tess and scx-tess-model: 327 of 327 pass.
+- Cost: no added work on any path that succeeds (one `map_err` on the edge's error path; the
+  Sample arm's start count is a match). Edge sampling is otherwise unchanged.
+- PF2916, the tee tip (`cov-junction-tee-equal-round#3` at chords 1.339 and 0.3347 under
+  `MESH_MIN_ANGLE`; scx sharpest 0.0933 and 0.1111, the pin 0.1169 and 0.1160). Cause:
+  - The sharpest triangle is on face 5 at the tip vertex (0, -8, 0), which is a pole of the
+    blend's surface. It is an ear of the tip edge, `[tip, s1, s2]`, where s1 and s2 are the
+    edge's first two samples.
+  - Shaping does not answer for a triangle on a pole, so `Unshaped::angle` names 0.2076 and
+    0.2274, not this triangle; the pin's `smallest_angle` does the same.
+  - The ear's angle at the tip is about one segment's turn of the tip edge: 0.216 rad over the
+    two segments at chord 1.339.
+  - scx's proved count sizes those segments from the face's tightest curvature, so they are a
+    little shorter than the pin's bisection makes them, and the ear is sharper.
+  - Not a shaping fault, and no mend or crack pass touches the face (checked).
+  - At 0.02 and 0.005 of the diagonal (1.470, 0.3675) scx is 0.1172 and 0.1175, at or above
+    the pin.
+  - Matching it at 1.339 needs the pin's local edge size along the edge (`edge_h`) in place
+    of the face's tightest; that is a design change to the proved count, left to a row.
+- retries: none. slow-downs: none. sampled: no new site (`sample_curve` is the
+  SampledEdgeChord bound site's, as `sample_edge_curve`). solidcore bugs: none. pin-shape:
+  none.
 ## PF3625 as built (12-06, fuselage-check-1): the general intersector keeps each side's window and moved copy
 
 **Case.** SolidCraft's aircraft fuselage before `BayUpper` (#210), checked alone at `Scope::Full`
