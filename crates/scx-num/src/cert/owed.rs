@@ -167,4 +167,5 @@ owed_kinds! {
     LongOverlapSampled = 243, "long_overlap_sampled", "solidcore::curve::curve::p6::Curve::global_coincidence_checker", decision;
     ThickenSweep = 244, "thicken_sweep", "solidcore::offset::offset_executive::p2::refuse_singular_or_folding_offset", bound(in_place);
     PcurveTrimSampled = 245, "pcurve_trim_sampled", "solidcore::topology::edgeuse::p3::sampled_trim_gap", pending;
+    OverlapReadSampled = 248, "overlap_read_sampled", "solidcore::curve::curve::p6::Curve::global_coincidence_checker", decision;
 }
