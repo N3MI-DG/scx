@@ -127053,3 +127053,53 @@ The two edges 57 and 58 in the tip cost 57 M instructions each (pin 22ba5d37ce `
 `check` Full on b817 costs 3.4 T (280 s wall on a loaded host) and reports the same two curve failures at the same parameters, 14.2616493 and 14.2616504. It was not split by edge: Full asks for every failure (`ShapeCheck::failures`), which this slice leaves unchanged (the reads apply only when the first failure is asked: `run`, `run_passing`), and it also runs the surface checks.
 
 **Knee fix (check-time-3).** On CI the first tip failed two `round_end_near_tangent` tests (`a_round_missing_tangency_by_1e_4_rad_passes_its_knee_proved`, `a_sampled_crossing_s_knee_is_passed_over_on_its_recorded_bound`). The reads asked the body check's knee `pass` at the reading's place. On the crossing edge, that place is the start of the run's last span (3.7837345). The knee recorded there read that span's least sampled radius, 5.876e-5, against a true radius of 6.0e-5: 2% off, past the test's 1% check. Main asks at the search's place (3.7837077), where the reading is 7.876e-5 against 7.896e-5. Now a read that `pass` passes over is not recorded and does not end the run's test. The run is searched in order as on main, and a failure the search does not take is read at the reading's place after it (`fail(.., kept)`). `ShapeCheck::run_passing` returns the failures passed over, each at the search's place, and `scx_check::curves` keeps only those failures' knees. The knees now match main exactly, and a unit test (`a_reading_passed_over_is_passed_where_the_search_puts_it`) holds it. A curve that passes never calls `pass` or `fail`, so the clean-body counts above are unchanged. On edges 57 and 58 the fixed tip answers in 2.0 and 1.8 ms (release, Sample, another host), with the same verdicts.
+
+## PF4504 thicken layers as built (12-06, area-shell-calls-2 slice 1): the layers' fits sampled under Defer and Sample
+
+**Cause.** After TK1, SolidCraft's `thicken-3b1f3295fa38` (open box of spline faces, in 0.8,
+Sample) was still 310 G against the pin's 60.6 G (certify off). Most of it was the layers' offset
+fits: `scx_offset::surface::offset_over` passes `Proofs::Prove`, so `thicken::Read::layer` and
+`extended_offset` fitted every layer face certified in every mode, and `spline_rim::net_of`
+(through `net::certified_offset_net`) refits any offset whose proof is not certified. The pin's
+`offset_sheet_surface` takes `sheets::sampled_offset` for a shell or a thicken with certify off.
+
+**scx.** `Read::layer` and `extended_offset` call `offset_with` with the op's proofs
+(`cx.settings.proofs`): under Defer and Sample a `Route::Defined` net is the deferred fit
+(`OffsetProof::Deferred`, the pin's `sampled_offset` rule, row PF2827). New `layer_net` takes a
+deferred offset's own net as it is (never refitted certified) and otherwise `spline_rim::net_of`
+as before; `deferred_fit` names the fit a face taken as made defers. Each such face is kept in
+`Layer.deferred` and, once the solid is built, noted `cx.defer_at(Owed::OffsetFit)` (a revolved
+meridian `Owed::FitWithin`): the kept layer's faces by their own ids, the new layer's through
+`built.faces`, as the shell join notes its deferred fits (PF2852). Prove passes `Proofs::Prove`
+and takes the old path. Defer defers too, as the shell join already does under Defer.
+
+**Costs** (instructions:u, sc_calls `--time-only`, release, one core, best of 3; main is
+25babacf2d; the pin from shell-calls-1's probe on the same pin 22ba5d37ce, `thicken`, op run less
+load run).
+
+| case | Sample: main | Sample: branch | Prove: main | Prove: branch | pin certify off / on |
+|---|---|---|---|---|---|
+| thicken-3b1f3295fa38 (open box, in 0.8) | 309.96 G | 80.54 G | 492.28 G | 472.43 G | 60.60 / 146.60 G |
+| thicken-ee24f10f36a6 | 5.524 G | 5.524 G | | | not run |
+| thicken-968696b4a50d | 2.655 G | 2.748 G (+3.5%) | | | not run |
+| thicken-381e1bd629aa | 5.037 G | 5.037 G | | | not run |
+
+3b1f under Sample is 3.8 times cheaper, 1.33 times the pin. Prove runs no new code (the spread of
+runs is 472-492 G). The shells (a08f, 9503, 5f5f, 17cf) do not reach thicken and are unchanged.
+Census, every sc-calls `offsets/` case (141 offset_faces, 149 shell, 48 thicken) under Prove,
+Sample and Defer: 338 of 338 pass in each mode on main and on the branch, none lost.
+
+**Tests.** `thicken_spline::a_trough_thickens_unswept_under_sample_with_the_sweep_owed` now also
+asserts that Sample owes `OffsetFit` and Prove does not. Its "Sample volume equals Prove's within
+1e-9" no longer holds (Sample's layer nets are now sampled fits, not Prove's nets): the two are
+held within 2 x 1.1e-4, twice the truth bound the other trough tests use (each layer's net within
+the aim, half the zone 5e-7, of its offset over at most 110 of area), and Sample against the
+closed form within 1.1e-4 as before. No test removed.
+
+- retries: none (no fallback added; a deferred search that misses refuses as under Prove, the pin's
+  certified retry in `sampled_offset` is not ported).
+- slow-downs: thicken-968696b4a50d Sample 2.655 -> 2.748 G (+3.5%); none else measured.
+- sampled: no new kind. New `defer_at` sites in `thicken` for `Owed::OffsetFit` and
+  `Owed::FitWithin` (prove+sample: Prove keeps the certified fit), on the 3b1f layers and every
+  spline-sheet thicken under Defer/Sample.
+- solidcore bugs: none. pin-shape: none. forgone: none.
