@@ -31,6 +31,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::cubic::polygon_box;
+use crate::edit::{ParamShift, length_shift, shifted_nurbs};
 use crate::shape_check::box_diagonal;
 use crate::{PropertyError, ShapeCheck, ShapeTest, ShapeVerdict};
 
@@ -194,6 +195,122 @@ pub fn sharp_end_cut(
         return Ok(None);
     };
     Ok(passes_radius(&rest, res, budget, stop)?.then_some(cut))
+}
+
+/// A piece of a curve cut where it bends tightly at an end ([`bend_pieces`]): the part of the
+/// curve's domain it covers, and the change of parameter it is written on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BendPiece {
+    /// The part of the curve's domain the piece covers.
+    pub over: Extent1d,
+    /// Its change of parameter: [`ParamShift::NONE`] for the rest of the curve, which keeps
+    /// the curve's own; the pin's heal parametrisation ([`length_shift`]) for a piece cut off
+    /// at a bend.
+    pub shift: ParamShift,
+}
+
+/// `c` cut short of each end at which it bends tighter than test 14 of the curve check
+/// ([`ShapeTest::Radius`]) allows, the turn kept as a piece of its own (row PF4052, ruled
+/// 12-14): the pieces in order over `c`'s domain, or none where no end is that tight or the
+/// cuts do not make every piece pass.
+///
+/// A faithful curve can turn that tightly: two surfaces crossing nearly tangent beside a
+/// vertex meet in a curve whose radius there is the surfaces' own (a round run on past a wall
+/// kinked by `eps` meets it in a parabola of radius `r |eps|`), and the test reads it against
+/// a ten-thousandth of the whole curve's control box (the pin's `bounded_scale`). Cut off,
+/// the turn is a piece whose tolerance scales with its own box: the end's piece is written on
+/// the pin's heal parametrisation ([`length_shift`], `[0, max(length, 1)]`), so its tolerance
+/// is a ten-thousandth of its own box, far below a radius the size of the turn. The rest keeps
+/// the curve's parameter.
+///
+/// Each cut is [`sharp_end_cut`]'s (the rest certified to pass test 14 by the check), the end
+/// read sharp only where its own radius is below the tolerance (two readings, so a curve with
+/// no such end costs that); each end piece, on its parameter, must pass every test of the
+/// check, and the rest test 14 ([`ShapeCheck`]): a choice of where to cut in floating point,
+/// every piece certified.
+///
+/// # Errors
+///
+/// The check's ([`ShapeCheck::run`]): the budget and the stop.
+pub fn bend_pieces(
+    c: &NurbsCurve<3>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<BendPiece>, PropertyError> {
+    let domain = c.domain();
+    let (lo, hi) = (domain.min(), domain.max());
+    let tol = radius_tol(c);
+    let sharp = [(lo, Approach::Above), (hi, Approach::Below)]
+        .map(|(at, side)| tol.is_finite() && radius_at(c, at, side).is_some_and(|r| r < tol));
+    if sharp == [false, false] {
+        return Ok(Vec::new());
+    }
+    // the rest, cut from each sharp end in turn, each cut read on what is left
+    let mut rest = c.clone();
+    let mut cuts = [None; 2];
+    for (end, &is) in sharp.iter().enumerate() {
+        if !is {
+            continue;
+        }
+        let Some(s) = sharp_end_cut(&rest, end, res, budget, stop)? else {
+            return Ok(Vec::new());
+        };
+        let d = rest.domain();
+        let left = if end == 0 {
+            Extent1d::new(s, d.max())
+        } else {
+            Extent1d::new(d.min(), s)
+        };
+        let Some(Ok(left)) = left.map(|l| rest.trimmed(l)) else {
+            return Ok(Vec::new());
+        };
+        rest = left;
+        if let Some(slot) = cuts.get_mut(end) {
+            *slot = Some(s);
+        }
+    }
+    let mid = rest.domain();
+    let mut pieces = Vec::with_capacity(3);
+    for (end, cut) in cuts.into_iter().enumerate() {
+        let Some(s) = cut else { continue };
+        let over = if end == 0 {
+            Extent1d::new(lo, s)
+        } else {
+            Extent1d::new(s, hi)
+        };
+        let Some(over) = over else {
+            return Ok(Vec::new());
+        };
+        let Ok(piece) = c.trimmed(over) else {
+            return Ok(Vec::new());
+        };
+        let shift = length_shift(&piece, over).unwrap_or(ParamShift::NONE);
+        let Some(moved) = shifted_nurbs(&piece, shift) else {
+            return Ok(Vec::new());
+        };
+        let check = ShapeCheck {
+            curve: Arc::new(moved),
+            ends: [crate::EndSupport::Free; 2],
+            res,
+        };
+        if check.run(budget, stop)? != ShapeVerdict::Passes {
+            return Ok(Vec::new());
+        }
+        pieces.push((end, BendPiece { over, shift }));
+    }
+    let rest = BendPiece {
+        over: mid,
+        shift: ParamShift::NONE,
+    };
+    let mut out: Vec<BendPiece> = pieces
+        .iter()
+        .filter(|(end, _)| *end == 0)
+        .map(|x| x.1)
+        .collect();
+    out.push(rest);
+    out.extend(pieces.iter().filter(|(end, _)| *end == 1).map(|x| x.1));
+    Ok(out)
 }
 
 /// The reading just past the last turn sharper than `tol` that [`sharp_end_cut`]'s scan meets
@@ -431,6 +548,75 @@ mod tests {
             at = p.domain().max();
         }
         assert_eq!(at, 1.0);
+    }
+
+    /// PF4052: the cubic of [`a_sharp_end_is_cut_off`] (its radius `3e-5` at the end against
+    /// the whole curve's tolerance, about `1e-3`) is cut once, short of its turn: the rest on
+    /// the curve's own parameter, the turn on its own (`[0, 1]`, the pin's heal
+    /// parametrisation for a piece shorter than 1), both passing every test of the check. The
+    /// pieces meet exactly and cover the domain; the turn's piece is the same points.
+    #[test]
+    fn a_tight_end_is_its_own_piece() {
+        let c = bezier([
+            [0.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 0.01, 0.0],
+        ]);
+        assert!(!passes(&c));
+        let pieces = bend_pieces(
+            &c,
+            Resolution::DEFAULT,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let [rest, turn] = pieces[..] else {
+            panic!("{pieces:?}");
+        };
+        assert_eq!(rest.over.min(), 0.0);
+        assert_eq!(rest.over.max(), turn.over.min());
+        assert_eq!(turn.over.max(), 1.0);
+        assert_eq!(rest.shift, ParamShift::NONE);
+        let on = turn.shift.extent(turn.over).unwrap();
+        assert!(
+            on.min().abs() < 1e-15 && (on.max() - 1.0).abs() < 1e-12,
+            "{on:?}"
+        );
+        let piece = c.trimmed(turn.over).unwrap();
+        let moved = shifted_nurbs(&piece, turn.shift).unwrap();
+        assert!(passes(&moved));
+        assert!(passes(&c.trimmed(rest.over).unwrap()));
+        for k in 0..=8 {
+            let s = f64::from(k) / 8.0;
+            let t = turn.shift.unapply(s);
+            let (a, b) = (
+                moved.point(s, Approach::Above).unwrap(),
+                c.point(t, Approach::Above).unwrap(),
+            );
+            let d: f64 = a.iter().zip(&b).map(|(x, y)| (x - y) * (x - y)).sum();
+            assert!(d.sqrt() < 1e-12, "{s}: {a:?} {b:?}");
+        }
+    }
+
+    /// No end tighter than the test's tolerance, no cut: a curve that passes, and one whose
+    /// least radius is inside (the hairpin of [`no_sharp_end_no_cut`]), come back as no
+    /// pieces.
+    #[test]
+    fn no_tight_end_no_pieces() {
+        let smooth = bezier([[0., 0., 0.], [1., 1., 0.], [2., 1., 0.], [3., 0., 0.]]);
+        let h = 2000.0;
+        let hairpin = bezier([[0., 0., 0.], [0.7, h, 0.], [0.3, h, 0.], [1., 0., 0.]]);
+        for c in [smooth, hairpin] {
+            let pieces = bend_pieces(
+                &c,
+                Resolution::DEFAULT,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(pieces.is_empty(), "{pieces:?}");
+        }
     }
 
     /// A curve that passes is left as it is, and so is one whose least radius is inside (the

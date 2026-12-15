@@ -3529,3 +3529,41 @@ fn a_mitre_net_s_smooth_joint_with_a_round_is_decided_through_the_images() {
         }
     }
 }
+
+/// Row PF4301 (the `ExitSamples` site's census): the 31466 rounds traced from where a torus
+/// and a cone touch, at r 0.1, 0.25, 0.5, 1, 2 and 3. Under Sample the march reads where each
+/// rail leaves its face by samples of its feet (`Owed::ExitSamples`), where the certified
+/// search halved every span of the small rounds to the floor. Each builds under Sample as
+/// under Prove, with the Prove body's faces and volume, its exits marked decided; under Prove
+/// none is.
+#[test]
+fn small_rounds_exits_read_by_samples_build_the_proved_body() {
+    use scx_brep::op::{Proofs, decided};
+    let cs = calls_of(|n| {
+        n.starts_with("31466-fillet-") && n.ends_with("-traced-from-where-a-torus-and-a-cone-touch")
+    });
+    assert_eq!(cs.len(), 6, "the six radii");
+    for c in &cs {
+        let run = |proofs| {
+            scx_built_under(c, proofs, |body, _, _, _, _, _| {
+                let exits = decided(&body)
+                    .iter()
+                    .filter(|(_, o)| *o == Owed::ExitSamples)
+                    .count();
+                (body.faces().count(), scx_volume(&body), exits)
+            })
+            .unwrap_or_else(|l| panic!("{} {proofs:?}: {} {}", c.case, l.category(), l.why()))
+        };
+        let (faces, proved, none) = run(Proofs::Prove);
+        assert_eq!(none, 0, "{}: Prove marks no decision", c.case);
+        let (sfaces, sampled, exits) = run(Proofs::Sample);
+        assert_eq!(sfaces, faces, "{}: faces", c.case);
+        assert!(exits > 0, "{}: Sample marks the exits decided", c.case);
+        let (p, s) = (proved.expect("a volume"), sampled.expect("a volume"));
+        assert!(
+            (p - s).abs() <= 1e-6 * p.abs(),
+            "{}: volumes {p} and {s}",
+            c.case
+        );
+    }
+}

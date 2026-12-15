@@ -1113,6 +1113,76 @@ fn a_join_refused_after_a_turn_leaves_the_draft_as_it_was() {
 }
 
 #[test]
+fn an_edge_split_into_pieces_on_their_own_parameters() {
+    // `Draft::split_edge_into` (row PF4052): the plate's NURBS quarter arc cut into three
+    // pieces, the first and the rest on the arc's parameter, the last moved onto [0, 1].
+    // Two more edges and vertices; each piece holds its own curve over its own interval and
+    // its pcurve over the same, at the arc's points; the plate passes the check. Pieces
+    // that do not cover the edge are refused, the draft unchanged.
+    let (mut d, _, ids) = line_and_arc_plate(true);
+    let arc = ids[1];
+    let EdgeShape::Curve { curve, interval } = d.edge(arc).unwrap().shape().unwrap().clone() else {
+        panic!("a curve");
+    };
+    let (lo, hi) = (interval.min(), interval.max());
+    let (a, b) = (lo + 0.25 * (hi - lo), lo + 0.75 * (hi - lo));
+    let before = (counts(&d), dump(&d));
+    let last = Extent1d::new(b, hi).unwrap();
+    let onto = scx_curve::ParamShift::try_affine(-b, hi - b).unwrap();
+    let none = scx_curve::ParamShift::NONE;
+    for bad in [
+        vec![(Extent1d::new(lo, a).unwrap(), none), (last, onto)],
+        vec![(Extent1d::new(lo, b).unwrap(), none)],
+    ] {
+        let err = d.split_edge_into(arc, &bad).unwrap_err();
+        assert_eq!(err.name(), "split_edge_not_inside");
+        assert_eq!(dump(&d), before.1);
+    }
+    let pieces = [
+        (Extent1d::new(lo, a).unwrap(), none),
+        (Extent1d::new(a, b).unwrap(), none),
+        (last, onto),
+    ];
+    let got = d.split_edge_into(arc, &pieces).unwrap();
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[0], arc);
+    let (f, e, n) = before.0;
+    assert_eq!(counts(&d), (f, e + 2, n + 2));
+    for (&id, &(over, shift)) in got.iter().zip(&pieces) {
+        let edge = d.edge(id).unwrap();
+        let EdgeShape::Curve {
+            curve: c,
+            interval: on,
+        } = edge.shape().unwrap().clone()
+        else {
+            panic!("a curve");
+        };
+        assert_eq!(on, shift.extent(over).unwrap());
+        let Curve::Nurbs(n) = &c else { panic!("{c:?}") };
+        assert_eq!(n.domain(), on);
+        for u in edge.uses().flatten() {
+            let UseGeom::Pcurve {
+                curve: pc,
+                interval: pon,
+            } = u.geom()
+            else {
+                panic!("a pcurve");
+            };
+            assert_eq!(*pon, on);
+            for k in 0..=4 {
+                let s = on.min() + on.length() * f64::from(k) / 4.0;
+                let t = shift.unapply(s);
+                let q = curve.point(t);
+                assert!(c.point(s).distance(q) < 1e-12, "{id:?} {s}");
+                let uv = pc.point(s);
+                assert!((uv.x - q.x).abs() < 1e-12 && (uv.y - q.y).abs() < 1e-12);
+            }
+        }
+    }
+    checked(&d);
+}
+
+#[test]
 fn a_split_spline_arc_joins_back_as_a_circle() {
     // The plate's NURBS quarter arc split in two, its second piece on its own record, and
     // joined back (row PF1025): both pieces are B-splines, so the pin joins their B-spline

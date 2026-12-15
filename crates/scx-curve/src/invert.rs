@@ -386,6 +386,37 @@ impl Curve {
         }
     }
 
+    /// A point of the curve over `domain` near `p`, its parameter, found without any search:
+    /// on a NURBS curve by Newton from `start` alone (a local nearest only, or no nearest
+    /// where Newton stops early), on an analytic kind the nearest point over `domain`
+    /// ([`Curve::invert`] and [`Curve::foot_within`]). `None` where Newton finds no point.
+    ///
+    /// Any point of the curve bounds the nearest distance above, so a caller that wants an
+    /// upper bound (a contact search's witness) needs no certified foot.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] when `budget` runs out and [`CurveError::Stopped`] when
+    /// `stop` is set; an analytic kind's [`Curve::invert`] errors.
+    pub fn point_near(
+        &self,
+        p: Point3,
+        domain: &Extent1d,
+        start: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, CurveError> {
+        match self {
+            Self::Nurbs(n) if n.degree() > 1 => {
+                crate::nurbs_invert::local_foot(n, p, domain, start, budget, stop)
+            }
+            other => {
+                let inv = other.invert(p, Some(domain))?;
+                Ok(Some(other.foot_within(domain, p, inv).at))
+            }
+        }
+    }
+
     /// The foot of `p` on the piece of this curve over `domain`, from `inversion`, its
     /// inversion over that domain ([`Curve::invert_within`]): an [`Inversion::Inside`] foot
     /// as it is; an [`Inversion::Outside`] one (an analytic kind's nearest point is its own,

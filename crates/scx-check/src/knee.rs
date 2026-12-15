@@ -69,14 +69,11 @@ pub struct Knee {
     pub radius: f64,
 }
 
-/// The true crossing's radius at `t` where a reading of image radius `reading` there is the
-/// definition's knee (module docs); `None` where it is not: where `edge` is not a certified
-/// crossing of its two faces, the accuracy is not far below the true radius, or the reading
-/// disagrees with it.
-#[must_use]
-pub fn true_knee(edge: Edge<'_>, t: f64, reading: f64) -> Option<f64> {
-    let acc = edge.accuracy()?;
-    let crossing = match &acc.basis {
+/// Whether an edge recorded on `basis` is a crossing of its two faces whose knee [`true_knee`]
+/// may pass over: a certified crossing, a decided one, or a traced span's. A constructor that
+/// would cut such a knee off as its own edge (row PF4052) leaves it to the check.
+pub fn reads_knees(basis: &Basis) -> bool {
+    match basis {
         Basis::Certified(cert) => cert.claim == Claim::CurveToIntersection,
         Basis::Decided { .. }
         | Basis::Sampled {
@@ -87,8 +84,17 @@ pub fn true_knee(edge: Edge<'_>, t: f64, reading: f64) -> Option<f64> {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. } => false,
-    };
-    if !crossing {
+    }
+}
+
+/// The true crossing's radius at `t` where a reading of image radius `reading` there is the
+/// definition's knee (module docs); `None` where it is not: where `edge` is not a certified
+/// crossing of its two faces, the accuracy is not far below the true radius, or the reading
+/// disagrees with it.
+#[must_use]
+pub fn true_knee(edge: Edge<'_>, t: f64, reading: f64) -> Option<f64> {
+    let acc = edge.accuracy()?;
+    if !reads_knees(&acc.basis) {
         return None;
     }
     let a = acc.acc.length().mm();
