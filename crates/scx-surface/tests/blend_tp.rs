@@ -24,7 +24,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, BlendNet, Section, Side, Size, SpanProof, StationCache, Support};
-use scx_surface::{Cylinder, Plane, Surface};
+use scx_surface::{BlendSurface, Cylinder, Definition, Plane, Procedural, Surface};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -330,4 +330,49 @@ fn a_net_between_a_plane_and_a_cylinder_is_a_ball_radius_from_its_centres() {
     }
     // and the whole net's over its whole run
     assert_eq!(n.bound_over(n.along(), false), n.bound());
+}
+
+/// A blend face read through `jets()` reads its placed net's basis cache (PF4310): every jet
+/// is bit for bit the one `Surface::jet` gives, on both sides of the net's knots, and when
+/// the same parameters are read again.
+#[test]
+fn a_blend_faces_jets_are_its_jet_bit_for_bit() {
+    let n = net(&square(1.0, 1.0, bent(1.0, 1.0)), 1.3, 1.9, 1e-6);
+    let s = Surface::Procedural(Arc::new(
+        Procedural::new(Definition::Blend(BlendSurface::from(n))).unwrap(),
+    ));
+    let Surface::Procedural(p) = &s else {
+        unreachable!()
+    };
+    let d = p.exact_net().unwrap().domain();
+    let (u, v) = (d.x_interval(), d.y_interval());
+    let mut jets = s.jets::<1>();
+    let sides = [Approach::Above, Approach::Below];
+    let mut checked = 0;
+    for _ in 0..2 {
+        for i in 0..=12 {
+            for j in 0..=12 {
+                let uv = Point2::new(
+                    u.min() + (u.max() - u.min()) * f64::from(i) / 12.0,
+                    v.min() + (v.max() - v.min()) * f64::from(j) / 12.0,
+                );
+                for a in sides {
+                    for b in sides {
+                        let want = s.jet::<1>(uv, [a, b]);
+                        let got = jets.jet(uv, [a, b]);
+                        for (p, q) in [(0, 0), (1, 0), (0, 1)] {
+                            let (w, g) = (want.get(p, q).unwrap(), got.get(p, q).unwrap());
+                            assert_eq!(
+                                [w.x.to_bits(), w.y.to_bits(), w.z.to_bits()],
+                                [g.x.to_bits(), g.y.to_bits(), g.z.to_bits()],
+                                "{uv:?} {a:?} {b:?} d({p},{q})"
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 2 * 13 * 13 * 4 * 3);
 }
