@@ -61,7 +61,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, BoundSite, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
@@ -278,14 +278,33 @@ pub fn thicken(
             .iter()
             .map(|&e| read.extension(e, reach))
             .fold(0.0_f64, f64::max);
-        swept_owed.extend(Read::sweep(
-            sheet_body,
-            group,
-            [lo, hi],
-            (!creases.is_empty()).then_some((grown, creases.as_slice())),
-            &mut budget,
-            stop,
-        )?);
+        let ext = (!creases.is_empty()).then_some((grown, creases.as_slice()));
+        // The bound site ThickenSweep (row PF4462): under Prove the sweep is proved one to one
+        // (`Read::sweep`); under Defer and Sample it is owed, noted on the group's first face,
+        // and each face's fold is tested by its layer's own offset (`Read::layer`), as the pin
+        // tests each face's offset as it is made.
+        // perf: under Prove the sweep was 73% of SolidCraft's thicken-3b1f3295fa38 (470G, the
+        // pin 147G certified), docs/research/88 "PF4462 thicken as built".
+        let swept = cx
+            .fork_bound(
+                BoundSite::ThickenSweep,
+                &mut budget,
+                |_, b| {
+                    Ok::<_, core::convert::Infallible>(Read::sweep(
+                        sheet_body,
+                        group,
+                        [lo, hi],
+                        ext,
+                        b,
+                        stop,
+                    ))
+                },
+                |_, lic, _| crate::sampled::unswept(lic),
+            )
+            .unwrap_or_else(|never| match never {});
+        let first = group.first().copied().map(Entity::Face);
+        let (swept, _stamp) = cx.settle_bound(swept, first);
+        swept_owed.extend(swept?);
     }
     let mut draft = sheet_body.edit();
     // A face whose offset collapses (a bend thickened toward its centre past its radius):

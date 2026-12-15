@@ -16,7 +16,9 @@ use scx_curve::{Curve, Curve2};
 use scx_make::loft::loft_sheet;
 use scx_make::{BodyKind, Bound, PatchSide, SplineBody, SplineEdge, SplineFace};
 use scx_mass::{RelAccuracy, area, volume};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -1022,11 +1024,66 @@ fn a_sheet_on_a_placed_procedural_offset_thickens_on_its_fitted_net() {
         matches!(
             w.kind,
             scx_brep::op::WarningKind::Sampled {
-                owed: scx_num::cert::Owed::FittedSweep
+                owed: Owed::FittedSweep
             }
         )
     });
     assert!(owes, "the fitted sweep is owed");
     let want = trough_volume(1.5, 0.0) - trough_volume(0.5, 0.0);
     close("placed offset trough", vol(&made), want, 1e-6 * 110.0);
+}
+
+fn thick_under(sheet: &Brep, how: Thicken, proofs: Proofs) -> Result<Brep, OffsetError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    thicken(sheet, how, Join::Extend, &mut cx).map(|d| d.body)
+}
+
+/// PF4462: under `Proofs::Sample` the trough is thickened without the sweep's proof (bound
+/// site ThickenSweep): the same solid as under Prove, the sweep owed on it
+/// (`Owed::ThickenSweep`, listed by `op::deferred`), and past its radius refused by the same
+/// fold, the pin's test of each face. Under Prove nothing is owed.
+#[test]
+fn a_trough_thickens_unswept_under_sample_with_the_sweep_owed() {
+    let sheet = trough();
+    let owed = |b: &Brep| -> Vec<Owed> {
+        scx_brep::op::deferred(b)
+            .into_iter()
+            .map(|(_, o)| o)
+            .collect()
+    };
+    let proved = thick_under(&sheet, Thicken::Out(mm(1.0)), Proofs::Prove).unwrap();
+    assert!(!owed(&proved).contains(&Owed::ThickenSweep));
+    let sampled = thick_under(&sheet, Thicken::Out(mm(1.0)), Proofs::Sample).unwrap();
+    assert!(
+        owed(&sampled).contains(&Owed::ThickenSweep),
+        "{:?}",
+        owed(&sampled)
+    );
+    sound(&sampled);
+    assert_eq!(faces(&sampled), [4, 2]);
+    close("sampled", vol(&sampled), vol(&proved), 1e-9);
+    close(
+        "truth",
+        vol(&sampled),
+        trough_volume(1.0, 0.0),
+        1e-6 * 110.0,
+    );
+    match thick_under(&sheet, Thicken::Out(mm(4.1)), Proofs::Sample) {
+        Err(OffsetError::Faces(OffsetFacesError::Face {
+            cause:
+                OffsetSurfaceError::Collapses {
+                    part: Part::Fold { .. },
+                    at,
+                    ..
+                },
+            ..
+        })) => close("largest wall", at.abs(), 4.0, 1e-3),
+        r => panic!("{:?}", r.map(|_| ())),
+    }
 }
