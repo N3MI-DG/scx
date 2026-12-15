@@ -72,8 +72,9 @@ pub use beads::{
 pub use corner::{CornerWhy, OutsideCorner};
 pub use error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported, JointFailure};
 pub use joints::{
-    CutShort, FaceJoint, FoundJoint, JointError, MeetRead, between_angle, inside_corners,
-    joints_between, joints_found_between, meet_angle, meet_read, pair_angle,
+    CutShort, FaceJoint, FoundJoint, JointError, JointRead, JointStretches, MeetRead,
+    between_angle, gap_probe, inside_corners, joints_between, joints_found_between, meet_angle,
+    meet_read, pair_angle, stretches,
 };
 pub use run::{BeadEnd, BeadRun, BeadSpan};
 pub use section::{Crown, Legs, Section};
