@@ -149,4 +149,5 @@ owed_kinds! {
     JoinedGap = 217, "joined_gap", "solidcore::curve::curve::p6::Curve::curve_max_distance_between", bound(rerun);
     JoinMatch = 218, "join_match", "solidcore::heal::stitch::p2::Stitch::do_stitching_body", decision;
     SampledRoots = 220, "sampled_roots", "solidcore::surface::surface::p10::LsiGlobalSolver::add_certified_roots", decision;
+    DropTrace = 216, "drop_trace", "solidcore::intersect::surface_drop_curve::SurfaceDropCurve::span_deviation", pending;
 }
