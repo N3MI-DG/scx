@@ -9,6 +9,12 @@
 //! square more along the seam per assembly: union, cut and common ran without end. They now
 //! build, the cut and the common splitting the dome's volume exactly (the pin builds all six,
 //! valid, in under 0.4 s each).
+//!
+//! The section also passes both of the ball's poles 2e-7 mm off (row `PF3940`). Its traced
+//! pcurve on the net swung half a turn in `u` within that hair of each pole, which Full read
+//! as a sharp trim at the section's ends. A traced pcurve ending beside a net's pole is now
+//! refitted, the fit holding the pole's `u` over the stretch where that keeps its feet on the
+//! curve, and all three results are Full-clean.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use scx_boolean::{BooleanOp, boolean};
@@ -65,6 +71,15 @@ fn above(y0: f64) -> Brep {
     .body
 }
 
+/// Full's findings on `b`, none expected.
+fn full(b: &Brep, what: &str) {
+    let doc = Document::default();
+    let (mut scratch, stop, s) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &s, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(b, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+}
+
 fn volume(b: &Brep) -> f64 {
     let spec = MassSpec::new(RelAccuracy::new(1e-8).unwrap()).with_about(Point3::ORIGIN);
     mass(
@@ -79,7 +94,8 @@ fn volume(b: &Brep) -> f64 {
 }
 
 /// The cut and the common split the dome at `y = 2 + 2d`: the cap past it, of the unit
-/// ball's `pi (1 - d)^2 (2 + d) / 3` times the map's determinant 9, is the common.
+/// ball's `pi (1 - d)^2 (2 + d) / 3` times the map's determinant 9, is the common. All three
+/// are Full-clean.
 fn splits(d: f64) {
     let dome = dome();
     let block = above(2.0 + 2.0 * d);
@@ -92,6 +108,7 @@ fn splits(d: f64) {
             let body = boolean(&dome, &block, op, &mut cx)
                 .unwrap_or_else(|e| panic!("{op:?} at {d}: {e}"))
                 .body;
+            full(&body, &format!("{op:?} at {d}"));
             volume(&body)
         });
     let whole = 9.0 * 4.0 * std::f64::consts::PI / 3.0;
