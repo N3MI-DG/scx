@@ -9,6 +9,7 @@
 use scx_brep::{Brep, Document, EdgeId};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -58,15 +59,20 @@ fn tail(x_t: f64) -> (Curve, Extent1d, f64) {
 
 fn along(a: &Brep, b: &Brep, x_t: f64) -> RunProof {
     let (curve, t, _) = tail(x_t);
+    along_under(Proofs::Prove, a, b, &curve, t)
+}
+
+fn along_under(proofs: Proofs, a: &Brep, b: &Brep, curve: &Curve, t: Extent1d) -> RunProof {
     runs_along(
         Operands { a, b },
         Side::A,
         top_front(a),
-        &curve,
+        curve,
         t,
         [None, None],
         None,
         None,
+        proofs,
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -174,4 +180,48 @@ fn a_piece_proved_off_its_edge_stands_beside_it_unless_the_other_face_lies_on_th
     for f in fins {
         assert!(!beside_its_edge(ops, Side::A, e, x, &[lying(f)]));
     }
+}
+
+/// Row PF4447 (`DecisionSite::EdgeCoincidenceSampled`): an arc of radius 1e5 in the cube's
+/// front face, tangent to its top front edge at `x = 0.5` and run over `x` in `[0.1, 0.9]`,
+/// stands at most `0.4^2 / 2e5 = 8e-7` below the edge, inside its coincidence. Under
+/// `Proofs::Prove` the paired path proves it along the edge; under `Proofs::Sample` the pin's
+/// coincidence check reads it along at its samples and the run is the site's decision, marked.
+/// The arc of `an_arc_leaving_an_edge_inside_its_corners_ball_runs_along_it`, 4.5e-4 off at
+/// the corner, reads "no" at the samples and is still proved off the edge, as under Prove.
+#[test]
+fn a_curve_within_an_edges_coincidence_is_read_along_it_at_the_pins_samples_under_sample_only() {
+    let doc = Document::default();
+    let (a, b) = (unit(doc), unit(doc));
+    let big = 1e5;
+    let frame = Frame::new(
+        pt([0.5, 0.0, 1.0 - big]),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let curve = Curve::Circle(Circle::new(frame, Length::from_mm(big), Sense::Forward).unwrap());
+    let a4 = fmath::asin(0.4 / big);
+    let t = Extent1d::new(-a4, a4).unwrap();
+    let ends = [t.min(), t.max()].map(|s| curve.point(s));
+    assert!(
+        ends.iter()
+            .all(|p| (p.x - 0.5).abs() > 0.399 && p.y.abs() < 1e-12)
+    );
+    assert_eq!(
+        along_under(Proofs::Prove, &a, &b, &curve, t),
+        RunProof::Proved
+    );
+    match along_under(Proofs::Sample, &a, &b, &curve, t) {
+        RunProof::Coincided(mark) => assert_eq!(
+            mark.site().owed(),
+            scx_num::cert::Owed::EdgeCoincidenceSampled
+        ),
+        other => panic!("{other:?}"),
+    }
+    let (tail_curve, tail_t, _) = tail(0.03);
+    assert_eq!(
+        along_under(Proofs::Sample, &unit(doc), &b, &tail_curve, tail_t),
+        RunProof::Apart
+    );
 }

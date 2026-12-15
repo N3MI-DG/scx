@@ -229,6 +229,7 @@ mod roll_over_certified;
 mod roll_over_narrow;
 mod roof_cap;
 mod round_end_near_tangent;
+mod round_end_on_tangent_edge;
 mod round_end_wall_in_two_faces;
 mod round_fades;
 mod round_on_earlier_round;

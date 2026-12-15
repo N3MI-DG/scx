@@ -109,7 +109,8 @@ pub(super) fn trace(
 /// its interior step finds before it searches the leaf pairs, and passes over the pairs near
 /// them (`is_near_curve` in `find_interior_curves_from_node_pairs`). Unlike [`trace`], the
 /// stretches are kept where a side is undecided: the pin keeps the boundary curves it found on
-/// such a side too (row PF3638). Empty unless both have NURBS forms.
+/// such a side too (row PF3638). Empty unless both have NURBS forms. The sides are met under
+/// `rule`'s mode ([`Pair::proofs`], row PF4388).
 ///
 /// # Errors
 ///
@@ -119,12 +120,13 @@ pub(super) fn rim_stretches(
     [ae, be]: [&Extent2d; 2],
     acc: [Accuracy; 2],
     res: Resolution,
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(Curve, Extent1d)>, SsiError> {
     let tol = coincident(res, acc[0], acc[1]).mm();
     let images = Sides::imaged([a, b], [ae, be]).images;
-    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
+    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, rule);
     let found = rims(
         pair.s,
         pair.e,

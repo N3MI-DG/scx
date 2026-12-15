@@ -64,6 +64,15 @@
 //! nose and crossing it once more short of the tip: the walk stops short of the nose, so it
 //! is cut there and keeps the stretch from the nose (the pin past #28697).
 //!
+//! **An end off the axis** whose offset lies past it (`ρ~ < 0` there: a barrel's meridian
+//! moved in so far that its rim's offset passes the axis) is cut the same way, where the
+//! offset crosses the axis walking in from that end, and the cut is the offset's pole: the
+//! part past the axis would be a fin across it. This is the pin's
+//! `generatrix_side_between_crossings` (solidcraft#28696), which cuts the offset meridian at
+//! every crossing of the axis not within its tolerance of an end and keeps the one stretch
+//! on the generatrix's side. A further crossing beyond the walk stays a
+//! [`RevolvedError::CrossesAxis`] (the pin, with several stretches on that side, cuts nothing).
+//!
 //! Undecided after [`MAX_PIECES`] pieces is [`RevolvedError::Undecided`]. As for every local
 //! offset check, two far parts of the offset meeting are not decided here.
 //!
@@ -621,6 +630,15 @@ impl<'a> Meridian<'a> {
         {
             let (g, dg) = m.slope(end, side);
             if r.radial(g - origin).length() > slack {
+                // An end off the axis whose offset lies past it (a barrel's meridian moved in
+                // past the axis just inside its rim): the offset meridian crosses the axis
+                // between that end and the rest, and is cut there, the stretch on the
+                // generator's side kept, its end a pole (the pin's
+                // `generatrix_side_between_crossings`, solidcraft#28696, which cuts at every
+                // crossing not at an end and keeps the one stretch on the generatrix's side).
+                if m.factors(end, end).1 < 0.0 {
+                    m.cut_at_axis(k == 1)?;
+                }
                 continue;
             }
             let len = dg.length();
@@ -647,7 +665,8 @@ impl<'a> Meridian<'a> {
     }
 
     /// The range cut where the offset of the apex at its low end (or its `high` one) crosses
-    /// the axis, the axis point there the offset's pole (module docs, "An apex"). The crossing
+    /// the axis, the axis point there the offset's pole (module docs, "An apex"; an end off
+    /// the axis whose offset lies past it is cut the same way, "An end off the axis"). The crossing
     /// is bracketed between the apex and the first point, walking out from it, where the
     /// offset's radius `ρ~` is positive, the walk proving each piece it passes monotone,
     /// `ρ~' = λ ρ'` of the sign leaving the apex: so the root is the one crossing in the
