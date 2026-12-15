@@ -122733,7 +122733,7 @@ op is the run minus a Fillet1-only run, 5.0G):
 
 **A, port.** The pin's `FilletCorner::adjust_concave_corner_topology_with` extends the side face by ten times the gap between the two side rails' ends before it meets the small round's side rail with the large round. #31415 moved that into `extend_concave_side_surface`, which takes the face as its analytic kind first, so a plane widens as a plane. scx's `turn::net_side_turn` runs the side rail on instead (`turn::run_on_side`, row PF1631), but only a NURBS rail: a line was left as it was, and its meeting with the large round lay 0.06 past its end (gap 0.24, run-on 2.4), so the turn refused `CornerSolve { Apart }`. A line rail now runs on along itself by the same distance: the plane continued holds the line continued. The case builds at 2553.578367, the pin's volume, inside the truth interval [2553.433, 2553.733], owing `SideFaceTurn` as the other side-face turns do.
 
-**C, left to row `PF4355`.** The pin's `split_touching_rails` takes the rails' `curve_contacts` within its largest solver tolerance (`approx_tol_3d`, 4e-5 at the default zone). So the boss round's rail, which dips 3e-5 into the floor round's band over a chord of 0.038, is a touch to the pin. Its stitch then merges the two rails' lens pieces into one edge between the two rounds. scx judges touch against cross at the vertex reach (2e-5) and refuses it as a crossing (`PF711`, sized `TooLarge`). Meeting the rails once at the pin's distance (tried; kept on a side branch for PF4355) builds the pin's volume, 60426.827737. But the body fails the Full check (`FacesCross`, `LoopsCross`): the round faces still run through each other over the lens. Ruled 12-15 (coordinator): a Full-unclean body does not land. PF4355 ports the split at both crossings with the shared lens edge (`touch::runs_along`).
+**C, left to row `PF4355`.** The pin's `split_touching_rails` takes the rails' `curve_contacts` within its largest solver tolerance (`approx_tol_3d`, 4e-5 at the default zone). So the boss round's rail, which dips 3e-5 into the floor round's band over a chord of 0.038, is a touch to the pin. Its stitch then merges the two rails' lens pieces into one edge between the two rounds. scx judges touch against cross at the vertex reach (2e-5) and refuses it as a crossing (`PF711`, sized `TooLarge`). Meeting the rails once at the pin's distance (tried; kept on a side branch for PF4355) builds the pin's volume, 60426.827737. But the body fails the Full check (`FacesCross`, `LoopsCross`): the round faces still run through each other over the lens. Ruled 12-15 (coordinator): a Full-unclean body does not land. PF4355 ports the split at both crossings with the shared lens edge (`touch::lens`, below).
 
 **Not ported, with reasons.**
 - `widen_revolution_sweep_around_axis`: the pin widens an open surface of revolution's sweep because its `extended_sides` leaves that side. scx never extends the side surface; it runs the rail on as its own curve, so no sweep is left short (ledger `not-needed`).
@@ -122750,6 +122750,23 @@ op is the run minus a Fillet1-only run, 5.0G):
 **Cost.** A, op instructions:u (release, one core, `coord/pin-cost.sh` route on the `fillets_bt` corpus): scx 15.258 G against the pin's 2.079 G, 7.34x. The case was refused before, so this is no regression of a built case; the run-on itself is one extent change. The gap is the rest of the op on this body, an everyday round: slow-down row `SD433` (`PF4371`, S).
 
 - retries: none new. slow-downs: A builds at 7.34x the pin's instructions (`SD433`, row `PF4371`). sampled: none new (A owes the existing `SideFaceTurn`). pin-shape: none. solidcore bugs: none.
+
+## PF4355 as built (12-15, area-repin-fillet-new-2): rails overlapping past the reach split at both crossings and share one edge (pin #31415)
+
+**Case.** `24200-fillet-boss-round-overlapping-the-floor-round-by-3e-5-r1#7` (C). The boss round's rail dips 3e-5 into the floor round's band over a chord of 0.038. That is more than scx's touch reach (2e-5) but within the pin's join, its largest solver tolerance (`approx_tol_3d`, 4e-5).
+
+**Port.** The pin's `SessionObjects::split_touching_rails` splits the rails only at the points `curve_contacts` gives. A stretch, the lens between two crossings, becomes one edge through the stitch (`fillet_brep_pieces_along`). In scx, `touch::meetings` takes the join (`Insert::touch_join`, PF4327). Where two rails meet more than the reach apart, `touch::lens` finds the offset's sign change on each side of the meeting (stepped out, then bisected) and gives both crossings as meetings along, owed `RailMeetings`. Once the loops are pinched at the first crossing, the two lens pieces are neighbouring uses that turn back, and `Insert::unfold` over the along-knot vertices makes them one edge. Coincidence there is read within the join (`Insert::join`, `coincident_within`), so `bridge` and `fold` take the lens too.
+
+**Result.** C builds at 60426.827737, the pin's volume, Full clean, owed `RailMeetings`. The 5e-5-short case is unchanged: scx builds it, owed `RailBand`, and the pin refuses it.
+
+**Tests.**
+- scx-blend `touching_rails::a_boss_round_overlapping_the_floor_round_by_under_the_pins_tolerance_shares_one_edge`. It runs overlaps 2.5e-5, 3e-5 and 3.5e-5, at 4 sides and 2 seams. It checks: two vertices at the crossings; three one-loop faces with apart loops; one shared edge between the crossings; two `RailMeetings` owed; a clean Full check; the volume within 1e-9.
+- Count file (`fillets_bt_count.txt`): C `refused` -> `built sampled pin=built owed=RailMeetings`.
+- No test removed.
+
+**Cost.** C, op instructions:u (release, one core, `coord/pin-cost.sh` route on `fillets_bt`): scx 0.490 G against the pin's 0.675 G, 0.73x. 5e-5 short (unchanged, no meeting there): scx 0.100 G against the pin's 0.265 G, 0.38x. `lens` runs only for meetings more than the reach apart: at most 2x(16 + the halvings) offsets and two inversions.
+
+- retries: none. slow-downs: none. sampled: `RailMeetings` (an existing pending kind; its owed file notes both crossings). pin-shape: none. solidcore bugs: none.
 
 ## PF3893 as built (12-06, area-fillet-touch-start-1): a round traced from where its two faces touch
 
