@@ -4584,7 +4584,11 @@ fn stage(
     )?;
     out.edge_touches = edge_touches(ops, &found.points, &out);
     // One record per point: a lens held at a point a spread already removed is that lens.
-    for dip in lone_lens(ops, &mut found.points, &mut out) {
+    // PF4056: a selection that does not unite (a subtraction's, an intersection's) keeps no
+    // vertex between the operands' solids at the lens, so a lens under the resolution is
+    // removed there however far it runs along the wall.
+    let apart = found.pinch.is_some_and(|p| !p.unites());
+    for dip in lone_lens(ops, &mut found.points, &mut out, apart) {
         match out.dips.iter_mut().find(|d| d.point == dip.point) {
             Some(d) => d.gap = d.gap.max(dip.gap),
             None => out.dips.push(dip),
@@ -4615,7 +4619,14 @@ fn stage(
 /// PF3435: a lens so held whose dip passes what the operands cannot tell apart
 /// ([`crate::points::own_accuracies`]) is under the resolution and gone, so it is returned, for
 /// the build to name and record ([`FaceFace::dips`]); within that it is an exact touch.
-fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &mut FaceFace) -> Vec<DipLens> {
+/// PF4056: `apart` when the selection does not unite: a lens under the resolution is then
+/// held past the capture distance too (below).
+fn lone_lens(
+    ops: Operands<'_>,
+    points: &mut [Point],
+    out: &mut FaceFace,
+    apart: bool,
+) -> Vec<DipLens> {
     let mut dips = Vec::new();
     let touches = out.edge_touches.clone();
     // The points read, each once (a point's touches are one lens).
@@ -4709,11 +4720,29 @@ fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &mut FaceFace) -> Vec
             }
         }
         // A lens past the capture distance is no one place a vertex holds (a rim leaning
-        // 2e-6, 1e-5 under the top: 5 mm along the wall): it is left as it was.
-        let Some(by) = lens.filter(|&by| by > q.gap && by <= ops.capture()) else {
+        // 2e-6, 1e-5 under the top: 5 mm along the wall): in a union it is left as it was
+        // (the coordinator's 12-12 PF3411 item 4 ruling: removing it there leaves the vertex
+        // holding it past the check's limit, `WideVertex`, or the faces crossing,
+        // `FacesCross`). PF4056 (the coordinator's 12-14 ruling): a subtraction or an
+        // intersection keeps no such vertex, so a lens surely under the resolution is removed
+        // there all the same, each operand whole or nothing, named and recorded, as the pin
+        // keeps them (a 60 degree frustum's rim leaning 1e-3, 9.9e-6 under the top: 1.9e-2
+        // along the wall, a dent before).
+        let Some((side, face)) = plane else {
             continue;
         };
-        let Some((side, face)) = plane else {
+        // A circle whose own face lies on the plane (a pin's end cap tilted under the
+        // resolution against a block's face, its rim dipping past it) is the coincidence's
+        // lens, which names and records it: not one this point holds past the capture
+        // distance.
+        let ours = usize::from(side == Side::B);
+        let on_plane = out.coincident.iter().any(|c| {
+            c.faces.get(ours) == Some(&face)
+                && c.faces.get(1 - ours).is_some_and(|f| own_faces.contains(f))
+        });
+        let Some(by) =
+            lens.filter(|&by| by > q.gap && (by <= ops.capture() || apart && under && !on_plane))
+        else {
             continue;
         };
         let gone = gone.filter(|_| under);
@@ -4733,7 +4762,6 @@ fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &mut FaceFace) -> Vec
             e.iter()
                 .all(|&j| points.get(j).is_some_and(|x| within(x.at)))
         };
-        let ours = usize::from(side == Side::B);
         let section_in = |x: &Section| {
             under
                 && x.faces.get(ours) == Some(&face)
