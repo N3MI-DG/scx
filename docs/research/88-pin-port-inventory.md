@@ -125442,6 +125442,29 @@ values up to 1.6e-8 off, inside its stated error everywhere. So the stated error
 d/2 from the poles, where the chart rounding is real) and the value is within it; main's 1e-8 held below its own stated
 error by luck. The two tests now hold the value within its stated error, and that error under a hundredth of the
 distance to the touching balls' answer (pi R^2 d), so they still tell the hair apart from the touch. No code change.
+## PF4397 slice 1 as built (12-06, area-offset-def-1): a line's screw offset takes the pin's linear fit; an edge seed settles on its root
+
+**Change (port of the pin's `ScrewOffsetSection` linear fit, `screw_offset.rs`).** `scx_surface::procedural::screwed::section::LineSection` is the normal offset `C = P + d V/|V|` of a screw-swept line, `V = A + tB` affine in the line's parameter (scx's `V = W x b`, so `d` is the pin's distance negated). `chords` is the pin's `approximate_over` (LIFO halving under `chord_bound_enclosed`'s `w^2 2|d||A x B||B|/|V|^3 / 8` plus the ends' enclosure error, `MAX_LEAVES` 16384, `MAX_DEPTH` 48, one budget unit per chord), `fit` is `approximate_profile` (chords at half the aim, knots mapped back to the generator's `v` with the range ends exact, a clamped degree-1 curve) and `certify` is `certify_profile` (the stored curve's spans bounded again). `offset_screwed` takes it for a line generator (a `Generator::Line`, or a two-point clamped degree-1 NURBS with unit weights) after the regularity proof (`regular`, slice 2 of area-offset-thread-1), the FT3 cubic fit otherwise. The rest of the pin's route (the refined net with its quadratic or cubic axial lift, `refined_net`) is slice 1b; the net here is the scx screw net on the source's stations, as before.
+
+**Seed settle (scx-ssi `general::loops::Iso::seed`).** On the outward tilted case the linear profile left an edge root proved over a box 5.4e-4 wide along the edge; its middle, the seed, lay 6.7e-5 (6.7 coincidences) off the curve. The march saw it beside each step, halved down to the floor, stepped past it, and a later branch from it met a used seed and stalled (`Section { Stalled }`). A seed is now the root Newton settles on from the box's middle where it stays inside the box (the root is unique there), else the middle as before: the pin's start points are converged point solves. No tolerance changed.
+
+**Result.** The five 31237 tilted-thread cases (t_rig) under Prove and Defer: outward fixed cap 110115.22171 (the pin 110115.23440, rel -1.15e-7, as main); rounded moved cap rel -7.3e-10; rounded fixed cap inward rel -9.9e-10; unrounded fixed cap rel 2.3e-11; unrounded moved cap rel 1.9e-11. Under Sample the outward case stays `Warned { undecided: 1 }` (an SSI refusal in the check, as on main), and two cases (rounded fixed cap inward, unrounded moved cap) now read `Warned { undecided: 1 }`: a `FacesCross` pair the check exhausts at its budget (1 << 24); at 1 << 28 both are Clean.
+
+**Cost** (instructions:u, op = run to the offset less the load-only run, the test profile, the build server; main's route and the line route in the same binary):
+
+| case | Sample main | Sample line | Prove main | Prove line | the pin |
+|---|---|---|---|---|---|
+| rounded moved cap | 38.8G | 35.6G | 255.7G | 81.2G | 28.3G |
+| rounded fixed cap inward | 38.7G | 35.6G | 258.1G | 80.6G | 28.7G |
+| unrounded fixed cap | 15.8G | 15.1G | 229.2G | 52.6G | 23.9G |
+| unrounded moved cap | 16.8G | 16.2G | 253.9G | 56.5G | 22.8G |
+
+The rounded cases under Sample go from 1.37x the pin to 1.26x: the definition change moves them a little; the rest of the gap is not the section fit. Under Prove the op is 3-4x cheaper; the offset's profile is now straight spans, so scx-ssi's certified screw-cylinder form (`screw::screw_cylinder`, the pin's `monotone_crossing` arm) answers the flank against the coaxial cylinder under Prove, where the cubic profile went to the general intersector. The sampled arm of `Owed::ScrewCylinderSampled` now stands in only for a profile of other spans, where the pin has no certified route either (test `a_straight_flanks_offset_meets_a_coaxial_cylinder_by_the_certified_form`).
+
+- Tests: `section::tests::{a_flank_moves_along_the_three_dimensional_normal, the_certificate_covers_interior_parameters_off_the_chords, singular_inputs_are_refused, a_cylindrical_section_is_one_chord, a_continued_profile_keeps_its_source_coordinates}` (the pin's `screw_offset` tests, scx's sign); t_rig's five tilted-thread cases at the pin's volume (unchanged tests). No test removed.
+- retries: none. slow-downs: the check of two Sample-built tilted bodies exhausts its 1 << 24 budget on one face pair (Clean at 1 << 28; row PF4460); the seed settle is one Newton (at most `NEWTON_STEPS` linearisations) per edge seed whose proved box is not one point. sampled: none new. solidcore bugs: none. pin-shape: none. forgone: none.
+
+**The rest of the area (rulings 12-06).** `cylinder_section`'s `monotone_crossing`, `net_strictly_off_cylinder`, `wall_iso_trim`, `prove_wall_trim`, `wall_profile_coordinate` and `partial_cylinder_face` are replaced by `scx_ssi::analytic::screw` (`crossings`, `clear_of`, `helices`' given pcurve and angular cut). `wall_chart_error` and `exact_section_rail_error` are partial: scx spends the whole fit bound where the pin bounds the rail locally against the exact section (by `section_order`'s `Flank::inverse`); row PF4459 holds them, with `meridian_separator`, which is ported nowhere. `refined_net`'s cubic lift is not needed (the pin reaches it only by re-offsetting a reopened degree-3 net; scx caches rebuild from records); its quadratic refinement is replaced by `Screw`'s stations and `lift_error_bound`. `section_order` is not ported in this area.
 ## PF4399 as built (12-15, area-thicken-slow-1): the offset fold test stops at a point not above 0
 
 **Cause.** PF4321 (`2e7acedb00`) has `Offset::regular_on`'s `fold` ask

@@ -2939,10 +2939,40 @@ impl Iso<'_> {
         proved.map(|r| r.root)
     }
 
+    /// Newton's root of the line's crossing from the middle of `root`, where it settles
+    /// inside `root`; `None` for a box that is one point already, or where Newton does not
+    /// settle in it.
+    fn settled(&self, root: &[Ivl; 3]) -> Option<[f64; 3]> {
+        if root.iter().all(|w| w.lo == w.hi) {
+            return None;
+        }
+        let at = |y: [f64; 3]| {
+            Ok::<_, Infallible>(
+                self.over(&y.map(Ivl::from))
+                    .map(|e| (e.f.map(Ivl::mid), e.columns.map(|c| c.map(Ivl::mid)))),
+            )
+        };
+        let Ok(Some(y)) = newton(root.map(Ivl::mid), at) else {
+            return None;
+        };
+        y.iter()
+            .zip(root)
+            .all(|(v, w)| w.lo <= *v && *v <= w.hi)
+            .then_some(y)
+    }
+
     /// The seed of a root; `surface` is the curve's (0 or 1). `None` when the jets cannot
     /// be enclosed at it.
     fn seed(&self, r: &ProvedRoot<3>, surface: usize, site: Site) -> Option<Seed> {
-        let m = r.root.map(Ivl::mid);
+        // The point is the root Newton settles on from the box's middle where it stays in
+        // the box (the proved root is the only one there), else the middle. A box proved
+        // wide holds the root anywhere in it (row PF4397: 5.4e-4 along the edge on the tilted
+        // thread's outward offset, its middle 6.7 coincidences off the curve, past the
+        // march's reach, which passed the seed and later stalled on it); the pin's start
+        // points are converged point solves.
+        let m = self
+            .settled(&r.root)
+            .unwrap_or_else(|| r.root.map(Ivl::mid));
         let point = self.curve_jet(Ivl::from(m[0]))?.mid();
         let f = Ivl::from(self.fixed);
         let own = if self.along_u {
@@ -2951,11 +2981,16 @@ impl Iso<'_> {
             [f, r.root[0]]
         };
         let theirs = [r.root[1], r.root[2]];
-        let pt = |x: [Ivl; 2]| Point2::new(x[0].mid(), x[1].mid());
-        let (uv, enclosure) = if surface == 0 {
-            ([pt(own), pt(theirs)], [own, theirs])
+        let line = if self.along_u {
+            Point2::new(m[0], self.fixed)
         } else {
-            ([pt(theirs), pt(own)], [theirs, own])
+            Point2::new(self.fixed, m[0])
+        };
+        let other = Point2::new(m[1], m[2]);
+        let (uv, enclosure) = if surface == 0 {
+            ([line, other], [own, theirs])
+        } else {
+            ([other, line], [theirs, own])
         };
         Some(Seed {
             point,

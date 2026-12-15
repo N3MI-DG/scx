@@ -13,9 +13,12 @@
 //! same axis with the same pitch (Patrikalakis, Maekawa and Cho, *Shape Interrogation for
 //! Computer Aided Design and Manufacturing*, §11.3.1; the pin's `screw_offset`, #14683,
 //! whose `ScrewOffsetSection` is this `C` for a line generator). `C` is not rational: it is
-//! fitted by FT3's certified fit ([`fit_within_under`]) within the aim at the generator's own
-//! parameter, so the surface's `v` is the source's. The fit's distance from `C` is the
-//! surface's distance from the exact offset at every point, the motion being rigid.
+//! fitted within the aim at the generator's own parameter, so the surface's `v` is the
+//! source's. A line's `C` is fitted as the pin fits it (`approximate_profile`, row PF4397):
+//! piecewise linear by chords with a certified bound ([`section`]); any other generator's (the
+//! pin has no normal offset of one) by FT3's certified fit ([`fit_within_under`]), cubic. The
+//! fit's distance from `C` is the surface's distance from the exact offset at every point, the
+//! motion being rigid.
 //!
 //! The offset's screw keeps the source's stations, so its `uv` is the source's: the point at
 //! `(u, v)` is the source's point there moved by `d` along its normal, to the fit's bound. The
@@ -76,6 +79,10 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use super::dual::D1;
 use super::{Definition, Generator, Motion, Procedural, ProceduralError, Profile, Screw, Sweep};
 use crate::Surface;
+
+mod section;
+
+use section::LineSection;
 
 /// How far, as a fraction of the net's size, a control point of a net read as a screw may
 /// stand from the one built of the definition, and a weight from its own (relatively).
@@ -427,23 +434,33 @@ pub fn offset_screwed(
         breaks: super::revolved::breaks(&sweep.profile, sweep.range()),
     };
     regular(&source, budget, stop)?;
-    let aim = FitAim {
-        within,
-        degree: DEGREE,
-        start: None,
-        end: None,
+    // The pin's route for a line (`offset_screw_support`: `approximate_profile`, row PF4397):
+    // chords, certified in every mode. Any other generator (the pin has no affine source for
+    // it) is fitted by scx's certified cubic fit.
+    let (curve, bound, deferred) = if let Some(line) = line_section(sweep, &source) {
+        let (curve, bound) = line.fit(sweep.range(), within, budget, stop)?;
+        (curve, bound, None)
+    } else {
+        let aim = FitAim {
+            within,
+            degree: DEGREE,
+            start: None,
+            end: None,
+        };
+        let fitted =
+            fit_within_under(&source, &aim, proofs, budget, stop).map_err(|e| match e {
+                FitError::Stopped(_) => ScrewedError::Stopped,
+                FitError::Exhausted(_) => ScrewedError::Exhausted,
+                e => ScrewedError::Fit(e),
+            })?;
+        if fitted.ended != Ended::Within || !fitted.bound.is_finite() {
+            return Err(ScrewedError::NotWithin {
+                bound: fitted.bound,
+                ended: fitted.ended,
+            });
+        }
+        (fitted.curve, fitted.bound, fitted.deferred)
     };
-    let fitted = fit_within_under(&source, &aim, proofs, budget, stop).map_err(|e| match e {
-        FitError::Stopped(_) => ScrewedError::Stopped,
-        FitError::Exhausted(_) => ScrewedError::Exhausted,
-        e => ScrewedError::Fit(e),
-    })?;
-    if fitted.ended != Ended::Within || !fitted.bound.is_finite() {
-        return Err(ScrewedError::NotWithin {
-            bound: fitted.bound,
-            ended: fitted.ended,
-        });
-    }
     let moved = Screw::stationed(
         screw.origin(),
         screw.axis(),
@@ -452,9 +469,9 @@ pub fn offset_screwed(
         screw.stations().to_vec(),
     )
     .map_err(ScrewedError::Built)?;
-    let range = fitted.curve.domain();
+    let range = curve.domain();
     let made = Sweep::from_generator(
-        &Generator::Nurbs(Arc::new(fitted.curve)),
+        &Generator::Nurbs(Arc::new(curve)),
         range,
         Motion::Screw(moved),
     )
@@ -462,10 +479,31 @@ pub fn offset_screwed(
     .map_err(ScrewedError::Built)?;
     Ok(Some(ScrewedOffset {
         surface: Surface::Procedural(Arc::new(made)),
-        bound: fitted.bound,
+        bound,
         recognised,
-        deferred: fitted.deferred,
+        deferred,
     }))
+}
+
+/// The offset generator of a sweep whose generator is a line (the pin's affine screw source:
+/// a [`Generator::Line`], or a two-point degree-1 NURBS curve with no weights other than one)
+/// as the pin's section ([`LineSection`]); `None` for any other generator.
+fn line_section(sweep: &Sweep, g: &OffsetGenerator<'_>) -> Option<LineSection> {
+    let ((a, b), map) = match sweep.generator() {
+        Generator::Line { origin, direction } => ((origin, origin + direction), (0.0, 1.0)),
+        Generator::Nurbs(n) => {
+            let unit = n.weights().is_none_or(|w| w.iter().all(|&w| w == 1.0));
+            let (&[p, q], &[k0, k1, k2, k3]) = (n.points(), n.knots()) else {
+                return None;
+            };
+            if n.degree() != 1 || !unit || k0 != k1 || k2 != k3 {
+                return None;
+            }
+            ((Point3::from_array(p), Point3::from_array(q)), (k1, k2))
+        }
+        _ => return None,
+    };
+    LineSection::new((a, b), map, (g.origin, g.axis, g.lambda), g.d)
 }
 
 /// The offset generator `C = G + d V / |V|` of a screw sweep (module docs), as the fit's source.

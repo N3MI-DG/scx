@@ -9,6 +9,7 @@
 use core::f64::consts::TAU;
 
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -16,7 +17,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_surface::{Cylinder, Procedural, Screw, Surface, Sweep};
+use scx_surface::{Cylinder, Procedural, Screw, Surface, Sweep, offset_screwed};
 
 use super::{Intersection, screw_cylinder_under};
 
@@ -106,5 +107,55 @@ fn a_cubic_flank_meets_a_coaxial_cylinder_by_sampled_rows_under_sample_only() {
         let [u, v] = on_net.curve.point(t, Approach::Above).unwrap();
         let q = Point3::from_array(wall.net().point([u, v], [Approach::Above; 2]).unwrap());
         assert!((q - c.curve.point(t)).length() < 1e-9, "{t}");
+    }
+}
+
+/// A straight flank's offset (the pin's linear fit, row PF4397) is a screw sweep of straight
+/// spans, so the certified form answers it under Prove with no mark: the route the pin's
+/// `thread_cylinder_section` certifies on its linear profile, which the sampled arm stands
+/// in for only on a profile of other spans.
+#[test]
+fn a_straight_flanks_offset_meets_a_coaxial_cylinder_by_the_certified_form() {
+    let turn = Extent1d::new(0.0, 2.0 * TAU).unwrap();
+    let m = Screw::new(Point3::ORIGIN, Vec3::Z, 2.0, turn, None, res()).unwrap();
+    let line = NurbsCurve::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        vec![[5.0, 0.0, 0.0], [6.0, 0.0, 0.5]],
+        None,
+    )
+    .unwrap();
+    let range = Extent1d::new(0.0, 1.0).unwrap();
+    let sweep = Sweep::new(&Curve::Nurbs(line.into()), range, m).unwrap();
+    let flank = Surface::Procedural(std::sync::Arc::new(Procedural::new(sweep).unwrap()));
+    let offset = offset_screwed(
+        &flank,
+        0.05,
+        within().mm() * 0.5,
+        Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .expect("a screwed line offsets");
+    let Surface::Procedural(wall) = &offset.surface else {
+        panic!("{:?}", offset.surface);
+    };
+    let we = Extent2d::from_bounds(0.0, 0.0, 2.0 * TAU, 1.0).unwrap();
+    let (c, ce) = cylinder();
+    let mut mark = None;
+    let proved = screw_cylinder_under(Proofs::Prove, (wall, &we), (&c, &ce), within(), true)
+        .settle_with(|m| mark = Some(m));
+    assert!(mark.is_none());
+    let Some(Intersection::Pieces { curves, .. }) = proved else {
+        panic!("{proved:?}");
+    };
+    assert_eq!(curves.len(), 1);
+    let c = &curves[0];
+    for i in 0..=64 {
+        let p = c
+            .curve
+            .point(c.span.min() + c.span.length() * f64::from(i) / 64.0);
+        let rho = scx_num::fmath::hypot(p.x, p.y);
+        assert!((rho - RADIUS).abs() < 1e-6, "{rho}");
     }
 }
