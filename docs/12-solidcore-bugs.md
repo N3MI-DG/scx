@@ -3771,3 +3771,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: `hole_loops` proves the rim with `scx_bodyq::convex_along` on any faces. Both cuts build the plain ring to 1e-9 and both are told (`a_dimple_in_a_curved_face_on_the_strip_is_built_over_as_a_pocket_is`).
 - Evidence: research 88, "weld-hole port slice 1 as built".
 - Seen: pin 22ba5d37ce.
+
+### `chamfer-past-wall-names-round-radius`
+
+**The pin refuses a chamfer deeper than the block's walls by naming the corner rounds' radius, a distance far below the largest that builds.**
+
+- Input: a 60 x 30 x 10 block with its four uprights rounded R2.5; the top loop (four straight edges, four quarter circles) chamfered 12.
+- Truth: 12 is too large (the chamfer runs past the 10 mm walls). Every distance up to the walls less the fit margin builds: 3 (past the rounds' radius, #12127) and 9.99 both build, Full clean, 18 faces.
+- solidcore (22ba5d37ce, release probe of `kernel-solidcore::chamfer`): refused "the chamfer's offset does not fit a face it runs along; it builds at a distance of 2.5 mm" (`refuse_irregular_balls`, the arc's ball on the R2.5 round). 9.99 builds.
+- scx: carries the pin's answer (PF4290): it names 2.5, which builds. Naming the largest size that builds (9.99 here) is row PF4341 (X).
+- Evidence: research 88, "PF4290 as built (wave-ball-1)".
+- Seen: pin 22ba5d37ce.

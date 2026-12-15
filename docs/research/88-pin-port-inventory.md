@@ -122711,3 +122711,48 @@ follow-up PF4338.
   `Owed::FocalSampled` (the same owed enclosure; the Owed note says so); prove arm pending as
   before. pin-shape: one, avoided (the pin's `at_contacts: bool` parameter is two named
   functions here). solidcore bugs: none.
+
+## PF4290 as built (12-06, wave-ball-1): a chamfer past its walls names the distance the pin names
+
+**Pin.** A chamfer too large for the faces beside its edges is refused naming a distance
+that builds. On the 60 x 30 x 10 block with R2.5 uprights, the top loop chamfered 12 is
+refused by `refuse_irregular_balls` (asked of every blend before it is built, whatever its
+overflow): the quarter circle's ball on the R2.5 corner round does not fit (`BallDoesNotFit`,
+"the chamfer's offset does not fit a face it runs along"), naming 2.5 through `chamfer_fit`.
+The tight-corner route (#12127) is declined there by its room proof 2 (the upright seam
+shorter than the chamfer).
+
+**scx.** The top loop is one tangent chain. Its first straight link starts off its face, so
+the trace stopped there and the plan marked the chain `Overflow::Off`, never tracing the
+arcs; the Off roll of a chamfer is not built (`RollWhy::Section`), refused naming nothing.
+Now, at that point (`plan::irregular_link`), a chain whose ask the Off roll does not build (a
+chamfer's or a chord's) traces each other link alone, and the first `TooTight` or
+`BallFolds` is the chain's refusal, ahead of its overflow's, as the pin orders it. The 12 mm
+chamfer is refused `TooTight` naming 2.5 (by the offset's ratio), which builds. A Section
+refusal with no irregular link (the chain wholly straight) is named by the faces' fit
+(`faces_fit(All)`, the pin's `note_fit_on_its_faces` read back by `chamfer_fit`, PF1897), as
+an overflow keeping nothing already was. `fit_named_if_built` builds once at either fit.
+
+**Gap.** A round's chain off its face (`Overflow::Off`, rolled in closed form) still has its
+other links unjudged; the pin judges them. Not changed here: those chains build, and judging
+them is added work on built cases; for a later row if a case shows it.
+
+**Cases.** The rounded block's top loop chamfered 12: pin names 2.5; main `Unrolled
+{ Section }` naming none; branch `TooTight` naming 2.5, which builds. 9.99 builds on both
+kernels: docs/12 `chamfer-past-wall-names-round-radius`, row PF4341 (X). The slab chamfered as
+deep as itself (`chamfer_past_rounds`) names a distance that builds. Tests changed on purpose:
+`sc_smlib_blend`'s 12 mm assertion (was `Unrolled { Section }`, no fit) now asserts `TooTight`
+naming 2.5 and a Full-clean build at it; `chamfer_past_rounds`'s slab check no longer allows
+no fit.
+
+**Costs.** User instructions on one pinned core, the op alone (case less its load), debug
+assertions off; the pin one call per process.
+
+| case | pin op | main | branch |
+|---|---|---|---|
+| rounded block top loop, chamfer 12 | 849.6 M (names 2.5) | 36.3 M (names none) | 44.7 M (names 2.5, built once at it) |
+
+- retries: none (the build at the fit is the pin's own one blend more, not a retry).
+  slow-downs: none (a refusal, 1.23x main and 0.05x the pin; built cases do not reach it). sampled: no new site (the irregular judgement is the trace's own,
+  `Owed::BallNotEnclosed`; the faces' fit `Owed::FitSize`). pin-shape: none. solidcore bugs:
+  `chamfer-past-wall-names-round-radius` (carried, PF4341).
