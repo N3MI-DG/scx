@@ -22,7 +22,7 @@
 //! ([`super::Leaver::offer`]).
 
 use scx_brep::{Brep, FaceId, UseGeom};
-use scx_curve::Curve2;
+use scx_curve::{AngleAxis, Curve2};
 use scx_surface::Surface;
 
 use super::Candidate;
@@ -35,6 +35,31 @@ pub(super) fn iso(
     face: FaceId,
     support: &Surface,
     c: &Candidate<'_>,
+) -> Option<(usize, f64)> {
+    iso_read(body, face, support, c, iso_of)
+}
+
+/// [`iso`], where the pcurve may also be a still angle line ([`iso_or_still_of`]): asked by
+/// the NURBS-across undecided pass and the analytic seam pass of [`super::leaves_read`] (row
+/// PF4523, the T-4956 round's rail on the ball's net; pt-341ca86fce90dddb needs both). The
+/// seam reader keeps the exact lines alone. At the analytic seam pass a still line's crossing
+/// at the run's own end is the rail's end, not a leave (pt-302f65e06b019e6a's joint).
+pub(super) fn iso_or_still(
+    body: &Brep,
+    face: FaceId,
+    support: &Surface,
+    c: &Candidate<'_>,
+) -> Option<(usize, f64)> {
+    iso_read(body, face, support, c, iso_or_still_of)
+}
+
+/// [`iso`] with the pcurve read by `read`.
+fn iso_read(
+    body: &Brep,
+    face: FaceId,
+    support: &Surface,
+    c: &Candidate<'_>,
+    read: fn(&Curve2) -> Option<(usize, f64)>,
 ) -> Option<(usize, f64)> {
     let Surface::Nurbs(net) = support else {
         return None;
@@ -61,7 +86,7 @@ pub(super) fn iso(
             let UseGeom::Pcurve { curve, .. } = u.geom() else {
                 return None;
             };
-            found = Some(iso_of(curve)?);
+            found = Some(read(curve)?);
         }
     }
     found
@@ -95,6 +120,18 @@ pub(super) fn iso_of(curve: &Curve2) -> Option<(usize, f64)> {
     }
 }
 
+/// [`iso_of`], or a line in angle and height whose height does not move: the other
+/// coordinate is `other` exactly over the whole line.
+fn iso_or_still_of(curve: &Curve2) -> Option<(usize, f64)> {
+    match curve {
+        Curve2::AngleLine(l) if l.rate() == 0.0 => match l.axis() {
+            AngleAxis::U => Some((1, l.other())),
+            AngleAxis::V => Some((0, l.other())),
+        },
+        _ => iso_of(curve),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,5 +146,30 @@ mod tests {
         assert_eq!(iso_of(&line((0.25, 3.0), (0.0, -2.0))), Some((0, 0.25)));
         assert_eq!(iso_of(&line((0.5, 1.0), (1.0, 0.0))), Some((1, 1.0)));
         assert_eq!(iso_of(&line((0.5, 1.0), (1.0, 1e-300))), None);
+    }
+
+    /// A circle's pcurve on a surface of revolution, the angle running and the height still,
+    /// is the iso line of the height; one whose height moves with the angle is not.
+    #[test]
+    fn an_angle_line_whose_height_is_still_is_an_iso_line() {
+        let arcs = scx_curve::arcs::Arcs::turn(1.0);
+        let angle = |axis, rate| {
+            Curve2::AngleLine(
+                scx_curve::AngleLine2::new(
+                    arcs,
+                    axis,
+                    0.0,
+                    scx_num::frame::Sense::Forward,
+                    0.75,
+                    rate,
+                )
+                .unwrap(),
+            )
+        };
+        assert_eq!(iso_or_still_of(&angle(AngleAxis::U, 0.0)), Some((1, 0.75)));
+        assert_eq!(iso_or_still_of(&angle(AngleAxis::V, 0.0)), Some((0, 0.75)));
+        assert_eq!(iso_or_still_of(&angle(AngleAxis::U, 0.5)), None);
+        // the exact reading alone keeps it out
+        assert_eq!(iso_of(&angle(AngleAxis::U, 0.0)), None);
     }
 }

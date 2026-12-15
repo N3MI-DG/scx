@@ -426,6 +426,7 @@ impl Rolling<'_> {
             swapped: [None, None],
             sampled: None,
             exits: None,
+            exit_past_end: None,
             proofs: self.run.proofs(),
         };
         let face = pick(self.faces, first);

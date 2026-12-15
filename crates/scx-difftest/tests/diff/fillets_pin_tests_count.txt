@@ -318,7 +318,7 @@ pt-32fe0714ec7fa1d5#0 built - pin=built -
 pt-332ee5e8e20781ab#0 built - pin=built -
 pt-336d7769c9e58844#0 built - pin=built -
 pt-337d09fba7e71a94#0 built - pin=built -
-pt-341ca86fce90dddb#0 unsupported - pin=built trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
+pt-341ca86fce90dddb#0 built sampled pin=built owed=PinRetry
 pt-34cddf181f10efca#0 built - pin=built -
 pt-34d9b975e8e893d6#0 unsupported - pin=refused BL16: blend_unrolled Concave
 pt-34e1163148df3b25#0 built - pin=built -

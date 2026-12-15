@@ -367,9 +367,15 @@ pub(crate) fn moved_edges(
                 let image = |w: &dyn Fn(f64) -> Option<Vec3>, s: &Surface| {
                     moved_on_quadric(curve, s, inner, w, tol)
                 };
+                // A rational arc between two faces of one round's net (a meridian the round
+                // was split along): the arc grown about its centre (row `PF4565`).
                 wa.as_ref()
                     .and_then(|w| image(w, oa))
                     .or_else(|| wb.as_ref().and_then(|w| image(w, ob)))
+                    .or_else(|| {
+                        wa.as_ref()
+                            .and_then(|w| moved_arc(curve, *interval, inner, w, tol))
+                    })
                     .filter(|c| on(c, sa, budget) && on(c, sb, budget))
             } else if let (Some(wa), Some(wb)) = (&wa, &wb) {
                 // Near-tangent, on a quadric and a net (row `PF2212`): carried with its
@@ -717,6 +723,53 @@ fn moved_on_quadric(
     ts.iter()
         .all(|&t| w(t).is_some_and(|wt| (image.point(t) - (curve.point(t) + wt)).length() <= tol))
         .then_some(image)
+}
+
+/// `curve`, a rational arc of degree 2 over `interval` (proved within `tol` of a circle,
+/// [`Curve::as_arc`]), moved by `w` (module docs) where `w` is one rise `a` along the circle's
+/// axis and one growth `b` of its radius at every point of `ts` to `tol`: the circle of radius
+/// `R + b` about the centre moved by `a` along the axis (row `PF4565`, the meridian a round was
+/// split along, where the two pieces' offsets are one surface and have no section). It is
+/// given as the circle, not the arc's NURBS, so it runs on past the arc's ends to the moved
+/// faces it meets there (an outward offset's flank lies past the old end); the replacement
+/// meets a given curve's interval at its new ends. Each moved point is checked on it.
+///
+/// **Cost.** One arc proof over the edge, `ts` moves and points.
+fn moved_arc(
+    curve: &Curve,
+    interval: Extent1d,
+    ts: &[f64],
+    w: &dyn Fn(f64) -> Option<Vec3>,
+    tol: f64,
+) -> Option<Curve> {
+    let (circle, _) = curve.as_arc(interval, tol)?;
+    let f = circle.frame();
+    let (o, z) = (f.origin(), f.z().as_vec());
+    let r = circle.radius().mm();
+    let parts = |t: f64| -> Option<(f64, f64)> {
+        let rho = (curve.point(t) - o) * (1.0 / r);
+        let wt = w(t)?;
+        Some((wt.dot(z), wt.dot(rho)))
+    };
+    let (a, b) = parts(*ts.first()?)?;
+    for &t in ts {
+        let (at, bt) = parts(t)?;
+        if (at - a).abs() > tol || (bt - b).abs() > tol {
+            return None;
+        }
+    }
+    let centre = o + z * a;
+    let frame = Frame::from_axes(centre, f.x().as_vec(), z).ok()?;
+    let image = Circle::new(frame, Length::from_mm(r + b), circle.sense()).ok()?;
+    ts.iter()
+        .all(|&t| {
+            w(t).is_some_and(|wt| {
+                let q = curve.point(t) + wt - centre;
+                let h = q.dot(z);
+                h.abs() <= tol && ((q - z * h).length() - (r + b)).abs() <= tol
+            })
+        })
+        .then_some(Curve::Circle(image))
 }
 
 /// Whether a face of `body` has a pole at `v`.

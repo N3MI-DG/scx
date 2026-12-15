@@ -562,6 +562,7 @@ fn march_piece(
             .sampled()
             .or_else(|| on_round.then_some(Owed::TraceOnRound)),
         exits: run.exits(),
+        exit_past_end: None,
         proofs: run.proofs(),
         entry: None,
         past: [false, false],
@@ -729,6 +730,7 @@ fn march_piece(
             past: [false; 2],
             sampled: tracer.sampled,
             exits: tracer.exits,
+            exit_past_end: None,
             proofs: tracer.proofs,
             // a roll-on piece runs from its seam to its target: nothing past either
             lims: lo_hi(limit),

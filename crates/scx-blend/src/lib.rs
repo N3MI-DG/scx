@@ -143,6 +143,7 @@ mod region_writer;
 mod retried;
 mod rib_march;
 mod rim_cone;
+mod rims;
 mod rolled_end;
 mod rollover;
 mod room;

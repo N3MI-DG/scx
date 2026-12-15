@@ -206,6 +206,9 @@ pub struct Run {
     sampled: Option<Owed>,
     /// Where its march read the rails' exits by samples ([`Run::exits`]).
     exits: Option<Owed>,
+    /// Where its march read a span past the edge's end as holding no exit without the span's
+    /// end station proved ([`Run::exit_past_end`]).
+    exit_past_end: Option<Owed>,
     /// The proofs it was traced under ([`Run::proofs`]).
     proofs: Proofs,
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
@@ -349,6 +352,15 @@ impl Run {
     #[must_use]
     pub const fn exits(&self) -> Option<Owed> {
         self.exits
+    }
+
+    /// Where its march read a span past the edge's end as holding no exit though the span's
+    /// end station was not proved (the decision site `ExitPastEnd`'s Sample arm, row PF4311,
+    /// [`Owed::ExitPastEnd`]), which the faces built from the run record; `None` where every
+    /// such station was proved.
+    #[must_use]
+    pub const fn exit_past_end(&self) -> Option<Owed> {
+        self.exit_past_end
     }
 
     /// This run with the decision sites read off it ([`crate::leaves`]'s `LeaveCross`)
@@ -3477,6 +3489,9 @@ struct Leg {
     close: Option<TangentClose>,
     /// Where the march stalled after a rail had left its face ([`Run::stall`]).
     stall: Option<[f64; 2]>,
+    /// Whether a span past the edge's end was read as holding no exit, its end station not
+    /// proved ([`Tracer::exit_past_end`]).
+    exit_past_end: bool,
 }
 
 /// How one rail's exit search read its feet along a span (ruling 12-09 on grazing touches):
@@ -3492,6 +3507,9 @@ struct Track {
     held: Option<(f64, Station)>,
     /// Whether a foot was read on the face in this search (else `inside` is where it began).
     read: bool,
+    /// Whether the search read no exit where the span's end station past the edge's end is
+    /// not proved ([`Tracer::exit_past_end`]).
+    past_end: bool,
 }
 
 impl Track {
@@ -3500,6 +3518,7 @@ impl Track {
             inside: t,
             held: None,
             read: false,
+            past_end: false,
         }
     }
 
@@ -3586,6 +3605,21 @@ mod sampled {
             ..tracer
         }))
     }
+
+    /// `tracer` with a span past the edge's end whose end station is not proved read as
+    /// holding no exit ([`scx_num::cert::Owed::ExitPastEnd`], row PF4311,
+    /// [`Tracer::exit_tracked`]). Never fails (the fork's arms share one error type).
+    #[allow(clippy::unnecessary_wraps)] // the fork's arm type
+    pub(super) fn exit_past_end<'a>(
+        lic: &Licence<'_>,
+        tracer: Tracer<'a>,
+    ) -> Result<Unproved<Tracer<'a>>, Infallible> {
+        Ok(lic.unproved(Tracer {
+            // the licence's own site's kind: only the fork's sampled arm writes it
+            exit_past_end: Some(lic.site().owed()),
+            ..tracer
+        }))
+    }
 }
 
 struct Tracer<'a> {
@@ -3628,6 +3662,11 @@ struct Tracer<'a> {
     /// `ExitSamples`'s Sample arm, row PF4301, [`Tracer::sampled_exit`]): its kind, carried
     /// to the run ([`Run::exits`]); `None` for the certified search.
     exits: Option<Owed>,
+    /// Where a span past the edge's end whose end station is not proved is read as holding no
+    /// exit (the decision site `ExitPastEnd`'s Sample arm, row PF4311, [`Tracer::exit_tracked`]):
+    /// its kind, carried to the run where the arm was taken ([`Run::exit_past_end`]); `None`
+    /// where such a station refuses the run.
+    exit_past_end: Option<Owed>,
     /// The proofs the plan traces under ([`closed::Rims::proofs`]), carried to the run
     /// ([`Run::proofs`]).
     proofs: Proofs,
@@ -4296,6 +4335,7 @@ fn run<R: Reach>(
             .then_some(Owed::TraceAtSeam)
         },
         exits: None,
+        exit_past_end: None,
         proofs: rims.proofs(),
     };
 
@@ -4524,6 +4564,7 @@ fn run<R: Reach>(
                 past: [false; 2],
                 sampled: m.sampled,
                 exits: None,
+                exit_past_end: None,
                 proofs: tracer.proofs,
                 lims: m.lims,
                 tol,
@@ -4637,6 +4678,21 @@ fn run<R: Reach>(
         tracer,
         |(), t| Ok::<_, Infallible>(t),
         |(), lic, t| sampled::exits(lic, t),
+    ) {
+        Ok(d) => d.settle_with(|_| ()),
+        Err(never) => match never {},
+    };
+    // The decision site ExitPastEnd's one fork (row PF4311): under the caller's
+    // `Proofs::Sample` a span past the edge's end whose end station is not proved is read as
+    // holding no exit ([`Tracer::exit_tracked`]); under Prove and Defer it refuses the run as
+    // before. The mark rides on the tracer to the run where the arm is taken
+    // ([`Run::exit_past_end`]) and the faces built from it.
+    let tracer = match rims.proofs().fork_decision(
+        DecisionSite::ExitPastEnd,
+        &mut (),
+        tracer,
+        |(), t| Ok::<_, Infallible>(t),
+        |(), lic, t| sampled::exit_past_end(lic, t),
     ) {
         Ok(d) => d.settle_with(|_| ()),
         Err(never) => match never {},
@@ -6186,6 +6242,7 @@ fn march_run<R: Reach>(
                         joints: Vec::new(),
                         close: Some(close),
                         stall: None,
+                        exit_past_end: false,
                     };
                     let i = usize::from(d < 0.0);
                     let (limit, join, plain) = (
@@ -6277,6 +6334,9 @@ fn march_run<R: Reach>(
         past: tracer.past,
         sampled: tracer.sampled,
         exits: tracer.exits,
+        exit_past_end: tracer
+            .exit_past_end
+            .filter(|_| bwd.exit_past_end || fwd.exit_past_end),
         proofs: tracer.proofs,
         lims,
         tol: tracer.tol,
@@ -8593,6 +8653,7 @@ impl<'a> Tracer<'a> {
             joints: Vec::new(),
             close: None,
             stall: None,
+            exit_past_end: false,
         };
         // row `PF1087` (a): the leg creeps toward a limit point past the edge's end
         let mut creeps = false;
@@ -8940,6 +9001,7 @@ impl<'a> Tracer<'a> {
                 if open.get(j).copied().unwrap_or(false) {
                     *slot = match here.exit_tracked(j, &cur, &knot, &span, dir, budget, stop) {
                         Ok((x, track)) => {
+                            leg.exit_past_end |= track.past_end;
                             let before = held.get_mut(j).and_then(Option::take);
                             let (ka, kb) = if dir > 0.0 { (cur, knot) } else { (knot, cur) };
                             // the foot first held since the rail was last read on its face,
@@ -9778,11 +9840,27 @@ impl<'a> Tracer<'a> {
             }
             return Ok((None, track));
         }
+        // The decision site ExitPastEnd's Sample arm (row PF4311, Owed 237): past the edge's
+        // end, a span whose end station is not proved (a limit point of the sections, where
+        // the proof of a Newton knot's station is singular, F21's round of 132) is read as
+        // holding no exit, and the leg runs out there; the plan's End cuts the round on its
+        // plane before it. The pin traces the offsets' SSI on extended supports, with no
+        // station to prove (`FilletIntersector::compute_next_point`). Prove refuses as before
+        let end_station = match self.knot_station(knot) {
+            Ok(s) => s,
+            Err(TraceError::Station { .. })
+                if self.exit_past_end.is_some() && !self.inside_edge(knot.t()) =>
+            {
+                track.past_end = true;
+                return Ok((None, track));
+            }
+            Err(e) => return Err(e),
+        };
         let x = self.exit_search(
             j,
             [a, b],
             [cur.t(), knot.t()],
-            self.knot_station(knot)?,
+            end_station,
             &mut track,
             budget,
             stop,
@@ -11067,6 +11145,7 @@ mod tests {
             zeros: [None; 2],
             sampled: None,
             exits: None,
+            exit_past_end: None,
             proofs: Proofs::Prove,
         }
     }
@@ -11900,6 +11979,7 @@ mod tests {
             settles: false,
             sampled: None,
             exits: None,
+            exit_past_end: None,
             proofs: Proofs::Prove,
         };
         // the run's leg up the edge, and on past its closing piece until what is left is under
@@ -11933,6 +12013,7 @@ mod tests {
             joints: Vec::new(),
             close: None,
             stall: None,
+            exit_past_end: false,
         };
         let refused = || TraceError::Stalled {
             edge: e,

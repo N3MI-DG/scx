@@ -62,3 +62,12 @@ PF4481 body (thread-sep-1), made by the pinned solidcore at 22ba5d37ce:
   bottom by -0.05 to 1308.052598721947 and by 0.05 to 1382.307679860966 (its separators,
   `extend_thread_separator`, on every edge between two flank pieces); the same body with
   whole flanks gives the same volumes.
+
+PF4565 bodies (thread-corner-2), made by the pinned solidcore at 22ba5d37ce through SolidCraft's
+own commands in the pin's tree: `solid.cylinder` of radius 10 and height 15 standing on the
+origin, `solid.fillet` of its top rim, then `solid.thread` "Custom 20x2.5x60" (modeled) on its
+side. The thread's runout splits the top round along a meridian into two faces on one net.
+- `rounded_thread_rod.json.gz`: the top rim rounded 2. The pin offsets every face but the
+  bottom by -0.05 to 3935.914956786713 and by 0.05 to 4100.1685542213645.
+- `rounded_thread_rod05.json.gz`: the top rim rounded 0.5. The pin offsets every face but the
+  bottom by -0.05 to 3950.1851537273674 and by 0.05 to 4118.723086768607.

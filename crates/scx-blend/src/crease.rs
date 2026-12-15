@@ -6448,8 +6448,10 @@ fn line_fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
                 if !wall.behind(r.start, 0.0, r.dir, tol) || !wall.behind(other, 0.0, r.dir, tol) {
                     return None;
                 }
-                // the pin's `concave_blend_rims_of_face`: the rail nowhere on the face, past a
-                // rim along the edge's whole length. Past a shorter rim the rail runs off the
+                // the rail nowhere on the face, past a rim along the edge's whole length (the
+                // case the pin fills over the face, its rims read by
+                // [`crate::rims::rims_of_face`]; here wider: a face with another concave edge
+                // is filled too, where the pin refuses, row PF4500). Past a shorter rim the rail runs off the
                 // face and back onto it, which the pin trims by the walls of the rims it
                 // crosses (`concave_blend_walls_past`), not by this one: the region as before
                 // (row PF4521: a notched floor's back wall cut the fill over the whole edge)
