@@ -2716,7 +2716,13 @@ fn pieces(
     reach: f64,
 ) -> Vec<(Extent1d, [Option<usize>; 2])> {
     let mut out = Vec::new();
-    let piece = |a: f64, b: f64| Extent1d::new(a, b);
+    // PF4071: no piece reaches past a NURBS curve's knot range, an open curve's either: its
+    // span, or a cut at a vertex's foot on its end, can be an ulp past the range (the trace's
+    // span summed apart from the fit's knots), and an edge past it is refused (PF1769).
+    let piece = |a: f64, b: f64| match curve.domain() {
+        ParamDomain::Bounded(d) => Extent1d::new(a.max(d.min()), b.min(d.max())),
+        _ => Extent1d::new(a, b),
+    };
     if closed {
         match (cuts.first(), cuts.last()) {
             (Some(&(t0, i0)), Some(&(tn, i_n))) => {
@@ -11266,6 +11272,31 @@ mod loop_tests {
                 got.iter().all(|(e, _)| e.max() <= d.max()),
                 "{t0}: {got:?} {d:?}"
             );
+        }
+    }
+
+    /// PF4071: an open section's pieces end within its NURBS curve's knot range where its
+    /// span, or a cut at a vertex's foot on its end, is an ulp past it (a cross hole's rim on a
+    /// thread's flank: the span summed apart from the fit's knots, the end vertex's foot at the
+    /// span's end). An edge past the range is refused at finish (`EdgeOutsideDomain`), and the
+    /// boolean answered a defect.
+    #[test]
+    fn an_open_sections_pieces_stay_within_its_knot_range() {
+        let round = Curve::Nurbs(Arc::new(circle(0.5)));
+        let past = Extent1d::new(-f64::EPSILON, 4.0 + 4.0 * f64::EPSILON).unwrap();
+        let end = 4.0 + 4.0 * f64::EPSILON;
+        for cuts in [
+            &[(1.5, 3)][..],
+            &[(1.0, 2), (3.0, 4)][..],
+            &[(1.5, 3), (end, 5)][..],
+        ] {
+            let got = pieces(&round, past, false, TAU, cuts, REACH);
+            assert!(!got.is_empty());
+            for (e, _) in &got {
+                assert!(e.min() >= 0.0 && e.max() <= 4.0, "{cuts:?}: {got:?}");
+            }
+            assert_eq!(got.first().unwrap().0.min(), 0.0, "{got:?}");
+            assert_eq!(got.last().unwrap().0.max(), 4.0, "{got:?}");
         }
     }
 
