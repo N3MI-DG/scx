@@ -101,7 +101,11 @@ fn a_sphere_comes_down_to_each_target_within_its_certified_deviation() {
     let exact = 4.0 / 3.0 * std::f64::consts::PI * powi(50.0_f64, 3);
     let mut last = 0.0;
     for (l, target) in made.iter().zip(targets) {
-        assert!(l.mesh.triangles().len() >= target);
+        assert!(
+            l.mesh.triangles().len() <= target,
+            "{} > {target}",
+            l.mesh.triangles().len()
+        );
         assert!(l.mesh.triangles().len() * 5 <= full * 4);
         l.mesh.check_closed().unwrap();
         let dev = l.deviation.expect("proven").mm();
@@ -118,6 +122,23 @@ fn a_sphere_comes_down_to_each_target_within_its_certified_deviation() {
     }
     // The same mesh gives the same levels.
     assert_eq!(run(&m, &targets), made);
+}
+
+/// A level never has more triangles than its target, as the pin's `collapse_to` goes on while
+/// more remain (SolidCraft's `simplify::tests::a_sphere_comes_down_to_each_target_within_its_error`
+/// on a 100-segment sphere: 2476 where the target is 2475, PF4607). A collapse takes two
+/// triangles from a closed mesh, so an odd target is passed by one.
+#[test]
+fn a_level_has_at_most_its_targets_triangles() {
+    let m = mesh(&sphere(50.0, 24));
+    let full = m.triangles().len();
+    let targets = [full / 4 + 1, full / 16 + 1];
+    let made = run(&m, &targets);
+    assert_eq!(made.len(), 2);
+    for (l, target) in made.iter().zip(targets) {
+        assert_eq!(l.mesh.triangles().len(), target - 1);
+        l.mesh.check_closed().unwrap();
+    }
 }
 
 #[test]

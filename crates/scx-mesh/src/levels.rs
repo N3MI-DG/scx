@@ -98,7 +98,8 @@ pub fn levels(
         let reduced = reduce(
             out.last().map_or(mesh, |level| &level.mesh),
             None,
-            Target::Triangles(target),
+            // The pin's `collapse_to`: a level has at most its target's triangles.
+            Target::AtMost(target),
             Report::Nothing,
             budget,
             stop,

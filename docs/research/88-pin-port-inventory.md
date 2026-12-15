@@ -129227,6 +129227,29 @@ The controls give the same answers as scx: the hairpin at h = 200 is reparametri
 - The pin cannot take b817 whole. Its `assert_valid` on edges 57 and 58 is 26.6 ms, at most 232 M each (check-time-3).
 - The splitter changes run only inside the heal's split edit. `least_inside` costs 16 radius readings per knot span, once per `small_radius` that fails test 14.
 
+## sc911-geom slice 1 as built (12-15, area-sc911-geom-1): chart points past the domain refused, display levels at most their target (PF4607)
+
+SolidCraft's `solidcraft-geom` tests at gate 911 (group G11, six tests) were read against the
+pin's SolidCraft and its solidcore. Two causes are in scx; the rest are in the adapter or the
+adapted test (coord/swap-time-solidcraft.md, "sc-911 G11").
+
+- **`scx_forms::fill::rechart::chart::point`** clamped any parameter onto the domain. The pin's
+  `solidcore_nurbs::tensor::point` takes the span from `knot_span::find_span`, which refuses a
+  parameter past an end by more than `DOMAIN_ROUNDING` (8) ulps of the domain's size. Ported:
+  the same check before the clamp. A parameter within that rounding still reads the end
+  (`rechart_point_keeps_tiny_domains...` unchanged). SolidCraft's
+  `bspline::tests::hostile_spline_input_is_refused` (`s.eval(2.0, 0.5)` must be `Err`) is the
+  new test `rechart_point_refuses_a_parameter_past_the_domain`.
+- **`scx_mesh::levels`** reduced each level with `Target::Triangles` (a lower limit: stop at
+  the first count not below the target). The pin's `make_levels` runs `Collapser::collapse_to`,
+  which collapses while more than the target remain, so a level has at most its target's
+  triangles. On a closed mesh a collapse takes two triangles, so an odd target ended one over
+  (SolidCraft's `simplify::tests::a_sphere_comes_down_to_each_target_within_its_error`: 2476
+  for 2475). New `reduce::Target::AtMost` (the pin's `collapse_to`), used by `levels`. The PT42a
+  port of the pin's sphere test had turned its `<= target` into `>= target`; restored, and
+  `a_level_has_at_most_its_targets_triangles` added (odd targets).
+- Retries: none. Slow-downs: a level now makes at most one more collapse than before (one
+  queue step); not measured, as it is one collapse of thousands.
 ## PF4645 as built (12-15, lens-regress-1): the pin's grid disproof of coincidence maps, its witnesses enclosed
 
 **What was slow.** A SolidCraft bench of `hell_with_a_chamfer` under Sample saw its Sweep1 boolean go from 675 ms (gate 911) to 5265 ms (gate 928); the pin takes 0.60 s. At gate 911 scx had no NURBS coincidence certificate. BC1 (PF4463 slice 1) put `coincide::full` on every NURBS-NURBS pair `intersect_lens` reads, in every mode, as the pin does (`base_coincidence_check` runs the same certificate under every proofs mode, so the pin has no sampled arm here). BC2 (PF4493, Stage 2) added the proposed sub-patch maps. Neither ported the pin's `fp_map_definitely_not_identical`, the common-grid check that throws a candidate map away before its exact Bézier pieces are built. Without it every map that passes the corner and dihedral checks built `ExactNet`, and `raw_map_has_point_mismatch` gives up past degree 8 or 256 knots, which a sweep's nets reach.
