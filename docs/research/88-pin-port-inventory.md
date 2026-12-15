@@ -125104,6 +125104,42 @@ pin. Declared slow-down; an exact up-front test for a cusp round that keeps noth
 
 sampled: none. solidcore bugs: none (the pin is right). retries: none.
 
+## PF914 as built (12-15, area-ph2-tess-4-3): `Grid::constrain`'s crease test by a search
+
+Plain perf, no Owed tag, results bit for bit. A sampled or proved grid with creases moves each
+boundary point near a crease onto it unless another crease of the axis lies between
+(`Grid::past`). That test scanned every crease, for every point and every crease: on the PF914
+flange (report-round-branch-tube-under-flange-ledge, call 20) it was about 60% of the display
+op. The creases' places are now sorted by axis once per face (`CreaseIndex`) and the test is
+two binary searches plus the nearest place outside each end. The scan's test,
+`d != c.at && (d - x) * (d - c.at) <= 0.0`, holds for every place inside the closed interval but
+`c.at` itself, and outside it only where the product underflows; the product grows away from
+the interval, so the nearest place on each side answers for the rest. A NaN place is never
+between; a NaN point falls back to the scan.
+
+Main box, core 5, release, instructions:u (cpu_core), best of 3, display spec
+(`MeshTolerance::display_of(extent)`, the pin `MeshTolerance::display` at the same extent).
+Op = mode minus load. Every mesh hash is the same before and after, on all four PF4310 bodies
+and the flange, in every mode.
+
+| body | mode | before | after | tris | pin op (tris) |
+|---|---|---|---|---|---|
+| flange (PF914) | Defer | 29.09G | 2.40G | 15,654 | 89.2M (1,980) |
+| flange (PF914) | Sample | 29.10G | 2.40G | 15,654 | |
+| flange (PF914) | Prove | 0.79G | 0.79G | 5,978 | |
+
+The small PF4310 bodies have few creases and move within the two builds' layout noise (corner
+Defer 19.85M -> 20.58M, Sample 19.87M -> 17.69M, the load runs alone differing by 0.8M). Sampled scx
+stays about 27x the pin on the flange, with 8x its triangles: the rest is the sampled grid's
+size (most of the remaining op is the blend net's evaluation), not the crease test, which is
+now about 13% of the head's run.
+
+- retries: none. slow-downs: none (the sort is one pass per face with creases).
+- sampled: none. solidcore bugs: none. pin-shape: none.
+- Tests: `scx-tess::grid::tests::the_crease_index_answers_as_the_scan` (new: the index against
+  the scan over ties, signed zeros, places whose product underflows, and NaN). The meshes are
+  covered by the existing display_plan tests, unchanged.
+- Ledger: no row maps to `Grid::constrain`; nothing to change.
 ## PF4310 lever (b) as built (12-15, area-ph2-tess-4-1): a sampled side read at its middle alone
 
 A bound site, `Owed::SampledSideMiddle` (224, `bound(rerun)`, doc `cert/owed/SampledSideMiddle.md`).
