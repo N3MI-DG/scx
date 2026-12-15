@@ -220,79 +220,122 @@ fn a_plane_a_billionth_off_a_sheared_domes_seam_passes_its_poles_cleanly() {
 /// its seam's equator point `(1, 0, 0)` goes to the first column.
 const TILT: [[f64; 3]; 3] = [[2.0, 0.5, 0.0], [0.0, 1.5, 0.3], [0.2, 0.0, 1.0]];
 
-/// A block over the image of the unit plane `x = 1 - 1e-9` grazing the tilted dome at its
-/// seam's equator point (row `PF3943`): the cap past the plane is `2e-9` mm deep and about
-/// `1e-4` across, and the seam cuts its rim into two chains, rim to rim of the dome's net,
-/// which closes in `u` to its rounding (no period). The pin reads the two pieces of one cap
-/// as one touch (`cap_centre_within_tolerance`), and so does the field trace now: the net's
-/// rows closing within the coincidence join the chains into one loop, proved no deeper than
-/// the coincidence. The union is the block and the dome touching at a point, the cut the dome
-/// (its cap under the resolution gone), the common empty: the pin's answers. Before, the
-/// union's tiny section failed Full as a sharp trim and the common was refused as thinner
-/// than the resolution. The cut keeps a vertex on the seam at the touch where the pin's has
-/// none: the seam's two pieces have no exact pcurve on the net once joined.
+/// A map of the dome sweep: its name, the axes' images (columns) and the centre.
+type Map = (&'static str, [[f64; 3]; 3], [f64; 3]);
+
+/// The maps of the dome sweep (`PF3943`).
+fn sweep_maps() -> [Map; 5] {
+    let (l, r) = (10.0, 10.0 / 2.25);
+    let h = 0.5_f64.sqrt();
+    let into = [0.0, -h * r, h * r];
+    [
+        (
+            "tacked",
+            [[l / 2.0, 0.0, 0.0], into, [0.0, h * r, h * r]],
+            [45.0, -4.0, 0.0],
+        ),
+        (
+            "tacked back",
+            [[-l / 2.0, 0.0, 0.0], into, [0.0, -h * r, -h * r]],
+            [45.0, -4.0, 0.0],
+        ),
+        (
+            "diagonal",
+            [[3.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 1.5]],
+            [1.0, 2.0, 3.0],
+        ),
+        (
+            "mirrored",
+            [[-3.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 1.5]],
+            [1.0, 2.0, 3.0],
+        ),
+        ("tilted", TILT, [0.0, 0.0, 0.0]),
+    ]
+}
+
+/// A block over the image of the unit plane `x = 1 - 1e-9` grazing the dome at its seam's
+/// equator point (row `PF3943`), on each map of the sweep: the cap past the plane is `2e-9`
+/// mm deep and about `1e-4` across, and the seam cuts its rim into two chains, rim to rim of
+/// the dome's net, which closes in `u` to its rounding (no period). The pin reads the two
+/// pieces of one cap as one touch (`cap_centre_within_tolerance`), and so does the field
+/// trace now: the net's rows closing within the coincidence join the chains into one loop,
+/// proved no deeper than the coincidence. The union is the block and the dome touching at a
+/// point, the cut the dome (its cap under the resolution gone), the common empty: the pin's
+/// answers. Before, the union's tiny section failed Full as a sharp trim and the common was
+/// refused as thinner than the resolution.
+///
+/// The cut is the dome as it was, its seam one edge again (row `PF4492`), as the pin's (one
+/// face, one edge, two vertices on every map). The seam's two pieces, an ellipse whose
+/// pcurves are the map's angle lines (no exact pcurve on the net), now keep those pcurves
+/// run on once joined; the vertex at the touch stayed before (1/4/3).
 #[test]
-fn a_plane_grazing_a_tilted_domes_seam_touches_it() {
-    let doc = Document::default();
-    let unit = made::sphere(
-        &Frame::new(
-            Point3::ORIGIN,
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(1.0, 0.0, 0.0),
+fn a_plane_grazing_a_domes_seam_touches_it() {
+    for (name, a, c) in sweep_maps() {
+        let dome = mapped(a, c);
+        let [a, b, cc] = a.map(|[x, y, z]| Vec3::new(x, y, z));
+        // The unit plane's normal (1, 0, 0) maps to b x c (the inverse's row), through a d.
+        let d = 1.0 - 1e-9;
+        let n = b.cross(cc);
+        let n = n * (1.0 / n.length()) * a.dot(b.cross(cc)).signum();
+        let side = if n.y.abs() < 0.9 {
+            Vec3::new(0.0, 1.0, 0.0)
+        } else {
+            Vec3::new(1.0, 0.0, 0.0)
+        };
+        let x = n.cross(side);
+        let x = x * (1.0 / x.length());
+        let y = n.cross(x);
+        let s = 400.0;
+        let at = Point3::new(c[0], c[1], c[2]) + a * d - x * (s / 2.0) - y * (s / 2.0);
+        let doc = Document::default();
+        let block = made::block(
+            &Frame::new(at, n, x).unwrap(),
+            [Length::from_mm(s); 3],
+            &doc,
         )
-        .unwrap(),
-        Length::from_mm(1.0),
-        &doc,
-    )
-    .unwrap()
-    .body;
-    let [a, b, c] = TILT.map(|[x, y, z]| Vec3::new(x, y, z));
-    let mut e = unit.edit();
-    e.transform(&Affine::from_axes(a, b, c, Point3::ORIGIN), &doc)
-        .unwrap();
-    let dome = e.finish(&doc).unwrap().0;
-    // The unit plane's normal (1, 0, 0) maps to b x c (the inverse's row), through a d.
-    let d = 1.0 - 1e-9;
-    let n = b.cross(c);
-    let n = n * (1.0 / n.length());
-    let x = n.cross(Vec3::new(0.0, 1.0, 0.0));
-    let x = x * (1.0 / x.length());
-    let y = n.cross(x);
-    let s = 400.0;
-    let at = Point3::ORIGIN + a * d - x * (s / 2.0) - y * (s / 2.0);
-    let block = made::block(
-        &Frame::new(at, n, x).unwrap(),
-        [Length::from_mm(s); 3],
-        &doc,
-    )
-    .unwrap()
-    .body;
-    let ball = a.dot(b.cross(c)).abs() * 4.0 * std::f64::consts::PI / 3.0;
-    let st = Settings::new();
-    let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &st, &mut scratch, &stop, &NoTrace);
-    let [union, cut, common] =
-        [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect].map(|op| {
-            boolean(&dome, &block, op, &mut cx)
-                .unwrap_or_else(|e| panic!("{op:?}: {e}"))
-                .body
-        });
-    let counts = |b: &Brep| [b.faces().count(), b.edges().count(), b.vertices().count()];
-    // The pin's 7 faces, 14 edges and 11 vertices (the block's, and the dome's seam cut at
-    // the touch), with the three collapsed edges scx writes at the poles and the touch.
-    assert_eq!(
-        counts(&union),
-        [7, 17, 11],
-        "the union touches at one point"
-    );
-    assert_eq!(cut.faces().count(), 1, "the cut is the dome's one face");
-    for (body, what) in [(&union, "union"), (&cut, "cut")] {
-        full(body, what);
+        .unwrap()
+        .body;
+        let ball = a.dot(b.cross(cc)).abs() * 4.0 * std::f64::consts::PI / 3.0;
+        let st = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &st, &mut scratch, &stop, &NoTrace);
+        let [union, cut, common] = [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect]
+            .map(|op| {
+                boolean(&dome, &block, op, &mut cx)
+                    .unwrap_or_else(|e| panic!("{name} {op:?}: {e}"))
+                    .body
+            });
+        let counts = |b: &Brep| [b.faces().count(), b.edges().count(), b.vertices().count()];
+        // The pin's 7 faces, 14 edges and 11 vertices (the block's, and the dome's seam cut
+        // at the touch), with the three collapsed edges scx writes at the poles and the touch.
+        assert_eq!(
+            counts(&union),
+            [7, 17, 11],
+            "{name}: the union touches at one point"
+        );
+        // The pin's one face, one edge and two vertices, with the two collapsed edges scx
+        // writes at the poles.
+        assert_eq!(
+            counts(&cut),
+            [1, 3, 2],
+            "{name}: the cut is the dome, its seam one edge"
+        );
+        for (body, what) in [(&union, "union"), (&cut, "cut")] {
+            full(body, &format!("{name} {what}"));
+        }
+        assert_eq!(common.faces().count(), 0, "{name}: the common is empty");
+        let v = volume(&cut);
+        assert!(
+            (v - ball).abs() <= 1e-7 * ball,
+            "{name}: cut {v} against {ball}"
+        );
+        let both = s * s * s + ball;
+        let v = volume(&union);
+        assert!(
+            (v - both).abs() <= 1e-7 * both,
+            "{name}: union {v} against {both}"
+        );
     }
-    assert_eq!(common.faces().count(), 0, "the common is empty");
-    assert!((volume(&cut) - ball).abs() <= 1e-7 * ball, "cut");
-    let both = s * s * s + ball;
-    assert!((volume(&union) - both).abs() <= 1e-7 * both, "union");
 }
 
 /// The unit ball mapped by the axes `a` (columns) about `c`, as [`dome`] maps it.

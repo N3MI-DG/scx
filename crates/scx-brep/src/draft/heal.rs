@@ -480,7 +480,10 @@ fn run_on(curve: &Curve, i0: Extent1d, i1: Extent1d) -> Option<Extent1d> {
 
 /// The larger of two recorded accuracies, as a bound no longer proved. Equal ones are
 /// kept as they are. A Sampled basis on either side dominates ([`Basis::join`]).
-fn larger(a: Option<&Arc<Recorded>>, b: Option<&Arc<Recorded>>) -> Option<Arc<Recorded>> {
+pub(crate) fn larger(
+    a: Option<&Arc<Recorded>>,
+    b: Option<&Arc<Recorded>>,
+) -> Option<Arc<Recorded>> {
     match (a, b) {
         (None, None) => None,
         _ if a == b => a.cloned(),
@@ -2123,7 +2126,7 @@ fn same_pcurve(a: &Curve2, b: &Curve2) -> bool {
 
 /// The pcurve of two uses, `a` then `b` along the edge, when they are one curve and `b`
 /// starts where `a` ends in parameter (no period between): over the joined interval.
-fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Option<UseGeom> {
+pub(crate) fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Option<UseGeom> {
     let (
         UseGeom::Pcurve {
             curve: ca,

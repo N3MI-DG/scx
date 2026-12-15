@@ -126715,3 +126715,49 @@ Display census over the SolidCraft call bodies (1861 bodies, Prove/Defer/Sample)
 unchanged on every body; Defer and Sample change 28 bodies, 63 faces per mode (54 more
 triangles, 9 fewer, 0 lost, 0 newly unmeshed). Triangles on changed faces 201 886 -> 13 880,
 almost all one sphere face (192 180 -> 2 236, 275 ms -> 12 ms).
+
+## The seam's two pieces joined again on a held face as built (12-15, dome-seam-6, PF4492)
+
+A block grazing a tilted NURBS dome at its seam's equator point (dome sweep plane32, the
+unit plane `x = 1 - 1e-9`, row PF3943) touches it at one point on the seam. The cut keeps
+the dome whole, and the pin's has one face, one edge and two vertices (1/1/2 on all five
+maps). scx kept the seam split at the touch (1/4/3): the Boolean's `join_edges` found the
+two pieces one curve running on, but `apply_join` resolves the joined edge's uses with the
+exact writer, and the seam is an ellipse (the image of the sphere's meridian under the
+affine map) on a NURBS net, which has no exact pcurve there (`NeedsFit`). The face's
+pcurves are the map's own angle lines (`AngleLine2`), written by the transform and held by
+`Draft::kept_uses` as the face holds them.
+
+The pin's route (`boolean_post_process` -> `is_topological_vertex` ->
+`delete_topological_vertex_joining`): the vertex is between two edges of one curve, both
+running along the seam, so it is not a seam touch (`is_on_seam_of_face`) and goes; the
+survivor's interval runs on over the deleted edge (`prepare_vertex_join`'s
+`same_geometry`), its trims are cleared and dropped again (`apply_vertex_join`,
+`get_or_create_uv_trim_curve`).
+
+scx: `Draft::kept_run_on` (scx-brep pcurve.rs). Where the face's uses are held (the exact
+writer lacks one, `KeptUses` now records it), the two pieces are a seam of the face (each
+used both ways on it), and in each sense their held pcurves are one iso line whose
+intervals run on over the joined interval (heal's `joined_geom`, as `Draft::join_edges_at`
+joins a face's uses), the joined use keeps that pcurve run on, its bound the larger (heal's
+`larger`). Only a seam: a first cut that ran on any held face's pieces also joined vertices
+the pin keeps (CI: `pf48_49` lowered block 29 -> 28 edges, `pin_move_2b` flat-root coil
+39 -> 38, the two-turn thread union's check past its work bound), so other held faces stay
+with the writer as before. It is the pcurve of the joined curve
+itself, so nothing is fitted where the pin drops the curve again. Decided from the face's
+uses before the face is written; a face whose uses are exact is resolved as before.
+
+- Results (dome sweep plane32, 5 maps: tack+, tack-, diag, mirror, shear): U 7/17/11 (pin
+  7/14/11, PF4491 L), S 1/4/3 -> 1/3/2 (pin 1/1/2; scx's two pole edges), I empty (pin
+  empty); all Full-clean; cut volume the ball's (within 1e-7; pin 413.70767454680 tack,
+  37.69911184308 diag/mirror, 12.69203432050 shear), union the block plus the ball.
+- Test: `dome_seam_parallel::a_plane_grazing_a_domes_seam_touches_it` (was
+  `a_plane_grazing_a_tilted_domes_seam_touches_it`, the shear map only): now all five maps,
+  the cut's counts asserted 1/3/2.
+- Cost (shear plane32 S, the op alone: run minus operands-only run, instructions:u, test
+  profile (debug assertions on), one pinned core, best of 3): main 33.50M, branch 32.24M
+  (-3.8%: the failed exact resolution and its undo are gone). Pin probe (release, the call
+  including making both operands, no check): 0.70G.
+- retries: none (the route is decided from the face's held uses before writing). slow-downs:
+  none (faster). sampled: none. solidcore bugs: none. pin-shape: none (the pin's re-drop of
+  the trim is a fit; the run-on pcurve is the exact one, existing heal code). forgone: none.
