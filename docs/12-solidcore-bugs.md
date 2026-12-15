@@ -297,6 +297,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore (1dd23931a8, release probe of `solidcore_ops::boolean`): the union is the block, 6 faces, volume 2000 and 4000 exactly; rod ∩ the slab over the top is empty.
 - scx: builds the two slivers (block ∪ rod 8 faces, Full clean) and measures their closed form within its stated error since PF3959; the family case builds on the PF3393 branch.
 - Evidence: research 88, "PF3959 as built".
+- Also (PF3999, pin 22ba5d37ce, same probe): on the family's sliver far caps (L10 d0 -1.1e-5 and -5e-6 rise 3e-5; L100 d0 -9.9e-6 rise 3e-5, -1e-6 and 0 rise 1.5e-5) the answer depends on the operand order. Rod ∪ block keeps the sliver and is true in four, refused `Status(1001)` at L100 d0 -1e-6; block ∪ rod is the block (L10 -1.1e-5, L100 -1e-6, L100 0) or refused `Status(1001)` (the other two); rod − block, the sliver itself, is empty (three) or refused `EmptyRefuted` (two). scx measures all fifteen to the closed form, research 88, "PF3999 as built".
 - Seen: current pin.
 
 ### `ball-on-torus-sliver-subtract-empty`

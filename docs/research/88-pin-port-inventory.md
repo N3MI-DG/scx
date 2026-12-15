@@ -120979,3 +120979,53 @@ Two differences from the pin, each a row:
 | chamfer 3 | 40802392 (refused) | 201333052 (built) |
 
 - retries: none. slow-downs: +0.002% on equal chamfers along a chain of arcs (`bridge_at` asked per arc, declining). sampled: none (closed form; the cone is exact). pin-shape: none. solidcore bugs: none.
+
+## PF3999 as built (12-06)
+
+Row: rod ∪ block (and rod − block) volume read NaN at rise 3e-5 (L10 d0 -1.1e-5 and -5e-6;
+L100 d0 -9.9e-6 rise 3e-5, -1e-6 and 0 rise 1.5e-5), main too (rod-bump-warn-1, 12-14).
+
+Cause: no NaN left the kernel. The review probe read `scx_mass::volume`'s `Err` as NaN (its
+`vol` helper mapped any error to `f64::NAN`); the error was `Defect(StepControl)`, the conic
+trim rounding PF3959 fixed. The probe's base predates PF3959. With PF3959's `face.rs` change
+reverted on today's main, all fifteen (five cases × block ∪ rod, rod ∪ block, rod − block)
+fail `Defect(StepControl)` again; with it, every one measures. No kernel change in this row.
+
+Check over the whole rod family on main d0658803 (L 10 and 100; d0 -3e-5 .. 5e-6, nine values;
+rise 5e-6 .. 1e-2, six; both directions along x; block − rod, block ∩ rod, block ∪ rod,
+rod ∩ block, rod ∪ block, rod − block: 1296 booleans): every built body's volume and error are
+finite; no mass error anywhere. 6 refuse `ThinnerThanResolution` (L100 d0 -1e-5 block − rod,
+open row PF3873; the pin builds them). Against the closed form (the circular segment's area
+integrated along the axis, as `rod_sliver_mass::over_top`), every body measures within its
+stated error and the recorded removals' bounds except 114: the seam starting within the zone
+under the top (d0 >= -1e-5) and the bump over it under the zone high (d0 + rise <= 1e-5).
+There union and intersection (both orders) drop the bump whole, with no `Removed` record and
+no warning (block ∪ rod = the block, block ∩ rod = the rod), and rod − block is empty, recorded
+in some cases (L10 d0 -5e-6 rise 1.5e-5: bound 3.9e-3) but not others (L10 d0 -9.9e-6 rise
+1.5e-5). The pin on the same cases is order-dependent: rod ∪ block keeps the bump (true),
+block ∪ rod drops it, rod − block is empty. Suggested row below; not NaN, so not this row.
+
+The 15 row cases against the closed form: value within 4.8e-11 at L10 and 8.7e-10 at L100 of
+it; the stated error is honest but loose there (L10 union 1.4e-7 to 1.9e-7, L100 union 4.4e-5 to
+1.0e-4, L100 rod − block 6.1e-6 to 1.8e-5 on a sliver of 5.2e-6 to 6.4e-6): the trim rounding
+PF3959 counts into the sample's error.
+
+Test (scx-boolean `rod_sliver_mass`): `the_rod_familys_sliver_far_caps_measure_finite_in_every_order`,
+the row's five cases × block ∪ rod, rod ∪ block, rod − block: value and error finite, the
+closed form within the error and within 1e-11 of the block, no retry owed. It fails on main
+with PF3959 reverted. `over_top` now takes the rod's length.
+
+Cost (instructions:u, best of 3, one pinned core; scx test profile with debug assertions ON,
+the op run minus the load-only run, then the op+volume run minus the op run; the pin release,
+one call per process, volume at 1e-10). Main and branch are the same code.
+
+| case | scx op ab / ba / rod−blk | scx volume ab / ba | pin op ab / ba / rod−blk | pin volume ab / ba |
+|---|---|---|---|---|
+| L10 -1.1e-5 3e-5 | 4.68M / 5.23M / 4.65M | 0.91M / 0.92M | 733M / 131M / 111M (empty) | 6.9M / 239M |
+| L10 -5e-6 3e-5 | 5.16M / 5.71M / 5.12M | 0.95M / 0.94M | 1356M (refused) / 820M / 464M (refused) | - / 54M |
+| L100 -9.9e-6 3e-5 | 5.09M / 5.63M / 5.04M | 0.91M / 0.91M | 1576M (refused) / 533M / 161M (refused) | - / 52M |
+| L100 -1e-6 1.5e-5 | 5.13M / 5.66M / 5.07M | 0.92M / 0.91M | 513M / 174M (refused) / 167M (empty) | 6.7M / - |
+| L100 0 1.5e-5 | 4.54M / 5.26M / 4.69M | 0.92M / 0.92M | 674M / 382M / 367M (empty) | 6.8M / 240M |
+
+- retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none.
+- solidcore bugs: `rod-sliver-over-top-dropped` (entry extended with these cases).
