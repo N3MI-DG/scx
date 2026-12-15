@@ -1247,3 +1247,76 @@ fn kept_cells_keep_the_nets_and_range_forms_as_made_afresh() {
     }
     assert_eq!(kinds, [true; 2]);
 }
+
+/// Row PF3905 slice 2: the pin's reach at a found curve's end (`reaches_found_curve_end`,
+/// #31822; its tests `a_span_that_ends_on_a_junction_has_reached_a_found_curve_end_anywhere_along_it`
+/// and `a_trace_two_steps_onto_a_junction_ends_on_the_line_of_its_last_point_before_it`), read
+/// at a leftover seed beside a crossing node: near tangent (normals within 1 degree) and within
+/// `max(10 tol, sqrt(tol (1 + size)))` of a node the branches reached, and only then.
+#[test]
+fn a_leftover_seed_beside_a_reached_junction_is_its_point_by_the_pin_s_reach() {
+    use super::march::reaches_found_end;
+    let tilted = |deg: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+        Some(Vec3::new(s, 0.0, c))
+    };
+    let up = Some(Vec3::new(0.0, 0.0, 1.0));
+    let tol = 1e-5;
+    // At the cabin's size (about 1550 mm) the reach is sqrt(tol (1 + size)), 0.125 mm; the
+    // seed there was 2.9e-3 from the node.
+    let node = Point3::new(-503.68, 1553.50, 331.60);
+    let reach = (tol * (1.0 + 1553.50_f64)).sqrt();
+    let seed = node + Vec3::new(0.0, 2.9e-3, 0.0);
+    // planes half a degree apart, as the pin's test: near tangent
+    assert!(reaches_found_end(tol, seed, [up, tilted(0.5)], [node]));
+    // opposite normals are tangent too
+    assert!(reaches_found_end(
+        tol,
+        seed,
+        [up, tilted(180.0 - 0.5)],
+        [node]
+    ));
+    // past the reach the seed is a point of its own, walked from
+    let far = node + Vec3::new(0.0, 1.01 * reach, 0.0);
+    assert!(!reaches_found_end(tol, far, [up, tilted(0.5)], [node]));
+    assert!(reaches_found_end(
+        tol,
+        node + Vec3::new(0.0, 0.99 * reach, 0.0),
+        [up, tilted(0.5)],
+        [node]
+    ));
+    // a crossing past 1 degree is a transverse curve: never taken
+    assert!(!reaches_found_end(tol, seed, [up, tilted(1.5)], [node]));
+    // no node reached, or a normal undefined: walked
+    assert!(!reaches_found_end(tol, seed, [up, tilted(0.5)], []));
+    assert!(!reaches_found_end(tol, seed, [None, tilted(0.5)], [node]));
+    // near the origin with a coarse coincidence the floor of ten of them holds: 0.2, where
+    // sqrt(tol) is 0.141
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let coarse = 0.02;
+    assert!(reaches_found_end(
+        coarse,
+        o + Vec3::new(0.19, 0.0, 0.0),
+        [up, up],
+        [o]
+    ));
+    assert!(!reaches_found_end(
+        coarse,
+        o + Vec3::new(0.21, 0.0, 0.0),
+        [up, up],
+        [o]
+    ));
+    // and the size term at the cabin's coincidence: sqrt(1e-5) is 3.16e-3 at the origin
+    assert!(reaches_found_end(
+        tol,
+        o + Vec3::new(3.0e-3, 0.0, 0.0),
+        [up, up],
+        [o]
+    ));
+    assert!(!reaches_found_end(
+        tol,
+        o + Vec3::new(3.3e-3, 0.0, 0.0),
+        [up, up],
+        [o]
+    ));
+}

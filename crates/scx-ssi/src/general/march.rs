@@ -300,7 +300,9 @@ pub(crate) struct Marched {
     /// extents, in the caller's order of the surfaces.
     pub grazed: Vec<Touch>,
     /// What the answer owes: [`Owed::KnotRayStrand`] where the walk went on past a crossing
-    /// corner across a wedge whose hairpin is sampled ([`Hairpin::Sampled`], row PF2533).
+    /// corner across a wedge whose hairpin is sampled ([`Hairpin::Sampled`], row PF2533);
+    /// [`Owed::FoundCurveEnd`] where a leftover seed was taken as a point of a crossing
+    /// node's branches ([`reaches_found_end`], row PF3905). The lower code where both.
     pub owed: Option<Owed>,
 }
 
@@ -875,6 +877,9 @@ struct March<'a, 'b> {
     /// The walk went on past a crossing corner across a sampled hairpin (row PF2533): the
     /// answer owes [`Owed::KnotRayStrand`].
     sampled_hairpin: bool,
+    /// A leftover seed was taken as a point of a crossing node's branches by the pin's
+    /// reach ([`reaches_found_end`], #31822): the answer owes [`Owed::FoundCurveEnd`].
+    found_curve_end: bool,
     budget: &'b mut Budget,
     stop: &'b Stop,
     /// The steps tried so far, against [`MAX_MARCH_TRIES`].
@@ -927,6 +932,7 @@ impl<'a, 'b> March<'a, 'b> {
             clear: Vec::new(),
             corners: Vec::new(),
             sampled_hairpin: false,
+            found_curve_end: false,
             gaps: None,
             rule: Rule::CERTIFIED,
             budget,
@@ -1267,6 +1273,18 @@ pub(crate) fn march(
         let (point, uv) = (s.point, s.uv);
         m.use_seed(i);
         let st = m.state(uv).ok_or_else(|| stalled(point, 0.0))?;
+        // A seed beside a crossing node that branches have reached, where the surfaces are
+        // near tangent, is a point of those branches' ends there (the pin's
+        // `reaches_found_curve_end`, #31822, Owed::FoundCurveEnd): no walk leaves it.
+        let normals = [st.j[0].normal(), st.j[1].normal()];
+        let reached = runs.iter().filter_map(|r: &Run| match r.end {
+            Cut::Node(n) => m.node_point(n),
+            _ => None,
+        });
+        if reaches_found_end(m.tol, point, normals, reached) {
+            m.found_curve_end = true;
+            continue;
+        }
         let fwd = m.walk(st, 1.0, Cut::Start, Some(i), None)?;
         if fwd.last().is_some_and(|r| r.end == Cut::Start) {
             runs.extend(close(fwd));
@@ -1304,8 +1322,40 @@ pub(crate) fn march(
         branches,
         nodes: out_nodes,
         grazed,
-        owed: m.sampled_hairpin.then_some(Owed::KnotRayStrand),
+        owed: [
+            m.sampled_hairpin.then_some(Owed::KnotRayStrand),
+            m.found_curve_end.then_some(Owed::FoundCurveEnd),
+        ]
+        .into_iter()
+        .flatten()
+        .min(),
     })
+}
+
+/// Whether a leftover seed at `point`, with the two surfaces' normals there, has reached one
+/// of the crossing nodes `ends` that branches ended at, at the coincidence `tol`: the pin's
+/// `reaches_found_curve_end` (#31822) read at the seed. There a near-tangent trace (normals
+/// within 1 degree) that passes within `max(10 tol, sqrt(tol (1 + size)))` of a found
+/// curve's free end has reached it; `size` is the largest coordinate of the point. A fitted
+/// net turns the exact crossing at a saddle junction into two hyperbola branches that miss
+/// the node, and the survey's seeds where they cross a seam are then left over beside it,
+/// on no arm the march traced: the pin's trace from such a point is on the junction it
+/// has already found. Sampled: nothing proves the seed's curve is an arm already traced
+/// (`Owed::FoundCurveEnd`, pending).
+pub(super) fn reaches_found_end(
+    tol: f64,
+    point: Point3,
+    normals: [Option<Vec3>; 2],
+    ends: impl IntoIterator<Item = Point3>,
+) -> bool {
+    let [Some(na), Some(nb)] = normals else {
+        return false;
+    };
+    if !na.is_parallel_to(nb, 1.0_f64.to_radians()) {
+        return false;
+    }
+    let reach = (10.0 * tol).max((tol * (1.0 + point.max_dimension())).sqrt());
+    ends.into_iter().any(|e| (e - point).length() < reach)
 }
 
 /// A tenth of the size of the extents' images (sampled), the longest step.
@@ -1586,6 +1636,15 @@ impl March<'_, '_> {
             out.extend(last);
         }
         Ok(Some(out))
+    }
+
+    /// The point of node `n` in [`Cut::Node`]'s numbering: the crossing nodes, then the
+    /// made ones.
+    fn node_point(&self, n: usize) -> Option<Point3> {
+        match self.nodes.get(n) {
+            Some(r) => Some(r.point),
+            None => self.made.get(n - self.nodes.len()).map(|r| r.point),
+        }
     }
 
     fn side(&self, k: usize) -> &Side<'_> {

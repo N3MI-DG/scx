@@ -122273,6 +122273,39 @@ dropping it removes no geometry. No warning or Removed record is emitted, and th
   - the curve's start is 1.3e-3 from its vertex V10.
 
   `compact`'s corner windows (PF2836) do not cover a bend whose radius fails between joints.
+## PF3905 slice 2 as built (12-15, area-shell-round-end-3): a leftover march seed beside a reached junction is its point (#31822)
+
+**Cabin cause 2, first part.** At the cabin's three-branch junction (E14, the R217 cylinder against
+the round's offset net) the field path refuses `Unresolved` and the PT13 march runs, because
+`touch_end` proves a crossing node there (err 3.4e-4). All four arms reach the node. Two survey
+seeds are left over on the cylinder's seam, 2.9e-3 from the node and past the march's
+`NEAR * err`. They are the fitted net's hyperbola branches where they cross the seam; the pin's
+exact crossing has no such points. A walk from one runs along an arm already traced, meets that
+arm's used seed and stops `Stalled`, so the field path's `Unresolved` stands.
+
+The pin's trace stops at a found curve's free end when a near-tangent span (normals within
+1 degree) passes within `max(10 tol, sqrt(tol (1 + size)))` of it (`reaches_found_curve_end`,
+#31822). scx keeps no junction-estimate points to pass over, so the port reads that reach at the
+seed. A leftover seed that is near tangent and within the reach of a crossing node that branches
+ended at is a point of those branches' ends, and no walk leaves it (`march::reaches_found_end`).
+The rule is the Sample arm, pending (`Owed::FoundCurveEnd`, 232), so Prove runs it too, marked
+sampled. The owed proof is that the curve in the ball about the node holds no branch but the arms
+already traced.
+
+Test: `a_leftover_seed_beside_a_reached_junction_is_its_point_by_the_pin_s_reach` (scx-ssi
+`general`). It covers the reach at the cabin's size, the 10 tol floor, the 1 degree bar (and its
+anti-parallel case), and no node or no normal.
+
+**Still refused (later slices).** With the seeds taken, the march returns 4 branches and 1 node on
+all three walls, and then:
+- *3 mm:* `NodeRunPastLimit`. The arms near the weak-saddle node certify only to about 1.1e-2, so
+  the vertex needs accuracy 0.0215, past the limit of 0.01 (`MAX_ACCURACY_RATIO` times the
+  zone). Ruled 12-15: Sample builds and records it (`Owed::NodeRunSampled`, 233); Prove keeps the
+  refusal, with its proved arm in PF4367 (L).
+- *5 and 8 mm:* the certificate (`certify.rs`, split at the floor) refuses `Uncertified` at the
+  node, in Prove and in Sample.
+- *8 mm under Defer:* builds, and the check finds `CurveShape:InnerPoles`.
+
 ## weld-hole port slice 1 as built (12-15, area-weld-hole-1): PF4094, a bead over a hole under its toe (#29090)
 
 - What: the pin's #29090 lets a fillet weld's toe lie over a hole of its face and tells the
