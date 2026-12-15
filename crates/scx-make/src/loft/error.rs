@@ -319,7 +319,7 @@ pub enum LoftRefusal {
         section: usize,
     },
     /// A station of one or two rails would shrink to nothing: one rail through the middle of
-    /// the loft, or two rails meeting.
+    /// the loft without guiding every section at its middle, or two rails meeting.
     Shrinks {
         /// Between which sections (`span` and `span + 1`).
         span: usize,

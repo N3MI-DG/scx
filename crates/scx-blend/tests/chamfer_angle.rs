@@ -522,3 +522,87 @@ fn a_chamfer_whose_faces_turn_tangent_at_its_ends_builds() {
         assert!((v - want).abs() <= slack, "{d}: {v} against {want}");
     }
 }
+
+/// The volume and area of a ball of radius 5 about the origin with a bore of radius 2 along z,
+/// its upper rim `E = (2, sqrt 21)` chamfered `on_ball` on the ball and `down_bore` down the
+/// bore, each the straight line from the edge to its foot in the plane through the axis (the
+/// pin's `bored_ball_rim_chamfer`, #33253). In `(rho, z)` the foot on the bore is
+/// `P = (2, sqrt 21 - down_bore)` and the foot on the ball `Q` the chord `on_ball` from `E`,
+/// turned `2 asin(on_ball / 10)` about the centre away from the bore. By Pappus on the section
+/// bounded by the ball's arc from `(2, -sqrt 21)` up to `Q`, the chamfer's line `QP` and the
+/// bore from `P` down: the volume is `pi |∮ rho² dz|`, the arc's part
+/// `125 [sin t - sin³ t / 3]` at its angles, a straight piece's
+/// `(z1 - z0)(rho0² + rho0 rho1 + rho1²) / 3`; the area the ball's zone
+/// `10 pi (z_Q + sqrt 21)`, the chamfer's cone `pi (rho_P + rho_Q) |PQ|` and the bore's
+/// `4 pi (z_P + sqrt 21)`.
+fn bored_ball_rim_chamfer(on_ball: f64, down_bore: f64) -> (f64, f64) {
+    let root21 = 21f64.sqrt();
+    let rim = fmath::atan2(root21, 2.0);
+    let t = rim - 2.0 * fmath::asin(on_ball / 10.0);
+    let (q_rho, q_z) = (5.0 * fmath::cos(t), 5.0 * fmath::sin(t));
+    let (p_rho, p_z) = (2.0, root21 - down_bore);
+    let arc = |t: f64| {
+        let s = fmath::sin(t);
+        125.0 * (s - s * s * s / 3.0)
+    };
+    let line = |r0: f64, z0: f64, r1: f64, z1: f64| (z1 - z0) * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0;
+    let volume = PI
+        * (arc(t) - arc(-rim) + line(q_rho, q_z, p_rho, p_z) + line(p_rho, p_z, 2.0, -root21))
+            .abs();
+    let slant = ((q_rho - p_rho) * (q_rho - p_rho) + (q_z - p_z) * (q_z - p_z)).sqrt();
+    let area =
+        10.0 * PI * (q_z + root21) + PI * (p_rho + q_rho) * slant + 4.0 * PI * (p_z + root21);
+    (volume, area)
+}
+
+/// The pin's `a_bored_balls_rim_chamfer_is_the_size_asked_where_its_offsets_change_sign`
+/// (#33253): a bored ball's rim chamfered by two distances is the size asked on both faces,
+/// also where the point standing off both feet lies past one face: 1 on the ball and 2 down
+/// the bore puts it 0.188 inside the bore (its offset from the bore negative), 2 and 1 0.219
+/// outside the ball, 1 and 3 0.890 inside the bore. Those offsets were taken as folding and
+/// the sizes measured on the straight section instead (3% off in volume for 1 and 2). 1 and 1
+/// has both offsets positive. Each builds one clean solid of the closed form
+/// ([`bored_ball_rim_chamfer`]) to 1e-9.
+#[test]
+fn a_bored_ball_s_rim_chamfer_is_the_size_asked_where_its_offsets_change_sign() {
+    use crate::sc::b3::{full_clean, sides_ask};
+    let root21 = 21f64.sqrt();
+    let doc = Document::default();
+    let bore = cylinder(
+        &at(0.0, 0.0, -6.0),
+        mm(2.0),
+        mm(12.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let body = op(&ball(), &bore, BooleanOp::Subtract);
+    let rim = circle(&body, 2.0, root21);
+    assert!(!rim.is_empty());
+    let on_ball = face_of(&body, rim[0], |s| matches!(s, Surface::Sphere(_)));
+    for (d_ball, d_bore) in [(1.0, 2.0), (2.0, 1.0), (1.0, 3.0), (1.0, 1.0)] {
+        let case = format!("{d_ball} on the ball, {d_bore} down the bore");
+        let out = run(&body, &[sides_ask(rim.clone(), d_ball, d_bore, on_ball)])
+            .unwrap_or_else(|e| panic!("{case}: the chamfer does not build: {e}"));
+        full_clean(&out, &case);
+        let (want_v, want_a) = bored_ball_rim_chamfer(d_ball, d_bore);
+        let v = vol(&out);
+        let a = scx_mass::area(
+            &out,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        assert!(
+            (v - want_v).abs() <= 1e-9 * want_v,
+            "{case}: volume {v}, not {want_v}"
+        );
+        assert!(
+            (a - want_a).abs() <= 1e-9 * want_a,
+            "{case}: area {a}, not {want_a}"
+        );
+    }
+}

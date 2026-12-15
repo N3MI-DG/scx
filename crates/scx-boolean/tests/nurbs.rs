@@ -1629,7 +1629,12 @@ fn a_plane_section_of_a_nurbs_wall_is_read_by_its_closed_form() {
     assert_eq!(along.len(), 1);
     assert!((along[0].area() - 2.0 * r * h).abs() < 1e-9 * 2.0 * r * h);
     for z in [0.0, h] {
-        let caps = planar_faces_on(&body, &Plane::new(frame([0.0, 0.0, z], Z, X))).unwrap();
+        let caps = planar_faces_on(
+            &body,
+            &Plane::new(frame([0.0, 0.0, z], Z, X)),
+            body.resolution(),
+        )
+        .unwrap();
         assert_eq!(caps.len(), 1, "z = {z}");
         assert!((caps[0].region.area() - PI * r * r).abs() < 1e-9 * PI * r * r);
         let out = caps[0].outward.unwrap();
