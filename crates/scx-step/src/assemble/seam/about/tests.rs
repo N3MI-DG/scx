@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The pin's seam-angle unit tests (`topology_tests.rs`): `a_ruling_is_not_certified_one_way_by_its_rounding`,
 //! `blocked_arcs_keep_a_seam_off_by_the_tolerance`, `a_piece_half_way_round_the_axis_is_halved_for_its_arcs`
-//! `an_arc_of_points_not_finite_is_none` and `a_near_miss_piece_blocks_a_seam_over_its_whole_height_range`.
+//! `an_arc_of_points_not_finite_is_none`, `a_piece_within_the_tolerance_of_half_a_turn_is_halved_for_its_arcs`
+//! and `a_near_miss_piece_blocks_a_seam_over_its_whole_height_range`.
 use super::*;
 use scx_nurbs::KnotVector;
 
@@ -123,6 +124,48 @@ fn a_piece_half_way_round_the_axis_is_halved_for_its_arcs() {
     }
     // The four arcs cover the turn between them (each a little wider than its quarter).
     assert!((TAU..TAU + 0.1).contains(&turn), "{turn}");
+}
+
+/// The pin's `a_piece_within_the_tolerance_of_half_a_turn_is_halved_for_its_arcs` (#29426): a
+/// piece that stops a little short of half a turn (a cubic from angle 0 to pi - 1e-9 at radius
+/// 1, as a half-turn piece of a file reads when its end angle is a rounding short): its hull is
+/// clear of the axis by 5e-10 only, less than the tolerance, where the tolerance is every angle.
+/// It was given an arc of its own widened by `tol / r` = 2000 rad, the whole turn, so its edge
+/// blocked every angle of a band's seam. It has no arc of its own, as a piece that reaches half
+/// a turn has none: halved, each part has.
+#[test]
+fn a_piece_within_the_tolerance_of_half_a_turn_is_halved_for_its_arcs() {
+    let frame = about_z();
+    let tol = 1e-6;
+    let short = PI - 1e-9;
+    let (sin, cos) = fmath::sin_cos(short);
+    let ends = [Point3::new(1.0, 0.0, 0.0), Point3::new(cos, sin, 0.0)];
+    assert!(frame.span(&ends, 0.0).is_some(), "under half a turn");
+    assert!(
+        frame.span(&ends, tol).is_none(),
+        "within the tolerance of the axis"
+    );
+    let piece = curve(
+        3,
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        vec![
+            [1.0, 0.0, 0.0],
+            [1.0, 1.3, 0.0],
+            [-1.0, 1.3, 0.0],
+            [cos, sin, 0.0],
+        ],
+        None,
+    );
+    let pieces = frame.pieces(Some(&piece), tol);
+    assert_eq!(pieces.len(), 2, "halved once");
+    let mut turn = 0.0;
+    for p in &pieces {
+        let [a, b] = p.blocked();
+        assert!(b - a < PI, "an arc of {} rad", b - a);
+        turn += b - a;
+    }
+    // The two arcs cover the half turn between them (each a little wider than its part).
+    assert!((short..short + 0.1).contains(&turn), "{turn}");
 }
 
 /// A control point that is not a number gives no arc (the whole turn is blocked), never one

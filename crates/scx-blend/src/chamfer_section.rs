@@ -18,8 +18,8 @@
 //! two offsets, solved exactly.
 //!
 //! Sizes with no chamfer on that section (an angle's line that misses the other face,
-//! distances whose feet leave the wedge, offsets whose setbacks on the straight section fold
-//! at the wedge) are not refused here: [`Section::NoChamfer`] says so, and the caller measures
+//! distances whose feet leave the wedge, an offset of 0 or a negative one past its face's
+//! centre of curvature, offsets whose setbacks on the straight section fold at the wedge) are not refused here: [`Section::NoChamfer`] says so, and the caller measures
 //! the size on the straight section instead, as the pin does.
 //!
 //! The pin's chord size (`ChamferSize::Chord`, reached only from its SMLib records) has no
@@ -165,7 +165,13 @@ fn offsets_at(a: &Support, b: &Support, fa: f64, fb: f64, (s, c): (f64, f64)) ->
     }
     let ra = -rhs.cross(mb) / det;
     let rb = ma.cross(rhs) / det;
-    if !(ra.is_finite() && rb.is_finite() && ra > 0.0 && rb > 0.0) {
+    // An offset may be negative (the pin's #33253): the point stands off that face on its far
+    // side (a bored ball's rim chamfered 1 on the ball and 2 down the bore puts it inside the
+    // bore), and its foot there is still the nearest point of the face's circle while the point
+    // has not passed that circle's centre, `1 - kappa r > 0` (always on a straight face, and on
+    // one that bends towards the other face). A positive offset is taken as before.
+    let stands_off = |f: &Support, r: f64| r > 0.0 || (r < 0.0 && 1.0 - f.kappa * r > 0.0);
+    if !(ra.is_finite() && rb.is_finite() && stands_off(a, ra) && stands_off(b, rb)) {
         return Section::NoChamfer(
             "the chamfer's distances fold on the faces' curves: its feet leave the wedge",
         );
@@ -608,19 +614,62 @@ mod tests {
         assert!((p.x - 10.0).abs() <= 1e-12, "{}", p.x);
     }
 
+    /// The pin's `an_offset_past_its_face_is_negative` (#33253): distances 1 and 0.1 at a
+    /// wedge of 0.3 pi on straight faces stand off at the planar offsets
+    /// `((0.1 - cos w) / sin w, (1 - 0.1 cos w) / sin w)`, the first -0.603 (0.1 <
+    /// cos(0.3 pi) = 0.588: the point is past the first face). On a bored ball's rim (ball
+    /// radius 5 bending towards the bore by 1/5, at a wedge of acos(2/5) to the straight bore),
+    /// 1 round the ball and 2 down the bore stand 0.188 inside the bore: `r_b` is negative and
+    /// each foot is still its point's nearest on its face's circle.
+    #[test]
+    fn an_offset_past_its_face_is_negative() {
+        let w = 0.3 * PI;
+        let (s, c) = fmath::sin_cos(w);
+        let [r1, r2] = fits(w, [0.0, 0.0], Asked::Distances([1.0, 0.1]));
+        assert!(
+            close(r1, (0.1 - c) / s) && close(r2, (1.0 - 0.1 * c) / s),
+            "{r1} {r2}"
+        );
+        assert!(r1 < 0.0);
+        let [ra, rb] = fits(fmath::acos(0.4), [0.2, 0.0], Asked::Distances([1.0, 2.0]));
+        // the feet: the chord 1 round the circle of radius 5 from the rim (2, sqrt 21), and
+        // (2, sqrt 21 - 2) on the bore; the point is on the ball's radius through its foot at
+        // the bore foot's height: ra = 5 (1 - z_P / z_Q), rb = rho_Q (1 - ra / 5) - 2
+        let root21 = 21f64.sqrt();
+        let t = fmath::atan2(root21, 2.0) - 2.0 * fmath::asin(0.1);
+        let (sin_t, cos_t) = fmath::sin_cos(t);
+        let (rho_q, z_q) = (5.0 * cos_t, 5.0 * sin_t);
+        let want_a = 5.0 * (1.0 - (root21 - 2.0) / z_q);
+        let want_b = rho_q * (1.0 - want_a / 5.0) - 2.0;
+        assert!(
+            close(ra, want_a) && close(rb, want_b),
+            "{ra} {rb} against {want_a} {want_b}"
+        );
+        assert!(rb < 0.0);
+    }
+
     /// The pin's `sizes_with_no_chamfer_on_the_section_are_not_an_error` (less its chord
-    /// size, which scx has not): distances 1 and 0.1 at a wedge of 0.3 pi on straight faces
-    /// fold (0.1 < cos(0.3 pi) = 0.59); a chord 3 on a circle of radius 1 is longer than it is
-    /// across; a line at 0.5 rad off a face, beside a circle of radius 0.1 bending away (no point of it
-    /// higher than 0.1), misses it; a wedge
-    /// outside (0, pi) has no section.
+    /// size, which scx has not), as of #33253: distances 3 and 1 at a bored ball's rim (as
+    /// above) stand off -1.855 from the ball and 3.845 from the bore, whose setbacks on the
+    /// straight section are 3.386 and -0.346, the second behind the edge; distances 2 and 0.1
+    /// at a wedge of 0.05 pi, the first face bending towards the second by 1/2 and the second
+    /// away from the first by 2, stand off -2.61 from the second face, past its circle's
+    /// centre 1/2 behind it (its foot is that circle's farthest point from the point); a
+    /// chord 3 on a circle of radius 1 is longer than it is across; a line at 0.5 rad off a
+    /// face, beside a circle of radius 0.1 bending away (no point of it higher than 0.1),
+    /// misses it; a wedge outside (0, pi) has no section.
     #[test]
     fn sizes_with_no_chamfer_on_the_section_are_not_refused_here() {
         let no = |s: Section| matches!(s, Section::NoChamfer(_));
         assert!(no(offsets(
-            0.3 * PI,
-            [0.0, 0.0],
-            Asked::Distances([1.0, 0.1])
+            fmath::acos(0.4),
+            [0.2, 0.0],
+            Asked::Distances([3.0, 1.0])
+        )));
+        assert!(no(offsets(
+            0.05 * PI,
+            [0.5, -2.0],
+            Asked::Distances([2.0, 0.1])
         )));
         assert!(no(offsets(1.0, [0.0, 1.0], Asked::Distances([1.0, 3.0]))));
         assert!(no(offsets(
