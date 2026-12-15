@@ -399,3 +399,120 @@ fn the_round_of_an_extruded_closed_spline_takes_the_walled_net() {
     let within = 5e-6 * length * pi * r;
     assert!((got - truth).abs() <= within, "{got} {truth}");
 }
+
+/// PF4609 (SolidCraft's `filleted_spline_blob`): a closed spline fitted through seven points,
+/// kept as one edge in Bézier form (its pieces joined with a tangent and a curvature, each
+/// joint a knot three times), extruded 10 and its top rim rounded by 2. The round is the
+/// walled net under the certified fit and the sampled fit alike (the pin builds it whatever
+/// "Certify geometry" says): the spine read on the plane foot's knots by its pieces'
+/// blossoms, its rim on the top face the foot as the fit gave it, one compact quintic (the
+/// pin's 111 control points, against the traced rail's 346, each inner joint a knot three
+/// times), no inner knot held five times, and the profile's offset by the radius to within
+/// the fit's share of the tolerance.
+#[test]
+fn a_rounded_fitted_closed_spline_has_its_rim_as_one_compact_spline() {
+    use scx_num::cert::Proofs;
+    use scx_planar::spline::{Closure, fit_beziers};
+    let doc = Document::default();
+    let blob = [
+        [30., 0.],
+        [20., 18.],
+        [0., 22.],
+        [-22., 12.],
+        [-28., -6.],
+        [-10., -20.],
+        [12., -16.],
+        [30., 0.],
+    ];
+    let pts: Vec<Point2> = blob.iter().map(|a| Point2::new(a[0], a[1])).collect();
+    let segs: Vec<Segment> = fit_beziers(&pts, Closure::Closed)
+        .unwrap()
+        .iter()
+        .map(|[a, b, c, d]| Segment::cubic(*a, *b, *c, *d))
+        .collect();
+    let joins = vec![vec![true; segs.len()]];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(H));
+    let mut pcx = scx_brep::op::PlainCx::new();
+    let part = scx_make::extrude_joined(&region, &joins, &Frame::WORLD, span, &mut pcx.cx(&doc))
+        .unwrap()
+        .body;
+    let at_height = |body: &Brep, z: f64| {
+        body.edges()
+            .find_map(|e| match e.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Nurbs(n),
+                    interval,
+                } if n.points().iter().all(|q| q[2] == z) => Some((n.clone(), *interval, e.id())),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (base, base_on, _) = at_height(&part, 0.0);
+    let (_, _, top) = at_height(&part, H);
+    // the profile drawn as fine chords
+    let chords = 100_000;
+    let line: Vec<[f64; 2]> = (0..=chords)
+        .map(|i| {
+            let t = base_on.min() + base_on.length() * f64::from(i) / f64::from(chords);
+            let p = Curve::Nurbs(base.clone()).point(t);
+            [p.x, p.y]
+        })
+        .collect();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let asks = [BlendAsk {
+            edges: vec![top],
+            size: Size::Radius(Length::from_mm(R)),
+            section: Section::Circle,
+        }];
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_proofs(proofs),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = blend_with(&part, &asks, &BlendOptions::default(), &mut cx)
+            .unwrap()
+            .done
+            .body;
+        let report = scx_check::check(&body, &mut cx, Scope::Import).unwrap();
+        assert_eq!(report.class, Class::Solid, "{proofs:?}: {report:?}");
+        let (rim, rim_on, _) = at_height(&body, H);
+        let p = rim.degree();
+        assert_eq!(p, 5, "{proofs:?}: the walled net's quintic foot");
+        assert!(
+            rim.points().len() < 536 / 3,
+            "{proofs:?}: the rim holds {} control points",
+            rim.points().len()
+        );
+        let inner = rim.knots().get(p + 1..rim.knots().len() - p - 1).unwrap();
+        assert!(
+            inner
+                .windows(p)
+                .all(|w| w.iter().any(|k| Some(k) != w.first())),
+            "{proofs:?}: an inner knot {p} times: {:?}",
+            rim.knots()
+        );
+        let mut worst = 0.0_f64;
+        for i in 0..=400 {
+            let t = rim_on.min() + rim_on.length() * f64::from(i) / 400.0;
+            let q = Curve::Nurbs(rim.clone()).point(t);
+            let d = line
+                .windows(2)
+                .map(|w| {
+                    let ([ax, ay], [bx, by]) = (*w.first().unwrap(), *w.last().unwrap());
+                    let (ux, uy) = (bx - ax, by - ay);
+                    let s =
+                        (((q.x - ax) * ux + (q.y - ay) * uy) / (ux * ux + uy * uy)).clamp(0.0, 1.0);
+                    scx_num::fmath::hypot(q.x - ax - s * ux, q.y - ay - s * uy)
+                })
+                .fold(f64::INFINITY, f64::min);
+            worst = worst.max((d - R).abs());
+        }
+        // SolidCraft's bar: a tenth of the round's tolerance, plus the chords' bulge
+        assert!(
+            worst <= 4e-6,
+            "{proofs:?}: the rim is {worst} off the offset"
+        );
+    }
+}
