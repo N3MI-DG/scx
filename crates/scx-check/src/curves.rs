@@ -31,6 +31,14 @@
 //! [`Owed::TrimShape`](scx_num::cert::Owed::TrimShape) as the trims' is), which only passes
 //! readings over, never fails one.
 //!
+//! **The memo** (row PF4571, the pin's `check_memo::edge_clean`). A scan is kept in the
+//! caller's scratch under the bytes of everything it reads but the knees' answers: the curve's
+//! record, the piece's ends, what the edge says of them, the resolution and the proofs. A kept
+//! scan is read only within the edge's share (it might run out in a smaller one) and only when
+//! each knee it asked, asked again of this edge, answers as it did; its recorded work is
+//! charged and its sampled mark replays, so a warm check's answer and spending are a cold
+//! one's. The `every` reading (the cusp heal's) is not kept.
+//!
 //! **Work.** The edges share what is left of the budget as the gaps do (74 R6): one unit per
 //! piece a property search looks at. Only NURBS edges are read, so a body of lines, arcs and
 //! procedural curves costs what it did.
