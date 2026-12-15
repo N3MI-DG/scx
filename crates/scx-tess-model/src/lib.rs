@@ -43,6 +43,7 @@ pub use spec::{
     MAX_ANGLE_BOUNDARY, MAX_MESH_MIN_ANGLE, MAX_RELAX, MESH_MIN_ANGLE, SizeField, TessSpec,
 };
 pub use stats::{
-    AveragedPole, PinchedSide, PlanStats, RefusedEdge, RefusedFace, ShapeLimit, Unshaped,
+    AveragedPole, OverChord, PinchedSide, PlanStats, RefineCap, RefusedEdge, RefusedFace,
+    ShapeLimit, Unshaped,
 };
 pub use tolerance::{DISPLAY_ANGLE, DISPLAY_ANGLE_FLOOR, MIN_DISPLAY_ANGLE, MeshTolerance};

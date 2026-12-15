@@ -15,7 +15,7 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::FaceIndex;
 use crate::ShapeLimit;
-use crate::curved::{AveragedPoint, Beside, Points, Split, TriCorners, Written};
+use crate::curved::{AveragedPoint, Beside, Over, Points, Split, TriCorners, Written};
 use crate::error::TessError;
 use crate::ids::edge_id;
 use crate::mesh::{EdgePolyline, Mesh};
@@ -79,6 +79,7 @@ struct Notes {
     splits: Vec<Split>,
     stations: Vec<Split>,
     unshaped: Option<f64>,
+    over: Option<Over>,
     limits: Vec<ShapeLimit>,
     averaged: Vec<AveragedPoint>,
     /// The count of [`Points::unresolved`] when the face's meshing began: one found since
@@ -93,6 +94,7 @@ impl Notes {
             splits: tail(&points.splits, at.splits)?,
             stations: tail(&points.stations, at.stations)?,
             unshaped: points.unshaped,
+            over: points.over,
             limits: points.limits.clone(),
             averaged: points.averaged.clone(),
             unresolved: at.unresolved,
@@ -222,6 +224,7 @@ impl Part {
         points.splits.extend_from_slice(&notes.splits);
         points.stations.extend_from_slice(&notes.stations);
         points.unshaped = notes.unshaped;
+        points.over = notes.over;
         points.limits.clone_from(&notes.limits);
         points.averaged.clone_from(&notes.averaged);
         Some(notes)

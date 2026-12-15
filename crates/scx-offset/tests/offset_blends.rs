@@ -13,10 +13,11 @@
 //!   distance off the plane falls as the fourth power of the distance along it, as `BL17b`'s
 //!   test reads it), on a net with a certified bound; a conic keeps its `ρ`.
 //! - **An end moved** (the face `x = 10`): the blend runs on along the longer edge.
-//! - **Both supports moved by `d`** (an exact circle): the round's offset, radius `r + d`,
-//!   on the block grown by `d` at the top and front; a collapse (`r + d ≤ 0`) leaves the edge
-//!   sharp. Any other round is moved in place, against Steiner's formula, or refused where it
-//!   folds.
+//! - **Both supports moved by `d`** (an exact circle), the round asked too: the round's
+//!   offset, radius `r + d`, on the block grown by `d` at the top and front. The round not
+//!   asked keeps its radius `r`, put back on the moved supports, inward past it too (the pin's
+//!   answer, row `PF4163`). Any other round is moved in place, against Steiner's formula, or
+//!   refused where it folds.
 //!
 //! Every result checks as `Class::Solid` and encodes to the same bytes on a second run.
 
@@ -305,24 +306,22 @@ fn a_circular_round_with_one_support_moved_is_reblended_at_its_radius() {
 fn a_circular_round_with_both_supports_moved_is_its_exact_offset() {
     let b = blended(Section::Circle);
     let (t, f, rf) = (top(&b), front(&b), round(&b));
-    for (d, ask_round) in [(1.0, false), (1.0, true), (-1.0, true)] {
+    // asked too, the round is offset with its supports to R + d; not asked, it keeps its
+    // radius R, put back on the moved supports, inward past R too (the pin's answer, row
+    // PF4163: d 1 is 1201.416, d -3 is 481.416)
+    for (d, ask_round) in [(1.0, false), (1.0, true), (-1.0, true), (-3.0, false)] {
         let mut asks = vec![(t, d), (f, d)];
         if ask_round {
             asks.push((rf, d));
         }
         let s = 10.0 + d;
-        let out = offset_to(&b, &asks, 10.0 * (s * s - circle_area(R + d)), 1e-9);
+        let r = if ask_round { R + d } else { R };
+        let out = offset_to(&b, &asks, 10.0 * (s * s - circle_area(r)), 1e-9);
         let Surface::Cylinder(c) = out.face(round(&out)).unwrap().surface() else {
             panic!()
         };
-        assert!((c.radius().mm() - (R + d)).abs() < 1e-12);
+        assert!((c.radius().mm() - r).abs() < 1e-12);
     }
-    // Inward past the radius the round collapses: the edge is sharp.
-    let out = offset_to(&b, &[(t, -3.0), (f, -3.0)], 10.0 * 7.0 * 7.0, 1e-9);
-    assert!(
-        out.faces()
-            .all(|f| matches!(f.surface(), Surface::Plane(_)))
-    );
 }
 
 /// A round that is no constant circle, both its supports moved by `d`, is moved in place (row
