@@ -337,39 +337,33 @@ mod tests {
         read.built.into_iter().next().unwrap()
     }
 
-    /// PF2127: the sheet written and read back keeps its test 14 failure. Its import check is
-    /// clean, so an import with healing on leaves it as built (a clean import is never read by
-    /// the shape tests); the cusp step a faulty import runs heals it: fewer shape failures on
-    /// the touched edges, no import finding added, the note made.
+    /// PF2127: the compressed sheet written and read back imports clean, and its shape tests
+    /// pass too, as in the pin (`heal_curve_cusps_keeps_smooth_compressed_domain_curve_and_trim`:
+    /// 0 failures): its edge passes test 14 (row PF4510) and its trim the sharp test (row
+    /// PF4556, the pin's `bounded_radius_tol` on the mapped box, WR-560). The cusp step a faulty
+    /// import runs leaves it as built, with no note.
+    ///
+    /// Changed on purpose with row PF4556: before, the trim failed its sharp test against the
+    /// speed's tolerance and the cusp step healed it (3 edges, the note made). The cusp step's
+    /// heal on an import is still proved by `a_refit_at_import_accuracy_heals_with_its_trim`.
     #[test]
-    fn a_faulty_imports_cusps_heal_and_a_clean_import_is_untouched() {
+    fn a_compressed_import_is_clean_and_the_cusp_step_leaves_it() {
         let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
         let mut scratch = Scratch::default();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let b = round_trip(&compressed_sheet(), &mut cx);
         assert!(b.findings.list.is_empty(), "{:?}", b.findings);
+        let shapes = scx_check::shapes(&b.body, &[], &mut cx).unwrap();
+        assert!(shapes.is_clean(), "{shapes:?}");
+        let edges = b.edges.len();
+        let h = cusps_healed(b, &mut cx);
         assert!(
-            b.notes
+            h.notes
                 .iter()
                 .all(|n| !matches!(n, Note::CuspsHealed { .. }))
         );
-        let shapes = scx_check::shapes(&b.body, &[], &mut cx).unwrap();
-        assert!(shapes.list.iter().any(cusp), "{shapes:?}");
-        // the cusp step as a faulty import runs it
-        let h = cusps_healed(b, &mut cx);
-        let note = h
-            .notes
-            .iter()
-            .find_map(|n| match *n {
-                Note::CuspsHealed { before, after } => Some((before, after)),
-                _ => None,
-            })
-            .unwrap();
-        assert!(note.1 < note.0, "{note:?}");
-        let after = scx_check::shapes(&h.body, &[], &mut cx).unwrap();
-        assert!(!after.list.iter().any(cusp), "{after:?}");
         assert!(h.findings.list.is_empty(), "{:?}", h.findings);
-        assert_eq!(h.edges.len(), 3);
+        assert_eq!(h.edges.len(), edges);
     }
 
     /// PF2258, a refit at the import's accuracy: the narrow bump written and read back keeps

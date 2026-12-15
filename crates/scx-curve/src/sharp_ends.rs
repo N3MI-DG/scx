@@ -4,8 +4,10 @@
 //! curve's own geometry (the pin's `BSplineCurve::split_sharp_ends`, #22184, with
 //! `small_radius` and `cut_sharp_end`; research 81 §52's Open, closed here).
 //!
-//! The test reads the radius against a ten-thousandth of the curve's control box over its
-//! parameter length (the pin's `bounded_scale`). A piece cut off at an end keeps the radius
+//! The splitter reads test 14 against a ten-thousandth of the curve's control box over its
+//! parameter length (the pin's `bounded_scale`, [`RadiusRule::Splitter`], row PF4556), not
+//! against the check's own tolerance (`bounded_radius_tol`, row PF4510), as the pin's
+//! `small_radius` does. A piece cut off at an end keeps the radius
 //! there while its tolerance tends to a ten-thousandth of the speed at that end as the piece
 //! shrinks, so a turn sharp only against the whole curve's speed passes once cut off. The
 //! longest such piece found by halving (from half the curve towards the end) is cut off, and
@@ -17,8 +19,8 @@
 //! `None` (the pin's analysis failing). The check reports where a failing stretch starts,
 //! not where the radius is least, so the end to cut is the one whose own radius is below the
 //! test's tolerance, the smaller first where both are (the pin's least solution); where
-//! neither is, the least radius is inside and the answer is `None`, as the pin's. That reading
-//! is in floating point, a choice of where to cut, not a certificate: every piece kept is
+//! neither is, or where a reading inside is smaller than the end's (row PF4556), the least
+//! radius is inside and the answer is `None`, as the pin's. That reading is in floating point, a choice of where to cut, not a certificate: every piece kept is
 //! certified by the check. The cuts are exact ([`NurbsCurve::trimmed`]): no snap to a knot, no short span
 //! dropped, so the pieces always meet at one parameter.
 
@@ -32,7 +34,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::cubic::polygon_box;
 use crate::edit::{ParamShift, length_shift, shifted_nurbs};
-use crate::shape_check::box_diagonal;
+use crate::shape_check::{RadiusRule, box_diagonal};
 use crate::{PropertyError, ShapeCheck, ShapeTest, ShapeVerdict};
 
 /// The most ends cut off one curve (the pin's `SHARP_END_CUTS`).
@@ -90,7 +92,8 @@ pub fn split_sharp_ends(
     Ok(None)
 }
 
-/// How test 14 reads `c` (the pin's `small_radius`).
+/// How test 14 reads `c` against the splitter's threshold, the speed's tolerance
+/// ([`RadiusRule::Splitter`]; the pin's `small_radius`, row PF4556).
 fn small_radius(
     c: &NurbsCurve<3>,
     res: Resolution,
@@ -102,13 +105,13 @@ fn small_radius(
         ends: [crate::EndSupport::Free; 2],
         res,
     };
-    match check.run(budget, stop)? {
+    match check.run_rule(RadiusRule::Splitter, budget, stop)? {
         ShapeVerdict::Passes => return Ok(SmallRadius::Nowhere),
         ShapeVerdict::Undecided { .. } => return Ok(SmallRadius::Elsewhere),
         ShapeVerdict::Fails { .. } => {}
     }
     if !check
-        .failures(budget, stop)?
+        .failures_rule(RadiusRule::Splitter, budget, stop)?
         .iter()
         .any(|&(t, _)| t == ShapeTest::Radius)
     {
@@ -124,7 +127,10 @@ fn small_radius(
         radius_at(c, lo, Approach::Above).unwrap_or(f64::INFINITY),
         radius_at(c, hi, Approach::Below).unwrap_or(f64::INFINITY),
     ];
-    let fails = [r[0] < tol, r[1] < tol];
+    // the pin's least solution is inside where a reading inside is smaller than both ends'
+    // (row PF4556: an end below the tolerance beside a sharper turn inside is not cut)
+    let inside = least_inside(c);
+    let fails = [r[0] < tol && r[0] <= inside, r[1] < tol && r[1] <= inside];
     Ok(match fails {
         [false, false] => SmallRadius::Elsewhere,
         // the end with the smaller radius first where both fail (the pin's least solution)
@@ -132,6 +138,37 @@ fn small_radius(
         [false, true] => SmallRadius::End(1),
         _ => SmallRadius::End(0),
     })
+}
+
+/// The least radius of curvature of `c` read inside its domain, [`SCAN_PER_SPAN`] readings per
+/// knot span less the curve's ends (in floating point: where the pin's least solution lies,
+/// a choice that the pieces' own check then certifies); infinite where none is read.
+fn least_inside(c: &NurbsCurve<3>) -> f64 {
+    let domain = c.domain();
+    let (lo, hi) = (domain.min(), domain.max());
+    let mut breaks: Vec<f64> = c
+        .knots()
+        .iter()
+        .copied()
+        .filter(|&k| k > lo && k < hi)
+        .chain([lo, hi])
+        .collect();
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup();
+    let mut least = f64::INFINITY;
+    for w in breaks.windows(2) {
+        let &[a, b] = w else { continue };
+        for i in 1..=SCAN_PER_SPAN {
+            let u = a + (b - a) * f64::from(i) / f64::from(SCAN_PER_SPAN);
+            if u >= hi {
+                continue;
+            }
+            if let Some(r) = radius_at(c, u, Approach::Above) {
+                least = least.min(r);
+            }
+        }
+    }
+    least
 }
 
 /// The sharp-end threshold for `c`: a ten-thousandth of its control box over its parameter
@@ -195,7 +232,7 @@ pub fn sharp_end_cut(
     let Some(Ok(rest)) = rest.map(|r| c.trimmed(r)) else {
         return Ok(None);
     };
-    Ok(passes_radius(&rest, res, budget, stop)?.then_some(cut))
+    Ok(passes_radius(&rest, RadiusRule::Check, res, budget, stop)?.then_some(cut))
 }
 
 /// A piece of a curve cut where it bends tightly at an end ([`bend_pieces`]): the part of the
@@ -403,7 +440,7 @@ pub fn turn_near_end_cut(
     let Some(Ok(rest)) = rest.map(|r| c.trimmed(r)) else {
         return Ok(None);
     };
-    Ok(passes_radius(&rest, res, budget, stop)?.then_some(cut))
+    Ok(passes_radius(&rest, RadiusRule::Check, res, budget, stop)?.then_some(cut))
 }
 
 /// The radius of curvature `|C'|^3 / |C' x C''|` at `u`, in floating point.
@@ -418,12 +455,13 @@ fn radius_at(c: &NurbsCurve<3>, u: f64, side: Approach) -> Option<f64> {
     (!r.is_nan()).then_some(r)
 }
 
-/// Whether test 14 reads no radius of `c` below its tolerance and no test is undecided
-/// ([`small_radius`] is [`SmallRadius::Nowhere`]): the check's first answer alone where it
-/// settles that (it passes, is undecided, or fails test 14 first), its failures listed only
+/// Whether test 14, read against `rule`, reads no radius of `c` below its tolerance and no
+/// test is undecided (under [`RadiusRule::Splitter`], [`small_radius`] is
+/// [`SmallRadius::Nowhere`]): the check's first answer alone where it settles that (it passes, is undecided, or fails test 14 first), its failures listed only
 /// where another test fails first.
 fn passes_radius(
     c: &NurbsCurve<3>,
+    rule: RadiusRule,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
@@ -433,7 +471,7 @@ fn passes_radius(
         ends: [crate::EndSupport::Free; 2],
         res,
     };
-    Ok(match check.run(budget, stop)? {
+    Ok(match check.run_rule(rule, budget, stop)? {
         ShapeVerdict::Passes => true,
         ShapeVerdict::Undecided { .. }
         | ShapeVerdict::Fails {
@@ -441,7 +479,7 @@ fn passes_radius(
             ..
         } => false,
         ShapeVerdict::Fails { .. } => !check
-            .failures(budget, stop)?
+            .failures_rule(rule, budget, stop)?
             .iter()
             .any(|&(t, _)| t == ShapeTest::Radius),
     })
@@ -486,7 +524,7 @@ fn cut_sharp_end(
         if size.is_nan() || size < zone {
             return Ok(None);
         }
-        if !passes_radius(&piece, res, budget, stop)? {
+        if !passes_radius(&piece, RadiusRule::Splitter, res, budget, stop)? {
             continue;
         }
         let Ok(rest) = c.trimmed(rest) else {
@@ -631,6 +669,31 @@ mod tests {
         let hairpin = bezier([[0., 0., 0.], [0.7, h, 0.], [0.3, h, 0.], [1., 0., 0.]]);
         assert!(!passes(&hairpin));
         assert!(split(&hairpin).is_none());
+    }
+
+    /// PF4556: the pin's splitter reads the speed's tolerance (`bounded_scale`), not test 14's
+    /// (`bounded_radius_tol`). The hairpin of [`no_sharp_end_no_cut`] cut at its tip (`t =
+    /// 1/2`) leaves a half whose least radius is at its start; the pin's `split_sharp_ends`
+    /// answers `None` on it (its `small_radius` finds the tip, and no piece cut off there
+    /// clears the speed's tolerance, which tends to a ten-thousandth of the tip's speed): so
+    /// does this. Against the check's own tolerance a short piece round the tip would pass
+    /// (its box shrinks with it, its parameter length below 1): the halving finds one, which
+    /// the splitter's threshold refuses.
+    #[test]
+    fn a_tip_piece_is_cut_only_against_the_speed() {
+        let h = 2000.0;
+        let hairpin = bezier([[0., 0., 0.], [0.7, h, 0.], [0.3, h, 0.], [1., 0., 0.]]);
+        let half = hairpin.trimmed(Extent1d::new(0.5, 1.0).unwrap()).unwrap();
+        assert!(!passes(&half));
+        assert!(split(&half).is_none());
+        let (b, stop, res) = (&mut Budget::unlimited(), &Stop::new(), Resolution::DEFAULT);
+        let tip = std::iter::successors(Some(0.25_f64), |w| Some(w * 0.5))
+            .take(39)
+            .map(|w| 0.5 + w)
+            .map(|s| half.trimmed(Extent1d::new(0.5, s).unwrap()).unwrap())
+            .find(|p| passes_radius(p, RadiusRule::Check, res, b, stop).unwrap())
+            .unwrap();
+        assert!(!passes_radius(&tip, RadiusRule::Splitter, res, b, stop).unwrap());
     }
 
     /// PF3545: a turn near an end that does not reach it. The cubic runs down from

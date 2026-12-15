@@ -29,7 +29,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Finding, Scope};
+use scx_check::{Class, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -179,18 +179,22 @@ fn rounds_joined_across_a_side_edge_off_the_section_share_one_section() {
 /// there, solved onto both surfaces from ends a sampled rail leaves a hair off the side face,
 /// moves past the march's reach: under Sample the cut is the pin's two-point trace from given
 /// end to given end, and both build solid at the pin's volume (solidcore 22ba5d37ce:
-/// `3952.186310226`, `2855.34109012`). The 3-degree case is Full-clean. At 1 degree the cut is
-/// an edge about `1.3e-4` long whose given ends stand `3e-5` across the surfaces' crossing,
-/// so it bends tighter than the tolerance: the Full check's sampled shape readings
-/// (`TrimShape` `Sharp` on its two trims, `CurveShape` on its curve) mark that one edge and
-/// nothing else. Under Prove the 3-degree case builds Full-clean at the same volume by the
-/// march (the 1-degree case refuses at its mitre under Prove, row PF4525).
+/// `3952.186310226`, `2855.34109012`), Full-clean. Under Prove the 3-degree case builds
+/// Full-clean at the same volume by the march (the 1-degree case refuses at its mitre under
+/// Prove, row PF4525).
+///
+/// Changed on purpose with row PF4556: at 1 degree the cut is an edge about `1.3e-4` long
+/// whose given ends stand `3e-5` across the surfaces' crossing. Its trims' radius was read
+/// against the speed's tolerance (the box over a parameter length below 1), and the Full
+/// check's shape readings marked that one edge and nothing else. The trim test now reads the pin's
+/// `bounded_radius_tol` on the mapped box (WR-560), the box over at most one parameter unit,
+/// which is smaller there, so the trims pass and the body is Full-clean.
 #[test]
 fn a_grazing_side_turn_builds_under_sample_at_the_pins_volume() {
-    for (proofs, k, s, pin, clean) in [
-        (Proofs::Sample, 1.0, 0.01, 3_952.186_310_226, false),
-        (Proofs::Sample, 3.0, 0.1, 2_855.341_090_12, true),
-        (Proofs::Prove, 3.0, 0.1, 2_855.341_090_12, true),
+    for (proofs, k, s, pin) in [
+        (Proofs::Sample, 1.0, 0.01, 3_952.186_310_226),
+        (Proofs::Sample, 3.0, 0.1, 2_855.341_090_12),
+        (Proofs::Prove, 3.0, 0.1, 2_855.341_090_12),
     ] {
         let what = format!("{proofs:?} k {k} s {s}");
         let (body, edges, _) = plate(k, s);
@@ -206,21 +210,7 @@ fn a_grazing_side_turn_builds_under_sample_at_the_pins_volume() {
         let found = with_cx_in(proofs, |cx| {
             scx_check::check(&out, cx, Scope::Full).unwrap()
         });
-        if clean {
-            assert!(found.is_clean(), "{what}: {:?}", found.list);
-        } else {
-            let edge = |f: &Finding| match f {
-                Finding::TrimShape { edge, .. } | Finding::CurveShape { edge, .. } => Some(*edge),
-                _ => None,
-            };
-            let first = found.list.first().and_then(edge);
-            assert!(
-                first.is_some() && found.list.iter().all(|f| edge(f) == first),
-                "{what}: {:?}",
-                found.list
-            );
-            assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
-        }
+        assert!(found.is_clean(), "{what}: {:?}", found.list);
         assert_eq!(found.class, Class::Solid, "{what}");
         let v = vol(&out);
         assert!(
