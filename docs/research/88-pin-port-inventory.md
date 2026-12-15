@@ -124648,3 +124648,63 @@ pin function ported; the fix is PF3595's, already on main).
 
 - Tests: `sc_smlib_blend::a_round_beside_a_boss_1_mm_clear_of_the_rim_is_cut_by_the_disc_wall` (was the ignored `..._is_too_large`, restated to the pin's current answer); `boss_past_disc_rim::a_boss_foot_blend_past_a_round_disc_rim_is_cut_by_the_disc_wall` (new, the pin test's disc half); `boss_past_disc_rim::a_boss_foot_blend_past_a_rounded_plate_corner_is_cut_by_its_walls` (new, ignored, PF4410); `crease::tests::continued_walls_read_outer_cylinders_and_bores` (the pin's `continued_wall_classifies_planes_outer_cylinders_and_bores`). Not portable: the pin test's `all_on = false` pass (thread fix switches); `corner_reach_factor_scales_acute_unblended_side_edges_by_cot_angle` (its `seam_pieces::within_corner_reach`, #30374, is unported in scx; left unmapped). No test removed.
 - retries: none. slow-downs: none against main (the case was refused; the new work is one Boolean per cylinder wall on cases refused before). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4218 as built (12-06, area-pole-defect-2): a weld's circle with a ball's pole just outside it is held at the touch, as the pin holds it
+
+Two balls overlapping under the resolution, the second's axis a quarter turn round so that its
+pole lies just outside the weld's circle (R 0.5, psi pi+0.05, pole 1.03e-5 to 1.3e-5 off the
+circle), ended `Defect(Build)` in every frame (56 lines of the PF4171 review grid). The circle
+was cut at its point nearest the pole (`faceface::pole_points`, within the body check's pole
+reach). That end stands about 1e-5 from the ball's axis, past the pcurve fit's tolerance
+(`approx`, 5e-6), so the PF3997 hold fit cannot take it to the pole, and the check reads the
+arc's `u` turning there as a `DogLeg`.
+
+What the pin does (pin 22ba5d37ce, probe `balls`, both operand orders; R 0.5, 5 and 20;
+overlaps 1e-9, 1e-6 and 5e-6; s 0 to 1e-4; psi 0.7 and pi+0.05; near and far frames): it never
+builds a weld circle for these pairs. Every one is held at the touch: two regions, each ball
+keeps its whole face with a vertex loop at the touch point, counts [2, 2, 5], volume the sum of
+the balls, `check(All)` valid. This is the closed forms' one tangency rule; scx's
+`Welded::Held` gives the same answer.
+
+Port: `weld::passes_pole` holds the touch, for a pair of two balls only, for a pole outside the circle (`rho > r`, not inside
+the rim's foot), past `coincident` from it but within the pole zone (where `pole_points` cuts),
+whose cut stands from the ball's axis past `approx` less the rounding. It is a separate term
+beside the existing ones; the PF3997 `before` clause, which PF4085 narrows for poles inside or
+on the circle, is unchanged. Ruled by the coordinator 12-15: R 5 and 20 lines with the same
+geometry, which built a clean weld only because the check's samples missed the turn, move to
+Held too (the same rule, and the pin's answer). The pole's distance is read to the moved
+circle, about 1.3e-6 past the probe's `s`, so the PF4171 two-ball lines at s 9e-6 are held too;
+with the `before` term already holding a pole within the coincidence, every two-ball pole
+outside the circle within the zone is now held. A ball on a block is not: the pin is mixed
+there (o 1e-9 held at the touch, [7, 13, 11]; o 5e-6 often one solid with the true circle,
+[7, 14, 11], volume less the lens), and scx's weld builds those lines clean (PF4171), so they
+keep the weld (coordinator 12-15).
+
+Tests: new scx-boolean `thin_lens::a_weld_with_a_pole_just_outside_its_circle_is_held_at_the_touch`
+(R 0.5 at o 1e-6 / s 1e-5 and o 5e-6 / s 1.3e-5, R 5 and R 20; near and far frames; both orders:
+held, two solids, full check clean, removal named and recorded). Changed: the PF4171 test
+`a_weld_passing_a_pole_just_past_the_zone_has_its_radial_order_decided`, its R 5 / R 20 two-ball lines expecting Held (was a clean weld); its ball-on-block lines are
+unchanged; `a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch` holds p 1.001 at R 20
+and at R 5 overlap 5e-6 at every azimuth (was welded at pi/2 and 3pi/2); and
+`a_weld_beside_a_pole_in_a_far_tilted_frame_is_welded_or_held` asserts 144 welded or more (was
+over 150). No pin test to port: the pin has no
+weld. No test removed.
+
+Census (main 91a474d3 vs tip, probes zz_r2 and zz_rv): PF4171 review grid balls05 56
+Defect(Build) -> held clean and 34 clean welds -> held; balls5, balls20 90 each clean weld ->
+held; block05/5/20 none moved. Nearpole suite (540 unions per radius): np_05 24 Defect(Build)
+and 4 welds -> held; np_2 16 and 24; np_5 28; np_20 20; far_05/5/20 24/30/24 welds -> held,
+every moved line p > 1 (pole outside the circle). Lens family (R 0.5, 5, 20; 5,904 lines): 232
+clean welds -> held. Nothing worse; wrong or unread volumes 360 -> 43 (the 43: far_20 welds at
+p 1.002 whose volume `scx_mass::volume` refuses, Defect(StepControl); the pin holds those at the
+touch, [2, 2 or 3, 5], volume read).
+
+Cost (instructions:u, best of 3, one core; scx: union, volume and full check, test profile,
+one host; pin: union, volume and check(All) less a load-only run, release, another host):
+
+| case | scx main | scx tip | pin 22ba5d37ce |
+|---|---|---|---|
+| R 0.5, o 1e-6, s 1e-5, up | 101.8M (Defect) | 238.2M (held) | 2.92G |
+| R 0.5, o 5e-6, s 1.3e-5, vfar | 1.70G | 239.2M | 4.23G |
+| R 5, o 1e-6, s 9e-6, up | 1.33G | 238.2M | 2.90G |
+| R 20, o 1e-6, s 1e-5, vfar | 40.29G | 239.6M | 3.08G |

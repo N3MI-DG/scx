@@ -840,6 +840,7 @@ pub(crate) fn weld(
     // pole (`scx_surface`'s pole stretch fade), so a circle is cut at a pole only where its
     // point nearest the pole stands within it of the ball's axis ([`passes_pole`]).
     let approx = ops.a.resolution().approx().mm();
+    let two_balls = matches!((sa, sb), (Surface::Sphere(_), Surface::Sphere(_)));
     if beside.is_none()
         && [(ops.a, fa), (ops.b, fb)].into_iter().any(|(body, f)| {
             grazes_seam(body, f, &circle, (2.0 * gap, None))
@@ -849,6 +850,7 @@ pub(crate) fn weld(
                     &circle,
                     (pole_zone, 2.0 * gap),
                     (approx, coincident, radius_rounding),
+                    two_balls,
                 )
         })
     {
@@ -1070,6 +1072,17 @@ fn grazes_seam(
 ///   `hypot(gap, approx)` of it (`res / sqrt 2` at the gap `res / 2`), the reach the review
 ///   probe built clean in every frame.
 ///
+/// - the pair is two balls (`two_balls`) and the pole lies outside the circle (`rho > r`,
+///   not inside the rim's foot), past `coincident` from it but within `zone`, and the circle's point nearest it (where
+///   `faceface`'s `pole_points` cuts it, within the body check's pole reach of the pole)
+///   stands from the ball's axis past `approx` less `rounding` (PF4218). The fit cannot
+///   take that end to the pole, and the check reads the arc's `u` turning there as a
+///   dog-leg (`pole_check`; at R 0.5 two balls in every frame, at R 5 and 20 only where its
+///   samples miss the turn). The pin (22ba5d37ce) holds every pair of balls overlapping
+///   under the resolution at the touch, two solids meeting at the point, and so does this.
+///   A ball on a plane is not held so: the pin builds some of those as one solid with a
+///   circle, and scx's weld builds them clean (PF4171).
+///
 /// Otherwise the weld is built. A face of any other kind, or a ball's face with no pole:
 /// false. `body` is the face's operand.
 fn passes_pole(
@@ -1078,6 +1091,7 @@ fn passes_pole(
     circle: &scx_curve::Circle,
     (zone, reach): (f64, f64),
     (approx, coincident, rounding): (f64, f64, f64),
+    two_balls: bool,
 ) -> bool {
     let Surface::Sphere(sphere) = face.surface() else {
         return false;
@@ -1150,6 +1164,13 @@ fn passes_pole(
     }) || (before
         && (near.iter().any(|n| n.off + rounding > approx)
             || grazes_seam(body, face, circle, (reach, Some(rounding)))))
+        // PF4218: two balls, a pole outside the circle, past its coincidence, whose foot (the
+        // cut) stands past the fit's tolerance from the axis. Held at the touch, as the pin
+        // holds every such pair (two solids meeting at the point).
+        || (two_balls
+            && near.iter().any(|n| {
+                n.rho > r && n.inside <= rounding && n.d > coincident && n.off + rounding > approx
+            }))
 }
 
 /// A pole of the face within the zone of the weld's circle ([`passes_pole`]).
