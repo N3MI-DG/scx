@@ -86,7 +86,7 @@ use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{
     Basis, BoundSite, Cert, Claim, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
 };
-use scx_num::certified::gamma;
+use scx_num::certified::UNIT;
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -2055,8 +2055,12 @@ fn leaves_at(spine: &Spine, own: f64, [a, b]: [f64; 2]) -> f64 {
             .flatten()
             .fold(0.0, |m: f64, x| m.max(x.abs())),
     };
-    let slack = gamma(4) * scale.max(own.abs());
-    if a - slack <= own && own <= b + slack && knot {
+    // half an ulp at that magnitude (the unit roundoff): a window one step past the knot at
+    // the domain's own magnitude is not held (row PF766). Read by the window's distance from
+    // the knot, exact where the two are that close (Sterbenz), not by the bound moved by the
+    // slack, which rounds back onto the knot
+    let slack = UNIT * scale.max(own.abs());
+    if a - own <= slack && own - b <= slack && knot {
         own
     } else {
         0.5 * (a + b)
