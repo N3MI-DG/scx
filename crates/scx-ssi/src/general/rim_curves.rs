@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -125,7 +125,15 @@ pub(super) fn rim_stretches(
     let tol = coincident(res, acc[0], acc[1]).mm();
     let images = Sides::imaged([a, b], [ae, be]).images;
     let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
-    let found = rims(pair.s, pair.e, res, Length::from_mm(tol), budget, stop)?;
+    let found = rims(
+        pair.s,
+        pair.e,
+        res,
+        Length::from_mm(tol),
+        pair.proofs(),
+        budget,
+        stop,
+    )?;
     Ok(found.map_or_else(Vec::new, |f| {
         f.stretches.into_iter().map(|s| (s.curve, s.over)).collect()
     }))
@@ -356,6 +364,17 @@ impl<'s> Pair<'s> {
 }
 
 impl Pair<'_> {
+    /// The mode the sides' meetings are asked under ([`rims`]): [`Proofs::Sample`] where the
+    /// pair is asked under the sampled arm of `DecisionSite::MarchCert` (which only
+    /// [`Proofs::Sample`] runs), else [`Proofs::Prove`].
+    const fn proofs(&self) -> Proofs {
+        if self.rule.samples() {
+            Proofs::Sample
+        } else {
+            Proofs::Prove
+        }
+    }
+
     /// The sides' search ([`rims`]); `None` where it gives nothing or left a side undecided.
     fn rims(&self, budget: &mut Budget, stop: &Stop) -> Result<Option<Rims>, SsiError> {
         Ok(rims(
@@ -363,6 +382,7 @@ impl Pair<'_> {
             self.e,
             self.res,
             Length::from_mm(self.tol),
+            self.proofs(),
             budget,
             stop,
         )?
@@ -382,6 +402,7 @@ impl Pair<'_> {
             on,
             self.res,
             Length::from_mm(self.tol),
+            self.proofs(),
             budget,
             stop,
         )?

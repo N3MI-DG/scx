@@ -1035,6 +1035,7 @@ fn a_start_on_both_patches_sides_is_marched_last() {
                 [&pair[0].1, &pair[1].1],
                 res(),
                 res().zone(),
+                scx_num::cert::Proofs::Prove,
                 &mut budget,
                 &stop,
             )

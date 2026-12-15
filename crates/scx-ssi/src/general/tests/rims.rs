@@ -89,6 +89,7 @@ fn ask(a: &Patch, b: &Patch) -> Rims {
         [&a.1, &b.1],
         res(),
         res().zone(),
+        scx_num::cert::Proofs::Prove,
         &mut budget,
         &stop,
     )
@@ -467,6 +468,7 @@ fn only_two_nurbs_patches_have_an_answer() {
         [&a.1, &pe],
         res(),
         res().zone(),
+        scx_num::cert::Proofs::Prove,
         &mut budget,
         &stop,
     )
@@ -478,6 +480,7 @@ fn only_two_nurbs_patches_have_an_answer() {
         [&a.1, &b.1],
         res(),
         res().zone(),
+        scx_num::cert::Proofs::Prove,
         &mut none,
         &stop,
     );
@@ -488,6 +491,7 @@ fn only_two_nurbs_patches_have_an_answer() {
         [&a.1, &b.1],
         res(),
         res().zone(),
+        scx_num::cert::Proofs::Prove,
         &mut budget,
         &stop,
     );
