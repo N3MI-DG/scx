@@ -110,6 +110,25 @@ pub(super) fn at_spine_knot(spine: &Spine, t: f64) -> bool {
         .is_some()
 }
 
+/// The one-sided difference at `t` of values `x` there, `near` at `t + h` and `far` at
+/// `t + 2h` (`h` negative for the side below): of the second order, `(-3 x + 4 near - far) /
+/// 2h`, or of the first, `(near - x) / h`, where the farther value was not found. `combine`
+/// sums its rows by their weights and divides by its step. How a sampled derivative is read
+/// at or by a spine knot, on one piece only, where a central difference would mix the two
+/// pieces' derivatives (rows PF4398 for the net's knots, PF4411 for the trace's rail knots).
+pub(super) fn one_sided<T>(
+    x: &T,
+    near: &T,
+    far: Option<&T>,
+    h: f64,
+    combine: impl Fn(&[(&T, f64)], f64) -> T,
+) -> T {
+    match far {
+        Some(f) => combine(&[(x, -3.0), (near, 4.0), (f, -1.0)], 2.0 * h),
+        None => combine(&[(x, -1.0), (near, 1.0)], h),
+    }
+}
+
 /// Whether the spine's second derivative is one value at `t`: at an interior knot of degree
 /// `p` and multiplicity `m` the derivatives up to the `p - m`th are. The feet are a function
 /// of the spine's point and tangent, so their derivative along it is then one value too.
@@ -199,6 +218,21 @@ impl Blend {
     #[must_use]
     pub fn spine_knot_between(&self, from: f64, to: f64) -> Option<f64> {
         let mut inside = spine_knots(self.spine(), from.min(to), from.max(to));
+        if from <= to {
+            inside.next()
+        } else {
+            inside.next_back()
+        }
+    }
+
+    /// The first interior knot of the spine strictly between `from` and `to`, going from
+    /// `from`, at which the feet's derivative takes two values ([`Blend::feet_turn_smoothly`]
+    /// fails): where a sampled rail span ends (row PF4411), as across one a cubic Hermite
+    /// span cannot follow the feet.
+    #[must_use]
+    pub fn turning_knot_between(&self, from: f64, to: f64) -> Option<f64> {
+        let mut inside = spine_knots(self.spine(), from.min(to), from.max(to))
+            .filter(|&k| !turns_smoothly(self.spine(), k));
         if from <= to {
             inside.next()
         } else {
