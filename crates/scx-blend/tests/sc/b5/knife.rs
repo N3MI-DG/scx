@@ -482,3 +482,41 @@ fn a_corner_failure_of_a_huge_round_is_too_large_and_a_reduced_one_builds() {
         Ok(b) => panic!("a round of 1000 built: {} faces", faces(&b)),
     }
 }
+
+/// Area a round of radius `r` wider than the wall takes off the part's section (row PF4426):
+/// the ball off the plane `y = 0` on the wall's side, outside the wall's circle (centre
+/// `(TIP_X - sqrt(4 R r), -r)`, `R + r` from the wall's axis), its contact on the wall past
+/// the wall's face, so the round is cut by the front face `y = -R` (and past `r = TIP_X² / 4R`
+/// by the end face `x = 0` too). What stays is the section under the round's arc.
+fn kept_area(r: f64) -> f64 {
+    let cx = TIP_X - (4.0 * R_WALL * r).sqrt();
+    let reach = (r * r - (r - R_WALL) * (r - R_WALL)).sqrt();
+    // the integral of `sqrt(r² - u²)` from 0 to `u`
+    let f = |u: f64| 0.5 * (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r));
+    let from = (-cx).max(0.0);
+    R_WALL * cx.max(0.0) + f(reach) - f(from) - (r - R_WALL) * (reach - from)
+}
+
+/// Row PF4426 (SolidCraft's `knife_edge_sizes_never_panic` at 40, sc-calls case
+/// `blend_with-bded18ac83dc`). A round wider than the wall (past 21) continues the wall past
+/// its face, as the pin's `continued_surface` does, and is cut where it meets the front face
+/// (the crease trim): one face fewer than a round that stays on the wall, the wall taken
+/// whole; past 46.0 (`TIP_X² / 4R`) the round also takes the plane's face and runs out of the
+/// end face. Volumes are [`kept_area`]'s, which the pin's equal to 1e-9 (6144.955871533 at
+/// 40). At 1000 nothing is kept, refused as too large naming the wall's fit as the pin does.
+#[test]
+fn a_round_wider_than_the_wall_runs_on_past_it_and_is_cut_at_the_front() {
+    for (name, body) in parts() {
+        for (r, want) in [(25.0, 6), (40.0, 6), (46.0, 6), (47.0, 5), (100.0, 5)] {
+            let how = format!("{name} r={r}");
+            let made = fillet(&body, &[knife()], r).unwrap_or_else(|e| panic!("{how}: {e:?}"));
+            full_clean(&made, &how);
+            assert_eq!(faces(&made), want, "{how}: faces");
+            close_abs(vol(&made), HEIGHT * kept_area(r), 1e-6, &how);
+        }
+        match fillet(&body, &[knife()], 1000.0) {
+            Err(InsertError::TooLarge { fits, .. }) => close_abs(fits, 20.99, 1e-9, name),
+            other => panic!("{name} r=1000: {:?}", other.map(|b| faces(&b))),
+        }
+    }
+}
