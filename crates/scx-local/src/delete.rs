@@ -571,6 +571,7 @@ fn closed_facing(
         sampled: None,
         fits: BTreeMap::new(),
         definitions: Vec::new(),
+        reaches: BTreeMap::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
         held: Held::WORLD,

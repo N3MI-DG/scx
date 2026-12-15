@@ -124977,3 +124977,54 @@ pin. Declared slow-down; an exact up-front test for a cusp round that keeps noth
 `keeps_nothing` reads a knife chamfer's limit) would restore main's cost.
 
 sampled: none. solidcore bugs: none (the pin is right). retries: none.
+## PF4379 as built (12-06, shell-slant-perf-1): an offset's sections over each face's box grown by its margin
+
+**Pin.** The shell's `mate_edges` meets two offset faces over their extended surfaces'
+domains (`get_create_extended_surface`). A record's analytic surface is made over its face's
+box (`surface_from_parameters`: a cylinder's base line and angles span the face), and the
+executive continues each surface Ruled by its face's margin, the reach of its neighbours'
+offsets and the offset itself (`record_extension_reach`, `extended_by_margin`).
+
+**scx.** `replace_faces_opened` met every pair over the work box: the body's box grown by its
+diagonal and twice the farthest move, each open direction then grown again by that box's
+diagonal. On shell 26766 the disc's cylinders were traced along about 6800 mm of axis (a 980-knot
+section) for a part some 100 mm across. The offset now hands replace each face's margin
+(`scx_offset::margin::extension_margin`, the port of the pin's reach, already read for the
+nets' creases): the section at a replaced edge is sought over each face's box grown by its
+margin (`Work::face_extent`), the feet of its corners on the new surface, where both faces are
+moved. A pair with a kept face (a shell's open face, a local offset's neighbour) keeps the work
+box: a moved face running on tangent past its edge meets a kept one beyond the margin
+(`a_capsule_open_at_its_dome`: the cavity's wall meets the open dome 3 mm past the edge, its
+margin 1 mm, a tangent edge adding no reach). The pin opens its shell faces its own way (#25032),
+not by meeting the kept surface. A face with no margin, no box, or feet with no range keeps the
+work box too. A periodic direction keeps its whole turn
+(the pin's continues the face's angles by the margin). Vertex hits and the other callers of the
+work box (blends, drafts, deletes, extends) are unchanged.
+
+**Costs.** User instructions, op only (case less load), best of 3 on one core; the pin one call
+per process.
+
+| case | Sample main | Sample branch | Prove main | Prove branch | pin certify off / on |
+|---|---|---|---|---|---|
+| 26766 slanted flat 2 mm | 18.77 G | 16.64 G | 56.04 G | 53.89 G | 4.44 / 19.8 G |
+| 3 mm | 21.40 G | 19.14 G | 62.38 G | 60.12 G | 3.27 / 21.2 G |
+| both edges rounded 4 mm | 45.00 G | 42.84 G | 103.32 G | 101.15 G | 11.17 / 75.7 G |
+| half mm | 18.11 G | 15.94 G | 33.31 G | 31.27 G | 4.08 / 24.3 G |
+
+All four still build the truth. The section solve's root finding (`zeros::root1`) falls from
+5.9 % to 1.2 % of the 2 mm Sample profile. The margins are now read for every face where only
+the nets' creases read them before: a few stations per edge, inside the saving above.
+
+**Tests.** New `scx-local` `replace::reach_extent_tests::a_face_given_a_margin_is_met_over_its_box_grown_by_it`:
+a block's plane face given a 2 mm margin is met over its 10 mm sides plus 2 mm each way; with no
+margin it keeps the work box's extent. `offset_shell::a_capsule_open_at_its_dome` holds the
+two-moved-faces rule (sized at every pair it refused, `TopologyChanges`). No test removed.
+
+- retries: none.
+- slow-downs: none (the margins' stations, above).
+- sampled: one use more of a sampled sizing, no new result site: the margin is read at stations
+  as the pin reads it (`margin.rs` **Sampled**, the nets' margins' basis, `Owed::ReachSampled`
+  unrecorded as there). It sizes the search only; a section cut short by it leaves its vertex
+  unmet, the gap refusal, never a wrong body.
+- solidcore bugs: none. pin-shape: none.
+- Ledger: `record_extension_reach`, `mate_edges` notes.

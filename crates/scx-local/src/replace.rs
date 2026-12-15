@@ -14,7 +14,8 @@
 //!    WR-777 took the old face's middle; a vertex is on both closed forms here).
 //! 2. Every edge with a fin on `G` gets its curve from the closed-form intersection of its
 //!    two faces' new surfaces over a work box (the body's box grown by its diagonal and by how
-//!    far the faces move): closed form ([`scx_ssi::analytic::intersect`]) for two analytic
+//!    far the faces move; an offset's faces each over their own box grown by their margin, as
+//!    the pin meets them, row `PF4379`): closed form ([`scx_ssi::analytic::intersect`]) for two analytic
 //!    surfaces where one holds, else traced ([`scx_ssi::general::intersect`]) and held to
 //!    the boolean's bar, every branch certified within the resolution's approximation
 //!    tolerance. A seam becomes the new surface's iso line at its `u` start (or where the old
@@ -358,7 +359,7 @@ pub fn replace_faces(
         (BTreeMap::new(), BTreeMap::new()),
         (BTreeMap::new(), BTreeMap::new(), Vec::new()),
         Finish::Oriented,
-        (BTreeSet::new(), Pinches::Part),
+        (BTreeSet::new(), Pinches::Part, BTreeMap::new()),
         cx,
     )?;
     // The asked faces are the ones the pin's local operation moves.
@@ -444,7 +445,7 @@ pub fn replace_faces_crossing(
         (given, images),
         (BTreeMap::new(), BTreeMap::new(), Vec::new()),
         Finish::Crossing,
-        (BTreeSet::new(), Pinches::Part),
+        (BTreeSet::new(), Pinches::Part, BTreeMap::new()),
         cx,
     )
     .map(|(done, _)| done)
@@ -535,6 +536,12 @@ impl Fit {
 /// asks a thread wall's kept sweep (`thread_cylinder_section`, row `PF4280`); where that has
 /// no answer the net is traced as any other.
 ///
+/// `reaches` are the faces' extension margins (an offset's, the pin's `record_extension_reach`):
+/// the section of two faces' new surfaces at an edge of theirs is sought over each face's box
+/// grown by its margin, as the pin meets each pair over its faces' surfaces extended by
+/// theirs (`mate_edges` on `get_create_extended_surface`, row `PF4379`). A face with none is
+/// sought over the work box.
+///
 /// # Errors
 ///
 /// As [`replace_faces`].
@@ -542,15 +549,15 @@ pub fn replace_faces_opened(
     body: &Brep,
     with: &[(FaceId, Surface)],
     (given, records): (BTreeMap<EdgeId, Curve>, BTreeMap<EdgeId, Arc<Recorded>>),
-    (fits, definitions): (BTreeMap<FaceId, Fit>, Vec<Arc<Procedural>>),
+    (fits, definitions, reaches): NewSurfaces,
     images: BTreeMap<VertexId, Point3>,
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
     let fits = Fit::read(fits, cx.settings.proofs);
     let opening = match offsetting {
-        Offsetting::Faces => (BTreeSet::new(), Pinches::Part),
-        Offsetting::Body { open } => (open.clone(), Pinches::Kept),
+        Offsetting::Faces => (BTreeSet::new(), Pinches::Part, reaches),
+        Offsetting::Body { open } => (open.clone(), Pinches::Kept, reaches),
     };
     let (done, touched) = replace_judged(
         body,
@@ -587,7 +594,7 @@ fn replace_judged(
     (given, images): (BTreeMap<EdgeId, Curve>, BTreeMap<VertexId, Point3>),
     (records, fits, definitions): Carried,
     finish: Finish,
-    (open, pinches): (BTreeSet<FaceId>, Pinches),
+    (open, pinches, reaches): (BTreeSet<FaceId>, Pinches, BTreeMap<FaceId, f64>),
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     let carry = if given.is_empty() {
@@ -603,6 +610,7 @@ fn replace_judged(
         images,
         finish,
         open,
+        reaches,
         pinches,
         definitions,
     };
@@ -729,6 +737,7 @@ pub fn replace_faces_given(
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
+        reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
     };
@@ -754,6 +763,8 @@ pub(crate) struct Known {
     pub(crate) finish: Finish,
     /// A shell's open faces ([`replace_faces_opened`]).
     pub(crate) open: BTreeSet<FaceId>,
+    /// The margins the caller sizes its faces' sections by ([`replace_faces_opened`]).
+    pub(crate) reaches: BTreeMap<FaceId, f64>,
     /// Whether a replaced face's touches are parted up front ([`Offsetting`]).
     pub(crate) pinches: Pinches,
     /// The definitions some new surfaces' nets follow ([`replace_faces_opened`]).
@@ -812,6 +823,7 @@ pub(crate) fn replace_carrying(
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
+        reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
     };
@@ -1203,6 +1215,7 @@ fn replace_core(
         sampled: Some(Sampled::under(cx.settings.proofs)),
         fits: std::mem::take(&mut known.fits),
         definitions: std::mem::take(&mut known.definitions),
+        reaches: known.reaches.clone(),
         noded: Vec::new(),
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
@@ -2015,6 +2028,8 @@ pub(crate) struct Work<'a, 'b> {
     /// The definitions some new surfaces' nets follow ([`Known`]), asked first for a
     /// section of their net ([`Self::defined_section`]).
     pub(crate) definitions: Vec<Arc<Procedural>>,
+    /// The margins the caller sizes its faces' sections by ([`Known::reaches`]).
+    pub(crate) reaches: BTreeMap<FaceId, f64>,
 }
 
 /// The traced branches a replacement took by the pin's sampled span test
@@ -2248,6 +2263,14 @@ type Held = (Arc<NurbsCurve<3>>, Point3);
 
 /// What a caller carries into [`replace_judged`] from how it made the faces: the given edges'
 /// records, the fitted faces' accuracies, and the procedural definitions their nets follow.
+/// What an offset knows of its new surfaces ([`replace_faces_opened`]): the nets' fits, the
+/// definitions some nets follow, and the faces' margins.
+type NewSurfaces = (
+    BTreeMap<FaceId, Fit>,
+    Vec<Arc<Procedural>>,
+    BTreeMap<FaceId, f64>,
+);
+
 type Carried = (
     BTreeMap<EdgeId, Arc<Recorded>>,
     BTreeMap<FaceId, Accuracy>,
@@ -3155,6 +3178,16 @@ impl Work<'_, '_> {
         s: &Surface,
         corners: &[Point3; 8],
     ) -> Result<Extent2d, LocalError> {
+        self.extent_over(s, corners, corners[0].distance(corners[7]))
+    }
+
+    /// [`Self::extent`] over the box `corners`, an open direction's feet grown by `m`.
+    fn extent_over(
+        &mut self,
+        s: &Surface,
+        corners: &[Point3; 8],
+        m: f64,
+    ) -> Result<Extent2d, LocalError> {
         let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
         let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
         let d = s.domain();
@@ -3172,7 +3205,6 @@ impl Work<'_, '_> {
             lo = Point2::new(lo.x.min(uv.x), lo.y.min(uv.y));
             hi = Point2::new(hi.x.max(uv.x), hi.y.max(uv.y));
         }
-        let m = corners[0].distance(corners[7]);
         let u = range(d.u, lo.x, hi.x, m);
         let v = range(d.v, lo.y, hi.y, m);
         match (u, v) {
@@ -3246,7 +3278,53 @@ impl Work<'_, '_> {
         corners: &[Point3; 8],
     ) -> Result<NewCurve, LocalError> {
         let (sa, sb) = (self.surface_of(a)?.clone(), self.surface_of(b)?.clone());
-        self.section_with(e, &sa, &sb, corners, Loose::Keep)
+        // Two moved faces only: a kept face's surface is not offset, and a moved face running
+        // on tangent past its edge meets it beyond the margin (a capsule's cavity wall meets
+        // its open dome 3 mm past the edge, its margin 1 mm: a tangent edge adds no reach).
+        let (ea, eb) = if self.new.contains_key(&a) && self.new.contains_key(&b) {
+            (
+                self.face_extent(a, &sa, corners)?,
+                self.face_extent(b, &sb, corners)?,
+            )
+        } else {
+            (self.extent(&sa, corners)?, self.extent(&sb, corners)?)
+        };
+        self.section_over(e, (&sa, &ea), (&sb, &eb), Loose::Keep)
+    }
+
+    /// The part of `s`, face `f`'s new surface, that [`Self::edge_section`] seeks a section
+    /// of two moved faces over: where the caller gives `f` a margin ([`Work::reaches`]), the feet of the face's
+    /// box grown by it, as the pin meets two faces over their surfaces each extended by its
+    /// margin past the face (`mate_edges` on `get_create_extended_surface`: a record's
+    /// analytic surface is made over its face's box, `surface_from_parameters`, and continued
+    /// Ruled by `record_extension_reach`'s margin, row `PF4379`); else, and where the face has
+    /// no box or the feet no range, the work box's ([`Self::extent`]).
+    fn face_extent(
+        &mut self,
+        f: FaceId,
+        s: &Surface,
+        corners: &[Point3; 8],
+    ) -> Result<Extent2d, LocalError> {
+        let grown = self.reaches.get(&f).and_then(|&m| {
+            let b = self.body.face(f)?.bounding_box()?;
+            let (lo, hi) = (b.min(), b.max());
+            let (lo, hi) = (
+                Point3::new(lo.x - m, lo.y - m, lo.z - m),
+                Point3::new(hi.x + m, hi.y + m, hi.z + m),
+            );
+            Some(core::array::from_fn::<_, 8, _>(|i| {
+                Point3::new(
+                    if i & 1 == 0 { lo.x } else { hi.x },
+                    if i & 2 == 0 { lo.y } else { hi.y },
+                    if i & 4 == 0 { lo.z } else { hi.z },
+                )
+            }))
+        });
+        match grown.map(|g| self.extent_over(s, &g, 0.0)) {
+            Some(Ok(e)) => Ok(e),
+            None | Some(Err(LocalError::Defect(LocalDefect::NoBox))) => self.extent(s, corners),
+            Some(Err(e)) => Err(e),
+        }
     }
 
     /// Where `sa` and `sb` meet over the work box: [`Self::section`] of two surfaces.
@@ -3269,8 +3347,19 @@ impl Work<'_, '_> {
         corners: &[Point3; 8],
         loose: Loose,
     ) -> Result<NewCurve, LocalError> {
-        let (sa, sb) = (sa.clone(), sb.clone());
-        let (ea, eb) = (self.extent(&sa, corners)?, self.extent(&sb, corners)?);
+        let (ea, eb) = (self.extent(sa, corners)?, self.extent(sb, corners)?);
+        self.section_over(e, (sa, &ea), (sb, &eb), loose)
+    }
+
+    /// [`Self::section_with`] over the extents `ea` and `eb`.
+    fn section_over(
+        &mut self,
+        e: EdgeId,
+        (sa, ea): (&Surface, &Extent2d),
+        (sb, eb): (&Surface, &Extent2d),
+        loose: Loose,
+    ) -> Result<NewCurve, LocalError> {
+        let (sa, sb, ea, eb) = (sa.clone(), sb.clone(), *ea, *eb);
         self.calls += 1;
         if !is_analytic(&sa) || !is_analytic(&sb) {
             if let Some(found) = self.defined_section((&sa, &ea), (&sb, &eb)) {
@@ -5253,5 +5342,76 @@ mod node_run_tests {
         let want = 4.5e-7 + 2.2e-5 + 3.2e-5;
         assert!((r - want).abs() <= 1e-15, "{r:e}");
         assert_eq!(run.reach(Point3::new(1.0 + 3e-5, 2.0, 3.0)), None);
+    }
+}
+
+#[cfg(test)]
+mod reach_extent_tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Vec3;
+
+    /// Row PF4379: a face the caller gives a margin has its section sought over its box grown
+    /// by that margin (the pin's surfaces meet over their faces' domains extended by their
+    /// margins), not over the work box (the body's box grown by its diagonal, and grown again
+    /// by the work box's diagonal); a face given none keeps the work box's.
+    #[test]
+    fn a_face_given_a_margin_is_met_over_its_box_grown_by_it() {
+        let doc = Document::default();
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let side = Length::from_mm(10.0);
+        let body = scx_make::block(&frame, [side; 3], &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let res = doc.resolution();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (f, s) = body
+            .faces()
+            .find_map(|f| {
+                matches!(f.surface(), Surface::Plane(_)).then(|| (f.id(), f.surface().clone()))
+            })
+            .unwrap();
+        let m = 2.0;
+        let mut work = Work {
+            body: &body,
+            new: BTreeMap::new(),
+            res,
+            tol: res.xsect().mm(),
+            budget: &mut budget,
+            stop: &stop,
+            calls: 0,
+            carry: None,
+            given: BTreeMap::new(),
+            images: BTreeMap::new(),
+            wide: BTreeMap::new(),
+            no_wide: false,
+            owed: Vec::new(),
+            feet: Feet::default(),
+            sampled: None,
+            fits: BTreeMap::new(),
+            definitions: Vec::new(),
+            reaches: BTreeMap::from([(f, m)]),
+            noded: Vec::new(),
+            node_runs: Vec::new(),
+            held: crate::delete::Held::WORLD,
+            open: BTreeSet::new(),
+        };
+        let corners = work.work_box(&BTreeSet::new()).unwrap();
+        let grown = work.face_extent(f, &s, &corners).unwrap();
+        // the face's 10 mm sides, its box's resolution and the margin on each side
+        for w in [grown.x_interval().length(), grown.y_interval().length()] {
+            assert!(w >= 10.0 + 2.0 * m && w <= 10.0 + 2.0 * m + 1e-3, "{w}");
+        }
+        work.reaches.clear();
+        let whole = work.face_extent(f, &s, &corners).unwrap();
+        assert_eq!(whole, work.extent(&s, &corners).unwrap());
+        assert!(whole.x_interval().length() > 50.0, "{whole:?}");
     }
 }
