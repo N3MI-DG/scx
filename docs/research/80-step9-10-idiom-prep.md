@@ -18197,3 +18197,16 @@ No case moved from built to refused at the pin; none of these is a pin defect, s
 **solidcore's tests.** `#[test]` functions under `solidcore/`: 16,928 to 17,106.
 
 **Rows.** PF4091-PF4099 (repin5) and more from the port and test-run slices.
+
+
+## repin-c6 as built (12-15)
+
+**What.** The comparison pin moves from 22ba5d37ce to 1d20f9686b, SolidCraft's main on 12-15, whose `solidcore/` tree (07e162d6d8) is the public mirror tangency-labs/solidcore at 4d48cfa068. 436 first-parent merges lie between them, 137 touching `solidcore/`: 108 touch kernel crates, 29 only the app-side geometry and value crates or docs. Of the 108: 3 ported in this cycle (#33253, #29426, #32177), 13 behaviour changes and new calls too large for a slice (PF4576-PF4588), 41 whose own cases are to be run on scx (PF4589-PF4592, by area), 4 folded into open rows (#32485 into PF4329 and PF4092, #31553 and #32774 into PF4495, #30647 into PF3025, #32911 into PF4315), 25 that scx already has or does not need (the pin's own parallel jobs and caches, its NURBS forms, refusal wording), 11 app-only.
+
+**What moved in scx.** The pin edits are repin5's (recorder, bench, difftest, CI pin script and paths, the NOTICE, the capture crate's pin line, 02). `sync-pin-cases --pin` copied 14 new files and changed none: kernel_cases 32150's two splits by a sheet (booleans), 32020's four chamfers of a ball pocket's ends meeting at the plate's side (fillets), 32364's two partial revolves closing spline ends at the axis (surfaces). Their eight rig cases are blessed into `rig_count.txt`: 32150's two splits and 32364's two revolves build to their truths; of 32020's four chamfers, which the pin builds, scx refuses two (`geom_past_side_edge`, beside the seam and at side y-) and has two unsupported (`geom_run_out`, sides x+ and y+): PF4591.
+
+**What the pin's answers did.** Re-recorded with `--all` at 1d20f9686b: 168 rows move by an ulp or so and five fillet pin-test volumes by under 1e-10 relative; the four new 32020 chamfer cases are recorded (all built). No call changes outcome. Two rows changed form, not answers: `t_gutil` gu_polygon_area and `t_pset` ps_loop were last written at repin5 with many of scx's answers off the pin's bits, so they held the pin's answers in full (777 and 5,124 inputs); scx now gives the pin's bits on every input (repin5's port of #31951's polygon area), so the re-record keeps only the chunk hashes. Every chunk the old row held wholly in full hashes, from those answers, to the new row's hash (76 and 98 chunks, none different): the pin's answers did not move. Both tests pass.
+
+**solidcore's tests.** `#[test]` functions under `solidcore/`: 17,105 to 17,570.
+
+**Rows.** PF4576-PF4592 (repin-c6).
