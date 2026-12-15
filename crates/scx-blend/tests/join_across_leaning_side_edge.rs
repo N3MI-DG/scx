@@ -10,6 +10,11 @@
 //! each moved end's gap recorded in its vertex's accuracy, and no sliver between the two
 //! links' rail ends on the top. The result is Full-clean, solid, with the plate's faces, and
 //! takes off no more than the two rounds' spandrels.
+//!
+//! Row PF4526: turning 1 and 3 degrees, the large round meets the small one's side face at a
+//! grazing angle beside the side edge; under Sample the cut between them is the pin's
+//! two-point trace from given end to given end (`DecisionSite::SideCutTwoPoint`), and both
+//! cases build at the pin's volume.
 
 #![allow(
     clippy::unwrap_used,
@@ -22,9 +27,9 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Finding, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -40,8 +45,13 @@ use scx_surface::blend::Section;
 const TOP: f64 = 1.5;
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    with_cx_in(Proofs::Prove, f)
+}
+
+fn with_cx_in<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
@@ -160,6 +170,62 @@ fn rounds_joined_across_a_side_edge_off_the_section_share_one_section() {
         assert!(
             lost > 0.9 * square && lost < 1.05 * square,
             "{what}: lost {lost} of {square}"
+        );
+    }
+}
+
+/// Row PF4526: the plate turning 1 and 3 degrees, its top sloping 0.01 and 0.1, rounds of 0.2.
+/// The large round meets the small one's side face at the turn's grazing angle, so its cut
+/// there, solved onto both surfaces from ends a sampled rail leaves a hair off the side face,
+/// moves past the march's reach: under Sample the cut is the pin's two-point trace from given
+/// end to given end, and both build solid at the pin's volume (solidcore 22ba5d37ce:
+/// `3952.186310226`, `2855.34109012`). The 3-degree case is Full-clean. At 1 degree the cut is
+/// an edge about `1.3e-4` long whose given ends stand `3e-5` across the surfaces' crossing,
+/// so it bends tighter than the tolerance: the Full check's sampled shape readings
+/// (`TrimShape` `Sharp` on its two trims, `CurveShape` on its curve) mark that one edge and
+/// nothing else. Under Prove the 3-degree case builds Full-clean at the same volume by the
+/// march (the 1-degree case refuses at its mitre under Prove, row PF4525).
+#[test]
+fn a_grazing_side_turn_builds_under_sample_at_the_pins_volume() {
+    for (proofs, k, s, pin, clean) in [
+        (Proofs::Sample, 1.0, 0.01, 3_952.186_310_226, false),
+        (Proofs::Sample, 3.0, 0.1, 2_855.341_090_12, true),
+        (Proofs::Prove, 3.0, 0.1, 2_855.341_090_12, true),
+    ] {
+        let what = format!("{proofs:?} k {k} s {s}");
+        let (body, edges, _) = plate(k, s);
+        let ask = BlendAsk {
+            edges: edges.to_vec(),
+            size: Size::Radius(Length::from_mm(0.2)),
+            section: Section::Circle,
+        };
+        let out = with_cx_in(proofs, |cx| blend(&body, &[ask], cx))
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body;
+        let found = with_cx_in(proofs, |cx| {
+            scx_check::check(&out, cx, Scope::Full).unwrap()
+        });
+        if clean {
+            assert!(found.is_clean(), "{what}: {:?}", found.list);
+        } else {
+            let edge = |f: &Finding| match f {
+                Finding::TrimShape { edge, .. } | Finding::CurveShape { edge, .. } => Some(*edge),
+                _ => None,
+            };
+            let first = found.list.first().and_then(edge);
+            assert!(
+                first.is_some() && found.list.iter().all(|f| edge(f) == first),
+                "{what}: {:?}",
+                found.list
+            );
+            assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+        }
+        assert_eq!(found.class, Class::Solid, "{what}");
+        let v = vol(&out);
+        assert!(
+            (v - pin).abs() <= 1e-6 * pin,
+            "{what}: {v} against the pin's {pin}"
         );
     }
 }
