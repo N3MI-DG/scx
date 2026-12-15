@@ -88,6 +88,7 @@ mod ledger;
 mod parity;
 mod pin_cases;
 mod pin_ledger;
+mod sc_calls;
 mod site_lint;
 mod test_programs;
 mod value_lint;
@@ -116,6 +117,7 @@ fn main() -> ExitCode {
         Some("pin") => pin(&root),
         Some("link-pin") => link_pin(&root, args.get(1..).unwrap_or(&[])),
         Some("sync-pin-cases") => sync_pin_cases(&root, args.get(1..).unwrap_or(&[])),
+        Some("sync-sc-calls") => sc_calls::run(&root, args.get(1..).unwrap_or(&[])),
         Some("bodydiff") => bodydiff(&root),
         Some("cov") => cov(&root, args.get(1..).unwrap_or(&[])),
         Some("movecheck") => movecheck(&root, args.get(1..).unwrap_or(&[])),
@@ -133,7 +135,7 @@ fn main() -> ExitCode {
         Some("parity-table") => parity::run(&root, args.get(1..).unwrap_or(&[])),
         Some("warm-target") => warm_target::run(&root, args.get(1..).unwrap_or(&[])),
         Some("test-list") => test_programs::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
+        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | sync-sc-calls <dir | --check> | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
     };
     match result {
         Ok(msg) => {
@@ -1394,6 +1396,7 @@ fn lint(root: &Path) -> Result<String, String> {
     println!("{}", ledger::check(root)?);
     println!("{}", site_lint::check(root)?);
     println!("{}", test_programs::check(root)?);
+    println!("{}", sc_calls::check(root)?);
     Ok("lint: passed".to_string())
 }
 

@@ -213,6 +213,9 @@ pub enum Proofs {
 }
 
 impl Proofs {
+    /// Every mode, for a reader that names one by its `Debug` (a recorded call's settings).
+    pub const ALL: [Self; 3] = [Self::Prove, Self::Defer, Self::Sample];
+
     /// Whether every proof runs ([`Proofs::Prove`]).
     #[must_use]
     pub const fn proves(self) -> bool {
