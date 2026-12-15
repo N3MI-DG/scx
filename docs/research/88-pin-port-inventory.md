@@ -126085,3 +126085,60 @@ A radius that collapses falls through to the net route.
 
 - Ledger: `wall_chart_error`, `exact_section_rail_error` not-needed (reason above); the eight `meridian_separator` keys not-ported (caller unported).
 - retries: none. slow-downs: none (test only). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4331 as built (12-15, area-aircraft-94-1): the sampled seeding in the pin's order; a loop closed on a seam is cut there
+
+**Cause.** Aircraft feature 94 (FinRootFairingJoin: the NURBS fairing unioned into the
+fuselage) built under Sample at gate 776 and was OOM-killed at gate 881. Bisected over the 321
+first-parent merges between them, the first bad one is SS1 (PF3757): the survey's Sample arm
+gave every plan's pair its interior start (`interior::start` from the pair's middles) up front.
+The fairing pair (fuselage face 25 against fairing face 0, shallow along the root) leaves 117468
+pairs: 117468 seeds, deduplicated pairwise in `planned`, then marched along one curve, past 12 GB.
+The pin does not seed so: `find_interior_curves_from_node_pairs` searches its leaf pairs one at a
+time after the boundary traces, passing over a pair whose boxes a curve found runs through, and a
+start on a curve found.
+
+**Fix 1 (the pin's order).** Under `Seeding::Sampled`, `plan` takes no interior start; `settled`
+searches every plan's pair after the march of the proved seeds, through the loop that already
+searches the pairs set aside (`interior::passed`, `passed_rims`, `interior::start`,
+`rim_curves::on_branch`, re-marching after each new seed). The answer still owes
+`Owed::InteriorStart` (`sampled_seeds`, unchanged).
+
+**Fix 2 (a march joint across a seam).** With Fix 1 the pair refused `Uncertified` at the fairing
+tip (808.42, 88.49, -66.80): the one interior start lay on face 0's periodic `u` seam (`u = 0`), and
+the walk from it closed its loop through a seam node, coming back to the start from `u ~ 0.999`.
+`close` joined the last run to the first across the start, so one span crossed the whole period in
+uv and its middle could not be solved. `March::close` now cuts there: where the start is on a
+seam and the last run reaches it from the other side, the last run ends at the start on its own
+side at a `NodeKind::Seam` node, from which the first run starts, as a walk that crosses a seam
+is cut. A loop of one run was already closed on the near side (`closing`); this is the same rule
+for a loop of several. Two joints keep the join: a first run of no length (the walk left across
+the seam at once, so it already ends at a seam node at the start, the joined run's end: the NURBS
+bicylinder), a start also on an extent's side, and a loop with a run from a node back to itself. That last is
+the near-meeting bores of `ops_cases` at d = 1e-5 with the seam along z: the walk leaves its
+branch where the two section ellipses nearly meet, (13, 10, 7) to (7, 10, 13) on one plane, then
+to (13, 10, 13) on the other, and passes one seam node twice. Cut, that loop reached the Boolean
+as `Defect(LooseSection)` in every mode; joined, its closing span crosses the period and the march
+refuses (`ssi_pair`, the listed refusal, as on main). The pin builds that case (Subtract [8, 23,
+15], volume 7013.026644699, the closed form 7013.0266447, certify 0 and 1, under 1 s) by its
+general march (its cone pair solves only parallel axes): a port of its own, filed as a new row.
+With the seam turned 45 degrees, d = 1e-5 now builds (proved, the closed form within the band)
+and leaves the refusal list.
+
+**Result.** The gate 891 operands under Sample (dev build): 27.5 s, 1.58 GB, 26/67/46, as Defer
+(26 faces) and as gate 776 (26/67/46); main runs out at the 12 GB cap in 136 s. The 753 capture:
+34 s, the same counts. The pin (22ba5d37ce, certify off, release) on the same operands written to
+STEP refuses in 5.0 s (`geom::global_solver::solve_branch`: more than MAX_SOLVE_BRANCHES).
+
+**Tests.** `loops::tests::sampled_plans_carry_no_interior_start` (two NURBS spheres of radius 2,
+centres about 0.22 apart: the sampled plans carry no `Site::Interior` seed and no more seeds than the proved
+plans; fails on main). `march::seam_close_tests::a_loop_seeded_on_a_seam_is_cut_there_not_joined_across_it`
+(the plane `x = 2.5` cuts a NURBS sphere in a small circle across its seam, seeded only on the
+seam, on either side: two arcs, no pcurve step across the period; main refuses `Uncertified`).
+`survey::sampled_seeding_finds_every_curve_and_owes_the_interior_start` (PF3757) unchanged.
+
+Check lines: retries: none. slow-downs: the sampled seeding's interior starts are solved after
+the march, one pair at a time with the found-curve test per pair (as the pin): on the PF3757
+survey cases its budget use goes from 18790/2935/2392 to 20372/3997/5193 units (sphere pair, the
+two cylinder pairs; Defer 32689/5250/6286), the tiny loops unchanged. sampled: none new (the
+interior start stays `Owed::InteriorStart`). solidcore bugs: none. pin-shape: none.

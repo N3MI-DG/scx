@@ -1292,7 +1292,7 @@ pub(crate) fn march(
         }
         let fwd = m.walk(st, 1.0, Cut::Start, Some(i), None)?;
         if fwd.last().is_some_and(|r| r.end == Cut::Start) {
-            runs.extend(close(fwd));
+            runs.extend(m.close(fwd));
         } else {
             let bwd = m.walk(st, -1.0, Cut::Start, Some(i), None)?;
             if bwd.last().is_some_and(|r| r.end == Cut::Start) {
@@ -1424,20 +1424,6 @@ fn null_directions(st: &State) -> Option<([Vec3; 4], f64)> {
         (dir(1.0, q / c)?, dir(1.0, a / q)?)
     };
     Some(([d1, -d1, d2, -d2], least))
-}
-
-/// The runs of a closed march (its last run ends at its start): one closed run, or the last
-/// joined to the first across the start.
-fn close(mut runs: Vec<Run>) -> Vec<Run> {
-    if runs.len() <= 1 {
-        return runs;
-    }
-    let first = runs.remove(0);
-    if let Some(last) = runs.last_mut() {
-        last.verts.extend(first.verts);
-        last.end = first.end;
-    }
-    runs
 }
 
 /// A march both ways from one seed, as runs in one direction: `bwd` reversed, then `fwd`,
@@ -3637,6 +3623,61 @@ impl March<'_, '_> {
         best
     }
 
+    /// The runs of a closed march (its last run ends at its start): one closed run, or the
+    /// last joined to the first across the start. Where the start lies on a periodic seam
+    /// and the last run comes back to it from the seam's other side, the two are not
+    /// joined: the last run ends at the start on that side, at a [`NodeKind::Seam`] node the
+    /// first then starts from, as a walk that crosses the seam is cut, so no span crosses
+    /// the whole period in uv (row PF4331). A first run of no length (the walk left across
+    /// the seam at once) is joined as before: the start is then the joined run's end. So is a
+    /// start also on an extent's side (the loop touching it there): a seam node there would
+    /// end both arcs on the rim. So is a loop with a run from a node back to itself (one that
+    /// left its branch where two nearly meet): its closing span is then refused, as before.
+    fn close(&mut self, mut runs: Vec<Run>) -> Vec<Run> {
+        if runs.len() <= 1 {
+            return runs;
+        }
+        let first = runs.remove(0);
+        let (Some(&f), Some(last)) = (first.verts.first(), runs.last()) else {
+            return runs;
+        };
+        // A first run of no length left across the seam at once: it ends at a seam node at
+        // the start already, the end of the joined run, where an end on a seam is read.
+        let away = first.verts.iter().any(|v| (v.p - f.p).length() > self.res);
+        // A run from a node back to itself: the walk passed one node twice, a loop that left
+        // its branch where two branches nearly meet (near-meeting bores, row PF4331). Joined,
+        // its closing span crosses the period and the march refuses as before.
+        let looped = runs
+            .iter()
+            .any(|r| matches!((r.start, r.end), (Cut::Node(a), Cut::Node(b)) if a == b));
+        let back = self.closing(last.verts.last(), f);
+        if away
+            && !looped
+            && back.uv != f.uv
+            && let Some(st) = self.state(back.uv)
+            && self.rim_of(&st).is_none()
+        {
+            let n = self.made_node(&State { p: f.p, ..st }, NodeKind::Seam);
+            if let Some(last) = runs.last_mut() {
+                last.verts.push(back);
+                last.end = Cut::Node(n);
+            }
+            runs.insert(
+                0,
+                Run {
+                    start: Cut::Node(n),
+                    ..first
+                },
+            );
+            return runs;
+        }
+        if let Some(last) = runs.last_mut() {
+            last.verts.extend(first.verts);
+            last.end = first.end;
+        }
+        runs
+    }
+
     /// The first vertex `f` of a closed run again as its last, after `last`: where `f` lies
     /// on a periodic seam, on the seam's side nearer `last`, so the closing span does not
     /// cross the whole period in uv.
@@ -3941,5 +3982,105 @@ mod strip_tests {
         assert_eq!(m.strip_at(&ask(0.5 * width)), Some((0, None)));
         assert_eq!(m.strip_at(&ask(0.5)), None);
         assert_eq!(m.strips.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod seam_close_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Resolution;
+    use scx_surface::{Plane, Sphere};
+
+    /// PF4331: the plane `x = 2.5` cuts the NURBS sphere of radius 3 (its `u` seam the meridian
+    /// at `+x`) in a small circle across the seam twice, and the march's only seed is where it
+    /// crosses, on the seam (an interior start the pin's local solve puts there). Seeded on
+    /// either side of the seam, the loop comes back to its start from the other side: it is
+    /// cut at seam nodes there, two arcs, and no pcurve span crosses the period (the fairing
+    /// tip of aircraft feature 94, refused as uncertified when the joint crossed it).
+    #[test]
+    fn a_loop_seeded_on_a_seam_is_cut_there_not_joined_across_it() {
+        let v3 = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+        let frame = |o: [f64; 3], z: [f64; 3], x: [f64; 3]| {
+            Frame::new(Point3::new(o[0], o[1], o[2]), v3(z), v3(x)).unwrap()
+        };
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let sphere = Sphere::new(
+            frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            Length::from_mm(3.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let ball = Surface::Nurbs(Arc::new(Surface::Sphere(sphere).to_nurbs(&whole).unwrap()));
+        let plane = Surface::Plane(Plane::new(frame(
+            [2.5, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        )));
+        let flat = Extent2d::from_bounds(-3.0, -3.0, 3.0, 3.0).unwrap();
+        // Where the circle crosses the seam above the equator: on the seam meridian, by
+        // bisection on its height.
+        let z0 = 2.75_f64.sqrt();
+        let (mut lo, mut hi) = (0.5, 1.0);
+        let up = ball.point(Point2::new(0.0, hi)).z > ball.point(Point2::new(0.0, lo)).z;
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if (ball.point(Point2::new(0.0, mid)).z < z0) == up {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let v0 = 0.5 * (lo + hi);
+        let at = ball.point(Point2::new(0.0, v0));
+        assert!((at.x - 2.5).abs() < 1e-9 && at.y.abs() < 1e-9, "{at:?}");
+        let tol = 1e-6;
+        let res = Resolution::new(Length::from_mm(1e-9))
+            .unwrap()
+            .approx()
+            .mm();
+        for u in [0.0, 1.0] {
+            let seed = Seed::found(
+                at,
+                [Point2::new(u, v0), Point2::new(0.0, at.z)],
+                super::super::loops::Site::Interior,
+            );
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let got = march(
+                [&ball, &plane],
+                [&whole, &flat],
+                &[seed],
+                &[],
+                &[],
+                &[],
+                tol,
+                res,
+                None,
+                None,
+                false,
+                Rule::CERTIFIED,
+                &mut budget,
+                &stop,
+            )
+            .unwrap_or_else(|e| panic!("seeded at u = {u}: {e:?}"));
+            assert_eq!(got.branches.len(), 2, "seeded at u = {u}");
+            for b in &got.branches {
+                assert!(matches!(b.ends, Ends::Open { .. }), "{:?}", b.ends);
+                let mut ks = b.curve.knots().to_vec();
+                ks.dedup();
+                let mut last: Option<f64> = None;
+                for w in ks.windows(2) {
+                    for i in 0..=16 {
+                        let t = w[0] + (w[1] - w[0]) * f64::from(i) / 16.0;
+                        let x = b.pcurves[0].point(t).x;
+                        if let Some(l) = last {
+                            assert!((x - l).abs() < 0.25, "seeded at u = {u}: u {l} -> {x}");
+                        }
+                        last = Some(x);
+                    }
+                }
+            }
+        }
     }
 }
