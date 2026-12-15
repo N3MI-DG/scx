@@ -52,7 +52,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::OnSurface;
-use scx_surface::blend::{ExactRound, Section, Size};
+use scx_surface::blend::{Blend, ExactRound, Section, Size};
 use scx_surface::{
     Closed, CurveKind, CurveSurfaceHit, Cylinder, Definition, PcurveAim, PcurveError, PcurveFit,
     PcurveFitError, Plane, Surface, SurfaceError, SurfaceKind, fit_pcurve, pcurve_of,
@@ -1891,17 +1891,26 @@ struct Sections<'a> {
     n: Vec3,
     rails: [&'a FaceRail; 2],
     side: [f64; 2],
+    /// Each round's definition, the slot of its plane support in it and its other rail: the
+    /// station's feet read on it ([`Sections::foot`]); `None` only for a rail that is its
+    /// round's exact foot curve itself (a line, in the tests), read as it is.
+    defs: [Option<(&'a Blend, usize, &'a FaceRail)>; 2],
 }
 
-/// The radius of a net round of constant radius and a circle section; `None` otherwise.
-pub(crate) fn circle_radius(f: &BlendFace) -> Option<f64> {
+/// A blend face's definition: its procedural surface's blend, where it is one.
+fn blend_of(f: &BlendFace) -> Option<&Blend> {
     let Surface::Procedural(p) = &f.surface else {
         return None;
     };
     let Definition::Blend(b) = p.definition() else {
         return None;
     };
-    let blend = b.base().blend();
+    Some(b.base().blend())
+}
+
+/// The radius of a net round of constant radius and a circle section; `None` otherwise.
+pub(crate) fn circle_radius(f: &BlendFace) -> Option<f64> {
+    let blend = blend_of(f)?;
     match (blend.size(), blend.section()) {
         (Size::Constant(r), Section::Circle) if r.mm() > 0.0 => Some(r.mm()),
         _ => None,
@@ -1916,7 +1925,7 @@ pub(crate) fn circle_radius(f: &BlendFace) -> Option<f64> {
 /// where the pair is not such a turn).
 fn section_pair<'a>(
     body: &Brep,
-    [fa, fb]: [&BlendFace; 2],
+    [fa, fb]: [&'a BlendFace; 2],
     [a0, b0]: [&'a FaceRail; 2],
     x: Point3,
     budget: &mut Budget,
@@ -1945,11 +1954,25 @@ fn section_pair<'a>(
             1.0
         }
     };
+    // each round's definition, with its plane rail's slot and its other rail
+    let def = |f: &'a BlendFace, plane: &FaceRail| {
+        let [r0, r1] = &f.rails;
+        let (slot, other) = if core::ptr::eq(r0, plane) {
+            (0, r1)
+        } else {
+            (1, r0)
+        };
+        blend_of(f).map(|b| (b, slot, other))
+    };
+    let (Some(da), Some(db)) = (def(fa, a0), def(fb, b0)) else {
+        return Ok(None);
+    };
     let sections = Sections {
         r,
         n,
         rails: [a0, b0],
         side: [side(a0, ta), side(b0, tb)],
+        defs: [Some(da), Some(db)],
     };
     Ok(Some((sections, [ta, tb])))
 }
@@ -1958,6 +1981,12 @@ impl Sections<'_> {
     /// Round `k`'s section foot at spine parameter `t` offset `rho` across its rail (the
     /// station's point at angle `θ` is this, `rho = r sin θ`, raised `r (1 - cos θ)` along
     /// `n`), and its derivative in `t`.
+    ///
+    /// The point is the round's definition's ([`Sections::foot`], the pin's `meet` on the
+    /// rounds evaluated as themselves, row `PF1955`); the derivative is the rail's, the
+    /// step's direction only: the rail is fitted to those feet, and its tangent turned
+    /// across jumps where the centre curve has a corner (fillets/12034's side point on a
+    /// wall ruled past its face).
     fn across(&self, k: usize, rho: f64, t: f64) -> Option<(Point3, Vec3)> {
         let j = self.rails.get(k)?.curve.jet::<2>(t, Approach::Above);
         let (d1, d2) = (j.d[0], j.d[1]);
@@ -1968,7 +1997,34 @@ impl Sections<'_> {
         let tan = d1 * (1.0 / speed);
         let dtan = (d2 - tan * d2.dot(tan)) * (1.0 / speed);
         let s = self.side.get(k)? * rho;
-        Some((j.point + self.n.cross(tan) * s, d1 + self.n.cross(dtan) * s))
+        let point = match self.defs.get(k)? {
+            Some(_) => {
+                let (foot, across) = self.foot(k, t)?;
+                foot + across * rho
+            }
+            None => j.point + self.n.cross(tan) * s,
+        };
+        Some((point, d1 + self.n.cross(dtan) * s))
+    }
+
+    /// Round `k`'s foot on the plane at spine parameter `t` and the unit direction across
+    /// its section in the plane, from that foot toward the ball's other foot: the station
+    /// solved on the round's definition from its rails' feet there ([`Blend::feet_from`]).
+    /// The direction is the section's own, not the rail's tangent turned (`n × T`): where a
+    /// support is only tangent-continuous (a wall ruled past its face, row `PF1955`) the
+    /// centre curve has a corner and `n × T` jumps, while the feet and so the section stay
+    /// continuous, as the pin's rounds evaluate as their definitions.
+    fn foot(&self, k: usize, t: f64) -> Option<(Point3, Vec3)> {
+        let (blend, slot, other) = (*self.defs.get(k)?)?;
+        let rail = self.rails.get(k)?;
+        let (p, q) = (rail.on_support.point(t), other.on_support.point(t));
+        let seed = if slot == 0 { [p, q] } else { [q, p] };
+        let f = blend.feet_from(t, seed).ok()?;
+        let foot = *f.feet.get(slot)?;
+        let far = *f.feet.get(slot ^ 1)? - f.centre;
+        let w = far - self.n * far.dot(self.n);
+        let len = w.length();
+        (len > 0.0).then(|| (foot, w * (1.0 / len)))
     }
 
     /// The pin's `meet`: the spine parameters where both rounds' sections at `rho` reach
@@ -5283,6 +5339,7 @@ mod section_tests {
                 n: Vec3::new(0.0, 0.0, 1.0),
                 rails: [&rails[0], &rails[1]],
                 side: [1.0, -1.0],
+                defs: [None, None],
             };
             let mut t = [0.0, 0.0];
             for k in 0..=8 {
@@ -5329,6 +5386,7 @@ mod section_tests {
             n: Vec3::new(0.0, 0.0, 1.0),
             rails: [&rails[0], &rails[1]],
             side: [1.0, -1.0],
+            defs: [None, None],
         };
         assert!(s.meet(0.5, [0.0, 0.0]).is_none());
     }
