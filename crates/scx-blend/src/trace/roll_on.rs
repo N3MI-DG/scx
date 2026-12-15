@@ -868,6 +868,11 @@ pub(crate) fn chained(
                 {
                     Some(k)
                 }
+                // row PF4478: the link at the join leaves its own face toward it too, onto the
+                // same round, its kept rail running on to the join: the two pieces meet there
+                // ([`meets_at`]), as the pin's one fillet geometry per tangent chain runs on
+                // from one link to the next across the join (`create_smooth_edge_sequence`)
+                None if !round_closed => meets_at(body, runs, k, first.edge(), &m.run, at),
                 None => None,
             };
             pieces.push((at, boundary, m.run));
@@ -920,6 +925,79 @@ pub(crate) fn chained(
         (at, boundary) = (next_at, l.edge());
     }
     Ok(None)
+}
+
+/// Row `PF4478`: the run of the chain's other link at the join `at.vertex` that a whole
+/// roll-on `piece` toward it meets on its own piece: that run lies on the face the piece kept
+/// (in either slot) but not on `at.onto`, its rail on the kept face runs on to the join, and its
+/// other rail leaves its face before the join ([`TraceEnd::Boundary`]), which the plan reads as
+/// that run's own roll-on toward the join. Both links' rails then roll over onto the same round
+/// before their join, and the two pieces, on the same supports, meet at the join's section
+/// (checked once both are traced, `plan::unmet_pieces`). The pin builds one fillet geometry
+/// per smooth edge sequence and splits its faces only where a rail crosses an edge of its
+/// support (`create_smooth_edge_sequence`, `split_fillet_geom`), so the two pieces are one
+/// face of the round there (715ef369 at 0.3: solidcore-blend `fillet_executive/p1.rs`).
+fn meets_at(
+    body: &Brep,
+    runs: &[Run],
+    k: usize,
+    edge: EdgeId,
+    piece: &Run,
+    at: Crossing,
+) -> Option<usize> {
+    let swap = at.rail;
+    let kept = *pick(&piece.faces(), 1 - swap);
+    runs.iter().enumerate().position(|(i, r)| {
+        i != k
+            && r.edge() != edge
+            && !r.faces().contains(&at.onto)
+            && leaves_before_join(body, r, kept, at.vertex)
+    })
+}
+
+/// Row `PF4478`: whether `run`'s rail on `kept` runs on to the join at `vertex` while its other
+/// rail ends short of it on the boundary of its face ([`TraceEnd::Boundary`]).
+fn leaves_before_join(body: &Brep, run: &Run, kept: FaceId, vertex: VertexId) -> bool {
+    let Some(j) = run.faces().iter().position(|f| *f == kept) else {
+        return false;
+    };
+    let Some(e) = body
+        .edge(run.edge())
+        .and_then(|x| x.ends().iter().position(|v| *v == vertex))
+    else {
+        return false;
+    };
+    let ends = run.ends();
+    let at = |rail: usize| ends.get(rail).and_then(|r| r.get(e)).copied();
+    at(j) == Some(TraceEnd::Join { vertex }) && matches!(at(1 - j), Some(TraceEnd::Boundary { .. }))
+}
+
+/// Row `PF4478`: whether the roll-on pieces `a` and `b` of two links meet at the join
+/// `vertex` ([`meets_at`]): each ends there with both rails at the join, on the same two
+/// faces, their feet on each face within `tol`.
+pub(crate) fn pieces_meet(a: &Run, b: &Run, vertex: VertexId, tol: f64) -> bool {
+    let join = TraceEnd::Join { vertex };
+    let end_of = |r: &Run| (0..2).find(|&e| r.ends().iter().all(|x| x.get(e) == Some(&join)));
+    let (Some(ea), Some(eb)) = (end_of(a), end_of(b)) else {
+        return false;
+    };
+    let feet = |r: &Run, e: usize| {
+        let [s0, s1] = r.blend().supports();
+        let [[a0, a1], [b0, b1]] = r.rails();
+        let (t0, t1) = if e == 0 { (a0, b0) } else { (a1, b1) };
+        [
+            s0.shared().point(s0.rail().point(t0)),
+            s1.shared().point(s1.rail().point(t1)),
+        ]
+    };
+    let (fa, fb) = (feet(a, ea), feet(b, eb));
+    let (af, bf) = (a.faces(), b.faces());
+    (0..2).all(|i| {
+        let Some(j) = bf.iter().position(|f| Some(f) == af.get(i)) else {
+            return false;
+        };
+        matches!((fa.get(i), fb.get(j)), (Some(p), Some(q)) if (*p - *q).length() <= tol)
+    })
 }
 
 /// The piece of `run` past its smooth crossing `at` (over the seam `boundary`) toward its own

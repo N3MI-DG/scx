@@ -715,7 +715,10 @@ fn across_seams_the_chain_is_planned_whole() {
 /// edge. The pin's one geometry for the tangent chain splits only where a rail's face changes,
 /// so the round's link's piece back on the groove is one face with the groove's link: scx's
 /// two share one net and merge (row `PF4479`; the piece is read against its edge on the
-/// joined spine). The removed volumes are the pin's (22ba5d37ce, the same call) within 2e-6.
+/// joined spine). At 0.3 the round's and the slope's links both leave their faces before
+/// their join, each rolling over onto the round, and their two pieces meet at the join's
+/// section (row `PF4478`; scx refused it, the pin builds it as one geometry for the chain).
+/// The removed volumes are the pin's (22ba5d37ce, the same call) within 2e-6.
 #[test]
 fn the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds() {
     let (s, top) = (1.85, 5.1);
@@ -725,6 +728,7 @@ fn the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_
         (0.2274, 0.142_020_969),
         (0.2312, 0.146_972_174),
         (0.25, 0.172_787_415),
+        (0.3, 0.252_268_933),
     ] {
         for order in [[0, 1, 2, 3], [3, 2, 1, 0]] {
             let out = chamfered_in(&b, s, top, d, order).unwrap_or_else(|e| panic!("{d}: {e:?}"));
