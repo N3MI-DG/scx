@@ -3815,3 +3815,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: past a cap the direction (edge) is divided again level by level and the room left goes to failing intervals evenly along it (`scx_tess::sampled::Reads::divide`, the edge's sampled arm in `scx_tess::edge`); scx carried the pin's depth-first division until PF4324.
 - Evidence: research 88, "PF4324 as built (area-ph2-tess-3-1)"; scx-make `helix_tess::a_thinned_sampled_grid_is_capped_and_named`.
 - Seen: pin 22ba5d37ce.
+
+### `torus-sphere-near-tangent-whole-sphere`
+
+**Where a sphere lies nearly tangent inside a ring torus's tube, the pin's intersection is the whole sphere: it drops the band of the sphere outside the tube, even where that band is twice the zone thick.**
+
+- Input: the ring torus R 0.6, r 0.03, and a sphere of radius 0.03 + 1e-5 centred 0.6 + off from the axis at angle 0.7, with off 0, 1e-5 or 2e-5 (the PF3963 grid).
+- Truth (quadrature of the lens areas per height, two independent codes): the intersection is 1.13208523e-4 at off 0 and 1.13208098477e-4 at off 1e-5. The sphere stands out of the tube by up to 1e-5 + off, a band of 1.95e-9 and 2.37e-9.
+- solidcore (22ba5d37ce, release probe of `and`): 1.13210470568e-4 at all three offs, which is 4/3 pi (r + d)^3 to 1e-15, the whole sphere. At off 1e-5 its traces find 6 near-tangent curves, but the result still drops the band.
+- scx: at off 1e-5 it keeps the band (1.132080984858e-4, Full clean, rows PF3963 and PF4347). At off 0, where the band is at most the zone thick, it builds the whole sphere as the pin does, but without the warning that the 12-12 sub-resolution ruling asks for (row PF4382, X).
+- Evidence: research 88, "ph2-ssi-march-5 slice 1 as built".
+- Seen: pin 22ba5d37ce.

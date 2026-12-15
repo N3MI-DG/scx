@@ -259,6 +259,11 @@ const THETA_MAX: f64 = 0.06;
 /// `cos(2 THETA_MAX)`: a step whose tangent turns by more is rejected.
 const COS_TURN: f64 = 0.992_808_635_853_866_3;
 
+/// The cosine of the pin's span turn bound (20 degrees,
+/// [`PIN_SPAN_TURN`](super::sampled::PIN_SPAN_TURN)): the turn an edge-exit step may make
+/// ([`March::step`], row PF4347).
+const COS_PIN_SPAN_TURN: f64 = 0.939_692_620_785_908_4;
+
 /// The extents' size over this is the longest step.
 const LONGEST: f64 = 10.0;
 
@@ -3508,7 +3513,17 @@ impl March<'_, '_> {
         // Ahead; or, on a seam, where the step starts (a march from a point on it).
         let seam = self.side(k).seam.get(axis).copied().unwrap_or(false);
         let ahead = d.dot(dir) > 0.0 || (seam && travel <= self.res);
-        let ok = travel <= 2.0 * h && ahead && self.inside(&e.uv);
+        // Across a seam the walk goes on from the point, so its tangent may not turn past the
+        // pin's span bound (`test_span_accuracy`'s 20 degree angle, made of every next point,
+        // those clipped at a domain boundary too): an edge solve near a pole can land on
+        // another branch where it crosses the seam, its tangent turned back, and the walk went
+        // on along the wrong lobe (row PF4347). The pin's bound, not the tighter `COS_TURN` of
+        // a step inside. At a rim the walk ends at the point, which the rim's own crossings
+        // place; there a curve meeting the rim where the surfaces touch turns back over a step
+        // and is no other branch (rod_into_thread, a rod moved up along the rim). A point with
+        // no frame (the normals agree) is judged where the walk reads it.
+        let turned = seam && frame(&e).is_some_and(|ef| (ef.t * sign).dot(dir) < COS_PIN_SPAN_TURN);
+        let ok = travel <= 2.0 * h && ahead && !turned && self.inside(&e.uv);
         ok.then_some((e, Some((k, axis))))
     }
 

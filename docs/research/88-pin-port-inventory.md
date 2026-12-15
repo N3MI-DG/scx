@@ -124163,6 +124163,96 @@ Added, ignored under PF4360: `a_larger_round_past_a_smooth_edge_of_a_one_face_st
 
 Sampled: none new. Solidcore bugs: none. Pin-shape: none (no plan object or setter; the gate is two pure functions of the body and the run).
 
+## ph2-ssi-march-5 slice 1 as built (12-06, area-ph2-ssi-march-5-1): the march's seam-exit step takes the pin's turn test; a seam join keeps the shorter leg (PF4347)
+
+**Case.** The ring torus R 0.6, r 0.03 and a sphere of radius 0.03 + 1e-5 centred 1e-5 out
+from the tube's centre circle at angle 0.7 (row PF3963's grid). It touches the inner equator,
+where the two loops cross. All three operations refused (`Stalled`). The pin builds all three.
+
+**Cause 1, the march.** The PF3963 sampled node holds at 1e-5 too: the four arms leave the
+node cleanly. The stall came later, near the top of the tube (the sphere's pole). There the two
+branches pass within about 1.6e-3 of each other, less than two steps. A step whose uv-linear
+predictor crossed the sphere's seam went to the edge-exit solve (`Fix::Edge`). That solve
+landed on the other branch where it crosses the seam, with its tangent turned back. The
+edge-exit path had travel, ahead and inside tests but no turn test, so the walk went on along
+the wrong lobe and reached the node in a slot already used. The pin makes its span test
+(`check_next_span` -> `test_span_accuracy`, the 20 degree angle and the 5-point deviation) of
+every next point, including those clipped at a domain boundary. `March::step` now rejects an
+edge-exit point on a seam whose tangent turns past the pin's 20 degrees (`COS_PIN_SPAN_TURN`),
+so h halves and the march stays on its own branch. At 1e-5 the intersector then answers 6
+branches through the crossing node. The test is not made at a rim. The first CI run made it at
+every edge with `COS_TURN` (the in-domain step's 6.9 degrees), and scx-make
+`rod_into_thread::a_rod_moved_up_along_the_rim_reads_its_proven_stretch` then refused
+`Unresolved`. There the curve meets the rim where the surfaces touch, and the solved exit
+point's tangent is turned back (cos -0.76 and -0.84) on the curve's own branch. The 20 degree
+bound alone still refused. At a rim the walk ends at the point, which the rim's own crossings
+place. Across a seam the walk goes on from it, and that is where a wrong-branch landing does
+harm.
+
+**Cause 2, the join.** The Boolean then built all three, but the Full check read a `Kink` (more
+than the pin's 1 degree) on one edge. Near the node the branch is loose, so it is refitted
+(`sampled::refit_keeping`), and its ends are solved onto both surfaces. Where the surfaces meet
+at a shallow angle, the solved end at the seam node stood 2.4e-7 across the curve from the
+traced node point. `faceface::joined` joins the arcs at a seam node and always kept `a`'s end as
+the joint. The next arc is a certified march whose first control leg is 6.5e-6 long, so that leg
+turned by 2 degrees. The joint is now the end whose leg is the shorter, the rule `shut` already
+uses to close a loop (PF3055). The long leg then turns by about 1e-3 degrees. The move stays
+within the gap the join already states (`joint_gap`). Rational curves keep `a`'s end.
+
+**Results** (truth by quadrature, two independent codes):
+
+| case | op | scx | pin | truth |
+|---|---|---|---|---|
+| (1e-5, 1e-5) | intersect | 1.132080984858e-4 | 1.1321047057e-4 | 1.13208098477e-4 |
+| (1e-5, 1e-5) | union | 1.065917512526e-2 | | |
+| (1e-5, 1e-5) | torus less sphere | 1.054596465469e-2 | | |
+| (1e-4, 1e-4) | intersect / union / less | unchanged (1.141569381868e-4 / 1.065924789797e-2 / 1.054501581499e-2) | | |
+
+Intersect and union are Full clean. The torus less the sphere has the true pinch
+`VertexNotManifold` as at 1e-4 (12-15 ruling). The pin's intersection at (1e-5, 1e-5) is the
+whole sphere, 4/3 pi (r + d)^3 to 1e-15. It drops the band of the sphere that lies outside the
+tube (2.4e-9), and its volume is the same for off 0, 1e-5 and 2e-5. scx keeps the band and
+agrees with truth to 8e-11 relative.
+
+(0, 1e-5) (row PF4348) no longer refuses on current main. All three operations build with no
+Full finding and no warning. Their volumes equal the pin's (intersect 1.132104705681e-4, the
+whole sphere). Truth is 1.1320852331e-4: the sphere stands at most 1e-5 out of the tube, so the
+band outside it is at the zone and is dropped. Under the 12-12 sub-resolution ruling it should
+be dropped with a warning; neither kernel gives one (row PF4382, X).
+
+**Mapping.** `p3::SurfaceIntersector::check_next_span` -> `scx_ssi::general::march::March::step`
+(partial: the angle half on the edge-exit step across a seam). Ledger notes updated on `p1::test_span_accuracy`
+and `p4::trace_curve_with`.
+
+**Tests.**
+- scx-ssi `quadrics::a_sphere_tangent_to_a_ring_torus_inner_equator_crosses_there_as_a_sampled_node`
+  now runs d 1e-4 and 1e-5.
+- scx-boolean `torus_circle_touch::a_sphere_tangent_to_the_inner_equator_builds_through_the_crossing_node`
+  now runs d 1e-4 and 1e-5: volumes against truth to 1e-9 relative, plus the Full findings
+  above.
+- New unit test `faceface::...::a_join_across_a_gap_keeps_the_end_with_the_shorter_leg`.
+- The pin has no tests for this route. Removed: none.
+
+**Costs.** Op-only instructions:u, cpu_core + cpu_atom summed, on one pinned core of the main
+box. The scx side is a test build without debug assertions; the load-only run (2.1 M) is
+negligible. The pin is the same release probe as slice PF3963, one op per process.
+
+| case | op | pin | main | branch |
+|---|---|---|---|---|
+| (1e-4, 1e-4) | intersect / union / less | 1.33 / 1.32 / 1.34 G | 38.40 / 38.33 / 38.19 G | 38.40 / 38.33 / 38.18 G |
+| (1e-5, 1e-5) | intersect / union / less | 5.78-6.04 G | 144.04 / 143.95 / 143.95 G (refuses) | 151.63 / 150.93 / 150.97 G (builds) |
+| (0, 1e-5) | intersect | | 0.231 G | 0.231 G |
+
+The build at 1e-5 costs 5% more than main's refusal: the march finishing its walk, plus the
+refit and the Full-clean join. That is about 25 times the pin, and almost all of it was spent
+before main refused (the PF3963 near-tangent survey cost, already a Q item). (1e-4, 1e-4) and
+(0, 1e-5) are unchanged. The scx-boolean test now takes 68 s locally, up from 25 s, because the
+1e-5 case runs its three Full checks.
+
+- retries: none. slow-downs: none against main (5% over main's refusal at 1e-5, where it now builds); the pair is still ~25x the pin (existing Q item). sampled: no new site (the march's existing `MarchCert`
+  and `SampledNode` arms; the refit's `TracedSpan`/`TangentContact`). pin-shape: none.
+  solidcore bugs: `torus-sphere-near-tangent-whole-sphere` (the pin's intersection is the whole
+  sphere at off 0, 1e-5 and 2e-5; the band dropped without a warning at off 0 is PF4382, X). forgone: the near-node step cap (PF4345, filed).
 ## PF4361 + PF4369 as built (12-15, area-sweep-mitre-1)
 
 **Cases.** The sr3 harness (closed paths with sharp and rounded corners: the D on legs 0, 1 and 6, the D slant, the V base, sectors, segments, the lens, the slab, the triangle with a rounded tip, the L, the 40 x 20 rectangle with one, two or three corners rounded; bars, triangles, trapezoids and holed bars at five widths; every start both ways). Truth: the mitre-trimmed body by offset-ring integration (sweep-short-1's `mitre.py`, shapely) and, round the rectangles, in closed form (`(40 + 2s)(20 + 2s) - k (1 - pi/4) max(r + s, 0)^2` the ring's area at offset `s`).
