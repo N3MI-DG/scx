@@ -122440,3 +122440,41 @@ op is the run minus a Fillet1-only run, 5.0G):
 - sampled: inside the existing `SampledTrace` arm (Owed 199), no new site. The Sample census
   is owed to PF4318 (CI has no Sample lane).
 - pin-shape: none. solidcore bugs: none.
+
+## PF4299 slice 2 as built (12-15, area-case-2005-perf-1): a straight NURBS trim's ends are its end points
+
+Opening the same case's records cost 6.17G instructions under Prove, against the pin's
+0.067G. 97% of that was the eight rim edges of the twisted sweep: each a cubic on the face
+net's own 545 knots, exactly the net's first or last row, trimmed by a degree-1 NURBS pcurve
+along the row (`v` 3 or 4, `u` from 0 to 0.9999999999999993). `given_bound` searched each
+one's gap to the fine distance (zone / 1024) across all 540 spans: 0.04 s an edge, ending
+Within 1.5e-7. The row's closed form (`iso_row_gap`, the pin's `row_parameter_shift` and
+`spline_speed`, #26763) bounds such a trim from the control points. It refused these because
+`straight_ends` read the pcurve's ends through an enclosure of the blend `(a (k1 - t) +
+b (t - k0)) / span`. That enclosure, an ulp wide, put the start at `u` -5e-324, off the row,
+and a trim off its row's own parameter is taken only on the row. The ends are now the
+pcurve's own end points where `t` is at an end of its knots, which a degree-1 B-spline
+interpolates. The rims are bounded at 1e-13 with no search and record Exact, not Within
+1.5e-7. That is a tighter certified answer for the same geometry.
+
+**Costs** (instructions:u, release, one pinned core; the load-only run less a run that stops
+before the load; the rest of the load is the harness's gzip and JSON reading):
+
+| | main | branch | pin |
+|---|---|---|---|
+| Record open (Prove) | 6.17G | 0.20G | 0.067G |
+| Boolean op, Prove (slice 1 included) | 13.15G | 1.88G | 2.04G (certify on) |
+
+Result unchanged: 5 faces, owed none, volume 25835.5651, area 15511.2079.
+
+**Census** (side channel, not in the repo): scx-surface's gap tests (`gap::` in the library,
+the `gap_` modules of the all binary) with exact ends off and on: 298.03G and 297.99G. All
+pass on, and off fails only the new test.
+
+Test: `a_straight_nurbs_trim_along_a_row_ending_short_of_it_is_bounded_by_the_row`
+(gap tests). A cubic row trimmed by a degree-1 NURBS pcurve ending at `u` 1 and at
+0.9999999999999993 is bounded within 1e-12 by the row, and `pcurve_edge_gap` meets 1e-9 with
+no budget spent. Without the change it has no row bound.
+
+retries: none. slow-downs: none. sampled: none (certified in every mode). pin-shape: none.
+solidcore bugs: none.
