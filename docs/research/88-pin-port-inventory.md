@@ -123151,6 +123151,59 @@ Check lines: retries: none. slow-downs: none (one leaves read with seams per uns
 closed multi-link chain; under `varies` a closed-form link is traced as the pin does; at a smooth
 joint one section read on the run-on spine where the own spine holds none). sampled: none. pin-shape: none. solidcore bugs:
 `closed-chamfer-varying-wedge-undersized` (old pin).
+## PF4335 slice 1 as built (12-15, area-tess-parity-1-1): the pin's edge sampling for every curve kind
+
+- Built: the edge chord's bound site (`BoundSite::SampledEdgeChord`, Owed 202, its scope
+  widened in the owed note, no new code) forks every curve kind, not only NURBS. The Sample
+  and Defer arm, `edge::sampled::edge`, follows the pin's `mesher::edges::sample_edge_sized`:
+  - a line is divided evenly into `ceil(len / h)` segments, clamped to the pin's cap
+    (`sampled::even`);
+  - every other curve is bisected as `bisect_at` does (`sampled::bisected`, now for conics
+    too): four quarters on a closed curve, then halved at parameter middles.
+  - `h` is the pin's `edge_h`, the smaller pin face size of the edge's faces
+    (`Need::pin_len`): `Grid::display_size` on a sampled NURBS face, `Rules::display_cap` on
+    an analytic one, none on a plane. `Need::sampled_len` also keeps PF3519's bend side and
+    the spec's edge length. It no longer reads the proved face need.
+  - Prove keeps the closed-form and enclosed counts (`edge::proved`).
+- Known difference, kept: an open edge starts from two halves (scx's floor, research 72), not
+  the pin's one. The two agree wherever the pin splits at least once.
+- Tests: the pin's `circle_edges_are_within_tolerance_and_end_on_vertices` and
+  `edges_are_split_to_the_side_length_and_turn`, stated on scx's `Need`
+  (`a_sampled_circle_is_bisected_as_the_pins_within_the_chord`, which also checks the pin's
+  4·2^k count, and `a_sampled_edge_is_split_to_its_faces_size_and_turn`). The pin's
+  `edge_nodes_carry_their_parameters_on_both_faces` is not ported: scx's samples are
+  parameters of the edge's own curve and the pcurve checks already cover it. Two scx tests
+  were restated:
+  - `curve_samples_under_sample_bisect_a_nurbs_edge_and_say_so`: conics and lines now say
+    `SampledEdgeChord` too.
+  - `export_qualities_lay_more_triangles_each_and_no_more_than_proved` now allows a tenth over
+    the proved mesh.
+- Cost (cylinder 40 x 10, the PF4207 export qualities, Sample): 3750 / 13214 / 33436
+  triangles, against 3454 / 12588 / 31326 before and 3492 / 12672 / 31526 proved. The cause is
+  power-of-two rims: a closed edge is bisected to 4·2^k segments where the closed form takes
+  the fewest that hold the chord. This is the pin's count (Step 1: the pin's washer rims are
+  129 and 65 points, against scx's closed form of 82 and 42).
+- SolidCraft's seven PF4335 tests (fork scx-prototype 9ac37306, its `display_plan` switched
+  to Defer):
+  - Six fail with and without this slice, with the same values; the seventh,
+    `shaft_spline::...stays_open...`, passes in both. So this slice fixes none of them.
+  - All six read the cylinder's face interior, not its edges:
+    - The three thread tests, the joint round origin and `isoparametric_curves_of_a_cylinder`
+      take a pick's nearest point on the face's triangles (`name_lookup::nearest_on_face`).
+      The Prove mesh of a cylinder is strips between rulings, so a nearest point keeps the
+      pick's axial height exactly. The sampled mesh's triangles are not ruling-aligned.
+      Probe: picks round a cylinder r4 h20 at z 10 land at z +-2.5e-5 to +-2.9e-4 under
+      Defer, and 0 under Prove. Those are the 5.00027, 8.00015 and 9.99979 the tests see, and
+      the midway tie the joint test breaks the other way.
+    - `intersect_keeps_its_exact_cuts`: the tilted cylinder's mesh section crosses only the
+      side face. Its 40 segments fit 3 arcs and 37 lines, and the test wants lines only.
+  - The pin's mesher grids a cylinder (`grid::quad`, ruling-aligned), so the face-level port
+    would restore all six. Making `nearest_on_face` exact (SolidCraft's own rule: model
+    decisions read exact geometry) fixes the five pick tests whichever mesh is used.
+- retries: none. slow-downs: Sample display meshes lay about 5-9% more triangles on bodies
+  with round rims (above). The work per segment is the same bisection the NURBS arm already
+  ran. sampled: inside the existing `SampledEdgeChord` site, widened. solidcore bugs: none.
+  pin-shape: none.
 ## PF4315 slice 1 as built (12-15, area-setback-ray-3): the step proof takes an arc wall
 
 The fillet case 3662-round-mirror-set-r0-5#2 refuses `Unrolled { Leaves chain 1 (e11), NotMirror { vertex 123 } }`.
