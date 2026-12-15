@@ -510,6 +510,7 @@ fn draft_made(
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
+        inverts: false,
         reaches: BTreeMap::new(),
         pinches: crate::replace::Pinches::Part,
         definitions: Vec::new(),
@@ -1365,6 +1366,8 @@ fn break_through(
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
         open: BTreeSet::new(),
+        inverts: false,
+        cut: BTreeSet::new(),
     };
     let drafted: BTreeSet<FaceId> = moves.iter().map(|(f, _)| *f).collect();
     for &(d, mv) in moves {

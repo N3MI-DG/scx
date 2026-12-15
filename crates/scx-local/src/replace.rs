@@ -359,7 +359,7 @@ pub fn replace_faces(
         (BTreeMap::new(), BTreeMap::new()),
         (BTreeMap::new(), BTreeMap::new(), Vec::new()),
         Finish::Oriented,
-        (BTreeSet::new(), Pinches::Part, BTreeMap::new()),
+        (BTreeSet::new(), false, Pinches::Part, BTreeMap::new()),
         cx,
     )?;
     // The asked faces are the ones the pin's local operation moves.
@@ -445,7 +445,7 @@ pub fn replace_faces_crossing(
         (given, images),
         (BTreeMap::new(), BTreeMap::new(), Vec::new()),
         Finish::Crossing,
-        (BTreeSet::new(), Pinches::Part, BTreeMap::new()),
+        (BTreeSet::new(), false, Pinches::Part, BTreeMap::new()),
         cx,
     )
     .map(|(done, _)| done)
@@ -467,6 +467,9 @@ pub enum Offsetting<'a> {
     Body {
         /// The shell's open faces.
         open: &'a BTreeSet<FaceId>,
+        /// Whether the faces move inward (the pin's `inset`): with faces open, an edge
+        /// whose new ends come in the other order runs the other way ([`Work::inverts`]).
+        inset: bool,
     },
 }
 
@@ -556,8 +559,13 @@ pub fn replace_faces_opened(
 ) -> Result<Done<Replaced>, LocalError> {
     let fits = Fit::read(fits, cx.settings.proofs);
     let opening = match offsetting {
-        Offsetting::Faces => (BTreeSet::new(), Pinches::Part, reaches),
-        Offsetting::Body { open } => (open.clone(), Pinches::Kept, reaches),
+        Offsetting::Faces => (BTreeSet::new(), false, Pinches::Part, reaches),
+        Offsetting::Body { open, inset } => (
+            open.clone(),
+            inset && !open.is_empty(),
+            Pinches::Kept,
+            reaches,
+        ),
     };
     let (done, touched) = replace_judged(
         body,
@@ -584,6 +592,11 @@ pub fn replace_faces_opened(
     }
 }
 
+/// A replacement's opening ([`replace_judged`]): the shell's open faces, whether an edge whose
+/// new ends come in the other order runs the other way ([`Work::inverts`]), how touches are
+/// parted, and the faces' margins.
+type Opening = (BTreeSet<FaceId>, bool, Pinches, BTreeMap<FaceId, f64>);
+
 /// The public replacements, with the faces whose loops were met again: no loop check here,
 /// as a caller such as offset meets faces through crossing loops and judges the result
 /// itself; [`replace_faces`] and the edit stages check ([`replace_carrying`], draft). A lone
@@ -594,7 +607,7 @@ fn replace_judged(
     (given, images): (BTreeMap<EdgeId, Curve>, BTreeMap<VertexId, Point3>),
     (records, fits, definitions): Carried,
     finish: Finish,
-    (open, pinches, reaches): (BTreeSet<FaceId>, Pinches, BTreeMap<FaceId, f64>),
+    (open, inverts, pinches, reaches): Opening,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     let carry = if given.is_empty() {
@@ -610,6 +623,7 @@ fn replace_judged(
         images,
         finish,
         open,
+        inverts,
         reaches,
         pinches,
         definitions,
@@ -737,6 +751,7 @@ pub fn replace_faces_given(
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
+        inverts: false,
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
@@ -763,6 +778,9 @@ pub(crate) struct Known {
     pub(crate) finish: Finish,
     /// A shell's open faces ([`replace_faces_opened`]).
     pub(crate) open: BTreeSet<FaceId>,
+    /// Whether an edge whose new ends come in the other order runs the other way
+    /// ([`Work::inverts`]).
+    pub(crate) inverts: bool,
     /// The margins the caller sizes its faces' sections by ([`replace_faces_opened`]).
     pub(crate) reaches: BTreeMap<FaceId, f64>,
     /// Whether a replaced face's touches are parted up front ([`Offsetting`]).
@@ -823,6 +841,7 @@ pub(crate) fn replace_carrying(
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
+        inverts: false,
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
@@ -1208,6 +1227,8 @@ fn replace_core(
         given: std::mem::take(&mut known.given),
         images: std::mem::take(&mut known.images),
         open: std::mem::take(&mut known.open),
+        inverts: known.inverts,
+        cut: BTreeSet::new(),
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
@@ -2023,6 +2044,19 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) held: crate::delete::Held,
     /// A shell's open faces, which stay ([`replace_faces_opened`]).
     pub(crate) open: BTreeSet<FaceId>,
+    /// An inward shell that opens faces ([`Offsetting::Body`] with `inset`): an edge, not
+    /// closed on itself, between two plane faces, whose ends both stand where neighbours' new
+    /// surfaces cut its section ([`Work::edge`]), the cut at its end vertex coming first along
+    /// the old run, runs the other way, from its start vertex's place to its end vertex's
+    /// (the pin's inverted edge, `TrimmedEdge::inverted`, solidcraft#16983): the faces' new
+    /// surfaces beside it have crossed over it (a lip thinner than the wall), and the faces
+    /// that turn inside out with it are rebuilt after
+    /// (`crate::resolve_plane_loops_crossing_themselves`). Elsewhere such an edge does not
+    /// close the gap, as before.
+    pub(crate) inverts: bool,
+    /// The vertices placed where neighbours' new surfaces cut an edge's section (the pin's
+    /// trim points that are cuts), not carried, capped, split or kept ([`Work::inverts`]).
+    pub(crate) cut: BTreeSet<VertexId>,
     /// The certified fit accuracies of the new surfaces that are fitted nets ([`Known`]).
     pub(crate) fits: BTreeMap<FaceId, Accuracy>,
     /// The definitions some new surfaces' nets follow ([`Known`]), asked first for a
@@ -2685,6 +2719,7 @@ impl Work<'_, '_> {
                 ) {
                     Ok((p, apex)) => {
                         at_apex.extend(apex);
+                        self.cut.insert(v);
                         // A given edge whose curve misses the faces' meet is linked to it
                         // there (row `PF2667`, [`split`]).
                         if let Some(c) = &corners
@@ -4772,6 +4807,42 @@ impl Work<'_, '_> {
         }))
     }
 
+    /// Whether an edge of faces `faces` and ends `ends` may run the other way when its new
+    /// ends come in the other order ([`Work::inverts`]): in an inward shell that opens faces,
+    /// an edge between two plane faces, one of them beside an open face, not closed on
+    /// itself, both of whose ends are cuts.
+    /// Plane faces only: the faces turned inside out with it are rebuilt on planes alone
+    /// (`crate::resolve_plane_loops_crossing_themselves`); on a curved face the gap is
+    /// refused as before, for the routes after it.
+    fn inverted(&self, faces: &[FaceId], [v0, v1]: [VertexId; 2]) -> bool {
+        self.inverts
+            && v0 != v1
+            && matches!(faces, &[a, b] if a != b)
+            && self.cut.contains(&v0)
+            && self.cut.contains(&v1)
+            && faces
+                .iter()
+                .all(|&f| matches!(self.surface(f), Some(Surface::Plane(_))))
+            && faces.iter().any(|&f| self.bounds_open(f))
+    }
+
+    /// Whether face `f` shares an edge with an open face of the shell: the faces turned
+    /// inside out beside a turned edge are rebuilt only as the cavity's floor under an
+    /// opening (`crate::resolve_plane_loops_crossing_themselves`, the pin's
+    /// `under_an_opening`); a turned edge with no opening beside it (a plate thinner than two
+    /// walls under a post) is refused as before, for the routes after its gap.
+    fn bounds_open(&self, f: FaceId) -> bool {
+        self.body.face(f).is_some_and(|face| {
+            face.loops().any(|l| {
+                l.uses().any(|u| {
+                    u.edge()
+                        .fins()
+                        .any(|fin| fin.face != f && self.open.contains(&fin.face))
+                })
+            })
+        })
+    }
+
     /// The new curve and interval of edge `e`.
     pub(crate) fn edge(
         &mut self,
@@ -5030,8 +5101,30 @@ impl Work<'_, '_> {
                 // neighbour, `delete::run_on`, which set its direction; a traced section, its
                 // direction decided above): an end at the closure is read at either end of the
                 // domain (PF1236; scx-offset `a_half_torus_keeps_a_periodic_seam...`).
-                let (start, end) = across_closure(&curve, t0, t1, self.tol);
+                let (start, mut end) = across_closure(&curve, t0, t1, self.tol);
                 t0 = start;
+                // An edge whose faces' new surfaces crossed over it, its end vertex's cut
+                // before its start vertex's along the run kept: it runs the other way
+                // ([`Work::inverts`], the pin's `trim_points_inverted` and
+                // `replace_edge_curves_oriented` with `inverted`). Read only where the gap
+                // would not close otherwise.
+                if end < t0
+                    && may_turn
+                    && closure(&curve, self.tol).is_none()
+                    && self.inverted(&faces, [v0, v1])
+                {
+                    curve = curve.reversed();
+                    t0 = self
+                        .feet
+                        .invert(&curve, p0, None, self.budget, self.stop)?
+                        .foot()
+                        .at;
+                    end = self
+                        .feet
+                        .invert(&curve, p1, None, self.budget, self.stop)?
+                        .foot()
+                        .at;
+                }
                 end
             }
         };
@@ -5440,6 +5533,8 @@ mod reach_extent_tests {
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::new(),
+            inverts: false,
+            cut: BTreeSet::new(),
         };
         let corners = work.work_box(&BTreeSet::new()).unwrap();
         let grown = work.face_extent(f, &s, &corners).unwrap();
