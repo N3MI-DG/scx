@@ -726,6 +726,16 @@ pub(crate) fn capped(lic: &Licence<'_>) -> Result<Unproved<Option<usize>>, Infal
     Ok(lic.unproved(Some(MAX_REFINE)))
 }
 
+/// The Sample arm of the display fold's decision site (row PF4501,
+/// [`Owed::SampledDisplayFold`](scx_num::cert::Owed::SampledDisplayFold)): a sampled analytic
+/// face's triangle facing away from the surface is held by its sag alone, as the pin's
+/// `mesher::sag::refine` holds every triangle by `|(p - c) . n| <= tol` with no facing check.
+/// Its `Result` is the fork's arm shape.
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn holds_folds(lic: &Licence<'_>) -> Result<Unproved<bool>, Infallible> {
+    Ok(lic.unproved(true))
+}
+
 /// `n` of `xs`, evenly spaced by index, its first and last kept.
 fn evenly(xs: &[f64], n: usize) -> Vec<f64> {
     if n >= xs.len() || n < 2 {

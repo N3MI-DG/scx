@@ -1432,12 +1432,22 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
         let only = (!edges.is_empty()).then_some(edges);
         let mut knees = Vec::new();
         let mut list = trims::run_on(body, only, &mut knees, budget, cx.stop)?;
-        let shaped = curves::run_on(body, only, true, &mut knees, budget, cx.stop)?;
+        let proofs = cx.settings.proofs;
+        let shaped = curves::run_on(body, only, true, proofs, &mut knees, budget, cx.stop)?;
         list.extend(shaped.list);
         let mut undecided = shaped.undecided;
         list.sort_by_key(gaps::finding_key);
         undecided.sort_by_key(gaps::undecided_key);
-        let unchecked = crate::knee::sampled_knees(body, &knees);
+        let mut unchecked = crate::knee::sampled_knees(body, &knees);
+        // the edges whose tests 12 and 14 the pin's sampled minimiser read (row PF4439)
+        unchecked.extend(
+            shaped
+                .unchecked
+                .iter()
+                .map(|&(e, owed)| (Entity::Edge(e), owed)),
+        );
+        unchecked.sort();
+        unchecked.dedup();
         Ok(Findings {
             list,
             undecided,
@@ -1948,9 +1958,16 @@ fn checked(
             list.extend(looped.list);
             undecided.extend(looped.undecided);
             list.extend(trims::run(body, &mut knees, budget, cx.stop)?);
-            let shaped = curves::run(body, &mut knees, budget, cx.stop)?;
+            let shaped = curves::run(body, cx.settings.proofs, &mut knees, budget, cx.stop)?;
             list.extend(shaped.list);
             undecided.extend(shaped.undecided);
+            // the edges whose tests 12 and 14 the pin's sampled minimiser read (row PF4439)
+            unchecked.extend(
+                shaped
+                    .unchecked
+                    .iter()
+                    .map(|&(e, owed)| (Entity::Edge(e), owed)),
+            );
         }
         // a knee passed on a sampled crossing's record leaves that edge unproved (PF3845)
         unchecked.extend(crate::knee::sampled_knees(body, &knees));

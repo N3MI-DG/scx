@@ -326,15 +326,26 @@ pub struct Row {
     pub at: f64,
 }
 
+/// Where a trace of two surfaces ends ([`Surfaces`]).
+#[derive(Debug, Clone, Copy)]
+enum End {
+    /// Where it reaches a parameter line ([`between`]).
+    Row(Row),
+    /// At a given point, its parameters `x` on both surfaces (its feet), `p` the point there
+    /// ([`between_points`]).
+    Point { x: [f64; 4], p: Point3 },
+}
+
 /// Two surfaces as a [`Pair`] of four parameters (`a`'s `u, v`, then `b`'s), each over its
 /// extent (a point may lie past it by a millionth of its width, as the pin's
-/// `check_in_domains` allows its domain's tolerance), the trace ending where it reaches the
-/// parameter line `end` (the step that would pass it clipped to it, the point there solved
-/// onto both surfaces on the line to `tol`).
+/// `check_in_domains` allows its domain's tolerance), the trace ending at `end`: where it
+/// reaches a parameter line (the step that would pass it clipped to it, the point there
+/// solved onto both surfaces on the line to `tol`), or on a through point, taken as it is
+/// given ([`Surfaces::through`]).
 struct Surfaces<'a> {
     s: [&'a Surface; 2],
     d: [&'a Extent2d; 2],
-    end: Row,
+    end: End,
     /// The trace's tolerance, which the point on the end line is solved to.
     tol: f64,
 }
@@ -460,11 +471,15 @@ impl Pair<4> for Surfaces<'_> {
     }
 
     fn clip(&self, prev: &Station<4>, h: f64) -> Result<Option<(f64, [f64; 4])>, Self::Error> {
-        let k = 2 * self.end.side + self.end.axis;
+        let row = match self.end {
+            End::Row(row) => row,
+            End::Point { x, p } => return Ok(Self::through(prev, h, x, p)),
+        };
+        let k = 2 * row.side + row.axis;
         let (Some(&x), Some(&r)) = (prev.x.get(k), prev.rate.get(k)) else {
             return Ok(None);
         };
-        let to = (self.end.at - x) / r;
+        let to = (row.at - x) / r;
         if !(to > 0.0 && to <= h) {
             return Ok(None);
         }
@@ -472,18 +487,36 @@ impl Pair<4> for Surfaces<'_> {
         for (g, r) in guess.iter_mut().zip(prev.rate) {
             *g += r * to;
         }
-        Ok(self.on_row(guess, self.tol).map(|x| (to, x)))
+        Ok(self.on_row(row, guess, self.tol).map(|x| (to, x)))
     }
 }
 
 impl Surfaces<'_> {
+    /// The step from `prev` of length `h` landed on the through point `p` (parameters `x`):
+    /// the pin's snap of a step onto a through point it passes (`test_point_with` over
+    /// `is_point_on_tsect_curve`, `surface_intersector/p3.rs`, `p1.rs`): where the point's
+    /// foot on the step lies inside it and the point stands within half the step of it (the
+    /// pin's interior rule, `dist <= length / 2`), the step ends on the point as it is given,
+    /// its parameters its feet. The step is read as its straight prediction from `prev`
+    /// along its tangent, for the pin's Hermite of the step's refined point: the trace's
+    /// clip is asked before the step is solved.
+    fn through(prev: &Station<4>, h: f64, x: [f64; 4], p: Point3) -> Option<(f64, [f64; 4])> {
+        let d = p - prev.p;
+        let to = d.dot(prev.t);
+        if !(to > 0.0 && to <= h) {
+            return None;
+        }
+        let off = (d - prev.t * to).length();
+        (off <= 0.5 * h).then(|| (d.length(), x))
+    }
+
     /// The point on both surfaces on the end line nearest `guess` (Newton's method on the
     /// three free parameters, to the rounding of `tol`, as [`Pair::refine`] solves), where it
     /// converges inside the extents with the surfaces within `tol` there.
-    fn on_row(&self, guess: [f64; 4], tol: f64) -> Option<[f64; 4]> {
-        let k = 2 * self.end.side + self.end.axis;
+    fn on_row(&self, row: Row, guess: [f64; 4], tol: f64) -> Option<[f64; 4]> {
+        let k = 2 * row.side + row.axis;
         let mut x = guess;
-        *x.get_mut(k)? = self.end.at;
+        *x.get_mut(k)? = row.at;
         let free: Vec<usize> = (0..4).filter(|&i| i != k).collect();
         for _ in 0..32 {
             if !self.inside(x) {
@@ -606,14 +639,63 @@ pub fn between(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Unproved<Between>, BetweenMiss> {
-    let from = [from[0].x, from[0].y, from[1].x, from[1].y];
     let pair = Surfaces {
         s: [a, b],
         d: [ae, be],
-        end,
+        end: End::Row(end),
         tol,
     };
-    let traced = trace(&pair, from, toward, tol, budget, stop).map_err(|e| match e {
+    trace_between(lic, &pair, from, toward, budget, stop)
+}
+
+/// The curve where `a` over `ae` meets `b` over `be` from the point at `from` to the point at
+/// `to` (each given by its parameters on `a` and on `b`, its feet: a point the caller holds
+/// on both to its own accuracy), traced as the pin's two-point intersection traces it with an
+/// end point (`sm_TwoPntsIntersection` given `pEndV`, `fillet_geom/p1.rs`): the trace starts at
+/// the start's feet as they are, not solved onto the curve, and ends on the end's feet where a
+/// step passes it ([`Surfaces::through`]), so the curve runs from given point to given point
+/// (each the middle of its feet), its spans between on both surfaces to `tol`. In the sampled
+/// arm of the decision site whose licence `lic` is; nothing is proved.
+///
+/// # Errors
+///
+/// [`BetweenMiss::Miss`] where the trace does not land on the end; the budget's and the stop's.
+#[allow(clippy::too_many_arguments)]
+pub fn between_points(
+    lic: &Licence<'_>,
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    from: [Point2; 2],
+    to: [Point2; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Unproved<Between>, BetweenMiss> {
+    let x = [to[0].x, to[0].y, to[1].x, to[1].y];
+    let p = a.point(to[0]).midpoint(b.point(to[1]));
+    let pair = Surfaces {
+        s: [a, b],
+        d: [ae, be],
+        end: End::Point { x, p },
+        tol,
+    };
+    trace_between(lic, &pair, from, p, budget, stop)
+}
+
+/// [`trace`] of `pair` from `from` toward `toward`, written as a [`Between`].
+fn trace_between(
+    lic: &Licence<'_>,
+    pair: &Surfaces<'_>,
+    from: [Point2; 2],
+    toward: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Unproved<Between>, BetweenMiss> {
+    let from = [from[0].x, from[0].y, from[1].x, from[1].y];
+    let tol = pair.tol;
+    let traced = trace(pair, from, toward, tol, budget, stop).map_err(|e| match e {
         TraceError::Exhausted(x) => BetweenMiss::Exhausted(x),
         TraceError::Stopped => BetweenMiss::Stopped,
         TraceError::Pair(never) => match never {},
@@ -743,5 +825,67 @@ mod tests {
             );
             assert!(got.gap <= 1e-6, "{}", got.gap);
         }
+    }
+
+    /// The pin's two-point trace with an end point (row PF4526): a floor and a wall leaning
+    /// `0.02` rad off it, the given ends each a point `w` off the axis across it, on the
+    /// floor and a little off the wall (`w sin 0.02`, what a sampled rail stands off a wall
+    /// it meets at a grazing angle). Solved onto both surfaces such an end moves `w` across
+    /// the axis, more than it stands off either; the trace keeps each end as given (its
+    /// feet's middle) and runs on the axis between, within the tolerance of both surfaces.
+    #[test]
+    fn a_trace_between_two_given_points_keeps_both_ends_as_given() {
+        let ang: f64 = 0.02;
+        let (s, c) = fmath::sin_cos(ang);
+        let (floor, fe) = quad(|u, v| [u, v, 0.0]);
+        let (wall, we) = quad(|u, v| [u, v * c, v * s]);
+        let w = 5e-5;
+        let from = [Point2::new(1.0, w), Point2::new(1.0, w)];
+        let to = [Point2::new(9.0, -w), Point2::new(9.0, -w)];
+        let got = Proofs::Sample
+            .fork_decision(
+                DecisionSite::SideCutTwoPoint,
+                &mut (),
+                (),
+                |(), ()| Ok(Err(BetweenMiss::Miss)),
+                |(), lic, ()| {
+                    Ok::<_, core::convert::Infallible>(
+                        match between_points(
+                            lic,
+                            &floor,
+                            &fe,
+                            &wall,
+                            &we,
+                            from,
+                            to,
+                            1e-5,
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        ) {
+                            Ok(u) => u.map(Ok),
+                            Err(e) => lic.unproved(Err(e)),
+                        },
+                    )
+                },
+            )
+            .unwrap_or_else(|never| match never {})
+            .settle_with(|_| ())
+            .unwrap();
+        let dom = got.curve.domain();
+        let a = got.curve.point(dom.min(), Approach::Above).unwrap();
+        let b = got.curve.point(dom.max(), Approach::Below).unwrap();
+        let given = |uv: Point2| floor.point(uv).midpoint(wall.point(uv));
+        for (end, g) in [(a, given(from[0])), (b, given(to[0]))] {
+            let d = Point3::new(end[0], end[1], end[2]).distance(g);
+            assert!(d <= 1e-12, "{end:?} {g:?}");
+        }
+        for i in 0..=20 {
+            let t = dom.min() + dom.length() * f64::from(i) / 20.0;
+            let p = got.curve.point(t, Approach::Above).unwrap();
+            let p = Point3::new(p[0], p[1], p[2]);
+            assert!(p.z.abs() <= 1e-5, "{p:?}");
+            assert!((p.y * s - p.z * c).abs() <= 1e-5, "{p:?}");
+        }
+        assert!(got.gap <= 1e-5, "{}", got.gap);
     }
 }
