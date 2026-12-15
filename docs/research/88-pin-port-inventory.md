@@ -124116,3 +124116,31 @@ Added, ignored under PF4360: `a_larger_round_past_a_smooth_edge_of_a_one_face_st
 - The placed-vertex bookkeeping (`rail_vertex`, `rail_of`, `section_of`, `place`) is not-needed.
 
 Sampled: none new. Solidcore bugs: none. Pin-shape: none (no plan object or setter; the gate is two pure functions of the body and the run).
+## PF4310 lever (a) as built (12-15, area-ph2-tess-3-2): one middle jet, a blend's net jets
+
+Plain perf, no Owed tag, results bit for bit. A sampled grid's `bound_in` on a procedural face
+now reads the middle jet once and takes the normal from it, as it already did for a NURBS face
+(`Procedural::normal` is the jet's partials crossed and normalized, the same bits). It used to
+read the middle twice: once for `Surface::normal`, then again for the sag. `Surface::jets` on a
+blend face (`Procedural::exact_net`) now reads through the placed net's own basis cache, since
+a blend's jet is its net's. A sampled face whose points are its net's takes those jets
+(`is_own_net`).
+
+Main box, core 5, release, instructions:u (cpu_core), op = mode minus load, best of 3. Every
+mesh hash (positions, triangles and normals, by bits) is the same before and after.
+
+| body (SD146) | mode | before | after | tris |
+|---|---|---|---|---|
+| rounds_close_to_a_corner | Defer | 35.6M | 29.0M | 768 |
+| rounds_close_to_a_corner | Sample | 37.9M | 29.4M | 768 |
+| round_closed_at_its_last_row | Defer | 20.2M | 14.6M | 402 |
+| round_closed_at_its_last_row | Sample | 20.0M | 14.6M | 402 |
+| round_closed_at_both_ends | Defer | 16.0M | 12.5M | 282 |
+| round_closed_at_both_ends | Sample | 15.3M | 12.4M | 282 |
+| flange (PF914) | Defer | 29.24G | 29.11G | 15,528 |
+
+The pin (the tess-aniso2 slice 2 figures above, same bodies and spec): corner 1.42M and 624 triangles, last row 0.73M and 308 triangles; both ends was not given there. Sampled scx stays about 20x the pin on the corner. Prove is unchanged; it reads no sampled sides. On the flange, `Grid::constrain` dominates
+(PF914), and so does lever (c). The pin's `cdt::refine_sag` makes about 2 evals per triangle
+and scx about 6.5 before this change; this removes one per triangle on procedural faces and
+caches the blend's basis. Lever (b), the midpoint side read under Sample, takes most of the
+rest.
