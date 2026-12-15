@@ -9,7 +9,11 @@ between the ends overflows; a run off at an end is found by halving between stat
 face's edge nearest the crossing (by 64 chords of each edge) says whether it is a side edge at
 that end, which the corner there trims (the pin builds a square pyramid's apex chamfer so). A
 run off the face shorter than a station's step is not seen, and a crossing near two edges may
-be read at the wrong one.
+be read at the wrong one. A convex round's rail nowhere on its face (a closed edge's too, row
+`PF4475`) is refused as into the material (`InsertError::IntoMaterial`, the pin's
+`RoundIntoMaterial`) where the face's edge nearest its foot at the station nearest the edge's
+middle (by the same chords) is concave; a foot nearer another edge than the pin's exact drop
+says may be read at the wrong one.
 A decision site (class `decision`): the judgement decides whether the feature is refused,
 recorded `Basis::Decided`, settled only by a re-run under Prove.
 Arms pending: no certified arm yet; under `Proofs::Prove` and `Proofs::Defer` the crease trim
