@@ -129831,3 +129831,14 @@ Tests: `quadric::tests::best_is_where_three_planes_meet_and_none_below_rank_thre
 - pin-shape: none.
 - forgone: none.
 - solidcore bugs: none.
+
+## KS-57 slice 1 as built (12-16, area-sc911-ks57-1): an extrusion joins its circle runs
+
+- SolidCraft's straight extrusion (`smlib_extrude`, SolidCraft's `smlib` crate, `core/sweep.rs`) runs `solidcore_ops::sweep::join_circle_runs` on its profile at the model's zone before `sweep::extrude` (#18538). A circle drawn in pieces (two three-point arcs) is then one cylinder with one seam and one closed rim edge at each height: 3 faces and 3 edges on the pin, where `sweep::extrude` alone gives 4 faces and 6 edges, as scx did. Probed on the pin (22ba5d37ce): `kernel::extrude` and `extrude_whole_sides` both give 3 faces and 3 edges, and `whole_edge` of each rim is the rim alone.
+- Ported as the entry `scx_make::extrude_arcs_joined` (a separate entry beside `extrude_joined`, not a bool mode flag: coordinator idiom ruling 12-16). In it, each closed loop's ring takes `join_circle_runs` (LOP8-2, already in scx at the zone) and sweeps each run as its one arc or whole circle. `ExtrudeFaces::walls` names the run's wall for every segment of the run, as given (a hole the region turns included).
+- `extrude`, `extrude_joined`, the sheet, the prism, the swept walls and `extrude_drawn` keep the pin's `sweep::extrude` (arcs as given). The adapter's straight extrusion calls `extrude_arcs_joined`.
+- A pinch vertex inside a run keeps that run's arcs as given (each pinch keeps its own upright).
+- The pin seams a whole circle at the pieces' frame or the middle of the longest piece; scx seams it at its first arc's start (PF1043).
+- Tests (scx-make `extrude_runs`): `a_circle_of_two_half_arcs_joined_is_one_cylinder_with_one_seam` (SolidCraft's `arcs_cylinder_app`), `a_slots_end_of_two_quarter_arcs_joined_is_one_cylinder`, `a_run_of_arcs_across_the_loops_start_joined_is_one_cylinder`, `a_hole_of_arcs_the_region_turns_joined_keeps_the_given_numbers` (the pin's `clockwise_loops_and_a_circle_of_arcs_keep_their_numbers` hole).
+- Cost: with the option off, one extra branch per ring. With it on, one `join_circle_runs` walk per loop (a few certified distances per arc), and fewer faces and edges for each joined run.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
