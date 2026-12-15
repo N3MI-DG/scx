@@ -96,3 +96,55 @@ fn a_ball_in_a_torus_tube_a_hair_off_its_centre_meets_it_as_the_ball() {
         }
     }
 }
+
+/// PF3991: a ball exactly inscribed in a ring torus's tube (`R = 10, r = 3`, the ball of
+/// radius 3, or 3e-9 smaller, centred on the tube's centre circle at angles 0, 0.7 and pi
+/// about the axis), under the default resolution. The intersection is the ball and the union
+/// the torus, one face each, Full-clean. Refused on main 12-14 ("a new loop needs a fitted
+/// pcurve", "the result's draft did not close"); built since the merged face's seam is kept
+/// (`closes_whole`, PF3109).
+#[test]
+fn a_ball_inscribed_in_a_torus_tube_meets_it_as_the_ball() {
+    let doc = Document::default();
+    let (big, r) = (10.0, 3.0);
+    let ring = torus(
+        &frame(Point3::ORIGIN),
+        Length::from_mm(big),
+        Length::from_mm(r),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let ring_volume = 2.0 * PI * PI * big * r * r;
+    for (at, dr) in [(0.7_f64, 0.0), (PI, 0.0), (0.0, 0.0), (0.7, -3e-9)] {
+        let rs = r + dr;
+        let ball = sphere(
+            &frame(Point3::new(big * at.cos(), big * at.sin(), 0.0)),
+            Length::from_mm(rs),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        for (op, want) in [
+            (BooleanOp::Intersect, 4.0 / 3.0 * PI * rs * rs * rs),
+            (BooleanOp::Union, ring_volume),
+        ] {
+            let tag = format!("at {at} dr {dr:e} {op:?}");
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = boolean(&ring, &ball, op, &mut cx)
+                .unwrap_or_else(|e| panic!("{tag}: {}", e.name()));
+            let body = &done.body;
+            assert_eq!(body.faces().len(), 1, "{tag}");
+            let found = scx_check::check(body, &mut cx, Scope::Full).unwrap();
+            assert!(
+                found.is_clean(),
+                "{tag}: {:?} {:?}",
+                found.list,
+                found.undecided
+            );
+            let v = volume(body);
+            assert!((v - want).abs() <= 1e-9 * want, "{tag}: {v} against {want}");
+        }
+    }
+}

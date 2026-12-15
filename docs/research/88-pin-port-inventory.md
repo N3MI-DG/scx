@@ -124558,3 +124558,81 @@ before main refused (the PF3963 near-tangent survey cost, already a Q item). (1e
   |---|---|---|---|
   | 2e-5 | 0.69M (refused) | 20.43M | 890.6M |
   | 5e-5 | 18.76M | 18.77M | 772.7M |
+## ball-imprint port slice 3 as built (12-15, area-ball-imprint-2): PF4383 (a ball a hair off a cone's axis), PF3991 re-checked
+
+**Case.** The slice 2 frustum (base 12, top 2, height 10) and apex cone (base 10, height 10) with a ball of the inscribed radius at height 5, its centre off the axis along x (towards the cone's seam, `u = 0`), -x or y, by 1e-6..1e-5, under the 1e-5 resolution; union, intersection, difference.
+
+**The pin's route.** `Sphere::intersect_with_cone_into` takes the ball within `approx_tol_3d` (5e-6, half the zone) of the axis in the plane of the axis and the cone's first boundary line (the seam), and meets that line with the great circle about the ball's own centre in that plane; farther off, its general intersector. Off towards the seam the ball stands out of the wall by the offset over `sqrt 2` and crosses it in two circles; off along y or -x it reads as inscribed (one touch). The pin then finds the two bands coincident at its radial sectors (`classify_edge_faces`) and drops one or both: all three ops valid at 1e-6..5e-6 off along x; the difference refused (`Status(1001)`) along y and -x and at 6e-6; invalid at 1e-5 (I, S).
+
+**Port.** `scx_ssi::analytic::coaxial::ball_meridian`: against a cylinder or cone, with the ball's centre within half the coaxial tolerance of the axis, the ball's meridian circle is centred at its centre's offset along the seam direction (else moved onto the axis, as before). The two crossing circles then bound a band of each surface that no section side decides (`NoClearSide`), and the point fallback read both bands on the far side (the cone's band out of the ball, the ball's in the cone: S Full-dirty). `scx_boolean::band` ports the pin's `wall_strips::band_witness` and `rings` (#29896): a band piece between two circles about the axis, matched by a piece of the other operand, sagitta within twice the intersection tolerance, takes the class of the point a hundred tolerances past it, away from the other band. Read in classification's fallback before `by_point`. Two deviations, both because scx builds the bands as the pin reads the ball and the pin itself classifies them by sector coincidence: a circle's distance from the ball's centre is read within half the sagitta plus the centre's offset, and the seam may be a run of two edges (split by the touch point of the ball's seam circle at the band's middle).
+
+**Results.** Along x 1e-6, 4e-6, 5e-6: all ops Full-clean at the pin's volumes (S to 1e-15 relative; U to 2e-10: the pin's union keeps the cone's band, scx the ball's, 5 faces against 3). Main: S Full-dirty at 1e-6, refused `ThinnerThanResolution` at 4e-6 and 5e-6. Along y, -x, and x 6e-6..1e-5: unchanged from main (y/-x within 5e-6 all clean, beating the pin's refused difference; x 6e-6 and 1e-5 S refused as on main, the pin refuses or is invalid; -x 1e-5 S `RadialOrder` undecided as on main, pin invalid).
+
+**PF3991 re-check.** A ring torus (R 10, r 3) ∩ a ball of radius 3 (and 3 - 3e-9) on the tube's centre circle at angles 0, 0.7, pi: the intersection (the ball) and the union (the torus) build Full-clean, one face, on main already. New test; row closable. The difference (torus less ball) stays Full-dirty (`RadialOrder`) or refused at -3e-9 (not the row).
+
+**Mapping.**
+- `boolean::wall_strips::band_witness` -> `scx_boolean::band::band_class` (ported, deviations above)
+- `boolean::wall_strips::rings` -> `scx_boolean::band::rings` (ported, seam as a run)
+- `surface::sphere::Sphere::intersect_with_cone_into`: note, its seam-line reading is `scx_ssi::analytic::coaxial::ball_meridian`.
+
+**Tests.** scx-boolean `ball_in_cone::a_ball_a_hair_off_a_cones_axis_towards_its_seam_crosses_it_in_a_band` (13 cases, pin volumes, Full-dirty or refused on main for S) and `..._away_from_its_seam_touches_it_in_a_circle` (y and -x, closed forms; pins main's behaviour); `ball_in_tube::a_ball_inscribed_in_a_torus_tube_meets_it_as_the_ball` (PF3991). scx-ssi `coaxial::a_ball_a_hair_off_a_cones_axis_is_read_on_its_seam`. No test removed or changed.
+
+**Costs.** Op-only instructions:u, least of 3 processes, one pinned core, release build, the op less a load-only run; the pin one call per process.
+
+| case | pin | main | branch |
+|---|---|---|---|
+| frustum x 1e-6 U / I / S | 220.9M / 208.4M / 201.0M | 7.0M / 8.1M / 23.3M (S dirty) | 14.0M / 14.3M / 19.6M |
+| frustum x 4e-6 S | 1,301M | 772M refused | 563M |
+| apex x 4e-6 S | 1,298M | 712M refused | 574M |
+| frustum x 1e-5 I | 18,129M | 272M | 272M |
+| frustum y 1e-6 S | 61.1M refused | 16.4M | 16.4M |
+| frustum on axis dr 3e-6 S | 297.0M | 22.1M | 18.0M |
+
+U and I at 1e-6 cost twice main's: they now carry the band's faces (main read one touch, 3 and 1 faces).
+## PF4297 as built (12-15, area-magpad-union-1): a pad inside the fuselage is absorbed (fixed on main by PF3595)
+
+SolidCraft's aircraft (gate 776, scx f962f05ed2) joined the two -y MagPad boxes into Fuselage as separate lumps:
+feature 241 MagPadFus0L step 5 went 35 faces/1 lump to 41/2, feature 249 MagPadFus1L step 13 46/2 to 52/3, while
+the +y mirror (feature 237 step 1) was absorbed. Each is one `boolean(a, b, Union)` of a 6-face box wholly inside
+the fuselage's material, no face crossing.
+
+**Cause.** No section bounds the box, so stage 6 classifies it by `classify_point` against a at a point of its
+first edge. Every ray from the -y box leaves through the fuselage skin, a NURBS face across the cut of a net
+periodic in u (its box u in [-0.28, 0.28]). The edge-face search clipped the face's uv box to the net's domain,
+so it searched only [0, 0.28], the +y half (the -y half, u < 0, the net's end read again, was not searched): a ray through the -y half met nothing, was clean with no hit, and read
+the box as outside. Union kept it, its skin in the outside region. On f962f05ed2 `classify_point(a, (316, -22,
+-2.5))` (inside the box) is region 0; on main it is region 1. A first-parent bisect of main (f962f05ed2..main)
+puts the change at 09bf0f4971 (merge LS2, area-loose-section-1), whose code is PF3595 430637f4c4 "read a face box
+across a closed net's cut on both sides" in scx-surface nurbs_hits.
+
+**On main (a7f08bc1c7)**, the records in the drop (sha256s checked): 237 32 faces/1 lump (unchanged), 241 35
+faces/1 lump, 249 46 faces/2 lumps: the box is absorbed in each and the answer is a. (249's a already carries
+241's stray lump from the old run; that lump is the record's, not this union's.) 813 and 815 (call texts only, no
+records) were absorbed already at gate 776.
+
+**Pin.** The pin cannot read the 143 MB records and scx-step refuses to write 241's a (`SignUndecided` on shell 1,
+the body with the +y bolt-hole void). 237's a (32 faces, the fuselage before any pad) writes; the pin's union of
+it with 241's b (the -y box) and with 237's b (the +y box) each gives 32 faces, 1 shell, 1 lump, volume
+13118909.1136 (the pin's `volume_at(1e-10)`): the box absorbed on both sides. scx main on the same 237a + 241b
+gives 32 faces, 1 lump.
+
+**Test.** `scx-make cut_across_net_seam::a_block_inside_beside_the_face_across_the_nets_cut_is_absorbed`: the
+PF3595 prism (curved face across a periodic barrel's cut) unioned with a block wholly inside beside the curved
+face, on its span inside the net's domain (the side) and on its span past the domain's end (the corner), each as
+built and turned a half turn about z (`prism`, `barrel` and the new `boxed` take the turn). It asserts the prism's
+face count, one solid region and two shells, Full clean, contract, and volume 90. With the PF3595 split turned
+off locally (`seam_parts` forced to `None`) it fails on the corner block, as built: 10 faces, not 4 (the block kept
+as a lump), as the aircraft did. The aircraft records themselves are not checked in (143 MB each; diagnosis only).
+
+**Checker gap.** `check_kept` (scx_check `check_feature` / `Scope::Feature`) passed both bad bodies because no
+scope of `scx_check::check` runs the shell-nesting test: test 6 (`nest::nested`: in the outside region every
+shell lies outside every other) is only in `contract` / `contract_since`. The bad body's stray box is one 6-face
+lump whose faces have the solid box region on one side and the outside on the other, lying inside region 1's
+material; no faces cross or touch, so `Scope::Full`'s pair tests do not see it either. The pin's check has the
+same hole (`AssertValid` test 12 tests inner shells of bounded regions only; test 8 only that the infinite region
+is the right one), so this is an scx-side tooling row, not parity.
+
+Cost: no code changed. Op only (instructions:u, union run minus load-only run, best of 3, one pinned core, main
+box): scx main 11.79G on 237a + 241b and 11.79G on 241a + 241b (test profile, debug assertions on); the pin 389.98G
+on 237a + 241b (release, STEP in). scx is about 0.03x the pin. sampled: none. solidcore bugs: none. pin-shape: none. Ledger: no keys (no
+pin function ported; the fix is PF3595's, already on main).
