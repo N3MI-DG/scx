@@ -285,7 +285,7 @@ fn link(
         return Ok((None, false));
     };
     // a side that rolls over is supported by another face than the reading's
-    if m.conflicting || r.faces.iter().any(|f| rims.onto(e, *f).is_some()) {
+    if m.conflicting || m.varies || r.faces.iter().any(|f| rims.onto(e, *f).is_some()) {
         return Ok((None, false));
     }
     measured(body, e, r, wedge, size, |f| rims.analytic(f).map(|a| &**a))

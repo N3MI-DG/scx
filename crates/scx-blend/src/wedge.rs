@@ -58,7 +58,10 @@ const FOLD_MARGIN: f64 = 1000.0;
 /// is narrowest: its links' middles are where its vertices put them, and a closed face's
 /// seam places those. It is measured at the least wedge along its links
 /// ([`narrowest_station`]), so the chamfer is the same wherever the seam lies (pin #25530,
-/// `two_offsets::prepare_chamfers_along`), then unfolded as any other chain.
+/// `two_offsets::prepare_chamfers_along`), then unfolded as any other chain. Where its links'
+/// own wedges take an equal chamfer of chords to offsets more than half the zone apart, no
+/// one offset keeps the asked setback on every link: each link keeps its own wedge and is
+/// held at every station ([`Measured::varies`], pin #30528).
 ///
 /// # Errors
 ///
@@ -91,7 +94,37 @@ pub(crate) fn unfold(
         }
     }
     if chain.is_closed() && !planar {
-        retried = narrowest(body, chain, reach(chamfer), &mut measured, budget)?;
+        let own;
+        (retried, own) = narrowest(body, chain, reach(chamfer), &mut measured, budget)?;
+        // an equal chamfer of chords whose links' own wedges take offsets apart past the
+        // tolerance holds its setbacks at every station, each link at its own wedge (pin
+        // #30528, `two_offsets::prepare_sized_offsets`): one offset at the narrowest wedge
+        // would shrink the wider links' setbacks (hell.sc F20, row PF4066)
+        if section == Section::Chord && equal(chamfer) {
+            let offsets: Vec<f64> = links
+                .iter()
+                .zip(&measured)
+                .zip(&own)
+                .zip(&sizes)
+                .filter_map(|(((link, m), w), asked)| {
+                    let (Ok(reading), Some(w)) = (&m.reading, *w) else {
+                        return None;
+                    };
+                    let at = asked
+                        .at_wedge(link.edge(), reading.faces, w, section)
+                        .ok()?;
+                    Some(at.offsets[0])
+                })
+                .collect();
+            if offsets_vary(&offsets, 0.5 * zone) {
+                for (m, w) in measured.iter_mut().zip(own) {
+                    if let Some(w) = w {
+                        m.wedge = Some(w);
+                        m.varies = true;
+                    }
+                }
+            }
+        }
     }
     let tolerance = links
         .iter()
@@ -228,7 +261,8 @@ fn reach(chamfer: &Chamfer) -> f64 {
 /// one accuracy of its offsets. A link whose search does not close (a face with no
 /// pcurve, a normal not enclosed) keeps its middle's, as the pin's does (`Err(_) => return
 /// Ok(None)`, RD16): the pin's own swallow, so the chain owes
-/// [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry), returned for the caller to note.
+/// [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry), returned for the caller to note,
+/// with each link's own wedge.
 ///
 /// # Errors
 ///
@@ -239,11 +273,13 @@ fn narrowest(
     reach: f64,
     measured: &mut [Measured],
     budget: &mut Budget,
-) -> Result<Option<scx_num::cert::Owed>, TraceError> {
+) -> Result<Narrowest, TraceError> {
     let mut least: Option<f64> = None;
     let mut retried = None;
+    let mut owns = Vec::with_capacity(measured.len());
     for (link, m) in chain.links().iter().zip(measured.iter()) {
         let (Ok(reading), Some(_), false) = (&m.reading, m.wedge, m.conflicting) else {
+            owns.push(None);
             continue;
         };
         let [b0, b1] = reading.into;
@@ -269,6 +305,7 @@ fn narrowest(
             _ => middle,
         };
         least = Some(least.map_or(own, |l: f64| l.min(own)));
+        owns.push(Some(own));
     }
     if let Some(w) = least {
         for m in measured.iter_mut() {
@@ -277,7 +314,34 @@ fn narrowest(
             }
         }
     }
-    Ok(retried)
+    Ok((retried, owns))
+}
+
+/// [`narrowest`]'s result: the owed swallow, if any, and each link's own wedge (its
+/// narrowest station's or its middle's; `None` for a link that takes no part).
+type Narrowest = (Option<scx_num::cert::Owed>, Vec<Option<f64>>);
+
+/// Whether a chamfer chain's links need offsets `offsets` (each link's at its own wedge) that
+/// lie more than `tol` apart (the pin's `unanchored_chain_offsets_vary`, #30528): within it
+/// (a constant wedge, or fitting noise on a curved rim) the chain keeps one offset; past it
+/// no one offset keeps the asked setbacks on every link.
+fn offsets_vary(offsets: &[f64], tol: f64) -> bool {
+    let (lo, hi) = offsets
+        .iter()
+        .filter(|r| r.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &r| {
+            (lo.min(r), hi.max(r))
+        });
+    lo.is_finite() && hi.is_finite() && hi - lo > tol
+}
+
+/// Whether `chamfer` asks the same setback along both faces.
+fn equal(chamfer: &Chamfer) -> bool {
+    match *chamfer {
+        Chamfer::Equal(_) => true,
+        Chamfer::Distances { first, second, .. } => first == second,
+        _ => false,
+    }
 }
 
 /// The wedge a chamfer of setbacks `setbacks` is measured at, on a chain measured at
@@ -957,5 +1021,38 @@ mod tests {
             "{lo} {hi}"
         );
         assert!(budget.used() < 64, "{} enclosures", budget.used());
+    }
+
+    /// The pin's `unanchored_chain_wedge_variation_triggers_stationwise_past_tolerance`
+    /// (#30528): a 0.2 chamfer on a chain of constant wedge, or noise of 1e-8 radians, keeps
+    /// one offset; a rim crossing from a flat top (90 deg) onto rounds narrowing to 31.79 deg
+    /// varies far past half a 1e-5 tolerance and is held at every station.
+    #[test]
+    fn unanchored_chain_wedge_variation_triggers_stationwise_past_tolerance() {
+        use scx_brep::{EdgeId, FaceId};
+        use scx_num::units::Length;
+        use scx_surface::blend::Section;
+
+        use crate::size::{Chamfer, Size};
+
+        let size = Size::Chamfer(Chamfer::Equal(Length::from_mm(0.2)));
+        let faces = [FaceId::from_raw(0), FaceId::from_raw(1)];
+        let offsets = |ws: &[f64]| -> Vec<f64> {
+            ws.iter()
+                .map(|&w| {
+                    let at = size.at_wedge(EdgeId::from_raw(0), faces, w, Section::Chord);
+                    at.unwrap().offsets[0]
+                })
+                .collect()
+        };
+        let right = 0.5 * core::f64::consts::PI;
+        let tol = 0.5e-5;
+        assert!(!super::offsets_vary(
+            &offsets(&[right, right + 1e-8, right]),
+            tol
+        ));
+        let rim = [right, right, 31.79_f64.to_radians()];
+        assert!(super::offsets_vary(&offsets(&rim), tol));
+        assert!(!super::offsets_vary(&[], tol));
     }
 }

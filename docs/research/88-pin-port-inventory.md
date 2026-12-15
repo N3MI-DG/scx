@@ -122611,6 +122611,29 @@ op is the run minus a Fillet1-only run, 5.0G):
   is owed to PF4318 (CI has no Sample lane).
 - pin-shape: none. solidcore bugs: none.
 
+## PF4327 as built (12-15, area-repin-fillet-new-2): a side rail on a plane runs on as the plane does (pin #31415)
+
+**Cases.** `18653-fillet-two-top-edges-meeting-at-a-concave-crease-sketched-tilt-62-r0-47#6` (A) and `24200-fillet-boss-round-overlapping-the-floor-round-by-3e-5-r1#7` (C), both built by the pin since #31415 (merge fd474f98899, "Chamfer: fix concave bottom corners on smooth lofts"). This slice builds A. C is row `PF4355` (S, below).
+
+**A, port.** The pin's `FilletCorner::adjust_concave_corner_topology_with` extends the side face by ten times the gap between the two side rails' ends before it meets the small round's side rail with the large round. #31415 moved that into `extend_concave_side_surface`, which takes the face as its analytic kind first, so a plane widens as a plane. scx's `turn::net_side_turn` runs the side rail on instead (`turn::run_on_side`, row PF1631), but only a NURBS rail: a line was left as it was, and its meeting with the large round lay 0.06 past its end (gap 0.24, run-on 2.4), so the turn refused `CornerSolve { Apart }`. A line rail now runs on along itself by the same distance: the plane continued holds the line continued. The case builds at 2553.578367, the pin's volume, inside the truth interval [2553.433, 2553.733], owing `SideFaceTurn` as the other side-face turns do.
+
+**C, left to row `PF4355`.** The pin's `split_touching_rails` takes the rails' `curve_contacts` within its largest solver tolerance (`approx_tol_3d`, 4e-5 at the default zone). So the boss round's rail, which dips 3e-5 into the floor round's band over a chord of 0.038, is a touch to the pin. Its stitch then merges the two rails' lens pieces into one edge between the two rounds. scx judges touch against cross at the vertex reach (2e-5) and refuses it as a crossing (`PF711`, sized `TooLarge`). Meeting the rails once at the pin's distance (tried; kept on a side branch for PF4355) builds the pin's volume, 60426.827737. But the body fails the Full check (`FacesCross`, `LoopsCross`): the round faces still run through each other over the lens. Ruled 12-15 (coordinator): a Full-unclean body does not land. PF4355 ports the split at both crossings with the shared lens edge (`touch::runs_along`).
+
+**Not ported, with reasons.**
+- `widen_revolution_sweep_around_axis`: the pin widens an open surface of revolution's sweep because its `extended_sides` leaves that side. scx never extends the side surface; it runs the rail on as its own curve, so no sweep is left short (ledger `not-needed`).
+- `faces_bevel_gap_tolerance_cap` (both rows): caps the pin's intermediate B-rep tolerance at 0.4 of a bevel-gap patch's `OnEdge` length. scx builds no tolerant intermediate B-rep (ledger `not-needed`).
+- `CurveClassification` between distinct vertices (curve_class p3): the pin's classification of a short boundary edge whose ends both snap to vertices. scx's imprint (`scx_boolean::imprint`, the row's existing target) cuts at merged points and has no such absorbed overlap. Ledger row unchanged.
+- `evaluate_binormal_in` reading the span inside the edge at a C0 knot: the row's target (`scx_blend::chain::read`) is unchanged. The pin's unit test (a box edge whose curve is a kinked composite, read at the kink from each side) is not ported here. It needs a kinked edge curve set into a box, and it does not touch A or C. Test-gaps line added.
+
+**Tests.**
+- scx-blend `turn::side_turn_tests::a_straight_side_rail_runs_on_along_its_line`: a line rail run on by 0.5 at either end, the run widened by `by / |direction|` and the end point on the line.
+- scx-blend `loft_bottom_loop_bevel` (new): the pin's `issue_31041_chamfer_loft_bottom_loop_concave_corners`, the two-circle loft's bottom loop chamfered at 14 sizes and rounded at 4, each Full-check solid, the removed volume within the pin's band of the leading-order form, the volume falling. Both are `#[ignore]`d: scx refuses every size at the two concave corners (chamfer `Corner { Turn }`, round `ViaSetback { Turn(Mitre), NotPlanar }`). Row `PF4342` (S) ports that route and un-ignores them.
+- Count file (`fillets_bt_count.txt`, by hand): A `failed blend_corner_solve` -> `built sampled pin=built owed=SideFaceTurn`.
+- No test removed.
+
+COSTS
+
+- retries: none new. slow-downs: SLOW. sampled: none new (A owes the existing `SideFaceTurn`). pin-shape: none. solidcore bugs: none.
 ## PF3893 as built (12-06, area-fillet-touch-start-1): a round traced from where its two faces touch
 
 Pin #31486 (#31466) fixes a round whose edge starts where a torus and a cone touch. There,
@@ -122951,3 +122974,180 @@ HP1's F21 gain stands: the fix adds no evaluation, only a comparison per break.
 - solidcore bugs: none. The pin builds Fillet3 valid.
 - pin-shape: none.
 - forgone: none.
+## PF4093 as built (12-06, wave-ball-1): a NURBS face's zone read where the ball touches it (pin #31740)
+
+**Pin.** #31740 (solidcraft #23594): `ball_zone` reads the zone at the edge's points
+(`ball_zone_state`) and, only where that finds it open, solves the ball's section at the 17
+stations (`ball_contacts_along_edge`, each from the last by `ball_section_at`) and reads again
+with each station's bending taken at the ball's contact (`edge_match` via `contact_uv`, the
+edge's point where none). The second reading only lifts the first. The contact reading is
+asked where the pin refuses collapsed offsets and lifts a collapsed check
+(`creation_ball_zone_open(.., true)`); the NotEnclosed size cap and the fit read at the edge
+(`false`).
+
+**scx.** `closed::still::open_zone` (at the edge's points) and `open_where_touching`; both read
+`zone(ask, contacts)`, the old body. For a face read by its curvature, `open_where_touching`
+reads a zone found open again with
+`focal::contacts` (17 stations over the edge's interval, `trace::ball_section_at`, the port of
+the pin's `ball_section_at`, each from the last section). `focal::along` reads each station's
+bending at `contact_uv` (edge foot fallback, the foot must still drop); the middle's focal
+reading and `focal::at_end` take the contact too. `closed::run` (the pin's
+refuse_collapsed_offsets) asks `open_where_touching`; the NotEnclosed cap in `trace::run`
+`open_zone`.
+A contact reading bypasses the rims' kept reading (its key is the edge's). Faces proved a
+cylinder or torus are unchanged (the pin skips the contacts where both faces are analytic).
+
+**Cases** (the pin test's own bodies, recorded from the pin and written as scx record text,
+`tests/data/bspline_ball_contact_*.txt`; `tests/bspline_ball_contact.rs`):
+
+| case | pin | scx main | scx branch |
+|---|---|---|---|
+| leaning block, top outline R2.5 | builds, removes 32.708632135469, (12, 27, 17) | refused `OffsetCollapses` naming 2.226 | builds, the pin's volume and counts; on the ball to 1e-6 |
+| leaning block, top outline R2 | builds, removes 21.194697843246 | refused: rail at a knot line | the same (PF4339) |
+| wave crest edge R1 | builds, removes 0.401767653726, (8, 18, 12) | builds, the pin's | the same build (the edge reading never finds it open) |
+| upright two-radius corner edge R2 | refused `OffsetCollapses` naming 1.99 | refused `OffsetCollapses`, no size | the same |
+| upright two-radius top outline R2 | refused `OffsetCollapses` naming 1.99 | refused: rail at a knot line | the same (PF4339) |
+
+**Tests.** The pin's three (`issue_2652_ball_on_a_bspline_round.rs`): the leaning block at
+R2.5 (R2 is the knot-line gap, PF4339), the wave crest, the two-radius corner refused. The fit the pin
+names (1.99) is not asserted: scx names none on main either. Test gap: no unit test of
+`focal::contacts` on a face the section misses at some stations.
+
+**Costs.** User instructions on one pinned core; the pin one call per process (run less
+load); scx the op alone (case less its load), debug assertions off.
+
+| case | pin op | main | branch |
+|---|---|---|---|
+| leaning R2.5 | 4.44 G (builds) | 11.99 G (refuses) | 13.18 G (builds, 3.0x the pin) |
+| wave R1 | 11.78 G | 6.87 G | 6.87 G |
+| two-radius corner R2 | 0.31 G (refuses) | 377.6 G (refuses) | 377.6 G |
+
+The two-radius corner's refusal costs about 1200 times the pin's on main already (the time in
+the blend net's interval series and NURBS deviation blossoms); not this row's: SD430, with its
+follow-up PF4338.
+
+- retries: none. slow-downs: none new (leaning builds at 1.10x main's refusal; the
+  contacts are solved only where the edge reading finds the zone open on a curvature-read face).
+  sampled: `closed::still::focal::contacts` and the contact reading in `focal::along` ride
+  `Owed::FocalSampled` (the same owed enclosure; the Owed note says so); prove arm pending as
+  before. pin-shape: one, avoided (the pin's `at_contacts: bool` parameter is two named
+  functions here). solidcore bugs: none.
+
+## PF4290 as built (12-06, wave-ball-1): a chamfer past its walls names the distance the pin names
+
+**Pin.** A chamfer too large for the faces beside its edges is refused naming a distance
+that builds. On the 60 x 30 x 10 block with R2.5 uprights, the top loop chamfered 12 is
+refused by `refuse_irregular_balls` (asked of every blend before it is built, whatever its
+overflow): the quarter circle's ball on the R2.5 corner round does not fit (`BallDoesNotFit`,
+"the chamfer's offset does not fit a face it runs along"), naming 2.5 through `chamfer_fit`.
+The tight-corner route (#12127) is declined there by its room proof 2 (the upright seam
+shorter than the chamfer).
+
+**scx.** The top loop is one tangent chain. Its first straight link starts off its face, so
+the trace stopped there and the plan marked the chain `Overflow::Off`, never tracing the
+arcs; the Off roll of a chamfer is not built (`RollWhy::Section`), refused naming nothing.
+Now, at that point (`plan::irregular_link`), a chain whose ask the Off roll does not build (a
+chamfer's or a chord's) traces each other link alone, and the first `TooTight` or
+`BallFolds` is the chain's refusal, ahead of its overflow's, as the pin orders it. The 12 mm
+chamfer is refused `TooTight` naming 2.5 (by the offset's ratio), which builds. A Section
+refusal with no irregular link (the chain wholly straight) is named by the faces' fit
+(`faces_fit(All)`, the pin's `note_fit_on_its_faces` read back by `chamfer_fit`, PF1897), as
+an overflow keeping nothing already was. `fit_named_if_built` builds once at either fit.
+
+**Gap.** A round's chain off its face (`Overflow::Off`, rolled in closed form) still has its
+other links unjudged; the pin judges them. Not changed here: those chains build, and judging
+them is added work on built cases; for a later row if a case shows it.
+
+**Cases.** The rounded block's top loop chamfered 12: pin names 2.5; main `Unrolled
+{ Section }` naming none; branch `TooTight` naming 2.5, which builds. 9.99 builds on both
+kernels: docs/12 `chamfer-past-wall-names-round-radius`, row PF4341 (X). The slab chamfered as
+deep as itself (`chamfer_past_rounds`) names a distance that builds. Tests changed on purpose:
+`sc_smlib_blend`'s 12 mm assertion (was `Unrolled { Section }`, no fit) now asserts `TooTight`
+naming 2.5 and a Full-clean build at it; `chamfer_past_rounds`'s slab check no longer allows
+no fit.
+
+**Costs.** User instructions on one pinned core, the op alone (case less its load), debug
+assertions off; the pin one call per process.
+
+| case | pin op | main | branch |
+|---|---|---|---|
+| rounded block top loop, chamfer 12 | 849.6 M (names 2.5) | 36.3 M (names none) | 44.7 M (names 2.5, built once at it) |
+
+- retries: none (the build at the fit is the pin's own one blend more, not a retry).
+  slow-downs: none (a refusal, 1.23x main and 0.05x the pin; built cases do not reach it). sampled: no new site (the irregular judgement is the trace's own,
+  `Owed::BallNotEnclosed`; the faces' fit `Owed::FitSize`). pin-shape: none. solidcore bugs:
+  `chamfer-past-wall-names-round-radius` (carried, PF4341).
+## PF4265 as built (12-15, area-step-seam-3): a seam tilt past the file's accuracy is kept, its gap raised
+
+- Case: a closed face whose rim starts a hair past its seam, the hair past the file's stated accuracy (sphere band +9 um, torus +9 um in a 0.01 mm file; the PF4226 fix round's open item). The tilt's certified gap inside the seam (1.786e-2 sphere, 1.038e-2 torus) passed the accuracy, the tilt was dropped and the face refused `FaceWraps`; the pin builds both, the edge's tolerance raised to 2.835e-2 / 2.839e-2 mm with a warning.
+- Pin route: `solidcore_step::assembly::onto_seam` clamps the rim's spline points onto the seam whatever the clamp's gap (no limit but "past <= miss"); `raise_edges` then measures each use's gap and `cover_edge` raises the edge's tolerance to margin x gap, named in the body's note, refusing only past 1 mm (SMLib's `MAX_TOLERANCE`). Recipe (pin-route sp5) held: same route, but the cap is not ported.
+- Change (`scx_step::assemble::onto_seam`): a tilt is kept whole whatever its certified gap (the `allowance` filters in `tilted` and `onto_seam` are gone); the gap is recorded on each tilted use (`Note::OntoSeam`) and, past the file's allowance, reported as a raise (`Raise PcurveToEdge`), as every other raised gap is: scx's form of the pin's raised, warned tolerance. The pin's 1 mm cap is SMLib's limit and is not ported, as for the other raises (ruling 12-05, io slice 16). A tilt opens no band between faces (the face still covers one period), so the volume does not depend on it. All or none per tilt stays, now only on whether every use's gap can be read.
+- Results (scx tip / main / pin, volume): sphere +9e-3 built, gap 1.786e-2 raised / refused / built 136.773127658; torus +9e-3 built, outer gap 1.038e-2 raised / refused / built 88.826439610; rods 2e-2, 0.1, 0.5, 0.7 mm off built (gaps 2.0e-2 .. 0.699, raised) / refused / built; spline tube 2e-2, 0.1, 0.5 mm off built / refused / built. Every volume the closed form's within 1e-6 (pin agrees). Tube 0.7 mm off (the standoff past the tube's 0.5 mm radius): still refused, now `SignUndecided` (the shell's volume enclosure, the gap the body's size) instead of `FaceWraps`; the pin builds it (faces it cannot mesh).
+- Census (the PF4226 reviewer's 73 STEP files plus the 18 synthetic bands/rods/tubes, main f21a506a4b vs tip): all 73 corpus bodies identical; only the synthetic cases above change.
+- Tests: `scx-step` `tests/seam_vertex_off.rs`: the sphere and torus at +9 um now import with the raise reported (were asserted refused); new `a_seam_vertex_past_the_accuracy_imports_with_the_raise_reported` (rods 0.02, 0.5, 0.7 mm, tube 0.02 mm: Full-clean, closed-form volume, gap the standoff's chord, raise reported). The rod and tube at 0.02 mm were asserted refused in `a_seam_vertex_within_the_zone_stays_and_past_the_accuracy_stays_refused` (renamed `..._or_only_ending_past_it_stays`); that assertion moved to the new test as "imports". Unit (`onto_seam/tests.rs`): the "past the allowance nothing moves" check removed on purpose (it proved the dropped filter); a 0.3-radius standoff now tilts.
+- Cost (instructions:u, one pinned core, best of 3, test profile with debug assertions off, parse + read + build minus an empty run; pin: SolidCraft's `step_import_unchecked` minus file load, release): sphere +9e-3 main 16.38M refused / tip 29.66M built / pin 612.84M; torus +9e-3 33.83M refused / 90.63M built / 786.02M; rod 2e-2 1.89M refused / 16.70M built / 203.81M; sphere +3.2e-3 (built on both) 32.75M / 28.01M (the chord prefilter gone); rod-1e-6-ok (unmoved) 16.8846M / 16.8850M (+0.002%).
+- slow-downs: tube 0.7 mm off, refused on both: main 18.23M (`FaceWraps`) -> tip 116.71G (`SignUndecided`, the volume enclosure run to its end on a body whose seam gap is its size; pin 897.04M, builds). No exact early test found that does not also refuse the pin-built cases (the scx `GapPastBody` ratio would refuse the sphere at +9 um). SD row asked for. retries: none. sampled: none. solidcore bugs: none. pin-shape: none (the tilt is PF4226's scx idiom; the pin clamps its rim).
+
+
+
+## PF4306 + PF4066 as built (area-f20-truth-2)
+
+**Cause.** hell.sc F20 (equal 5 mm chamfer of the three rim edges round the elliptic hole
+through the wall) differed between pins: ba1011fe0d 106769.2196 (43 faces), 1dd23931a8
+106418.0018 (46/105/59). An independent integrator (setbacks of 5 along each face, sections in
+the rim's normal planes; `truth.py`, the predecessor's) gives 955.97 removed, the new pin 976.67
+and the old 625.45: the old pin (and scx, which matched it) was 35% short (docs/12
+`closed-chamfer-varying-wedge-undersized`). The integrator reads the new pin's own rails as
+968.87, so it is good to about 1%.
+
+**PF4066.** The pin's #30839 (`two_offsets::unanchored_chain_offsets_vary`) holds the setbacks
+stationwise on an unanchored closed equal-chord chain whose links' wedges vary: `wedge.rs`
+`offsets_vary`, `Measured::varies`, `Narrowest`, with the pin's unit test
+`unanchored_chain_wedge_variation_triggers_stationwise_past_tolerance` (f20-truth-1's port).
+
+**PF4306.** With the setbacks held, the wall link (E125, on the concave cylinder F6 and the
+hole F47) has its wall rail leave F6 over the smooth seam E12 onto the plane F2 at t 14.031 and
+come back at 15.616, before its join at V78. The pin's trace splits the fillet geometry at each
+tangent crossing (`ProcessRollOver`, `Recovery::segments`): F6 splits in two. scx:
+- plan (`back_on`): round a closed chain of several links, a run left unsettled for want of a
+  crossing reads its leaves with the smooth seams' crossings; a smooth one whose other rail runs
+  on to the join, with no link there on the face rolled onto, rolls on as a chained roll-on
+  (`roll_on_chained`) that must come back onto the run's own faces and reach the join: the
+  pieces (F2/F47, then F6/F47 to V78) are seams with `next` the run itself. A crossing that does
+  not come back is refused there (`Backed::Refused`), not sent to the insert.
+- the c1 link E124 crosses onto F6 before V78 (row PF3165): `crossing_ball` now lets the
+  next link's rail on the face crossed onto be a Boundary (it rolls off and back), so the join's
+  section moves as before, and the roll-on joins at the crossing against the piece back on F6
+  (`joins_at_crossing_on`), not against the run cut at its crossing.
+- insert (`Insert::back_on`): the seam E12 is notched at the piece's two ends on F2
+  (`notch_at`), the piece's rail fills the notch, and F6 is relooped with the rail of the piece
+  back on it (`reloop`): two faces.
+
+**Result.** F20: 106418.0018140 (pin 106418.001814141, 1.2e-12), +6/+13/+7 as the pin (40/92/52
+-> 46/105/59 there; scx's base has 94 edges), Full clean. F21 on the new F20 refuses in the
+trace (row PF4311): its two tests are ignored on purpose; they passed on the old, undersized
+F20.
+
+**Regressions fixed (f20-truth-3).** The PF4066 port also sent three closed chains that build
+on main to the stationwise route, where they failed:
+- `creased_island` / `creased_side_edges` (`Rib` at V27 / V130): under `varies` the links with
+  a closed form (a line wall between a plane and a rod) kept their own constant offsets (0.2978
+  against the held 0.3), so the held rails beside them missed the joints by 4.5e-3. The pin holds
+  every link not between planes (`stationwise = varying_chain && equal_chamfer && !planes`), a
+  closed form too; scx now does (`trace::run`, `m.varies`). The pin 22ba5d37ce on the scx
+  bodies: island adds 1.080314857 creased and tangent alike (scx 1.080314857 / ...859), 12/27/18
+  -> 20/43/26; groove 3.109445333 (scx 3.109445384), 26/63/42 -> 34/79/50; Full clean. Main's
+  answers were undersized as F20's were (0.905547814, 2.199303586).
+- `hell_chamfer`'s rim split at the wall's seam (`Loop` F5): the handoff's reading (the plan not
+  taking `back_on`) was out of date: the plan takes it, but the trace's crossing section on the
+  wall link (E32) lay 0.15 past its start, outside its own spine, so neither link moved and the
+  piece back on F5 met no rail. At a smooth joint the section is now read on the spine run on
+  along the crossing link (`spine_past`, the pin's one spine of the smooth sequence holding
+  `rolled_sides`' one Join section), as F20's turned joint already was. Now the pin's answer on
+  that body: 107491.267608828 (pin 107491.267608907), 9/27 -> 15/40 faces/edges, five blend
+  faces, Full clean; the test's old pin value (303f928276, 107842.485) was undersized.
+
+Check lines: retries: none. slow-downs: none (one leaves read with seams per unsettled run of a
+closed multi-link chain; under `varies` a closed-form link is traced as the pin does; at a smooth
+joint one section read on the run-on spine where the own spine holds none). sampled: none. pin-shape: none. solidcore bugs:
+`closed-chamfer-varying-wedge-undersized` (old pin).

@@ -1201,6 +1201,11 @@ pub(crate) struct Measured {
     pub(crate) wedge: Option<f64>,
     /// The chain's planar wedges differ: the link keeps its own.
     pub(crate) conflicting: bool,
+    /// A closed chain with no link between planes whose links' own wedges take offsets
+    /// apart past the tolerance (pin #30528, `two_offsets::unanchored_chain_offsets_vary`):
+    /// the link keeps its own wedge, and equal setbacks are held at every station
+    /// ([`crate::wedge::unfold`]).
+    pub(crate) varies: bool,
     /// Both its faces are planes.
     pub(crate) between_planes: bool,
     /// Its chamfer measured on its faces' curves, where its chain takes that (row `PF2094`,
@@ -1269,6 +1274,7 @@ pub(crate) fn measure_chain(
                 reading,
                 wedge,
                 conflicting,
+                varies: false,
                 between_planes: matches!(w, Some((_, true))),
                 curved: None,
             }

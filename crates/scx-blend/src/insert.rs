@@ -4069,13 +4069,17 @@ fn blend_turned(
         // an overflowing rail at a sheet's open end (#24959): the pin trims no crease there,
         // and refuses the size where a rail leaves its face (`largest_size_on_its_faces`); so
         // does an overflow that keeps nothing of the part where its limit is not read off the
-        // geometry ([`crate::keeps_nothing`], the pin's `OverflowKeepsNothing` fallback)
-        Err(e @ InsertError::Unrolled { why, .. })
-            if match why {
+        // geometry ([`crate::keeps_nothing`], the pin's `OverflowKeepsNothing` fallback);
+        // and a chamfer's (or a chord's) rail off its face, whose roll is not built (row
+        // `PF4290`): the pin names the largest size whose rails stay on their faces
+        // (`note_fit_on_its_faces`, read back through the chamfer by `chamfer_fit`)
+        Err(e @ InsertError::Unrolled { .. })
+            if matches!(&e, InsertError::Unrolled { why, overflow } if match *why {
                 RollWhy::Corner { vertex } => crate::plan::open_at(body, vertex),
                 RollWhy::KeepsNothing { .. } => true,
+                RollWhy::Section => matches!(**overflow, Overflow::Off { .. }),
                 _ => false,
-            } =>
+            }) =>
         {
             Err(match faces_fit(body, asks, cx, FitScope::All) {
                 Ok(Some(refused)) => refused,
@@ -11463,6 +11467,8 @@ impl Insert<'_> {
         // perf: such a round, refused before, now builds at 5.1x the pin's cost, nearly all in
         // certifying its five faces' nets (row SD218)
         let free = self.creased_ring(free, budget)?;
+        // a round rolled off its face and back onto it mid-link (row PF4306)
+        let free = self.back_on(free, budget)?;
         for (face, news, ends, join) in free {
             self.splice_piece(face, &news, ends, join)?;
         }
@@ -12320,7 +12326,14 @@ impl Insert<'_> {
                                 && g.ends().iter().all(|e| matches!(e, FaceEnd::Seam { .. }))
                                 && g.rails().iter().any(|x| x.face() == r.face())
                         });
+                    // a piece of a roll-on off its face and back onto it mid-link (row
+                    // PF4306): written together ([`Self::back_on`])
+                    let back = self
+                        .backs()
+                        .iter()
+                        .any(|b| b.edge == f.edge() && (b.off == r.face() || b.onto == r.face()));
                     if f.ends().iter().any(free)
+                        || back
                         || self.rolls.sliver_onto(r.face())
                         || chained_on
                         || after_chained
@@ -13332,6 +13345,61 @@ impl Insert<'_> {
             .filter(|&g| g != x && g != seam);
         let shared = others.next()?;
         others.all(|g| g == shared).then_some(shared)
+    }
+
+    /// Row `PF4306`: the plan's roll-ons off a run's own face and back onto it mid-link
+    /// ([`crate::plan::Planned::backs`]).
+    fn backs(&self) -> Vec<crate::plan::Back> {
+        self.plan
+            .chains()
+            .iter()
+            .flat_map(crate::plan::Planned::backs)
+            .collect()
+    }
+
+    /// Row `PF4306`: the pieces of each roll-on off a run's own face and back onto it mid-link
+    /// ([`Self::backs`]), written into their supports as a two-ended sliver's are
+    /// ([`Self::notched_slivers`]): the seam is notched at the two ends of the piece's rail on
+    /// the face rolled onto, so that rail fills the notch's gap there
+    /// ([`Self::splice_piece`]), and the face rolled off, across which the consumed band now
+    /// runs from the seam to the rounded edge, is chained into its loops with the rail of
+    /// the piece back on it ([`Self::reloop`]): its two sides are two faces (the pin's 46
+    /// faces on hell.sc F20). The other pieces are given back to be spliced.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Trim`] where the seam is not crossed at exactly two piece ends;
+    /// [`InsertError::Loop`] where the face rolled off's loops do not close or turn as read.
+    fn back_on(
+        &mut self,
+        free: Vec<FreePiece>,
+        budget: &mut Budget,
+    ) -> Result<Vec<FreePiece>, InsertError> {
+        let mut free = free;
+        for b in self.backs() {
+            budget.charge(1)?;
+            let mut ends: Vec<VertexId> = free
+                .iter()
+                .filter(|p| p.0 == b.onto)
+                .flat_map(|p| p.2)
+                .collect();
+            ends.sort_unstable();
+            ends.dedup();
+            let v = free
+                .iter()
+                .find(|p| p.0 == b.onto)
+                .map(|p| p.3)
+                .ok_or(InsertError::Loop { face: b.onto })?;
+            self.notch_at(b.boundary, &ends, v, budget)?;
+            let (mine, others): (Vec<_>, Vec<_>) = free.into_iter().partition(|p| p.0 == b.off);
+            free = others;
+            let pieces = mine
+                .into_iter()
+                .map(|(_, news, ends, _)| (news, ends))
+                .collect();
+            self.reloop(b.off, b.edge, pieces)?;
+        }
+        Ok(free)
     }
 
     /// The closed edge of a one-link chain whose run rolls on round it over slight creases
