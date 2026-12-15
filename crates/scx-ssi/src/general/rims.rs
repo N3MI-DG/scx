@@ -1418,7 +1418,11 @@ pub(super) fn normal(s: &Surface, uv: Point2) -> Option<Vec3> {
 /// rod's wall and the screw wall folded through each other between (docs/12
 /// `solidcore-curve-type-at-a-touch`). A coincident read stands as the pin's.
 // perf: a stretch read tangent reads the normals at all 15 fractions (one or more before); a
-// crossing or coincident one still stops where it did.
+// crossing or coincident one still stops where it did. A pair that now holds a crossing
+// stretch with a touch is answered by `rim_stretch`, whose survey of the near-tangent sliver
+// costs more than the general trace it replaces: the rod-into-thread rows of PF3986 (rim-top
+// seam, moved 1e-10..1e-8 either way) take 16.8G-18.0G instructions per operation against
+// main's 5.9G-7.8G and the pin's 3.4G-11.1G (SD429; the cost is row PF4337).
 fn kind(s: [&Surface; 2], pcurves: &[Curve2; 2], over: &Extent1d) -> Kind {
     let ([a, b], [pa, pb]) = (s, pcurves);
     let mut parallel = false;

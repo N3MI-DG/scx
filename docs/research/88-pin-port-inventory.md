@@ -122440,3 +122440,71 @@ op is the run minus a Fillet1-only run, 5.0G):
 - sampled: inside the existing `SampledTrace` arm (Owed 199), no new site. The Sample census
   is owed to PF4318 (CI has no Sample lane).
 - pin-shape: none. solidcore bugs: none.
+
+
+## PF3986 as built (12-06, thread-rim-1): a stretch read tangent whose normals part later is crossing
+
+**The case.** The rod run into the thread's first part, the thread seamed at its rim's top
+(`SEAMS[2]`), both turned (frame z `(0.3, -0.5, 0.8)`), the rod moved `+1e-8` and `+1e-9`
+across. The rod less the thread read `RadialOrder` on its rim edge (the rod's wall and the
+screw wall, fins folding through each other near arc `4.70`); at `+1e-9` all four answers also
+read `TrimShape` (sharp) and `CurveShape`.
+
+**Truth.** An independent root scan of the exact walls (the rod's cylinder against the profile
+circle turned about the axis and risen `t / pi`): the rod's rim lies along the thread's start
+rim within the coincidence and touches the screw wall at one point (`3 pi / 2` on the rod's
+rim); the deep branch of the walls' section leaves the rim there, the shallow one runs along
+the rim to its top. The rod's wall and the screw wall cross along the rest of the rim at an
+angle growing from nought at the touch.
+
+**Cause.** `rim_curves::rim_stretch` answers a pair whose sides hold a crossing stretch with a
+touch by the along reading. The rod's rim was found as two stretches, split at the thread's
+seam, so the touch is the middle of each; `rims::kind` (the pin's `compute_curve_type`) reads
+the middle first, found the normals parallel and the curvatures different, and labelled both
+`Tangent`. `touching` keeps crossing stretches only, so the pair went to the general trace
+through the screw wall's net, which ended the deep branch on the rim at arc `1.8375`, `0.047`
+short of the touch (`1.8850`). The predecessor's recipe (a sign change of the rim against the
+wall) does not hold: the sign changes at the rim's top and bottom, not at the touch.
+
+**Change** (`scx_ssi::general::rims::kind`). After a tangent read the normals are still read
+at the remaining fractions; where they part the stretch is `Crossing`. A coincident read stands
+as the pin's. This differs from the pin on purpose: docs/12 `solidcore-curve-type-at-a-touch`.
+
+**Results.** Turned `+1e-8` and `+1e-9`, all four Full clean, within `1.4e-10` of the moved
+rod's volume (u, ur `8.718156811239` / `8.718156807311`, rt `0.032904938280` /
+`0.032904934352`, tr `8.215501986665` / `8.215501982736`). The pin: `+1e-8` all four built
+(`8.718155913620`, `0.032904040662`, `8.215501089046`, `9e-7` off); `+1e-9` builds rod ∪ thread
+and rod less thread, refuses thread ∪ rod and thread less rod (status 1001).
+
+Census of the 192-row matrix (plain and turned, four seams, six moves, four ops) against main:
+the 48 seam-2 rows change, all others identical. Volumes equal to `1e-12`; the 21 rows with Full
+findings (turned `-1e-8` u and rt, `±1e-9`/`-1e-11` all, `+1e-8` rt; plain `±1e-9`, `-1e-11`)
+are clean; `Sampled { ScxRetry }` leaves 34 rows, `TracedSpan` and `NetGap` leave, and
+`BoundaryCurve`, `RimStripWidth`, `TangentContact` and `FeatureRemoved { Opened | Closed }`
+warnings come with the rim stretch route.
+
+**Tests** (scx-make `rod_into_thread`): new
+`a_turned_rod_moved_across_the_rim_top_s_seam_ends_its_section_at_the_touch` (`+1e-9`, `+1e-8`,
+four ops, Full clean, joint contract asked). Replaced: PF3845's
+`a_turned_rod_moved_back_reads_its_sampled_section_s_knee_unchecked` asserted the old route's
+knee reading on the `-1e-10` row (a `TracedSpan` record, listed unchecked); that row now has no
+knee and no traced span, so it is
+`a_turned_rod_moved_a_tenth_nanometre_back_ends_its_section_at_the_touch` (Full clean, no knee,
+no `TracedSpan` owed). The knee rule keeps its scx-check `knee` unit tests.
+
+**Cost** (instructions:u, op run minus load run, best of 3, one pinned core, cpu_atom +
+cpu_core; scx release, main c9f1ab704a and the branch; the pin ba1011fe0d release probe, one op
+per process). Turned, rim-top seam:
+
+| row | scx main | scx branch | pin |
+|---|---|---|---|
+| +1e-8 u / ur / rt / tr | 7403 / 6887 / 7774 / 6872M | 16824 / 17065 / 17213 / 17058M | 5319 / 4756 / 4027 / 4758M |
+| +1e-9 u / ur / rt / tr | 6406 / 6418 / 6781 / 6402M | 16816 / 16983 / 17206 / 16979M | 4899 / refused / 3610 / refused |
+| -1e-8 u / ur / rt / tr | 6271 / 5901 / 6476 / 5960M | 17780 / 17977 / 17281 / 17981M | 9025 / 11148 / 7730 / 8971M |
+| -1e-10 u / ur / rt / tr | 5900 / 6087 / 6146 / 6078M | 17066 / 17276 / 17319 / 17271M | 4660 / 4509 / 3391 / 4526M |
+
+The added work is `rim_stretch`'s answer: the sides' search (about 0.1 s) and `Pair::rest`'s
+survey of the pair to prove no other curve (about 0.95 s of the op's wall time), against main's
+general trace. The extra normals reads in `kind` are negligible. Recorded as SD429; row PF4337 (tier S) is to cut the survey cost on near-tangent slivers.
+
+- retries: none (removes `ScxRetry` from 34 census rows). slow-downs: the seam-2 rod-into-thread rows, 2.3-3x main, 1.5-5x the pin (`// perf:` in `rims::kind`, SD429, follow-up PF4337). sampled: no new site. pin-shape: none. solidcore bugs: `solidcore-curve-type-at-a-touch` (differs on purpose).
