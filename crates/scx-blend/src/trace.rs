@@ -3971,13 +3971,14 @@ fn run<R: Reach>(
         });
     }
     // a chamfer keeps its chain wedge's offsets (80 "BL54 as built"); its setbacks are held at
-    // every station only in the pin's stationwise case: the chain's planar wedges conflict and
-    // the asked setbacks are equal (80 "BL54c as built")
+    // every station only in the pin's stationwise cases: the chain's planar wedges conflict, or
+    // a closed chain with no planar link has links whose own wedges take different offsets
+    // (pin #30528), and the asked setbacks are equal (80 "BL54c as built", 88 "PF4066 as built")
     if cusp.is_none()
         && curved.is_none()
         && let Some(held @ [first, second]) = asked.held(e, reading.faces).map_err(size_err)?
         && seed_blend.exact().is_none()
-        && m.conflicting
+        && (m.conflicting || m.varies)
         && first == second
     {
         size = DefSize::Setbacks(held);
