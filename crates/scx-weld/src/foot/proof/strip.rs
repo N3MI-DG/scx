@@ -174,6 +174,18 @@ pub(in crate::foot) enum Strip {
     Unproved(Point3),
 }
 
+/// Which loops of a support's face (and of the faces its toe runs on onto past a split)
+/// [`Joint::strip_off_face`] proves the strip clear of (the pin's `Rims`, #29090).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::foot) enum Rims {
+    /// Every loop but the faces' holes ([`crate::onward::hole_loops`]): the bead is built
+    /// over a hole under its toe.
+    NotHoles,
+    /// The faces' holes only: whether a toe's strip lies over one ([`Joint::strips_over_holes`]).
+    /// The strip's own point on the face decides nothing then.
+    HolesOnly,
+}
+
 /// What one pair of an edge's piece and a joint's piece came to (the pin's `StripPair`).
 enum StripPair {
     /// No point of the edge's piece is in the strip's band from the joint's piece.
@@ -240,7 +252,10 @@ impl Joint<'_> {
     /// `within` (the joint's parameters; none: the whole joint), lies on its face:
     /// [`Strip::Held`] where it is **proved** to, [`Strip::Off`] at a point where it is proved
     /// not to, [`Strip::Unproved`] where the proof stopped (past [`STRIP_PAIRS`] pairs, or a
-    /// piece halved down to rounding). The module docs give the proof.
+    /// piece halved down to rounding). The module docs give the proof. `rims` says which
+    /// loops of the faces are proved clear of the strip: all but their holes (a bead is built
+    /// over a hole under its toe, #29090), or only the holes ([`Rims::HolesOnly`], where the
+    /// strip's own point decides nothing).
     ///
     /// # Errors
     ///
@@ -249,6 +264,7 @@ impl Joint<'_> {
         &self,
         i: usize,
         within: &[[f64; 2]],
+        rims: Rims,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Strip, BeadError> {
@@ -270,7 +286,8 @@ impl Joint<'_> {
             };
             match self.foot(i, root, tangent, 0.5 * z, None, budget, cx)? {
                 Ok((p, uv, r)) => {
-                    if Self::toe_off_any(sup, uv, p, budget, cx)? {
+                    // over the holes' rims only, the strip's own point decides nothing
+                    if rims == Rims::NotHoles && Self::toe_off_any(sup, uv, p, budget, cx)? {
                         return Ok(Strip::Off(p));
                     }
                     root_uv = root_uv.or(Some(r));
@@ -313,13 +330,27 @@ impl Joint<'_> {
             .then_some([lo, hi, self.gap()]);
         // the boundary edges of the face and of the faces it runs on onto past a split
         // ([`Joint::onward_of`], #27211), each with how many uses it has in their loops: an
-        // edge between two of them has two, as a seam has, and is inside the strip's face
+        // edge between two of them has two, as a seam has, and is inside the strip's face.
+        // Each face's holes ([`Joint::holes_of`], #29090) are left out, or are all that is
+        // read ([`Rims`])
         let onward = Self::onward_of(sup, budget, cx)?;
-        let faces: Vec<_> = core::iter::once(face)
-            .chain(onward.iter().filter_map(|&g| sup.body.face(g)))
+        let own = Self::holes_of(sup, budget, cx)?;
+        let faces: Vec<_> = core::iter::once((face, own))
+            .chain(
+                onward
+                    .iter()
+                    .filter_map(|(g, holes)| Some((sup.body.face(*g)?, holes.as_slice()))),
+            )
             .collect();
         let mut edges: Vec<(EdgeId, usize)> = Vec::new();
-        for u in faces.iter().flat_map(|f| f.uses()) {
+        let read = |l: &scx_brep::Loop<'_>, holes: &[usize]| {
+            holes.contains(&l.index()) == (rims == Rims::HolesOnly)
+        };
+        for u in faces.iter().flat_map(|(f, holes)| {
+            f.loops()
+                .filter(move |l| read(l, holes))
+                .flat_map(scx_brep::Loop::uses)
+        }) {
             let e = u.edge().id();
             match edges.iter_mut().find(|(f, _)| *f == e) {
                 Some((_, uses)) => *uses += 1,
@@ -328,7 +359,7 @@ impl Joint<'_> {
         }
         let face_pad = faces
             .iter()
-            .map(|f| f.accuracy().map_or(zone, |a| a.length().mm().max(zone)))
+            .map(|(f, _)| f.accuracy().map_or(zone, |a| a.length().mm().max(zone)))
             .fold(zone, f64::max);
         let mut band = Band {
             i,

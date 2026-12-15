@@ -3258,6 +3258,37 @@ impl Procedural {
         ))
     }
 
+    /// A point of the surface near `p` by Newton alone from `start` (no search): on the
+    /// net ([`crate::nurbs_invert::local_foot`]), then, for a definition whose net is not
+    /// exact, polished on the definition as [`Self::invert`] polishes its foot. `None` where
+    /// `p` is not finite. Its distance from `p` bounds the nearest distance above; it may be
+    /// a local nearest only (see [`crate::Surface::point_near`]).
+    pub(crate) fn point_near(
+        &self,
+        p: Point3,
+        start: Point2,
+        budget: &mut scx_num::budget::Budget,
+        stop: &scx_num::budget::Stop,
+    ) -> Result<Option<Point2>, SurfaceError> {
+        let Some((uv, _)) = crate::nurbs_invert::local_foot(&self.net, p, start, budget, stop)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(
+            if matches!(
+                self.def,
+                Definition::Sweep(_)
+                    | Definition::InVolume(_)
+                    | Definition::Offset(_)
+                    | Definition::DraftWall(_)
+            ) {
+                self.polish(p, uv)
+            } else {
+                uv
+            },
+        ))
+    }
+
     /// Newton on `|S - p|^2` from `uv`, within the net's box.
     fn polish(&self, p: Point3, mut uv: Point2) -> Point2 {
         let side = [Approach::Above, Approach::Above];

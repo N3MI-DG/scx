@@ -16,9 +16,9 @@
 
 use core::f64::consts::{PI, TAU};
 
-use scx_brep::{EdgeId, EdgeShape, Face, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId};
 use scx_curve::{Curve, Line};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -124,14 +124,16 @@ fn periodic(t: f64, lo: f64, hi: f64, out: &mut Vec<f64>) {
 /// reaches in the slab, or infinity where none rises into the faces there. `faces` is the
 /// joint's face, then the faces it continues into on its plane past a split
 /// ([`crate::onward`], the pin's `continuing_faces`, #27211): an edge between two of them is
-/// inside the strip's face, not its boundary, and is not read.
+/// inside the strip's face, not its boundary, and is not read. Each face comes with the
+/// positions of its loops left out, its holes ([`crate::onward::hole_loops`]): a bead is
+/// built over a hole under its toe (#29090).
 ///
 /// # Errors
 ///
 /// [`BeadUnsupported::TrimKind`] for a free-form trim with no hull ([`free_room`]);
 /// [`BeadError::Exhausted`], one unit per trim read.
 pub(crate) fn room(
-    faces: &[Face<'_>],
+    faces: &[(Face<'_>, &[usize])],
     joint: &[EdgeId],
     strip: &Strip,
     excused: &[WallCut],
@@ -143,9 +145,15 @@ pub(crate) fn room(
     let between = |e: EdgeId, of: FaceId| {
         faces
             .iter()
-            .any(|g| g.id() != of && g.uses().any(|u| u.edge().id() == e))
+            .any(|(g, _)| g.id() != of && g.uses().any(|u| u.edge().id() == e))
     };
-    for (face, u) in faces.iter().flat_map(|&f| f.uses().map(move |u| (f, u))) {
+    let trims = faces.iter().flat_map(|&(f, holes)| {
+        f.loops()
+            .filter(move |l| !holes.contains(&l.index()))
+            .flat_map(scx_brep::Loop::uses)
+            .map(move |u| (f, u))
+    });
+    for (face, u) in trims {
         let edge = u.edge();
         if joint.contains(&edge.id()) || (faces.len() > 1 && between(edge.id(), face.id())) {
             continue;
@@ -219,6 +227,40 @@ pub(crate) fn room(
         }
     }
     Ok(room)
+}
+
+/// The faces [`room`] reads once a toe is past `face` of `body` with all its trims: `face`
+/// with its holes left out ([`crate::onward::hole_loops`], #29090) and the faces it runs on
+/// onto past a split of it ([`crate::onward::onward`], #27211), each with its holes; empty
+/// where `face` has no hole and runs on onto no face, so the room read is the one already
+/// read.
+///
+/// # Errors
+///
+/// Those of [`crate::onward::onward`] and [`crate::onward::hole_loops`].
+pub(crate) fn faces_over<'b>(
+    body: &'b Brep,
+    face: Face<'b>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(Face<'b>, Vec<usize>)>, BeadError> {
+    let holes = crate::onward::hole_loops(body, face.id(), budget, stop)?;
+    let onward = crate::onward::onward(body, face.id(), budget, stop)?;
+    if holes.is_empty() && onward.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = vec![(face, holes)];
+    for (g, holes) in crate::onward::with_holes(body, &onward, budget, stop)? {
+        if let Some(g) = body.face(g) {
+            out.push((g, holes));
+        }
+    }
+    Ok(out)
+}
+
+/// `faces` (from [`faces_over`]) as [`room`] reads them.
+pub(crate) fn as_read<'a, 'b>(faces: &'a [(Face<'b>, Vec<usize>)]) -> Vec<(Face<'b>, &'a [usize])> {
+    faces.iter().map(|(f, h)| (*f, h.as_slice())).collect()
 }
 
 /// A trim's line where it is one, its `s` and `w` (the module docs) and its interval
@@ -513,7 +555,7 @@ mod tests {
             approx: doc.resolution().approx().mm(),
         };
         let mut budget = Budget::unlimited();
-        let got = room(&[cap], &[joint], &strip, &[], &mut budget).unwrap();
+        let got = room(&[(cap, &[])], &[joint], &strip, &[], &mut budget).unwrap();
         let want = 9.0 - 50.0_f64.sqrt();
         assert!((got - want).abs() < 1e-12, "{got} {want}");
         // One unit per trim read: the three trims besides the joint.

@@ -3675,6 +3675,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: research 88, "PF3460 as built".
 - Seen: pin 1dd23931a8.
 
+### `bend-near-half-turn-within-zone-fails`
+
+**A pin bug (the sweep's by-sides run): a bend near a half turn whose section reaches within the zone of its axis is refused or fails its own check.**
+
+- Input: a stretch of 10, a bend of radius 2 or 1000 over 2.9 or 3.1 rad, a stretch of 10; the 6 x 6 square reaching `e` past the bend's axis (`e < 0`: short of it), `|e|` 1e-6 to 9e-6.
+- Truth: `3 theta r1^2 + 720 - 6 e^2 tan(theta / 2)` past the axis, `3 theta (r1^2 - e^2) + 720` short of it (`r1 = 6 - e`).
+- solidcore (22ba5d37ce, release probe of `kernel-solidcore::sweep`): radius 1000, 3.1 rad, `e` 9e-6: "SMLib's result is not a closed solid"; radius 2, 2.9 rad, `e` 3e-6: an imprint fails in the union (`certified_vertex_gaps`); `e` 9e-6: not a closed solid; 2.9 and 3.1 rad, `e` -7e-6 and -9e-6 (radius 2 and 1000): built with 13 faces but its check refuses it (16 failed tests). It builds the truth at 3.1 rad `e` 1e-6 and 9e-6 (radius 2), 1e-6 (radius 1000), and 2.9 rad `e` 5e-6.
+- scx: each builds Full clean within its records' bound of the truth (PF4275, PF4273).
+- Evidence: research 88, "PF4275, PF4273 (part) and PF4274 as built".
+- Seen: pin 22ba5d37ce.
+
 ### `sector-sweep-depends-on-start`
 
 **A pin bug (the sweep mitre): the same closed path gives a different body depending on where it starts.**
@@ -3728,4 +3739,23 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (22ba5d37ce, release probe of `kernel-solidcore::sweep`): builds without a refusal, record and SMLib checks pass, volume the plain Pappus sum: 87.1239 and 72.9867 for the hook, 2747.97, 1596.68 and 391.33 for the fuzz cases (the overlap counted twice).
 - scx: on main built Full-unclean (`FacesCross`); now sweeps the path in halves and unites them where the self-clearance guard does not prove the sections apart, Full clean at the truth (the hook to 1e-9, the fuzz cases within the sampler's error).
 - Evidence: research 88, "PF4127 as built (area-bend-axis-1)".
+- Seen: pin 22ba5d37ce.
+
+### `weld-dimple-rim-not-a-hole`
+
+**The pin builds a weld bead over a pocket under its toe but refuses one over a dimple of the same depth in the same place: a rim with no planar face beside it is never read as a hole.**
+
+- Input: a rod of radius 15 about (50, 50) from z = 10 to 60, standing as its own part on a plate 100 by 100 by 10. The rod's side and the plate's top are welded round the foot with legs 6. Under the rod's strip there is either:
+  - a ball of radius 2 about (50, 66, 13) cut into the side (a dimple), or
+  - a box x 48..52, y 63..67, z 11.27..14.73 (a pocket at the same place and depth).
+- Truth:
+  - Neither cut crosses the joint, and the bead lies outside the rod, so the bead over either is the plain rod's ring.
+  - That ring is 1922.64, the Pappus ring of the triangle of legs 6, within the build's fit.
+  - Each cut is a hole under the toe, so each should be told.
+- solidcore (22ba5d37ce, release probe of `solidcore_ops::bead::weld_among` and `holes_under`, one call per process):
+  - the pocket builds 1922.6414 and is told as a hole;
+  - the dimple is refused with `TooLarge { size: 1.268, kind: Leg, builds: false }` and `holes_under` tells nothing.
+  - Cause: `rim_falls_away` proves a rim convex only beside a planar face, so the dimple, whose rim lies between two curved faces, stays in the face.
+- scx: `hole_loops` proves the rim with `scx_bodyq::convex_along` on any faces. Both cuts build the plain ring to 1e-9 and both are told (`a_dimple_in_a_curved_face_on_the_strip_is_built_over_as_a_pocket_is`).
+- Evidence: research 88, "weld-hole port slice 1 as built".
 - Seen: pin 22ba5d37ce.

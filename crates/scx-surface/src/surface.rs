@@ -814,6 +814,40 @@ impl Surface {
     }
 }
 
+impl Surface {
+    /// A point of the surface near `p`, its `uv`, found without any search: on a NURBS or
+    /// procedural surface by Newton from `start` alone (a procedural surface's net, then its
+    /// definition, as [`Self::invert`] polishes), on any other kind the closed form nearest
+    /// point ([`Self::invert`]). `None` where Newton finds no point (`p` not finite).
+    ///
+    /// Any point of the surface bounds the nearest distance above, so a caller that wants an
+    /// upper bound (a contact search's witness, which `scx_bodyq::contact` takes from it)
+    /// needs no certified foot; the point may be a local nearest only, or no nearest at all
+    /// where Newton stops early. Unlike [`Self::foot_near`] nothing falls back to the global
+    /// search.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`]: the budget, `stop`, or a surface it cannot evaluate.
+    pub fn point_near(
+        &self,
+        p: Point3,
+        start: Point2,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Point2>, SurfaceError> {
+        match self {
+            Self::Nurbs(n) => {
+                Ok(nurbs_invert::local_foot(n, p, start, budget, stop)?.map(|(uv, _)| uv))
+            }
+            Self::Procedural(q) => q.point_near(p, start, budget, stop),
+            _ => Ok(Some(
+                self.invert(p, Some(start), None, budget, stop)?.foot().at,
+            )),
+        }
+    }
+}
+
 /// How many points the `Nurbs` arm of [`Surface::eval_many`] passes at a time: its `uv`
 /// and points go through buffers on the stack (`Point2` and `Point3` have no layout promise,
 /// and `unsafe` is forbidden), and a basis is recomputed only at a chunk's first point.
