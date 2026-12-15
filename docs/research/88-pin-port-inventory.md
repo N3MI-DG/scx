@@ -124931,6 +124931,83 @@ closed-form bound per circle tangent section or sphere/torus lying circle in the
 per tied four-fin circle edge left undecided by sections and sides. The pin's cut takes 0.5-1.6 s per case; scx's
 six cuts with their Full checks 0.09 s together (test profile). sampled: none. solidcore bugs: none (the pin's
 near-pole findings are its check's). pin-shape: none. Ledger: no keys (no pin function ported; scx-side readings).
+## PF3941 as built (12-15, dome-seam-1): a section within the window of a cell side all along it
+
+- **Case.** dome-tack-1's sweep: the unit NURBS ball mapped by the axes (3, 0, 0), (0, 2, 0), (0, 0, 1.5) about
+  (1, 2, 3) (diag; mirror flips the first axis) against a block whose face is the plane `y = 2 +- 2e-7`, parallel to
+  the seam's plane. Union, cut and common each ran past 180 s on main. The pin builds all six valid in 0.3 s each.
+- **Cause** (`zeros::Cell::crossings`). The section runs about 3.5e-7 (in the cell's unit square) beside the seam, and
+  beside the knot line `u = 0.5` opposite it, all along them. A grid line's root that lies within the window of a
+  segment's end (a quarter of the coincidence, at most an eighth of the segment) was taken at that end, the corner
+  on the seam. The arc from it then missed half the bar at that end, read over `s` (column bound 77 mm) or over `t`
+  (9.8e-6 mm), so `square_arcs` refused the square. `Trace::close` split it and assembled the whole graph again.
+  The split moved the failure one square along the seam, so the trace split one square per assembly with no end
+  (2500 assemblies of about 7700 squares in 90 s).
+- **Fix.** Where the field at that end is signed past four times its rounding, the one root in the window is taken
+  where it lies, as PF2290 already did at a corner of the traced extent. The end's sign is sure, so no segment of
+  this line or of the line across it has a root at the end, and the root lies inside the segment. Every segment is
+  read once for both squares that share it, so the squares agree on the crossing. No new constant, no new refusal.
+- **Results** (sweep of 5 maps x 14 cases x 3 ops, main -> branch; every volume built is exact). Hang -> built:
+  diag and mirror `y = +-1e-7` (planes 37, 38), checking `TrimShape` `Sharp`; diag and mirror 49 (normal tilted
+  -1e-7 about the poles), clean. Refused -> clean: tack+ and tack- 43 and 49, tack- 45, shear 45 and 49. Refused ->
+  built with `Sharp`: the seam-parallel planes at 1e-9 and 1e-7 (35-38) on tack+, tack- and shear, and 43 on diag,
+  mirror and shear; diag and mirror 35 check `CurveShape` `InnerPoles` instead. What is left is not this cause: those
+  sections pass within 1e-7 of the ball's poles, and the pcurve turns half a period in `u` beside the pole (PF3940
+  slice 2). Plane 45 on tack+, diag and mirror refuses "the pcurve writer refused a traced loop" (refused or hung on
+  main). Planes 32 (PF3943) and the cylinders (PF3942) are unchanged. Two shear cases took over 200 s under load:
+  the boolean takes 0.37 s, the Full check of the `Sharp` result 105 s.
+- **Cost.** diag `y = 2 + 2e-7` union: main > 120 s (no answer), branch boolean 0.45 s, pin 0.38 s for the whole
+  run (boolean, volume, check). tack+ plane 37 union: main refuses in 2.2 s, branch builds in 0.8 s, pin 0.27 s.
+  The new test (four ops of two planes and the PF3450 pair) runs in 5.7 s.
+
+- retries: none. slow-downs: none (fewer assemblies; the added test is one comparison per window root). sampled: none.
+  pin-shape: none. solidcore bugs: none.
+- Other checks: scx-ssi tests pass; scx-boolean tests pass; clippy `--all-targets -D warnings`; `cargo fmt --check`;
+  `cargo xtask lint`.
+
+
+## PF3940 / PF3944 as built (12-15, dome-seam-1, slice 2): a section passing a net's pole a hair off
+
+- **Case.** The same sweep after PF3941: planes parallel to the seam's plane, or tilted about the poles, that pass
+  the NURBS ball's two poles 2e-9 to 2e-7 off (planes 35-38, 43). Each built with an exact volume, but Full read a
+  `TrimShape` `Sharp` at a section's end beside a pole. The pin builds them all valid.
+- **Cause.** Beside a pole the section's feet on the net swing half a turn in `u` within the hair it passes the pole
+  by (from the meridian it arrives on to the one square to its offset, at the nearest point). The traced pcurve
+  follows that hairpin, and so did a fit: the inverse walk held the pole's `u` only where the iso line between two
+  feet is one point within the tolerance, which ends a few microns from the pole, and the fit bent through the rest.
+  Refitting also showed a bug in `seam_nearest`: a foot on a pole's line is a point of every meridian, so it read as
+  on the seam and was moved to the seam's copy (`u` 0.5 -> 0), and the walk then refused the jump.
+- **Port.** The pin straightens the whole Hermite span ending on a pole: the pole end and its
+  inner control take the other end's coordinate along the pole (`near_pole_polygon` / `straighten_pole`). scx
+  already held a pole end's limit over the walk's step at that end (PF2312), but only where the iso line between
+  the two feet is one point within the tolerance. Now, as the pin does, an end whose pole limit is read holds that
+  coordinate over the whole end step (`Held::firm`); the fit is certified against the curve in 3-D as before. A
+  traced pcurve whose end lies beside a net's collapsed side, but off the side's line, is dropped in stage 4
+  (`ends_beside_net_pole`), so stage 5 fits it. `seam_nearest` no longer moves a coordinate along which the foot's
+  iso line is one point. NURBS poles were not added to `faceface::poles` (the coordinator's first guess): the
+  sections were already cut at the pole points, and the check's `PoleNotVertex` reads no NURBS poles either. An own
+  design (holding the limit over the whole stretch whose held feet stay within an eighth of the tolerance) gave the
+  same results and is kept on a side branch, not merged. The pin's check of the straightened image against the
+  curve is ported too (`InverseSource::straightens`): without it a plane through a net's pole (PF3192) refused the fit.
+- **Results** (5 maps x 18 cases x 3 ops, slice 1 -> slice 2; no case got worse, every built volume is exact).
+  `Sharp` -> clean: 57 (planes 35-38 on tack+ and tack-, 36-38 on diag and mirror, 37 and 38 on shear, 43 on diag,
+  mirror and shear). Refused ("the pcurve writer refused a traced loop") -> built: plane 45 on tack+, diag and
+  mirror (9), which now check `CurveShape` `InnerPoles`. New rows: planes 39, 40 and 46 clean on every map; 47
+  clean on tack- and shear (I, S), `InnerPoles` on tack+, diag and mirror, and shear union refuses "a non-manifold
+  result is not built yet". Left: `InnerPoles` on the edge's 3-D curve (diag and mirror 35, and 45 and 47), which is
+  the pin's `collapse_pole_spans` (#30534), a separate cause: the edge (diag 35) has 16548 spans, about 4e-10
+  long at the pole, from the trace along the seam's knot line, not from `field::prepared`; shear 35 and 36 `Sharp`; planes 32 (PF3943) and the
+  cylinders (PF3942) unchanged. The pin also fails plane 40 on tack+ and tack- and planes 39, 40 and 47 on shear
+  (invalid), which scx builds clean.
+- **Cost.** Boolean (debug test build, one run each; slice 1 -> slice 2): diag plane 37 union 0.26 -> 0.46 s,
+  tack+ plane 37 union 0.67 -> 0.48 s, diag plane 43 common 2.2 -> 1.3 s, shear plane 37 cut 0.49 -> 0.27 s (noisy
+  under load; the own-design version measured the same). Pin: 0.3-0.4 s per whole run (boolean, volume, check).
+  The Full check of some clean results is slow: tack+ plane 36 union 186 s (3.9 s with the own design's longer
+  hold), mirror plane 43 union 157 s; check-side.
+
+- retries: none. slow-downs: none measured beyond noise (one fit per section ending beside a net's pole, one point test per
+  pole end). sampled: none. pin-shape: none. solidcore bugs: none.
+- Other checks: scx-boolean dome_seam, nurbs, pole and fitted_pcurves tests (71) pass; clippy `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
 
 ## PF4403 slice 1 as built (12-15, area-sc-defects-1): SolidCraft's defects, the small causes
 
