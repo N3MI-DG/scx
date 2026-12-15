@@ -2078,6 +2078,34 @@ struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
+    /// The base's patches where the base is a net read as it is (no pole, flip or placing),
+    /// as the pin's sampled fit reads it (`fast`), made on the first call.
+    fn patches(&self) -> Option<&fast::Patches> {
+        self.patches
+            .get_or_init(|| {
+                let d = &self.def;
+                let plain =
+                    d.poles.is_empty() && d.flip == [false, false] && *d.place == Affine::IDENTITY;
+                match d.base {
+                    Surface::Nurbs(n) if plain => fast::Patches::of(n),
+                    _ => None,
+                }
+            })
+            .as_ref()
+    }
+
+    /// The base's point moved by the distance along its unit normal, from the point and the
+    /// unnormalised normal; `None` where the normal vanishes.
+    fn moved(&self, ([x, y, z], [a, b, c]): ([f64; 3], [f64; 3])) -> Option<[f64; 3]> {
+        let len = (a * a + b * b + c * c).sqrt();
+        if !(len > 0.0 && len.is_finite()) {
+            return None;
+        }
+        let d = self.def.distance;
+        let n = |m: f64| (m / len).clamp(-1.0, 1.0);
+        Some([x + d * n(a), y + d * n(b), z + d * n(c)])
+    }
+
     /// The definition over `over`, a box of the surface's uv: the base's breaks, joints and
     /// kinks inside it, read through the flips.
     fn new(def: Def<'a>, over: Extent2d) -> Self {
@@ -2197,24 +2225,31 @@ impl SurfaceFn<3> for Source<'_> {
     /// On the base's Bézier patches where the base is a net read as it is (no pole, flip or
     /// placing), as the pin's sampled fit reads it (`fast`); else [`Self::eval`].
     fn eval_f64(&self, u: f64, v: f64) -> [f64; 3] {
-        let patches = self.patches.get_or_init(|| {
-            let d = &self.def;
-            let plain =
-                d.poles.is_empty() && d.flip == [false, false] && *d.place == Affine::IDENTITY;
-            match d.base {
-                Surface::Nurbs(n) if plain => fast::Patches::of(n),
-                _ => None,
-            }
-        });
-        if let Some(([x, y, z], [a, b, c])) = patches.as_ref().and_then(|f| f.point_normal(u, v)) {
-            let len = (a * a + b * b + c * c).sqrt();
-            if len > 0.0 && len.is_finite() {
-                let d = self.def.distance;
-                let n = |m: f64| (m / len).clamp(-1.0, 1.0);
-                return [x + d * n(a), y + d * n(b), z + d * n(c)];
-            }
+        self.patches()
+            .and_then(|f| f.point_normal(u, v))
+            .and_then(|pn| self.moved(pn))
+            .unwrap_or_else(|| self.eval(u, v))
+    }
+
+    /// [`Self::eval_f64`] over the grid, each direction's Bernstein values once a parameter
+    /// (row PF4513): the same values.
+    fn eval_grid_f64(&self, us: &[f64], vs: &[f64], out: &mut Vec<[f64; 3]>) {
+        out.clear();
+        let Some(f) = self.patches() else {
+            out.extend(
+                us.iter()
+                    .flat_map(|&u| vs.iter().map(move |&v| (u, v)))
+                    .map(|(u, v)| self.eval(u, v)),
+            );
+            return;
+        };
+        let at = us.iter().flat_map(|&u| vs.iter().map(move |&v| (u, v)));
+        for ((u, v), pn) in at.zip(f.grid_point_normals(us, vs)) {
+            out.push(
+                pn.and_then(|pn| self.moved(pn))
+                    .unwrap_or_else(|| self.eval(u, v)),
+            );
         }
-        self.eval(u, v)
     }
 
     fn partials_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; 3], 3> {

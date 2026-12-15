@@ -267,6 +267,16 @@ pub trait SurfaceFn<const D: usize> {
         self.eval(u, v)
     }
 
+    /// [`Self::eval_f64`] at each point of the grid `us x vs`, into `out` row by row
+    /// (`out[i * vs.len() + j]` at `(us[i], vs[j])`): a source may share work along each
+    /// line (row PF4513). Point by point by default.
+    fn eval_grid_f64(&self, us: &[f64], vs: &[f64], out: &mut Vec<[f64; D]>) {
+        out.clear();
+        for &u in us {
+            out.extend(vs.iter().map(|&v| self.eval_f64(u, v)));
+        }
+    }
+
     /// `F(u, v)`; over intervals (or jets), an enclosure over them.
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; D];
 
@@ -2302,16 +2312,21 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Stated<'_, S> {
         let at = |(lo, hi): (f64, f64), k: usize| lo + (hi - lo) * ((k as f64 + 0.5) / n as f64);
         let mut f = Vec::with_capacity(n * n);
         let mut worst = 0.0_f64;
-        // The fit's points at the middles on one grid, each basis once (row PF4513): the
-        // pin reads them on the fit's Bezier patch of the cell (`sampled_patch_bound`,
-        // `eval3`); `eval_grid` is `point` bit for bit.
-        let (us, vs): (Vec<f64>, Vec<f64>) =
-            (0..n).map(|k| (at(cell.u, k), at(cell.v, k))).unzip();
+        // The fit's and the source's points at the middles on one grid, each basis once
+        // (row PF4513): the pin reads them on the fit's Bezier patch of the cell and on the
+        // base's patches (`sampled_patch_bound`); `eval_grid` is `point` bit for bit, and
+        // `eval_grid_f64` is `eval_f64` point for point.
+        let (us, vs): (Vec<f64>, Vec<f64>) = (0..n).map(|k| (at(cell.u, k), at(cell.v, k))).unzip();
         let mut on_fit = vec![[0.0; D]; n * n];
         fit.eval_grid(&us, &vs, [Approach::Above; 2], &mut on_fit)?;
-        for (&u, row) in us.iter().zip(on_fit.chunks_exact(n)) {
-            for (&v, &s) in vs.iter().zip(row) {
-                let x = self.0.eval_f64(u, v);
+        let mut source = Vec::with_capacity(n * n);
+        self.0.eval_grid_f64(&us, &vs, &mut source);
+        for ((&u, row), xs) in us
+            .iter()
+            .zip(on_fit.chunks_exact(n))
+            .zip(source.chunks_exact(n))
+        {
+            for ((&v, &s), &x) in vs.iter().zip(row).zip(xs) {
                 if !x.iter().all(|c| c.is_finite()) {
                     return Err(ApproximateError::SourceNotFinite { u, v });
                 }
