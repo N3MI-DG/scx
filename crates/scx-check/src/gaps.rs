@@ -122,7 +122,7 @@ pub(crate) enum OpenGaps {
     /// Left undecided ([`Undecided::PcurveOffEdge`], [`Undecided::EdgeOffFace`]): the Prove arm,
     /// under [`Proofs::Prove`](scx_num::cert::Proofs) and [`Proofs::Defer`](scx_num::cert::Proofs::Defer).
     Undecided,
-    /// Decided by the pin's sampled edge/face gap ([`pin_sampled`]), the Sample arm, under
+    /// Decided by the pin's samples ([`sampled_within`], [`sampled_use`]), the Sample arm, under
     /// [`Proofs::Sample`](scx_num::cert::Proofs::Sample): the edge is listed in
     /// [`Found::unchecked`] owing [`Owed::EdgeFaceGap`].
     PinSample,
@@ -654,6 +654,9 @@ fn edge_gaps(
     }
     // The uses, and through them the faces; a seam's two uses share their face's answer.
     let mut faces: Vec<(FaceId, Option<f64>)> = Vec::new();
+    // The pin's sampled gap of the curve from each face's surface, once a face (a seam's two
+    // uses and the face's own question read the same sample), under `OpenGaps::PinSample`.
+    let mut seen: Vec<(FaceId, Option<f64>)> = Vec::new();
     for u in edge.uses() {
         let surface = u.face().surface();
         let rb = reach(u.bound(), res);
@@ -664,23 +667,40 @@ fn edge_gaps(
         let p = if let Some((b, owed)) = stated {
             out.unchecked.push((id, owed));
             Verdict::Clean(b)
+        } else if let Some(b) = certified(u.bound(), on_edge, rb, scope)
+            .or_else(|| builder_proved(proofs, u, surface, curve, interval, res))
+        {
+            Verdict::Clean(b)
         } else {
-            match certified(u.bound(), on_edge, rb, scope)
-                .or_else(|| builder_proved(proofs, u, surface, curve, interval, res))
-            {
-                Some(b) => Verdict::Clean(b),
-                None => at_own_record(
+            let screen = open == OpenGaps::PinSample && costly(curve, surface);
+            let sampled = screen
+                .then(|| sampled_use(id, u, surface, curve, interval, rb, out))
+                .flatten();
+            if let Some(v) = sampled {
+                v
+            } else {
+                at_own_record(
                     use_gap(surface, u, curve, interval, rb, re, budget, stop)?,
                     u.bound(),
                     rb,
                     on_edge,
-                ),
+                )
             }
         };
         let p = match (p, open) {
-            (Verdict::Open(..), OpenGaps::PinSample) => {
-                pin_sampled(id, curve, interval, surface, rb, budget, stop, out)?.unwrap_or(p)
-            }
+            (Verdict::Open(..), OpenGaps::PinSample) => sampled_within(
+                id,
+                u.face().id(),
+                curve,
+                interval,
+                surface,
+                rb,
+                &mut seen,
+                budget,
+                stop,
+                out,
+            )?
+            .unwrap_or(p),
             _ => p,
         };
         use_verdict(id, u.fin(), rb, p, out);
@@ -703,14 +723,33 @@ fn edge_gaps(
         else {
             continue;
         };
-        let r = scx_surface::curve_surface_gap(curve, interval, surface, decide(re), budget, stop);
         let allowed = Length::from_mm(re);
-        let v = at_own_record(verdict(r, re)?, edge.accuracy(), re, on_faces);
-        let v = match (v, open) {
-            (v @ Verdict::Open(..), OpenGaps::PinSample) => {
-                pin_sampled(id, curve, interval, surface, re, budget, stop, out)?.unwrap_or(v)
-            }
-            (v, _) => v,
+        // The pin samples first; on a procedural face its route is the net's certified bound
+        // (its `blend_rail_gap`), which the certified search below reads, so the sample there
+        // (a station solve a foot) stays last.
+        let first = open == OpenGaps::PinSample
+            && costly(curve, surface)
+            && !matches!(surface, Surface::Procedural(_));
+        let sampled = if first {
+            sampled_within(
+                id, face, curve, interval, surface, re, &mut seen, budget, stop, out,
+            )?
+        } else {
+            None
+        };
+        let v = if let Some(v) = sampled {
+            v
+        } else {
+            let r =
+                scx_surface::curve_surface_gap(curve, interval, surface, decide(re), budget, stop);
+            at_own_record(verdict(r, re)?, edge.accuracy(), re, on_faces)
+        };
+        let v = match (v, open, first) {
+            (v @ Verdict::Open(..), OpenGaps::PinSample, false) => sampled_within(
+                id, face, curve, interval, surface, re, &mut seen, budget, stop, out,
+            )?
+            .unwrap_or(v),
+            (v, ..) => v,
         };
         match v {
             Verdict::Clean(_) => {}
@@ -738,38 +777,105 @@ fn edge_gaps(
     Ok(())
 }
 
-/// The Sample arm of the edge/face gap site (row `PF3509`, [`OpenGaps::PinSample`]): a
-/// question its certified search left open, decided by the pin's sampled edge/face gap
-/// ([`scx_surface::sampled_curve_surface_gap`], the pin's `calc_max_edge_face_gap`, which its
-/// model check holds to the edge's tolerance, test 4). The edge is listed in [`Found::unchecked`]
-/// owing [`Owed::EdgeFaceGap`] as the arm starts (sites-review-1 R1), whatever it decides. Clean,
-/// `[0, sample]`, where the sample is within `allowed`; `None` (the question stays open) where
-/// it is past it, not finite, or its foot search fails: a sample past the allowance is not a
-/// proved finding.
-// perf: one sample of 20 feet (more on a NURBS curve with many spans) per open question under
-// Proofs::Sample only; Prove and Defer never run it.
+/// The Sample arm of the edge/face gap site (row `PF3509`, [`OpenGaps::PinSample`]): the pin's
+/// sampled edge/face gap of `face` ([`scx_surface::sampled_curve_surface_gap`], the pin's
+/// `calc_max_edge_face_gap`, which its model check holds to the edge's tolerance, test 13).
+/// Clean, `[0, sample]`, where the sample is within `allowed`; `None` where it is past it, not
+/// finite, or its foot search fails: a sample past the allowance is not a proved finding.
+/// Read where the pin reads it (row `PF4440`): a face's question on a [`costly`] pair and not
+/// a procedural face takes it before any certified search (the pin runs none there), and the
+/// search decides only what the sample leaves past the allowance; any other question, use or
+/// face, takes it only once its certified search left the question open (a procedural face's
+/// pin route is the net's certified bound, its `blend_rail_gap`, which the search reads, where
+/// a sample costs a station solve a foot). Either way one method follows the other only where
+/// the first decided nothing, so nothing runs twice. The edge is listed in [`Found::unchecked`]
+/// owing [`Owed::EdgeFaceGap`] as the arm starts (sites-review-1 R1), whatever it decides. One
+/// sample a face an edge (`seen`): a seam's two uses and the face's own question read the same
+/// curve against the same surface.
+// perf: one sample of 20 feet (more on a NURBS curve with many spans) per face an edge under
+// Proofs::Sample only, in place of the certified searches it settles on a costly pair; Prove
+// and Defer never run it.
 #[allow(clippy::too_many_arguments)]
-fn pin_sampled(
+fn sampled_within(
     id: EdgeId,
+    face: FaceId,
     curve: &Curve,
     interval: &Extent1d,
     surface: &Surface,
     allowed: f64,
+    seen: &mut Vec<(FaceId, Option<f64>)>,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
 ) -> Result<Option<Verdict>, CheckError> {
-    out.unchecked.push((id, Owed::EdgeFaceGap));
-    let gap = match scx_surface::sampled_curve_surface_gap(curve, interval, surface, budget, stop) {
-        Ok(gap) => gap,
-        Err(scx_surface::SurfaceError::Stopped) => return Err(CheckError::Cancelled),
-        Err(_) => return Ok(None),
+    let gap = if let Some(&(_, g)) = seen.iter().find(|(f, _)| *f == face) {
+        g
+    } else {
+        let g = pin_sample(id, curve, interval, surface, budget, stop, out)?;
+        seen.push((face, g));
+        g
     };
     Ok(gap
-        .map(Length::mm)
         .filter(|&g| g <= allowed)
         .and_then(|g| Bracket::new(0.0, g))
         .map(Verdict::Clean))
+}
+
+/// Whether an edge's certified gap searches against `surface` cost more than the pin's samples
+/// (row `PF4440`): a NURBS curve, or a NURBS or procedural surface. An analytic curve on an
+/// analytic surface is settled in closed form or a few pieces, so it stays proved, and owes
+/// nothing, in every mode.
+const fn costly(curve: &Curve, surface: &Surface) -> bool {
+    matches!(curve, Curve::Nurbs(_))
+        || matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_))
+}
+
+/// A use's lift read at the pin's trim samples first, under [`OpenGaps::PinSample`]
+/// ([`scx_surface::pcurve_trim_seen_gap`], the pin's `sampled_trim_gap`, the gate of the
+/// sampled arm of `BoundSite::PcurveEdgeGap`, row `PF3744`): Clean `[0, 2 s]` where twice the
+/// largest distance seen is within `allowed`, and the edge is listed owing
+/// [`Owed::PcurveTrimSampled`]; `None` (not seen, or past it), and the certified search decides.
+/// The samples pick the route before any search runs; nothing runs twice.
+// perf: the pin's trim samples (point evaluations, no foot search) per use under
+// Proofs::Sample only, in place of the certified search they settle (row PF4440).
+fn sampled_use(
+    id: EdgeId,
+    u: Use<'_>,
+    surface: &Surface,
+    curve: &Curve,
+    interval: &Extent1d,
+    allowed: f64,
+    out: &mut Found,
+) -> Option<Verdict> {
+    let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+        return None;
+    };
+    let seen = scx_surface::pcurve_trim_seen_gap(surface, pc, curve, interval)?.mm() * 2.0;
+    if seen.is_nan() || seen > allowed {
+        return None;
+    }
+    out.unchecked.push((id, Owed::PcurveTrimSampled));
+    Bracket::new(0.0, seen).map(Verdict::Clean)
+}
+
+/// The pin's sampled edge/face gap in mm ([`scx_surface::sampled_curve_surface_gap`]); the
+/// edge is listed owing [`Owed::EdgeFaceGap`] as the arm starts. `None` where a distance is
+/// not finite or a foot search fails.
+fn pin_sample(
+    id: EdgeId,
+    curve: &Curve,
+    interval: &Extent1d,
+    surface: &Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+    out: &mut Found,
+) -> Result<Option<f64>, CheckError> {
+    out.unchecked.push((id, Owed::EdgeFaceGap));
+    match scx_surface::sampled_curve_surface_gap(curve, interval, surface, budget, stop) {
+        Ok(gap) => Ok(gap.map(Length::mm)),
+        Err(scx_surface::SurfaceError::Stopped) => Err(CheckError::Cancelled),
+        Err(_) => Ok(None),
+    }
 }
 
 /// The bracket `[0, acc]` of use `u`'s record where it is [`Basis::Deferred`] with its accuracy

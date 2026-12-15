@@ -77,6 +77,7 @@ use scx_surface::{
 
 use crate::boolean::Interference;
 use crate::contact::{ByPlace, On, Span, Touched, near_face};
+use crate::coplanar_circles;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{
     EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
@@ -2000,6 +2001,23 @@ pub(crate) fn runs_along(
     let reach = ops.coincidence(recorded(ed.accuracy()), acc).max(held);
     if let Some(gap) = from.and_then(|f| phased_rows(ops, ed, curve, f, t, reach)) {
         return Ok(along(gap <= reach));
+    }
+    // Two circles in one plane: the pin's closed form first (`CoplanarCircles::arcs_within`
+    // in its `curve_runs_along`, [`coplanar_circles`]), the arc halved until each piece is
+    // decided; where it proves nothing, the kinds' proofs below as before.
+    if let (Curve::Circle(a), Curve::Circle(b)) = (curve, edge)
+        && p.distance(q) > reach
+    {
+        let mut feet = [0.0; 2];
+        for (x, s) in [p, q].into_iter().zip(&mut feet) {
+            *s = foot_within(edge, interval, x, budget, stop)
+                .map_err(|err| curve_failed(err, e, side))?;
+        }
+        if coplanar_circles::arcs_run_along(a, [t0, t1], b, edge, feet, reach, budget, stop)
+            .map_err(|err| curve_failed(err, e, side))?
+        {
+            return Ok(RunProof::Proved);
+        }
     }
     let (e0, e1) = (interval.min(), interval.max());
     let [v, w] = ed.ends();
@@ -4548,12 +4566,13 @@ fn stage(
     // answer does not hang on the pairs' order. Only such welds pay the second pass.
     let mut besides: Vec<crate::weld::Beside> = Vec::new();
     let mut besided = false;
-    let (mut out, added, spreads) = loop {
+    let (mut out, added, spreads, moved) = loop {
         let (mut added, mut spreads, mut joins) = (Vec::new(), Vec::new(), Vec::new());
+        let mut moved = Vec::new();
         let (out, made) = pairs(
             ops,
             found,
-            (&mut added, &mut spreads, &mut joins),
+            (&mut added, &mut spreads, &mut joins, &mut moved),
             (&seeds, &besides),
             (sampled, proofs),
             &mut asked,
@@ -4589,7 +4608,7 @@ fn stage(
             continue;
         }
         let Some(first) = made.first() else {
-            break (out, added, spreads);
+            break (out, added, spreads, moved);
         };
         // A seeded pass cuts every open end the first pass saw at its seed: one that makes
         // another point found an end the first did not, which no order explains.
@@ -4602,6 +4621,7 @@ fn stage(
     };
     crate::weld::apart(&out.welds, ops.a.resolution().zone().mm())?;
     found.points.extend(added);
+    move_to_ends(&mut found.points, &moved)?;
     // A tangent point a proved dip ends a piece at records the spread to the piece's end
     // (`spread_end`), as the vertex made there records its gap.
     for &(i, by, _) in &spreads {
@@ -5772,10 +5792,11 @@ pub(crate) fn widened(acc: Option<Accuracy>, bound: f64) -> Result<Option<Accura
 fn pairs(
     ops: Operands<'_>,
     found: &Interference,
-    (added, spreads, joins): (
+    (added, spreads, joins, moved): (
         &mut Vec<Point>,
         &mut Vec<Spreading>,
         &mut Vec<pole_join::Join>,
+        &mut Vec<Moved>,
     ),
     (seeds, besides): (&[EdgeEnd], &[crate::weld::Beside]),
     (sampled, proofs): (bool, Proofs),
@@ -6343,7 +6364,7 @@ fn pairs(
                 budget,
                 stop,
                 (&mut out.sections, &mut off),
-                (&found.spans, &mut beside, spreads),
+                (&found.spans, &mut beside, spreads, moved),
                 joins,
                 (&mut fresh, &rulings, out.opened.contains(&[fa, fb]), welded),
                 &found.touches,
@@ -7136,7 +7157,12 @@ fn sections(
     budget: &mut Budget,
     stop: &Stop,
     (out, off): (&mut Vec<Section>, &mut Vec<OffEdge>),
-    (spans, beside, spreads): (&[Span], &mut Vec<Span>, &mut Vec<Spreading>),
+    (spans, beside, spreads, moved): (
+        &[Span],
+        &mut Vec<Span>,
+        &mut Vec<Spreading>,
+        &mut Vec<Moved>,
+    ),
     joins: &mut Vec<pole_join::Join>,
     (fresh, rulings, opened, welded): (&mut Vec<EdgeEnd>, &[Point3], bool, bool),
     read_touches: &[VertexTouch],
@@ -7908,6 +7934,17 @@ fn sections(
                                     stop,
                                 )?
                                 else {
+                                    if let Some(j) =
+                                        missed_end(ops, ix, points, of, p, acc, budget, stop)?
+                                    {
+                                        moved.push(Moved {
+                                            point: j,
+                                            to: p,
+                                            faces,
+                                        });
+                                        *slot = Some(j);
+                                        continue;
+                                    }
                                     return Err(BooleanError::Defect(
                                         BooleanDefect::LooseSection { faces },
                                     ));
@@ -8563,6 +8600,34 @@ pub(crate) struct DipLens {
 /// A tangent merged point that records a spread to a piece's end it stands for, by how far,
 /// and the pair's faces where that collapses a lens under the resolution ([`Dip::Under`]).
 type Spreading = (usize, f64, Option<[FaceId; 2]>);
+
+/// A merged point a section's open end stands for ([`missed_end`]): the point moves to the
+/// end, `to`, as the pin's vertex is the section's end there (PF3942).
+#[derive(Debug, Clone, Copy)]
+struct Moved {
+    /// The merged point.
+    point: usize,
+    /// The section's end.
+    to: Point3,
+    /// The section's faces.
+    faces: [FaceId; 2],
+}
+
+/// Each [`Moved`] point at its section's end, its gap grown by the move: every member
+/// stood within the gap of the old place, so within that and the move of the new. A point
+/// two ends would move is no such point (a loose section).
+fn move_to_ends(points: &mut [Point], moved: &[Moved]) -> Result<(), BooleanError> {
+    for (k, m) in moved.iter().enumerate() {
+        let loose = || BooleanError::Defect(BooleanDefect::LooseSection { faces: m.faces });
+        if moved.iter().skip(k + 1).any(|o| o.point == m.point) {
+            return Err(loose());
+        }
+        let q = points.get_mut(m.point).ok_or_else(loose)?;
+        q.gap += q.at.distance(m.to);
+        q.at = m.to;
+    }
+    Ok(())
+}
 
 /// A kept piece's open end in the dip beside a tangent merged point ([`spread_end`]).
 struct Spread {
@@ -10430,6 +10495,96 @@ fn rim_edges(
         on.push(On::Edge { edge: e, t: f.t });
     }
     Ok((on, gap, owed))
+}
+
+/// A kept piece's open end `p` on a boundary edge `E` of one face, beside the merged point
+/// `q` next to its foot on `E` (PF3942): `E` crosses the other face's surface at a small
+/// angle, dipping under it by a hair, and stage 2 read its two crossings as one point `q`. The
+/// section ends at a true crossing within `q`'s reach, which [`edge_end`] leaves (a point made
+/// there would stand within the coincidence of `q`). The pin combines the two into one vertex
+/// definition, placed by the steeper crossing, the section's end, its tolerance holding the
+/// edge's grazing crossing (`VertexDefinition::place_by_crossing`, WR-410, #1059): here `q`
+/// stands for the end and moves to `p` ([`Moved`]), when `p` is within the reach and `q`'s gap of `q`, `q` is a
+/// contact of the other face, and `E`'s stretch from `q` to `p` is proved within that of the
+/// other face's surface ([`curve_surface_gap`]). `None` where there is no such point.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn missed_end(
+    ops: Operands<'_>,
+    ix: &Index,
+    points: [&[Point]; 2],
+    of: &[Of<'_>; 2],
+    p: Point3,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<usize>, BooleanError> {
+    let [oa, ob] = *of;
+    for (mine, other) in [(oa, ob), (ob, oa)] {
+        let side = mine.side;
+        let k = usize::from(side == Side::B);
+        let Some(rim) = ix.rims.get(k).and_then(|r| r.get(&mine.face.id())) else {
+            continue;
+        };
+        for (e, reach) in rim.near(ops, p, acc) {
+            let Some(ed) = ops.of(side).edge(e) else {
+                continue;
+            };
+            let EdgeShape::Curve { curve, interval } = ed.shape() else {
+                continue;
+            };
+            let Some(foot) =
+                edge_foot(ed, side, p, reach, budget, stop)?.filter(|f| f.distance <= reach)
+            else {
+                continue;
+            };
+            let mut cuts = ix.along(side, ed, interval);
+            cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+            let after = cuts.partition_point(|&(t, _)| t < foot.t);
+            let next = after
+                .checked_sub(1)
+                .and_then(|b| cuts.get(b))
+                .into_iter()
+                .chain(cuts.get(after));
+            for &(tn, j) in next {
+                let Some(n) = merged(points, j) else {
+                    continue;
+                };
+                let within = reach + n.gap;
+                let by = n.at.distance(p);
+                if by > within || !touches(other, &n.on) {
+                    continue;
+                }
+                let Some(over) = Extent1d::new(tn.min(foot.t), tn.max(foot.t)) else {
+                    continue;
+                };
+                let proved = match curve_surface_gap(
+                    curve,
+                    &over,
+                    other.face.surface(),
+                    Aim::Against(within),
+                    budget,
+                    stop,
+                ) {
+                    Ok(gap) => gap.exceeds(within) == Some(false),
+                    Err(GapError::Undecided {
+                        why: Short::Stopped,
+                        ..
+                    }) => return Err(BooleanError::Cancelled),
+                    Err(_) => false,
+                };
+                if proved {
+                    if foot.owed.is_some() {
+                        ix.feet
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert((side, e));
+                    }
+                    return Ok(Some(j));
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Whether a kept piece of a section ends open on a boundary edge `E` of one face, where `E`

@@ -635,8 +635,12 @@ fn group(
         let Some(r) = mapped(&it.ready, flip, |u| jr.t(i, u)) else {
             return Ok(None);
         };
-        // a run on past its end before the net (row PF1008) only at the group's own ends
-        let inner = [m.from, m.to].map(|e| e.is_some());
+        // a run on past its end before the net (row PF1008) only at the group's own ends: the
+        // member's own ends toward its neighbours in the path (`from` and `to` are its end
+        // indices), turned to the joined spine's order as `ahead` is (row PF4479: a member
+        // joined at its end 0 was read as inner at its end 1, so a piece marched on from its
+        // start kept a face of its own)
+        let inner = [0, 1].map(|e| m.from == Some(e) || m.to == Some(e));
         let inner = if r.1 { [inner[1], inner[0]] } else { inner };
         if r.0.ahead.iter().zip(inner).any(|(a, i)| *a && i) {
             return Ok(None);

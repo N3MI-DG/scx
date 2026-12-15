@@ -294,3 +294,123 @@ fn a_plane_grazing_a_tilted_domes_seam_touches_it() {
     let both = s * s * s + ball;
     assert!((volume(&union) - both).abs() <= 1e-7 * both, "union");
 }
+
+/// The unit ball mapped by the axes `a` (columns) about `c`, as [`dome`] maps it.
+fn mapped(a: [[f64; 3]; 3], c: [f64; 3]) -> Brep {
+    let doc = Document::default();
+    let unit = made::sphere(
+        &Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        Length::from_mm(1.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let [x, y, z] = a.map(|[p, q, r]| Vec3::new(p, q, r));
+    let mut e = unit.edit();
+    e.transform(
+        &Affine::from_axes(x, y, z, Point3::new(c[0], c[1], c[2])),
+        &doc,
+    )
+    .unwrap();
+    e.finish(&doc).unwrap().0
+}
+
+/// A rod along the image of the unit ball's `x` axis whose wall passes `1e-9` inside the
+/// seam's equator point, tangent there to the seam (row `PF3942`): the seam dips under the
+/// wall by that hair for about `5e-5` either way, and stage 2 reads its two crossings as one
+/// point. The section crosses the seam at the true crossings, `4.7e-5` from that point and
+/// within its reach, where no point was made: the union, cut and common were refused (a
+/// section ending at no merged point). The section now ends at the point, which records the
+/// spread to its end, and all three build Full-clean, the pin's volumes (it builds all
+/// three valid): the common the pin's `36.89806370850032` on the tacked dome, the cut and
+/// the common splitting the dome, the union the rod and the cut.
+#[test]
+fn a_rod_grazing_a_domes_seam_cuts_it() {
+    let (l, r) = (10.0, 10.0 / 2.25);
+    let h = 0.5_f64.sqrt();
+    let into = [0.0, -h * r, h * r];
+    let maps = [
+        (
+            "tacked",
+            [[l / 2.0, 0.0, 0.0], into, [0.0, h * r, h * r]],
+            [45.0, -4.0, 0.0],
+        ),
+        (
+            "tacked back",
+            [[-l / 2.0, 0.0, 0.0], into, [0.0, -h * r, -h * r]],
+            [45.0, -4.0, 0.0],
+        ),
+        (
+            "diagonal",
+            [[3.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 1.5]],
+            [1.0, 2.0, 3.0],
+        ),
+        (
+            "mirrored",
+            [[-3.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 1.5]],
+            [1.0, 2.0, 3.0],
+        ),
+    ];
+    for (name, a, c) in maps {
+        let dome = mapped(a, c);
+        let [x, y, z] = a.map(|[p, q, r]| Vec3::new(p, q, r));
+        let axis = x * (1.0 / x.length());
+        let rho = 0.25 * y.length().min(z.length());
+        let y0 = (rho - 1e-9) / y.length();
+        let through = Point3::new(c[0], c[1], c[2]) + y * y0;
+        let side = if axis.y.abs() < 0.9 {
+            Vec3::new(0.0, 1.0, 0.0)
+        } else {
+            Vec3::new(1.0, 0.0, 0.0)
+        };
+        let across = side.cross(axis);
+        let height = 200.0;
+        let doc = Document::default();
+        let rod = made::cylinder(
+            &Frame::new(
+                through - axis * (height / 2.0),
+                axis,
+                across * (1.0 / across.length()),
+            )
+            .unwrap(),
+            Length::from_mm(rho),
+            Length::from_mm(height),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let st = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &st, &mut scratch, &stop, &NoTrace);
+        let [union, cut, common] = [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect]
+            .map(|op| {
+                let body = boolean(&dome, &rod, op, &mut cx)
+                    .unwrap_or_else(|e| panic!("{name} {op:?}: {e}"))
+                    .body;
+                full(&body, &format!("{name} {op:?}"));
+                volume(&body)
+            });
+        let ball = x.dot(y.cross(z)).abs() * 4.0 * std::f64::consts::PI / 3.0;
+        let bar = std::f64::consts::PI * rho * rho * height;
+        assert!(
+            (cut + common - ball).abs() <= 1e-7 * ball,
+            "{name}: cut {cut} and common {common} against {ball}"
+        );
+        assert!(
+            (union - cut - bar).abs() <= 1e-7 * (bar + ball),
+            "{name}: union {union}, cut {cut}, rod {bar}"
+        );
+        if name == "tacked" {
+            let pin = 36.898_063_708_500_32;
+            assert!(
+                (common - pin).abs() <= 1e-7 * pin,
+                "{name}: common {common}"
+            );
+        }
+    }
+}
