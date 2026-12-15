@@ -413,6 +413,44 @@ pub(crate) struct EndWall {
     /// For a turned round's end on a wall ([`EndWall::turned`]), the angles the wall's face
     /// covers about its axis: the solid stands for the wall only there.
     cover: Option<WallCover>,
+    /// For a turned round's end on a wall whose face does not cover the band
+    /// ([`EndWall::on_foot`], row PF4003): the wall's real foot is carried down instead of the
+    /// cylinder's solid.
+    foot: Option<Foot>,
+}
+
+/// The foot of what stands on a flat face, carried down through a round's band (row PF4003,
+/// the pin's `wall_carried_down` `P`: the body's section just above the face, `foot`, moved
+/// down by `down`): the slab of the body from the face's plane (through `level`, `up` its
+/// unit outward normal) up by `height`, moved by `depth` against `up`. The pin's constants:
+/// `height` 1.5 and `depth` 1.25 times the radius (`DEPTH` + `MARGIN`, `DEPTH`), so the foot
+/// runs from a quarter radius above the face to 1.25 below it, past the round's band.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Foot {
+    pub(crate) level: Point3,
+    pub(crate) up: Vec3,
+    pub(crate) height: f64,
+    pub(crate) depth: f64,
+    /// The end face the round ends on (named where the foot is not upright).
+    pub(crate) face: scx_brep::FaceId,
+}
+
+impl Foot {
+    /// The pin's `DEPTH`: how far below the face the walls are carried down, per radius.
+    const DEPTH: f64 = 1.25;
+    /// The pin's `MARGIN`: how far past that the slab reaches, per radius.
+    const MARGIN: f64 = 0.25;
+
+    /// The foot of a round of `radius` on the face through `level` of outward normal `up`.
+    pub(crate) fn of(level: Point3, up: Vec3, radius: f64, face: scx_brep::FaceId) -> Self {
+        Self {
+            level,
+            up,
+            height: (Self::DEPTH + Self::MARGIN) * radius,
+            depth: Self::DEPTH * radius,
+            face,
+        }
+    }
 }
 
 impl EndWall {
@@ -468,6 +506,7 @@ impl EndWall {
                 hull,
                 plane,
                 cover: None,
+                foot: None,
             },
             plane,
         ))
@@ -518,7 +557,23 @@ impl EndWall {
             hull: [Vec3::new(0.0, 0.0, 0.0); 4],
             plane: 0.0,
             cover: Some(WallCover::of(c, uv)),
+            foot: None,
         })
+    }
+
+    /// This end with the wall's real foot `foot` carried down in place of the cylinder's
+    /// solid (row PF4003): where the wall's face does not cover the band
+    /// ([`EndWall::covers_turn`] fails), another face of the wall stands over part of it.
+    pub(crate) fn on_foot(self, foot: Foot) -> Self {
+        Self {
+            foot: Some(foot),
+            ..self
+        }
+    }
+
+    /// The foot carried down, for an end [`EndWall::on_foot`].
+    pub(crate) fn foot(&self) -> Option<Foot> {
+        self.foot
     }
 
     /// Whether the end face of a wall ([`EndWall::turned`]) covers every angle about its axis
@@ -562,6 +617,35 @@ impl EndWall {
         self.solid
             .chord(o, out)
             .is_none_or(|[c0, c1]| c1 < lo - tol || c0 > hi + tol)
+    }
+
+    /// [`EndWall::clear`] for a section given by points `pts` (the edge's point first) lying in
+    /// a plane along the solid's axis (a straight round's section square to its edge, the edge
+    /// square to the axis): read along the line their projections square to the axis lie on.
+    /// Not clear where they project to one point.
+    pub(crate) fn clear_of(&self, pts: &[Point3], tol: f64) -> bool {
+        let EndSolid::Cylinder { axis, .. } = self.solid else {
+            return false;
+        };
+        let Some(&o) = pts.first() else {
+            return false;
+        };
+        let perp = |w: Vec3| w - axis * w.dot(axis);
+        let Some(far) = pts
+            .iter()
+            .map(|p| perp(*p - o))
+            .max_by(|a, b| a.length().total_cmp(&b.length()))
+        else {
+            return false;
+        };
+        let Some(out) = unit(far) else {
+            return false;
+        };
+        let (lo, hi) = pts
+            .iter()
+            .map(|p| perp(*p - o).dot(out))
+            .fold((0.0_f64, 0.0_f64), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        self.clear((o, out, [lo, hi]), tol)
     }
 
     /// Whether every line from the points `pts` along the unit `d` runs on away from the
