@@ -17,7 +17,8 @@ use scx_num::extent2d::Extent2d;
 use scx_num::jet::SurfaceJet;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{
-    Boundary, ExtendCause, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideContinuity,
+    Boundary, EXTEND_REMOVAL, ExtendCause, Net, NurbsSurface, NurbsSurfaceError, ParamAxis,
+    SideContinuity,
 };
 
 type P = [f64; 3];
@@ -315,4 +316,38 @@ fn a_box_past_the_domain_is_covered_in_steps() {
     }
     let inside = Extent2d::from_bounds(0.2, 0.0, 0.9, 1.0).unwrap();
     assert_eq!(s.extended_over(inside, SideContinuity::G1).unwrap(), s);
+}
+
+/// Row PF1955, the pin's `OffsetSurface::select_surface`: the base inside its natural domain,
+/// its ruled (G1R) extension only outside. `ruled_around` keeps the base's net, so inside the
+/// old domain it is the base to rounding, the old sides' knots kept at full multiplicity
+/// (`p`, where `extended_over` removes one); outside it is the ruled extension, within the
+/// removal's tolerance of `extended_over`'s, which differs from it only by that removal.
+#[test]
+fn the_ruled_support_is_the_base_inside_and_ruled_outside() {
+    let w = |i: usize, j: usize| 1.0 + 0.25 * (i * j) as f64;
+    let s = surface(Some(&w));
+    let to = Extent2d::from_bounds(-0.5, 0.0, 1.0, 1.7).unwrap();
+    let kept = s.ruled_around(to).unwrap();
+    let removed = s.extended_over(to, SideContinuity::Ruled).unwrap();
+    let count = |e: &NurbsSurface<3>, axis: ParamAxis, at: f64| {
+        e.knots(axis).iter().filter(|&&k| k == at).count()
+    };
+    assert_eq!(count(&kept, U, 0.0), 2);
+    assert_eq!(count(&kept, V, 1.0), 2);
+    assert_eq!(count(&removed, U, 0.0), 1);
+    for i in 0..=10 {
+        for j in 0..=10 {
+            let uv = [0.1 * f64::from(i), 0.1 * f64::from(j)];
+            let p = s.point(uv, BELOW).unwrap();
+            assert!(dist(p, kept.point(uv, BELOW).unwrap()) <= 1e-13, "{uv:?}");
+        }
+    }
+    for uv in [[-0.4, 0.3], [-0.1, 1.5], [0.5, 1.6], [0.9, 1.2]] {
+        let (a, b) = (
+            kept.point(uv, BELOW).unwrap(),
+            removed.point(uv, BELOW).unwrap(),
+        );
+        assert!(dist(a, b) <= EXTEND_REMOVAL, "{uv:?}");
+    }
 }

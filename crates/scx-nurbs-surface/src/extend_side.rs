@@ -37,6 +37,18 @@ use scx_num::matrix::Matrix;
 
 use crate::{Boundary, ExtendCause, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
+/// What an extension does with its old side's knot, left at full multiplicity by the ruled
+/// span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seam {
+    /// One copy removed where the result stays within [`EXTEND_REMOVAL`] (the pin's
+    /// `extend_by_param_dist`).
+    Removed,
+    /// Kept: the base's control net is unchanged inside its domain (ruled only,
+    /// [`NurbsSurface::ruled_around`]).
+    Kept,
+}
+
 /// The pin's `MODEL_TOL`: the tolerance of the knot removals after an extension.
 pub const EXTEND_REMOVAL: f64 = 1.0e-7;
 
@@ -203,6 +215,17 @@ impl<const D: usize> NurbsSurface<D> {
         to: f64,
         continuity: SideContinuity,
     ) -> Result<Self> {
+        self.extend_side(side, to, continuity, Seam::Removed)
+    }
+
+    /// [`NurbsSurface::extended_side`], the old side's knot kept as `seam` says.
+    fn extend_side(
+        &self,
+        side: Boundary,
+        to: f64,
+        continuity: SideContinuity,
+        seam: Seam,
+    ) -> Result<Self> {
         let fail = |cause| NurbsSurfaceError::Extension { side, cause };
         // turned, `u_max` and `v_max` negate their parameter
         let par = match side {
@@ -214,7 +237,7 @@ impl<const D: usize> NurbsSurface<D> {
         if !par.is_finite() || par >= u0 {
             return Err(fail(ExtendCause::NotPast { to }));
         }
-        let e = extend_start(&a, par, continuity, 0).map_err(|e| match e {
+        let e = extend_start(&a, par, continuity, seam, 0).map_err(|e| match e {
             NurbsSurfaceError::Extension { cause, .. } => fail(cause),
             e => e,
         })?;
@@ -235,6 +258,27 @@ impl<const D: usize> NurbsSurface<D> {
     ///
     /// Those of [`NurbsSurface::extended_side`] for each step.
     pub fn extended_over(&self, to: Extent2d, continuity: SideContinuity) -> Result<Self> {
+        self.extend_over(to, continuity, Seam::Removed)
+    }
+
+    /// The surface itself over its domain and its ruled extension ([`SideContinuity::Ruled`],
+    /// the pin's G1R) outside it, until the domain covers `to`, as the pin's offset surface
+    /// reads its base (`surface::offset_surface::select_surface`: the base inside its natural
+    /// domain, the extension only outside). Built as [`NurbsSurface::extended_over`] builds the
+    /// ruled extension, but each old side's knot is kept at its full multiplicity, so the
+    /// base's control net is unchanged: inside the old domain the result is the base itself
+    /// (to rounding), not the base within [`EXTEND_REMOVAL`]. Across the old side it is `C1`
+    /// (the ruled span's tangent rows), as the pin's two surfaces meet there.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`NurbsSurface::extended_over`].
+    pub fn ruled_around(&self, to: Extent2d) -> Result<Self> {
+        self.extend_over(to, SideContinuity::Ruled, Seam::Kept)
+    }
+
+    /// [`NurbsSurface::extended_over`], each old side's knot kept as `seam` says.
+    fn extend_over(&self, to: Extent2d, continuity: SideContinuity, seam: Seam) -> Result<Self> {
         let mut s = self.clone();
         for (axis, want) in [
             (ParamAxis::U, to.x_interval()),
@@ -255,7 +299,7 @@ impl<const D: usize> NurbsSurface<D> {
                 } else {
                     lo - step
                 };
-                s = s.extended_side(min_side, at, continuity)?;
+                s = s.extend_side(min_side, at, continuity, seam)?;
                 lo = at;
             }
             while want.max() > hi {
@@ -265,7 +309,7 @@ impl<const D: usize> NurbsSurface<D> {
                 } else {
                     hi + step
                 };
-                s = s.extended_side(max_side, at, continuity)?;
+                s = s.extend_side(max_side, at, continuity, seam)?;
                 hi = at;
             }
         }
@@ -280,6 +324,7 @@ fn extend_start<const D: usize>(
     a: &NurbsSurface<D>,
     par: f64,
     cont: SideContinuity,
+    seam: Seam,
     depth: usize,
 ) -> Result<NurbsSurface<D>> {
     let fail = |cause| NurbsSurfaceError::Extension {
@@ -298,8 +343,8 @@ fn extend_start<const D: usize>(
     let knot = |k: &[f64], i: usize| k.get(i).copied().ok_or(MISSING);
 
     if cont != SideContinuity::Ruled && u0 - par > 0.9313 * len {
-        let first = extend_start(a, par + 0.4671 * len, cont, depth + 1)?;
-        return extend_start(&first, par, cont, depth + 1);
+        let first = extend_start(a, par + 0.4671 * len, cont, seam, depth + 1)?;
+        return extend_start(&first, par, cont, seam, depth + 1);
     }
     let pw = rows_of(a);
     let n = pw.len().saturating_sub(1);
@@ -345,6 +390,9 @@ fn extend_start<const D: usize>(
         }
         qw.extend(pw.iter().cloned());
         let qs = surface_of(uq, a, &qw, rat)?;
+        if seam == Seam::Kept {
+            return Ok(qs);
+        }
         return Ok(qs.remove_knot(ParamAxis::U, u0, 1, EXTEND_REMOVAL)?.surface);
     }
 

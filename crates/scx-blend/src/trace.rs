@@ -5305,10 +5305,11 @@ fn centre_over_piece<'b>(
 
 /// Row `PF1955`: the NURBS support `n` (of `face`) continued by one domain past each side
 /// the trace runs past, by the ruled tangent extension (the pin's G1R,
-/// [`scx_nurbs_surface::SideContinuity::Ruled`]). The ruled span is built C1 across the old
-/// side, so the pin's removal of one copy of the old boundary knot changes the surface only
-/// within [`scx_nurbs_surface::EXTEND_REMOVAL`], certified. `None` where no side is run past:
-/// the face's own surface, as given.
+/// [`scx_nurbs_surface::SideContinuity::Ruled`]), shaped as the pin reads an extended
+/// offset base (`surface::offset_surface::select_surface`): the face's own surface inside its
+/// domain, the ruled extension only outside ([`NurbsSurface::ruled_around`]: the old side's
+/// knot kept, so the face's net is unchanged; `C1` across the old side, as the pin's base
+/// and extension meet). `None` where no side is run past: the face's own surface, as given.
 ///
 /// The pin extends an offset's base lazily, when a station is first evaluated outside its
 /// domain (`surface::offset_surface::extend_from_base`); scx decides the sides before the
@@ -5355,7 +5356,7 @@ fn ruled_past(
     }
     let to = Extent2d::from_corners(Point2::new(ulo, vlo), Point2::new(uhi, vhi)).unwrap_or(d);
     let mut x = n
-        .extended_over(to, scx_nurbs_surface::SideContinuity::Ruled)
+        .ruled_around(to)
         .map_err(|cause| TraceError::Extended { face, cause })?;
     // a closed direction wraps, as the pin's unbounded evaluation wraps a G1-closed one
     // (`eval_pt_derivs_unbounded`): read with its period, the trace crosses the seam
