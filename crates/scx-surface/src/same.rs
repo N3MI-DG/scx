@@ -1,12 +1,17 @@
 // Written for solidcorex. Apache-2.0.
 //! Whether two surface records stand for one point set: the analytic kinds compared by
-//! their defining parameters, whatever frame each is written on.
+//! their defining parameters, whatever frame each is written on; and how far apart two records
+//! that are one surface on one uv lie ([`uv_twin_gap`]).
+
+use core::cmp::Ordering;
 
 use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
+use scx_num::math::Affine;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::Surface;
+use crate::{Definition, Surface};
 
 /// Whether `a` and `b` are the same point set within `res` wherever `over` reaches, read
 /// from their parameters:
@@ -72,6 +77,106 @@ pub fn same_surface(a: &Surface, b: &Surface, over: &Extent3d, res: Resolution) 
         }
         _ => false,
     }
+}
+
+/// How far apart `a` and `b` lie at one `(u, v)` where their records make them one surface on
+/// one uv, in mm: 0 for equal records, and for two path sweeps whose sweeps with no placement
+/// are equal (two copies of one sweep each moved by its own map: a body mirrored and then
+/// mirrored back, row PF4180), 0 where the placements are equal and otherwise the most the
+/// second placement takes a point from where the first puts it, over `over` (a box holding
+/// `a`'s points there, asked for only then: [`placement_gap`]). `None` for any other pair
+/// (records that may be one surface on two uv), and where the bound cannot be had.
+///
+/// The procedural records compared are definitions: two equal definitions are one surface
+/// whatever their nets, each net within its own bound of it.
+#[must_use]
+pub fn uv_twin_gap(
+    a: &Surface,
+    b: &Surface,
+    over: impl FnOnce() -> Option<Extent3d>,
+) -> Option<f64> {
+    if a == b {
+        return Some(0.0);
+    }
+    let (Surface::Procedural(x), Surface::Procedural(y)) = (a, b) else {
+        return None;
+    };
+    let (Definition::Sweep(sx), Definition::Sweep(sy)) = (x.definition(), y.definition()) else {
+        return None;
+    };
+    let ((ux, px), (uy, py)) = (sx.unplaced()?, sy.unplaced()?);
+    if ux != uy {
+        return None;
+    }
+    if px == py {
+        return Some(0.0);
+    }
+    placement_gap(&px, &py, &over()?)
+}
+
+/// An upper bound on `|q(g) - p(g)|` for every `g` that `p` takes into `over`: how far the
+/// placement `q` puts a point of a sweep from where `p` puts it. With `p(g) = A g + s` and
+/// `q(g) = B g + t`, the gap is `(B - A) g + (t - s)`, at most `|B - A|_F |g| + |t - s|`, and
+/// `g = A^-1 (x - s)` for `x` in `over`. `Q`, the computed inverse of `A`, gives
+/// `|A^-1| <= |Q|_F / (1 - |I - Q A|_F)` (a Neumann series), taken only where
+/// `|I - Q A|_F <= 1/2`, so `|g| <= 2 |Q|_F |x - s|`, `|x - s|` at most its largest over
+/// `over`'s corners (a distance is convex). Every sum is enclosed by interval arithmetic
+/// rounded outward. `None` for a map the inverse refuses or a product too far from the
+/// identity.
+fn placement_gap(p: &Affine, q: &Affine, over: &Extent3d) -> Option<f64> {
+    let iv = |v: Vec3| [Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)];
+    let cols = |m: &Affine| [iv(m.x_axis()), iv(m.y_axis()), iv(m.z_axis())];
+    let (a, b, inv) = (cols(p), cols(q), cols(&p.inverse()?));
+    let zero = Ivl::from(0.0);
+    let sq = |x: Ivl| x * x;
+    // |I - Q A|_F: column j of Q A is Q applied to A's column j, the sum of Q's columns
+    // weighted by its entries.
+    let mut residue = zero;
+    for (j, aj) in a.iter().enumerate() {
+        let mut col = [zero; 3];
+        for (qk, &ak) in inv.iter().zip(aj) {
+            for (c, &q) in col.iter_mut().zip(qk) {
+                *c = *c + q * ak;
+            }
+        }
+        for (i, &c) in col.iter().enumerate() {
+            residue = residue + sq(Ivl::from(if i == j { 1.0 } else { 0.0 }) - c);
+        }
+    }
+    // NaN fails it too.
+    if !matches!(
+        residue.sqrt().hi.partial_cmp(&0.5),
+        Some(Ordering::Less | Ordering::Equal)
+    ) {
+        return None;
+    }
+    let frob = |m: &[[Ivl; 3]; 3]| m.iter().flatten().fold(zero, |s, &x| s + sq(x)).sqrt();
+    let mut diff = [[zero; 3]; 3];
+    for (d, (bj, aj)) in diff.iter_mut().zip(b.iter().zip(&a)) {
+        for (x, (y, z)) in d.iter_mut().zip(bj.iter().zip(aj)) {
+            *x = *y - *z;
+        }
+    }
+    let (s, t) = (iv(p.translation_part()), iv(q.translation_part()));
+    let len = |v: [Ivl; 3]| v.iter().fold(zero, |acc, &x| acc + sq(x)).sqrt();
+    let (lo, hi) = (over.min(), over.max());
+    let mut reach = zero;
+    for c in 0..8 {
+        let corner = [
+            if c & 1 == 0 { lo.x } else { hi.x },
+            if c & 2 == 0 { lo.y } else { hi.y },
+            if c & 4 == 0 { lo.z } else { hi.z },
+        ];
+        let d = len([
+            Ivl::from(corner[0]) - s[0],
+            Ivl::from(corner[1]) - s[1],
+            Ivl::from(corner[2]) - s[2],
+        ]);
+        reach = Ivl::new(reach.lo.max(d.lo), reach.hi.max(d.hi));
+    }
+    let g = Ivl::from(2.0) * frob(&inv) * reach;
+    let gap = frob(&diff) * g + len([t[0] - s[0], t[1] - s[1], t[2] - s[2]]);
+    gap.hi.is_finite().then_some(gap.hi)
 }
 
 #[cfg(test)]
