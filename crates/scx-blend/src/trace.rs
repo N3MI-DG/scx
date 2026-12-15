@@ -1576,7 +1576,20 @@ fn trace_links(
             // edge's parameter); a joint smooth to rounding reads the link's own spine
             let (cv, over) = curve_of(body, to.edge())?;
             let own = own_piece(cv, over).unwrap_or_else(|| cv.clone());
-            let on = if turned && to.blend().spine().single() == Some(&own) {
+            // row PF4306: at a smooth joint the section holding the crossing's ball may lie just
+            // past the link's end (hell.sc's rim on the body before the hole's other features:
+            // 0.15 past the wall link's start at a 5 mm chamfer); it is read on the spine run on
+            // along the crossing link, the pin's one spine of the smooth sequence
+            // (`create_smooth_edge_sequence`) that holds its one Join section
+            // (`join::rolled_sides`)
+            let own_held = if turned {
+                None
+            } else {
+                Some(closed::still::held(body, to, te, c)?)
+            };
+            let on = if own_held.is_none_or(|h| h.is_none())
+                && to.blend().spine().single() == Some(&own)
+            {
                 spine_past(
                     body,
                     to.edge(),
@@ -1637,7 +1650,10 @@ fn trace_links(
                 // then its front round 2.02 mm at a 2 mm round (`t_fillets.rs`), where the run on
                 // rides the front plane and the first round's net inside their faces (row PF3332)
                 (None, Some(r)) => closed::still::held(body, r, te, c)?,
-                (None, None) => closed::still::held(body, to, te, c)?,
+                (None, None) => match own_held {
+                    Some(h) => h,
+                    None => closed::still::held(body, to, te, c)?,
+                },
             };
             match held {
                 Some(closed::still::Held::At(s)) => {

@@ -122874,15 +122874,26 @@ tangent crossing (`ProcessRollOver`, `Recovery::segments`): F6 splits in two. sc
 trace (row PF4311): its two tests are ignored on purpose; they passed on the old, undersized
 F20.
 
-**Open (handed on, not merged).** The PF4066 port also sends three closed chains that build on
-main to the stationwise route, where they now fail: `hell_chamfer`'s rim split at the wall's seam
-(the same rim on an earlier body, `Loop` F5: the plan's `back_on` reads the crossing onto F4 but
-`roll_on_next` finds a link there, so the PF4306 route is not taken), and `creased_island` /
-`creased_side_edges` (`Rib` at V27 / V130, where the stationwise links meet at their creases).
-The pin (22ba5d37ce, STEP of the scx bodies) builds all three creased cases: the island adds
-1.080314857 creased and tangent alike (12/27/18 -> 20/43/26), the groove 3.109445333 (26/63/42 ->
-34/79/50), valid.
+**Regressions fixed (f20-truth-3).** The PF4066 port also sent three closed chains that build
+on main to the stationwise route, where they failed:
+- `creased_island` / `creased_side_edges` (`Rib` at V27 / V130): under `varies` the links with
+  a closed form (a line wall between a plane and a rod) kept their own constant offsets (0.2978
+  against the held 0.3), so the held rails beside them missed the joints by 4.5e-3. The pin holds
+  every link not between planes (`stationwise = varying_chain && equal_chamfer && !planes`), a
+  closed form too; scx now does (`trace::run`, `m.varies`). The pin 22ba5d37ce on the scx
+  bodies: island adds 1.080314857 creased and tangent alike (scx 1.080314857 / ...859), 12/27/18
+  -> 20/43/26; groove 3.109445333 (scx 3.109445384), 26/63/42 -> 34/79/50; Full clean. Main's
+  answers were undersized as F20's were (0.905547814, 2.199303586).
+- `hell_chamfer`'s rim split at the wall's seam (`Loop` F5): the handoff's reading (the plan not
+  taking `back_on`) was out of date: the plan takes it, but the trace's crossing section on the
+  wall link (E32) lay 0.15 past its start, outside its own spine, so neither link moved and the
+  piece back on F5 met no rail. At a smooth joint the section is now read on the spine run on
+  along the crossing link (`spine_past`, the pin's one spine of the smooth sequence holding
+  `rolled_sides`' one Join section), as F20's turned joint already was. Now the pin's answer on
+  that body: 107491.267608828 (pin 107491.267608907), 9/27 -> 15/40 faces/edges, five blend
+  faces, Full clean; the test's old pin value (303f928276, 107842.485) was undersized.
 
 Check lines: retries: none. slow-downs: none (one leaves read with seams per unsettled run of a
-closed multi-link chain). sampled: none. pin-shape: none. solidcore bugs:
+closed multi-link chain; under `varies` a closed-form link is traced as the pin does; at a smooth
+joint one section read on the run-on spine where the own spine holds none). sampled: none. pin-shape: none. solidcore bugs:
 `closed-chamfer-varying-wedge-undersized` (old pin).
