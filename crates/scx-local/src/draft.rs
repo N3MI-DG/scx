@@ -118,7 +118,7 @@ use crate::replace::{
 };
 use crate::roof::roof_draft;
 
-mod contract;
+pub(crate) mod contract;
 mod covered;
 mod rim;
 mod wall;
