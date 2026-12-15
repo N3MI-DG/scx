@@ -8532,34 +8532,36 @@ fn a_tip_past_a_lone_bends_axis_wider_than_the_zone_is_turned_whole() {
     }
 }
 
-/// PF4409, PF4453: a tip past a lone bend's axis whose crossings of it are the zone apart (`w`
-/// 1, `l` 6, `e` 3e-5: half-width `w e / l` 5e-6 there; `w` 0.5 at 6e-5) or a little more (`e`
-/// 3.02e-5, 3.04e-5 and 3.05e-5). The tip is gone (PF3488), the near side cut along the axis
-/// between the crossings. Main at PF4409 joined that stretch to the tip edge before it where
-/// its far end lay within the zone of that edge's line (to 3.04e-5), moving the near side's
-/// corner onto it and recording the sliver (`Collapsed`); before PF4409 the record was false
-/// (9.4e-5, 6.0e-5 and 1.4e-4 short at 3e-5, quarter turn, 1 rad and `3 pi / 4`). The pin
-/// joins two straight edges only within half a degree (PF4453), and the stretch turns 80.5
-/// degrees off the edge: the corner stays, the tip alone is recorded (`Opened`, about 7e-15)
-/// and the body is the near side exactly, except where rounding puts the crossings under the
-/// zone apart and the cut reads them as one place (`Collapsed`, as main did). Either way the
-/// body lies within the records' bound of the truth in every frame. The pin refuses all of
-/// these ("an edge not read exactly in the plane").
+/// PF4409: a tip past a lone bend's axis whose crossings of it are the zone apart (`w` 1,
+/// `l` 6, `e` 3e-5: half-width `w e / l` 5e-6 there; `w` 0.5 at 6e-5) or a little more (`e`
+/// 3.02e-5 and 3.04e-5, under `zone / cos(atan(w / l))` apart). The tip is gone (PF3488), the
+/// near side cut along the axis between the crossings; but that stretch's far end lies within
+/// the zone of the tip edge before it, so the cut runs that edge on to it (since PF4453 by
+/// itself: the trace joins lines only within the pin's half degree) and the near side's corner
+/// moves onto it, the sliver between (`2 w e / l` wide at the axis, `w e l turn
+/// / 3` of volume) gone with it. Main recorded only the tip (`Opened`, about 7e-15) and was
+/// 9.4e-5 (quarter turn), 6.0e-5 (1 rad) and 1.4e-4 (`3 pi / 4`) short of the truth at 3e-5
+/// in the plain and far frames: the record false. The sliver is now recorded too
+/// (`Collapsed`, warned) and the body lies within the records' bound of the truth in every
+/// frame (where rounding puts the crossings under the zone apart the cut reads them as one
+/// place, `Collapsed` alone, as main did). At `e` 3.05e-5 the stretch stands clear of the
+/// edge: the tip alone, the body the near side exactly. The pin refuses all of these ("an
+/// edge not read exactly in the plane").
 #[test]
 fn a_tip_whose_crossings_are_the_zone_apart_stays_within_its_records_bound() {
     use scx_brep::op::Removal;
     let (rho, l) = (2.0, 6.0);
-    // (half-width, reach past the axis)
+    // (half-width, reach past the axis, whether the stretch stands clear of the edge)
     let cases = [
-        (1.0, 3e-5),
-        (1.0, 3.02e-5),
-        (1.0, 3.04e-5),
-        (1.0, 3.05e-5),
-        (0.5, 6e-5),
+        (1.0, 3e-5, false),
+        (1.0, 3.02e-5, false),
+        (1.0, 3.04e-5, false),
+        (1.0, 3.05e-5, true),
+        (0.5, 6e-5, false),
     ];
     for (k, frame) in four_frames().iter().enumerate() {
         for theta in [FRAC_PI_2, 1.0, 0.75 * PI] {
-            for &(w, e) in &cases {
+            for &(w, e, clear) in &cases {
                 let a = rho + e;
                 let drawn = [
                     [a - l, -w],
@@ -8597,9 +8599,13 @@ fn a_tip_whose_crossings_are_the_zone_apart_stays_within_its_records_bound() {
                         "{what}: volume {} vs truth {truth} (off {off:e}, bound {bound:e})",
                         mass.volume
                     );
-                    // no corner collapsed: the tip alone, the near side exactly
-                    let collapsed = removed.iter().any(|r| r.how == Removal::Collapsed);
-                    if !collapsed {
+                    // the corner the cut passes over is always recorded
+                    assert!(
+                        clear || removed.iter().any(|r| r.how == Removal::Collapsed),
+                        "{what}: {removed:?}"
+                    );
+                    if clear {
+                        // clear of the edge: the tip alone, the near side exactly
                         assert_eq!(removed.len(), 1, "{what}: {removed:?}");
                         let y = w * e / l;
                         let mut near = drawn.to_vec();

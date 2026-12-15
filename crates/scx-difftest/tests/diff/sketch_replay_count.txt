@@ -348,7 +348,7 @@ tests.rs::pattern_checks_do_not_search_ids_per_reference skipped-D the applicati
 tests.rs::pattern_upkeep_does_not_search_ids_per_copy skipped-D pin internals (ID_SEARCHES counter) or seed statistics
 tests.rs::profile_with_arcs_and_construction_ignored match-truth 1 profiles, areas [278.539816]
 tests.rs::profiles_crossing_next_to_a_corner_keeps_the_corner match-truth 1 profiles, areas [1.000000]
-tests.rs::profiles_crossing_next_to_a_stray_end_still_splits match-truth 2 profiles, areas [0.999995, 1.000000]
+tests.rs::profiles_crossing_next_to_a_stray_end_still_splits match-truth 2 profiles, areas [0.999995, 1.000005]
 tests.rs::profiles_crossing_next_to_an_overshooting_end_keeps_the_corner_beside_it match-truth 1 profiles, areas [1.998990]
 tests.rs::profiles_ignore_near_zero_arcs_left_by_a_split_at_a_touching_line match-truth 1 profiles, areas [7.165399]
 tests.rs::profiles_join_line_and_arc_ends_that_lie_on_each_other_at_a_tangent_joint match-truth 1 profiles, areas [4124.628262]
