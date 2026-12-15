@@ -129020,3 +129020,150 @@ fresh scratch equal), `the_folded_surface_s_flaws_and_owed_basis_replay`,
 
 sampled: none new (`Owed::SurfaceHealth` replays). retries: none. slow-downs: key writing per kept surface
 (38M on c6260 cold). pin-shape: none. forgone: none. solidcore bugs: none.
+## PF4535 slice 1 as built (12-06, area-closed-rim-1/-2): a group member on its centre curve leads its group or leaves it
+
+**Case.** The 18823 grooved part with a vertical hole r1.5 at (1.66, -5) (`closed_tangent_rim`, PF4534's part). A 0.4 round over the hole's top rim (a closed chain of five tangent links) refused `Loop{23}` under both modes; the pin builds it (0.774882321 removed, 20 faces).
+
+**Cause.** The groove-wall link (edge 48) is traced on its centre curve: its faces' planes may fold (PF1087 (c), trace.rs `planes_may_fold`). It is the second member of the slope's PF2489 group (edges 47 and 48 are two halves of one curve on faces 21 and 23), and `geom::groups::group` read it through the joined spine's map `JoinedRun::t`, an identity here, so its face was built on the joined edge spine's sections. Its far end was the moved joint to link 45, taken on 48's own centre-curve station (`centre::crossing_ball`, `closed::still::held`), which 45 holds. Read on the edge spine the face ended off that section, and the wall face's rails left two pieces over one span.
+
+**Change.** `groups::led_by_radial` treats a member whose spine leaves its edge's curve at an end of the edge's interval (`groups::off_edge`, by more than the tolerance) as it treats a radial end's run (PF2811): it leads its group, or the group is dropped. Here the group is dropped (a centre-curve run cannot lead: `join_link` needs the curves to meet at the vertex), and each link builds its own face.
+
+**Answers.** round 0.4 r1.5 x1.66: Sample builds, removed within 2e-6 of the pin (18 faces; the pin splits the rim's faces at the groove's seams). Prove: `EndSliver` on a3d6a2007f (47 alone ends on a sliver at t 0.2859); on b21a131499 the release probe builds it under Prove too (removed 0.774881587, 7.3e-7 off the pin). The four chamfers (pin 0.149 to 0.652) still refuse `Loop{21}` or `TooLarge` in both modes: row PF4568, the pin's one smooth sequence. The 0.1 rounds (PF4534) are unchanged.
+
+**Census.** Base a3d6a2007f against the tip, Prove and Sample, t_fillets pin tests, fillets, bt and blend replay: 0 changes in all 8 comparisons. The rebase onto b21a131499 touched no file in `geom/`.
+
+**Costs.** instructions:u for the op only (the blend and the volume after it, minus a run that builds the part and skips the op), release test build, best of 3 on one pinned core (scx on a 20-core server; the pin's figure is its probe, `solid.fillet` on the same part at 22ba5d37ce, measured the same way on the main box). round 0.4 r1.5 x1.66: pin 77.5 G; scx Sample 1.55 G (0.02x), Prove 17.25 G (0.22x). Main refused the case (`Loop`), so there is no before figure.
+
+- retries: none.
+- slow-downs: none on cases that built before (census); `off_edge` is two curve points per group member per path, read once.
+- sampled: none new.
+- solidcore bugs: none.
+- pin-shape: none (a stop-gap; PF4568 ports the pin's one solver).
+- forgone: none.
+- tests: `a_round_whose_wall_link_runs_on_its_centre_curve_builds_under_sample`; `judge` takes the radius and the tolerance. No pin test (pin probe case).
+
+## PF4568 as built (12-06, area-closed-rim-2/-3): a centre-curve member's ends read onto the joined run by their balls
+
+**Case.** As PF4535 (18823's hole rim, a closed chain of five tangent links): the groove-wall link (edge 48) is traced on its centre curve (PF1087), and slice 1 took it out of the slope's PF2489 group. Chamfers the pin builds still refused: 0.2 on r1.0 x1.66 and r1.5 x1.66 and 0.3 on r2.0 x1.9 (`Loop{21}` both modes after slice 1; `Rib` on main, a Join's ribs about 6e-3 apart).
+
+**Pin route.** `create_smooth_edge_sequence` (p1.rs:1125) puts every solver of a smooth sequence on one composite spine, so the fold-plane edge's trace (`c3_trace_start`, PF1087 (c)) belongs to the one solver and its faces never split into an edge-spine face and a centre-spine face. The pin's section at a station is its ball's centre and that centre's feet. Checked for the chamfer (the handoff's open point): `ChamferDefinition::at_every_station` holds the setback in the tangent planes at the feet, and the station solve (`gn_solve_station_with`, `equal_setback`) puts the feet at the centre's normal feet with the offsets following the feet's normals. scx's `station::system` (`SizeAt::Setbacks`) is the same. So two sections with one centre are one section, for chamfers as for rounds, whatever their spines.
+
+**Port (plan 1, ruled 12-15).** A later member whose run leaves its edge (`groups::off_edge`) is a group member again (slice 1's exclusion reverted; it leads only where no member on its edge can). Each of its ends away from its group neighbours is read onto the joined spine at the section holding its own run's ball there: `groups::balls` (the run's station at that end, `station_from` as `centre::crossing_ball` reads it), then `groups::centred` (`closed::still::through`, the foot step factored out of `held_along`, kept on the member's side of its joint). An end toward a neighbour stays at the joint's map. The member is read through the affine map between its two ends, so its interior is the joined run's own march, and the far end meets the link beyond (the moved joint, PF1006) on the section that link holds. Where a ball or a section is not found the group is not built on one net, as before.
+
+**Answers** (removed, scx Prove / Sample, pin): chamfer 0.2 r1.0 x1.66 0.149038739 / 0.149038192 (pin 0.149038635); chamfer 0.2 r1.5 x1.66 0.217224774 / 0.217223636 (0.217224697); chamfer 0.3 r2.0 x1.9 0.651668161 / 0.651667505 (0.651668002); round 0.4 r1.5 x1.66 Prove 0.774881587 (0.774882321; slice 1 on 65c6cc5ff7 builds it under Prove already, so the Prove test now guards it). Chamfer 0.3 r1.5 x1.66 (pin 0.501448903) still refuses `TooLarge{fits 0}`, named after a build that fails `Trim{edge 41, V29}` at the joint between the slope's two links. It does so on main, on slice 1 and here, with or without the group: row PF4642 (P). Beyond the pin: chamfer 0.4 r2.0 x1.9 builds here in both modes (1.18059, Full check Solid, 17 faces), where the pin refuses it TooLarge 0.3159 and main refused it (`Loop`). It was not made worse.
+
+**Census.** Base main 65c6cc5ff7 against the tip (slice 1 + this), Prove and Sample, t_fillets pin tests, fillets and bt, and blend replay: 0 changes in all 8 comparisons. Slice 1 alone failed CI: `rim_onto_spline_round`'s two tests gave 13 faces for 11, because the dropped group's faces were no longer merged. With this row they pass, so the two ship as one branch. Sweep of the pin's other 18823 rim sizes (coord notes `sweeps/closed-rim-2.md`): 14 cases built at the pin's volumes on main and are unchanged here, to the last digit.
+
+**Costs.** instructions:u, op only (the blend and the volume after it, minus a run that skips the op), release test build, best of 3 on one pinned core. The pin's figure is its probe (`solid.chamfer` / `solid.fillet` on the same part, 22ba5d37ce), measured the same way. In G:
+
+| case | pin | scx Sample | scx Prove |
+|---|---|---|---|
+| chamfer 0.2 r1.0 x1.66 | 37.47 | 4.83 (0.13x) | 28.51 (0.76x) |
+| chamfer 0.2 r1.5 x1.66 | 38.37 | 4.74 (0.12x) | 26.41 (0.69x) |
+| chamfer 0.3 r2.0 x1.9 | 38.61 | 5.73 (0.15x) | 36.19 (0.94x) |
+| round 0.4 r1.5 x1.66 | 77.5 | 1.53 (0.02x; slice 1 alone 1.55) | 17.23 (0.22x; slice 1 alone 17.25) |
+
+The chamfers refused on main, so there is no before figure for them.
+
+- retries: none. `groups::balls` returns `None` when a station is not found, and the group is then built face by face, as every other `group` refusal already is. This is a route chosen at the group, not a retry of a refused build.
+- slow-downs: none measured. The added work is one station solve per centre-curve member's outer end, and a Newton foot on the joined spine. Round 0.4 went from 1.55 to 1.53 G (Sample) and from 17.25 to 17.23 G (Prove) against slice 1. Census: 0 changes.
+- sampled: none new. The member's face is on the joined net, as any member's is.
+- solidcore bugs: none.
+- pin-shape: none. The pin's one composite spine is replaced by the joined spine (ruled PF2406), and centre-matched ends meet the pin's sections.
+- forgone: none. Plan 2 (the fold-plane member leads the joined run) was not chosen by main's ruling. It was not built.
+- tests: `closed_tangent_rim`: `a_round_whose_wall_link_runs_on_its_centre_curve_builds_as_the_pin` (Prove), and `a_chamfer_whose_wall_link_runs_on_its_centre_curve_builds_{as_the_pin,under_sample}` over the pin's three chamfers. No pin test (pin probe cases).
+
+## repin-c6 ports as built (12-15, area-repin-c6-3): #33253, #29426, #32177
+
+Three small behaviour changes of the pin range 22ba5d37ce..1d20f9686b, each with the PR's own tests.
+
+**#33253, a chamfer's offset may be negative.** `scx_blend::chamfer_section::offsets_at` took only
+positive offsets; an offset is now also taken where it is negative and the point has not passed its
+face's centre of curvature (`1 - kappa r > 0`), so the foot is still the point's nearest on the face's
+circle. A bored ball's rim chamfered 1 on the ball and 2 down the bore was measured on the straight
+section (about 3% off in volume); it is now measured on the faces. The held setback check stays.
+Tests: `an_offset_past_its_face_is_negative`, `sizes_with_no_chamfer_on_the_section_are_not_refused_here`
+(the pin's new folds: a setback behind the edge, an offset past the centre of curvature), and in
+`chamfer_angle.rs` `a_bored_ball_s_rim_chamfer_is_the_size_asked_where_its_offsets_change_sign`
+(four sizes, volume and area to 1e-9 of the Pappus closed form, Full-clean solid).
+The pin's test asserts the exact cone (its `keep_circle_chord` keeps the chord of the circle class
+with signed offsets). scx's circle class gave the chord no surface where an offset is signed: PF1864's
+signed chord is oriented by the corner, which `Analysis::chord` read only as a wedge of two lines'
+apex, so a sphere's meridian beside a bore's line left the chamfer procedural (volume 1.9e-8 off).
+`Analysis::corner` now reads the corner as the apex or, with a circle, the sections' meeting nearest
+the chord's middle (the rim the feet sit beside), and the chamfer is the exact cone.
+
+**#29426, a STEP seam piece within the tolerance of half a turn is halved.**
+`scx_step::assemble::seam::about::Perpendicular::span` gives no arc when the points' hull comes within
+`tol` of the axis (`r > tol`, was `r > 0`): there `tol / r` widened the arc to the whole turn, so the
+edge blocked every angle of the band's seam. Such a piece is halved, as one reaching half a turn is.
+Test: `a_piece_within_the_tolerance_of_half_a_turn_is_halved_for_its_arcs`.
+
+**#32177, one rail through the sections' middles moves them along it.** `scx_make::loft::rails`
+refused it `Shrinks`: one rail with nothing to turn or size about. `guided_at_the_middles` (one rail,
+the guided point the section's middle across the loft's direction within 1e-6 of the size at every
+section) sets `Railed::centred`, and a station of one pair is then the translation onto the rail. The
+pin's test also refuses a rail crossing the middle between the sections: its loop puts a station at
+each span's middle first, where that rail has nothing to turn about. scx places stations only where its
+certificate asks, the plain loft already holds that rail (it lies in the sheet's plane), and scx builds
+the 20 x 10 rectangle, clean under the Full check (coordinator ruling 12-15: a build is never turned
+into a refusal); the test asserts that build. Test (`loft_rails_space.rs`,
+the pin lofts the open lines through its planar `loft_rails` with no cap; scx's planar `loft_rails`
+takes closed loops, so the test runs through `loft_rails_space` with each section's plane):
+`a_rail_through_the_sections_middles_moves_them_along_it` (area 295.7885715 to 1e-5).
+
+sampled: none. retries: none. slow-downs: `guided_at_the_middles` reads one row and the loft's direction
+per section once per one-rail loft (two `iso` reads and a central difference each). solidcore bugs:
+none. pin-shape: none. forgone: #32911 goes to PF4315.
+## sc911-fit slice 1 as built (12-15, area-sc911-fit-1): planar_faces_on takes its caller's tolerance (PF4606)
+
+**What failed.** SolidCraft gate 911, group G10: `plate_contact::tests::the_footprint_on_p_is_the_faces_lying_in_it_facing_down` (a foot 0.0005 above the plane at tol 0.001: no footprint, the pin finds one) and `plate_contact::tests::touch_within_tol_on_records_with_tolerances` (the same foot read as `EndNotFlat`, the pin a `Touch` of +-0.0005). Both reach `scx_boolean::planar_faces_on`, which took faces within the body's resolution zone of the plane only; the adapter dropped SolidCraft's tolerance.
+
+**Pin route.** `solidcore_ops::prism::planar_faces_on(body, order, plane, tolerance)`: a planar face lies in the plane when every vertex of every edge is within `tolerance` of it; its regions are read by `sheet::planar_face_regions` at that tolerance.
+
+**Port.** `planar_faces_on(body, plane, tolerance: Resolution)`: a face lies in the plane when every use's start is within the larger of `tolerance` and the body's zone (the pin's test; the zone kept as a floor, since scx cannot tell places within it apart). A face past the zone is read in the plane's frame moved along its normal to the face's first vertex (`Frame::offset`), so its edges are still read within the zone and its region keeps the plane's `x, y`; only the level is taken at the tolerance. Existing callers pass the body's resolution and read as before.
+
+**Differs from the pin.** A face within `tolerance` of the plane but tilted past the zone across its extent is not read (its edges are not in the moved plane): the pin projects it. No SolidCraft or pin case was seen with such a face.
+
+**Tests.** `section_regions::a_face_within_the_callers_tolerance_of_a_plane_lies_on_it` (the SolidCraft footprint fixture: a 120 by 6 foot 0.0005 above and below z = 6 is one face of 720 at tol 0.001, none at the body's resolution, none at z = 6.5). The two SolidCraft tests pass on the SolidCraft-on-scx tree with the adapter passing its tolerance (coord swap-time doc, "sc-911 G10"). Callers in `scx-boolean/tests/{nurbs,section_regions}.rs` and `scx-make/tests/planar_free_form_edges.rs` pass `body.resolution()`.
+- retries: none. slow-downs: none on the zone path (the same per-use height test); a face between the zone and the tolerance is now read where it was skipped. sampled: none. pin-shape: none. solidcore bugs: none.
+## PF4524 as built (12-15, area-plate-noends-2): the two-point trace lands on its end point by the pin's step order
+
+- **Port.** `scx_ssi::two_point::trace` ends on a given end point as the pin's `trace_curve_with` (`surface_intersector/p4.rs`) does. A step is taken normally and must hold its span first. Then the pin's `TestPoint` (`test_point_with`, `p3.rs`) runs on it. This happens on the first step, on each grown step, and on the step back. The test asks whether the end point lies on the `(prev, next)` Hermite span: `is_point_on_tsect_curve` (`p1.rs`), ported as `on_span`. That test uses:
+  - the tolerance widened by `tan(ang/2)`, with a floor of `1e-3`, where `ang` is the larger normals angle at the span's ends;
+  - the 3D box, grown by `2 tol + length/4`;
+  - each uv box, grown by its own size and at least `diag/100`;
+  - the Hermite foot, found from `0.5`;
+  - acceptance where `dist <= tol`, or else where the foot is inside the span (`EFF_ZERO`) within `length/2`.
+  
+  On a hit the step snaps to the end point and the span is not tested again (`update_tsect_point_with`). The rest of the trace is as before:
+  - `Pair::lands` is a new trait method, `None` by default, so row-ended traces (`between`, mixed rounds) are unchanged.
+  - A first span ending within `tol` of the start is a seam and does not land.
+  - The pin's direction check on the foot is left out.
+  - The pre-solve clip toward the point (`Surfaces::through`, PF4526's interior arm only) is dropped.
+- **Used by.** PF4526's side cut (`turn::sampled::side_cut`, `between_points`).
+- **Not landed: the corner mitre ending on the rails' crossing.** plate-noends-1's WIP ended the Sample mitre (`two_point_mitre`) on scx's rails crossing `c` instead of A's shared row. That built all 18 Sample `SectionMitre NoEnds` plate cases the pin builds, within 4.3e-8 of the pin's volumes. But most of them came out with `EdgeOffFace` / `PcurveOffEdge` findings, gaps 6e-4 to 4.7e-3. It also broke `creased_island::a_creased_chamfer_mitre_is_traced_between_two_points_under_sample_only` at Finish: `PcurveOffEdge` 1.14e-4 against an allowed 1e-5. The cause is `c`:
+  - Next to near-tangent rails, `c` is ill-conditioned; on the plate it lies 0.0107 from the pin's X, the RailXRail vertex from `calc_rail_int_rail_with_solvers`, `fillet_geom/p2.rs`.
+  - Under the widened tolerance the trace lands on that poor `c`.
+  
+  The row end stays until the pin's X is ported (PF4598).
+- **Not landed: the upright gate and its fall-through.** The pin takes the section mitre only where each round's other face is upright on the plane (`upright_round`). Gating scx's section mitre the same way lost Prove builds (45 pin-built cases: built 23 -> 11) because scx's Prove arm marches where the pin traces. Falling through to `traced_or_marched` when the section mitre misses built nothing with the row end, and made one Prove refusal 30x slower: `(0.02,0.001,0.2)`, from 1.07 G to 31.3 G. Both are left for PF4598 (RD96 reserved). The Prove cases that need the section mitre first, as `(k, s, r)`:
+  - k 0.02: `(0.02,0.0003,0.2)`, `(0.02,0.0003,1)`, `(0.02,0.003,0.2)`, `(0.02,0.01,0.2)`, `(0.02,0.01,1)`, `(0.02,0.03,0.2)`
+  - k 0.1: `(0.1,0.0003,1)`, `(0.1,0.01,0.2)`, `(0.1,0.01,1)`
+  - k 0.5: `(0.5,0.0003,1)`, `(0.5,0.001,1)`, `(0.5,0.003,0.2)`, `(0.5,0.01,0.2)`
+  - k 3: `(3,0.0003,0.2)`, `(3,0.001,0.2)`
+- **Census.** The leaning plate sweep, 72 cases per mode, against main 23018ce899. Prove is unchanged. Sample is unchanged, every status, clean flag and volume, except `(0.5, 0.03, 0.2)`:
+  - main built it with findings at V 3706.031887032;
+  - it now refuses `CornerSolve Apart` (gap 5.2e-5), because the side cut's trace under the pin's step order stops 9e-5 short of its end point;
+  - the pin refuses this case (`NotSolid`), so this is parity, tier X.
+  
+  The touched tests pass: `two_point`, `creased_island`, `join_across_leaning_side_edge`.
+- **Costs.** Measured as instructions:u on one pinned core, best of 3: the example's blend-only run minus its plate-only run. The pin's figure is the same split in its probe.
+
+  | case | main | head | pin |
+  |---|---|---|---|
+  | Sample `(1,0.01,0.2)` | 3.276 G | 3.278 G | 0.761 G |
+  | Sample `(3,0.1,0.2)` | 1.546 G | 1.549 G | 1.005 G |
+  | Prove `(3,0.1,0.2)` | 5.782 G | 5.777 G | |
+
+  So there is no slow-down. The side cuts' existing gap to the pin (4.3x on `(1,0.01,0.2)`) is not this change's.

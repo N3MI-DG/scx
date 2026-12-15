@@ -169,9 +169,9 @@ impl Perpendicular {
                 .map(|h| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]))
                 .collect();
             let Some((arc, pad)) = self.span(&points, tol) else {
-                // A piece that reaches half a turn about the axis (a closed spline of two
-                // pieces, each half way round) has no arc of its own: halved until each part
-                // has.
+                // A piece that reaches half a turn about the axis, or comes within the
+                // tolerance of it (a closed spline of two pieces, each half way round), has no
+                // arc of its own: halved until each part has.
                 let middle = 0.5 * (s + t);
                 let halves = bezier::split(&piece, 0.5);
                 let (Ok((lo, hi)), true) =
@@ -222,7 +222,9 @@ impl Perpendicular {
     /// the points' distance over their radius) and `tol` at the smallest radius the points'
     /// hull reaches (the least radius times the cosine of half the arc, as their convex hull
     /// lies within the wedge). `None` when a point is not finite or on the axis, or they reach
-    /// half a turn.
+    /// half a turn, or their hull comes within `tol` of the axis: there `tol` is every angle,
+    /// so the points have no arc (a piece going half way round whose end angle is a rounding
+    /// short of it would get its arc widened to the whole turn; the pin's #29426).
     pub(super) fn span(&self, points: &[Point3], tol: f64) -> Option<([f64; 2], f64)> {
         let first = *points.first()?;
         let a0 = self.angle(first);
@@ -247,7 +249,7 @@ impl Perpendicular {
         }
         let r = least * fmath::cos(0.5 * (hi - lo));
         let pad = gamma(16) * (PI + far) + if tol > 0.0 { tol / r } else { 0.0 };
-        (pad.is_finite() && r > 0.0).then_some(([a0 + lo, a0 + hi], pad))
+        (pad.is_finite() && r > tol.max(0.0)).then_some(([a0 + lo, a0 + hi], pad))
     }
 
     /// A vertex loop's point as a blocked arc: its angle, widened as [`Self::span`] widens one.
