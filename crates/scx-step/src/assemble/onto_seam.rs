@@ -558,7 +558,7 @@ fn tilted(
             .into_iter()
             .map(|p| chord(p, p + step * most))
             .fold(0.0f64, f64::max);
-        if !(t1 > t0) {
+        if t1 <= t0 {
             return Vec::new();
         }
         farthest = farthest.max(reach);
