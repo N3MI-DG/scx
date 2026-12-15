@@ -124695,6 +124695,35 @@ Sampled: none. Solidcore bugs: none. Pin-shape: none.
 - Tests: `sc_smlib_blend::a_round_beside_a_boss_1_mm_clear_of_the_rim_is_cut_by_the_disc_wall` (was the ignored `..._is_too_large`, restated to the pin's current answer); `boss_past_disc_rim::a_boss_foot_blend_past_a_round_disc_rim_is_cut_by_the_disc_wall` (new, the pin test's disc half); `boss_past_disc_rim::a_boss_foot_blend_past_a_rounded_plate_corner_is_cut_by_its_walls` (new, ignored, PF4410); `crease::tests::continued_walls_read_outer_cylinders_and_bores` (the pin's `continued_wall_classifies_planes_outer_cylinders_and_bores`). Not portable: the pin test's `all_on = false` pass (thread fix switches); `corner_reach_factor_scales_acute_unblended_side_edges_by_cot_angle` (its `seam_pieces::within_corner_reach`, #30374, is unported in scx; left unmapped). No test removed.
 - retries: none. slow-downs: none against main (the case was refused; the new work is one Boolean per cylinder wall on cases refused before). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
+## PF4388 slice 1 as built (12-15, area-stadium-rim-1): one meetings call per rim and side in the clipped ends
+
+**What.** `rims_on`'s clipped ends (`Work::clipped`, scx-ssi `general/rims.rs`) asked
+`Curve::meetings` of a rim against the other patch's side line once for every range of the
+side and for both ends of the rim. The inputs (the rim, its range, the side, the side's
+parameter and the range asked) are often the same, and then so is the answer. Each answer is
+now kept in the run (`Work::side_meetings`, keyed by those inputs to the bit) and read again.
+The crossings (`Work::crossings`) ask against trimmed lines and other ranges, so no call of
+theirs has the same inputs as a clipped one, and they are left as they are. Answers are the
+same by construction. The instrumented stadium run gives the same stretches and kinds before
+and after.
+
+**Pin.** The pin's `find_boundary_start_points_under` intersects each boundary iso curve once
+per surface pair. There is no repeated call to share.
+
+**Costs.** instructions:u, op only, best of 3, one pinned core, main `280f61ad88` (G = 1e9):
+
+| case | main Prove | slice Prove | main Sample | slice Sample | pin |
+| --- | --- | --- | --- | --- | --- |
+| r 3, f0 | 34.44G | 33.81G | 13.23G | 12.60G | 3.95G |
+| r 3, fmid | 35.63G | 34.70G | 16.23G | 15.28G | 4.55G |
+| r 2.5, f0 | 54.80G | 54.17G | 16.70G | 16.07G | 4.03G |
+| r 2.5, fmid | 57.32G | 56.48G | 18.83G | 17.97G | 4.56G |
+
+Sample is now 3.2x to 4.0x the pin. Most of what is left in `rims_on` is `Curve::meetings`
+on rims that lie along the other patch's side lines. There, `Curve::proved_places` runs its
+search to `MAX_PAIRS` and gives up, and only then are the overlaps found (slice 2).
+
+- retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF4218 as built (12-06, area-pole-defect-2): a weld's circle with a ball's pole just outside it is held at the touch, as the pin holds it
 
 Two balls overlapping under the resolution, the second's axis a quarter turn round so that its
