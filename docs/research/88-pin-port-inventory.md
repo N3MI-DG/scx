@@ -127099,6 +127099,85 @@ The two edges 57 and 58 in the tip cost 57 M instructions each (pin 22ba5d37ce `
 
 **Knee fix (check-time-3).** On CI the first tip failed two `round_end_near_tangent` tests (`a_round_missing_tangency_by_1e_4_rad_passes_its_knee_proved`, `a_sampled_crossing_s_knee_is_passed_over_on_its_recorded_bound`). The reads asked the body check's knee `pass` at the reading's place. On the crossing edge, that place is the start of the run's last span (3.7837345). The knee recorded there read that span's least sampled radius, 5.876e-5, against a true radius of 6.0e-5: 2% off, past the test's 1% check. Main asks at the search's place (3.7837077), where the reading is 7.876e-5 against 7.896e-5. Now a read that `pass` passes over is not recorded and does not end the run's test. The run is searched in order as on main, and a failure the search does not take is read at the reading's place after it (`fail(.., kept)`). `ShapeCheck::run_passing` returns the failures passed over, each at the search's place, and `scx_check::curves` keeps only those failures' knees. The knees now match main exactly, and a unit test (`a_reading_passed_over_is_passed_where_the_search_puts_it`) holds it. A curve that passes never calls `pass` or `fail`, so the clean-body counts above are unchanged. On edges 57 and 58 the fixed tip answers in 2.0 and 1.8 ms (release, Sample, another host), with the same verdicts.
 
+## PF4466 as built (12-15, area-shell-3da9-1): a barrel shelled past its axis seals a lemon void
+
+**Cause.** SolidCraft's sc-calls `shell-3da9c6cda540`: SolidCraft's barrel (an arc of radius 24
+about `(-10, 13.4)` from `z = 0` to `26.8`, two flat caps, turned about `z`), shelled 12 inward with
+the bottom open, under Prove. The pin builds (open face matched by geometry in both kernels: the
+bottom cap, centroid `(0, 0, 0)`, normal `-z`; 5 faces, 5 edges, 4 vertices, volume
+13610.976066038207, the closed form within 1e-9). scx refused `WallTooThin`. The meridian moved
+in by 12 is the arc of radius 12 about `(-10, 13.4)`: both its ends lie past the axis (`r = -0.045`),
+and it crosses the axis at `z = 13.4 -+ sqrt(44)`. The cavity is the lemon between the crossings
+under the top moved down to 14.8, sealed off from the open floor: a void.
+
+Two gaps on the way:
+1. `Meridian::new` cut an offset meridian at the axis only at an end on the axis. The pin's
+   `create_offset_surface` cuts the offset generator at every crossing and keeps the stretch on the
+   generatrix side (`generatrix_side_between_crossings`, solidcraft#28696). The offset barrel side
+   was therefore a surface folded through the axis.
+2. With the side cut, `offset_faces` still refuses (`TopologyChanges`: the side loses its bottom
+   edge, the bottom cap is gone), since topology changes on curved faces are not built in scx. The
+   shell's fallback for a body of revolution (`regions::by_regions`, Sides route) read only
+   cylinders, cones, spheres and tori, and its section read only line and circle edges.
+
+**scx.**
+- `scx-surface` `Meridian::new`: an end off the axis whose offset lies past it is cut at its
+  crossing by `cut_at_axis`, the same walk the apex end uses. Both ends are cut the same way, so
+  the stretch between two crossings on the generatrix side is kept, as the pin keeps it.
+- `scx-offset` `regions::revolved`: a procedural revolution whose generator is a circular arc in
+  a plane holding the axis (`arc_revolution`: the generator as NURBS, exact for a conic, proved an
+  arc by `Curve::as_arc`, the pin's `create_analytic_curve` read-back) is read as a `Side::Circle`
+  with its centre signed in the generator's half-plane (negative past the axis).
+- `scx-offset` `join::plane_loops_reading`: the section's loops may read a rational quadratic
+  NURBS edge as the arc it is proved within the resolution, with the proved distance held on the
+  segment (`Segment::held_on_circle`). Only the regions section asks for it; `plane_loops` is
+  unchanged.
+
+The shell then builds the barrel less the revolved lemon by the existing Sides route. The pin's
+own route for this case is its general SMLib shell over the cut offset (topology changes on curved
+faces), which scx has not built. The regions route is scx's existing one for bodies of revolution,
+reached after the offset refuses (`fell_back`, `Owed::ScxRetry`, as before).
+
+A wall of 11 now builds too: the arc of radius 13 crosses the axis at `13.4 -+ sqrt(69)`, and the
+side is 7.28 from the axis at the floor, so the cavity is again a sealed lemon. The pin refuses 11
+(`LoopGapUncertified`, its loop check, not the shape). SolidCraft's barrel test took that refusal
+as a vanished cavity; the ported test now checks that 11 builds the closed form (truth over pin).
+18, 22.8 and 24 refuse in both kernels (the pin: `WallLeavesNoRoom`, deepest 13.97).
+
+**Costs.** instructions:u, best of 3 on one core, release. scx: sc_calls `--time-only` on the
+case (Prove as recorded, and a copy under Sample), less a run matching nothing. Pin: the probe on
+scx's STEP of the barrel with the bottom matched by geometry, op run less load run, certify on
+(Prove) and off (Sample).
+
+| case | before (refused) | branch, Prove / Sample | pin op, certify on / off |
+|---|---|---|---|
+| shell-3da9c6cda540 (-12, open bottom) | 6.88 G Prove (area-shell-calls-1's figure) | 4.58 / 0.41 G (built, 2 shells) | 15.59 / 3.25 G (built, same volume) |
+
+The pin figure here replaces the 78.21 G of "PF4465 as built", which opened a face taken by index
+after STEP. Wall clock on the main box under load: 1.25 s under Prove (over the corpus's 1 s;
+the case is skipped until PF4520's re-capture) and 0.13 s under Sample.
+
+**Tests.**
+- New `scx-surface` `procedural::revolved::tests::a_barrel_moved_in_past_the_axis_is_cut_at_both_crossings`:
+  ends on the axis at `13.4 -+ sqrt(44)`, every point within bound of radius 12, none past the axis;
+  11 inward keeps the whole domain.
+- New `scx-offset` `sc_b12::barrel::walls_of_11_and_12_seal_the_lemon_cavity_off_the_open_floor`:
+  two shells, the closed-form volume within 1e-6, inside and outside points.
+- Changed `sc_b12::barrel::barrel_shell_opens_either_or_both_caps_and_refuses_a_vanished_cavity`:
+  wall 11 left out of the refusals (it builds, above); 24 still refuses. No test removed.
+- sc-calls `shell-3da9c6cda540`: its skip line now names PF4520, the re-capture row (it builds the pin's void, the
+  capture's refusal waits for a re-capture), in place of PF4399's slow-down.
+
+- retries: none new (the regions route was already a fallback after the offset refuses).
+- slow-downs: none on built cases. The new reading runs only in the regions fallback after
+  the offset refuses: one `as_arc` proof per procedural revolution face, and one per NURBS edge
+  of the section.
+- sampled: none (the arc read-back is proved; the Sides route is certified).
+- solidcore bugs: `barrel-shell-11-loop-gap-refusal` (new: the pin refuses 11, scx builds it).
+- pin-shape: none. forgone: porting the pin's general curved topology-change shell for this case
+  (not built in scx; the regions route covers bodies of revolution).
+- Ledger: `generatrix_side_between_crossings` (unmapped -> ported),
+  `SurfOfRevolution::create_offset_surface` (note).
 ## PF4490 as built (area-nurbs-crease-1, 12-15)
 
 Row PF4490 asked for the pin's route on sc-calls case `blend_with-11f1de912e69` (a round of 1.281): its crease trim on a body with NURBS supports, the WR-674 section end, and the typed `ContinuesInto` refusal the pin gives. **No port.** The pin's answer comes from a pin bug (`bug:end-tangent-at-interior-knot`). The coordinator ruled on 12-15 that the misread is not carried.
