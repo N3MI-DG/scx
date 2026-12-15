@@ -127409,3 +127409,47 @@ probe, `shell_with(.., Contract::Closed)`, op run less load run; best of 3):
 | r 3, mid start | 10.522G | 8.001G | 8.005G | 1.76 | 4.55G | 34.41G -> 34.40G |
 | r 2.5, start 0 | 12.084G | 12.083G | 8.319G | 2.06 | 4.03G | 54.15G -> 54.10G |
 | r 2.5, mid start | 14.056G | 14.068G | 10.313G | 2.26 | 4.56G | 56.45G -> 56.40G |
+
+
+## PF4474 as built (12-15, area-sc-shell-2 slice 2): a closed sheet thickened past its room is refused `NoRoom`
+
+The pin's `thicken_closed` tests the room inside a closed sheet before it builds (`bare_room`, through
+`shell_wall_room`) and refuses `NoRoom` where no witness shows a cavity for the inward wall. scx built the
+inward part and was refused later with another cause (SolidCraft case thicken-1a64: `TopologyChanges`).
+
+1. `scx_offset::room` (new) ports the pin's `wall_room` and its parts (`FaceSet`, `box_distance`,
+   `Margin::resolution`, `sample_wall`, `gap_of`, `least`, `certified`): face samples on a uv grid, a step
+   inward, a climb away from the nearest face with halvings, and a certificate on distance floors
+   (`Surface::distance_floor`) for a witness. The pin's constants are kept; the pin's `tol` is the body's
+   zone. `WallRoom::Room` names a certified point; `NotShown` claims nothing.
+2. `OffsetError::NoRoom { wall, needs, deepest }` (Refused, `offset_no_room`) mirrors the pin's
+   `WallLeavesNoRoom`. `deepest` is the deepest point the search found, not a bound.
+3. `scx_offset::thicken` runs the test only after a thicken of a closed sheet is refused with a cause other
+   than the input checks, a stop or a defect (`no_room`, the pin's `bare_room`). The enclosed side is read
+   from the certified sign of the volume a solid region on the faces' fronts bounds (the pin's
+   `orient_closed_sheet_outward`), else the backs. The wall is the part grown into it. A refusal the room
+   test does not explain keeps its own cause.
+
+**Partial.** Not ported: the pin's `Unmeasurable` (every scx surface has a distance floor; a floor that
+proves nothing only fails the certificate), the plane faces' trim sampling (`sample_planar_trim`; scx
+samples every face on the uv grid kept to `Face::contains_uv`), the room of an offset face set
+(`face_offset_room_of_proved`, no caller yet) and the planar seed halving. The pin runs the test before it
+builds; scx runs it on the refusal path only, so a thicken that scx builds is never refused for room.
+`meeting.rs` does not yet use the witness for its cavity check (PF4420's partial).
+
+**Results.** thicken-1a64 is refused `NoRoom`, as the pin (probe on its STEP: the inward side refused
+`NoRoom`, the outward side built). Tests:
+- `scx-offset thicken_closed_crease::a_hexagonal_ring_sheet_thickened_in_past_its_apothem_has_no_room`:
+  inward 9 past the apothem 5√3 is `NoRoom` with needs just above 9 and the deepest point within 1e-3 of
+  the apothem; outward builds; inward 8 builds at the Pappus volume.
+- `scx-offset room::tests` (unit, the pin's `wall_room` tests): an open block's room to its half width, a
+  closed block's room to within the resolution of its middle, a ball's room inside its radius, every face
+  open has no walls, a wall out of domain has no answer, a witness that does not certify is passed over,
+  the gap rounded up.
+
+Cost: the refusal path only (no thicken that builds pays). thicken-1a64 (instructions:u, best of 3, main box): main 5.03M the whole run (refused `TopologyChanges`, the call 0.26M), branch 802M (refused `NoRoom`, the call about 800M, nearly all of it the room search); the pin 10.21G for its `thicken_closed` alone (run 10.43G less a load-only run 0.21G), about 13 times the branch.
+sampled: the room search is sampled, as the pin's (a refusal claims no proof; no result is built from it).
+retries: none (the side is read once by the certified volume sign; an undecided sign keeps the original
+refusal). slow-downs: the refusal of a closed sheet now runs the room search (counted above).
+solidcore bugs: none. pin-shape: none (one search function, typed result enum, no out-params).
+forgone: `Unmeasurable`, planar trim sampling, planar seed halving (listed above).

@@ -133,3 +133,33 @@ fn a_rectangular_ring_sheet_thickens_both_ways_to_a_hollow_solid() {
     held(&sheet, toward(40.0, 2.0), pappus(20.0, 10.0, 16.0, 6.0), 8);
     held(&sheet, toward(60.0, 2.0), pappus(24.0, 14.0, 20.0, 10.0), 8);
 }
+
+/// Row `PF4474` (SolidCraft's `surface_thicken_closed_hexagonal_torus_builds_hollow_solid`):
+/// the hexagonal ring thickened toward its section's centre past the apothem (8.660) has no
+/// room, named as the pin names it (`thicken_closed`'s room test, `NoRoom`): the deepest point
+/// the search finds is within a micrometre of the apothem and never past it. The same wall
+/// away from the centre builds; a wall just short of the apothem toward it too.
+#[test]
+fn a_hexagonal_ring_sheet_thickened_in_past_its_apothem_has_no_room() {
+    let sheet = ring(&hexagon());
+    let a = 10.0 * 3.0_f64.sqrt() / 2.0;
+    let refused = with_cx(|cx| thicken(&sheet, toward(40.0, 9.0), Join::Extend, cx)).unwrap_err();
+    match refused {
+        scx_offset::OffsetError::NoRoom {
+            wall,
+            needs,
+            deepest: Some(deepest),
+        } => {
+            assert_eq!(wall.mm(), 9.0);
+            assert!(needs.mm() > 9.0 && needs.mm() < 9.001, "{needs:?}");
+            assert!(
+                deepest.mm() <= a + 1e-9 && deepest.mm() > a - 1e-3,
+                "{deepest:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(with_cx(|cx| thicken(&sheet, toward(60.0, 9.0), Join::Extend, cx)).is_ok());
+    let pappus = |outer: f64, inner: f64| TAU * 40.0 * (hex_area(outer) - hex_area(inner));
+    held(&sheet, toward(40.0, 8.0), pappus(a, a - 8.0), 12);
+}
