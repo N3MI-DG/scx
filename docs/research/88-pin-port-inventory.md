@@ -128251,3 +128251,35 @@ already refused shell. The pin's figures are not available: the pin cannot read 
 sampled: none (the room search is the pin's sampled search; a refusal name claims no proof). retries: none.
 slow-downs: the room search on refusals with a meeting pair (above). solidcore bugs: none. pin-shape: none.
 forgone: none.
+
+## PF2772 as built (12-06)
+
+Row PF2772 (P), the upstream cause of PF2687: the Boolean cut a junction's intersection curve
+at a closed face's seam with a joint (a knot of multiplicity the degree, written by
+`faceface::joined` where the general intersector's arcs meet at a seam node), but cut its edges
+at the foot of the vertex on the seam's edge, which fell an ulp to a few `1e-7` past the joint.
+The edge then kept a sliver span past its own seam cut: a certified blend net along it refused
+`EndSliver` (IP1-1 drops the knot only under Sample/Defer).
+
+- Re-checked on main 248d55c8c3 before work: still live. The pot's junction edges ended at
+  `30.442563999054446` beside the joint at `30.442563999054443`; SolidCraft's tee (rebuilt from
+  two cylinders, the same knots as the record) ended at `16.61293682189187` beside
+  `16.61293682189111` and at `18.348889541469948` beside `18.348889357493356`, and its r 1
+  round refused `EndSliver` under Prove.
+- Pin route: the pin's edge trim lands a cut on a knot whose piece to the cut is a pole
+  (`b_spline_curve_n_lib::knot_within_pole`, ported as `NurbsCurve::pole_free_cut`). scx asked
+  it only for a closed section's domain ends, since an interior knot moved a cut across a
+  face's seam (PF2054, two NURBS spheres). New `NurbsCurve::joint_free_cut` asks the same
+  `knot_within_pole` with the joints alone; `faceface::sections` lands every NURBS section cut
+  on a joint within a pole of it. Knots inside a smooth piece still never move a cut.
+- Results: pot R15 round builds Full-clean under Prove, Defer and Sample at the pin's
+  4201542.964612473 (within 1e-8). Tee r 1 round: Prove 1862.3710196046156, Sample
+  1862.371019931743; pin (a probe building the tee from primitives) 1862.3710196041693,
+  tee 1860.2261712654924 on both.
+- Tests: scx-nurbs `zone_trim::a_cut_a_hair_from_a_joint_lands_on_it`; scx-blend
+  `pot_handle_round::{the_junction_edges_end_on_their_seam_joints,
+  a_tee_junction_cut_at_both_seams_rounds_under_every_mode}`, and the pot round test now runs
+  all three modes. None removed. No pin PR tests to port (no pin PR for this row).
+- retries: none. slow-downs: one `joint_free_cut` per cut on a NURBS section (a breakpoint walk,
+  a trim only where a joint lies within the zone); measured in the slice report.
+- sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
