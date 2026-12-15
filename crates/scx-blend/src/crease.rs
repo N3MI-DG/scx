@@ -3211,7 +3211,8 @@ fn end_cut(
     es.sort_unstable();
     es.dedup();
     // an end on two end faces at a vertex of four edges, cut by one of them alone (row
-    // PF1436, [`short_face`]; a turned round's, row PF2306, [`turned_short_face`]); any other
+    // PF1436, [`short_face`]; a turned round's, row PF2306, [`turned_short_face`]), or run on
+    // past both where the rails reach them in crossing order (row PF4499); any other
     // vertex of more than three edges is crowded. A vertex of two edges only splits the
     // chain's edge between the same two faces (row PF4004: a straight edge split where its
     // side face is one plane across the split): a plain join of the chain's links, cut on
@@ -3292,22 +3293,29 @@ fn end_cut(
                     return turned_cap(plan, r, &t, &es, body, (v, g), at, n, tol);
                 }
                 [f0, f1] if short => {
-                    return short_face(body, r, v, at, [*f0, *f1], tangents, tol)
-                        .and_then(|(g, n, flat)| {
-                            let other = if g == *f0 { *f1 } else { *f0 };
-                            let curved = !matches!(
-                                body.face(other).map(scx_brep::Face::surface),
-                                Some(Surface::Plane(_))
-                            );
-                            if !flat {
-                                return end_wall(body, r, v, at, g, Some(other));
-                            }
-                            plane_cap(r, v, at, g, n).map(|c| Cut {
-                                beside: curved.then_some(other),
-                                ..c
-                            })
+                    let short = short_face(body, r, v, at, [*f0, *f1], tangents, tol);
+                    // each rail reaches the other plane first (row PF4499, the pin's sheet
+                    // continued past the vertex and trimmed by the faces there): the region
+                    // runs on, every edge at `v` convex (checked by [`cut_rounds`])
+                    let (g, n, flat) = match short {
+                        Some(Short::Crossed) => return run_on(r, body, v, at, *f0),
+                        Some(Short::First(g, n, flat)) => (g, n, flat),
+                        None => return Err(RollWhy::Crowded { vertex: v }),
+                    };
+                    let other = if g == *f0 { *f1 } else { *f0 };
+                    let curved = !matches!(
+                        body.face(other).map(scx_brep::Face::surface),
+                        Some(Surface::Plane(_))
+                    );
+                    let cut = if flat {
+                        plane_cap(r, v, at, g, n).map(|c| Cut {
+                            beside: curved.then_some(other),
+                            ..c
                         })
-                        .ok_or(RollWhy::Crowded { vertex: v });
+                    } else {
+                        end_wall(body, r, v, at, g, Some(other))
+                    };
+                    return cut.ok_or(RollWhy::Crowded { vertex: v });
                 }
                 _ if short => return Err(RollWhy::Crowded { vertex: v }),
                 _ => return Err(RollWhy::Corner { vertex: v }),
@@ -3420,8 +3428,12 @@ fn end_cut(
 /// of the insert's short rail (row `PF820`, `geom.rs` `short`; the pin's cliff overflow,
 /// `fillet_cliff_overflow.rs`), which the crease trim meets where a boss on the far end face
 /// sends the round there (an [`Overflow::End`]). The face, its plane's normal and whether it
-/// is planar (a curved one is capped on its surface, [`end_wall`]); `None` where neither
-/// plane is reached first by both rails, or a rail runs along a plane.
+/// is planar (a curved one is capped on its surface, [`end_wall`]), as [`Short::First`].
+/// Where both faces are planar and each rail reaches the other's plane first, more than `tol`
+/// before its own (a pyramid's apex, row PF4499), [`Short::Crossed`]: no one face ends the
+/// round, its rails run on past `v` across the edges there, and the pin's sheet continued
+/// past the vertex is trimmed where it meets the faces beyond ([`run_on`]). `None` where a
+/// rail runs along a plane, or the rails reach the planes within `tol` of each other.
 fn short_face(
     body: &Brep,
     r: &Round,
@@ -3430,7 +3442,7 @@ fn short_face(
     faces: [FaceId; 2],
     tangents: &[(FaceId, Vec3)],
     tol: f64,
-) -> Option<(FaceId, Vec3, bool)> {
+) -> Option<Short> {
     let (d, _, _) = at_end(r, v);
     // a planar face's plane; a curved one's tangent plane at `v` ([`curved_tangents`]), which
     // decides the order
@@ -3450,17 +3462,33 @@ fn short_face(
         let den = n.dot(rd);
         (den.abs() > 1e-9).then(|| (o + rd * (n.dot(at - o) / den) - at).dot(d))
     };
-    let mut first = [true; 2];
-    for k in 0..2 {
+    // the face each rail reaches first, more than `tol` before the other
+    let mut first = [None; 2];
+    for (k, slot) in first.iter_mut().enumerate() {
         let (b0, b1) = (back(k, n0)?, back(k, n1)?);
-        first[0] &= b0 > b1 + tol;
-        first[1] &= b1 > b0 + tol;
+        *slot = if b0 > b1 + tol {
+            Some(0)
+        } else if b1 > b0 + tol {
+            Some(1)
+        } else {
+            None
+        };
     }
     match first {
-        [true, false] => Some((faces[0], n0, flat0)),
-        [false, true] => Some((faces[1], n1, flat1)),
+        [Some(0), Some(0)] => Some(Short::First(faces[0], n0, flat0)),
+        [Some(1), Some(1)] => Some(Short::First(faces[1], n1, flat1)),
+        [Some(a), Some(b)] if a != b && flat0 && flat1 => Some(Short::Crossed),
         _ => None,
     }
+}
+
+/// [`short_face`]'s answer.
+#[derive(Clone, Copy)]
+enum Short {
+    /// The face both rails reach first, its plane's normal and whether it is planar.
+    First(FaceId, Vec3, bool),
+    /// Two planar faces, each reached first by one rail.
+    Crossed,
 }
 
 /// Of the two planar end faces `faces` at the turned round `r`'s end vertex `v` (a vertex of
@@ -6420,11 +6448,29 @@ fn line_fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
                 if !wall.behind(r.start, 0.0, r.dir, tol) || !wall.behind(other, 0.0, r.dir, tol) {
                     return None;
                 }
+                // the pin's `concave_blend_rims_of_face`: the rail nowhere on the face, past a
+                // rim along the edge's whole length. Past a shorter rim the rail runs off the
+                // face and back onto it, which the pin trims by the walls of the rims it
+                // crosses (`concave_blend_walls_past`), not by this one: the region as before
+                // (row PF4521: a notched floor's back wall cut the fill over the whole edge)
+                if !runs_along(body, e, r, tol)? {
+                    return None;
+                }
                 walls.push(FillWall { wall, face: g });
             }
         }
     }
     (!walls.is_empty()).then_some(walls)
+}
+
+/// Whether edge `rim` runs the whole length of round `r`'s straight edge: its ends, read
+/// along the edge's direction, reach both of the edge's ends to within `tol`.
+fn runs_along(body: &Brep, rim: EdgeId, r: &Round, tol: f64) -> Option<bool> {
+    let rim = body.edge(rim)?;
+    let len = (body.vertex(r.ends[1])?.point() - r.start).dot(r.dir);
+    let a = (rim.start().point() - r.start).dot(r.dir);
+    let b = (rim.end().point() - r.start).dot(r.dir);
+    Some(a.min(b) <= tol && a.max(b) >= len - tol)
 }
 
 /// The turned round `r`'s region (module docs): its section, in the plane through the axis

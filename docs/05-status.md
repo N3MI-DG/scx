@@ -1203,11 +1203,11 @@ Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decis
 - Proof deferred: the overlap's paired path proved within the reach (`Curve::proved_along`), which Prove asks.
 - Sites: 1: `scx-curve/src/meetings.rs (meetings_under)`
 
-### `EdgeCoincidenceSampled`
+### `OffChainOverflowJudged`
 
 - Class: `decision`
-- Proof deferred: the paired path proved within the reach (`Curve::proved_along`), which Prove asks.
-- Sites: 1: `scx-boolean/src/faceface.rs (runs_along)`
+- Proof deferred: the leave classification certified for an Off chain, as the trace certifies a traced rail's leaves (`leave::leaves`): each rail's crossings of its face's boundary bracketed and proved, from end to end. Twin: scx-blend::overflow_no_room::a_notched_floor_refuses_its_inside_chamfer_too_large_under_sample
+- Sites: 1: `scx-blend/src/insert.rs (off_no_room)`
 <!-- sampled-ledger:end -->
 
 Owed kinds tagged at their sites in comments only, not yet in `cert/owed.rs` (no `Basis` is

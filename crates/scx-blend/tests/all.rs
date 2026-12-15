@@ -4,6 +4,7 @@
 
 mod acute_mitre_seam;
 mod apex_end_chamfer;
+mod apex_trim;
 mod arc_side_turn;
 mod arc_upright_turn;
 mod arm_foot_corner;
@@ -175,6 +176,7 @@ mod order2_corner;
 mod over_ledge;
 mod overflow;
 mod overflow_first;
+mod overflow_no_room;
 mod own_splits;
 mod past_side_edge_end;
 mod past_split;
@@ -228,6 +230,7 @@ mod roll_over_certified;
 mod roll_over_narrow;
 mod roof_cap;
 mod round_end_near_tangent;
+mod round_end_on_tangent_edge;
 mod round_end_wall_in_two_faces;
 mod round_fades;
 mod round_on_earlier_round;

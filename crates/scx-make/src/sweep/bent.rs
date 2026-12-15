@@ -1074,9 +1074,10 @@ fn covered(
 /// own lines as far as `p` and `q` exactly. Turned through `turn` at most `x` (`v`'s
 /// distance) from the axis, the tip sweeps at most `turn x area`: the record's bound, over
 /// the tip's `area`. Crossings within the zone of each other are one place on the axis,
-/// left to the cut and [`dropped`] (bend-review-3 F3). Where the cut then traces the stretch
-/// `p q` and the line before it as one line, the corner it passes over and the sliver with it
-/// are a second record (PF4409, [`Removal::Collapsed`]). With the loop, for each of its
+/// left to the cut and [`dropped`] (bend-review-3 F3). Where the stretch `p q` ends within the
+/// zone of the near side's line before it, that line runs on to its end instead, and the corner
+/// it passes over and the sliver with it are a second record (PF4409, PF4453,
+/// [`Removal::Collapsed`]). With the loop, for each of its
 /// segments the profile segment it lies on (`None`: on the axis) and whether it is the
 /// whole of it.
 fn tips(outer: &[Segment], turn: f64, zone: f64) -> (Vec<Segment>, Slots, Vec<Removed>) {
@@ -1115,17 +1116,20 @@ fn tips(outer: &[Segment], turn: f64, zone: f64) -> (Vec<Segment>, Slots, Vec<Re
                 area,
                 bound: turn * area * v.x,
             };
-            // PF4409: the cut keeps the near side as a loop counterclockwise, from `a` through
-            // `p` and `q` to `b` where the profile runs that way, else from `b` through `q`
-            // and `p` to `a`. Where the stretch `p q` then continues the line before it at the
-            // zone ([`scx_planar::line_continues`]: its far end within the zone of that line,
-            // crossings exactly the zone apart on tip edges 9.5 degrees off the axis's normal)
-            // the cut traces the two as one line, from `a` to `q` (or `b` to `p`): the near
-            // side's corner at `p` (or `q`) moves onto it, under the zone, and the sliver
-            // between goes with it. That triangle `u p q` is recorded as collapsed, its bound
-            // its area turned at most `|u.x|` from the axis (Pappus, its farthest point).
+            // PF4409, PF4453: the cut keeps the near side as a loop counterclockwise, from `a`
+            // through `p` and `q` to `b` where the profile runs that way, else from `b`
+            // through `q` and `p` to `a`. Where the stretch `p q` ends within the zone of the
+            // line before it (`u` to `from`: [`within_zone_of`]), a stretch at the zone across
+            // a tip edge 9.5 degrees off the axis's normal, it is no wall the body can keep
+            // (one zone wide: `EdgeTooShort` on the turned edge, or faces whose crossing the
+            // check cannot settle): the near side runs from `u` straight to `to`, its corner at
+            // `from` moving onto that line, under the zone, and the sliver between goes with
+            // it. The pin refuses these tips; the trace joined them so until PF4453 made its
+            // join the pin's (half a degree), and here the cut does it itself. That triangle
+            // `u from to` is recorded as collapsed, its bound its area turned at most `|u.x|`
+            // from the axis (Pappus, its farthest point).
             let (u, from, to) = if ccw { (a, p, q) } else { (b, q, p) };
-            let sliver = scx_planar::line_continues((u, from), (from, to), zone).then(|| {
+            let sliver = within_zone_of((u, from), to, zone).then(|| {
                 let area =
                     0.5 * ((from.x - u.x) * (to.y - u.y) - (from.y - u.y) * (to.x - u.x)).abs();
                 Removed {
@@ -1145,13 +1149,25 @@ fn tips(outer: &[Segment], turn: f64, zone: f64) -> (Vec<Segment>, Slots, Vec<Re
         let next = found.get((j + 1) % n).and_then(Option::as_ref);
         let here = found.get(j).and_then(Option::as_ref);
         if let Some(&(p, q, r, sliver)) = here {
-            segs.push(Segment::line(p, q));
-            slots.push((None, false));
+            // the stretch on the axis, unless the near side's corner collapsed over it
+            if sliver.is_none() {
+                segs.push(Segment::line(p, q));
+                slots.push((None, false));
+            }
             removed.push(r);
             removed.extend(sliver);
         }
-        let start = here.map_or_else(|| g.start(), |&(_, q, _, _)| q);
-        let end = next.map_or_else(|| g.end(), |&(p, _, _, _)| p);
+        // the near side's segment from the tip's far crossing (`p` where its corner at `q`
+        // collapsed, running clockwise) and to its near crossing (`q` where its corner at `p`
+        // collapsed, counterclockwise)
+        let start = here.map_or_else(
+            || g.start(),
+            |&(p, q, _, sliver)| if sliver.is_some() && !ccw { p } else { q },
+        );
+        let end = next.map_or_else(
+            || g.end(),
+            |&(p, q, _, sliver)| if sliver.is_some() && ccw { q } else { p },
+        );
         if here.is_some() || next.is_some() {
             segs.push(Segment::line(start, end));
             slots.push((Some(j), false));
@@ -1161,6 +1177,16 @@ fn tips(outer: &[Segment], turn: f64, zone: f64) -> (Vec<Segment>, Slots, Vec<Re
         }
     }
     (segs, slots, removed)
+}
+
+/// Whether `to` lies within `zone` of the line through `line`, on its far side from
+/// `line.0` (the stretch from `line.1` to `to` running on the line's way): where [`tips`]'
+/// stretch on the axis ends that near the near side's line before it.
+fn within_zone_of(line: (Point2, Point2), to: Point2, zone: f64) -> bool {
+    let (dx, dy) = (line.1.x - line.0.x, line.1.y - line.0.y);
+    let (ex, ey) = (to.x - line.1.x, to.y - line.1.y);
+    let n = fmath::hypot(dx, dy);
+    dx * ex + dy * ey > 0.0 && ((to.x - line.0.x) * dy - (to.y - line.0.y) * dx).abs() / n <= zone
 }
 
 /// For each segment of a loop [`tips`] made, the profile segment it lies on (`None`: on the

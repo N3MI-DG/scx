@@ -37,9 +37,10 @@ scx-ssi = { path = "../scx-ssi" }
 scx-surface = { path = "../scx-surface" }
 # A thin feature's NURBS faces read by their control nets (the pin's #23953).
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
+# A closed sheet's side read by the sign of the volume it encloses (thicken's room, PF4474).
+scx-mass = { path = "../scx-mass" }
 
 [dev-dependencies]
-scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }
 # A G2 corner's matched fill, shelled under (PF2212).
 scx-repair = { path = "../scx-repair" }

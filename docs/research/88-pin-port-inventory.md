@@ -126722,6 +126722,24 @@ reverted, so they are not from this branch.
 
   The branch's Prove is 0.17x the pin's. A Join not across an oblique side edge does no new work, apart from one scan of the plan's runs per Join end.
 - retries: none. slow-downs: none measured; the added work is per Join end across a sharp side edge (one curve foot search and the scan above). sampled: no new site. The moved ends' gaps are recorded under the face's existing sampled basis (its Owed code) where it has one, else certified by `cover_ends`. solidcore bugs: none. pin-shape: none. forgone: `trace::section_feet` reads the side-edge foot as row PF1955's `turn::side_ends_on_edge` does; whichever lands second folds the two into one function.
+## PF4453 as built (12-06)
+
+join-zone-1 (area-join-zone-1). The region trace (`scx_planar::boolean::ring`, via `same_curve`) joined a line piece to the one before it wherever its far end lay within the zone of that line, at any forward turn. The pin's planar boolean (`boolean_2d` -> `remove_topological_in`) joins two straight edges at a vertex nothing else meets only where `vertex::is_topological_vertex` finds them within `SM_ANG_TOL_DEG` (half a degree) and `brep::p5::prepare_vertex_join` finds the shorter (deleted) edge's far vertex within the edge tolerance of the longer's line; its B-spline knot-merge path (`remove_join_knot`, 1e-3 of the tolerance) adds nothing for two lines (the vertex is at least half as far from the joined chord as the shorter's far end is from the longer's line), and lines it does not join keep their geometry (two spans). `scx_planar::line_continues` now asks exactly that. The pin moves the vertex silently (by up to the tolerance), as scx does; recording it as a Removal needs an output channel through the region boolean: PF4489 (Q).
+
+Step 1 counts (side-channel probe on `ring`, main 17620fa8): line-line joins over booleans 50, pin_tests_booleans 252, fillets 57, pin_tests_fillets 216, fillets_bt 21, rig 165, sketch_replay 16 (cadir/step/sheet none). booleans and fillets: every join exact (vertex moved at most 6e-14). rig: 46 joins move a vertex 0.9e-9 to 5.0e-9 (one 26-piece loop, slivers at most 1.5e-10). sketch_replay (zone 1e-4): 10 joins drop sub-zone slivers (vertex 8e-6 to 2e-5 off, areas 5e-6 to 6e-5). scx and the pin's condition differed only in sketch_replay: 1 scx-only join (a 1e-3 piece turning 0.57 degree) and 3 pin-only joins (a 1.75e-4 piece before a 70-long one: scx tested the long one's far end against the short one's line). With the port the probe finds 14 joins in sketch_replay, all the pin's, none differing. sketch_replay `profiles_crossing_next_to_a_stray_end_still_splits` stays match-truth (areas 0.999995, 1.000000 -> 0.999995, 1.000005: each half now off by half the stray end's 9.9e-6 times its width, as the case's own derivation says).
+
+Bend tips (`scx_make::sweep::bent::tips`, PF4409): the stretch on the axis turns 80.5 degrees off the tip edge before it, so the pin's join never takes it; at crossings the zone apart that left a one-zone wall (frame 2: `EdgeTooShort` 9.99999999e-6, a refusal; frames 0/1: Full check undecided SsiRefused), where main built clean through the old join. The pin refuses all of these tips. tips() now drops the near side's corner itself under main's exact predicate (`within_zone_of`, the old `line_continues`), with the same Collapsed record: geometry and records as main (83 bend/tip tests pass).
+
+Mapping:
+- solidcore::topology::vertex::topological_vertex -> scx_planar::boolean::line_continues (partial: two lines' half-degree test for the region trace; curve tests stay with Draft::join_edges)
+- solidcore::topology::vertex::is_topological_vertex -> same (target added)
+- solidcore::topology::brep::p5::prepare_vertex_join -> scx_planar::boolean::line_continues (straight-edge same_geometry test; target added)
+- solidcore::topology::brep::p5::remove_join_knot / merge_bezier_spans -> not needed for lines (adds no join, see above)
+- solidcore::topology::brep::p5::cover_joined_line_gaps -> not ported here (tolerance growth/JoinedVertexReaches; scx's region trace has no tolerances to grow)
+
+Tests: scx-planar region_sources `lines_are_one_where_the_pin_joins_their_edges` (6 cases, either way round), `a_vertex_a_hair_off_an_edge_is_joined_as_the_pin_joins_it` (joined at 0.23 degree, 4 segments and the 2e-5 triangle gone; kept at 2.3 degrees); `a_stretch_ending_within_the_zone_of_the_edge_before_it_continues_it` restated as `a_stretch_turning_off_the_edge_before_it_never_continues_it` (the 3.04e-5 case: 6 segments, nothing lost, where main joined). The pin has no test of the join itself (its prism tests accept either retaining or absorbing a sub-tolerance sliver, `an_outline_with_outward_sub_tolerance_steps_intersects_and_cuts_cleanly`).
+
+- retries: none. slow-downs: none added (a cross and a tangent per joined pair; tips() does one fewer segment where it collapses). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
 ## PF3594 as built (12-15, wedge-slow-1): the rim-top seam wedge under Sample, the pin's boundary route
 
@@ -126849,6 +126867,7 @@ left alone here. Then `nurbs_hits::searched` in the rims' search (13 to 17%).
   plus 3 feet where it asked `proved_along`). sampled: `DecisionSite::OverlapReadSampled` in
   `Curve::meetings_under`, Owed 248, arms Prove `proved_along` / Sample `sampled::read_overlap`
   (prove+sample). pin-shape: none. solidcore bugs: none. forgone: none.
+
 ## PF4462 fit eval as built (12-06, area-shell-calls-1): the deferred fit reads a net's offset on its patches
 
 **Cause.** SolidCraft's loft shells (sc-calls a08f, 9503, 5f5f; Sample) spend 53-67% of the
@@ -127098,6 +127117,131 @@ The two edges 57 and 58 in the tip cost 57 M instructions each (pin 22ba5d37ce `
 `check` Full on b817 costs 3.4 T (280 s wall on a loaded host) and reports the same two curve failures at the same parameters, 14.2616493 and 14.2616504. It was not split by edge: Full asks for every failure (`ShapeCheck::failures`), which this slice leaves unchanged (the reads apply only when the first failure is asked: `run`, `run_passing`), and it also runs the surface checks.
 
 **Knee fix (check-time-3).** On CI the first tip failed two `round_end_near_tangent` tests (`a_round_missing_tangency_by_1e_4_rad_passes_its_knee_proved`, `a_sampled_crossing_s_knee_is_passed_over_on_its_recorded_bound`). The reads asked the body check's knee `pass` at the reading's place. On the crossing edge, that place is the start of the run's last span (3.7837345). The knee recorded there read that span's least sampled radius, 5.876e-5, against a true radius of 6.0e-5: 2% off, past the test's 1% check. Main asks at the search's place (3.7837077), where the reading is 7.876e-5 against 7.896e-5. Now a read that `pass` passes over is not recorded and does not end the run's test. The run is searched in order as on main, and a failure the search does not take is read at the reading's place after it (`fail(.., kept)`). `ShapeCheck::run_passing` returns the failures passed over, each at the search's place, and `scx_check::curves` keeps only those failures' knees. The knees now match main exactly, and a unit test (`a_reading_passed_over_is_passed_where_the_search_puts_it`) holds it. A curve that passes never calls `pass` or `fail`, so the clean-body counts above are unchanged. On edges 57 and 58 the fixed tip answers in 2.0 and 1.8 ms (release, Sample, another host), with the same verdicts.
+
+## PF4488 as built (12-15, area-refuse-kind-2): an Off chain's overflow judged as the pin, refused by its class under Sample
+
+**Cause.** A round off its face at the edge's middle (`Overflow::Off`) whose analytic roll is
+not built went to the crease trim, and the crease trim's answer (often `Unrolled`, unsupported)
+stood whatever the pin answered. The pin judges the rails first (`choose_cliff_overflow` ->
+`rails_fit_their_faces_judged_with_ops`): a run of a rail off its face between the edge's ends,
+a rail nowhere on its face, or a first/last run that leaves across an edge other than the side
+edge at that end (`leaves_past_an_end`, `side_edge_ends`) is an overflow, refused by its class
+(`record_no_room`: `ConcaveOverflow`, `OverflowWithGlobalMerge`, ...) and sized by
+`note_fit_on_its_faces`. A run that leaves across the side edge at an end is trimmed by the
+corner there, and the pin builds it (a square pyramid's apex chamfer at 15, V 1333.333 ->
+420.867).
+
+**Built.** `scx_blend::off_judge::judged` reads that judgement, sampled: the ball's sections at
+33 even stations of each edge (`trace::sections_along`, stations Newton does not solve read past,
+at least half needed), each foot told against its face (`tight::on_face`); a run off the face
+between the ends overflows; a rail off everywhere overflows except on a concave chain (the pin's
+`concave_blend_rims_of_face` may fill it, PF4500); an end run's crossing is found by 12 halvings
+and the face's nearest edge (64 chords each) says whether it is a side edge at that end (or the
+crossing is at a vertex of one). `insert` asks it before the crease trim, at the new decision site
+`OffChainOverflowJudged` (Owed 246, class decision: a Sample-only route is a fork, site-lint
+L1/L3), and where it finds an overflow and `overflow::no_room` names the pin's class, refuses
+`InsertError::NoRoom { edge, why: NoRoomWhy }`; `blend_turned` names it `TooLarge` where the
+overflowing edge's rails name a fit (`faces_fit` on that edge only, as the pin sizes only its
+overflowing solvers). Prove and Defer: unchanged (no certified arm; proof owed: the leave
+classification certified for an Off chain, as `leave::leaves` certifies a traced rail's).
+
+**Answers** (Sample; Prove unchanged):
+
+| case | pin | before | after |
+|---|---|---|---|
+| SolidCraft holder top used up (162f8c, chamfer 30) | NoRoom (OverflowWithGlobalMerge) | Unrolled Off, Crowded | NoRoom OverflowWithGlobalMerge |
+| notched L floor, inside chamfer 5 / 8 | TooLarge 2.99 RailLeavesFace | built wrong (Prove too; PF4521) | TooLarge 2.99 |
+| square pyramid apex chamfer 15 | built, V 420.867 | Unrolled Off, Crowded | same (judged fits; build is PF4499) |
+| f5d742 (concave, rail off everywhere) | ConcaveOverflow | Unrolled | same (undecided; PF4500) |
+| 5d1a79 (closed edge) | TooLarge 1.999 RunsIntoMaterial | Unrolled | same (closed edges undecided; PF4475) |
+
+**Measured** (instructions:u, best of 3, one pinned core, release): 162f8c whole replay (load,
+Full check, call) 34.52M before, 37.21M after (+2.69M, the judgement); the pin's op (run less
+load-only) 127.3M (477.1M - 349.9M).
+
+**Census** (Sample forced, base = the same binary with the new arm skipped): t_fillets fillets corpus, pin tests and bt
+(2282 cases) and the sc-calls corpus (1824 calls), base vs after: 0 outcomes changed, 0
+built -> not built, 0 pin=built cases refused (the arm fires on none of them; its cases are
+the gap records and the tests above). Prove is unchanged by construction (the fork's Prove arm
+answers `None` with no work).
+
+- sampled: `scx-blend/src/off_judge.rs` (all of it), at decision site `OffChainOverflowJudged`
+  (246); its doc says what is sampled and owed.
+- solidcore bugs: none. retries: none. slow-downs: none (the judgement runs only on an Off chain
+  whose roll is not built, under Sample; +2.69M on 162f8c, the pin's op 127.3M).
+- pin-shape: none. forgone: the pin's closed rails, continued cliffs, pinched ends, runs past
+  both ends and `concave_blend_rims_of_face` are not read (judgement undecided there, the crease
+  trim's answer stands).
+- Tests: `scx-blend` `overflow_no_room::{a_notched_floor_refuses_its_inside_chamfer_too_large_under_sample,
+  the_holder_top_used_up_is_refused_with_no_room_under_sample,
+  a_pyramid_apex_chamfer_past_its_faces_is_not_refused_no_room}`; pin numbers from the pin
+  probe on the same bodies.
+- Ledger: notes on `choose_cliff_overflow`, `record_no_room`,
+  `rails_fit_their_faces_judged_with_ops`, `side_edge_ends`, `leaves_past_an_end`.
+- Notched L, checked 12-15 (refuse-kind-3): main's build at 5 and 8 (Prove and, before this
+  row, Sample) is Full-clean but wrong. The fill is cut at the notch's back-wall plane `y = 8`
+  over the whole edge, leaving a step face there along all 40 mm (volume 6820 at 5 and 7180 at
+  8, sections 10.5 and 19.5 for 12.5 and 32). Off the notch the true chamfer reaches
+  `y = 5 + d`. Sample now refuses as the pin does (coordinator ruling (a)); Prove's wrong build
+  is row PF4521.
+
+## PF4521 as built (12-15, area-refuse-kind-3): a concave chamfer's fill wall only past a rim along the whole edge
+
+**Cause.** `crease::line_fill_walls` (row PF4458) took as a fill wall every face across an edge
+of a round's plane face whose surface holds the edge's direction and which the rail passes.
+On an L block whose floor is notched for `x` in 15..25 back to `y = 8`, the inside chamfer at
+5 and 8 has its floor rail at `y = 10` and `y = 13`. The notch's back wall `y = 8` was taken,
+and the fill was kept behind it over the whole edge. The result was Full-clean but wrong: a
+step face at `y = 8` along all 40 mm, volume 6820 at 5 and 7180 at 8 (sections 10.5 and 19.5
+for 12.5 and 32). The pin refuses both (`TooLarge` 2.99).
+
+**The pin.** Its fill walls come from two routes. `concave_blend_rims_of_face` covers a chamfer
+whose rail is nowhere on its face, and every rim of that face is a wall. `concave_blend_walls_past`
+covers a rail that runs off the face and back, and its walls are the rims it crosses: here the
+notch's side walls `x = 15` and `x = 25`, never the back wall. Its build then fails, and it
+refuses.
+
+**Built.** `line_fill_walls` takes a rim's face as a wall only where the rim runs the edge's
+whole length (`runs_along`: its ends reach both of the edge's ends along it, to the
+tolerance), which is the rail being nowhere on the face. A shorter rim gives `None`, the
+region as before PF4458, and the crease trim's lip check refuses it `Unrolled Concave`. Under
+Sample the judgement `OffChainOverflowJudged` refuses it first, `TooLarge` 2.99, as the pin.
+The walls of `concave_blend_walls_past` (the rims crossed, square to the edge) are not ported;
+the ledger notes say so.
+
+**Answers.**
+
+| case | pin | main | branch |
+|---|---|---|---|
+| notched L, chamfer 5 / 8, Prove | TooLarge 2.99 | built wrong (6820 / 7180) | Unrolled Concave |
+| notched L, chamfer 5 / 8, Sample | TooLarge 2.99 | TooLarge 2.99 (PF4488) | same |
+| notched L, chamfer 2 / 3 | built | 6480 / 6580 | same (exact, `6400 + 20 d^2`) |
+| PF4458 walled plates (`sc_sides`), slot wall (`chain_beside_a_window`) | built | built | same |
+
+- Tests: `scx-blend` `overflow_no_room::a_notched_floor_inside_chamfer_past_the_notch_is_not_cut_over_its_whole_length`
+  (Full-clean exact volumes at 2 and 3; Prove refuses at 5 and 8).
+- retries: none. slow-downs: not measured. The added work is one dot product per candidate
+  wall's rim, and the refusal comes at the same lip check as before PF4458.
+- sampled: none. solidcore bugs: none. pin-shape: none. forgone: none (the build past the pin,
+  a fill bounded by the notch's walls across it only, is beyond the pin, tier X if wanted).
+## PF4403 slice 2 as built (12-15, area-sc-defects-3): a rail ending a hair off its end face's edge ends on it (the pin's `calc_rail_int_edgeuse`)
+
+- **Case.** SolidCraft's 2362cb7b62b7, d46132e4f50e (its mirror) and 2fb4973e5f1c: a cylinder on a 45 degree cone frustum with a dovetail bar welded on. The concave hyperbola where the cone meets a bar side is rounded at radius 13 (Mitre). The pin builds [8,16,10] -> [9,20,13], V 62925.580347669 -> 62977.571629666 (2fb4973e5f1c: 53541.426964027 -> 53581.667762804), valid. scx refused `Loop` at the cylinder face.
+- **Cause.** The round runs up the cone and ends on the cylinder. Its rail on the cone ends 9e-7 off the cone/cylinder circle. The crossing search (`Crossed::nearest`) found the circle crossing the round 4.2e-5 farther along, because the circle runs almost tangent to the round there. The cut then ran from that crossing, so the cylinder's piece between it and the rail's end was a sliver the face's loop could not close.
+- **Pin route.** `FilletBrep::calc_rail_int_edgeuse` places the rail's end on the side edge (`SM_FV_RAIL_X_EDGEUSE`), and the end face's cut starts there. The pin's result has one vertex at the rail's end (tolerance 8e-5).
+- **Port.** In `Ctx::round_cuts`, an end edge that passes through its rail's end within the reach (`Crossed::through`, row PF2040) now meets the round there, unless the search's crossing is already that close to a rail end. Before, `through` was asked only when the search found no crossing. Row BL14j's existing handling then leaves the rail's face whole and runs the next cut from the rail's end. No reach, bar or match constant changes.
+- **Result.** All three cases build [9,19,12] at the pin's volume (62977.57162967005, 2fb4973e5f1c 53581.66776267282), Full-clean, solid. The pin keeps one more edge and vertex: the 4.2e-5 piece of the circle, which scx does not make (it is thinner than the resolution).
+- **Test.** `round_end_on_tangent_edge`: the body built from a revolve and a dovetail polyhedron, at the pin's operand and result volumes to 1e-6. Before this slice it refused `Loop`.
+- **Cost** (instructions:u, the op alone: run less the load-only run, release, one call per process, one pinned core, server-class host, best of 2):
+
+| case | main (base 23a57dac31) | Prove | Sample | Defer | pin |
+|---|---|---|---|---|---|
+| 2362cb7b62b7 | refused `Loop` | 0.556G (35 ms) | 0.463G (32 ms) | 0.556G | 0.395G (23 ms) |
+| 2fb4973e5f1c | refused `Loop` | 0.594G (38 ms) | 0.504G (33 ms) | 0.594G | 0.457G (26 ms) |
+
+  The branch's Prove is 1.30x to 1.41x the pin's; the slice adds one curve foot search per end edge of a cut end (`Crossed::through`), so the gap is the existing route's. Census (fillets corpus, pin tests and blend-track, default and Sample): 0 changes.
+- **Test changed on purpose (12-15, area-sc-defects-4).** `bend_ends::an_upright_round_runs_on_into_the_top_round` asserted that r 0.41743 refuses `Geom { RibTrace }` (a 7e-6 rib on the second top round). With this slice the crease's end edge passes within reach of the rail's end, so the cut runs from the rail's end and that rib is not made: r 0.41743 builds [9,20,13], Full-clean (no findings, nothing undecided), solid, 5.9e-12 off the closed form `upright_taken` under Prove and Sample (0.41742, 0.417425 and 0.41744 also build clean, 1.0e-8, 7.7e-13 and 2.9e-10 off). The pin (22ba5d37ce) builds the same radius: [9,20,13], valid, 8.0e-11 off. The refusal assertion is removed on purpose and replaced by a build assertion (Full-clean, the pin's counts, closed form to 1e-8): it held a refusal the pin does not make.
+- retries: none. slow-downs: Prove 1.3-1.4x the pin on these cases (whole route, not this slice). sampled: no new site. solidcore bugs: none. pin-shape: none. forgone: the pin's 4.2e-5 sliver edge on the cylinder (scx makes none; thinner than the resolution).
 
 ## PF4466 as built (12-15, area-shell-3da9-1): a barrel shelled past its axis seals a lemon void
 
@@ -127397,3 +127541,72 @@ certified rail for a row that is only near it.
 - sampled: none new (a deferred face fit's basis passes to the rail's record). retries: none.
   slow-downs: none (each asked pair of screw-line faces costs one `common` and, on a match,
   one rail). solidcore bugs: none. pin-shape: items 1 to 4 above. forgone: (B).
+## PF4499 as built (apex-trim-1 slice 1, 12-06)
+
+**Case.** The pin's `create_pyramid(origin, 20, 10)`, its apex edge chamfered 15. The pin builds a valid body, volume 1333.333 to 420.867197261. scx refused it `Unrolled { Off, Crowded }` at the apex, a vertex of four edges.
+
+**Pin route.** The general session (`create_fillet_brep`, `insert_fillet_intersection_topology`, `original_delete_faces`) continues the chamfer's sheet past the apex and trims it where it meets the side faces there. On this convex body that is the pyramid cut by the chamfer's plane.
+
+**Port.** At a vertex of four edges, `crease::short_face` caps the round on the end face whose plane both rails reach first (PF1436). At the apex each rail reaches the other end face's plane first, so no one face ends the round. `short_face` now answers `Short::Crossed` there (both faces planar, the order more than `tol` apart), and `end_cut` runs the region on past the vertex (`run_on`), as `line_cap` already does past one end face. The run-on keeps its checks: every edge at the vertex is convex (`convex_edges_at`), and the faces it changes are checked after the Boolean (`ran_past`). Exact planes and the Boolean throughout: no sampled site, every mode.
+
+**Answers.** 8, 12 and 15 build at the volume of the planes' polytope (to 1e-6 relative; at 15, the pin's 420.867197261), Full check Solid, 6 faces, under Prove and Sample (`apex_trim`). 8 and 12 built on main already.
+
+**Census** (same binary with the new arm on and off; Sample and Prove): t_fillets fillets 364, pin tests 1716, bt 202 rows: 0 changes. sc-calls 1819 cases: 0 fail, the same `changed` lines.
+
+**Costs.** instructions:u, best of 3 on one pinned core of one host, release build. Op only: the run minus the load-only run.
+
+| case | pin 22ba5d37ce | scx Sample | scx Prove |
+|---|---|---|---|
+| pyramid apex chamfer 15 | 70.04 M | 20.20 M (0.29x) | 20.91 M (0.30x) |
+
+On main the case refused after about 3.6 M (Sample) and 4.3 M (Prove).
+
+- retries: none.
+- slow-downs: none measured. The run-on adds the Boolean of the region on the cases it now builds. No refused case runs further: the 0-change census.
+- sampled: none.
+- solidcore bugs: none.
+- pin-shape: none.
+- forgone: none.
+
+## PF4474 as built (12-15, area-sc-shell-2 slice 2): a closed sheet thickened past its room is refused `NoRoom`
+
+The pin's `thicken_closed` tests the room inside a closed sheet before it builds (`bare_room`, through
+`shell_wall_room`) and refuses `NoRoom` where no witness shows a cavity for the inward wall. scx built the
+inward part and was refused later with another cause (SolidCraft case thicken-1a64: `TopologyChanges`).
+
+1. `scx_offset::room` (new) ports the pin's `wall_room` and its parts (`FaceSet`, `box_distance`,
+   `Margin::resolution`, `sample_wall`, `gap_of`, `least`, `certified`): face samples on a uv grid, a step
+   inward, a climb away from the nearest face with halvings, and a certificate on distance floors
+   (`Surface::distance_floor`) for a witness. The pin's constants are kept; the pin's `tol` is the body's
+   zone. `WallRoom::Room` names a certified point; `NotShown` claims nothing.
+2. `OffsetError::NoRoom { wall, needs, deepest }` (Refused, `offset_no_room`) mirrors the pin's
+   `WallLeavesNoRoom`. `deepest` is the deepest point the search found, not a bound.
+3. `scx_offset::thicken` runs the test only after a thicken of a closed sheet is refused with a cause other
+   than the input checks, a stop or a defect (`no_room`, the pin's `bare_room`). The enclosed side is read
+   from the certified sign of the volume a solid region on the faces' fronts bounds (the pin's
+   `orient_closed_sheet_outward`), else the backs. The wall is the part grown into it. A refusal the room
+   test does not explain keeps its own cause.
+
+**Partial.** Not ported: the pin's `Unmeasurable` (every scx surface has a distance floor; a floor that
+proves nothing only fails the certificate), the plane faces' trim sampling (`sample_planar_trim`; scx
+samples every face on the uv grid kept to `Face::contains_uv`), the room of an offset face set
+(`face_offset_room_of_proved`, no caller yet) and the planar seed halving. The pin runs the test before it
+builds; scx runs it on the refusal path only, so a thicken that scx builds is never refused for room.
+`meeting.rs` does not yet use the witness for its cavity check (PF4420's partial).
+
+**Results.** thicken-1a64 is refused `NoRoom`, as the pin (probe on its STEP: the inward side refused
+`NoRoom`, the outward side built). Tests:
+- `scx-offset thicken_closed_crease::a_hexagonal_ring_sheet_thickened_in_past_its_apothem_has_no_room`:
+  inward 9 past the apothem 5√3 is `NoRoom` with needs just above 9 and the deepest point within 1e-3 of
+  the apothem; outward builds; inward 8 builds at the Pappus volume.
+- `scx-offset room::tests` (unit, the pin's `wall_room` tests): an open block's room to its half width, a
+  closed block's room to within the resolution of its middle, a ball's room inside its radius, every face
+  open has no walls, a wall out of domain has no answer, a witness that does not certify is passed over,
+  the gap rounded up.
+
+Cost: the refusal path only (no thicken that builds pays). thicken-1a64 (instructions:u, best of 3, main box): main 5.03M the whole run (refused `TopologyChanges`, the call 0.26M), branch 802M (refused `NoRoom`, the call about 800M, nearly all of it the room search); the pin 10.21G for its `thicken_closed` alone (run 10.43G less a load-only run 0.21G), about 13 times the branch.
+sampled: the room search is sampled, as the pin's (a refusal claims no proof; no result is built from it).
+retries: none (the side is read once by the certified volume sign; an undecided sign keeps the original
+refusal). slow-downs: the refusal of a closed sheet now runs the room search (counted above).
+solidcore bugs: none. pin-shape: none (one search function, typed result enum, no out-params).
+forgone: `Unmeasurable`, planar trim sampling, planar seed halving (listed above).
