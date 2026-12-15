@@ -1,0 +1,547 @@
+// Written for solidcorex. Apache-2.0.
+
+//! A run that starts on the centre curve at a seam ball (row `PF2076`, route (a), ruled
+//! 12-08).
+//!
+//! Where a round is nearly as tight as the face it lies on (fuzz body b27's edge 28: a ball
+//! of 2.99 inside a 3 mm round, against a sphere), the supports' offsets meet in a centre
+//! curve of a few hundredths of a millimetre, and the edge's own normal plane at an end of
+//! the link need not hold any ball at all. The pin traces the offsets' intersection inside
+//! the supports' domains, so its run starts where the centre curve leaves the support face
+//! across its smooth seam: the seam ball, the ball on the seam curve that also touches the
+//! face beyond (tangent to the support there). That is the run's end here too, decided up
+//! front:
+//!
+//! 1. [`plane_misses`]: the end's normal plane is proved to hold no centre at all: no point
+//!    of it lies on both offsets ([`Offset`], closed forms for planes, spheres and cylinders),
+//!    by rounded intervals over boxes of the plane inside the bounded offset (a sphere's).
+//!    Where neither offset is bounded, a support is of another kind, or the boxes do not
+//!    decide within [`MOST_BOXES`], nothing is proved and the route is unchanged.
+//! 2. [`seam_ball`]: the centre on the seam curve `q(s)` (the support face's smooth edge at
+//!    the end vertex), `c(s) = q(s) + o m(q(s))`, on the other support's offset: a regular
+//!    root of one unknown, proved by Krawczyk's test. The ball also touches the face beyond
+//!    (tangent there), so as a root of the three offsets it is singular and is not proved
+//!    that way.
+//!
+//! Nothing here is retried: an end with no proof keeps the edge's plane.
+
+use scx_algo::krawczyk::{krawczyk, newton};
+use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
+use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_surface::Surface;
+use scx_surface::blend::Support;
+
+use super::ABOVE;
+use crate::TraceError;
+use crate::chain::curve_of;
+
+/// The most plane boxes [`plane_misses`] judges before it gives up undecided: a bound on the
+/// work of a decision, not a tolerance (an undecided plane keeps the edge's route).
+pub(super) const MOST_BOXES: usize = 4096;
+
+/// A support's offset by the ball's offset, in closed form: the surface the ball's centre
+/// lies on.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Offset {
+    /// The points `x` with `(x - at) . n = 0`, `n` unit.
+    Plane { at: Point3, n: Vec3 },
+    /// The sphere about `at` of radius `r`; `out` is `+1` where the support's normal points
+    /// away from `at`.
+    Sphere {
+        at: Point3,
+        r: f64,
+        base: f64,
+        out: f64,
+    },
+    /// The cylinder about the axis through `at` along unit `u`, radius `r`; `base` and `out`
+    /// as for a sphere.
+    Cylinder {
+        at: Point3,
+        u: Vec3,
+        r: f64,
+        base: f64,
+        out: f64,
+    },
+}
+
+type V3 = [Ivl; 3];
+
+/// A coordinate of [`plane_misses`]'s plane: the normal's part, the point's and the bounds.
+type Axis = (f64, f64, [f64; 2]);
+
+/// A box's point from its two free coordinates and the solved one ([`plane_misses`]).
+type Order = fn(Ivl, Ivl, Ivl) -> V3;
+
+fn iv(p: [f64; 3]) -> V3 {
+    p.map(Ivl::from)
+}
+
+fn sub(a: V3, b: V3) -> V3 {
+    let [a0, a1, a2] = a;
+    let [b0, b1, b2] = b;
+    [a0 - b0, a1 - b1, a2 - b2]
+}
+
+fn add(a: V3, b: V3) -> V3 {
+    let [a0, a1, a2] = a;
+    let [b0, b1, b2] = b;
+    [a0 + b0, a1 + b1, a2 + b2]
+}
+
+fn scale(a: V3, k: Ivl) -> V3 {
+    a.map(|x| x * k)
+}
+
+fn dot(a: V3, b: V3) -> Ivl {
+    let [a0, a1, a2] = a;
+    let [b0, b1, b2] = b;
+    a0 * b0 + a1 * b1 + a2 * b2
+}
+
+/// `a` less its part along unit `u`.
+fn across(a: V3, u: V3) -> V3 {
+    sub(a, scale(u, dot(a, u)))
+}
+
+impl Offset {
+    /// The offset of support `s` by `o`, where its surface is a plane, a sphere or a
+    /// cylinder whose offset keeps a radius; `None` otherwise.
+    pub(super) fn of(s: &Support, o: f64) -> Option<Self> {
+        let side = s.side().sign();
+        let surface = s.surface();
+        let uv = Point2::ORIGIN;
+        let n = surface.normal(uv, ABOVE)?.as_vec();
+        let p = surface.point(uv);
+        let form = match surface {
+            Surface::Plane(_) => Self::Plane {
+                at: p + n * (side * o),
+                n,
+            },
+            Surface::Sphere(sp) => {
+                let at = sp.frame().origin();
+                let base = sp.radius().mm();
+                let out = n.dot(p - at).signum();
+                let r = base + side * o * out;
+                (r > 0.0).then_some(Self::Sphere { at, r, base, out })?
+            }
+            Surface::Cylinder(c) => {
+                let (at, u) = (c.frame().origin(), c.frame().z().as_vec());
+                let base = c.radius().mm();
+                let out = n.dot(p - at).signum();
+                let r = base + side * o * out;
+                (r > 0.0).then_some(Self::Cylinder {
+                    at,
+                    u,
+                    r,
+                    base,
+                    out,
+                })?
+            }
+            _ => return None,
+        };
+        Some(form)
+    }
+
+    /// An implicit form of the offset over the box `x`: zero exactly on it (squared
+    /// distances for a sphere and a cylinder).
+    fn implicit(self, x: V3) -> Ivl {
+        match self {
+            Self::Plane { at, n } => dot(sub(x, iv(at.to_array())), iv(n.to_array())),
+            Self::Sphere { at, r, .. } => {
+                let d = sub(x, iv(at.to_array()));
+                dot(d, d) - Ivl::from(r) * Ivl::from(r)
+            }
+            Self::Cylinder { at, u, r, .. } => {
+                let d = across(sub(x, iv(at.to_array())), iv(u.to_array()));
+                dot(d, d) - Ivl::from(r) * Ivl::from(r)
+            }
+        }
+    }
+
+    /// The implicit form's derivative at `x` along `w`, over boxes.
+    fn implicit_along(self, x: V3, w: V3) -> Ivl {
+        match self {
+            Self::Plane { n, .. } => dot(w, iv(n.to_array())),
+            Self::Sphere { at, .. } => Ivl::from(2.0) * dot(sub(x, iv(at.to_array())), w),
+            Self::Cylinder { at, u, .. } => {
+                let u = iv(u.to_array());
+                Ivl::from(2.0) * dot(across(sub(x, iv(at.to_array())), u), across(w, u))
+            }
+        }
+    }
+
+    /// The ball's centre from its foot `q` on the support (`q` on its surface), moved by the
+    /// offset along the support's normal there, and that move's derivative along `w`: for a
+    /// plane, the plane's normal; for a sphere and a cylinder, `q`'s direction from the
+    /// centre or the axis over the support's radius.
+    fn centre_from(self, o: f64, side: f64, q: V3, w: V3) -> (V3, V3) {
+        let k = Ivl::from(side * o);
+        match self {
+            Self::Plane { n, .. } => (add(q, scale(iv(n.to_array()), k)), w),
+            Self::Sphere { at, base, out, .. } => {
+                let m = Ivl::from(out) / Ivl::from(base);
+                let d = sub(q, iv(at.to_array()));
+                (add(q, scale(d, k * m)), add(w, scale(w, k * m)))
+            }
+            Self::Cylinder {
+                at, u, base, out, ..
+            } => {
+                let u = iv(u.to_array());
+                let m = Ivl::from(out) / Ivl::from(base);
+                let d = across(sub(q, iv(at.to_array())), u);
+                (add(q, scale(d, k * m)), add(w, scale(across(w, u), k * m)))
+            }
+        }
+    }
+
+    /// The bounded box the offset lies in, where it is bounded (a sphere's).
+    fn bounds(self) -> Option<[[f64; 2]; 3]> {
+        match self {
+            Self::Sphere { at, r, .. } => Some(at.to_array().map(|c| [c - r, c + r])),
+            _ => None,
+        }
+    }
+
+    /// The offset's unit normal at the point `x` on it (its implicit form's gradient).
+    fn normal_at(self, x: Point3) -> Option<Vec3> {
+        let g = match self {
+            Self::Plane { n, .. } => n,
+            Self::Sphere { at, .. } => x - at,
+            Self::Cylinder { at, u, .. } => {
+                let d = x - at;
+                d - u * d.dot(u)
+            }
+        };
+        g.normalized().map(UnitVec3::as_vec)
+    }
+}
+
+/// Step 1 (module docs): whether the plane through `at` normal to `d` is proved to hold no
+/// point on both `offsets`. `false` where it is not proved (it may meet them, or the boxes
+/// did not decide), which keeps the edge's route.
+pub(super) fn plane_misses(
+    offsets: [Offset; 2],
+    at: Point3,
+    d: Vec3,
+    budget: &mut Budget,
+) -> Result<bool, TraceError> {
+    let [a, b] = offsets;
+    let Some(bounds) = a.bounds().or_else(|| b.bounds()) else {
+        return Ok(false);
+    };
+    // the plane over its two coordinates other than the normal's largest: the third from
+    // them exactly (in intervals), so each box is the plane's own over its two ranges
+    let ([d0, d1, d2], [p0, p1, p2]) = (d.to_array(), at.to_array());
+    let [b0, b1, b2] = bounds;
+    // (the free coordinates' normal parts, points and bounds; then the solved one's), and
+    // the box's point in the frame's order
+    let (free, solved, order): ([Axis; 2], Axis, Order) =
+        if d0.abs() >= d1.abs() && d0.abs() >= d2.abs() {
+            ([(d1, p1, b1), (d2, p2, b2)], (d0, p0, b0), |u, v, w| {
+                [w, u, v]
+            })
+        } else if d1.abs() >= d2.abs() {
+            ([(d0, p0, b0), (d2, p2, b2)], (d1, p1, b1), |u, v, w| {
+                [u, w, v]
+            })
+        } else {
+            ([(d0, p0, b0), (d1, p1, b1)], (d2, p2, b2), |u, v, w| {
+                [u, v, w]
+            })
+        };
+    let [(du, pu, bu), (dv, pv, bv)] = free;
+    let (dw, pw, bw) = solved;
+    if !(dw.abs() > 0.0) {
+        return Ok(false);
+    }
+    let outside = |x: Ivl, [lo, hi]: [f64; 2]| x.hi < lo || x.lo > hi;
+    let mut boxes = vec![[bu, bv]];
+    let mut judged = 0;
+    while let Some(bx) = boxes.pop() {
+        judged += 1;
+        if judged > MOST_BOXES {
+            return Ok(false);
+        }
+        budget.charge(1)?;
+        let [[u0, u1], [v0, v1]] = bx;
+        let (u, v) = (Ivl::new(u0, u1), Ivl::new(v0, v1));
+        let s = Ivl::from(du) * (u - Ivl::from(pu)) + Ivl::from(dv) * (v - Ivl::from(pv));
+        let w = Ivl::from(pw) - s / Ivl::from(dw);
+        // a box off either offset, or off the bounded one's box, holds no centre
+        let x = order(u, v, w);
+        if outside(w, bw) || a.implicit(x).mig() > 0.0 || b.implicit(x).mig() > 0.0 {
+            continue;
+        }
+        let (um, vm) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+        if !(u0 < um && um < u1 && v0 < vm && vm < v1) {
+            return Ok(false);
+        }
+        if u1 - u0 >= v1 - v0 {
+            boxes.push([[u0, um], [v0, v1]]);
+            boxes.push([[um, u1], [v0, v1]]);
+        } else {
+            boxes.push([[u0, u1], [v0, vm]]);
+            boxes.push([[u0, u1], [vm, v1]]);
+        }
+    }
+    Ok(true)
+}
+
+/// A seam ball (step 2, module docs): its centre and the centre curve's unit tangent there.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SeamBall {
+    pub(super) centre: Point3,
+    pub(super) tangent: Vec3,
+}
+
+/// Step 2 (module docs): the seam ball at the end vertex `v` of edge `e`, whose supports
+/// lie on `faces` with offsets `o`: the centre on a smooth edge at `v` of support `k`'s face
+/// (other than `e`), moved off it by that support's offset, that lies on the other's offset,
+/// proved by Krawczyk's test on the seam's own parameter and on that edge. `None` where no
+/// such edge or root is found. The tangent is unoriented.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn seam_ball(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    supports: &[Support; 2],
+    faces: [FaceId; 2],
+    o: [f64; 2],
+    scale: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<SeamBall>, TraceError> {
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(None);
+    };
+    let forms = [0, 1].map(|k| {
+        let (s, ok) = (supports.get(k)?, o.get(k)?);
+        Offset::of(s, *ok)
+    });
+    for x in vertex.edges() {
+        let xid = x.id();
+        if xid == e {
+            continue;
+        }
+        let fins: Vec<FaceId> = x.fins().map(|f| f.face).collect();
+        let Some(k) = (0..2).find(|&k| faces.get(k).is_some_and(|f| fins.contains(f))) else {
+            continue;
+        };
+        // the seam leaves support k's face for a face that is not the other support's
+        if fins.iter().any(|f| Some(f) == faces.get(1 - k)) || fins.len() != 2 {
+            continue;
+        }
+        match crate::sides(body, xid, scale, budget, stop) {
+            Err(TraceError::Smooth { .. }) => {}
+            Err(err @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(err),
+            _ => continue,
+        }
+        let (Some(Some(own)), Some(Some(other)), Some(s), Some(&ok)) =
+            (forms.get(k), forms.get(1 - k), supports.get(k), o.get(k))
+        else {
+            continue;
+        };
+        let (curve, [t0, t1]) = curve_of(body, xid)?;
+        let at_v = if x.start().id() == v { t0 } else { t1 };
+        if let Some(ball) = root_on(curve, [t0, t1], at_v, *own, *other, ok, s.side().sign())? {
+            return Ok(Some(ball));
+        }
+    }
+    Ok(None)
+}
+
+/// The proved root `s` in `[t0, t1]` of `g(s) = F(c(s))`, `F` the other support's implicit
+/// offset and `c(s)` the centre from the seam's point (module docs), by Newton from `start`
+/// and Krawczyk's test about it.
+fn root_on(
+    curve: &Curve,
+    [t0, t1]: [f64; 2],
+    start: f64,
+    own: Offset,
+    other: Offset,
+    o: f64,
+    side: f64,
+) -> Result<Option<SeamBall>, TraceError> {
+    let at = |t: Ivl| {
+        let j = curve.jet_over::<Ivl, 1>(t, scx_nurbs::Approach::Above);
+        let q = [j.point.x, j.point.y, j.point.z];
+        let [dq] = j.d;
+        own.centre_from(o, side, q, [dq.x, dq.y, dq.z])
+    };
+    let g = |t: Ivl| {
+        let (c, dc) = at(t);
+        (other.implicit(c), other.implicit_along(c, dc))
+    };
+    let Ok(Some([s])) = newton::<TraceError, _, 1>([start], |[s]| {
+        let (f, df) = g(Ivl::from(s));
+        Ok(Some(([f.mid()], [[df.mid()]])))
+    }) else {
+        return Ok(None);
+    };
+    let (_, df) = g(Ivl::from(s));
+    let slope = df.mid();
+    if !(slope.is_finite() && slope != 0.0) {
+        return Ok(None);
+    }
+    let proved = krawczyk::<TraceError, _, _, 1>(
+        [s],
+        [[1.0 / slope]],
+        |[t]| Ok(Some([g(t).0])),
+        |[t]| Ok(Some([[g(t).1]])),
+    )?;
+    let Some([root]) = proved else {
+        return Ok(None);
+    };
+    if !(t0 <= root.lo && root.hi <= t1) {
+        return Ok(None);
+    }
+    let (c, _) = at(Ivl::from(root.mid()));
+    let centre = Point3::new(c[0].mid(), c[1].mid(), c[2].mid());
+    let (Some(m_own), Some(m_other)) = (own.normal_at(centre), other.normal_at(centre)) else {
+        return Ok(None);
+    };
+    let Some(tangent) = m_own.cross(m_other).normalized() else {
+        return Ok(None);
+    };
+    Ok(Some(SeamBall {
+        centre,
+        tangent: tangent.as_vec(),
+    }))
+}
+
+/// The seam balls (module docs) that end the link `e` over `[ta, tb]` of `curve`, its
+/// supports on `faces` at offsets `o`: at each end whose normal plane is proved to hold no
+/// centre ([`plane_misses`]) and whose seam ball is proved ([`seam_ball`]), that ball and the
+/// centre curve's tangent there, forward along the link (toward the other end's seam ball,
+/// or the edge's point there); `None` at every other end, which keeps the edge's plane.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ends(
+    body: &Brep,
+    e: EdgeId,
+    curve: &Curve,
+    [ta, tb]: [f64; 2],
+    supports: &[Support; 2],
+    faces: [FaceId; 2],
+    o: [f64; 2],
+    scale: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Option<(Point3, Vec3)>; 2], TraceError> {
+    let [Some(a), Some(b)] = [0, 1].map(|k| Offset::of(supports.get(k)?, *o.get(k)?)) else {
+        return Ok([None, None]);
+    };
+    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+    let vertices = [edge.start().id(), edge.end().id()];
+    let jets = [
+        curve.jet::<1>(ta, scx_nurbs::Approach::Above),
+        curve.jet::<1>(tb, scx_nurbs::Approach::Below),
+    ];
+    let mut balls = [None, None];
+    for ((jet, v), slot) in jets.iter().zip(vertices).zip(&mut balls) {
+        let [d] = jet.d;
+        if plane_misses([a, b], jet.point, d, budget)? {
+            *slot = seam_ball(body, e, v, supports, faces, o, scale, budget, stop)?;
+        }
+    }
+    let [s, t] = balls;
+    let [ps, pt] = jets.each_ref().map(|j| j.point);
+    let from = s.map_or(ps, |b| b.centre);
+    let to = t.map_or(pt, |b| b.centre);
+    let forward = |b: SeamBall| {
+        let k = if b.tangent.dot(to - from) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        (b.centre, b.tangent * k)
+    };
+    Ok([s.map(forward), t.map(forward)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_curve::Line;
+
+    /// Fuzz body b27's edge 28 (row PF2076): the r 3 round's cylinder about the axis through
+    /// (3, y, 4.5) along -y, holding a ball of 2.99 inside it (offset tube of radius 0.01),
+    /// against the sphere about (2.5, 50, 0) of radius 10, the ball outside it (offset
+    /// sphere of radius 12.99).
+    fn b27() -> [Offset; 2] {
+        [
+            Offset::Cylinder {
+                at: Point3::new(3.0, 50.0, 4.5),
+                u: Vec3::new(0.0, -1.0, 0.0),
+                r: 0.01,
+                base: 3.0,
+                out: 1.0,
+            },
+            Offset::Sphere {
+                at: Point3::new(2.5, 50.0, 0.0),
+                r: 12.99,
+                base: 10.0,
+                out: 1.0,
+            },
+        ]
+    }
+
+    #[test]
+    fn the_edge_start_plane_of_the_near_focal_round_is_proved_to_hold_no_centre() {
+        let mut budget = Budget::unlimited();
+        // the edge's start (0, 41.427, 4.5) on plane x = 0, its tangent square to the
+        // cylinder's radius there and to the sphere's: the plane misses the centre loop at
+        // y 37.82 by about 1.7 (the PF2076 probe) and the one at y 62.18 by more
+        let p = Point3::new(0.0, 50.0 - 73.5_f64.sqrt(), 4.5);
+        let to_sphere = p - Point3::new(2.5, 50.0, 0.0);
+        let d = Vec3::new(1.0, 0.0, 0.0).cross(to_sphere);
+        assert!(plane_misses(b27(), p, d, &mut budget).unwrap());
+    }
+
+    #[test]
+    fn a_plane_through_a_centre_is_not_proved_to_miss() {
+        let mut budget = Budget::unlimited();
+        // the plane y = s through the seam ball's centre (2.99, s, 4.5), which lies on both
+        // offsets
+        let s = 50.0 - 148.2499_f64.sqrt();
+        let p = Point3::new(2.99, s, 4.5);
+        assert!(!plane_misses(b27(), p, Vec3::new(0.0, 1.0, 0.0), &mut budget).unwrap());
+    }
+
+    #[test]
+    fn the_seam_ball_is_the_closed_form_root_on_the_seam_line() {
+        let [own, other] = b27();
+        // the seam where plane x = 0 runs on tangent from the cylinder: the ruling (0, s, 4.5)
+        let seam =
+            Curve::Line(Line::new(Point3::new(0.0, 0.0, 4.5), Vec3::new(0.0, 1.0, 0.0)).unwrap());
+        let start = 50.0 - 73.5_f64.sqrt();
+        let ball = root_on(&seam, [0.0, start], start, own, other, 2.99, -1.0)
+            .unwrap()
+            .unwrap();
+        // (0.49)^2 + (s - 50)^2 + 4.5^2 = 12.99^2
+        let s = 50.0 - (12.99_f64 * 12.99 - 0.49 * 0.49 - 4.5 * 4.5).sqrt();
+        let want = Point3::new(2.99, s, 4.5);
+        assert!((ball.centre - want).length() < 1e-12, "{:?}", ball.centre);
+        // the centre curve's tangent is square to both offsets' normals there
+        let to_sphere = (want - Point3::new(2.5, 50.0, 0.0)) * (1.0 / 12.99);
+        assert!(ball.tangent.dot(to_sphere).abs() < 1e-12);
+        assert!(ball.tangent.dot(Vec3::new(1.0, 0.0, 0.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_root_off_the_seam_edge_is_no_seam_ball() {
+        let [own, other] = b27();
+        let seam =
+            Curve::Line(Line::new(Point3::new(0.0, 0.0, 4.5), Vec3::new(0.0, 1.0, 0.0)).unwrap());
+        let start = 50.0 - 73.5_f64.sqrt();
+        // the edge stops short of the root at about 37.82
+        assert!(
+            root_on(&seam, [39.0, start], start, own, other, 2.99, -1.0)
+                .unwrap()
+                .is_none()
+        );
+    }
+}

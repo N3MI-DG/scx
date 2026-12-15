@@ -531,6 +531,7 @@ fn march_piece(
             before.offsets(),
             None,
             planes,
+            false,
             tol,
             budget,
             stop,

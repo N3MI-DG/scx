@@ -49,6 +49,7 @@ mod past_end;
 mod radial;
 mod rest;
 mod roll_on;
+mod seam_ball;
 mod sections;
 pub(crate) use ball_regular::section_at as ball_section_at;
 pub(crate) use joined_run::{JoinedRun, joined_run};
@@ -4813,6 +4814,41 @@ fn run<R: Reach>(
                      from: Option<(f64, [Point2; 2])>,
                      budget: &mut Budget|
      -> Option<Result<R::Out, TraceError>> {
+        // row PF2076 (route (a), ruled 12-08): an open link's end whose normal plane is
+        // proved to hold no centre starts or ends on the centre curve at its seam ball, as
+        // the pin traces the offsets' meeting inside the support faces (decided up front:
+        // an end not proved keeps the edge's plane, [`seam_ball`])
+        let seams = if ring {
+            [None, None]
+        } else {
+            match seam_ball::ends(
+                body,
+                e,
+                curve,
+                [ta, tb],
+                tracer.blend.supports(),
+                reading.faces,
+                at.offsets,
+                tracer.scale,
+                budget,
+                stop,
+            ) {
+                Ok(s) => s,
+                Err(err) => return Some(Err(err)),
+            }
+        };
+        let seamed = seams.iter().any(Option::is_some);
+        // the run ends at a seam ball: the centre curve past it is the face's beyond the seam,
+        // where the run does not go (the pin's trace leaves its support's domain there)
+        let mut past = past;
+        for (p, seam) in past.iter_mut().zip(&seams) {
+            if seam.is_some() {
+                *p = 0.0;
+            }
+        }
+        // a radial end section (row PF2362) wins over a seam ball at the same end
+        let ([pa, pb], [sa, sb]) = (planes, seams);
+        let seam_planes = [pa.or(sa), pb.or(sb)];
         let centres = centre_spine(
             curve,
             [ta, tb],
@@ -4824,7 +4860,8 @@ fn run<R: Reach>(
             // a turned joint the link across's rail is proved to cross onto its face from, as
             // past a rolled join (row PF3165, [`LinkAsk::crossed`])
             (lims.is_none() || crossed.iter().any(|c| *c)).then_some(past),
-            planes,
+            seam_planes,
+            seamed,
             e,
             tol,
             budget,
@@ -4845,11 +4882,33 @@ fn run<R: Reach>(
                 *l = o;
             }
         }
+        // a run between seam balls (row PF2076) solves its middle station from the feet of
+        // the spine's own middle centre: the edge's feet there are a ball's width off a
+        // centre curve that can be far narrower than the ball
+        let spine_seeds = if seamed {
+            let c = centres.spine.point(tm);
+            let mut feet = seeds;
+            for (s, slot) in tracer.blend.supports().iter().zip(&mut feet) {
+                if let Err(err) = budget.charge(1) {
+                    return Some(Err(err.into()));
+                }
+                if let Ok(f) = s.surface().invert(c, Some(*slot), None, budget, stop) {
+                    *slot = f.foot().at;
+                }
+            }
+            Some(feet)
+        } else {
+            None
+        };
         let blend = Blend::new([s0.clone(), s1.clone()], centres.spine, size, section).ok()?;
         let on = Tracer {
             blend,
             sides: tracer.sides.clone(),
             ..tracer
+        };
+        let first_at = |on: &Tracer<'_>, budget: &mut Budget| match spine_seeds {
+            Some(feet) => first_station(on, &reading, tm, feet, None, &size, budget, stop),
+            None => first_at(on, budget),
         };
         // the middle station on the spine with a foot off its face: from an end's section
         // instead, where there is one (as below)
@@ -6691,6 +6750,7 @@ fn centre_spine(
     offsets: [f64; 2],
     past: Option<[f64; 2]>,
     sections: [Option<radial::EndPlane>; 2],
+    chord: bool,
     e: EdgeId,
     aim: f64,
     budget: &mut Budget,
@@ -6706,6 +6766,7 @@ fn centre_spine(
             offsets,
             past,
             sections,
+            chord,
             aim,
             budget,
             stop,
@@ -6809,6 +6870,7 @@ fn open_centre_spine(
     offsets: [f64; 2],
     past: Option<[f64; 2]>,
     planes: [Option<(Point3, Vec3)>; 2],
+    chord: bool,
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -6818,7 +6880,7 @@ fn open_centre_spine(
         let t = ta + span * f64::from(i) / 8.0;
         l + curve.jet::<1>(t, Approach::Above).d[0].length() * span / 8.0
     });
-    let h = n / CENTRE_STEPS;
+    let mut h = n / CENTRE_STEPS;
     let scale = n.max(1.0);
     let (mut start, mut end) = (
         curve.jet::<1>(ta, Approach::Above),
@@ -6879,6 +6941,16 @@ fn open_centre_spine(
             touching
         }
     };
+    // row PF2076: a link between seam balls marches by its centre path's own length (the
+    // chord between its end centres, which the path is no shorter than): the edge's length
+    // is a ball's width round a centre curve that can be far shorter, and a step by it
+    // leaves the centre curve at once
+    if chord && let Some(c) = end_centre {
+        let l = (c - x0).length();
+        if l > 0.0 {
+            h = l / CENTRE_STEPS;
+        }
+    }
     let past_end = |x: Point3, pred: Point3| {
         let (a, b) = (
             (x - end.point).dot(end.d[0]),
