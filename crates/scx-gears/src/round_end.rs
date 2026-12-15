@@ -136,6 +136,16 @@ impl<'b> Reading<'b> {
         scx_bodyq::band_faces(self.body, &self.seat, radius, &self.near).unwrap_or_default()
     }
 
+    /// Whether the round face of `radius` is a whole band of the part: nothing opens in it
+    /// (the pin's `whole_band`, `Some(true)`). False where it cannot be read, or where an
+    /// edge is not proved an end or a seam.
+    pub(crate) fn whole_band(&self, radius: f64) -> bool {
+        matches!(
+            scx_bodyq::whole_band(self.body, &self.seat, radius, &self.near),
+            Ok(scx_bodyq::Band::Whole)
+        )
+    }
+
     /// The part's extent in the seat's frame.
     pub(crate) const fn extent(&self) -> &Extent {
         &self.extent

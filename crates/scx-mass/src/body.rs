@@ -102,6 +102,37 @@ pub fn volume(
     })
 }
 
+/// An estimate of the volume `shell` bounds, by its faces' integrals about the body's
+/// reference (no bound comes with it), and the sum of its faces' |flux|: the pin's
+/// `shell_volume_estimate` (`solidcore_step::kernel`), whose caller may keep the sides a shell
+/// is read with on it when the volume is that side's by a share of the flux, never turn one
+/// (`scx_step`'s orientation under Sample, row PF4357). A face the shell lies on both sides
+/// of counts nothing.
+///
+/// # Errors
+///
+/// As [`volume`]; [`MassRefusal::NoShell`] for a shell the body does not hold.
+pub fn shell_estimate(
+    body: &Brep,
+    shell: scx_brep::ShellId,
+    accuracy: RelAccuracy,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(f64, f64), MassError> {
+    let about = body_reference(body, None)?;
+    let mut meter = Meter::new(budget, stop);
+    let (mut value, mut flux) = (Sum::default(), Sum::default());
+    for (f, w) in crate::enclose::shell_weights(body, shell)? {
+        let mut r = memo::integrate(f, Set::Volume, accuracy.get(), scratch, &mut meter)?;
+        shift(Set::Volume, r.reference - about, &mut r.value, &mut r.error);
+        let v = w * r.value[1];
+        value.add(v);
+        flux.add(v.abs());
+    }
+    Ok((value.value(), flux.value()))
+}
+
 /// The boundary's area: every face but those between two solid regions, sheets included.
 ///
 /// # Errors

@@ -159,4 +159,5 @@ owed_kinds! {
     ThinnedGrid = 227, "thinned_grid", "solidcore_tess::mesher::sag::refine", bound(rerun);
     TraceMargin = 230, "trace_margin", "solidcore_ssi::patches::trace2d::Emit::point_at", pending;
     FoundCurveEnd = 232, "found_curve_end", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::reaches_found_curve_end", pending;
+    SolidFacesOut = 231, "solid_faces_out", "solidcore_step::kernel::solid_faces_out", decision;
 }

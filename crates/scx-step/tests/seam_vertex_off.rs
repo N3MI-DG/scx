@@ -25,9 +25,10 @@
 use std::f64::consts::PI;
 
 use scx_brep::Document;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, settle};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_p21::parse;
 use scx_step::{BuildError, Built, Note, ReadOptions, SolidOrSheet, build, read};
 
@@ -164,6 +165,31 @@ END-ISO-10303-21;
         ld = p3(ld),
         unc = real(uncertainty),
     )
+}
+
+/// The file's one body, built in the default document under `proofs`, with whether a
+/// `SolidFacesOut` decision was noted on it.
+fn built_under(text: &str, proofs: Proofs) -> (Result<Built, BuildError>, bool) {
+    let ex = parse(text).unwrap().exchange;
+    let r = read(&ex, &ReadOptions::default()).unwrap();
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = proofs;
+    let stop = Stop::new();
+    let mut scratch = Scratch::default();
+    let mark = scratch.owed_mark();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut b = build(&ex, &r.bodies[0], &mut cx);
+    let decided = b.as_mut().is_ok_and(|b| {
+        let warnings = settle(&mut b.body, &mut scratch, mark);
+        warnings.iter().any(|w| {
+            w.kind
+                == WarningKind::Decided {
+                    owed: Owed::SolidFacesOut,
+                }
+        })
+    });
+    (b, decided)
 }
 
 /// The file's one body, built in the default document.
@@ -779,4 +805,60 @@ fn a_torus_tilts_the_half_whose_rim_starts_past_its_seam() {
     band_imports(Band::Torus, -3.2e-3, &[125]);
     band_imports_upto(Band::Torus, 9e-3, &[124], 0.02);
     band_imports(Band::Torus, -9e-3, &[125]);
+}
+
+/// Row PF4357 (`Owed::SolidFacesOut`): a spline tube whose seam vertex stands 0.7 mm round
+/// from its seam, past the tube's 0.25 mm radius. The tilt's gap holds the volume enclosure at
+/// zero, so under Prove the sign is undecided and the build refused (after the enclosure's
+/// whole cell cap, row PF4363); the pin keeps the file's sides on its volume estimate
+/// (`solid_faces_out`) and builds it. Under Sample the estimate keeps the sides: the tube is
+/// built, a solid of the closed form's volume, the decision noted.
+#[test]
+fn a_tube_whose_seam_gap_holds_its_sign_undecided_keeps_its_sides_under_sample() {
+    let truth = tube_area() * 2.0 * TUBE_H;
+    let (b, decided) = built_under(&tube_file(0.7, 0.01), Proofs::Sample);
+    let b = b.unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(b.kind, SolidOrSheet::Solid);
+    let v = vol(&b);
+    assert!((v - truth).abs() <= 1e-6 * truth, "{v} vs {truth}");
+    assert!(decided, "the decision is noted");
+}
+
+/// `Owed::SolidFacesOut`'s twin: where Prove certifies the sign, the side the Sample arm keeps
+/// is the one the sign proves, on the rods, tubes and bands above, and on a rod whose faces
+/// are all written inside out (the estimate never turns a shell: its sign does, under both).
+#[test]
+fn a_shell_kept_by_its_estimate_is_the_side_its_sign_proves() {
+    // Every face's sense turned: its sides written consistently, the material outside.
+    let inside_out: String = file(Side::Rod, 3.2e-3, 0.01)
+        .lines()
+        .map(|l| {
+            let l = if l.contains("ADVANCED_FACE") {
+                l.replace(",.T.);", ",.X.);")
+                    .replace(",.F.);", ",.T.);")
+                    .replace(",.X.);", ",.F.);")
+            } else {
+                l.to_string()
+            };
+            l + "\n"
+        })
+        .collect();
+    for text in [
+        file(Side::Rod, 3.2e-3, 0.01),
+        file(Side::Rod, 0.5, 0.01),
+        file(Side::Frustum, 7.5e-4, 0.01),
+        tube_file(2e-2, 0.01),
+        band_file(Band::Sphere, 9e-3, 0.01),
+        band_file(Band::Torus, 9e-3, 0.01),
+        inside_out,
+    ] {
+        let (prove, marked) = built_under(&text, Proofs::Prove);
+        let prove = prove.unwrap();
+        assert!(!marked, "Prove decides nothing");
+        let (sample, marked) = built_under(&text, Proofs::Sample);
+        let sample = sample.unwrap();
+        assert!(marked, "the decision is noted");
+        let (p, s) = (vol(&prove), vol(&sample));
+        assert!(p > 0.0 && (p - s).abs() <= 1e-9 * p, "{p} vs {s}");
+    }
 }

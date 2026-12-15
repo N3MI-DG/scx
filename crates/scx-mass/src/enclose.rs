@@ -570,7 +570,10 @@ struct Set<'a> {
 
 /// The faces of `shell` with their weights: `+1` for a back side, `-1` for a front side, a
 /// face with both sides in the shell (a sheet) cancelling.
-fn shell_weights(body: &Brep, shell: ShellId) -> Result<Vec<(Face<'_>, f64)>, MassError> {
+pub(crate) fn shell_weights(
+    body: &Brep,
+    shell: ShellId,
+) -> Result<Vec<(Face<'_>, f64)>, MassError> {
     let s = body
         .shell(shell)
         .ok_or(MassError::Refused(MassRefusal::NoShell { shell }))?;

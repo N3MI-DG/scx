@@ -2531,8 +2531,7 @@ impl Grid {
             surface,
             boxes: Mutex::default(),
             sides: Mutex::default(),
-            jets: (self.sampled && matches!(surface, Surface::Nurbs(_)))
-                .then(|| Mutex::new(surface.jets::<1>())),
+            jets: (self.sampled && is_own_net(surface)).then(|| Mutex::new(surface.jets::<1>())),
         }
     }
 
@@ -2547,9 +2546,10 @@ impl Grid {
         let [a, b, c] = t.at;
         let n = (b - a).cross(c - a);
         let g = middle(t.uv, t.pole);
-        // A sampled NURBS face's sag reads the surface's jet at the middle too: read once, the
-        // normal from it as [`Surface::normal`] makes it (PF4133).
-        let jet = (self.sampled && matches!(surface, Surface::Nurbs(_)))
+        // A sampled NURBS or procedural face's sag reads the surface's jet at the middle too:
+        // read once, the normal from it as [`Surface::normal`] makes it (PF4133; a procedural's
+        // normal is its jet's partials crossed, the same bits, PF4310).
+        let jet = (self.sampled && matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_)))
             .then(|| crate::sampled::jet_at(surface, jets, g));
         let ns = match &jet {
             Some(j) => j
