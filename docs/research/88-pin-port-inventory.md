@@ -128632,6 +128632,31 @@ sampled: none (a refusal name claims no proof). retries: none. slow-downs: the r
 moves (+4.3M on the block record). solidcore bugs: `hollow-cube-half-wall-offset-builds`. pin-shape: none. forgone: the exact
 `Collapses { short }` overshoot on the renamed refusals (`needs - deepest` still gives it, to the search's
 resolution).
+## PF4523 slice 1 as built (12-15, area-pt-gap-1): the T-4956 round ends on the ball (pt-341ca86fce90dddb)
+
+**Case.** This is the pin test `a_round_ending_where_a_ball_runs_on_smoothly_past_its_side_edge_ends_on_the_ball` (T-4956, #25596). An R5 round on a housing flange's top outline ends where three faces meet: the flange's concave round, the R20 corner ball, and the short side's round. scx refused it with `trace_undecided`. The pin builds it with V 1743393.108202. These pin steps were missing:
+
+1. **The crossing onto the ball (`leave/iso.rs`).** The circle z = 17.6 has a pcurve on the concave round's revolved face. That pcurve is an `AngleLine` whose height does not move, so it is exactly an iso line of the support. `iso_or_still` reads such a line, and the rail's smooth crossing onto the ball is read on it (`Gauge::Iso`, row PF1230's route). The NURBS-across undecided pass and the analytic seam pass both ask it (341ca needs both); the seam reader keeps `iso_of` (exact lines only). Read at the analytic seam pass alone, it turned pt-302f65e06b019e6a (built on main) into a `BL16: blend_unrolled Blocked` refusal (pt-gap-2, 12-15): there the R1 round's rail on the R5.9 corner's net crosses the net's seam with the straight round's cylinder (a still line, x = 12) exactly at the run's own end, the chain's joint, and that crossing was taken as a leave. The pin trims a rail only to the inside intervals of its curve classification against the face (`split_fillet_geom_in`); a boundary point at the rail's own end just classifies that end on the edge (`SetUpRailPoint`, `SM_FV_RAIL_X_EDGEUSE`). So a still line's crossing at the run's end (`Leaver::at_run_end`, the rail's point within the zone of its foot at the run's end, split out of `at_joint`) is dropped there, as the pin. 341ca's crossings are mid-run (t 0.031 of the run) and stay.
+2. **The joint's roll-on.** At the run's other end the same rail crosses a smooth seam onto the flange's top plane. That seam is a circle, and the revolved face is a NURBS support, so there is no fence. Main's PF4403 now reads the edge's iso line there, where the chain runs on. This slice found the same need separately and takes main's code as it is. Without that read, the rail stopped at the seam and its end missed the joint's section.
+3. **The one wall in two faces (`geom.rs`, `Ctx::wall_in_two_faces`).** This ports the pin's `wall_in_two_faces` with its four conditions:
+   - four edges meet at the vertex;
+   - a tangent seam runs between the rail's support and the wall face;
+   - the edge between the two end faces is tangent at the vertex (`corner::tangent_at`);
+   - the wall's surface, continued, holds the other rail's side edge.
+   
+   `Ctx::round_cuts` calls it on a two-face, one-edge chain where no crossing is found. The edge's crossing at the far rail's end leaves that face whole (BL14j), and the one cut runs on the wall's surface (`OnFace::Extended`, BL62). The result matches the pin's: a one-face end on the ball from the seam to the side edge, with the between edge left out of the trim.
+4. **The hold check (`Ctx::continued_holds`).** This ports `continued_face_holds_edge` certified, where the pin's check is sampled. A NURBS face proved within the approximation tolerance of an analytic surface (`scx_surface::recognize`) is continued as that kind; T-4956's ball net is a sphere to 1.9e-12. Any other face is read over its uv box grown to the edge's feet. `curve_on_surface` must then cover the edge's whole interval.
+5. **The extended edge's pcurve (`insert.rs`, `Insert::own_continued`).** `extend_past` continues the between edge to the rail's end. Its rational curve has no closed-form pcurve on the ball's net (`NoClosedForm`). In that case the edge's own pcurve on that face is continued as itself, and it is kept only where `pcurve_edge_gap` proves the gap within the approximation tolerance. This is a route, not a retry.
+
+**Result.** Under Prove the case builds with V 1743393.108018. Under Sample it builds with V 1743393.108025, owing `PinRetry` from an existing retry site, not a new one. Both are within 1.1e-10 relative of the pin. The count file is updated (Sample).
+
+**Test.** The pin test is ported as `t_round_ends_on_ball`. It checks:
+- a clean solid;
+- the volume at the pin's to 1e-9;
+- no accuracy wider than the input's;
+- exactly one end edge, lying on the ball's sphere.
+
+The full-scope check of this result is the corpus harness's (`checks`).
 
 ## PF4518 slice 2 as built (12-15, area-arc-repeat-2): the rest beside the along reading seeks no valley under Sample
 
