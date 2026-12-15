@@ -7824,12 +7824,17 @@ fn sections(
                                 }
                                 *at = back_on(ops, ix, of, &curve, t, *at, acc, budget, stop)?;
                                 let p = curve.point(*at);
+                                // A weld's curve stands `near` off each face by
+                                // construction, as a mouth's line does (PF4146: a weld
+                                // across an edge whose touch lies past it ends on the moved
+                                // edge, and the ball stands up to the reach and that off
+                                // the edge's stretch from there to its crossing).
                                 let Some(end) = edge_end(
                                     ops,
                                     ix,
                                     points,
                                     of,
-                                    (p, band, if opened { c.near.mm() } else { 0.0 }),
+                                    (p, band, if opened || welded { c.near.mm() } else { 0.0 }),
                                     acc,
                                     budget,
                                     stop,
@@ -10192,7 +10197,8 @@ fn rim_edges(
 /// mouth's line ([`crate::mouth`]) ends where the edge stands the zone off it (its `near`),
 /// so the stretch is proved within that beyond the reach, not the next point's gap alone,
 /// which at an exact touch is rounding and read the end's own stand-off as a tie (PF2957: a
-/// cylinder of radius 100 touching a block's face). 0 for any other end.
+/// cylinder of radius 100 touching a block's face). A weld's curve ([`crate::weld`]) stands
+/// its `near` off each face the same way (PF4146). 0 for any other end.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn edge_end(
     ops: Operands<'_>,

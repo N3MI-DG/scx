@@ -12,7 +12,8 @@
 use std::collections::BTreeSet;
 
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, NotCrossed, NotOneSurface, OneSurface, faces_on_one_surface,
+    BodyqError, BodyqRefusal, NotCrossed, NotOneSurface, OneSurface, faces_flush_with,
+    faces_on_one_surface, planes_flush,
 };
 use scx_brep::{Brep, Document, EdgeId, Entity, FaceId};
 use scx_num::budget::{Budget, Stop};
@@ -94,6 +95,39 @@ fn a_subdivided_block_grows_to_its_six_walls() {
         }
         assert_eq!(walls, 6);
     }
+}
+
+/// Pin #28970 (`planes_flush`, `Body::faces_flush_with`): on the subdivided block (each face
+/// on its own frame) a face is flush with the other `n^2 - 1` faces of its wall, with or
+/// without an edge between them, in the order asked; never with itself, the opposite wall
+/// (a parallel plane, its outward side turned) or a wall across a crease. A face the body
+/// does not hold is refused.
+#[test]
+fn faces_on_one_wall_are_flush_with_each_other_only() {
+    for (seed, n) in [(0, 2), (1, 3)] {
+        let b = solid(Kind::Block, seed, n);
+        let all = ids(&b);
+        for &f in &all {
+            let (wall, _) = grow(&b, &[f], &[]);
+            let want: Vec<FaceId> = all
+                .iter()
+                .copied()
+                .filter(|&g| g != f && wall.faces.contains(&g))
+                .collect();
+            assert_eq!(want.len(), n * n - 1);
+            assert_eq!(faces_flush_with(&b, f, &all).unwrap(), want, "seed {seed}");
+            assert!(!planes_flush(&b, f, f).unwrap());
+        }
+    }
+    let b = solid(Kind::Block, 0, 2);
+    let f = ids(&b)[0];
+    let gone = FaceId::from_raw(9999);
+    assert_eq!(
+        faces_flush_with(&b, f, &[gone]),
+        Err(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Face(gone),
+        }))
+    );
 }
 
 /// Seeds come first in the order given, once each; two seeds on one wall give the wall once.

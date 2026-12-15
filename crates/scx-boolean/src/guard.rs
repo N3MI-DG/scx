@@ -305,6 +305,10 @@ pub(crate) fn thin_at_contacts(
                     .distance(sec.curve.point(sec.t.max()));
                 length * (sine + NORMAL_ROUNDING)
             }
+            // PF3112: a circle about the axis of two revolutions (a ball inside a cone
+            // within the resolution of its wall) by their moves off that axis
+            // ([`circle_spread`]).
+            (scx_curve::Curve::Circle(c), Some((sa, sb))) => circle_spread(c, &[sa, sb]),
             // PF3347: any other straight section (a cylinder beside a cone along its
             // generator) by its surfaces' leans along it.
             (_, Some((sa, sb))) => {
@@ -871,6 +875,40 @@ fn line_spread(
         };
     }
     reach * lean
+}
+
+/// How much deeper than at one point the wall between two surfaces of revolution may stand
+/// anywhere along a circle about their shared axis (PF3112: a ball inside a cone within the
+/// resolution of its wall touches it along such a circle). Two revolutions on the circle's
+/// own axis part by the same height all round it; each surface is that within its move
+/// onto the axis, its axis's offset from the circle's plus the turn of its direction (the
+/// chord `|z - n|`) times the reach from its foot to the circle: a sphere moves by its
+/// centre's offset alone. The wall's height changes by at most the two moves' sum each way,
+/// so twice it bounds the change round the circle. Infinite for any other surface.
+fn circle_spread(circle: &scx_curve::Circle, of: &[&Surface]) -> f64 {
+    let (c, n) = (circle.frame().origin(), circle.frame().z().as_vec());
+    let rho = circle.radius().mm();
+    let off = |o: Point3| {
+        let w = o - c;
+        (w - n * w.dot(n)).length()
+    };
+    let axial = |o: Point3, z: Vec3| {
+        let w = o - c;
+        let foot = c + n * w.dot(n);
+        let turn = (z - n).length().min((z + n).length());
+        off(o) + turn * (foot.distance(c) + rho + foot.distance(o))
+    };
+    let mut moved = 0.0;
+    for s in of {
+        moved += match s {
+            Surface::Sphere(k) => off(k.frame().origin()),
+            Surface::Cylinder(k) => axial(k.frame().origin(), k.frame().z().as_vec()),
+            Surface::Cone(k) => axial(k.frame().origin(), k.frame().z().as_vec()),
+            Surface::Torus(k) => axial(k.frame().origin(), k.frame().z().as_vec()),
+            _ => return f64::INFINITY,
+        };
+    }
+    2.0 * moved + NORMAL_ROUNDING * (rho + c.to_vec().length())
 }
 
 /// A bound on the wall's depth all along the lying piece `l` (with `own`, a face beside its

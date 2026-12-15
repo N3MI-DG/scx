@@ -48,7 +48,10 @@
 //! A weld whose circle a plane face's extent clips at one straight square edge (a right
 //! dihedral) to another plane's face (a ball's touch near or on a block's edge, PF4075) is
 //! built across the edge: the neighbour is moved too, and its arc with the moved ball is the
-//! weld's other half ([`Beside`]). Refused by name
+//! weld's other half ([`Beside`]). So is a ball whose touch lies just past such an edge,
+//! off the face, while its lens still reaches back over the edge (PF4146,
+//! [`clipped_ball_touch`]): the pair answers empty, so the touch is read from the closed
+//! forms, and the weld is made about it as about a touch on the face. Refused by name
 //! ([`BooleanRefusal::ThinnerThanResolution`]; PF3939 owes them, each with no case yet built
 //! clean): any other clip of a weld's curve by its face's extent (a convex edge at any other
 //! angle, PF4147; a curved or concave neighbour, two edges, a band past the edge's ends), and
@@ -499,6 +502,47 @@ pub(crate) fn clipped_torus_lens(
     neck.reaches_rim(body, flat, at).then_some(at)
 }
 
+/// PF4146: the touch of a plane face and a ball face answered empty because the plane face's
+/// extent clipped the touch out (the ball's point deepest into the plane's material lies just
+/// past one of the face's straight edges), where the ball overlaps the plane there under the
+/// resolution and its lens (the cap past the plane, `sqrt(depth (2 R - depth))` about the
+/// touch's foot) still reaches back over that edge into the face: the ball overlaps the block
+/// across the edge, which the touch reading left out (two solids overlapping, Full
+/// `ShellsTouch`, unnamed). The pin builds the union one solid there. The touch, for
+/// [`weld`] to weld across the edge as it welds a touch on the face beside it (PF4075,
+/// [`Beside`]); `None` for any other pair, a depth at rounding or at the resolution, or a lens
+/// that stays off the face or meets anything but one straight convex edge to a plane's face
+/// ([`edge_beside`]). Decided from the closed forms before the pair's answer is written.
+///
+/// perf: a few closed-form lengths per plane-ball pair of a union answered empty, and an edge
+/// walk of the plane face only where the ball overlaps the plane under the resolution.
+fn clipped_ball_touch(ops: Operands<'_>, faces: [Face<'_>; 2]) -> Option<Point3> {
+    let [fa, fb] = faces;
+    let (sa, sb) = (fa.surface(), fb.surface());
+    let (k, flat, plane, body) = match (sa, sb) {
+        (Surface::Sphere(k), Surface::Plane(p)) => (k, fb, p, ops.b),
+        (Surface::Plane(p), Surface::Sphere(k)) => (k, fa, p, ops.a),
+        _ => return None,
+    };
+    // Into the plane face's material: its normal points out where its front is void.
+    let into = if flat.shell(FaceSide::Front).region().is_solid() {
+        1.0
+    } else {
+        -1.0
+    };
+    let w = plane.frame().z().as_vec() * into;
+    let big = k.radius().mm();
+    let at = k.frame().origin() + w * big;
+    let ((da, ca), (db, cb)) = (outside(fa, sa, at)?, outside(fb, sb, at)?);
+    let depth = -(da + db);
+    let rounding = crate::guard::feet_rounding(faces, at);
+    if !(ca && cb && depth > rounding && depth < ops.a.resolution().zone().mm()) {
+        return None;
+    }
+    let lens = (depth * (2.0 * big - depth)).sqrt();
+    edge_beside(body, flat, at, lens + rounding).map(|_| at)
+}
+
 /// What [`weld`] makes of a union's touch.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Welded {
@@ -536,19 +580,27 @@ pub(crate) fn weld(
     acc: [Option<Accuracy>; 2],
     answer: Intersection,
 ) -> Result<(Intersection, Welded), BooleanError> {
-    let Intersection::Pieces { curves, points } = &answer else {
-        if matches!(answer, Intersection::Empty) {
-            clipped_torus_touch(ops, faces, acc)?;
+    let at = match &answer {
+        Intersection::Pieces { curves, points } => {
+            let [p] = points.as_slice() else {
+                return Ok((answer, Welded::No));
+            };
+            if !curves.is_empty() || p.contact != Contact::Tangent {
+                return Ok((answer, Welded::No));
+            }
+            p.point
         }
-        return Ok((answer, Welded::No));
+        Intersection::Empty => {
+            clipped_torus_touch(ops, faces, acc)?;
+            // PF4146: a ball's touch just past a plane face's straight edge, its lens still
+            // reaching back over the edge: welded across it as a touch beside the edge is.
+            let Some(at) = clipped_ball_touch(ops, faces) else {
+                return Ok((answer, Welded::No));
+            };
+            at
+        }
+        _ => return Ok((answer, Welded::No)),
     };
-    let [p] = points.as_slice() else {
-        return Ok((answer, Welded::No));
-    };
-    if !curves.is_empty() || p.contact != Contact::Tangent {
-        return Ok((answer, Welded::No));
-    }
-    let at = p.point;
     let [fa, fb] = faces;
     let (sa, sb) = (fa.surface(), fb.surface());
     if matches!((sa, sb), (Surface::Plane(_), Surface::Plane(_))) {
