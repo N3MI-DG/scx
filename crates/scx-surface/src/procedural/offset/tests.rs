@@ -1881,6 +1881,69 @@ fn a_fold_off_the_face_region_is_passed_over() {
     ));
 }
 
+/// The paraboloid `z = x^2 + y^2` over `[-1, 1]^2` as one biquadratic patch (`x^2`'s
+/// Bernstein coefficients on `[0, 1]` are `1, -1, 1`): convex, its least radius of curvature
+/// 0.5 at the middle and every radius under 15.
+fn paraboloid() -> Surface {
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let c = [1.0, -1.0, 1.0];
+    let mut pts = Vec::new();
+    for (i, x) in [-1.0, 0.0, 1.0].into_iter().enumerate() {
+        for (j, y) in [-1.0, 0.0, 1.0].into_iter().enumerate() {
+            pts.push([x, y, c[i] + c[j]]);
+        }
+    }
+    let n = NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// Row PF4321: a net base's fold check asks the pin's polynomial test first. The dipped
+/// patch offset 1 down (its least radius 2.95) and the paraboloid offset 100 away from its
+/// bend are proved clear by it, before a single piece is enclosed (no budget charged). Offset
+/// 100 into its bend, both of the paraboloid's factors are negative everywhere: `Phi`, their
+/// product, is positive on every patch, so the polynomial alone would clear it, but `Psi` is
+/// negative at the middle, the test leaves it to the enclosures, and they refuse it. The
+/// dipped patch 3 down folds near its corner and is still refused (as in
+/// [`a_fold_off_the_face_region_is_passed_over`]).
+#[test]
+fn a_net_base_is_cleared_by_the_pins_polynomial_first() {
+    let fold_of = |s: &Surface, d: f64, over: Extent2d| {
+        let mut budget = Budget::new(50_000_000);
+        let f = fold(
+            s,
+            &[],
+            d,
+            (over, &WholeBox),
+            MAX_FOLD_PIECES,
+            &mut budget,
+            &Stop::new(),
+        );
+        (f, budget.used())
+    };
+    let dipped = boxed(0.0, 0.0, 10.0, 10.0);
+    let (f, used) = fold_of(&dipped_patch(), -1.0, dipped);
+    assert!(matches!(f, Ok(Fold::Clear)), "{f:?}");
+    assert_eq!(used, 0);
+    assert!(matches!(
+        fold_of(&dipped_patch(), -3.0, dipped).0,
+        Err(ProceduralError::SelfIntersecting { .. })
+    ));
+    let square = boxed(0.0, 0.0, 1.0, 1.0);
+    let (a, ua) = fold_of(&paraboloid(), 100.0, square);
+    let (b, ub) = fold_of(&paraboloid(), -100.0, square);
+    let (clear, used, refused) = if matches!(a, Ok(Fold::Clear)) {
+        (a, ua, b)
+    } else {
+        (b, ub, a)
+    };
+    assert!(matches!(clear, Ok(Fold::Clear)), "{clear:?}");
+    assert_eq!(used, 0);
+    assert!(
+        matches!(refused, Err(ProceduralError::SelfIntersecting { .. })),
+        "{refused:?}"
+    );
+}
+
 /// A strongly twisted bilinear patch (a loft side between two segments turned about 70
 /// degrees apart), offset over a box past its own: the halving follows the error's bends
 /// (`approximate` module docs). Split by the bound's own terms alone, the net took 34 by 51
