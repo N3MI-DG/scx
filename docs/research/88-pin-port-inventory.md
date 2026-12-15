@@ -122611,6 +122611,29 @@ op is the run minus a Fillet1-only run, 5.0G):
   is owed to PF4318 (CI has no Sample lane).
 - pin-shape: none. solidcore bugs: none.
 
+## PF4327 as built (12-15, area-repin-fillet-new-2): a side rail on a plane runs on as the plane does (pin #31415)
+
+**Cases.** `18653-fillet-two-top-edges-meeting-at-a-concave-crease-sketched-tilt-62-r0-47#6` (A) and `24200-fillet-boss-round-overlapping-the-floor-round-by-3e-5-r1#7` (C), both built by the pin since #31415 (merge fd474f98899, "Chamfer: fix concave bottom corners on smooth lofts"). This slice builds A. C is row `PF4355` (S, below).
+
+**A, port.** The pin's `FilletCorner::adjust_concave_corner_topology_with` extends the side face by ten times the gap between the two side rails' ends before it meets the small round's side rail with the large round. #31415 moved that into `extend_concave_side_surface`, which takes the face as its analytic kind first, so a plane widens as a plane. scx's `turn::net_side_turn` runs the side rail on instead (`turn::run_on_side`, row PF1631), but only a NURBS rail: a line was left as it was, and its meeting with the large round lay 0.06 past its end (gap 0.24, run-on 2.4), so the turn refused `CornerSolve { Apart }`. A line rail now runs on along itself by the same distance: the plane continued holds the line continued. The case builds at 2553.578367, the pin's volume, inside the truth interval [2553.433, 2553.733], owing `SideFaceTurn` as the other side-face turns do.
+
+**C, left to row `PF4355`.** The pin's `split_touching_rails` takes the rails' `curve_contacts` within its largest solver tolerance (`approx_tol_3d`, 4e-5 at the default zone). So the boss round's rail, which dips 3e-5 into the floor round's band over a chord of 0.038, is a touch to the pin. Its stitch then merges the two rails' lens pieces into one edge between the two rounds. scx judges touch against cross at the vertex reach (2e-5) and refuses it as a crossing (`PF711`, sized `TooLarge`). Meeting the rails once at the pin's distance (tried; kept on a side branch for PF4355) builds the pin's volume, 60426.827737. But the body fails the Full check (`FacesCross`, `LoopsCross`): the round faces still run through each other over the lens. Ruled 12-15 (coordinator): a Full-unclean body does not land. PF4355 ports the split at both crossings with the shared lens edge (`touch::runs_along`).
+
+**Not ported, with reasons.**
+- `widen_revolution_sweep_around_axis`: the pin widens an open surface of revolution's sweep because its `extended_sides` leaves that side. scx never extends the side surface; it runs the rail on as its own curve, so no sweep is left short (ledger `not-needed`).
+- `faces_bevel_gap_tolerance_cap` (both rows): caps the pin's intermediate B-rep tolerance at 0.4 of a bevel-gap patch's `OnEdge` length. scx builds no tolerant intermediate B-rep (ledger `not-needed`).
+- `CurveClassification` between distinct vertices (curve_class p3): the pin's classification of a short boundary edge whose ends both snap to vertices. scx's imprint (`scx_boolean::imprint`, the row's existing target) cuts at merged points and has no such absorbed overlap. Ledger row unchanged.
+- `evaluate_binormal_in` reading the span inside the edge at a C0 knot: the row's target (`scx_blend::chain::read`) is unchanged. The pin's unit test (a box edge whose curve is a kinked composite, read at the kink from each side) is not ported here. It needs a kinked edge curve set into a box, and it does not touch A or C. Test-gaps line added.
+
+**Tests.**
+- scx-blend `turn::side_turn_tests::a_straight_side_rail_runs_on_along_its_line`: a line rail run on by 0.5 at either end, the run widened by `by / |direction|` and the end point on the line.
+- scx-blend `loft_bottom_loop_bevel` (new): the pin's `issue_31041_chamfer_loft_bottom_loop_concave_corners`, the two-circle loft's bottom loop chamfered at 14 sizes and rounded at 4, each Full-check solid, the removed volume within the pin's band of the leading-order form, the volume falling. Both are `#[ignore]`d: scx refuses every size at the two concave corners (chamfer `Corner { Turn }`, round `ViaSetback { Turn(Mitre), NotPlanar }`). Row `PF4342` (S) ports that route and un-ignores them.
+- Count file (`fillets_bt_count.txt`, by hand): A `failed blend_corner_solve` -> `built sampled pin=built owed=SideFaceTurn`.
+- No test removed.
+
+COSTS
+
+- retries: none new. slow-downs: SLOW. sampled: none new (A owes the existing `SideFaceTurn`). pin-shape: none. solidcore bugs: none.
 ## PF3893 as built (12-06, area-fillet-touch-start-1): a round traced from where its two faces touch
 
 Pin #31486 (#31466) fixes a round whose edge starts where a torus and a cone touch. There,
