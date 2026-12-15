@@ -1090,6 +1090,9 @@ pub(crate) fn concave_nxn(plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bo
 /// which its Mixed corner ([`mixed_rounds`]) and its End at a smooth vertex (the crease trim's
 /// `smooth`) read.
 pub(crate) const PIN_TANGENCY_SIN: f64 = 0.173_648_177_666_930_35;
+/// The cosine of the pin's tangency angle, 10 degrees (`cos(10 deg)`, of the same angle as
+/// [`PIN_TANGENCY_SIN`]).
+pub(crate) const PIN_TANGENCY_COS: f64 = 0.984_807_753_012_208;
 
 /// The ring of a corner where a convex and a concave blend meet (the pin's `mixed_ring`).
 #[derive(Debug, Clone, Copy)]

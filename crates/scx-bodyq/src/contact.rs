@@ -31,7 +31,9 @@
 //! the heap.
 //!
 //! **Upper bounds** are witnessed: from a cell's centre inside its face (or a piece's
-//! middle), the point is projected onto the other part and back, three times each way. A
+//! middle), the point is projected onto the other part and back, three times each way (on
+//! a NURBS or procedural face, or a NURBS edge, by Newton from the part's middle alone: any
+//! points of the boundaries bound the gap above, so the witness needs no certified foot). A
 //! foot outside its face is replaced by the nearest point of the face's edges and
 //! vertices, so every point kept is a point of the boundary; the distance between the two
 //! is rounded up. Alternating projections crawl where the boundaries are tangent, so when
@@ -73,7 +75,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::NurbsSurface;
-use scx_surface::{Aim, Bracket, Short, Surface};
+use scx_surface::{Aim, Bracket, Definition, Motion, RadialLaw, Short, Surface};
 
 use crate::classify::{PointClass, classify_point};
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
@@ -86,6 +88,10 @@ mod probe;
 mod profile;
 
 pub use probe::{CurveGap, CurveWitness, curve_contact};
+
+/// The points spread over a NURBS edge's interval whose nearest starts the witness's Newton
+/// onto the edge when no piece of it gives a start ([`onto_edge`]).
+const EDGE_STARTS: usize = 8;
 
 /// Projections each way from a cell centre in a witness search.
 const PROJECTIONS: usize = 3;
@@ -752,8 +758,13 @@ fn lower(a: &Part<'_>, b: &Part<'_>) -> f64 {
         Part::Cell(c) => round_gap(c, x),
         _ => None,
     });
+    // perf: two band bounds a pair, each a few box reads (a plane cell's also reads its
+    // face's edge pieces); `band_gap` is `None` at once for parts on no turning face
+    // (row PF4304)
+    let bands = [(a, b), (b, a)].map(|(r, x)| band_gap(r, x));
     for g in rounds
         .into_iter()
+        .chain(bands)
         .chain([profile::profile_gap(a, &ba, b, &bb)])
         .flatten()
     {
@@ -830,6 +841,161 @@ fn round_gap(r: &Cell<'_>, x: &Part<'_>) -> Option<f64> {
     let off = n.dot(o.to_vec());
     let reach = (lo - off) / (n.length() * (1.0 + ROUND));
     Some(reach - rad - slack - ROUND * (lo.abs() + off.abs() + rad))
+}
+
+/// A lower bound on the gap from a part `r` that keeps its distance from an axis within a
+/// band ([`band`]) to any part `x`, inside the band or outside it. The map `p -> (rho, z)`
+/// to the distance from the axis and the height along it is 1-Lipschitz, so the two parts
+/// are at least as far apart as their images: the band against `x`'s box's least and
+/// greatest distance from the axis ([`axis_reach`]), and the heights of the two boxes. This
+/// closes a coil about a post inside it, or a post inside a tube, where the boxes of a
+/// turning face stay wide until its cells are small (row PF4304: a coil's inner wall 0.8
+/// off a post took 1.7M units cut finer). `None` where `r` keeps no band.
+fn band_gap(r: &Part<'_>, x: &Part<'_>) -> Option<f64> {
+    let (o, d, r0, r1) = band(r)?;
+    let (rb, xb) = (r.bx(), x.bx());
+    let (m0, m1) = part_reach(x, &xb, o, d)?;
+    let across = (r0 - m1).max(m0 - r1).max(0.0);
+    let [za0, za1] = rb.span_along(o, d);
+    let [zx0, zx1] = xb.span_along(o, d);
+    let along = (zx0 - za1).max(za0 - zx1).max(0.0);
+    let slack = 4.0 * ROUND * (scale(&xb) + scale(&rb) + o.to_vec().max_dimension().abs() + r1);
+    Some(scx_num::fmath::hypot(across, along) - slack)
+}
+
+/// The least and greatest distance from the line through `o` along the unit `d` of a point
+/// of part `x` in box `xb`: its box's ([`axis_reach`]), narrowed by `x`'s own band about its
+/// own axis ([`band`]) moved onto this one ([`axis_spread`]: exact for one axis, as a coil
+/// about a post), and for a plane cell by its face's edges (the distance from a line is
+/// convex, so over a plane face it is greatest on the face's boundary).
+fn part_reach(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f64)> {
+    let (mut m0, mut m1) = axis_reach(xb, o, d)?;
+    if let Some((ox, dx, s0, s1)) = band(x) {
+        let e = axis_spread(xb, ox, dx, o, d);
+        m0 = m0.max(s0 - e);
+        m1 = m1.min(s1 + e);
+    }
+    if let Part::Cell(c) = x
+        && let Surface::Plane(_) = c.face.surface()
+    {
+        let mut rim = 0.0_f64;
+        for u in c.face.uses() {
+            let edge = u.edge();
+            let span = match edge.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    Some((curve, interval.min(), interval.max()))
+                }
+                EdgeShape::Collapsed => None,
+            };
+            let Some(e) = piece(Of::Edge(edge), span) else {
+                return Some((m0, m1));
+            };
+            let e = Part::Piece(e);
+            let eb = e.bx();
+            let mut hi = axis_reach(&eb, o, d)?.1;
+            if let Some((ox, dx, _, s1)) = band(&e) {
+                hi = hi.min(s1 + axis_spread(&eb, ox, dx, o, d));
+            }
+            rim = rim.max(hi);
+        }
+        m1 = m1.min(rim);
+    }
+    Some((m0, m1))
+}
+
+/// How far the distance from the line `A` (through `oa` along the unit `da`) and from `B`
+/// may differ at a point `q` of box `b`: `d(q, B) - d(q, A)` is at most the distance from
+/// `q`'s foot on `A` to `B` and the other way about, each convex along its axis, so
+/// greatest at an end of the box's span; the larger of the two. Nought, to rounding, for
+/// one line.
+fn axis_spread(b: &Extent3d, oa: Point3, da: Vec3, ob: Point3, db: Vec3) -> f64 {
+    let spread = |o: Point3, d: Vec3, o2: Point3, d2: Vec3| {
+        let [t0, t1] = b.span_along(o, d);
+        off_line(o + d * t0, o2, d2).max(off_line(o + d * t1, o2, d2))
+    };
+    spread(oa, da, ob, db).max(spread(ob, db, oa, da))
+}
+
+/// The axis (a point, a unit direction) and the band of distances from it that every point
+/// of `part` keeps: a cell's of its face ([`face_band`]), an edge piece's the narrowest of
+/// its faces' over their whole uv boxes. `None` for a node, a probe, or a part on no such
+/// face.
+fn band(part: &Part<'_>) -> Option<(Point3, Vec3, f64, f64)> {
+    match part {
+        Part::Cell(c) => face_band(c.face, c.uv),
+        Part::Piece(Piece {
+            span: Some((Curve::Circle(k), _, _)),
+            ..
+        }) => {
+            let r = k.radius().mm();
+            Some((k.frame().origin(), k.frame().z().as_vec(), r, r))
+        }
+        Part::Piece(Piece {
+            of: Of::Edge(edge), ..
+        }) => edge
+            .uses()
+            .filter_map(|u| {
+                let f = u.face();
+                face_band(f, f.uv_box()?)
+            })
+            .min_by(|a, b| (a.3 - a.2).total_cmp(&(b.3 - b.2))),
+        _ => None,
+    }
+}
+
+/// The axis and the band of distances from it of the points of `face` over `uv`: a
+/// cylinder's radius, or a screw sweep's with no radial law, read from the box of its
+/// profile over `uv`'s `v` at one `u` (a screw turns about its axis and moves along it, so
+/// every `u` keeps the same distances). `None` for other surfaces.
+fn face_band(face: Face<'_>, uv: Extent2d) -> Option<(Point3, Vec3, f64, f64)> {
+    match face.surface() {
+        Surface::Cylinder(s) => {
+            let r = s.radius().mm();
+            Some((s.frame().origin(), s.frame().z().as_vec(), r, r))
+        }
+        Surface::Procedural(p) => {
+            let Definition::Sweep(w) = p.definition() else {
+                return None;
+            };
+            let Motion::Screw(m) = w.motion() else {
+                return None;
+            };
+            if !m.law().is_none_or(RadialLaw::is_nought) {
+                return None;
+            }
+            let (o, d) = (m.origin(), m.axis().as_vec());
+            let u = uv.min().x;
+            let at = Extent2d::from_bounds(u, uv.min().y, u, uv.max().y)?;
+            let (lo, hi) = axis_reach(&face.surface().box_over(at)?, o, d)?;
+            Some((o, d, lo, hi))
+        }
+        _ => None,
+    }
+}
+
+/// The least and greatest distance from the line through `o` along the unit `d` of a point
+/// of box `b`: the least by interval arithmetic over the box, the greatest at a corner.
+/// `None` when not finite.
+fn axis_reach(b: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f64)> {
+    let (lo, hi) = (b.min(), b.max());
+    let w = [
+        Ivl::new(lo.x, hi.x) - Ivl::from(o.x),
+        Ivl::new(lo.y, hi.y) - Ivl::from(o.y),
+        Ivl::new(lo.z, hi.z) - Ivl::from(o.z),
+    ];
+    let k = [Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z)];
+    let cross = [
+        w[1] * k[2] - w[2] * k[1],
+        w[2] * k[0] - w[0] * k[2],
+        w[0] * k[1] - w[1] * k[0],
+    ];
+    let least = cross.iter().map(|x| x.mig() * x.mig()).sum::<f64>().sqrt();
+    let most = b
+        .corners()
+        .into_iter()
+        .map(|p| off_line(p, o, d))
+        .fold(0.0_f64, f64::max);
+    (least.is_finite() && most.is_finite()).then_some((least, most))
 }
 
 /// How [`search`] pushes a pair: onto the heap, or set aside (marked on its side).
@@ -952,22 +1118,38 @@ fn levels(part: &Part<'_>) -> Vec<Level> {
     }
 }
 
-/// The nearest point of `face` to `p` this method finds: the surface's foot when it lies
-/// inside the face, else the nearest point of the face's edges and vertices; `None` for a
-/// foot outside a face with no edges.
+/// A point of `face` near `p` this method finds: the surface's foot when it lies inside
+/// the face, else the nearest point of the face's edges and vertices; `None` for a foot
+/// outside a face with no edges. On a NURBS or procedural surface the foot is Newton's from
+/// `start` (the cell's middle) alone, [`Surface::point_near`], not the certified global
+/// search: a witness needs only points of the boundary, whose distance bounds the gap above
+/// whichever they are, and the global search was nearly all of a tilted coil's contact (row
+/// PF4304: 12 000 units a pair). The bracket's lower end does not read the foot. Other kinds
+/// take their closed form foot, [`face_foot`].
 fn onto(
     face: Face<'_>,
     p: Point3,
+    start: Point2,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Spot>, BodyqError> {
-    let f = face_foot(face, p, budget, stop)?;
-    if f.side == Some(UvSide::Inside) {
-        return Ok(Some(Spot::body(Entity::Face(face.id()), f.point)));
+    let inside = if let Surface::Nurbs(_) | Surface::Procedural(_) = face.surface() {
+        budget.charge(1)?;
+        face.surface()
+            .point_near(p, start, budget, stop)
+            .map_err(|e| BodyqError::of_surface(e, face.id()))?
+            .filter(|&uv| face.contains_uv(uv) == Some(UvSide::Inside))
+            .map(|uv| face.surface().point(uv))
+    } else {
+        let f = face_foot(face, p, budget, stop)?;
+        (f.side == Some(UvSide::Inside)).then_some(f.point)
+    };
+    if let Some(q) = inside {
+        return Ok(Some(Spot::body(Entity::Face(face.id()), q)));
     }
     let mut best: Option<(f64, Spot)> = None;
     for u in face.uses() {
-        let foot = onto_edge(u.edge(), p, budget, stop)?;
+        let foot = onto_edge(u.edge(), p, None, budget, stop)?;
         let d = foot.point.distance(p);
         if best.is_none_or(|(e, _)| d < e) {
             best = Some((d, foot));
@@ -977,15 +1159,56 @@ fn onto(
 }
 
 /// The nearest point of `edge` to `p` this method finds: its curve's foot inside its
-/// interval, else the nearer end vertex.
+/// interval, else the nearer end vertex. On a NURBS curve of degree 2 or more the foot is
+/// Newton's from `start` (a piece's middle), or from the nearest of [`EDGE_STARTS`] points
+/// spread over the interval, alone ([`Curve::point_near`]), not the certified search: as on
+/// a face ([`onto`]), a witness needs only points of the boundary (row PF4304).
 fn onto_edge(
     edge: Edge<'_>,
     p: Point3,
+    start: Option<f64>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Spot, BodyqError> {
-    let mut best = edge_foot(edge, p, budget, stop)?
-        .map(|(_, q, d)| (d, Spot::body(Entity::Edge(edge.id()), q)));
+    let near = match edge.shape() {
+        EdgeShape::Curve {
+            curve: curve @ Curve::Nurbs(n),
+            interval,
+        } if n.degree() > 1 => Some((curve, interval)),
+        _ => None,
+    };
+    let foot = if let Some((curve, interval)) = near {
+        budget.charge(1)?;
+        let (t0, t1) = (interval.min(), interval.max());
+        let start = start.unwrap_or_else(|| {
+            let at = |k: usize| t0 + (t1 - t0) * (k as f64 + 0.5) / EDGE_STARTS as f64;
+            (0..EDGE_STARTS)
+                .map(at)
+                .min_by(|&a, &b| {
+                    curve
+                        .point(a)
+                        .distance(p)
+                        .total_cmp(&curve.point(b).distance(p))
+                })
+                .unwrap_or(0.5 * (t0 + t1))
+        });
+        curve
+            .point_near(p, interval, start, budget, stop)
+            .map_err(|e| match e {
+                scx_curve::CurveError::Exhausted(x) => BodyqError::of_budget(x),
+                scx_curve::CurveError::Stopped => BodyqError::Cancelled,
+                _ => BodyqError::Unsupported(crate::error::BodyqUnsupported::Nurbs {
+                    at: Entity::Edge(edge.id()),
+                }),
+            })?
+            .map(|t| {
+                let q = curve.point(t);
+                (q.distance(p), q)
+            })
+    } else {
+        edge_foot(edge, p, budget, stop)?.map(|(_, q, d)| (d, q))
+    };
+    let mut best = foot.map(|(d, q)| (d, Spot::body(Entity::Edge(edge.id()), q)));
     for v in [edge.start(), edge.end()] {
         let d = v.point().distance(p);
         if best.is_none_or(|(e, _)| d < e) {
@@ -1011,10 +1234,19 @@ fn onto_part(
 ) -> Result<Option<Spot>, BodyqError> {
     match part {
         Part::Node(_) => Ok(None),
-        Part::Cell(c) => onto(c.face, p, budget, stop),
+        Part::Cell(c) => onto(c.face, p, c.uv.mid(), budget, stop),
         Part::Piece(Piece {
-            of: Of::Edge(edge), ..
-        }) => onto_edge(*edge, p, budget, stop).map(Some),
+            of: Of::Edge(edge),
+            span,
+            ..
+        }) => onto_edge(
+            *edge,
+            p,
+            span.map(|(_, t0, t1)| 0.5 * (t0 + t1)),
+            budget,
+            stop,
+        )
+        .map(Some),
         Part::Piece(Piece {
             of: Of::Probe(curve, over),
             ..
@@ -1068,6 +1300,8 @@ fn witness(
         },
         Part::Node(_) => None,
     };
+    // the nearest pair found before this witness ran
+    let before = best.upper;
     let (here, from_a) = match (start(pa), start(pb)) {
         (Some(s), _) => (s, true),
         (None, Some(s)) => (s, false),
@@ -1132,6 +1366,13 @@ fn witness(
         k *= 2.0;
         cur = (k, f(k, best, budget)?);
         doublings += 1;
+    }
+    // perf: the golden section only polishes, so it runs only where this witness found a
+    // pair nearer than any found before it. Polishing a pair another pair already matches
+    // or beats changes no bound: on a coil about a post most line searches ended at or
+    // above the best, and their polish was 80% of the search (row PF4304).
+    if best.upper >= before {
+        return Ok(());
     }
     // the least is in (prev.0 / 2, cur.0): a golden section
     let (mut lo, mut hi) = (prev.0 * 0.5, cur.0);

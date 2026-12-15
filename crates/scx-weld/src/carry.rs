@@ -215,19 +215,17 @@ pub(crate) fn side_room(
             approx: res.approx().mm(),
         })
         .collect();
-    let least = |faces: &[scx_brep::Face<'_>], budget: &mut Budget| {
-        strips.iter().try_fold(f64::INFINITY, |most, strip| {
-            room(faces, &chain, strip, &[], budget).map(|r| most.min(r))
-        })
-    };
-    let mut space = least(&[f], budget)?;
+    let mut space = strips.iter().try_fold(f64::INFINITY, |most, strip| {
+        room(&[(f, &[])], &chain, strip, &[], budget).map(|r| most.min(r))
+    })?;
     if leg > space + zone {
-        let onward = crate::onward::onward(body, face, budget, cx.stop)?;
-        if !onward.is_empty() {
-            let faces: Vec<_> = core::iter::once(f)
-                .chain(onward.iter().filter_map(|&g| body.face(g)))
-                .collect();
-            space = least(&faces, budget)?;
+        // the face's holes and the faces it runs on onto, each with its holes (#29090)
+        let over = crate::room::faces_over(body, f, budget, cx.stop)?;
+        if !over.is_empty() {
+            let faces = crate::room::as_read(&over);
+            space = strips.iter().try_fold(f64::INFINITY, |most, strip| {
+                room(&faces, &chain, strip, &[], budget).map(|r| most.min(r))
+            })?;
         }
     }
     Ok(space)

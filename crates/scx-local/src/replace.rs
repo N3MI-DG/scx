@@ -2464,7 +2464,10 @@ impl Work<'_, '_> {
                 if !fixed.contains(&at) && matches!(placing.get(&at), Some(Placing::Hit) | None) {
                     // A pole whose faces all take planes is no pole of theirs: its edge goes
                     // and the vertex is met as any other (PF2813).
-                    if self.pole_flattens(e)? {
+                    if self.pole_flattens(e)?
+                        || self
+                            .no_pole(e, body.vertex(at).ok_or_else(|| absent(at.into()))?.point())?
+                    {
                         dropped.insert(e);
                         collapsed.insert(e);
                         continue;
@@ -2812,6 +2815,38 @@ impl Work<'_, '_> {
             && faces
                 .iter()
                 .all(|f| matches!(self.new.get(f), Some(Surface::Plane(_)))))
+    }
+
+    /// Whether collapsed edge `e` at `p` is a pole of none of its faces' surfaces (row PF3905):
+    /// a trim edge shorter than the resolution that the body records as collapsed, not an iso
+    /// line its surface collapses (26766's cabin block: the R40 round's two trims reach its
+    /// net's corner 1.7e-6 apart along a side that does not collapse, joined by such an edge).
+    /// It is no pole, so it goes, and its vertex is met as any other. A face whose surface may
+    /// have a pole there (a NURBS net with a collapsed side, a pole within the tolerance, a
+    /// procedural surface whose poles are not listed) keeps the pole's handling.
+    fn no_pole(&self, e: EdgeId, p: Point3) -> Result<bool, LocalError> {
+        let faces = self.around(e)?;
+        if faces.is_empty() {
+            return Ok(false);
+        }
+        for f in faces {
+            let s = self.body.face(f).ok_or_else(|| absent(f.into()))?.surface();
+            let pole_lines = s.pole_lines();
+            let maybe_pole = match s {
+                Surface::Nurbs(n) => Boundary::ALL
+                    .into_iter()
+                    .any(|side| n.boundary_collapsed(side, self.tol).unwrap_or(true)),
+                Surface::Procedural(_) if pole_lines.iter().all(Option::is_none) => true,
+                _ => pole_lines
+                    .iter()
+                    .flatten()
+                    .any(|pl| pl.point.distance(p) <= self.tol),
+            };
+            if maybe_pole {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The cone face whose pole `v` is (the end of collapsed edge `pole`), when the new

@@ -121131,6 +121131,37 @@ refuses or fails the rest).
 - retries: none (a foot's and an overlap's reading decided from the geometry). slow-downs: none measured; work added: one nearest-edge read per first foot not read inside, and an edge inversion plus the knife-edge rule per overlap (`// perf:` at `on_smooth_seam`); case-cost not run (per gate batch, the coordinator's). sampled: none. pin-shape: none. solidcore bugs: none.
 - Tests: `crease_strip_fit::a_crease_round_as_wide_as_the_strip_is_rolled_in_closed_form` (0.4 charges at most three times 0.39's budget units, with and without holes: 1.75x on the branch, 9.0x on main, 19069 to 2118). The pin has no test of the cost; no test removed.
 - Mapping: `solidcore::blend::fillet_tangent_rollover::tangent_rollover_supports -> + scx_blend::closed::on_smooth_seam + closed::rides_smooth_seam` (the past-the-tolerance rule, now read by the closed-form run).
+## PF4304 as built (12-15, area-touch-coil-1): contact decides a coil about a post fast
+
+**Case.** SolidCraft's Join preview (`join_pieces::addition`, UI test `coil_axis_field_passes_named_and_custom_directions_with_a_profile`) asks `scx_bodyq::contact` whether a helical coil swept along a tilted axis touches cylinders near it, and ran past 300 s. Carried as `scx-paths` `tests/coil_contact.rs`: a 4-turn screw sweep of a 1 x 0.4 rectangle at radius 5 about a tilted axis (1, 2, 3), against a radius-2 post, apart; the same coaxial (Z) and across (Y), and one touching (X axis, post at 30).
+
+**Cause.** Two costs on main, both in the branch and bound:
+- Every witness projected with the certified global foot (`face_foot`, `edge_foot`) onto the coil's procedural walls and NURBS edges: about 12 000 units a pair.
+- The lower bounds were boxes, levels and rounds: a turning wall's boxes stay wide about the post until its cells are tiny, so the search cut the coil very fine (1.7M units on the coaxial case alone, 55M on the tilted one).
+
+The pin's route is not comparable: `Body::meets` meshes both bodies and tests the meshes (`shell_groups::meshes_meet`), so it has no witness and no bounds to port.
+
+**Change** (`scx_bodyq::contact`):
+- Witnesses project by Newton from the part's middle ([`Surface::point_near`], [`Curve::point_near`], new): any points of the two boundaries bound the gap above, so the upper bound needs no certified foot. The lower bound does not read the foot.
+- `band_gap`, a new lower bound: a cylinder, a screw sweep with no radial law (the band read from its profile's box at one `u`), a circle, or an edge on such a face keeps its distance from an axis within a band. The map to (distance, height) is 1-Lipschitz, so the band against the other part's reach (box corners for the greatest, interval arithmetic for the least, narrowed by its own band moved onto this axis and, for a plane cell, by its face's edges) and the heights bound the gap below.
+- The witness's golden section runs only where its line search lowered the best pair (most polished a pair already matched).
+
+**Result.** The same answers as main on all four (apart, apart, apart, touching), in both modes (contact has no mode fork). Tilted coil: lower bound 0.0007, upper 2.0 (main 0.0021 / 2.0, the tolerance is 0).
+
+**Cost** (instructions:u, one pinned core, least of 3; contact alone = the run less the run that stops before the call; scx release test profile on one host, the pin's release probe on another, so the ratio is approximate):
+
+| case | main | branch | pin | branch / pin |
+|---|---|---|---|---|
+| tilted (1, 2, 3), apart | 159,007M | 5,083M | 1,318M | 3.9 |
+| coaxial (Z), apart | 1,151,889M | 769M | 1,740M | 0.44 |
+| across (Y), apart | 129,392M | 124M | 415M | 0.30 |
+| X, post at 30, touching | 106M | 106M | 1,096M | 0.10 |
+
+- The tilted case stays 3.9x the pin: docs/13 entry. Its time is the witness (projections, doubling and golden steps); with witnesses off the search spends 10k units.
+- Tried and dropped: gating the doubling as well as the golden section (164k units against 321k, but the upper bound worse, 2.02 against 2.0); skipping the face test for a foot in a cell proved inside (no change).
+- retries: none. slow-downs: none measured (the touching case, where the bands do not close, is unchanged); work added: two `band_gap` bounds a pair, each a few box reads, a plane cell's also its face's edge pieces (`// perf:` in `lower`). sampled: none (the Newton feet bound above, they decide nothing). pin-shape: none. solidcore bugs: none.
+- Tests: `scx-paths` `coil_contact` (the tilted coil apart at tolerances 0, 1e-3 and 1e-2 within 2M units, the post at 30 within 10k; coaxial under 5000; across under 2000; touching); `scx-surface` `point_near` (Newton feet on a screw wall and a screw path). The pin has no contact cost test; no test removed.
+- Mapping: none (`Body::meets` stays mapped to `scx_bodyq::contact::faces_contact`; the pin's mesh test is not ported).
 ## PF3999 as built (12-06)
 
 Row: rod ∪ block (and rod − block) volume read NaN at rise 3e-5 (L10 d0 -1.1e-5 and -5e-6;
@@ -121923,6 +121954,58 @@ share, so it is an estimate. Main refused after a longer search than the branch'
 
 - retries: none. slow-downs: none in the op (both cases were refused on main; the build costs about 1.9x the pin's op, and the Full check on the new bodies takes 10-17 s single-threaded, the bulk of the case's cost); the closing-end join is one distance test per closing piece, as before. sampled: no new site (the cases ride the
   existing `TraceContraction` net). pin-shape: none. solidcore bugs: none.
+## PF3985 as built (12-06, area-setback-ray-2): a cliff and a side of the round's convexity, the cap cut by a step's wall
+
+The fillet case 3662-round-mirror-set-r0-5 (solidcore#3662, the pin's #30143) refused at vertex 16 with
+`ViaSetback { End(OnEndFace), Crowded }`. At that end, five edges meet: the round's edge, a cliff side (e109), a
+side that bends the way the round does (e133), and two middle edges (e20, e21: the plate's bottom edge on either
+side). The pin's `finish_nx1_end` takes its multi-neighbour branch for one side of the round's convexity
+(`same`). It first refuses a cusp side (`cusp_side_edge`), then ends the round on the cliff's end face. The other
+rail runs on to that face's plane (`OnExtendEdge`, S ∩ P). scx's `free_cap::end_plane` did not have this branch,
+so the end fell to the free cap's square plane and its proof refused it.
+
+Ported:
+- `free_cap::cliff_and_same`: the pin's same branch (draft by setback-ray-1, finished here). It refuses a sharp
+  side that leaves the vertex along the round's edge within the pin's 10 degrees (`corner::PIN_TANGENCY_COS`).
+  A side that is smooth to its end face is no cusp, because the pin passes over tangential side edge uses.
+  It is taken only where faces stand between the end faces (two middle edges or more). One middle edge stays
+  `BL14h`'s cut by both, as before.
+- The cap on the cliff's plane is crossed by the plate's bottom edge e21, which leaves the vertex in that plane.
+  e21 is the wall of the end face on the other side (the block's end face below the plate, a step face flush
+  with the cap). `free_cap::step` finds that wall: a line in the cap's plane that runs from the vertex across
+  the open triangle to past the side between the feet. It is the only other edge of the step face at the
+  vertex. `free_cap::proved` then proves the triangle in two parts: every face is clear of the part on the
+  cliff's side, and every face but the step face is clear of the part on the step's side. The step face covers
+  that part (`Triangle::covered_by`: no edge of it meets the part, and the part's centre is inside it). The
+  closed-form tests are as before (`Triangle::edges_off` is split out of `clear_of_face`).
+- Insertion: the pin's step split (`split_smooth_end_at_step_face`, already ported as `Insert::step_wall` /
+  `cut_step` for smooth ends, PF2525) now also runs for a cap built into its end face. The rib is split where
+  it crosses the wall. The step face takes the rib's piece below the wall. The wall re-ends at the crossing,
+  and its piece to the vertex closes the end face's extension with the rib's other piece. The vertex is then
+  left between two edges on one line between the same two faces. It is joined as a continuation (PF994's
+  `join_curves_at`), so the plate's bottom edge runs on whole, as the pin's does.
+
+Test: `crates/scx-blend/tests/cliff_and_same_end.rs` uses the case's shape, a block hanging under a plate's end
+whose bottom leans through the block's lower edge. It runs leans 0.2 and 0.05, r 0.5 and 1, each mirrored in
+x = 0. Each result has the closed-form volume `800 - 8 r^2 (1 - pi/4)` to 1e-9, passes the whole check and the
+contract, and has the pin's topology (15 faces, 35 edges, 22 vertices). A pin probe on the same body builds the
+same volume (799.570796326795 at r 0.5) and counts.
+
+Corpus: 3662-round-mirror-set-r0-5#2 moves from setback Crowded to unsupported `BL16: blend_unrolled NotMirror`
+at vertex 123 (row PF4315, not this row). This is blessed on purpose: the later refusal ranks below a setback in
+the count file's order. With the 12-15 probe of `blend_past_touching`'s two arms, the mitre arm and the Auto arm
+both refuse the same `Unrolled { Leaves chain 1 (e11) onto face 31 via e99, NotMirror { vertex 123 } }`.
+`larger_fit` hides nothing there: both arms stop at v123. The rig line stays unsupported (the reason text
+moves from blend_via_setback to blend_unrolled; it is not worse).
+
+Cost (op only, instructions:u, one pinned core, best of 3, the test profile with debug assertions off; the
+pin release, one call per process): the test body at lean 0.2, r 0.5, main refused 5.13M; branch built 5.19M;
+pin built 125.8M (another host). The branch is 0.04x the pin. 3662 refuses on both sides and now runs on to
+v123 before it refuses; that is not measured per op (the gate batch's case-cost covers it).
+
+retries: none. slow-downs: the refused-before body now builds (5.19M vs main's refusal at 5.13M); the step test
+costs one walk of the step face's loop at caps on an end face's plane. sampled: none. solidcore bugs: none.
+pin-shape: none.
 ## PF4092 as built (12-06, area-shell-band-1): a chamfer's cone sector round a rounded corner closes as its strips do
 
 - Pin #32038 (solidcraft#31609): shell a box whose vertical corners are rounded and whose
@@ -122121,3 +122204,127 @@ Check lines:
 With only the stage-4 skip (congruence off), the same case took 28.6 s in release: stage 2 17 to 20 s, imprint 10.9 s, stage 4 2.4 ms.
 
 - retries: none. slow-downs: none (a uv box key per face where the entity counts agree, before the stages; stage 4 adds a box and loop comparison per pair, and uses and surfaces only where those agree). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3905 slice 1 as built (12-15, area-shell-round-end-2): replace drops a collapsed trim edge that is no pole
+
+**Cause 1 of the cabin shells (26766's cabin block, 3, 5 and 8 mm).** Opening the record adds a
+collapsed edge (E33, on F12) that closes a 1.7e-6 uv gap in that face's loop. The pin's body has 33
+edges and no such edge. When the replace moved its vertex, the edge stayed behind as a pole that
+no face has. Now `Work::plan` drops a collapsed edge with its moved vertex when no face around it
+can have a pole there (`no_pole`):
+- a NURBS face with no collapsed side (an unreadable side counts as collapsed);
+- a procedural face with no listed poles;
+- any other face with no pole line within the tolerance of the vertex.
+
+This drop is the same one `pole_flattens` (PF2813) already makes. The edge has no length, so
+dropping it removes no geometry. No warning or Removed record is emitted, and the pin's topology
+(66 edges, 44 vertices) comes back. Test:
+`a_collapsed_trim_edge_that_is_no_pole_goes_with_its_moved_vertex` (scx-local `replace`).
+
+**Not fixed in this slice.**
+- *Cabin cause 2.* The offsets of the R40 round and the R220 face cross near-tangent along a band
+  at the three-branch junction (uv about (552.66, 39.9997) on the extended net, knot side 3). There
+  `split_into` refuses a level-22 square as `Unresolved`:
+  - the saddle is proved (Hessian a = 8.05e-11, b = -1.8e-13, c = -1.3e-13);
+  - the box is 5.5e-6 long, its diagonal 6.4e-6, over half the tolerance;
+  - the rounding floor is wider than the square.
+
+  Three local changes were tried and none works:
+  - another split blew up into more than 2000 such squares along the band;
+  - taking each at-floor square as a node gave 623k nodes;
+  - Sample mode refuses the same way.
+
+  The pin marches through (`last_before_junction`, #31822). Making scx-ssi decide a weak-saddle
+  band needs a design of its own.
+- *Discs (2, 3 and both-edges 4 mm).* The 2 mm case builds (96901.32832; the pin gives 96901.32833),
+  but the Full check reads `CurveShape:Radius` on E22 at the interval's start (t = -14.57224):
+  - the edge is the field path's C0 chord chain (89135 knots, triple, spans about 1.7e-5);
+  - its sampled radius is 1.0e-4 to 1.7e-4 about the start, falling to 1.3e-5 at the joints
+    after it;
+  - the curve's start is 1.3e-3 from its vertex V10.
+
+  `compact`'s corner windows (PF2836) do not cover a bend whose radius fails between joints.
+## weld-hole port slice 1 as built (12-15, area-weld-hole-1): PF4094, a bead over a hole under its toe (#29090)
+
+- What: the pin's #29090 lets a fillet weld's toe lie over a hole of its face and tells the
+  caller which parts have one (`holes_under`). scx-weld had no hole handling: such a joint was
+  refused with the leg that fits.
+- Built:
+  - `scx_weld::onward::hole_loops`: a hole is an inner loop (`LoopRecord::is_outer` false)
+    whose every rim edge `scx_bodyq::convex_along` proves `Convex` with the pin's `RIM_FALLS`
+    margin (2e-5). Faces of fewer than two loops have none. A budget or stop ends the call;
+    any other error or undecided edge leaves the loop in the face, as the pin does.
+  - Station toes (`Joint::toe_outside` with `over_holes`, `toe_off_any`) and the strip proof
+    (`strip_off_face` with `Rims::NotHoles`) leave out the holes of the face and of the faces
+    a toe runs on onto past a split. The side step beside the root (`of_faces`) still counts
+    holes, as the pin's `face_holds` does there.
+  - The flat bead's closed-form room (`room::room`, `bead.rs`, `carry.rs`) leaves the holes
+    out too. They are read only once the room is short of the leg. That is exact: leaving a
+    loop out only widens the room. It is not a retry.
+  - `scx_bodyq::face_contains_except` (the pin's `face_holds_except` / `holds_against`)
+    classifies a point with given loops left out.
+  - The public query `scx_weld::holes_under(parts, joints, run, cx) -> Vec<HoleUnder>`:
+    - it proves each strip against the holes' rims only (`Rims::HolesOnly`), via
+      `Joint::strips_over_holes`;
+    - parts with no face of more than one loop get an answer at once;
+    - spans are checked when the `BeadRun` is made, not per query (the pin's `check_within`).
+- Beyond the pin: a rim proved convex between two curved faces counts as a hole. An example
+  is a dimple cut by a ball into a rod's side. The pin's `rim_falls_away` needs one planar face
+  and keeps such a rim in the face.
+  - The departure is kept because the pin's rule gives a wrong refusal there. On a rod
+    welded to a plate with legs 6, the pin builds the plain ring (1922.6414) over a box pocket
+    under the strip and tells the hole. On a ball dimple of the same depth in the same place,
+    it refuses with leg 1.268, marked "does not build", and tells no hole.
+  - scx builds the plain ring over both and tells both. This is checked by
+    `a_dimple_in_a_curved_face_on_the_strip_is_built_over_as_a_pocket_is`, and the pin's
+    answer is catalogued as docs/12 `weld-dimple-rim-not-a-hole`.
+- Not a hole, as in the pin:
+  - a pocket that straddles a sphere's seam, whose rim is part of the face's one loop (scx's
+    `no_toe_on_a_ball_names_a_leg_its_strip_holds` is unchanged);
+  - a rod's end circle;
+  - a boss (concave rim);
+  - a notch open to the face's outer loop;
+  - a hole that cuts the joint, which is a gap.
+- Tests ported from the pin, in `scx-weld/tests/beads.rs`:
+  - `a_hole_under_the_strip_is_built_over`
+  - `the_hole_under_the_strip_is_told_on_its_side`, which also covers spans that meet
+  - `the_hole_query_answers_none_at_once_for_parts_with_no_hole`
+  - `a_hole_cutting_the_joint_is_a_gap_not_a_hole_under_the_toe`
+  - `a_toe_inside_a_hole_at_a_station_is_built_over`
+  - `a_boss_on_the_strip_is_still_refused`
+  - `a_toe_past_a_short_rod_s_end_is_still_refused`
+  - `a_hole_past_a_split_of_the_toe_s_face_is_built_over_and_told`
+  - `one_body_keeps_its_exact_bead_over_a_hole`
+- Other new tests:
+  - `onward::tests::faces_tell_their_holes_from_bosses_and_ends`, a unit test;
+  - `scx-bodyq reads::a_face_with_its_hole_left_out_holds_the_points_over_the_hole`.
+- Tests updated to the pin's new outcomes:
+  - hole between spans: the span over the hole now builds;
+  - the notch is now an edge notch;
+  - both rod pocket tests: built over;
+  - low web with a hole: the fit is now 3.
+- Tests renamed (none removed):
+  - `a_hole_under_the_strip_between_the_stations_names_the_leg_that_fits` became
+    `a_hole_under_the_strip_is_built_over`;
+  - `a_pocket_*_names_the_leg_that_fits` became `a_pocket_*_is_built_over`.
+- Cost: instructions:u, op only (the full run less the parts-only run), best of 3, one pinned
+  core, release with debug-assertions off.
+
+  | case | main 07ed93e8ab | this branch | pin 22ba5d37ce |
+  |---|---|---|---|
+  | two parts, hole under the base's strip | 12.6M, refused | 338.0M, built 1800 | 2,268.7M, built 1800 |
+  | two parts, no hole | 342.0M | 338.9M | 2,257.7M |
+  | `holes_under`, holed parts | — | 0.67M, [base] | 17.8M, [base] |
+  | `holes_under`, no hole | — | 0.00M | 0.00M |
+  | one body, toe in a hole, convex crown 1 | 0.03M, refused | 1.02M, built | 2,554.1M, built |
+  | one body, no hole, convex crown 1 | 0.93M | 0.93M | 90.9M |
+
+- Results:
+  - With no hole, scx's cost is unchanged.
+  - Over a hole, scx builds at the cost of the plain case, at 0.15x and 0.0004x the pin.
+  - Added work is one `convex_along` per inner-loop rim edge per support. It is read lazily
+    and only on faces with more than one loop.
+- retries: none.
+- slow-downs: none. The refused cases now build, at the plain bead's cost.
+- sampled: none. The hole classification is proved.
+- solidcore bugs: `weld-dimple-rim-not-a-hole`. It is fixed in scx, not carried.
+- pin-shape: none.

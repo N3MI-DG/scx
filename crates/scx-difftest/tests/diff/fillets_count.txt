@@ -161,7 +161,7 @@
 334-fillet-top-outline-after-concave-rounds#3 built truth pin=built -
 3369-fillet-edge-ends-on-tangent-seam#3 built truth pin=built -
 3655-chamfer-edge-order-box#3 built truth pin=built -
-3662-round-mirror-set-r0-5#2 setback - pin=built Crowded
+3662-round-mirror-set-r0-5#2 unsupported - pin=built BL16: blend_unrolled NotMirror
 3753-circular-pattern-of-hole-and-its-rim-chamfer#3 built truth pin=built -
 3779-chamfer-all-spline-spans#3 built - pin=built -
 3779-fillet-all-spline-spans#3 built sampled pin=built owed=MitreNet
