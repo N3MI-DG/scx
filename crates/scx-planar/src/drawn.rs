@@ -191,6 +191,9 @@ impl Region {
         let mut loops: Vec<Built> = Vec::with_capacity(given.len());
         // the circles taken out, each with the loop it came from and its place there
         let mut out: Vec<(Segment, SegmentRef)> = Vec::new();
+        // the holes split off a loop passing a point twice, and the points it was split at
+        let mut extra: Vec<Built> = Vec::new();
+        let mut seams: Vec<Point2> = Vec::new();
         for (id, segments) in given {
             let mut l = Pending {
                 id,
@@ -242,6 +245,16 @@ impl Region {
                     }
                 }
                 loops.push(kept);
+            } else if n > 2
+                && let Some(split) = split_at_repeats(&l, r)
+            {
+                // a loop passing a point twice: its simple pieces, pinched there
+                seams.extend(split.at);
+                let mut pieces = split.pieces.into_iter();
+                if let Some(first) = pieces.next() {
+                    loops.push(first);
+                }
+                extra.extend(pieces);
             } else {
                 let from = (0..n)
                     .map(|segment| SegmentRef {
@@ -255,6 +268,7 @@ impl Region {
                 });
             }
         }
+        loops.append(&mut extra);
         let given_holes = loops.len() - 1;
         for &(c, at) in &out {
             loops.push(Built {
@@ -271,7 +285,9 @@ impl Region {
             Some((o, h)) => (o.clone(), h.to_vec()),
             None => (Vec::new(), Vec::new()),
         };
-        let seams: Vec<_> = out.iter().map(|(c, _)| c.start()).collect();
+        seams.extend(out.iter().map(|(c, _)| c.start()));
+        // loops given meeting at a vertex of each: the pin's reader takes them as drawn
+        seams.extend(shared_vertices(&all, r));
         // a circle taken out of the outer loop may lie outside it: a lobe
         let may_lobe: Vec<bool> = (0..given_holes)
             .map(|_| false)
@@ -352,6 +368,166 @@ impl Region {
             joints,
         })
     }
+}
+
+/// A loop passing a point twice, split there ([`split_at_repeats`]).
+/// The vertices where two of `loops` meet, each loop's own (within `r` of a vertex of
+/// another loop): where they touch there the touch is drawn, a pinch (PF4605).
+fn shared_vertices(loops: &[Vec<Segment>], r: f64) -> Vec<Point2> {
+    let mut starts: Vec<(Point2, usize)> = loops
+        .iter()
+        .enumerate()
+        .flat_map(|(l, segs)| segs.iter().map(move |s| (s.start(), l)))
+        .collect();
+    starts.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    let mut at = Vec::new();
+    for (i, &(p, l)) in starts.iter().enumerate() {
+        for &(q, k) in starts
+            .iter()
+            .skip(i + 1)
+            .take_while(|(q, _)| q.x - p.x <= r)
+        {
+            if k != l && p.distance(q) <= r {
+                at.extend([p, q]);
+            }
+        }
+    }
+    at
+}
+
+struct Split {
+    /// The pieces, the one the region keeps the loop's place for first.
+    pieces: Vec<Built>,
+    /// The points it was split at.
+    at: Vec<Point2>,
+}
+
+/// The loop `l`, closed within `r`, split where it passes a point twice into loops that pass
+/// every point once, as the pin's `prism::sheet::region_loops_with_data` splits each loop of a
+/// profile (`prism::profile::simple_loops_with_data`): where segment `j`'s start lies within
+/// `r` of an earlier segment `i`'s, segments `i..j` close a loop of their own and the rest, from
+/// `j` round to `i`, another; the joints there are made exactly the point where `i` starts.
+/// The pin's pieces turning the loop's way are material and the others holes. Here a pinch
+/// keeps them apart ([`Region::with_pinches`]), so the split is taken only where it leaves
+/// what one region holds: an outer loop of one piece turning its way and holes inside it, or
+/// a hole of pieces all turning its way. `None` where the loop passes no point twice, or
+/// where its pieces are none of those (material touching material, an island in a hole, a
+/// piece whose turning is undecided): the loop is then kept whole and refused as before.
+fn split_at_repeats(l: &Pending, r: f64) -> Option<Split> {
+    // closing moves only ends, so the starts read here are the pieces' starts
+    if !passes_twice(&l.segments, r) {
+        return None;
+    }
+    let mut closed = Pending {
+        id: l.id,
+        segments: l.segments.clone(),
+        open: false,
+    };
+    close(&mut closed, r).ok()?;
+    let near = |a: Point2, b: Point2| a.distance(b) <= r;
+    let given: Vec<(Segment, SegmentRef)> = closed
+        .segments
+        .into_iter()
+        .enumerate()
+        .map(|(segment, s)| {
+            (
+                s,
+                SegmentRef {
+                    in_loop: l.id,
+                    segment,
+                },
+            )
+        })
+        .collect();
+    let whole = crate::winding::orientation(&given.iter().map(|(s, _)| *s).collect::<Vec<_>>())?;
+    let mut todo = vec![given];
+    let mut done: Vec<Vec<(Segment, SegmentRef)>> = Vec::new();
+    let mut at: Vec<Point2> = Vec::new();
+    while let Some(mut segs) = todo.pop() {
+        let m = segs.len();
+        // neighbours share their joint; a piece of two segments is a lens, no split
+        let repeat = (0..m).find_map(|i| {
+            let a = segs.get(i)?.0.start();
+            (i + 2..m)
+                .filter(|&j| !(i == 0 && j + 1 == m))
+                .find(|&j| segs.get(j).is_some_and(|(s, _)| near(a, s.start())))
+                .map(|j| (i, j, a))
+        });
+        let Some((i, j, p)) = repeat else {
+            done.push(segs);
+            continue;
+        };
+        // the joints at the repeat made exactly the earlier start
+        if let Some((s, _)) = segs.get_mut(j - 1) {
+            *s = s.with_end(p);
+        }
+        if let Some((s, _)) = segs.get_mut(j) {
+            *s = s.reversed().with_end(p).reversed();
+        }
+        if !at.contains(&p) {
+            at.push(p);
+        }
+        let rest: Vec<(Segment, SegmentRef)> = segs.split_off(j);
+        let inner: Vec<(Segment, SegmentRef)> = segs.split_off(i);
+        let rest: Vec<(Segment, SegmentRef)> = rest.into_iter().chain(segs).collect();
+        todo.push(inner);
+        todo.push(rest);
+    }
+    if at.is_empty() {
+        return None;
+    }
+    let mut same = Vec::new();
+    let mut other = Vec::new();
+    for piece in done {
+        let turn = crate::winding::orientation(&piece.iter().map(|(s, _)| *s).collect::<Vec<_>>())?;
+        if turn == whole {
+            same.push(piece);
+        } else {
+            other.push(piece);
+        }
+    }
+    let first = |p: &Vec<(Segment, SegmentRef)>| p.iter().map(|(_, a)| a.segment).min();
+    same.sort_by_key(first);
+    other.sort_by_key(first);
+    let pieces = match l.id {
+        // one outline and the holes it was joined to
+        LoopId::Outer if same.len() == 1 => same.into_iter().chain(other).collect::<Vec<_>>(),
+        // holes touching
+        LoopId::Hole(_) if other.is_empty() => same,
+        _ => return None,
+    };
+    // each piece from the given segment it holds first, so its numbering follows the given
+    let pieces = pieces
+        .into_iter()
+        .map(|mut piece| {
+            if let Some(k) = (0..piece.len()).min_by_key(|&k| piece.get(k).map(|(_, a)| a.segment))
+            {
+                piece.rotate_left(k);
+            }
+            let (segments, from) = piece.into_iter().unzip();
+            Built { segments, from }
+        })
+        .collect();
+    Some(Split { pieces, at })
+}
+
+/// Whether two segments of `segs` that are not neighbours start within `r` of each other: the
+/// starts in `x` order, each against those after it within `r` in `x`.
+fn passes_twice(segs: &[Segment], r: f64) -> bool {
+    let n = segs.len();
+    let mut starts: Vec<(Point2, usize)> = segs.iter().map(Segment::start).zip(0..).collect();
+    starts.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    let apart = |i: usize, j: usize| {
+        let d = i.abs_diff(j);
+        d > 1 && d + 1 < n
+    };
+    starts.iter().enumerate().any(|(k, &(a, i))| {
+        starts
+            .iter()
+            .skip(k + 1)
+            .take_while(|(b, _)| b.x - a.x <= r)
+            .any(|&(b, j)| apart(i, j) && a.distance(b) <= r)
+    })
 }
 
 /// The touch at `p`, a point where segments of two of `loops` (as built) start:

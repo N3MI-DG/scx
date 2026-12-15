@@ -129227,6 +129227,47 @@ The controls give the same answers as scx: the hairpin at h = 200 is reparametri
 - The pin cannot take b817 whole. Its `assert_valid` on edges 57 and 58 is 26.6 ms, at most 232 M each (check-time-3).
 - The splitter changes run only inside the heal's split edit. `least_inside` costs 16 radius readings per knot span, once per `small_radius` that fails test 14.
 
+## PF4605 slice 1 as built (12-15, area-sc911-touching-1): the loose reader splits a loop passing a point twice
+
+**What failed.** SolidCraft's sheet and planar callers hand scx the profile as the pin's
+readers take it: a loose `Region2`, read with `Region::from_loose`, which builds with
+`Region::new` and refuses touching loops. The pin's reader (`prism::sheet::region_loops_with_data`)
+orients each loop and splits it at a repeated start (`prism::profile::simple_loops_with_data`,
+within ten tolerances), keeps segments no longer than the resolution (`short_runs`), and never
+checks touches. Three SolidCraft shapes reached scx refused: a hole loop through one point
+twice (two diamonds meeting at the origin), an outline through one point twice (a cut-out
+whose corner meets the outline; a circle split into two arcs touching the outline's edge),
+and outlines with a sub-resolution step (a strip 0.2 µm thin; a notch's edge 1.8e-5 long).
+
+**Port.** `Region::drawn` gains the split (`split_at_repeats`): where a loop passes a point
+twice within the resolution (`passes_twice`, sweep over starts sorted by x), the loop is
+closed and cut there into pieces, each pinched to the others at that point. Pieces that run
+the loop's own way are material, the others holes, as the pin reads them. The split is kept
+only where the pieces are one region the pinch rule holds: an outer loop with exactly one
+material piece (the rest its holes), or a hole loop whose pieces are all holes. Anything else
+(two squares meeting at a corner, a hole holding an island) stays one loop and is refused as
+before. `Region::from_loose_drawn` is the loose reader on that route: each loop through
+`without_short` at the zone (the pin's short-run rule as `Region::new_collapsing` already
+ports it), then `Region::drawn`, then `Drawn::into_region`. Loops given apart that meet at a
+vertex of each (`shared_vertices`, within the resolution) are taken as drawn there too: the
+pin's reader checks no touch, and here the meeting is a pinch.
+
+Tests (`scx-planar/tests/drawn_loops.rs`): a hole through a point twice is two holes pinched
+there; an outline through a point twice is the outline and a hole pinched to it; loops no one
+region holds are still refused; SolidCraft's bend web (circle as two arcs touching the panel
+edge) reads as a pinched hole of area 96·40 − 9π; SolidCraft's strip a hair off its faces
+reads without the strip; a hole given with a corner on a vertex of the outline is pinched there.
+
+SolidCraft at gate 911's tree with the adapter on `from_loose_drawn`: `a_hole_reaching_into_a_bend`
+passes. The rest now get past the profile and stop further on: the cut-out corner, the two
+diamonds' cut and the spline notch at "planar boolean: a meet or a point test is undecided" (pinched operands in
+`arrange_boolean`), the strip at the two sides 0.2 µm apart (a sliver under the resolution,
+which needs removing, not merging).
+
+- retries: none. slow-downs: `passes_twice` and `shared_vertices` sort each profile's segment
+  starts once (n log n in its segments) on the loose reader; profiles that need neither
+  build as before. sampled: none. pin-shape: none. solidcore bugs: none. forgone: the pin
+  keeps sub-resolution runs; scx merges them away (sub-resolution is gone).
 ## sc911-geom slice 1 as built (12-15, area-sc911-geom-1): chart points past the domain refused, display levels at most their target (PF4607)
 
 SolidCraft's `solidcraft-geom` tests at gate 911 (group G11, six tests) were read against the
@@ -129283,3 +129324,15 @@ Tests: `the_grid_disproof_skips_a_map_only_where_no_cell_can_be_identical` (wall
 
 **Tests.** `extrusion_round::a_rounded_fitted_closed_spline_has_its_rim_as_one_compact_spline` (SolidCraft's blob, under Prove and Sample: solid, rim degree 5 with 111 < 178 points, no inner knot five times, within 4e-6 of the profile's offset by 2).
 - retries: Owed::PinRetry on the Sample fallback to the Hermite net (RD81, now ported under Sample). slow-downs: see the hand-back costs. sampled: none new (the walled net is certified under both fits). pin-shape: none. solidcore bugs: none.
+
+
+## PF4563 as built (12-15, area-cci-sample-1/2): under Sample, meetings take the pin's seeded curve-curve route
+
+**Site.** `Curve::meetings_under` forks `DecisionSite::MeetingsSeeded` (Owed 254). The Prove arm is the certified route (`Search::proved_route`: proved places, or overlaps and the places outside them), unchanged. The Sample arm runs where one curve is a NURBS curve and both curves' leaves are cut; two analytic curves keep the certified route, as the pin answers them with its exact analytic intersector.
+
+**Slice 1 (CCI1).** `meetings/seeded.rs` ports `global_curve_intersect_body`'s tree search: the curve-cache leaves (`make_curve_cache`: hull breaks, halved past 15 degrees of turn, down to 1e-4 of the range), box pairs (`SM_SO_INTERSECTION_TEST`), the one-leaf exit (`[B162]`: not both whole ranges; 0 meetings, or 1 within a thousandth of the reach or crossing at more than 20 degrees) and `CciGlobalSolver::local_solve_branch`'s Intersect branch: chord angle against the leaves' turn (only_one), the endpoint quick test, end drops (`steer_foot`, the pin's `local_point_solve`), the guesses polished by `Search::polished` (`local_curve_intersect`), `filter_solution` and the nasty-end rule. Sample op on the stadium sweep: r3 f0 6.332G -> 5.695G, r3 mid 6.381G -> 5.636G, r2.5 f0 7.707G -> 6.500G, r2.5 mid 7.707G -> 6.386G (pin 3.95G / 4.55G / 4.03G / 4.56G). Prove unchanged. Difftest progress under Sample: no case changed.
+
+**Slice 2.** The pin's `global_coincidence_checker_into` and the interval trim after it replace `Search::overlaps` in the Sample arm: split in three where a range is closed or turns half a turn (the pin's polar box read as the tangents' turn at six points), end-to-end meetings running apart, the four end drops from the leaves, the stretch between the first and last drop read at the pin's samples (`sampled_curve_curve_gap`, larger degree plus 3), and no more work where the stretch holds a whole range. The trim follows the pin, except its fourth case, which trims the second interval (`bug:cci-trim-wrong-interval`). The overlaps found are read again by `OverlapReadSampled` in the caller, as every Sample overlap is.
+Sample op on the stadium sweep, CCI1 -> slice 2: r3 f0 5.695G -> 5.686G, r3 mid 5.636G -> 5.638G, r2.5 f0 6.500G -> 6.494G, r2.5 mid 6.386G -> 6.380G (pin 3.95G / 4.55G / 4.03G / 4.56G): the stadium's meetings find no overlap, so the coincidence check costs its box and drop tests only. Prove unchanged (33.79G / 34.70G / 54.56G / 56.90G). Stadium volumes, Full and shells unchanged in both modes. Difftest progress under Sample: no case changed; under Prove all seven pass.
+
+Left for later slices: `simple_coincidence_checker` inside a pair, `find_additional_cc_tangent_guess`, the end test's low-degree tangent case, `CreateAnalyticCurve` for NURBS lines and arcs, and the combine phases (`decide_combine`, `cull_ranges_near_points`, `cull_spurious_points`, `classify_ranges`).
