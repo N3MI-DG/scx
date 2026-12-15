@@ -35,9 +35,10 @@
 //! ([`ProjectError::NeedsFitter`]) is dropped by [`fit_drop`] onto a cylinder, a cone, a
 //! sphere or a torus (PF2963, PF4267; the pin drops every curve by its `DropAndTrimCurve`
 //! march): the fit is proved within the approximation tolerance of the exact drop, or the
-//! curve is [`DroppedUnsupported::Unproven`]; onto a NURBS or another parametric face it is
-//! still [`DroppedUnsupported::NeedsFitter`]. The kind decides the route: the closed form
-//! where the pair has one, else the fit; nothing is tried twice.
+//! curve is [`DroppedUnsupported::Unproven`]; onto a NURBS or another parametric face, with
+//! no closed foot, it is the pin's march ([`trace_drop`], PF4267), sampled in every mode and
+//! marked Sampled owing `DropTrace` on the result. The kind decides the route: the closed
+//! form where the pair has one, else the fit, else the march; nothing is tried twice.
 //!
 //! The body is operand 0 of the result's lineage. It is read only.
 
@@ -53,7 +54,7 @@ use scx_num::interval::{round_down, round_up};
 use scx_num::vector3d::Point3;
 use scx_nurbs::fit::FitError;
 use scx_surface::{
-    CurveKind, DropFitError, ProjectError, Surface, SurfaceKind, drop_curve, fit_drop,
+    CurveKind, DropFitError, ProjectError, Surface, SurfaceKind, drop_curve, fit_drop, trace_drop,
 };
 
 use crate::boolean::{NoItems, same_document};
@@ -195,6 +196,7 @@ pub fn trim_by_dropped_curves<C: AsRef<[Cut]>>(
     // A drop fitted under Defer or Sample owes its spans' proof: noted on the result.
     let mark = cx.scratch.owed_mark();
     let mut deferred = false;
+    let mut traced = false;
     if chains.is_empty() {
         return Err(refused(DroppedRefusal::NoChains));
     }
@@ -291,6 +293,21 @@ pub fn trim_by_dropped_curves<C: AsRef<[Cut]>>(
                             vec![p]
                         }
                         Ok((p, None)) => vec![p],
+                        // No closed foot (a NURBS or procedural face): the pin's march, in
+                        // every mode, sampled and marked so (PF4267, Owed DropTrace, a pending
+                        // kind: no certified arm yet).
+                        Err(DropFitError::NoFitter { .. }) => {
+                            match trace_drop(curve, extent, &surface, res, &mut budget, cx.stop) {
+                                Ok((p, _)) => {
+                                    if !traced {
+                                        traced = true;
+                                        cx.scratch.owe(Owed::DropTrace, None);
+                                    }
+                                    p
+                                }
+                                Err(e) => return Err(not_fitted(e, source, f)),
+                            }
+                        }
                         Err(e) => return Err(not_fitted(e, source, f)),
                     }
                 }
