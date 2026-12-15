@@ -8536,8 +8536,9 @@ fn a_tip_past_a_lone_bends_axis_wider_than_the_zone_is_turned_whole() {
 /// `l` 6, `e` 3e-5: half-width `w e / l` 5e-6 there; `w` 0.5 at 6e-5) or a little more (`e`
 /// 3.02e-5 and 3.04e-5, under `zone / cos(atan(w / l))` apart). The tip is gone (PF3488), the
 /// near side cut along the axis between the crossings; but that stretch's far end lies within
-/// the zone of the tip edge before it, so the cut traces the two as one line and the near
-/// side's corner moves onto it, the sliver between (`2 w e / l` wide at the axis, `w e l turn
+/// the zone of the tip edge before it, so the cut runs that edge on to it (since PF4453 by
+/// itself: the trace joins lines only within the pin's half degree) and the near side's corner
+/// moves onto it, the sliver between (`2 w e / l` wide at the axis, `w e l turn
 /// / 3` of volume) gone with it. Main recorded only the tip (`Opened`, about 7e-15) and was
 /// 9.4e-5 (quarter turn), 6.0e-5 (1 rad) and 1.4e-4 (`3 pi / 4`) short of the truth at 3e-5
 /// in the plain and far frames: the record false. The sliver is now recorded too
