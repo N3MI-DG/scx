@@ -101,7 +101,11 @@ fn a_sphere_comes_down_to_each_target_within_its_certified_deviation() {
     let exact = 4.0 / 3.0 * std::f64::consts::PI * powi(50.0_f64, 3);
     let mut last = 0.0;
     for (l, target) in made.iter().zip(targets) {
-        assert!(l.mesh.triangles().len() <= target, "{} > {target}", l.mesh.triangles().len());
+        assert!(
+            l.mesh.triangles().len() <= target,
+            "{} > {target}",
+            l.mesh.triangles().len()
+        );
         assert!(l.mesh.triangles().len() * 5 <= full * 4);
         l.mesh.check_closed().unwrap();
         let dev = l.deviation.expect("proven").mm();
