@@ -122652,3 +122652,62 @@ no budget spent. Without the change it has no row bound.
 
 retries: none. slow-downs: none. sampled: none (certified in every mode). pin-shape: none.
 solidcore bugs: none.
+
+## PF4093 as built (12-06, wave-ball-1): a NURBS face's zone read where the ball touches it (pin #31740)
+
+**Pin.** #31740 (solidcraft #23594): `ball_zone` reads the zone at the edge's points
+(`ball_zone_state`) and, only where that finds it open, solves the ball's section at the 17
+stations (`ball_contacts_along_edge`, each from the last by `ball_section_at`) and reads again
+with each station's bending taken at the ball's contact (`edge_match` via `contact_uv`, the
+edge's point where none). The second reading only lifts the first. The contact reading is
+asked where the pin refuses collapsed offsets and lifts a collapsed check
+(`creation_ball_zone_open(.., true)`); the NotEnclosed size cap and the fit read at the edge
+(`false`).
+
+**scx.** `closed::still::open_zone` (at the edge's points) and `open_where_touching`; both read
+`zone(ask, contacts)`, the old body. For a face read by its curvature, `open_where_touching`
+reads a zone found open again with
+`focal::contacts` (17 stations over the edge's interval, `trace::ball_section_at`, the port of
+the pin's `ball_section_at`, each from the last section). `focal::along` reads each station's
+bending at `contact_uv` (edge foot fallback, the foot must still drop); the middle's focal
+reading and `focal::at_end` take the contact too. `closed::run` (the pin's
+refuse_collapsed_offsets) asks `open_where_touching`; the NotEnclosed cap in `trace::run`
+`open_zone`.
+A contact reading bypasses the rims' kept reading (its key is the edge's). Faces proved a
+cylinder or torus are unchanged (the pin skips the contacts where both faces are analytic).
+
+**Cases** (the pin test's own bodies, recorded from the pin and written as scx record text,
+`tests/data/bspline_ball_contact_*.txt`; `tests/bspline_ball_contact.rs`):
+
+| case | pin | scx main | scx branch |
+|---|---|---|---|
+| leaning block, top outline R2.5 | builds, removes 32.708632135469, (12, 27, 17) | refused `OffsetCollapses` naming 2.226 | builds, the pin's volume and counts; on the ball to 1e-6 |
+| leaning block, top outline R2 | builds, removes 21.194697843246 | refused: rail at a knot line | the same (PF4339) |
+| wave crest edge R1 | builds, removes 0.401767653726, (8, 18, 12) | builds, the pin's | the same build (the edge reading never finds it open) |
+| upright two-radius corner edge R2 | refused `OffsetCollapses` naming 1.99 | refused `OffsetCollapses`, no size | the same |
+| upright two-radius top outline R2 | refused `OffsetCollapses` naming 1.99 | refused: rail at a knot line | the same (PF4339) |
+
+**Tests.** The pin's three (`issue_2652_ball_on_a_bspline_round.rs`): the leaning block at
+R2.5 (R2 is the knot-line gap, PF4339), the wave crest, the two-radius corner refused. The fit the pin
+names (1.99) is not asserted: scx names none on main either. Test gap: no unit test of
+`focal::contacts` on a face the section misses at some stations.
+
+**Costs.** User instructions on one pinned core; the pin one call per process (run less
+load); scx the op alone (case less its load), debug assertions off.
+
+| case | pin op | main | branch |
+|---|---|---|---|
+| leaning R2.5 | 4.44 G (builds) | 11.99 G (refuses) | 13.18 G (builds, 3.0x the pin) |
+| wave R1 | 11.78 G | 6.87 G | 6.87 G |
+| two-radius corner R2 | 0.31 G (refuses) | 377.6 G (refuses) | 377.6 G |
+
+The two-radius corner's refusal costs about 1200 times the pin's on main already (the time in
+the blend net's interval series and NURBS deviation blossoms); not this row's: SD430, with its
+follow-up PF4338.
+
+- retries: none. slow-downs: none new (leaning builds at 1.10x main's refusal; the
+  contacts are solved only where the edge reading finds the zone open on a curvature-read face).
+  sampled: `closed::still::focal::contacts` and the contact reading in `focal::along` ride
+  `Owed::FocalSampled` (the same owed enclosure; the Owed note says so); prove arm pending as
+  before. pin-shape: one, avoided (the pin's `at_contacts: bool` parameter is two named
+  functions here). solidcore bugs: none.
