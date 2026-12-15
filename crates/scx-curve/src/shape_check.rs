@@ -1043,12 +1043,76 @@ pub fn unsmooth_corners(curve: &Curve) -> Vec<f64> {
         return Vec::new();
     };
     let p = c.degree();
-    distinct_inner(c.knots())
-        .copied()
-        .filter(|&k| {
-            c.knot_vector().multiplicity(k) >= p && !matches!(corner(curve, k), Corner::Smooth)
-        })
-        .collect()
+    let knots = c.knots();
+    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+        return Vec::new();
+    };
+    // each distinct knot with the index it is first at and how many times it is held
+    let mut out = Vec::new();
+    let mut r = 0;
+    while let Some(&k) = knots.get(r) {
+        let held = knots
+            .get(r..)
+            .map_or(1, |rest| rest.iter().take_while(|&&u| u == k).count());
+        if k != first
+            && k != last
+            && held >= p
+            && !matches!(
+                match joint_tangents(c, k, r, held) {
+                    Some([below, above]) => tangents_corner(below, above),
+                    None => corner(curve, k),
+                },
+                Corner::Smooth
+            )
+        {
+            out.push(k);
+        }
+        r += held.max(1);
+    }
+    out
+}
+
+/// The enclosed one-sided tangents at `k`, an inner knot of `c` held exactly its degree `p`
+/// times, read from the control points: the curve passes through the joint's point `P[r-1]`
+/// (the knot first at index `r`), and its first derivative from below is
+/// `p w[r-2] (P[r-1] - P[r-2]) / (w[r-1] (k - u[r-1]))`, from above
+/// `p w[r] (P[r] - P[r-1]) / (w[r-1] (u[r+p] - k))` (the weights 1 for a polynomial curve):
+/// the derivative curve's end points, exact, where [`first_derivative`] sums a basis for each.
+/// `r` is the index `k` is first at, `held` how many times it is held. `None` for a knot held
+/// more than `p` times (the curve may part there) or past the points.
+fn joint_tangents(c: &NurbsCurve<3>, k: f64, r: usize, held: usize) -> Option<[Vec3<Ivl>; 2]> {
+    let p = c.degree();
+    if held != p || p == 0 {
+        return None;
+    }
+    let knots = c.knots();
+    let (lo, hi) = (*knots.get(r.checked_sub(1)?)?, *knots.get(r + p)?);
+    let points = c.points();
+    let (a, m, b) = (
+        points.get(r.checked_sub(2)?)?,
+        points.get(r - 1)?,
+        points.get(r)?,
+    );
+    let i = Ivl::from;
+    let (wb, wa) = match c.weights() {
+        None => (i(1.0), i(1.0)),
+        Some(w) => {
+            let wm = i(*w.get(r - 1)?);
+            (i(*w.get(r - 2)?) / wm, i(*w.get(r)?) / wm)
+        }
+    };
+    let pf = i(p as f64);
+    let leg = |from: &[f64; 3], to: &[f64; 3], by: Ivl| {
+        Vec3::new(
+            (i(to[0]) - i(from[0])) * by,
+            (i(to[1]) - i(from[1])) * by,
+            (i(to[2]) - i(from[2])) * by,
+        )
+    };
+    Some([
+        leg(a, m, pf * wb / (i(k) - i(lo))),
+        leg(m, b, pf * wa / (i(hi) - i(k))),
+    ])
 }
 
 /// A test's answer when it does not pass.
@@ -1067,8 +1131,14 @@ enum Corner {
 
 /// Tests 6 and 8 at the knot `k`: each side's tangent enclosed.
 fn corner(curve: &Curve, k: f64) -> Corner {
-    let below = first_derivative(curve, k, Approach::Below);
-    let above = first_derivative(curve, k, Approach::Above);
+    tangents_corner(
+        first_derivative(curve, k, Approach::Below),
+        first_derivative(curve, k, Approach::Above),
+    )
+}
+
+/// Tests 6 and 8 on the enclosed tangents either side of a knot.
+fn tangents_corner(below: Vec3<Ivl>, above: Vec3<Ivl>) -> Corner {
     let (sb, sa) = (dot(below, below).sqrt(), dot(above, above).sqrt());
     if sb.hi < EFF_ZERO || sa.hi < EFF_ZERO {
         return Corner::Fails(ShapeTest::NoTangent);
@@ -1093,8 +1163,12 @@ fn derivs(curve: &Curve, t: f64, side: Approach) -> (Vec3<Ivl>, Vec3<Ivl>) {
     (d1, d2)
 }
 
+/// The enclosed first derivative at `t`, from `side`: the jet of order one, whose first
+/// derivative is the same enclosure as [`derivs`]' (each order is summed on its own), without
+/// the second derivative's basis and sums.
 fn first_derivative(curve: &Curve, t: f64, side: Approach) -> Vec3<Ivl> {
-    derivs(curve, t, side).0
+    let [d1] = curve.jet_over::<Ivl, 1>(Ivl::from(t), side).d;
+    d1
 }
 
 /// A run of the curve between two cuts, `C^1` inside.
@@ -1637,5 +1711,76 @@ mod tests {
             let v = check.run(&mut budget, &Stop::new()).unwrap();
             assert_eq!(v, ShapeVerdict::Passes, "degree {p}");
         }
+    }
+
+    /// PF3663: at an inner knot held the degree times, [`joint_tangents`] (read from the
+    /// control points) encloses each one-sided first derivative the basis gives, and the
+    /// kink test reads the same verdict from it as from [`corner`]'s jets: a smooth joint, a
+    /// kinked one, and a rational one with uneven weights, at degrees 2 and 3.
+    #[test]
+    fn a_joint_s_tangents_read_from_its_points_hold_the_basis_derivatives() {
+        let mut n = 0;
+        for p in [2_usize, 3] {
+            // three spans either side of the joint at 1.0 (held p times), so the points on
+            // each side are p apart from the joint's
+            let mut knots = vec![0.0; p + 1];
+            knots.extend(vec![0.4; 1]);
+            knots.extend(vec![1.0; p]);
+            knots.extend(vec![1.7; 1]);
+            knots.extend(vec![2.0; p + 1]);
+            let count = knots.len() - p - 1;
+            let r = knots.iter().position(|&u| u == 1.0).unwrap();
+            for (turn, weighted) in [(0.0, false), (0.6, false), (0.0, true), (0.6, true)] {
+                let pts: Vec<[f64; 3]> = (0..count)
+                    .map(|j| {
+                        let x = j as f64 - (r - 1) as f64;
+                        // straight through the joint's point, then turned by `turn` after it
+                        if x > 0.0 {
+                            [x, turn * x, 0.3 * x * x]
+                        } else {
+                            [x * 0.7, 0.0, x * 0.21]
+                        }
+                    })
+                    .collect();
+                let w = weighted.then(|| (0..count).map(|j| 1.0 + 0.25 * j as f64).collect());
+                // a smooth joint needs the legs either side parallel: the polynomial curve's
+                // spans meet at the joint with tangents along (P[r-1]-P[r-2]) and
+                // (P[r]-P[r-1]), here (0.7, 0, 0.21) and (1, turn, 0.3): parallel at `turn` 0
+                let c =
+                    NurbsCurve::new(KnotVector::new(p, knots.clone()).unwrap(), pts, w).unwrap();
+                let [below, above] = joint_tangents(&c, 1.0, r, p).unwrap();
+                for (side, t) in [(Approach::Below, below), (Approach::Above, above)] {
+                    let (_, [d]) = c.jet::<1>(1.0, side).unwrap();
+                    for (x, e) in d.iter().zip([t.x, t.y, t.z]) {
+                        assert!(e.lo <= *x && *x <= e.hi, "{p} {turn} {weighted} {x} {e:?}");
+                    }
+                }
+                let curve = Curve::Nurbs(Arc::new(c));
+                let fast = std::mem::discriminant(&tangents_corner(below, above));
+                assert_eq!(
+                    matches!(tangents_corner(below, above), Corner::Smooth),
+                    turn == 0.0
+                );
+                assert_eq!(fast, std::mem::discriminant(&corner(&curve, 1.0)));
+                n += 1;
+            }
+        }
+        assert_eq!(n, 8);
+        // the smooth joint reads no corner, the turned one does
+        let c = |turn: f64| {
+            let knots = vec![0., 0., 0., 1., 1., 2., 2., 2.];
+            let pts = vec![
+                [-2., 0., 0.],
+                [-1., 0., 0.],
+                [0., 0., 0.],
+                [1., turn, 0.],
+                [2., turn, 0.],
+            ];
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(KnotVector::new(2, knots).unwrap(), pts, None).unwrap(),
+            ))
+        };
+        assert!(unsmooth_corners(&c(0.0)).is_empty());
+        assert_eq!(unsmooth_corners(&c(1.0)), vec![1.0]);
     }
 }

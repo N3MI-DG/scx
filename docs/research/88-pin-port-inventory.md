@@ -124162,6 +124162,51 @@ Added, ignored under PF4360: `a_larger_round_past_a_smooth_edge_of_a_one_face_st
 - The placed-vertex bookkeeping (`rail_vertex`, `rail_of`, `section_of`, `place`) is not-needed.
 
 Sampled: none new. Solidcore bugs: none. Pin-shape: none (no plan object or setter; the gate is two pure functions of the body and the run).
+
+## PF3663 stadium-perf-1 slice 2 as built (12-15, area-stadium-corners): a joint's tangents from its control points
+
+**What.** Compaction runs the body check's kink test at every inner knot held the degree
+times (`scx_curve::unsmooth_corners`, PF2836). The stadium sweep's traced branches hold
+15k to 66k knots each, one triple knot per vertex. Each joint's two one-sided tangents were
+summed from the basis as interval jets of order two: 24% of the op under Sample on r 3.
+
+At a knot held exactly the degree `p` times, the curve passes through the joint's control
+point, and its one-sided first derivatives are the derivative curve's end points:
+`p w[r-2] (P[r-1] - P[r-2]) / (w[r-1] (k - u[r-1]))` from below and
+`p w[r] (P[r] - P[r-1]) / (w[r-1] (u[r+p] - k))` from above. These closed forms are exact. They
+are now read that way, enclosed in intervals, and the knots are walked once with their indices.
+A knot held more times, and the body check's own corner test, keep the basis jets, now of
+order one; the first derivative's enclosure is bit for bit the same (checked on the weld
+corners and the stadium). On the stadium no joint's verdict changes.
+
+**Costs.** instructions:u, op only, best of 3, one pinned core, main `3edd2080b` (G = 1e9):
+
+| case | main Prove | fix Prove | main Sample | fix Sample | pin |
+| --- | --- | --- | --- | --- | --- |
+| r 3, f0 | 38.66G | 34.43G | 17.61G | 13.23G | 3.95G |
+| r 3, fmid | 39.85G | 35.64G | 20.62G | 16.23G | 4.55G |
+| r 2.5, f0 | 58.88G | 54.79G | 21.07G | 16.71G | 4.03G |
+| r 2.5, fmid | 61.41G | 57.33G | 23.21G | 18.83G | 4.56G |
+
+Sample is now 3.3x to 4.1x the pin, down from 9.7x to 14.5x on main before PF3663.
+
+**What is left.** On r 3 under Sample, main `3edd2080b` spends 36.9% in `rims_on`'s side search,
+run by `rim_curves::rim_stretch` (PF3007's up-front pass). That is about half the op after
+this slice, and PF4337 left it unchanged on this case. The stadium's paying pairs (Cylinder
+against the swept NURBS) hold one or two rim stretches with no touch, so the pass answers
+nothing. The pin has no such pass. Skipping it under Sample was tried and dropped:
+`rod_into_thread::a_rod_moved_across_the_rim_reads_the_rim` then fails its clean check under
+Sample (UvGap, VertexOffEdge), and the cheap tests cannot tell its pairs from the stadium's
+before the search. A cheaper Sample search (find the stretch ranges, test the touch, then build
+the curves) is PF4388 (Q, SD435). `proved_apart` is 1.8%, so it is not worth doing.
+
+**Tests.** Added: `scx-curve`
+`shape_check::tests::a_joint_s_tangents_read_from_its_points_hold_the_basis_derivatives`
+(degrees 2 and 3, polynomial and rational, smooth and kinked joints: the read tangents enclose
+the basis derivatives and give the same verdict).
+
+- retries: none. slow-downs: none (Prove and Sample both cheaper). sampled: none (certified
+  enclosures). pin-shape: none. solidcore bugs: none.
 ## PF4310 lever (a) as built (12-15, area-ph2-tess-3-2): one middle jet, a blend's net jets
 
 Plain perf, no Owed tag, results bit for bit. A sampled grid's `bound_in` on a procedural face
