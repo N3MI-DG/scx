@@ -132,24 +132,43 @@ fn a_block_offset_by_d_is_the_block_grown_by_2d() {
     close(vol(&done.body), x * y * z);
 }
 
+/// `NoRoom` for a move in by `wall`, the deepest point reached within a thousandth of `half`
+/// (the half width) and not past it.
+fn no_room(made: Result<Done<Offset>, OffsetError>, wall: f64, half: f64) {
+    match made {
+        Err(OffsetError::NoRoom {
+            wall: w,
+            needs,
+            deepest: Some(deepest),
+        }) => {
+            close(w.mm(), wall);
+            assert!(needs.mm() > wall, "{wall}: needs {needs:?}");
+            let deepest = deepest.mm();
+            assert!(
+                deepest <= half + 1e-9 && deepest > half - 1e-3,
+                "{wall}: deepest {deepest}, half {half}"
+            );
+        }
+        other => panic!("{wall}: not NoRoom: {:?}", other.map(|r| r.report.work)),
+    }
+}
+
+/// Until PF4533 these were `Collapses` with the overshoot; the pin's `offset_faces_with` tests
+/// the room behind faces moved in first and refuses `NoRoom` (its `offset_pin` record
+/// `block-top-moves-in-10-no-room`), and scx now names a refused move in by that room test.
 #[test]
-fn an_inward_offset_past_half_the_least_width_collapses() {
+fn an_inward_offset_past_half_the_least_width_has_no_room() {
     let m = block(10.0, 10.0, 10.0);
     let faces = block_faces(&m);
-    for (d, short) in [(-6.0, 1.0), (-7.5, 2.5), (-5.0, 0.0)] {
-        match off(&m.body, &all(&faces, d)) {
-            Err(OffsetError::Collapses { short: s }) => {
-                assert!((s - short).abs() <= 1e-9, "{d}: short {s}, want {short}");
-            }
-            other => panic!("{d}: not a collapse: {:?}", other.map(|r| r.report.work)),
-        }
+    for d in [-6.0, -7.5, -5.0] {
+        no_room(off(&m.body, &all(&faces, d)), -d, 5.0);
     }
     // A thin slab: the least width decides, not the others.
     let m = block(30.0, 20.0, 4.0);
-    match off(&m.body, &all(&block_faces(&m), -3.0)) {
-        Err(OffsetError::Collapses { short }) => close(short, 1.0),
-        other => panic!("not a collapse: {:?}", other.map(|r| r.report.work)),
-    }
+    no_room(off(&m.body, &all(&block_faces(&m), -3.0)), 3.0, 2.0);
+    // One face moved in past the block's height (the pin's no-room record).
+    let m = block(30.0, 20.0, 10.0);
+    no_room(off(&m.body, &[(m.faces.top, -10.0)]), 10.0, 10.0);
 }
 
 #[test]
@@ -164,14 +183,9 @@ fn a_cylinder_offset_by_d() {
             PI * (5.0 + d) * (5.0 + d) * (10.0 + 2.0 * d),
         );
     }
-    // The wall alone, inward past the radius: the surface's collapse, by name.
-    match off(&m.body, &[(m.faces.wall, -6.0)]) {
-        Err(OffsetError::Faces(OffsetFacesError::Face { .. })) => {}
-        other => panic!(
-            "not the wall's collapse: {:?}",
-            other.map(|r| r.report.work)
-        ),
-    }
+    // The wall alone, inward past the radius: no room behind it (the pin's room test; the
+    // surface's collapse, `Faces(Face)`, until PF4533).
+    no_room(off(&m.body, &[(m.faces.wall, -6.0)]), 6.0, 5.0);
 }
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -215,14 +229,9 @@ fn a_non_convex_prism_offset_by_d_extends_every_corner() {
 #[test]
 fn a_sphere_past_its_radius_collapses_and_grows_past_its_seam() {
     let m = scx_make::sphere(&plain(), mm(10.0), &mut PlainCx::new().cx(&doc())).unwrap();
-    // Offset to its centre the ball leaves no solid (80 `OF10`): the erosion is a point.
-    match off(&m.body, &[(m.faces.face, -10.0)]) {
-        Err(OffsetError::Collapses { short: 0.0 }) => {}
-        other => panic!(
-            "not the sphere's collapse: {:?}",
-            other.map(|r| r.report.work)
-        ),
-    }
+    // Offset to its centre the ball leaves no solid (80 `OF10`): no room (the pin's room
+    // test; `Collapses` with no overshoot until PF4533).
+    no_room(off(&m.body, &[(m.faces.face, -10.0)]), 10.0, 10.0);
     // The replacement moves a sphere's seam and poles since 78 `LO3s`: the ball grows to
     // radius 12.
     offset(

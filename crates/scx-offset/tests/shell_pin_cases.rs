@@ -206,8 +206,9 @@ fn a_block_rounded_by_a_ball_offsets_inward_past_its_band() {
 /// on, 3.5 builds; probe at 303f928276; `ball-trimmed-block-deep-inset-refused`): the points at least
 /// `t` inside a convex body are its moved sides' intersection, so the inset is
 /// `box_ball(30 - t, 20 - t, 12.5 - t, 35.75 - t)` until the slab's height 25 - 2t is gone.
-/// Past the inradius 12.5 the moved sides hold nothing: [`OffsetError::NoSolid`], decided by
-/// the proved reading (PF1947), not handed on to the face-by-face join.
+/// Past the inradius 12.5 the moved sides hold nothing: the proved reading (PF1947) refuses it,
+/// and the room test names it [`OffsetError::NoRoom`], as the pin's `offset_faces` refuses it
+/// (probe 12-15 at 12.6 and 20; `NoSolid` until PF4533).
 #[test]
 fn a_block_rounded_by_a_ball_offsets_inward_to_nothing_past_its_inradius() {
     let r = 35.75;
@@ -227,7 +228,7 @@ fn a_block_rounded_by_a_ball_offsets_inward_to_nothing_past_its_inradius() {
     for t in [12.6, 20.0] {
         let made = with_cx(|cx| scx_offset::offset_faces(&b, &asks(t), Join::Extend, cx));
         assert!(
-            matches!(made, Err(OffsetError::NoSolid)),
+            matches!(made, Err(OffsetError::NoRoom { .. })),
             "wall {t}: {:?}",
             made.map(|d| vol(&d.body))
         );

@@ -128365,3 +128365,62 @@ The edge then kept a sliver span past its own seam cut: a certified blend net al
   (instructions:u, test profile, one core, best of 3): pot 564.04M -> 562.83M, tee 290.33M ->
   288.24M; the pin's tee union 446.04M (release).
 - sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4533 as built (12-15, area-sc-shell-3 slice 2): a refused inward face move is named by the room behind it
+
+The pin's `offset_faces_with` asks `face_offset_room_of_proved` before an inward move (every face but the
+picked open, the walls at the distance) and refuses `NoRoom` on `NotShown`. For one planar face that search
+also samples the face's interior lines when the grid lands nothing (`sample_planar_trim`) and halves the
+first ball's radius until it fits (the planar seed halving, bcef1715ac9). scx had neither the call nor the
+planar pieces.
+
+**Port.** `scx_offset::room::face_offset_room` (the pin's `face_offset_room_of_proved`) and the search's
+`Walls::PlanarFace` arm: `sample_planar_trim` over `scx_brep::FaceRecord::line_uvs` (the pin's
+`interior_line_samples`: 20 lines each way at `j / 21`, the middle of every run inside) and the seed halving.
+`join::offset_faces` reads it by SS2B's rule: only once the move is already refused (not for a bad pick, a
+stop or running out), every ask the same inward distance as the pin's one `distance`, and it only renames
+that refusal to `NoRoom` on `NotShown`. A build is never turned into a refusal; a case scx builds and the pin
+refuses `NoRoom` is beyond the pin and is listed, not refused.
+
+**Changed on purpose** (the pin's answer is the derivation; each is `NoRoom` at the pin by the same room
+search, the block case is its record `block-top-moves-in-10-no-room`): `offset_executive`
+`an_inward_offset_past_half_the_least_width_collapses` (now `..._has_no_room`: 10-block all faces at -5,
+-6, -7.5 and the 30 x 20 x 4 slab at -3, were `Collapses { short }`; the pin's block record is added to it),
+`a_sphere_...` at -10 (was `Collapses { short: 0 }`), `a_cylinder_offset_by_d` wall alone at -6 (was
+`Faces(Face)`). Difftest `block-top-moves-in-10-no-room` moves `Collapses` -> `NoRoom` (= pin), blessed.
+Also, each against a pin probe of `offset_faces` on the same body (12-15): `chamfers_consumed`
+`a_block_top_lowered_onto_its_bottom_collapses` (now `..._has_no_room`, was `Collapses`), `offset_round`
+block at -6 (was `Collapses`), `offset_topology` L at -5 (was `NoSolid`), `shell_pin_cases` block in a
+ball at 12.6 and 20 (was `NoSolid`), `offset_by_shell` hollow cube at -3 (was `NoSolid`), `crossing_loops`
+slot with the hole (was `TopologyChanges`): the pin refuses each `NoRoom`. The slot without the hole builds
+in scx and is `NoRoom` at the pin: beyond the pin, kept. An unproved `NotShown` (a deep enough point whose
+certificate fails) is not renamed: there the pin's certificate passes; the hollow cube at -2.5 keeps
+`NoSolid` while the pin builds a body of 6750 (docs/12 `hollow-cube-half-wall-offset-builds`).
+
+**Census** (sc-calls offsets corpus and the 32 replayable offset gap cases, outcome and refusal name, main
+b83205c5a0 vs branch): one change, `offset_faces-9d3b1a3c6a50` (an L-block's top moved in by its whole height
+20) `NoSolid` -> `NoRoom`, towards the pin: SolidCraft's own `offset_moves_a_face` asserts the pin's "no room"
+there. Nothing built became refused. (`shell-3da9c6cda540` fails on main too: it builds where the capture
+refused; not this change.)
+
+**Corpus NoRoom check** (asked 12-15): difftest offsets (110 records): one face move the pin refuses
+`NoRoom`, `block-top-moves-in-10-no-room` (now matched). sc-calls: 22 inward face offsets; 21 build in scx (the
+room test never runs; no pin answer to compare, the pin cannot read their bodies), 1 refused `NoSolid`
+(`offset_faces-9d3b1a3c6a50`), which the pin refuses `NoRoom` (SolidCraft's test) and scx now names so. No case
+scx builds is known to be `NoRoom` at the pin.
+
+**Thicken.** The pin's planar flag is false in its thicken room search, so thicken-1a64 (scx ~802M vs the
+pin's 10.21G) is unchanged by construction; its gap is not the planar pieces.
+
+**Tests**: `room::tests` `a_planar_face_moved_along_a_fin_thinner_than_the_first_ball_finds_its_room` (a
+0.015 fin, top moved 0.02: `Room` by halving; the shell-walls search: `NotShown`) and
+`a_frame_narrower_than_the_grid_is_sampled_by_its_lines` (a 10-block with a 9.8 pocket from above, top moved
+0.5: `Room` from the line samples; grid only: `NotShown { deepest: None }`). The pin's own test of the planar
+pieces checks only a tolerance-overflow refusal; not ported (no scx path overflows there).
+
+**Cost** (instructions:u, one core; `block-top-moves-in-10-no-room` op = case minus an empty run): scx 2.01M
+-> 6.33M (the room search on the refused move, +4.32M); the pin 121.0M on the same case (`offset_faces`
+probe, op = run minus make-and-record). Moves that build cost nothing more.
+sampled: none (a refusal name claims no proof). retries: none. slow-downs: the room search on refused inward
+moves (+4.3M on the block record). solidcore bugs: `hollow-cube-half-wall-offset-builds`. pin-shape: none. forgone: the exact
+`Collapses { short }` overshoot on the renamed refusals (`needs - deepest` still gives it, to the search's
+resolution).
