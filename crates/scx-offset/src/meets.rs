@@ -80,7 +80,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    ApproximateError, Definition, FaceRegion, OffsetError as SurfaceOffsetError, Place,
+    ApproximateError, ContinueAs, Definition, FaceRegion, OffsetError as SurfaceOffsetError, Place,
     ProceduralError, SideMargins, Surface, SurfaceError,
 };
 
@@ -216,15 +216,18 @@ pub(crate) fn keeps_normal(
     };
     natural
         .normal_proved_over(to, &mut inside, budget, stop)
-        .map_err(|e| match e {
-            SurfaceError::Stopped => OffsetSurfaceError::Stopped,
-            SurfaceError::Exhausted(e) => {
-                OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(ProceduralError::Fit(
-                    ApproximateError::Exhausted(e),
-                )))
-            }
-            _ => OffsetSurfaceError::NoBox,
-        })
+        .map_err(surface_error)
+}
+
+/// A surface query's refusal as the offset's: the stop, the budget, else no box to read.
+fn surface_error(e: SurfaceError) -> OffsetSurfaceError {
+    match e {
+        SurfaceError::Stopped => OffsetSurfaceError::Stopped,
+        SurfaceError::Exhausted(e) => OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(
+            ProceduralError::Fit(ApproximateError::Exhausted(e)),
+        )),
+        _ => OffsetSurfaceError::NoBox,
+    }
 }
 
 /// Whether the join continues its NURBS faces Ruled: some asked face offset through a
@@ -351,7 +354,40 @@ pub(crate) fn meet_surface(
     let (base, over, regular, owed) = match s {
         Surface::Nurbs(_) if along.mm() != 0.0 => {
             let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
-            let (base, to, owed) = if ruled {
+            // A net its certificate proves a plane, cylinder, cone, sphere or torus over its
+            // box continues as itself, whatever is asked (row PF1512, the pin's
+            // `analytic_extended_sides`): decided once, before anything is extended.
+            let acc = Accuracy::new(Length::from_mm(zone)).ok_or(OffsetSurfaceError::NoBox)?;
+            let analytic =
+                scx_surface::continuation_for(s, fb, ContinueAs::Ruled, acc, budget, stop)
+                    .map_err(surface_error)?
+                    == ContinueAs::Natural;
+            let (base, to, owed) = if analytic {
+                // Natural past every side, by the margins the other routes take there: the
+                // pin's one margin with the Ruled join, each side's own past the meets else.
+                let m = extension_margins(face, distances, zone);
+                let margins = if ruled {
+                    let all = m
+                        .map_or(0.0, |m| m.all)
+                        .max(room.u_min.max(room.u_max).max(room.v_min.max(room.v_max)));
+                    SideMargins {
+                        u_min: all,
+                        u_max: all,
+                        v_min: all,
+                        v_max: all,
+                    }
+                } else {
+                    let own = m.map_or_else(SideMargins::default, |m| m.sides);
+                    SideMargins {
+                        u_min: own.u_min.max(room.u_min),
+                        u_max: own.u_max.max(room.u_max),
+                        v_min: own.v_min.max(room.v_min),
+                        v_max: own.v_max.max(room.v_max),
+                    }
+                };
+                let (grown, to) = scx_surface::extend_by_side_margins(s, fb, margins);
+                (grown, to, Vec::new())
+            } else if ruled {
                 // The pin's one margin for every side, at least a carried edge's gap.
                 let margin = extension_margins(face, distances, zone)
                     .map_or(0.0, |m| m.all)
@@ -791,5 +827,91 @@ mod tests {
         };
         assert!(!ruled(&revolved));
         assert!(ruled(&BTreeMap::new()), "the base's decision");
+    }
+
+    /// A 60 degree arc of radius 20 extruded 8, its arc wall put on its NURBS image (a
+    /// rational quadratic over its own box), and that wall.
+    fn arc_prism_image() -> (Brep, FaceId) {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::vector3d::Vec3;
+        use scx_planar::{Region, Segment};
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let doc = Document::default();
+        let (c, h) = (10.0, 300.0_f64.sqrt());
+        let region = Region::new(
+            vec![
+                Segment::arc(p(0.0, 0.0), p(c, h), p(-c, h), Sense::Forward),
+                Segment::line(p(-c, h), p(c, h)),
+            ],
+            vec![],
+            doc.resolution(),
+        )
+        .unwrap();
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let body = scx_make::extrude(
+            &region,
+            &frame,
+            scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(8.0)),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let wall = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut d = body.edit();
+        let face = body.face(wall).unwrap();
+        let n = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+        d.face_mut(wall).unwrap().surface = Surface::Nurbs(Arc::new(n));
+        d.write_pcurves_fitting(wall, &doc, Proofs::Prove, &mut budget, &stop)
+            .unwrap();
+        (d.finish(&doc).map_err(|u| u.cause).unwrap().0, wall)
+    }
+
+    /// Row PF1512 (the pin's `analytic_extended_sides`): a NURBS face its certificate proves a
+    /// cylinder continues as the cylinder past every side, whatever the join asks. The arc
+    /// wall of radius 20, offset 1 under a Ruled join, goes on an exact surface whose points
+    /// a tenth of the face's width past each side lie at radius 21; continued Ruled (as before
+    /// the row) they stood 0.08 off it there.
+    #[test]
+    fn a_nurbs_face_proved_a_cylinder_continues_as_the_cylinder_under_a_ruled_join() {
+        let (body, wall) = arc_prism_image();
+        let face = body.face(wall).unwrap();
+        let aim = body.resolution().approx().mm();
+        let zone = body.resolution().zone().mm();
+        let distances: BTreeMap<FaceId, f64> = body.faces().map(|f| (f.id(), 1.0)).collect();
+        let (lo, hi) = (face.uv_box().unwrap().min(), face.uv_box().unwrap().max());
+        let w = hi.x - lo.x;
+        for ruled in [true, false] {
+            let meet = meet_surface(
+                face,
+                Length::from_mm(1.0),
+                &distances,
+                (aim, Proofs::Prove),
+                (zone, ruled, SideMargins::default()),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let Meet::Exact(exact) = &meet else {
+                panic!("not exact under ruled {ruled}");
+            };
+            for u in [lo.x - 0.1 * w, lo.x, hi.x, hi.x + 0.1 * w] {
+                let q = exact.point(Point2::new(u, lo.y + 1.0));
+                let r = (q.x * q.x + q.y * q.y).sqrt();
+                assert!(
+                    (r - 21.0).abs() < 1e-9,
+                    "radius {r} at u {u}, ruled {ruled}"
+                );
+            }
+        }
     }
 }

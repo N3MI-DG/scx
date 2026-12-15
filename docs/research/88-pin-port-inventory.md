@@ -123824,3 +123824,12 @@ cases). No pin test (no pin PR; the pin builds it in its general route). sampled
 new (the e = 0 `LoopLeftOpen` and the inside-edge failures are the pin's, already scx-better). pin-shape: none.
 Ledger: no keys (scx's own weld route kept; the pin answers through its general intersector, no separate
 function to port).
+
+## PF1512 slice 1 as built (12-06): the offset meets continue a NURBS face proved analytic as itself
+
+- **The pin.** `Surface::extended_sides_with` sends an analytic kind to `analytic_extended_sides`, which continues it as itself whatever continuity is asked. scx had the rule as `scx_surface::continuation_for` (offset-analytic-1 slice 3), used by the face replacement's widening, but the offset meets (`scx_offset::meets::meet_surface`) still sent every NURBS face to the Ruled growth when the join went Ruled.
+- **What.** `meet_surface` asks `continuation_for` once per NURBS face, before anything is extended, at the zone. A net that `recognize` proves a plane, cylinder, cone, sphere or torus over its box is grown Natural (`extend_by_side_margins`) by the margins the other routes take: the pin's one margin, at least the carried edge's room, under a Ruled join; each side's own margin, at least its room, otherwise. It owes nothing. Every other net keeps its route.
+- **The blend end boxes** continue by `scx_surface::extend` (Natural) and never ask Ruled, so an analytic net already continues as itself there: no change. The 4567 apex (face 3) and the vase margin were closed by SV1-1 and SM13-1 (PF1469).
+- **Test.** scx-offset `meets::tests::a_nurbs_face_proved_a_cylinder_continues_as_the_cylinder_under_a_ruled_join`: the arc wall of a radius-20 segment prism on its NURBS image, offset 1, Ruled and not. The meet is exact, and its points a tenth of the face's width past each side are at radius 21 within 1e-9. Before the row, the Ruled growth stood at 21.08 there (21.73 at 0.3 of the width).
+- **Cost** (instructions:u, release, whole test filters, same fixtures, before -> after): offset_nurbs 58.59G -> 58.54G; offset_faces 10.84G -> 10.84G; nurbs_revolution_route 9.07G -> 9.07G; railed_loft_shell (free-form, the recognition refuted on every face) 364.868G -> 364.872G (+3.2M). The pin's op was not measured separately: the change adds one recognition per NURBS face, which the pin does too (`AnalyticSupport::label_stands`).
+- sampled: none. retries: none. slow-downs: none (one recognition per NURBS face, +0.001% on the free-form loft shell). solidcore bugs: none. pin-shape: none.
