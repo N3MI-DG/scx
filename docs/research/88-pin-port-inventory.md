@@ -124162,3 +124162,36 @@ Added, ignored under PF4360: `a_larger_round_past_a_smooth_edge_of_a_one_face_st
 - The placed-vertex bookkeeping (`rail_vertex`, `rail_of`, `section_of`, `place`) is not-needed.
 
 Sampled: none new. Solidcore bugs: none. Pin-shape: none (no plan object or setter; the gate is two pure functions of the body and the run).
+
+## PF4361 + PF4369 as built (12-15, area-sweep-mitre-1)
+
+**Cases.** The sr3 harness (closed paths with sharp and rounded corners: the D on legs 0, 1 and 6, the D slant, the V base, sectors, segments, the lens, the slab, the triangle with a rounded tip, the L, the 40 x 20 rectangle with one, two or three corners rounded; bars, triangles, trapezoids and holed bars at five widths; every start both ways). Truth: the mitre-trimmed body by offset-ring integration (sweep-short-1's `mitre.py`, shapely) and, round the rectangles, in closed form (`(40 + 2s)(20 + 2s) - k (1 - pi/4) max(r + s, 0)^2` the ring's area at offset `s`).
+- PF4369: 140 rows where scx built over the mitre. A run swept by sides (module `bent`) was cut at its corners by its leads' parts alone, so it kept the swept points' union there. The pin's `cornered` (`smlib_sweeps.rs:1750`) cuts every run by its `mitre_cutter` box.
+- PF4361: 358 rows the pin builds at the mitre that scx refused (`TightArc`, `MitresMeet`): sections not mirrored about the path, held off `cornered`'s routes by `bent::mirror_symmetric` / `bent::reaches_in` (sweep-review-4 FIX 1-2), because their runs kept their leads' union.
+
+**Change.**
+- A run swept by sides is now cut by the mitre at each corner where the mitre's cut is defined (`cornered::swept`, the `mitred_at` pass; `Routed::mitre_cuts`). Its leads swept alone (PF3414) take the mitre as their run cut. The test of whether the cut meets the run's other pieces' sweep now covers runs swept by sides (`routed`, the other-pieces check). There the arc's hulls hold the section's points past its axis, half a turn on (`Section::arc_hulls` `through`). Where the cut is undefined the run keeps its leads' parts, as before.
+- Sections not mirrored about the path (holed ones too) are taken on both routes, but only where every run is then cut by the mitre at each of its cut corners (`cornered::Taken::IfMitred`; `bent_runs`, `meets_cut`). This is checked from the routed plan before any sweep. Otherwise the sweep goes to the walls, which refuse it as before. On `meets_cut`'s route the lifted lines are those whose mitres meet and that the corners already cut leave inside a run. The up-front `bent::on_axis` refusal also falls back to the walls on such a route.
+
+**Result** (census against main + the PF4369 cut, 10078 rows, every row compared; about 50 rows a run are lost to the 8-thread log's interleaving and differ run to run):
+- PF4369: the triangle's tip under `[-1, 2.5]` and its mirror, 10 rows, 71.699691 -> 71.555323, the pin and the mitre. The D legs 6 / V base `Tri3.5` rows (11) were the truth's: at 64 Gauss-Legendre panels the truth is 85.644477 and 90.401341, scx 85.644467 and 90.401332. Left: 120 rows (the D slant under `[-1, 2.5]` to `[-1.8, 4.5]` and mirrors; the tip under `[-1.2, 3]` and `[-1.8, 4.5]` and mirrors). There the by-sides run's mitre cut meets another piece's sweep, so it is undefined; scx keeps the union over the mitre (41.211914 against 40.622447) and the pin is short (33.344201). This is beyond the pin: PF4392, tier X.
+- PF4361: every one of the 358 now builds, Full clean, at the pin and the mitre: the L 179, the rectangle with one corner rounded 84, the D legs 1 70 (scx at the mitre on 60 more, where the pin is 0.02 to 0.14 short), the tip 25; holed bars included (two shells, the hole's void). The rectangles with two corners rounded (adjacent r2, opposite r1), refused before, build at the pin: the closed form matches on 196 rows. On 55 rectangle rows (a slice wholly past a bend's axis) scx and the pin are 0.008 to 4.46 over the closed form, and on 18 L rows (`[1.35, 4.5]` reversed and its mirror, 220.482730 against the offset ring's 218.250743, the L's 5 wide arm collapsing): docs/12 `sweep-slice-past-bend-axis-kept`, PF4393 (tier X). The sector of 60 degrees builds at the pin on 24 rows that scx refused; there the offset-ring truth differs where the offsets collapse (noted in that entry as the truth's definition).
+- No row built before moves; no new refusal; no row below the pin.
+
+**Cost** (instructions:u on the P cores, one pinned core, least of 3. scx: release, op = one sweep less the run with none, on the build server. The pin: its release probe, one sweep per process, less the process with no input, on the main box):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| tip `[-1, 2.5]` f0 (PF4369) | 139.8M (over) | 129.8M | 669.2M |
+| L `[-0.6, 1.5]` r0 | 0.10M (refused) | 181.8M | 1045.2M |
+| rect one r2 `[0.75, 2.5]` f0 | 0.07M (refused) | 138.0M | 612.9M |
+| D legs 1 `[-0.4, 1]` f0 | 0.07M (refused) | 64.0M | 438.1M |
+| L holed 1.5 f0 | 0.08M (refused) | 315.2M | 1625.1M |
+| rect two opp r1 `[0.45, 1.5]` f0 | 0.08M (refused) | 202.2M | 707.0M |
+| rect one r2 `[-2.5, 2.5]` f0 (built before) | 146.8M | 137.7M | 478.9M |
+| D legs 6 `[-3, 3]` f0 (built before) | 141.2M | 141.1M | 550.2M |
+| tip `[-2.5, 2.5]` f0 (built before) | 139.7M | 141.1M | 668.9M |
+
+- retries: none. slow-downs: none (sweeps built before stay within 1% or get cheaper; the added work is a hull test per by-sides run's corner and one pass over the plan). sampled: none. solidcore bugs: `sweep-slice-past-bend-axis-kept` (new, carried, PF4393); `sweep-bend-at-corner-cut-short` updated. pin-shape: none. forgone: the `MitresMeet` case of `a_refused_sweep_started_inside_a_piece_names_the_given_pieces` (the holed bar round an L of lines, now built): the sr3 census has no other closed path whose refusal names a single line.
+- Tests (scx-make `tests/sweep.rs`): `an_unmirrored_section_past_a_bend_round_a_cornered_path_is_cut_by_the_mitre` (new: the tip under `[-1, 2.5]` and `[0.75, 2.5]`, holed 2.5; the D legs 1 under `[-0.4, 1]` and holed 1; the L reversed under `[-0.6, 1.5]` and holed 1.5; every start, Full clean, no warning, at the pin). `a_holed_bar_round_an_l_of_lines_is_mitred` (new, 180 from every start both ways). `an_unmirrored_section_past_a_bend_round_a_path_turning_one_way_is_mitred` now builds the bar `[0.75, 2.5]` to the closed form and the trapezoid taller inside at the pin's figure, both of which it asserted refused. `an_asymmetric_or_holed_section_past_a_bend_round_a_closed_path_is_refused` drops the rectangle case (now built, above); its other three stay refused. No test removed.
+- Ledger: no row. The pin's routes are SolidCraft's (`smlib_sweeps::cornered`, `mitre_cutter`, `corner_mitre_lead`), which have no ledger row; the scx sites are `cornered::swept`, `cornered::bent_runs`, `cornered::meets_cut` and `Section::arc_hulls`.

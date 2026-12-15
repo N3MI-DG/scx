@@ -59,8 +59,11 @@
 //!   the run by each mitre's cut, where some run's boxes would take a lead's part up to
 //!   its mitre (PF4040: the sector past 285 degrees under a bar mitred at its arc's
 //!   corners; the boxes took each corner's wedge from the other). A run
-//!   swept by sides (module `bent`) is cut by its leads' parts alone, the swept points'
-//!   union at its corners, with no warning; where one lead's part would reach the other
+//!   swept by sides (module `bent`) is cut by the mitre where its cut is defined, as the
+//!   pin's `cornered` cuts every run by its `mitre_cutter` box (PF4369), its arc's sweep past
+//!   the axis held half a turn on in the hulls that decide it; elsewhere by its leads' parts
+//!   alone, the swept points' union at its corners, with no warning; where one lead's part
+//!   would reach the other
 //!   lead's kept corner or the run's own other line pieces (a bar wider than the piece
 //!   between the run's corners), each of its leads is swept alone and cut by its own part
 //!   alone, the run ending square at both corners (PF3414). All of a run's other cutters
@@ -591,31 +594,57 @@ pub(super) fn takes(path: &Path, res: Resolution) -> bool {
 /// path at every corner and sweeps each run by `swept_run`): the profile placed in `plane`
 /// reaches past an arc piece's axis ([`bent::reaches_a_bend`]; a bend next to a corner too,
 /// smooth to its lead there, PF3357) and the path has more than one corner, its closing joint
-/// counted ([`bent::closing_smooth`]). Such a run is cut by its leads' parts past the mitres
-/// alone ([`Section::lead_cutter`]). Round a closed path without a corner the bends are
+/// counted ([`bent::closing_smooth`]). Such a run is cut by the mitre where its cut is
+/// defined (PF4369), else by its leads' parts past the mitres alone
+/// ([`Section::lead_cutter`]). Round a closed path without a corner the bends are
 /// module `bent`'s alone. A path with one corner only would be one run meeting itself at that
 /// corner: left to the walls, which refuse the bend ([`Refusal::TightArc`]). Only a section
 /// mirrored about the path with no hole ([`bent::mirror_symmetric`], sweep-review-4 FIX 1-2),
 /// or, round a path turning one way, one reaching the path at each of its heights on the
 /// bends' inner side ([`bent::reaches_in`], PF4274); any other is refused as before.
 /// `mirror`: whether the section is so, decided once by the caller.
+///
+/// Any other section, holed too, is taken as the pin's `cornered` takes every section
+/// (PF4361), but only on the condition that every run is then cut by the mitre at each of
+/// its cut corners ([`Taken::IfMitred`]): now that a run swept by sides is cut by the mitre
+/// (PF4369) the body is the mitre-trimmed one there; where a corner's cut is undefined the
+/// runs would keep the swept points' union, off the mitre, and the sweep goes to the walls,
+/// refused as before (decided from the plan, before any sweep).
 fn bent_runs(
     profile: &Region,
     plane: &Frame,
     path: &Path,
     res: Resolution,
     mirror: bool,
-) -> Result<bool, MakeError> {
-    // a section not mirrored about the path: round a closed path turning one way, reaching
-    // the path at each of its heights on the inner side ([`bent::reaches_in`], PF4274)
-    let taken = mirror
-        || turns_one_way(path)
-            .is_some_and(|turn| bent::reaches_in(profile, plane, path, turn, res.zone().mm()));
-    if !taken || !path.is_closed(res) {
-        return Ok(false);
+) -> Result<Taken, MakeError> {
+    if !path.is_closed(res) {
+        return Ok(Taken::No);
     }
     let corners = path.corners().count() + usize::from(!bent::closing_smooth(path));
-    Ok(corners > 1 && bent::reaches_a_bend(profile, plane, path, res.zone().mm())?)
+    if corners <= 1 || !bent::reaches_a_bend(profile, plane, path, res.zone().mm())? {
+        return Ok(Taken::No);
+    }
+    // a section not mirrored about the path: round a closed path turning one way, reaching
+    // the path at each of its heights on the inner side ([`bent::reaches_in`], PF4274)
+    Ok(
+        if mirror
+            || turns_one_way(path)
+                .is_some_and(|turn| bent::reaches_in(profile, plane, path, turn, res.zone().mm()))
+        {
+            Taken::Sure
+        } else {
+            Taken::IfMitred
+        },
+    )
+}
+
+/// Whether a route ([`bent_runs`], [`meets_cut`]) is taken: not, surely, or only where every
+/// run is then cut by the mitre at each of its cut corners (PF4361).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Taken {
+    No,
+    Sure,
+    IfMitred,
 }
 
 /// The way closed `path` turns where it turns one way all round, the first turn's vector:
@@ -651,7 +680,9 @@ fn turns_one_way(path: &Path) -> Option<Vec3> {
 /// such runs, the sides of a closed path filling what they meet round: PF3073), for a
 /// section mirrored about the path with no hole ([`bent::mirror_symmetric`]), or any section
 /// with no hole round a closed convex path of lines every one of whose lines' mitres meet
-/// (PF3982, [`meets_cut`]); any other is refused [`Refusal::MitresMeet`] as before
+/// (PF3982, [`meets_cut`]), or any other section where every run is then cut by the mitre at
+/// each of its cut corners (PF4361, [`Taken::IfMitred`], checked once the runs are routed,
+/// the walls' route otherwise); any other is refused [`Refusal::MitresMeet`] as before
 /// (sweep-review-4 FIX 2). Decided up front from the path and the section's reach.
 ///
 /// # Errors
@@ -669,13 +700,13 @@ pub(super) fn takes_region(
         return Ok(arcs);
     }
     let mirror = bent::mirror_symmetric(profile, plane, path, res.zone().mm());
-    if bent_runs(profile, plane, path, res, mirror)? {
+    if bent_runs(profile, plane, path, res, mirror)? != Taken::No {
         return Ok(true);
     }
     if path.corners().next().is_none() {
         return Ok(false);
     }
-    let meet = meets_cut(profile, plane, path, res, mirror)?;
+    let (meet, _) = meets_cut(profile, plane, path, res, mirror)?;
     Ok(cuts(path, res, &meet, false).is_some())
 }
 
@@ -685,9 +716,13 @@ pub(super) fn takes_region(
 /// every line, only where every corner is cut, each next to a line whose mitres meet (each
 /// line its own run, as SolidCraft's `cornered`: PF3982, the 40 mm square under a bar
 /// reaching 25 mm in from one side; PF4041, a line between two such lines whose own mitres
-/// keep apart), on a closed path of lines turning one way at every corner; else none, refused
-/// [`Refusal::MitresMeet`] as before (sweep-review-4 FIX 2: a section to one side with only
-/// some lines cut came out off the swept set; PF3982: round an arc, or a dart, it still does).
+/// keep apart), on a closed path of lines turning one way at every corner ([`Taken::Sure`]).
+/// Any other section, holed too: each line whose mitres meet and which the corners already
+/// cut leave inside a run, as the pin's `cornered` cuts every corner (PF4361), taken only where
+/// every run is then cut by the mitre at each of its cut corners ([`Taken::IfMitred`]; before,
+/// refused [`Refusal::MitresMeet`]: sweep-review-4 FIX 2, a section to one side with only some
+/// lines cut came out off the swept set where its runs kept their leads' union; PF3982: round
+/// an arc, or a dart). The walls' [`Refusal::MitresMeet`] otherwise.
 ///
 /// Round a closed path of lines whose sweep passes through itself ([`lines_cross`], PF4042)
 /// every corner is cut, whatever the section; a holed section to one side is refused
@@ -702,7 +737,7 @@ fn meets_cut(
     path: &Path,
     res: Resolution,
     mirror: bool,
-) -> Result<Vec<bool>, MakeError> {
+) -> Result<(Vec<bool>, Taken), MakeError> {
     // a closed path of lines whose sweep passes through itself (PF4042): every corner cut,
     // each line its own run, the runs united, so the body is the swept set mitred at every
     // corner; a holed section to one side is refused, as such a section is on this route
@@ -712,18 +747,16 @@ fn meets_cut(
         if !mirror && !profile.holes().is_empty() {
             return Err(MakeError::Refused(Refusal::MeetsItself { first, second }));
         }
-        return Ok(vec![true; path.joints().count()]);
+        return Ok((vec![true; path.joints().count()], Taken::Sure));
     }
-    if !mirror && !profile.holes().is_empty() {
-        return Ok(Vec::new());
-    }
+    let holed = !mirror && !profile.holes().is_empty();
     let stations = match stations {
         Some(s) => s,
         None => walls::joint_stations(path)?,
     };
     let meet = walls::mitres_meet_at(profile, plane, path, res.zone().mm(), &stations)?;
     if mirror {
-        return Ok(meet);
+        return Ok((meet, Taken::Sure));
     }
     // each joint's corner (the closing one too, unless smooth) and its turn
     let joints: Vec<(Piece, Option<Vec3>)> = path
@@ -734,7 +767,7 @@ fn meets_cut(
         (Some((last, _)), Some((first, _))) if !bent::closing_smooth(path) => {
             match (last.tangents(), first.tangents()) {
                 (Some((_, t1)), Some((t0, _))) => Some(t1.as_vec().cross(t0.as_vec())),
-                _ => return Ok(Vec::new()),
+                _ => return Ok((Vec::new(), Taken::No)),
             }
         }
         _ => None,
@@ -754,10 +787,28 @@ fn meets_cut(
     let n = joints.len();
     let meets = |k: usize| meet.get(k % n).copied().unwrap_or(false);
     let every = (0..n).all(|k| turn(k).is_none() || meets(k) || meets(k + n - 1));
-    Ok(if path.is_closed(res) && lines && convex && every {
-        meet
+    if !holed && path.is_closed(res) && lines && convex && every {
+        return Ok((meet, Taken::Sure));
+    }
+    // any other section, holed too, as the pin's `cornered` cuts every corner (PF4361):
+    // each line the walls would refuse (its mitres meet, and a corner of it, or its smooth
+    // joint, lies inside a run the arcs' corners leave whole), taken only where every run is
+    // then cut by the mitre at each of its cut corners ([`Taken::IfMitred`]); a line whose
+    // two ends are both cut corners (or the path's ends) is swept as its own run already
+    let base = cuts(path, res, &[], false);
+    let cut_before = |i: usize| match &base {
+        Some(c) if i == 0 => c.closing.is_some() || !c.closed,
+        Some(c) if i == n => c.closing.is_some() || !c.closed,
+        Some(c) => c.before.get(i).is_some_and(Option::is_some),
+        None => (i == 0 || i == n) && !path.is_closed(res),
+    };
+    let lifted: Vec<bool> = (0..n)
+        .map(|i| meets(i) && !(cut_before(i) && cut_before(i + 1)))
+        .collect();
+    Ok(if lifted.contains(&true) {
+        (lifted, Taken::IfMitred)
     } else {
-        Vec::new()
+        (Vec::new(), Taken::No)
     })
 }
 
@@ -1193,12 +1244,19 @@ impl Section<'_> {
     /// cut in sectors of at most a sixteenth of a turn, each held by the quadrilateral of
     /// its inner chord and the outer radius over the cosine of half its angle. Empty for a
     /// degenerate arc.
+    ///
+    /// With `through`, a section reaching past the axis by more than the zone is held whole:
+    /// its points beyond the axis stand on the far side of it, half a turn round from the
+    /// radius at `start`, so their sweep is held by the sectors half a turn on, out to how far
+    /// they reach past the axis (a run swept by sides, module `bent`; the sectors alone hold
+    /// only the points short of the axis).
     fn arc_hulls(
         &self,
         centre: Point3,
         axis: UnitVec3,
         start: Point3,
         angle: f64,
+        through: bool,
     ) -> Vec<(Vec<Point3>, Vec<Vec3>)> {
         let a = axis.as_vec();
         let off = start - centre;
@@ -1214,6 +1272,9 @@ impl Section<'_> {
         let inner = (radius - self.reach(start, -e1)).max(0.0);
         let outer = (radius + self.reach(start, e1)).max(0.0);
         let outer = fmath::hypot(outer, tangential);
+        // how far the section reaches past the axis, held half a turn on (`through`)
+        let beyond = self.reach(start, -e1) - radius;
+        let beyond = (through && beyond > self.zone).then(|| fmath::hypot(beyond, tangential));
         let (h_lo, h_hi) = (h0 - self.reach(start, -a), h0 + self.reach(start, a));
         // a point off the normal plane sits up to this much further round
         let pad = if tangential > self.zone {
@@ -1229,17 +1290,20 @@ impl Section<'_> {
         let step = core::f64::consts::PI / 8.0;
         let count = ((hi - lo) / step).ceil().clamp(1.0, 64.0);
         let delta = (hi - lo) / count;
-        let far = outer / fmath::cos(delta / 2.0);
         let at = |phi: f64, r: f64| {
             let (sin, cos) = fmath::sin_cos(phi);
             centre + (e1 * cos + e2 * sin) * r
         };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let count = count as usize;
-        (0..count)
-            .map(|j| {
+        let sectors = |turn: f64, inner: f64, outer: f64| {
+            let far = outer / fmath::cos(delta / 2.0);
+            (0..count).map(move |j| {
                 #[allow(clippy::cast_precision_loss)]
-                let (p0, p1) = (lo + delta * j as f64, lo + delta * (j + 1) as f64);
+                let (p0, p1) = (
+                    turn + lo + delta * j as f64,
+                    turn + lo + delta * (j + 1) as f64,
+                );
                 let outline = [at(p0, inner), at(p1, inner), at(p1, far), at(p0, far)];
                 let mut corners = Vec::with_capacity(8);
                 let mut dirs = vec![a];
@@ -1251,6 +1315,13 @@ impl Section<'_> {
                 }
                 (corners, dirs)
             })
+        };
+        sectors(0.0, inner, outer)
+            .chain(
+                beyond
+                    .into_iter()
+                    .flat_map(|b| sectors(core::f64::consts::PI, 0.0, b)),
+            )
             .collect()
     }
 
@@ -2296,16 +2367,24 @@ fn swept(
     // a holed section keeps main's route at a corner a neighbouring run leaves unmitred
     // (PF3982: holed bars round the 300 degree sector came out short in several shells)
     let holed = matches!(profile, Profile::Region(r) if !r.holes().is_empty());
-    let mut meet = match profile {
+    let (mut meet, meet_taken) = match profile {
         Profile::Region(r) if path.corners().next().is_some() => {
             meets_cut(r, plane, path, res, mirror)?
         }
-        _ => Vec::new(),
+        _ => (Vec::new(), Taken::No),
     };
-    let every = match profile {
+    let bent_taken = match profile {
         Profile::Region(r) => bent_runs(r, plane, path, res, mirror)?,
-        Profile::Chain(_) => false,
+        Profile::Chain(_) => Taken::No,
     };
+    let every = bent_taken != Taken::No;
+    // a route taken only where every run is cut by the mitre at each of its cut corners
+    // (PF4361): checked once the runs are routed, before any sweep
+    let if_mitred = bent_taken == Taken::IfMitred || (!every && meet_taken == Taken::IfMitred);
+    // every corner cut already: the lifted lines add nothing
+    if every && meet_taken == Taken::IfMitred {
+        meet.clear();
+    }
     let Some(mut c) = cuts(path, res, &meet, every) else {
         return walls::built(profile, joins, plane, path, doc);
     };
@@ -2334,6 +2413,10 @@ fn swept(
         && (every || meet.contains(&true))
         && let Some(e) = bent::on_axis(r, plane, (path, path.is_closed(res)), zone)?
     {
+        // a route taken only where every run is mitred (PF4361) is the walls' as before
+        if if_mitred {
+            return walls::built(profile, joins, plane, path, doc);
+        }
         return Err(e);
     }
     let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
@@ -2482,20 +2565,21 @@ fn swept(
     };
     // a given piece's sweep (piece `i`, placed at its station) held in convex prisms, as
     // [`prisms_apart`] takes them: a line's band across `u`, an arc's annulus sectors
-    let sweep_hulls = |i: usize, piece: &Piece, u: Vec3| -> Result<Vec<Hull>, MakeError> {
-        let st = stations.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
-        let sec = section((st.at, st.turn.apply(x), st.turn.apply(y)));
-        Ok(match *piece {
-            Piece::Line { from, to } => sec.band(from, to, u).into_iter().collect(),
-            Piece::Arc {
-                centre,
-                axis,
-                start,
-                angle,
-            } => sec.arc_hulls(centre, axis, start, angle),
-            Piece::Helix { .. } => Vec::new(),
-        })
-    };
+    let sweep_hulls =
+        |i: usize, piece: &Piece, u: Vec3, through: bool| -> Result<Vec<Hull>, MakeError> {
+            let st = stations.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
+            let sec = section((st.at, st.turn.apply(x), st.turn.apply(y)));
+            Ok(match *piece {
+                Piece::Line { from, to } => sec.band(from, to, u).into_iter().collect(),
+                Piece::Arc {
+                    centre,
+                    axis,
+                    start,
+                    angle,
+                } => sec.arc_hulls(centre, axis, start, angle, through),
+                Piece::Helix { .. } => Vec::new(),
+            })
+        };
     // each run's route (its leads and given pieces), frame, whether it sweeps by sides, and its
     // cutters, for every run before any is swept: a run refused for its cutters
     // ([`bent::tight`]) costs no sweep
@@ -2618,13 +2702,15 @@ fn swept(
                     // on the far side of the joint's plane, but for an arc of more than a half
                     // turn coming back round): where it does, the mitre does not say what it
                     // cuts of the run, and the corner keeps its leads' cutters (PF3722)
-                    if !undefined && !by_sides {
+                    // (a run swept by sides too, PF4369: its neighbouring arc's sweep reaches
+                    // back across the joint's plane past the arc's axis, held by its hulls)
+                    if !undefined {
                         for (k, other) in p.given.iter().enumerate() {
                             let next = k + 1 == own.0 || k == own.1 + 1;
                             let beyond_half = matches!(other, Piece::Arc { angle, .. }
                                 if angle.abs() > core::f64::consts::PI);
                             if (own.0..=own.1).contains(&k)
-                                || (next && neighbour.is_some() && !beyond_half)
+                                || (next && neighbour.is_some() && !beyond_half && !by_sides)
                             {
                                 continue;
                             }
@@ -2637,7 +2723,7 @@ fn swept(
                             };
                             let cut = prism(&c.frame, &part, c.height);
                             let i = p.run.pieces.get(k).copied().unwrap_or(s);
-                            if sweep_hulls(i, other, c.frame.z().as_vec())?
+                            if sweep_hulls(i, other, c.frame.z().as_vec(), by_sides)?
                                 .into_iter()
                                 .any(|h| !prisms_apart(cut.clone(), h, -zone))
                             {
@@ -2790,7 +2876,7 @@ fn swept(
                     let hulls = if by_sides && matches!(piece, Piece::Arc { .. }) {
                         Vec::new()
                     } else {
-                        sweep_hulls(i, piece, c.frame.z().as_vec())?
+                        sweep_hulls(i, piece, c.frame.z().as_vec(), false)?
                     };
                     let meets = |cut: &(Vec<Point3>, Vec<Vec3>)| {
                         hulls
@@ -3023,20 +3109,42 @@ fn swept(
     let mut mitred_at: Vec<Vec<usize>> = Vec::with_capacity(prepared.len());
     for r in &mut prepared {
         let mut at = Vec::new();
-        if !r.by_sides {
-            let cuts = core::mem::take(&mut r.mitre_cuts);
-            for (c, m) in r.leads_past.iter_mut().zip(cuts) {
-                if !unmitred.contains(&m.corner) {
-                    if c.crossing {
-                        c.run_cut = Some(m.cut);
-                    } else {
-                        c.cut = m.cut;
-                    }
-                    at.push(m.corner);
-                }
+        let by_sides = r.by_sides;
+        let cuts = core::mem::take(&mut r.mitre_cuts);
+        for (c, m) in r.leads_past.iter_mut().zip(cuts) {
+            // a run swept by sides is cut by the mitre too, as the pin's `cornered` cuts every
+            // run by its `mitre_cutter` box (PF4369), where its cut is defined (kept to its own
+            // piece and meeting no other piece's sweep of the run); elsewhere by its lead's
+            // part alone, the swept points' union there, as before (the pin's box takes the
+            // bend's sweep by the other corner: docs/12 `sweep-bend-at-corner-cut-short`)
+            if unmitred.contains(&m.corner) || (by_sides && m.undefined) {
+                continue;
             }
+            // a lead swept alone by a run swept by sides (PF3414) is cut by its lead's part,
+            // the run, ending square there, by the mitre, as a lead crossing past defined
+            // mitres is (PF4040)
+            if c.crossing || (by_sides && c.alone) {
+                c.run_cut = Some(m.cut);
+            } else {
+                c.cut = m.cut;
+            }
+            at.push(m.corner);
         }
         mitred_at.push(at);
+    }
+    // a route taken only on that condition (PF4361, [`Taken::IfMitred`]): where a run keeps
+    // a corner unmitred (its leads' parts, the boxes, or the union where the mitre's cut is
+    // undefined), the sweep goes to the walls, which refuse it as before. Decided from the
+    // routed plan, before any sweep: nothing is built twice
+    if if_mitred
+        && !planned.iter().zip(&mitred_at).all(|(p, at)| {
+            [p.entry, p.exit]
+                .iter()
+                .flatten()
+                .all(|m| at.contains(&m.corner))
+        })
+    {
+        return walls::built(profile, joins, plane, path, doc);
     }
     // by piece of a run cut by its mitres, by loop and segment: whether the mitre-trimmed body
     // keeps none of its wall (PF3469), decided from the geometry before any sweep
