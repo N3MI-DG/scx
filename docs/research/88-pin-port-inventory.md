@@ -126774,3 +126774,40 @@ Display census over the SolidCraft call bodies (1861 bodies, Prove/Defer/Sample)
 unchanged on every body; Defer and Sample change 28 bodies, 63 faces per mode (54 more
 triangles, 9 fewer, 0 lost, 0 newly unmeshed). Triangles on changed faces 201 886 -> 13 880,
 almost all one sphere face (192 180 -> 2 236, 275 ms -> 12 ms).
+
+
+
+## PF4158 as built (12-06, check-time-1): a run's certified readings before any search
+
+**Case.** On Fillet3's old defective body (T-4812, the 817 cut), edges 57 and 58 are cubic curves with 386 spans. Every inner knot is held three times, so each span is a run of its own. About 300 of these runs are packed into a 5 um hairpin, each about 4e-8 long, with a near cusp just past its start. `ShapeCheck::run` took 593 s on edge 57 and 658 s on edge 58 (24.2M and 26.9M units), and both ended in `Fails { Radius }`. The first run of the hairpin is the slow one: its searches could not separate its near cusp, left it undecided, and only then went on to the next runs.
+
+**Pin route.** `BSplineCurve::assert_valid_with` (p3.rs) does not test run by run. It tries the certified clears first (`span_bounds`, `enclosed`, linear minimum speed). If those don't clear, it runs one sampled `global_property_analysis` (SMLib `GlobalPropertyAnalysis`, MinimizeFirstDerivative / MinimizeRadiusOfCurvature) over the whole domain and reads the minima it returns. It takes 26.6 ms on curve 57 and 27.2 ms on curve 58. Porting that sampled minimiser is row PF4439 (P).
+
+**Fix.** When only the first failure is asked for (`run`, `run_passing`; not `failures`), `ShapeCheck::scan` now reads every run before any search:
+- `Run::read_slow` reads the speed at the run's ends and middle on runs between two inner knots, and fails test 12 if one is enclosed below `tol`.
+- `Run::read_tight` reads the radius at the run's ends and middle on runs with no stopped curve end, and fails test 14 if one is enclosed below `tol`.
+A radius reading that `pass` passes over (a true knee) ends that run's test 14, just as a passed-over search failure does. Both reads are certified enclosures, so there is no Owed tag, and the fix applies in every mode. On the hairpin, the enclosures of the first two runs hold the tolerance, but the reads of the later runs prove the failure. Each edge now answers in about 3 ms, with `Fails { Radius }` at 14.2616493 (edge 57) and 14.2616504 (edge 58). The pin's failures lie in the same hairpin: test 14 at 14.2616492 and 14.2616493.
+
+**Costs.** Release build, Sample, `ShapeCheck::run` per edge, Free ends, wall time:
+
+| edge | main 91a474d3 | tip | pin 22ba5d37ce `assert_valid` |
+|---|---|---|---|
+| 57 | 592.8 s | 2.6 ms | 26.6 ms |
+| 58 | 658.0 s | 2.9 ms | 27.2 ms |
+
+Every other edge of the body gives the same verdict as on main. The reads add at most six point enclosures per run.
+
+Slow-down count, instructions:u, release build, best of 3 on one pinned P-core of the main box, `ShapeCheck::run` per edge (Free ends) or `scx_check::check`, base 16e774b487 vs tip. Measured on clean bodies, so the base is not dominated by the 593 s edges:
+
+| body, mode, what | base | tip | change |
+|---|---|---|---|
+| Fillet3 clean body (abs), Prove, every curve edge | 19.2196 G | 19.7627 G | +2.8% |
+| Fillet3 clean body (abs), Prove, `check` Full | 189.147 G | 189.741 G | +0.3% |
+| Fillet3 main body, Sample, every curve edge except 57 and 58 | 1.5284 G | 1.6269 G | +6.4% |
+| Fillet3 main body, Sample, edges 57 and 58 | about 21 min | 0.717 G, of which 0.603 G is loading the body | 0.114 G for both |
+
+The two edges 57 and 58 in the tip cost 57 M instructions each (pin 22ba5d37ce `assert_valid` on the same curve file: 243 M for the whole process, 10.5 M of it process start-up and a one-span curve, so at most 232 M). The tip's whole-body counts on b817 (the 817 cut, Sample): every curve edge 1.680 G (0.603 G of it body load), `check` Full 3.395 T. The pin cannot take these bodies (its probe reads STEP, and the STEP the probe writes has no solid it can read), so there is no pin figure for the whole-body rows. The base was not counted on the main body for `check` Full or for edges 57 and 58 under perf: each of the two edges runs the 593 s and 658 s searches.
+
+`check` Full on b817 costs 3.4 T (280 s wall on a loaded host) and reports the same two curve failures at the same parameters, 14.2616493 and 14.2616504. It was not split by edge: Full asks for every failure (`ShapeCheck::failures`), which this slice leaves unchanged (the reads apply only when the first failure is asked: `run`, `run_passing`), and it also runs the surface checks.
+
+**Knee fix (check-time-3).** On CI the first tip failed two `round_end_near_tangent` tests (`a_round_missing_tangency_by_1e_4_rad_passes_its_knee_proved`, `a_sampled_crossing_s_knee_is_passed_over_on_its_recorded_bound`). The reads asked the body check's knee `pass` at the reading's place. On the crossing edge, that place is the start of the run's last span (3.7837345). The knee recorded there read that span's least sampled radius, 5.876e-5, against a true radius of 6.0e-5: 2% off, past the test's 1% check. Main asks at the search's place (3.7837077), where the reading is 7.876e-5 against 7.896e-5. Now a read that `pass` passes over is not recorded and does not end the run's test. The run is searched in order as on main, and a failure the search does not take is read at the reading's place after it (`fail(.., kept)`). `ShapeCheck::run_passing` returns the failures passed over, each at the search's place, and `scx_check::curves` keeps only those failures' knees. The knees now match main exactly, and a unit test (`a_reading_passed_over_is_passed_where_the_search_puts_it`) holds it. A curve that passes never calls `pass` or `fail`, so the clean-body counts above are unchanged. On edges 57 and 58 the fixed tip answers in 2.0 and 1.8 ms (release, Sample, another host), with the same verdicts.
