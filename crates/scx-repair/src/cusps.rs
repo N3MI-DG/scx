@@ -17,8 +17,10 @@
 //! 2. **Reparametrize** (14.1b, `try_reparameterize_edge_cusp`): where the interval is
 //!    shorter than half the edge's length (at least 1), the curve and every pcurve mapped by
 //!    one affine change of parameter onto `[0, max(length, 1)]`: the radius test's tolerance
-//!    is the control box over the parameter length (the pin's `bounded_scale`), so a
-//!    compressed parameter fails it for a shape that is fine. The geometry is the same.
+//!    is the control box over at most one parameter unit on the edge (the pin's
+//!    `bounded_radius_tol`, row PF4510) and, on a trim, over the parameter length (the pin's
+//!    `bounded_scale`; the pin reads `bounded_radius_tol` there too, a gap of its own row), so
+//!    a compressed parameter fails it for a shape that is fine. The geometry is the same.
 //!    The rule, with the pin's five-step length, is [`scx_curve::length_shift`], which a
 //!    loft's maker reads too (PF3602).
 //! 3. **Split** (14.2, `try_split_3d_cusp_edge`): the edge cut at each failing parameter

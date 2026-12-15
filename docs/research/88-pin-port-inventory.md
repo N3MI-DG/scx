@@ -127774,6 +127774,56 @@ refusal). slow-downs: the refusal of a closed sheet now runs the room search (co
 solidcore bugs: none. pin-shape: none (one search function, typed result enum, no out-params).
 forgone: `Unmeasurable`, planar trim sampling, planar seed halving (listed above).
 
+## PF4510 as built (12-15, check-time-3): test 14 reads its tolerance over at most one parameter unit
+
+**Pin route.** The pin's `bounded_radius_tol` divides the size by `max(len, 1)`, not by `len`. So on a curve whose parameter length is below 1, test 14 (radius) keeps the size/1e4 tolerance and does not grow it. Test 12 (speed) still reads size/len/1e4, and the sharp-end threshold still reads `bounded_scale`.
+
+**Port.** The new `scx_curve::shape_check::bounded_radius_tol` follows the pin's rule. It is used in every mode, Prove included, everywhere `ShapeCheck::scan` reads test 14: the run reads, the stretch, the start limit, the screen and the search. `Run::enclosed_clears` now takes the speed and radius goals separately. The new test `test_14_reads_its_tolerance_over_at_most_one_parameter_unit` checks a parabola at parameter lengths 0.01 and 1.
+
+**Census.** The sc-calls bodies (1861, with 591 NURBS edges) were run through `scx_check::shapes`, base vs tip, in both Prove and Sample. Base and tip both have 0 curve-shape failures and 0 undecided, so no failure was added and none was removed.
+
+## PF4439 as built (12-15, check-time-3): tests 12 and 14 by the pin's sampled minimiser under Sample
+
+**Pin route.** `assert_valid_with` (p3.rs) works in two steps:
+- It first tries the certified screens (`span_bounds`, `enclosed_bounds` over the whole domain, the linear-B-spline minimum speed). Each test has its own goal.
+- Where a screen does not clear, it calls `GlobalPropertyAnalysis` (`MinimizeFirstDerivative`, `MinimizeRadiusOfCurvature`). This runs Brent minimisations from five guesses on each piece. The pin reports at most one failure a test.
+
+**Port.** `ShapeCheck::run_passing_in` and `failures_in` fork at `DecisionSite::SampledCurveMinimum` (`Owed::SampledCurveMinimum`, 249).
+- Under Sample, `shape_check::sampled::tests_12_14` reads both tests the pin's way, in this order:
+  1. A whole-curve screen with both goals in one pass, as the certified scan screens a run.
+  2. Where that fails, each test's own screen, as the pin does.
+  3. Where that fails too, the minimiser (`sampled::least`).
+  Each test lists at most one failure.
+- Under Prove and Defer, the run-by-run certified search is unchanged. It still lists every failure.
+- `scx-check` lists each edge read this way in `unchecked`.
+- The Twin is `sampled_tests_12_14_meet_the_certified_ones`.
+
+**Costs.** Fillet3 main body (b817), release build, `run_passing_in` per edge:
+
+| edge | Sample, tip | pin 22ba5d37ce `assert_valid` | Prove, every failure (base) |
+|---|---|---|---|
+| 57 | 6.3 ms, 77 M instructions | 26.6 ms, at most 232 M | 654 s, 174 failures |
+| 58 | 6.5 ms, 78 M instructions | 27.2 ms | not run |
+
+The instruction counts are per edge, net of a 585 M process baseline. The Prove figure lists every failure; the first failure alone takes about 2 ms (PF4158).
+
+**Whole body.** Under Sample, `scx_check::shapes` on the whole b817 body takes 55 ms (1.30 G instructions, including loading). It lists one Speed and one Radius failure on each of edges 57 and 58 (14.2616463 and 14.2616493), at the same parameters as the certified listing.
+
+**Clean bodies.** sc-calls census: Sample now costs 9.037 G instructions against 9.095 G for Prove. There are 0 failures in both modes.
+
+An earlier slice screened each goal on its own, which made Sample 1.2 to 1.8 times Prove on clean edges with a stopped end. Screening both goals in one pass first removed that.
+
+## PF4510 + PF4439 fix round (12-15, check-time-4): three tests changed on purpose
+
+CI on the first tip failed three tests. Each failure came from the rows' intended change; no body now fails and no decided check became undecided.
+
+- **`scx-repair` `a_compressed_domain_is_reparametrized`.** This is the pin's `heal_curve_cusps_keeps_smooth_compressed_domain_curve_and_trim`: a quarter circle of radius 0.05 over `[0, 8e-5]`. Its least radius is above 0.022. Under the pin's `bounded_radius_tol` its test-14 tolerance is `sqrt(2) R / 10^4`, below 8e-6, so the edge now passes test 14, as in the pin. The test no longer asserts a test-14 failure. It now asserts the trim's `Sharp` failure that still remains, and keeps the reparametrize assertions.
+- **The trim gap is left for its own row.** `scx_check::trims::faults` reads a UV trim's radius against `bounded_scale`'s speed tolerance (0.088 here, least radius 0.0496). The pin (`assert_valid_with`, WR-560) reads `bounded_radius_tol` on the mapped box, so it reports 0 failures and its heal changes nothing. Porting that line is small, but it changes four more `scx-repair` cusp tests:
+  - `a_sharp_hairpin_is_refused`, `a_3d_cusp_beyond_tolerance_is_refused` and `a_foldback_hook_past_import_accuracy_is_refused` no longer refuse.
+  - `a_refit_at_import_accuracy_takes_its_exact_trim` gets 6 edges in place of 4.
+  - The reason is the same in all four: the split route then accepts a short piece cut round the sharp tip. Under the pin's rule the tip piece passes tests 14 and 13 against its own small box. The pin's `validate_split_3d_cusp_edge` checks exactly those, so the pin very likely splits these too, but that was not run on the pin.
+  - The diff and findings are kept on side branch `area-check-time-4-trims` for that row.
+- **`scx-step` `a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_sampled_full_check` and `sc_b19::rounds::a_tube_with_a_fitted_edge_across_its_closed_splines_start_full_check_decides`.** Under Sample both tubes still check clean, Solid, with nothing undecided. They now also owe `SampledCurveMinimum`, as PF4439 intends: these are the fitted edges the whole-curve enclosure does not clear (b18: edges 0, 2, 5, 7, 8), and the pin's sampled minimiser reads them. The tests accept that tag. Prove and Defer still owe nothing.
 
 ## bool-coincide slice 1 as built (12-06, bool-coincide-1): PF4496 replaced; PF4494, PF4497 not on the pin route
 

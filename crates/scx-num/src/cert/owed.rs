@@ -171,5 +171,6 @@ owed_kinds! {
     OffChainOverflowJudged = 246, "off_chain_overflow_judged", "solidcore::blend::fillet_solver::p5::rails_fit::FilletSolver::rails_fit_their_faces_judged_with_ops", decision;
     EdgeCoincidenceSampled = 247, "edge_coincidence_sampled", "solidcore::curve::curve::p6::Curve::global_coincidence_checker", decision;
     RimSidesSeeded = 251, "rim_sides_seeded", "solidcore::surface::surface::p8::Surface::global_curve_intersect", decision;
+    SampledCurveMinimum = 249, "sampled_curve_minimum", "solidcore::nurbs::b_spline_curve::p3::BSplineCurve::assert_valid_with", decision;
     SampledDisplayFold = 250, "sampled_display_fold", "solidcore_tess::mesher::sag::refine", decision;
 }
