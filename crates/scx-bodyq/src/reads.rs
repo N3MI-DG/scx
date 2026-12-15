@@ -312,6 +312,54 @@ pub fn face_contains(
     on_face(body, face, p, &f, budget, stop)
 }
 
+/// [`face_contains`] with the loops at the positions `left_out` of face `face`'s loops left
+/// out (the pin's `face_holds_except`, #29090): `p` within coincidence of the surface and
+/// inside the region the other loops bound, or within coincidence of one of their edges. A
+/// weld's toe over a hole of its face is on the face with the hole's loop left out. With
+/// none left out, exactly [`face_contains`]; with every loop left out, the whole surface.
+///
+/// One unit of work for the foot, one per edge read.
+///
+/// # Errors
+///
+/// As [`face_uv`].
+pub fn face_contains_except(
+    body: &Brep,
+    face: FaceId,
+    p: Point3,
+    left_out: &[usize],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    let foot = face_uv(body, face, p, budget, stop)?;
+    let f = face_of(body, face)?;
+    let rec = f.record();
+    if left_out.is_empty() || !(0..rec.loops.len()).any(|i| left_out.contains(&i)) {
+        return on_face(body, face, p, &foot, budget, stop);
+    }
+    if foot.gap.mm() > coincidence(body, f.accuracy()) {
+        return Ok(false);
+    }
+    let kept: Vec<LoopRecord> = rec
+        .loops
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !left_out.contains(i))
+        .map(|(_, l)| l.clone())
+        .collect();
+    if kept.is_empty() {
+        return Ok(true);
+    }
+    // perf: the kept loops' boundary is enclosed afresh each call (a record in no body keeps
+    // no cells), as `point_within_face_outline`'s outline; asked only for a point off the
+    // face with all its loops.
+    let region = FaceRecord::new(rec.surface.clone(), rec.sides, kept);
+    if region.contains_uv(foot.uv) == Some(UvSide::Inside) {
+        return Ok(true);
+    }
+    on_loop_edges(body, &region.loops, p, budget, stop)
+}
+
 /// Whether `p` lies inside face `face`, away from its boundary: within coincidence of its
 /// surface, inside its loops and not within coincidence of any of its edges. The pin's
 /// `point_3d_classify` answering `PointClassType::Face` (not on an edge or a vertex, not off

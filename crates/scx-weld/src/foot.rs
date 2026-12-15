@@ -63,6 +63,7 @@ use scx_surface::{Plane, Surface};
 use crate::bead::{Bead, BeadFaces, Joint as Asked, Material};
 use crate::corner::{Rod, WallCut};
 use crate::error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported};
+use crate::onward::FacesWithHoles;
 use crate::run::{self, BeadEnd, BeadRun, BeadSpan, Ramp};
 use crate::section::{Crown, Legs};
 
@@ -73,7 +74,7 @@ mod proof;
 mod size;
 
 use net::Chord;
-use proof::{LegLaw, SegmentProof, Strip};
+use proof::{LegLaw, Rims, SegmentProof, Strip};
 
 /// Newton's steps per toe before it is given up (the pin's `NEWTON_STEPS`).
 const NEWTON_STEPS: usize = 40;
@@ -111,10 +112,14 @@ struct Support<'a> {
     /// The exact NURBS form the feet's proof encloses it through, where it has one there
     /// ([`proof::nurbs_form`]: a sphere or a torus).
     form: Option<Arc<NurbsSurface<3>>>,
-    /// The faces a toe on `face` runs on onto past a split of it ([`crate::onward`]), read
-    /// the first time a toe is off `face` or its strip is proved, and shared by the joint's
-    /// copies at other legs.
-    onward: Arc<OnceLock<Vec<FaceId>>>,
+    /// The faces a toe on `face` runs on onto past a split of it ([`crate::onward`]), each
+    /// with its holes ([`crate::onward::hole_loops`], #29090), read the first time a toe is
+    /// off `face` or its strip is proved, and shared by the joint's copies at other legs.
+    onward: Arc<OnceLock<FacesWithHoles>>,
+    /// The holes of `face` ([`crate::onward::hole_loops`], #29090): a toe over one is on the
+    /// face. Read the first time a toe is off `face` or its strip is proved, and shared as
+    /// `onward`.
+    holes: Arc<OnceLock<Vec<usize>>>,
 }
 
 /// The joint read from the edge.
@@ -426,6 +431,46 @@ pub(crate) fn end_of_faces(
     )
 }
 
+/// Which toes of the bead along `asked.edge` of `body` (its legs, two distances) lie over a
+/// hole of their face over `run` (the pin's `FootBlend::strips_over_holes_on`, #29090):
+/// [`Joint::strips_over_holes`]. `body` is only read.
+///
+/// # Errors
+///
+/// Those of the joint's reading; legs not two distances are
+/// [`BeadUnsupported::CurvedJoint`].
+pub(crate) fn holes_under_edge(
+    body: &Brep,
+    asked: Asked,
+    run: &BeadRun,
+    cx: &Cx<'_>,
+) -> Result<[bool; 2], BeadError> {
+    let mut budget = cx.budget();
+    let joint = Joint::of_edge(body, asked, &[asked.edge], &mut budget, cx)?;
+    let plan = joint.plan(run);
+    joint.strips_over_holes(&plan.within, &mut budget, cx)
+}
+
+/// [`holes_under_edge`] for the bead between two faces ([`bead_between`]'s joint; the pin's
+/// `FootBlend::strips_over_holes`). Both parts are only read.
+///
+/// # Errors
+///
+/// Those of the joint's reading ([`bead_between`]'s before the toes).
+pub(crate) fn holes_under_faces(
+    parts: [&Brep; 2],
+    faces: [FaceId; 2],
+    legs: Legs,
+    (curve, interval): (&Curve, Extent1d),
+    run: &BeadRun,
+    cx: &Cx<'_>,
+) -> Result<[bool; 2], BeadError> {
+    let mut budget = cx.budget();
+    let joint = Joint::of_faces(parts, faces, legs, curve, interval, &mut budget, cx)?;
+    let plan = joint.plan(run);
+    joint.strips_over_holes(&plan.within, &mut budget, cx)
+}
+
 /// The bead along `asked.edge` of `body` where the edge is not a line between two planes
 /// ([`crate::bead`] says which errors).
 #[allow(clippy::too_many_arguments)]
@@ -639,6 +684,7 @@ impl<'a> Joint<'a> {
                 leg: 0.0,
                 form: proof::nurbs_form(surface),
                 onward: Arc::default(),
+                holes: Arc::default(),
             });
         }
         let [mut first, mut second] = <[Support<'_>; 2]>::try_from(supports)
@@ -1017,6 +1063,7 @@ impl<'a> Joint<'a> {
                 leg: 0.0,
                 form: proof::nurbs_form(surface),
                 onward: Arc::default(),
+                holes: Arc::default(),
             });
         }
         let [first, second] = <[Support<'_>; 2]>::try_from(supports)
@@ -1509,7 +1556,7 @@ impl Joint<'_> {
         // on the face, its edges included (the pin's `face_holds`): a step at the joint's end
         // lands on the face's end edge, which the uv test alone may read a rounding outside
         // (a part turned and read back)
-        Ok(p.distance(point) <= 0.5 * FIT && !Self::toe_outside(sup, q, p, budget, cx)?)
+        Ok(p.distance(point) <= 0.5 * FIT && !Self::toe_outside(sup, q, p, false, budget, cx)?)
     }
 
     /// Reads each support's side from its face at the joint's middle, then checks at the
@@ -2072,7 +2119,7 @@ impl Joint<'_> {
             else {
                 continue;
             };
-            if !self.excused(at, legs) && Self::toe_outside(sup, uv, at, budget, cx)? {
+            if !self.excused(at, legs) && Self::toe_outside(sup, uv, at, true, budget, cx)? {
                 return Err(self.toe_off(i, leg, at, plan, budget, cx)?);
             }
         }
@@ -2163,13 +2210,47 @@ impl Joint<'_> {
             return Ok(());
         }
         for (i, sup) in self.supports.iter().enumerate() {
-            match self.strip_off_face(i, &plan.within, budget, cx)? {
+            match self.strip_off_face(i, &plan.within, Rims::NotHoles, budget, cx)? {
                 Strip::Held => {}
                 Strip::Off(at) => return Err(self.toe_off(i, sup.leg, at, plan, budget, cx)?),
                 Strip::Unproved(at) => return Err(self.strip_not_proved(i, at)),
             }
         }
         Ok(())
+    }
+
+    /// Which toes' strips lie over a hole of their face (the pin's `FootBlend::over_holes`,
+    /// #29090): for each support, the strip from the root to its toe at its leg over the
+    /// spans `within`, proved against the rims of its face's holes and of the holes of the
+    /// faces its toe runs on onto past a split ([`Joint::strip_off_face`] with
+    /// [`Rims::HolesOnly`]) only. `true` where a hole's rim lies in it, or the proof does not
+    /// finish (so the weld tells of a hole it may be built over); a support whose faces have
+    /// no hole is `false` at once. A hole that cuts the joint is a gap, not a hole under the
+    /// toe: the joint stops at it, and its rim meets the strip only within the margin at the
+    /// joint's end, which the proof clears.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Joint::strip_off_face`] and of the holes' reading.
+    fn strips_over_holes(
+        &self,
+        within: &[[f64; 2]],
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<[bool; 2], BeadError> {
+        let mut over = [false; 2];
+        for (i, (sup, slot)) in self.supports.iter().zip(&mut over).enumerate() {
+            let own = Self::holes_of(sup, budget, cx)?;
+            let onward = Self::onward_of(sup, budget, cx)?;
+            if own.is_empty() && onward.iter().all(|(_, h)| h.is_empty()) {
+                continue;
+            }
+            *slot = !matches!(
+                self.strip_off_face(i, within, Rims::HolesOnly, budget, cx)?,
+                Strip::Held
+            );
+        }
+        Ok(over)
     }
 
     /// Refuses a convex arc where another face of the joint's part stands over the bead
@@ -2365,28 +2446,31 @@ impl Joint<'_> {
 
     /// Whether the toe `at` (at `uv` on `sup`'s surface) is off `sup`'s face: outside it at
     /// every whole-period shift ([`Self::toe_off_face`]) and not within coincidence of one
-    /// of its edges, its boundary included as the pin's `face_holds` classifies at the zone.
-    /// A toe at a corner's end lies on the neighbouring wall's foot, the face's edge, which
-    /// the uv test alone may read a rounding error outside. The edges are read only for a
-    /// toe the uv test puts outside.
+    /// of its edges, its boundary included as the pin's `face_holds` classifies at the zone,
+    /// and off every face it runs on onto past a split of it ([`Self::onward_of`], their
+    /// holes left out). A toe at a corner's end lies on the neighbouring wall's foot, the
+    /// face's edge, which the uv test alone may read a rounding error outside. The edges are
+    /// read only for a toe the uv test puts outside. With `over_holes`, a toe over a hole of
+    /// the face ([`Self::holes_of`]) is on it (the pin's station toes, `face_holds_except`,
+    /// #29090); without, the face's holes count (the side's step beside the root, read as
+    /// the pin's `of_faces` reads it).
     pub(super) fn toe_outside(
         sup: &Support<'_>,
         uv: Point2,
         at: Point3,
+        over_holes: bool,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<bool, BeadError> {
         if !Self::toe_off_face(sup, uv) {
             return Ok(false);
         }
-        let on = scx_bodyq::face_contains(sup.body, sup.face, at, budget, cx.stop).map_err(
-            |e| match e {
-                BodyqError::Exhausted { limit } => BeadError::Exhausted(Exhausted { limit }),
-                BodyqError::Cancelled => BeadError::Stopped,
-                _ => BeadError::Defect(BeadDefect::Station),
-            },
-        )?;
-        if on {
+        let holes = if over_holes {
+            Self::holes_of(sup, budget, cx)?
+        } else {
+            &[]
+        };
+        if crate::onward::on_face_over_holes(sup.body, sup.face, holes, at, budget, cx.stop)? {
             return Ok(false);
         }
         let onward = Self::onward_of(sup, budget, cx)?;
@@ -2396,8 +2480,9 @@ impl Joint<'_> {
     }
 
     /// Whether the toe `at` (at `uv` on `sup`'s surface) is off `sup`'s face
-    /// ([`Self::toe_off_face`]) and off every face it runs on onto past a split of it
-    /// ([`Self::onward_of`], the pin's `on_face` with `held_on_any`, #27211).
+    /// ([`Self::toe_off_face`]; over one of its holes is on it, [`Self::holes_of`], #29090)
+    /// and off every face it runs on onto past a split of it ([`Self::onward_of`], the pin's
+    /// `on_face` with `held_on_any`, #27211).
     pub(super) fn toe_off_any(
         sup: &Support<'_>,
         uv: Point2,
@@ -2408,6 +2493,13 @@ impl Joint<'_> {
         if !Self::toe_off_face(sup, uv) {
             return Ok(false);
         }
+        let holes = Self::holes_of(sup, budget, cx)?;
+        if !holes.is_empty()
+            && scx_bodyq::face_contains_except(sup.body, sup.face, at, holes, budget, cx.stop)
+                .map_err(crate::onward::of_bodyq)?
+        {
+            return Ok(false);
+        }
         let onward = Self::onward_of(sup, budget, cx)?;
         Ok(!crate::onward::held_on_any(
             sup.body, onward, at, budget, cx.stop,
@@ -2415,22 +2507,41 @@ impl Joint<'_> {
     }
 
     /// The faces a toe on `sup`'s face runs on onto past a split of it ([`crate::onward`]),
-    /// read once per support (the pin's `FootBlend::onward`, found the first time a toe is
-    /// off its face).
+    /// each with its holes ([`crate::onward::with_holes`]), read once per support (the pin's
+    /// `FootBlend::onward` and `with_holes`, found the first time a toe is off its face).
     ///
     /// # Errors
     ///
-    /// Those of [`crate::onward::onward`].
+    /// Those of [`crate::onward::onward`] and [`crate::onward::with_holes`].
     pub(super) fn onward_of<'s>(
         sup: &'s Support<'_>,
         budget: &mut Budget,
         cx: &Cx<'_>,
-    ) -> Result<&'s [FaceId], BeadError> {
+    ) -> Result<&'s [(FaceId, Vec<usize>)], BeadError> {
         if let Some(found) = sup.onward.get() {
             return Ok(found);
         }
-        let found = crate::onward::onward(sup.body, sup.face, budget, cx.stop)?;
+        let faces = crate::onward::onward(sup.body, sup.face, budget, cx.stop)?;
+        let found = crate::onward::with_holes(sup.body, &faces, budget, cx.stop)?;
         Ok(sup.onward.get_or_init(|| found))
+    }
+
+    /// The holes of `sup`'s face ([`crate::onward::hole_loops`], #29090), read once per
+    /// support, the first time a toe is off its face or its strip is proved.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`crate::onward::hole_loops`].
+    pub(super) fn holes_of<'s>(
+        sup: &'s Support<'_>,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<&'s [usize], BeadError> {
+        if let Some(found) = sup.holes.get() {
+            return Ok(found);
+        }
+        let found = crate::onward::hole_loops(sup.body, sup.face, budget, cx.stop)?;
+        Ok(sup.holes.get_or_init(|| found))
     }
 
     /// Whether the toe at `uv` lies outside `sup`'s face at every whole-period shift of a

@@ -1491,6 +1491,32 @@ The crease block comes within 0.2% of the trial-first order, so the halving SSI2
 
 **Ideas left:** none in the order: the race is within 2% of main on the elbows and at the trial-first floor on the crease.
 
+### A coil about a tilted post in contact (PF4304, scx-bodyq contact, 2026-12-15)
+
+The scx and pin runs are on different machines, so the ratio is approximate.
+- scx: `area-touch-coil-1` against main e01909b05f. User-mode instructions on one pinned core, least of 3, release test profile. Contact alone is the run less the run that stops before the call.
+- solidcore: the pin's release probe, `Body::meets` on the same bodies, measured the same way.
+
+Figures and cases: docs/research/88, "PF4304 as built".
+
+| case | solidcore | scx main | scx | ratio |
+|---|---|---|---|---|
+| coil about a tilted axis (1, 2, 3), radius-2 post, apart | 1.32G | 159.0G | 5.08G | 3.9 |
+
+The coaxial, across and touching cases are below the pin (0.10 to 0.44).
+
+**Where the time goes:** the witnesses, about 321k units. Newton projections take about 150k, the line search's doubling about 160k, and its golden section the rest. With witnesses off, the branch and bound closes in 10k units, so the upper bound, not the lower, is what costs.
+
+**Tried:**
+- Gating the doubling like the golden section: halves the units, but the upper bound ends at 2.02 rather than 2.0.
+- Skipping the face test for a foot in a cell proved inside: no change.
+
+**Ideas left** (estimates):
+- One witness a pair of faces rather than a pair of cells, re-run only when a cell's lower bound passes the best.
+- A closed-form gap for a screw sweep's wall against a cylinder about another axis.
+
+**Follow-up row:** to be numbered (asked at hand-back).
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

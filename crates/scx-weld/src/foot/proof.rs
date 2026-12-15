@@ -59,7 +59,7 @@ use crate::error::{BeadError, BeadRefusal, BeadUnsupported};
 use crate::run::Ramp;
 pub(super) use series::{FEET_SERIES_ORDER, FootSeries, JointDerivs, ivl_norm};
 use strip::StripCover;
-pub(super) use strip::{Strip, strip_margin};
+pub(super) use strip::{Rims, Strip, strip_margin};
 
 /// The times a piece not proved is halved before the side is not certified.
 pub(super) const PROOF_HALVINGS: usize = 4;
@@ -1440,6 +1440,7 @@ mod tests {
             leg: 5.0,
             form: None,
             onward: Arc::default(),
+            holes: Arc::default(),
         };
         Joint {
             edge: Some(EdgeId::from_raw(0)),

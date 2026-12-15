@@ -532,6 +532,99 @@ pub fn beads_with(
         .map_err(|e| over_error(e, &units))
 }
 
+/// A toe of a joint's bead lying over a hole of its face ([`holes_under`]): the joint's
+/// index in the joints asked, and the part the hole is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoleUnder {
+    /// The joint's index.
+    pub joint: usize,
+    /// The part's index.
+    pub part: usize,
+}
+
+/// Which toes of the beads [`beads`] builds for `joints` among `parts` over `run` lie over a
+/// hole of their face (the pin's `holes_under`, #29090): one [`HoleUnder`] for each joint and
+/// part, in joint order. The bead is built over such a hole; a caller tells the user of it
+/// (the pin's notice). A hole is an inner loop of the face whose rim is proved convex all
+/// along (a hole through the part, a blind hole, a pocket); a hole that cuts the joint is a
+/// gap, not a hole under the toe, and is not told. A joint's toes are read as its bead's:
+/// each strip from the root to the toe over the run's spans, proved against the holes' rims.
+/// Parts with no face of more than one loop answer none at once, their joints not read; a
+/// joint whose legs are not two distances tells nothing. The parts are only read.
+///
+/// # Errors
+///
+/// [`BeadsError::NoJoints`], [`BeadsError::NoPart`]; [`BeadsError::Joints`] with each joint
+/// whose reading is refused (as its bead's reading would be), sorted by joint;
+/// [`BeadsError::Stopped`].
+pub fn holes_under(
+    parts: &[&Brep],
+    joints: &[BeadJoint],
+    run: &BeadRun,
+    cx: &Cx<'_>,
+) -> Result<Vec<HoleUnder>, BeadsError> {
+    if joints.is_empty() {
+        return Err(BeadsError::NoJoints);
+    }
+    for (i, j) in joints.iter().enumerate() {
+        if let Some(&part) = j.parts().iter().find(|&&p| p >= parts.len()) {
+            return Err(BeadsError::NoPart { joint: i, part });
+        }
+    }
+    // parts with no face of more than one loop have no hole: none, without reading the
+    // joints (every weld may ask this)
+    if !parts.iter().any(|b| b.faces().any(|f| f.loops().len() > 1)) {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    let mut failed = Vec::new();
+    for (i, joint) in joints.iter().enumerate() {
+        let over = match joint {
+            BeadJoint::Edge { part, joint: asked } => {
+                if !matches!(asked.legs, Legs::Distances(_)) {
+                    continue;
+                }
+                let Some(body) = parts.get(*part) else {
+                    continue;
+                };
+                crate::foot::holes_under_edge(body, *asked, run, cx)
+            }
+            BeadJoint::Faces {
+                parts: [a, b],
+                faces,
+                legs,
+                curve,
+                interval,
+            } => {
+                if !matches!(legs, Legs::Distances(_)) {
+                    continue;
+                }
+                let (Some(pa), Some(pb)) = (parts.get(*a), parts.get(*b)) else {
+                    continue;
+                };
+                crate::foot::holes_under_faces([pa, pb], *faces, *legs, (curve, *interval), run, cx)
+            }
+        };
+        match over {
+            Ok(over) => {
+                for (side, part) in joint.parts().into_iter().enumerate() {
+                    let hole = HoleUnder { joint: i, part };
+                    if over.get(side).copied().unwrap_or(false) && !found.contains(&hole) {
+                        found.push(hole);
+                    }
+                }
+            }
+            Err(BeadError::Stopped) => return Err(BeadsError::Stopped),
+            Err(error) => failed.push(JointFailure { joint: i, error }),
+        }
+    }
+    if failed.is_empty() {
+        Ok(found)
+    } else {
+        Err(BeadsError::Joints(failed))
+    }
+}
+
 /// A cut at an inside corner below 90° still to place ([`built`]): the cut bead's end (its
 /// unit, and whether at its start), its length, the bound on its part behind the wall, the
 /// cut, and the corner's point and joints.
