@@ -190,7 +190,11 @@ pub(super) fn on_axis(
         .find(|b| {
             let gap = b.radius - b.reach;
             let cap = capped.get(b.piece).is_some_and(|c| c.any());
-            gap <= b.near.short && !super::walls::past_band(gap, b.near.past, cap)
+            // never under the zone: near a half turn the walls' band narrows under it (PF4275,
+            // PF4273), where an open run sweeps by sides or on its true arc, but these routes'
+            // cut runs still turn nothing in place within the zone of the axis
+            let (short, past) = (b.near.short.max(zone), b.near.past.max(zone));
+            gap <= short && !super::walls::past_band(gap, past, cap)
         })
         .map(|b| {
             MakeError::Refused(Refusal::TightArc {
@@ -340,31 +344,19 @@ pub(super) fn reaches_a_bend(
         .any(Option::is_some))
 }
 
-/// Whether `profile`, placed in `plane` at the start of planar `path`, has no hole and an
-/// outer loop mirrored about the path: the reflection of the section across the plane
-/// through the path's start spanned by its tangent and the normal of the path's plane maps
-/// the loop onto itself (each line or arc segment onto one of the loop's, within `zone`, an
-/// arc by its centre, ends and middle),
-/// so it reaches as far into each bend as out of it. Only such sections are swept round a
-/// closed path past a bend's axis or across a line whose mitres meet (PF3072, PF3073): an
-/// asymmetric or holed one there comes out off the swept set (sweep-review-4 FIX 1-2, the
-/// notch and cavity semantics open in PF3469). `false` for a path not in one plane (or of
-/// one straight line), a helix, a section tilted off the start's normal plane, or a loop
-/// with any other kind of segment.
-pub(super) fn mirror_symmetric(profile: &Region, plane: &Frame, path: &Path, zone: f64) -> bool {
-    if !profile.holes().is_empty() {
-        return false;
-    }
+/// The section's directions in `plane` across and along the bend of planar `path` at its
+/// start: across, `w`, the normal of the path's plane crossed with the start's tangent, so a
+/// bend about that normal turns toward `w`; along, that normal. `None` for a path not in one plane (or of one straight line), a
+/// helix, or a section of `segments` tilted off the start's normal plane.
+fn across(segments: &[Segment], plane: &Frame, path: &Path, zone: f64) -> Option<Across> {
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
-    let Some((t, start)) = pieces.first().and_then(|p| {
+    let (t, start) = pieces.first().and_then(|p| {
         let at = match *p {
             Piece::Line { from, .. } => from,
             Piece::Arc { start, .. } | Piece::Helix { start, .. } => start,
         };
         p.tangents().map(|(t, _)| (t.as_vec(), at))
-    }) else {
-        return false;
-    };
+    })?;
     // the path's plane: an arc's axis, else the turn between two lines
     let normal = pieces
         .iter()
@@ -377,10 +369,7 @@ pub(super) fn mirror_symmetric(profile: &Region, plane: &Frame, path: &Path, zon
                 Piece::Line { from, to } => t.cross(to - from).normalized().map(UnitVec3::as_vec),
                 _ => None,
             })
-        });
-    let Some(normal) = normal else {
-        return false;
-    };
+        })?;
     let off = |q: Point3| (q - start).dot(normal).abs() <= zone;
     let planar = pieces.iter().all(|p| match *p {
         Piece::Line { from, to } => off(from) && off(to),
@@ -396,10 +385,7 @@ pub(super) fn mirror_symmetric(profile: &Region, plane: &Frame, path: &Path, zon
         }
         Piece::Helix { .. } => false,
     });
-    let Some(w) = normal.cross(t).normalized().map(UnitVec3::as_vec) else {
-        return false;
-    };
-    let segments = profile.outer().segments();
+    let w = normal.cross(t).normalized().map(UnitVec3::as_vec)?;
     let size = segments
         .iter()
         .flat_map(|s| [s.start(), s.end()])
@@ -407,9 +393,120 @@ pub(super) fn mirror_symmetric(profile: &Region, plane: &Frame, path: &Path, zon
         .fold(0.0, f64::max);
     // the mirror's line lies in the section's plane
     if !planar || w.dot(plane.z().as_vec()).abs() * size > zone {
+        return None;
+    }
+    Some(Across {
+        normal,
+        w: (w.dot(plane.x().as_vec()), w.dot(plane.y().as_vec())),
+        along: (
+            normal.dot(plane.x().as_vec()),
+            normal.dot(plane.y().as_vec()),
+        ),
+    })
+}
+
+/// A section's directions at the start of a planar path ([`across`]).
+struct Across {
+    /// The normal of the path's plane.
+    normal: Vec3,
+    /// Across the path in the section, `normal` crossed with the start's tangent, as a unit
+    /// pair of the section plane's `x` and `y`.
+    w: (f64, f64),
+    /// Along `normal` in the section, likewise.
+    along: (f64, f64),
+}
+
+/// Whether `profile`, placed in `plane` at the start of planar closed `path` turning one way
+/// about `turn` (every corner and bend about its side, `cornered`'s `turns_one_way`), sweeps
+/// round it in smooth runs as the mitre-trimmed body although it is not mirrored about the
+/// path (PF4274): no hole, a convex polygon, and on the bends' inner side reaching the path
+/// at every height it has there. Each run reaching past a bend is cut at its corners by its
+/// leads' parts alone (`cornered`), so it keeps the swept points' union there; at a corner
+/// turning one way that union is the mitre's but where a slice of the section across the
+/// path lies wholly on the inner side, whose band runs on past the other run's (a bar
+/// `[0.75, 2.5]` inside the 40 x 20 rectangle with one corner rounded 2 built 2.625 over the
+/// mitre's 186.915, the pin's), so such a section is refused as before. Heights within
+/// `zone`.
+pub(super) fn reaches_in(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    turn: Vec3,
+    zone: f64,
+) -> bool {
+    if !profile.holes().is_empty() {
         return false;
     }
-    let d = (w.dot(plane.x().as_vec()), w.dot(plane.y().as_vec()));
+    let segments = profile.outer().segments();
+    let Some(a) = across(segments, plane, path, zone) else {
+        return false;
+    };
+    let side = if turn.dot(a.normal) > 0.0 { 1.0 } else { -1.0 };
+    // each corner: how far in (across toward the bends' centres) and how high (along)
+    let mut at = Vec::with_capacity(segments.len());
+    for s in segments {
+        let Segment::Line { start, .. } = *s else {
+            return false;
+        };
+        at.push((
+            side * (start.x * a.w.0 + start.y * a.w.1),
+            start.x * a.along.0 + start.y * a.along.1,
+        ));
+    }
+    // each corner with the next and the one after, round the loop
+    let next = at.iter().cycle().skip(1);
+    let after = at.iter().cycle().skip(2);
+    // convex: every turn of the loop one way (a straight run between)
+    let (mut left, mut right) = (false, false);
+    for ((p, q), r) in at.iter().zip(next.clone()).zip(after) {
+        let c = (q.0 - p.0) * (r.1 - q.1) - (q.1 - p.1) * (r.0 - q.0);
+        left |= c > 0.0;
+        right |= c < 0.0;
+    }
+    if left == right {
+        return false;
+    }
+    // the heights where the section meets the path's line (across 0), and those it has on
+    // the inner side
+    let (mut on, mut inner) = (
+        (f64::INFINITY, f64::NEG_INFINITY),
+        (f64::INFINITY, f64::NEG_INFINITY),
+    );
+    let take = |r: &mut (f64, f64), h: f64| *r = (r.0.min(h), r.1.max(h));
+    for (p, q) in at.iter().zip(next) {
+        if p.0 >= 0.0 {
+            take(&mut inner, p.1);
+        }
+        if p.0 == 0.0 {
+            take(&mut on, p.1);
+        } else if (p.0 < 0.0) != (q.0 < 0.0) && q.0 != 0.0 {
+            let h = p.1 + (q.1 - p.1) * (p.0 / (p.0 - q.0));
+            take(&mut on, h);
+            take(&mut inner, h);
+        }
+    }
+    on.0 <= on.1 && inner.0 >= on.0 - zone && inner.1 <= on.1 + zone
+}
+
+/// Whether `profile`, placed in `plane` at the start of planar `path`, has no hole and an
+/// outer loop mirrored about the path: the reflection of the section across the plane
+/// through the path's start spanned by its tangent and the normal of the path's plane maps
+/// the loop onto itself (each line or arc segment onto one of the loop's, within `zone`, an
+/// arc by its centre, ends and middle),
+/// so it reaches as far into each bend as out of it. Only such sections are swept across a
+/// line whose mitres meet (PF3073), and round a closed path past a bend's axis (PF3072) only
+/// they and those [`reaches_in`] takes: an asymmetric or holed one there came out off the
+/// swept set (sweep-review-4 FIX 1-2; PF3469 has since ruled the mitre-trimmed body). `false` for a path not in one plane (or of
+/// one straight line), a helix, a section tilted off the start's normal plane, or a loop
+/// with any other kind of segment.
+pub(super) fn mirror_symmetric(profile: &Region, plane: &Frame, path: &Path, zone: f64) -> bool {
+    if !profile.holes().is_empty() {
+        return false;
+    }
+    let segments = profile.outer().segments();
+    let Some(Across { w: d, .. }) = across(segments, plane, path, zone) else {
+        return false;
+    };
     let flip = |p: Point2| {
         let k = 2.0 * (p.x * d.0 + p.y * d.1);
         Point2::new(p.x - k * d.0, p.y - k * d.1)

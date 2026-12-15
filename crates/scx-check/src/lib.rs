@@ -148,7 +148,7 @@ pub use findings::{
     faces_cross_pairs_marched, faces_cross_since, gaps, loops_cross, pairs_since, pairs_taken,
     shapes, trim_shape, tube_clearance, vertex_clearance,
 };
-pub use knee::{Knee, true_knee};
+pub use knee::{Knee, reads_knees, true_knee};
 pub use largest_gap::{Along, Gap, GapAt, largest_gap};
 /// What [`contract`] does with an edge of more than two fins (see the crate doc); defined
 /// in scx-brep beside the proof a contract keeps on a body ([`ContractProof`]).

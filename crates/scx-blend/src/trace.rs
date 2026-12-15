@@ -68,6 +68,10 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 /// not proved inside: a search for the first point outside, not a retry (the span stands).
 const CELL_DEPTH: u32 = 3;
 
+/// How many feet the Sample arm of the exit search reads a span at ([`Tracer::sampled_exit`],
+/// row PF4301): its quarters and its end.
+const EXIT_SAMPLES: u32 = 4;
+
 /// The closing piece toward a vanishing end ([`Tracer::closing`]).
 enum Closing {
     /// Certified, with the end's spine parameter.
@@ -198,6 +202,8 @@ pub struct Run {
     closes: [Option<TangentClose>; 2],
     past: [bool; 2],
     sampled: Option<Owed>,
+    /// Where its march read the rails' exits by samples ([`Run::exits`]).
+    exits: Option<Owed>,
     /// The proofs it was traced under ([`Run::proofs`]).
     proofs: Proofs,
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
@@ -330,6 +336,14 @@ impl Run {
     #[must_use]
     pub const fn proofs(&self) -> Proofs {
         self.proofs
+    }
+
+    /// Where its march read the rails' exits from their faces by samples: the decision site
+    /// `ExitSamples`'s kind (row PF4301, [`Owed::ExitSamples`]), which the faces built from
+    /// the run record; `None` where the certified search read them.
+    #[must_use]
+    pub const fn exits(&self) -> Option<Owed> {
+        self.exits
     }
 
     /// This run with the decision sites read off it ([`crate::leaves`]'s `LeaveCross`)
@@ -3334,6 +3348,21 @@ mod sampled {
             ..tracer
         }))
     }
+
+    /// `tracer` with its march's exit search read by samples
+    /// ([`scx_num::cert::Owed::ExitSamples`], row PF4301, [`Tracer::sampled_exit`]). Never
+    /// fails (the fork's arms share one error type).
+    #[allow(clippy::unnecessary_wraps)] // the fork's arm type
+    pub(super) fn exits<'a>(
+        lic: &Licence<'_>,
+        tracer: Tracer<'a>,
+    ) -> Result<Unproved<Tracer<'a>>, Infallible> {
+        Ok(lic.unproved(Tracer {
+            // the licence's own site's kind: only the fork's sampled arm writes it
+            exits: Some(lic.site().owed()),
+            ..tracer
+        }))
+    }
 }
 
 struct Tracer<'a> {
@@ -3372,6 +3401,10 @@ struct Tracer<'a> {
     settles: bool,
     /// Why the trace is the pin's sampled one ([`Tracer::sampled`]); `None` for certified.
     sampled: Option<Owed>,
+    /// Where the march's exit search reads the rails' feet by samples (the decision site
+    /// `ExitSamples`'s Sample arm, row PF4301, [`Tracer::sampled_exit`]): its kind, carried
+    /// to the run ([`Run::exits`]); `None` for the certified search.
+    exits: Option<Owed>,
     /// The proofs the plan traces under ([`closed::Rims::proofs`]), carried to the run
     /// ([`Run::proofs`]).
     proofs: Proofs,
@@ -3998,6 +4031,7 @@ fn run<R: Reach>(
                 || reading.faces.iter().any(|&f| laps_cut(body, e, f)))
             .then_some(Owed::TraceAtSeam)
         },
+        exits: None,
         proofs: rims.proofs(),
     };
 
@@ -4225,6 +4259,7 @@ fn run<R: Reach>(
                 closes,
                 past: [false; 2],
                 sampled: m.sampled,
+                exits: None,
                 proofs: tracer.proofs,
                 lims: m.lims,
                 tol,
@@ -4310,6 +4345,21 @@ fn run<R: Reach>(
         },
         |(), t| Ok::<_, Infallible>(t),
         |(), lic, t| sampled::tracer(lic, t),
+    ) {
+        Ok(d) => d.settle_with(|_| ()),
+        Err(never) => match never {},
+    };
+    // The decision site ExitSamples's one fork (row PF4301): under the caller's
+    // `Proofs::Sample` the march reads where each rail leaves its face by samples of its feet
+    // ([`Tracer::sampled_exit`]) in place of the certified search's proved sub-cells
+    // ([`Tracer::first_exit`]), which on a small round halve every span to the floor; the
+    // mark rides on the tracer to the run ([`Run::exits`]) and the faces built from it.
+    let tracer = match rims.proofs().fork_decision(
+        DecisionSite::ExitSamples,
+        &mut (),
+        tracer,
+        |(), t| Ok::<_, Infallible>(t),
+        |(), lic, t| sampled::exits(lic, t),
     ) {
         Ok(d) => d.settle_with(|_| ()),
         Err(never) => match never {},
@@ -5891,6 +5941,7 @@ fn march_run<R: Reach>(
         closes: [bwd.close, fwd.close],
         past: tracer.past,
         sampled: tracer.sampled,
+        exits: tracer.exits,
         proofs: tracer.proofs,
         lims,
         tol: tracer.tol,
@@ -8415,7 +8466,11 @@ impl<'a> Tracer<'a> {
                                         *r = Some((h.start, h.spans));
                                     }
                                     let (to, at) = h.out;
-                                    Some(here.bracket(j, &h.a, &h.b, h.inside, to, at, budget)?)
+                                    Some(
+                                        here.bracket(
+                                            j, &h.a, &h.b, h.inside, to, at, budget, stop,
+                                        )?,
+                                    )
                                 }
                                 (Some(x), _) => Some(x),
                                 // held at the leg's limit, never read back on the face: no
@@ -8435,7 +8490,11 @@ impl<'a> Tracer<'a> {
                                         *r = Some((h.start, h.spans));
                                     }
                                     let (to, at) = h.out;
-                                    Some(here.bracket(j, &h.a, &h.b, h.inside, to, at, budget)?)
+                                    Some(
+                                        here.bracket(
+                                            j, &h.a, &h.b, h.inside, to, at, budget, stop,
+                                        )?,
+                                    )
                                 }
                                 (None, first) => {
                                     if let Some(h) = held.get_mut(j) {
@@ -9204,16 +9263,7 @@ impl<'a> Tracer<'a> {
                 }
                 let to = self.station_at(a, b, m, budget)?;
                 let (t0, t1) = (from.t(), m);
-                let x = self.first_exit(
-                    j,
-                    [a, b],
-                    [t0, t1],
-                    to,
-                    CELL_DEPTH,
-                    &mut track,
-                    budget,
-                    stop,
-                )?;
+                let x = self.exit_search(j, [a, b], [t0, t1], to, &mut track, budget, stop)?;
                 if x.is_some() {
                     return Ok((x, track));
                 }
@@ -9221,17 +9271,95 @@ impl<'a> Tracer<'a> {
             }
             return Ok((None, track));
         }
-        let x = self.first_exit(
+        let x = self.exit_search(
             j,
             [a, b],
             [cur.t(), knot.t()],
             self.knot_station(knot)?,
-            CELL_DEPTH,
             &mut track,
             budget,
             stop,
         )?;
         Ok((x, track))
+    }
+
+    /// [`Self::first_exit`] from the span's whole cell, or, where the decision site
+    /// `ExitSamples` took its Sample arm ([`Tracer::exits`]), [`Self::sampled_exit`].
+    #[allow(clippy::too_many_arguments)]
+    fn exit_search(
+        &self,
+        j: usize,
+        ends: [&RailKnot; 2],
+        over: [f64; 2],
+        end: Station,
+        track: &mut Track,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<([f64; 2], Station)>, TraceError> {
+        if self.exits.is_some() {
+            self.sampled_exit(j, ends, over, end, track, budget, stop)
+        } else {
+            self.first_exit(j, ends, over, end, CELL_DEPTH, track, budget, stop)
+        }
+    }
+
+    /// The Sample arm of the decision site `ExitSamples` (row PF4301, Owed 225): where rail
+    /// `j` first leaves its face in `from..to`, read from its feet at the span's quarters (on
+    /// the rails' Hermite interpolant, [`RailKnot::between`]) and at `end`, the station at
+    /// `to`, each by the point-in-face test. A quarter read off the face is solved as a
+    /// station and read again; a foot off the face is held where it is within the tolerance
+    /// of the face's boundary ([`Self::held_on_face`]), else it is the exit, bracketed from
+    /// the last foot on the face ([`Self::bracket`]), as the certified search's are. A foot
+    /// near the boundary is on the face. A rail that leaves and returns between two samples
+    /// is read as staying on it.
+    ///
+    /// perf: on the r 0.1 torus-cone touch-start round (row PF4301) four point tests and
+    /// a station only at a foot read off the face, in place of up to fifteen Krawczyk cells
+    /// and their boundary walks a span: the op 10.6G to 2.35G instructions under Sample (the
+    /// pin 4.57G).
+    #[allow(clippy::too_many_arguments)]
+    fn sampled_exit(
+        &self,
+        j: usize,
+        [a, b]: [&RailKnot; 2],
+        [from, to]: [f64; 2],
+        end: Station,
+        track: &mut Track,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<([f64; 2], Station)>, TraceError> {
+        budget.charge(1)?;
+        let uv = |s: &Station| s.uv().get(j).copied().unwrap_or(Point2::ORIGIN);
+        let between = |t: f64| {
+            let [p, q] = RailKnot::between(a, b, t);
+            if j == 0 { p } else { q }
+        };
+        for k in 1..=EXIT_SAMPLES {
+            let t = if k == EXIT_SAMPLES {
+                to
+            } else {
+                from + (to - from) * f64::from(k) / f64::from(EXIT_SAMPLES)
+            };
+            let at = if k == EXIT_SAMPLES {
+                end
+            } else if self.point_side(j, between(t))? == UvSide::Outside {
+                self.station_at(a, b, t, budget)?
+            } else {
+                track.on_face(t);
+                continue;
+            };
+            if self.point_side(j, uv(&at))? != UvSide::Outside {
+                track.on_face(t);
+            } else if self.held_on_face(j, &at, budget, stop)? {
+                track.hold(t, at);
+            } else {
+                let (out, at) = track.out_to(t, at);
+                return self
+                    .bracket(j, a, b, track.inside, out, at, budget)
+                    .map(Some);
+            }
+        }
+        Ok(None)
     }
 
     /// The first point of `from..to` (along the march) where rail `j` is proved outside its
@@ -9269,7 +9397,7 @@ impl<'a> Tracer<'a> {
             // it is held, and the cell is read as a near one is, down to the cell depth
             UvSide::Outside if end.t() != to || !self.held_on_face(j, &end, budget, stop)? => {
                 let (out, at) = track.out_to(to, end);
-                self.bracket(j, a, b, track.inside, out, at, budget)
+                self.bracket(j, a, b, track.inside, out, at, budget, stop)
                     .map(Some)
             }
             UvSide::Outside if depth == 0 => {
@@ -9283,7 +9411,7 @@ impl<'a> Tracer<'a> {
                         return Ok(None);
                     }
                     let (out, at) = track.out_to(to, end);
-                    self.bracket(j, a, b, track.inside, out, at, budget)
+                    self.bracket(j, a, b, track.inside, out, at, budget, stop)
                         .map(Some)
                 } else {
                     track.on_face(to);
@@ -9332,16 +9460,29 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, TraceError> {
+        self.held_by(j, end, &mut None, budget, stop)
+    }
+
+    /// [`Tracer::held_on_face`] with the face's boundary edges read once into `cands` (left
+    /// `None` until the first foot is asked about) for a search that asks of many feet.
+    fn held_by(
+        &self,
+        j: usize,
+        end: &Station,
+        cands: &mut Option<Vec<crate::leave::Candidate<'a>>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
         let Some(&face) = self.faces.get(j) else {
             return Ok(false);
         };
         let Some(&foot) = end.feet().get(j) else {
             return Ok(false);
         };
-        let Ok(cands) = crate::leave::candidates(self.body, self.edge, face) else {
-            return Ok(false);
-        };
-        for c in &cands {
+        if cands.is_none() {
+            *cands = Some(crate::leave::candidates(self.body, self.edge, face).unwrap_or_default());
+        }
+        for c in cands.iter().flatten() {
             if self.near_edge(c, foot, budget, stop)? {
                 return Ok(true);
             }
@@ -9386,6 +9527,7 @@ impl<'a> Tracer<'a> {
         to: f64,
         end: Station,
         budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<([f64; 2], Station), TraceError> {
         let foot = |s: &Station| s.feet().get(j).copied();
         let uv = |s: &Station| s.uv().get(j).copied().unwrap_or(Point2::ORIGIN);
@@ -9398,6 +9540,8 @@ impl<'a> Tracer<'a> {
         // the outside end must be proved off the face; where `to` is not, the first point
         // proved off lies between (the cell said so): halve towards it
         let mut skipped = false;
+        // the face's boundary edges, for the grazing rule at the halves (row PF4088)
+        let mut cands = None;
         for _ in 0..64 {
             let gap = match (foot(&lo), foot(&hi)) {
                 (Some(p), Some(q)) => (q - p).length(),
@@ -9409,8 +9553,15 @@ impl<'a> Tracer<'a> {
             }
             if hi_out && !skipped {
                 skipped = true;
-                if let Some(ends) = self.skip_halves(j, [a, b], [&lo, &hi], gap, budget)? {
-                    [lo, hi] = ends;
+                if let Some([first, second]) =
+                    self.skip_halves(j, [a, b], [&lo, &hi], gap, budget)?
+                {
+                    // the span skipped to may end on a graze as a half may (row PF4088)
+                    [lo, hi] =
+                        match self.past_graze(j, a, b, &second, &hi, &mut cands, budget, stop)? {
+                            Some(on) => [on, hi],
+                            None => [first, second],
+                        };
                     continue;
                 }
             }
@@ -9420,7 +9571,14 @@ impl<'a> Tracer<'a> {
             }
             let sm = self.station_at(a, b, m, budget)?;
             if self.point_side(j, uv(&sm))? == UvSide::Outside {
-                hi = sm;
+                // a graze (row PF4088): a rail that runs along a boundary edge (a round's rail
+                // on an earlier round's rim) reads off the face by rounding along the edge. Where
+                // the half is held on the face by the grazing rule, a station proved on the face
+                // between it and the outside end is the bracket's inside end instead
+                match self.past_graze(j, a, b, &sm, &hi, &mut cands, budget, stop)? {
+                    Some(on) => lo = on,
+                    None => hi = sm,
+                }
             } else if hi_out {
                 lo = sm;
             } else {
@@ -9429,6 +9587,43 @@ impl<'a> Tracer<'a> {
             }
         }
         Ok(([lo.t(), hi.t()], hi))
+    }
+
+    /// Under a sampled trace, where the half `sm` of an exit's bracket is read off rail `j`'s
+    /// face but held on it by the grazing rule ([`Tracer::held_on_face`], row `PF2434`), the
+    /// first of three stations between it and the outside end `hi` (from the outside end back)
+    /// read on the face: the rail came back on, so `sm` was a graze and not the exit (row
+    /// PF4088). `None` where none is on, or `sm` is not held, or the trace is certified: the
+    /// half is off the face as read. Nothing is taken on the hold alone: the inside end found
+    /// is read on the face, as halving's are.
+    ///
+    /// The sampled trace's longer spans put a half on such a graze where the certified
+    /// trace's shorter ones happened not to, and its bracket ended 0.07 mm short of the end
+    /// face the rail leaves by.
+    #[allow(clippy::too_many_arguments)]
+    fn past_graze(
+        &self,
+        j: usize,
+        a: &RailKnot,
+        b: &RailKnot,
+        sm: &Station,
+        hi: &Station,
+        cands: &mut Option<Vec<crate::leave::Candidate<'a>>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Station>, TraceError> {
+        if !self.sampled() || !self.held_by(j, sm, cands, budget, stop)? {
+            return Ok(None);
+        }
+        let uv = |s: &Station| s.uv().get(j).copied().unwrap_or(Point2::ORIGIN);
+        for f in [0.75, 0.5, 0.25] {
+            let t = sm.t() + f * (hi.t() - sm.t());
+            let s = self.station_at(a, b, t, budget)?;
+            if self.point_side(j, uv(&s))? != UvSide::Outside {
+                return Ok(Some(s));
+            }
+        }
+        Ok(None)
     }
 
     /// The span halving `ends` (rail `j` proved off its face at the second, `gap` from the
@@ -9473,17 +9668,17 @@ impl<'a> Tracer<'a> {
                     lo = m;
                 }
             }
-            let mut solve = |t: f64| match ends.iter().find(|e| e.t() == t) {
+            let solve = |t: f64, budget: &mut Budget| match ends.iter().find(|e| e.t() == t) {
                 Some(&&end) => Ok(end),
                 None => self.station_at(a, b, t, budget),
             };
-            let first = solve(lo)?;
+            let first = solve(lo, budget)?;
             if self.point_side(j, uv(&first))? == UvSide::Outside {
                 known.push((lo, true));
                 aside = uv(&first) - between(lo);
                 continue;
             }
-            let second = solve(hi)?;
+            let second = solve(hi, budget)?;
             if self.point_side(j, uv(&second))? == UvSide::Outside {
                 // a rail much slower here than over the span was within the tolerance sooner
                 let slow = match (first.feet().get(j), second.feet().get(j)) {
@@ -10302,6 +10497,7 @@ mod tests {
             swapped: [None; 2],
             zeros: [None; 2],
             sampled: None,
+            exits: None,
             proofs: Proofs::Prove,
         }
     }
@@ -10397,7 +10593,7 @@ mod tests {
             .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
         let mut budget = Budget::unlimited();
         let (got, end) = t
-            .bracket(0, &a, &b, from, to, station(to), &mut budget)
+            .bracket(0, &a, &b, from, to, station(to), &mut budget, &Stop::new())
             .unwrap();
         assert_eq!(end.t(), got[1]);
         assert!(
@@ -10527,7 +10723,7 @@ mod tests {
                 let [a, b] = [(1.0, Approach::Above), (9.0, Approach::Below)]
                     .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
                 let mut budget = Budget::unlimited();
-                let got = t.bracket(0, &a, &b, 1.0, 9.0, station(9.0), &mut budget);
+                let got = t.bracket(0, &a, &b, 1.0, 9.0, station(9.0), &mut budget, &Stop::new());
                 // never proved off its face: halved to the last digit of the span's end
                 let (got, _) = got.unwrap();
                 assert!(got[1] == 9.0 && got[0] > 9.0 - 1e-14, "{got:?}");
@@ -10589,6 +10785,65 @@ mod tests {
             assert!(
                 got[0] <= 0.45 && 0.45 <= got[1] && got[1] - got[0] <= 1e-4,
                 "{d}: {got:?}"
+            );
+        }
+    }
+
+    /// The decision site `ExitSamples` (row PF4301): the exit search's Sample arm, its feet
+    /// read at the span's quarters and end ([`Tracer::sampled_exit`]), finds the exits the
+    /// certified search's proved cells find, on the slot of
+    /// [`a_cell_off_the_face_within_the_tolerance_is_held`]: a dip within the tolerance is held
+    /// (no exit), a deeper one the exit at the slot's near side, bracketed alike.
+    #[test]
+    fn sampled_exits_meet_the_certified_ones() {
+        let (blend, seed) = cornered(false);
+        let station = |at: f64| blend.station_from(at, seed(at)).unwrap();
+        let stop = Stop::default();
+        let exit = |d: f64, exits: Option<Owed>| {
+            let y = 0.9 - d;
+            let (body, face) = floor_from(
+                &[
+                    [0.0, 0.0],
+                    [2.0, 0.0],
+                    [2.0, 2.0],
+                    [0.85, 2.0],
+                    [0.85, y],
+                    [0.45, y],
+                    [0.45, 2.0],
+                    [0.0, 2.0],
+                ],
+                -1.0,
+            );
+            let mut t = bare(&body, face, blend.clone());
+            t.tol = 1e-4;
+            t.exits = exits;
+            let y0 = |p: Point3| p.z == 0.0 && p.y == 0.0;
+            t.edge = body
+                .edges()
+                .find(|e| y0(e.start().point()) && y0(e.end().point()))
+                .unwrap()
+                .id();
+            let [a, b] = [(0.1, Approach::Above), (1.7, Approach::Below)]
+                .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
+            let span = t.span(&a, &b).unwrap();
+            let mut budget = Budget::unlimited();
+            let got = t.exit(0, &a, &b, &span, 1.0, &mut budget, &stop).unwrap();
+            (got.map(|(bracket, _)| bracket), budget.used())
+        };
+        for d in [5e-6, 9e-5, 3e-4, 1e-3, 0.1] {
+            let (proved, proved_cost) = exit(d, None);
+            let (sampled, sampled_cost) = exit(d, Some(Owed::ExitSamples));
+            assert_eq!(proved.is_some(), sampled.is_some(), "{d}");
+            if let (Some(p), Some(s)) = (proved, sampled) {
+                assert!(
+                    s[0] <= 0.45 && 0.45 <= s[1] && s[1] - s[0] <= 1e-4,
+                    "{d}: {s:?}"
+                );
+                assert!(p[0] <= 0.45 && 0.45 <= p[1], "{d}: {p:?}");
+            }
+            assert!(
+                sampled_cost <= proved_cost,
+                "{d}: {sampled_cost} > {proved_cost}"
             );
         }
     }
@@ -11066,6 +11321,7 @@ mod tests {
             runs_out: [false; 2],
             settles: false,
             sampled: None,
+            exits: None,
             proofs: Proofs::Prove,
         };
         // the run's leg up the edge, and on past its closing piece until what is left is under

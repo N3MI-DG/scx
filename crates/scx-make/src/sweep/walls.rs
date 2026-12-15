@@ -2591,14 +2591,20 @@ pub(super) fn capped(path: &Path, closed: bool, zone: f64, reach: f64) -> Vec<Ca
 /// 1e-12): that side keeps the pin's band as far as `turns` lets the vertex turn there, its
 /// spread test `e tan(theta / 2) <= 4 e sin(theta / 2) + zone`: past about 2.64 rad
 /// (`cos(theta / 2) < 1 / 4`) the band past the axis is the reach where that test stops
-/// passing, `zone / (tan(theta / 2) - 4 sin(theta / 2))`, never under the zone, and beyond it
-/// the bend sweeps by sides (PF3850). Short of it the meeting fills the crease between
+/// passing, `zone / (tan(theta / 2) - 4 sin(theta / 2))`, under the zone too near a half
+/// turn (PF4275: 2.3e-7 zones at 3.1 rad), and beyond it the bend sweeps by sides (PF3850),
+/// as the pin sweeps every bend its profile reaches past. Short of it the meeting fills the crease between
 /// the inner wall's arc of radius `e` and the meeting, `e (sec(theta / 2) - 1)` thick at
 /// most, and a profile segment oblique to the move moves by a sliver no thicker than the
 /// move: everything it collapses is thinner than the move, so the band short of the axis is
 /// the pin's only as far as the move stays under the zone, `zone / tan(min(theta, pi) / 2)`,
 /// and never below the zone: a quarter turn gets the zone (the pin's band reaches 14 zones
 /// at radius 1000), a small turn keeps the pin's. From there the bend sweeps on its true arc.
+/// Past about 2.64 rad the same spread test stops passing short of the axis too, at the same
+/// reach: the band short of it is then never over that reach or the piece's own inner edge's
+/// (below), whichever is larger, so from there the bend sweeps on its true arc rather than
+/// refusing (PF4273; under the inner edge's reach the arc's edge is under the zone across
+/// and the bend is still refused).
 /// A run round the whole of a closed path (`whole`) has no stretch either side and keeps its
 /// vertex at its place (`turns`): the pin's band both sides. A piece of the run turning
 /// `angle` sweeps its inner wall's edge on the true arc only where that edge is wider than
@@ -2624,16 +2630,24 @@ pub(super) fn band(radius: f64, zone: f64, cap: Cap, angle: f64) -> Band {
             // PF3850: past the axis, the reach where `turns`' spread test stops passing (doc
             // above); beyond it by sides, as the pin sweeps every bend reached past its axis
             let over = moved - 4.0 * fmath::sin(0.5 * turn.min(PI));
+            // never within the rounding of a reach about the axis (`keeps_off_axis`), which a
+            // half turn's `zone / over` would be
+            let round = gamma(8) * radius;
             let past = if over > 0.0 {
-                zone.max(pin.min(zone / over))
+                pin.min(zone / over).max(round)
             } else {
                 pin
             };
             // no turn moves nothing (and no angle sweeps no edge): the pin's band
-            Band {
-                short: zone.max(pin.min(zone / moved)).max(pin.min(zone / edge)),
-                past,
-            }
+            let short = zone.max(pin.min(zone / moved)).max(pin.min(zone / edge));
+            // PF4273: where `turns`' spread test stops passing short of the axis too (past
+            // about 2.64 rad), from that reach on the true arc, its edge wide enough
+            let short = if over > 0.0 {
+                short.min((zone / over).max(zone / edge).max(round))
+            } else {
+                short
+            };
+            Band { short, past }
         }
         Cap::Lone { .. } => both(zone),
         Cap::End { turn } => {
