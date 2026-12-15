@@ -504,6 +504,11 @@ struct Index {
     /// The circles the NURBS boundary edges were proved to be, read once per edge
     /// ([`EdgeArcs`], SD13).
     arcs: EdgeArcs,
+    /// Stage 2's proved spans by edge and face of the other side (a stretch read at the
+    /// pin's samples, [`Span::ranged`], is not one): where a boundary edge lies on the other
+    /// face, its coincident edges related up front, as the pin's
+    /// `relate_edges_with_vertices` ([`edge_end`]).
+    lain: BTreeMap<(Side, EdgeId, FaceId), Vec<Extent1d>>,
 }
 
 impl Index {
@@ -584,7 +589,18 @@ impl Index {
         *self.capture.get_or_init(|| ops.capture())
     }
 
-    fn of(ops: Operands<'_>, touched: &Touched, points: &[Point], proofs: Proofs) -> Self {
+    fn of(
+        ops: Operands<'_>,
+        touched: &Touched,
+        (points, spans): (&[Point], &[Span]),
+        proofs: Proofs,
+    ) -> Self {
+        let mut lain: BTreeMap<(Side, EdgeId, FaceId), Vec<Extent1d>> = BTreeMap::new();
+        for sp in spans.iter().filter(|sp| !sp.ranged) {
+            lain.entry((sp.side, sp.edge, sp.face))
+                .or_default()
+                .push(sp.t);
+        }
         let mut ix = Self {
             faces: [BTreeMap::new(), BTreeMap::new()],
             edges: [BTreeMap::new(), BTreeMap::new()],
@@ -602,6 +618,7 @@ impl Index {
             capture: OnceLock::new(),
             proofs,
             arcs: EdgeArcs::default(),
+            lain,
         };
         // The faces each vertex and edge bounds, among the touched.
         for (side, (of_vertex, of_edge)) in Side::BOTH.into_iter().zip(&mut ix.bounds) {
@@ -5933,7 +5950,7 @@ fn pairs(
     stop: &Stop,
 ) -> Result<(FaceFace, Vec<EdgeEnd>), BooleanError> {
     let touched = &found.touched;
-    let mut ix = Index::of(ops, touched, &found.points, proofs);
+    let mut ix = Index::of(ops, touched, (&found.points, &found.spans), proofs);
     let res = ops.a.resolution();
     let mut out = FaceFace {
         vertex_touches: found.touches.clone(),
@@ -10897,7 +10914,25 @@ fn edge_end(
                     if !near_face(other.face, other.side, mid, mid_within, budget, stop)? {
                         continue;
                     }
+                    // A stretch stage 2 proved `E` lies on the other face along (`ix.lain`):
+                    // the two faces' coincident rims related up front, as the pin's
+                    // `relate_edges_with_vertices`, the end classified onto them and splitting
+                    // both there (`merge_curve_on_surfaces`' `MergeIntoObject`) (row PF4403:
+                    // SolidCraft's b11b7977175b, two sweeps of one circle unioned, their walls
+                    // tangent where the section between them ends on the circle; the circle
+                    // read on each sweep through its net, 1.16e-5 off, which the stretch's own
+                    // gap search to the reach cannot settle)
+                    let related = ix
+                        .lain
+                        .get(&(side, e, other.face.id()))
+                        .is_some_and(|lain| {
+                            pieces.iter().all(|w| {
+                                lain.iter()
+                                    .any(|t| t.min() <= w.min() && w.max() <= t.max())
+                            })
+                        });
                     let proved = band.is_some()
+                        || related
                         || match pieces.first().map(|over| {
                             curve_surface_gap(
                                 curve,
@@ -12405,6 +12440,7 @@ mod place_tests {
             capture: std::sync::OnceLock::new(),
             proofs: scx_num::cert::Proofs::Prove,
             arcs: EdgeArcs::default(),
+            lain: BTreeMap::new(),
         }
     }
 

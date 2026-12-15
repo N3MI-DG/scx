@@ -195,6 +195,7 @@ mod sweep_tangent_bends;
 mod sweep_turn;
 mod sweep_turn_faces;
 mod sweep_turn_planes;
+mod sweep_two_of_one_circle;
 mod sweep_two_rails;
 mod tangent_chain;
 mod thread_at_hole_seam;
