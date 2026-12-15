@@ -119,24 +119,11 @@ const HANGS: [(&str, &str); 0] = [];
 /// pin does since #25592.
 ///
 /// The re-pin to 1dd23931a8 (research 80, "repin4 as built") moved three truths (#30567 keeps
-/// the edge past a short face). It also brought #31466's six rounds, listed here while the
+/// the edge past a short face, built since PF3892). It also brought #31466's six rounds, listed here while the
 /// rig read the pin's `mitre_first` turn as no turn (the pin refused them, so scx's Sampled
 /// builds had no volume to meet); read as the pin's `Turn::MitreFirst`, the pin builds them
 /// and scx's volumes are the pin's.
-const KNOWN: [(&str, &str); 3] = [
-    (
-        "12342-round-wall-edge-r5-past-the-wall-refused#0",
-        "PF3892: the pin keeps the edge past a short face since #30567; scx still runs the round on past the wall (the old truth)",
-    ),
-    (
-        "190-fillet-disc-rim-past-its-2mm-wall#3",
-        "PF3892: the pin keeps the edge past a short face since #30567; scx still runs the round on past the wall (the old truth)",
-    ),
-    (
-        "every-hole-top-rim-r12-past-plate-bottom#3",
-        "PF3892: the pin keeps the edge past a short face since #30567; scx still runs the round on past the wall (the old truth)",
-    ),
-];
+const KNOWN: [(&str, &str); 0] = [];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin

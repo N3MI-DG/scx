@@ -28,7 +28,7 @@ use std::sync::{Mutex, PoisonError};
 
 use scx_brep::Brep;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath::hypot;
 use scx_num::jet::SurfaceJet;
 use scx_num::units::Length;
@@ -139,8 +139,7 @@ pub fn display_mesh(
         &[],
         Capture::default(),
         Quality::Sampled,
-        Quality::Proved,
-        false,
+        Proofs::Prove,
         budget,
         stop,
     )?;

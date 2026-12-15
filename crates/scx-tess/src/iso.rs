@@ -24,6 +24,7 @@ use crate::face::{Capture, plan_run};
 use crate::ids::{face_id, face_index};
 use crate::sampled::Quality;
 use crate::spec::TessSpec;
+use scx_num::cert::Proofs;
 use scx_tess_model::{IsoLine, MAX_ISOPARMS};
 
 /// Most copies, a period apart, of a line on a closed direction that can cross one face.
@@ -70,8 +71,7 @@ pub fn isoparms(
             corners: false,
         },
         Quality::Proved,
-        Quality::Proved,
-        false,
+        Proofs::Prove,
         budget,
         stop,
     )?;

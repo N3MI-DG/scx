@@ -282,8 +282,13 @@ fn full_roll_overs_onto_side_faces_of_any_surface_build_as_the_pin() {
             (true, 2.0, 86.525_379_612_337_16),
         ],
     );
-    rows("plate", &[(false, 3.0, 43.454_784_616_466_67)]);
-    rows("box", &[(false, 2.0, 7.716_303_013_912_423)]);
+    // the plate's hole rim keeps its bottom rim at the pin since #30567 (row PF3892): the
+    // closed form 35.150415908380666, the pin's 35.150415908381 (43.45478461646667 rolling
+    // past, before it)
+    rows("plate", &[(false, 3.0, 35.150_415_908_381)]);
+    // the box's top is 1 wide: the round keeps its far edge (row PF3892), the pin's
+    // 5.036811089601 (7.716303013912423 rolling past)
+    rows("box", &[(false, 2.0, 5.036_811_089_601)]);
     rows(
         "finarc",
         &[

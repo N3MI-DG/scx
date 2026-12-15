@@ -2092,12 +2092,15 @@ fn a_linear_law_on_a_plates_edge_past_its_top_is_trimmed() {
     // row `PF1092`, the pin's `a_variable_round_past_a_box_top_is_trimmed` (wr631): the
     // 30 x 10 x 3 plate's top edge along x, its law from 2, 3.5 and 4 up to 4, so that the
     // side rail runs off the plate's bottom, 3 below. The pin's volumes (its round on the
-    // balls' cone there); the law from 4 down to 2 is the first mirrored about x = 15
+    // balls' cone there); the law from 4 down to 2 is the first mirrored about x = 15. A law
+    // from 4 to 4 is the constant round r4 here, which keeps the plate's bottom front edge as
+    // the pin's constant round does since #30567 (row PF3892): 809.684605844898 (the pin's
+    // law session still rolls past, 798.253107003565)
     for (l, pin) in [
         ([2.0, 4.0], 840.164_667_476_5),
         ([4.0, 2.0], 840.164_667_476_5),
         ([3.5, 4.0], 809.956_442_346_5),
-        ([4.0, 4.0], 798.253_107_003_6),
+        ([4.0, 4.0], 809.684_605_844_898),
     ] {
         let v = law_past_a_cliff(
             [30.0, 10.0, 3.0],
