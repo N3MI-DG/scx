@@ -51,6 +51,7 @@ mod build;
 mod cells;
 mod classify;
 mod contact;
+mod coplanar_circles;
 pub mod curve_sweep;
 mod error;
 mod faceface;

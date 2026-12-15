@@ -315,6 +315,86 @@ fn a_deferred_fit_samples_inside_each_knot_span_of_its_edge() {
     );
 }
 
+/// PF4445: under `Proofs::Sample` no span's gap is proved, as the pin's fit takes a span on
+/// its samples (`test_span_accuracy`) and its trim with "Certify geometry" off states twice
+/// the largest distance seen (`sampled_trim_raise_distance`). The helix fitted under Sample
+/// charges the budget less than under Defer (which proves the spans seen past half the aim),
+/// is marked deferred, and states twice the largest of what its spans saw and of what the
+/// pin's samples of the whole trim see ([`pcurve_trim_seen_gap`]), at most twice the aim.
+/// Truth: the fit's distance from its edge and from the closed-form helix at 2000 points is
+/// within that stated value. The wavy edge of PF3140 is seen at the trim's samples inside each
+/// of its knot spans: its one-span fit states at least what it reaches.
+///
+/// [`pcurve_trim_seen_gap`]: crate::pcurve_trim_seen_gap
+#[test]
+fn a_fit_under_sample_proves_no_span_and_states_twice_what_it_saw() {
+    let (r, pitch) = (2.0, 0.3);
+    let cyl = Surface::Cylinder(Cylinder::new(world(), mm(r), Sense::Forward).unwrap());
+    let helix = |t: f64| [r * fmath::cos(t), r * fmath::sin(t), pitch * t];
+    let edge = through(helix, 0.5, 5.0, 240);
+    let over = span(0.5, 5.0);
+    let within = 1e-6;
+    let fit = |proofs| {
+        let mut budget = Budget::unlimited();
+        let aim = PcurveAim::within(within).with_proofs(proofs);
+        let f = spline_pcurve(&edge, &cyl, over, aim, res(1e-9), &mut budget, &Stop::new());
+        (f.unwrap(), budget.used())
+    };
+    let ((deferred, defer_work), (sampled_fit, sample_work)) =
+        (fit(Proofs::Defer), fit(Proofs::Sample));
+    assert!(deferred.bound <= within, "{deferred:?}");
+    assert!(sample_work <= defer_work, "{sample_work} {defer_work}");
+    assert!(
+        sampled_fit.deferred && sampled_fit.bound <= 2.0 * within,
+        "{:?}",
+        sampled_fit.spans
+    );
+    let pc = sampled_fit.curve();
+    let trim = crate::pcurve_trim_seen_gap(&cyl, &pc, &edge, &over)
+        .unwrap()
+        .mm();
+    assert!(
+        sampled_fit.bound >= 2.0 * trim,
+        "{} {trim}",
+        sampled_fit.bound
+    );
+    let (to_edge, to_truth) = sampled(&cyl, &pc, &edge, |t| point(helix(t)), over, 2000);
+    assert!(
+        to_edge <= sampled_fit.bound && to_truth <= sampled_fit.bound,
+        "{to_edge} {to_truth} {}",
+        sampled_fit.bound
+    );
+
+    let plane = Surface::Plane(Plane::new(world()));
+    let a = 1e-3;
+    let wavy = |t: f64| {
+        [
+            10.0 * t + a * fmath::sin(32.0 * core::f64::consts::PI * t),
+            0.0,
+            0.0,
+        ]
+    };
+    let edge = through(wavy, 0.0, 1.0, 256);
+    let over = span(0.0, 1.0);
+    let aim = PcurveAim::within(2e-3).with_proofs(Proofs::Sample);
+    let fit = spline_pcurve(
+        &edge,
+        &plane,
+        over,
+        aim,
+        res(1e-9),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let (to_edge, _) = sampled(&plane, &fit.curve(), &edge, |t| point(wavy(t)), over, 2000);
+    assert!(
+        fit.deferred && to_edge <= fit.bound,
+        "{} {to_edge}",
+        fit.bound
+    );
+}
+
 /// PF1762: the uv a fit follows visits a spline's knots as `on_chart` does (PF1732). A lead
 /// screw's crest of 220 and 281 turns (pitch 1.5875, radius 8.5), over the 64 samples alone,
 /// has steps of 7/8 of a turn that read as 1/8 back, and the lift's band was refused. The

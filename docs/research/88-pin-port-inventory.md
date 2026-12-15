@@ -126163,3 +126163,46 @@ them; it is the next row.
 
 Ledger: 102 `bspline_coincide` keys mapped (rule `bool-calls-1-1`; `certify_nurbs_full_coincidence`,
 `certify_bspline_coincidence_inner` and `exact_certify_with_map` partial).
+
+## PF4445 + PF4447 as built (12-15, area-bool-perf-1): the pin's sampled pcurve fit, and its coplanar circles
+
+**PF4445 (793 coil split, call 13).** Under `Proofs::Sample` the pcurve fit search
+(`scx_surface::fit_pcurve::spline_pcurve`) proves no span. A span whose samples are within the
+aim is taken at what they saw, as the pin's fit takes a span (`test_span_accuracy`). The fit
+then states twice the largest distance seen (`sampled_stated`), also taken at the pin's samples
+of the whole trim (`pcurve_trim_seen_gap`, the same `s` the `PcurveEdgeGap` check's sampled arm
+reads). That is the pin's `sampled_trim_raise_distance`, `2 s`, and the fit is `deferred`, so
+the gap is recorded `Deferred{PcurveEdgeGap}`. The site is still `BoundSite::PcurveEdgeGap`,
+whose one fork is `pcurve_gap_under`. `spline_pcurve` reads `samples()` (MODE_READERS). Prove
+and Defer are unchanged.
+
+**PF4447 (20780 clipped sphere bore).** `scx_boolean::coplanar_circles` ports the pin's
+`CoplanarCircles` (`prepare`, `arcs_within`, the concentric branch included) and the loop of
+its `curve_runs_along` over it (`arcs_run_along`: the arc is halved, the midpoint dropped
+onto the edge, up to `RUN_ALONG_PIECES` 1024 pieces). Coplanarity and the apex tests use
+exact expansions. The angles come from the pin's `PlaneFrame::polar`, scx's correctly rounded
+`atan2` counted at the pin's error. `runs_along` tries it first for two circles; where it
+proves nothing, `circles_run_along` and the paired path run as before. An scx circle is exact,
+so the pin's NURB radial band (`CircleNurbSegments`) is zero. Tests: the pin's two #18065 arc
+tests, 20780's concentric rims a hair inside the reach, and two circles in two planes.
+
+**Census** (booleans corpus, 394 calls). Prove and Defer: identical, the gate passes. Sample:
+`built pin` 53, `built sampled` 45, `built truth` 12, `built truth+pin` 244, `built unchecked`
+22, `unsupported operand` 18, with and without the fit change. 20780 moves `built sampled
+owed=RunAlongSampled` to `built truth+pin`; 793#13 moves `built sampled owed=ScxRetry` to
+`built pin`. The five Sample-only differences from the Prove count file (four
+`TraceMargin` and 011 pleated loft's `InteriorStart`) land the same with the fit change
+reverted, so they are not from this branch.
+
+**Costs** (instructions:u, the op alone, Sample / Prove / pin):
+
+| case | before S | S | P | pin |
+|---|---|---|---|---|
+| 793 #6 | 0.644G | 0.645G | 1.675G | 0.401G |
+| 793 #13 | 4.263G | 0.961G | 11.854G | 0.424G |
+| 20780 | 0.402G | 0.016G | 0.016G | 0.083G |
+
+- retries: none. slow-downs: none. sampled: the fit search's Sample arm (`PcurveEdgeGap`,
+  existing Owed). pin-shape: none. solidcore bugs: none. forgone: 1391 (flange on a bent
+  loft) is not here: the pin never runs `curve_runs_along` on it, so the chord tube is no
+  parity fix.
