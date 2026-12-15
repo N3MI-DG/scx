@@ -124931,3 +124931,36 @@ closed-form bound per circle tangent section or sphere/torus lying circle in the
 per tied four-fin circle edge left undecided by sections and sides. The pin's cut takes 0.5-1.6 s per case; scx's
 six cuts with their Full checks 0.09 s together (test profile). sampled: none. solidcore bugs: none (the pin's
 near-pole findings are its check's). pin-shape: none. Ledger: no keys (no pin function ported; scx-side readings).
+
+## PF4402 as built (12-15, area-shell-1 slice 2): a sweep's wall keeps its seam on its closed net
+
+**Case.** SolidCraft's shell of a disk with a swept tube (a circle swept along a slanted line, a procedural
+sweep) and an end cap, open at the bottom, wall 1.5. The pin (22ba5d37ce) builds it: 9 faces, 12 edges,
+8 vertices, volume 13619.710522189986. scx refused it, `Local(Replace(Seam { face }))` on the sweep's wall.
+
+**Cause.** The shell reads the wall on its net (`read_nets`, the pin's `replace_implicit_offsets`): the net
+over the face's box, a whole turn, closed across its ends but with no period recorded. The replacement's
+`net_seam` takes a new seam only on a net that records a period, so it found no rule for the wall's seam.
+
+**Fix.** `net_seam` also takes the direction a net closes across as `NurbsSurface::closes` proves it
+(`with_period`'s proof: clamped knots, end iso lines one curve to the rounding scale). The seam is the
+net's line at the start of that direction, as on a periodic net. This is proved on the net. The only
+approximation is the fitted net itself, which `read_nets` already owes as `Owed::FitNetRead` on those
+faces (so Owed 239 was withdrawn).
+
+**Results.** The SolidCraft case passes at the pin's counts and volume. Test:
+`scx-offset shell_swept_tube_seam::a_swept_tube_shells_with_its_seam_on_the_wall_net`. It builds a circle
+of radius 5 swept as drawn along the line to (10, 0, 30), opens it at the bottom and shells it at 0.5.
+The pin's counts are [5, 6, 4], and the cavity matches the pin's to 1e-9 relative. The pin reads the
+wall's net 1e-4 under 750 pi, so its shell volume is lower by the same amount. Without the fix, the test is
+refused with `Seam`.
+
+Cost (instructions:u, whole process, release; the pin's figure includes its STEP read):
+
+| case | scx | pin |
+|---|---|---|
+| SolidCraft sweep tube | 29.2G, 1.66 s | 50.2G, 3.3-5.8 s |
+
+The added work is one `closes` reading (two end iso lines compared) per new seam on a net without a period.
+sampled: none (FitNetRead already owed by read_nets). solidcore bugs: none. pin-shape: none.
+Ledger: no keys (an scx-side reading; the pin's B-spline nets carry their periods).
