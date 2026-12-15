@@ -88,7 +88,7 @@ use crate::error::{NetWhy, OffsetFacesError, OffsetSurfaceError};
 use crate::faces::offsets_by;
 use crate::margin::extension_margins;
 use crate::moved_round::{MovedRound, moved_round};
-use crate::surface::{Apex, Regular, Route, clamped, offset_with, revolved, screwed};
+use crate::surface::{Apex, Regular, Route, clamped, fold_on, offset_with, revolved, screwed};
 
 /// An asked face's surface for the replacement, or why it has none.
 pub(crate) enum Meet {
@@ -221,6 +221,44 @@ pub(crate) fn keeps_normal(
     natural
         .normal_proved_over(to, &mut inside, budget, stop)
         .map_err(surface_error)
+}
+
+/// The pin's fold test of each asked NURBS face before anything past it is built (its
+/// `refuse_singular_or_folding_offset`, `offset_executive/p2.rs`, WR-718: run on each face as
+/// its offset surface is made, the first fold refusing), for every face [`meet_revolved`] does
+/// not offset: [`crate::surface::fold_on`] over the face's own box, on the face's own part of
+/// it ([`OnFace`]), as [`meet_surface`]'s fit reads it. A fold is the same refusal the fit's
+/// fold check gives, found before [`keeps_normal`] reads any continuation and before any face
+/// is extended or fitted (row PF4465: a shell of 12 into a sculpted box's walls spent most of
+/// its 13G there before its first face's fold; the pin refuses at the first face).
+///
+/// # Errors
+///
+/// [`offsets_by`]'s, with [`crate::surface::fold_on`]'s refusals (a fold, no normal, the
+/// budget, the stop) and a missing box.
+pub(crate) fn folds_first(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    revolved: &BTreeMap<FaceId, Meet>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetFacesError> {
+    // perf: one more fold check per moved NURBS face on a shell that builds (the fit's own
+    // check runs again in `meet_surface`), measured in docs/research/88 "PF4465 as built".
+    offsets_by(body, asks, stop, |face, along| {
+        if revolved.contains_key(&face.id())
+            || !matches!(face.surface(), Surface::Nurbs(_))
+            || along.mm() == 0.0
+        {
+            return Ok(());
+        }
+        let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
+        let Some(over) = clamped(fb, &face.surface().domain()) else {
+            return Ok(());
+        };
+        fold_on(face.surface(), along, over, &OnFace(face), budget, stop)
+    })
+    .map(|_| ())
 }
 
 /// A surface query's refusal as the offset's: the stop, the budget, else no box to read.

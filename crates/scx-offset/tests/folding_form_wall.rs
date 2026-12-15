@@ -26,9 +26,16 @@ fn wall(doc: Document) -> Brep {
 /// The shell of the wall by `by` mm under `Proofs::Prove` (no time asserted: the test runner
 /// times each call).
 fn shelled(by: f64) -> Result<Brep, OffsetError> {
+    shelled_within(by, Settings::new().budget)
+}
+
+/// [`shelled`] within a budget of `limit` units.
+fn shelled_within(by: f64, limit: u64) -> Result<Brep, OffsetError> {
     let doc = Document::default();
     let body = wall(doc);
-    let settings = Settings::new().with_proofs(Proofs::Prove);
+    let settings = Settings::new()
+        .with_proofs(Proofs::Prove)
+        .with_budget(limit);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     shell(&body, &[], Length::from_mm(by), Join::Extend, &mut cx).map(|d| d.body)
@@ -43,6 +50,22 @@ fn twelve_millimetres_in_is_too_thin_a_wall() {
     let e = shelled(-12.0).unwrap_err();
     assert!(
         matches!(e, OffsetError::WallTooThin { room, .. } if (room.mm() - 7.184_398).abs() < 1e-5),
+        "{e:?}"
+    );
+}
+
+/// The fold refuses before anything past the faces is read (row PF4465): the pin tests each
+/// face's offset for a fold as it is made (`refuse_singular_or_folding_offset`), so the shell
+/// asks face 0's fold first, ahead of the join's continuations ([`scx_offset`]'s `keeps_normal`
+/// and the nets). Within 2000 units of budget it names the same room; before PF4465 the
+/// continuations were read first and the same ask ran out of budget there (it needed between
+/// 3000 and 10 000 units).
+#[test]
+fn twelve_millimetres_in_refuses_at_the_fold_before_the_continuations_are_read() {
+    let e = shelled_within(-12.0, 2_000).unwrap_err();
+    assert!(
+        matches!(e, OffsetError::WallTooThin { face: Some(f), room, .. }
+            if f == FaceId::from_raw(0) && (room.mm() - 7.184_398).abs() < 1e-5),
         "{e:?}"
     );
 }

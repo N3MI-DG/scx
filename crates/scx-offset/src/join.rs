@@ -74,7 +74,7 @@ use crate::error::{
 };
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
-use crate::meets::{Meet, continued_ruled, meet_revolved, meet_surface};
+use crate::meets::{Meet, continued_ruled, folds_first, meet_revolved, meet_surface};
 use crate::moved_round;
 use crate::planar::{Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
@@ -660,6 +660,8 @@ fn replaced_on_nets(
     .into_iter()
     .filter_map(|(face, _, _, meet)| Some((face, meet?)))
     .collect::<BTreeMap<FaceId, Meet>>();
+    // The pin's fold test of each face first (row PF4465).
+    folds_first(body, asks, &revolved, budget, stop).map_err(OffsetError::Faces)?;
     let ruled = continued_ruled(body, asks, &revolved, &distances, zone, budget, stop)
         .map_err(OffsetError::Faces)?;
     // perf: one more pass of the carried edges' stations (the moves only, no offset read) over
