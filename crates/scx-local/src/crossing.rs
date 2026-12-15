@@ -696,6 +696,8 @@ fn resolve_face(
                     node_runs: Vec::new(),
                     held: crate::delete::Held::WORLD,
                     open: BTreeSet::new(),
+                    inverts: false,
+                    cut: BTreeSet::new(),
                 };
                 let Some(&named) = stretches.first().and_then(|s| s.first()) else {
                     return Ok(None);

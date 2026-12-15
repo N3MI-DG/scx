@@ -522,6 +522,8 @@ impl<'a, 'b> Grow<'a, 'b> {
                 node_runs: Vec::new(),
                 held: crate::delete::Held::WORLD,
                 open: BTreeSet::new(),
+                inverts: false,
+                cut: BTreeSet::new(),
             },
             d,
             corners: [Point3::ORIGIN; 8],

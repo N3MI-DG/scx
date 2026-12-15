@@ -4446,8 +4446,7 @@ mod sampled {
         body: &Brep,
         plan: &crate::Plan,
         asks: &[BlendAsk],
-        chain: usize,
-        edge: EdgeId,
+        (chain, edge, trim): (usize, EdgeId, bool),
         tol: f64,
         budget: &mut scx_num::budget::Budget,
         cx: &mut Cx<'_>,
@@ -4456,7 +4455,7 @@ mod sampled {
         // told against their faces. Proof owed: the leave classification certified for an
         // Off chain. Pin method: rails_fit_their_faces_judged_with_ops, side_edge_ends,
         // inside_material
-        let judged = crate::off_judge::judged(body, plan, asks, chain, tol, budget, cx.stop)?;
+        let judged = crate::off_judge::judged(body, plan, asks, chain, trim, tol, budget, cx.stop)?;
         let refused = match judged {
             Some(crate::off_judge::Judged::Off) => {
                 crate::overflow::no_room(body, plan, asks, chain, budget, cx.stop)?
@@ -9234,14 +9233,20 @@ fn once(
         // this is decided here from the edge's kind, before either: the round's sheet traced
         // on the supports continued and cut at the body's faces (the pin's
         // `FilletSession::trim_at_creases`), written as `W` and taken from the body
-        // ([`crate::cone_wall`]); where that does not build, the refusal is the crease
-        // trim's for a curved edge, given at once
+        // ([`crate::cone_wall`]); where that does not build, the pin's refusal by class where
+        // its retry with the concave-overflow trim off judges a rail off its face (row PF4500,
+        // as below), else the crease trim's for a curved edge, given at once
         if let Some(edge) = off_curved(body, plan, asks, &overflow) {
-            let made = crate::cone_wall::cone_wall(body, plan, asks, None, budget, cx)?
-                .ok_or_else(|| InsertError::Unrolled {
+            let Some(made) = crate::cone_wall::cone_wall(body, plan, asks, None, budget, cx)?
+            else {
+                if let Some(refused) = off_retried(body, plan, asks, &overflow, budget, cx)? {
+                    return Err(refused);
+                }
+                return Err(InsertError::Unrolled {
                     overflow: Box::new(overflow),
                     why: RollWhy::NotLine { edge },
-                })?;
+                });
+            };
             crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
             return Ok(made);
         }
@@ -9250,7 +9255,7 @@ fn once(
             // a round off its face the roll does not take, refused by the pin's class before
             // the crease trim where the pin judges a rail off its face between the edge's ends
             // (the pin's `choose_cliff_overflow`, row PF4488)
-            if let Some(refused) = off_no_room(body, plan, asks, &overflow, budget, cx)? {
+            if let Some(refused) = off_no_room(body, plan, asks, (&overflow, true), budget, cx)? {
                 return Err(refused);
             }
             // a closed concave round at a cylinder boss's foot whose rail leaves the other
@@ -9261,7 +9266,17 @@ fn once(
                 crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
                 return Ok(made);
             }
-            let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
+            // where the crease trim refuses, the pin's retry with the concave-overflow trim
+            // off ([`off_no_room`], row PF4500): refused by class where the trim had let a
+            // rail fill its face
+            let made = match crate::crease::crease(body, plan, asks, overflow, budget, cx) {
+                Err(refused @ InsertError::Unrolled { .. }) => {
+                    return Err(
+                        off_retried(body, plan, asks, &overflow, budget, cx)?.unwrap_or(refused)
+                    );
+                }
+                made => made?,
+            };
             crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
             return Ok(made);
         }
@@ -9518,10 +9533,34 @@ fn rolls(
     }
 }
 
+/// [`off_no_room`] with the concave-overflow trim off, asked where scx's own route refuses: the
+/// pin's retry of a blend that took the trim and failed (`blend_session`, `ConcaveTrim::with
+/// (false)`), read as a second judgement of the refusal, not a rebuild, and only for a concave
+/// chain a rail of which took the trim (the pin's `trim.taken`). Where it refuses, owes
+/// [`Owed::PinRetry`] (row RD95).
+///
+/// # Errors
+///
+/// As [`off_no_room`].
+fn off_retried(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    overflow: &Overflow,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let refused = off_no_room(body, plan, asks, (overflow, false), budget, cx)?;
+    if refused.is_some() {
+        cx.scratch.owe(Owed::PinRetry, None);
+    }
+    Ok(refused)
+}
+
 /// The pin's refusal by class of `overflow`, an [`Overflow::Off`] chain whose roll is not built
 /// (row PF4488): under `Proofs::Sample`, where the pin's judgement of its rails
-/// ([`crate::off_judge`], the decision site `OffChainOverflowJudged`) puts a rail off its
-/// face between the edge's ends and the pin's class of the overflow refuses it
+/// ([`crate::off_judge`], the decision site `OffChainOverflowJudged`), its concave-overflow
+/// trim on or off (`trim`, row PF4500), puts a rail off its face between the edge's ends and the pin's class of the overflow refuses it
 /// ([`crate::overflow::no_room`]), [`InsertError::NoRoom`]; where it puts a convex round's
 /// rail into the material, [`InsertError::IntoMaterial`] (row PF4475); otherwise `None`, and
 /// the crease trim goes on. Under Prove the judgement has no certified arm yet: `None`.
@@ -9533,7 +9572,7 @@ fn off_no_room(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
-    overflow: &Overflow,
+    (overflow, trim): (&Overflow, bool),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
@@ -9541,11 +9580,12 @@ fn off_no_room(
         return Ok(None);
     };
     let tol = cx.doc.resolution().approx().mm();
+    let at = (chain, edge, trim);
     let d = cx.fork_decision(
         scx_num::cert::DecisionSite::OffChainOverflowJudged,
         (),
         |_, ()| Ok(None),
-        |cx, lic, ()| sampled::off_no_room(lic, body, plan, asks, chain, edge, tol, budget, cx),
+        |cx, lic, ()| sampled::off_no_room(lic, body, plan, asks, at, tol, budget, cx),
     )?;
     Ok(cx.settle(d, None))
 }
@@ -17821,7 +17861,7 @@ impl Insert<'_> {
                 interval,
                 end,
                 pr,
-                [&sx, &sp],
+                [(tb.support, &sx), (tb.end_face, &sp)],
                 &mut budget,
             )?
             .ok_or_else(|| bad.clone())?
@@ -18197,9 +18237,17 @@ impl Insert<'_> {
             ) else {
                 continue;
             };
-            if let Some((edge, [on_support, on_across], over)) =
-                self.continued(x, v, id, curve, interval, end, to, [&ss, &fs], budget)?
-            {
+            if let Some((edge, [on_support, on_across], over)) = self.continued(
+                x,
+                v,
+                id,
+                curve,
+                interval,
+                end,
+                to,
+                [(support, &ss), (across, &fs)],
+                budget,
+            )? {
                 return Ok(Some(Extension {
                     edge,
                     vertex: v,
@@ -18471,8 +18519,12 @@ impl Insert<'_> {
     /// `calc_edge_on_tangent_seam`, the seam's curve continued `SM_CT_CINFINITY` by twice
     /// the vertex's distance from its end). A NURBS curve continues as its end piece; both
     /// pcurves are closed forms ([`scx_surface::pcurve_of`]), which also check that the
-    /// continuation lies on each surface. The new edge, its pcurves and its interval;
-    /// `None` where `to` is off the continuation or a pcurve has no closed form.
+    /// continuation lies on each surface. Where a pair has no closed form (a rational seam
+    /// on a NURBS net, the T-4956 ball's rim: the pin's pcurve there is its own projection),
+    /// `x`'s own pcurve on that face continued as itself ([`Self::own_continued`]), its gap
+    /// from the continuation proved within the approximation tolerance. The new edge, its
+    /// pcurves and its interval; `None` where `to` is off the continuation or a pcurve is
+    /// neither.
     #[allow(clippy::too_many_arguments)]
     fn continued(
         &mut self,
@@ -18483,7 +18535,7 @@ impl Insert<'_> {
         interval: &Extent1d,
         end: f64,
         to: Point3,
-        surfaces: [&Surface; 2],
+        surfaces: [(FaceId, &Surface); 2],
         budget: &mut Budget,
     ) -> Result<Option<(EdgeId, [Curve2; 2], Extent1d)>, InsertError> {
         let Curve::Nurbs(n) = curve else {
@@ -18523,9 +18575,15 @@ impl Insert<'_> {
             return Ok(None);
         };
         let mut on = Vec::with_capacity(2);
-        for s in surfaces {
+        for (f, s) in surfaces {
             match pcurve_of(&longer, s, over, self.res) {
                 Ok(pc) => on.push(pc),
+                Err(PcurveError::NoClosedForm { .. }) => {
+                    match self.own_continued(x, f, s, &longer, over, budget)? {
+                        Some(pc) => on.push(pc),
+                        None => return Ok(None),
+                    }
+                }
                 Err(_) => return Ok(None),
             }
         }
@@ -18541,6 +18599,60 @@ impl Insert<'_> {
         ))?;
         self.draft.derive(ext, Origin::Edge(x))?;
         Ok(Some((ext, on, over)))
+    }
+
+    /// Edge `x`'s pcurve on face `f` continued as itself over `over` (a line as itself, a
+    /// NURBS pcurve as its end pieces), where its image on `surface` is proved within the
+    /// approximation tolerance of `curve`, `x`'s curve continued, over all of `over`
+    /// ([`scx_surface::pcurve_edge_gap`]); `None` otherwise ([`Self::continued`]).
+    fn own_continued(
+        &self,
+        x: EdgeId,
+        f: FaceId,
+        surface: &Surface,
+        curve: &Curve,
+        over: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<Option<Curve2>, InsertError> {
+        let Some(own) = self.pcurve_on(x, f) else {
+            return Ok(None);
+        };
+        let pc = match &own {
+            Curve2::Line(_) => own,
+            Curve2::Nurbs(n) => {
+                let d = n.domain();
+                let Some(wide) = Extent1d::new(d.min().min(over.min()), d.max().max(over.max()))
+                else {
+                    return Ok(None);
+                };
+                match n.extended(wide) {
+                    Ok(longer) => Curve2::Nurbs(Arc::new(longer)),
+                    Err(_) => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        let tol = self.res.approx().mm();
+        match scx_surface::pcurve_edge_gap(
+            surface,
+            &pc,
+            curve,
+            &over,
+            Aim::near(tol),
+            budget,
+            self.stop,
+        ) {
+            Ok(b) if b.exceeds(tol) == Some(false) => Ok(Some(pc)),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => Err(InsertError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => Err(InsertError::Stopped),
+            _ => Ok(None),
+        }
     }
 
     /// Orders `face`'s loops once the seams are re-ended, where `pieces` (the rails split

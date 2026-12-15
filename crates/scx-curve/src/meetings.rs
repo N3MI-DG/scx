@@ -25,6 +25,12 @@
 //! they can be wrong are known: an overlap could part by more than the reach between two
 //! samples, and a run within the reach that no break of either curve bounds (a touch, or two
 //! fits of one curve) is given as one point.
+//!
+//! Under [`Proofs::Sample`], where one curve is a NURBS curve, steps 1 and 3 are the pin's
+//! sampled search instead (the sampled arm of [`DecisionSite::MeetingsSeeded`], row PF4563,
+//! module `seeded`): its curve-cache leaves paired where their boxes meet, a local solve from
+//! the pin's guesses in each pair, and where one pair is all and its meeting crosses clearly,
+//! no search for overlaps. Nothing it gives is proved ([`Meetings::proved`] is `false`).
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Owed, Proofs};
@@ -34,6 +40,8 @@ use scx_nurbs::Approach;
 use crate::places::{LEAF, MAX_PAIRS, Pieces, joined, near};
 use crate::proximity::foot_on;
 use crate::{Curve, CurveError, Degenerate, Part};
+
+mod seeded;
 
 /// The points of a stretch between two breaks that are dropped on the other curve.
 const SAMPLES: u32 = 9;
@@ -102,7 +110,8 @@ pub struct Meetings {
     /// at the pin's samples ended the search ([`Curve::meetings_under`]), its overlaps are
     /// not proved and owe [`Owed::LongOverlapSampled`]. Otherwise under [`Proofs::Sample`]
     /// an overlap read within the reach at the pin's samples, its proof not asked, owes
-    /// [`Owed::OverlapReadSampled`].
+    /// [`Owed::OverlapReadSampled`]. An answer of the pin's sampled search
+    /// ([`Curve::meetings_under`]) with no overlap that owes owes [`Owed::MeetingsSeeded`].
     pub owed: Option<Owed>,
 }
 
@@ -535,7 +544,11 @@ impl Curve {
         self.meetings_under(Proofs::Prove, over, other, other_over, reach, budget, stop)
     }
 
-    /// [`Curve::meetings`] under `proofs`. Under [`Proofs::Sample`], where the search runs
+    /// [`Curve::meetings`] under `proofs`. Under [`Proofs::Sample`], where one curve is a
+    /// NURBS curve and both ranges have length, the meetings are found by the pin's sampled
+    /// search (the sampled arm of [`DecisionSite::MeetingsSeeded`], row PF4563, module docs),
+    /// and the answer owes [`Owed::MeetingsSeeded`] unless an overlap owes more; its overlaps
+    /// are read as below. Otherwise under [`Proofs::Sample`], where the search runs
     /// long, whether a long overlap ends it is decided as the pin's coincidence check
     /// decides it, at its samples (the sampled arm of [`DecisionSite::LongOverlapSampled`],
     /// row PF4388), and an answer it ends owes [`Owed::LongOverlapSampled`]
@@ -578,56 +591,29 @@ impl Curve {
             budget,
             stop,
         };
-        // the overlaps, found where the search of the proved places runs long, and what
-        // `Curve::proved_along` said of those it was asked of
-        let mut early: Option<Vec<[Pair; 2]>> = None;
-        let mut said = Vec::new();
-        // the mark of the sampled arm, where it ended the search
-        let mut owed = None;
-        let proved = self.places_unless(over, other, other_over, reach, stop, |pad| {
-            let found = search.overlaps()?;
-            let decided = proofs.fork_decision(
-                DecisionSite::LongOverlapSampled,
-                &mut search,
-                (&found, pad),
-                |s, (found, pad)| s.gives_up(found, pad),
-                |s, licence, (found, pad)| sampled::gives_up(s, licence, found, pad),
-            )?;
-            let mut mark = None;
-            let doomed;
-            (doomed, said) = decided.settle_with(|m| mark = Some(m.site().owed()));
-            // a sampled "no" leaves the search to run on, as under Prove: only a sampled
-            // "yes" decides the answer
-            if doomed {
-                owed = mark;
-            }
-            early = Some(found);
-            Ok::<_, CurveError>(doomed)
-        })?;
-        let (places, overlaps, mut sure) = if let Some(places) = proved {
-            (places.into_iter().map(|p| p.at).collect(), vec![], true)
-        } else {
-            let overlaps = match early.take() {
-                Some(found) => found,
-                None => search.overlaps()?,
-            };
-            let mut places = Vec::new();
-            for part in search.outside(&overlaps) {
-                places.extend(search.places(part)?);
-            }
-            // hulls that part everywhere prove that there is no meeting; without overlaps,
-            // places where one curve is proved to come near the other in one run hold one
-            // meeting each (`Curve::one_run`, or at a touch of a conic `Curve::one_touch`)
-            let one_each = overlaps.is_empty()
-                && places.iter().all(|at| {
-                    self.one_run(other, at[1])
-                        || other.one_run(self, at[0])
-                        || self.one_touch(other, at[1], reach)
-                        || other.one_touch(self, at[0], reach)
-                });
-            (places, overlaps, one_each)
-        };
-        let mut points: Vec<Pair> = Vec::new();
+        // the certified route, or under Sample the pin's seeds (row PF4563)
+        // (the leaves are cut only where the mode takes the site)
+        let mut cx = (&mut search, None);
+        let decided = proofs.fork_decision_when(
+            DecisionSite::MeetingsSeeded,
+            &mut cx,
+            proofs,
+            |(s, leaves), _| {
+                *leaves = seeded::leaves_of(s);
+                Ok(leaves.is_some())
+            },
+            |(s, _), proofs| s.proved_route(proofs),
+            |(s, leaves), licence, _| sampled::seeded(s, licence, leaves),
+        )?;
+        let mut seeded_mark = None;
+        let Route {
+            places,
+            mut points,
+            overlaps,
+            mut sure,
+            mut owed,
+            said,
+        } = decided.settle_with(|m| seeded_mark = Some(m.site().owed()));
         for at in places {
             // a place that runs on from an overlap is the overlap's end
             let holds = |x: &Pair| {
@@ -647,8 +633,12 @@ impl Curve {
                 sure = false;
                 continue;
             }
-            points.push(search.named(search.snapped(x)));
+            points.push(x);
         }
+        let mut points: Vec<Pair> = points
+            .into_iter()
+            .map(|x| search.named(search.snapped(x)))
+            .collect();
         points.sort_by(|x, y| x.t[0].total_cmp(&y.t[0]).then(x.t[1].total_cmp(&y.t[1])));
         let mut kept: Vec<Pair> = Vec::new();
         for x in points {
@@ -699,7 +689,94 @@ impl Curve {
         Ok(Meetings {
             meets,
             proved: sure,
+            owed: owed.or(seeded_mark),
+        })
+    }
+}
+
+/// What a route of [`Curve::meetings_under`] found, before its points are read: the places
+/// whose nearest approach is a meeting, the meetings found already, the overlaps, whether the
+/// answer is proved so far, what it owes, and what [`Curve::proved_along`] said of each
+/// overlap it was asked of, by index.
+#[derive(Debug, Default)]
+struct Route {
+    places: Vec<[Extent1d; 2]>,
+    points: Vec<Pair>,
+    overlaps: Vec<[Pair; 2]>,
+    sure: bool,
+    owed: Option<Owed>,
+    said: Vec<Option<bool>>,
+}
+
+impl Search<'_, '_> {
+    /// The certified route of [`Curve::meetings_under`] (module docs): the proved places, or
+    /// where their search gives up the overlaps and the places left outside them. Under
+    /// [`Proofs::Sample`], for two curves the sampled route does not take, a long overlap
+    /// ends the search as the sampled arm of [`DecisionSite::LongOverlapSampled`] reads it.
+    fn proved_route(&mut self, proofs: Proofs) -> Result<Route, CurveError> {
+        let [a, b] = [self.c[0].curve, self.c[1].curve];
+        let [over, other_over] = [self.c[0].over, self.c[1].over];
+        let (reach, stop) = (self.reach, self.stop);
+        // the overlaps, found where the search of the proved places runs long, and what
+        // `Curve::proved_along` said of those it was asked of
+        let mut early: Option<Vec<[Pair; 2]>> = None;
+        let mut said = Vec::new();
+        // the mark of the sampled arm, where it ended the search
+        let mut owed = None;
+        let proved = a.places_unless(over, b, other_over, reach, stop, |pad| {
+            let found = self.overlaps()?;
+            let decided = proofs.fork_decision(
+                DecisionSite::LongOverlapSampled,
+                &mut *self,
+                (&found, pad),
+                |s, (found, pad)| s.gives_up(found, pad),
+                |s, licence, (found, pad)| sampled::gives_up(s, licence, found, pad),
+            )?;
+            let mut mark = None;
+            let doomed;
+            (doomed, said) = decided.settle_with(|m| mark = Some(m.site().owed()));
+            // a sampled "no" leaves the search to run on, as under Prove: only a sampled
+            // "yes" decides the answer
+            if doomed {
+                owed = mark;
+            }
+            early = Some(found);
+            Ok::<_, CurveError>(doomed)
+        })?;
+        if let Some(places) = proved {
+            return Ok(Route {
+                places: places.into_iter().map(|p| p.at).collect(),
+                sure: true,
+                owed,
+                said,
+                ..Route::default()
+            });
+        }
+        let overlaps = match early.take() {
+            Some(found) => found,
+            None => self.overlaps()?,
+        };
+        let mut places = Vec::new();
+        for part in self.outside(&overlaps) {
+            places.extend(self.places(part)?);
+        }
+        // hulls that part everywhere prove that there is no meeting; without overlaps,
+        // places where one curve is proved to come near the other in one run hold one
+        // meeting each (`Curve::one_run`, or at a touch of a conic `Curve::one_touch`)
+        let sure = overlaps.is_empty()
+            && places.iter().all(|at| {
+                a.one_run(b, at[1])
+                    || b.one_run(a, at[0])
+                    || a.one_touch(b, at[1], reach)
+                    || b.one_touch(a, at[0], reach)
+            });
+        Ok(Route {
+            places,
+            points: Vec::new(),
+            overlaps,
+            sure,
             owed,
+            said,
         })
     }
 }
@@ -713,6 +790,17 @@ mod sampled {
     use super::{GivesUp, Pair, Search};
     use crate::CurveError;
     use crate::sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
+
+    /// The sampled arm of `DecisionSite::MeetingsSeeded` beside [`Search::proved_route`]: the
+    /// pin's seeded route (`super::seeded::route`) on the leaves that the site's `when` cut.
+    pub(super) fn seeded(
+        search: &mut Search<'_, '_>,
+        licence: &Licence<'_>,
+        leaves: &mut Option<super::seeded::Leaves>,
+    ) -> Result<Unproved<super::Route>, CurveError> {
+        // `when` cut the leaves before the sampled arm runs
+        super::seeded::route(search, licence, leaves.take().unwrap_or_default())
+    }
 
     /// The sampled arm of `DecisionSite::LongOverlapSampled` beside [`Search::gives_up`]:
     /// whether one of the overlaps `found` is long and inside both ranges as there, and the
@@ -892,39 +980,131 @@ mod tests {
     }
 
     /// Row PF4388 (`Owed::LongOverlapSampled`): under `Proofs::Sample` a long overlap whose
-    /// other curve reads within the reach at the pin's samples ends the search, and the
-    /// overlap is given owing the site's kind, `Curve::proved_along` never asked. Under Prove
-    /// the same curves, apart by 0.95 of the reach where the path's bound is too tight to be
-    /// proved, are searched to the end and the overlap owes `MeetingOverlapSampled`. Curves
-    /// apart by more than the reach are not ended early under Sample either.
+    /// other curve reads within the reach at the pin's samples ends the certified route's
+    /// search, and the overlap is given owing the site's kind, `Curve::proved_along` never
+    /// asked. Under Prove the same curves, apart by 0.95 of the reach where the path's bound is
+    /// too tight to be proved, are searched to the end and the overlap owes
+    /// `MeetingOverlapSampled`. Curves apart by more than the reach are not ended early under
+    /// Sample either. The route is asked directly: `Curve::meetings_under` takes it under Sample
+    /// only for curves the seeded route does not (row PF4563), and these are NURBS curves.
     #[test]
     fn a_long_overlap_read_at_the_pins_samples_ends_the_search_under_sample_only() {
         let whole = Extent1d::new(0.0, 4.0).unwrap();
         let a = ellipse(false, 0.0, 0);
         let near = ellipse(true, 0.95 * REACH, 2);
-        let met = |b: &Curve, proofs: Proofs| {
-            a.meetings_under(
-                proofs,
+        let route = |b: &Curve, proofs: Proofs| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut search = Search {
+                c: [Ranged::new(&a, whole, REACH), Ranged::new(b, whole, REACH)],
+                reach: REACH,
+                budget: &mut budget,
+                stop: &stop,
+            };
+            search.proved_route(proofs).unwrap()
+        };
+        let sampled = route(&near, Proofs::Sample);
+        assert_eq!(sampled.owed, Some(Owed::LongOverlapSampled));
+        assert!(!sampled.overlaps.is_empty(), "{sampled:?}");
+        let proved = a
+            .meetings_under(
+                Proofs::Prove,
                 whole,
-                b,
+                &near,
                 whole,
                 REACH,
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )
-            .unwrap()
-        };
-        let overlap =
-            |m: &super::Meetings| m.meets.iter().any(|x| matches!(x, Meeting::Overlap { .. }));
-        let sampled = met(&near, Proofs::Sample);
-        assert_eq!(sampled.owed, Some(Owed::LongOverlapSampled));
-        assert!(overlap(&sampled), "{sampled:?}");
-        let proved = met(&near, Proofs::Prove);
+            .unwrap();
         assert_eq!(proved.owed, Some(Owed::MeetingOverlapSampled));
-        assert!(overlap(&proved), "{proved:?}");
-        assert_eq!(met(&near, Proofs::Defer).owed, proved.owed);
-        let far = met(&ellipse(true, 1.5 * REACH, 1), Proofs::Sample);
+        assert!(
+            proved
+                .meets
+                .iter()
+                .any(|x| matches!(x, Meeting::Overlap { .. })),
+            "{proved:?}"
+        );
+        assert_eq!(route(&near, Proofs::Defer).owed, None);
+        let far = route(&ellipse(true, 1.5 * REACH, 1), Proofs::Sample);
         assert_ne!(far.owed, Some(Owed::LongOverlapSampled));
+    }
+
+    /// Row PF4563 (`Owed::MeetingsSeeded`): under `Proofs::Sample` the pin's seeds find the
+    /// meetings the certified search proves, and the answer owes the site's kind; under Prove
+    /// and Defer it is proved. The cases: an ellipse and the same ellipse turned a quarter turn
+    /// (four crossings, many leaf pairs), and two straight NURBS polylines crossing in one leaf
+    /// pair each, which the pin's one-pair exit answers without an overlap search.
+    #[test]
+    fn the_pins_seeds_find_the_crossings_the_certified_search_proves_under_sample_only() {
+        let whole = Extent1d::new(0.0, 4.0).unwrap();
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let line = |points: Vec<[f64; 3]>| {
+            let knots = vec![0.0, 0.0, 0.5, 1.0, 1.0];
+            let n = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+            Curve::Nurbs(Arc::new(n))
+        };
+        let cases = [
+            (ellipse(false, 0.0, 0), whole, turned(), whole, 4),
+            (
+                line(vec![[-1.0, 0.0, 0.0], [-0.4, 0.0, 0.0], [1.0, 0.0, 0.0]]),
+                unit,
+                line(vec![[0.3, -1.0, 0.0], [0.3, -0.4, 0.0], [0.3, 1.0, 0.0]]),
+                unit,
+                1,
+            ),
+        ];
+        for (k, (a, over, b, other_over, count)) in cases.into_iter().enumerate() {
+            let met = |proofs: Proofs| {
+                a.meetings_under(
+                    proofs,
+                    over,
+                    &b,
+                    other_over,
+                    REACH,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+            };
+            let prove = met(Proofs::Prove);
+            assert_eq!(prove.owed, None, "case {k}");
+            assert!(prove.proved, "case {k}");
+            assert_eq!(met(Proofs::Defer), prove, "case {k}");
+            let sample = met(Proofs::Sample);
+            assert_eq!(sample.owed, Some(Owed::MeetingsSeeded), "case {k}");
+            assert!(!sample.proved, "case {k}");
+            assert_eq!(sample.meets.len(), count, "case {k}: {sample:?}");
+            assert_eq!(prove.meets.len(), count, "case {k}: {prove:?}");
+            for (x, y) in sample.meets.iter().zip(&prove.meets) {
+                let (Meeting::Point { t: s, .. }, Meeting::Point { t, .. }) = (x, y) else {
+                    panic!("case {k}: {x:?} {y:?}");
+                };
+                assert!((s[0] - t[0]).abs() < 1e-7, "case {k}: {x:?} {y:?}");
+                assert!((s[1] - t[1]).abs() < 1e-7, "case {k}: {x:?} {y:?}");
+            }
+        }
+    }
+
+    /// The ellipse of [`ellipse`] turned a quarter turn about its centre: 30.4 by 56.8.
+    fn turned() -> Curve {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let points = [
+            [28.4, 0.0],
+            [28.4, 15.2],
+            [0.0, 15.2],
+            [-28.4, 15.2],
+            [-28.4, 0.0],
+            [-28.4, -15.2],
+            [0.0, -15.2],
+            [28.4, -15.2],
+            [28.4, 0.0],
+        ]
+        .map(|[x, y]| [-y, x, 0.0])
+        .to_vec();
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        let weights = vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0];
+        let n = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, Some(weights)).unwrap();
+        Curve::Nurbs(Arc::new(n))
     }
 
     /// Row PF4388 (`Owed::OverlapReadSampled`): an overlap too short to end the search is,
