@@ -658,6 +658,17 @@ pub fn intersect_lens(
                 Closed::Solved(Intersection::Coincident(o))
             })
         }
+        // Two nets certified one surface where both are (the pin's `base_coincidence_check`,
+        // its exact coincidence certificate over identity and dihedral maps, research 88): the
+        // overlap is bounded by the faces' edges as the pin takes them, before the general
+        // method (both Prove and Sample). perf: a control-net box test per NURBS pair; exact
+        // knot and pole comparisons over at most ten maps where the boxes meet (PF4463:
+        // replaces a sampled trace of each coincident letter wall).
+        (Surface::Nurbs(x), Surface::Nurbs(y))
+            if let Some(o) = overlap::certified(x, ae, y, be) =>
+        {
+            Closed::Solved(Intersection::Coincident(o))
+        }
         // Twin walls (rows PF1560, PF1577, PF1939): two patches of one procedural record, or
         // revolutions or screws (one screw) of one line, or screws of pieces of one level line or circle, are one surface with one `u` ([`twin`]); walls of
         // one screw on a profile face's edges that meet at a corner ([`screw_corner`], BB2).

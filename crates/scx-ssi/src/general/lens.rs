@@ -48,6 +48,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
+use scx_nurbs_surface::{ParamAxis, closure};
 use scx_surface::Surface;
 
 use super::field::bounds;
@@ -175,14 +176,33 @@ fn moved(e: &Extent2d, t: Vec2) -> Option<Extent2d> {
 /// The net side's periods in `u` and `v` along which the extent spans one whole period (to
 /// its rim's rounding, as [`link`](super::zeros::link) reads the rim): there its two rims
 /// are one seam.
-pub(super) fn seams(ns: &Surface, ne: &Extent2d) -> [Option<f64>; 2] {
+///
+/// A NURBS net side with no period whose end rows along a direction are one row within `tol`
+/// ([`closure::ends_within`], a certificate; their weights may be apart by rounding, row
+/// PF1840) is read with the domain's length as that direction's period: the pieces beside one
+/// rim are then the neighbours of those beside the other and a copy a length away reads them
+/// there. The proof's inequality is read on the pieces themselves, so a gap across the seam
+/// within `tol`, or a length rounded off its knots' difference, leaves it sound (every point
+/// of `G` is on the outside's sign or within the coincidence). A dome built from a sphere and
+/// mapped by an affine map is such a surface (its end rows `1e-15` apart): a cap cut on its
+/// seam is two chains, rim to rim, the pin's two pieces of one cap (PF3943; the pin's
+/// `cap_centre_within_tolerance` reads each piece's cap and makes one touch of them).
+pub(super) fn seams(ns: &Surface, ne: &Extent2d, tol: f64) -> [Option<f64>; 2] {
     let d = ns.domain();
     let whole = |p: Option<f64>, len: f64| {
         p.filter(|&p| (len - p).abs() <= RIM_ULPS * f64::EPSILON * p.max(1.0))
     };
+    let closed = |p: Option<f64>, axis: ParamAxis| match (p, ns) {
+        (None, Surface::Nurbs(n)) => {
+            let k = n.knot_vector(axis).domain();
+            let len = k.max() - k.min();
+            (len.is_finite() && len > 0.0 && closure::ends_within(n, axis, tol)).then_some(len)
+        }
+        _ => p,
+    };
     [
-        whole(d.u.period(), ne.x_length()),
-        whole(d.v.period(), ne.y_length()),
+        whole(closed(d.u.period(), ParamAxis::U), ne.x_length()),
+        whole(closed(d.v.period(), ParamAxis::V), ne.y_length()),
     ]
 }
 
