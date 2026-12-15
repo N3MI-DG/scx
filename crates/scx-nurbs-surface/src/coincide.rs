@@ -11,11 +11,12 @@
 // moved yet. The net is read from a `NurbsSurface<3>` (homogeneous points `w P` and weights),
 // never clipped, so the pin's `RawPoles::Cartesian`, `clip_domain` and `SurfaceNet` are not
 // moved (Stage 2 reads `crate::bezier::patches` for the floating Boehm pieces): the box
-// disproof before Stage 1 bounds the control net, the average normal of
-// `union_univalent_default_normal` reads the exact pieces rounded, and the floating grid
-// disproof (`fp_map_definitely_not_identical`), which only skips a map with no identical cell,
-// is not run. The pin's `ExactRat` is `scx_num::rational::Rational`; its `None` past the size
-// bound is the `checked_*` operations' `None`, read as not certified.
+// disproof before Stage 1 bounds the control net, and the average normal of
+// `union_univalent_default_normal` reads the exact pieces rounded. The grid disproof
+// (`fp_map_definitely_not_identical`, PF4645) reads the raw nets with interval witnesses
+// ([`raw_map_grid_disproved`]) in place of the floating pieces, and the pin's floating disproof
+// on the pieces' boxes is not moved. The pin's `ExactRat` is `scx_num::rational::Rational`; its
+// `None` past the size bound is the `checked_*` operations' `None`, read as not certified.
 // Written here: `Coincidence::qualifies` (the pin's `qualifies_as_full_coincidence`),
 // `Coincidence::overlap`, `RawNet::of`, `RawNet::bounds`, [`full`] and the tests marked as ours.
 //! Certified exact coincidence of two NURBS surfaces (the pin's `bspline_coincide`, P8).
@@ -180,8 +181,9 @@ impl Coincidence {
 /// a map no stage proposes, a degree past 31, or an exact value past
 /// [`scx_num::rational::MAX_BITS`]), never a wrong `Some`.
 ///
-/// perf: the eight-plus-two candidate maps are disproved in floating point and by up to
-/// four exact point evaluations each; the exact Bézier pieces are built only for a map that
+/// perf: the eight-plus-two candidate maps are disproved in floating point, by enclosures
+/// at the common grid's cell midpoints ([`raw_map_grid_disproved`]) and by up to four exact
+/// point evaluations each; the exact Bézier pieces are built only for a map that
 /// survives, and a span's cross product only where its corners agree. Where none certifies,
 /// the floating pieces are blossomed and Stage 2's proposals (up to 24) go through the same
 /// checks, as in the pin.
@@ -1477,6 +1479,165 @@ fn raw_map_has_point_mismatch(
     compared.then_some(false)
 }
 
+/// Whether the raw nets show that no cell of the overlap is identical under `map` (the
+/// pin's `fp_map_definitely_not_identical`, its witnesses proved): the overlap's common grid
+/// of both nets' knots (`b`'s pulled back by `map`), and in every cell the two surfaces'
+/// enclosures at its midpoint ([`eval_raw_interval_point`], `b`'s at the midpoint's image
+/// enclosed from the exact map) more than `tol` apart. An identical cell agrees at every
+/// point of it, so enclosures apart at a point inside each cell prove no cell identical;
+/// `tol` is the pin's (`1e-6` of the magnitude and its pad, read from the whole nets here,
+/// at least the pin's per-piece value), so no map is skipped that the pin keeps. `false`
+/// ("not shown") wherever the grid merged a break within the pin's `knot_merge_eps` (a
+/// narrow strip), a midpoint has no enclosure (a degree past
+/// [`MAX_RAW_WITNESS_DEGREE`]), or the cells are past [`MAX_GRID_CELLS`]; the exact check
+/// then decides.
+///
+/// perf: per candidate map, two sorted break lists and, per common grid cell until one
+/// cell's enclosures meet, two interval de Boor evaluations of the raw nets; no exact
+/// arithmetic past the map's four coefficients.
+fn raw_map_grid_disproved(a: &RawNet, b: &RawNet, map: &ExactAffineMap, tol: f64) -> bool {
+    let Some(fp) = map.to_f64_map() else {
+        return false;
+    };
+    let Some(rect_b) = fp.pullback_rect(b.domain) else {
+        return false;
+    };
+    let u0 = a.domain[0].max(rect_b[0]);
+    let u1 = a.domain[1].min(rect_b[1]);
+    let v0 = a.domain[2].max(rect_b[2]);
+    let v1 = a.domain[3].min(rect_b[3]);
+    if !(u0 < u1 && v0 < v1) {
+        // The exact pull-back may still meet `a`'s domain by a rounding: not shown.
+        return false;
+    }
+    let Some([au, bu, av, bv]) = [&map.au, &map.bu, &map.av, &map.bv]
+        .map(enclose_rational)
+        .into_iter()
+        .collect::<Option<Vec<Ivl>>>()
+        .and_then(|v| <[Ivl; 4]>::try_from(v).ok())
+    else {
+        return false;
+    };
+    // `b`'s knots in `a`'s axes: an `s` knot on `u` (on `v` where the axes swap), a `t` knot
+    // on the other.
+    let (s_on, t_on): (Vec<f64>, Vec<f64>) = (
+        b.u_knots
+            .iter()
+            .map(|&k| fp.invert(k, b.domain[2]))
+            .map(|(u, v)| if fp.swap_uv { v } else { u })
+            .collect(),
+        b.v_knots
+            .iter()
+            .map(|&k| fp.invert(b.domain[0], k))
+            .map(|(u, v)| if fp.swap_uv { u } else { v })
+            .collect(),
+    );
+    let (b_u, b_v) = if fp.swap_uv {
+        (&t_on, &s_on)
+    } else {
+        (&s_on, &t_on)
+    };
+    let (u_grid, u_merged) = common_grid(u0, u1, &a.u_knots, b_u);
+    let (v_grid, v_merged) = common_grid(v0, v1, &a.v_knots, b_v);
+    if u_merged || v_merged {
+        return false;
+    }
+    let (Some(mu), Some(nv)) = (u_grid.len().checked_sub(1), v_grid.len().checked_sub(1)) else {
+        return false;
+    };
+    if mu == 0 || nv == 0 || mu.saturating_mul(nv) > MAX_GRID_CELLS {
+        return false;
+    }
+    for cu in u_grid.windows(2) {
+        let &[cu0, cu1] = cu else { return false };
+        let um = 0.5 * (cu0 + cu1);
+        let su = au.mul_ulp(Ivl::from(um)).add_ulp(bu);
+        for cv in v_grid.windows(2) {
+            let &[cv0, cv1] = cv else { return false };
+            let vm = 0.5 * (cv0 + cv1);
+            let sv = av.mul_ulp(Ivl::from(vm)).add_ulp(bv);
+            let (s, t) = if map.swap_uv { (sv, su) } else { (su, sv) };
+            let (Some(pa), Some(pb)) = (
+                eval_raw_interval_point(a, Ivl::from(um), Ivl::from(vm)),
+                eval_raw_interval_point(b, s, t),
+            ) else {
+                return false;
+            };
+            // The least distance between the two boxes; any positive gap is a proof, the
+            // pin's `tol` keeps the skip no wider than the pin's.
+            let gap2: f64 = pa
+                .iter()
+                .zip(&pb)
+                .map(|(x, y)| {
+                    let g = (x.lo - y.hi).max(y.lo - x.hi).max(0.0);
+                    g * g
+                })
+                .sum();
+            if gap2.partial_cmp(&(tol * tol)) != Some(Ordering::Greater) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The breaks of `a_knots` and `b_knots` inside `[lo, hi]` with both ends, and whether any
+/// was dropped or merged within the pin's `knot_merge_eps` of another (the pin's
+/// `build_common_grid_checked` over its pieces' ends, which are the knots).
+fn common_grid(lo: f64, hi: f64, a_knots: &[f64], b_knots: &[f64]) -> (Vec<f64>, bool) {
+    // The pin's `knot_merge_eps`.
+    let eps = 64.0 * f64::EPSILON * (hi - lo).abs().max(lo.abs()).max(hi.abs()).max(1.0);
+    let mut raw = vec![lo, hi];
+    let mut dropped_or_merged = false;
+    for &x in a_knots.iter().chain(b_knots) {
+        if x > lo && x < hi {
+            if x <= lo + eps || x >= hi - eps {
+                dropped_or_merged = true;
+            } else {
+                raw.push(x);
+            }
+        }
+    }
+    raw.sort_by(f64::total_cmp);
+    let mut merged: Vec<f64> = Vec::new();
+    for x in raw {
+        match merged.last_mut() {
+            Some(prev) if (x - *prev).abs() <= eps => {
+                if x != *prev {
+                    dropped_or_merged = true;
+                }
+                if x == hi {
+                    *prev = hi;
+                }
+            }
+            _ => merged.push(x),
+        }
+    }
+    if let Some(first) = merged.first_mut() {
+        *first = lo;
+    }
+    if let Some(last) = merged.last_mut() {
+        *last = hi;
+    }
+    (merged, dropped_or_merged)
+}
+
+/// An interval holding `r` exactly: its nearest double widened each way, the ends checked
+/// against `r` in exact arithmetic. `None` where they do not hold it.
+fn enclose_rational(r: &Rational) -> Option<Ivl> {
+    let x = r.to_f64_approx();
+    if !x.is_finite() {
+        return None;
+    }
+    let (lo, hi) = (
+        scx_num::interval::round_down(x),
+        scx_num::interval::round_up(x),
+    );
+    let below = exact(lo)?.checked_cmp(r)? != Ordering::Greater;
+    let above = exact(hi)?.checked_cmp(r)? != Ordering::Less;
+    (below && above).then(|| Ivl::new(lo, hi))
+}
+
 fn find_exact_piece_covering<'a>(
     pieces: &'a [ExactBezCell],
     u0: &Rational,
@@ -2265,8 +2426,15 @@ fn certify(
         let (ex_a, ex_b) = exact_pair.as_ref()?;
         exact_certify_with_map(ex_a, ex_b, cand)
     };
-    // The pin's floating grid disproof (`fp_map_definitely_not_identical`) is not moved: it
-    // only skips a map on which no cell is identical, which the exact check finds the same.
+    // The pin's grid disproof (`fp_map_definitely_not_identical`), its witnesses enclosed
+    // from the raw nets ([`raw_map_grid_disproved`]): a map on which no cell can be
+    // identical is skipped before the exact pieces are built (PF4645).
+    let tol = a.bounds().zip(b.bounds()).map(|((_, ma), (_, mb))| {
+        let mag = ma.max(mb).max(1.0);
+        1e-6 * mag + 1024.0 * f64::EPSILON * mag
+    });
+    let grid_disproves =
+        |cand: &ExactAffineMap| tol.is_some_and(|tol| raw_map_grid_disproved(a, b, cand, tol));
     let corner_intervals =
         clamped_corner_intervals(a, a.domain).zip(clamped_corner_intervals(b, b.domain));
     let mut deferred = Vec::new();
@@ -2278,12 +2446,20 @@ fn certify(
                     .is_some_and(|(ca, cb)| dihedral_corner_mismatch(ca, cb, swap, fu, fv))
                     || raw_dihedral_fp_mismatch(a, b, swap, fu, fv))
             {
-                // This point excludes full identity, but not partial identity.
+                // This point excludes full identity, but not partial identity. Deferred before
+                // the grid disproof, as in the pin (read again, the grid disproves first).
                 deferred.push(cand.clone());
                 return None;
             }
+            // The pin disproves on the grid before the exact points; here after them, a
+            // deferred map disproved on the grid if it is read again: the same maps skipped in
+            // the same order, the grid walked only for a map about to reach the exact pieces
+            // (perf).
             if raw_map_has_point_mismatch(a, b, cand, &dom_a_ex, &dom_b_ex) == Some(true) {
                 deferred.push(cand.clone());
+                return None;
+            }
+            if grid_disproves(cand) {
                 return None;
             }
             let cert = exact_cert(cand)?;
@@ -2291,6 +2467,9 @@ fn certify(
             // Restore the original order if a later full match would otherwise hide an earlier
             // partial one.
             Some(p8_restore_prefix(cert, full, &deferred, |previous| {
+                if grid_disproves(previous) {
+                    return None;
+                }
                 exact_cert(previous)
             }))
         };

@@ -7,7 +7,8 @@
 // the assertions on what is (marked in each); `clip_domain` cases are dropped (never clipped
 // here). Written here: `a_letter_wall_and_its_taller_twin_are_one_where_both_are`,
 // `a_letter_wall_and_its_reversed_taller_twin_are_one_where_both_are`,
-// `apart_surfaces_are_not_certified`.
+// `apart_surfaces_are_not_certified`,
+// `the_grid_disproof_skips_a_map_only_where_no_cell_can_be_identical`.
 //! Tests of the certified coincidence.
 
 use scx_num::fmath::{cos, sin};
@@ -462,6 +463,91 @@ fn apart_surfaces_are_not_certified() {
     assert!(full(&a, &wall(1.0).expect("b"), false).is_none());
     assert!(full(&a, &wall(1e-9).expect("b"), false).is_none());
     assert!(full(&a, &a, false).is_some());
+}
+
+/// Ours (PF4645): the grid disproof (the pin's `fp_map_definitely_not_identical`, its
+/// witnesses enclosed) shows a map wrong where every cell's enclosures are apart, and never
+/// where the walls are one; walls `1e-3` apart are then refused before any exact piece.
+#[test]
+fn the_grid_disproof_skips_a_map_only_where_no_cell_can_be_identical() {
+    let wall = |y: f64| {
+        let rows: Vec<Vec<[f64; 3]>> = (0..5)
+            .map(|i| {
+                let x = f64::from(i);
+                vec![[x, y, 0.0], [x, y + 0.5 * x * x, 1.0]]
+            })
+            .collect();
+        make_nurb(
+            3,
+            1,
+            vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+            &rows,
+        )
+    };
+    let (a, near) = (wall(0.0).expect("a"), wall(1e-3).expect("b"));
+    let (ra, rnear) = (
+        RawNet::of(&a).expect("a net"),
+        RawNet::of(&near).expect("b net"),
+    );
+    let id = ExactAffineMap::identity(false);
+    let tol = 1e-6 * 4.5;
+    assert!(raw_map_grid_disproved(&ra, &rnear, &id, tol));
+    assert!(!raw_map_grid_disproved(&ra, &ra.clone(), &id, tol));
+    // Under the swapped identity the overlap is the unit square too, and no cell agrees.
+    assert!(raw_map_grid_disproved(
+        &ra,
+        &rnear,
+        &ExactAffineMap::identity(true),
+        tol
+    ));
+    // Apart by less than the pin's tolerance: not skipped (the exact check decides).
+    let close = RawNet::of(&wall(1e-7).expect("close")).expect("close net");
+    assert!(!raw_map_grid_disproved(&ra, &close, &id, tol));
+    assert!(full(&a, &near, false).is_none());
+    assert!(full(&a, &wall(0.0).expect("a twin"), false).is_some());
+}
+
+/// The pin's `narrow_2_pow_neg_48_knot_not_erased_by_fp_prefilter`, its prefilter part: a
+/// break `2^-48` from the domain's end is merged by the grid, which then disproves nothing,
+/// so the exact check still reads the strip. (The pin's exact verdicts of the strip,
+/// `GraphPeelApart`, are not moved.)
+#[test]
+fn narrow_2_pow_neg_48_knot_not_erased_by_fp_prefilter() {
+    let w = 16.0 * f64::EPSILON; // 2^-48
+    let a = make_nurb(
+        1,
+        1,
+        vec![0.0, 0.0, 1.0, 1.0],
+        vec![0.0, 0.0, 1.0, 1.0],
+        &[
+            vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        ],
+    )
+    .expect("a");
+    let b = make_nurb(
+        1,
+        1,
+        vec![0.0, 0.0, w, 1.0, 1.0],
+        vec![0.0, 0.0, 1.0, 1.0],
+        &[
+            vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            vec![[w, 0.0, 0.0], [w, 1.0, 0.0]],
+            vec![[1.0, 0.0, 1.0], [1.0, 1.0, 1.0]],
+        ],
+    )
+    .expect("b");
+    let (ra, rb) = (
+        RawNet::of(&a).expect("a net"),
+        RawNet::of(&b).expect("b net"),
+    );
+    assert!(!raw_map_grid_disproved(
+        &ra,
+        &rb,
+        &ExactAffineMap::identity(false),
+        1e-6
+    ));
 }
 
 // ---- The raw witnesses (the pin's `exact_verify` tests).

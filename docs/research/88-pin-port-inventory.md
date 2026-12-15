@@ -129274,3 +129274,112 @@ mode) and `curve_shape::a_warm_curve_check_runs_out_where_the_cold_one_does` (bu
 
 sampled: none new (the curve scan's `Owed::SampledCurveMinimum` mark replays). retries: none. slow-downs:
 cold key writes, as above. pin-shape: none. forgone: none. solidcore bugs: none.
+## PF4605 slice 1 as built (12-15, area-sc911-touching-1): the loose reader splits a loop passing a point twice
+
+**What failed.** SolidCraft's sheet and planar callers hand scx the profile as the pin's
+readers take it: a loose `Region2`, read with `Region::from_loose`, which builds with
+`Region::new` and refuses touching loops. The pin's reader (`prism::sheet::region_loops_with_data`)
+orients each loop and splits it at a repeated start (`prism::profile::simple_loops_with_data`,
+within ten tolerances), keeps segments no longer than the resolution (`short_runs`), and never
+checks touches. Three SolidCraft shapes reached scx refused: a hole loop through one point
+twice (two diamonds meeting at the origin), an outline through one point twice (a cut-out
+whose corner meets the outline; a circle split into two arcs touching the outline's edge),
+and outlines with a sub-resolution step (a strip 0.2 µm thin; a notch's edge 1.8e-5 long).
+
+**Port.** `Region::drawn` gains the split (`split_at_repeats`): where a loop passes a point
+twice within the resolution (`passes_twice`, sweep over starts sorted by x), the loop is
+closed and cut there into pieces, each pinched to the others at that point. Pieces that run
+the loop's own way are material, the others holes, as the pin reads them. The split is kept
+only where the pieces are one region the pinch rule holds: an outer loop with exactly one
+material piece (the rest its holes), or a hole loop whose pieces are all holes. Anything else
+(two squares meeting at a corner, a hole holding an island) stays one loop and is refused as
+before. `Region::from_loose_drawn` is the loose reader on that route: each loop through
+`without_short` at the zone (the pin's short-run rule as `Region::new_collapsing` already
+ports it), then `Region::drawn`, then `Drawn::into_region`. Loops given apart that meet at a
+vertex of each (`shared_vertices`, within the resolution) are taken as drawn there too: the
+pin's reader checks no touch, and here the meeting is a pinch.
+
+Tests (`scx-planar/tests/drawn_loops.rs`): a hole through a point twice is two holes pinched
+there; an outline through a point twice is the outline and a hole pinched to it; loops no one
+region holds are still refused; SolidCraft's bend web (circle as two arcs touching the panel
+edge) reads as a pinched hole of area 96·40 − 9π; SolidCraft's strip a hair off its faces
+reads without the strip; a hole given with a corner on a vertex of the outline is pinched there.
+
+SolidCraft at gate 911's tree with the adapter on `from_loose_drawn`: `a_hole_reaching_into_a_bend`
+passes. The rest now get past the profile and stop further on: the cut-out corner, the two
+diamonds' cut and the spline notch at "planar boolean: a meet or a point test is undecided" (pinched operands in
+`arrange_boolean`), the strip at the two sides 0.2 µm apart (a sliver under the resolution,
+which needs removing, not merging).
+
+- retries: none. slow-downs: `passes_twice` and `shared_vertices` sort each profile's segment
+  starts once (n log n in its segments) on the loose reader; profiles that need neither
+  build as before. sampled: none. pin-shape: none. solidcore bugs: none. forgone: the pin
+  keeps sub-resolution runs; scx merges them away (sub-resolution is gone).
+## sc911-geom slice 1 as built (12-15, area-sc911-geom-1): chart points past the domain refused, display levels at most their target (PF4607)
+
+SolidCraft's `solidcraft-geom` tests at gate 911 (group G11, six tests) were read against the
+pin's SolidCraft and its solidcore. Two causes are in scx; the rest are in the adapter or the
+adapted test (coord/swap-time-solidcraft.md, "sc-911 G11").
+
+- **`scx_forms::fill::rechart::chart::point`** clamped any parameter onto the domain. The pin's
+  `solidcore_nurbs::tensor::point` takes the span from `knot_span::find_span`, which refuses a
+  parameter past an end by more than `DOMAIN_ROUNDING` (8) ulps of the domain's size. Ported:
+  the same check before the clamp. A parameter within that rounding still reads the end
+  (`rechart_point_keeps_tiny_domains...` unchanged). SolidCraft's
+  `bspline::tests::hostile_spline_input_is_refused` (`s.eval(2.0, 0.5)` must be `Err`) is the
+  new test `rechart_point_refuses_a_parameter_past_the_domain`.
+- **`scx_mesh::levels`** reduced each level with `Target::Triangles` (a lower limit: stop at
+  the first count not below the target). The pin's `make_levels` runs `Collapser::collapse_to`,
+  which collapses while more than the target remain, so a level has at most its target's
+  triangles. On a closed mesh a collapse takes two triangles, so an odd target ended one over
+  (SolidCraft's `simplify::tests::a_sphere_comes_down_to_each_target_within_its_error`: 2476
+  for 2475). New `reduce::Target::AtMost` (the pin's `collapse_to`), used by `levels`. The PT42a
+  port of the pin's sphere test had turned its `<= target` into `>= target`; restored, and
+  `a_level_has_at_most_its_targets_triangles` added (odd targets).
+- Retries: none. Slow-downs: a level now makes at most one more collapse than before (one
+  queue step); not measured, as it is one collapse of thousands.
+## PF4645 as built (12-15, lens-regress-1): the pin's grid disproof of coincidence maps, its witnesses enclosed
+
+**What was slow.** A SolidCraft bench of `hell_with_a_chamfer` under Sample saw its Sweep1 boolean go from 675 ms (gate 911) to 5265 ms (gate 928); the pin takes 0.60 s. At gate 911 scx had no NURBS coincidence certificate. BC1 (PF4463 slice 1) put `coincide::full` on every NURBS-NURBS pair `intersect_lens` reads, in every mode, as the pin does (`base_coincidence_check` runs the same certificate under every proofs mode, so the pin has no sampled arm here). BC2 (PF4493, Stage 2) added the proposed sub-patch maps. Neither ported the pin's `fp_map_definitely_not_identical`, the common-grid check that throws a candidate map away before its exact Bézier pieces are built. Without it every map that passes the corner and dihedral checks built `ExactNet`, and `raw_map_has_point_mismatch` gives up past degree 8 or 256 knots, which a sweep's nets reach.
+
+**Pin route.** `certify_bspline_coincidence_inner`, `try_exact`: corner/dihedral mismatch defers the map (to be grid-checked if read again), then `fp_map_definitely_not_identical` (map b's knots onto a's axes, `build_common_grid_checked`, evaluate both nets at each cell's middle, the map is not the identity if every cell's points are further apart than `1e-6·mag + 1024·eps·mag`), then the exact point mismatch, then the exact certificate. The pin also has a float disproof on the Bézier piece boxes.
+
+**Port.** `coincide::raw_map_grid_disproved` is the pin's grid check with certified witnesses: each cell's middle is mapped through the exact map's coefficients enclosed in intervals (`enclose_rational`), both points come from the interval de Boor (`eval_raw_interval_point`), and a cell disproves only if the enclosures are further apart than the pin's tolerance. An interval witness of non-identity is a proof, so the check never disproves more than the pin's and Prove gets the speed too: no fork, no Owed tag. A merged break within `knot_merge_eps` of the grid makes it inconclusive (as the pin). `coincide::common_grid` is `build_common_grid_checked`. The grid runs after the exact point mismatch rather than before it (that check is cheaper and skips the same maps); a deferred map read again by `p8_restore_prefix` is grid-checked first, as in the pin. The pin's float piece-box disproof is not ported: floats would disprove where the exact pieces do not (forgone, below).
+
+**Rows.** This is the pin-current half of PF4495 (the fp grid disproof); its post-pin changes (pin PRs #31553, #32774) stay with PF4495.
+
+**Costs.** The nine slowest SolidCraft booleans of the 12-15 sc-calls capture (Sample), base da4e21d288 against the tip, same host: wall times base 3.7-9.2 s, tip 4.1-8.8 s per case, within the host's noise; instructions:u level (one case base 145.4 G / 150.3 G, tip 146.7 G / 148.4 G over two runs). The certificate is 0.1% of their profile on both, so they do not reach the route. A synthetic pair (3x1 walls 1e-3 apart, 200 and 300 spans) costs 0.57 / 1.02 ms on base and 0.72 / 1.15 ms on the tip. The Sweep1 boolean of `hell_with_a_chamfer` (the regression) is measured in SolidCraft and reported with slice 2, which ports the new pin's boolean-question route (#31553, #32774).
+
+**Census.** sc-calls (1833 cases, the difftest set) under Sample and under Prove, base da4e21d288 against the tip: the same verdicts in both modes (1832 pass; `blend_with-edc6f5e1f6cf` fails on both, unchanged). No builds lost.
+
+Tests: `the_grid_disproof_skips_a_map_only_where_no_cell_can_be_identical` (walls 1e-3 apart disproved under identity and swapped identity; a wall against itself and walls 1e-7 apart not; `full` still certifies twins), `narrow_2_pow_neg_48_knot_not_erased_by_fp_prefilter` (the pin test's prefilter half: a 2^-48 knot span keeps the map).
+- retries: none.
+- slow-downs: none measured (above); the Sweep1 figures follow with slice 2.
+- sampled: no new site.
+- pin-shape: none.
+- forgone: the float port of the grid check and the piece-box disproof (side branch kept on the main box), forgone for the certified witnesses.
+- solidcore bugs: none.
+## PF4609 slice 1 as built (12-15, area-sc911-knots-1): the walled round under Sample, its rim compact
+
+**What failed.** SolidCraft gate 911, group G13: the filleted spline blob (a closed fit spline through seven points, extruded 10, its top rim rounded by 2). Its rim on the top face held 346 control points in Bézier form (every inner joint a knot three times), where the pin gives one compact quintic of 111; the SolidCraft tests `a_filleted_spline_walls_rim_is_the_profiles_offset_as_one_compact_spline`, `a_sketch_on_a_filleted_spline_walls_top_face_gets_the_rim_as_one_spline` and `a_design_saved_with_the_rim_in_two_pieces_keeps_them` read that rim.
+
+**Causes, three.** (1) `Blend::nurbs` skipped the walled net under the sampled fit (SolidCraft's default), so the round was the Hermite net; the pin's `wall_and_plane_round` runs whatever "Certify geometry" says. (2) Under Prove the walled net refused this profile: SolidCraft keeps the fitted closed profile as one edge in Bézier form (each joint a knot three times, the curve C2 there), and `NurbsCurve::embed` will not put it on the plane foot's knots (each profile knot four times at degree 5). The pin reads the profile on those knots by its pieces' blossoms (`profile_on_knots`), exact for a curve smoother than its knots. (3) Even where the walled net was built, the rail on the plane was the net's row in Bézier form; the pin replaces the rails by the rows on the fit's knots.
+
+**Port.** `nurbs` routes the walled net under every fit; under Sample a walled refusal (the foot's fit, a span not proved; not a stop or a budget) takes the pin's own fallback, the traced (Hermite) net, with `Owed::PinRetry` on the net (RD81). `walled::on_knots` is `profile_on_knots` (used where `embed` refuses); each span's apex row is still bounded against the spine's own piece by the walled certificate, so a curve not in the space is caught there. The net keeps the foot (`BlendNet::walled_foot`, `None` for a net read back), and `geom::foot_copy` makes it the plane rail when the net's plane row is the foot on the net's Bézier knots within the round's tolerance (the gap certified by knot insertion and added to the rail's bound, as `wall_copy` does for the wall).
+
+**Differs from the pin.** The wall rail stays the net's Bézier-form row (351 points on the blob) where the pin's is the profile on the fit's knots; `wall_copy` gives the spine copy only where the spine embeds. Not read by any SolidCraft test; a follow-up if wanted.
+
+**Tests.** `extrusion_round::a_rounded_fitted_closed_spline_has_its_rim_as_one_compact_spline` (SolidCraft's blob, under Prove and Sample: solid, rim degree 5 with 111 < 178 points, no inner knot five times, within 4e-6 of the profile's offset by 2).
+- retries: Owed::PinRetry on the Sample fallback to the Hermite net (RD81, now ported under Sample). slow-downs: see the hand-back costs. sampled: none new (the walled net is certified under both fits). pin-shape: none. solidcore bugs: none.
+
+
+## PF4563 as built (12-15, area-cci-sample-1/2): under Sample, meetings take the pin's seeded curve-curve route
+
+**Site.** `Curve::meetings_under` forks `DecisionSite::MeetingsSeeded` (Owed 254). The Prove arm is the certified route (`Search::proved_route`: proved places, or overlaps and the places outside them), unchanged. The Sample arm runs where one curve is a NURBS curve and both curves' leaves are cut; two analytic curves keep the certified route, as the pin answers them with its exact analytic intersector.
+
+**Slice 1 (CCI1).** `meetings/seeded.rs` ports `global_curve_intersect_body`'s tree search: the curve-cache leaves (`make_curve_cache`: hull breaks, halved past 15 degrees of turn, down to 1e-4 of the range), box pairs (`SM_SO_INTERSECTION_TEST`), the one-leaf exit (`[B162]`: not both whole ranges; 0 meetings, or 1 within a thousandth of the reach or crossing at more than 20 degrees) and `CciGlobalSolver::local_solve_branch`'s Intersect branch: chord angle against the leaves' turn (only_one), the endpoint quick test, end drops (`steer_foot`, the pin's `local_point_solve`), the guesses polished by `Search::polished` (`local_curve_intersect`), `filter_solution` and the nasty-end rule. Sample op on the stadium sweep: r3 f0 6.332G -> 5.695G, r3 mid 6.381G -> 5.636G, r2.5 f0 7.707G -> 6.500G, r2.5 mid 7.707G -> 6.386G (pin 3.95G / 4.55G / 4.03G / 4.56G). Prove unchanged. Difftest progress under Sample: no case changed.
+
+**Slice 2.** The pin's `global_coincidence_checker_into` and the interval trim after it replace `Search::overlaps` in the Sample arm: split in three where a range is closed or turns half a turn (the pin's polar box read as the tangents' turn at six points), end-to-end meetings running apart, the four end drops from the leaves, the stretch between the first and last drop read at the pin's samples (`sampled_curve_curve_gap`, larger degree plus 3), and no more work where the stretch holds a whole range. The trim follows the pin, except its fourth case, which trims the second interval (`bug:cci-trim-wrong-interval`). The overlaps found are read again by `OverlapReadSampled` in the caller, as every Sample overlap is.
+Sample op on the stadium sweep, CCI1 -> slice 2: r3 f0 5.695G -> 5.686G, r3 mid 5.636G -> 5.638G, r2.5 f0 6.500G -> 6.494G, r2.5 mid 6.386G -> 6.380G (pin 3.95G / 4.55G / 4.03G / 4.56G): the stadium's meetings find no overlap, so the coincidence check costs its box and drop tests only. Prove unchanged (33.79G / 34.70G / 54.56G / 56.90G). Stadium volumes, Full and shells unchanged in both modes. Difftest progress under Sample: no case changed; under Prove all seven pass.
+
+Left for later slices: `simple_coincidence_checker` inside a pair, `find_additional_cc_tangent_guess`, the end test's low-degree tangent case, `CreateAnalyticCurve` for NURBS lines and arcs, and the combine phases (`decide_combine`, `cull_ranges_near_points`, `cull_spurious_points`, `classify_ranges`).

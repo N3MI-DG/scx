@@ -14,9 +14,16 @@
 //!   whole ranges (`[B162]`), its local solve is the answer when it finds no meeting, or one
 //!   that is tight (within a thousandth of the reach) or crossing at more than
 //!   [`TANGENT_DEG`]. Neither curve is searched for overlaps then.
-//! - **Overlaps.** Otherwise the overlaps are [`Search::overlaps`]' (they stand in for the
-//!   pin's `global_coincidence_checker`, row PF4563 slice 2), read under the caller's mode,
-//!   and the pairs are solved over the parts of this curve outside them.
+//! - **Overlaps** (`global_coincidence_checker`, row PF4563 slice 2). Otherwise the curves
+//!   are checked for running together over the whole ranges: a range that is closed or turns
+//!   through half a turn is split in three and the parts merged; ends of both that meet
+//!   running apart are single meetings; each curve's ends are dropped on the other (from its
+//!   leaves, [`steer_foot`]); and the stretch between the first and last drop is an overlap
+//!   where the other curve's points over it, at the pin's samples, lie within the reach
+//!   ([`sampled_curve_curve_gap`]). Where an overlap holds all of either range, that is the
+//!   answer. Otherwise the ranges are trimmed of overlaps at their ends ([`trimmed`]), the
+//!   check's single meetings further apart than `EFF_ZERO` dropped, and the pairs solved over
+//!   what is left. The overlaps are read again by the caller (`OverlapReadSampled`).
 //! - **Local solve** (`SmCCIGlobalSolver::LocalSolve`): the leaves' chords decide whether one
 //!   meeting only is possible (the chords part by more than the leaves turn); ends of the
 //!   curves (a range's end, a corner) that meet within the reach and whose chords' crossing
@@ -27,11 +34,12 @@
 //!   `local_curve_intersect`), kept within the reach and by the pin's `filter_solution`.
 //! - **Reading.** The meetings within the reach of each other are one, the nearest kept.
 //!
-//! Left to later slices of row PF4563: the pin's coincidence checks (`simple_coincidence_checker`
-//! inside a pair, `global_coincidence_checker` and the interval trim), the extra tangent guess
-//! (`find_additional_cc_tangent_guess`), the end test's low-degree tangent case, the analytic
-//! replacement of NURBS curves that are lines or arcs (`CreateAnalyticCurve`), and the pin's
-//! combining phases after its solve.
+//! Left to later slices of row PF4563: the coincidence check inside a pair
+//! (`simple_coincidence_checker`), the extra tangent guess (`find_additional_cc_tangent_guess`),
+//! the end test's low-degree tangent case, the analytic replacement of NURBS curves that are
+//! lines or arcs (`CreateAnalyticCurve`), the pin's polar box for the coincidence split (here
+//! the tangents' turn at six points), its seam test when merging split parts (here equal
+//! meetings are given once), and the pin's combining phases after its solve.
 
 use scx_algo::geom::line::line_line_closest_point;
 use scx_num::cert::{Licence, Unproved};
@@ -46,6 +54,7 @@ use scx_nurbs::Approach;
 
 use super::{Pair, Ranged, Route, Search};
 use crate::proximity::{hull_breaks, piece_points, steer_foot};
+use crate::sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
 use crate::{Curve, CurveError};
 
 /// The pin's curve-cache angular tolerance, in degrees: the most a leaf turns
@@ -143,17 +152,31 @@ pub(super) fn route(
     } else if pairs.is_empty() {
         return Ok(licence.unproved(out));
     }
-    let overlaps = search.overlaps()?;
-    let mut roots = Vec::new();
-    for part in search.outside(&overlaps) {
-        for &(i, j) in &pairs {
-            let (Some(x), Some(y)) = (a.get(i), b.get(j)) else {
-                continue;
-            };
-            if x.over.intersect(part).is_some() {
-                roots.extend(search.local(x, y, [part, whole[1]])?);
-            }
-        }
+    // the pin's coincidence check over the whole ranges, then the ranges trimmed
+    let leaves = [a, b];
+    let found = search.coincidence(licence, &leaves, whole, false, 0)?;
+    let overlaps = found.ranges;
+    let within = if found.more {
+        trimmed(whole, &overlaps)
+    } else {
+        None
+    };
+    let Some(within) = within else {
+        out.points = found.points;
+        return Ok(licence.unproved(with_overlaps(out, overlaps)));
+    };
+    // the general solve finds the meetings that the check's ends near only
+    let mut roots: Vec<Pair> = found
+        .points
+        .into_iter()
+        .filter(|x| x.gap <= EFF_ZERO)
+        .collect();
+    let [a, b] = &leaves;
+    for &(i, j) in &pairs {
+        let (Some(x), Some(y)) = (a.get(i), b.get(j)) else {
+            continue;
+        };
+        roots.extend(search.local(x, y, within)?);
     }
     // the nearest of the meetings within the reach of each other
     roots.sort_by(|x, y| x.gap.total_cmp(&y.gap));
@@ -164,8 +187,15 @@ pub(super) fn route(
         }
     }
     out.points = kept;
+    Ok(licence.unproved(with_overlaps(out, overlaps)))
+}
+
+/// `out` with the coincidence check's `overlaps`. They are read again at the pin's samples by
+/// `Curve::meetings_under` (`OverlapReadSampled`), as every overlap under Sample is, and owe
+/// that site's kind.
+fn with_overlaps(mut out: Route, overlaps: Vec<[Pair; 2]>) -> Route {
     out.overlaps = overlaps;
-    Ok(licence.unproved(out))
+    out
 }
 
 /// The leaves of a curve over its range (module docs), in order; `None` where its range has
@@ -548,5 +578,378 @@ impl Search<'_, '_> {
             || (s1.joins[1] != Join::Smooth && end1)
             || (s2.joins[0] != Join::Smooth && start2)
             || (s2.joins[1] != Join::Smooth && end2)
+    }
+}
+
+/// What the pin's `global_coincidence_checker` found: meetings at ends, the ranges where the
+/// curves run together (each as its two ends in this curve's order), and whether the curves
+/// need the general solve as well (`additional_work_needed`).
+#[derive(Debug, Default)]
+struct Coincidence {
+    points: Vec<Pair>,
+    ranges: Vec<[Pair; 2]>,
+    more: bool,
+}
+
+/// The pin's deepest split of its coincidence check (`MAX_COINCIDENCE_DEPTH`); deeper, the
+/// check answers that more work is needed (the pin refuses the call).
+const MAX_COINCIDENCE_DEPTH: usize = 200;
+
+/// The pin's `split_in_three`: an interval cut at 0.375 and 0.625 of its length.
+fn split_in_three(x: Extent1d) -> [Option<Extent1d>; 3] {
+    let (p, q) = (x.evaluate(0.375), x.evaluate(0.625));
+    [
+        Extent1d::new(x.min(), p),
+        Extent1d::new(p, q),
+        Extent1d::new(q, x.max()),
+    ]
+}
+
+/// The ranges the general solve looks over once the coincident `ranges` are taken off their
+/// ends (the pin's interval trim after its coincidence check); `None` where a range holds all
+/// of either curve's range. The pin trims its first interval where a range ends its second
+/// (`ivl1.set_min_max(ivl2.min(), ...)`); the second is trimmed here
+/// (`bug:cci-trim-wrong-interval`).
+fn trimmed(whole: [Extent1d; 2], ranges: &[[Pair; 2]]) -> Option<[Extent1d; 2]> {
+    let [mut ivl1, mut ivl2] = whole;
+    for [s, e] in ranges {
+        let (s0, e0) = (s.t[0], e.t[0]);
+        if are_same(ivl1.min(), s0) && e0 < ivl1.max() {
+            ivl1 = Extent1d::new(e0, ivl1.max())?;
+            if ivl1.length() < EFF_ZERO {
+                return None;
+            }
+        }
+        if are_same(ivl1.max(), e0) && ivl1.min() < s0 {
+            ivl1 = Extent1d::new(ivl1.min(), s0)?;
+            if ivl1.length() < EFF_ZERO {
+                return None;
+            }
+        }
+        let (lo, hi) = (s.t[1].min(e.t[1]), s.t[1].max(e.t[1]));
+        if are_same(ivl2.min(), lo) && hi < ivl2.max() {
+            ivl2 = Extent1d::new(hi, ivl2.max())?;
+            if ivl2.length() < EFF_ZERO {
+                return None;
+            }
+        }
+        if are_same(ivl2.max(), hi) && ivl2.min() < lo {
+            ivl2 = Extent1d::new(ivl2.min(), lo)?;
+            if ivl2.length() < EFF_ZERO {
+                return None;
+            }
+        }
+    }
+    Some([ivl1, ivl2])
+}
+
+/// The box of the control points of `curve` over `over`, piece by piece, rounded.
+fn hull_box(curve: &Curve, over: Extent1d) -> Option<Extent3d> {
+    let cuts = hull_breaks(curve, over.min(), over.max())?;
+    let mut bx: Option<Extent3d> = None;
+    for (&x, &y) in cuts.iter().zip(cuts.iter().skip(1)) {
+        let (points, rounding) = piece_points(curve, x, y)?;
+        let b = Extent3d::hull(points)?.expanded(rounding)?;
+        bx = Some(bx.map_or(b, |a| a.union(b)));
+    }
+    bx
+}
+
+/// Whether `curve` over `over` is closed (the pin's `is_closed`: its ends within `tol`, its
+/// middle further), or turns through half a turn or more (the pin reads its tangents' polar
+/// box over five spans; here the angles between its tangents at the six ends of those spans,
+/// added): the pin's `is_split_needed`.
+fn split_needed(curve: &Curve, over: Extent1d, tol: f64) -> bool {
+    let (p, q) = (curve.point(over.min()), curve.point(over.max()));
+    if p.distance(q) < tol && p.distance(curve.point(over.mid())) > tol {
+        return true;
+    }
+    if over.length() <= ZONE_TOL_3D / 10.0 {
+        return false;
+    }
+    let d = |t: f64| curve.jet::<1>(t, Approach::Above).d[0];
+    let mut turn = 0.0;
+    let mut last = d(over.min());
+    for k in 1..=5_u32 {
+        let next = d(over.evaluate(f64::from(k) / 5.0));
+        turn += angle_deg(last, next);
+        last = next;
+    }
+    turn >= 180.0 - EFF_ZERO.to_degrees()
+}
+
+/// The pin's zone tolerance (`ZONE_TOL_3D`): an interval no longer than a tenth of it is not
+/// split for turning.
+const ZONE_TOL_3D: f64 = 1e-5;
+
+impl Search<'_, '_> {
+    /// The pin's `global_coincidence_checker_into` over `ivl`, snapping drops to the ends
+    /// where `snap` (in the pin, a hint to its drop only; not taken here).
+    fn coincidence(
+        &mut self,
+        licence: &Licence<'_>,
+        leaves: &Leaves,
+        ivl: [Extent1d; 2],
+        snap: bool,
+        depth: usize,
+    ) -> Result<Coincidence, CurveError> {
+        let _ = snap;
+        self.stop.check()?;
+        self.budget.charge(1)?;
+        let tol = self.reach;
+        let mut out = Coincidence::default();
+        let [a, b] = [self.c[0].curve, self.c[1].curve];
+        if depth > MAX_COINCIDENCE_DEPTH {
+            out.more = true;
+            return Ok(out);
+        }
+        let (Some(box1), Some(box2)) = (hull_box(a, ivl[0]), hull_box(b, ivl[1])) else {
+            out.more = true;
+            return Ok(out);
+        };
+        // a curve within half the tolerance of a point has no meeting (`is_degenerate`)
+        if box1.size().length() < tol / 2.0 || box2.size().length() < tol / 2.0 {
+            return Ok(out);
+        }
+        if box1.min_distance(&box2) > tol {
+            return Ok(out);
+        }
+        for (first, curve, over) in [(true, a, ivl[0]), (false, b, ivl[1])] {
+            if !split_needed(curve, over, tol) {
+                continue;
+            }
+            let mut parts = Vec::new();
+            for piece in split_in_three(over).into_iter().flatten() {
+                let at = if first {
+                    [piece, ivl[1]]
+                } else {
+                    [ivl[0], piece]
+                };
+                parts.push(self.coincidence(licence, leaves, at, true, depth + 1)?);
+            }
+            return Ok(self.merged(parts, ivl));
+        }
+        let ends = |c: &Curve, x: Extent1d| {
+            let s = c.jet::<1>(x.min(), Approach::Above);
+            let e = c.jet::<1>(x.max(), Approach::Below);
+            [(x.min(), s.point, s.d[0]), (x.max(), e.point, -e.d[0])]
+        };
+        let (e1, e2) = (ends(a, ivl[0]), ends(b, ivl[1]));
+        // ends of both that meet, running apart: single meetings
+        for &(t, p, u) in &e1 {
+            for &(s, q, v) in &e2 {
+                let gap = p.distance(q);
+                if gap < tol && u.dot(v) < 0.0 {
+                    out.points.push(Pair { t: [t, s], gap });
+                }
+            }
+        }
+        // each curve's ends dropped on the other, in this curve's order
+        let mut drops: Vec<Pair> = Vec::with_capacity(4);
+        if let Some((s, gap)) = self.drop_on(1, &leaves[1], ivl[1], e1[0].1)? {
+            drops.push(Pair {
+                t: [e1[0].0, s],
+                gap,
+            });
+        }
+        if let Some((t, gap)) = self.drop_on(0, &leaves[0], ivl[0], e2[0].1)? {
+            drops.push(Pair {
+                t: [t, e2[0].0],
+                gap,
+            });
+        }
+        if let Some((t, gap)) = self.drop_on(0, &leaves[0], ivl[0], e2[1].1)? {
+            let entry = Pair {
+                t: [t, e2[1].0],
+                gap,
+            };
+            match drops.last() {
+                Some(last) if t < last.t[0] => drops.insert(drops.len() - 1, entry),
+                _ => drops.push(entry),
+            }
+        }
+        if drops.is_empty() {
+            out.more = true;
+            return Ok(out);
+        }
+        if let Some((s, gap)) = self.drop_on(1, &leaves[1], ivl[1], e1[1].1)? {
+            drops.push(Pair {
+                t: [e1[1].0, s],
+                gap,
+            });
+        }
+        let (Some(&first), Some(&last)) = (drops.first(), drops.last()) else {
+            out.more = true;
+            return Ok(out);
+        };
+        let scaled1 = EFF_ZERO * (1.0 + last.t[0].abs().max(first.t[0].abs()));
+        let scaled2 = EFF_ZERO * (1.0 + last.t[1].abs().max(first.t[1].abs()));
+        // one drop, or drops at one point: a single meeting, left to the general solve
+        if drops.len() == 1
+            || (last.t[0] - first.t[0]).abs() < scaled1
+            || (last.t[1] - first.t[1]).abs() < scaled2
+        {
+            out.more = true;
+            return Ok(out);
+        }
+        let (Some(this), Some(that)) = (
+            Extent1d::new(first.t[0].min(last.t[0]), first.t[0].max(last.t[0])),
+            Extent1d::new(first.t[1].min(last.t[1]), first.t[1].max(last.t[1])),
+        ) else {
+            out.more = true;
+            return Ok(out);
+        };
+        // the pin's `this` is this curve; it samples `other` over the drops' range
+        let gap = sampled_curve_curve_gap(
+            licence,
+            (b, &that),
+            (a, &this),
+            CurveGapSamples::coincidence(a, b),
+            Some(tol),
+            self.budget,
+            self.stop,
+        )?;
+        out.more = true;
+        if gap.is_none_or(|g| g.mm() > tol) {
+            return Ok(out);
+        }
+        out.ranges.push(if first.t[0] <= last.t[0] {
+            [first, last]
+        } else {
+            [last, first]
+        });
+        // a range reaching both ends of either curve's range, to within the tolerance along
+        // it, holds all of that curve: no more work
+        let left = |x: Extent1d, lo: f64, hi: f64, u: Vec3, v: Vec3| {
+            let d0 = (lo - x.min()).abs() * u.length();
+            let d1 = (hi - x.max()).abs() * v.length();
+            d0 < tol && d1 < tol
+        };
+        if left(ivl[0], this.min(), this.max(), e1[0].2, e1[1].2)
+            || left(ivl[1], that.min(), that.max(), e2[0].2, e2[1].2)
+        {
+            out.more = false;
+        }
+        Ok(out)
+    }
+
+    /// The pin's `merge_split_solutions`: the parts' answers, sorted by parameters, and more
+    /// work needed unless the leading run of ranges covers all of either range of `ivl`.
+    fn merged(&self, parts: Vec<Coincidence>, ivl: [Extent1d; 2]) -> Coincidence {
+        let mut out = Coincidence::default();
+        for part in parts {
+            for x in part.points {
+                if !out.points.iter().any(|y| self.same(*y, x)) {
+                    out.points.push(x);
+                }
+            }
+            out.ranges.extend(part.ranges);
+        }
+        let key = |x: &Pair, y: &Pair| x.t[0].total_cmp(&y.t[0]).then(x.t[1].total_cmp(&y.t[1]));
+        out.points.sort_by(key);
+        out.ranges.sort_by(|x, y| key(&x[0], &y[0]));
+        let mut run: Option<[[f64; 2]; 2]> = None;
+        for [s, e] in &out.ranges {
+            let (lo, hi) = (s.t[1].min(e.t[1]), s.t[1].max(e.t[1]));
+            match run {
+                None => {
+                    let on_end = ivl[1].is_value_on_boundary(s.t[1], EFF_ZERO).0
+                        || ivl[1].is_value_on_boundary(e.t[1], EFF_ZERO).0;
+                    if !are_same(s.t[0], ivl[0].min()) && !on_end {
+                        break;
+                    }
+                    run = Some([[s.t[0], e.t[0]], [lo, hi]]);
+                }
+                Some([r1, r2]) => {
+                    if !are_same(s.t[0], r1[1]) {
+                        break;
+                    }
+                    run = Some([[r1[0], e.t[0]], [r2[0].min(lo), r2[1].max(hi)]]);
+                }
+            }
+        }
+        out.more = !run.is_some_and(|[r1, r2]| {
+            ((r1[1] - r1[0]) - ivl[0].length()).abs() < EFF_ZERO
+                || ((r2[1] - r2[0]) - ivl[1].length()).abs() < EFF_ZERO
+        });
+        out
+    }
+
+    /// Point `p` dropped on curve `on` over `over` (the pin's `drop_point_cached`, its curve
+    /// cache's leaves): from the middle of each leaf whose box lies within the reach of `p`,
+    /// the local foot ([`steer_foot`]); the nearest within the reach, with its gap.
+    fn drop_on(
+        &mut self,
+        on: usize,
+        leaves: &[Leaf],
+        over: Extent1d,
+        p: Point3,
+    ) -> Result<Option<(f64, f64)>, CurveError> {
+        let tol = self.reach;
+        let curve = if on == 0 {
+            self.c[0].curve
+        } else {
+            self.c[1].curve
+        };
+        let mut best: Option<(f64, f64)> = None;
+        let near = Extent3d::from_point(p);
+        for leaf in leaves {
+            let Some(span) = leaf.over.intersect(over) else {
+                continue;
+            };
+            if !near.is_some_and(|q| q.min_distance(&leaf.bx) < tol) {
+                continue;
+            }
+            self.stop.check()?;
+            self.budget.charge(1)?;
+            let s = steer_foot(curve, (span.min(), span.max()), p, span.mid());
+            let gap = curve.point(s).distance(p);
+            if gap < tol && best.is_none_or(|(_, g)| gap < g) {
+                best = Some((s, gap));
+            }
+        }
+        Ok(best)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::extent1d::Extent1d;
+
+    use super::{Pair, trimmed};
+
+    fn e(a: f64, b: f64) -> Extent1d {
+        Extent1d::new(a, b).unwrap()
+    }
+
+    fn range(s: [f64; 2], t: [f64; 2]) -> [Pair; 2] {
+        [Pair { t: s, gap: 0.0 }, Pair { t, gap: 0.0 }]
+    }
+
+    /// Row PF4563 slice 2: the general solve's ranges once coincident ranges are taken off
+    /// their ends. A range ending the second curve's range trims the second range, where the
+    /// pin trims its first (`bug:cci-trim-wrong-interval`); a range holding all of a range
+    /// leaves nothing to solve where less than `EFF_ZERO` is left.
+    #[test]
+    fn coincident_ranges_trim_the_ranges_they_end() {
+        let whole = [e(0.0, 4.0), e(0.0, 2.0)];
+        // runs from both starts
+        assert_eq!(
+            trimmed(whole, &[range([0.0, 0.0], [1.0, 0.5])]),
+            Some([e(1.0, 4.0), e(0.5, 2.0)])
+        );
+        // ends the second range inside the first: only the second is trimmed
+        assert_eq!(
+            trimmed(whole, &[range([2.0, 1.5], [3.0, 2.0])]),
+            Some([e(0.0, 4.0), e(0.0, 1.5)])
+        );
+        // reversed, from the first's end
+        assert_eq!(
+            trimmed(whole, &[range([3.0, 2.0], [4.0, 1.0])]),
+            Some([e(0.0, 3.0), e(0.0, 1.0)])
+        );
+        // all but a sliver of the first
+        let short = 4.0 - 1e-13;
+        assert_eq!(trimmed(whole, &[range([0.0, 0.5], [short, 1.5])]), None);
     }
 }
