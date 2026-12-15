@@ -79,6 +79,7 @@ mod net;
 mod offset;
 mod rail;
 mod section;
+pub(crate) use section::tay;
 pub mod spine;
 mod station;
 #[cfg(test)]

@@ -28,12 +28,17 @@
 //! against the whole; the same here. The pin's subdivision caps are [`super::MAX_LEAVES`] and
 //! [`super::MAX_DEPTH`].
 
+use core::f64::consts::TAU;
+
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
+use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::Ended;
 use scx_nurbs::{KnotVector, NurbsCurve};
+
+use crate::blend::tay::{Tay, tay_sqrt};
 
 use super::{MAX_DEPTH, MAX_LEAVES, ScrewedError};
 
@@ -52,6 +57,11 @@ pub(super) struct LineSection {
     normal_start_box: Vec3<Ivl>,
     normal_rate_box: Vec3<Ivl>,
     d: f64,
+    /// The screw's origin and stored axis, and its rise per radian `pitch / 2 pi` enclosed
+    /// (the pin's `origin`, `axis` and `rise_box`, read by the meridian bounds).
+    origin: Point3,
+    axis: Vec3,
+    rise_box: Ivl,
 }
 
 /// The chords' ends ([`LineSection::chords`]): strictly ascending line parameters `t` and the
@@ -63,15 +73,16 @@ struct Chords {
 
 impl LineSection {
     /// The section of the line `P(v) = a + (b - a) (v - lo) / (hi - lo)` screwed about the axis
-    /// through `origin` along the unit `axis` with the rise `lambda` per radian, offset by `d`
-    /// along `V` (module docs); `None` where the data is not finite, the line has no length or
-    /// `[lo, hi]` is not ascending.
-    pub(super) fn new(
+    /// through `origin` along the unit `axis` with the rise `pitch` per turn (`lambda = pitch /
+    /// 2 pi` per radian), offset by `d` along `V` (module docs); `None` where the data is not
+    /// finite, the line has no length or `[lo, hi]` is not ascending.
+    pub(crate) fn new(
         (a, b): (Point3, Point3),
         (lo, hi): (f64, f64),
-        (origin, axis, lambda): (Point3, Vec3, f64),
+        (origin, axis, pitch): (Point3, Vec3, f64),
         d: f64,
     ) -> Option<Self> {
+        let lambda = pitch / TAU;
         let width = hi - lo;
         let finite = a.is_finite() && b.is_finite() && d.is_finite() && lambda.is_finite();
         if !finite || !width.is_finite() || width <= 0.0 {
@@ -106,6 +117,9 @@ impl LineSection {
             normal_start_box,
             normal_rate_box,
             d,
+            origin,
+            axis,
+            rise_box: Ivl::from(pitch) / Ivl::new(TAU, TAU),
         })
     }
 
@@ -315,17 +329,279 @@ impl LineSection {
     }
 }
 
+/// The section's axial half-plane coordinates over a parameter interval, enclosed (the pin's
+/// `MeridianBounds`): the radius, the height with the angular phase's lift taken off, their
+/// rates along the line parameter `t`, and the phase itself on the open half-plane.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MeridianBounds {
+    pub(crate) radius: Ivl,
+    pub(crate) height: Ivl,
+    pub(crate) radius_rate: Ivl,
+    pub(crate) height_rate: Ivl,
+    pub(crate) phase: Ivl,
+}
+
+/// [`MeridianBounds`] over an interval of offsets, with the rates along the offset at fixed
+/// `t` and the oriented area against the source's normal (the pin's `MeridianFamilyBounds`):
+/// a positive lower bound of that area proves the offset regular and on the source's side.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FamilyBounds {
+    pub(crate) section: MeridianBounds,
+    pub(crate) radius_distance: Ivl,
+    pub(crate) height_distance: Ivl,
+    pub(crate) oriented_area: Ivl,
+}
+
+/// `x^2` with a nonnegative lower end (the pin's `Ivl::square`).
+fn sq(x: Ivl) -> Ivl {
+    let s = x * x;
+    Ivl::new(s.lo.max(0.0), s.hi)
+}
+
+/// Whether every end of `x` is finite.
+fn bounded(x: Ivl) -> bool {
+    x.lo.is_finite() && x.hi.is_finite()
+}
+
+impl LineSection {
+    /// The line's two points `P(0)` and `P(1)` (the pin's `NormalOffsetSource::points`).
+    pub(crate) fn points(&self) -> (Point3, Point3) {
+        (self.start, self.start + self.tangent_box.map(Ivl::mid))
+    }
+
+    /// The offset `d`.
+    pub(crate) const fn distance(&self) -> f64 {
+        self.d
+    }
+
+    /// The meridian frame `(e, k x e, k)` about the stored axis made unit, `e` the part of
+    /// `radial` square to it made unit, all enclosed (the pin's `meridian_frame`); `None`
+    /// where the axis or `e` is not proved off zero.
+    fn meridian_frame(&self, radial: Vec3) -> Option<(Vec3<Ivl>, Vec3<Ivl>, Vec3<Ivl>)> {
+        let k = self.axis.map(Ivl::from);
+        let length = k.norm();
+        if length.lo <= 0.0 || !length.hi.is_finite() {
+            return None;
+        }
+        let axis = k * (Ivl::from(1.0) / length);
+        let radial = radial.map(Ivl::from);
+        let reference = radial - axis * radial.dot(axis);
+        let length = reference.norm();
+        if length.lo <= 0.0 || !length.hi.is_finite() {
+            return None;
+        }
+        let e = reference * (Ivl::from(1.0) / length);
+        Some((e, axis.cross(e), axis))
+    }
+
+    /// [`MeridianBounds`] over `t` in `[from, to]` at the section's own offset (the pin's
+    /// `meridian_bounds`).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::family_bounds`], and an interval whose chart is not proved regular.
+    pub(crate) fn meridian_bounds(
+        &self,
+        from: f64,
+        to: f64,
+        radial: Vec3,
+    ) -> Result<MeridianBounds, &'static str> {
+        Ok(self
+            .family_bounds(from, to, radial, Ivl::from(self.d))?
+            .ok_or("the section interval does not prove a regular open meridian chart")?
+            .section)
+    }
+
+    /// [`FamilyBounds`] over `t` in `[from, to]` and the offsets `distance` (the pin's
+    /// `meridian_family_chart_bounds`, in scx's sign of `V`, whose oriented area is taken
+    /// against `-V` so that it is the pin's): `None` where `V` or the open half-plane on
+    /// `radial` is not proved over the interval, which a caller may cut.
+    ///
+    /// # Errors
+    ///
+    /// Non-finite or reversed parameters or offsets, a reference on the axis, or an enclosure
+    /// that is not finite.
+    pub(crate) fn family_bounds(
+        &self,
+        from: f64,
+        to: f64,
+        radial: Vec3,
+        distance: Ivl,
+    ) -> Result<Option<FamilyBounds>, &'static str> {
+        if !from.is_finite() || !to.is_finite() || from > to {
+            return Err("a meridian interval must be finite and ascending");
+        }
+        if !bounded(distance) || distance.lo > distance.hi {
+            return Err("a meridian offset family must be finite and ascending");
+        }
+        let (e, f, axis) = self
+            .meridian_frame(radial)
+            .ok_or("a meridian reference cannot be proved off the axis")?;
+        let t = Ivl::new(from, to);
+        let v = self.normal_box(t);
+        let length = v.norm();
+        if !length.lo.is_finite() || length.lo <= 0.0 {
+            return Ok(None);
+        }
+        let inverse = Ivl::from(1.0) / length;
+        let normal = v * inverse;
+        let normal_derivative =
+            (self.normal_rate_box - normal * normal.dot(self.normal_rate_box)) * inverse;
+        let point = (self.start_box + self.tangent_box * t + normal * distance)
+            - self.origin.map(Ivl::from);
+        let tangent = self.tangent_box + normal_derivative * distance;
+        let (x, y) = (point.dot(e), point.dot(f));
+        if x.lo <= 0.0 {
+            return Ok(None);
+        }
+        let (dx, dy) = (tangent.dot(e), tangent.dot(f));
+        let radius_squared = sq(x) + sq(y);
+        let radius = radius_squared.sqrt();
+        let phase = (y / x).atan();
+        let phase_rate = (x * dy - y * dx) / radius_squared;
+        let section = MeridianBounds {
+            radius,
+            height: point.dot(axis) - self.rise_box * phase,
+            radius_rate: (x * dx + y * dy) / radius,
+            height_rate: tangent.dot(axis) - self.rise_box * phase_rate,
+            phase,
+        };
+        let parts = [
+            section.radius,
+            section.height,
+            section.radius_rate,
+            section.height_rate,
+            section.phase,
+        ];
+        if !parts.into_iter().all(bounded) {
+            return Err("the meridian interval is outside the finite range");
+        }
+        let (nx, ny) = (normal.dot(e), normal.dot(f));
+        let k = self.axis.map(Ivl::from);
+        let velocity = k.cross(point) + k * self.rise_box;
+        let out = FamilyBounds {
+            section,
+            radius_distance: (x * nx + y * ny) / radius,
+            height_distance: normal.dot(axis) - self.rise_box * (x * ny - y * nx) / radius_squared,
+            // the pin's `(C' x W) . V_pin`, `V_pin = -V` here
+            oriented_area: velocity.cross(tangent).dot(v),
+        };
+        let parts = [out.radius_distance, out.height_distance, out.oriented_area];
+        if !parts.into_iter().all(bounded) {
+            return Err("the meridian family derivative is outside the finite range");
+        }
+        Ok(Some(out))
+    }
+
+    /// `tan(-phase / 2)` and its Taylor coefficients (derivatives over their factorials) in
+    /// `t`, each enclosed over the whole interval `t` (the pin's `meridian_half_angle_jet`):
+    /// the positive half-plane on `radial` picks one meridian, and `-y / (|p| + x)` needs no
+    /// angle.
+    ///
+    /// # Errors
+    ///
+    /// An interval not finite and ascending, `V` or the half-plane not proved, or overflow.
+    pub(crate) fn half_angle_jet(&self, t: Ivl, radial: Vec3) -> Result<Tay<Ivl, 5>, &'static str> {
+        if !bounded(t) || t.lo > t.hi {
+            return Err("invalid meridian Taylor interval");
+        }
+        let constant = Tay::<Ivl, 5>::constant;
+        let variable = Tay::of_terms(t, Ivl::from(1.0));
+        let (e, f, _) = self
+            .meridian_frame(radial)
+            .ok_or("a meridian reference cannot be proved off the axis")?;
+        let pick = |v: Vec3<Ivl>| [v.x, v.y, v.z];
+        let v: Vec<Tay<Ivl, 5>> = pick(self.normal_start_box)
+            .into_iter()
+            .zip(pick(self.normal_rate_box))
+            .map(|(a, b)| constant(a) + constant(b) * variable)
+            .collect();
+        let squared = v
+            .iter()
+            .fold(constant(Ivl::from(0.0)), |sum, &x| sum + x * x);
+        if squared.at(0).lo <= 0.0 {
+            return Err("meridian Taylor normal is not proved regular");
+        }
+        let length = tay_sqrt(&squared);
+        let (mut x, mut y) = (constant(Ivl::from(0.0)), constant(Ivl::from(0.0)));
+        let start = self.start_box - self.origin.map(Ivl::from);
+        for (((((s, rate), normal), ex), fy), _) in [start.x, start.y, start.z]
+            .into_iter()
+            .zip(pick(self.tangent_box))
+            .zip(v)
+            .zip(pick(e))
+            .zip(pick(f))
+            .zip(0..3)
+        {
+            let component = constant(s)
+                + constant(rate) * variable
+                + constant(Ivl::from(self.d)) * normal / length;
+            x = x + constant(ex) * component;
+            y = y + constant(fy) * component;
+        }
+        if x.at(0).lo <= 0.0 {
+            return Err("meridian Taylor interval leaves its radial half-plane");
+        }
+        let denominator = tay_sqrt(&(x * x + y * y)) + x;
+        if denominator.at(0).lo <= 0.0 {
+            return Err("meridian half-angle has no positive denominator");
+        }
+        let q = (constant(Ivl::from(0.0)) - y) / denominator;
+        if !q.c.iter().all(|&c| bounded(c)) {
+            return Err("meridian Taylor coefficients overflowed");
+        }
+        Ok(q)
+    }
+
+    /// Upper bounds of the surface's speed along the generator's line parameter and along the
+    /// turn's angle, over `t` and every turn (the pin's `speed_upper_bounds`): triangle bounds
+    /// of the rotation and its derivative about the stored axis. At `d = 0` the tangent is the
+    /// line's and its normal is not needed.
+    ///
+    /// # Errors
+    ///
+    /// `V` not proved over `t`, or a bound that is not finite.
+    pub(crate) fn speed_upper_bounds(&self, t: Ivl) -> Result<[f64; 2], &'static str> {
+        let tangent = if self.d == 0.0 {
+            self.tangent_box
+        } else {
+            let v = self.normal_box(t);
+            let length = v.norm();
+            if !length.lo.is_finite() || length.lo <= 0.0 {
+                return Err("pcurve range has no regular normal enclosure");
+            }
+            let inverse = Ivl::from(1.0) / length;
+            let normal = v * inverse;
+            let dn = (self.normal_rate_box - normal * normal.dot(self.normal_rate_box)) * inverse;
+            self.tangent_box + dn * Ivl::from(self.d)
+        };
+        let k = self.axis.map(Ivl::from);
+        let q = k.dot(k);
+        let q = Ivl::new(q.lo.max(0.0), q.hi);
+        let rotation = Ivl::from(1.0) + q.sqrt() + Ivl::from(2.0) * q;
+        let profile = (rotation * tangent.norm()).hi;
+        let r = self.point_box(t) - self.origin.map(Ivl::from);
+        let turn = (k.cross(r).norm()
+            + (k * k.dot(r) - r).norm()
+            + Ivl::from(self.rise_box.mag()) * q.sqrt())
+        .hi;
+        if !profile.is_finite() || !turn.is_finite() {
+            return Err("pcurve derivative enclosure is not finite");
+        }
+        Ok([profile, turn])
+    }
+}
+
 /// The pin's `screw_offset` tests (#14683), in scx's sign: `V = W x b`, the pin's `b x W`, so
 /// each distance here is the pin's negated.
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::f64::consts::TAU;
 
     const LAMBDA: f64 = 2.5 / TAU;
 
     fn section(a: Point3, b: Point3, map: (f64, f64), d: f64) -> Option<LineSection> {
-        LineSection::new((a, b), map, (Point3::ORIGIN, Vec3::Z, LAMBDA), d)
+        LineSection::new((a, b), map, (Point3::ORIGIN, Vec3::Z, 2.5), d)
     }
 
     fn flank(d: f64) -> LineSection {

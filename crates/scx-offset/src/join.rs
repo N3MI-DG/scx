@@ -794,6 +794,8 @@ fn replaced_on_nets(
     let mut fits: BTreeMap<FaceId, scx_local::Fit> = BTreeMap::new();
     // The screw sweeps thread flanks' nets follow (row `PF4280`).
     let mut definitions: Vec<Arc<Procedural>> = Vec::new();
+    // each such net's own gap from its screw sweep, part of its fit's bound (row `PF4481`)
+    let mut lifts: BTreeMap<FaceId, f64> = BTreeMap::new();
     for (face, _, along, meet) in made {
         // A stand-in's distance from the exact offset: a net's, a revolution's, proved (row
         // PF2849) or a deferred fit's estimate marked so (rows PF2873, PF4296).
@@ -816,6 +818,9 @@ fn replaced_on_nets(
                 ..
             } => {
                 nets |= matches!(net, Surface::Nurbs(_));
+                if let Some(p) = &definition {
+                    lifts.insert(face, p.bound());
+                }
                 definitions.extend(definition);
                 with.push((face, net));
                 if deferred {
@@ -894,6 +899,43 @@ fn replaced_on_nets(
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
     let (mut given, mut records) = crate::smooth::moved_edges(body, &alongs, &new, budget, stop);
     given.extend(cap_rails);
+    // An edge between two pieces of one screw flank goes to the flank's fixed meridian
+    // (row `PF4481`, the pin's `extend_thread_separator`).
+    // each fit's bound holds the net's gap from its screw sweep (`crate::meets`), taken apart
+    // here; a deferred one is its sampled estimate
+    let stored: BTreeMap<FaceId, crate::thread_separator::Stored> = fits
+        .iter()
+        .map(|(&f, fit)| {
+            let (acc, deferred) = match *fit {
+                scx_local::Fit::Proved(acc) => (acc, None),
+                scx_local::Fit::Deferred { acc, basis } => (acc, Some(basis)),
+            };
+            let lift = lifts.get(&f).copied().unwrap_or(0.0);
+            (
+                f,
+                crate::thread_separator::Stored {
+                    fit: acc.length().mm(),
+                    lift,
+                    deferred,
+                },
+            )
+        })
+        .collect();
+    let margins: BTreeMap<FaceId, f64> = asks
+        .iter()
+        .filter_map(|&(f, _)| {
+            Some((
+                f,
+                crate::margin::extension_margin(body.face(f)?, &distances)?,
+            ))
+        })
+        .collect();
+    for (e, (c, r)) in
+        crate::thread_separator::separators(body, &alongs, &new, (&stored, &margins), stop)
+    {
+        given.insert(e, c);
+        records.insert(e, r);
+    }
     crate::smooth::carried_end_images(body, (&given, &records), &new, &mut images, budget, stop);
     // A chord a lens collapse left off its curved face moves with its plane (row `PF2667`).
     crate::coincident::off_chords(
