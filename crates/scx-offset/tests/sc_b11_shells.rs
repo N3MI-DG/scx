@@ -15,7 +15,7 @@
 use core::f64::consts::{PI, TAU};
 
 use scx_num::fmath;
-use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces, shell};
+use scx_offset::{Join, OffsetError, offset_faces, shell};
 use scx_planar::Segment;
 
 use crate::sc_b11::{
@@ -428,9 +428,9 @@ fn two_discs(r: f64, d: f64) -> f64 {
 /// SolidCraft `kernel-solidcore/src/modify_history_tests.rs::a_closed_shell_of_crossing_bosses_says_it_does_not_close_into_a_solid`
 /// (#18284): a 100 x 100 x 50 block with two bosses of radius 10 and height 20 on top, 18
 /// apart, shelled closed. At 2 the bosses' insets (radius 8, 16 across) miss each other, so
-/// the reflex edge where the bosses' sides cross has no offset: the pin refuses the body as
-/// not a manifold solid, scx as a change of topology (the cause is the topology, never a face
-/// curving too tightly). At 0.5 the insets (9.5) still cross: the shell builds, the block
+/// the reflex edge where the bosses' sides cross has no offset: scx and the pin both name the
+/// parting bosses (`BossInsetsPart`, a wall under (10 + 10 - 18) / 2 = 1; PF4420), never a
+/// face curving too tightly. At 0.5 the insets (9.5) still cross: the shell builds, the block
 /// less its 99 x 99 x 49 inset and the two discs of 9.5 over 20.
 #[test]
 fn a_closed_shell_of_crossing_bosses_says_it_does_not_close_into_a_solid() {
@@ -438,13 +438,10 @@ fn a_closed_shell_of_crossing_bosses_says_it_does_not_close_into_a_solid() {
     let boss = |y: f64| cylinder([20.0, y, 50.0], [0.0, 0.0, 1.0], 10.0, 20.0);
     let b = union(&union(&b, &boss(-9.0)), &boss(9.0));
     let e = shelled(&b, &[], 2.0).map(|s| vol(&s)).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
-        ),
-        "{e:?}"
-    );
+    let OffsetError::BossInsetsPart { below, .. } = e else {
+        panic!("{e:?}")
+    };
+    assert!(rel(below.mm(), 1.0) < 1e-9, "{below:?}");
     let s = shelled(&b, &[], 0.5).unwrap_or_else(|e| panic!("0.5: {e:?}"));
     sound("0.5", &s);
     let want = 100.0 * 100.0 * 50.0 + two_discs(10.0, 18.0) * 20.0
