@@ -61,7 +61,7 @@ use scx_surface::{
 use crate::corner::{At, CornerError};
 use crate::retried::Retried;
 use crate::rib_march::Miss;
-use crate::{BlendFace, Corner, CornerKind, FaceEnd, FaceRail, Plan, Rib, Run};
+use crate::{BlendFace, Corner, CornerKind, FaceEnd, FaceRail, Plan, Rib, Run, SideGap};
 
 mod closing;
 mod sampled;
@@ -100,6 +100,23 @@ fn foot_at(body: &Brep, run: &Run, j: usize, v: VertexId, at: Point3) -> Option<
 /// bound. Read at the route, off the plan's traces; the solve checks the same ends again.
 pub(crate) fn closes(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     sides(body, plan, corner).is_some_and(|s| s.exact.iter().all(Option::is_none) && s.close)
+}
+
+/// Whether the turn at `corner` is two nets' on one plane support whose side rails reach the
+/// sharp edge apart (row `PF4342`, pin #31415): the pin's concave corner
+/// (`adjust_concave_corner_topology`, its bevel-gap patch), which [`net_side_turn`] solves
+/// as it solves a round and a net's. The bottom loop of a smooth loft: the two walls' rails
+/// reach the seam between them 1.7e-4 apart at 0.01.
+pub(crate) fn nets_side_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    sides(body, plan, corner).is_some_and(|s| {
+        !s.close
+            && s.exact.iter().all(Option::is_none)
+            && s.shared[0] == s.shared[1]
+            && body
+                .face(s.shared[0])
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+            && s.side.iter().all(|f| body.face(*f).is_some())
+    })
 }
 
 /// Whether the turn at `corner` of two chamfers or chords with a curved support is solved
@@ -775,8 +792,19 @@ pub(crate) fn trim(
     .ok_or(bad)?;
     if rail.closed_form {
         let support = body.face(rail.face).ok_or(bad)?.surface();
-        rail.on_support =
-            pcurve_of(&rail.curve, support, over, res).map_err(CornerError::Pcurve)?;
+        rail.on_support = match pcurve_of(&rail.curve, support, over, res) {
+            Ok(on) => on,
+            // a spline rail on a spline support (a loft's wall, row `PF4342`) has no closed
+            // form to rebuild, but its pcurve over the longer run holds over the shorter one:
+            // the pin trims the edge's interval alone
+            Err(PcurveError::NoClosedForm { .. })
+                if rail.over.contains_value(over.min(), 0.0)
+                    && rail.over.contains_value(over.max(), 0.0) =>
+            {
+                rail.on_support.clone()
+            }
+            Err(e) => return Err(CornerError::Pcurve(e)),
+        };
     }
     rail.over = over;
     Ok(())
@@ -1108,7 +1136,8 @@ pub(crate) fn round_and_net(all: &[Vec<BlendFace>], [a, b]: [At; 2]) -> Result<b
 /// one plane support whose side rails reach the sharp edge apart (row `PF1144`; the pin's
 /// `FilletXSideFace`, `blend/fillet_corner/p2.rs`, its cut
 /// `fillet_geom::calc_fillet_int_side_face`), as [`crate::corner`]'s `side_turn` solves
-/// two cylinders'. The pin's order: of the two side rails' ends on the sharp edge, the
+/// two cylinders'; and two nets' on one plane support ([`nets_side_turn`], row `PF4342`, the
+/// pin's bevel-gap patch at a concave corner, #31415). The pin's order: of the two side rails' ends on the sharp edge, the
 /// farther from the vertex is the large round's, the nearer the small one's.
 ///
 /// - The small round's side rail ends where it meets the large round (the pin's
@@ -1164,10 +1193,21 @@ pub(crate) fn net_side_turn(
     let (sa, da) = net_of(fa)?;
     let da = toward_end(&da, a.2, 0.25).ok_or(CornerError::NotNet { edge: fa.edge })?;
     let sa = widen(&sa, da).ok_or(CornerError::NotNet { edge: fa.edge })?;
-    let db = face_box(fb)
-        .and_then(|d| beyond(&d, 0.375))
-        .ok_or(CornerError::Shape)?;
-    let sb = fb.surface.clone();
+    // a second net (row `PF4342`) widened toward its end as the first is; an analytic face
+    // read past its box
+    let (sb, db) = if fb.exact.is_none() {
+        let (sb, db) = net_of(fb)?;
+        let db = toward_end(&db, b.2, 0.25).ok_or(CornerError::NotNet { edge: fb.edge })?;
+        (
+            widen(&sb, db).ok_or(CornerError::NotNet { edge: fb.edge })?,
+            db,
+        )
+    } else {
+        let db = face_box(fb)
+            .and_then(|d| beyond(&d, 0.375))
+            .ok_or(CornerError::Shape)?;
+        (fb.surface.clone(), db)
+    };
     // the small round's side rail, from its end at the turn, meets the large round
     let (small_side, large_on) = if a_large {
         (b1, (&sa, da))
@@ -1181,8 +1221,21 @@ pub(crate) fn net_side_turn(
     // `extended_sides(.., 10.0 * gap_dist)`, row `PF1631`)
     let (small_curve, small_over) = run_on_side(small_side, small.2, 10.0 * gap)?;
     let from = end(small_side, small.2);
+    // the small side rail's end on the sharp edge, the pin's "Small" vertex (`new_vert_s`)
+    let small_at = small_side.curve.point(from);
     let (tx, x, _) =
         first_meeting(&small_curve, small_over, from, large_on, res, budget, stop)?.ok_or(apart)?;
+    // a run past the rail's end no longer than the zone is no run (12-12 sub-resolution
+    // ruling, row `PF4342` option A): `x` and the rail's end are one place, the mitre and the
+    // cut end at the rail's end, and the pin's bevel gap there, thinner than the resolution,
+    // goes ([`SideGap::Gone`]), the side face kept on its own surface
+    let beyond = !small_side.over.contains_value(tx, 0.0);
+    let runon = (x - small_at).length();
+    let (tx, x) = if beyond && runon <= res.zone().mm() {
+        (from, small_at)
+    } else {
+        (tx, x)
+    };
     let row_a = row(a0).ok_or(CornerError::NotNet { edge: fa.edge })?;
     let nets = Nets {
         s: [&sa, &sb],
@@ -1210,7 +1263,7 @@ pub(crate) fn net_side_turn(
     let side_f = body.face(side_face).ok_or(CornerError::Faces)?;
     let side_box = side_f.uv_box().ok_or(CornerError::Shape)?;
     // the small side rail meets the large round past its run, on the side surface continued
-    let runs_on = !small_side.over.contains_value(tx, 0.0);
+    let runs_on = beyond && runon > res.zone().mm();
     // the side surface continued as the pin continues it there (`adjust_concave_corner_
     // topology`'s `extended_sides(.., 10.0 * gap_dist)`, registered by
     // `add_extended_original_surface_with_map`, row `PF1726`): an analytic surface is its own
@@ -1238,7 +1291,9 @@ pub(crate) fn net_side_turn(
     // end at the turn (the pin's large rail's `FilletXSideFace` vertex on the extended side
     // surface); else at its end on the sharp edge (row `PF1144`)
     let large_end = end(large_side, large.2);
-    let Some((low_t, low, _)) = first_meeting(
+    // a rail that crosses the side surface only at its end on the sharp edge (its end the
+    // meeting, found at its start by no search) ends there
+    let (low_t, low) = match first_meeting(
         &large_side.curve,
         large_side.over,
         large_end,
@@ -1246,9 +1301,10 @@ pub(crate) fn net_side_turn(
         res,
         budget,
         stop,
-    )?
-    else {
-        return Err(apart);
+    )? {
+        Some((t, p, _)) => (t, p),
+        None if !runs_on => (large_end, large_side.curve.point(large_end)),
+        None => return Err(apart),
     };
     let large_surface = if large_face.exact.is_some() {
         large_face.surface.clone()
@@ -1274,6 +1330,17 @@ pub(crate) fn net_side_turn(
         stands: None,
         standoff: None,
         corner: None,
+    };
+    // the pin's bevel gap: a face of its own where the run-on is longer than the zone, else
+    // gone (option A), none where the small rail meets the large round within its run
+    let side_gap = if runs_on {
+        grown.map(|_| SideGap::Patch { at: small_at })
+    } else if beyond {
+        Some(SideGap::Gone {
+            area: 0.5 * gap * runon,
+        })
+    } else {
+        None
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;
@@ -1338,6 +1405,10 @@ pub(crate) fn net_side_turn(
                 // rail
                 cut_first: !shared_first,
                 off: [None; 2],
+                // the gap between the small rail's run-on, the cut and the sharp edge is its
+                // own face on the side surface grown (the pin's `bevel_gap_patch`, row
+                // `PF4342`)
+                gap: side_gap,
             },
             (true, None) => return Err(CornerError::Faces),
             (false, rest) => {
@@ -1374,8 +1445,23 @@ fn traced_or_marched(
 ) -> Result<Retried<Mitre>, CornerError> {
     match traced_mitre(n, reach, res, budget, stop) {
         Err(CornerError::Trace(cause)) => {
-            let marched =
-                marched_mitre(n, reach, res, budget, stop)?.ok_or(CornerError::Trace(cause))?;
+            // the decision site MitreTwoPointTrace (row PF4352): under Proofs::Sample the rib
+            // is traced between the side point and the crossing as the pin's two-point
+            // intersection traces it (`sampled::two_point_mitre`), the site's basis recorded on
+            // the rib; under Prove and Defer the march (`marched_mitre`) as before
+            let marched = n
+                .proofs
+                .fork_decision(
+                    DecisionSite::MitreTwoPointTrace,
+                    &mut (&mut *budget, stop),
+                    n,
+                    |run, n| Ok(marched_mitre(n, reach, res, run.0, run.1)),
+                    |run, lic, n| sampled::two_point_mitre(lic, n, reach, res, run.0, run.1),
+                )
+                .unwrap_or_else(|never: core::convert::Infallible| match never {})
+                // the arm wrote the site's basis on the rib
+                .settle_with(|_| ())?;
+            let marched = marched.ok_or(CornerError::Trace(cause))?;
             Ok(Retried {
                 value: marched,
                 retried: Some(Owed::ScxRetry),
@@ -1625,6 +1711,39 @@ pub(crate) fn crossing(
     Ok((p, gap))
 }
 
+/// The ends of a net mitre's rib ([`marched_mitre`], [`sampled::two_point_mitre`]): the side
+/// point and the shared rails' crossing nearest it, where the rounds touch on the shared
+/// support, each with its feet on the two nets. `None` where the rails do not cross within
+/// `reach` or a foot is undecided.
+fn mitre_ends(
+    n: &Nets<'_>,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point3, MitreEnds)>, CornerError> {
+    let [[a0, _], [b0, _]] = n.rails;
+    let (c, gap) = crossing(a0, b0, n.x, budget, stop)?;
+    if !(gap <= reach) {
+        return Ok(None);
+    }
+    let origin = Point2::new(0.0, 0.0);
+    let mut ends = [(n.x, [origin; 2]), (c, [origin; 2])];
+    for (q, uv) in &mut ends {
+        for (slot, (s, d)) in uv.iter_mut().zip(n.s.into_iter().zip(n.d)) {
+            // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
+            let Some(i) = crate::foot::on_surface(s.invert(*q, None, Some(&d), budget, stop))?
+            else {
+                return Ok(None);
+            };
+            *slot = i.into_foot().at;
+        }
+    }
+    Ok(Some((c, ends)))
+}
+
+/// A mitre rib's two ends, each a point and its feet on the two nets.
+type MitreEnds = [(Point3, [Point2; 2]); 2];
+
 /// [`net_mitre`]'s rib where the intersector declines: the pin's march of the two surfaces
 /// (`srf_srf_intersection`, [`crate::rib_march`]) from the side point to the shared rails'
 /// crossing, sampled and owed its certificate ([`Owed::RibTrace`], the pin's
@@ -1639,24 +1758,9 @@ fn marched_mitre(
     stop: &Stop,
 ) -> Result<Option<Mitre>, CornerError> {
     let [[a0, a1], [b0, b1]] = n.rails;
-    let (c, gap) = crossing(a0, b0, n.x, budget, stop)?;
-    if !(gap <= reach) {
+    let Some((c, ends)) = mitre_ends(n, reach, budget, stop)? else {
         return Ok(None);
-    }
-    let origin = Point2::new(0.0, 0.0);
-    // from the side point to the crossing, where the rounds touch on the shared support (a
-    // tangent end, which the march closes on by a chord)
-    let mut ends = [(n.x, [origin; 2]), (c, [origin; 2])];
-    for (q, uv) in &mut ends {
-        for (slot, (s, d)) in uv.iter_mut().zip(n.s.into_iter().zip(n.d)) {
-            // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
-            let Some(i) = crate::foot::on_surface(s.invert(*q, None, Some(&d), budget, stop))?
-            else {
-                return Ok(None);
-            };
-            *slot = i.into_foot().at;
-        }
-    }
+    };
     let tol = res.approx().mm();
     let m = match crate::rib_march::between(
         n.s[0],
@@ -4181,6 +4285,7 @@ fn exact_side_turn(
             ribs: Box::new([shared, cut]),
             cut_first: i_deep == 0,
             off: [None; 2],
+            gap: None,
         };
     }
     Ok(retried)
@@ -4559,6 +4664,7 @@ pub(crate) fn stepped_mitre(
             ribs: Box::new([seam(on_n), run_on]),
             cut_first: j == 0,
             off: [None, Some(gap)],
+            gap: None,
         }
     };
     let cut_rib = if let Some((on_blend, on_side, rec)) = cut_marched {
@@ -4627,6 +4733,7 @@ pub(crate) fn stepped_mitre(
         ribs: ribs_e,
         cut_first: i == 1,
         off: [fitted, None],
+        gap: None,
     };
     let f = face_mut(all, at_n)?;
     let edge = f.edge;

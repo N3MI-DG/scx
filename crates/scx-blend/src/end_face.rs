@@ -566,6 +566,7 @@ pub(crate) fn mitre(
                 // the chain runs from rail 0's end: the cut first where rail 0 is the wall's
                 cut_first: c == 1,
                 off: [None; 2],
+                gap: None,
             };
         }
     }

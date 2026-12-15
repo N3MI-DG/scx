@@ -2,7 +2,7 @@
 //! The chain of edges a trace runs along, and the side of each face the ball lies on (the
 //! knife-edge rule), read from the geometry.
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -685,6 +685,17 @@ pub(crate) struct Reading {
     pub(crate) uv: [Point2; 2],
     pub(crate) n: [Vec3; 2],
     pub(crate) into: [Vec3; 2],
+}
+
+/// The outward unit normal of face `f` where `natural` is its surface's natural unit normal:
+/// reversed where the face's front side is the material.
+pub(crate) fn outward(body: &Brep, f: FaceId, natural: Vec3) -> Option<Vec3> {
+    let face = body.face(f)?;
+    Some(if face.shell(FaceSide::Front).region().is_solid() {
+        -natural
+    } else {
+        natural
+    })
 }
 
 /// The edge `e` read at `t`.

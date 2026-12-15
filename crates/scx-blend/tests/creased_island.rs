@@ -314,12 +314,38 @@ fn a_chamfer_round_an_island_folded_a_hundredth_holds_its_setbacks_round_the_loo
 fn a_chamfer_round_a_tangent_island_adds_the_pin_s_volume() {
     const PIN: f64 = 1.080_314_856_7;
     for crease in [0.0, CREASE] {
-        for proofs in [Proofs::Prove, Proofs::Sample] {
+        for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
             let (added, e) = chamfer_added_under(&part(crease), proofs);
             assert!(
                 (added - PIN).abs() <= e,
                 "fold {crease} under {proofs:?}: {added} against the pin's {PIN}, within {e}"
             );
         }
+    }
+}
+
+/// Rows `PF4352` and `PF4395`: folds of a thousandth and of 8e-5 radians, past what the
+/// chamfer resolves (3.33e-5) but far below the hundredth of `PF2754`. Each side edge's mitre
+/// joins two chamfer nets meeting within 7e-4 radians of tangent at its side point, where the
+/// march declines it as a tangent end and the intersector's branch is refused (the sampled
+/// split's depth at 1e-3, `on_both_lines` at 8e-5). Under Sample the mitre is traced between
+/// two points as the pin's `two_pnts_intersection` traces it (`MitreTwoPointTrace`): from the
+/// side point to A's shared row. The chamfer then adds the pin's volume (1.0803144523 at
+/// 1e-3, 1.0803144560 at 8e-5, the pin's chamfers of this part, 12-15) within the build's
+/// claims. Prove keeps its refusal: there is no certified trace of the mitre yet.
+#[test]
+fn a_creased_chamfer_mitre_is_traced_between_two_points_under_sample_only() {
+    for (fold, pin) in [(1e-3, 1.080_314_452_3), (8e-5, 1.080_314_456_0)] {
+        let part = part(fold);
+        let (added, e) = chamfer_added_under(&part, Proofs::Sample);
+        assert!(
+            (added - pin).abs() <= e,
+            "fold {fold}: {added} against the pin's {pin}, within {e}"
+        );
+        let err = under(Proofs::Prove, |cx| blend(&part, &floor_chamfer(&part), cx)).unwrap_err();
+        assert!(
+            matches!(err, InsertError::Mitre { .. }),
+            "fold {fold} under Prove: {err:?}"
+        );
     }
 }

@@ -18,7 +18,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::{
     LoopId, Region, RegionBooleanError, RegionOp, RegionPiece, Segment, SegmentSource, Which,
-    boolean_chorded, boolean_with_sources, boolean_with_sources_points,
+    boolean_chorded, boolean_with_sources, boolean_with_sources_points, line_continues,
 };
 
 fn res() -> Resolution {
@@ -440,4 +440,65 @@ fn a_tip_past_a_line_under_twice_the_zone_is_cut_at_the_finer_band() {
     let s = tip.sources.as_ref().unwrap();
     let by = |w: Which| s.outer.iter().flatten().filter(|x| x.operand == w).count();
     assert_eq!((by(A), by(B)), (2, 1));
+}
+
+/// PF4409: the near side of a tip cut off along a line at its crossings `2 w e / l` apart
+/// (`w` 1, `l` 6). The stretch between the crossings leaves the tip's edge before it at 99.5
+/// degrees, its far end `cos(atan(1 / 6))` of its length from that edge's line: within the
+/// zone at `e` 3.04e-5 (9.99e-6), so the cut traces the edge and the stretch as one line
+/// and the corner is gone (5 segments, the sliver `y (l - e)` of area with it, `y = w e / l`), and clear of
+/// it at 3.05e-5 (1.003e-5: 6 segments, the corner kept). [`line_continues`] answers which,
+/// before the cut, as the trace reads it.
+#[test]
+fn a_stretch_ending_within_the_zone_of_the_edge_before_it_continues_it() {
+    let res = Resolution::DEFAULT;
+    let zone = res.zone().mm();
+    let fine = Resolution::new(Length::from_mm(1e-7)).unwrap();
+    let (w, l) = (1.0, 6.0);
+    for (e, joined) in [(3.04e-5, true), (3.05e-5, false)] {
+        let y = w * e / l;
+        let (a, from, to) = (p(e - l, -w), p(0.0, -y), p(0.0, y));
+        let pts = [
+            a,
+            from,
+            to,
+            p(e - l, w),
+            p(e - l - 4.0, w),
+            p(e - l - 4.0, -w),
+        ];
+        let segs = (0..6)
+            .map(|i| Segment::line(pts[i], pts[(i + 1) % 6]))
+            .collect();
+        let profile = Region::new(segs, vec![], res).unwrap();
+        let far = 100.0;
+        let half = [p(-far, -far), p(0.0, -far), p(0.0, far), p(-far, far)];
+        let half = Region::new(
+            (0..4)
+                .map(|i| Segment::line(half[i], half[(i + 1) % 4]))
+                .collect(),
+            vec![],
+            res,
+        )
+        .unwrap();
+        let cut = boolean_with_sources_points(
+            &[&profile],
+            &[&half],
+            RegionOp::Intersect,
+            (res, fine),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(cut.len(), 1, "e {e:e}");
+        assert_eq!(
+            line_continues((a, from), (from, to), zone),
+            joined,
+            "e {e:e}"
+        );
+        let n = cut[0].region.outer().segments().len();
+        assert_eq!(n, if joined { 5 } else { 6 }, "e {e:e}");
+        let lost = profile.area() - cut[0].region.area();
+        let sliver = if joined { y * (l - e) } else { 0.0 };
+        assert!((lost - sliver).abs() <= 1e-12, "e {e:e}: lost {lost:e}");
+    }
 }

@@ -1839,21 +1839,63 @@ fn sampled_knot(
         let s = station_from_as(blend, t + dt, x, how).ok()?;
         section_controls(blend, layout, &s, memo).ok()
     };
-    let (lo, hi) = (side(-step), side(step));
-    let diff = |a: &[Hom<f64>], b: &[Hom<f64>], h: f64| -> Vec<Hom<f64>> {
-        a.iter()
-            .zip(b)
-            .map(|(p, q)| {
+    // `sum_k c_k q_k / h`, the rows `q_k` combined control point by control point
+    let combine = |rows: &[(&[Hom<f64>], f64)], h: f64| -> Vec<Hom<f64>> {
+        (0..q.len())
+            .map(|j| {
                 core::array::from_fn(|i| {
-                    (q.get(i).copied().unwrap_or(0.0) - p.get(i).copied().unwrap_or(0.0)) / h
+                    rows.iter()
+                        .map(|(r, c)| c * r.get(j).and_then(|p| p.get(i)).copied().unwrap_or(0.0))
+                        .sum::<f64>()
+                        / h
                 })
             })
             .collect()
     };
-    let dq = match (lo, hi) {
-        (Some(l), Some(h)) => diff(&l, &h, 2.0 * step),
-        (None, Some(h)) => diff(&q, &h, step),
-        (Some(l), None) => diff(&l, &q, step),
+    if breaks::at_spine_knot(blend.spine(), t) {
+        // an interior knot of the spine: the two sides' series are of two polynomials
+        // (as `knot` reads them, `Approach::Above` and `Below`), so a central difference
+        // across it takes the mean of two derivatives, off each side's by half their jump,
+        // and the span beside it then leaves its section by a distance proportional to its
+        // length, which no halving brings under the allowance (row PF4398: 8.9e-6 halving
+        // to 4.5e-6 each time beside the tangent creased island's spine knots, the pin's
+        // stall stop then refusing). Each side takes its own one-sided difference of second
+        // order, `(-3 q(t) + 4 q(t + h) - q(t + 2h)) / 2h` and its mirror, as the pin's net
+        // takes each span's end on its own piece (`sampled_span_error`'s `solve_before`).
+        // perf: two more station solves at each spine knot of a sampled net (PF4398)
+        let one_sided =
+            |near: Option<Vec<Hom<f64>>>, far: Option<Vec<Hom<f64>>>, h: f64| match (near, far) {
+                (Some(n), Some(f)) => Some(combine(&[(&q, -3.0), (&n, 4.0), (&f, -1.0)], 2.0 * h)),
+                (Some(n), None) => Some(combine(&[(&q, -1.0), (&n, 1.0)], h)),
+                _ => None,
+            };
+        let (hi, hi2) = (side(step), side(2.0 * step));
+        let (lo, lo2) = (side(-step), side(-2.0 * step));
+        let after = one_sided(hi, hi2, step);
+        let before = one_sided(lo, lo2, -step);
+        let zero = || vec![[0.0; 4]; q.len()];
+        let (after, before) = match (after, before) {
+            (Some(a), Some(b)) => (a, Some(b)),
+            (Some(a), None) => (a, None),
+            (None, Some(b)) => (b, None),
+            (None, None) => (zero(), None),
+        };
+        return Ok(Knot {
+            t,
+            x,
+            q,
+            after: Side {
+                dq: after,
+                exact: None,
+            },
+            before: before.map(|dq| Side { dq, exact: None }),
+        });
+    }
+    let (lo, hi) = (side(-step), side(step));
+    let dq = match (&lo, &hi) {
+        (Some(l), Some(h)) => combine(&[(l, -1.0), (h, 1.0)], 2.0 * step),
+        (None, Some(h)) => combine(&[(&q, -1.0), (h, 1.0)], step),
+        (Some(l), None) => combine(&[(l, -1.0), (&q, 1.0)], step),
         (None, None) => vec![[0.0; 4]; q.len()],
     };
     Ok(Knot {

@@ -1074,7 +1074,9 @@ fn covered(
 /// own lines as far as `p` and `q` exactly. Turned through `turn` at most `x` (`v`'s
 /// distance) from the axis, the tip sweeps at most `turn x area`: the record's bound, over
 /// the tip's `area`. Crossings within the zone of each other are one place on the axis,
-/// left to the cut and [`dropped`] (bend-review-3 F3). With the loop, for each of its
+/// left to the cut and [`dropped`] (bend-review-3 F3). Where the cut then traces the stretch
+/// `p q` and the line before it as one line, the corner it passes over and the sliver with it
+/// are a second record (PF4409, [`Removal::Collapsed`]). With the loop, for each of its
 /// segments the profile segment it lies on (`None`: on the axis) and whether it is the
 /// whole of it.
 fn tips(outer: &[Segment], turn: f64, zone: f64) -> (Vec<Segment>, Slots, Vec<Removed>) {
@@ -1082,7 +1084,7 @@ fn tips(outer: &[Segment], turn: f64, zone: f64) -> (Vec<Segment>, Slots, Vec<Re
     // the loop's sense, as `loop_orientation` proves it (undecided: a loop with no area to
     // speak of, whose tips read as convex, the record's earlier kind)
     let ccw = scx_planar::loop_orientation(outer).unwrap_or(true);
-    let at = |j: usize| -> Option<(Point2, Point2, Removed)> {
+    let at = |j: usize| -> Option<(Point2, Point2, Removed, Option<Removed>)> {
         let (Some(before @ Segment::Line { .. }), Some(after @ Segment::Line { .. })) =
             (outer.get((j + n - 1) % n), outer.get(j))
         else {
@@ -1113,7 +1115,26 @@ fn tips(outer: &[Segment], turn: f64, zone: f64) -> (Vec<Segment>, Slots, Vec<Re
                 area,
                 bound: turn * area * v.x,
             };
-            (p, q, removed)
+            // PF4409: the cut keeps the near side as a loop counterclockwise, from `a` through
+            // `p` and `q` to `b` where the profile runs that way, else from `b` through `q`
+            // and `p` to `a`. Where the stretch `p q` then continues the line before it at the
+            // zone ([`scx_planar::line_continues`]: its far end within the zone of that line,
+            // crossings exactly the zone apart on tip edges 9.5 degrees off the axis's normal)
+            // the cut traces the two as one line, from `a` to `q` (or `b` to `p`): the near
+            // side's corner at `p` (or `q`) moves onto it, under the zone, and the sliver
+            // between goes with it. That triangle `u p q` is recorded as collapsed, its bound
+            // its area turned at most `|u.x|` from the axis (Pappus, its farthest point).
+            let (u, from, to) = if ccw { (a, p, q) } else { (b, q, p) };
+            let sliver = scx_planar::line_continues((u, from), (from, to), zone).then(|| {
+                let area =
+                    0.5 * ((from.x - u.x) * (to.y - u.y) - (from.y - u.y) * (to.x - u.x)).abs();
+                Removed {
+                    how: Removal::Collapsed,
+                    area,
+                    bound: turn * area * u.x.abs(),
+                }
+            });
+            (p, q, removed, sliver)
         })
     };
     let found: Vec<_> = (0..n).map(at).collect();
@@ -1123,13 +1144,14 @@ fn tips(outer: &[Segment], turn: f64, zone: f64) -> (Vec<Segment>, Slots, Vec<Re
     for (j, g) in outer.iter().enumerate() {
         let next = found.get((j + 1) % n).and_then(Option::as_ref);
         let here = found.get(j).and_then(Option::as_ref);
-        if let Some(&(p, q, r)) = here {
+        if let Some(&(p, q, r, sliver)) = here {
             segs.push(Segment::line(p, q));
             slots.push((None, false));
             removed.push(r);
+            removed.extend(sliver);
         }
-        let start = here.map_or_else(|| g.start(), |&(_, q, _)| q);
-        let end = next.map_or_else(|| g.end(), |&(p, _, _)| p);
+        let start = here.map_or_else(|| g.start(), |&(_, q, _, _)| q);
+        let end = next.map_or_else(|| g.end(), |&(p, _, _, _)| p);
         if here.is_some() || next.is_some() {
             segs.push(Segment::line(start, end));
             slots.push((Some(j), false));

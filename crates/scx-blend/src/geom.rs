@@ -417,6 +417,30 @@ pub struct Lens {
     pub(crate) cut: Rib,
 }
 
+/// The pin's bevel gap at a side-face turn of two rounds whose side rails reach the sharp
+/// edge apart (row `PF4342`, [`FaceEnd::SideCut`]'s `gap`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SideGap {
+    /// The shallower round's side rail runs on past the sharp edge, by more than the zone,
+    /// onto the side face's surface grown ([`Rib::grown`]); `at` is its end on the sharp
+    /// edge. The gap between the run-on, the cut and the sharp edge is its own face on the
+    /// grown surface (the pin's `bevel_gap_patch`), and the side face keeps its own surface
+    /// and the sharp edge.
+    Patch {
+        /// The run-on rail's end on the sharp edge (the pin's `new_vert_s`).
+        at: Point3,
+    },
+    /// The run-on is no longer than the zone: the gap is thinner than the resolution and
+    /// goes (12-12 sub-resolution ruling, option A of row `PF4342`; the pin builds it, a
+    /// sliver). The rail ends where it is, the side face takes the cut on its own surface,
+    /// and the result records it ([`Removal::Collapsed`](scx_brep::op::Removal::Collapsed))
+    /// with a warning on the side face.
+    Gone {
+        /// A bound on the gap's area, mm²: half the gap along the sharp edge times the run-on.
+        area: f64,
+    },
+}
+
 /// How a blend face ends at one end of its run.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -573,6 +597,11 @@ pub enum FaceEnd {
         /// How far at most the cut stands from its pcurve on the blend face and from the one on
         /// `face`, for its two uses' records; `None` where the pcurve is a closed form.
         off: [Option<f64>; 2],
+        /// The pin's bevel gap (row `PF4342`, `adjust_concave_corner_topology` and
+        /// `create_corner_patch_nx2`'s `bevel_gap_patch`) between the shallower round's side
+        /// rail run on past the sharp edge, the cut and the sharp edge ([`SideGap`]). `None`
+        /// where the rail does not run on: `face` takes the cut in its loop.
+        gap: Option<SideGap>,
     },
     /// A crossed turn whose side rails reach both sharp edges apart (the pin's
     /// `calc_rail_limited_fillet_pair`, #19144): the round deeper on both ends on the cut by

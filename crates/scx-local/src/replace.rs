@@ -3788,7 +3788,8 @@ impl Work<'_, '_> {
     }
 
     /// The new seam `e` of a face on a net `f`: the net's line at the start of the direction
-    /// it repeats in (its end lines proved one curve, `NurbsSurface::with_period`), `u` or `v`.
+    /// it repeats in or closes across (its end lines proved one curve,
+    /// `NurbsSurface::with_period`, `NurbsSurface::closes`), `u` or `v`.
     /// A net that repeats in neither, one that repeats in both (its face has a second seam),
     /// and an old seam that does not run along the other direction have no rule.
     fn net_seam(&mut self, f: FaceId, e: EdgeId) -> Result<Curve, LocalError> {
@@ -3796,7 +3797,10 @@ impl Work<'_, '_> {
         let Surface::Nurbs(n) = self.surface_of(f)? else {
             return Err(refused());
         };
-        let repeats = |axis| n.param_domain(axis).period().is_some();
+        // A net closed across its ends without a recorded period (a sweep's net read over its
+        // face's box, a whole turn: `scx_offset`'s read nets) closes there as `with_period`
+        // proves it (PF4402): its seam is its line at the start as well.
+        let repeats = |axis| n.param_domain(axis).period().is_some() || n.closes(axis);
         let across = match (repeats(ParamAxis::U), repeats(ParamAxis::V)) {
             (true, false) => ParamAxis::U,
             (false, true) => ParamAxis::V,

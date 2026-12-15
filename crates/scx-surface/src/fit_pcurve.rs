@@ -1666,7 +1666,9 @@ impl<'a> InverseSource<'a> {
                 if *x - a <= b - *x { a } else { b },
                 if (m - a).abs() <= (b - m).abs() { a } else { b },
             );
-            if closed && (*x == on || (on != to && self.on_line(uv, k, on))) {
+            if closed
+                && (*x == on || (on != to && self.on_line(uv, k, on) && !self.collapsed(uv, k)))
+            {
                 *x = to;
             }
         }
@@ -1918,6 +1920,22 @@ impl<'a> InverseSource<'a> {
 
     /// `uv` at `t`, from the warm start `near`, with each [`Held`] coordinate that covers
     /// it.
+    /// Whether a pole end's step is straightened along the pole (the pin's
+    /// `near_pole_polygon` / `straighten_pole`, PF3940): its far foot `uv` (at `t`) with
+    /// coordinate `k` taken as the pole's `x` still lies within the tolerance of the curve,
+    /// the pin's check of the straightened span's image against the curve. A section that
+    /// passes a net's pole a hair off turns half a turn in `k` within that hair, and the
+    /// straightened step holds the pole's `x` over it; one that leaves the pole turning
+    /// fast in `k` keeps its feet.
+    fn straightens(&self, x: f64, k: usize, t: f64, uv: Point2) -> bool {
+        let held = if k == 0 {
+            Point2::new(x, uv.y)
+        } else {
+            Point2::new(uv.x, x)
+        };
+        self.surface.point(held).distance(self.curve.point(t)) <= self.tol
+    }
+
     fn holding(&self, t: f64, uv: Point2, near: Option<Point2>) -> Point2 {
         self.held
             .iter()
@@ -1947,13 +1965,24 @@ impl<'a> InverseSource<'a> {
         let mut next = self.foot(t1, Some(first))?;
         let first = match pole {
             Some(k) => {
-                self.held.push(Held {
+                let held = Held {
                     k,
                     from: lo,
                     to: t1,
-                });
+                    firm: None,
+                };
+                self.held.push(held);
                 let first = match self.pole_side(lo, first, k) {
-                    Some(side) => self.pole_limit(lo, side, Approach::Above, next)?,
+                    Some(side) => {
+                        let at = self.pole_limit(lo, side, Approach::Above, next)?;
+                        let x = coord([at.x, at.y], k);
+                        if self.straightens(x, k, t1, next)
+                            && let Some(h) = self.held.last_mut()
+                        {
+                            h.firm = Some(x);
+                        }
+                        at
+                    }
                     None => self.holding(lo, first, Some(next)),
                 };
                 next = self.foot(t1, Some(first))?;
@@ -1974,9 +2003,19 @@ impl<'a> InverseSource<'a> {
                             k,
                             from: hi,
                             to: tn,
+                            firm: None,
                         });
                         match self.pole_side(hi, b, k) {
-                            Some(side) => self.pole_limit(hi, side, Approach::Below, a)?,
+                            Some(side) => {
+                                let at = self.pole_limit(hi, side, Approach::Below, a)?;
+                                let x = coord([at.x, at.y], k);
+                                if self.straightens(x, k, tn, a)
+                                    && let Some(h) = self.held.last_mut()
+                                {
+                                    h.firm = Some(x);
+                                }
+                                at
+                            }
                             None => self.holding(hi, b, Some(a)),
                         }
                     }
@@ -2158,6 +2197,11 @@ struct Held {
     k: usize,
     from: f64,
     to: f64,
+    /// The pole's coordinate `k` (the curve's limit there) where the end's step is
+    /// straightened along the pole ([`InverseSource::straightens`]): over the whole step `k`
+    /// is that, whatever the search finds, as the pin straightens a span ending on a pole
+    /// (PF3940).
+    firm: Option<f64>,
 }
 
 impl Held {
@@ -2170,7 +2214,20 @@ impl Held {
         uv: Point2,
         near: Option<Point2>,
     ) -> Point2 {
+        let set = |x: f64| {
+            if self.k == 0 {
+                Point2::new(x, uv.y)
+            } else {
+                Point2::new(uv.x, x)
+            }
+        };
         let (a, b) = (self.from.min(self.to), self.from.max(self.to));
+        if let Some(x) = self.firm
+            && a <= t
+            && t <= b
+        {
+            return set(x);
+        }
         let Some(near) = near else {
             return uv;
         };

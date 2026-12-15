@@ -190,7 +190,7 @@ pub use fill::{FillError, FillMade, GraphMade, SetbackFill, TooShortWhy, g1_scal
 pub use fill_past_rim::{FillPastRim, FillPastRimError, RimBound, Unplanned, fill_past_rim};
 pub use fit::FIT_BASIS;
 pub use foot::Unread;
-pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Lens, Rib, Spoke, faces};
+pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Lens, Rib, SideGap, Spoke, faces};
 pub use insert::{
     Blended, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, MadeFill, NoItems, SwallowedWhy,
     blend, blend_with,
