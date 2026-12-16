@@ -131552,3 +131552,34 @@ that stops before it. Best of 3, one pinned core, same host, release builds on b
 
 retries: none. slow-downs: none (no code changed). sampled: none. solidcore bugs: none. pin-shape:
 none. forgone: none.
+## PF4754 as built (12-16, area-tapped-extent-1): a cylinder face's extent along its axis from its exact rims
+
+Pin #33023 has SolidCraft read a tapped hole's wall with `Query::cylinder_face` (frame, radius, side and
+`cylinder_axial_extent` certified to the body tolerance) instead of the display mesh, so a wall whose
+triangles the mesh dropped is still found. Ported at logic level:
+
+- `scx_curve::AxialRange` (`crates/scx-curve/src/axial.rs`): the pin's `cylinder_axial_extent` per curve.
+  Lines by their ends; circles and ellipses in closed form (`h0 + a cos t + b sin t`, the stationary angles of
+  `extent::angles`, shared with `Curve2::extent_over`); every other kind (parabola, hyperbola, NURBS) on its
+  exact NURBS form's Bezier spans, ends first for every curve, then convex-hull pruning and de Casteljau
+  halving with the pin's `MAX_HALVINGS` 52 and `MAX_PIECES` 2^14 (`bezier_axial_extent`). Past the budget the
+  answer carries `within_tolerance: false`, as the pin.
+- `scx_bodyq::cylinder_extent` (`crates/scx-bodyq/src/cylinder_extent.rs`): the pin's `Query::cylinder_face`.
+  Cylinder and side from `scx_bodyq::cylinder_face`; every loop edge once; `BodyqUnsupported::ExtentUndecided`
+  past the budget, `BodyqRefusal::NoExtent` for no length (the pin's `None`).
+- Not needed: `sample_edge_axial_extent` (scx edges have no traced curve kind), `polyline_axial_extent` (no
+  polyline curve kind). `edge_form_on` replaced by `Curve::nurbs_form` + `scx_nurbs::bezier::bezier_spans`.
+- Route: the pin's Bezier-hull halving is ported as the one 3-D along-axis search; scx's own jet search
+  (`Curve2::extent_over`) is 2-D only, so nothing is layered. No sampled site (the pin's sampled arm is the
+  traced-edge one, not needed here).
+- Difference kept: a face with material on both sides or neither is refused (`NoMaterialSide`); the pin reads
+  the side from the face normal. Tapped walls are faces of solids.
+- Tests: pin `cylinder_axial_extent_finds_elliptical_rim_peak_for_conic_and_nurbs` and the capped half of
+  `cylinder_axial_extent_reports_capped_subdivision_and_unreadable_edges` ported in `axial_tests.rs` (the
+  unreadable half has no scx counterpart: every edge has its curve or is collapsed); ops
+  `cylinder_axial_extent_and_angle_in_v_read_a_tube_face` covered by
+  `cylinder_extent::a_cylinders_side_reads_its_height_and_its_caps_are_refused` (angle_in_v not ported, not on
+  this route); SolidCraft `tapped_wall_extent_ignores_reference_triangles` as
+  `scx-boolean tapped_wall::a_counterbored_holes_narrow_wall_runs_below_the_counterbore` (narrow wall 3..10
+  below the entry, the pin probe gives z 0..7 on the same plate).
+- SolidCraft adapter item: coord/swap-time-solidcraft.md "PF4754".
