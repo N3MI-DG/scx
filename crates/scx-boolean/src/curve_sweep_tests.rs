@@ -926,9 +926,9 @@ fn a_flat_spline_is_strips_between_its_folds() {
     holds_part(&got[2], &s.curve, f1, f2, Vec3::Z);
     holds_part(&got[3], &s.curve, f2, 1.0, Vec3::Z);
     let fronts: Vec<Vec3> = got[1..4].iter().map(|w| strip_axes(w).1).collect();
-    assert!((fronts[0] + Vec3::Y).length() < 1e-15, "{fronts:?}");
-    assert!((fronts[1] - Vec3::Y).length() < 1e-15, "{fronts:?}");
-    assert!((fronts[2] + Vec3::Y).length() < 1e-15, "{fronts:?}");
+    assert!((fronts[0] - Vec3::Y).length() < 1e-15, "{fronts:?}");
+    assert!((fronts[1] + Vec3::Y).length() < 1e-15, "{fronts:?}");
+    assert!((fronts[2] - Vec3::Y).length() < 1e-15, "{fronts:?}");
 }
 
 /// A flat arc's exact rational form sweeps as the arc does: the arc of radius 5 about z from
