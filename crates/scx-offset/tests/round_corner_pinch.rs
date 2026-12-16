@@ -266,6 +266,31 @@ fn a_windows_round_corners_grown_past_their_radius() {
     assert_cornered("window", &o, want, rho, d, 8);
 }
 
+/// The window plate grown by exactly its corners' radius, 2 (row PF4832): each corner is a horn
+/// patch on both rims, as the pocket's (PF4824). The pin refuses it (Status 1001,
+/// `bug:window-round-corners-grown-by-radius-refused`); scx builds the closed form.
+#[test]
+fn a_windows_round_corners_grown_by_their_radius() {
+    let x = cut(
+        &block([0.0; 3], [40.0, 30.0, 4.0]),
+        &rounded_rect(10.0, 30.0, 8.0, 22.0, 2.0, -1.0, 6.0),
+    );
+    let (w, h, rho, d, t) = (20.0, 14.0, 2.0, 2.0, 4.0);
+    let (v0, a0) = grown_box(40.0, 30.0, t, d);
+    let (ov, oa) = opening_above(w, h, rho, d);
+    let (iw, ih) = (w - 2.0 * d, h - 2.0 * d);
+    let want = (
+        v0 - iw * ih * t - 2.0 * ov,
+        a0 - 2.0 * (w * h - (4.0 - PI) * rho * rho) + 2.0 * (iw + ih) * t + 2.0 * oa,
+    );
+    assert!(
+        rel(want.0, 10_309.328_414_187_195) < 1e-12 && rel(want.1, 3_950.461_155_415_913_7) < 1e-12,
+        "{want:?}"
+    );
+    let o = grown(&x, d).unwrap_or_else(|e| panic!("window d = rho: {e:?}"));
+    assert_cornered("window d = rho", &o, want, rho, d, 8);
+}
+
 /// The L profile with its inside corner rounded to 4 about `(9, 9)`, turned by `turn` about Z.
 fn ell(turn: f64) -> (Brep, (f64, f64)) {
     let q = PI / 2.0;
