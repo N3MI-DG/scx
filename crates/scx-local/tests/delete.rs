@@ -1268,11 +1268,15 @@ fn a_rim_round_bitten_by_a_hole_deleted_gives_the_sharp_rim_and_the_whole_mouth(
 }
 
 /// A drill (a cylinder made by `scx_make`) with its side turned into the exact NURBS image of
-/// its own, pcurves fitted: a hole whose wall an app hands over as NURBS.
-fn nurbs_sided(drill: &Brep) -> Brep {
+/// its own, pcurves fitted: a hole whose wall an app hands over as NURBS. With `radius`, only
+/// the cylinders of that radius.
+fn nurbs_sided(drill: &Brep, radius: Option<f64>) -> Brep {
     let side: Vec<FaceId> = drill
         .faces()
-        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .filter(|f| match f.surface() {
+            Surface::Cylinder(c) => radius.is_none_or(|r| (c.radius().mm() - r).abs() < 1e-9),
+            _ => false,
+        })
         .map(scx_brep::Face::id)
         .collect();
     let (mut budget, stop, d) = (Budget::unlimited(), Stop::new(), doc());
@@ -1308,7 +1312,13 @@ fn a_rim_round_bitten_or_pierced_by_a_nurbs_hole_deleted_gives_the_sharp_rim() {
             .unwrap()
             .body;
         let analytic = combine(&part, &hole, BooleanOp::Subtract);
-        let body = combine(&part, &nurbs_sided(&hole), BooleanOp::Subtract);
+        // The Boolean writes a NURBS wall that is its cylinder as that cylinder (row PF4669,
+        // the pin's merge copy `copy_and_add_analytics`), so the hole's wall, the one cylinder
+        // of radius `r`, is turned into its NURBS image again after it: the face this test reads.
+        let body = nurbs_sided(
+            &combine(&part, &nurbs_sided(&hole, None), BooleanOp::Subtract),
+            Some(r),
+        );
         assert_eq!(
             body.faces()
                 .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))

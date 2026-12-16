@@ -35,7 +35,10 @@
 //! and in the union of the pieces' hulls when that box is cut into 2, 4 or 8 pieces along
 //! each parameter; its edges lie on it, so they are read through it. The box is cut finer
 //! until a direction shows the feature thin (a lofted neck whose net bulges past the
-//! surface). Any other face or edge kind is not certified.
+//! surface). A NURBS edge with positive weights on a face of another kind (a loft's rim kept
+//! as a NURBS circle on the cone a Boolean reads its wall as, row `PF4669`) lies in the hull
+//! of its control points over its interval, cut into as many pieces along it (the pin's
+//! `boundary_hull`). Any other face or edge kind is not certified.
 //!
 //! This covers the cylinder pins of `OF8` (width `2r`), the convex prism bosses of `OF9`
 //! (two opposite sides), and (`OF13`) bosses of planes that are not convex, cones and
@@ -252,12 +255,14 @@ fn thin_feature(
     // Points on the feature (its edges' ends): their spread along a direction is a lower
     // bound on its width there.
     let mut on: Vec<Point3> = Vec::new();
+    // The NURBS edges not on a NURBS face of the feature, read by their control hulls.
+    let mut curves: Vec<(&scx_nurbs::NurbsCurve<3>, scx_num::extent1d::Extent1d)> = Vec::new();
     for e in edges {
         let edge = body.edge(e)?;
         on.extend([edge.start().point(), edge.end().point()]);
         match edge.shape() {
             EdgeShape::Collapsed => take(edge.start().point(), &|_| 0.0),
-            EdgeShape::Curve { curve, .. } => match curve {
+            EdgeShape::Curve { curve, interval } => match curve {
                 Curve::Line(_) => {
                     take(edge.start().point(), &|_| 0.0);
                     take(edge.end().point(), &|_| 0.0);
@@ -279,12 +284,18 @@ fn thin_feature(
                 _ if edge
                     .fins()
                     .any(|x| found.contains(&x.face) && on_net(body, x.face)) => {}
+                // A NURBS edge with positive weights lies in its control hull over its
+                // interval (the pin's `boundary_hull`), read below with the nets: a loft's
+                // rim kept as a NURBS circle on the cone the Boolean reads its wall as.
+                Curve::Nurbs(c) if c.weights().is_none_or(|w| w.iter().all(|&x| x > 0.0)) => {
+                    curves.push((c, *interval));
+                }
                 _ => return None,
             },
         }
     }
     let wall = 2.0 * -t.mm() + tol;
-    if nets.is_empty() {
+    if nets.is_empty() && curves.is_empty() {
         let thin = low >= -tol && lo.iter().zip(&hi).any(|(l, h)| h - l <= wall);
         return thin.then(|| found.iter().copied().collect());
     }
@@ -303,21 +314,29 @@ fn thin_feature(
     }
     // Each NURBS face lies in the hull of its net over its uv box (positive weights), and
     // in the union of its pieces' hulls when the box is cut: cut finer until a direction
-    // shows the feature thin (the pin's 1, 2, 4, 8 pieces).
+    // shows the feature thin (the pin's 1, 2, 4, 8 pieces). Each NURBS edge read by its own
+    // hull is cut into as many pieces along its interval (the pin's `boundary_hull`).
     let mut pieces = 1_u32;
     while pieces <= MAX_PIECES {
         let (mut lo, mut hi, mut low) = (lo.clone(), hi.clone(), low);
+        let mut hulls: Vec<Point3> = Vec::new();
         for (s, uv) in &nets {
-            for p in net_hull(s, *uv, pieces)? {
-                for (i, &u) in dirs.iter().enumerate() {
-                    let m = u.dot(p.to_vec());
-                    if let (Some(l), Some(h)) = (lo.get_mut(i), hi.get_mut(i)) {
-                        *l = l.min(m);
-                        *h = h.max(m);
-                    }
+            hulls.extend(net_hull(s, *uv, pieces)?);
+        }
+        // perf: a split per piece of each NURBS edge read by its own hull, only on a feature
+        // that edge refused before (not measured)
+        for (c, over) in &curves {
+            hulls.extend(curve_hull(c, *over, pieces)?);
+        }
+        for p in hulls {
+            for (i, &u) in dirs.iter().enumerate() {
+                let m = u.dot(p.to_vec());
+                if let (Some(l), Some(h)) = (lo.get_mut(i), hi.get_mut(i)) {
+                    *l = l.min(m);
+                    *h = h.max(m);
                 }
-                low = low.min(n.dot(p - o));
             }
+            low = low.min(n.dot(p - o));
         }
         if low >= -tol && lo.iter().zip(&hi).any(|(l, h)| h - l <= wall) {
             return Some(found.iter().copied().collect());
@@ -337,6 +356,37 @@ const MAX_DIRECTIONS: usize = 64;
 fn on_net(body: &Brep, f: FaceId) -> bool {
     body.face(f)
         .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
+}
+
+/// The control points of `c` over its interval `over` cut into `pieces` equal parts (the pin's
+/// `boundary_hull`, `crv_split` at each cut): with positive weights each part lies in their
+/// hull. `None` when a part cannot be cut out.
+fn curve_hull(
+    c: &scx_nurbs::NurbsCurve<3>,
+    over: scx_num::extent1d::Extent1d,
+    pieces: u32,
+) -> Option<Vec<Point3>> {
+    let k = f64::from(pieces);
+    let at = |i: u32| over.min() + over.length() * f64::from(i) / k;
+    let inside = |u: f64| u > c.domain().min() && u < c.domain().max();
+    // The curve from the interval's start; then each part split off its front.
+    let mut rest = if inside(over.min()) {
+        c.split(over.min()).ok()?.1
+    } else {
+        c.clone()
+    };
+    let mut out = Vec::new();
+    for i in 1..=pieces {
+        let u = if i == pieces { over.max() } else { at(i) };
+        if u > rest.domain().min() && u < rest.domain().max() {
+            let (part, after) = rest.split(u).ok()?;
+            out.extend(part.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)));
+            rest = after;
+        } else if i == pieces {
+            out.extend(rest.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)));
+        }
+    }
+    Some(out)
 }
 
 /// The control points of `s` over the box `uv` cut into `pieces` by `pieces` boxes, or

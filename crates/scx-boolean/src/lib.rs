@@ -45,6 +45,7 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod analytics;
 mod band;
 mod boolean;
 mod build;
@@ -95,6 +96,7 @@ mod weld;
 mod wires;
 mod witness;
 
+pub use analytics::analytic_reading;
 pub use boolean::{
     BooleanOp, NoItems, boolean, boolean_proved, boolean_with, combine, combine_with, manifold,
 };
