@@ -131189,6 +131189,22 @@ The row's "pin 6.0G" was the pin unioning scx's 1500-pole nets. On its own exact
 - `scx-offset` `shell_swept_tube_seam` (PF4402) shelled this same kind of tube, a circle kept parallel along one line, on its procedural wall. It now shells the exact rational wall: [5,6,4] as before. Its cavity is checked against the truth (the inner wall is the cylinder of the ellipse section offset 0.5, giving 1865.3468448103), no further off than the pin's own shell of its exact tube (1865.3455815, 1.3e-3 under); scx gives 1865.3457621. It was the pin's figure on scx's procedural net. The procedural closed-net shell path keeps no test of its own here.
 - sampled: none added. retries: none. pin-shape: none.
 - Not covered: a PLAIN (perpendicular) profile drawn off the path's start and carried back (`carry_back`, the `oblique` procedural route) still sweeps procedural walls along a straight line.
+
+## PF4755 as built (12-16, area-hlr-contact-1): a rim is cut where its own face's silhouette ends on it (test only)
+
+- Pin #33538 adds `contact_splits` to solidcore-hlr: each edge is cut at the ends of the silhouettes of its own faces that
+  lie on it (a cylinder's side line ending on its rim), the edge parameter found by `nearest_param` (64 samples, then
+  golden-section search, kept within `1e-7 + 1e-9 scale`). Without it the pin found the rim's change of visibility only
+  by sampling a piece, which missed one near a rim's seam.
+- scx-hlr already does this, exactly: `Silhouettes::plane_splits` meets each boundary edge with the silhouette plane and
+  records an `EdgeMeet` (edge, edge parameter) at each hit, and `visibility::Work::gather` cuts the drawn edge there
+  (`cuts` and `exact`, research 74 §55b). No search, no tolerance: the cut is the plane hit.
+- Test: scx-hlr `tests/sc_rim_contact.rs::a_cylinders_sides_meet_its_rims_from_every_corner`, SolidCraft's test of the
+  same name restated: a cylinder r 15 h 50 on (80, 20, 0) seen from the four upper corners and, beyond SolidCraft's
+  four, from above each side (the seam at a tangent point). Each side line's nearer end is a seen and a hidden rim span's
+  end to 1e-6 on the screen, and both its ends lie on a rim to 1e-9 (SolidCraft allows its 0.01 mm chords).
+- Ledger: `contact_splits` replaced (target named), `nearest_param` not needed.
+- retries: none. slow-downs: none (no code change). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF4748 as built (12-16, area-blend-seam-1): a rim blends past where a neighbour's rim is only split (pin #32757)
 
 The pin's #32757 (merge 775d02e09b8) adds 552 lines to `blend/seam_pieces.rs`: eight new functions and five changed ones. They let a blend of one round form's rim, cut by a second form, run past the points where the second form's rim is split. The rim can be split by its seam, or at the plain start of a closed intersection curve, which the pin's Boolean leaves as a vertex.
