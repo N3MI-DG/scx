@@ -14,6 +14,7 @@ mod cut_across_net_seam;
 mod direct_calls;
 mod drawn_curve_walls;
 mod drawn_profiles;
+mod drawn_stadium;
 mod drum_sleeve;
 mod editable_sheet;
 mod elbow_tube;

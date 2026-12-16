@@ -104,10 +104,12 @@ pub fn isoparms(
         let domain = face.surface().domain();
         let axes = [(u_count, domain.u.period()), (v_count, domain.v.period())];
         for (d, ((count, period), [lo, hi])) in axes.into_iter().zip(boxed).enumerate() {
+            // A node within a billionth of the extent of the line is on it (see [`Nodes::line`]).
+            let near = (hi - lo) * 1e-9;
             for i in 1..=count {
                 let c = lo + (i as f64 / (count + 1) as f64) * (hi - lo);
                 for c in copies([lo, hi], c, period) {
-                    out.extend(nodes.line(d, c).into_iter().map(|points| IsoLine {
+                    out.extend(nodes.line(d, c, near).into_iter().map(|points| IsoLine {
                         face: face_index(id),
                         points,
                     }));
@@ -223,7 +225,12 @@ impl Nodes {
     /// on a side at a node where the surface collapses along `d` (a pole the line runs into,
     /// every value of `d` the same point there) is carried along that side to the node, so a
     /// line into a pole reaches it.
-    fn line(&self, d: usize, c: f64) -> Vec<Vec<Point3>> {
+    ///
+    /// A node within `near` of the line in `d` is taken as on it. A row of nodes a rounding off
+    /// the line (a sphere cap's middle row, its box symmetric about it) would else be crossed
+    /// by every side of each node's fan a rounding from the node, pieces of no length between
+    /// sides that are not shared, and the line would break into one run per node (PF4652).
+    fn line(&self, d: usize, c: f64, near: f64) -> Vec<Vec<Point3>> {
         let o = 1 - d;
         let corner = |i: u32| Some((*self.uv.get(i as usize)?, *self.at.get(i as usize)?));
         let mut pieces: Vec<Piece> = Vec::new();
@@ -233,18 +240,19 @@ impl Nodes {
             };
             let mut hits: Vec<(f64, Crossing, Point3)> = Vec::with_capacity(2);
             for ((ip, p), (iq, q)) in [((i0, a), (i1, b)), ((i1, b), (i2, e)), ((i2, e), (i0, a))] {
-                let (pd, qd) = (comp(&p.0, d), comp(&q.0, d));
+                let on = |x: f64| if (x - c).abs() <= near { c } else { x };
+                let (pd, qd) = (on(comp(&p.0, d)), on(comp(&q.0, d)));
                 if (pd <= c) != (qd <= c) {
                     let s = (c - pd) / (qd - pd);
-                    let x = comp(&p.0, o) + s * (comp(&q.0, o) - comp(&p.0, o));
                     // Exactly at a node (s is exactly 0 or 1 there): that node, its own point.
-                    let (at, point) = if s == 0.0 {
-                        (Crossing::Node(ip), p.1)
+                    let (at, x, point) = if s == 0.0 {
+                        (Crossing::Node(ip), comp(&p.0, o), p.1)
                     } else if s == 1.0 {
-                        (Crossing::Node(iq), q.1)
+                        (Crossing::Node(iq), comp(&q.0, o), q.1)
                     } else {
                         (
                             Crossing::Side(ip.min(iq), ip.max(iq)),
+                            comp(&p.0, o) + s * (comp(&q.0, o) - comp(&p.0, o)),
                             p.1 + (q.1 - p.1) * s,
                         )
                     };

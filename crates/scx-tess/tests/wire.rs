@@ -159,9 +159,11 @@ fn samples_lie_on_every_adjacent_face_through_its_pcurve() {
 /// The circle edges' closed-form counts at chord 0.01 mm, from `n = ceil(span / step)` with
 /// `step = min(pi/2, 4 asin(sqrt(c / 2r)), L_f / r)`, `L_f = 0.8 sqrt(3) sqrt(c (2 rho - c))`
 /// for the least radius of curvature `rho` of an adjacent face (none for a plane, cylinder or
-/// cone; 7 for the sphere; 3 for the torus), at least 3 for a closed edge.
+/// cone; 7 for the sphere; 3 for the torus), at least 3 for a closed edge, raised to the pin's
+/// halvings, four times the least power of two not below `n / 4` (PF4652): 71, 45, 55 and 43
+/// are 128, 64, 64 and 64; the torus's 278 and 56 are 512 and 64.
 #[test]
-fn circle_edges_hold_the_chord_against_the_exact_circle_at_the_closed_form_count() {
+fn circle_edges_hold_the_chord_against_the_exact_circle_at_the_pins_halving_count() {
     let c = 0.01;
     for (name, body) in bodies() {
         let mesh = wire(&body, &spec(c)).unwrap();
@@ -204,12 +206,9 @@ fn circle_edges_hold_the_chord_against_the_exact_circle_at_the_closed_form_count
             assert!(line.chord.mm() <= c, "{name}");
             let segments = line.points.len() - 1;
             let expected = match (name.split(' ').next().unwrap(), r) {
-                ("cylinder" | "cone", 10.0) => 71,
-                ("cone", 4.0) => 45,
-                ("apex", 6.0) => 55,
-                ("sphere", 7.0) => 43,
-                ("torus", 15.0) => 278,
-                ("torus", 3.0) => 56,
+                ("cylinder" | "cone", 10.0) => 128,
+                ("torus", 15.0) => 512,
+                ("cone", 4.0) | ("apex", 6.0) | ("sphere", 7.0) | ("torus", 3.0) => 64,
                 other => panic!("{name}: no expected count for {other:?}"),
             };
             assert_eq!(segments, expected, "{name} r {r}");
@@ -293,13 +292,13 @@ fn angle_and_edge_length_bounds_refine_the_count() {
         .body;
     let count = |s: &TessSpec| wire(&body, s).unwrap().positions.len();
     let plain = count(&spec(0.5));
-    // 2 pi / 0.1 rad: 63 segments a circle.
+    // 2 pi / 0.1 rad: 63 segments a circle, 64 by the pin's halvings (PF4652).
     let turned = count(&spec(0.5).with_angle(0.1).unwrap());
-    // A 20 mm seam in 1 mm pieces, and 2 pi 10 / 1 mm: 63 a circle.
+    // A 20 mm seam in 1 mm pieces, and 2 pi 10 / 1 mm: 63 a circle, so 64.
     let short = count(&spec(0.5).with_edge_length(mm(1.0)).unwrap());
     assert!(plain < turned && plain < short, "{plain} {turned} {short}");
-    assert_eq!(turned, 2 + 2 * 62);
-    assert_eq!(short, 2 + 2 * 62 + 19);
+    assert_eq!(turned, 2 + 2 * 63);
+    assert_eq!(short, 2 + 2 * 63 + 19);
 }
 
 #[test]
@@ -312,10 +311,11 @@ fn an_empty_budget_or_a_set_stop_ends_the_wireframe() {
     stop.set();
     let e = wireframe(&body, &spec(0.01), &mut Budget::unlimited(), &stop).unwrap_err();
     assert_eq!(e, TessError::Cancelled);
-    // The budget is one unit a segment: the torus's two circles.
+    // The budget is one unit a segment: the torus's two circles, 278 and 56 by the closed
+    // form, 512 and 64 by the pin's halvings (PF4652).
     let mut b = Budget::unlimited();
     wireframe(&body, &spec(0.01), &mut b, &Stop::new()).unwrap();
-    assert_eq!(b.used(), 278 + 56);
+    assert_eq!(b.used(), 512 + 64);
 }
 
 /// `sample_edge_curve` (the pin's `curve_points`, PF2886): the edge's curve alone, by the same

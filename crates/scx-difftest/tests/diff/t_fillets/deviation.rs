@@ -387,9 +387,10 @@ fn a_round_grazing_a_boss_is_not_cut_without_end() {
                 .unwrap();
             let (m, stats) =
                 scx_tess::plan(&b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
-            // The longest rail's natural points at the finer chord are 408.
+            // The longest rail's natural points at the finer chord are 408, 513 by the pin's
+            // halvings of its 407 segments (512, PF4652); cutting without end made thousands.
             let most = m.edges.iter().map(|e| e.points.len()).max().unwrap_or(0);
-            assert!(most < 500, "{share}: {most}");
+            assert!(most <= 513, "{share}: {most}");
             assert!(stats.unmeshed.is_empty(), "{share}: {:?}", stats.unmeshed);
             // The oracle finds no fold anywhere, the cusps' strips included.
             let bad = violations(&m);
