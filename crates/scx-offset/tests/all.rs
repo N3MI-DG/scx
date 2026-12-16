@@ -92,6 +92,7 @@ mod relations;
 mod removed_carried;
 mod repin_shells;
 mod ruled_extension;
+mod sc911_rim_mitre;
 mod sc_b11;
 mod sc_b11_offset_tools;
 mod sc_b11_shells;
