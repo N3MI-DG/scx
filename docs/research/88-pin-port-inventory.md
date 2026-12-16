@@ -134299,3 +134299,36 @@ and, with "Certify geometry" off, sampling its trims (`topology::edgeuse::p3::sa
   under Sample only). sampled: `scx-offset/src/join.rs` pairs_asked, GateLiftSampled (65), prove+sample.
   pin-shape: none. solidcore bugs: none. forgone: none.
 - Left: Prove 47.0G (4.5x the pin) is the certified lift search; tier L row asked (prove-path-slow-ok).
+
+
+## PF5051 as built (12-17, area-extend-faces-1): two faces extended at each other
+
+SolidCraft's Surface Extend "to each other" (#31078; the pin's solidcore side #31352) on the
+pin `kernel-solidcore::surface_extend::each_other`, ported as `scx_local::extend_each_other`
+(`&Brep`, two `(edge, face)` picks, a `Continuation`; `Done<Extended>`, typed
+`MeetRefusal` / `MeetUnsupported`).
+
+- The corner test is `scx_bodyq::past_corner` (`PastCorner::{Leaves, Along, Enters}`), the pin's
+  `query::edge_turn::past_corner`. A face's direction in from its first edge is read from its
+  use there (a face lies left of its uses about its surface's normal), where the pin evaluates
+  the binormal: the same direction.
+- The pin's route kept: the ends-run-free checks (grows-with, tangent at half a degree,
+  `past_corner`), the reach ladder by the two faces' size with its four halvings, each face
+  alone continued by `extend_sheet`, the other's continuation continued naturally past its far
+  side as the tool, the stop's cut (the continuation imprinted by the tool, the piece holding
+  the face's unmoved vertices kept; short where that piece still holds part of the far end),
+  the face-alone and continuation meeting reads when it does not cut, the crossings against every other face, the sew within ten zones of
+  the faces joined to the two, a part apart added back unsewn, and the corner-closing check.
+- Not `scx_boolean::stop::stop_extension` itself: `extend_sheet` grows the face as one face
+  (no seam at the old edge), so the stop's "pieces joined to the seeds" keeps every piece. The
+  imprint, keep and far-end read are done in `cut_where_met`; no sampling, no Owed.
+- Meetings are `scx_boolean::intersect` less edges that are an edge of both operands or a line segment on a line edge of each (the pin
+  imprints each way; an edge new to either counts). Off a shared edge, a meeting line segment
+  with both ends on a shared line edge lies on it; any other meeting with a neighbour counts as
+  a crossing (exact, no sampling; a curved shared edge refuses where the pin may build).
+- History: the rest joined to the two keeps its ids (kept); each cut face is created from its
+  face; a part apart comes back created from its own faces (the pin: kept).
+- Not built: two faces with no other face joined to them (`MeetUnsupported::NoRest`; the pin
+  sews the two alone).
+- Tests: `scx-local` `tests/extend_each_other.rs`, the pin's #31078 strip tests restated
+  (strips made as planes and sewn, not by law extensions), and its `past_corner` tests.

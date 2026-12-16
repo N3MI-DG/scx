@@ -154,7 +154,10 @@ use crate::loops::{plane_region_loops, uv_loops};
 use crate::motion::TANGENT_ANGLE;
 use crate::replace::{NewCurve, Work, absent};
 
+mod each_other;
 mod mate_net;
+
+pub use each_other::{MeetRefusal, MeetUnsupported, extend_each_other};
 
 /// How the surface is continued past its old trim. On a plane or a cylinder each is the
 /// surface itself: it is smooth to every order, so it meets the old face with any continuity.

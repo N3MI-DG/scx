@@ -9,6 +9,7 @@
 //! |---|---|
 //! | `leaving`, `leaving_derivative`: `Option<Vec3>` | [`leaving`]: [`Leaving`], the cases named |
 //! | `turn_at`: `Option<f64>` | [`turn_at`]: [`Turn`] |
+//! | `past_corner` (#31078): `PastCorner` | [`past_corner`]: [`PastCorner`], the face's side read from its use (no binormal evaluation) |
 //! | `convex_at`: `Option<bool>`, `None` for tangent faces, undecided and no material alike | [`convex_at`]: [`Convexity`], each case its own |
 //! | `joint_turn`: a refusal by `Vec2::angle_between`'s absolute zero | [`joint_turn`]: a direction of no length is [`NoDirection`](BodyqRefusal::NoDirection) at any scale |
 //! | `turn_to_parallel` | BW9's measure map |
@@ -538,4 +539,209 @@ fn convex_on(
         (Some(false), _) | (_, Some(false)) => Convexity::Concave,
         (None, None) => Convexity::Undecided,
     })
+}
+
+/// Where an edge continued straight on past its end goes, against the faces round that end
+/// ([`past_corner`]). Ordered from the best answer to the worst: a fan of faces answers with
+/// its worst face's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PastCorner {
+    /// Out of every face round the vertex: each either turns a corner of less than a straight
+    /// angle away from the edge's line or leaves the line's direction out of its tangent
+    /// plane, both by more than the caller's angle.
+    Leaves,
+    /// Along an edge of a face round the vertex (the continuation within the caller's angle of
+    /// it), or a corner the test can't read (a face with other than two edges at the vertex, a
+    /// direction undefined there): neither out nor in is proved.
+    Along,
+    /// Into a face round the vertex: the continuation lies in its tangent plane and inside its
+    /// corner there (a re-entrant corner, or a face the vertex lies on the side of), by more
+    /// than the caller's angle.
+    Enters,
+}
+
+/// Where edge `side` of face `face`, continued straight on past its end `vertex`, goes
+/// against every other face round `vertex` ([`PastCorner`], the worst of them): the pin's
+/// `query::edge_turn::past_corner` (SolidCraft #31078).
+///
+/// The continuation leaves `vertex` along `q`, the opposite of the direction `side` leaves it
+/// in ([`leaving`], one-sided from inside the edge). A face `h` round the vertex whose unit
+/// normal there is more than `straight` (radians, in `(0, pi / 2)`) from square to `q`
+/// (`|q . n| > sin straight`) is left at once: the continuation crosses out of its tangent
+/// plane. Otherwise `h`'s corner at the vertex is read from its two edges there, `a` and `c`:
+/// in the frame of `a`'s one-sided leaving direction `t` and the direction into `h` square to
+/// it (`N x u`, `u` the direction `h`'s use of `a` runs there, taken from inside the edge:
+/// a face lies to the left of its uses about its surface's normal `N`), the corner spans the
+/// angles from 0 to `c`'s angle `C` in `(0, 2 pi)`, and `q` at angle `Q` lies inside it when
+/// `straight < Q < C - straight`, along an edge of it within `straight` of 0 or of `C`, else
+/// outside. The directions are taken at the vertex only: this says where the continuation
+/// starts out, not whether a curved face comes back across it further on. An evaluation, not
+/// a proof, as [`leaving`] is.
+///
+/// # Errors
+///
+/// Refused for a `straight` angle out of range ([`Tolerance`](BodyqRefusal::Tolerance)), an
+/// edge or face the body does not have, a `side` that does not bound `face`
+/// ([`NotOnFace`](BodyqRefusal::NotOnFace)) and a vertex that is not an end of `side`
+/// ([`NotAnEnd`](BodyqRefusal::NotAnEnd)).
+pub fn past_corner(
+    body: &Brep,
+    side: EdgeId,
+    face: FaceId,
+    vertex: VertexId,
+    straight: f64,
+) -> Result<PastCorner, BodyqError> {
+    if !(straight > 0.0 && straight < core::f64::consts::FRAC_PI_2) {
+        return Err(BodyqError::Refused(BodyqRefusal::Tolerance));
+    }
+    let e = body
+        .edge(side)
+        .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Edge(side),
+        }))?;
+    if body.face(face).is_none() {
+        return Err(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Face(face),
+        }));
+    }
+    if !e.fins().any(|f| f.face == face) {
+        return Err(BodyqError::Refused(BodyqRefusal::NotOnFace {
+            edge: side,
+            face,
+        }));
+    }
+    // A closed side (its one vertex at both ends) has no corner to run past.
+    let ends = e.ends();
+    if !ends.contains(&vertex) {
+        return Err(BodyqError::Refused(BodyqRefusal::NotAnEnd {
+            edge: side,
+            vertex,
+        }));
+    }
+    if ends[0] == ends[1] {
+        return Ok(PastCorner::Along);
+    }
+    let Leaving::Direction(back) = leaving(body, side, vertex)? else {
+        return Ok(PastCorner::Along);
+    };
+    let q = -back;
+    let v = body
+        .vertex(vertex)
+        .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Vertex(vertex),
+        }))?;
+    let mut round: Vec<FaceId> = Vec::new();
+    for x in v.edges() {
+        for f in x.fins() {
+            if f.face != face && !round.contains(&f.face) {
+                round.push(f.face);
+            }
+        }
+    }
+    let margin = fmath::sin(straight);
+    let mut worst = PastCorner::Leaves;
+    for h in round {
+        let here = match corner_of(body, h, vertex)? {
+            None => PastCorner::Along,
+            Some(c) if q.dot(c.normal).abs() > margin => PastCorner::Leaves,
+            Some(c) => c.holds(q, straight),
+        };
+        worst = worst.max(here);
+    }
+    Ok(worst)
+}
+
+/// A face's corner at a vertex ([`corner_of`]): its unit normal there, and in the frame of its
+/// first edge's leaving direction `along` and the direction `into` the face square to it, the
+/// angle its second edge leaves at, in `[0, 2 pi)`.
+struct Corner {
+    normal: Vec3,
+    along: Vec3,
+    into: Vec3,
+    turn: f64,
+}
+
+impl Corner {
+    /// Where direction `q` (near the face's tangent plane) lies against the corner, decided
+    /// past `straight` radians of its edges.
+    fn holds(&self, q: Vec3, straight: f64) -> PastCorner {
+        let tau = core::f64::consts::TAU;
+        let mut at = fmath::atan2(q.dot(self.into), q.dot(self.along));
+        if at < 0.0 {
+            at += tau;
+        }
+        let near_edge =
+            at <= straight || at >= tau - straight || (at - self.turn).abs() <= straight;
+        if near_edge {
+            PastCorner::Along
+        } else if at < self.turn {
+            PastCorner::Enters
+        } else {
+            PastCorner::Leaves
+        }
+    }
+}
+
+/// Face `h`'s corner at `vertex` ([`Corner`]); `None` where `h` has other than two edges at
+/// the vertex (a seam, a pole), an edge there is closed, its use there has no pcurve, or a
+/// direction or the normal is undefined.
+fn corner_of(body: &Brep, h: FaceId, vertex: VertexId) -> Result<Option<Corner>, BodyqError> {
+    let Some(v) = body.vertex(vertex) else {
+        return Ok(None);
+    };
+    let mut edges: Vec<EdgeId> = Vec::new();
+    for x in v.edges() {
+        if x.fins().any(|f| f.face == h) && !edges.contains(&x.id()) {
+            edges.push(x.id());
+        }
+    }
+    let [a, c] = *edges.as_slice() else {
+        return Ok(None);
+    };
+    let EndAt { t, at_start, .. } = match end_of(body, a, vertex) {
+        Ok(x) => x,
+        Err(Ok(_)) => return Ok(None),
+        Err(Err(e)) => return Err(e),
+    };
+    let (Leaving::Direction(along), Leaving::Direction(other)) =
+        (leaving(body, a, vertex)?, leaving(body, c, vertex)?)
+    else {
+        return Ok(None);
+    };
+    let Some(ea) = body.edge(a) else {
+        return Ok(None);
+    };
+    let Some(u) = ea.uses().find(|u| u.face().id() == h) else {
+        return Ok(None);
+    };
+    let scx_brep::UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+        return Ok(None);
+    };
+    let side = if at_start {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    let Some(n) = u.face().surface().normal(pc.point(t), [side; 2]) else {
+        return Ok(None);
+    };
+    let normal = n.as_vec();
+    // The use runs away from the vertex where the edge starts there and the use goes with the
+    // edge, or the edge ends there and the use goes against it; the face lies to its left.
+    let away = at_start == (u.sense().sign() > 0.0);
+    let use_dir = if away { along } else { -along };
+    let Some(into) = normal.cross(use_dir).normalized() else {
+        return Ok(None);
+    };
+    let into = into.as_vec();
+    let mut turn = fmath::atan2(other.dot(into), other.dot(along));
+    if turn < 0.0 {
+        turn += core::f64::consts::TAU;
+    }
+    Ok(Some(Corner {
+        normal,
+        along,
+        into,
+        turn,
+    }))
 }
