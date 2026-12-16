@@ -35757,7 +35757,7 @@ Ledger: `torus_slit` note (horn tori taken; a slit from the pinch goes to the se
 
 **Where the gap is asked (pf10, same branch).** Asking the certified gap over the whole part cost t_offset_replay 5.1x. `unbounded` now decides first, from the samples, where the curves can part. Between neighbouring samples `s` runs linearly through the feet; at each knot of the branch between them, and at each split, Newton takes it onto the edge's nearest point (any point bounds the gap, so this needs no proof). Cut there and at the edge's knots, `g(t) = c(t) - on(s(t))` is smooth on each piece and `|g| <= max(|g(a)|, |g(b)|) + (b - a)^2 / 8 sup |c'' - s'^2 on''|`, from both curves' second-derivative enclosures over the piece; the centres cancel where the curves run together. A piece whose bound is above `tol` is halved, up to 12 times. `curve_curve_gap` is asked only over the runs still above `tol`, and the whole interval is a run when the feet leave a closed NURBS edge's domain. No run, no gap asked: the samples' verdict is then proved, not sampled.
 
-**Cost** (`instructions:u`, one pinned core, main box): t_offset_replay 18.44G on main, 30.50G with the whole-part gap (first cut of this pass; pf7 measured 5.1x), 18.62G now (+1%).
+**Cost** (`instructions:u`, one pinned core): t_offset_replay 18.44G on main, 30.50G with the whole-part gap (first cut of this pass; pf7 measured 5.1x), 18.62G now (+1%).
 
 **Tests** (`faces_cross_shared.rs`). `a_crossing_beside_a_shared_edge_between_its_samples_is_found` builds a sheet folded nearly flat: two planes at 1e-3 rad sharing a cubic edge 8 long. The edge's x is its parameter (control points at the Greville abscissae).
 - A bow of 5e-4 toward the planes' meeting line, wholly between samples 3/8 and 4/8, is now found. It fails on main with no finding.
@@ -131027,6 +131027,15 @@ Clusters, one row each (Brett 12-16: all tier L; NURBS parity is for later, and 
 PF4713's own case (scx-blend's roll_end_off_face) and PF4570's (an offset) are not in these corpora, so the pass cannot show them.
 
 - retries: none. slow-downs: none in the kernel; CI adds the opt-in `form-twin` job (10 runners, at most about 9 min wall) and `difftest` is unchanged. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4768 as built (12-16)
+
+**Case.** SolidCraft's `thin_round_corner_patches_mesh_every_face_at_every_quality_and_refinement` (the PF3866 body: cylinder r 29.786 h 10 less a box 54.8 x 45.6 x 10 at z 11, its pocket floor rounded r 0.5) panicked "Ultra step 4: no display" at SolidCraft gate 948.
+
+**Cause.** SolidCraft gives up on a refinement step whose sampled display (`display_plan` under `Proofs::Defer`) errs or takes past its 5 s budget; the pin's SolidCraft has no budget there. Ultra's fourth step (chord 0.000736, angle 0.0305 rad, body size 117.805 as SolidCraft measures it) is the costliest. On main every step of the ladder meshes every face, none lenient, under Defer and Sample; Ultra step 4 costs scx 20.8G instructions:u (test profile, debug assertions on, as SolidCraft builds scx; 1.56 s on one core) against the pin's 7.6G (0.65 s, release) at the same tolerance. That margin is crossed under SolidCraft's loaded parallel test run. The cost belongs to the display-mesh port (PF4723); no scx code changes here.
+
+**Tests.** New `tess_corner_patches::solidcrafts_display_ladder_meshes_every_face_at_every_refinement`: SolidCraft's whole ladder (4 qualities x 5 steps) under Defer, and Ultra step 4 under Sample too, every face meshed, none lenient. No pin test to port (the pin's display has no such ladder test).
+
+- mapping: none (no pin function ported). retries: none. slow-downs: none (test only). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
 ## PF4628 [131] as built (12-16, area-sc911-g35a-3): a boolean keeps the vertex between two segments' arcs
 
 - SolidCraft gate 911 G35 [131] engine `a_round_notch_over_a_junctions_far_edge_ends_the_cut_on_the_arc`: a round notch drawn over the junction of two flat panels. scx's region trace joined the notch's arcs of one circle at the junction's far edge, so the cut lost the vertex where it ends.
@@ -131371,6 +131380,25 @@ arm: Owed ChordArrangement); the pin is `planar_regions_boolean` at 1.887e-5. 5.
   the test's operands at any tolerance; the first record used the case's whole 124-cubic ellipse, a dump no longer kept.
 - Pictures: coord/pictures/G26-45/shift_6e-6.png (scx before, scx after, pin, truth).
 
+## PF4804 as built (12-16, area-sweep-union-perf-4): a point decided against an allowance stops once decided
+
+**What was slow.** After PF4644 the union of SolidCraft's two parallel-circle sweeps (sc-calls `boolean-b11b7977175b`, operands built as SolidCraft builds them) was 3.41G instructions under Sample and 4.14G under Prove against the pin's 1.10G. 62% of it (Sample; 53% Prove) was one place: `scx_ssi::general::rims::rims_on`'s last step, which drops the rim points that lie on a stretch found after them (`on_stretch`, a certified `point_curve_gap` under `Aim::Decide`). The two tubes share their bottom circle, which is a stretch; two rim points sit at (0, 0, 24), on that circle's axis, 25.6 from every point of it. `point_curve_gap` handed the nearest-point search a plain width (`Aim::inner`: 2.5e-9 here), not the allowance, so the search cut every span of the circle until the bracket of a tied nearest was 2.5e-9 wide: 16385 units for each of those two points, against 17 for the points on the circle. The interval NURBS jets in PF4804's profile (`jet_over_with<Ivl>`, `derivs_over<Ivl>`) were those cuts.
+
+**The pin's route.** The pin's matching check is `SurfaceIntersector::is_point_on_curve` (surface_intersector/p1.rs), two sampled drops of the point onto the curve. The pin's 1.10G is mostly its marcher (`p5::do_intersection_with_context`, 52%: boundary start points by certified line-surface intersection, tangent curves) and its tolerance update after the boolean.
+
+**As built.** Not a port: scx's certified search was asked a question it then over-answered. `gap::nearest`, `nearest_of_many` and `nearest_from` take an `Ask` (a width, and the allowance where the caller decides one). The search's aim is then `Aim::Decide` on `sup -d` at the float just under `-allowance`, which reads both sides exactly as `Bracket::exceeds(allowance)` reads `d`'s bracket; a bracket on the allowance itself still narrows to the width. `nearest_of_many`'s first foot ends the search when it is already within the allowance. The decision is the one the narrowed bracket gives (both brackets hold the nearest distance); only the bracket's width differs. Width and Against callers are unchanged. `Aim::Decide` callers of `point_curve_gap` (`rims::on_stretch`, `rim_curves::on_branch`, scx-check `clearance` and `loops`) read only the decision; a call that ran out of budget before may now decide.
+
+**Measured** (union op only, instructions:u, best of 3, call minus load, release, one pinned core):
+
+| | before | after | pin |
+|---|---|---|---|
+| Sample | 3.42G | 1.23G (1.11x pin) | 1.10G |
+| Prove | 4.14G | 1.97G (1.79x pin) | 1.10G |
+
+Result unchanged: [7, 12, 8] in both modes (volume and Full check by PF4403's `sweep_two_of_one_circle.rs` on CI).
+
+- Tests: `gap::tests::a_point_decided_against_a_tolerance_stops_once_decided` (a rational circle of 4 and of 256 spans, points on it, either side of a 1e-5 tolerance and far off: the decided bracket holds the truth and decides as the narrowed one, never costing more, and less in all).
+- sampled: none. retries: none. pin-shape: none. forgone: none.
 ## PF3040 as built (12-16)
 
 **Case.** SolidCraft's sphere-ended pin (a cylinder of radius 2 meeting a sphere of radius 3 in a circle at x = 2 + sqrt 5, wedge `acos(-2/3)`), its rim chamfered along the sphere at a shallow angle: 0.3 at 5 degrees, 1 at 5, 1 at 15 (SolidCraft `blend.rs::a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section`, PF3018 batch B3). On the faces' curves these sizes have no chamfer: at 0.3/5 and 1/15 the offsets' setbacks on the straight section fold (the cylinder's is behind the edge), at 1/5 the line misses the cylinder. scx refused them (`NoSectionChamfer`, `AngleMissesFace`; coordinator ruling 12-08 on PF2094). The pin reads the sizes on the straight section instead and builds one valid solid, which SolidCraft's test expects.
@@ -131474,3 +131502,53 @@ has no Prove arm: Owed ChordArrangement); the pin is `planar_regions_boolean` at
   (1.375e-5 stands, 6.25e-6 touches); both decide the same with the interval forms (checked by probe). The [45] answers
   are guarded by `one_curve_overlap::a_refit_past_the_section_tolerance_of_a_cut_out_leaves_the_sliver`.
 - Pin functions ported: none (the pin has no such check); ledger unchanged.
+## PF4659 as built (12-16, area-offset-hole-1): round holes grown past their radius
+
+The pin's #33289 (`offset_executive::tube_pinch`, the hole half of `offset_with_pinched_rims`) ported in `scx-offset/src/pinch/holes.rs`, beside the corners of PF4749 (`pinch.rs`). The entry is now `pinch::with_pinched_rims` (was `with_pinched_corners`), called from `offset_sheet` for `Join::Round` as before, and runs as the pin's: holes found first, a blocked hole refused, then corners found, a blocked corner refused, then both built.
+
+- **Detection** (`pinched_holes`, `pinched_hole`, `clear`, `column_box`) is the pin's, read with scx queries: the wall's faces gathered across their edges on one cylinder (`scx_bodyq::cylinder_face`, material away from the axis), the two planes square to the axis (`outward_plane`), each a rim or a floor (one loop, meeting only the wall), the rim a closed edge, and `clear` from face boxes (`Face::bounding_box`) with the pin's tight `column_box`.
+- **Filling** (pin `filled`: copy, delete the walls, cap each rim with a planar disc, stitch) is `scx_local::delete_faces` of the walls and floors, in the same call as the corners' walls (pin `sharpened`): the rims' loops drop from their planes. No disc face and no stitch; ids are stable, so the pin's re-find on the copy is not needed.
+- **Dimpling** (pin `moved_disc`, `dimple_skin`, `dimpled`: delete the moved disc, merge a revolved sheet, stitch) is a Draft edit of the outset (`dimpled`): the moved plane over each rim is found by its plane, height and `face_contains` of the moved centre and rim point (`moved_top`), and gets an inner loop of radius `rho` at height `d`. The skin is the apple of the spindle torus (`SpindlePart`, major `rho`, minor `d`). Down to the apex (`apexed`) it is three faces of a third of a turn each, with meridians turned `asin(rho/d)` down to the apex and a collapsed edge there, the way a round corner's patch is built. The pin has one face with a seam: scx's pcurve writer reads a pole only at an end of a revolution's generator range (`Revolution::poles`), and the apple's range runs on in whole quarter arcs past the apex, so a seamed loop through the apex winds (`PcurveWriteError::Winds`). Two half-turn faces wind too. Each piece must be short of half a turn. A horn (`d == rho`, `horned`) is the pin's one face with a seam: its generator range ends on the axis, so the apex is a pole there. The pieces built for a horn too, but the full check left their contact with the top undecided at rho = d = 20. Down to a floor raised to `u > h*` (`floored`) it is the pin's shape: one band with a seam meridian turned `acos(u/d)`, plus the floor's circle and disc. `finish` checks the body.
+- **Fallback** as for corners: a step that does not come off falls back to the join (the pin's `or_none`), recorded as `Owed::PinRetry` (RD97).
+
+Tests: `crates/scx-offset/tests/round_hole_pinch.rs`, the pin PR's four tests: through holes (spindle 3/4, horn 3/3, horn 20/20), the blind bore (floor buried) and the recess (floor kept), volume and area against the pin's closed forms to 1e-9 with the Full check, spindle face counts (3 per rim with an apex above it, 1 per horn or floored rim, where the pin has 1) and apex vertices; the boss refused as `TubeFolds` with `largest` in `(rho - 1e-3, rho)`; the elliptic rim stays refused.
+
+| case | pin V | scx V | pin ins/op | scx before (refused) | scx after |
+|---|---|---|---|---|---|
+| through 3/4 | 8548.447246501724 | 8548.44724650172 | 6.87e9 | 9.0e4 | 1.18e8 |
+| through 3/3 (horn) | 6300.904006357127 | 6300.904006357123 | 1.98e9 | 8.9e4 | 1.16e8 |
+| wide 20/20 (horn) | 362114.34836933203 | 362114.348369332 | 2.50e9 | 9.0e4 | 1.17e8 |
+| bore | 13175.698418612255 | 13175.698418612254 | 6.80e9 | 8.9e4 | 1.13e8 |
+| recess | 8554.149195314043 | 8554.149195314041 | 6.83e9 | 9.0e4 | 1.12e8 |
+| boss (refused) | WallFolds 2.99999 | TubeFolds 2.99998 | 7.3e5 | 1.4e5 | 2.0e4 |
+
+Costs: op only, `instructions:u`, best of 3, one pinned core, op run minus load run. scx is release and the pin is `offset_solid` with its fixes on. Before this change scx refused every case (Collapses). An offset with nothing pinched pays +1.5e4 for the hole scan: through hole d 1, 1.3294e8 before and after; bore d 2, 1.2162e8 before and after.
+
+Found while porting: PF4749's corner build falls back at `d == rho` exactly (pocket corners rho 2 grown by 2: Collapses, the join's refusal). The holes' horn builds. The test for it is not on this branch; a row is asked for.
+
+## PF3052 as built (12-16, area-capsule-holder-1): the holder's lip chamfer already builds on main
+
+SolidCraft's `chamfer_the_top_lip_at_a_tangent_wall_junction` (#2408, the curved holder) was
+ignored under PF3052: the holder's cut refused `ThinnerThanResolution`. On main (ffea67df1a) the
+test passes as written, so the ignore is lifted and nothing else changes. The cut builds since
+the line-touch work (PF3057/PF3084, LM3): the cutter of radius 60 also touches the floor along
+y = 70, z = 0, so the cut is two solids that meet along that line, kept as an edge of four fins.
+The pin keeps it the same way.
+
+| | scx (main) | pin (45f4a1dfd5) |
+|---|---|---|
+| cut | V 24908.949746355116, 9 faces, 12 edges | V 24908.949746355196, 9 faces, 12 edges, valid |
+| lip chamfer 2 | removed 39.640543764050, 10 faces, 17 edges, Full clean | removed 39.640543764101, 10 faces, 17 edges, valid |
+
+The truth is the test's `expected_removed(2.0)` = 39.6405437641, a closed form across the width
+with Simpson in height. Both kernels agree with it to 1e-11. The SolidCraft test's comment "meshes
+converge on 37.76" is an old figure, and the test's doc no longer repeats it.
+
+Cost, instructions:u. Each op is measured alone, one call per process, as a run minus the run
+that stops before it. Best of 3, one pinned core, same host, release builds on both sides.
+- The pin runs SolidCraft's blend options (`blend_with_turns`, Turn::Mitre, EdgeOverflow::RollPast).
+- cut: scx 161.2M, pin 1033.6M (0.16x).
+- chamfer: scx 14.8M, pin 498.2M (0.03x).
+
+retries: none. slow-downs: none (no code changed). sampled: none. solidcore bugs: none. pin-shape:
+none. forgone: none.

@@ -233,3 +233,52 @@ fn the_finest_export_meshes_every_face() {
     let n = plan.mesh.triangles.len();
     assert!(n < 500_000, "{n} triangles");
 }
+
+/// PF4768: SolidCraft's whole display ladder on this body, as its viewport asks for it: each
+/// quality's chord (its fraction of the body's size, 117.805 as SolidCraft measures it here)
+/// and angle, then four refinement steps, each halving the chord and dividing the angle by
+/// the square root of 2, down to Ultra's fourth step (chord 0.000736, angle 1.75 degrees).
+/// Every step's sampled display (`Defer`, SolidCraft's) meshes every face, none lenient, and
+/// so does `Sample` at Ultra's fourth step (the two take the same route at every other step).
+/// SolidCraft gives up on a step whose sampled display takes past its 5 s budget; Ultra's
+/// fourth step cost 20.8G instructions here against the pin's 7.6G at the same tolerance.
+#[test]
+fn solidcrafts_display_ladder_meshes_every_face_at_every_refinement() {
+    let body = rounded();
+    let size: f64 = 117.805_104_343_180_5;
+    let ladder = [(3e-3f64, 30.0f64), (1e-3, 20.0), (3e-4, 12.0), (1e-4, 7.0)];
+    for (quality, (fraction, degrees)) in ladder.into_iter().enumerate() {
+        for k in 0..=4 {
+            let chord = size * fraction / f64::from(1u32 << k);
+            let angle = (0..k).fold(degrees.to_radians(), |a, _| a / std::f64::consts::SQRT_2);
+            let spec = MeshTolerance {
+                chord,
+                angle: Some(angle),
+            }
+            .spec(size, body.resolution())
+            .unwrap();
+            let finest = quality == 3 && k == 4;
+            let modes: &[Proofs] = if finest {
+                &[Proofs::Defer, Proofs::Sample]
+            } else {
+                &[Proofs::Defer]
+            };
+            for &proofs in modes {
+                let (_, stats) = display_plan(
+                    &body,
+                    &spec,
+                    proofs,
+                    &mut Budget::new(1 << 32),
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("chord {chord} angle {angle} {proofs:?}: {e:?}"));
+                assert!(
+                    stats.unmeshed.is_empty() && stats.lenient.is_empty(),
+                    "chord {chord} angle {angle} {proofs:?}: unmeshed {:?} lenient {:?}",
+                    stats.unmeshed,
+                    stats.lenient
+                );
+            }
+        }
+    }
+}

@@ -400,10 +400,12 @@ fn expected_removed(distance: f64) -> f64 {
 
 /// `chamfer_curved_holder.rs::chamfer_the_top_lip_at_a_tangent_wall_junction` (#2408): the
 /// holder's top lip, chamfered 2 along its tangent chain, trims against the round wall: it
-/// takes [`expected_removed`] (SolidCraft's meshes converge on 37.76), the old corner is gone
-/// and the material behind and below the bevel stays.
+/// takes [`expected_removed`] (39.6405...; the pin removes 39.640543764 by its volume, the
+/// test's comment of 37.76 is an old mesh figure), the old corner is gone and the material
+/// behind and below the bevel stays. The cut it chamfers is two solids: the cutter also
+/// touches the floor along y = 70, which stays an edge of four fins (PF3057), as the pin
+/// keeps it (9 faces, 12 edges).
 #[test]
-#[ignore = "PF3052: the holder's cut is refused as thinner than the resolution; the pin builds it"]
 fn chamfer_the_top_lip_at_a_tangent_wall_junction() {
     let body = holder();
     let made = chamfer_chain(&body, &[[10.0, 10.0, 60.0]], 2.0).unwrap_or_else(|e| panic!("{e:?}"));
