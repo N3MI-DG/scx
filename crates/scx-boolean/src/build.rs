@@ -3179,7 +3179,9 @@ fn spliced(
         };
     let mut recorded: Vec<EdgeId> = Vec::new();
     let (written, fitted) = loop {
-        let mut got = m.draft.exact_loops(&surface, &seqs, &doc);
+        // Under the caller's proofs, as the pin raises every trim it sets (row PF4837: two
+        // balls a hair apart, their crossing circle's chart pcurves beside the poles).
+        let mut got = m.draft.exact_loops_under(&surface, &seqs, &doc, m.proofs);
         let fitted = fits && matches!(got, Err(PcurveWriteError::NeedsFit { .. }));
         if fitted {
             let mut given: Vec<scx_brep::Given> = Vec::new();
@@ -3248,7 +3250,7 @@ fn spliced(
         return Ok(Ok(loops));
     };
     head.rotate_right(1);
-    Ok(m.draft.exact_loops(&surface, &seqs, &doc))
+    Ok(m.draft.exact_loops_under(&surface, &seqs, &doc, m.proofs))
 }
 
 /// Where the first of a face's `loops` is proved a hole (`outer` gives its turn in uv:

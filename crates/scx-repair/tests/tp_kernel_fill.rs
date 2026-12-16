@@ -64,6 +64,18 @@ fn with_cx<T>(d: &Document, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut cx)
 }
 
+fn area(b: &Brep) -> f64 {
+    scx_mass::area(
+        b,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
 fn volume(b: &Brep) -> f64 {
     scx_mass::volume(
         b,
@@ -504,4 +516,103 @@ fn a_crowned_cup_fills_its_middle_and_keeps_its_rim() {
             "{got} against the pin's {pin}"
         );
     }
+}
+
+/// Row PF2814: the square cup's rim through a point over its middle, `(0, 0, 10)` (on the
+/// bowl) and `(0, 0, 10.5)`, at G0 and G1. The pin's `patch_edges_with` builds all four on
+/// the open cup, one face through the point (its general fill, `fill_iso::iso_fill`), and on
+/// the cut solid's rim the patch alone. The rim's arcs (41 degrees of the r40 circle, across
+/// its frame's quarter joint) are read in the pin's held form, one rational span each: in
+/// the quarter grid's form their double knot made the fill's refinement insert a third knot
+/// there (G0 on the bowl) or its normal equations singular (G1).
+#[test]
+fn the_square_rim_through_a_point_fills() {
+    let d = doc();
+    let square = [[-14.0, -14.0], [14.0, -14.0], [14.0, 14.0], [-14.0, 14.0]];
+    let (solid, open) = cup(&square, &d);
+    let rim = open_edges(&open);
+    assert_eq!(rim.len(), 4);
+    let (low, high) = (volume(&solid), 28.0 * 28.0 * bowl(14.0));
+    // Through (0, 0, 10) at G0 the fill is the bowl itself: the cylinder's area inside the
+    // rim, `28 x 40 x 2 asin(14 / 40)`.
+    let bowl_area = 28.0 * 40.0 * 2.0 * (14.0f64 / 40.0).asin();
+    for z in [10.0, 10.5] {
+        let p = [Point3::new(0.0, 0.0, z)];
+        for g in [Continuity::G0, Continuity::G1] {
+            let name = format!("z {z} {g:?}");
+            let patched = with_cx(&d, |cx| patch_loop(&open, &rim, g, &p, 0.0, cx))
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let again = with_cx(&d, |cx| patch_loop(&open, &rim, g, &p, 0.0, cx)).unwrap();
+            assert_eq!(
+                format!("{:?}", patched.done.body),
+                format!("{:?}", again.done.body),
+                "{name}: the same bytes run again"
+            );
+            assert_eq!(patched.holes.len(), 1, "{name}");
+            let h = &patched.holes[0];
+            assert_eq!((h.fill, h.faces.len()), (Fill::Iso, 1), "{name}");
+            let iso = h.iso.unwrap();
+            // Within the floor of the fill's tolerance (1e-5 mm, the pin's `face_tolerance`).
+            assert!(iso.point_deviation <= 1e-5, "{name}: {iso:?}");
+            let s = &patched.done.body;
+            assert!(open_edges(s).is_empty(), "{name}");
+            assert_eq!(s.regions().filter(|r| r.is_solid()).count(), 1, "{name}");
+            let findings = with_cx(&d, |cx| scx_check::check(s, cx, Scope::Import)).unwrap();
+            assert!(findings.is_clean(), "{name}: {:?}", findings.list);
+            // The pin's patch on the same rim (its `measure`), the same to 1e-11.
+            let patch = area(s) - area(&open);
+            let pin = match (z == 10.0, g == Continuity::G0) {
+                (true, true) => 800.9592720873079,
+                (true, false) => 941.7508900997699,
+                (false, true) => 797.256050451421,
+                (false, false) => 939.3220482104487,
+            };
+            assert!(
+                (patch - pin).abs() <= pin * 1e-9,
+                "{name}: {patch} vs the pin's {pin}"
+            );
+            if z == 10.0 && g == Continuity::G0 {
+                assert!(
+                    (patch - bowl_area).abs() <= bowl_area * 1e-9,
+                    "{name}: {patch}"
+                );
+            }
+            if g == Continuity::G0 {
+                // Over the cut solid (through a point on or above the bowl, the rim on it)
+                // and under the rim's highest corner. At G1 the patch leaves the rim along
+                // the walls and stands higher (the pin's too, by its area).
+                let v = volume(s);
+                assert!(v >= low * (1.0 - 1e-9) && v <= high, "{name}: {v}");
+            }
+        }
+    }
+    // The cut solid's own rim through the point: the patch alone (row PF2701), one face.
+    let wall = solid
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let mut edges: Vec<EdgeId> = wall
+        .record()
+        .loops
+        .iter()
+        .flat_map(|l| &l.uses)
+        .map(|u| u.edge)
+        .collect();
+    edges.sort_unstable();
+    let p = [Point3::new(0.0, 0.0, 10.5)];
+    let alone = with_cx(&d, |cx| {
+        patch_loop(&solid, &edges, Continuity::G0, &p, 0.0, cx)
+    })
+    .unwrap();
+    let h = &alone.holes[0];
+    assert_eq!((h.fill, h.faces.len()), (Fill::Iso, 1));
+    assert!(h.iso.unwrap().point_deviation <= 1e-5);
+    let mut open = open_edges(&alone.done.body);
+    open.sort_unstable();
+    assert_eq!(open, edges);
+    let findings = with_cx(&d, |cx| {
+        scx_check::check(&alone.done.body, cx, Scope::Import)
+    })
+    .unwrap();
+    assert!(findings.is_clean(), "{:?}", findings.list);
 }
