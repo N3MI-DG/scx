@@ -32,6 +32,12 @@
 //!   extreme. The union would fill the circle's segment under the chord, unseen by the proof
 //!   (the mesh holds it too), so the piece is not taken and that cut fails
 //!   ([`NotParts::WallFacet`]); the rule's only measure is the fit's deviation.
+//! - **A cut is not a wall** (PF4610, an scx rule with no pin counterpart). A piece
+//!   lying in a cut that bounds it, the cut slanted to the piece's axis (neither its cap
+//!   nor along it), is not taken ([`NotParts::SlantedCut`]): the extrusion predicate would
+//!   read the slanted face as a wall thinner than the deviation and drop the sliver between
+//!   it and the cap, though the cut made that face exactly. The pin reaches the faceted
+//!   body on such meshes only because its union of hinted pieces is invalid.
 //! - **The union** of the pieces' prisms by [`scx_boolean::boolean_all`], then
 //!   [`prove_fit`] of the union against the whole mesh: the one proof, and the result's.
 //!   The pieces are found by ME4's predicate and fit alone, with no proof each (research
@@ -180,6 +186,13 @@ pub enum NotParts {
     /// section ends on the cut and its circle passes the cut by no more than the fit's
     /// deviation: a chord facet of that wall the mesh lays flat in the cut's plane.
     WallFacet {
+        /// The cut.
+        cut: Cut,
+    },
+    /// A piece lies in one of the cuts that bound it, the cut neither square to the piece's
+    /// axis (a cap) nor along it (a wall): the piece is not a prism along that axis, however
+    /// thin the slant, since a cut is exact.
+    SlantedCut {
         /// The cut.
         cut: Cut,
     },
@@ -337,6 +350,12 @@ impl Search<'_> {
                         self.note(NotParts::WallFacet { cut });
                         return Ok(None);
                     }
+                    charge(self.budget, mesh.triangles().len() * bounds.len())?;
+                    if let Some(cut) = slanted_cut(mesh, &swept, bounds, self.zone.max(swept.zone))
+                    {
+                        self.note(NotParts::SlantedCut { cut });
+                        return Ok(None);
+                    }
                     return Ok(Some((vec![Piece::from(swept)], Vec::new())));
                 }
                 Err(why) => self.note(NotParts::Piece { why }),
@@ -460,6 +479,41 @@ fn wall_facet(swept: &Swept, bounds: &[Bound], zone: f64, deviation: f64) -> Opt
                 _ => false,
             });
         facet.then_some(Cut {
+            normal: b.normal,
+            height: Length::from_mm(b.height),
+        })
+    })
+}
+
+/// The first of `bounds` that `swept`'s piece of the mesh (`mesh`) lies in, slanted to the
+/// prism's axis (see [`NotParts::SlantedCut`]): a triangle of `mesh` lies in the cut's plane,
+/// every corner within `zone` of it, its corners' heights along the axis spread by more than
+/// `zone`, and the plane is not along the axis (its normal's part along the axis, over the
+/// prism's length, above `zone`). The extrusion predicate takes such a face as a wall when it
+/// is thinner than the fit's deviation, and the profile then drops the sliver between the
+/// slant and the cap it is read from; the faces a cut makes lie exactly in its plane, so the
+/// slant is the piece's own shape, not a tessellated wall's.
+fn slanted_cut(mesh: &TriMesh, swept: &Swept, bounds: &[Bound], zone: f64) -> Option<Cut> {
+    let z = swept.frame.z().as_vec();
+    let length = (swept.span.end.mm() - swept.span.start.mm()).abs();
+    bounds.iter().find_map(|b| {
+        if b.normal.dot(z).abs() * length <= zone {
+            return None;
+        }
+        let slanted = mesh.triangles().iter().any(|t| {
+            let p = t.map(|v| point(mesh, v).to_vec());
+            if p.iter().any(|q| (q.dot(b.normal) - b.height).abs() > zone) {
+                return false;
+            }
+            let h = p.map(|q| q.dot(z));
+            let (lo, hi) = h
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, u), &x| {
+                    (l.min(x), u.max(x))
+                });
+            hi - lo > zone
+        });
+        slanted.then_some(Cut {
             normal: b.normal,
             height: Length::from_mm(b.height),
         })

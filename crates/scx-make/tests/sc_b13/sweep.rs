@@ -148,8 +148,16 @@ fn a_sweep_round_a_closed_path_starts_where_the_profile_is() {
 /// (`crates/engine/tests/unit/cmd/sweep_options_tests.rs`, solidcore#3450): the rim of radius
 /// 60 s at height 30 s, four quarter turns, begun at 90, 180 and 270 degrees where a 12 s x
 /// 24 s rectangle stands square to it (radially 48 s..60 s, 30 s..54 s high), swept round once,
-/// at scales 1 and 10: Pappus `2 pi 54 288 s^3`, clean; along the rim as the one arc it lies on,
-/// a ring of two cylinders and two flat rings (4 faces; for the four pieces, PF3060).
+/// at scales 1 and 10: Pappus `2 pi 54 288 s^3`, clean; along the four pieces, along the rim
+/// as the one arc it lies on, and along the two pieces SolidCraft on scx reads the rim as
+/// (scx's circle edge is one arc from 0 degrees, split where the profile stands: the turn
+/// from there round to 0, then the turn from 0 to there), a ring of two cylinders and two
+/// flat rings, as along the one arc (the pin's arc route, `sweep_placed`'s `path_as_arc`,
+/// PF3060 and PF4612): 4 faces; 4 vertices, the profile's corners where it stands; 6 edges,
+/// the 4 circles those corners sweep and a seam line on each cylinder (a flat ring is
+/// bounded by its two circles, with no seam), `V - E + F - (L - F) = 4 - 6 + 4 - 2 = 0`
+/// for the one ring (genus 1). SolidCraft's test reads 8 edges on the pin, whose flat
+/// rings carry a seam line too.
 #[test]
 fn a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds() {
     for s in [1.0, 10.0] {
@@ -173,13 +181,37 @@ fn a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds() {
             // x toward the axis, y up.
             let plane = frame([0.0; 3], [-si, c, 0.0], [-c, -si, 0.0]);
             let r = region(rect([-60.0 * s, 30.0 * s], [-48.0 * s, 54.0 * s]), vec![]);
-            let b = swept(&r, &plane, &path(&pieces));
-            clean(&b, "ring");
-            assert!(
-                rel(volume(&b), want) < 1e-9,
-                "x{s} at {k}: {} vs {want}",
-                volume(&b)
-            );
+            let at = p3(60.0 * s * c, 60.0 * s * si, 30.0 * s);
+            let split = [
+                Piece::Arc {
+                    centre: p3(0.0, 0.0, 30.0 * s),
+                    axis: UnitVec3::checked(scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0)).unwrap(),
+                    start: at,
+                    angle: TAU - a,
+                },
+                Piece::Arc {
+                    centre: p3(0.0, 0.0, 30.0 * s),
+                    axis: UnitVec3::checked(scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0)).unwrap(),
+                    start: p3(60.0 * s, 0.0, 30.0 * s),
+                    angle: a,
+                },
+            ];
+            for (what, along) in [("four quarters", &pieces[..]), ("split", &split[..])] {
+                let b = swept(&r, &plane, &path(along));
+                clean(&b, what);
+                assert!(
+                    rel(volume(&b), want) < 1e-9,
+                    "x{s} at {k}, {what}: {} vs {want}",
+                    volume(&b)
+                );
+                let counts = (b.faces().len(), b.edges().len(), b.vertices().len());
+                assert_eq!(counts, (4, 6, 4), "x{s} at {k}, {what}");
+                let near = 1e-9 * 60.0 * s;
+                assert!(
+                    b.vertices().any(|v| v.point().distance(at) <= near),
+                    "x{s} at {k}, {what}: no vertex where the profile stands"
+                );
+            }
             // The rim's pieces read as the one circle they lie on: two cylinders and two
             // flat rings.
             let whole = Piece::Arc {
@@ -199,12 +231,6 @@ fn a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds() {
         }
     }
 }
-
-// SolidCraft's `a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds` (four
-// quarter arcs of one circle, the ring of 4 faces) is the pin's `sweep_placed` arc route, a
-// rotational sweep chosen before any sweep is built: it is tested where scx ports that
-// dispatch, scx-rig's `sweep` op (`tests/ops.rs`, row PF3060). `sweep` itself builds walls
-// piece by piece, a column per arc.
 
 /// SolidCraft `a_sweep_from_a_body_face_works_with_construction_projections`
 /// (`crates/engine/tests/unit/cmd/sweep_options_tests.rs`): the top face of the 10 x 10 x 10

@@ -24,6 +24,7 @@
 
 use core::f64::consts::TAU;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, Event, Trace};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UvSide};
@@ -38,6 +39,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::invert::Inversion;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{
     CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve, read_as, recognize,
 };
@@ -73,7 +75,7 @@ pub struct Unsupported {
 pub enum Why {
     /// A NURBS surface that is no analytic surface within the recognition accuracy: its
     /// silhouette is a traced curve. [`silhouettes`](crate::silhouettes) traces it instead
-    /// (research 74 HL4); the outline still names it until it uses the trace.
+    /// (research 74 HL4); the outline samples its edges (`outline::sampled`).
     Freeform,
     /// The face reaches infinity or has no box, so its curves have no finite extent.
     Unbounded,
@@ -129,6 +131,9 @@ pub enum SilhouetteCurve {
     Torus(TorusContour),
     /// A freeform face's silhouette, traced within its deviation; `t` the chord length.
     Traced(TracedSilhouette),
+    /// A revolution's meridian turned onto its outline, seen square to its axis: exactly
+    /// the spline it is, `t` its own parameter.
+    Spline(Arc<NurbsCurve<3>>),
 }
 
 impl SilhouetteCurve {
@@ -140,6 +145,7 @@ impl SilhouetteCurve {
             Self::Circle(c) => c.point(t),
             Self::Torus(c) => c.point(t),
             Self::Traced(c) => c.point(t),
+            Self::Spline(c) => spline_point(c, t),
         }
     }
 }
@@ -229,6 +235,20 @@ pub(crate) fn of_body(
     stop: &Stop,
     trace: &dyn Trace,
 ) -> Result<Silhouettes, HlrError> {
+    of_body_omitting(faces, view, &|_| false, budget, stop, trace)
+}
+
+/// [`of_body`] for a drawing that leaves the edges `omitted` names out: a freeform face's
+/// silhouette along such an edge is its own curve, not the edge (the pin: an omitted edge
+/// does not cover a coincident line, solidcore hlr `Prepared::omit_edges`).
+pub(crate) fn of_body_omitting(
+    faces: &mut Faces<'_>,
+    view: &View,
+    omitted: &dyn Fn(EdgeId) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+    trace: &dyn Trace,
+) -> Result<Silhouettes, HlrError> {
     trace.event(Event::Phase("hlr.silhouettes"));
     let body = faces.body();
     let total = body.faces().len() as u64;
@@ -246,6 +266,7 @@ pub(crate) fn of_body(
                 Err(Why::Freeform) => Run {
                     face,
                     res: body.resolution(),
+                    omitted,
                     budget,
                     stop,
                 }
@@ -254,6 +275,7 @@ pub(crate) fn of_body(
                 Ok(state) => Run {
                     face,
                     res: body.resolution(),
+                    omitted,
                     budget,
                     stop,
                 }
@@ -309,15 +331,77 @@ impl Silhouette {
                     reason: "a placed traced silhouette's points give no curve",
                 })?)
             }
+            SilhouetteCurve::Spline(c) => {
+                SilhouetteCurve::Spline(Arc::new(placed_spline(&c, frame)?))
+            }
         };
         Ok(Self { curve, ..self })
     }
+}
+
+/// A spline silhouette on the body placed by `frame`: its control points placed, its
+/// weights and knots kept.
+fn placed_spline(c: &NurbsCurve<3>, frame: &Frame) -> Result<NurbsCurve<3>, HlrError> {
+    let pts = c
+        .points()
+        .iter()
+        .map(|&p| place_point(frame, Point3::from_array(p)).to_array())
+        .collect();
+    let defect = |_| HlrError::Defect {
+        reason: "a placed spline silhouette's points give no curve",
+    };
+    let kv = KnotVector::new(c.degree(), c.knots().to_vec()).map_err(defect)?;
+    NurbsCurve::new(kv, pts, c.weights().map(<[f64]>::to_vec)).map_err(defect)
+}
+
+/// A spline silhouette's point at `t`, clamped to its domain; not finite where the curve
+/// cannot be evaluated.
+fn spline_point(c: &NurbsCurve<3>, t: f64) -> Point3 {
+    let dom = c.domain();
+    c.point(t.clamp(dom.min(), dom.max()), Approach::Above)
+        .map_or(
+            Point3::new(f64::NAN, f64::NAN, f64::NAN),
+            Point3::from_array,
+        )
+}
+
+/// A spline silhouette's nearest parameter to `p` and its distance: the nearest of even
+/// samples, narrowed by golden sections between its neighbours.
+fn spline_locate(c: &NurbsCurve<3>, p: Point3) -> (f64, f64) {
+    const SAMPLES: usize = 256;
+    let dom = c.domain();
+    let (lo, hi) = (dom.min(), dom.max());
+    let step = (hi - lo) / SAMPLES as f64;
+    let dist = |t: f64| p.distance(spline_point(c, t));
+    let mut best = (lo, dist(lo));
+    for i in 1..=SAMPLES {
+        let t = lo + step * i as f64;
+        let d = dist(t);
+        if d < best.1 {
+            best = (t, d);
+        }
+    }
+    let (mut a, mut b) = ((best.0 - step).max(lo), (best.0 + step).min(hi));
+    let k = 0.5 * (5f64.sqrt() - 1.0);
+    for _ in 0..60 {
+        let (x, y) = (b - k * (b - a), a + k * (b - a));
+        if dist(x) <= dist(y) {
+            b = y;
+        } else {
+            a = x;
+        }
+    }
+    let t = 0.5 * (a + b);
+    let d = dist(t);
+    if d < best.1 { (t, d) } else { best }
 }
 
 /// One face's work.
 pub(crate) struct Run<'a, 'b> {
     pub(crate) face: Face<'a>,
     pub(crate) res: Resolution,
+    /// The edges the drawing leaves out ([`of_body_omitting`]).
+    pub(crate) omitted: &'b dyn Fn(EdgeId) -> bool,
     pub(crate) budget: &'b mut Budget,
     pub(crate) stop: &'b Stop,
 }
@@ -369,6 +453,7 @@ pub(crate) fn locate(curve: &SilhouetteCurve, p: Point3) -> (f64, f64) {
             (t, p.distance(c.point(t)))
         }
         SilhouetteCurve::Traced(c) => c.locate(p),
+        SilhouetteCurve::Spline(c) => spline_locate(c, p),
     }
 }
 
@@ -841,7 +926,7 @@ fn past_an_end(surface: &Surface, uv: scx_num::vector2d::Point2, foot: Point3, p
         return false;
     }
     let off = p - foot;
-    let Some(n) = surface.normal(uv, [scx_nurbs::Approach::Above; 2]) else {
+    let Some(n) = surface.normal(uv, [Approach::Above; 2]) else {
         return false;
     };
     let across = off.dot(n.as_vec());

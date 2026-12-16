@@ -9,10 +9,10 @@
 //!   appearance in the mesh's triangle order. A node is fixed (its point given, so faces
 //!   meet bit for bit) when its point is a body vertex, on an edge's polyline, or a pole.
 //! - A pole corner whose normal is the surface's limit along the triangle's way in is a copy
-//!   per triangle at that triangle's foot. Where the shader's own normal there (its CPU twin,
-//!   [`PlanSurface::shader_normal`]) is off the mesh's by more than [`SHADER_AGREEMENT`],
-//!   and at every pole of higher order, averaged or without a limit, the node is named a
-//!   [`PoleNode`]: the face is drawn from the mesh, whose corner normals are exact.
+//!   per triangle at that triangle's foot, drawn by the shader from its step inside (the
+//!   pin's `split_turning`; its CPU twin is [`PlanSurface::shader_normal`]). Only at a pole
+//!   of higher order, averaged or without a limit, is the node named a [`PoleNode`] (the
+//!   pin's `plan_poles`): the face is drawn from the mesh, whose corner normals are exact.
 //! - A face the mesher could not mesh is named in [`TessPlan::unmeshed`] with its error, never
 //!   dropped unnamed: a drawer can tell a whole plan from one with a hole.
 //! - `flip` is read from the mesh: the form's `S_u × S_v` against the corner normal at the
@@ -32,10 +32,11 @@ use crate::index::FaceIndex;
 use crate::mesh::Mesh;
 use crate::stats::RefusedFace;
 
-/// How far (as the length of the difference of two unit normals) the shader's normal at a
-/// split pole copy may be from the mesh's corner normal there: the shader's own agreement
-/// bound between two of its steps (its stepping loop starts `1e-4` inside, so the pin's
-/// `TURN`, `1e-6`, between exact normals, cannot hold; ruling "TESS PLAN POLE TWIN BOUND").
+/// The shader's own agreement bound between two of its steps (the length of the difference
+/// of two unit normals; its stepping loop starts `1e-4` inside, so the pin's `TURN`, `1e-6`,
+/// between exact normals, cannot hold; ruling "TESS PLAN POLE TWIN BOUND"). A plan does not
+/// name a split first-order pole copy for missing it (PF4614, as the pin): on a cone whose
+/// generator runs over 20 mm of parameter the shader's step at the apex turns by about 1e-2.
 pub const SHADER_AGREEMENT: f64 = 1e-3;
 
 /// A body's display plan (scx-tess's `display_plan`, or built by another kernel).

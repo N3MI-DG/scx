@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -52,10 +52,11 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::OnSurface;
-use scx_surface::blend::{ExactRound, Section, Size};
+use scx_surface::blend::{Blend, ExactRound, NetError, Section, Size};
 use scx_surface::{
-    Closed, CurveKind, CurveSurfaceHit, Cylinder, Definition, PcurveAim, PcurveError, PcurveFit,
-    PcurveFitError, Plane, Surface, SurfaceError, SurfaceKind, fit_pcurve, pcurve_of,
+    BlendSurface, Closed, CurveKind, CurveSurfaceHit, Cylinder, Definition, PcurveAim, PcurveError,
+    PcurveFit, PcurveFitError, Plane, Procedural, Surface, SurfaceError, SurfaceKind, fit_pcurve,
+    pcurve_of,
 };
 
 use crate::corner::{At, CornerError};
@@ -64,6 +65,7 @@ use crate::rib_march::Miss;
 use crate::{BlendFace, Corner, CornerKind, FaceEnd, FaceRail, Plan, Rib, Run, SideGap};
 
 mod closing;
+mod rail_x;
 mod sampled;
 
 /// The traced run of edge `e`.
@@ -98,8 +100,29 @@ fn foot_at(body: &Brep, run: &Run, j: usize, v: VertexId, at: Point3) -> Option<
 /// [`net_mitre`]'s: both runs are nets (no analytic round), and the two rails beside the
 /// sharp edge leave their supports at one point, within four tolerances and the runs'
 /// bound. Read at the route, off the plan's traces; the solve checks the same ends again.
+/// Two nets on one plane support whose side rails reach the sharp edge closer than the
+/// pin's corner tolerance ([`corner_tol`]) close too (row `PF4528`): the pin's
+/// `adjust_concave_corner_topology` makes its bevel gap only where they are that far apart.
 pub(crate) fn closes(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
-    sides(body, plan, corner).is_some_and(|s| s.exact.iter().all(Option::is_none) && s.close)
+    sides(body, plan, corner).is_some_and(|s| {
+        s.exact.iter().all(Option::is_none) && (s.close || (s.merged && s.plane_shared(body)))
+    })
+}
+
+/// The pin's corner approximation tolerance at a turn of the blended edges `edges`
+/// (`SmFilletNx2Corner`'s `m_dThisApproxTol3d`, `fillet_corner/p3.rs` `create`): the
+/// tightest of its solvers', each [`crate::insert::TOL_FACTOR`] times how accurately its
+/// edge is known, at least the zone ([`crate::chain::accuracy`], as
+/// [`crate::insert`]'s band test reads the solvers'). Its `adjust_concave_corner_topology`
+/// (`fillet_corner/p2.rs`) keeps the two side rails on one vertex where they reach the
+/// sharp edge closer than this, and makes the bevel gap only past it (row `PF4528`).
+pub(crate) fn corner_tol(body: &Brep, edges: [EdgeId; 2]) -> f64 {
+    edges
+        .into_iter()
+        .filter_map(|e| body.edge(e))
+        .map(|e| crate::insert::TOL_FACTOR * crate::chain::accuracy(body, e))
+        .reduce(f64::min)
+        .unwrap_or_else(|| crate::insert::TOL_FACTOR * body.resolution().zone().mm())
 }
 
 /// Whether the turn at `corner` is two nets' on one plane support whose side rails reach the
@@ -107,14 +130,15 @@ pub(crate) fn closes(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
 /// (`adjust_concave_corner_topology`, its bevel-gap patch), which [`net_side_turn`] solves
 /// as it solves a round and a net's. The bottom loop of a smooth loft: the two walls' rails
 /// reach the seam between them 1.7e-4 apart at 0.01.
+///
+/// Rails reaching it closer than the pin's corner tolerance ([`corner_tol`]) are no bevel
+/// gap: the pin keeps them on one vertex (row `PF4528`), and [`closes`] takes the turn.
 pub(crate) fn nets_side_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     sides(body, plan, corner).is_some_and(|s| {
         !s.close
+            && !s.merged
             && s.exact.iter().all(Option::is_none)
-            && s.shared[0] == s.shared[1]
-            && body
-                .face(s.shared[0])
-                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+            && s.plane_shared(body)
             && s.side.iter().all(|f| body.face(*f).is_some())
     })
 }
@@ -371,8 +395,24 @@ struct Sides {
     shared: [FaceId; 2],
     side: [FaceId; 2],
     close: bool,
+    /// Whether the two side rails leave their supports closer than the pin's corner
+    /// tolerance ([`corner_tol`]), both runs circle-section rounds: its concave corner keeps
+    /// them on one vertex (row `PF4528`). Chords and chamfers keep the bevel-gap patch
+    /// ([`nets_side_turn`]): on the two-circle loft's bottom loop at 0.05 their nets meet
+    /// 1.5e-4 off the side point, which no trace from it reaches (row `PF4528` slice 2).
+    merged: bool,
     /// How much further from the vertex the first side rail's end is than the second's.
     further: f64,
+}
+
+impl Sides {
+    /// Whether the two runs share one support, and it is a plane.
+    fn plane_shared(&self, body: &Brep) -> bool {
+        self.shared[0] == self.shared[1]
+            && body
+                .face(self.shared[0])
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    }
 }
 
 fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
@@ -384,10 +424,12 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
     let sharp = body.edge(*s)?;
     let beside: Vec<_> = sharp.fins().map(|f| f.face).collect();
     let mut bound = 0.0_f64;
+    let mut rounds = true;
     let mut read = Vec::with_capacity(2);
     for e in [*a, *b] {
         let run = run_of(plan, e)?;
         bound = bound.max(run.bound());
+        rounds &= run.blend().section() == Section::Circle;
         let j = run.faces().iter().position(|f| beside.contains(f))?;
         // the rail's end at the vertex
         let end = foot_at(body, run, j, v, at)?;
@@ -407,6 +449,7 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
         shared: [*sa, *sb],
         side: [*fa, *fb],
         close: (*pa - *pb).length() <= reach,
+        merged: rounds && (*pa - *pb).length() < corner_tol(body, [*a, *b]),
         further: (*pa - at).length() - (*pb - at).length(),
     })
 }
@@ -960,6 +1003,10 @@ pub(crate) fn rib_on_net(
 /// after the intersector declined ([`traced_or_marched`]: [`Owed::ScxRetry`], RD48), for the
 /// caller to note on its operation; `None` otherwise.
 ///
+/// `within` is how far apart the side rails' ends may stand and still close: `reach`, or the
+/// pin's corner tolerance ([`corner_tol`]) for two nets on one plane support (row
+/// `PF4528`).
+///
 /// # Errors
 ///
 /// [`CornerError::NotNet`] for a face that is not a net; [`CornerError::Apart`] where the
@@ -974,7 +1021,7 @@ pub(crate) fn net_mitre(
     all: &mut [Vec<BlendFace>],
     v: VertexId,
     [a, b]: [At; 2],
-    reach: f64,
+    (reach, within): (f64, f64),
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
@@ -994,12 +1041,18 @@ pub(crate) fn net_mitre(
     else {
         return Err(CornerError::Faces);
     };
-    let [xa, xb] = side_ends(body, v, all, [a, b])?;
+    let ([xa, xb], on_edge) = side_ends_on_edge(body, v, all, [a, b], reach, budget, stop)?;
     let gap = (xa - xb).length();
-    if !(gap <= reach) {
+    if !(gap <= within) {
         return Err(CornerError::Apart { gap });
     }
-    let x = xa + (xb - xa) * 0.5;
+    // row PF4528: side rails apart past the reach but within the pin's corner tolerance
+    // (`adjust_concave_corner_topology` keeps them on one vertex) meet at the first's
+    // crossing of the sharp edge, the pin's `SM_FV_RAIL_X_EDGEUSE` vertex
+    // (`calc_rail_int_edgeuse`, its first fillet geometry's rail), the other rail's end a
+    // gap from it that its vertex records
+    let one_vertex = !(gap <= reach);
+    let x = if one_vertex { xa } else { xa + (xb - xa) * 0.5 };
     let da = beyond(&da, 0.25).ok_or(CornerError::NotNet { edge: fa.edge })?;
     let sa = widen(&sa, da).ok_or(CornerError::NotNet { edge: fa.edge })?;
     let (sb, db) = if fb.exact.is_some() {
@@ -1021,7 +1074,16 @@ pub(crate) fn net_mitre(
         row_a,
         x,
         proofs,
+        body,
+        radius: one_radius([fa, fb]),
+        v,
+        edges: [fa.edge, fb.edge],
     };
+    // the decision site TwoPointDirect (rows PF4598, PF4656), chosen up front: under Sample
+    // the pin's upright gate on the section mitre (`section_pair`) and its two-point trace
+    // before any intersector; under Prove and Defer the section mitre wherever it applies,
+    // proved or refused, then the certified intersector
+    let pin = pin_route(proofs);
     let Retried {
         value:
             Mitre {
@@ -1030,16 +1092,30 @@ pub(crate) fn net_mitre(
                 on: [on_a, on_b],
                 ts: [ts_a, ts_b],
                 sampled,
+                stands,
             },
         retried,
-    } = match section_pair(body, [fa, fb], [a0, b0], x, budget, stop)? {
+    } = match section_pair(
+        body,
+        [fa, fb],
+        [a0, b0],
+        [a1, b1],
+        // the pin's upright gate where its side point is the first rail's crossing (row
+        // PF4528), and on the pin's route (rows PF4598, PF4656)
+        one_vertex || pin,
+        x,
+        budget,
+        stop,
+    )? {
         // the pin's order: two circle-section rounds on one plane take the section mitre,
-        // proved or refused (#23151); the others, the intersector
-        Some((sections, from)) => Retried::clean(
+        // proved or refused (#23151); a leaning pair on the pin's route, the pin's two-point
+        // trace first; the others, the intersector
+        Pair::Taken(sections, from) => Retried::clean(
             section_mitre(&nets, &sections, from, reach, res, budget, stop)?
                 .map_err(|reason| CornerError::SectionMitre { reason })?,
         ),
-        None => traced_or_marched(&nets, reach, res, budget, stop)?,
+        Pair::Leaning => traced_or_marched(&nets, pin, reach, res, budget, stop)?,
+        Pair::Not => traced_or_marched(&nets, false, reach, res, budget, stop)?,
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;
@@ -1047,6 +1123,10 @@ pub(crate) fn net_mitre(
     };
     let (fa, fb) = (face(all, a)?, face(all, b)?);
     let (sh_a, sh_b) = (first(fa, fb), first(fb, fa));
+    // the pin's one side vertex at the side edge (`RailXEdgeuse`): sampled side rails end
+    // on it at their crossing `x`, each within its bound; certified ones end there already,
+    // but where they reach the edge apart within the corner tolerance (`one_vertex`)
+    let side_meet = on_edge && (fa.sampled.is_some() || fb.sampled.is_some());
     for (at, shared_first, ts, on_blend) in [(a, sh_a, ts_a, on_a), (b, sh_b, ts_b, on_b)] {
         let f = all
             .get_mut(at.0)
@@ -1067,6 +1147,12 @@ pub(crate) fn net_mitre(
                 None => trim(body, rail, at.2, t, res, edge)?,
             }
         }
+        // the second link's side rail ending on the first's crossing (row PF4528, certified
+        // or sampled), or a sampled side rail standing off the edge (row PF1955)
+        let meets = (one_vertex && at == b) || (side_meet && f.sampled.is_some());
+        if meets && let Some(m) = f.side_meet.get_mut(at.2) {
+            *m = Some((usize::from(shared_first), x));
+        }
         if let Some(e) = f.ends.get_mut(at.2) {
             *e = FaceEnd::Rounded {
                 vertex: v,
@@ -1078,7 +1164,7 @@ pub(crate) fn net_mitre(
                     on_blend,
                     on_face: None,
                     sampled: sampled.clone(),
-                    stands: None,
+                    stands,
                     standoff: None,
                     corner: None,
                 },
@@ -1086,6 +1172,96 @@ pub(crate) fn net_mitre(
         }
     }
     Ok(retried)
+}
+
+/// Each sampled net face's net taken again where an end of the face is trimmed within the
+/// approximation tolerance past a joint of its net (row PF4480): the joint held as the
+/// net's end there ([`scx_surface::blend::BlendNet::held_at`]), so the net has no break just short of the
+/// face's end. A ruled support's old boundary (row PF1955) is a knot line the rails cross;
+/// where a mitre trims a face a hair past it, the sliver of net between the joint and the
+/// face's end leaves the face's edges at the corner undecided against its neighbours. The
+/// pin's net, over the face's run, has no joint there. A net that does not take it again is
+/// kept as it is.
+///
+/// # Errors
+///
+/// [`Stopped`] where the stop flag is set.
+pub(crate) fn hold_end_joints(
+    plan: &Plan,
+    all: &mut [Vec<BlendFace>],
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), Stopped> {
+    for f in all.iter_mut().flatten() {
+        for k in 0..2 {
+            hold_end_joint(plan, f, k, res, budget, stop)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`hold_end_joints`] at face `f`'s end `k`.
+fn hold_end_joint(
+    plan: &Plan,
+    f: &mut BlendFace,
+    k: usize,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), Stopped> {
+    if f.exact.is_some() {
+        return Ok(());
+    }
+    let Surface::Procedural(p) = &f.surface else {
+        return Ok(());
+    };
+    let Definition::Blend(s) = p.definition() else {
+        return Ok(());
+    };
+    let net = s.base();
+    if s.across().is_some() || (net.sampled().is_none() && net.deferred().is_none()) {
+        return Ok(());
+    }
+    let start = k == 0;
+    let ends = f
+        .rails
+        .each_ref()
+        .map(|r| if start { r.over.min() } else { r.over.max() });
+    let [e0, e1] = ends;
+    let end = if start { e0.min(e1) } else { e0.max(e1) };
+    let near = |t: f64| {
+        f.rails
+            .iter()
+            .zip(ends)
+            .any(|(r, e)| (r.curve.point(t) - r.curve.point(e)).length() <= res.approx().mm())
+    };
+    let past = net
+        .joints()
+        .iter()
+        .map(scx_surface::blend::NetJoint::t)
+        .filter(|&t| if start { t < end } else { t > end })
+        .filter(|&t| near(t));
+    let Some(t) = (if start {
+        past.reduce(f64::max)
+    } else {
+        past.reduce(f64::min)
+    }) else {
+        return Ok(());
+    };
+    let stations = run_of(plan, f.edge).map_or(&[][..], Run::stations);
+    let held = match net.held_at(t, start, stations, budget, stop) {
+        Ok(n) => n,
+        Err(NetError::Stopped) => return Err(Stopped),
+        Err(_) => return Ok(()),
+    };
+    let Ok(placed) = BlendSurface::placed(held, s.place(), s.flip()) else {
+        return Ok(());
+    };
+    if let Ok(p) = Procedural::new(Definition::Blend(placed)) {
+        f.surface = Surface::Procedural(Arc::new(p));
+    }
+    Ok(())
 }
 
 /// The ends at the turn of the rails beside the sharp edge of the faces at `a` and `b`
@@ -1110,6 +1286,91 @@ pub(crate) fn side_ends(
             .point(if k == 0 { r.over.min() } else { r.over.max() })
     };
     Ok([end(a1, a.2), end(b1, b.2)])
+}
+
+/// [`side_ends`] read where the pin reads them: on the side edge. Where the two side rails
+/// lie on the two faces of one edge at `v` (the pin's `RailXEdgeuse` corner vertex, made by
+/// topology in `FilletCorner::create`'s side loop), each end is its foot on that edge, as the
+/// pin's `adjust_topology_nx2` (`fillet_corner/p3.rs`) reads each rail's crossing: by its
+/// parameter on the side edge, evaluated on the edge's curve, the two compared against the
+/// tolerance to choose the mitre (one crossing) or the split end (two). A rail end that
+/// stands off the edge (a sampled rail, within its bound, row `PF1955`) is read at its
+/// crossing along the edge, not by its stand-off across it; a certified rail ends on the
+/// edge and reads the same either way. Only an end within `reach` of its foot, plus its
+/// rail's bound (the most a sampled rail stands off its support, row `PF4480`), crosses the
+/// edge there: one farther off (a rail run on past the edge's end onto its face continued, the
+/// pin's side-face turn, row `PF1631`) has no crossing on it, and reads as its own end, not as
+/// the edge's end its foot is clamped to. Where no one edge at `v` has the two side rails'
+/// faces (they share a face, or no edge joins them), the rails' own ends, as [`side_ends`].
+/// The flag says whether both were read on the side edge.
+///
+/// # Errors
+///
+/// As [`side_ends`]; [`CornerError::Exhausted`] and [`CornerError::Stopped`] from the foot
+/// search on a NURBS side edge; [`CornerError::Shape`] where it has no foot.
+pub(crate) fn side_ends_on_edge(
+    body: &Brep,
+    v: VertexId,
+    all: &[Vec<BlendFace>],
+    [a, b]: [At; 2],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<([Point3; 2], bool), CornerError> {
+    let ends = side_ends(body, v, all, [a, b])?;
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    let (Some((_, a1)), Some((_, b1))) = (pair_at(body, v, fa, fb), pair_at(body, v, fb, fa))
+    else {
+        return Err(CornerError::Faces);
+    };
+    let Some((curve, interval)) = side_edge_at(body, v, [a1.face, b1.face]) else {
+        return Ok((ends, false));
+    };
+    // a rail stands off its support, and so off the side edge on it, by at most its bound
+    let off = |r: &FaceRail| reach + r.bound.filter(|b| b.is_finite()).unwrap_or(0.0);
+    let mut on_edge =
+        |p: Point3, within: f64| match curve.invert_within(p, Some(&interval), budget, stop) {
+            Ok(i) => {
+                let foot = curve.foot_within(&interval, p, i).point;
+                Ok(((foot - p).length() <= within).then_some(foot))
+            }
+            Err(CurveError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+            Err(CurveError::Stopped) => Err(CornerError::Stopped),
+            Err(_) => Err(CornerError::Shape),
+        };
+    let [xa, xb] = ends;
+    match (on_edge(xa, off(a1))?, on_edge(xb, off(b1))?) {
+        (Some(fa), Some(fb)) => Ok(([fa, fb], true)),
+        (fa, fb) => Ok(([fa.unwrap_or(xa), fb.unwrap_or(xb)], false)),
+    }
+}
+
+/// The curve and interval of the one edge at vertex `v` between faces `[f, g]` (two different
+/// faces, one fin on each); `None` where there is none or more than one.
+fn side_edge_at(body: &Brep, v: VertexId, [f, g]: [FaceId; 2]) -> Option<(Curve, Extent1d)> {
+    if f == g {
+        return None;
+    }
+    let mut found = None;
+    for e in body.edges() {
+        if e.start().id() != v && e.end().id() != v {
+            continue;
+        }
+        let mut fins = e.fins().map(|fin| fin.face);
+        let (Some(x), Some(y), None) = (fins.next(), fins.next(), fins.next()) else {
+            continue;
+        };
+        if !((x == f && y == g) || (x == g && y == f)) {
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        if found.replace((curve.clone(), *interval)).is_some() {
+            return None;
+        }
+    }
+    found
 }
 
 /// Whether one of the faces at `a` and `b` is a cylinder or torus round and the other a
@@ -1180,7 +1441,7 @@ pub(crate) fn net_side_turn(
         [a, b]
     };
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
-    let [xa, xb] = side_ends(body, v, all, [a, b])?;
+    let ([xa, xb], _) = side_ends_on_edge(body, v, all, [a, b], reach, budget, stop)?;
     let gap = (xa - xb).length();
     // the large round: its side rail's end on the sharp edge the farther from the vertex
     // (the pin's `pnt_l`)
@@ -1244,6 +1505,10 @@ pub(crate) fn net_side_turn(
         row_a,
         x,
         proofs,
+        body,
+        radius: one_radius([fa, fb]),
+        v,
+        edges: [fa.edge, fb.edge],
     };
     let Retried {
         value:
@@ -1253,9 +1518,10 @@ pub(crate) fn net_side_turn(
                 on: [on_a, on_b],
                 ts: [ts_a, ts_b],
                 sampled,
+                stands,
             },
         retried,
-    } = traced_or_marched(&nets, reach, res, budget, stop)?;
+    } = traced_or_marched(&nets, false, reach, res, budget, stop)?;
     // the large round's cut by the small one's side face, from the mitre's end to the large
     // side rail's end on the sharp edge
     let (large_face, large_side) = if a_large { (fa, a1) } else { (fb, b1) };
@@ -1407,7 +1673,7 @@ pub(crate) fn net_side_turn(
             on_blend,
             on_face: None,
             sampled: sampled.clone(),
-            stands: None,
+            stands,
             standoff: None,
             corner: None,
         };
@@ -1443,16 +1709,64 @@ pub(crate) fn net_side_turn(
     Ok(retried)
 }
 
-/// [`traced_mitre`], or where the intersector declines, [`marched_mitre`].
+/// Whether a turn mitre takes the pin's route, chosen up front at the decision site
+/// [`DecisionSite::TwoPointDirect`] (rows PF4598, PF4656): under [`Proofs::Sample`] the pin's
+/// upright gate on the section mitre ([`section_pair`]), and for a pair it turns away the
+/// pin's two-point trace before any intersector ([`traced_or_marched`]); under Prove and
+/// Defer not.
+fn pin_route(proofs: Proofs) -> bool {
+    proofs
+        .fork_decision(
+            DecisionSite::TwoPointDirect,
+            &mut (),
+            (),
+            |(), ()| Ok(false),
+            |(), lic, ()| sampled::pin_route(lic),
+        )
+        .unwrap_or_else(|never: core::convert::Infallible| match never {})
+        // a route, not a value: the trace's own site marks the rib it builds
+        .settle_with(|_| ())
+}
+
+/// The rib of a turn mitre where no section mitre takes it. With `pin` (a pair the pin's
+/// upright gate turned from its section mitre under [`Proofs::Sample`], the route chosen up
+/// front at the decision site [`DecisionSite::TwoPointDirect`], row PF4656, [`net_mitre`])
+/// the pin's order: the two-point trace first ([`two_point_or_marched`], the rib's basis
+/// recorded there) and its general intersector ([`traced_mitre`]) only where the trace finds
+/// no rib, as the pin's `two_pnts_intersection` falls back; no certified attempt before the
+/// trace, nothing retried. Otherwise the certified intersector first and, where it declines,
+/// the march ([`certified_first`]): every other turn keeps it, as the pin's two-point trace
+/// as ported leaves a kinked rib where two nets meet nearly tangent at their rails' crossing
+/// (blend-track 18653's tilted crease, which the intersector's branch re-traced by the pin's
+/// spans builds clean, row PF4442).
+fn traced_or_marched(
+    n: &Nets<'_>,
+    pin: bool,
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Retried<Mitre>, CornerError> {
+    if !pin {
+        return certified_first(n, reach, res, budget, stop);
+    }
+    match two_point_or_marched(n, reach, res, budget, stop)? {
+        Some(rib) => Ok(Retried::clean(rib)),
+        None => traced_mitre(n, reach, res, budget, stop),
+    }
+}
+
+/// Prove's and Defer's route of [`traced_or_marched`]: the certified intersector, and where it
+/// declines, the march.
 ///
 /// Retry, declared (RD48, PF1205; scx's own, [`Owed::ScxRetry`]): a [`CornerError::Trace`]
 /// from the intersector falls back to the march. The pin's `srf_srf_intersection`
 /// (`fillet_geom/p2.rs`) holds the same two methods in the other order, the march first and
-/// the intersector where it fails; scx keeps the certified intersector first (12-05 ruling).
-/// A mitre found by the march is handed up owing [`Owed::ScxRetry`] (the caller holding `cx`
-/// notes it on the operation, [`crate::retried`]); one found by the intersector owes what
-/// its answer owes (PF1216's `ScxRetry`, or none).
-fn traced_or_marched(
+/// the intersector where it fails; scx keeps the certified intersector first where it proves
+/// (12-05 ruling). A mitre found by the march is handed up owing [`Owed::ScxRetry`] (the
+/// caller holding `cx` notes it on the operation, [`crate::retried`]); one found by the
+/// intersector owes what its answer owes (PF1216's `ScxRetry`, or none).
+fn certified_first(
     n: &Nets<'_>,
     reach: f64,
     res: Resolution,
@@ -1461,23 +1775,8 @@ fn traced_or_marched(
 ) -> Result<Retried<Mitre>, CornerError> {
     match traced_mitre(n, reach, res, budget, stop) {
         Err(CornerError::Trace(cause)) => {
-            // the decision site MitreTwoPointTrace (row PF4352): under Proofs::Sample the rib
-            // is traced between the side point and the crossing as the pin's two-point
-            // intersection traces it (`sampled::two_point_mitre`), the site's basis recorded on
-            // the rib; under Prove and Defer the march (`marched_mitre`) as before
-            let marched = n
-                .proofs
-                .fork_decision(
-                    DecisionSite::MitreTwoPointTrace,
-                    &mut (&mut *budget, stop),
-                    n,
-                    |run, n| Ok(marched_mitre(n, reach, res, run.0, run.1)),
-                    |run, lic, n| sampled::two_point_mitre(lic, n, reach, res, run.0, run.1),
-                )
-                .unwrap_or_else(|never: core::convert::Infallible| match never {})
-                // the arm wrote the site's basis on the rib
-                .settle_with(|_| ())?;
-            let marched = marched.ok_or(CornerError::Trace(cause))?;
+            let marched = two_point_or_marched(n, reach, res, budget, stop)?
+                .ok_or(CornerError::Trace(cause))?;
             Ok(Retried {
                 value: marched,
                 retried: Some(Owed::ScxRetry),
@@ -1485,6 +1784,31 @@ fn traced_or_marched(
         }
         found => found,
     }
+}
+
+/// The rib between the side point and the crossing at the decision site
+/// [`DecisionSite::MitreTwoPointTrace`] (row PF4352): under [`Proofs::Sample`] traced as the
+/// pin's two-point intersection traces it (`sampled::two_point_mitre`), the site's basis
+/// recorded on the rib; under Prove and Defer the march (`marched_mitre`). `None` where
+/// neither finds a rib.
+fn two_point_or_marched(
+    n: &Nets<'_>,
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Mitre>, CornerError> {
+    n.proofs
+        .fork_decision(
+            DecisionSite::MitreTwoPointTrace,
+            &mut (budget, stop),
+            n,
+            |run, n| Ok(marched_mitre(n, reach, res, run.0, run.1)),
+            |run, lic, n| sampled::two_point_mitre(lic, n, reach, res, run.0, run.1),
+        )
+        .unwrap_or_else(|never: core::convert::Infallible| match never {})
+        // the arm wrote the site's basis on the rib
+        .settle_with(|_| ())
 }
 
 /// The two continued nets of a turn mitre, with each face's rails as (shared support,
@@ -1497,6 +1821,15 @@ struct Nets<'a> {
     x: Point3,
     /// The caller's proofs, for the [`DecisionSite::MitreTrace`] fork ([`traced_mitre`]).
     proofs: Proofs,
+    /// The body, and the radius both nets roll at where they are circle-section rounds of
+    /// one constant radius: the pin's ball at the rails' crossing ([`rail_x::ball_foot`],
+    /// row PF4598) is read off the faces with it.
+    body: &'a Brep,
+    radius: Option<f64>,
+    /// The turn's vertex and the two rounded edges, the pin's guesses for that ball
+    /// ([`rail_x::guesses`]).
+    v: VertexId,
+    edges: [EdgeId; 2],
 }
 
 /// A branch of the intersector's section of two nets, taken where its certificate is wider
@@ -1527,6 +1860,10 @@ struct Mitre {
     on: [Curve2; 2],
     ts: [[f64; 2]; 2],
     sampled: Option<Arc<Recorded>>,
+    /// How far the rib's pcurves stand off it where that is past the zone: a two-point
+    /// trace ended on the pin's X between nets that part there (row PF4598), both of the
+    /// rib's uses recording it ([`Rib::stands`](crate::geom::Rib)).
+    stands: Option<Length>,
 }
 
 /// [`net_mitre`]'s rib by the general intersector, certified to the resolution's
@@ -1656,6 +1993,7 @@ fn traced_mitre(
             on,
             ts: [[ta, sa_t], [tb, sb_t]],
             sampled,
+            stands: None,
         });
         break;
     }
@@ -1789,6 +2127,51 @@ fn mitre_ends(
     Ok(Some((c, ends)))
 }
 
+/// The pin's crossing X of the shared rails, with its feet on the two nets: the foot on the
+/// shared support of the one ball both rounds hold ([`rail_x::ball_foot`]), solved from the
+/// pin's guesses ([`rail_x::guesses`], row PF4598). `None` where the nets are not
+/// circle-section rounds of one constant radius, the ball's solve does not settle, or a foot
+/// is undecided.
+///
+/// # Errors
+///
+/// Those of [`rail_x::ball_foot`] and the feet's searches.
+fn rail_x(
+    n: &Nets<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point3, [Point2; 2])>, CornerError> {
+    let Some(r) = n.radius else {
+        return Ok(None);
+    };
+    let [[a0, a1], [b0, b1]] = n.rails;
+    let Some(g) = rail_x::guesses(n.body, n.v, n.edges, [a0, b0], r, budget, stop)? else {
+        return Ok(None);
+    };
+    let faces = [a0.face, a1.face, b1.face];
+    let solve = |near: Point3, budget: &mut Budget| -> Result<Option<Point3>, CornerError> {
+        let (t, _) = rail_foot(a1, near, budget, stop)?;
+        let toward = a1.curve.point(t);
+        rail_x::ball_foot(n.body, faces, r, near, toward, budget, stop)
+    };
+    let Some(one) = solve(g.first, budget)? else {
+        return Ok(None);
+    };
+    let two = match g.second {
+        Some(near) => solve(near, budget)?,
+        None => None,
+    };
+    let x = g.pick(one, two);
+    let mut uv = [Point2::new(0.0, 0.0); 2];
+    for (slot, (s, d)) in uv.iter_mut().zip(n.s.into_iter().zip(n.d)) {
+        let Some(i) = crate::foot::on_surface(s.invert(x, None, Some(&d), budget, stop))? else {
+            return Ok(None);
+        };
+        *slot = i.into_foot().at;
+    }
+    Ok(Some((x, uv)))
+}
+
 /// A mitre rib's two ends, each a point and its feet on the two nets.
 type MitreEnds = [(Point3, [Point2; 2]); 2];
 
@@ -1850,6 +2233,7 @@ fn marched_mitre(
                 }),
             },
         })),
+        stands: None,
     }))
 }
 
@@ -1891,17 +2275,61 @@ struct Sections<'a> {
     n: Vec3,
     rails: [&'a FaceRail; 2],
     side: [f64; 2],
+    /// Each round's definition, the slot of its plane support in it and its other rail: the
+    /// station's feet read on it ([`Sections::foot`]); `None` only for a rail that is its
+    /// round's exact foot curve itself (a line, in the tests), read as it is.
+    defs: [Option<(&'a Blend, usize, &'a FaceRail)>; 2],
 }
 
-/// The radius of a net round of constant radius and a circle section; `None` otherwise.
-pub(crate) fn circle_radius(f: &BlendFace) -> Option<f64> {
+/// The pin's `AGREE` (`blend_corner/section_mitre.rs`): how nearly a face must stand
+/// square to the plane for [`upright`].
+const UPRIGHT_AGREE: f64 = 1e-12;
+
+/// The pin's `upright_round` test of a round's other face (`blend_corner/section_mitre.rs`):
+/// face `f` stands square to the plane of unit normal `up`: a plane whose normal lies in it,
+/// a cylinder or an extrusion along `up`. Any other face does not.
+fn upright(body: &Brep, f: FaceId, up: Vec3) -> bool {
+    let along = |d: Vec3| d.cross(up).length() <= UPRIGHT_AGREE * d.length();
+    match body.face(f).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(p)) => p.frame().z().as_vec().dot(up).abs() <= UPRIGHT_AGREE,
+        Some(Surface::Cylinder(c)) => along(c.frame().z().as_vec()),
+        Some(Surface::Procedural(p)) => match p.definition() {
+            Definition::Extrusion(e) => along(e.along()),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The radius two faces both roll at, circle-section rounds of one constant radius (as
+/// [`section_pair`] reads them); `None` otherwise.
+fn one_radius([fa, fb]: [&BlendFace; 2]) -> Option<f64> {
+    match (circle_radius(fa), circle_radius(fb)) {
+        (Some(r), Some(rb)) if r == rb => Some(r),
+        _ => None,
+    }
+}
+
+/// Whether face `f` is a net round of a circle section (row `PF4528`: only such turns take
+/// the pin's one vertex within its corner tolerance, [`Sides::merged`]).
+pub(crate) fn circle_section(f: &BlendFace) -> bool {
+    blend_of(f).is_some_and(|b| b.section() == Section::Circle)
+}
+
+/// A blend face's definition: its procedural surface's blend, where it is one.
+fn blend_of(f: &BlendFace) -> Option<&Blend> {
     let Surface::Procedural(p) = &f.surface else {
         return None;
     };
     let Definition::Blend(b) = p.definition() else {
         return None;
     };
-    let blend = b.base().blend();
+    Some(b.base().blend())
+}
+
+/// The radius of a net round of constant radius and a circle section; `None` otherwise.
+pub(crate) fn circle_radius(f: &BlendFace) -> Option<f64> {
+    let blend = blend_of(f)?;
     match (blend.size(), blend.section()) {
         (Size::Constant(r), Section::Circle) if r.mm() > 0.0 => Some(r.mm()),
         _ => None,
@@ -1914,24 +2342,42 @@ pub(crate) fn circle_radius(f: &BlendFace) -> Option<f64> {
 /// stand upright; the stations here are the balls' sections over the plane whatever the
 /// other face, so only the side point's height enters (`SectionMiss`-free gate: `None`
 /// where the pair is not such a turn).
+///
+/// Where `gated`, the pin's own gate holds: both other faces `[a1, b1]` stand upright on the
+/// plane ([`upright`], the pin's `upright_round`), else the pair takes the intersector as in
+/// the pin. The caller gates where the side rails do not leave at one point (apart past the
+/// reach but within the pin's corner tolerance, row `PF4528`: the side point is the first
+/// rail's crossing, not where the two sections meet at its height), and under
+/// [`Proofs::Sample`], which follows the pin's route ([`DecisionSite::TwoPointDirect`]): a
+/// leaning plate's rounds take the pin's two-point trace to its X (rows `PF4598`, `PF4656`).
+/// Prove keeps the section mitre first on any
+/// other faces, proved or refused: its intersector marches where the pin traces, and the
+/// gate there lost 12 of 23 Prove builds of the leaning plate (row `PF4524`). The route is
+/// chosen up front; a section mitre that misses is refused, not retried (RD96 not used).
+#[allow(clippy::too_many_arguments)]
 fn section_pair<'a>(
     body: &Brep,
-    [fa, fb]: [&BlendFace; 2],
+    [fa, fb]: [&'a BlendFace; 2],
     [a0, b0]: [&'a FaceRail; 2],
+    [a1, b1]: [&FaceRail; 2],
+    gated: bool,
     x: Point3,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Sections<'a>, [f64; 2])>, CornerError> {
+) -> Result<Pair<'a>, CornerError> {
     let (Some(r), Some(rb)) = (circle_radius(fa), circle_radius(fb)) else {
-        return Ok(None);
+        return Ok(Pair::Not);
     };
     let Some(Surface::Plane(plane)) = body.face(a0.face).map(scx_brep::Face::surface) else {
-        return Ok(None);
+        return Ok(Pair::Not);
     };
     if r != rb || a0.face != b0.face {
-        return Ok(None);
+        return Ok(Pair::Not);
     }
     let up = plane.frame().z().as_vec();
+    if gated && ![a1, b1].iter().all(|s| upright(body, s.face, up)) {
+        return Ok(Pair::Leaning);
+    }
     let (ta, _) = rail_foot(a0, x, budget, stop)?;
     let (tb, _) = rail_foot(b0, x, budget, stop)?;
     let h = (x - a0.curve.point(ta)).dot(up);
@@ -1945,19 +2391,50 @@ fn section_pair<'a>(
             1.0
         }
     };
+    // each round's definition, with its plane rail's slot and its other rail
+    let def = |f: &'a BlendFace, plane: &FaceRail| {
+        let [r0, r1] = &f.rails;
+        let (slot, other) = if core::ptr::eq(r0, plane) {
+            (0, r1)
+        } else {
+            (1, r0)
+        };
+        blend_of(f).map(|b| (b, slot, other))
+    };
+    let (Some(da), Some(db)) = (def(fa, a0), def(fb, b0)) else {
+        return Ok(Pair::Not);
+    };
     let sections = Sections {
         r,
         n,
         rails: [a0, b0],
         side: [side(a0, ta), side(b0, tb)],
+        defs: [Some(da), Some(db)],
     };
-    Ok(Some((sections, [ta, tb])))
+    Ok(Pair::Taken(sections, [ta, tb]))
+}
+
+/// What [`section_pair`] makes of a turn.
+enum Pair<'a> {
+    /// Not two circle-section rounds of one radius on one plane support.
+    Not,
+    /// Such a pair whose other faces lean on the plane where the caller gates it: the pin's
+    /// `upright_round` turns it from its section mitre.
+    Leaning,
+    /// The pair's sections, and where each shared rail is read at the side point.
+    Taken(Sections<'a>, [f64; 2]),
 }
 
 impl Sections<'_> {
     /// Round `k`'s section foot at spine parameter `t` offset `rho` across its rail (the
     /// station's point at angle `θ` is this, `rho = r sin θ`, raised `r (1 - cos θ)` along
     /// `n`), and its derivative in `t`.
+    ///
+    /// The point is the round's definition's ([`Sections::foot`], the pin's `meet` on the
+    /// rounds evaluated as themselves, row `PF1955`); the derivative is the rail's, the
+    /// step's direction only: the rail is fitted to those feet, and its tangent turned
+    /// across jumps where the centre curve has a corner (fillets/12034's side point on a
+    /// wall ruled past its face).
     fn across(&self, k: usize, rho: f64, t: f64) -> Option<(Point3, Vec3)> {
         let j = self.rails.get(k)?.curve.jet::<2>(t, Approach::Above);
         let (d1, d2) = (j.d[0], j.d[1]);
@@ -1968,7 +2445,34 @@ impl Sections<'_> {
         let tan = d1 * (1.0 / speed);
         let dtan = (d2 - tan * d2.dot(tan)) * (1.0 / speed);
         let s = self.side.get(k)? * rho;
-        Some((j.point + self.n.cross(tan) * s, d1 + self.n.cross(dtan) * s))
+        let point = match self.defs.get(k)? {
+            Some(_) => {
+                let (foot, across) = self.foot(k, t)?;
+                foot + across * rho
+            }
+            None => j.point + self.n.cross(tan) * s,
+        };
+        Some((point, d1 + self.n.cross(dtan) * s))
+    }
+
+    /// Round `k`'s foot on the plane at spine parameter `t` and the unit direction across
+    /// its section in the plane, from that foot toward the ball's other foot: the station
+    /// solved on the round's definition from its rails' feet there ([`Blend::feet_from`]).
+    /// The direction is the section's own, not the rail's tangent turned (`n × T`): where a
+    /// support is only tangent-continuous (a wall ruled past its face, row `PF1955`) the
+    /// centre curve has a corner and `n × T` jumps, while the feet and so the section stay
+    /// continuous, as the pin's rounds evaluate as their definitions.
+    fn foot(&self, k: usize, t: f64) -> Option<(Point3, Vec3)> {
+        let (blend, slot, other) = (*self.defs.get(k)?)?;
+        let rail = self.rails.get(k)?;
+        let (p, q) = (rail.on_support.point(t), other.on_support.point(t));
+        let seed = if slot == 0 { [p, q] } else { [q, p] };
+        let f = blend.feet_from(t, seed).ok()?;
+        let foot = *f.feet.get(slot)?;
+        let far = *f.feet.get(slot ^ 1)? - f.centre;
+        let w = far - self.n * far.dot(self.n);
+        let len = w.length();
+        (len > 0.0).then(|| (foot, w * (1.0 / len)))
     }
 
     /// The pin's `meet`: the spine parameters where both rounds' sections at `rho` reach
@@ -2096,6 +2600,7 @@ fn section_mitre(
                     on,
                     ts: [[t0[0], sa], [t0[1], sb]],
                     sampled: None,
+                    stands: None,
                 }));
             }
         }
@@ -5283,6 +5788,7 @@ mod section_tests {
                 n: Vec3::new(0.0, 0.0, 1.0),
                 rails: [&rails[0], &rails[1]],
                 side: [1.0, -1.0],
+                defs: [None, None],
             };
             let mut t = [0.0, 0.0];
             for k in 0..=8 {
@@ -5329,6 +5835,7 @@ mod section_tests {
             n: Vec3::new(0.0, 0.0, 1.0),
             rails: [&rails[0], &rails[1]],
             side: [1.0, -1.0],
+            defs: [None, None],
         };
         assert!(s.meet(0.5, [0.0, 0.0]).is_none());
     }
@@ -5397,6 +5904,7 @@ mod tee_tests {
             ends: [end.clone(), end],
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            side_meet: [None; 2],
             against: false,
             plane_group: None,
         }
@@ -5766,6 +6274,7 @@ mod generator_tests {
             ends: [end.clone(), end],
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            side_meet: [None; 2],
             against: false,
             plane_group: None,
         }

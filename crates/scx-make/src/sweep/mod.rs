@@ -94,7 +94,7 @@ use scx_planar::{Polycurve, Region, Segment};
 
 use crate::Made;
 use crate::error::{JoinedRoute, MakeError, Refusal, Unsupported};
-use crate::frames::{Corner, MAX_TURNS, Path, Piece, Rotation, Station, Stop, frames};
+use crate::frames::{Corner, MAX_TURNS, Path, Piece, Rotation, Station, Stop, frames, one_turn};
 use crate::revolve::Wall;
 use scx_brep::FaceId;
 
@@ -1419,6 +1419,30 @@ pub fn sweep_joined(
     joined_region(profile, joins, plane, path, frame, cx)
 }
 
+/// The gap a sweep path's pieces are read as arcs about one axis within: the pin's
+/// `ops::sweep::PATH.gap` (ends, and a round path's points from its circle, within 1e-9),
+/// which `sweep_placed` reads `path_as_arc` with. Not the zone: read as one arc, arcs whose
+/// axes differ by half a zone put the far corners of a profile reaching past the path's
+/// axis 2.75 zones off the path (test
+/// `a_half_turn_off_the_first_arc_s_axis_by_most_of_the_zone_keeps_its_end_cap_on_the_path`);
+/// those stay a run of arcs (`walls::one_axis_run`), each turning about its own axis.
+const ARC_PATH_GAP: f64 = 1e-9;
+
+/// `path` read as the one arc its pieces make ([`one_turn`], to the pin's [`ARC_PATH_GAP`])
+/// for a plain sweep (`frame` [`Shape::PLAIN`]: the pin's arc route is for its `Follow` frame
+/// with no twist or scale, which `sweep_placed` sweeps by its own route) along two or more
+/// arcs end to end about one axis; `None` for any other frame or path.
+fn plain_turn(path: &Path, frame: &PathFrame, doc: Document) -> Result<Option<Path>, MakeError> {
+    if *frame != PathFrame::Shaped(Shape::PLAIN) || path.joints().nth(1).is_none() {
+        return Ok(None);
+    }
+    let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
+    match one_turn(&pieces, ARC_PATH_GAP) {
+        Some(arc) => Ok(Some(path.alike(&[arc], doc.resolution())?)),
+        None => Ok(None),
+    }
+}
+
 /// `joins` as given for `profile` ([`sweep_joined`]) in the stored order of each loop
 /// ([`Region::outer`], [`Region::holes`]): the joins of a region built from those loops as
 /// stored, as [`re_origin`] and [`carry_back`] build the moved region.
@@ -1455,6 +1479,13 @@ pub struct Straightened {
 }
 
 /// [`sweep_joined`] of a profile whose straight runs are merged (module `merged`).
+///
+/// The pin's arc route (`ops::sweep::sweep_placed` reads the path with `path_as_arc` before
+/// it sweeps piece by piece): a plain sweep along arcs end to end about one axis is its
+/// rotational sweep, one wall a profile segment however many arcs the path has (four quarter
+/// arcs of one circle make a ring of 4 faces, not a column of walls per arc, 16). Here, the
+/// plain sweep along the one arc they make ([`plain_turn`]), the same point set, its walls
+/// named by every piece of the path (as a run of collinear lines names its one wall).
 fn joined_region(
     profile: &Region,
     joins: &[Vec<bool>],
@@ -1466,6 +1497,26 @@ fn joined_region(
     let doc = cx.doc;
     cx.stop.check()?;
     check(frame, doc.resolution().zone().mm())?;
+    let Some(arc) = plain_turn(path, frame, *doc)? else {
+        return joined_along(profile, joins, plane, path, frame, cx);
+    };
+    let mut made = joined_along(profile, joins, plane, &arc, frame, cx)?;
+    if let [one] = &made.faces.walls[..] {
+        made.faces.walls = vec![one.clone(); path.joints().count()];
+    }
+    Ok(made)
+}
+
+/// [`joined_region`] along `path` as given.
+fn joined_along(
+    profile: &Region,
+    joins: &[Vec<bool>],
+    plane: &Frame,
+    path: &Path,
+    frame: &PathFrame,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
+    let doc = cx.doc;
     // A pinch (`Region::with_pinches`, PF1656) along one straight line, square to it at its
     // start, is the pin's linear sweep (`ops::sweep::sweep_placed` takes any path
     // `path_as_line` reads as a line to `create_linear_sweep`), the plain sweep's

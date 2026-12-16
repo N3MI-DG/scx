@@ -25,6 +25,12 @@
 //! samples (a face that turns toward the viewer and away again within a 32nd of an edge)
 //! is missed (`bug:hidden-line-sliver-missed`): not here.
 //!
+//! **A face with no closed form** (a NURBS face that is no quadric, a procedural face) has
+//! no splitting planes. An edge of one is decided by the pin's own sampled route
+//! ([`sampled`], [`Owed::OutlineSampled`], pending): its faces asked at 32 even samples and
+//! the changes bisected, with the sliver bug above. The fork is chosen by the faces' kind
+//! before either arm runs; an edge between faces with closed forms keeps the exact cuts.
+//!
 //! This is the whole outline, not the visible lines: a stretch is reported whether or not
 //! another part hides it, and an edge between two faces that both face the viewer (a
 //! crease seen from outside) is not, however sharp. Visible lines are
@@ -43,6 +49,7 @@ use scx_brep::op::{Cx, Event, Trace};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, UvSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::invert::Inversion;
@@ -54,6 +61,8 @@ use scx_nurbs::Approach;
 use scx_planar::Curve2;
 use scx_surface::CurveSurfaceHit;
 
+pub mod sampled;
+
 use crate::contour;
 use crate::error::HlrError;
 use crate::project::{Lens, NoImage, pieces};
@@ -63,6 +72,7 @@ use crate::silhouette::{
 use crate::tolerance::ROUNDING;
 use crate::view::{View, place_point};
 use crate::visibility::analytic_normal;
+use sampled::Reader;
 
 /// Least lean toward the viewer (the cosine of the normal's angle with the view) that faces
 /// it.
@@ -81,6 +91,9 @@ pub struct Outline {
     /// The edges left out, each with the reason. Whether they bound the outline is not
     /// known.
     pub undecided: Vec<EdgeUndecided>,
+    /// The proofs the outline owes: [`Owed::OutlineSampled`] when an edge of a face with no
+    /// closed form was sampled ([`sampled`]).
+    pub owed: Vec<Owed>,
 }
 
 /// One stretch of an edge on the outline.
@@ -112,7 +125,8 @@ pub enum OutlineUndecided {
     /// More than two faces use the edge: which of them face the viewer does not say which
     /// stretches are on the outline.
     MoreThanTwoUses,
-    /// One of its faces has no closed form here (a freeform or unbounded face).
+    /// One of its faces has no closed form here (an unbounded face, or one whose
+    /// silhouette trace refused). A freeform face's edges are sampled instead ([`sampled`]).
     Face {
         /// The face.
         face: FaceId,
@@ -134,7 +148,8 @@ pub enum OutlineUndecided {
 ///
 /// Emits the phase `"hlr.outline"` and one progress event per edge. Charges one unit of the
 /// budget per edge and one per span classified, besides what a NURBS face's recognition
-/// charges.
+/// charges; an edge of a face with no closed form one per point sampled ([`sampled`]), and
+/// the outline owes [`Owed::OutlineSampled`].
 ///
 /// # Errors
 ///
@@ -142,7 +157,11 @@ pub enum OutlineUndecided {
 /// refuses a query; [`HlrError::Curve`] when a curve's coordinates overflow.
 pub fn outline(body: &Brep, view: &View, cx: &mut Cx<'_>) -> Result<Outline, HlrError> {
     let mut budget = cx.budget();
-    of_body(&mut Faces::new(body), view, &mut budget, cx.stop, cx.trace)
+    let found = of_body(&mut Faces::new(body), view, &mut budget, cx.stop, cx.trace)?;
+    for &o in &found.owed {
+        cx.scratch.owe(o, None);
+    }
+    Ok(found)
 }
 
 /// Which way a face's normal out of the material lies against its surface's natural one.
@@ -235,7 +254,9 @@ pub(crate) fn of_body(
     let mut out = Outline {
         stretches: Vec::new(),
         undecided: Vec::new(),
+        owed: Vec::new(),
     };
+    let mut sampled_any = false;
     for (done, edge) in (1u64..).zip(body.edges()) {
         stop.check()?;
         budget.charge(1)?;
@@ -255,19 +276,46 @@ pub(crate) fn of_body(
                     }
                 }
                 let mut states = Vec::with_capacity(2);
+                let mut readers = Vec::with_capacity(2);
+                let mut freeform = None;
                 let mut refused = None;
                 for &f in &on {
-                    match faces.filled(f) {
-                        Some(Ok(s)) => states.push(s),
-                        Some(Err(why)) => {
+                    match (faces.filled(f), body.face(f)) {
+                        (Some(Ok(s)), _) => {
+                            states.push(s);
+                            readers.push(Reader::Closed(s));
+                        }
+                        // The site's fork, chosen by the face's kind before either arm
+                        // runs: a face with no closed form is sampled.
+                        (Some(Err(Why::Freeform)), Some(face)) => {
+                            freeform = Some(f);
+                            readers.push(Reader::surface(face));
+                        }
+                        (Some(Err(why)), _) => {
                             refused = Some(OutlineUndecided::Face { face: f, why: *why });
                         }
-                        None => {}
+                        (None, _) => {}
                     }
                 }
-                match refused {
-                    Some(why) => Err(why),
-                    None => edge_stretches(id, curve, *interval, &states, view, budget, stop)?,
+                let edge_acc = edge.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                match (refused, freeform) {
+                    (Some(why), _) => Err(why),
+                    (None, Some(face)) => {
+                        // Owed::OutlineSampled (pending): the pin's sampled stretches.
+                        match sampled::Edge::new(body, curve, *interval, &readers, edge_acc) {
+                            Some(e) => {
+                                sampled_any = true;
+                                e.stretches(view, budget, stop)?
+                            }
+                            None => Err(OutlineUndecided::Face {
+                                face,
+                                why: Why::Unbounded,
+                            }),
+                        }
+                    }
+                    (None, None) => {
+                        edge_stretches(id, curve, *interval, &states, view, budget, stop)?
+                    }
                 }
             };
             match found {
@@ -285,6 +333,9 @@ pub(crate) fn of_body(
             }
         }
         trace.event(Event::Progress { done, total });
+    }
+    if sampled_any {
+        out.owed.push(Owed::OutlineSampled);
     }
     Ok(out)
 }
@@ -482,6 +533,7 @@ impl<'a> FaceState<'a> {
         let mut run = Run {
             face,
             res,
+            omitted: &|_| false,
             budget,
             stop,
         };

@@ -1043,6 +1043,9 @@ fn conic(a: f64, ratio: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, Curv
         bumps += 1;
         count += 1;
     }
+    // perf: up to twice the closed-form count's segments on a conic edge (about 1.4 times on
+    // average), and the triangles of the faces beside it with them: the pin's count (PF4652).
+    let count = halvings(count, need.least)?;
     Ok(Plan {
         pieces: vec![Piece {
             lo,
@@ -1053,6 +1056,21 @@ fn conic(a: f64, ratio: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, Curv
         }],
         chord: sag(count),
     })
+}
+
+/// `count` raised to the pin's count for a conic (PF4652): the pin bisects every curved edge
+/// (`solidcore_tess::mesher::edges::bisect_at`) from `initial` equal parameter steps, four on a
+/// closed edge and one on an open one, so its samples lie on the steps `initial · 2^k` divide
+/// the interval into. A conic's closed-form count, `count`, is raised to the least such
+/// `initial · 2^k` (`least` three or more: a closed edge). The samples then fall where the
+/// pin's do: an open arc's middle and a closed circle's quarter points are samples, so an
+/// edge's mesh reaches the extremes the pin's reaches (a screw's side in a drawing view).
+/// More segments only, each a whole number of the proved ones' steps or less: the chord,
+/// angle and length bounds `count` holds still hold.
+fn halvings(count: u64, least: u64) -> Result<u64, CurveSampleError> {
+    let initial: u64 = if least >= 3 { 4 } else { 1 };
+    let steps = count.div_ceil(initial).next_power_of_two();
+    whole(initial as f64 * steps as f64)
 }
 
 /// The sizes of an open conic: a parabola's focal distance `F`, or a hyperbola's semi-axes
@@ -2349,8 +2367,10 @@ mod tests {
                         &polyline(&curve, 0.25, 0.25 + span, &s),
                     );
                     assert!(gap <= c * (1.0 + 1e-9) + 1e-12, "r {r} c {c}: gap {gap}");
-                    // Minimal: one fewer segment misses the chord, unless a floor set the count.
-                    let fewer = span / (n - 1) as f64;
+                    // The pin's count (PF4652): a power of two, and half as many miss the
+                    // chord, unless a floor set the count.
+                    assert!(n.is_power_of_two(), "r {r} c {c} span {span}: {n}");
+                    let fewer = span / (n / 2) as f64;
                     let floor = n <= 2 || fewer > HALF_PI * (1.0 + 1e-12);
                     if !floor {
                         let s1 = sin(fewer / 4.0);
@@ -2376,10 +2396,11 @@ mod tests {
     fn angle_and_length_bounds_refine_a_circle() {
         let mut n = need(1.0, 2);
         n.angle = Some(0.1);
-        assert_eq!(run(&circle(5.0), 0.0, 1.0, &n).unwrap().segments(), 10);
+        // Ten steps by the bound, sixteen by the pin's halvings (PF4652).
+        assert_eq!(run(&circle(5.0), 0.0, 1.0, &n).unwrap().segments(), 16);
         let mut n = need(1.0, 2);
         n.edge_length = Some(0.5);
-        assert_eq!(run(&circle(5.0), 0.0, 1.0, &n).unwrap().segments(), 10);
+        assert_eq!(run(&circle(5.0), 0.0, 1.0, &n).unwrap().segments(), 16);
     }
 
     #[test]
@@ -3144,6 +3165,50 @@ mod tests {
             Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::new(2.0, 0.0, 0.0)).unwrap());
         let s = run(&curve, 0.0, 5.0, &sampled_need(0.01, 2)).unwrap();
         assert_eq!((s.segments(), s.owed()), (1, Some(Owed::SampledEdgeChord)));
+    }
+
+    /// PF4652 (SolidCraft's `the_assembly_sheets_views_keep_what_they_show_through_the_model`):
+    /// the Prove arm's conic count is the pin's, four times a power of two round a whole circle
+    /// and a power of two along an open arc, so the arc's middle and the circle's quarter
+    /// points are samples, as the pin's bisection makes them. A screw of radius 3 at
+    /// SolidCraft's display chord reaches its side's extreme within 0.01 mm (the closed form's
+    /// 26 segments miss it by 0.019 mm from SolidCraft's seam angle 0.6131); an open arc
+    /// symmetric about its middle has the middle as a sample.
+    #[test]
+    fn a_proved_conic_takes_the_pins_count() {
+        let o = Point3::new(1.0, -2.0, 3.0);
+        for tol in [0.1, 0.0219, 0.01, 0.001] {
+            let s = run(&circle(3.0), 0.0, TWO_PI, &need(tol, 3)).unwrap();
+            let n = s.segments();
+            assert!(
+                n.is_multiple_of(4) && (n / 4).is_power_of_two(),
+                "{n} at {tol}"
+            );
+            let k = (0_u32..30)
+                .find(|&k| 3.0 * (1.0 - cos(PI / f64::from(4_u32 << k))) <= tol)
+                .unwrap();
+            assert_eq!(n, 4_usize << k, "at {tol}");
+            let poly = polyline(&circle(3.0), 0.0, TWO_PI, &s);
+            assert!(circle_gap(o, 3.0, &poly) <= tol * 1.0001, "at {tol}");
+        }
+        // SolidCraft's screw: its seam at 0.6131 radians, its far side at pi from the frame's x.
+        let seam = 0.6131;
+        let s = run(&circle(3.0), seam, seam + TWO_PI, &need(0.0219, 3)).unwrap();
+        let far = s
+            .params()
+            .iter()
+            .map(|&t| 3.0 * (1.0 - cos(t - PI)))
+            .fold(f64::INFINITY, f64::min);
+        assert!(far < 0.01, "{far} with {} segments", s.segments());
+        // An open arc symmetric about its middle: the middle is a sample.
+        let (lo, hi) = (-1.266, 1.266);
+        let s = run(&circle(10.0), lo, hi, &need(0.0279, 2)).unwrap();
+        assert!(s.segments().is_power_of_two(), "{}", s.segments());
+        assert!(
+            s.params().iter().any(|&t| t.abs() < 1e-12),
+            "{:?}",
+            s.params()
+        );
     }
 
     /// The pin's `edges_are_split_to_the_side_length_and_turn` (`solidcore-tess`

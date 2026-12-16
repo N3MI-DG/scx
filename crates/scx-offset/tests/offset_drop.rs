@@ -586,6 +586,56 @@ fn spline_prism() -> Brep {
 /// The spline prism rounded by 1 on its top rim (`top_only`) or on every edge, the cubic's
 /// edges among them only where `spline_too`.
 fn spline_prism_rounded(top_only: bool, spline_too: bool) -> Brep {
+    let prism = spline_prism_sharp();
+    let ask = BlendAsk {
+        edges: prism
+            .edges()
+            .filter(|e| !top_only || on_top(&prism, e))
+            .filter(|e| spline_too || !spline_edge(e))
+            .map(scx_brep::Edge::id)
+            .collect(),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&prism, &[ask], cx)).unwrap().done.body
+}
+
+/// Whether edge `e` of `b` runs along the top `z = 10`.
+fn on_top(b: &Brep, e: &scx_brep::Edge) -> bool {
+    e.geometry()
+        .ends
+        .iter()
+        .all(|&v| (b.vertex(v).unwrap().point().z - 10.0).abs() < 1e-9)
+}
+
+/// Whether edge `e` is one of the cubic's (a NURBS curve).
+fn spline_edge(e: &scx_brep::Edge) -> bool {
+    matches!(
+        e.shape(),
+        EdgeShape::Curve {
+            curve: scx_curve::Curve::Nurbs(_),
+            ..
+        }
+    )
+}
+
+/// The spline prism with its cubic top edge rounded 4.
+fn spline_top_rounded_4() -> Brep {
+    let prism = spline_prism_sharp();
+    let ask = BlendAsk {
+        edges: prism
+            .edges()
+            .filter(|e| on_top(&prism, e) && spline_edge(e))
+            .map(scx_brep::Edge::id)
+            .collect(),
+        size: Size::Radius(mm(4.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&prism, &[ask], cx)).unwrap().done.body
+}
+
+/// The spline prism unrounded.
+fn spline_prism_sharp() -> Brep {
     use scx_make::Span;
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment};
@@ -603,36 +653,9 @@ fn spline_prism_rounded(top_only: bool, spline_too: bool) -> Brep {
         Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
     ];
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    let prism =
-        with_cx(|cx| scx_make::extrude(&region, &at([0.0; 3]), Span::new(mm(0.0), mm(10.0)), cx))
-            .unwrap()
-            .body;
-    let ask = BlendAsk {
-        edges: prism
-            .edges()
-            .filter(|e| {
-                !top_only
-                    || e.geometry()
-                        .ends
-                        .iter()
-                        .all(|&v| (prism.vertex(v).unwrap().point().z - 10.0).abs() < 1e-9)
-            })
-            .filter(|e| {
-                spline_too
-                    || !matches!(
-                        e.shape(),
-                        EdgeShape::Curve {
-                            curve: scx_curve::Curve::Nurbs(_),
-                            ..
-                        }
-                    )
-            })
-            .map(scx_brep::Edge::id)
-            .collect(),
-        size: Size::Radius(mm(1.0)),
-        section: Section::Circle,
-    };
-    with_cx(|cx| blend(&prism, &[ask], cx)).unwrap().done.body
+    with_cx(|cx| scx_make::extrude(&region, &at([0.0; 3]), Span::new(mm(0.0), mm(10.0)), cx))
+        .unwrap()
+        .body
 }
 
 /// The area of the spline prism's profile inset by `d`: under the cubic's parallel curve at
@@ -1396,4 +1419,23 @@ fn a_triangle_hole_grown_onto_the_inset_wall_splits_the_cavity() {
         ((30.0 - 2.0 * t) * (20.0 - 2.0 * t) - area * (1.0 - above * above)) * (10.0 - 2.0 * t);
     assert!((cavity - want).abs() <= 1e-8 * want, "{cavity} vs {want}");
     assert_eq!(class(&made.body), Class::Solid);
+}
+
+/// Row PF1955: the spline prism with its cubic top edge rounded 4, the round running on past
+/// the edge's ends on the spline wall ruled past its face (the pin's G1R), shelled closed by
+/// 2 inward. The body is the pin's (303f928276: 2550.246945699933) to 1e-10; the pin shells
+/// it to 1653.00348873767 on its blend route, which scx refuses: the shell takes no
+/// procedural round on a ruled support yet (`Unsupported(Kind)`, a row of its own; the pin's
+/// NURBS-form record of the same body shells, PF2455).
+#[test]
+fn a_spline_prism_s_top_rounded_4_shell_refuses_on_its_round() {
+    let b = spline_top_rounded_4();
+    let v = vol(&b);
+    let pin = 2_550.246_945_699_933;
+    assert!((v - pin).abs() <= 1e-10 * pin, "{v} vs the pin's {pin}");
+    let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx));
+    assert!(
+        made.is_err(),
+        "builds now: check it against the pin's 1653.00348873767"
+    );
 }

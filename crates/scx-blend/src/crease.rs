@@ -1334,7 +1334,21 @@ fn cut_rounds(
             // corner fills the gap, so the gap is not filled here (row PF985)
             // a concave round is cut at end planes and mitres only: a run-on past the end
             // face, a gap's part or a cliff are read for a region taken away
-            // a wall cut (row `PF1959`) is read for a region taken away too
+            // a wall cut (row `PF1959`) is read for a region taken away too. A concave round
+            // run on past a curved end face alone is kept inside the solid that face bounds
+            // where it can be (row PF4687, [`fill_cap`])
+            let cut = match cut.past {
+                Some(g)
+                    if fill
+                        && r.turned.is_none()
+                        && cut.gap.is_none()
+                        && cut.cliff.is_none()
+                        && cut.wall.is_none() =>
+                {
+                    fill_cap(body, r, v, g, tol).unwrap_or(cut)
+                }
+                _ => cut,
+            };
             if fill
                 && (cut.past.is_some()
                     || cut.gap.is_some()
@@ -3955,6 +3969,123 @@ fn curved_cap(
     run_on(r, body, v, at, g)
 }
 
+/// The end of the concave straight round `r` at `v` on the curved end face `g` it runs on
+/// past (row PF4687, beyond the pin, which refuses it as too large: a hole's apex edge ending
+/// on a rim round): the round adds its region, kept inside the solid `g`'s surface bounds
+/// ([`end_wall`] where the edge runs inside it), so the region is capped by that surface
+/// continued over it, as the material it fills is. `None` where the edge does not run inside
+/// the solid (the run-on stays refused).
+///
+/// A torus's tube is its hull only away from the axis ([`crate::crease_end`]). Where a rail
+/// crosses the hull's disc nearer the axis than the core circle, the end is taken only where
+/// that rail ends there on a planar face lying on the disc and bounding `g` (a disc's top
+/// beside its rim round, [`rail_ends_on_disc`]): that face and `g` close over the region as
+/// the hull's disc and tube do, and the region is kept in the whole hull
+/// ([`EndWall::capped`]).
+fn fill_cap(body: &Brep, r: &Round, v: VertexId, g: FaceId, tol: f64) -> Option<Cut> {
+    let at = body.vertex(v)?.point();
+    let cut = end_wall(body, r, v, at, g, None)?;
+    let wall = cut.end_wall?;
+    if !wall.inside {
+        return None;
+    }
+    let Some(Surface::Torus(t)) = body.face(g).map(scx_brep::Face::surface) else {
+        return Some(cut);
+    };
+    let (centre, axis): (Point3, Vec3) = (t.frame().origin(), t.frame().z().into());
+    let (major, minor) = (t.major().mm(), t.minor().mm());
+    let (_, d, _) = wall.lines();
+    let (_, feet, _) = at_end(r, v);
+    // the disc on the end vertex's side of the core plane
+    let disc = if (at - centre).dot(axis) >= 0.0 {
+        minor
+    } else {
+        -minor
+    };
+    let rise = d.dot(axis);
+    if rise == 0.0 {
+        return None;
+    }
+    let rho = |q: Point3| {
+        let e = q - centre;
+        (e - axis * e.dot(axis)).length()
+    };
+    let mut inner = false;
+    for (f, k) in feet.iter().zip(r.faces) {
+        let o = at + *f;
+        let q = o + d * ((disc - (o - centre).dot(axis)) / rise);
+        if rho(q) >= major {
+            continue;
+        }
+        inner = true;
+        if !rail_ends_on_disc(body, k, g, q, (centre, axis, disc), tol) {
+            return None;
+        }
+    }
+    if !inner {
+        return Some(cut);
+    }
+    Some(Cut {
+        end_wall: Some(wall.capped()?),
+        ..cut
+    })
+}
+
+/// Whether the rail on the face `k`, crossing at `q` the plane square to the unit `axis`
+/// at `disc` from `centre`, ends there on a straight edge of `k` whose other face is a plane
+/// lying on that plane and bounding `g` ([`fill_cap`], row PF4687).
+fn rail_ends_on_disc(
+    body: &Brep,
+    k: FaceId,
+    g: FaceId,
+    q: Point3,
+    (centre, axis, disc): (Point3, Vec3, f64),
+    tol: f64,
+) -> bool {
+    let Some(face) = body.face(k) else {
+        return false;
+    };
+    // a face sharing an edge with `g`
+    let beside_g = |f: FaceId| {
+        body.face(f).is_some_and(|f| {
+            f.uses().any(|u| {
+                body.edge(u.record().edge)
+                    .is_some_and(|e| e.fins().any(|n| n.face == g))
+            })
+        })
+    };
+    face.uses().any(|u| {
+        let Some(e) = body.edge(u.record().edge) else {
+            return false;
+        };
+        let Some(other) = e.fins().map(|n| n.face).find(|f| *f != k) else {
+            return false;
+        };
+        let on_disc = matches!(
+            body.face(other).map(scx_brep::Face::surface),
+            Some(Surface::Plane(p))
+                if Vec3::from(p.frame().z()).cross(axis).length() <= 1e-12
+                    && ((p.frame().origin() - centre).dot(axis) - disc).abs() <= tol
+        );
+        let EdgeShape::Curve {
+            curve: curve @ Curve::Line(_),
+            interval,
+        } = e.shape()
+        else {
+            return false;
+        };
+        let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+        let ab = b - a;
+        let len2 = ab.dot(ab);
+        let s = if len2 > 0.0 {
+            ((q - a).dot(ab) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        on_disc && (a + ab * s - q).length() <= tol && beside_g(other)
+    })
+}
+
 /// The end of the turned round `r` at `v` (at `at`) on the curved end face `g` where `g` is
 /// a cylinder along the turn's axis standing over the face the round rolls on (row PF3898,
 /// the pin's `wall_carried_down`, #30079 for solidcraft#24512: an arm's rim arc running
@@ -4648,10 +4779,11 @@ fn strayed(
 }
 
 /// The walls of the openings a rail of the whole circle `r` runs over (row `PF676`): the
-/// faces across the loop it leaves its face through, where that is another loop than the
-/// rounded edge's. Such a rail comes back onto its face through the same loop, and the plan
-/// names only the face it left onto: an opening of several walls (two holes that overlap) is
-/// left over one and come back to from another, and the round is cut at each.
+/// faces across the loop it leaves its face through, also where that loop holds the rounded
+/// edge, joined to it by the face's seam (row PF4686). Such a rail comes back onto its face
+/// through the same loop, and the plan names only the face it left onto: an opening of
+/// several walls (two holes that overlap) is left over one and come back to from another, and
+/// the round is cut at each.
 fn openings(body: &Brep, plan: &Plan, r: &Round) -> Vec<FaceId> {
     if !r.turned.is_some_and(|t| t.whole) {
         return Vec::new();
@@ -4669,7 +4801,10 @@ fn openings(body: &Brep, plan: &Plan, r: &Round) -> Vec<FaceId> {
         };
         for l in face.loops() {
             let has = |e: EdgeId| l.uses().any(|u| u.record().edge == e);
-            if !has(leave.edge) || has(r.edge) {
+            // the loop the rail leaves through, whether or not it holds the rounded edge
+            // too: a seam from the edge to an opening joins them in one loop (row PF4686, a
+            // dimple's rim over the holes through it)
+            if !has(leave.edge) {
                 continue;
             }
             for u in l.uses() {
@@ -5786,7 +5921,12 @@ fn region(
         let Some(b) = w.bounding_box() else {
             return Ok(Err(RollWhy::Section));
         };
-        let Some(solid) = e.solid.made(&b, cx).map_err(CreaseError::Make)? else {
+        let made = if e.is_capped() {
+            e.solid.hull_made(cx)
+        } else {
+            e.solid.made(&b, cx)
+        };
+        let Some(solid) = made.map_err(CreaseError::Make)? else {
             return Ok(Err(RollWhy::Section));
         };
         let op = if e.inside {

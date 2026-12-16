@@ -41,10 +41,11 @@
 use core::f64::consts::TAU;
 
 use scx_num::frame::Sense;
-use scx_num::units::Resolution;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_profile::{Loop2, Region2, Seg2};
 
+use crate::drawn::Reading;
 use crate::error::{Degenerate, LoopId, PlanarError, SegmentRef};
 use crate::region::Region;
 use crate::segment::Segment;
@@ -193,12 +194,20 @@ impl Region {
     }
 
     /// The loose `region` read as the pin's planar readers read a profile (its
-    /// `prism::sheet::region_loops_with_data`, PF4605): each segment made checked as by
-    /// [`Region::from_loose`]; each loop's segments no longer than the resolution merged away
-    /// with the sliver they leave ([`crate::without_short`] at `res.zone()`, as
-    /// [`Region::new_collapsing`]); then the loops put in the form a region holds by
-    /// [`Region::drawn`]: a whole circle with others taken out, a cubic past a half turn halved,
-    /// a loop passing a point twice split there into loops pinched at it.
+    /// `prism::sheet::region_loops_with_data`, PF4605), at two scales as the pin's: the loops
+    /// are read at the caller's tolerance `read`, the region checked at `res` (the pin reads a
+    /// planar boolean's operands at the call's tolerance and builds and combines them in a
+    /// kernel at its own zone, PF4662).
+    ///
+    /// Each segment is made checked as by [`Region::from_loose`] at `res`; each loop's
+    /// segments no longer than the resolution merged away with the sliver they leave
+    /// ([`crate::without_short`] at `res.zone()`, as [`Region::new_collapsing`]); then the
+    /// loops put in the form a region holds by [`Region::drawn`], read at `read`: each joint
+    /// within `10 read` closed (the pin's `near`, `tol * 10`, the closure its `check_regions`
+    /// allows), a loop passing a point twice (two starts within `10 read`, or within `read` for
+    /// two starts of one run of segments shorter than `10 read`) split there into loops pinched
+    /// at it; a whole circle with others taken out, a cubic past a half turn halved. A `read`
+    /// under the resolution is the resolution: points within the zone are one point.
     ///
     /// # Errors
     ///
@@ -206,8 +215,17 @@ impl Region {
     /// [`Region::drawn`]'s cause (segments numbered as left after the merge), or
     /// [`PlanarError::CircleWithOthers`] where a whole circle lies outside the outer loop (a
     /// lobe, which is no one region: [`crate::Drawn::into_region`]).
-    pub fn from_loose_drawn(region: &Region2, res: Resolution) -> Result<Self, PlanarError> {
-        let near = res.zone().mm();
+    pub fn from_loose_drawn(
+        region: &Region2,
+        read: Length,
+        res: Resolution,
+    ) -> Result<Self, PlanarError> {
+        let zone = res.zone().mm();
+        // the pin's `region_loops_with_data`: `let near = tol * 10.0`
+        let reading = Reading {
+            tol: read.mm().max(zone),
+            near: (10.0 * read.mm()).max(zone),
+        };
         let outer = loop_segments(&region.outer, LoopId::Outer, res)?;
         let holes = region
             .holes
@@ -215,12 +233,13 @@ impl Region {
             .enumerate()
             .map(|(i, h)| loop_segments(h, LoopId::Hole(i), res))
             .collect::<Result<Vec<_>, _>>()?;
-        Self::drawn(
-            crate::without_short(outer, near),
+        Self::drawn_reading(
+            crate::without_short(outer, zone),
             holes
                 .into_iter()
-                .map(|h| crate::without_short(h, near))
+                .map(|h| crate::without_short(h, zone))
                 .collect(),
+            reading,
             res,
         )?
         .into_region()

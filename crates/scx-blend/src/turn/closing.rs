@@ -123,6 +123,30 @@ pub(crate) fn crossing_ahead(rails: [RailAtVertex; 2], closing: usize) -> Option
         .map(|x| origin + eu * x.x + ev * x.y)
 }
 
+/// Where the rails of two rounds meeting at a vertex cross to second order (the pin's
+/// `rails_crossing`): of the crossings of their osculating circles ([`rail_crossings`]) ahead
+/// along both rails, or along the rail `closing` where one closes ([`crossing_ahead`]), the
+/// one nearest the midpoint of the rails' points beside the vertex; that midpoint where
+/// there is none, or a rail's offset shrinks it to a point.
+pub(crate) fn rails_crossing(rails: [RailAtVertex; 2], closing: Option<usize>) -> Point3 {
+    let [r0, r1] = rails;
+    let mid = r0.at_vertex() + (r1.at_vertex() - r0.at_vertex()) * 0.5;
+    if let Some(i) = closing {
+        return crossing_ahead(rails, i).unwrap_or(mid);
+    }
+    let origin = r0.point;
+    let (eu, ev) = (r0.leaving, r0.binormal);
+    let m = Vec2::new((mid - origin).dot(eu), (mid - origin).dot(ev));
+    rail_crossings(rails)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|&(_, ahead)| ahead == [true, true])
+        .map(|(x, _)| x)
+        .min_by(|a, b| (*a - m).length().total_cmp(&(*b - m).length()))
+        .map_or(mid, |x| origin + eu * x.x + ev * x.y)
+}
+
 /// A rail's osculating circle at the vertex in a plane frame, as the generalised circle
 /// `k |X - q|^2 - 2 (X - q) . b = 0`: its point at the vertex `q`, the unit normal `b` towards
 /// its centre side, its curvature `k` (`0` for a line) and the unit direction it leaves the

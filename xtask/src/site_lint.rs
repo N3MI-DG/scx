@@ -86,6 +86,10 @@ pub(crate) const MODE_READERS: &[(&str, &str, &str)] = &[
 /// functions run under every mode, as `pending` kinds' code does (research 105 §2.3).
 pub(crate) const DEBT_MODULES: &[(&str, &str)] = &[
     (
+        "scx-hlr/src/outline/sampled.rs",
+        "the pin's sampled outline stretches (OutlineSampled), every edge of a freeform face until row PF4691 forks it",
+    ),
+    (
         "scx-ssi/src/general/sampled.rs",
         "the pin's sampled span test (TracedSpan, TangentContact)",
     ),

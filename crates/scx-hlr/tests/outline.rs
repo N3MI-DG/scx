@@ -798,7 +798,7 @@ fn trimmed(top: f64, rational: bool) -> (Brep, EdgeId) {
 }
 
 #[test]
-fn nurbs_rims_are_cut_exactly_and_freeform_faces_named() {
+fn nurbs_rims_are_cut_exactly_and_freeform_faces_sampled() {
     // The rational 270-degree cylinder is recognised, and its NURBS rims cut against the
     // silhouette planes exactly (`intersect_curve` on a NURBS curve). The face is an open
     // sheet, seen from either side: its facing changes nowhere but edge-on, so the bottom
@@ -810,16 +810,15 @@ fn nurbs_rims_are_cut_exactly_and_freeform_faces_named() {
     assert_eq!(o.stretches.len(), 4, "{o:?}");
     assert!(o.stretches.iter().all(|s| s.whole));
     assert!(o.stretches.iter().any(|s| s.edge == bottom));
-    // The same net without weights is no quadric: every edge names the face.
-    let (body, _) = trimmed(0.5, false);
+    assert!(o.owed.is_empty());
+    // The same net without weights is no quadric: its edges are sampled as the pin samples
+    // them (`Owed::OutlineSampled`, PF4680). Its lean is zero only where the silhouette
+    // meets the arcs, a point no sample lands on, so every edge is one whole stretch again.
+    let (body, bottom) = trimmed(0.5, false);
     let o = run(&body, &view(v(1.0, 0.3, 0.2)));
-    assert!(o.stretches.is_empty());
-    assert_eq!(o.undecided.len(), 4);
-    assert!(o.undecided.iter().all(|u| matches!(
-        u.why,
-        OutlineUndecided::Face {
-            why: scx_hlr::Why::Freeform,
-            ..
-        }
-    )));
+    assert!(o.undecided.is_empty(), "{o:?}");
+    assert_eq!(o.stretches.len(), 4, "{o:?}");
+    assert!(o.stretches.iter().all(|s| s.whole));
+    assert!(o.stretches.iter().any(|s| s.edge == bottom));
+    assert_eq!(o.owed, vec![scx_num::cert::Owed::OutlineSampled]);
 }

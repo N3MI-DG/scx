@@ -4,6 +4,7 @@
 
 mod acute_mitre_seam;
 mod apex_end_chamfer;
+mod apex_round_past_rim;
 mod apex_trim;
 mod arc_side_turn;
 mod arc_upright_turn;
@@ -17,6 +18,7 @@ mod bands_rolled_off;
 mod basin_walls;
 mod bend_ends;
 mod bevel_split_ends;
+mod blob_rim_knots;
 mod boss_past_disc_rim;
 mod boss_past_rim;
 mod boss_round_fit;

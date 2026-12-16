@@ -783,6 +783,24 @@ mod tests {
     use crate::spec::TessSpec;
     use crate::wire::wire;
 
+    /// `on` with the middle sample of its last edge with samples inside it dropped. On
+    /// `rounds_nearer_than_their_chords` that is a rail of the second round, whose chord across
+    /// the gap then sags past the first round's rail, as the closed-form counts before PF4652
+    /// left them. The pin's halving counts sample both rounds' rails on one dyadic grid, whose
+    /// chords cross at no chord between 0.002 and 0.035 of the body's size.
+    fn coarsened(mut on: (Mesh, Vec<Vec<f64>>)) -> (Mesh, Vec<Vec<f64>>) {
+        let last = (0..on.1.len())
+            .rev()
+            .find(|&l| on.1.get(l).is_some_and(|t| !t.is_empty()));
+        if let Some(l) = last {
+            let t = on.1.get_mut(l).unwrap();
+            let m = t.len() / 2;
+            t.remove(m);
+            on.0.edges.get_mut(l).unwrap().points.remove(m + 1);
+        }
+        on
+    }
+
     /// Cuts that never part the chords: a fixed number of rounds, and then no mend.
     #[test]
     fn rounds_of_cuts_end_at_their_limit() {
@@ -791,14 +809,16 @@ mod tests {
         let bx = b.bounding_box().unwrap();
         let chord = Length::from_mm(0.005 * (bx.max() - bx.min()).length());
         let spec = TessSpec::new(chord, b.resolution()).unwrap();
-        let mut on = wire(
-            &b,
-            &spec,
-            &Grids::new(&b),
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .unwrap();
+        let mut on = coarsened(
+            wire(
+                &b,
+                &spec,
+                &Grids::new(&b),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap(),
+        );
         let line_of = lines_of(&b, &on.0);
         let ids: Vec<FaceId> = b.faces().map(Face::id).collect();
         let reach = Reach::of(&spec);
@@ -830,6 +850,7 @@ mod tests {
     #[test]
     fn a_crossing_of_edges_is_told_from_one_of_chords() {
         let rail = include_str!("../tests/data/wrong_rail_crosses_an_upright.txt");
+        let rounds = include_str!("../tests/data/rounds_nearer_than_their_chords.txt");
         for (text, cross) in [
             (include_str!("../tests/data/wrong_loops_cross.txt"), true),
             (
@@ -837,10 +858,7 @@ mod tests {
                 true,
             ),
             (rail, true),
-            (
-                include_str!("../tests/data/rounds_nearer_than_their_chords.txt"),
-                false,
-            ),
+            (rounds, false),
         ] {
             let b = read_text(text, &Document::default(), Limits::default()).unwrap();
             let bx = b.bounding_box().unwrap();
@@ -854,6 +872,12 @@ mod tests {
                 &Stop::new(),
             )
             .unwrap();
+            // The rounds' rails sampled off the halving grid, so their chords cross.
+            let on = if core::ptr::eq(text, rounds) {
+                coarsened(on)
+            } else {
+                on
+            };
             let line_of = lines_of(&b, &on.0);
             let zone = spec.resolution().zone();
             let reach = Reach::of(&spec);

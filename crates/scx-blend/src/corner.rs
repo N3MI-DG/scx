@@ -5865,14 +5865,26 @@ pub(crate) fn mitre(
     // two nets (chamfers or chords on curved supports, row `BL9n`); two that share no
     // support, stepped (row `PF1192` a, the pin's `calc_rail_limited_fillet_pair`)
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
-        let apart = |all: &[Vec<BlendFace>]| -> Result<bool, CornerError> {
-            let [xa, xb] = crate::turn::side_ends(body, v, all, [a, b])?;
-            Ok(!((xa - xb).length() <= reach))
+        // on one plane support, the side rails of two rounds close within the pin's corner
+        // tolerance: its concave corner keeps them on one vertex (row `PF4528`; chords and
+        // chamfers keep the bevel-gap patch, `turn::Sides::merged`)
+        let plane = plane_shared(body, all, [a, b])?;
+        let rounds = crate::turn::circle_section(face_at(all, a)?)
+            && crate::turn::circle_section(face_at(all, b)?);
+        let within = if plane && rounds {
+            reach.max(crate::turn::corner_tol(body, edges))
+        } else {
+            reach
         };
+        // apart where their side rails cross the side edge apart (the pin's
+        // `adjust_topology_nx2`, [`crate::turn::side_ends_on_edge`])
+        let ([xa, xb], _) =
+            crate::turn::side_ends_on_edge(body, v, all, [a, b], reach, budget, stop)?;
+        let apart = !((xa - xb).length() <= within);
         // on one plane support, their side rails leaving apart: the pin's concave corner
         // with its bevel-gap patch (row `PF4342`, #31415), as a round and a net's (row
         // `PF1144`)
-        if apart(all)? && plane_shared(body, all, [a, b])? {
+        if plane && apart {
             return crate::turn::net_side_turn(
                 body,
                 all,
@@ -5885,7 +5897,7 @@ pub(crate) fn mitre(
                 proofs,
             );
         }
-        if crate::turn::share_no_support(all, [a, b])? || apart(all)? {
+        if crate::turn::share_no_support(all, [a, b])? || apart {
             return crate::turn::stepped_mitre(
                 body,
                 plan,
@@ -5900,7 +5912,17 @@ pub(crate) fn mitre(
             )
             .map(|()| None);
         }
-        return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop, proofs);
+        return crate::turn::net_mitre(
+            body,
+            all,
+            v,
+            [a, b],
+            (reach, within),
+            res,
+            budget,
+            stop,
+            proofs,
+        );
     }
     // a cylinder round and a spindle band on one plane support, their side rails leaving at
     // one point (row `PF3164`, the pin's #17511): the band's face is its net (row
@@ -5920,7 +5942,17 @@ pub(crate) fn mitre(
         if let Ok([xa, xb]) = crate::turn::side_ends(body, v, all, [a, b])
             && (xa - xb).length() <= reach
         {
-            return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop, proofs);
+            return crate::turn::net_mitre(
+                body,
+                all,
+                v,
+                [a, b],
+                (reach, reach),
+                res,
+                budget,
+                stop,
+                proofs,
+            );
         }
         // a cylinder or torus round and a net round on one support, their side rails leaving
         // apart: the pin's side-face turn (rows `PF1144`, `PF1631`)

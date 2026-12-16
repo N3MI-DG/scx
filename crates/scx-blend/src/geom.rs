@@ -86,6 +86,7 @@ use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{
     Basis, BoundSite, Cert, Claim, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
 };
+use scx_num::certified::UNIT;
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -149,6 +150,15 @@ pub struct BlendFace {
     /// [`Leave`] owing one, row `PF1144`) and its gap from the edge it ends on: the end's
     /// vertex records it.
     pub(crate) ends_owed: [[Option<(Owed, f64)>; 2]; 2],
+    /// Per end, where a turn mitre's side rail ends on the one vertex both rounds' side rails
+    /// share at the side edge (row `PF1955`; the pin's `RailXEdgeuse` corner vertex, made by
+    /// topology and placed at the rails' crossing with the side edge,
+    /// `calc_rail_int_edgeuse`): that rail's index and the crossing. Set for sampled rails,
+    /// whose ends stand off the edge within their bounds, and for the second link's side rail
+    /// where the two reach the edge apart within the pin's corner tolerance (row `PF4528`,
+    /// the crossing then the first's) ([`crate::turn::net_mitre`]); insert makes the vertex
+    /// there and records each rail end's distance on it.
+    pub(crate) side_meet: [Option<(usize, Point3)>; 2],
     /// Whether the face's parameter runs against its edge's own (row `PF2489`): a group's
     /// member read backwards on the joined spine its shared net is built on, its ends then in
     /// the spine's order, not its edge's. Insert turns the rails' uses that take its edge's
@@ -2032,7 +2042,27 @@ fn leaves_at(spine: &Spine, own: f64, [a, b]: [f64; 2]) -> f64 {
                 || spine.breaks(own.next_down(), own.next_up()).contains(&own)
         }
     };
-    if a <= own && own <= b && knot {
+    // the crossing's window is read to its parameter's rounding: at the spine domain's
+    // magnitude (row PF1955: a rail leaving a wall ruled past its face at the corner where the
+    // spine ends, its window 5e-17 short of the end knot `0`, read through the ruled span's
+    // home there rather than the face's)
+    let scale = match spine.single() {
+        Some(Curve::Nurbs(n)) => {
+            let d = n.domain();
+            d.min().abs().max(d.max().abs())
+        }
+        _ => spine
+            .ends()
+            .iter()
+            .flatten()
+            .fold(0.0, |m: f64, x| m.max(x.abs())),
+    };
+    // half an ulp at that magnitude (the unit roundoff): a window one step past the knot at
+    // the domain's own magnitude is not held (row PF766). Read by the window's distance from
+    // the knot, exact where the two are that close (Sterbenz), not by the bound moved by the
+    // slack, which rounds back onto the knot
+    let slack = UNIT * scale.max(own.abs());
+    if a - own <= slack && own - b <= slack && knot {
         own
     } else {
         0.5 * (a + b)
@@ -4413,6 +4443,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            side_meet: [None; 2],
             against: false,
             plane_group: None,
         })
@@ -4532,6 +4563,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            side_meet: [None; 2],
             against: false,
             plane_group: None,
         })
@@ -7448,6 +7480,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            side_meet: [None; 2],
             against: false,
             plane_group: None,
         })

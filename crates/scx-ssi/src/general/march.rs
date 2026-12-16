@@ -175,6 +175,7 @@ use scx_surface::Surface;
 use super::loops::{Critical, Seed, Side as RimSide};
 use super::net::up;
 use super::rim_curves::{stands_for, strip_foot};
+use super::sampled;
 use super::touch_end::{self, Arm, Clear, Corner, Hairpin, TouchEnd};
 use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
 use crate::error::SsiError;
@@ -299,6 +300,12 @@ const THROUGH_BASE: u64 = 64;
 
 /// A seed within this many coincidences of a step's span is on it.
 pub(super) const NEAR: f64 = 4.0;
+
+/// The pin's widest reach of a point on a curve, in coincidences: `is_point_on_curve` takes a
+/// point within ten times `this_approx_tol_3d` of a found curve as on it where the surfaces do
+/// not part between the two ([`March::on_found`]). Under the sampled rule a survey node whose
+/// curve passes further off than this is not a crossing (`Owed::NodeNotCrossing`).
+const PIN_ON_CURVE: f64 = 10.0;
 
 /// The steps to either side of an exit on a stretch over which the point where the surfaces
 /// touch is bracketed ([`March::stretch_touch`]): the step's length in as many parts.
@@ -902,6 +909,12 @@ struct March<'a, 'b> {
     /// A leftover seed was taken as a point of a crossing node's branches by the pin's
     /// reach ([`reaches_found_end`], #31822): the answer owes [`Owed::FoundCurveEnd`].
     found_curve_end: bool,
+    /// What the march's sampled arms took (row PF2941): a trace not walked because its start
+    /// or first step lies on a run already found ([`March::on_found`], the pin's
+    /// `trace_curve_with`), [`Owed::TraceOnFoundCurve`]; a survey node left out as no crossing
+    /// (the curve passes it further off than [`PIN_ON_CURVE`] coincidences),
+    /// [`Owed::NodeNotCrossing`].
+    sampled_owed: Vec<Owed>,
     budget: &'b mut Budget,
     stop: &'b Stop,
     /// The steps tried so far, against [`MAX_MARCH_TRIES`].
@@ -955,6 +968,7 @@ impl<'a, 'b> March<'a, 'b> {
             corners: Vec::new(),
             sampled_hairpin: false,
             found_curve_end: false,
+            sampled_owed: Vec::new(),
             gaps: None,
             rule: Rule::CERTIFIED,
             budget,
@@ -1236,6 +1250,16 @@ pub(crate) fn march(
         let reach = st.j[0].p.max_dimension().max(st.j[1].p.max_dimension());
         let gap = (st.gap - 64.0 * 16.0 * f64::EPSILON * reach).max(0.0);
         let off = (2.0 * gap / least).sqrt();
+        // The named site `Owed::NodeNotCrossing` (row PF2941; Prove arm pending, so Prove
+        // takes the sampled arm too and its answer owes the code): the pin's trace has no
+        // crossing nodes, only start points, and follows a curve through a near-tangent
+        // saddle where the surfaces part as above. Sample arm: a node whose curve passes
+        // further off than the pin's widest on-curve reach is not a crossing; its curves are
+        // walked from the seeds, through the saddle, as the pin traces them.
+        if off.is_finite() && off > PIN_ON_CURVE * m.tol {
+            m.sampled_owed.push(Owed::NodeNotCrossing);
+            continue;
+        }
         // A node within a touch end's reach is that end: no arc leaves it (the curve has
         // no direction to step along there), and the branches through it arrive from the
         // seeds (row PF1102).
@@ -1264,7 +1288,7 @@ pub(crate) fn march(
                 continue;
             }
             m.use_slot(n, slot);
-            runs.extend(m.leave_node(n, d)?);
+            runs.extend(m.leave_node(n, d, &runs)?);
         }
     }
     // Arcs from the rim, inward; a seed at a grazed corner is a point of the intersection.
@@ -1277,8 +1301,18 @@ pub(crate) fn march(
         let (point, uv) = (s.point, s.uv);
         m.use_seed(i);
         let st = m.state(uv).ok_or_else(|| stalled(point, 0.0))?;
+        // A start point on a curve already found is not traced (`Owed::TraceOnFoundCurve`'s
+        // Sample arm, taken under every rule while its Prove arm is pending; the pin's
+        // `is_point_on_curve` test of each start point).
+        if m.on_found(&st, &runs)? {
+            m.sampled_owed.push(Owed::TraceOnFoundCurve);
+            continue;
+        }
         match m.inward(&st, point)? {
-            Way::In(sign) => runs.extend(m.walk(st, sign, Cut::Rim(rim), Some(i), None)?),
+            Way::In(sign) => {
+                let arcs = m.walk(st, sign, Cut::Rim(rim), Some(i), None, &runs)?;
+                runs.extend(arcs);
+            }
             Way::Corner => grazed.push(Touch {
                 point,
                 uv: if swap { [uv[1], uv[0]] } else { uv },
@@ -1295,6 +1329,10 @@ pub(crate) fn march(
         let (point, uv) = (s.point, s.uv);
         m.use_seed(i);
         let st = m.state(uv).ok_or_else(|| stalled(point, 0.0))?;
+        if m.on_found(&st, &runs)? {
+            m.sampled_owed.push(Owed::TraceOnFoundCurve);
+            continue;
+        }
         // A seed beside a crossing node that branches have reached, where the surfaces are
         // near tangent, is a point of those branches' ends there (the pin's
         // `reaches_found_curve_end`, #31822, Owed::FoundCurveEnd): no walk leaves it.
@@ -1307,11 +1345,16 @@ pub(crate) fn march(
             m.found_curve_end = true;
             continue;
         }
-        let fwd = m.walk(st, 1.0, Cut::Start, Some(i), None)?;
+        let fwd = m.walk(st, 1.0, Cut::Start, Some(i), None, &runs)?;
+        if fwd.is_empty() {
+            // Dropped at its first step, on a curve already found
+            // (`Owed::TraceOnFoundCurve`): the pin's trace from that start point is empty.
+            continue;
+        }
         if fwd.last().is_some_and(|r| r.end == Cut::Start) {
             runs.extend(m.close(fwd));
         } else {
-            let bwd = m.walk(st, -1.0, Cut::Start, Some(i), None)?;
+            let bwd = m.walk(st, -1.0, Cut::Start, Some(i), None, &runs)?;
             if bwd.last().is_some_and(|r| r.end == Cut::Start) {
                 return Err(stalled(point, 0.0));
             }
@@ -1350,6 +1393,7 @@ pub(crate) fn march(
         ]
         .into_iter()
         .flatten()
+        .chain(m.sampled_owed.iter().copied())
         .min(),
     })
 }
@@ -2557,8 +2601,8 @@ impl March<'_, '_> {
         Ok(None)
     }
 
-    /// The arcs from node `n` along `d`.
-    fn leave_node(&mut self, n: usize, d: Vec3) -> Result<Vec<Run>, SsiError> {
+    /// The arcs from node `n` along `d`, the arcs `found` so far already made.
+    fn leave_node(&mut self, n: usize, d: Vec3, found: &[Run]) -> Result<Vec<Run>, SsiError> {
         let Some(node) = self.nodes.get(n) else {
             return Ok(Vec::new());
         };
@@ -2608,8 +2652,122 @@ impl March<'_, '_> {
             }
             h *= 0.5;
         };
+        // The named site `Owed::TraceOnFoundCurve` (row PF2941; Prove arm pending, so Prove
+        // takes the sampled arm too and its answer owes the code): the
+        // pin's trace drops a trace whose second point lies on a curve already found
+        // (`trace_curve_with`, `point_count == 0`, `is_point_on_curve`). Near a tangency of the
+        // two surfaces a node's directions are close, and the first step along one converges
+        // onto another's arc, which it would walk again into its used seeds. Sample arm: that
+        // arc is not walked.
+        if self.on_found(&q, found)? {
+            self.sampled_owed.push(Owed::TraceOnFoundCurve);
+            return Ok(Vec::new());
+        }
         let start = self.node_vert(n, d).ok_or_else(|| stalled(np, h))?;
-        self.walk(q, sign, Cut::Node(n), None, Some((start, h)))
+        self.walk(q, sign, Cut::Node(n), None, Some((start, h)), found)
+    }
+
+    /// Whether the point of `q` lies on one of the arcs `found`: the pin's
+    /// `SurfaceIntersector::is_point_on_curve` with the arcs' spans (the Hermite cubics of
+    /// their vertices) for its curves. On one when the nearest span point is within the
+    /// coincidence (the pin's `this_approx_tol_3d`), or within ten times it where the surfaces
+    /// do not part between the two points ([`March::joined_to`], the pin's
+    /// `is_point_on_curve_gap_checked`). Sampled: nothing proves the two are one curve
+    /// (`Owed::TraceOnFoundCurve`).
+    fn on_found(&mut self, q: &State, found: &[Run]) -> Result<bool, SsiError> {
+        for r in found {
+            self.budget.charge(1)?;
+            self.stop.check()?;
+            let near = r
+                .verts
+                .windows(2)
+                .filter_map(|w| match w {
+                    [a, b] => {
+                        let b = b.arriving();
+                        let span = Hermite::new(a.p, a.t, b.p, b.t);
+                        let s = span.nearest(q.p);
+                        Some(((span.point(s) - q.p).length(), *a, b, span, s))
+                    }
+                    _ => None,
+                })
+                .min_by(|x, y| x.0.total_cmp(&y.0));
+            let Some((dist, a, b, span, s)) = near else {
+                continue;
+            };
+            if dist < self.tol {
+                return Ok(true);
+            }
+            if dist < PIN_ON_CURVE * self.tol && self.joined_to(q, &a, &b, &span, s) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether a walk's first step from `a` to `b` lies on one of the arcs `found` (the pin's
+    /// test of a trace's second point in `trace_curve_with`): `b` on one ([`March::on_found`]),
+    /// and for a step `clipped` at the rim also the middle of its span (the Hermite cubic of
+    /// the two points and their tangents along `sign`), put on the intersection by the
+    /// corrector on the plane across the span there; a middle that does not solve is not on
+    /// a curve.
+    #[allow(clippy::too_many_arguments)]
+    fn first_on_found(
+        &mut self,
+        a: &State,
+        fa: &Frame,
+        b: &State,
+        fb: &Frame,
+        sign: f64,
+        clipped: bool,
+        found: &[Run],
+    ) -> Result<bool, SsiError> {
+        if found.is_empty() || !self.on_found(b, found)? {
+            return Ok(false);
+        }
+        if !clipped {
+            return Ok(true);
+        }
+        let span = Hermite::new(a.p, fa.t * sign, b.p, fb.t * sign);
+        let Some(n) = span.derivs(0.5).0.normalized() else {
+            return Ok(false);
+        };
+        let [aa, ab] = a.uv;
+        let [ba, bb] = b.uv;
+        let guess = [aa + (ba - aa) * 0.5, ab + (bb - ab) * 0.5];
+        let fix = Fix::Plane {
+            x0: span.point(0.5),
+            n: Vec3::from(n),
+        };
+        let Corr::Done(mid) = self.correct(guess, fix) else {
+            return Ok(false);
+        };
+        self.on_found(&mid, found)
+    }
+
+    /// Whether the surfaces stay together between `q` and the point at `s` of the span from
+    /// `a` to `b`: the pin's `is_point_on_curve_gap_checked`, their gap at the middle of the
+    /// two points' uv on each surface under the sum of the two points' gaps. The span's point
+    /// is put on the intersection by the march's corrector, on the plane across the span
+    /// there (the pin drops the curve's point onto each surface); `false` where that does not
+    /// solve (no evidence, as the pin's failed drop).
+    fn joined_to(&self, q: &State, a: &Vert, b: &Vert, span: &Hermite, s: f64) -> bool {
+        let Some(n) = span.derivs(s).0.normalized() else {
+            return false;
+        };
+        let [aa, ab] = a.uv;
+        let [ba, bb] = b.uv;
+        let guess = [aa + (ba - aa) * s, ab + (bb - ab) * s];
+        let fix = Fix::Plane {
+            x0: span.point(s),
+            n: Vec3::from(n),
+        };
+        let Corr::Done(c) = self.correct(guess, fix) else {
+            return false;
+        };
+        let [qa, qb] = q.uv;
+        let [ca, cb] = c.uv;
+        self.state([qa + (ca - qa) * 0.5, qb + (cb - qb) * 0.5])
+            .is_some_and(|mid| mid.gap < q.gap + c.gap)
     }
 
     /// The touch end ahead of `st` within two steps `h` along `dir`, and its distance.
@@ -2835,7 +2993,9 @@ impl March<'_, '_> {
 
     /// The march from `st` along `sign` times `n_A x n_B` until it ends (module docs), as
     /// runs cut at seams. `first` is a vertex before `st` (a node it left) with the step
-    /// taken from it.
+    /// taken from it. `found` holds the arcs the march has made so far: a walk from a seed
+    /// whose first step lies on one of them is dropped under the sampled rule (no runs,
+    /// `Owed::TraceOnFoundCurve`), as the pin drops a trace whose second point does.
     fn walk(
         &mut self,
         mut st: State,
@@ -2843,7 +3003,9 @@ impl March<'_, '_> {
         start: Cut,
         start_seed: Option<usize>,
         first: Option<(Vert, f64)>,
+        found: &[Run],
     ) -> Result<Vec<Run>, SsiError> {
+        let from_seed = first.is_none();
         let mut runs = Vec::new();
         let mut verts = Vec::new();
         let mut last_h = None;
@@ -3040,6 +3202,21 @@ impl March<'_, '_> {
                 }
                 return Err(stalled(next.p, h));
             };
+            // `Owed::TraceOnFoundCurve`'s Sample arm at a walk from a seed (row PF2941): the
+            // pin's trace stops at its second point on a curve already found (`point_count ==
+            // 0`), and a step clipped at the rim stops there only when the span's middle is
+            // on that curve too. Nothing of the walk is kept. Sample only: a seed off every
+            // found curve whose first step runs onto one's end where the surfaces are near
+            // tangent starts a curve of its own (the twisted strip turned 89.9 degrees, which
+            // the pin refuses and Prove builds), so Prove walks it.
+            if from_seed
+                && steps == 0
+                && self.rule.samples()
+                && self.first_on_found(&st, &fr, &next, &nfr, sign, exit.is_some(), found)?
+            {
+                self.sampled_owed.push(Owed::TraceOnFoundCurve);
+                return Ok(Vec::new());
+            }
             // The seeds on the span, in order.
             for (_, i) in self.seeds_on(&st, &fr, &next, &nfr, sign) {
                 let Some(s) = self.seeds.get(i) else { continue };
@@ -3521,7 +3698,8 @@ impl March<'_, '_> {
                     let travel = (q.p - st.p).length();
                     let ok = travel >= 0.25 * h
                         && travel <= 2.0 * h
-                        && (nfr.t * sign).dot(dir) >= COS_TURN;
+                        && (nfr.t * sign).dot(dir) >= COS_TURN
+                        && self.span_reads(st, fr, &q, &nfr, sign);
                     if !ok {
                         return None;
                     }
@@ -3555,9 +3733,64 @@ impl March<'_, '_> {
         // place; there a curve meeting the rim where the surfaces touch turns back over a step
         // and is no other branch (rod_into_thread, a rod moved up along the rim). A point with
         // no frame (the normals agree) is judged where the walk reads it.
-        let turned = seam && frame(&e).is_some_and(|ef| (ef.t * sign).dot(dir) < COS_PIN_SPAN_TURN);
-        let ok = travel <= 2.0 * h && ahead && !turned && self.inside(&e.uv);
+        let efr = frame(&e);
+        let turned = seam
+            && efr
+                .as_ref()
+                .is_some_and(|ef| (ef.t * sign).dot(dir) < COS_PIN_SPAN_TURN);
+        // The pin's span test (`span_reads`) is read at a seam's exit only, as the turn
+        // bound above: at a rim the point is the walk's end, and a curve meeting the rim where
+        // the surfaces touch reads its turn back there as a failed span however short the
+        // step (rod_into_thread's far rod, a sharp trim under Sample when read at rims too).
+        let read = !seam
+            || efr
+                .as_ref()
+                .is_none_or(|ef| self.span_reads(st, fr, &e, ef, sign));
+        let ok = travel <= 2.0 * h && ahead && !turned && read && self.inside(&e.uv);
         ok.then_some((e, Some((k, axis))))
+    }
+
+    /// Whether the step from `a` to `b` passes the pin's span test, under the sampled rule
+    /// (`Owed::MarchCert`'s arm; row PF2941): the pin's trace tests every next point
+    /// (`trace_curve_with` by `test_span_accuracy`) and halves a step that fails, so a long
+    /// step between two near-parallel curves of the intersection (two walls' offsets meeting
+    /// near tangentially, their normal curvatures small) is not taken from one to the other.
+    /// The span's cubic Hermite and its pcurves' (the vertices' uv velocities), read at the
+    /// pin's inner samples ([`sampled::span_reading`]) within the bars the sampled span
+    /// certificate takes. The certified rule steps by the curvature bounds alone: its spans
+    /// are proved afterwards.
+    fn span_reads(&self, a: &State, fa: &Frame, b: &State, fb: &Frame, sign: f64) -> bool {
+        if !self.rule.samples() || (b.p - a.p).length() <= self.res {
+            return true;
+        }
+        let (ta, tb) = (fa.t * sign, fb.t * sign);
+        let c = Hermite::new(a.p, ta, b.p, tb);
+        let delta = span_length(a.p, ta, b.p, tb) / 3.0;
+        let bezier = |ua: Point2, ub: Point2, va: Vec2, vb: Vec2| {
+            [ua, ua + va * (sign * delta), ub - vb * (sign * delta), ub]
+        };
+        let ([ua0, ua1], [ub0, ub1]) = (a.uv, b.uv);
+        let ([va0, va1], [vb0, vb1]) = (fa.vel, fb.vel);
+        let pc = [bezier(ua0, ub0, va0, vb0), bezier(ua1, ub1, va1, vb1)];
+        let bez = |b: &[Point2; 4], s: f64| {
+            let r = 1.0 - s;
+            let w = [r * r * r, 3.0 * r * r * s, 3.0 * r * s * s, s * s * s];
+            let x = b.iter().zip(w).fold(0.0, |acc, (p, w)| acc + p.x * w);
+            let y = b.iter().zip(w).fold(0.0, |acc, (p, w)| acc + p.y * w);
+            Point2::new(x, y)
+        };
+        let [pa, pb] = &pc;
+        let mut points = [(a.p, a.uv); sampled::SPAN_POINTS];
+        for (i, pt) in points.iter_mut().enumerate().skip(1) {
+            // usize to f64: a point's index, exact
+            #[allow(clippy::cast_precision_loss)]
+            let t = i as f64 / (sampled::SPAN_POINTS - 1) as f64;
+            *pt = (c.point(t), self.clamp([bez(pa, t), bez(pb, t)]));
+        }
+        sampled::span_reading(&points, [self.side(0).s, self.side(1).s]).is_some_and(|r| {
+            r.on.iter().all(|&o| o <= certify::RESIDUAL * self.tol)
+                && r.dist <= certify::DISTANCE * self.tol
+        })
     }
 
     /// The seams other than surface `k`'s across `axis` (the one `st` was moved across) that

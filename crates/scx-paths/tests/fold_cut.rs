@@ -155,6 +155,7 @@ fn path_sweep(
     let f = PathFrame::Shaped(Shape::PLAIN);
     let made = sweep_point_path_with(
         &region,
+        &[],
         &plane,
         &path,
         &f,

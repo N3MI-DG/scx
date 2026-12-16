@@ -188,7 +188,7 @@ use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis, coincide};
 use scx_surface::{Closed, Cylinder, Plane, Procedural, Surface};
 
 /// The sine of the angle within which a crossing is a tangent: `sin 2deg` (the pin's
@@ -628,6 +628,86 @@ pub fn intersect_lens(
     rims: Rims,
     lens: ThinLens,
 ) -> Closed<Intersection> {
+    lens_by(a, ae, b, be, acc, res, rims, lens, &mut overlap::certified)
+}
+
+/// [`intersect_lens`] under `proofs`: two NURBS nets are certified one surface at the
+/// decision site `CoincideBudget` (row PF4645): under [`Proofs::Sample`] the pin's budgeted
+/// proof is asked first ([`coincide::within_budget`]), and only a pair past the budget is
+/// sampled ([`sampled::coincide`]: not certified, marked); otherwise with no budget
+/// ([`overlap::certified`]). Certain where no pair reaches past the budget.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pair, its extents, how it is read and the mode"
+)]
+pub fn intersect_lens_under(
+    proofs: Proofs,
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    rims: Rims,
+    lens: ThinLens,
+) -> Decision<Closed<Intersection>> {
+    let mut decided = None;
+    let closed = lens_by(a, ae, b, be, acc, res, rims, lens, &mut |x, xe, y, ye| {
+        if !overlap::reads(x, xe, y, ye) {
+            return None;
+        }
+        // Under Sample the pin's budgeted proof is asked first: a pair within it is answered
+        // as the Prove arm answers it, unmarked; only a pair past it is sampled.
+        let mut within = None;
+        let folded = proofs.fork_decision_when(
+            DecisionSite::CoincideBudget,
+            &mut within,
+            (x, xe, y, ye),
+            |within, (x, _, y, _)| {
+                *within = coincide::within_budget(x, y, false);
+                Ok::<_, Infallible>(within.is_none())
+            },
+            |within, (x, xe, y, ye)| {
+                Ok(match within.take() {
+                    Some(answer) => answer.and_then(|c| overlap::region(&c, xe, ye)),
+                    None => overlap::certified(x, xe, y, ye),
+                })
+            },
+            |_, li, _| sampled::coincide(li),
+        );
+        let found = match folded {
+            Ok(d) => d,
+            Err(e) => match e {},
+        };
+        let mut overlap = None;
+        decided = Some(found.map(|o| overlap = o));
+        overlap
+    });
+    decided
+        .unwrap_or_else(|| Decision::certain(()))
+        .map(|()| closed)
+}
+
+/// How [`lens_by`] certifies two NURBS nets one surface over their extents.
+type Certify<'c> = dyn FnMut(&NurbsSurface<3>, &Extent2d, &NurbsSurface<3>, &Extent2d) -> Option<Vec<Overlap>>
+    + 'c;
+
+/// [`intersect_lens`], two NURBS nets certified one surface by `certify`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pair, its extents, how it is read and the certificate"
+)]
+fn lens_by(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    rims: Rims,
+    lens: ThinLens,
+    certify: &mut Certify<'_>,
+) -> Closed<Intersection> {
     let [acc_a, acc_b] = acc;
     let tol = coincident(res, acc_a, acc_b);
     // The apple and the lemon of one spindle torus, each a procedural revolution. perf: two
@@ -667,9 +747,7 @@ pub fn intersect_lens(
         // Only NURBS pairs: the pin's `is_exact_bspline_definition` (PF4496) takes exact
         // definitions (bound 0), which scx holds as NURBS or analytic surfaces; a procedural
         // face is a fit (a blend's bound is above 0) and is left out, as the pin leaves it.
-        (Surface::Nurbs(x), Surface::Nurbs(y))
-            if let Some(o) = overlap::certified(x, ae, y, be) =>
-        {
+        (Surface::Nurbs(x), Surface::Nurbs(y)) if let Some(o) = certify(x, ae, y, be) => {
             Closed::Solved(Intersection::Coincident(o))
         }
         // Twin walls (rows PF1560, PF1577, PF1939): two patches of one procedural record, or
@@ -870,6 +948,8 @@ pub fn section_by_plane(
     )
 }
 
+#[cfg(test)]
+mod coincide_budget_tests;
 #[cfg(test)]
 mod exact_net_tests;
 #[cfg(test)]

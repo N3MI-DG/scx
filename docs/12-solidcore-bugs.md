@@ -289,6 +289,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`cone-wall-round-curves-fail-check`](#cone-wall-round-curves-fail-check): a round along a cone's ruling whose rail leaves the cone is built at the right volume but fails the pin's own check.
 - [`meridian-crossing-turned-into-a-folded-surface`](#meridian-crossing-turned-into-a-folded-surface): an edge turned about an axis whose distance and height together come back to an earlier pair is swept into a surface that passes through itself.
 - [`g2-block-shell-inside-its-curvature-refused`](#g2-block-shell-inside-its-curvature-refused): a convex block rounded G2 and r1 along its top, shelled inward by less than its least radius of curvature, is refused `Collapses`.
+- [`self-crossing-outline-extruded`](#self-crossing-outline-extruded): an outline whose cubic crosses its closing line twice is extruded as drawn, its lobe counted negative, where scx refuses it as crossing itself.
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
 - [`cci-trim-wrong-interval`](#cci-trim-wrong-interval): after its coincidence check, the curve intersector trims its first curve's interval to the second curve's parameters where a coincident range ends the second curve's interval.
 
@@ -1449,8 +1450,8 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Input: a face that turns towards the viewer within a 32nd of an edge.
 - Truth: the exact turning points on the edge.
 - solidcore: samples each curved edge at 32 points, and loses a sliver of 1.4% of a rim.
-- scx: exact.
-- Evidence: research 74 §43; `crates/scx-hlr/src/outline.rs`; solidcore `hlr.rs`.
+- scx: exact where the edge's faces have closed forms. An edge of a face with none (NURBS, procedural) takes the pin's 32 samples (`scx_hlr::outline::sampled`, `Owed::OutlineSampled`, PF4680), so this bug is carried there until the Owed proof (PF4691) lands.
+- Evidence: research 74 §43; `crates/scx-hlr/src/outline.rs`; solidcore `hlr.rs`, `eval/outline.rs`.
 - Seen: earlier pin. The 32 samples are still in the current source.
 
 ## Files in and out
@@ -2508,6 +2509,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
+
+### `self-crossing-outline-extruded`
+
+**An outline whose cubic crosses its own closing line is extruded as drawn: its lobe is counted negative.** SolidCraft sc-911 [83] (`io svg::tests::imported_cubic_outlines_extrude_to_valid_solids`, path h): its second cubic `C 900 1450, 1100 1600, 1000 1499.99` leaves (1000, 1500) and crosses the closing line `L200 1500` twice, at x 999.979 and x 977.768 (SVG px), so the outline crosses itself in a lobe about 22 px (5.9 mm) wide. Moving the end to 1500.01 or 1500 still crosses at x 977.8.
+- The truth: a loop crossing itself bounds no one region; a solid from it is the region it winds round once (lobe included as material, or refused as no profile), never the signed integral.
+- solidcore (1d20f9686b, through SolidCraft's test): builds it with no touch check; the test's expected volume is the signed integral, the lobe negative. Read from the test and the reader (`check_regions` has no crossing check); the pin's solid was not checked for validity.
+- scx: refuses it (`Region::drawn`, "segment 1 touches segment 2"). The test's outline is listed for SolidCraft as a test-expectation item.
+- Row: PF4670 (tier X).
+
+Evidence: research 88, "PF4662 slice 1 as built". Current pin, through SolidCraft's test.
 
 ### `cci-trim-wrong-interval`
 
@@ -3916,3 +3927,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: refuses `NoSolid` (`scx-offset` `offset_by_shell::a_cube_with_a_cubic_cavity_offsets_shell_by_shell`). Its room search finds the point but cannot certify it, so the refusal is not renamed `NoRoom`.
 - Evidence: research 88, "PF4533 as built (area-sc-shell-3 slice 2)".
 - Seen: pin 22ba5d37ce.
+
+### `apex-round-past-rim-refused-too-large`
+
+**Rounding the apex edge of a triangular hole whose tip reaches into a disc's rim round, the pin refuses the round as too large and offers a fit, although the round fits: its rails stay on the hole's walls and its face lies wholly under the disc's top.**
+
+- Input: SolidCraft user design bl16case: a disc r50 x 10 (z 0..10), its top rim rounded r10 (the torus takes the whole side, the top is the disc r < 40), a triangular hole (-10, 0) (10, 0) (0, 42) through it; the hole's apex edge (a concave vertical line, 26.78 degrees between its walls, z 0..sqrt(96), ending on the torus) rounded r2.
+- Truth (closed form): the ball's axis lies 2 / sin(a) from the apex (a = atan(10 / 42)), its feet at rho 33.884 and its arc at rho 35.365 at most, so the round's face lies under the top plane, 4.6 from the torus. The body is the disc less the triangle with its apex rounded r2: the top plane and the torus close over the filled tip. It adds the tip region (area 4 (4.2 - pi / 2 + a) = 11.451787416) times its height (10 under the plane, the torus's height past rho 40), 114.485981986 in all: 7 faces.
+- solidcore (pin a10f65bfd5, SolidCraft v0.64): refuses, "the fillet is larger than the faces beside its edges allow, at the edge at (0.000, 42.000, 4.899); it builds at a radius of 0.490188 mm" (`blend::fillet_executive::session::finish`). The fit is the radius at which the rails reach the plane / torus seam circle (rho 40, 0.4901976 in closed form): the pin takes the rails' end only on the end face the edge ends on.
+- scx: builds it (row PF4687): the region kept in the torus's convex hull, whose disc is the top face (`scx-blend` `apex_round_past_rim`). Recorded beyond the pin as row PF4688 (X).
+- Evidence: research 88, "PF4687 as built (area-bl16-user-1)".
+- Seen: pin a10f65bfd5.
