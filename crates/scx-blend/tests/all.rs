@@ -208,6 +208,7 @@ mod pole_chamfer;
 mod pole_rim;
 mod pot_handle_round;
 mod probe_cone_cut_round;
+mod probe_cylinder_extent;
 mod probe_knife_decide;
 mod probe_round_rim_normals;
 mod quadric_ball;
