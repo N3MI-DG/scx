@@ -3,7 +3,8 @@
 //! from the drops measured, on the pin's box and round cases (the round as a stadium's
 //! tangent arcs), two arcs tangent inside one another (the curvature's sign), a cylinder's
 //! caps and seam, and a kink at the angle tolerance; `seam_stations` (row PF2214) station by
-//! station on the same edges; a net cut into cells along an edge (PF2648).
+//! station on the same edges; a net cut into cells along an edge (PF2648); the rates (G3,
+//! G4) across a net sampled (PF4603), on the pin's plane-into-transition cases.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -24,6 +25,7 @@ use scx_bodyq::{
 };
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
@@ -257,12 +259,12 @@ fn past_the_curvature_jump_the_rates_are_proved_equal() {
     near(&c, Order::G2, 0.5, 1e-9);
 }
 
-/// The order past G2 is not read through a net's use: undecided at the edge's start, its
-/// drops whole.
-fn unread_past_g2(c: &Continuity) {
+/// The orders past G2 are sampled through a net's use (PF4603): marked, their drops points.
+fn sampled_past_g2(c: &Continuity) {
+    assert_eq!(c.sampled, Some(Owed::SeamRatesSampled), "{c:?}");
     for o in [Order::G3, Order::G4] {
-        let d = c.measured[o as usize];
-        assert_eq!(d.bracket, Ivl::whole(), "{o:?}");
+        let d = c.measured[o as usize].bracket;
+        assert!(d.lo == d.hi && d.lo.is_finite(), "{o:?}: {d:?}");
     }
 }
 
@@ -275,7 +277,7 @@ fn a_nurbs_face_meets_its_plane_at_its_slope_and_no_closer() {
     assert_eq!(refuted_at(&c), Order::G1);
     near(&c, Order::G0, 0.0, 1e-9);
     near(&c, Order::G1, 0.25 * std::f64::consts::PI, 1e-9);
-    unread_past_g2(&c);
+    sampled_past_g2(&c);
 }
 
 #[test]
@@ -293,7 +295,10 @@ fn a_nurbs_twin_stadium_jumps_in_curvature_by_the_inverse_radius() {
             near(&c, Order::G0, 0.0, 1e-9);
             near(&c, Order::G1, 0.0, 1e-9);
             near(&c, Order::G2, 0.5, 1e-9);
-            unread_past_g2(&c);
+            // a line into a circle: the rates agree, as the analytic stadium's
+            sampled_past_g2(&c);
+            near(&c, Order::G3, 0.0, 1e-9);
+            near(&c, Order::G4, 0.0, 1e-9);
             seen += 1;
         }
     }
@@ -301,8 +306,8 @@ fn a_nurbs_twin_stadium_jumps_in_curvature_by_the_inverse_radius() {
 }
 
 #[test]
-fn a_nurbs_twin_cylinder_seam_is_g2_and_unread_past_it() {
-    // one rational net on both sides of the seam: G2 proved, G3 left undecided
+fn a_nurbs_twin_cylinder_seam_is_g2_proved_and_g4_sampled() {
+    // one rational net on both sides of the seam: G2 proved, G3 and G4 met at the samples
     let m = cylinder(
         &Frame::WORLD,
         Length::from_mm(3.0),
@@ -315,19 +320,12 @@ fn a_nurbs_twin_cylinder_seam_is_g2_and_unread_past_it() {
     assert!(!s.is_empty());
     for e in s {
         let c = run(&twin, e);
-        assert_eq!(c.proved, Some(Order::G2), "{c:?}");
-        assert!(
-            matches!(
-                c.limit,
-                Some(Limit::Undecided {
-                    order: Order::G3,
-                    ..
-                })
-            ),
-            "{c:?}"
-        );
+        assert_eq!(c.proved, Some(Order::G4), "{c:?}");
+        assert_eq!(c.limit, None);
         near(&c, Order::G2, 0.0, 1e-9);
-        unread_past_g2(&c);
+        sampled_past_g2(&c);
+        near(&c, Order::G3, 0.0, 1e-9);
+        near(&c, Order::G4, 0.0, 1e-9);
     }
     for cap in [m.faces.bottom, m.faces.top] {
         for e in between(&twin, m.faces.wall, cap) {
@@ -429,9 +427,9 @@ fn box_stations_are_square_and_a_seam_s_are_zero() {
 }
 
 /// PF2214: across a net (the stadium's NURBS twin) the stations read G0 to G2 as the
-/// analytic stadium's and leave G3 and G4 whole.
+/// analytic stadium's, and G3 and G4 as its too, sampled (PF4603).
 #[test]
-fn a_nurbs_twin_s_stations_read_to_g2() {
+fn a_nurbs_twin_s_stations_read_as_the_stadium_s() {
     let (body, f) = stadium();
     let twin = nurbs_twin(&body);
     let e = between(&twin, f.walls[0][0], f.walls[0][1])[0];
@@ -439,10 +437,56 @@ fn a_nurbs_twin_s_stations_read_to_g2() {
     every_station(&s, Order::G0, 0.0, 1e-9);
     every_station(&s, Order::G1, 0.0, 1e-9);
     every_station(&s, Order::G2, 0.5, 1e-9);
-    for st in &s {
-        assert_eq!(st.drops[3], Ivl::whole());
-        assert_eq!(st.drops[4], Ivl::whole());
-    }
+    every_station(&s, Order::G3, 0.0, 1e-9);
+    every_station(&s, Order::G4, 0.0, 1e-9);
+    assert!(
+        s.iter()
+            .all(|st| st.sampled == Some(Owed::SeamRatesSampled))
+    );
+}
+
+/// PF4603, the pin's SolidCraft `a_plane_into_a_g2_transition_is_curvature_continuous_but_not_g3`:
+/// a plane into a cubic whose first three control points lie on the plane's line, extruded
+/// (a NURBS face). For (0,0), (L,0), (2L,0), (3L,H) the curvature starts at zero (G2) and its
+/// arc-length rate at 2H / (9L^3): with L = H = 10, 2 / 900 per mm^2, so G3 fails there.
+#[test]
+fn a_plane_into_a_g2_transition_is_g2_and_not_g3() {
+    let (body, e, _) =
+        along_common::plane_into_bezier(&[[0.0, 0.0], [10.0, 0.0], [20.0, 0.0], [30.0, 10.0]]);
+    let c = run(&body, e);
+    assert_eq!(c.proved, Some(Order::G2), "{c:?}");
+    assert_eq!(refuted_at(&c), Order::G3);
+    assert_eq!(c.sampled, Some(Owed::SeamRatesSampled));
+    near(&c, Order::G2, 0.0, 1e-6);
+    near(&c, Order::G3, 2.0 / 900.0, 1e-9);
+}
+
+/// PF4603, the pin's `a_plane_into_a_g3_transition_holds_the_change_of_curvature_but_not_g4`:
+/// a plane into a quartic whose first four control points lie evenly on the plane's line.
+/// For (0,0), (L,0), (2L,0), (3L,0), (4L,H) the curvature and its rate start at zero (G3)
+/// and the rate's rate at 3H / (32L^4): with L = 5, H = 10, 3 / 2000 per mm^3. Within a
+/// looser tolerance on it the same edge is G4.
+#[test]
+fn a_plane_into_a_g3_transition_is_g3_and_not_g4() {
+    let (body, e, _) = along_common::plane_into_bezier(&[
+        [0.0, 0.0],
+        [5.0, 0.0],
+        [10.0, 0.0],
+        [15.0, 0.0],
+        [20.0, 10.0],
+    ]);
+    let c = run(&body, e);
+    assert_eq!(c.proved, Some(Order::G3), "{c:?}");
+    assert_eq!(refuted_at(&c), Order::G4);
+    near(&c, Order::G3, 0.0, 1e-9);
+    near(&c, Order::G4, 3.0 / 2000.0, 1e-9);
+    let loose = ContinuityTolerances {
+        curvature_accel: 1e-2,
+        ..tol()
+    };
+    let c = continuity(&body, e, &loose, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(c.proved, Some(Order::G4), "{c:?}");
+    assert_eq!(c.limit, None);
 }
 
 /// PF2214: no station is an empty list, one the edge's start (as the pin's
@@ -507,7 +551,7 @@ fn a_net_cut_into_cells_along_the_edge_answers_as_one_cell_at_a_bounded_cost() {
     assert_eq!(many.proved, one.proved);
     near(&many, Order::G0, 0.0, 1e-9);
     near(&many, Order::G1, 0.25 * std::f64::consts::PI, 1e-9);
-    unread_past_g2(&many);
+    sampled_past_g2(&many);
     // a few pieces per line, not a split to the rounding at each (615 before, 46 after)
     assert!(
         cost <= one_cost + 4 * lines.len() as u64,

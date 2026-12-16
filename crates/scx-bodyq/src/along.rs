@@ -1498,6 +1498,28 @@ impl Side<'_> {
         })
     }
 
+    /// The side's normal section across the edge at `t` (the curve's point `p` and
+    /// derivative `dp` there), across `w = n x T` as [`jumps`] reads it: its curvature and
+    /// that curvature's two arc-length rates, read at the point (a field's bracket's middle,
+    /// a net's [`NetUse::rates_at`]). A sample (`Owed::SeamRatesSampled`); `None` where it
+    /// cannot be had.
+    fn rates_at(&self, p: Vec3<Ivl>, dp: Vec3<Ivl>, t: f64) -> Option<[f64; 3]> {
+        match self {
+            Self::Field(f) => {
+                let ft = f.foot(p)?;
+                let n = ft.n0 * Ivl::from(f.sign);
+                let foot = p - ft.n0 * ft.delta;
+                let w = unit(n.cross(unit(dp)?))?;
+                Some(f.bends(foot, n, w)?.map(Ivl::mid))
+            }
+            Self::Net(n) => {
+                let tangent =
+                    crate::net_use::unit_f64(Vec3::new(dp.x.mid(), dp.y.mid(), dp.z.mid()))?;
+                n.rates_at(t, tangent)
+            }
+        }
+    }
+
     /// Whether the side is read from the edge curve's point (a field), so that a piece's
     /// read needs the curve's models.
     const fn reads_curve(&self) -> bool {
@@ -1546,6 +1568,25 @@ impl Claim {
         let ra = a.read_at(p, dp, t, ask)?;
         let rb = b.read_at(p, dp, t, ask)?;
         self.measure_reads([ra, rb])
+    }
+
+    /// The jump in section value `k` past the curvature (1 its rate, 2 the rate's rate)
+    /// across faces read through their uses at `t`, sampled at the point (the pin's
+    /// `continuity::station`, `Owed::SeamRatesSampled`): `None` for any other claim, or where
+    /// a side cannot be read there.
+    pub(crate) fn rate_jump_at_uses(
+        self,
+        edge: &Edge<'_>,
+        [a, b]: &[Side<'_>; 2],
+        t: f64,
+    ) -> Option<f64> {
+        let Self::Bend(k @ 1.., _) = self else {
+            return None;
+        };
+        let (p, dp) = edge.point(t);
+        let ra = a.rates_at(p, dp, t)?;
+        let rb = b.rates_at(p, dp, t)?;
+        Some((ra.get(k)? - rb.get(k)?).abs())
     }
 
     /// The drop's bracket at `t` for faces read through their uses (whole where it has none).

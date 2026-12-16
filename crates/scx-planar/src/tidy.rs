@@ -17,7 +17,7 @@
 //!
 //! | the pin | here |
 //! |---|---|
-//! | `conic_spans` (a rational spline with double knots as its conic spans) | not needed: scx's images are conic arcs, never splines |
+//! | `conic_spans` (a rational spline with double knots as its conic spans) | [`conic_spans`]: an edge's stretch read in the plane ([`crate::read_in_plane`]) of a circle at a slant is such a spline |
 //! | `flat_conic` (a conic seen edge-on as its line) | not needed: scx images an edge-on conic as its line |
 //! | `round_conics`, its circle test within a fixed `1e-9` | [`round_conics`] over [`Segment`]s, the circle and the shared ends decided within the caller's `coincide` |
 //! | `meet_at_shared_ends(&mut [Piece], gap)` | [`meet_at_shared_ends`] returning the pieces |
@@ -32,6 +32,7 @@ use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::{Segment, SegmentKind, Sense};
+use scx_nurbs::NurbsCurve;
 use scx_profile::Bezier;
 
 /// The angle of `v` from the x axis, in `(-π, π]`.
@@ -47,6 +48,72 @@ fn sweep_of(centre: Point2, start: Point2, end: Point2, sense: Sense) -> f64 {
         Sense::Forward => turn.rem_euclid(TAU),
         Sense::Reversed => (-turn).rem_euclid(TAU),
     }
+}
+
+/// The conic spans of a rational quadratic `spline` whose inner knots are all double (each
+/// knot after the three clamped ones at the start given twice, then three clamped at the end),
+/// as an edge's stretch of a circle at a slant is read in a plane ([`crate::read_in_plane`]):
+/// one [`Segment::conic`] per span, the same curve, each span's middle weight over the
+/// geometric mean of its end weights (a conic's end weights are 1). `None` for any other
+/// spline: another degree, a single inner knot, a weight not positive and finite, or a middle
+/// weight at which the span is no conic arc a sketch holds (`rho = w / (1 + w)` not below
+/// `1 - 1e-6`, the pin's cap, or a weight [`Segment::conic`] refuses); the caller keeps the
+/// spline then.
+///
+/// The pin's `conic_spans` (solidcore-kernel `eval/outline/pieces.rs`), which SolidCraft's
+/// whole-body projection runs on each stretch of an edge on the outline (`tidy_stretch`).
+#[must_use]
+pub fn conic_spans(spline: &NurbsCurve<2>) -> Option<Vec<Segment>> {
+    if spline.degree() != 2 {
+        return None;
+    }
+    let pts = spline.points();
+    let k = spline.knots();
+    let spans = pts.len().saturating_sub(1) / 2;
+    if spans == 0 || pts.len() != 2 * spans + 1 || k.len() != pts.len() + 3 {
+        return None;
+    }
+    let ones;
+    let w = if let Some(w) = spline.weights() {
+        w
+    } else {
+        ones = vec![1.0; pts.len()];
+        &ones
+    };
+    if w.len() != pts.len() {
+        return None;
+    }
+    // Knots t t t, then each inner knot twice, then u u u.
+    let double = (0..spans - 1).all(|i| k.get(3 + 2 * i) == k.get(4 + 2 * i));
+    let last = k.len() - 1;
+    let ends = k.first() == k.get(1)
+        && k.get(1) == k.get(2)
+        && k.get(last) == k.get(last - 1)
+        && k.get(last - 1) == k.get(last - 2);
+    if !(double && ends) {
+        return None;
+    }
+    let point = |i: usize| pts.get(i).map(|p| Point2::new(p[0], p[1]));
+    (0..spans)
+        .map(|i| {
+            let (a, apex, b) = (point(2 * i)?, point(2 * i + 1)?, point(2 * i + 2)?);
+            let (w0, w1, w2) = (*w.get(2 * i)?, *w.get(2 * i + 1)?, *w.get(2 * i + 2)?);
+            if !(w0 > 0.0 && w2 > 0.0) {
+                return None;
+            }
+            let wm = w1 / (w0 * w2).sqrt();
+            if !(wm.is_finite() && wm > 0.0) {
+                return None;
+            }
+            // Past this a conic's middle weight no longer survives its shape (the pin's cap
+            // in `conic_point`): the spline stays as it is.
+            // `wm` is finite and positive here, so the ratio is a number.
+            if wm / (1.0 + wm) >= 1.0 - 1e-6 {
+                return None;
+            }
+            Segment::conic(a, apex, b, wm)
+        })
+        .collect()
 }
 
 /// `pieces` with every ellipse arc whose semi-axes differ by at most `coincide` as the arc of
@@ -392,6 +459,50 @@ mod tests {
     }
 
     const COINCIDE: f64 = 1e-9;
+
+    /// The pin's `a_rational_spline_with_double_knots_is_its_conic_spans`: two quarter conics
+    /// of the unit circle as one rational quadratic with a double knot between them come back
+    /// as the two conics; a spline with a single inner knot is no conic spans.
+    #[test]
+    fn a_rational_spline_with_double_knots_is_its_conic_spans() {
+        let h = std::f64::consts::FRAC_PI_4;
+        let w = fmath::cos(h);
+        let corner = |a: f64| {
+            let p = at(a + h);
+            [p.x / w, p.y / w]
+        };
+        let pt = |p: Point2| [p.x, p.y];
+        let spline = NurbsCurve::new(
+            scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+            vec![
+                pt(at(0.0)),
+                corner(0.0),
+                pt(at(2.0 * h)),
+                corner(2.0 * h),
+                pt(at(4.0 * h)),
+            ],
+            Some(vec![1.0, w, 1.0, w, 1.0]),
+        )
+        .unwrap();
+        let spans = conic_spans(&spline).unwrap();
+        assert_eq!(spans, vec![quarter(0.0), quarter(2.0 * h)]);
+        // The same curve with its weights all scaled: the middle weight over the ends' mean.
+        let scaled = NurbsCurve::new(
+            spline.knot_vector().clone(),
+            spline.points().to_vec(),
+            Some(vec![3.0, 3.0 * w, 3.0, 3.0 * w, 3.0]),
+        )
+        .unwrap();
+        assert_eq!(conic_spans(&scaled).unwrap(), spans);
+        // Single inner knots are not spans of conics.
+        let smooth = NurbsCurve::new(
+            scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0, 0.0], [1.0, 1.0], [2.0, 0.0], [3.0, 1.0]],
+            None,
+        )
+        .unwrap();
+        assert_eq!(conic_spans(&smooth), None);
+    }
 
     /// The pin's `four_quarter_conics_of_a_circle_are_the_circle`.
     #[test]

@@ -51,6 +51,7 @@ owed_kinds! {
     CrestMarch = 52, "crest_march", "solidcore::blend::blend_corner::end::cap_end_whose_rail_misses_side_edge", pending;
     FacesJoint = 54, "faces_joint", "solidcore::blend::foot_blend::FootBlend::of_faces", pending;
     TrimShape = 56, "trim_shape", "solidcore::nurbs::b_spline_curve::p3::BSplineCurve::assert_valid_with", pending;
+    SeamRatesSampled = 58, "seam_rates_sampled", "crates/kernel-solidcore/src/continuity.rs::station", pending;
     SpineFrame = 60, "spine_frame", "solidcore::nurbs::srf_adv::p4::create_b_vectors", pending;
     FootRamp = 62, "foot_ramp", "solidcore::blend::foot_blend::FootBlend::prove_law", pending;
     RailMeetings = 100, "rail_meetings", "solidcore::blend::fillet_executive::session::touching_rails::SessionObjects::split_touching_rails", pending;
@@ -177,4 +178,6 @@ owed_kinds! {
     SampledDisplayFold = 250, "sampled_display_fold", "solidcore_tess::mesher::sag::refine", decision;
     RadialOrderAtPoint = 242, "radial_order_at_point", "solidcore::topology::brep::validation::assert_valid::edge::radial_order", bound(in_place);
     ExitPastEnd = 237, "exit_past_end", "solidcore::blend::fillet_intersector::FilletIntersector::compute_next_point", decision;
+    CoincideBudget = 59, "coincide_budget", "solidcore::surface::bspline_coincide::certify_nurbs_full_coincidence_cancellable", decision;
+    TwoPointDirect = 61, "two_point_direct", "solidcore::blend::fillet_geom::p1::two_pnts_intersection", decision;
 }

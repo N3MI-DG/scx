@@ -57,17 +57,17 @@ use scx_surface::{Definition, Motion, Surface};
 /// A torus read off a surface: the point of its axis at its tube's centre circle, the unit
 /// axis, the major and the minor radius.
 #[derive(Debug, Clone, Copy)]
-struct Tube {
-    centre: Point3,
-    axis: Vec3,
-    major: f64,
-    minor: f64,
+pub(crate) struct Tube {
+    pub(crate) centre: Point3,
+    pub(crate) axis: Vec3,
+    pub(crate) major: f64,
+    pub(crate) minor: f64,
 }
 
 /// `s` read as a torus (the pin's `circle_round_torus`): a torus, or a NURBS net of revolution
 /// ([`scx_surface::net_revolution`]) whose meridian is proved a circle within `tol`
 /// ([`Curve::as_arc`]) in a plane through the axis. `None` for any other surface.
-fn tube(s: &Surface, tol: f64) -> Option<Tube> {
+pub(crate) fn tube(s: &Surface, tol: f64) -> Option<Tube> {
     match s {
         Surface::Torus(t) => {
             let f = t.frame();
@@ -179,7 +179,7 @@ fn asked_screw(body: &Brep, asked: &BTreeMap<FaceId, f64>) -> Option<Vec3> {
 /// The round through `start` on its torus, walked across its edges, and the one plane face
 /// across them that holds its contact circle (the pin's `terminal_round`): the round's faces,
 /// the cap, the side and the lands; `None` where there is no such plane or more than one.
-fn terminal_round(
+pub(crate) fn terminal_round(
     body: &Brep,
     start: FaceId,
     t: Tube,

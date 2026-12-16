@@ -8,14 +8,19 @@
 // through the corner, raw-point and exact checks) and the overhang proofs a whole coincidence
 // reads, and Stage 2 (`propose_subpatch_maps`, in `coincide/propose.rs`). The graph-peel
 // verdicts of a partial coincidence, the boundary segments and the tolerance proximity are not
-// moved yet. The net is read from a `NurbsSurface<3>` (homogeneous points `w P` and weights),
+// moved: scx asks only the boolean's question (the pin's `BooleanQuestion`, #31553, #32774), which
+// stops at the first cell that is not identical, reads witnesses on nets of up to 16384 knots and
+// spends at most `MAX_EXACT_WORK` ([`within_budget`]; past it, decision site
+// `CoincideBudget`: not certified under `Proofs::Sample`, [`full`] otherwise; no cancellation). The net is read from a `NurbsSurface<3>` (homogeneous points `w P` and weights),
 // never clipped, so the pin's `RawPoles::Cartesian`, `clip_domain` and `SurfaceNet` are not
 // moved (Stage 2 reads `crate::bezier::patches` for the floating Boehm pieces): the box
 // disproof before Stage 1 bounds the control net, and the average normal of
 // `union_univalent_default_normal` reads the exact pieces rounded. The grid disproof
 // (`fp_map_definitely_not_identical`, PF4645) reads the raw nets with interval witnesses
 // ([`raw_map_grid_disproved`]) in place of the floating pieces, and the pin's floating disproof
-// on the pieces' boxes is not moved. The pin's `ExactRat` is `scx_num::rational::Rational`; its
+// on the pieces' boxes is not moved; so are its probes (`fp_map_has_point_mismatch`,
+// [`raw_map_probes_apart`]) and its per-cell disproof (`fp_cell_clearly_apart`, [`cell_apart`],
+// its pieces' box test not moved). The pin's `ExactRat` is `scx_num::rational::Rational`; its
 // `None` past the size bound is the `checked_*` operations' `None`, read as not certified.
 // Written here: `Coincidence::qualifies` (the pin's `qualifies_as_full_coincidence`),
 // `Coincidence::overlap`, `RawNet::of`, `RawNet::bounds`, [`full`] and the tests marked as ours.
@@ -123,16 +128,6 @@ impl AffineMap {
     }
 }
 
-/// Certification verdict for one cell of the common overlap knot grid (the verdicts the
-/// moved part gives: the pin's `GraphPeelApart` is not moved).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CellVerdict {
-    /// Proved algebraically identical (`X_A W_B - X_B W_A == 0` componentwise, exactly).
-    Identical,
-    /// Not proved identical.
-    Unresolved,
-}
-
 /// A certified coincidence of two surfaces under one map (the parts of the pin's
 /// `CertifiedCoincidence` its whole-coincidence answer reads).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -189,9 +184,96 @@ impl Coincidence {
 /// checks, as in the pin.
 #[must_use]
 pub fn full(a: &NurbsSurface<3>, b: &NurbsSurface<3>, whole_surface: bool) -> Option<Coincidence> {
+    asked(a, b, whole_surface, &mut Work::unlimited())
+}
+
+/// [`full`] within the pin's budget of exact work ([`Work`]).
+fn asked(
+    a: &NurbsSurface<3>,
+    b: &NurbsSurface<3>,
+    whole_surface: bool,
+    work: &mut Work,
+) -> Option<Coincidence> {
     let ra = RawNet::of(a)?;
     let rb = RawNet::of(b)?;
-    certify([a, b], &ra, &rb, whole_surface).filter(|c| c.qualifies(whole_surface))
+    certify([a, b], &ra, &rb, whole_surface, work).filter(|c| c.qualifies(whole_surface))
+}
+
+/// The pin's most exact work in one check of the boolean's question (`MAX_EXACT_WORK`), over
+/// all its candidate maps: one unit per Bézier piece decomposed exactly and per grid cell
+/// restricted exactly. Past it the pin answers not certified and the boolean falls back to its
+/// tolerance checks.
+const MAX_EXACT_WORK: usize = 16_384;
+
+/// The exact work one check may still do (the pin's `ExactWork`, without its cancellation:
+/// the caller here has none to ask). Once a charge is refused the check is spent: every later
+/// charge is refused too, so a check that spent its budget certifies nothing after it.
+struct Work {
+    left: usize,
+    spent: bool,
+}
+
+impl Work {
+    /// No limit ([`full`]).
+    const fn unlimited() -> Self {
+        Self::within(usize::MAX)
+    }
+
+    /// At most `units`.
+    const fn within(units: usize) -> Self {
+        Self {
+            left: units,
+            spent: false,
+        }
+    }
+
+    /// Takes `units`; `None` once the budget is spent.
+    fn charge(&mut self, units: usize) -> Option<()> {
+        if self.spent {
+            return None;
+        }
+        let Some(left) = self.left.checked_sub(units) else {
+            self.spent = true;
+            return None;
+        };
+        self.left = left;
+        Some(())
+    }
+}
+
+/// [`full`] within the pin's [`MAX_EXACT_WORK`], as the pin's boolean asks it
+/// (`certify_nurbs_full_coincidence_cancellable`): `Some` with [`full`]'s own answer where the
+/// budget did not bind (no charge was refused, so every step [`full`] takes was taken), `None`
+/// where the proof needs more. The decision site `CoincideBudget` (code 59, row PF4645) asks
+/// it before its arms: a pair within the budget is answered as [`full`] answers it, unmarked;
+/// only a pair past it reaches [`sampled::spent`] under Sample, or [`full`] under Prove.
+// The outer `None` is the budget spent, the inner the certificate's own answer.
+pub fn within_budget(
+    a: &NurbsSurface<3>,
+    b: &NurbsSurface<3>,
+    whole_surface: bool,
+) -> Option<Option<Coincidence>> {
+    let mut work = Work::within(MAX_EXACT_WORK);
+    let answer = asked(a, b, whole_surface, &mut work);
+    if answer.is_none() && work.spent {
+        return None;
+    }
+    Some(answer)
+}
+
+/// The sampled arm of the decision site `CoincideBudget` (code 59, row PF4645).
+pub mod sampled {
+    use scx_num::cert::{Licence, Unproved};
+
+    use super::Coincidence;
+
+    /// A pair whose proof needs more than the pin's [`super::MAX_EXACT_WORK`]
+    /// ([`super::within_budget`] is `None`) answers not certified, which the caller's general
+    /// method then reads, as the pin's boolean falls back to its tolerance checks; [`super::full`]
+    /// (the Prove arm) has no budget.
+    pub fn spent(licence: &Licence<'_>) -> Unproved<Option<Coincidence>> {
+        licence.unproved(None)
+    }
 }
 
 /// A surface's own control net as the certificate reads it (the pin's `RawBSplineNet` of
@@ -277,6 +359,17 @@ impl RawNet {
 
     /// The box `[lo x, lo y, lo z, hi x, hi y, hi z]` of the Cartesian control points (each
     /// rounded once: the box is widened by the caller's pad) and their largest magnitude.
+    /// How many Bézier pieces the net decomposes into: its nonempty knot spans in `u` times
+    /// those in `v` (the pin charges one unit of exact work for each).
+    fn pieces(&self) -> usize {
+        let spans = |k: &[f64]| {
+            k.windows(2)
+                .filter(|w| matches!(w, [a, b] if a < b))
+                .count()
+        };
+        spans(&self.u_knots).saturating_mul(spans(&self.v_knots))
+    }
+
     fn bounds(&self) -> Option<([f64; 6], f64)> {
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
@@ -1173,7 +1266,11 @@ fn build_exact_common_grid(
     Some(out)
 }
 
-const MAX_RAW_WITNESS_KNOTS: usize = 256;
+/// The pin's bound on the knots of a net the point witnesses read when the boolean asks its
+/// yes/no question (`MAX_RAW_WITNESS_KNOTS_BOOLEAN`; `MAX_RAW_WITNESS_KNOTS`, 256, for its
+/// other callers, which scx does not have): a loft through many sections has over a thousand
+/// knots, and without the witness its exact decomposition costs minutes.
+const MAX_RAW_WITNESS_KNOTS: usize = 16_384;
 const MAX_RAW_WITNESS_DEGREE: usize = 8;
 
 /// Positive-weight raw tensor de Boor evaluation using one-ULP outward IEEE
@@ -1510,12 +1607,7 @@ fn raw_map_grid_disproved(a: &RawNet, b: &RawNet, map: &ExactAffineMap, tol: f64
         // The exact pull-back may still meet `a`'s domain by a rounding: not shown.
         return false;
     }
-    let Some([au, bu, av, bv]) = [&map.au, &map.bu, &map.av, &map.bv]
-        .map(enclose_rational)
-        .into_iter()
-        .collect::<Option<Vec<Ivl>>>()
-        .and_then(|v| <[Ivl; 4]>::try_from(v).ok())
-    else {
+    let Some([au, bu, av, bv]) = enclose_map(map) else {
         return false;
     };
     // `b`'s knots in `a`'s axes: an `s` knot on `u` (on `v` where the axes swap), a `t` knot
@@ -1556,29 +1648,113 @@ fn raw_map_grid_disproved(a: &RawNet, b: &RawNet, map: &ExactAffineMap, tol: f64
             let &[cv0, cv1] = cv else { return false };
             let vm = 0.5 * (cv0 + cv1);
             let sv = av.mul_ulp(Ivl::from(vm)).add_ulp(bv);
-            let (s, t) = if map.swap_uv { (sv, su) } else { (su, sv) };
-            let (Some(pa), Some(pb)) = (
-                eval_raw_interval_point(a, Ivl::from(um), Ivl::from(vm)),
-                eval_raw_interval_point(b, s, t),
-            ) else {
-                return false;
-            };
-            // The least distance between the two boxes; any positive gap is a proof, the
-            // pin's `tol` keeps the skip no wider than the pin's.
-            let gap2: f64 = pa
-                .iter()
-                .zip(&pb)
-                .map(|(x, y)| {
-                    let g = (x.lo - y.hi).max(y.lo - x.hi).max(0.0);
-                    g * g
-                })
-                .sum();
-            if gap2.partial_cmp(&(tol * tol)) != Some(Ordering::Greater) {
+            if points_apart((a, b), map.swap_uv, (um, vm), (su, sv), tol) != Some(true) {
                 return false;
             }
         }
     }
     true
+}
+
+/// Whether `a` at `(u, v)` and `b` at the image `(su, sv)` of that point under a map (`s`
+/// on `v` and `t` on `u` where `swap` swaps the axes) are enclosed more than `tol` apart
+/// ([`eval_raw_interval_point`]): `Some(true)` proves the map no identity at that point;
+/// `None` where either has no enclosure there (a knot, a degree past
+/// [`MAX_RAW_WITNESS_DEGREE`], outside the net's domain). The least distance between the
+/// two boxes is read; any positive gap is a proof, the pin's `tol` keeps it no wider than
+/// the pin's floating test.
+fn points_apart(
+    (a, b): (&RawNet, &RawNet),
+    swap: bool,
+    (u, v): (f64, f64),
+    (su, sv): (Ivl, Ivl),
+    tol: f64,
+) -> Option<bool> {
+    let (s, t) = if swap { (sv, su) } else { (su, sv) };
+    let pa = eval_raw_interval_point(a, Ivl::from(u), Ivl::from(v))?;
+    let pb = eval_raw_interval_point(b, s, t)?;
+    let gap2: f64 = pa
+        .iter()
+        .zip(&pb)
+        .map(|(x, y)| {
+            let g = (x.lo - y.hi).max(y.lo - x.hi).max(0.0);
+            g * g
+        })
+        .sum();
+    Some(gap2.partial_cmp(&(tol * tol)) == Some(Ordering::Greater))
+}
+
+/// `map`'s four coefficients enclosed (`[au, bu, av, bv]`).
+fn enclose_map(map: &ExactAffineMap) -> Option<[Ivl; 4]> {
+    Some([
+        enclose_rational(&map.au)?,
+        enclose_rational(&map.bu)?,
+        enclose_rational(&map.av)?,
+        enclose_rational(&map.bv)?,
+    ])
+}
+
+/// The pin's `fp_map_has_point_mismatch` (#31553), its witnesses proved: at four points of
+/// the overlap of `a`'s domain and `b`'s carried back by `map` (the pin's fractions of it),
+/// the two surfaces enclosed more than `tol` apart at one ([`points_apart`]). Exact identity
+/// on the overlap puts every pair within rounding, so one apart excludes whole identity (not
+/// partial: the caller defers the map, as for [`raw_map_has_point_mismatch`]). Unlike that
+/// witness it has no knot limit. `false` where nothing could be compared.
+///
+/// perf: per candidate map, at most four pairs of interval de Boor evaluations of the raw
+/// nets.
+fn raw_map_probes_apart(a: &RawNet, b: &RawNet, map: &ExactAffineMap, tol: f64) -> bool {
+    let Some(fp) = map.to_f64_map() else {
+        return false;
+    };
+    let Some(rect_b) = fp.pullback_rect(b.domain) else {
+        return false;
+    };
+    let u0 = a.domain[0].max(rect_b[0]);
+    let u1 = a.domain[1].min(rect_b[1]);
+    let v0 = a.domain[2].max(rect_b[2]);
+    let v1 = a.domain[3].min(rect_b[3]);
+    if !(u0 < u1 && v0 < v1) {
+        return false;
+    }
+    let Some([au, bu, av, bv]) = enclose_map(map) else {
+        return false;
+    };
+    [(0.5, 0.5), (0.25, 0.75), (0.75, 0.25), (0.375, 0.125)]
+        .into_iter()
+        .any(|(fu, fv)| {
+            let u = u0 + fu * (u1 - u0);
+            let v = v0 + fv * (v1 - v0);
+            let su = au.mul_ulp(Ivl::from(u)).add_ulp(bu);
+            let sv = av.mul_ulp(Ivl::from(v)).add_ulp(bv);
+            points_apart((a, b), map.swap_uv, (u, v), (su, sv), tol) == Some(true)
+        })
+}
+
+/// The pin's per-cell floating disprove in its exact check (`fp_cell_clearly_apart`,
+/// #32774), its witness proved: the exact cell `[u0, u1] x [v0, v1]` of `a`'s chart is not
+/// identical under `map` where the surfaces are enclosed more than `tol` apart at its
+/// midpoint ([`points_apart`]). The midpoint is rounded to a double and checked inside the
+/// cell in exact arithmetic, so the witness is a point of the cell. `false` ("cannot tell")
+/// otherwise; the pin's test of the pieces' boxes is not moved.
+fn cell_apart(
+    (a, b): (&RawNet, &RawNet),
+    ([au, bu, av, bv], swap): ([Ivl; 4], bool),
+    [u0, u1, v0, v1]: [&Rational; 4],
+    tol: f64,
+) -> bool {
+    let inside = |lo: &Rational, hi: &Rational| -> Option<f64> {
+        let m = 0.5 * (lo.to_f64_approx() + hi.to_f64_approx());
+        let x = exact(m)?;
+        (x.checked_cmp(lo)? == Ordering::Greater && x.checked_cmp(hi)? == Ordering::Less)
+            .then_some(m)
+    };
+    let (Some(u), Some(v)) = (inside(u0, u1), inside(v0, v1)) else {
+        return false;
+    };
+    let su = au.mul_ulp(Ivl::from(u)).add_ulp(bu);
+    let sv = av.mul_ulp(Ivl::from(v)).add_ulp(bv);
+    points_apart((a, b), swap, (u, v), (su, sv), tol) == Some(true)
 }
 
 /// The breaks of `a_knots` and `b_knots` inside `[lo, hi]` with both ends, and whether any
@@ -1638,19 +1814,29 @@ fn enclose_rational(r: &Rational) -> Option<Ivl> {
     (below && above).then(|| Ivl::new(lo, hi))
 }
 
+///
+/// The scan starts at `from` (the last piece found) and wraps, where the pin's starts at the
+/// first: the grid's cells are walked in the pieces' order, so the next cell's piece is
+/// usually the same or the next, and a net of `n` pieces is read in about `n` comparisons
+/// rather than `n^2 / 2`. The answer is the pin's: the pieces partition the domain (their
+/// breaks distinct), so a cell of positive width lies in one piece only.
 fn find_exact_piece_covering<'a>(
     pieces: &'a [ExactBezCell],
+    from: &mut usize,
     u0: &Rational,
     u1: &Rational,
     v0: &Rational,
     v1: &Rational,
 ) -> Option<&'a ExactBezCell> {
-    for p in pieces {
+    let start = (*from).min(pieces.len());
+    let (head, tail) = pieces.split_at(start);
+    for (k, p) in tail.iter().chain(head).enumerate() {
         if p.u0.checked_cmp(u0)? != Ordering::Greater
             && p.u1.checked_cmp(u1)? != Ordering::Less
             && p.v0.checked_cmp(v0)? != Ordering::Greater
             && p.v1.checked_cmp(v1)? != Ordering::Less
         {
+            *from = (start + k) % pieces.len();
             return Some(p);
         }
     }
@@ -2102,9 +2288,12 @@ fn exact_corners_agree(a: &ExactBezCell, b: &ExactBezCell) -> Option<bool> {
 }
 
 fn exact_certify_with_map(
+    (a, b): (&RawNet, &RawNet),
     a_ex: &ExactNet,
     b_ex: &ExactNet,
     map: &ExactAffineMap,
+    tol: Option<f64>,
+    work: &mut Work,
 ) -> Option<Coincidence> {
     let rect_b_in_a = map.pullback_rect(&b_ex.domain)?;
     let u0 = if a_ex.domain[0].checked_cmp(&rect_b_in_a[0])? == Ordering::Less {
@@ -2176,49 +2365,38 @@ fn exact_certify_with_map(
         return None;
     }
 
-    let mut verdicts: Vec<Vec<CellVerdict>> = try_vec(mu)?;
-    let mut diffs: Vec<Vec<Option<ExactCrossDiff>>> = try_vec(mu)?;
-    let mut cells_a: Vec<ExactBezCell> = try_vec(mu.checked_mul(nv)?)?;
-    let mut any_identical = false;
-    let mut all_identical = true;
-
+    // The boolean's question is whether every cell is identical, so the first cell that is not
+    // answers it (the pin's `stop_at_mismatch`, #32774): `None`. A cell whose enclosures at a
+    // point inside it are apart is not identical without its exact restriction (the pin's
+    // floating per-cell disprove, enclosed here).
+    let witness = tol.zip(enclose_map(map));
+    let (mut at_a, mut at_b) = (0, 0);
+    let apart = |lo: &Rational, hi: &Rational, lo2: &Rational, hi2: &Rational| {
+        witness
+            .is_some_and(|(tol, m)| cell_apart((a, b), (m, map.swap_uv), [lo, hi, lo2, hi2], tol))
+    };
     for i in 0..mu {
         let cu0 = u_grid_ex.get(i)?;
         let cu1 = u_grid_ex.get(i + 1)?;
-        let mut row_v = try_vec(nv)?;
-        let mut row_d = try_vec(nv)?;
         for j in 0..nv {
             let cv0 = v_grid_ex.get(j)?;
             let cv1 = v_grid_ex.get(j + 1)?;
-            let pa = find_exact_piece_covering(&a_ex.pieces, cu0, cu1, cv0, cv1)?;
-            let pb = find_exact_piece_covering(&b_remapped_ex, cu0, cu1, cv0, cv1)?;
+            if apart(cu0, cu1, cv0, cv1) {
+                return None;
+            }
+            work.charge(1)?;
+            let pa = find_exact_piece_covering(&a_ex.pieces, &mut at_a, cu0, cu1, cv0, cv1)?;
+            let pb = find_exact_piece_covering(&b_remapped_ex, &mut at_b, cu0, cu1, cv0, cv1)?;
             let ra = exact_restrict_cell(pa, cu0, cu1, cv0, cv1)?;
             let rb = exact_restrict_cell(pb, cu0, cu1, cv0, cv1)?;
             // Do not build a full rational cross-product just to reject a span
-            // whose exact corresponding corner already disagrees. The product
-            // is needed later only if another span gives a coincidence to peel.
-            let diff = if exact_corners_agree(&ra, &rb) == Some(false) {
-                None
-            } else {
-                Some(exact_cross_product_diff(&ra, &rb)?)
-            };
-            cells_a.push(ra);
-            if diff.as_ref().is_some_and(ExactCrossDiff::all_zero) {
-                any_identical = true;
-                row_v.push(CellVerdict::Identical);
-                row_d.push(None);
-            } else {
-                all_identical = false;
-                row_v.push(CellVerdict::Unresolved);
-                row_d.push(diff);
+            // whose exact corresponding corner already disagrees.
+            if exact_corners_agree(&ra, &rb) == Some(false)
+                || !exact_cross_product_diff(&ra, &rb)?.all_zero()
+            {
+                return None;
             }
         }
-        verdicts.push(row_v);
-        diffs.push(row_d);
-    }
-
-    if !any_identical {
-        return None;
     }
 
     let covers_all_a = u0 == a_ex.domain[0]
@@ -2232,28 +2410,8 @@ fn exact_certify_with_map(
 
     let f64_map = map.to_f64_map()?;
 
-    // Step 2 (the pin's graph-peel certification of a partial coincidence): only the products
-    // the corner rejection skipped are formed here, as the pin forms them before its peel, so a
-    // product past the size bound refuses as it does there. Which cells peel apart and whether
-    // one projection serves the whole overlap are not read: a partial coincidence never
-    // qualifies as a full one (`Coincidence::qualifies`), so neither changes an answer here.
-    if !all_identical {
-        for (i, (row_v, row_d)) in verdicts.iter().zip(&diffs).enumerate() {
-            let cu0 = u_grid_ex.get(i)?;
-            let cu1 = u_grid_ex.get(i + 1)?;
-            for (j, (&verdict, diff)) in row_v.iter().zip(row_d).enumerate() {
-                if verdict == CellVerdict::Identical || diff.is_some() {
-                    continue;
-                }
-                let cv0 = v_grid_ex.get(j)?;
-                let cv1 = v_grid_ex.get(j + 1)?;
-                let pb = find_exact_piece_covering(&b_remapped_ex, cu0, cu1, cv0, cv1)?;
-                let rb = exact_restrict_cell(pb, cu0, cu1, cv0, cv1)?;
-                let ra = cells_a.get(i * nv + j)?;
-                exact_cross_product_diff(ra, &rb)?;
-            }
-        }
-    }
+    // The pin's graph-peel certification of a partial coincidence (its step 2) is not reached:
+    // the question stopped at the first cell that is not identical.
 
     // Step 3: Rigorous overhang disjointness directly on exact `ExactBezCell`s (NEVER assuming
     // non-self-intersection without proof, zero floating-point Boehm error).
@@ -2265,15 +2423,9 @@ fn exact_certify_with_map(
         return None;
     }
     let overlap_ex = [u0, u1, v0, v1];
-    let overhangs_disjoint = if covers_all_a && covers_all_b {
-        true
-    } else if all_identical {
-        union_univalent_default_normal(a_ex, b_ex, &b_remapped_ex)
-            || overhangs_disjoint_from_all_exact(&a_ex.pieces, &b_remapped_ex, &overlap_ex)
-    } else {
-        // The pin's `has_global_projection`, which only a partial coincidence reads.
-        false
-    };
+    let overhangs_disjoint = (covers_all_a && covers_all_b)
+        || union_univalent_default_normal(a_ex, b_ex, &b_remapped_ex)
+        || overhangs_disjoint_from_all_exact(&a_ex.pieces, &b_remapped_ex, &overlap_ex);
 
     if !b_grid_f64_strictly_ordered(map, &u_grid_ex, &v_grid_ex, &b_ex.domain) {
         return None;
@@ -2284,7 +2436,7 @@ fn exact_certify_with_map(
         overlap: overlap_ex.each_ref().map(Rational::to_f64_approx),
         covers_all_a,
         covers_all_b,
-        all_overlap_identical: all_identical,
+        all_overlap_identical: true,
         overhangs_disjoint,
     })
 }
@@ -2383,6 +2535,7 @@ fn certify(
     a: &RawNet,
     b: &RawNet,
     whole_surface: bool,
+    work: &mut Work,
 ) -> Option<Coincidence> {
     // Stage 0: Instant exact structural match directly on raw B-spline control nets (zero Boehm
     // decomposition; handles clones, dihedral orientations, affine knot remaps, and arbitrary
@@ -2417,15 +2570,6 @@ fn certify(
     // Lazily constructed exact `ExactNet`s (only built if at least one candidate survives the
     // fast disprove filters).
     let mut exact_pair: Option<(ExactNet, ExactNet)> = None;
-    let mut exact_cert = |cand: &ExactAffineMap| -> Option<Coincidence> {
-        if exact_pair.is_none() {
-            let ex_a = ExactNet::from_raw(a)?;
-            let ex_b = ExactNet::from_raw(b)?;
-            exact_pair = Some((ex_a, ex_b));
-        }
-        let (ex_a, ex_b) = exact_pair.as_ref()?;
-        exact_certify_with_map(ex_a, ex_b, cand)
-    };
     // The pin's grid disproof (`fp_map_definitely_not_identical`), its witnesses enclosed
     // from the raw nets ([`raw_map_grid_disproved`]): a map on which no cell can be
     // identical is skipped before the exact pieces are built (PF4645).
@@ -2433,6 +2577,17 @@ fn certify(
         let mag = ma.max(mb).max(1.0);
         1e-6 * mag + 1024.0 * f64::EPSILON * mag
     });
+    let mut exact_cert = |cand: &ExactAffineMap| -> Option<Coincidence> {
+        if exact_pair.is_none() {
+            // Decomposing the nets exactly is exact work too: one unit per piece, before it.
+            work.charge(a.pieces().checked_add(b.pieces())?)?;
+            let ex_a = ExactNet::from_raw(a)?;
+            let ex_b = ExactNet::from_raw(b)?;
+            exact_pair = Some((ex_a, ex_b));
+        }
+        let (ex_a, ex_b) = exact_pair.as_ref()?;
+        exact_certify_with_map((a, b), ex_a, ex_b, cand, tol, work)
+    };
     let grid_disproves =
         |cand: &ExactAffineMap| tol.is_some_and(|tol| raw_map_grid_disproved(a, b, cand, tol));
     let corner_intervals =
@@ -2455,7 +2610,12 @@ fn certify(
             // deferred map disproved on the grid if it is read again: the same maps skipped in
             // the same order, the grid walked only for a map about to reach the exact pieces
             // (perf).
-            if raw_map_has_point_mismatch(a, b, cand, &dom_a_ex, &dom_b_ex) == Some(true) {
+            // The pin's floating probes (`fp_map_has_point_mismatch`, #31553), enclosed here
+            // ([`raw_map_probes_apart`]): no knot limit, so a densely knotted net is deferred
+            // without its exact pieces.
+            if raw_map_has_point_mismatch(a, b, cand, &dom_a_ex, &dom_b_ex) == Some(true)
+                || tol.is_some_and(|tol| raw_map_probes_apart(a, b, cand, tol))
+            {
                 deferred.push(cand.clone());
                 return None;
             }

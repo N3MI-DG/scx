@@ -1,0 +1,625 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's combining phases after its curve-curve solve (`global_curve_intersect_body`,
+//! "sort through the intersections looking for cases to combine, split, or convert"), on the
+//! meetings of the seeded route sorted by their first parameter:
+//!
+//! 1. **Combine** (`decide_combine`): each meeting against the last kept one of its kind.
+//!    Points at one parameter of either curve are one (unless the other curve goes away
+//!    between them: two passes), and so are points whose first curve's points lie within the
+//!    reach (unless across a seam); ranges touching at an end or overlapping are one, and so
+//!    are ranges whose opening is short or within the reach at the pin's samples
+//!    ([`sampled_curve_curve_gap`]).
+//! 2. **Ranges near points** (`cull_ranges_near_points`): a range meeting a point's leaves
+//!    goes when short, a point inside a range (or just past its end and twice worse) goes;
+//!    a range that goes gives its exact ends as points.
+//! 3. **Spurious points** (`cull_spurious_points`): of two points close on both curves, one
+//!    a hundred times nearer, the worse goes where the gap falls from it to the better.
+//! 4. **Ranges** (`classify_ranges`): a range with exact ends is kept; a very short range,
+//!    or one whose gap grows away from its better end as a tangency's does
+//!    (`ClassifyIntersectingRangeSolution`), becomes a point.
+//!
+//! The pin's drops of the opening's middles in (1) are left out: they are `Minimize` drops,
+//! which find a nearest point whenever they run, and their results are read only for a curve
+//! met with itself, which meetings never ask. The pin's range refinement
+//! (`sm_RefineCCSolutions`) and its later passes not of the upstream solver (tangency flanks,
+//! contacts moved to the curve ends, an ellipse's touch, contacts seen through the tolerance)
+//! are left to later slices.
+
+use scx_num::cert::Licence;
+use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
+use scx_num::math::{BIG_DOUBLE, EFF_ZERO, EFF_ZERO_SQRT};
+use scx_num::tol::{are_same, scaled_zero};
+use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
+
+use super::super::{Pair, Search};
+use crate::proximity::steer_foot;
+use crate::sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
+use crate::{Curve, CurveError};
+
+/// A meeting of the pin's solve: a point with the leaves of each curve it was found in
+/// (`None` where no leaf found it: its own parameters), or a range from its start to its end.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Sol {
+    Point(Pair, Option<[Extent1d; 2]>),
+    Range(Pair, Pair),
+}
+
+impl Sol {
+    /// A point the coincidence check found: no leaves.
+    pub(super) fn bare(x: Pair) -> Self {
+        Self::Point(x, None)
+    }
+
+    fn start(&self) -> Pair {
+        match *self {
+            Self::Point(x, _) | Self::Range(x, _) => x,
+        }
+    }
+
+    fn end(&self) -> Pair {
+        match *self {
+            Self::Point(x, _) | Self::Range(_, x) => x,
+        }
+    }
+
+    fn is_range(&self) -> bool {
+        matches!(self, Self::Range(..))
+    }
+}
+
+/// The pin's `natural_interval`: a bounded curve's domain, a closed curve's period; `None`
+/// for a curve without ends.
+fn natural(curve: &Curve) -> Option<Extent1d> {
+    match curve.domain() {
+        ParamDomain::Bounded(e) => Some(e),
+        ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
+        _ => None,
+    }
+}
+
+/// `SM_IS_BETWEEN(c, a, b)`: `c` strictly inside the interval between `a` and `b` shrunk by
+/// their scaled zero.
+fn is_between(c: f64, a: f64, b: f64) -> bool {
+    let z = scaled_zero([a, b]);
+    ((a + z) < c && c < (b - z)) || ((b + z) < c && c < (a - z))
+}
+
+/// The pin's `ApproximateLength`: the polygon through `samples + 1` even parameters of `over`.
+fn polygon_length(curve: &Curve, over: Extent1d, samples: usize) -> f64 {
+    let mut at = curve.point(over.min());
+    let mut sum = 0.0;
+    for i in 1..=samples {
+        let next = curve.point(over.evaluate(i as f64 / samples as f64));
+        sum += next.distance(at);
+        at = next;
+    }
+    sum
+}
+
+/// The pin's `goes_away_between`: whether `curve` lies farther than twice the reach from its
+/// points at `a` and `b` at half, or at `0.456789`, of the way between them (a loop away and
+/// back: two passes); never for the two ends of its whole domain `whole` (a seam).
+fn goes_away_between(curve: &Curve, whole: Option<Extent1d>, a: f64, b: f64, tol: f64) -> bool {
+    if whole.is_some_and(|w| are_same(a.min(b), w.min()) && are_same(a.max(b), w.max())) {
+        return false;
+    }
+    let (at_a, at_b) = (curve.point(a), curve.point(b));
+    let far = 2.0 * tol + EFF_ZERO * (1.0 + at_a.max_dimension());
+    [0.5, 0.456_789].into_iter().any(|f| {
+        let p = curve.point(a + (b - a) * f);
+        p.distance(at_a) > far && p.distance(at_b) > far
+    })
+}
+
+/// What the combining phases read of the search besides the curves: their ranges.
+pub(super) struct Frame {
+    pub(super) whole: [Extent1d; 2],
+}
+
+impl Search<'_, '_> {
+    /// The four phases (module docs) over `sols`, sorted here by their first parameter.
+    pub(super) fn combined(
+        &mut self,
+        licence: &Licence<'_>,
+        mut sols: Vec<Sol>,
+        frame: &Frame,
+    ) -> Result<(Vec<Pair>, Vec<[Pair; 2]>), CurveError> {
+        sols.sort_by(|x, y| {
+            let (x, y) = (x.start(), y.start());
+            x.t[0].total_cmp(&y.t[0]).then(x.t[1].total_cmp(&y.t[1]))
+        });
+        let sols = self.phase_combine(licence, sols, frame)?;
+        let sols = cull_ranges_near_points(sols, frame.whole[0]);
+        let sols = self.cull_spurious_points(sols);
+        let sols = self.classify_ranges(sols, frame);
+        let (mut points, mut ranges) = (Vec::new(), Vec::new());
+        for s in sols {
+            match s {
+                Sol::Point(x, _) => points.push(x),
+                Sol::Range(x, y) => ranges.push([x, y]),
+            }
+        }
+        Ok((points, ranges))
+    }
+
+    /// Phase 1: each meeting combined with the last kept one of its kind, or kept.
+    fn phase_combine(
+        &mut self,
+        licence: &Licence<'_>,
+        sols: Vec<Sol>,
+        frame: &Frame,
+    ) -> Result<Vec<Sol>, CurveError> {
+        let mut out: Vec<Sol> = Vec::with_capacity(sols.len());
+        let (mut last_range, mut last_point) = (None, None);
+        for curr in sols {
+            self.stop.check()?;
+            let last_at = if curr.is_range() {
+                last_range
+            } else {
+                last_point
+            };
+            let combine = match last_at.and_then(|i| out.get(i).map(|s| (i, *s))) {
+                Some((i, last)) => self
+                    .decide_combine(licence, frame, &last, &curr)?
+                    .then_some(i),
+                None => None,
+            };
+            if let Some(last) = combine.and_then(|i| out.get_mut(i)) {
+                match (last, curr) {
+                    (Sol::Range(_, e), Sol::Range(_, ce)) if e.t[0] < ce.t[0] => *e = ce,
+                    (last @ Sol::Point(..), Sol::Point(c, _)) if c.gap < last.end().gap => {
+                        *last = curr;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if curr.is_range() {
+                last_range = Some(out.len());
+            } else {
+                last_point = Some(out.len());
+            }
+            out.push(curr);
+        }
+        Ok(out)
+    }
+
+    /// The pin's `decide_combine` for `curr` against `last`, the last kept meeting of its kind
+    /// (a curve met with another, never with itself).
+    fn decide_combine(
+        &mut self,
+        licence: &Licence<'_>,
+        frame: &Frame,
+        last: &Sol,
+        curr: &Sol,
+    ) -> Result<bool, CurveError> {
+        let [a, b] = [self.c[0].curve, self.c[1].curve];
+        let tol = self.reach;
+        let [ivl, o_ivl] = frame.whole;
+        let le = last.end().t;
+        let cs = curr.start().t;
+        // the ends of a closed curve
+        if (le[0] - cs[0]).abs() < EFF_ZERO_SQRT && (le[1] - cs[1]).abs() * 10.0 > o_ivl.length() {
+            return Ok(false);
+        }
+        if (le[1] - cs[1]).abs() < EFF_ZERO_SQRT && (le[0] - cs[0]).abs() * 10.0 > ivl.length() {
+            return Ok(false);
+        }
+        // two passes of one curve through a point of the other (the pin's, not upstream)
+        if !curr.is_range() && !last.is_range() {
+            if (le[1] - cs[1]).abs() < EFF_ZERO_SQRT
+                && goes_away_between(a, natural(a), le[0], cs[0], tol)
+            {
+                return Ok(false);
+            }
+            if (le[0] - cs[0]).abs() < EFF_ZERO_SQRT
+                && goes_away_between(b, natural(b), le[1], cs[1], tol)
+            {
+                return Ok(false);
+            }
+        }
+        // ends touching on either curve
+        if are_same(le[0], cs[0]) || are_same(le[1], cs[1]) {
+            let (Sol::Range(ls, lend), Sol::Range(cst, cend)) = (*last, *curr) else {
+                return Ok(true);
+            };
+            let mut combine = true;
+            // not where one end is far better than the other
+            if ls.gap > EFF_ZERO && ls.gap > lend.gap * 100_000.0 {
+                combine = false;
+            }
+            if cend.gap > EFF_ZERO && cend.gap > cst.gap * 100_000.0 {
+                combine = false;
+            }
+            // unless one is under a thousandth of the other
+            let last_len = EFF_ZERO.max(lend.t[0] - ls.t[0]);
+            let curr_len = EFF_ZERO.max(cend.t[0] - cst.t[0]);
+            if last_len > curr_len * 1000.0 || curr_len > last_len * 1000.0 {
+                combine = true;
+            }
+            return Ok(combine);
+        }
+        let Sol::Range(ls, lend) = *last else {
+            // points whose first curve's points lie within the reach, not across a seam
+            if a.point(cs[0]).distance_squared(a.point(le[0])) < tol * tol {
+                let seam = |c: &Curve, d: f64| natural(c).is_some_and(|w| d > 0.9 * w.length());
+                if !seam(a, (cs[0] - le[0]).abs()) && !seam(b, (cs[1] - le[1]).abs()) {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        };
+        if !curr.is_range() {
+            return Ok(false);
+        }
+        // overlapping on both curves
+        if le[0] >= cs[0] {
+            return Ok(is_between(cs[1], ls.t[1], lend.t[1]));
+        }
+        // an opening: short on both curves, or within the reach at the pin's samples
+        let (Some(i1), Some(i2)) = (
+            Extent1d::new(le[0].min(cs[0]), le[0].max(cs[0])),
+            Extent1d::new(le[1].min(cs[1]), le[1].max(cs[1])),
+        ) else {
+            return Ok(false);
+        };
+        if i1.length() < ivl.length() / 1000.0 && i2.length() < o_ivl.length() / 1000.0 {
+            return Ok(true);
+        }
+        let gap = sampled_curve_curve_gap(
+            licence,
+            (b, &i2),
+            (a, &i1),
+            CurveGapSamples::coincidence(a, b),
+            Some(tol),
+            self.budget,
+            self.stop,
+        )?;
+        Ok(gap.is_some_and(|g| g.mm() < tol))
+    }
+
+    /// Phase 3: the pin's `cull_spurious_points`.
+    fn cull_spurious_points(&self, mut sols: Vec<Sol>) -> Vec<Sol> {
+        let [da, db] = [self.c[0].curve, self.c[1].curve]
+            .map(|c| natural(c).map_or(f64::INFINITY, |w| w.length() / 100.0));
+        let n = sols.len();
+        let value = |s: &Sol| s.start().gap;
+        for i in 0..n.saturating_sub(1) {
+            let Some(&Sol::Point(first, _)) = sols.get(i) else {
+                continue;
+            };
+            if first.gap > BIG_DOUBLE / 2.0 {
+                continue;
+            }
+            let [a1, b1] = first.t;
+            for j in i + 1..n {
+                let (Some(sa), Some(sb)) = (sols.get(i).copied(), sols.get(j).copied()) else {
+                    break;
+                };
+                if !matches!(sb, Sol::Point(..)) || value(&sb) > BIG_DOUBLE / 2.0 {
+                    continue;
+                }
+                let [a2, b2] = sb.start().t;
+                if (a2 - a1).abs() > da || (b2 - b1).abs() > db {
+                    break;
+                }
+                let (va, vb) = (value(&sa), value(&sb));
+                if va < vb * 100.0 && va > vb / 100.0 {
+                    continue;
+                }
+                let d1 = self.gap([a1, b1]);
+                let d2 = self.gap([a2, b2]);
+                let dm = self.gap([(a1 + a2) / 2.0, (b1 + b2) / 2.0]);
+                let mark = if d1 < d2 && dm < d2 {
+                    Some(j)
+                } else if d2 < d1 && dm < d1 {
+                    Some(i)
+                } else {
+                    None
+                };
+                if let Some(Sol::Point(x, _)) = mark.and_then(|k| sols.get_mut(k)) {
+                    x.gap = BIG_DOUBLE;
+                }
+            }
+        }
+        sols.retain(|s| value(s) <= BIG_DOUBLE / 2.0);
+        sols
+    }
+
+    /// Phase 4: the pin's `classify_ranges`.
+    fn classify_ranges(&mut self, mut sols: Vec<Sol>, frame: &Frame) -> Vec<Sol> {
+        let [a, b] = [self.c[0].curve, self.c[1].curve];
+        let [ivl, o_ivl] = frame.whole;
+        let mut lengths: Option<(f64, f64)> = None;
+        // carried from one range to the next, as the pin's
+        let mut degenerate = false;
+        for s in &mut sols {
+            let Sol::Range(mut start, end) = *s else {
+                continue;
+            };
+            let (Some(r1), Some(r2)) = (
+                Extent1d::new(start.t[0].min(end.t[0]), start.t[0].max(end.t[0])),
+                Extent1d::new(start.t[1].min(end.t[1]), start.t[1].max(end.t[1])),
+            ) else {
+                continue;
+            };
+            let (this_len, other_len) = *lengths
+                .get_or_insert_with(|| (polygon_length(a, ivl, 5), polygon_length(b, o_ivl, 5)));
+            let seg_len = polygon_length(a, r1, 5);
+            let zero = EFF_ZERO * (1.0 + a.point(start.t[0]).max_dimension());
+            let ps_tol = 10_000.0 * EFF_ZERO * (1.0 + ivl.max_dimension());
+            let ps_tol2 = 10_000.0 * EFF_ZERO * (1.0 + o_ivl.max_dimension());
+            // exact ends over a range of some length: an overlap
+            if start.gap < zero && end.gap < zero && r1.length() > ps_tol && r2.length() > ps_tol2 {
+                continue;
+            }
+            let large = seg_len > this_len.min(other_len) / 10.0;
+            let small = r1.length() < ps_tol || r2.length() < ps_tol2;
+            if !small {
+                let (deg, point) = self.tangent_range(start, end);
+                degenerate = deg;
+                if let Some(p) = point {
+                    start = p;
+                }
+                *s = Sol::Range(start, end);
+            }
+            if large && !degenerate {
+                continue;
+            }
+            if small || degenerate {
+                if small && start.gap < EFF_ZERO && end.gap < EFF_ZERO {
+                    let del_start0 = start.t[0] - ivl.min();
+                    let del_end0 = ivl.max() - end.t[0];
+                    let del_end_beg1 = end.t[1] - o_ivl.min();
+                    let del_end_end1 = o_ivl.max() - end.t[1];
+                    let del1_min = (start.t[1] - o_ivl.min())
+                        .min(o_ivl.max() - start.t[1])
+                        .min(del_end_beg1)
+                        .min(del_end_end1);
+                    let use_end = del_start0 >= EFF_ZERO
+                        && (del_end0 < EFF_ZERO
+                            || del_end_beg1 == del1_min
+                            || del_end_end1 == del1_min);
+                    if use_end {
+                        start = end;
+                    }
+                } else if start.gap > end.gap {
+                    start = end;
+                }
+                *s = Sol::bare(start);
+            }
+        }
+        sols
+    }
+
+    /// The pin's `ClassifyIntersectingRangeSolution` for a range from `start` to `end`:
+    /// whether it is a tangency's (its gap grows away from its better end, faster than
+    /// linearly), and then that end as the point.
+    fn tangent_range(&mut self, start: Pair, end: Pair) -> (bool, Option<Pair>) {
+        let [a, b] = [self.c[0].curve, self.c[1].curve];
+        let ivl = natural(a).unwrap_or(self.c[0].over);
+        let o_ivl = natural(b).unwrap_or(self.c[1].over);
+        let (best, worst) = if start.gap < end.gap {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        let delta = [worst.t[0] - best.t[0], worst.t[1] - best.t[1]];
+        let (Some(dom1), Some(dom2)) = (
+            Extent1d::new(start.t[0].min(end.t[0]), start.t[0].max(end.t[0])),
+            Extent1d::new(start.t[1].min(end.t[1]), start.t[1].max(end.t[1])),
+        ) else {
+            return (false, None);
+        };
+        // only where the gap has a minimum inside, well below the better end's
+        let mid = [dom1.mid(), dom2.mid()];
+        let least = self.polished(
+            Pair {
+                t: mid,
+                gap: self.gap(mid),
+            },
+            [dom1, dom2],
+        );
+        if least.gap > best.gap / 10.0 {
+            return (false, None);
+        }
+        let p0 = a.point(best.t[0]);
+        let start_gap = b.point(best.t[1]) - p0;
+        let zero = EFF_ZERO * (1.0 + p0.max_dimension());
+        let mut gap = [Vec3::ZERO; 3];
+        let mut len = [0.0_f64; 3];
+        let (mut zero_gap, mut mono, mut grows) = (true, true, true);
+        let mut step = 1.0 / 16.0001;
+        let mut degenerate = false;
+        let mut done = false;
+        let mut i = 1_usize;
+        while !done && step < 1.0 {
+            let k = if i > 1 { 2 } else { 1 };
+            let t1 = best.t[0] + step * delta[0];
+            let t2 = best.t[1] + step * delta[1];
+            let p = a.point(t1);
+            let Some(s) = normal_foot(b, o_ivl, p, t2) else {
+                // a point of the range that drops on no normal of the other curve
+                degenerate = true;
+                done = true;
+                i += 1;
+                step *= 2.0;
+                continue;
+            };
+            let g = (b.point(s) - p) - start_gap;
+            if let (Some(gk), Some(lk)) = (gap.get_mut(k), len.get_mut(k)) {
+                *gk = g;
+                *lk = g.length();
+            }
+            if i >= 2 {
+                let [_, g1, g2] = gap;
+                let [l0, l1, l2] = len;
+                if l2 > zero {
+                    zero_gap = false;
+                }
+                if g2.dot(g1) <= 0.0 {
+                    mono = false;
+                }
+                if l2 == 0.0 || l2 < l1 + 1.0001 * (l1 - l0) {
+                    grows = false;
+                }
+                if !zero_gap && mono && grows {
+                    degenerate = true;
+                    done = true;
+                } else if zero_gap && mono && grows {
+                    gap[1] = gap[2];
+                    len[1] = len[2];
+                } else {
+                    degenerate = false;
+                    done = true;
+                }
+            }
+            i += 1;
+            step *= 2.0;
+        }
+        if !done && grows {
+            degenerate =
+                delta[0].abs() < ivl.length() / 10.0 && delta[1].abs() < o_ivl.length() / 10.0;
+        }
+        if degenerate {
+            (true, Some(best))
+        } else {
+            (false, None)
+        }
+    }
+}
+
+/// The pin's `local_point_solve` with `Normalize` from `guess`: the foot of `p` on `curve`
+/// over `over` where the line to it is normal to the curve; `None` at an end the normal
+/// misses.
+fn normal_foot(
+    curve: &Curve,
+    over: Extent1d,
+    p: scx_num::vector3d::Point3,
+    guess: f64,
+) -> Option<f64> {
+    let s = steer_foot(curve, (over.min(), over.max()), p, guess);
+    let j = curve.jet::<1>(s, Approach::Above);
+    let r = j.point - p;
+    let [d] = j.d;
+    let (rl, dl) = (r.length(), d.length());
+    if rl <= EFF_ZERO * (1.0 + p.max_dimension()) || dl == 0.0 {
+        return Some(s);
+    }
+    (r.dot(d).abs() <= 1e-6 * rl * dl).then_some(s)
+}
+
+/// Phase 2: the pin's `cull_ranges_near_points`; `ivl` the first curve's range.
+fn cull_ranges_near_points(mut sols: Vec<Sol>, ivl: Extent1d) -> Vec<Sol> {
+    let n = sols.len();
+    let mut cull = vec![false; n];
+    let close = ivl.length() / 1000.0;
+    for i in 0..n {
+        let Some(&Sol::Range(rs, re)) = sols.get(i) else {
+            continue;
+        };
+        let span1 = Extent1d::new(rs.t[0].min(re.t[0]), rs.t[0].max(re.t[0]));
+        let span2 = Extent1d::new(rs.t[1].min(re.t[1]), rs.t[1].max(re.t[1]));
+        let (Some(span1), Some(span2)) = (span1, span2) else {
+            continue;
+        };
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            let Some(&Sol::Point(p, leaves)) = sols.get(j) else {
+                continue;
+            };
+            let Some([l1, l2]) = leaves.or_else(|| {
+                Some([
+                    Extent1d::new(p.t[0], p.t[0])?,
+                    Extent1d::new(p.t[1], p.t[1])?,
+                ])
+            }) else {
+                continue;
+            };
+            // the point's leaves meet the range on both curves
+            if l1.intersect(span1).is_none() || l2.intersect(span2).is_none() {
+                continue;
+            }
+            if span1.length() < close {
+                if let Some(c) = cull.get_mut(i) {
+                    *c = true;
+                }
+            } else {
+                let t = p.t[0];
+                let drop_point = if t < span1.min() {
+                    span1.min() - t < close && p.gap > 2.0 * rs.gap
+                } else if t > span1.max() {
+                    t - span1.max() < close && p.gap > 2.0 * re.gap
+                } else {
+                    true
+                };
+                if drop_point && let Some(c) = cull.get_mut(j) {
+                    *c = true;
+                }
+            }
+            if cull.get(i).copied().unwrap_or(false) {
+                break;
+            }
+            if p.t[0] > span1.max() || p.t[1] > span2.max() {
+                break;
+            }
+        }
+    }
+    if !cull.contains(&true) {
+        return sols;
+    }
+    let mut out = Vec::with_capacity(sols.len());
+    for (s, c) in sols.drain(..).zip(cull) {
+        match (s, c) {
+            (s, false) => out.push(s),
+            // a range that goes gives its exact ends (the pin's order: its end, then its
+            // start)
+            (Sol::Range(x, y), true) => match (x.gap < EFF_ZERO, y.gap < EFF_ZERO) {
+                (true, true) => {
+                    out.push(Sol::bare(y));
+                    out.push(Sol::bare(x));
+                }
+                (true, false) => out.push(Sol::bare(x)),
+                (false, true) => out.push(Sol::bare(y)),
+                (false, false) => {}
+            },
+            (Sol::Point(..), true) => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::extent1d::Extent1d;
+
+    use super::{Pair, Sol, cull_ranges_near_points};
+
+    fn e(a: f64, b: f64) -> Extent1d {
+        Extent1d::new(a, b).unwrap()
+    }
+
+    fn at(t: [f64; 2], gap: f64) -> Pair {
+        Pair { t, gap }
+    }
+
+    #[test]
+    fn a_point_inside_a_range_goes_and_a_short_range_by_a_point_gives_its_exact_ends() {
+        // a long range holding a point's leaves: the point goes, the range stays
+        let long = Sol::Range(at([1.0, 1.0], 0.0), at([3.0, 3.0], 0.0));
+        let inside = Sol::Point(at([2.0, 2.0], 1e-9), Some([e(1.5, 2.5), e(1.5, 2.5)]));
+        let kept = cull_ranges_near_points(vec![long, inside], e(0.0, 4.0));
+        assert!(matches!(kept[..], [Sol::Range(..)]), "{kept:?}");
+        // a range shorter than a thousandth of the range: it goes, its exact start stays
+        let short = Sol::Range(at([2.0, 2.0], 0.0), at([2.001, 2.001], 1e-3));
+        let near = Sol::Point(at([2.002, 2.002], 0.0), Some([e(1.9, 2.1), e(1.9, 2.1)]));
+        let kept = cull_ranges_near_points(vec![short, near], e(0.0, 4.0));
+        let starts: Vec<f64> = kept.iter().map(|s| s.start().t[0]).collect();
+        assert_eq!(starts, [2.0, 2.002], "{kept:?}");
+        assert!(kept.iter().all(|s| !s.is_range()));
+    }
+}

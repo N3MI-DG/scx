@@ -424,6 +424,7 @@ impl Rolling<'_> {
             past: self.run.past(),
             unrolled: [None, None],
             swapped: [None, None],
+            ruled: self.run.ruled,
             sampled: None,
             exits: None,
             exit_past_end: None,

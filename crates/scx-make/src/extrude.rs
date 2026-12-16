@@ -127,6 +127,50 @@ pub fn extrude_joined(
     span: Span,
     cx: &mut Cx<'_>,
 ) -> Result<Made<ExtrudeFaces>, MakeError> {
+    extruded(region, joins, Arcs::AsGiven, frame, span, cx)
+}
+
+/// [`extrude_joined`] with each run of arcs of one circle, end to end, swept as that circle's
+/// one wall ([`join_circle_runs`](crate::join_circle_runs) at the document's zone): SolidCraft's
+/// straight extrusion (`smlib_extrude`, which joins its profile's circle runs before the pin's
+/// `sweep::extrude`, #18538), so a circle drawn in pieces is one cylinder with one seam and
+/// one rim edge at each height. [`extrude_joined`] keeps every arc's own wall, as the pin's
+/// `sweep::extrude` takes its arcs as given. [`ExtrudeFaces::walls`] names a wall for each
+/// segment as given, each segment of a run naming the run's wall. A pinch vertex inside a
+/// run keeps that run's arcs as given.
+///
+/// # Errors
+///
+/// As [`extrude_joined`].
+pub fn extrude_arcs_joined(
+    region: &Region,
+    joins: &[Vec<bool>],
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<ExtrudeFaces>, MakeError> {
+    extruded(region, joins, Arcs::Join, frame, span, cx)
+}
+
+/// Whether a profile's runs of arcs of one circle join into one wall each
+/// ([`extrude_arcs_joined`], [`revolve_arcs_joined`](crate::revolve_arcs_joined)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Arcs {
+    /// Each run of arcs of one circle is one wall (`join_circle_runs`).
+    Join,
+    /// Each arc is a wall of its own.
+    AsGiven,
+}
+
+/// [`extrude_joined`] or [`extrude_arcs_joined`], as `arcs` says.
+fn extruded(
+    region: &Region,
+    joins: &[Vec<bool>],
+    arcs: Arcs,
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<ExtrudeFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
     if region.resolution() != doc.resolution() {
@@ -149,7 +193,7 @@ pub fn extrude_joined(
     };
     let place = Place::of(frame);
     let mut asm = Assembly::new(doc)?;
-    let faces = extrude_into(&mut asm, region, joins, &place, [lo, hi], start < end)?;
+    let faces = extrude_into(&mut asm, region, joins, arcs, &place, [lo, hi], start < end)?;
     Ok(Made {
         body: asm.finish()?,
         faces,
@@ -206,6 +250,38 @@ pub fn extrude_sheet_joined(
     span: Span,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SheetWalls>, MakeError> {
+    sheet_extruded(profile, joins, Arcs::AsGiven, frame, span, cx)
+}
+
+/// [`extrude_sheet_joined`] with each run of arcs of one circle, end to end, swept as that
+/// circle's one wall ([`join_circle_runs`](crate::join_circle_runs) at the document's zone),
+/// as [`extrude_arcs_joined`] sweeps a region's: SolidCraft's sheet extrusion is
+/// `smlib_extrude` uncapped, which joins its chain's circle runs before the pin's
+/// `sweep::extrude` (#18538). An open chain's runs end at its ends. [`SheetWalls::walls`]
+/// names a wall for each segment, each segment of a run naming the run's wall.
+///
+/// # Errors
+///
+/// As [`extrude_sheet`].
+pub fn extrude_sheet_arcs_joined(
+    profile: &Polycurve,
+    joins: &[bool],
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SheetWalls>, MakeError> {
+    sheet_extruded(profile, joins, Arcs::Join, frame, span, cx)
+}
+
+/// [`extrude_sheet_joined`] or [`extrude_sheet_arcs_joined`], as `arcs` says.
+fn sheet_extruded(
+    profile: &Polycurve,
+    joins: &[bool],
+    arcs: Arcs,
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SheetWalls>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
     if profile.resolution() != doc.resolution() {
@@ -241,6 +317,7 @@ pub fn extrude_sheet_joined(
         &at,
         profile.closed(),
         Lines::Part,
+        arcs,
         &mut Pins::none(),
     )?;
     Ok(Made {
@@ -273,6 +350,7 @@ pub(crate) fn extrude_walls(
             &at,
             true,
             Lines::Part,
+            Arcs::AsGiven,
             &mut Pins::none(),
         )?;
     }
@@ -436,12 +514,22 @@ pub(crate) fn extrude_into(
     asm: &mut Assembly<'_>,
     region: &Region,
     joins: &[Vec<bool>],
+    arcs: Arcs,
     place: &Place,
     [lo, hi]: [f64; 2],
     ascending: bool,
 ) -> Result<ExtrudeFaces, MakeError> {
     let mut pins = Pins::of(region.pinches());
-    let (faces, rings) = component_into(asm, region, joins, place, [lo, hi], ascending, &mut pins)?;
+    let (faces, rings) = component_into(
+        asm,
+        region,
+        joins,
+        arcs,
+        place,
+        [lo, hi],
+        ascending,
+        &mut pins,
+    )?;
     pins.order(
         asm,
         |p| {
@@ -482,6 +570,7 @@ fn component_into(
     asm: &mut Assembly<'_>,
     region: &Region,
     joins: &[Vec<bool>],
+    arcs: Arcs,
     place: &Place,
     [lo, hi]: [f64; 2],
     ascending: bool,
@@ -502,6 +591,7 @@ fn component_into(
             &at,
             true,
             Lines::Merge,
+            arcs,
             pins,
         )?;
         let mut as_given = ring.walls.clone();
@@ -571,6 +661,34 @@ pub fn extrude_drawn(
     span: Span,
     cx: &mut Cx<'_>,
 ) -> Result<Made<DrawnFaces>, MakeError> {
+    drawn_extruded(drawn, Arcs::AsGiven, frame, span, cx)
+}
+
+/// [`extrude_drawn`] with each run of arcs of one circle in the region's loops swept as that
+/// circle's one wall, as [`extrude_arcs_joined`] sweeps a region's: SolidCraft's straight
+/// extrusion (`smlib_extrude`) joins the circle runs of its whole profile, lobes included,
+/// before the pin's `sweep::extrude` (#18538). A lobe is one whole circle already.
+///
+/// # Errors
+///
+/// As [`extrude_joined`].
+pub fn extrude_drawn_arcs_joined(
+    drawn: &Drawn,
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<DrawnFaces>, MakeError> {
+    drawn_extruded(drawn, Arcs::Join, frame, span, cx)
+}
+
+/// [`extrude_drawn`] or [`extrude_drawn_arcs_joined`], as `arcs` says.
+fn drawn_extruded(
+    drawn: &Drawn,
+    arcs: Arcs,
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<DrawnFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
     let region = drawn.region();
@@ -607,6 +725,7 @@ pub fn extrude_drawn(
         &mut asm,
         region,
         &joins,
+        arcs,
         &place,
         [lo, hi],
         ascending,
@@ -615,7 +734,16 @@ pub fn extrude_drawn(
     let mut lobes = Vec::with_capacity(drawn.lobes().len());
     let mut lobe_rings = Vec::with_capacity(drawn.lobes().len());
     for lobe in drawn.lobes() {
-        let (f, r) = component_into(&mut asm, lobe, &[], &place, [lo, hi], ascending, &mut pins)?;
+        let (f, r) = component_into(
+            &mut asm,
+            lobe,
+            &[],
+            arcs,
+            &place,
+            [lo, hi],
+            ascending,
+            &mut pins,
+        )?;
         lobes.push(f);
         lobe_rings.push(r);
     }
@@ -851,9 +979,12 @@ fn ring(
     at: &dyn Fn(usize) -> SegmentRef,
     closed: bool,
     lines: Lines,
+    arcs: Arcs,
     pins: &mut Pins,
 ) -> Result<Ring, MakeError> {
+    // a missing entry is false
     let mut joins = joins.to_vec();
+    joins.resize(segments.len(), false);
     if !closed && let Some(first) = joins.first_mut() {
         *first = false;
     }
@@ -869,6 +1000,44 @@ fn ring(
             *j = false;
         }
     }
+    // Each run of arcs of one circle as its one arc or whole circle, by the run's first
+    // segment (`Arcs::Join`). The pin cuts no arc joint above, so these runs meet no other.
+    let mut arc_runs: Vec<Option<Segment>> = vec![None; segments.len()];
+    if arcs == Arcs::Join {
+        for run in crate::join_circle_runs(segments, asm.doc().resolution()) {
+            let [first, rest @ ..] = run.members.as_slice() else {
+                continue;
+            };
+            // a pinch inside the run keeps its arcs as given, and an open chain's runs end at
+            // its ends (`join_circle_runs` reads a chain whose ends meet as closed)
+            if rest.is_empty()
+                || rest
+                    .iter()
+                    .any(|&i| segments.get(i).is_none_or(|s| pins.is(s.start())))
+                || (!closed && rest.iter().any(|&i| i <= *first))
+            {
+                continue;
+            }
+            for &i in rest {
+                if let Some(j) = joins.get_mut(i) {
+                    *j = true;
+                }
+            }
+            if let Some(slot) = arc_runs.get_mut(*first) {
+                *slot = Some(run.segment);
+            }
+        }
+    }
+    // A run's one segment: its line ([`straight_run`]) or its arc, none for any other run.
+    let one_segment = |run: &[usize]| -> Result<Option<Segment>, MakeError> {
+        match run
+            .first()
+            .and_then(|&i| arc_runs.get(i).copied().flatten())
+        {
+            Some(arc) => Ok(Some(arc)),
+            None => straight_run(segments, run),
+        }
+    };
     let runs = runs_of(&joins, segments.len());
     let mut run_of = vec![0; segments.len()];
     for (r, run) in runs.iter().enumerate() {
@@ -914,7 +1083,7 @@ fn ring(
         ) else {
             return Err(MakeError::Defect(Defect::Interval));
         };
-        if let Some(s) = straight_run(segments, run)? {
+        if let Some(s) = one_segment(run)? {
             bottom.push(rim(asm, place, &s, lo, [b, bn], at(i))?);
             top.push(rim(asm, place, &s, hi, [t, tn], at(i))?);
             curves.push(None);
@@ -954,8 +1123,8 @@ fn ring(
         .zip(&uprights_next)
     {
         let i = *run.first().ok_or(MakeError::Defect(Defect::Interval))?;
-        let s = match straight_run(segments, run)? {
-            Some(line) => line,
+        let s = match one_segment(run)? {
+            Some(one) => one,
             None => *segment(i)?,
         };
         let s = &s;

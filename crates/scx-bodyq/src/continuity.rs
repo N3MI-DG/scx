@@ -4,11 +4,12 @@
 
 use scx_brep::{Brep, EdgeId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 
-use crate::along::{Claim, Edge, Faces, Proof, angle_claim, tolerance};
+use crate::along::{Claim, Edge, Faces, Proof, Side, angle_claim, tolerance};
 use crate::error::BodyqError;
 
 /// An order of contact across an edge.
@@ -58,7 +59,8 @@ pub struct Measured {
 /// Why the proof stopped below G4.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Limit {
-    /// The order fails, certified: at `at` the drop is above its tolerance.
+    /// The order fails: at `at` the drop is above its tolerance, certified (past G2 across
+    /// a face read through its use, sampled: [`Continuity::sampled`]).
     Refuted {
         /// The order that fails.
         order: Order,
@@ -68,8 +70,8 @@ pub enum Limit {
         drop: Ivl,
     },
     /// The order could be neither proved nor refuted: at `at` the bracket straddles its
-    /// tolerance. Past G2 across a face read through its use (a NURBS face, a blend), the
-    /// order is not read: `at` the edge's start and `drop` whole.
+    /// tolerance. Past G2 across a face read through its use (a NURBS face, a blend) where
+    /// no station could be read: `at` the edge's start and `drop` whole.
     Undecided {
         /// The order left open.
         order: Order,
@@ -91,6 +93,11 @@ pub struct Continuity {
     /// At each order (G0 to G4), the largest drop among stations spread evenly over the
     /// edge, ends included: a measure, not a proof (a drop between stations may be larger).
     pub measured: [Measured; 5],
+    /// `Some(Owed::SeamRatesSampled)` where a face is read through its use (a NURBS face, a
+    /// blend): G3 and G4 are then judged, and their drops read, by sampling at the stations
+    /// (the pin's `continuity::station`), not proved; a G3 or G4 in `proved` or `limit` is
+    /// the samples' answer. `None` where every order is proved or refuted.
+    pub sampled: Option<Owed>,
 }
 
 /// The drops across an edge at one station ([`seam_stations`]).
@@ -101,8 +108,12 @@ pub struct Station {
     /// The edge curve's point there.
     pub point: Point3,
     /// At each order (G0 to G4), the drop's certified bracket there: whole where it has none
-    /// (no normal), and past G2 across a face read through its use (a NURBS face, a blend).
+    /// (no normal). Past G2 across a face read through its use (a NURBS face, a blend), a
+    /// sampled point ([`Station::sampled`]).
     pub drops: [Ivl; 5],
+    /// `Some(Owed::SeamRatesSampled)` where the G3 and G4 drops are samples, as
+    /// [`Continuity::sampled`].
+    pub sampled: Option<Owed>,
 }
 
 /// The stations the drops are measured at.
@@ -126,8 +137,11 @@ const STATIONS: usize = 9;
 /// A face with no closed-form field (a NURBS face, a blend on its placed net) is read
 /// through the edge's use on it: its point and normal along the
 /// pcurve, and its normal section's curvature across from the net's second partials (the
-/// pin's `g2_within`). G0 to G2 are proved as for the others; the rates (G3, G4) are not
-/// read on a net: the limit is then G3 undecided and their drops are whole.
+/// pin's `g2_within`). G0 to G2 are proved as for the others. The rates (G3, G4) have no
+/// proof on a net yet (row PF4643): in every mode they are sampled, as the pin's SolidCraft
+/// `continuity::station` reads them, from each side's partials to order four at the
+/// stations, the order met where the largest jump among them is within its tolerance (the
+/// pin's `highest_met`); the result is marked [`Continuity::sampled`].
 ///
 /// # Errors
 ///
@@ -165,11 +179,13 @@ pub fn seam_stations(
 ) -> Result<Vec<Station>, BodyqError> {
     let e = Edge::of(body, edge)?;
     let mut out = Vec::with_capacity(count);
+    let sampled = sampled_of(&e);
     stations(&e, &drop_claims(), count, budget, stop, |at, drops| {
         out.push(Station {
             at,
             point: e.curve.point(at),
             drops,
+            sampled,
         });
     })?;
     Ok(out)
@@ -187,9 +203,29 @@ const fn drop_claims() -> [Claim; 5] {
     ]
 }
 
+/// The mark of `e`'s rates: sampled where a face is read through its use.
+const fn sampled_of(e: &Edge<'_>) -> Option<Owed> {
+    match e.faces {
+        Faces::Uses { .. } => Some(Owed::SeamRatesSampled),
+        Faces::Same | Faces::Two(_) => None,
+    }
+}
+
+/// The parameter of station `i` of `count` spread evenly over `e`, ends included (one: its
+/// start).
+fn station_at(e: &Edge<'_>, i: usize, count: usize) -> f64 {
+    let w = i as f64 / count.saturating_sub(1).max(1) as f64;
+    if i > 0 && i + 1 == count {
+        e.hi
+    } else {
+        e.lo + (e.hi - e.lo) * w
+    }
+}
+
 /// Each of `count` stations spread evenly over `e`, ends included (one: its start), with the
-/// drops of `claims` there, in order, to `visit` with the station's parameter: whole for a
-/// claim not read through a use ([`Claim::reads_uses`]), zero on a seam. One `budget` unit per
+/// drops of `claims` there, in order, to `visit` with the station's parameter: zero on a
+/// seam; for a claim not proved through a use ([`Claim::reads_uses`]), its sampled jump
+/// ([`Claim::rate_jump_at_uses`]), whole where a side cannot be read. One `budget` unit per
 /// drop read.
 fn stations<const N: usize>(
     e: &Edge<'_>,
@@ -200,18 +236,18 @@ fn stations<const N: usize>(
     mut visit: impl FnMut(f64, [Ivl; N]),
 ) -> Result<(), BodyqError> {
     for i in 0..count {
-        #[allow(clippy::cast_precision_loss)]
-        let w = i as f64 / count.saturating_sub(1).max(1) as f64;
-        let at = if i > 0 && i + 1 == count {
-            e.hi
-        } else {
-            e.lo + (e.hi - e.lo) * w
-        };
+        let at = station_at(e, i, count);
         let mut drops = [Ivl::whole(); N];
         for (slot, claim) in drops.iter_mut().zip(claims.iter().copied()) {
             *slot = match &e.faces {
                 Faces::Same => Ivl::from(0.0),
-                Faces::Uses { .. } if !claim.reads_uses() => continue,
+                Faces::Uses { sides, .. } if !claim.reads_uses() => {
+                    stop.check()?;
+                    budget.charge(1)?;
+                    claim
+                        .rate_jump_at_uses(e, sides, at)
+                        .map_or(Ivl::whole(), Ivl::from)
+                }
                 Faces::Two(f) => {
                     stop.check()?;
                     budget.charge(1)?;
@@ -257,9 +293,9 @@ pub(crate) fn along(
             proved: Some(Order::G4),
             limit: None,
             measured: [none; 5],
+            sampled: None,
         });
     }
-    // a claim the faces cannot be judged on is not read: its drops whole
     let unread = Measured {
         at: e.lo,
         bracket: Ivl::whole(),
@@ -269,12 +305,7 @@ pub(crate) fn along(
     let mut measured = [unread; 5];
     let mut first = true;
     stations(e, claims, STATIONS, budget, stop, |at, drops| {
-        for ((slot, claim), bracket) in measured.iter_mut().zip(claims).zip(drops) {
-            if let Faces::Uses { .. } = e.faces
-                && !claim.reads_uses()
-            {
-                continue;
-            }
+        for (slot, bracket) in measured.iter_mut().zip(drops) {
             if first || bracket.hi > slot.bracket.hi {
                 *slot = Measured { at, bracket };
             }
@@ -285,13 +316,14 @@ pub(crate) fn along(
         proved,
         limit,
         measured,
+        sampled: sampled_of(e),
     })
 }
 
 /// The orders of `claims` (G0 first) proved in turn, each all along `e`, and what stopped
 /// the proof at the first that is not: the highest order proved and the limit, `None` when
-/// every claim is proved. A claim the faces cannot be judged on through their uses
-/// ([`Claim::reads_uses`]) is undecided at the edge's start with a whole drop.
+/// every claim is proved. A claim with no proof through the faces' uses
+/// ([`Claim::reads_uses`]: the rates) is judged on its samples ([`sampled_rate`]).
 fn prove(
     e: &Edge<'_>,
     claims: &[Claim],
@@ -304,11 +336,11 @@ fn prove(
             Faces::Same => Proof::Holds(Ivl::from(0.0)),
             Faces::Two(f) => claim.along(e, f, budget, stop)?,
             Faces::Uses { sides, net } => {
-                if !claim.reads_uses() {
-                    let (at, drop) = (e.lo, Ivl::whole());
-                    return Ok((proved, Some(Limit::Undecided { order, at, drop })));
+                if claim.reads_uses() {
+                    claim.along_uses(e, sides, *net, budget, stop)?
+                } else {
+                    sampled_rate(e, sides, claim, budget, stop)?
                 }
-                claim.along_uses(e, sides, *net, budget, stop)?
             }
         };
         match proof {
@@ -322,6 +354,40 @@ fn prove(
         }
     }
     Ok((proved, None))
+}
+
+/// The Sample arm of a rate (G3, G4) across faces read through their uses (row PF4603,
+/// `Owed::SeamRatesSampled`; no Prove arm yet, row PF4643, so it runs in every mode): the
+/// jump at each of [`STATIONS`] stations ([`Claim::rate_jump_at_uses`]), and the claim held
+/// where the largest is within its tolerance, else failed there: the pin's SolidCraft
+/// `continuity::station` and `highest_met`. Open at the edge's start with a whole drop where
+/// no station reads. One `budget` unit per station.
+fn sampled_rate(
+    e: &Edge<'_>,
+    sides: &[Side<'_>; 2],
+    claim: Claim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Proof, BodyqError> {
+    let Claim::Bend(_, tol) = claim else {
+        return Ok(Proof::Open(e.lo, Ivl::whole()));
+    };
+    let mut worst: Option<(f64, f64)> = None;
+    for i in 0..STATIONS {
+        stop.check()?;
+        budget.charge(1)?;
+        let at = station_at(e, i, STATIONS);
+        if let Some(jump) = claim.rate_jump_at_uses(e, sides, at)
+            && worst.is_none_or(|(_, w)| jump > w)
+        {
+            worst = Some((at, jump));
+        }
+    }
+    Ok(match worst {
+        None => Proof::Open(e.lo, Ivl::whole()),
+        Some((_, jump)) if jump <= tol => Proof::Holds(Ivl::from(jump)),
+        Some((at, jump)) => Proof::Fails(at, Ivl::from(jump)),
+    })
 }
 
 /// How far apart the faces across an edge may be and still join ([`join`]): G0 to G2 only.

@@ -429,6 +429,18 @@ fn a_whole_ellipse_keeps_its_image_and_a_partial_one_its_spline() {
         project_full_ellipse(&e, ext(0.5, 0.5 + PI), &xy(0.0), MAX).unwrap(),
         None
     );
+    // A turn seamed off angle 0, its length TAU and an ulp as rounded (a drafted cylinder's
+    // top rim, sc-911 G4), is the whole ellipse; a turn short by a nanoradian is not.
+    let (lo, hi) = (2.183_896_326_794_896_8, 8.467_081_633_974_484);
+    assert_ne!(hi - lo, TAU);
+    assert_eq!(
+        project_full_ellipse(&e, ext(lo, hi), &xy(0.0), MAX).unwrap(),
+        Some(whole[0].clone())
+    );
+    assert_eq!(
+        project_full_ellipse(&e, ext(lo, hi - 1e-9), &xy(0.0), MAX).unwrap(),
+        None
+    );
     let part = project_edge_curve(&curve, ext(0.5, 2.0), &xy(0.0), 1e-6, 64, MAX)
         .unwrap()
         .unwrap();
@@ -599,4 +611,154 @@ fn a_curve_square_to_one_circle_at_both_ends_reads_as_it_where_it_keeps_to_it() 
         centre.x.abs().max(centre.y.abs()) < 1e-12 && (radius - 1.0).abs() < 1e-12,
         "{arc:?}"
     );
+}
+
+/// A stretch of a circle seen at a slant (part of a round edge on a body's outline, sc-911 G4)
+/// is read in the plane as one rational quadratic spline, every inner knot double; the tidy
+/// gives it back as its conic spans (`scx_planar::tidy::conic_spans`, the pin's
+/// `tidy_stretch`), one per span, each on the ellipse the circle is seen as and meeting end to
+/// end from the stretch's first point to its last.
+#[test]
+fn a_tilted_circles_stretch_is_its_conic_spans() {
+    let a = PI / 4.0;
+    let (lo, hi) = (0.3, 2.9);
+    let read = read_in_plane(&circle(10.0, Sense::Forward), ext(lo, hi), &tilted(a), 1e-9);
+    let Some([SketchPiece::Spline(spline)]) = read.as_deref() else {
+        panic!("{read:?}")
+    };
+    let spans = scx_planar::tidy::conic_spans(spline).unwrap();
+    assert_eq!(spans.len(), (spline.points().len() - 1) / 2);
+    let image = |t: f64| Point2::new(10.0 * fmath::cos(t), 10.0 * fmath::sin(t) * fmath::cos(a));
+    assert!(spans[0].start().distance(image(lo)) < 1e-12, "{spans:?}");
+    assert!(
+        spans[spans.len() - 1].end().distance(image(hi)) < 1e-12,
+        "{spans:?}"
+    );
+    for pair in spans.windows(2) {
+        assert_eq!(pair[0].end(), pair[1].start());
+    }
+    for s in &spans {
+        for k in 0..=16 {
+            let p = s.point_at(f64::from(k) / 16.0);
+            let (u, v) = (p.x / 10.0, p.y / (10.0 * fmath::cos(a)));
+            let on = u * u + v * v;
+            assert!((on - 1.0).abs() < 1e-12, "{p:?} off the ellipse by {on}");
+        }
+    }
+}
+
+/// The area between the corner `c` and the planar curve `f` over `[a, b]`, by Green's theorem
+/// on a fine polygon (the chord sag at 20000 pieces is far below the bounds checked).
+fn swept_area(f: impl Fn(f64) -> [f64; 2], a: f64, b: f64, c: [f64; 2]) -> f64 {
+    let n = 20_000;
+    let at = |i: usize| {
+        let p = f(a + (b - a) * i as f64 / n as f64);
+        [p[0] - c[0], p[1] - c[1]]
+    };
+    (0..n)
+        .map(|i| {
+            let (p, q) = (at(i), at(i + 1));
+            0.5 * (p[0] * q[1] - p[1] * q[0])
+        })
+        .sum::<f64>()
+        .abs()
+}
+
+/// PF4655 (SolidCraft G13 test 49): a rational spline of degree above 2 that is no raised
+/// conic (here a rational cubic with weights 1, 2, 1/2, 1) reaches the sketch as a polynomial
+/// cubic B-spline through its ends along its end directions, within the zone of it at every
+/// sample: no sketch piece holds a rational span past a conic, and the application would
+/// otherwise draw it as chords. The area it bounds with its corner is the exact curve's to
+/// the zone times its length.
+#[test]
+fn a_rational_spline_past_a_conic_reaches_the_sketch_as_a_cubic_within_the_zone() {
+    let zone = 1e-5;
+    let w = vec![1.0, 2.0, 0.5, 1.0];
+    let pts = vec![
+        [5.0, 0.0, 0.0],
+        [2.0, 0.5, 0.0],
+        [0.5, 2.0, 0.0],
+        [0.0, 5.0, 0.0],
+    ];
+    let c = nurbs(
+        3,
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        pts,
+        Some(w),
+    );
+    let images = project_edge_curve(&c, ext(0.0, 1.0), &xy(0.0), zone, 500, MAX)
+        .unwrap()
+        .unwrap();
+    let [
+        SketchImage::Spline {
+            curve,
+            uniform: None,
+        },
+    ] = images.as_slice()
+    else {
+        panic!("{images:?}")
+    };
+    assert_eq!(curve.degree(), 3);
+    assert!(curve.as_polynomial().is_some(), "still rational: {curve:?}");
+    let d = curve.domain();
+    let exact = |t: f64| {
+        let p = c.point(t);
+        [p.x, p.y]
+    };
+    let fit = |t: f64| {
+        curve
+            .point(
+                d.min() + (d.max() - d.min()) * t,
+                scx_nurbs::Approach::Above,
+            )
+            .unwrap()
+    };
+    for (a, b) in [(exact(0.0), fit(0.0)), (exact(1.0), fit(1.0))] {
+        assert_eq!(a, b, "an end moved");
+    }
+    for i in 0..=200 {
+        let t = f64::from(i) / 200.0;
+        let (a, b) = (exact(t), fit(t));
+        let gap = fmath::hypot(a[0] - b[0], a[1] - b[1]);
+        assert!(gap <= zone, "t {t}: {gap}");
+    }
+    let (ae, af) = (
+        swept_area(exact, 0.0, 1.0, [0.0, 0.0]),
+        swept_area(fit, 0.0, 1.0, [0.0, 0.0]),
+    );
+    assert!((ae - af).abs() <= zone * 10.0, "{ae} vs {af}");
+}
+
+/// A rational cubic that is a raised quarter circle reaches the sketch as its conic (a rational
+/// quadratic, certified within the zone), not as a fitted cubic: PF4655's fit is only for
+/// spans no sketch piece holds.
+#[test]
+fn a_raised_conic_reaches_the_sketch_as_its_conic() {
+    let s = FRAC_1_SQRT_2;
+    // the quarter circle of radius 2 as a rational quadratic, raised to degree 3
+    let read = NurbsCurve::<2>::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
+        Some(vec![1.0, s, 1.0]),
+    )
+    .unwrap()
+    .elevate(1)
+    .unwrap();
+    assert_eq!(read.degree(), 3);
+    assert!(read.as_polynomial().is_none());
+    let kept = scx_planar::sketch_cubic(read.clone(), 1e-5, &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    assert_eq!(kept.degree(), 2, "{kept:?}");
+    assert!(kept.as_polynomial().is_none());
+    for i in 0..=100 {
+        let t = f64::from(i) / 100.0;
+        let [a, b] = [
+            read.point(t, scx_nurbs::Approach::Above).unwrap(),
+            kept.point(t, scx_nurbs::Approach::Above).unwrap(),
+        ];
+        assert!(
+            fmath::hypot(a[0] - b[0], a[1] - b[1]) <= 1e-12,
+            "{t}: {a:?} {b:?}"
+        );
+    }
 }

@@ -54,9 +54,9 @@ use super::ends::turned;
 use super::walls::{SweepFaces, reach};
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
-use crate::extrude::one_curve_kinds;
+use crate::extrude::{Arcs, one_curve_kinds};
 use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
-use crate::revolve::{Lens, RevolveOptions, Turn, Wall, revolve_joined_lens};
+use crate::revolve::{Lens, Turn, Wall, revolve_joined_lens};
 use scx_num::budget::Stopped;
 use scx_num::units::{Length, Resolution};
 
@@ -847,7 +847,7 @@ fn sides(
                         to: turn,
                     }
                 },
-                (RevolveOptions::default(), lens),
+                (Arcs::Join, lens),
                 cx,
             )?;
             // the profile's walls, each segment's face on this side or none

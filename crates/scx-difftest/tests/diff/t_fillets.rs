@@ -3186,6 +3186,11 @@ fn a_call_lands_the_same_after_other_calls_as_alone() {
 /// volume the proved one's within the sampled fit's tolerance. Since row PF3825 the rounds into
 /// the corner are traced by samples (the pin's trace), so their nets are the sampled trace's
 /// (`Decided { SampledTrace }`) where before a certified trace's net was fitted by `TurnNet`.
+/// Since row PF1955 (the loft's walls run on past their faces, ruled) the sampled side rails
+/// end off the side edge within their bounds, in mirror directions; the corner is still the
+/// pin's mitre (their crossings along the side edge are one) and both end on the pin's one
+/// side vertex at that crossing (`RailXEdgeuse`): the Sample body has the Prove body's
+/// vertices, edges and faces, and passes the Full check clean.
 #[test]
 fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
     use scx_brep::op::{Proofs, decided};
@@ -3196,20 +3201,40 @@ fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
     let cs = calls_in(&dir, |n| n.contains("pt-9c4050fffb0588f5"));
     let c = cs.first().expect("the case is in the pin tests' corpus");
     let run = |proofs| {
-        scx_built_under(c, proofs, |body, _, _, _, _, _| {
+        scx_built_under(c, proofs, |body, _, _, _, cx, _| {
             let turned = decided(&body)
                 .iter()
                 .filter(|(_, o)| matches!(o, Owed::TurnNet | Owed::SampledTrace))
                 .count();
-            (scx_volume(&body), turned)
+            let found = scx_check::check(&body, cx, scx_check::Scope::Full)
+                .unwrap_or_else(|e| panic!("{proofs:?}: check {e:?}"));
+            assert!(
+                found.class == scx_check::Class::Solid
+                    && found.list.is_empty()
+                    && found.undecided.is_empty(),
+                "{proofs:?}: {} {:?} undecided {:?}",
+                found.class.name(),
+                found.list,
+                found.undecided
+            );
+            let shape = [
+                body.vertices().count(),
+                body.edges().count(),
+                body.faces().count(),
+            ];
+            (scx_volume(&body), turned, shape)
         })
         .unwrap_or_else(|l| panic!("{proofs:?}: {} {}", l.category(), l.why()))
     };
-    let (proved, none) = run(Proofs::Prove);
+    let (proved, none, shape) = run(Proofs::Prove);
     assert_eq!(none, 0, "Prove marks no decision");
     assert_eq!(run(Proofs::Defer).1, 0, "Defer marks no decision");
-    let (sampled, turned) = run(Proofs::Sample);
+    let (sampled, turned, sampled_shape) = run(Proofs::Sample);
     assert!(turned > 0, "Sample marks the turned nets' edges decided");
+    assert_eq!(
+        sampled_shape, shape,
+        "the pin's topology: one side vertex a corner"
+    );
     let (p, s) = (proved.expect("a volume"), sampled.expect("a volume"));
     assert!((p - s).abs() <= 1e-6 * p.abs(), "volumes {p} and {s}");
 }
@@ -3729,8 +3754,9 @@ fn chamfer_group_with_a_member_read_against_its_edge_builds_one_face() {
 }
 
 /// Rows PF3808, PF3809: the pin's test case `pt-c74a6bf134757d2c` (and its twin
-/// `pt-df526fda97704212`, the same input and call), whose rounds meet at a mitre the pin
-/// refuses (`corner_edges_not_computed`) and scx builds (Sampled, `MitreNet`). Eight smooth
+/// `pt-df526fda97704212`, the same input and call), whose rounds meet at a mitre. The pin
+/// (22ba5d37ce) builds it valid: 18 faces, 40 edges, 24 vertices, volume 54445.418762915; scx
+/// builds it too (Sampled, `MitreNet`). Eight smooth
 /// joints between the blend's procedural faces (edges 40 to 47 of the body, a ring of faces 10
 /// to 17) were left undecided by the Full check: no count proved their bands through the
 /// edges, and a procedural pair without a band is refused before anything is asked. The two

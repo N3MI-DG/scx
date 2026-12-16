@@ -51,6 +51,7 @@ mod revolved;
 mod room;
 mod round;
 mod round_end;
+mod rounded_seam;
 mod sampled;
 mod seams;
 mod sheets;

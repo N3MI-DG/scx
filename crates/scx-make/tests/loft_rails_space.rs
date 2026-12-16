@@ -22,9 +22,9 @@ use scx_brep::Document;
 use scx_curve::Curve;
 use scx_make::loft::{
     CurveSection, LoftError, LoftRefusal, OpenSection, Section, SpaceEnds, SpaceLoft, SpaceSection,
-    SpaceSkin, loft_rails_space, open_space_curves,
+    SpaceSkin, WireAt, loft_rails_space, open_space_curves,
 };
-use scx_make::{Made, MakeError, PatchSide, RailFit};
+use scx_make::{Made, MakeError, PatchSide, RailFault, RailFit};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -439,13 +439,15 @@ fn a_planar_and_a_space_section_matched_follow_two_rails() {
 #[test]
 fn a_rail_off_a_section_turning_back_or_a_closed_section_is_refused() {
     let sections = [space(bow(1.0, [0.0; 3])), space(bow(1.0, [0.0, 20.0, 0.0]))];
-    // A rail that passes 5 off the far section.
+    // A rail that passes 5 off the far section does not reach it: a section in space has no
+    // plane to cross off it (the pin's "a guide rail does not reach section 2").
     let off_rail = bezier(vec![[-10.0, 0.0, 0.0], [-15.0, 20.0, 0.0]]);
     assert_eq!(
         lofted(&sections, &[off_rail], RailFit::Scale, 1e-6).unwrap_err(),
-        LoftError::Refused(LoftRefusal::OffSection {
+        LoftError::Refused(LoftRefusal::RailCrossing {
             rail: 0,
-            section: 1
+            at: WireAt::Section(1),
+            fault: RailFault::Short,
         })
     );
     // Sections at y = 0, 20 and 10 on one straight rail: its parameters run 0, 1, 0.5.
@@ -476,6 +478,29 @@ fn a_rail_off_a_section_turning_back_or_a_closed_section_is_refused() {
         .unwrap_err(),
         LoftError::Refused(LoftRefusal::Mixed { section: 1 })
     );
+}
+
+/// SolidCraft's `surface_loft_through_3d_sketch_curves` (sc-911 G7): two 3D lines,
+/// `(0, 0, 0)-(40, 0, 10)` and the same 30 along y, and a rail drawn far from both,
+/// `(0, 120, 0)-(20, 120, 0)`: the rail does not reach the first section, as the pin says
+/// ("guide rail 1 does not reach section 1"), not a crossing off it.
+#[test]
+fn a_rail_far_from_two_lines_in_space_does_not_reach_them() {
+    let sections = [
+        space(bezier(vec![[0.0, 0.0, 0.0], [40.0, 0.0, 10.0]])),
+        space(bezier(vec![[0.0, 30.0, 0.0], [40.0, 30.0, 10.0]])),
+    ];
+    let near = bezier(vec![[0.0, 120.0, 0.0], [20.0, 120.0, 0.0]]);
+    let e = lofted(&sections, &[near], RailFit::Scale, 1e-6).unwrap_err();
+    assert_eq!(
+        e,
+        LoftError::Refused(LoftRefusal::RailCrossing {
+            rail: 0,
+            at: WireAt::Section(0),
+            fault: RailFault::Short,
+        })
+    );
+    assert_eq!(e.name(), "loft_rail_crossing");
 }
 
 /// The skew quadrilateral `(1, 0, 0.3), (0, 1, -0.3), (-1, 0, 0.3), (0, -1, -0.3)`, closed,

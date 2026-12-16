@@ -26,7 +26,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
-use scx_make::{Path, PathFrame, Piece, RevolveOptions, Shape, Turn, revolve_with, sweep};
+use scx_make::{Path, PathFrame, Piece, Shape, Turn, revolve, sweep};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
@@ -94,15 +94,9 @@ fn pot() -> Brep {
     ];
     let region = Region::new(segs, Vec::new(), doc.resolution()).unwrap();
     let frame = Frame::new(Point3::ORIGIN, Vec3::new(0.0, -1.0, 0.0), Vec3::X).unwrap();
-    revolve_with(
-        &region,
-        &frame,
-        Turn::Full,
-        RevolveOptions::default(),
-        &mut PlainCx::new().cx(&doc),
-    )
-    .unwrap()
-    .body
+    revolve(&region, &frame, Turn::Full, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
 }
 
 /// The handle: an r 17.5 circle (its seam at -Y) swept from (0, 0, 250) along +X 40, a

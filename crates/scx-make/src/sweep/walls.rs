@@ -381,6 +381,7 @@ pub(super) fn built(
             &mut asm,
             region,
             joins,
+            crate::extrude::Arcs::AsGiven,
             &ExtrudePlace::of(frame),
             [0.0, from.distance(to)],
             true,

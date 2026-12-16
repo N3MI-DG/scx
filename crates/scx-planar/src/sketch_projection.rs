@@ -30,6 +30,7 @@
 //! | [`end_tangent_circle`]    | `spline_projection::end_tangent_circle_projection` |
 //! | [`cylinder_projection`]   | `spline_projection::cylinder_projection` (`prism::read::circular_boundary`) |
 //! | [`project_edge_curve`]    | ops `projected_edge` and `projected_part` over a curve |
+//! | [`sketch_cubic`]          | none: a rational spline of degree above 2 refitted as a cubic for the sketch (PF4655) |
 //!
 //! The native-edge reads ([`read_in_plane`], [`has_parallel_projection`], [`circle_edge`],
 //! [`classify_pieces`], [`project_edge_curve`]) take the caller's work budget and stop: each
@@ -185,6 +186,13 @@ pub enum SketchProjectionError {
     Exhausted(Exhausted),
     /// The caller stopped the read.
     Stopped(Stopped),
+    /// A rational spline of degree above 2, which no sketch piece holds, has no polynomial
+    /// cubic proved within the zone of it ([`sketch_cubic`]); `bound` is the closest proved
+    /// (infinite when the fit itself failed).
+    Unfitted {
+        /// The certified distance of the last fit from the spline, millimetres.
+        bound: f64,
+    },
 }
 
 impl SketchProjectionError {
@@ -195,7 +203,9 @@ impl SketchProjectionError {
         match self {
             Self::Exhausted(e) => e.kind(),
             Self::Stopped(e) => e.kind(),
-            Self::OutOfRange | Self::Control(_) => scx_num::error::ErrorKind::Refused,
+            Self::OutOfRange | Self::Control(_) | Self::Unfitted { .. } => {
+                scx_num::error::ErrorKind::Refused
+            }
         }
     }
 
@@ -207,6 +217,7 @@ impl SketchProjectionError {
             Self::Control(e) => e.name(),
             Self::Exhausted(e) => e.name(),
             Self::Stopped(e) => e.name(),
+            Self::Unfitted { .. } => "sketch_projection_unfitted",
         }
     }
 }
@@ -218,6 +229,11 @@ impl fmt::Display for SketchProjectionError {
             Self::Control(e) => e.fmt(f),
             Self::Exhausted(e) => e.fmt(f),
             Self::Stopped(e) => e.fmt(f),
+            Self::Unfitted { bound } => write!(
+                f,
+                "a rational spline of degree above 2 has no cubic proved within the zone of it \
+                 (the closest is {bound} mm off)"
+            ),
         }
     }
 }
@@ -1755,10 +1771,15 @@ fn level(l: &NurbsCurve<3>, target: &Frame, tol: f64) -> bool {
     heights.all(|(h, error)| (h - first).abs() + error <= tol)
 }
 
-/// The image of a whole ellipse ([`project_ellipse`]) when `extent` is exactly one turn, else
+/// The image of a whole ellipse ([`project_ellipse`]) when `extent` is one turn, else
 /// `Ok(None)`: a partial one keeps its exact spline form. The pin's
 /// `spline_projection::full_ellipse_projection`; its checks that a separate NURBS form is a
 /// clamped closed turn are not needed, as an scx ellipse is its own angle-parametrised curve.
+///
+/// One turn is `extent`'s length equal to `TAU` up to the rounding of its ends: an edge seamed
+/// off angle 0 runs over `[a, a + TAU]` as rounded (a drafted cylinder's rim), whose length can
+/// be `TAU` and an ulp. The pin reads such an edge whole by its closed NURBS form over the same
+/// interval (sc-911 G4, PF4602); its form-less arm asks for `TAU` exactly, as this did.
 ///
 /// # Errors
 ///
@@ -1769,7 +1790,7 @@ pub fn project_full_ellipse(
     target: &Frame,
     max_coord: f64,
 ) -> Result<Option<SketchImage>, SketchProjectionError> {
-    if extent.max() - extent.min() != core::f64::consts::TAU {
+    if !is_one_turn(extent) {
         return Ok(None);
     }
     project_ellipse(
@@ -1778,6 +1799,14 @@ pub fn project_full_ellipse(
         target,
         max_coord,
     )
+}
+
+/// Whether `extent` is one turn: its length `TAU` within two units in the last place of its
+/// larger end (each end rounded once when the extent was stated as `[a, a + TAU]`).
+fn is_one_turn(extent: Extent1d) -> bool {
+    let (lo, hi) = (extent.min(), extent.max());
+    let end = lo.abs().max(hi.abs()).max(core::f64::consts::TAU);
+    ((hi - lo) - core::f64::consts::TAU).abs() <= 2.0 * f64::EPSILON * end
 }
 
 /// A circular edge projected onto `target` ([`project_arcs`]): a native circle as its arc in
@@ -1960,12 +1989,13 @@ pub fn end_tangent_circle(
 /// `curve` over `extent` projected onto `target` as sketch geometry: a whole ellipse as its
 /// image ([`project_full_ellipse`]); else its exact reading ([`read_in_plane`]), a free-form
 /// one first offered the circle certificate ([`circle_edge`]); else classified
-/// ([`classify_pieces`] within `limit` and `max_coord`). `Ok(None)` when it is not read. The
+/// ([`classify_pieces`] within `limit` and `max_coord`), a rational spline of degree above 2
+/// first refitted as a cubic proved within `tol` of it ([`sketch_cubic`]). `Ok(None)` when it is not read. The
 /// pin's ops `spline_projection::projected_edge` and `projected_part` over a curve.
 ///
 /// # Errors
 ///
-/// As [`project_full_ellipse`], [`circle_edge`] and [`classify_pieces`].
+/// As [`project_full_ellipse`], [`circle_edge`], [`sketch_cubic`] and [`classify_pieces`].
 /// The work of each part is charged to `budget` (`stop` polled): the pin's
 /// `projected_edge_within` for a curve, every net charged (the pin charges only nets past 4096
 /// controls, to the body's `NET_WORK`, and refuses an edge past 9500 controls or of degree
@@ -1999,7 +2029,73 @@ pub fn project_edge_curve(
     {
         return Ok(Some(images));
     }
+    let pieces = pieces
+        .into_iter()
+        .map(|p| match p {
+            SketchPiece::Spline(s) => sketch_cubic(s, tol, budget, stop).map(SketchPiece::Spline),
+            other @ SketchPiece::Seg(_) => Ok(other),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     classify_pieces(target, &pieces, limit, max_coord, budget, stop).map(Some)
+}
+
+/// `spline` as a sketch holds it: itself when of degree 2 or less or polynomial. A sketch
+/// piece holds a rational span only as a conic, so a rational spline of degree above 2 is
+/// lowered to degree 2 where [`NurbsCurve::reduce_degree`] certifies that within `zone` (a
+/// raised conic); otherwise such a spline (a G2 round's section, an exact rational Bézier of degree
+/// 7) is refitted as the polynomial cubic B-spline through its ends, leaving and reaching
+/// them along its own end directions, with every span proved within `zone` of it at the same
+/// parameter ([`scx_nurbs::fit::fit_within`]: the certificate counts every rounding, none is
+/// sampled). One route in every proofs mode. The pin's projected edge is SMLib's polynomial
+/// cubic already, so it never meets this case; the exact rational profile is row PF4671.
+///
+/// # Errors
+///
+/// [`SketchProjectionError::Unfitted`] when no fit is proved within `zone` (the search's cap,
+/// floor or rounding); [`SketchProjectionError::Exhausted`] and
+/// [`SketchProjectionError::Stopped`] from the fit's budget (one unit per evaluation).
+pub fn sketch_cubic(
+    spline: NurbsCurve<2>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<NurbsCurve<2>, SketchProjectionError> {
+    use scx_nurbs::fit::{Ended, FitAim, FitError, fit_within};
+    if spline.degree() <= 2 || spline.as_polynomial().is_some() {
+        return Ok(spline);
+    }
+    if let Ok(lowered) = spline.reduce_degree(zone)
+        && lowered.curve.degree() <= 2
+    {
+        return Ok(lowered.curve);
+    }
+    let domain = spline.domain();
+    let end_direction = |u: f64, side: Approach| {
+        spline
+            .derivs::<2>(u, side)
+            .ok()
+            .map(|[_, d]| d)
+            .filter(|d| d.iter().all(|x| x.is_finite()) && d.iter().any(|x| *x != 0.0))
+    };
+    let aim = FitAim {
+        within: zone,
+        degree: 3,
+        start: end_direction(domain.min(), Approach::Above),
+        end: end_direction(domain.max(), Approach::Below),
+    };
+    let fitted = fit_within(&spline, &aim, budget, stop).map_err(|e| match e {
+        FitError::Exhausted(x) => SketchProjectionError::Exhausted(x),
+        FitError::Stopped(x) => SketchProjectionError::Stopped(x),
+        _ => SketchProjectionError::Unfitted {
+            bound: f64::INFINITY,
+        },
+    })?;
+    if fitted.ended != Ended::Within || fitted.bound.is_nan() || fitted.bound > zone {
+        return Err(SketchProjectionError::Unfitted {
+            bound: fitted.bound,
+        });
+    }
+    Ok(fitted.curve)
 }
 
 #[cfg(test)]

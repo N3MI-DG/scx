@@ -221,6 +221,9 @@ pub struct Run {
     /// Per support, the certified distance of a closed chamfer's support net from its face's
     /// exact offset, where the pin's swapped one in ([`Run::swapped`]).
     swapped: [Option<f64>; 2],
+    /// Per support, whether it is its face's own NURBS surface ruled past its domain (row
+    /// `PF1955`, [`Run::ruled`]).
+    ruled: [bool; 2],
     /// Per end, where the march stalled after a rail had left its face toward it, at an end
     /// the plan settles by its roll-on to an End (the parameter and the last step,
     /// [`Run::stall`]).
@@ -310,6 +313,17 @@ impl Run {
     #[must_use]
     pub const fn swapped(&self) -> [Option<f64>; 2] {
         self.swapped
+    }
+
+    /// Per support, whether it is its face's own NURBS surface continued past the face's
+    /// domain by the ruled tangent extension (row `PF1955`, the pin's G1R): the face's
+    /// parameters are the support's, and the face's old boundary is a knot line of the
+    /// support, so a rail crossing an edge whose pcurve is an iso line there is read by its
+    /// foot's parameter, as the pin classifies its rail on the face in `uv`
+    /// (`curve_on_classify`).
+    #[must_use]
+    pub const fn ruled(&self) -> [bool; 2] {
+        self.ruled
     }
 
     /// The edge (the spine is its curve, by its own parameter).
@@ -3666,6 +3680,9 @@ struct Tracer<'a> {
     unrolled: [Option<(ParamAxis, f64)>; 2],
     /// Per support, a closed chamfer's support net's gap to its face ([`Run::swapped`]).
     swapped: [Option<f64>; 2],
+    /// Per support, whether it is its face's own surface ruled past its domain
+    /// ([`Run::ruled`]).
+    ruled: [bool; 2],
     /// At the run's start and end, where its law runs to zero at the edge's own end: the
     /// vertex there. The rails march to it and meet there.
     zeros: [Option<VertexId>; 2],
@@ -4163,10 +4180,26 @@ fn run<R: Reach>(
         .filter(|(_, j)| j.is_none())
         .map(|((t, side), _)| spine.jet::<0>(t, side).point)
         .collect();
+    // the open ends a run-on may keep something past (row PF1955): not one cut square by its
+    // end faces ([`square_end`])
+    let run_on_ends: Vec<Point3> = [(ta, Approach::Above), (tb, Approach::Below)]
+        .into_iter()
+        .zip(joins)
+        .filter(|(_, j)| j.is_none())
+        .map(|((t, side), _)| spine.jet::<1>(t, side))
+        .filter(|jet| !square_end(body, e, jet.point, jet.d[0], reach + d_hi, tol))
+        // nor one where another asked edge meets it (a corner between two blended edges,
+        // which a mitre, turn or bevel settles): the support there is carried on as before the
+        // ruling. The pin rules there too, but ruled at such corners the loft rims' turn mitres
+        // and the two-circle loft's concave-corner round lost sound builds (row PF4648)
+        .filter(|jet| !end_vertex(body, e, jet.point).is_some_and(|v| rims.runs_on(v, e)))
+        .map(|jet| jet.point)
+        .collect();
     let mut unrolled = [None; 2];
     // unrolled for its period alone, not a seam the rails must cross (row PF1602)
     let mut by_period = [false; 2];
     let mut swapped = [None; 2];
+    let mut ruled = [false; 2];
     let mut on_round = false;
     for (k, face_id) in reading.faces.iter().enumerate() {
         let face = body
@@ -4259,6 +4292,34 @@ fn run<R: Reach>(
                 *p = seam_face != Some(*face_id);
             }
         }
+        // row PF1955: a NURBS face's own surface is continued past its domain by the ruled
+        // tangent extension, as the pin's offset surfaces extend a B-spline base (G1R,
+        // `surface::offset_surface::extend_toward`); its own polynomial carried on can curl
+        // (a cubic wall's rail past its end vertex never reached the end face). Only the
+        // pin's analytic kinds continue as themselves (`extends_as_itself`), which scx holds
+        // as their own surfaces, not NURBS; a periodic direction is not extended. Only the
+        // sides the run-on past an open end reaches ([`ruled_past`]), one domain each: past
+        // it the ruled span's own polynomial is the same lines carried on. A reading that
+        // stops at its first station ([`Reach::SOLVED`]) runs past nothing. A net the plan
+        // reads as a quadric stands for that quadric (below), which the pin continues as
+        // itself (`extend_as_itself`), as the net's own conic pieces carried on are.
+        if own
+            && !R::SOLVED
+            && rims.analytic(*face_id).is_none()
+            && let Surface::Nurbs(n) = &surface
+            && let Some(x) = ruled_past(
+                n,
+                *face_id,
+                edge_side(body, *face_id, e),
+                &run_on_ends,
+                reach + d_hi,
+            )?
+        {
+            surface = Surface::Nurbs(Arc::new(x));
+            if let Some(r) = ruled.get_mut(k) {
+                *r = true;
+            }
+        }
         // a NURBS or offset face the plan read as a quadric stands for it (the pin's
         // `BlendQuadric::from_surface`): the exact class reads that quadric
         let support = match rims.analytic(*face_id) {
@@ -4338,6 +4399,7 @@ fn run<R: Reach>(
         past: reading.faces.map(|f| past.contains(&f)),
         unrolled,
         swapped,
+        ruled,
         zeros: [None, None],
         runs_out: [false; 2],
         settles: false,
@@ -4590,6 +4652,7 @@ fn run<R: Reach>(
                 lims: m.lims,
                 tol,
                 swapped: [None; 2],
+                ruled: tracer.ruled,
                 stalls: [None; 2],
                 rolls_on: [false; 2],
                 retried: None,
@@ -4662,7 +4725,11 @@ fn run<R: Reach>(
     // row PF1703, may end short of the edge's). A link into a corner is traced sampled as
     // the pin's is (row PF3825): its corner is solved on the runs as traced. A link with one
     // such end is sampled from it (row PF4468, [`Tracer::start_at_tangent_end`]): the pin starts
-    // its trace at the tangent point and runs away from it.
+    // its trace at the tangent point and runs away from it. A run on a support ruled past
+    // its face (row PF1955, [`Tracer::ruled`]) is traced by the certified arm: the sampled
+    // march across the old side's knot line ends in a loop the certified one does not
+    // (pt-9e4f424c58ab9c8a, pt-da588ecde74236e9, 13682-chamfer-one-arc-of-a-square-to-circle-
+    // loft-rim-d1; each built by the pin and by the certified trace), a route chosen up front.
     let tracer = match rims.proofs().fork_decision_when(
         DecisionSite::SampledTrace,
         &mut (),
@@ -4670,6 +4737,7 @@ fn run<R: Reach>(
         |(), t| {
             Ok(t.sampled.is_none()
                 && t.past == [false; 2]
+                && t.ruled == [false; 2]
                 && whole.is_some_and(|w| w.allows(budget))
                 && samples_from_end(
                     body,
@@ -5336,6 +5404,158 @@ fn centre_over_piece<'b>(
         solved.push(end);
         Ok(centre)
     }
+}
+
+/// Row `PF1955`: the NURBS support `n` (of `face`) continued by one domain past each side
+/// the trace runs past, by the ruled tangent extension (the pin's G1R,
+/// [`scx_nurbs_surface::SideContinuity::Ruled`]), shaped as the pin reads an extended
+/// offset base (`surface::offset_surface::select_surface`): the face's own surface inside its
+/// domain, the ruled extension only outside ([`NurbsSurface::ruled_around`]: the old side's
+/// knot kept, so the face's net is unchanged; `C1` across the old side, as the pin's base
+/// and extension meet). `None` where no side is run past: the face's own surface, as given.
+///
+/// The pin extends an offset's base lazily, when a station is first evaluated outside its
+/// domain (`surface::offset_surface::extend_from_base`); scx decides the sides before the
+/// march. A side is run past where it is neither periodic nor closed (its end iso curves one
+/// curve, [`scx_nurbs_surface::closure::closed_exactly`]: a closed loft's seam has no side to
+/// run past; the trace crosses it), of degree above 1 along its axis (of degree 1 the end
+/// piece carried on is already its ruled tangent extension, the same lines: an extrusion's
+/// or a two-section loft's straight direction) and the run-on past an open end of the edge (the pin's
+/// WR-609 reach, `far`) may reach it ([`reaches_side`]), unless it is the edge's own side
+/// (`edge`, [`edge_side`]): the rails lie on the face beside the edge, never past it. A rail that stays on its face meets
+/// no ruled span, and its support keeps its own pieces (no knot line on the old side).
+///
+/// # Errors
+///
+/// [`TraceError::Extended`] where the extension is refused (a knot insertion or removal, or a
+/// net with a weight that is not positive).
+fn ruled_past(
+    n: &NurbsSurface<3>,
+    face: FaceId,
+    edge: Option<(usize, f64)>,
+    ends: &[Point3],
+    far: f64,
+) -> Result<Option<NurbsSurface<3>>, TraceError> {
+    let d = n.domain();
+    let size = d.size();
+    let (lo, hi) = (d.min(), d.max());
+    // whether the side of `axis` at `at` grows: not closed, and an open end's run-on reaches it
+    let grows = |axis: ParamAxis, at: f64| {
+        let i = usize::from(axis == ParamAxis::V);
+        edge != Some((i, at))
+            && n.degree(axis) > 1
+            && scx_nurbs_surface::closure::closed_exactly(n, axis).is_none()
+            && reaches_side(n, axis, at, ends, far)
+    };
+    let corner = |axis: ParamAxis, at: f64, by: f64| if grows(axis, at) { at + by } else { at };
+    let (ulo, uhi, vlo, vhi) = (
+        corner(ParamAxis::U, lo.x, -size.x),
+        corner(ParamAxis::U, hi.x, size.x),
+        corner(ParamAxis::V, lo.y, -size.y),
+        corner(ParamAxis::V, hi.y, size.y),
+    );
+    if ulo == lo.x && uhi == hi.x && vlo == lo.y && vhi == hi.y {
+        return Ok(None);
+    }
+    let to = Extent2d::from_corners(Point2::new(ulo, vlo), Point2::new(uhi, vhi)).unwrap_or(d);
+    let mut x = n
+        .ruled_around(to)
+        .map_err(|cause| TraceError::Extended { face, cause })?;
+    // a closed direction wraps, as the pin's unbounded evaluation wraps a G1-closed one
+    // (`eval_pt_derivs_unbounded`): read with its period, the trace crosses the seam
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        if scx_nurbs_surface::closure::closed_exactly(n, axis).is_some()
+            && let Ok(p) = x.clone().with_period(axis)
+        {
+            x = p;
+        }
+    }
+    Ok(Some(x))
+}
+
+/// The end vertex of edge `e` nearest `p` (one of its ends' points); `None` where `e` is not
+/// in `body`.
+fn end_vertex(body: &Brep, e: EdgeId, p: Point3) -> Option<VertexId> {
+    let gap = |v: VertexId| {
+        body.vertex(v)
+            .map_or(f64::INFINITY, |x| (x.point() - p).length())
+    };
+    body.edge(e)?
+        .ends()
+        .into_iter()
+        .min_by(|a, b| gap(*a).total_cmp(&gap(*b)))
+}
+
+/// The side of `face`'s parameters that edge `e` runs along: the iso line `(axis, value)`
+/// its pcurve on the face is exactly (0 for `u`, 1 for `v`); `None` where it is none or has
+/// two uses there (a seam).
+fn edge_side(body: &Brep, face: FaceId, e: EdgeId) -> Option<(usize, f64)> {
+    let mut found = None;
+    for lp in body.face(face)?.loops() {
+        for u in lp.uses().filter(|u| u.edge().id() == e) {
+            if found.is_some() {
+                return None;
+            }
+            let scx_brep::UseGeom::Pcurve { curve, .. } = u.geom() else {
+                return None;
+            };
+            found = Some(crate::leave::iso::iso_of(curve)?);
+        }
+    }
+    found
+}
+
+/// Whether an open end of `ends` lies within `far` of the hull of `n`'s iso curve at `at`
+/// along `axis`: the run-on past that end may reach the side ([`runs_to_end`]'s reading).
+fn reaches_side(n: &NurbsSurface<3>, axis: ParamAxis, at: f64, ends: &[Point3], far: f64) -> bool {
+    if ends.is_empty() {
+        return false;
+    }
+    let Some(hull) = n
+        .iso(axis, at)
+        .ok()
+        .and_then(|c| Extent3d::hull(c.points().iter().map(|&[x, y, z]| Point3::new(x, y, z))))
+    else {
+        return true;
+    };
+    ends.iter()
+        .any(|&p| Extent3d::spanning(p, p).is_none_or(|b| !(hull.min_distance(&b) > far)))
+}
+
+/// Whether edge `e`'s open end at `p` (the spine's tangent there `d`) is cut square: every face
+/// at the end's vertex other than `e`'s own is a plane square to `d`, to `tol` across the
+/// run-on's reach `far` (its normal's tilt from `d` times `far` within `tol`), and there is
+/// one. The round then ends on the end's own section, and nothing past it is kept: the faces
+/// beside the edge are not run past (row PF1955; a wave's crest between square end walls).
+fn square_end(body: &Brep, e: EdgeId, p: Point3, d: Vec3, far: f64, tol: f64) -> bool {
+    let (Some(z), Some(v)) = (d.normalized(), end_vertex(body, e, p)) else {
+        return false;
+    };
+    let mut any = false;
+    for f in body.faces() {
+        let uses: Vec<EdgeId> = f
+            .loops()
+            .flat_map(|lp| lp.uses().map(|u| u.record().edge).collect::<Vec<_>>())
+            .collect();
+        if uses.contains(&e) {
+            continue;
+        }
+        let meets = uses
+            .iter()
+            .any(|&x| body.edge(x).is_some_and(|x| x.ends().contains(&v)));
+        if !meets {
+            continue;
+        }
+        let Surface::Plane(pl) = f.surface() else {
+            return false;
+        };
+        let n = Vec3::from(pl.normal(Point2::ORIGIN));
+        if !(n.cross(z.as_vec()).length() * far <= tol) {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 /// Row `PF1724`: whether the edge's own stations' planes may fold over the run `[a, b]` (the
@@ -6434,6 +6654,7 @@ fn march_run<R: Reach>(
         lims,
         tol: tracer.tol,
         swapped: tracer.swapped,
+        ruled: tracer.ruled,
         stalls: [bwd.stall, fwd.stall],
         rolls_on: tracer.runs_out,
         retried: None,
@@ -11248,6 +11469,7 @@ mod tests {
             settles: false,
             past: [false; 2],
             unrolled: [None; 2],
+            ruled: [false; 2],
             swapped: [None; 2],
             zeros: [None; 2],
             sampled: None,
@@ -12080,6 +12302,7 @@ mod tests {
             .unwrap(),
             past: [false; 2],
             unrolled: [None; 2],
+            ruled: [false; 2],
             swapped: [None; 2],
             zeros: [None; 2],
             runs_out: [false; 2],

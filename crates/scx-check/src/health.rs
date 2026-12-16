@@ -131,8 +131,9 @@ impl Tested<'_> {
     }
 }
 
-/// The bits a surface's health reads, `None` when they cannot be written.
-fn bits(surface: &Surface) -> Option<Vec<u8>> {
+/// The bits a surface's health reads, `None` when they cannot be written: every value of the
+/// surface, so the trims' memo keys a face's surface by them too ([`crate::trims`]).
+pub(crate) fn bits(surface: &Surface) -> Option<Vec<u8>> {
     let mut w = Writer::new();
     write(&mut w, surface).ok()?;
     Some(w.finish())

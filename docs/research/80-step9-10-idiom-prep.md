@@ -18210,3 +18210,15 @@ No case moved from built to refused at the pin; none of these is a pin defect, s
 **solidcore's tests.** `#[test]` functions under `solidcore/`: 17,105 to 17,570.
 
 **Rows.** PF4576-PF4592 (repin-c6).
+
+## repin-c7 as built (12-16)
+
+**What.** The comparison pin moves from 1d20f9686b to a10f65bfd5, SolidCraft's main on 12-15, whose `solidcore/` tree (29afab7f32) is the public mirror tangency-labs/solidcore at b4d0594e77. 21 first-parent merges lie between them, 11 touching `solidcore/`: 2 to port in this cycle (#33291, a round hole's rim tube folds exactly at its radius; #33277, a drum screwed about a parallel axis), 2 too large for a slice (#33289, a rounded outset past a round hole's radius, PF4659; #33295, `remove_blends` and `resize_blend`, PF4660), 5 that scx already has or does not need (#33396 and #33369, the same bits from smaller tables and no allocation; #33368, a pcurve converted once across the pin's own value boundary; #33342, span errors on a helper thread; #33276, a blend's input check skipped when the last feature's check passed, where scx ops check no input of their own), 2 app-only (#32637, #28278, both `cad-geom`).
+
+**What moved in scx.** The pin edits are repin-c6's (recorder, bench, difftest, CI pin script and paths, the NOTICE, the capture crate's pin line, 02). `sync-pin-cases --pin` changed no case and added none. The re-record with `--all` at a10f65bfd5 moved no answer: every row of every answer file is as it was, only the files' pin lines change. `scx-pin-record`'s lock file gains `scx-record`, a dependency main had already added. No rig case is new, so nothing is blessed.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by repin-c6's walker (the PR categories now read from the right column, so speed-only and threading changes note the body change without turning a ported row partial): 10 bodies changed (`tube_regularity` ported -> partial for #33291, ported again by the cycle's port slice; the rest noted), 2 newly stale, 50 new rows. Of those 36 are judged: `tube_pinch` (12) and `round_chain` plus `resize` (10) not-ported under PF4659 and PF4660, the #33276 input-check helpers and `FluxPcurve` not needed, the #33342 helper-thread path not needed, the #33396 table helpers replaced by `scx_nurbs::curve::NurbsCurve::derivs`. #33291's three helpers and #33277's six are left to the port slice; `cad-geom`'s seven stay unmapped, like that crate's other rows.
+
+**solidcore's tests.** `#[test]` functions under `solidcore/`: 17,570 to 17,593.
+
+**Rows.** PF4659, PF4660 (repin-c7); PF4661 held as the cycle's spare.

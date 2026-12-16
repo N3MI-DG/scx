@@ -190,3 +190,48 @@ fn a_concave_chamfer_runs_on_past_where_its_face_turns_into_a_round() {
         "short of the full section by {short}"
     );
 }
+
+/// SolidCraft's `boss_chamfer_sides_section`: the chamfer `plate` along the plate's front face
+/// and the chord `boss` round the boss's circle, its section the triangle between the edge and
+/// the two feet less the boss's segment cut off by the chord from the edge to the boss's foot.
+/// Where the chamfer's line meets the circle before the foot, the sliver of the boss past the
+/// chamfer's face is taken off (as the pin builds 5.5 and 12), so the section stays this.
+fn boss_chamfer_sides_section(plate: f64, boss: f64) -> f64 {
+    let (cx, cy, big, yp): (f64, f64, f64, f64) = (
+        14.388_009_991_673_611,
+        -14.038_301_415_494_109,
+        12.903_487_900_563_94,
+        -10.5,
+    );
+    let turn = 2.0 * fmath::asin(boss / (2.0 * big));
+    let ex = cx + (big * big - (yp - cy) * (yp - cy)).sqrt();
+    let from = fmath::atan2(yp - cy, ex - cx);
+    let q = (
+        cx + big * fmath::cos(from - turn),
+        cy + big * fmath::sin(from - turn),
+    );
+    let triangle = 0.5 * (plate * (q.1 - yp)).abs();
+    triangle - 0.5 * big * big * (turn - fmath::sin(turn))
+}
+
+/// SolidCraft `eval.rs::a_two_distance_chamfer_failed_inside_the_blend_is_refused_with_the_scale_that_fits`
+/// (SolidCraft gate 911 G1, row `PF4599`): the boss's base edge chamfered 5 along the plate and
+/// 16 round the boss. The pin fails it inside the blend (1001); its line meets the boss before
+/// its foot there. scx builds it, one solid, Full-clean, adding the chamfer's section over the
+/// boss's 24 (its plate foot at x 31.8 stays short of the corner's round), the sliver of the
+/// boss past its face taken off as SolidCraft's own re-truthed 6 and 12 takes it. SolidCraft's
+/// expectation of a refusal is the test's, not scx's.
+#[test]
+fn a_two_distance_chamfer_whose_line_meets_the_boss_before_its_foot_builds() {
+    use crate::sc::b3::{blend, edge_at, face_of, sides_ask};
+    let body = boss_on_rounded_plate();
+    let e = edge_at(&body, p3(26.796_894_836_538_296, -10.5, -12.0));
+    let plate = face_of(&body, e, |s| matches!(s, scx_surface::Surface::Plane(_)));
+    let out = blend(&body, &[sides_ask(vec![e], 5.0, 16.0, plate)])
+        .unwrap_or_else(|e| panic!("refused: {e}"));
+    full_clean(&out, "5 and 16");
+    assert_eq!(shells(&out), 1);
+    let want = 24.0 * boss_chamfer_sides_section(5.0, 16.0);
+    let added = vol(&out) - vol(&body);
+    assert!((added - want).abs() < 1e-6, "added {added} vs {want}");
+}

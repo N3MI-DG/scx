@@ -65,7 +65,7 @@ use crate::Made;
 use crate::arc_runs;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
-use crate::extrude::general_reach;
+use crate::extrude::{Arcs as ArcRuns, general_reach};
 
 /// How far a revolve turns about its axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -80,24 +80,6 @@ pub enum Turn {
         /// The end cap's angle.
         to: f64,
     },
-}
-
-/// How a revolve treats its profile, beyond the region and the turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RevolveOptions {
-    /// Whether each run of arcs of one circle (one centre and sense, end to end) turns as
-    /// that circle's one wall (the pin's `join_profile_arcs`, #18538, the pin's Revolve
-    /// feature's default and SolidCraft's `revolve(.., join_arcs)`), or each arc as a wall
-    /// of its own (the pin's `Brep::revolve`). Either way [`RevolveFaces::walls`] names a
-    /// wall for each segment as given.
-    pub join_arcs: bool,
-}
-
-impl Default for RevolveOptions {
-    /// Arcs joined, as [`revolve`] does.
-    fn default() -> Self {
-        Self { join_arcs: true }
-    }
 }
 
 /// What one profile segment revolved to.
@@ -173,42 +155,25 @@ pub fn revolve(
     turn: Turn,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
-    revolve_with(region, frame, turn, RevolveOptions::default(), cx)
+    revolve_arcs_joined(region, &[], frame, turn, cx)
 }
 
-/// [`revolve`] made as `options` say: with `join_arcs` off, every arc turns as a wall of its
-/// own (the pin's `Brep::revolve`, which SolidCraft calls for a revolve that does not join
-/// its arcs).
-///
-/// # Errors
-///
-/// As [`revolve`].
-pub fn revolve_with(
-    region: &Region,
-    frame: &Frame,
-    turn: Turn,
-    options: RevolveOptions,
-    cx: &mut Cx<'_>,
-) -> Result<Made<RevolveFaces>, MakeError> {
-    revolve_joined(region, &[], frame, turn, options, cx)
-}
-
-/// [`revolve_with`] with the region's segments known by the curves they were drawn as:
-/// `joins[l][i]` where segment `i` of loop `l` (numbered as in [`RevolveFaces::walls`], as
-/// given to [`Region::new`]) goes on the curve of segment `i - 1` (a loop's first on its
-/// last), as the pieces of one ellipse or spline do. A missing entry is `false`.
+/// [`revolve`] with the region's segments known by the curves they were drawn as, each arc
+/// turned as a wall of its own (the pin's `Brep::revolve`, which SolidCraft calls for its
+/// revolve, row PF4679): `joins[l][i]` where segment `i` of loop `l` (numbered as in
+/// [`RevolveFaces::walls`], as given to [`Region::new`]) goes on the curve of segment `i - 1`
+/// (a loop's first on its last), as the pieces of one ellipse or spline do. A missing entry
+/// is `false`. [`revolve_arcs_joined`] also joins the runs of arcs of one circle.
 ///
 /// Each run of segments of one curve turns as one wall, the run cut where the pin's revolve
-/// cuts it (`cut_where_pin_parts` with lines parted: kept only between
-/// free-form pieces of one degree that go on smoothly; a line, an arc or a circle turns as its
-/// own wall unless [`RevolveOptions::join_arcs`] joins arcs of one circle): the exact
-/// procedural revolution of the one B-spline the run's pieces are ([`joined_pieces`](crate::loft::joined_pieces),
-/// raised to the run's highest degree where pieces differ), [`RevolveFaces::walls`] giving
-/// each segment its run's wall: the pin's `ops::sweep::join_profile_pieces`, which
-/// SolidCraft's revolve joins its runs with (`kernel::smlib_sweeps::revolution_curves`). A run
-/// of arcs of one circle stays the circle's exact wall ([`RevolveOptions::join_arcs`]). A
-/// loop that is one run all round turns as its two halves (two walls), so every wall has two
-/// ends.
+/// cuts it (`cut_where_pin_parts` with lines parted: kept only between free-form pieces of
+/// one degree that go on smoothly; a line, an arc or a circle turns as its own wall): the
+/// exact procedural revolution of the one B-spline the run's pieces are
+/// ([`joined_pieces`](crate::loft::joined_pieces), raised to the run's highest degree where
+/// pieces differ), [`RevolveFaces::walls`] giving each segment its run's wall: the pin's
+/// `ops::sweep::join_profile_pieces`, which SolidCraft's revolve joins its runs with
+/// (`kernel::smlib_sweeps::revolution_curves`). A loop that is one run all round turns as its
+/// two halves (two walls), so every wall has two ends.
 ///
 /// # Errors
 ///
@@ -221,10 +186,35 @@ pub fn revolve_joined(
     joins: &[Vec<bool>],
     frame: &Frame,
     turn: Turn,
-    options: RevolveOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
-    revolve_joined_lens(region, joins, frame, turn, (options, Lens::Horn), cx)
+    revolve_joined_lens(
+        region,
+        joins,
+        frame,
+        turn,
+        (ArcRuns::AsGiven, Lens::Horn),
+        cx,
+    )
+}
+
+/// [`revolve_joined`] with each run of arcs of one circle (one centre and sense, end to end)
+/// turned as that circle's one exact wall (the pin's `join_profile_arcs`, #18538, its Revolve
+/// feature's default; [`revolve`] does the same with no joins). [`RevolveFaces::walls`] still
+/// names a wall for each segment as given: the arcs of one run name the run's wall. A run
+/// whose joined arc would split at an axis touch, or not revolve, turns as its arcs.
+///
+/// # Errors
+///
+/// As [`revolve_joined`].
+pub fn revolve_arcs_joined(
+    region: &Region,
+    joins: &[Vec<bool>],
+    frame: &Frame,
+    turn: Turn,
+    cx: &mut Cx<'_>,
+) -> Result<Made<RevolveFaces>, MakeError> {
+    revolve_joined_lens(region, joins, frame, turn, (ArcRuns::Join, Lens::Horn), cx)
 }
 
 /// How an arc whose circle crosses the axis by less than the zone, and that meets the axis
@@ -247,7 +237,7 @@ pub(crate) fn revolve_joined_lens(
     joins: &[Vec<bool>],
     frame: &Frame,
     turn: Turn,
-    (options, lens): (RevolveOptions, Lens),
+    (arcs, lens): (ArcRuns, Lens),
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
     // a pinch (`Region::with_pinches`) is not held here yet: refused by name
@@ -260,7 +250,7 @@ pub(crate) fn revolve_joined_lens(
         frame,
         turn,
         false,
-        (options, lens),
+        (arcs, lens),
         *doc,
     )?;
     let mut build = Build::new(&plan, Assembly::new(doc)?, false);
@@ -288,17 +278,49 @@ pub fn revolve_sheet(
     turn: Turn,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveSheetFaces>, MakeError> {
+    region_sheet(region, &[], ArcRuns::Join, frame, turn, cx)
+}
+
+/// [`revolve_sheet`] with the region's segments known by the curves they were drawn as
+/// (`joins` as [`revolve_joined`] reads them: a run of one curve's pieces turns as one wall)
+/// and each arc turned as a wall of its own: the walls [`revolve_joined`] makes, as a sheet.
+/// It is the pin's `sweep::revolve` with `cap` false, which SolidCraft's uncapped revolve
+/// calls with no arc joining (row PF4682). [`revolve_sheet`] joins runs of arcs of one circle
+/// as [`revolve`] does.
+///
+/// # Errors
+///
+/// As [`revolve_joined`].
+pub fn revolve_sheet_joined(
+    region: &Region,
+    joins: &[Vec<bool>],
+    frame: &Frame,
+    turn: Turn,
+    cx: &mut Cx<'_>,
+) -> Result<Made<RevolveSheetFaces>, MakeError> {
+    region_sheet(region, joins, ArcRuns::AsGiven, frame, turn, cx)
+}
+
+/// [`revolve_sheet`] or [`revolve_sheet_joined`], arcs as `arcs` says.
+fn region_sheet(
+    region: &Region,
+    joins: &[Vec<bool>],
+    arcs: ArcRuns,
+    frame: &Frame,
+    turn: Turn,
+    cx: &mut Cx<'_>,
+) -> Result<Made<RevolveSheetFaces>, MakeError> {
     // a pinch (`Region::with_pinches`) is not held here yet: refused by name
     region.unpinched()?;
     let doc = cx.doc;
     cx.stop.check()?;
     let plan = Plan::new(
         &Loops::of_region(region),
-        &[],
+        joins,
         frame,
         turn,
         false,
-        (RevolveOptions::default(), Lens::Horn),
+        (arcs, Lens::Horn),
         *doc,
     )?;
     let mut build = Build::new(&plan, Assembly::sheets(doc), true);
@@ -337,7 +359,7 @@ pub fn revolve_open(
         frame,
         turn,
         false,
-        (RevolveOptions::default(), Lens::Horn),
+        (ArcRuns::Join, Lens::Horn),
         *doc,
     )?;
     let mut build = Build::new(&plan, Assembly::sheets(doc), true);
@@ -405,7 +427,7 @@ pub(crate) fn revolve_cavity<'d>(
         frame,
         Turn::Full,
         true,
-        (RevolveOptions::default(), Lens::Horn),
+        (ArcRuns::Join, Lens::Horn),
         doc,
     )?;
     let reach = plan.reach();
@@ -621,7 +643,7 @@ impl Plan {
         frame: &Frame,
         turn: Turn,
         cavity: bool,
-        (options, lens): (RevolveOptions, Lens),
+        (arcs, lens): (ArcRuns, Lens),
         doc: Document,
     ) -> Result<Self, MakeError> {
         if profile.resolution != doc.resolution() {
@@ -699,7 +721,7 @@ impl Plan {
         for (l, &lp) in loops.iter().enumerate() {
             let mut out = Vec::with_capacity(lp.len());
             let mut same = Vec::new();
-            let runs = if options.join_arcs {
+            let runs = if arcs == ArcRuns::Join {
                 arc_runs::join_circle_arcs(lp)
             } else {
                 arc_runs::lone(lp)
@@ -720,7 +742,7 @@ impl Plan {
             // The pin's Revolve joins only free-form pieces of one degree the caller calls one
             // curve (`kernel-solidcore` `revolved`, `free_form_degree`), and lines never: a
             // line turns as its own plane or cone, and arcs of one circle join only through
-            // `join_arcs` above (PF2636).
+            // `ArcRuns::Join` above (PF2636).
             crate::extrude::cut_where_pin_parts(&mut joined, lp, zone, crate::extrude::Lines::Part);
             for item in curve_runs(runs, &joined, lp, profile.open) {
                 let run = match item {

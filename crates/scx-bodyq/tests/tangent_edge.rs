@@ -524,6 +524,49 @@ fn a_rims_tube_folds_past_its_radius_on_the_axis_side_only() {
     );
 }
 
+/// The pin's #33291 `a_round_holes_rim_folds_exactly_at_its_radius`: a rim between a plane
+/// square to its axis and a cylinder of radius 2 is a circle on two surfaces turned about that
+/// axis, so its tube's fold is decided by the closed form, not the bound over pieces, which
+/// proved only about 1.33 of the radius. The pin's hole is drilled in a plate; its rim's arc
+/// of normals out of the plate runs from the top's +Z to the wall's, at the axis. A solid
+/// cylinder's rim read into the body has the same arc (the cap's -Z to the wall's, at the
+/// axis): `d_max = 2`, and read out of it the arc runs away from the axis and never folds.
+#[test]
+fn a_round_rim_folds_exactly_at_its_radius() {
+    const RHO: f64 = 2.0;
+    let m = cylinder(
+        &Frame::WORLD,
+        Length::from_mm(RHO),
+        Length::from_mm(4.0),
+        &doc(),
+    )
+    .unwrap();
+    let f = m.faces;
+    let mut rims = 0;
+    for cap in [f.bottom, f.top] {
+        for e in between(&m.body, f.wall, cap) {
+            rims += 1;
+            for d in [1.5, 1.9, 1.95] {
+                assert_eq!(tube(&m.body, e, d, false), TubeRegularity::Regular, "d {d}");
+            }
+            for d in [2.05, 2.5] {
+                let TubeRegularity::Folds {
+                    largest: Some(largest),
+                } = tube(&m.body, e, d, false)
+                else {
+                    panic!("d {d}: not a fold");
+                };
+                assert!(
+                    largest < RHO && RHO - largest < 1e-3,
+                    "d {d}: largest {largest}"
+                );
+            }
+            assert_eq!(tube(&m.body, e, 2.5, true), TubeRegularity::Regular);
+        }
+    }
+    assert_eq!(rims, 2, "both rim circles must be checked");
+}
+
 /// Where the arc between the faces' normals is not read, the tube is decided on the edge's
 /// curvature alone (the pin's #25823): `d |k| < 1` all along proves it regular whichever way
 /// the arc turns, and nothing proves a fold. A sheet has no solid on either side, so none of

@@ -89,6 +89,7 @@ pub fn prism(
             &mut asm,
             region,
             &[],
+            crate::extrude::Arcs::AsGiven,
             &place,
             [lo, hi],
             start < end,
