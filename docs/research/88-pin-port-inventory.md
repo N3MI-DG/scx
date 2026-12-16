@@ -132309,6 +132309,26 @@ circle); not built (Prove perf after the swap, tier L).
 - retries: none (route chosen from the net before any build). sampled: none. solidcore bugs:
   none (the pin's folded patch builds correctly through SMLib on these cases). pin-shape:
   none. forgone: none.
+## PF4844 slice 1 as built (12-16, area-coil-perf-1): an exact-form use's gap under Sample as the pin's sampled trim
+
+SolidCraft [134]'s rod less two coils (scx-make `sc_b13::coil::a_rod_less_two_coils_rims_its_end_as_the_pin_traces`): both Booleans cost scx 4.3 times the pin under `Proofs::Sample`. A profile (cycles, LBR call stacks) put 43% of the Sample run in the imprint's loop writer (`Draft::fitted_loops_alone`): each rim edge's exact pcurve on a coil wall, on its curve at the samples (`Standing::Exact`), was searched between them (`between_bound`, `pcurve_edge_gap` through the screw's interval jets) under every mode.
+
+**The pin's route.** With "Certify geometry" off the pin searches no trim: `topology::edgeuse::p3::sampled_trim_raise_distance` samples the trim (`sampled_trim_gap`) and leaves the edge covering twice the distance seen. scx already takes that route at the sample site `BoundSite::PcurveEdgeGap` (`pcurve_gap_under`, rows PF3744, PF3758) for a use standing off its exact form (`standing_off_under`); the use on its form at the samples did not reach it.
+
+**As built.** `between_bound_under` (scx-brep `pcurve.rs`): the same fork for the `Standing::Exact` use. Prove arm: `between_bound`, as before. Sample arm (Sample only, gated up front at the pin's samples): a use seen within the edge's reach twice over records twice the distance seen, at least the fine width of an exact use (zone / 1024), `Deferred { PcurveEdgeGap }`. Any other use is searched, so a `PastReach` refusal is always proved. Prove and Defer unchanged. Under Sample such a use now records a deferred width where the search recorded none (exact): a sampled result marked, never labelled proved.
+
+**Measured** (instructions:u, best of 3 within 0.1%, one P-core, release; both Booleans = the run with 2 repetitions less the run with 1):
+
+| both Booleans | before | after | pin |
+|---|---|---|---|
+| Sample | 8.78G (4.3x) | 4.98G (2.45x) | 2.03G (on its 8e-3 nets) |
+| Prove | 16.28G | 16.27G | 2.03G |
+
+Left (Sample, profile after): the face-face stage is about 60%: the field path (`field::traced`: the cell trace's arc-bend bounds `Cell::piece_bend` / `path_bend` over the coil walls' NURBS pieces, and its runs written by `march::through`) and `rim_stretch` / `rims::sides_touch`. That is scx's own field route where the pin marches from its start points; it is the follow-up for the 2x target (route choice: the existing `Rule::by_leaves` march, the pin's route for read-only answers).
+
+- Test: scx-brep `pcurve::an_exact_spline_use_under_sample_states_what_it_saw` (a spline edge exactly on its plane: no bound under Prove and Defer, `Deferred { PcurveEdgeGap }` at zone / 1024 under Sample).
+- sampled: no new site or tag; the existing fork `pcurve_gap_under` (BoundSite::PcurveEdgeGap, prove+sample) gains a caller. retries: none (the gate is decided up front from the samples; nothing runs twice). slow-downs: none (the 16-per-span sampling replaces a search; Prove/Defer unchanged). pin-shape: none. solidcore bugs: none. forgone: none.
+- Ledger: `topology::edgeuse::p3::sampled_trim_raise_distance` note and target.
 ## PF2790 as built (12-16): rebase preview (12-10 sub-resolution ruling, clause (g))
 
 The pin has no rebase and no preview of one (audit: BEYOND-KEEP, pin-route TOOLING), so this is scx design, in scx
